@@ -299,6 +299,40 @@ async function pageBridge() {
   };
 }
 
+function makePreviewCollector(): { readonly previews: string[]; readonly preview: VoicePreview } {
+  const previews: string[] = [];
+  return {
+    previews,
+    preview: {
+      retired: new AbortController().signal,
+      show: (text: string) => { previews.push(text); },
+      clear: () => undefined,
+      retire: () => undefined,
+    },
+  };
+}
+
+async function openBrowserUnifiedTurn(turnId: string, text: string, preview?: VoicePreview) {
+  PageAudio.autoFinishPlayback = false;
+  const pcmChunk = new Uint8Array(VOICE_FRAME_BYTES);
+  new DataView(pcmChunk.buffer).setInt16(0, 5000, true);
+  const page = await pageBridge();
+  expect(await page.openMic(1, preview)).toBe(true);
+  const unifiedWs = await waitForSocket("/api/v1/alpha/voice/stream");
+  await pause(0);
+  const activeTurn = page.streamUnifiedTurn({
+    session: 1,
+    turn: 1,
+    turnId,
+    text,
+    messages: [],
+    tts: true,
+    onTextDelta: () => undefined,
+  }).catch((err: unknown) => err);
+  await pause(0);
+  return { page, unifiedWs, pcmChunk, activeTurn };
+}
+
 describe("Talk in a page over its own relay (spec/app/voice/index.md, \"Story: Hold a spoken conversation\")", () => {
   const asked = "What is on my calendar tomorrow?";
 
@@ -843,32 +877,8 @@ describe("Talk in a page over its own relay (spec/app/voice/index.md, \"Story: H
 
   // spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"
   it("forwards echo-cancelled uplink and stt_interim during active unified turns for transcript barge-in without leaking preview while speaking", async () => {
-    PageAudio.autoFinishPlayback = false;
-    const pcmChunk = new Uint8Array(VOICE_FRAME_BYTES);
-    new DataView(pcmChunk.buffer).setInt16(0, 5000, true);
-    const previews: string[] = [];
-    const preview: VoicePreview = {
-      retired: new AbortController().signal,
-      show: (text: string) => { previews.push(text); },
-      clear: () => undefined,
-      retire: () => undefined,
-    };
-
-    const page = await pageBridge();
-    expect(await page.openMic(1, preview)).toBe(true);
-    const unifiedWs = await waitForSocket("/api/v1/alpha/voice/stream");
-    await pause(0);
-
-    const activeTurn = page.streamUnifiedTurn({
-      session: 1,
-      turn: 1,
-      turnId: "turn-duplex-1",
-      text: "Tell me about lighthouses",
-      messages: [],
-      tts: true,
-      onTextDelta: () => undefined,
-    }).catch((err: unknown) => err);
-    await pause(0);
+    const { previews, preview } = makePreviewCollector();
+    const { page, unifiedWs, pcmChunk, activeTurn } = await openBrowserUnifiedTurn("turn-duplex-1", "Tell me about lighthouses", preview);
 
     unifiedWs.frame({ t: "llm_delta", turnId: "turn-duplex-1", delta: "Once there was a lighthouse on a rocky coast." });
     unifiedWs.binary(binaryAudioFrame("turn-duplex-1", pcmChunk));
@@ -903,25 +913,7 @@ describe("Talk in a page over its own relay (spec/app/voice/index.md, \"Story: H
 
   // spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"
   it("flushes short and trailing streamed sentences into SpokenReference during playback so echoed short replies never self-interrupt", async () => {
-    PageAudio.autoFinishPlayback = false;
-    const pcmChunk = new Uint8Array(VOICE_FRAME_BYTES);
-    new DataView(pcmChunk.buffer).setInt16(0, 5000, true);
-
-    const page = await pageBridge();
-    expect(await page.openMic(1)).toBe(true);
-    const unifiedWs = await waitForSocket("/api/v1/alpha/voice/stream");
-    await pause(0);
-
-    const activeTurn = page.streamUnifiedTurn({
-      session: 1,
-      turn: 1,
-      turnId: "turn-short-echo-1",
-      text: "Did it save?",
-      messages: [],
-      tts: true,
-      onTextDelta: () => undefined,
-    }).catch((err: unknown) => err);
-    await pause(0);
+    const { page, unifiedWs, pcmChunk, activeTurn } = await openBrowserUnifiedTurn("turn-short-echo-1", "Did it save?");
 
     unifiedWs.frame({ t: "llm_delta", turnId: "turn-short-echo-1", delta: "Sure, " });
     unifiedWs.binary(binaryAudioFrame("turn-short-echo-1", pcmChunk));
@@ -1602,30 +1594,28 @@ describe("Android unified voice bridge over ElizaCloudSpeech (spec/app/voice/ind
     }
   });
 
+  async function openAndroidUnifiedTurn(turnId: string, text: string, preview?: VoicePreview) {
+    const opened = await openAndroidUnifiedBridge();
+    await opened.runtime.runPromise(opened.bridge.openMic(1, true, preview));
+    const sessionId = opened.world.voice.activeMicSession!;
+    const activeTurn = opened.runtime.runPromise(opened.bridge.streamUnifiedTurn!({
+      session: 1,
+      turn: 1,
+      turnId,
+      text,
+      messages: [],
+      tts: true,
+      onTextDelta: () => undefined,
+    })).catch((err: unknown) => err);
+    await pause(0);
+    return { ...opened, sessionId, activeTurn };
+  }
+
   // spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"
   it("delivers sttInterim bargeIn during an active Android unified turn without showing interim preview while speaking", async () => {
-    const { world, runtime, bridge, events, dispose } = await openAndroidUnifiedBridge();
-    const previews: string[] = [];
-    const preview: VoicePreview = {
-      retired: new AbortController().signal,
-      show: (text: string) => { previews.push(text); },
-      clear: () => undefined,
-      retire: () => undefined,
-    };
+    const { previews, preview } = makePreviewCollector();
+    const { world, runtime, bridge, events, sessionId, activeTurn, dispose } = await openAndroidUnifiedTurn("android-barge-1", "Tell me about planets", preview);
     try {
-      await runtime.runPromise(bridge.openMic(1, true, preview));
-      const sessionId = world.voice.activeMicSession!;
-      const activeTurn = runtime.runPromise(bridge.streamUnifiedTurn!({
-        session: 1,
-        turn: 1,
-        turnId: "android-barge-1",
-        text: "Tell me about planets",
-        messages: [],
-        tts: true,
-        onTextDelta: () => undefined,
-      })).catch((err: unknown) => err);
-      await pause(0);
-
       world.voice.emitUnified?.({ sessionId, type: "llmDelta", turnId: "android-barge-1", delta: "Mars is the fourth planet from the sun." });
       world.voice.emitUnified?.({ sessionId, type: "audioStart", turnId: "android-barge-1" });
       await pause(0);
@@ -1654,21 +1644,8 @@ describe("Android unified voice bridge over ElizaCloudSpeech (spec/app/voice/ind
 
   // spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"
   it("sends discardAudio: true on manual Android hush without user speech, preserves next-turn armed context, and suppresses echoed short trailing sentences", async () => {
-    const { world, runtime, bridge, events, dispose } = await openAndroidUnifiedBridge();
+    const { world, runtime, bridge, events, sessionId, activeTurn, dispose } = await openAndroidUnifiedTurn("android-echo-1", "Did it save?");
     try {
-      await runtime.runPromise(bridge.openMic(1, true));
-      const sessionId = world.voice.activeMicSession!;
-      const activeTurn = runtime.runPromise(bridge.streamUnifiedTurn!({
-        session: 1,
-        turn: 1,
-        turnId: "android-echo-1",
-        text: "Did it save?",
-        messages: [],
-        tts: true,
-        onTextDelta: () => undefined,
-      })).catch((err: unknown) => err);
-      await pause(0);
-
       world.voice.emitUnified?.({ sessionId, type: "audioStart", turnId: "android-echo-1" });
       world.voice.emitUnified?.({ sessionId, type: "llmDelta", turnId: "android-echo-1", delta: "All done now." });
       await pause(0);
@@ -1693,25 +1670,7 @@ describe("Android unified voice bridge over ElizaCloudSpeech (spec/app/voice/ind
 
   // spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"
   it("keeps TurnGap alive after VoiceDetected barge-in so subsequent sttFinal still delivers speechEnd on both Browser and Android", async () => {
-    PageAudio.autoFinishPlayback = false;
-    const pcmChunk = new Uint8Array(VOICE_FRAME_BYTES);
-    new DataView(pcmChunk.buffer).setInt16(0, 5000, true);
-
-    const page = await pageBridge();
-    expect(await page.openMic(1)).toBe(true);
-    const unifiedWs = await waitForSocket("/api/v1/alpha/voice/stream");
-    await pause(0);
-
-    const browserTurn = page.streamUnifiedTurn({
-      session: 1,
-      turn: 1,
-      turnId: "browser-vad-post-1",
-      text: "Tell me a story",
-      messages: [],
-      tts: true,
-      onTextDelta: () => undefined,
-    }).catch((err: unknown) => err);
-    await pause(0);
+    const { page, unifiedWs, pcmChunk, activeTurn: browserTurn } = await openBrowserUnifiedTurn("browser-vad-post-1", "Tell me a story");
     unifiedWs.frame({ t: "llm_delta", turnId: "browser-vad-post-1", delta: "Once upon a time in a quiet valley." });
     unifiedWs.binary(binaryAudioFrame("browser-vad-post-1", pcmChunk));
     unifiedWs.frame({ t: "stt_interim", text: "Once upon a time" });
@@ -1725,20 +1684,8 @@ describe("Android unified voice bridge over ElizaCloudSpeech (spec/app/voice/ind
     expect(page.sent()).toEqual(["Check tomorrow's weather"]);
     await page.stop();
 
-    const { world, runtime, bridge, events, dispose } = await openAndroidUnifiedBridge();
+    const { world, events, sessionId, activeTurn: androidTurn, dispose } = await openAndroidUnifiedTurn("android-vad-post-1", "Tell me a story");
     try {
-      await runtime.runPromise(bridge.openMic(1, true));
-      const sessionId = world.voice.activeMicSession!;
-      const androidTurn = runtime.runPromise(bridge.streamUnifiedTurn!({
-        session: 1,
-        turn: 1,
-        turnId: "android-vad-post-1",
-        text: "Tell me a story",
-        messages: [],
-        tts: true,
-        onTextDelta: () => undefined,
-      })).catch((err: unknown) => err);
-      await pause(0);
       world.voice.emitUnified?.({ sessionId, type: "llmDelta", turnId: "android-vad-post-1", delta: "Once upon a time in a quiet valley." });
       world.voice.emitUnified?.({ sessionId, type: "audioStart", turnId: "android-vad-post-1" });
       world.voice.emitUnified?.({ sessionId, type: "sttInterim", text: "Once upon a time" });
@@ -1757,25 +1704,7 @@ describe("Android unified voice bridge over ElizaCloudSpeech (spec/app/voice/ind
 
   // spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"
   it("preserves discardAudio: false on hush after a synchronous short-word sttFinal barge-in on both Browser and Android", async () => {
-    PageAudio.autoFinishPlayback = false;
-    const pcmChunk = new Uint8Array(VOICE_FRAME_BYTES);
-    new DataView(pcmChunk.buffer).setInt16(0, 5000, true);
-
-    const page = await pageBridge();
-    expect(await page.openMic(1)).toBe(true);
-    const unifiedWs = await waitForSocket("/api/v1/alpha/voice/stream");
-    await pause(0);
-
-    const browserTurn = page.streamUnifiedTurn({
-      session: 1,
-      turn: 1,
-      turnId: "browser-short-barge-1",
-      text: "Read my digest",
-      messages: [],
-      tts: true,
-      onTextDelta: () => undefined,
-    }).catch((err: unknown) => err);
-    await pause(0);
+    const { page, unifiedWs, pcmChunk, activeTurn: browserTurn } = await openBrowserUnifiedTurn("browser-short-barge-1", "Read my digest");
     unifiedWs.frame({ t: "llm_delta", turnId: "browser-short-barge-1", delta: "Here is your morning summary." });
     unifiedWs.binary(binaryAudioFrame("browser-short-barge-1", pcmChunk));
     unifiedWs.frame({ t: "stt_final", text: "Wait", endOfTurn: true });
@@ -1788,20 +1717,8 @@ describe("Android unified voice bridge over ElizaCloudSpeech (spec/app/voice/ind
     expect(unifiedWs.sentFrames).toContainEqual({ t: "cancel", turnId: "browser-short-barge-1", discardAudio: false });
     await page.stop();
 
-    const { world, runtime, bridge, events, dispose } = await openAndroidUnifiedBridge();
+    const { world, runtime, bridge, events, sessionId, activeTurn: androidTurn, dispose } = await openAndroidUnifiedTurn("android-short-barge-1", "Read my digest");
     try {
-      await runtime.runPromise(bridge.openMic(1, true));
-      const sessionId = world.voice.activeMicSession!;
-      const androidTurn = runtime.runPromise(bridge.streamUnifiedTurn!({
-        session: 1,
-        turn: 1,
-        turnId: "android-short-barge-1",
-        text: "Read my digest",
-        messages: [],
-        tts: true,
-        onTextDelta: () => undefined,
-      })).catch((err: unknown) => err);
-      await pause(0);
       world.voice.emitUnified?.({ sessionId, type: "llmDelta", turnId: "android-short-barge-1", delta: "Here is your morning summary." });
       world.voice.emitUnified?.({ sessionId, type: "audioStart", turnId: "android-short-barge-1" });
       world.voice.emitUnified?.({ sessionId, type: "sttFinal", text: "Stop", endOfTurn: true });

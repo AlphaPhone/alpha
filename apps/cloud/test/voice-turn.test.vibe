@@ -416,6 +416,86 @@ module node {
     return { client, collected }
   }
 
+  async function openMemorySttWsSession(
+    cerebrasBaseUrl: string,
+    cartesia: RunningCartesiaVoiceProvider,
+    options: {
+      readonly userId: string
+      readonly organizationId: string
+      readonly token: string
+      readonly remainingMicros?: number
+      readonly recordTtsFrames?: boolean
+      readonly reportUsage?: (usage: VoiceTurnUsage) => Promise<{ readonly depleted?: boolean } | void>
+    },
+  ) {
+    const { profileText, env, allowedOrigin, transport } = buildProfileAndEnv(cerebrasBaseUrl, cartesia)
+    const { pairs, createSocketPair } = makePairCollector()
+    const sttPair = createMemorySocketPair()
+    const sttBinary: Uint8Array[] = []
+    const ttsFrames: Array<Record<string, unknown>> = []
+    const sttWaiters: Array<{ readonly target: number; readonly resolve: () => void }> = []
+    let sttOpenCount = 0
+    let sttReadyResolve: (() => void) | undefined
+    const sttReady = new Promise<void>((resolve) => {
+      sttReadyResolve = resolve
+    })
+    const waitForSttBinary = (target: number): Promise<void> =>
+      sttBinary.length >= target
+        ? Promise.resolve()
+        : new Promise<void>((resolve) => {
+          sttWaiters.push({ target, resolve })
+        })
+    sttPair.server.binaryType = "arraybuffer"
+    sttPair.server.addEventListener("message", (ev) => {
+      if (ev.data instanceof ArrayBuffer) {
+        sttBinary.push(new Uint8Array(ev.data))
+        for (let index = sttWaiters.length - 1; index >= 0; index -= 1) {
+          if (sttBinary.length >= sttWaiters[index].target) {
+            sttWaiters.splice(index, 1)[0].resolve()
+          }
+        }
+      }
+    })
+    const worker = alphaCloudWorker(profileText, {
+      ...transport,
+      connectWebSocket: async (url, headers, signal) => {
+        if (url.includes("/stt/turns/websocket")) {
+          sttOpenCount += 1
+          sttReadyResolve?.()
+          return sttPair.client
+        }
+        const socket = await transport.connectWebSocket(url, headers, signal)
+        if (options.recordTtsFrames) {
+          const origSend = socket.send.bind(socket)
+          socket.send = (data: string | Uint8Array) => {
+            if (typeof data === "string") ttsFrames.push(JSON.parse(data) as Record<string, unknown>)
+            origSend(data)
+          }
+        }
+        return socket
+      },
+      verifyToken: async () => ({
+        userId: options.userId,
+        organizationId: options.organizationId,
+        funded: true,
+        remainingMicros: options.remainingMicros ?? 50_000,
+      }),
+      ...(options.reportUsage ? { reportUsage: options.reportUsage } : {}),
+      createSocketPair,
+    })
+    const { client, collected } = await openWsTestClient(worker, env, allowedOrigin, pairs, options.token)
+    return {
+      client,
+      collected,
+      sttPair,
+      sttBinary,
+      ttsFrames,
+      sttReady,
+      waitForSttBinary,
+      getSttOpenCount: () => sttOpenCount,
+    }
+  }
+
   /** Verify route table invariants, sentence-aligned clause splitting, newline normalization, and streaming `<think>` tag stripping. */
   export function testRoutesAndClauseSplitter(): void {
     assert.deepStrictEqual(tableProblems(), [])
@@ -1245,26 +1325,11 @@ module node {
     const cartesia = await startCartesiaVoiceProvider()
     const cerebras = await startCerebrasFixture(["Speculative opening answer ready. ", "Delivered instantly on turn end."])
     try {
-      const { profileText, env, allowedOrigin, transport } = buildProfileAndEnv(cerebras.baseUrl, cartesia)
-      const { pairs, createSocketPair } = makePairCollector()
-      const sttPair = createMemorySocketPair()
-      let sttReadyResolve: (() => void) | undefined
-      const sttReady = new Promise<void>((resolve) => {
-        sttReadyResolve = resolve
+      const { client, collected, sttPair, sttReady } = await openMemorySttWsSession(cerebras.baseUrl, cartesia, {
+        userId: "usr-spec",
+        organizationId: "org-spec",
+        token: "spec-token",
       })
-      const worker = alphaCloudWorker(profileText, {
-        ...transport,
-        connectWebSocket: async (url, headers, signal) => {
-          if (url.includes("/stt/turns/websocket")) {
-            sttReadyResolve?.()
-            return sttPair.client
-          }
-          return transport.connectWebSocket(url, headers, signal)
-        },
-        verifyToken: async () => ({ userId: "usr-spec", organizationId: "org-spec", funded: true, remainingMicros: 50_000 }),
-        createSocketPair,
-      })
-      const { client, collected } = await openWsTestClient(worker, env, allowedOrigin, pairs, "spec-token")
 
       const pauseResume = cerebras.pauseAfterFirstChunk()
       client.send(JSON.stringify({
@@ -1797,47 +1862,11 @@ module node {
       "Enjoy your afternoon outside.",
     ])
     try {
-      const { profileText, env, allowedOrigin, transport } = buildProfileAndEnv(cerebras.baseUrl, cartesia)
-      const { pairs, createSocketPair } = makePairCollector()
-      const sttPair = createMemorySocketPair()
-      const sttBinary: Uint8Array[] = []
-      const ttsFrames: Array<Record<string, unknown>> = []
-      let sttOpenCount = 0
-      let sttReadyResolve: (() => void) | undefined
-      const sttReady = new Promise<void>((resolve) => {
-        sttReadyResolve = resolve
-      })
-      let sttAudioResolve: (() => void) | undefined
-      const sttAudioSeen = new Promise<void>((resolve) => {
-        sttAudioResolve = resolve
-      })
-      sttPair.server.binaryType = "arraybuffer"
-      sttPair.server.addEventListener("message", (ev) => {
-        if (ev.data instanceof ArrayBuffer) {
-          sttBinary.push(new Uint8Array(ev.data))
-          sttAudioResolve?.()
-        }
-      })
-      const worker = alphaCloudWorker(profileText, {
-        ...transport,
-        connectWebSocket: async (url, headers, signal) => {
-          if (url.includes("/stt/turns/websocket")) {
-            sttOpenCount += 1
-            sttReadyResolve?.()
-            return sttPair.client
-          }
-          const socket = await transport.connectWebSocket(url, headers, signal)
-          const origSend = socket.send.bind(socket)
-          socket.send = (data: string | Uint8Array) => {
-            if (typeof data === "string") ttsFrames.push(JSON.parse(data) as Record<string, unknown>)
-            origSend(data)
-          }
-          return socket
-        },
-        verifyToken: async () => ({ userId: "usr-duplex", organizationId: "org-duplex", funded: true, remainingMicros: 50_000 }),
-        createSocketPair,
-      })
-      const { client, collected } = await openWsTestClient(worker, env, allowedOrigin, pairs, "duplex-token")
+      const { client, collected, sttPair, sttBinary, ttsFrames, sttReady, waitForSttBinary, getSttOpenCount } = await openMemorySttWsSession(
+        cerebras.baseUrl,
+        cartesia,
+        { userId: "usr-duplex", organizationId: "org-duplex", token: "duplex-token", recordTtsFrames: true },
+      )
 
       client.send(JSON.stringify({ t: "context", turnId: "duplex-1", messages: [{ role: "system", content: "Brief." }] }))
       await sttReady
@@ -1850,7 +1879,7 @@ module node {
 
       const beforeCount = sttBinary.length
       client.send(makePcm16(640))
-      await sttAudioSeen
+      await waitForSttBinary(beforeCount + 1)
       assert.strictEqual(sttBinary.length, beforeCount + 1)
 
       client.send(JSON.stringify({ t: "context", turnId: "duplex-prearmed", messages: [{ role: "system", content: "Brief." }] }))
@@ -1881,7 +1910,7 @@ module node {
       await cancelPause.requestAborted
       await collected.waitFor(() => collected.jsonFrames.some((f) => f.t === "cancelled" && f.turnId === "duplex-2"))
       cancelPause.release()
-      assert.strictEqual(sttOpenCount, 1)
+      assert.strictEqual(getSttOpenCount(), 1)
       assert.strictEqual(sttPair.client.readyState, 1)
 
       sttPair.server.send(JSON.stringify({ type: "turn.end", transcript: "Wait what time is it?" }))
@@ -1918,47 +1947,11 @@ module node {
     const cartesia = await startCartesiaVoiceProvider()
     const cerebras = await startCerebrasFixture(["First reply completed cleanly."])
     try {
-      const { profileText, env, allowedOrigin, transport } = buildProfileAndEnv(cerebras.baseUrl, cartesia)
-      const { pairs, createSocketPair } = makePairCollector()
-      const sttPair = createMemorySocketPair()
-      const sttBinary: Uint8Array[] = []
-      const sttWaiters: Array<{ readonly target: number; readonly resolve: () => void }> = []
-      const waitForSttBinary = (target: number): Promise<void> =>
-        sttBinary.length >= target
-          ? Promise.resolve()
-          : new Promise<void>((resolve) => {
-            sttWaiters.push({ target, resolve })
-          })
-      let sttOpenCount = 0
-      let sttReadyResolve: (() => void) | undefined
-      const sttReady = new Promise<void>((resolve) => {
-        sttReadyResolve = resolve
-      })
-      sttPair.server.binaryType = "arraybuffer"
-      sttPair.server.addEventListener("message", (ev) => {
-        if (ev.data instanceof ArrayBuffer) {
-          sttBinary.push(new Uint8Array(ev.data))
-          for (let index = sttWaiters.length - 1; index >= 0; index -= 1) {
-            if (sttBinary.length >= sttWaiters[index].target) {
-              sttWaiters.splice(index, 1)[0].resolve()
-            }
-          }
-        }
-      })
-      const worker = alphaCloudWorker(profileText, {
-        ...transport,
-        connectWebSocket: async (url, headers, signal) => {
-          if (url.includes("/stt/turns/websocket")) {
-            sttOpenCount += 1
-            sttReadyResolve?.()
-            return sttPair.client
-          }
-          return transport.connectWebSocket(url, headers, signal)
-        },
-        verifyToken: async () => ({ userId: "usr-race", organizationId: "org-race", funded: true, remainingMicros: 50_000 }),
-        createSocketPair,
-      })
-      const { client, collected } = await openWsTestClient(worker, env, allowedOrigin, pairs, "race-token")
+      const { client, collected, sttPair, sttReady, waitForSttBinary, getSttOpenCount } = await openMemorySttWsSession(
+        cerebras.baseUrl,
+        cartesia,
+        { userId: "usr-race", organizationId: "org-race", token: "race-token" },
+      )
 
       client.send(JSON.stringify({ t: "context", turnId: "race-1", messages: [{ role: "system", content: "Brief." }] }))
       await sttReady
@@ -1980,13 +1973,13 @@ module node {
       await collected.waitFor(() => collected.jsonFrames.some((f) => f.t === "cancelled" && f.turnId === "race-1"))
       assert.strictEqual(cerebras.requests.length, 1)
       assert.strictEqual(collected.jsonFrames.filter((f) => f.t === "stt_final" && f.text === "Wait").length, 1)
-      assert.strictEqual(sttOpenCount, 1)
+      assert.strictEqual(getSttOpenCount(), 1)
 
       client.send(JSON.stringify({ t: "commit", turnId: "race-2", text: "Wait", messages: [{ role: "system", content: "Brief." }] }))
       await collected.waitFor(() => collected.jsonFrames.some((f) => f.t === "turn_done" && f.turnId === "race-2"))
       assert.strictEqual(cerebras.requests.length, 2)
       assert.strictEqual(collected.jsonFrames.filter((f) => f.t === "stt_final" && f.text === "Wait").length, 1)
-      assert.strictEqual(sttOpenCount, 1)
+      assert.strictEqual(getSttOpenCount(), 1)
 
       client.send(JSON.stringify({ t: "context", turnId: "race-3", messages: [{ role: "system", content: "Brief." }] }))
       client.send(makePcm16(640))
@@ -1994,7 +1987,7 @@ module node {
 
       client.send(JSON.stringify({ t: "cancel", turnId: "race-2", discardAudio: true }))
       await collected.waitFor(() => collected.jsonFrames.some((f) => f.t === "cancelled" && f.turnId === "race-2"))
-      assert.strictEqual(sttOpenCount, 1)
+      assert.strictEqual(getSttOpenCount(), 1)
       assert.strictEqual(sttPair.client.readyState, 1)
 
       cerebras.setChunks(["Turn three first half. ", "Turn three second half."])
@@ -2030,7 +2023,7 @@ module node {
       await collected.waitFor(() => collected.jsonFrames.some((f) => f.t === "stt_final" && f.turnId === "race-5" && f.autoCommitted === true && f.text === "Wait what time is it?"))
       await collected.waitFor(() => collected.jsonFrames.some((f) => f.t === "turn_done" && f.turnId === "race-5"))
       assert.strictEqual(cerebras.requests.length, 5)
-      assert.strictEqual(sttOpenCount, 1)
+      assert.strictEqual(getSttOpenCount(), 1)
 
       client.close(1000, "done")
     } finally {
@@ -2044,54 +2037,25 @@ module node {
     const cartesia = await startCartesiaVoiceProvider()
     const cerebras = await startCerebrasFixture(["Long spoken reply part one. ", "Long spoken reply part two."])
     try {
-      const { profileText, env, allowedOrigin, transport } = buildProfileAndEnv(cerebras.baseUrl, cartesia)
-      const { pairs, createSocketPair } = makePairCollector()
-      const sttPair = createMemorySocketPair()
       const recordedUsages: VoiceTurnUsage[] = []
       let usageWaitResolve: (() => void) | undefined
       const turn2UsageRecorded = new Promise<void>((resolve) => {
         usageWaitResolve = resolve
       })
-      let sttBinaryCount = 0
-      const sttWaiters: Array<{ readonly target: number; readonly resolve: () => void }> = []
-      const waitForSttCount = (target: number): Promise<void> =>
-        sttBinaryCount >= target
-          ? Promise.resolve()
-          : new Promise<void>((resolve) => {
-            sttWaiters.push({ target, resolve })
-          })
-      let sttReadyResolve: (() => void) | undefined
-      const sttReady = new Promise<void>((resolve) => {
-        sttReadyResolve = resolve
-      })
-      sttPair.server.binaryType = "arraybuffer"
-      sttPair.server.addEventListener("message", (ev) => {
-        if (ev.data instanceof ArrayBuffer) {
-          sttBinaryCount += 1
-          for (let index = sttWaiters.length - 1; index >= 0; index -= 1) {
-            if (sttBinaryCount >= sttWaiters[index].target) {
-              sttWaiters.splice(index, 1)[0].resolve()
-            }
-          }
-        }
-      })
-      const worker = alphaCloudWorker(profileText, {
-        ...transport,
-        connectWebSocket: async (url, headers, signal) => {
-          if (url.includes("/stt/turns/websocket")) {
-            sttReadyResolve?.()
-            return sttPair.client
-          }
-          return transport.connectWebSocket(url, headers, signal)
+      const { client, collected, sttPair, sttReady, waitForSttBinary } = await openMemorySttWsSession(
+        cerebras.baseUrl,
+        cartesia,
+        {
+          userId: "usr-cap",
+          organizationId: "org-cap",
+          token: "cap-token",
+          remainingMicros: 50_000_000,
+          reportUsage: async (usage) => {
+            recordedUsages.push(usage)
+            if (usage.turnId === "cap-2") usageWaitResolve?.()
+          },
         },
-        verifyToken: async () => ({ userId: "usr-cap", organizationId: "org-cap", funded: true, remainingMicros: 50_000_000 }),
-        reportUsage: async (usage) => {
-          recordedUsages.push(usage)
-          if (usage.turnId === "cap-2") usageWaitResolve?.()
-        },
-        createSocketPair,
-      })
-      const { client, collected } = await openWsTestClient(worker, env, allowedOrigin, pairs, "cap-token")
+      )
       const closed = new Promise<void>((resolve) => {
         client.addEventListener("close", () => {
           resolve()
@@ -2108,13 +2072,13 @@ module node {
       await pause.firstChunkSent
 
       for (let i = 0; i < 24; i += 1) client.send(chunk)
-      await waitForSttCount(24)
+      await waitForSttBinary(24)
 
       pause.release()
       await collected.waitFor(() => collected.jsonFrames.some((f) => f.t === "turn_done" && f.turnId === "cap-1"))
 
       for (let i = 0; i < 16; i += 1) client.send(chunk)
-      await waitForSttCount(40)
+      await waitForSttBinary(40)
       assert.isFalse(collected.jsonFrames.some((f) => f.t === "error" && f.code === "audio_too_large"))
       assert.strictEqual(client.readyState, 1)
 
@@ -2123,7 +2087,7 @@ module node {
       await Promise.resolve()
 
       for (let i = 0; i < 16; i += 1) client.send(chunk)
-      await waitForSttCount(56)
+      await waitForSttBinary(56)
       sttPair.server.send(JSON.stringify({ type: "turn.end", transcript: "Next question after long reply." }))
       await collected.waitFor(() => collected.jsonFrames.some((f) => f.t === "turn_done" && f.turnId === "cap-2"))
       await turn2UsageRecorded
