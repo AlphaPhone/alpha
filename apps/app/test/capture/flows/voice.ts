@@ -69,7 +69,7 @@ async function expectSpeechRoute(capture: Capture, expected: "local" | "cloud") 
     if (!voice.activeMicSession || !voice.engineHeld) throw new Error("Talk is not listening");
     const local = voice.startLiveCaptureCalls > voice.stopLiveCaptureCalls;
     if (local !== (route === "local")) throw new Error("Talk opened the wrong speech route");
-    if (!local && voice.cloudStarts.at(-1)?.credentialId !== voice.credentialId && voice.unifiedStarts.at(-1)?.credentialId !== voice.credentialId) {
+    if (!local && voice.cloudStarts.at(-1)?.credentialId !== voice.credentialId && voice.voiceStarts.at(-1)?.credentialId !== voice.credentialId) {
       throw new Error("Talk did not use the current Cloud account");
     }
   }, expected);

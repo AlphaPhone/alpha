@@ -17,7 +17,7 @@ export type MapsSearchBarProps = Omit<ComponentProps<"input">, "children" | "dan
   onClear?: () => void;
   /** The mounted Clear search button in the standalone Search view. */
   thinClear?: { readonly layer: "maps-search"; readonly ref: Ref<HTMLButtonElement> };
-  /** The way out of Maps before the search glyph while browsing, as v121 put Back inside the pill. */
+  /** The way out of Maps placed before the search glyph inside the pill while browsing. */
   back?: ReactNode;
 };
 
@@ -41,7 +41,7 @@ export function MapsSearchBar({ leading, back, lead, thinLead, onLead, onSubmit,
       className={cn("flex h-13 items-center gap-0.5 rounded-full bg-background px-2 text-foreground shadow-float ring-1 ring-border has-[>input:focus-visible]:outline-solid has-[>input:focus-visible]:outline-focus has-[>input:focus-visible]:outline-offset-focus has-[>input:focus-visible]:outline-ring in-data-[alpha-launcher]:h-13.5 in-data-[alpha-launcher]:gap-0 in-data-[alpha-launcher]:px-1.25 dark:shadow-float-dark", className)}
     >
       {leading ? <div className="contents in-data-[alpha-launcher]:hidden [&>button]:size-13">{leading}</div> : back}
-      <button type="button" aria-label={lead === "search" ? "Search" : "Back"} data-alpha-thin-control={thinLead?.layer}
+      <button type="button" aria-label={lead === "search" ? "Search" : "Back"} data-alpha-suite-control={thinLead?.layer}
         ref={thinLead?.ref}
         onClick={pressLead} className={cn(focusRing, "flex size-13 shrink-0 items-center justify-center rounded-full active:bg-accent in-data-[alpha-launcher]:size-11 [&_svg]:size-5.5")}>
         {lead === "search" ? <Search aria-hidden /> : <ChevronLeft aria-hidden />}
@@ -54,7 +54,7 @@ export function MapsSearchBar({ leading, back, lead, thinLead, onLead, onSubmit,
         {...props}
       />
       {onClear ? (
-        <button type="button" aria-label="Clear search" ref={thinClear?.ref} data-alpha-thin-control={thinClear?.layer}
+        <button type="button" aria-label="Clear search" ref={thinClear?.ref} data-alpha-suite-control={thinClear?.layer}
           data-consequence={thinClear === undefined ? undefined : "none"} onClick={onClear}
           className={cn(focusRing, "flex size-11 shrink-0 items-center justify-center rounded-full active:bg-accent")}>
           <X aria-hidden className="size-4.5" />

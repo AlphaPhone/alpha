@@ -79,7 +79,7 @@ module presentation {
   export function parentPath(path: string): string {
     return path.slice(0, Math.max(0, path.lastIndexOf("/")));
   }
-  /** A folder's count of items, as v119's rows read it (files-browser-adapter.ts:191 at 45f6bed30). @throws {never} */
+  /** A folder's count of items. @throws {never} */
   export function itemCount(children: number): string {
     return children === 1 ? "1 item" : `${children} items`
   }

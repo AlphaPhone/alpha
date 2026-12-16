@@ -18,7 +18,7 @@ public final class NativeSelection {
     ) {
         if (id == null || !ID.matcher(id).matches()) return false;
         if ("calendar".equals(view)) {
-            return "event_detail".equals(screen) && ("calendar-event".equals(kind) || "canonical-calendar-event".equals(kind))
+            return "event_detail".equals(screen) && "calendar-event".equals(kind)
                 && (revision == null || TOKEN.matcher(revision).matches() || revision.length() <= 256 && ETAG.matcher(revision).matches())
                 && (accountId == null || TOKEN.matcher(accountId).matches())
                 && (sourceRevision == null || TOKEN.matcher(sourceRevision).matches())
@@ -26,7 +26,7 @@ public final class NativeSelection {
         }
         if (accountId != null || sourceRevision != null || occurrenceId != null) return false;
         if ("notes".equals(view)) {
-            return "editor".equals(screen) && "canonical-note".equals(kind) && (revision == null || TOKEN.matcher(revision).matches());
+            return "editor".equals(screen) && "saved-note".equals(kind) && (revision == null || TOKEN.matcher(revision).matches());
         }
         if (!"maps".equals(view) || !MAP_HANDLE.matcher(id).matches() || revision == null
             || !MAP_REVISION.matcher(revision).matches() || Long.parseLong(revision) > 9_007_199_254_740_991L) return false;

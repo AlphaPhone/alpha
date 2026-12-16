@@ -65,11 +65,11 @@ export function SettingsPage({ title, top = false, leading, onBack, backLabel = 
   return (
     <Screen
       data-settings-page={title}
-      data-alpha-thin-layer={thinLayer}
+      data-alpha-suite-layer={thinLayer}
       data-settings-settled={settled ? "" : undefined}
       title={title}
       detail={!top}
-      leading={leading ?? (onBack ? <Button ref={bindBack} variant="ghost" size="icon" aria-label={backLabel} data-alpha-thin-control={backLayer} className="rounded-tile in-data-[alpha-launcher]:size-11! in-data-[alpha-launcher]:min-w-11! in-data-[alpha-launcher]:rounded-full" onClick={onBack}><ChevronLeft aria-hidden /></Button> : undefined)}
+      leading={leading ?? (onBack ? <Button ref={bindBack} variant="ghost" size="icon" aria-label={backLabel} data-alpha-suite-control={backLayer} className="rounded-tile in-data-[alpha-launcher]:size-11! in-data-[alpha-launcher]:min-w-11! in-data-[alpha-launcher]:rounded-full" onClick={onBack}><ChevronLeft aria-hidden /></Button> : undefined)}
       actions={actions}
       className={pages[depth]}
     >

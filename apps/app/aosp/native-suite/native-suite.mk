@@ -1,4 +1,4 @@
-# Alpha NEXT pure native Kotlin + Jetpack Compose Material 3 APK suite.
+# Alpha pure native Kotlin + Jetpack Compose Material 3 APK suite.
 alpha_native_suite_dir := $(patsubst %/,%,$(dir $(lastword $(MAKEFILE_LIST))))
 include vendor/alphaphone/brand/image-features/require-system-updater.mk
 

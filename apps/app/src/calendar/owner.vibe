@@ -26,7 +26,7 @@ function hiddenKey(owner: number): string {
 const decodeIds = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Array(Schema.String)))
 const decodeHidden = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Array(Schema.Number)))
 
-/** The agent's calendar list, which says whether its calendar is connected and the summary each calendar goes by (eliza's `LifeOpsCalendarSummary`). */
+/** The agent's calendar list, which says whether its calendar is connected and the summary each calendar goes by (eliza's `CalendarSummary`). */
 export schema Calendars {
   readonly calendars: ReadonlyArray<{
     readonly calendarId: string
@@ -76,7 +76,7 @@ effect function account(): (string | undefined)!!Cloud {
 
 /** The agent's connection and calendar names, kept only while the account that requested them is still signed in. A transient failure preserves the last connection. */
 effect function probeConnected(owner: string): (Calendars | undefined)!!(Agent | Cloud) {
-  const listed = ask(Agent, HttpClientRequest.get("/api/lifeops/calendar/calendars"), Calendars) catch (failure) =>
+  const listed = ask(Agent, HttpClientRequest.get("/api/calendar/calendars"), Calendars) catch (failure) =>
     failure instanceof Refused && !Link.cloudRetryable(failure.status) ? { calendars: [] } : undefined
   return listed !== undefined && (try account()) === owner ? listed : undefined
 }

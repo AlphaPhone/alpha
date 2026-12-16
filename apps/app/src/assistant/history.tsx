@@ -21,7 +21,7 @@ import { replyBlocks, wordsOf } from "./words.ts";
 import { ReplyFailure, UntoldSteps } from "./ReplyFailure.tsx";
 import type { Attached, Board, Line, Seen, StoredNotice } from "./talk.vibe";
 
-/** A stored system notice as v119 showed it, in one line of Alpha's words: a runtime error asks to send again only when it answered the owner's message. */
+/** A stored system notice in one line of Alpha's words: a runtime error asks to send again only when it answered the owner's message. */
 function noticeText(kind: StoredNotice, answeredOwner: boolean): string {
   const noProvider = "No AI provider · Open Settings";
   const degraded = "Agent degraded";

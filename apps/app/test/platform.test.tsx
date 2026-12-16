@@ -10,7 +10,7 @@ import { Machine as Resident } from "../gen/app__account.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { at, mounts } from "../src/areas.ts";
 import { accountRuntime } from "../src/account/index.tsx";
-import { adopt, earlierSlot, keptAt, vaulted } from "../src/platform/adoption.vibe";
+import { adopt, importedSlot, keptAt, vaulted } from "../src/platform/adoption.vibe";
 import { Agent, type Reached, viewDiagnostic } from "../src/platform/agent.vibe";
 import { plugin as capacitorPlugin } from "../src/platform/capacitor.ts";
 import { CameraPort, browserCamera, ownedCaptureId } from "../src/platform/camera.vibe";
@@ -318,69 +318,69 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     await vi.waitFor(() => expect(world.platform.listening.size).toBe(0));
   });
 
-  // spec/app/platform/adoption.md, "Story: Keep what the earlier Alpha kept"
-  it("Keep what the earlier Alpha kept: a value moves once, and leaves its earlier place only once the new one holds a value (spec/app/platform/adoption.md, \"Story: Keep what the earlier Alpha kept\")", async () => {
+  // spec/app/platform/adoption.md, "Story: Import stored device state"
+  it('Import stored device state: a value moves once, and leaves its source place only once the target place holds a value (spec/app/platform/adoption.md, "Story: Import stored device state")', async () => {
     const world = { ...scene(), phone };
     world.slots.add("alpha.test.open");
     const { alpha } = await open(world, only("home"));
-    const [earlier, current] = ["alpha.maps.saved-places.v1", "alpha/app/maps@1"];
+    const [source, current] = ["alpha.maps.saved-places.v1", "alpha/app/maps@1"];
     const run = <A, E, R extends Platform>(work: Effect.Effect<A, E, R>) => alpha.runtime.runPromise(work);
-    const places = (copy: (value: string) => Option.Option<string>) => run(Effect.flatMap(Effect.all([keptAt(earlier), keptAt(current)]), ([from, to]) => adopt(from, to, copy)));
+    const places = (copy: (value: string) => Option.Option<string>) => run(Effect.flatMap(Effect.all([keptAt(source), keptAt(current)]), ([from, to]) => adopt(from, to, copy)));
     const read = (value: string) => Option.some(`[${value}]`);
-    localStorage.setItem(earlier, "Home");
-    // spec/app/platform/adoption.md, "A value is moved by copying it only where the new place is still empty, and its earlier place is cleared only once the new place holds a value"
-    expect([await places(read), localStorage.getItem(earlier), await places(read)]).toEqual(["Adopted", null, "NothingToAdopt"]);
+    localStorage.setItem(source, "Home");
+    // spec/app/platform/adoption.md, "A value is moved by copying it only where the target place is still empty, and its source place is cleared only once the target place holds a value"
+    expect([await places(read), localStorage.getItem(source), await places(read)]).toEqual(["Adopted", null, "NothingToAdopt"]);
     expect(await run(Effect.flatMap(keptAt(current), (place) => place.read()))).toEqual(Option.some("[Home]"));
-    localStorage.setItem(earlier, "Work");
-    expect([await places(read), localStorage.getItem(earlier), await run(Effect.flatMap(keptAt(current), (place) => place.read()))]).toEqual(["AlreadyKept", null, Option.some("[Home]")]);
+    localStorage.setItem(source, "Work");
+    expect([await places(read), localStorage.getItem(source), await run(Effect.flatMap(keptAt(current), (place) => place.read()))]).toEqual(["AlreadyKept", null, Option.some("[Home]")]);
     await run(Effect.flatMap(keptAt(current), (place) => place.clear()));
-    localStorage.setItem(earlier, "Work");
-    expect([await places(() => Option.none()), localStorage.getItem(earlier)]).toEqual(["NotAdopted", "Work"]);
+    localStorage.setItem(source, "Work");
+    expect([await places(() => Option.none()), localStorage.getItem(source)]).toEqual(["NotAdopted", "Work"]);
     const [open_, shut] = ["alpha.test.open", "alpha.test.shut"] as unknown as [Slot, Slot];
-    const secret = (slot: Slot) => run(Effect.flatMap(Effect.all([keptAt(earlier), vaulted(slot)]), ([from, to]) => adopt(from, to, (value) => Option.some(Redacted.make(value)))));
-    expect([await secret(shut), localStorage.getItem(earlier)]).toEqual(["NotAdopted", "Work"]);
+    const secret = (slot: Slot) => run(Effect.flatMap(Effect.all([keptAt(source), vaulted(slot)]), ([from, to]) => adopt(from, to, (value) => Option.some(Redacted.make(value)))));
+    expect([await secret(shut), localStorage.getItem(source)]).toEqual(["NotAdopted", "Work"]);
     if (!phone) return void expect(await secret(open_)).toBe("NotAdopted");
-    expect([await secret(open_), localStorage.getItem(earlier), world.secrets.get("alpha.test.open")]).toEqual(["Adopted", null, "\"Work\""]);
-    // spec/app/platform/adoption.md, "A value is moved by copying it only where the new place is still empty, and its earlier place is cleared only once the new place holds a value": the earlier Alpha's encrypted slot moves into the secure store, and leaves only once it is there.
+    expect([await secret(open_), localStorage.getItem(source), world.secrets.get("alpha.test.open")]).toEqual(["Adopted", null, "\"Work\""]);
+    // spec/app/platform/adoption.md, "A value is moved by copying it only where the target place is still empty, and its source place is cleared only once the target place holds a value"
     world.secrets.delete("alpha.test.open");
     const draft = `assistant-draft:v1:${"a".repeat(64)}`;
-    world.platform.earlier.set(draft, "Draft");
-    const slotted = (slot: Slot, from = draft) => run(Effect.flatMap(vaulted(slot), (to) => adopt(earlierSlot(from), to, (value: string) => Option.some(Redacted.make(value)))));
-    // spec/app/platform/adoption.md, "The page reads the earlier Alpha's encrypted store where it is and never writes it: it may only read one of the earlier page's own slots, or clear it while it still holds what was read": a slot the phone cannot open, and one the earlier page did not keep, stay where they are.
+    world.platform.storedSlots.set(draft, "Draft");
+    const slotted = (slot: Slot, from = draft) => run(Effect.flatMap(vaulted(slot), (to) => adopt(importedSlot(from), to, (value: string) => Option.some(Redacted.make(value)))));
+    // spec/app/platform/adoption.md, "The page reads the encrypted import store where it is and never writes it: it may only read one of the page's own slots, or clear it while it still holds what was read"
     world.platform.unreadable.add(draft);
-    expect([await slotted(open_), world.platform.earlier.get(draft), world.secrets.has("alpha.test.open")]).toEqual(["NothingToAdopt", "Draft", false]);
+    expect([await slotted(open_), world.platform.storedSlots.get(draft), world.secrets.has("alpha.test.open")]).toEqual(["NothingToAdopt", "Draft", false]);
     world.platform.unreadable.delete(draft);
-    world.platform.earlier.set("cloud:production", "{\"token\":\"t\"}");
-    expect([await slotted(open_, "cloud:production"), world.platform.earlier.get("cloud:production"), world.secrets.has("alpha.test.open")]).toEqual(["NothingToAdopt", "{\"token\":\"t\"}", false]);
-    expect([await slotted(shut), world.platform.earlier.get(draft)]).toEqual(["NotAdopted", "Draft"]);
-    expect([await slotted(open_), world.platform.earlier.has(draft), world.secrets.get("alpha.test.open")]).toEqual(["Adopted", false, "\"Draft\""]);
+    world.platform.storedSlots.set("cloud:production", "{\"token\":\"t\"}");
+    expect([await slotted(open_, "cloud:production"), world.platform.storedSlots.get("cloud:production"), world.secrets.has("alpha.test.open")]).toEqual(["NothingToAdopt", "{\"token\":\"t\"}", false]);
+    expect([await slotted(shut), world.platform.storedSlots.get(draft)]).toEqual(["NotAdopted", "Draft"]);
+    expect([await slotted(open_), world.platform.storedSlots.has(draft), world.secrets.get("alpha.test.open")]).toEqual(["Adopted", false, "\"Draft\""]);
   });
 });
 
 it('Keeps a trail from before the Apps drawer while reopening (spec/app/shell/index.md, "When Alpha opens again the trail is kept, and Ask Alpha is closed")', async () => {
-  const earlier = { trail: ["Notes"], assistant: "Sheet", image: false, contacts: false };
-  localStorage.setItem("alpha/app/shell/index@1", JSON.stringify(earlier));
+  const baseState = { trail: ["Notes"], assistant: "Sheet", image: false, contacts: false };
+  localStorage.setItem("alpha/app/shell/index@1", JSON.stringify(baseState));
   const { alpha } = await open(scene(), only("home"));
   await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Notes" && state.assistant === "Bar");
   expect(JSON.parse(localStorage.getItem("alpha/app/shell/index@6") ?? "null")).toMatchObject({ trail: ["Notes"], drawer: false, assistant: "Bar" });
   await closeAll();
-  localStorage.setItem("alpha/app/shell/index@2", JSON.stringify({ ...earlier, trail: ["Files"], drawer: false }));
+  localStorage.setItem("alpha/app/shell/index@2", JSON.stringify({ ...baseState, trail: ["Files"], drawer: false }));
   const reopened = await open(scene(), only("home"));
   await until(reopened.alpha, reopened.alpha.runtime, Shell, (state) => state.trail.at(-1) === "Files" && state.assistant === "Bar");
   await closeAll();
-  localStorage.setItem("alpha/app/shell/index@3", JSON.stringify({ ...earlier, trail: ["Calendar"], drawer: false, route: 20 }));
+  localStorage.setItem("alpha/app/shell/index@3", JSON.stringify({ ...baseState, trail: ["Calendar"], drawer: false, route: 20 }));
   const beforeTalkMark = await open(scene(), only("home"));
   await until(beforeTalkMark.alpha, beforeTalkMark.alpha.runtime, Shell, (state) => state.trail.at(-1) === "Calendar" && state.assistant === "Bar");
   expect(JSON.parse(localStorage.getItem("alpha/app/shell/index@6") ?? "null")).toMatchObject({ trail: ["Calendar"], route: 21, spokenRoute: 0 });
   await closeAll();
   localStorage.removeItem("alpha/app/shell/index@6");
-  localStorage.setItem("alpha/app/shell/index@4", JSON.stringify({ ...earlier, trail: ["Maps"], drawer: false, route: 30, spokenRoute: 30 }));
+  localStorage.setItem("alpha/app/shell/index@4", JSON.stringify({ ...baseState, trail: ["Maps"], drawer: false, route: 30, spokenRoute: 30 }));
   const beforeTextAsk = await open(scene(), only("home"));
   await until(beforeTextAsk.alpha, beforeTextAsk.alpha.runtime, Shell, (state) => state.trail.at(-1) === "Maps" && state.assistant === "Bar");
   expect(JSON.parse(localStorage.getItem("alpha/app/shell/index@6") ?? "null")).toMatchObject({ trail: ["Maps"], route: 31, spokenRoute: 30, textAsk: { tag: "NoTextAsk" }, textAskThrough: 0 });
   await closeAll();
   localStorage.removeItem("alpha/app/shell/index@6");
-  localStorage.setItem("alpha/app/shell/index@5", JSON.stringify({ ...earlier, trail: ["Photos"], drawer: false, route: 40, spokenRoute: 40, textAsk: { tag: "NoTextAsk" }, textAskThrough: 0 }));
+  localStorage.setItem("alpha/app/shell/index@5", JSON.stringify({ ...baseState, trail: ["Photos"], drawer: false, route: 40, spokenRoute: 40, textAsk: { tag: "NoTextAsk" }, textAskThrough: 0 }));
   const beforeWindows = await open(scene(), only("home"));
   await until(beforeWindows.alpha, beforeWindows.alpha.runtime, Shell, (state) => state.trail.at(-1) === "Photos" && state.assistant === "Bar");
   expect(JSON.parse(localStorage.getItem("alpha/app/shell/index@6") ?? "null")).toMatchObject({ trail: ["Photos"], route: 41, front: { tag: "HomeFront" } });
@@ -414,7 +414,7 @@ it("Keep my phone's state across restarts: a kept value Alpha can no longer read
 });
 
 /**
- * One durable record (`reacting(…, { keep })`) and every shape it was kept in on develop: `state` is what today's build
+ * One durable record (`reacting(…, { keep })`) and each recorded state shape: `state` is what the current build
  * writes under `key`, `spec` the spec that declares its machine, `shape` the fingerprint of today's decode, `sealed` the
  * shape and the fingerprint of the `state` last written, `kept` the paths of the owner's data a restart keeps, `beside`
  * what today's build keeps with it under keys of their own, and `earlier` each earlier shape, as a build of that time
@@ -567,8 +567,8 @@ async function keptOver(stored: ReadonlyMap<string, unknown>) {
   return { durable, held, states: settled };
 }
 
-// spec/app/platform/index.md, "A state kept in a shape an earlier build wrote is read in today's shape, with what the owner kept in it"
-it("Keep my phone's state across restarts: every shape a durable record was ever kept in is read again with the owner's data, and a value of a wrong kind is still set aside (spec/app/platform/index.md, \"A state kept in a shape an earlier build wrote is read in today's shape, with what the owner kept in it\")", async () => {
+// spec/app/platform/index.md, "A state kept in a partial shape is read in the current shape, with what the owner kept in it"
+it('Keep my phone\'s state across restarts: every shape a durable record was ever kept in is read again with the owner\'s data, and a value of a wrong kind is still set aside (spec/app/platform/index.md, "A state kept in a partial shape is read in the current shape, with what the owner kept in it")', async () => {
   const problems: string[] = [];
   const today = await keptOver(new Map(keptRecords.flatMap(({ key, state, beside = {} }) => [[key, state] as const, ...Object.entries(beside)])));
   for (const record of keptRecords) {

@@ -723,7 +723,7 @@ public final class AlphaBrokerTurnBridge {
                 || event.has("cutOffEffect");
         }
 
-        /** Runs post-turn device-action proposal polling and unified review coordination for a completed turn. */
+        /** Runs post-turn device-action proposal polling and review coordination for a completed turn. */
         public void onTurnComplete(AgentChannel channel, long status, byte[] unaryReplyBody, BooleanSupplier current) {
             if (owner == null || completed) return;
             completed = true;

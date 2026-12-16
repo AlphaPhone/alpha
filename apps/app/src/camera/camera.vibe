@@ -14,7 +14,7 @@ import { PhotosPort, latestBrowserCapture, saveBrowserCapture, type CameraCaptur
 import type { CapturedPhotoOffer } from "../assistant/attachments.vibe"
 import { SystemSettings } from "../platform/index.vibe"
 import { answer, applying, contained, due, reacting, receipted, receiptedStream, run, started, stream, together, untimed, type Due, type Job, type SentBy } from "../runtime/index.vibe"
-import { checkPreviousPendingCopy } from "./previous.ts"
+import { checkPendingCopy } from "./pending-copy.ts"
 import { From } from "../runtime/index.vibe"
 
 type Phone = SentBy<"Phone">
@@ -406,13 +406,13 @@ const approval = started(effect {
 function ownedCatalogCapture(row: MediaPage["items"][number], access: MediaPage["access"]): CameraCaptureDescriptor | undefined {
   if (row.path) return undefined
   const video = row.kind === "video"
-  const canonical = /^m:(?!external:|internal:)[A-Za-z0-9_-]{1,80}:([iv]):([1-9][0-9]{0,18})$/u.exec(row.id)
-  const legacy = /^(v:)?([1-9][0-9]{0,18})$/u.exec(row.id)
-  const ordinal = canonical?.[2] ?? legacy?.[2]
+  const prefixed = /^m:(?!external:|internal:)[A-Za-z0-9_-]{1,80}:([iv]):([1-9][0-9]{0,18})$/u.exec(row.id)
+  const numeric = /^(v:)?([1-9][0-9]{0,18})$/u.exec(row.id)
+  const ordinal = prefixed?.[2] ?? numeric?.[2]
   if (ordinal === undefined || (ordinal.length === 19 && ordinal > "9223372036854775807")) return undefined
-  const ownedWithKind = canonical === null
-    ? access === undefined && (legacy?.[1] !== undefined) === video
-    : row.owned === true && canonical[1] === (video ? "v" : "i")
+  const ownedWithKind = prefixed === null
+    ? access === undefined && (numeric?.[1] !== undefined) === video
+    : row.owned === true && prefixed[1] === (video ? "v" : "i")
   if (!ownedWithKind) return undefined
   return { kind: video ? "video" : "photo", path: "", libraryId: row.id }
 }
@@ -560,14 +560,14 @@ module bytes {
 }
 import { imageData, objectUrl } from bytes
 
-// spec/app/photos/index.md, "A saved copy the earlier Alpha left pending is checked once instead of forgotten"
-const previousCopy = started(effect {
+// spec/app/photos/index.md, "A pending saved copy is checked once instead of forgotten"
+const pendingCopy = started(effect {
   const { phone } = try PhotosPort
   if (Option.isNone(phone)) return
-  try ignore(tryPromise(() => checkPreviousPendingCopy(phone.value)))
-}, "checking the earlier Alpha's saved copy")
+  try ignore(tryPromise(() => checkPendingCopy(phone.value)))
+}, "checking pending saved copy")
 
-export const camera = together(reacting(Camera, { carry, timers }), assets, visit, hardware, volume, mode, approval, latest, videoThumbnail, previousCopy)
+export const camera = together(reacting(Camera, { carry, timers }), assets, visit, hardware, volume, mode, approval, latest, videoThumbnail, pendingCopy)
 
 effect function confirmedSetting<T>(
   writes: SubscriptionRef.SubscriptionRef<ControlReceipt<T> | undefined>, ticket: number, setting: T, previous?: ControlReceipt<T>,

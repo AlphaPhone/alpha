@@ -879,22 +879,24 @@ pure def stepStepsChangeOnlyByTheOwner(before: Builder, via: str, after: Builder
       or ((via == "closeBuilder" or via == "restart") and untouchedView(before) and emptyDraft(after) and after.workflow == 0))
 ```
 
-## Story: Keep the workflow draft I was writing before this version
+## Story: Keep an imported workflow draft
 
-> As the owner, I was partway through a workflow draft when Alpha updated, and I want to find it
-> when I next open a new workflow: once, never over a draft I wrote since, and never lost in the move.
+> As the owner, I want an unsaved workflow draft held in the device import slot
+> to appear when I next open a new workflow: once, never over a draft I wrote
+> since, and never lost in the move.
 
-### The previous version's draft comes in once, only while none is kept, and its slot clears only after the kept draft reads back
+### An imported workflow draft comes in once, only while none is kept, and its slot clears only after the kept draft reads back
 
-The earlier Alpha kept one unsaved workflow draft per agent in the connection plugin's encrypted
-slot `workflow-draft:v1:` followed by the SHA-256 of the JSON `[origin, owner, agent]` of the
-resident session it was written under. When the draft builder opens on the phone, that slot is read.
-A draft for this session, of the previous format, whose steps this version reads as a phone workflow,
-is kept as this version's draft only when this phone keeps no draft of its own: a draft written
-since wins, and the previous one waits in its slot until none is kept.
-A name longer than the builder's 80 characters stays in that earlier slot. A draft whose save the
-previous version had sent and not yet seen answered comes in with that save kept under its own
-mutation id, so the first thing offered is asking the agent for it, never a second save.
+The connection plugin's encrypted slot `workflow-draft:v1:` followed by the
+SHA-256 of the JSON `[origin, owner, agent]` of the resident session may hold
+one unsaved workflow draft per agent. When the draft builder opens on the
+phone, that slot is read. A draft for this session whose steps parse as a phone
+workflow is kept as the builder's draft only when the phone keeps no draft of
+its own: a draft written since wins, and the imported draft waits in its slot
+until none is kept. A name longer than the builder's 80 characters stays in
+that import slot. A draft whose save was sent and not yet seen answered comes
+in with that save kept under its own mutation id, so the first thing offered
+is asking the agent for it, never a second save.
 The phone writes and verifies that receipt before copying the submitted draft.
 After an interruption it fills in only the missing half when the saved draft
 matches byte for byte or the receipt matches the mutation, digest and compiler.
@@ -906,32 +908,32 @@ copy again, even after the owner saved it. Different contents need their
 own check. An unreadable draft is never cleared.
 The draft is taken in only while the agent's phone catalog can be read,
 since a draft is kept with the compiler revision it is saved under. A development browser build
-never kept one, so nothing moves there.
+never holds an import slot, so nothing moves there.
 
 ```quint
-type PreviousDraft = NoPreviousDraft | UnreadablePreviousDraft | PreviousDraftHeld | PreviousSaveSent
+type ImportedDraft = NoImportedDraft | UnreadableImportedDraft | ImportedDraftHeld | ImportedSaveSent
 
-pure def previousDraftAdopted(previous: PreviousDraft, kept: bool, recorded: bool): bool =
-  not(kept) and not(recorded) and (previous == PreviousDraftHeld or previous == PreviousSaveSent)
+pure def importedDraftAccepted(imported: ImportedDraft, kept: bool, recorded: bool): bool =
+  not(kept) and not(recorded) and (imported == ImportedDraftHeld or imported == ImportedSaveSent)
 
-pure def previousDraftSlotClears(previous: PreviousDraft, readBack: bool): bool =
-  (previous == PreviousDraftHeld or previous == PreviousSaveSent) and readBack
+pure def importedDraftSlotClears(imported: ImportedDraft, readBack: bool): bool =
+  (imported == ImportedDraftHeld or imported == ImportedSaveSent) and readBack
 
-pure def previousSaveKept(previous: PreviousDraft, kept: bool, recorded: bool): bool =
-  previousDraftAdopted(previous, kept, recorded) and previous == PreviousSaveSent
+pure def importedSaveKept(imported: ImportedDraft, kept: bool, recorded: bool): bool =
+  importedDraftAccepted(imported, kept, recorded) and imported == ImportedSaveSent
 
-pure val previousValues = Set(NoPreviousDraft, UnreadablePreviousDraft, PreviousDraftHeld, PreviousSaveSent)
+pure val importedValues = Set(NoImportedDraft, UnreadableImportedDraft, ImportedDraftHeld, ImportedSaveSent)
 pure val readBackValues = Set(true, false)
 
-pure def lawADraftWrittenSinceIsNeverReplaced(previous: PreviousDraft): bool =
-  not(previousDraftAdopted(previous, true, false)) and not(previousDraftAdopted(previous, true, true))
+pure def lawADraftWrittenSinceIsNeverReplaced(imported: ImportedDraft): bool =
+  not(importedDraftAccepted(imported, true, false)) and not(importedDraftAccepted(imported, true, true))
 
-pure def lawAnImportedDraftCannotReturnAfterSaving(previous: PreviousDraft): bool =
-  not(previousDraftAdopted(previous, false, true)) and not(previousSaveKept(previous, false, true))
+pure def lawAnImportedDraftCannotReturnAfterSaving(imported: ImportedDraft): bool =
+  not(importedDraftAccepted(imported, false, true)) and not(importedSaveKept(imported, false, true))
 
 pure def lawAnUnreadableDraftStaysInItsSlot(readBack: bool): bool =
-  not(previousDraftSlotClears(UnreadablePreviousDraft, readBack))
+  not(importedDraftSlotClears(UnreadableImportedDraft, readBack))
 
-pure def lawTheSlotClearsOnlyOnceTheDraftReadsBack(previous: PreviousDraft): bool =
-  not(previousDraftSlotClears(previous, false))
+pure def lawTheSlotClearsOnlyOnceTheDraftReadsBack(imported: ImportedDraft): bool =
+  not(importedDraftSlotClears(imported, false))
 ```

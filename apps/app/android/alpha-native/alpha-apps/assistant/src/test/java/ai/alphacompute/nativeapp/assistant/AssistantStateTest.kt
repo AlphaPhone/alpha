@@ -1495,7 +1495,7 @@ class AssistantStateTest {
     }
 
     @Test
-    fun missingExplicitThreadNeverSendsToLatestOrLegacyChat() = runTest {
+    fun missingExplicitThreadNeverSendsToLatestOrFallbackChat() = runTest {
         val frames = mutableListOf<BrokerRequestFrame>()
         val failing = object : BinderBrokerProbe by CalendarBroker() {
             override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame {

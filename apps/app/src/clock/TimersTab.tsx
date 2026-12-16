@@ -7,7 +7,7 @@ import type { Machine as ClockViewMachine } from "../../gen/app__clock.effect.vi
 import { useMachine as useClockView } from "../../gen/app__clock.react.ts";
 import { useMachine as useTimers } from "../../gen/app__clock__timers.react.ts";
 import type { Timer } from "../../gen/app__clock__timers.ts";
-import { thinScreenDestination, thinScreenRowAt } from "../assistant/thin-web-screen.ts";
+import { suiteScreenDestination, suiteScreenRowAt } from "../assistant/suite-web-screen.ts";
 import { useTimed } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
 import { StandaloneView } from "../surface.ts";
@@ -69,19 +69,19 @@ function timerTransitionControl(runtime: TimersTabProps["runtime"], item: Timer,
   const before = timerWitness(remoteId, timer);
   let receipt: { source: TimerTransitionSource; after?: string } | undefined;
   return {
-    "data-alpha-thin-control": offered ? "clock-timers" : undefined,
+    "data-alpha-suite-control": offered ? "clock-timers" : undefined,
     "data-screen-label": offered ? singleton ? transition.label : `${transition.label} timer in row ${row + 1}` : undefined,
     ref: (element: HTMLButtonElement | null) => {
       if (element === null || !offered) return undefined;
-      return thinScreenDestination(element, () => {
-        const card = element.closest<HTMLElement>("[data-alpha-thin-row]");
-        const anchor = element.closest("[data-alpha-thin-layer='clock-timers']");
+      return suiteScreenDestination(element, () => {
+        const card = element.closest<HTMLElement>("[data-alpha-suite-row]");
+        const anchor = element.closest("[data-alpha-suite-layer='clock-timers']");
         if (card === null || anchor === null) return undefined;
-        const current = () => !element.disabled && card.contains(element) && thinScreenRowAt(anchor, card, row) && timerDraws.get(card) === before;
+        const current = () => !element.disabled && card.contains(element) && suiteScreenRowAt(anchor, card, row) && timerDraws.get(card) === before;
         if (!current()) return undefined;
         const pending: NonNullable<typeof receipt> = { source: { timer, remoteId, row, singleton, current } };
         receipt = pending;
-        return (arrived) => arrived === anchor && thinScreenRowAt(anchor, card, row)
+        return (arrived) => arrived === anchor && suiteScreenRowAt(anchor, card, row)
           && pending.after !== undefined && timerDraws.get(card) === pending.after
           && (card.querySelector(`[aria-label="${transition.result}"]`)?.getClientRects().length ?? 0) > 0;
       }, JSON.stringify([before, row, singleton]));
@@ -214,7 +214,7 @@ export function TimersTab({ runtime }: TimersTabProps) {
             size="sm"
             className="min-h-11 min-w-0 rounded-full px-0"
             aria-label="New timer"
-            data-alpha-thin-control="clock-timer-draft"
+            data-alpha-suite-control="clock-timer-draft"
             disabled={!canOpenCustom}
             onClick={openCustomPage}
           >
@@ -225,7 +225,7 @@ export function TimersTab({ runtime }: TimersTabProps) {
 
       {items.length === 0 ? (
         <EmptyState icon={<TimerIcon aria-hidden />} title="No timers">
-          <Button className="rounded-full px-5" data-alpha-thin-control="clock-timer-draft" disabled={!canOpenCustom} onClick={openCustomPage}>
+          <Button className="rounded-full px-5" data-alpha-suite-control="clock-timer-draft" disabled={!canOpenCustom} onClick={openCustomPage}>
             <Plus aria-hidden className="size-4.5" />
             New timer
           </Button>
@@ -249,7 +249,7 @@ export function TimersTab({ runtime }: TimersTabProps) {
               return () => { if (timerDraws.get(card) === drawn) timerDraws.delete(card); };
             };
             return (
-              <Card key={item.id} ref={bindCard} data-alpha-thin-row={standalone ? "" : undefined} className="gap-3 rounded-tile border-0 bg-secondary px-4 py-3.5">
+              <Card key={item.id} ref={bindCard} data-alpha-suite-row={standalone ? "" : undefined} className="gap-3 rounded-tile border-0 bg-secondary px-4 py-3.5">
                 <div className="flex items-center gap-3.5">
                   <TimerReadout runtime={runtime} item={item} title={title} />
                   <Button

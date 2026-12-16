@@ -23,8 +23,8 @@ const replyingOf = (talking: ReturnType<typeof useConversation>["state"]) => tal
 const heldBy = (writing: ReturnType<typeof useComposer>["state"]) => writing === undefined ? undefined : holds(writing);
 
 /**
- * Where Alpha's earlier build kept the conversations: on Agent activity, New starts one and History lists the saved
- * ones, each restored into Ask Alpha with one press. As there, they are not offered while Alpha is answering. Opened
+ * Conversation actions on Agent activity: New starts one and History lists the saved
+ * ones, each restored into Ask Alpha with one press. They are not offered while Alpha is answering. Opened
  * as Ask Alpha's chats, the page lists them from the read that view asked for.
  */
 function ConversationActions({ runtime }: AssistantProps) {

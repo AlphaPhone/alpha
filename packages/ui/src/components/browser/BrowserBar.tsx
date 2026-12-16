@@ -9,7 +9,7 @@ export type BrowserBarProps = {
   leading?: ReactNode;
   /** The page's host; empty for a tab with no page, which shows the address bar's hint instead. */
   host: string;
-  /** What the bar says while there is no host: "Search or address" by default, as v119 (45f6bed30 browser-adapter.ts:603). */
+  /** What the bar says while there is no host: "Search or address" by default. */
   hint?: string;
   /** The rest of the page's address after its host. */
   path?: string;
@@ -49,17 +49,16 @@ const pageControl = "h-13 w-11 rounded-full disabled:opacity-30";
 
 /**
  * The Browser's bar: the way out, the page's address, its back and forward, the open tabs and the menu.
- * As v119 (Alpha 45f6bed30 apps/app/src/prototype/template.html:1512-1527): a 44px address pill that says
- * "Search or address" in the muted color while there is no page, back and forward as chevrons (`ic.back`, `ic.right`)
- * 40px wide at 0.3 while there is no page that way, a 21px tab count and the menu.
+ * A 44px address pill that says "Search or address" in the muted color while there is no page, back and forward
+ * chevrons 40px wide at 0.3 opacity while there is no page that way, a 21px tab count and the menu.
  */
 export function BrowserBar({ leading, host, hint, path = "", secure = false, private: privateTab = false, tabs, onEdit, privateScreenAddress, thinEdit, onStop, onBack, onForward, onTabs, thinTabs, thinTabsVisit, onMenu, thinMenu }: BrowserBarProps) {
   return (
     <header data-host-chrome="" className="relative z-10 flex h-13 shrink-0 items-center bg-background pr-2 in-data-[alpha-launcher]:mt-11 in-data-[alpha-launcher]:h-14 in-data-[alpha-launcher]:gap-0.5 in-data-[alpha-launcher]:pr-1.5 in-data-[alpha-launcher]:pl-1.5">
       <div className="flex shrink-0 in-data-[alpha-launcher]:hidden [&>button]:size-13 [&>button]:rounded-lg">{leading}</div>
       <button ref={thinEdit?.ref} type="button" onClick={onEdit} disabled={onEdit === undefined}
-        data-alpha-thin-control={thinEdit?.layer}
-        data-screen-label={thinEdit !== undefined || privateScreenAddress ? "Edit address" : undefined} data-alpha-thin-ready={thinEdit?.visit}
+        data-alpha-suite-control={thinEdit?.layer}
+        data-screen-label={thinEdit !== undefined || privateScreenAddress ? "Edit address" : undefined} data-alpha-suite-ready={thinEdit?.visit}
         className={cn(focusRing, "mx-0.5 flex h-11 min-w-0 flex-1 items-center rounded-full bg-secondary px-3.5 text-sm")}>
         <span className="sr-only">Edit address</span>
         {privateTab && <PrivateMark className="mr-2 size-4.5 shrink-0" />}
@@ -72,12 +71,12 @@ export function BrowserBar({ leading, host, hint, path = "", secure = false, pri
         <Button variant="ghost" size="icon" aria-label="Previous page" className={pageControl} disabled={onBack === undefined} onClick={onBack}><ChevronLeft aria-hidden className="size-5" /></Button>
         <Button variant="ghost" size="icon" aria-label="Next page" className={pageControl} disabled={onForward === undefined} onClick={onForward}><ChevronRight aria-hidden className="size-5" /></Button>
       </div>
-      <Button variant="ghost" size="icon" aria-label={`Tabs, ${tabs} open`} data-alpha-thin-control={thinTabs || thinTabsVisit !== undefined ? "browser-switcher" : undefined}
-        data-screen-label={thinTabsVisit === undefined ? undefined : "Tabs"} data-alpha-thin-ready={thinTabsVisit}
+      <Button variant="ghost" size="icon" aria-label={`Tabs, ${tabs} open`} data-alpha-suite-control={thinTabs || thinTabsVisit !== undefined ? "browser-switcher" : undefined}
+        data-screen-label={thinTabsVisit === undefined ? undefined : "Tabs"} data-alpha-suite-ready={thinTabsVisit}
         className="h-13 w-11" onClick={onTabs} disabled={onTabs === undefined}>
         <span className="flex size-5.25 items-center justify-center rounded-tab-count border-[1.6px] border-current px-0.75 text-tab-count font-bold">{tabs}</span>
       </Button>
-      <Button ref={thinMenu} variant="ghost" size="icon" aria-label="Menu" data-alpha-thin-control={thinMenu === undefined ? undefined : "browser-menu"}
+      <Button ref={thinMenu} variant="ghost" size="icon" aria-label="Menu" data-alpha-suite-control={thinMenu === undefined ? undefined : "browser-menu"}
         className="h-13 w-11" onClick={onMenu} disabled={onMenu === undefined}><Ellipsis aria-hidden /></Button>
     </header>
   );

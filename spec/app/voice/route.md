@@ -66,8 +66,8 @@ pure def lawWithoutAnAccountSpeechStaysOnThePhone(r: Route, now: int): bool =
 
 The disclosure says what is sent, and to whom. Declining keeps speech on the
 phone and is not asked again for that account; a new account or key starts
-unanswered. Signing in to Alpha Cloud is itself the answer for that account,
-as in the existing app ([Voice](./index.md)), so only a new key of the
+unanswered. Signing in to Alpha Cloud is itself the answer for that account
+([Voice](./index.md)), so only a new key of the
 owner's own asks afresh. A missing key identifier or contradictory stored
 answers keep speech on the phone and cannot authorize a relay.
 
@@ -97,7 +97,7 @@ pure def lawANewAccountAsksAgain(r: Route, account: Account, key: int, now: int)
 ### Settings names where speech goes as the owner set it up: this phone, Alpha Cloud or the owner's own key, leaving out a hold after a failure
 
 A hold lasts at most an hour and lifts by itself, so Privacy names the
-route the owner chose, as Alpha's earlier build named it on its Voice row,
+route the owner chose on its Voice row,
 and it is where speech goes whenever no hold is in force and the chosen
 service is available. A saved provider preference remains distinct from
 the speech bridge the phone can use. Privacy names the on-device fallback

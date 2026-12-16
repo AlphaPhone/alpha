@@ -104,7 +104,7 @@ object AlphaWaveformGeometry {
 }
 
 /**
- * Pure-native OG Alpha 5-bar motif waveform matching apps/app/src/voice/VoiceWaveform.tsx.
+ * Native Alpha 5-bar motif waveform matching apps/app/src/voice/VoiceWaveform.tsx.
  * Animates at 120Hz with live RMS modulation and freezes cleanly under ANIMATOR_DURATION_SCALE == 0.
  */
 @Composable
@@ -165,7 +165,7 @@ fun AlphaVoiceWaveform(
 }
 
 /**
- * OG Alpha circular starburst / voice waveform orb supporting listening ring & reduced motion.
+ * Alpha circular starburst / voice waveform orb supporting listening ring & reduced motion.
  */
 @Composable
 fun VoiceWaveformOrb(
@@ -236,11 +236,11 @@ fun VoiceWaveformOrb(
 }
 
 /**
- * Full OG Alpha floating dock bar composable covering Idle, Compact, Camera Bubble,
+ * Full Alpha floating dock bar composable covering Idle, Compact, Camera Bubble,
  * Listening, Paused, Transcribing/Thinking, Speaking (with tap-to-interrupt), and Acting.
  */
 @Composable
-fun AlphaOgDockBar(
+fun AlphaDockBar(
     dockMode: OverlayDockMode,
     voicePhase: OverlayVoiceUiPhase,
     voiceLevel: Float,

@@ -8,7 +8,7 @@ import { Vault, type Slot } from "../platform/index.vibe"
 import { fresh, Time } from "../runtime/index.vibe"
 
 module pure {
-  /** Stable numbers for canonical identifiers, with a separate namespace per kind of identifier. @throws {never} */
+  /** Stable numbers for entity identifiers, with a separate namespace per kind of identifier. @throws {never} */
   export function numberOf(kind: string, id: string): number {
     let hash = 14695981039346656037n
     for (const char of `${kind}:${id}`) hash = BigInt.asUintN(64, (hash ^ BigInt(char.codePointAt(0) ?? 0)) * 1099511628211n)
@@ -73,12 +73,12 @@ export const empty = (): Collection => ({
 // spec/app/notes/note.md, "Story: Say what a note is"
 const kindFor: Record<NoteFormat["kind"], Kind> = { text: "Text", list: "Checklist", voice: "Voice", link: "Link" }
 
-/** The stored note's kind, including unformatted text from an earlier client. */
+/** The stored note's kind, defaulting unformatted text notes to Text. */
 export function kindOf(note: StickyNote): Kind {
   return kindFor[note.format?.kind ?? "text"]
 }
 
-/** The audio handle canonical Notes currently writes and the installed first generation also used. */
+/** The audio handle stored on a voice note. */
 export function audioIdOf(note: StickyNote): string {
   const data = note.format?.data
   if (typeof data?.audioId === "string") return data.audioId
@@ -124,7 +124,7 @@ export function savedVoice(note: StickyNote) {
   }
 }
 
-/** The note's Source, named by the existing canonical metadata. */
+/** The note's Source, derived from its metadata. */
 export function sourced(note: StickyNote): { readonly origin: Origin; readonly source: Source } {
   const data = note.format?.data
   const audio = audioIdOf(note)
@@ -143,7 +143,7 @@ export function sourced(note: StickyNote): { readonly origin: Origin; readonly s
   return { origin: data?.origin === "imported" ? "Imported" : "Written", source: unlinked }
 }
 
-/** What the editor displays from an exact canonical note snapshot. */
+/** What the editor displays from an exact note snapshot. */
 export function fromSaved(note: StickyNote, owner: string, base: number): DraftWords {
   const list = Schema.decodeUnknownOption(Items)(note.format?.data.items)
   const items = Option.getOrElse(list, () => []).map((item, index) => ({ ...item, id: item.id ?? `${note.id}:${index}` }))

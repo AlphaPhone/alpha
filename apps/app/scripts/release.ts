@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// spec/release/index.md, "Story: Build a candidate"; spec/release/index.md, "Story: Sign a release"; spec/release/index.md, "Story: Publish a release"; spec/release/index.md, "A build is a candidate only when its verification recorded it distributable: no test mocks, the production bundle audit passed, Alpha's one signer, the runtime packaged with its notices, an on-device voice slot, and for an image its platform certificate"; spec/release/index.md, "An APK is admitted to the channel only as Alpha's launcher, first signed by Alpha's one key, at the candidate's version, not debuggable, of at most 2 GiB, and with only the entries a release may hold"; spec/release/index.md, "Phones read the launcher channel from the stable release of Alpha's repository, AlphaPhone/alpha, known by its permanent id; APKs kept under the repository's earlier names stay valid"; spec/release/index.md, "The anonymous download must return the exact size and digest before anything else moves"; spec/release/index.md, "The manifest is moved only after the download was verified, with the APK still in the channel's final inventory, the channel unchanged since publishing began, and the version above the floor and the published version as they are then"; spec/release/pilot.md, "Story: Update a pilot phone by cable"; spec/release/index.md, "Story: Read back a phone that updated itself"; spec/release/index.md, "A candidate is built only from an eliza pin that the branch its lock names reaches, by a compare made for exactly that pin"; spec/release/index.md, "The protected keys are proven to be the enrolled ones: each of the 23 OS certificates, the two verified-boot keys and Alpha's app key pairs with its committed public identity, none is a test key, and no two are the same"; spec/release/os.md, "Story: Sign a preserving OS update"; spec/release/os.md, "Story: Publish a signed OS update"; spec/release/os.md, "Story: Recover an image"
+// spec/release/index.md, "Story: Build a candidate"; spec/release/index.md, "Story: Sign a release"; spec/release/index.md, "Story: Publish a release"; spec/release/index.md, "A build is a candidate only when its verification recorded it distributable: no test mocks, the production bundle audit passed, Alpha's one signer, the runtime packaged with its notices, an on-device voice slot, and for an image its platform certificate"; spec/release/index.md, "An APK is admitted to the channel only as Alpha's launcher, first signed by Alpha's one key, at the candidate's version, not debuggable, of at most 2 GiB, and with only the entries a release may hold"; spec/release/index.md, "Phones read the launcher channel from the stable release of Alpha's repository, AlphaPhone/alpha, known by its permanent id; APKs kept under alternate repository slugs stay valid"; spec/release/index.md, "The anonymous download must return the exact size and digest before anything else moves"; spec/release/index.md, "The manifest is moved only after the download was verified, with the APK still in the channel's final inventory, the channel unchanged since publishing began, and the version above the floor and the published version as they are then"; spec/release/pilot.md, "Story: Update a pilot phone by cable"; spec/release/index.md, "Story: Read back a phone that updated itself"; spec/release/index.md, "A candidate is built only from an eliza pin that the branch its lock names reaches, by a compare made for exactly that pin"; spec/release/index.md, "The protected keys are proven to be the enrolled ones: each of the 23 OS certificates, the two verified-boot keys and Alpha's app key pairs with its committed public identity, none is a test key, and no two are the same"; spec/release/os.md, "Story: Sign a preserving OS update"; spec/release/os.md, "Story: Publish a signed OS update"; spec/release/os.md, "Story: Recover an image"
 import pixelChannel from "../aosp/pixel10a-ota-channel.json" with { type: "json" };
 import reviewedBridgeSources from "../aosp/pixel10a-bridge-sources.json" with { type: "json" };
 import { admitPixelArchiveLayout, admittedPixelToolArguments } from "./pixel-archive.ts";
@@ -27,13 +27,13 @@ import type { verify } from "./android.ts";
 import * as Channel from "../gen/release.ts";
 import {
   type Apk, type Blockers, type Compare, type Custody, type Readback, admitted, channelHealthy, channelManifest, channelRepository, channelRepositoryId, channelTag, clear, distributable,
-  earlierRepositories, legacyFloor, manifestNamed, maxApkBytes, custodyProven, retainedFloor, retiredTag, updatedItself, upstreamBlocks,
+  alternateRepositories, minimumReleaseCode, manifestNamed, maxApkBytes, custodyProven, retainedFloor, fallbackChannelTag, updatedItself, upstreamBlocks,
 } from "../gen/release.ts";
 import * as Pilot from "../gen/release__pilot.ts";
 import * as Os from "../gen/release__os.ts";
 import {
   type OsBuild, type OsManifest, type OsPlan, type OsSigned, maxOsBytes, maxOsRedirects, osImageAdmitted,
-  osChannelHealthy, osChannelManifest, osChannelRepository, osChannelRepositoryId, osChannelTag, osEarlierRepositories,
+  osChannelHealthy, osChannelManifest, osChannelRepository, osChannelRepositoryId, osChannelTag, osAlternateRepositories,
   osManifestValid, osPlanAdmitted, osSignedKept,
 } from "../gen/release__os.ts";
 
@@ -93,9 +93,9 @@ export const manifestUrl = (tag: string = channelTag) => `https://github.com/${c
 /** Where the APK of `version` is kept on the channel. */
 export const apkUrl = (version: number, repository: string = channelRepository, tag: string = channelTag) =>
   `https://github.com/${repository}/releases/download/${tag}/alpha-phone-${version}.apk`;
-/** Whether `url` is an APK of `version` that the channel or an earlier name of its repository keeps. */
+/** Whether `url` is an APK of `version` that the channel or an alternate name of its repository keeps. */
 export const kept = (url: string, version: number) =>
-  [channelRepository, ...earlierRepositories].some((repository) => [channelTag, retiredTag].some((tag) => url === apkUrl(version, repository, tag)));
+  [channelRepository, ...alternateRepositories].some((repository) => [channelTag, fallbackChannelTag].some((tag) => url === apkUrl(version, repository, tag)));
 /** The OS manifest phones read, at the release of the OS channel's tag. */
 export const osManifestUrl = (tag: string = osChannelTag) => `https://github.com/${osChannelRepository}/releases/download/${tag}/${osChannelManifest}`;
 /** Where the OS archive `asset` is kept on a release tag. */
@@ -103,7 +103,7 @@ export const osArchiveUrl = (asset: string, repository: string = osChannelReposi
   `https://github.com/${repository}/releases/download/${tag}/${asset}`;
 /** The GitHub release tag holding `asset` for `tag` (`tag` itself, or a versioned Pixel release for `os-stable`). */
 export function osArchiveTagOf(url: string, asset: string, tag: string = osChannelTag): string | undefined {
-  if ([osChannelRepository, ...osEarlierRepositories].some((repository) => url === osArchiveUrl(asset, repository, tag))) {
+  if ([osChannelRepository, ...osAlternateRepositories].some((repository) => url === osArchiveUrl(asset, repository, tag))) {
     return tag;
   }
   if (tag !== Os.stableOsChannelTag) return undefined;
@@ -766,7 +766,7 @@ export function isCompatibleOsBuildTransition(liveFingerprint: string, candidate
 /** Subset of `pilot-system-update-enrollment.json` checked before publishing onto an enrolled OS channel tag. */
 export interface OsPilotEnrollmentRecord {
   readonly manifestUrl?: string;
-  readonly legacyBuildFingerprint?: string;
+  readonly enrolledBuildFingerprint?: string;
   readonly rotatePlatformOrAVBKeys?: boolean;
 }
 
@@ -782,12 +782,12 @@ export function assertOsChannelEnrollmentCompatible(
 ): void {
   if (enrollment.rotatePlatformOrAVBKeys !== false) return;
   if (enrollment.manifestUrl !== osManifestUrl(tag)) return;
-  const legacy = typeof enrollment.legacyBuildFingerprint === "string" ? enrollment.legacyBuildFingerprint : "";
-  if (!isCompatibleOsBuildTransition(legacy, candidateFingerprint)) {
-    const legacyFlavor = osBuildVariant(legacy)?.flavor ?? "unknown";
+  const enrolled = typeof enrollment.enrolledBuildFingerprint === "string" ? enrollment.enrolledBuildFingerprint : "";
+  if (!isCompatibleOsBuildTransition(enrolled, candidateFingerprint)) {
+    const enrolledFlavor = osBuildVariant(enrolled)?.flavor ?? "unknown";
     const candidateFlavor = osBuildVariant(candidateFingerprint)?.flavor ?? "unknown";
     throw new ReleaseRefused({
-      message: `OS channel ${tag} is pinned by pilot enrollment to ${legacyFlavor} (${legacy}) with rotatePlatformOrAVBKeys=false and refuses cross-key ${candidateFlavor} (${candidateFingerprint})`,
+      message: `OS channel ${tag} is pinned by pilot enrollment to ${enrolledFlavor} (${enrolled}) with rotatePlatformOrAVBKeys=false and refuses cross-key ${candidateFlavor} (${candidateFingerprint})`,
     });
   }
 }
@@ -1526,8 +1526,8 @@ export function packageFacts(dump: string, user = "0") {
   const [global = "", ...users] = dump.split(/^[ \t]*User (\d+):[^\r\n]*/m);
   const stamp = /^[ \t]*firstInstallTime=(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?)[ \t]*\r?$/m;
   const profile = users.find((section, index) => index % 2 === 1 && users[index - 1] === user && /^[ \t]*firstInstallTime=/m.test(section));
-  const legacy = users.some((section) => /^[ \t]*firstInstallTime=/m.test(section)) ? "" : global;
-  const firstInstall = stamp.exec(profile ?? legacy)?.[1] ?? "";
+  const fallback = users.some((section) => /^[ \t]*firstInstallTime=/m.test(section)) ? "" : global;
+  const firstInstall = stamp.exec(profile ?? fallback)?.[1] ?? "";
   const appId = /^[ \t]*(?:appId|userId)=([1-9]\d{0,4})(?=\s|$)/m.exec(global)?.[1];
   const uid = appId && /^(0|[1-9]\d{0,4})$/.test(user) ? String(Number(user) * 100_000 + Number(appId)) : "";
   return { versionCode: Number(/^[ \t]*versionCode=(\d+)\b/m.exec(dump)?.[1] ?? Number.NaN), identity: { uid, firstInstall } };
@@ -1701,7 +1701,7 @@ const exactOfferBytes = (offer: Offer, served: Served | undefined) => served?.si
 function healthyLauncher(observed: ReturnType<typeof parseLauncherOffer> & { readonly exact: boolean }, recorded: number) {
   const { offer, signer, kept, exact } = observed;
   const facts = { launcher: offer.variant === "launcher", signer, version: offer.versionCode, recorded, kept, exact };
-  if (!channelHealthy(facts)) throw new ReleaseRefused({ message: `the channel is not healthy: ${JSON.stringify({ ...facts, legacyFloor })}` });
+  if (!channelHealthy(facts)) throw new ReleaseRefused({ message: `the channel is not healthy: ${JSON.stringify({ ...facts, minimumReleaseCode })}` });
   return { versionCode: offer.versionCode, ...facts };
 }
 

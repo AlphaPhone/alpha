@@ -608,7 +608,7 @@ export function screenWords(operation: ScreenOperation, visit?: ScreenVisit): { 
   if (operation.type === "screen_press" && visit?.view === "files" && visit.place.kind === "dom") {
     const move = scanPageMoveOf(operation.label)
     const found = move === undefined ? undefined : named(operation, visit)
-    if (move !== undefined && found?.target.element.getAttribute("data-alpha-thin-control") === "files-scan-document") {
+    if (move !== undefined && found?.target.element.getAttribute("data-alpha-suite-control") === "files-scan-document") {
       return { title: `Press “${operation.label}”`, detail: `Move page ${move.from} to position ${move.to} and save this draft.` }
     }
   }
@@ -649,7 +649,7 @@ export effect function screenAction(operation: ScreenOperation, current: () => P
     const owned = registered === undefined ? prepareHtmlScreenFill(target.element, operation.value) : registered
     if (!owned) return refused
     const noteEditor = Effect.try(() => view === "notes" && owned.retainedField
-      ? target.element.closest('[data-alpha-subview="notes-editor"][data-alpha-thin-layer="notes-checklist-draft"]') : null) catch () => null
+      ? target.element.closest('[data-alpha-subview="notes-editor"][data-alpha-suite-layer="notes-checklist-draft"]') : null) catch () => null
     const noteVisit = noteEditor === null ? undefined : layerVisit(noteEditor)
     const noteRoute = noteVisit === undefined ? undefined : (try (try Shell).get()).route
     const dispatched = Effect.try(() => { owned.apply(); return true }) catch () => false
@@ -664,7 +664,7 @@ export effect function screenAction(operation: ScreenOperation, current: () => P
         && viewNamed(after.context.showing) === view && layerVisit(noteEditor) === noteVisit && insideNoteEditor
       const sameVisit = noteRoute === undefined ? after.context.revision === visit.revision : sameNoteEditor
       if (!sameVisit || after.context.sensitive || after.turn.send.id !== turn.send.id || after.turn.stopping) return undefined
-      const searchableReview = Effect.try(() => target.element.closest("[data-alpha-thin-layer='files-scan-searchable-review'],[data-alpha-thin-layer='photos-scan-searchable-review']") === place.root) catch () => false
+      const searchableReview = Effect.try(() => target.element.closest("[data-alpha-suite-layer='files-scan-searchable-review'],[data-alpha-suite-layer='photos-scan-searchable-review']") === place.root) catch () => false
       if (owned.retainedField && (place.layer === walletPassDraftLayer || searchableReview || sameNoteEditor)) {
         const latest = seeScreen(target.element.ownerDocument)
         const inside = Effect.try(() => place.root.contains(target.element)) catch () => false

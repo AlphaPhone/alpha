@@ -13,7 +13,7 @@ import { NATIVE_SUITE_APKS } from "./native-suite-apks.ts";
 
 const pauseMs = (ms: number): Promise<void> => Effect.runPromise(Effect.sleep(ms));
 
-/** Parsed command-line options for the Cuttlefish Alpha NEXT E2E runner. */
+/** Parsed command-line options for the Cuttlefish Alpha E2E runner. */
 export interface CuttlefishE2eOptions {
   readonly serial: string;
   readonly outDir: string;
@@ -99,8 +99,8 @@ export interface UiNode {
   readonly centerY: number;
 }
 
-/** Parsed cross-UID Binder IPC and crash check for one thin app launch. */
-export interface ThinAppLaunchVerdict {
+/** Parsed cross-UID Binder IPC and crash check for one suite app launch. */
+export interface SuiteAppLaunchVerdict {
   readonly appId: string;
   readonly packageName: string;
   readonly coreUid: number | null;
@@ -150,7 +150,7 @@ export interface CrashAuditResult {
   readonly passed: boolean;
 }
 
-/** Outcome of one standalone thin app check and app-specific interaction. */
+/** Outcome of one standalone suite app check and app-specific interaction. */
 export interface AppInteractionOutcome {
   readonly id: string;
   readonly view: string;
@@ -360,7 +360,7 @@ export function parseCuttlefishCliArgs(argv: readonly string[]): CuttlefishE2eOp
   return { serial, outDir, adbPath, askInput, nativeFirstBoot, skipLocalSelfTest, dryRun, help, minVersionCode, timeoutMs };
 }
 
-/** Reads the 19-app Alpha NEXT suite manifest from `apps/app/android/suite/apps.json`. */
+/** Reads the 19-app Alpha suite manifest from `apps/app/android/suite/apps.json`. */
 export function loadSuiteApps(registryPath = SUITE_REGISTRY_PATH): readonly SuiteAppDef[] {
   const raw = JSON.parse(readFileSync(registryPath, "utf8")) as unknown;
   if (!isRecord(raw) || !Array.isArray(raw.apps)) {
@@ -587,18 +587,18 @@ export function parseLauncherComponentMap(queryOutput: string): ReadonlyMap<stri
   return map;
 }
 
-/** Evaluates thin-app launch, cross-UID Binder IPC, and crash cleanliness from `logcat`. */
-export function parseThinAppLaunchLog(
+/** Evaluates suite-app launch, cross-UID Binder IPC, and crash cleanliness from `logcat`. */
+export function parseSuiteAppLaunchLog(
   logcat: string,
   appId: string,
   packageName: string,
   coreUid: number | null,
   appUid: number | null,
-): ThinAppLaunchVerdict {
+): SuiteAppLaunchVerdict {
   const distinctUid = coreUid !== null && appUid !== null && coreUid !== appUid;
   const escapedId = appId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const escapedPkg = packageName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const launchRegex = new RegExp(`AlphaThinApp[^\\n]*event=launch\\s+app=${escapedId}\\b[^\\n]*`);
+  const launchRegex = new RegExp(`AlphaSuiteApp[^\\n]*event=launch\\s+app=${escapedId}\\b[^\\n]*`);
   const launchMatch = launchRegex.exec(logcat);
   const launchLine = launchMatch?.[0] ?? "";
   const launchLogged = launchMatch !== null;
@@ -949,9 +949,9 @@ export function renderContactSheetHtml(report: CuttlefishE2eReport): string {
   });
   return [
     "<!doctype html>",
-    '<html lang="en"><head><meta charset="utf-8" /><title>Alpha NEXT Cuttlefish E2E Contact Sheet</title></head>',
+    '<html lang="en"><head><meta charset="utf-8" /><title>Alpha Cuttlefish E2E Contact Sheet</title></head>',
     '<body style="margin:0;padding:24px;background:#050505;color:#f5f5ff;font-family:system-ui,-apple-system,sans-serif;">',
-    `  <h1 style="margin:0 0 8px;">Alpha NEXT Cuttlefish E2E (${esc(report.serial)}) — ${report.ok ? "PASS" : "FAIL"}</h1>`,
+    `  <h1 style="margin:0 0 8px;">Alpha Cuttlefish E2E (${esc(report.serial)}) — ${report.ok ? "PASS" : "FAIL"}</h1>`,
     `  <p style="margin:0 0 20px;color:#9ca3af;">Screenshots: ${String(report.screenshots.length)} · Stages: ${String(report.stages.length)} · Finished: ${esc(report.finishedAt)}</p>`,
     '  <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:16px;">',
     ...cards,
@@ -961,7 +961,7 @@ export function renderContactSheetHtml(report: CuttlefishE2eReport): string {
   ].join("\n");
 }
 
-/** Builds a dry-run JSON plan enumerating all 7 stages and 19 Alpha NEXT packages without calling `adb`. */
+/** Builds a dry-run JSON plan enumerating all 7 stages and 19 Alpha suite packages without calling `adb`. */
 export function buildDryRunPlan(options: CuttlefishE2eOptions, apps: readonly SuiteAppDef[]): Readonly<Record<string, unknown>> {
   if (options.nativeFirstBoot) return { mode: "dry-run", serial: options.serial, stages: ["native-first-boot"], totalSuiteApps: NATIVE_SUITE_APKS.length + 1 };
   if (options.askInput) return { mode: "dry-run", serial: options.serial, stages: ["public-launcher-ask-input"] };
@@ -1907,7 +1907,7 @@ async function runStage3AllStandaloneApps(
 
   for (const app of standalone) {
     const appFailures: string[] = [];
-    const activity = launcherMap.get(app.applicationId) ?? `${app.applicationId}/ai.alphacompute.thinapp.ThinAppActivity`;
+    const activity = launcherMap.get(app.applicationId) ?? `${app.applicationId}/ai.alphacompute.suiteapp.SuiteAppActivity`;
     const appUid = uidByPkg.get(app.applicationId) ?? null;
 
     adb.shellSafe("logcat -c");
@@ -1918,10 +1918,10 @@ async function runStage3AllStandaloneApps(
     await pauseMs(700);
 
     const deadline = Date.now() + 4500;
-    let verdict = parseThinAppLaunchLog("", app.id, app.applicationId, coreUid, appUid);
+    let verdict = parseSuiteAppLaunchLog("", app.id, app.applicationId, coreUid, appUid);
     while (Date.now() < deadline) {
-      const logcat = adb.shellSafe("logcat -d -s AlphaThinApp AlphaAgentBroker AlphaPlatformBroker AlphaPreferencesProvider AndroidRuntime ActivityManager");
-      verdict = parseThinAppLaunchLog(logcat, app.id, app.applicationId, coreUid, appUid);
+      const logcat = adb.shellSafe("logcat -d -s AlphaSuiteApp AlphaAgentBroker AlphaPlatformBroker AlphaPreferencesProvider AndroidRuntime ActivityManager");
+      verdict = parseSuiteAppLaunchLog(logcat, app.id, app.applicationId, coreUid, appUid);
       if (verdict.passed || verdict.hasCrash) break;
       await pauseMs(450);
     }
@@ -1935,7 +1935,7 @@ async function runStage3AllStandaloneApps(
 
     const interaction = await performAppSpecificInteraction(adb, app, display, screenshots);
     const postLog = adb.shellSafe("logcat -d -s AndroidRuntime ActivityManager");
-    const postCrash = parseThinAppLaunchLog(postLog, app.id, app.applicationId, coreUid, appUid).hasCrash;
+    const postCrash = parseSuiteAppLaunchLog(postLog, app.id, app.applicationId, coreUid, appUid).hasCrash;
     const hasCrash = verdict.hasCrash || postCrash;
 
     if (!verdict.distinctUid) appFailures.push(`UID not distinct (core=${String(coreUid)}, app=${String(appUid)})`);
@@ -2278,7 +2278,7 @@ async function runStage4VoiceOverlay(adb: AdbClient, screenshots: PngAnalysis[])
     failures.push("Failed to collapse native sheet back to pill after KEYCODE_ASSIST");
   }
 
-  adb.shellSafe("am start -W -n ai.alphacompute.notes/ai.alphacompute.thinapp.ThinAppActivity", 20_000);
+  adb.shellSafe("am start -W -n ai.alphacompute.notes/ai.alphacompute.suiteapp.SuiteAppActivity", 20_000);
   await pauseMs(1500);
   const notesOverlay = await pollVoiceOverlayState(adb, (state) => state.pillVisible, 6000, 400);
   const pillOverNotes = notesOverlay.pillVisible;
@@ -2562,7 +2562,7 @@ function runStage7CrashAuditAndContactSheet(
   return { stage7, report: finalReport };
 }
 
-/** Executes the full 7-stage Alpha NEXT Cuttlefish E2E verification suite. */
+/** Executes the full 7-stage Alpha Cuttlefish E2E verification suite. */
 export async function runCuttlefishE2e(options: CuttlefishE2eOptions): Promise<CuttlefishE2eReport> {
   const startedAt = new Date().toISOString();
   const apps = loadSuiteApps();

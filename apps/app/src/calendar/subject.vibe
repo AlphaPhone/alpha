@@ -34,7 +34,7 @@ export effect function inspectShown(ticket: number, id: number): Event!!PhoneCal
 function googleObject(id: number): CalendarObject | undefined {
   const row = shown.find(id)
   if (row === undefined || row.source !== "Google" || row.version === "") return undefined
-  const event: CalendarObject = { kind: "canonical-calendar-event", id: row.key, revision: row.version }
+  const event: CalendarObject = { kind: "calendar-event", id: row.key, revision: row.version }
   return admitted(event) ? event : undefined
 }
 

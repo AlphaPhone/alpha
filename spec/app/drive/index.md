@@ -28,7 +28,7 @@ specs:
 > offline cache, pagination, folder breadcrumbs, sort options and list or grid
 > view to always reflect my active Google account and grant, never silently
 > losing write consent or showing stale results from an earlier request.
-> In the classic launcher I can keep a file offline, remove it after a restart
+> In the launcher I can keep a file offline, remove it after a restart
 > and clear my Google connection’s cache. I want a failed change to be visible,
 > with a way to retry it.
 
@@ -589,7 +589,7 @@ pure def clearSelection(d: Drive, by: Actor): Drive =
 
 ### Only a verified read of the current connection’s offline files changes its pin indicators
 
-The classic launcher verifies the Alpha organization, user, credential and
+The launcher verifies the Alpha organization, user, credential and
 sign-in before using a Google connection. A confirmed read grant permits
 access to pins stored under the organization, user and Google connection.
 Renewal can restore the same owner's pins once access is verified again.

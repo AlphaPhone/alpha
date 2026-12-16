@@ -133,7 +133,7 @@ export effect function executeNotes(operation: NotesOperation) {
   if (operation.type === "notes_restore") return try recovery(operation.noteId, owner)
   if (!open.showing || open.draft.sync !== "Kept" || open.deleting) return refused
   const selection = try notesSelection()
-  if (selection?.kind !== "canonical-note" || selection.id !== operation.target.noteId) return refused
+  if (selection?.kind !== "saved-note" || selection.id !== operation.target.noteId) return refused
   const noteNumber = numberOf("note", operation.target.noteId)
   const row = snapshot.noteByNumber.get(noteNumber)
   if (row === undefined) return refused

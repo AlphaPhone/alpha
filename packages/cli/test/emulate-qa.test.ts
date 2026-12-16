@@ -622,7 +622,7 @@ describe("pnpm cli qa story-driven commands", () => {
     }
   });
 
-  test("surfaces spec story coverage in qa coverage when rootDir is provided while keeping legacy calls intact", () => {
+  test("surfaces spec story coverage in qa coverage when rootDir is provided while keeping direct calls intact", () => {
     const root = createMiniSpecProject();
     const matrixDir = path.join(root, "matrix");
     writeFiles(root, {
@@ -1042,9 +1042,9 @@ describe("device QA preserves the owner's drafts and reviews", () => {
   test('Clock reports the active chooser and only the requested sound after it closes (spec/app/clock/alarms.md, "Story: Manage my alarms")', async () => {
     const { window, document, page } = deviceWebView(
       '<main data-alpha-view="Clock"></main>' +
-      '<div role="dialog" style="visibility:visible" data-alpha-thin-layer="clock-alarm-draft" data-state="open"><h2>New alarm</h2>' +
+      '<div role="dialog" style="visibility:visible" data-alpha-suite-layer="clock-alarm-draft" data-state="open"><h2>New alarm</h2>' +
       '<input aria-label="Label" value="private label"><button role="combobox" aria-label="Alarm sound" aria-expanded="false" aria-controls="options">private sound</button></div>' +
-      '<div role="dialog" style="visibility:visible" id="options" data-alpha-thin-layer="clock-alarm-sound" data-state="closed" hidden><h2>Alarm sound</h2>' +
+      '<div role="dialog" style="visibility:visible" id="options" data-alpha-suite-layer="clock-alarm-sound" data-state="closed" hidden><h2>Alarm sound</h2>' +
       '<div role="listbox" aria-label="Alarm sound options"><button role="option">Chime</button></div></div>',
     );
     try {

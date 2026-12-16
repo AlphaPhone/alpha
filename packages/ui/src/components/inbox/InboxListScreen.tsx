@@ -15,7 +15,7 @@ const actionChip = cn(
   "min-h-11 shrink-0 rounded-action bg-secondary px-3 text-caption whitespace-nowrap text-secondary-foreground disabled:opacity-50 aria-pressed:bg-foreground aria-pressed:font-semibold aria-pressed:text-background",
 );
 
-/** What an empty folder says, as develop's list words it: Starred, All mail and Spam read as a search. */
+/** Empty-folder state labels: Starred, All mail and Spam read as a search. */
 const emptyIn = {
   incoming: "empty", sent: "emptySent", archived: "emptyArchive", trashed: "emptyTrash", drafts: "emptyDrafts", starred: "noResults", allMail: "noResults", spam: "noResults",
 } as const satisfies Record<InboxListScreenProps["folder"], InboxListStateKind>;
@@ -46,7 +46,7 @@ export type InboxListScreenProps = Pick<InboxListProps, "rows" | "loading" | "on
     account?: string;
     /** Returns from Inbox to the apps. */
     onBack?: () => void;
-    /** Inbox is the launcher's first page: the open search then draws no Back and its pill runs the full width, as v119 did there. */
+    /** Inbox is the launcher's first page: the open search then draws no Back and its pill runs the full width. */
     launcher?: boolean;
     /** Whether the list header holds its search field. */
     searching?: boolean;
@@ -101,13 +101,13 @@ export type InboxListScreenProps = Pick<InboxListProps, "rows" | "loading" | "on
     aside?: { id: string; onOpen?: () => void }[];
   };
 
-/** v119 45f6bed30 prototype/template.html:874 and prototype.css:13: on the launcher the list header is 56px tall, 20px in from the left with no Back, and its actions are 44px. */
+/** On the launcher the list header is 56px tall, 20px in from the left with no Back, and its actions are 44px. */
 const launcherHeader = cn(
   "in-data-[alpha-launcher]:[&>header]:min-h-14 in-data-[alpha-launcher]:[&>header:not(:has(>button[aria-label^=Back]))]:pl-5",
   "in-data-[alpha-launcher]:[&>header>button[aria-label]:not([aria-label^=Back])]:size-11 in-data-[alpha-launcher]:[&>header>button[aria-label]:not([aria-label^=Back])]:min-w-11",
 );
 
-/** v119 45f6bed30 prototype/template.html:887-893: the search header is 56px tall and 16px in on both sides, with a 40px Clear; on the launcher it has no Back and its pill runs the full width. */
+/** The search header is 56px tall and 16px in on both sides, with a 40px Clear; on the launcher it has no Back and its pill runs the full width. */
 const searchHeader = "[&>header]:min-h-14 [&>header]:px-4 [&>header_button[aria-label^=Clear]]:size-10 [&>header_button[aria-label^=Clear]]:min-w-10";
 
 /**
@@ -145,19 +145,19 @@ export function InboxListScreen({
     <>
       <Button
         data-story='spec/app/inbox/index.md, "Story: See my mail"' data-quint="openSearch"
-        variant="ghost" size="icon" aria-label="Search email" data-alpha-thin-control={opening ? "inbox-search" : undefined}
+        variant="ghost" size="icon" aria-label="Search email" data-alpha-suite-control={opening ? "inbox-search" : undefined}
         disabled={!onOpenSearch} onClick={onOpenSearch} ref={attachSearchButton}><Search aria-hidden className="size-5" /></Button>
       {!asksSignIn ? <Button
         data-story='spec/app/inbox/drafts.md, "Story: Write a message"' data-quint="compose"
-        variant="ghost" size="icon" aria-label="Compose" data-alpha-thin-control={compose ? composeLayer : undefined} disabled={!compose} onClick={compose}><Plus aria-hidden className="size-5" /></Button> : null}
+        variant="ghost" size="icon" aria-label="Compose" data-alpha-suite-control={compose ? composeLayer : undefined} disabled={!compose} onClick={compose}><Plus aria-hidden className="size-5" /></Button> : null}
       {hasOptions ? (
         <Menu>
           <MenuTrigger asChild><Button variant="ghost" size="icon" aria-label="Mail options" ref={thinOptions?.open}
-            data-alpha-thin-control={thinOptions === undefined ? undefined : "inbox-options"}><Ellipsis aria-hidden /></Button></MenuTrigger>
+            data-alpha-suite-control={thinOptions === undefined ? undefined : "inbox-options"}><Ellipsis aria-hidden /></Button></MenuTrigger>
           <MenuContent className="min-w-52" aria-label={thinOptions === undefined ? undefined : "Mail options"}
-            data-alpha-thin-layer={thinOptions === undefined ? undefined : "inbox-options"}>
+            data-alpha-suite-layer={thinOptions === undefined ? undefined : "inbox-options"}>
             {onRefresh || loading ? (
-              <MenuItem ref={thinOptions?.refresh} data-alpha-thin-control={thinOptions === undefined ? undefined : "inbox-list"}
+              <MenuItem ref={thinOptions?.refresh} data-alpha-suite-control={thinOptions === undefined ? undefined : "inbox-list"}
                 disabled={!onRefresh} aria-busy={loading || undefined} onSelect={onRefresh}>
                 <RotateCw aria-hidden className={cn("size-5.5", loading && "motion-safe:animate-spin")} />
                 Refresh
@@ -190,10 +190,10 @@ export function InboxListScreen({
   );
   return (
     <Screen
-      ref={activeSearch?.form} data-alpha-thin-layer={activeSearch ? "inbox-search" : undefined}
+      ref={activeSearch?.form} data-alpha-suite-layer={activeSearch ? "inbox-search" : undefined}
       title={chosen > 0 || onFinishSelection ? `${chosen} selected` : inboxFolders[folder]}
       leading={(searching && !launcher) || (!searching && onBack) ? <Button variant="ghost" size="icon" aria-label={searching ? "Back to inbox" : "Back to apps"}
-        data-alpha-thin-control={activeSearch?.to} ref={activeSearch?.navigate} onClick={searching ? closeSearch : onBack}><ChevronLeft aria-hidden className="size-5.5" /></Button> : undefined}
+        data-alpha-suite-control={activeSearch?.to} ref={activeSearch?.navigate} onClick={searching ? closeSearch : onBack}><ChevronLeft aria-hidden className="size-5.5" /></Button> : undefined}
       titleControl={searching ? <InboxSearchBar key={`${account ?? ""}/${folder}`} value={search} onValueChange={onSearchChange} onSearch={onSearch}
         onClose={closeSearch} focusOnOpen thin={activeSearch !== undefined} thinClear={activeSearch?.clear} /> : undefined}
       actions={searching ? undefined : actions}

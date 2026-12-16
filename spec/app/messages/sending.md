@@ -158,10 +158,10 @@ pure def readBack(o: Outgoing, id: int, wasSent: bool, known: bool): Outgoing =
   else { ...o, op: { ...o.op, outcome: A::Refused } }
 ```
 
-### A send the earlier Alpha recorded is taken in as one whose outcome is unknown, under the next number, while no send is under way or unknown
+### An imported recorded send is taken in as one whose outcome is unknown, under the next number, while no send is under way or unknown
 
-The earlier Alpha kept the operation of a send it had recorded beside the
-draft it was sending ([Composer](./composer.md)). Whether it used the radio
+The phone's secure store may hold the operation of a recorded send beside
+the draft being sent ([Composer](./composer.md)). Whether it used the radio
 is not known here, so it is counted as having used it once for each
 recipient, and Send reads the journal back for it instead of sending it.
 
@@ -174,39 +174,36 @@ pure def adopt(o: Outgoing, thread: int, recipients: int): Outgoing =
     recipients: recipients, radioed: recipients, sent: 0, failed: 0, reported: 0 }
 ```
 
-### The phone's journal begins from the earlier Alpha's, so a send that Alpha journaled is read back and never sent again
+### The phone's journal imports any stored send journal, so a journaled send is read back and never sent again
 
-The earlier Alpha journaled its sends in the encrypted slot
-`sms-send-ledger:v1:device` of its own connection store, after a plain
-`alpha-sms-sends.journal` before that, with the filter of retired numbers
-salted `alpha-sms-operation:v1:` and the same receiver and actions for the
-radio's reports; this Alpha's journal keeps every one of those names, in
-the phone's secure store, up to the same megabyte. The phone's store moves
-it the way it moves each journal kept under its earlier name
-([Adoption](../platform/adoption.md)): the first time the phone reads its
-journal and holds none, it reads the earlier one, copied into its own
-store and cleared there only once the copy is written. Its sends, their
-parts and delivery reports, and the numbers it retired carry over, so a
-report the radio gives after the update counts on its send, a send read
-back finds its record, and a retired number is refused. An earlier journal
+Send records are journaled in the encrypted slot
+`sms-send-ledger:v1:device` (or plain `alpha-sms-sends.journal`), with the
+filter of retired numbers salted `alpha-sms-operation:v1:` and the same
+receiver and actions for the radio's reports, in the phone's secure store,
+up to one megabyte. The phone's store moves it the way it moves each
+device-stored journal ([Storage import](../platform/adoption.md)): the first
+time the phone reads its journal and holds none, it reads the source one,
+copied into its own store and cleared there only once the copy is written.
+Its sends, their parts and delivery reports, and the numbers it retired
+carry over, so a report the radio gives counts on its send, a send read
+back finds its record, and a retired number is refused. A source journal
 that cannot be copied is still the one read, and is moved on a later
 reading; one that cannot be read stays where it was, and while the phone
-holds no journal of its own nothing is sent until it can be read, as the
-earlier Alpha did.
+holds no journal of its own nothing is sent until it can be read.
 
 ```quint
-pure val earlierValues = Set(Set(), Set(1), Set(1, 2))
+pure val sourceValues = Set(Set(), Set(1), Set(1, 2))
 
-pure def journalRead(earlier: Set[int], own: Set[int], earlierHeld: bool, ownHeld: bool): Set[int] =
-  if (ownHeld) own else if (earlierHeld) earlier else Set()
+pure def journalRead(source: Set[int], own: Set[int], sourceHeld: bool, ownHeld: bool): Set[int] =
+  if (ownHeld) own else if (sourceHeld) source else Set()
 
-pure def journalReadable(ownHeld: bool, earlierUnreadable: bool): bool = ownHeld or not(earlierUnreadable)
+pure def journalReadable(ownHeld: bool, sourceUnreadable: bool): bool = ownHeld or not(sourceUnreadable)
 
-pure def lawASendTheEarlierAlphaJournaledIsNeverForgotten(earlier: Set[int], id: int, copied: bool): bool =
-  earlier.contains(id) implies (journalRead(earlier, Set(), true, false).contains(id)
-    and (Ad::earlierCleared(Ad::adoptionOf(true, false, copied)) implies copied))
+pure def lawAnImportedJournaledSendIsNeverForgotten(source: Set[int], id: int, copied: bool): bool =
+  source.contains(id) implies (journalRead(source, Set(), true, false).contains(id)
+    and (Ad::sourceCleared(Ad::adoptionOf(true, false, copied)) implies copied))
 
-pure def lawNothingIsSentWhileAnEarlierJournalCannotBeRead(ownHeld: bool): bool =
+pure def lawNothingIsSentWhileASourceJournalCannotBeRead(ownHeld: bool): bool =
   journalReadable(ownHeld, true) == ownHeld
 ```
 
@@ -273,7 +270,7 @@ pure def stepAnUnknownSendIsReadBack(before: Outgoing, via: str, after: Outgoing
 
 Send is not blocked by the number of a send the phone denied, and the draft
 need not change first. Each new number is the next one: Send's, recorded,
-or that of a send the earlier Alpha recorded, taken in as unknown.
+or that of an imported recorded send, taken in as unknown.
 
 ```quint
 pure def lawADeniedSendCanBeSentAgain(thread: int, recipients: int): bool =

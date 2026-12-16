@@ -483,7 +483,7 @@ class AlphaAgentTransportTest {
     }
 
     @Test
-    fun onlyAnExplicitlyEmptyListCanCreateAndAFailedCreationNeverPostsToLegacyChat() = runTest {
+    fun onlyAnExplicitlyEmptyListCanCreateAndAFailedCreationNeverPostsToFallbackChat() = runTest {
         for (status in listOf(404, 405)) {
             val probe = FakeBinderProbe(bindSucceeds = true, handler = { frame ->
                 BrokerResponseFrame(frame.callId, status, "")

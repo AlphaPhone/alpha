@@ -173,7 +173,7 @@ private val TimelineLineStart = 64.dp
 private val TimelineRightPadding = 16.dp
 private val QuickDateDayFormatter = DateTimeFormatter.ofPattern("EEE", Locale.US)
 
-private data class OgCalendarPalette(
+private data class CalendarPalette(
     val isDark: Boolean,
     val canvas: Color,
     val surface: Color,
@@ -193,7 +193,7 @@ private data class OgCalendarPalette(
     val danger: Color,
 )
 
-private val OgDarkPalette = OgCalendarPalette(
+private val DarkCalendarPalette = CalendarPalette(
     isDark = true,
     canvas = Color(0xFF000000),
     surface = Color(0xFF161616),
@@ -213,7 +213,7 @@ private val OgDarkPalette = OgCalendarPalette(
     danger = Color(0xFFFF5A52),
 )
 
-private val OgLightPalette = OgCalendarPalette(
+private val LightCalendarPalette = CalendarPalette(
     isDark = false,
     canvas = Color(0xFFFFFFFF),
     surface = Color(0xFFF3F3F3),
@@ -234,9 +234,9 @@ private val OgLightPalette = OgCalendarPalette(
 )
 
 @Composable
-private fun rememberOgCalendarPalette(): OgCalendarPalette {
+private fun rememberCalendarPalette(): CalendarPalette {
     val isDark = LocalAlphaDarkTheme.current ?: isSystemInDarkTheme()
-    return if (isDark) OgDarkPalette else OgLightPalette
+    return if (isDark) DarkCalendarPalette else LightCalendarPalette
 }
 
 internal fun shouldCalendarHomeConsumeBack(searchOpen: Boolean): Boolean = searchOpen
@@ -295,7 +295,7 @@ fun CalendarScreen(
     onScreenRendered: (Boolean) -> Unit,
     onJoinMeeting: (String) -> Unit = {},
 ) {
-    val palette = rememberOgCalendarPalette()
+    val palette = rememberCalendarPalette()
     val today = uiState.today
     val zone = ZoneId.systemDefault()
     val draft = uiState.draft
@@ -441,7 +441,7 @@ fun CalendarScreen(
                 .padding(innerPadding)
                 .statusBarsPadding(),
         ) {
-            OgCalendarHeader(
+            CalendarHeader(
                 palette = palette,
                 visibleMonth = uiState.visibleMonth,
                 selectedDate = uiState.selectedDate,
@@ -462,7 +462,7 @@ fun CalendarScreen(
                 enter = expandVertically() + fadeIn(),
                 exit = shrinkVertically() + fadeOut(),
             ) {
-                OgSearchBar(
+                SearchBar(
                     palette = palette,
                     query = searchQuery,
                     onQueryChange = onEditSearch,
@@ -475,7 +475,7 @@ fun CalendarScreen(
                 enter = expandVertically() + fadeIn(),
                 exit = shrinkVertically() + fadeOut(),
             ) {
-                OgCalendarMonthPanel(
+                CalendarMonthPanel(
                     palette = palette,
                     visibleMonth = uiState.visibleMonth,
                     selectedDate = uiState.selectedDate,
@@ -511,7 +511,7 @@ fun CalendarScreen(
             }
 
             uiState.statusBanner?.let { message ->
-                OgCalendarStatusPill(
+                CalendarStatusPill(
                     palette = palette,
                     message = message,
                     navigation = navigation,
@@ -521,14 +521,14 @@ fun CalendarScreen(
             }
 
             if (!uiState.permissions.readCalendar && uiState.events.isEmpty() && uiState.reminders.isEmpty() && !searchOpen) {
-                OgCalendarPermissionPill(
+                CalendarPermissionPill(
                     palette = palette,
                     onGrant = onRequestPermissions,
                 )
             }
 
             if (searchOpen) {
-                OgCalendarSearchResults(
+                CalendarSearchResults(
                     palette = palette,
                     query = searchQuery,
                     results = searchResults,
@@ -539,7 +539,7 @@ fun CalendarScreen(
                 )
             } else {
                 if (activeView == CalendarViewMode.DAY && !monthPanelOpen) {
-                    OgCalendarWeekStrip(
+                    CalendarWeekStrip(
                         palette = palette,
                         navigation = navigation,
                         selectedDate = uiState.selectedDate,
@@ -554,7 +554,7 @@ fun CalendarScreen(
                 }
 
                 when (activeView) {
-                    CalendarViewMode.DAY, CalendarViewMode.MONTH -> OgCalendarTimelineView(
+                    CalendarViewMode.DAY, CalendarViewMode.MONTH -> CalendarTimelineView(
                         palette = palette,
                         navigation = navigation,
                         nowMinutes = nowMinutes,
@@ -568,7 +568,7 @@ fun CalendarScreen(
                         onRowPlaced = onEventRowPlaced.takeUnless { monthPanelOpen },
                         onTapEmptyHour = { hour -> onNewEventAtHour(uiState.selectedDate, hour) },
                     )
-                    CalendarViewMode.AGENDA -> OgCalendarScheduleView(
+                    CalendarViewMode.AGENDA -> CalendarScheduleView(
                         palette = palette,
                         selectedDate = uiState.selectedDate,
                         today = today,
@@ -589,8 +589,8 @@ fun CalendarScreen(
 }
 
 @Composable
-private fun OgCalendarHeader(
-    palette: OgCalendarPalette,
+private fun CalendarHeader(
+    palette: CalendarPalette,
     visibleMonth: YearMonth,
     selectedDate: LocalDate,
     today: LocalDate,
@@ -671,8 +671,8 @@ private fun OgCalendarHeader(
 }
 
 @Composable
-private fun OgCalendarPill(
-    palette: OgCalendarPalette,
+private fun CalendarPill(
+    palette: CalendarPalette,
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
@@ -699,8 +699,8 @@ private fun OgCalendarPill(
 }
 
 @Composable
-private fun OgSearchBar(
-    palette: OgCalendarPalette,
+private fun SearchBar(
+    palette: CalendarPalette,
     query: String,
     onQueryChange: (String) -> Unit,
     onClose: () -> Unit,
@@ -757,8 +757,8 @@ private fun OgSearchBar(
 }
 
 @Composable
-private fun OgCalendarStatusPill(
-    palette: OgCalendarPalette,
+private fun CalendarStatusPill(
+    palette: CalendarPalette,
     message: String,
     navigation: ScreenPlacements<CalendarPanel>,
     panel: CalendarPanel,
@@ -794,8 +794,8 @@ private fun OgCalendarStatusPill(
 }
 
 @Composable
-private fun OgCalendarPermissionPill(
-    palette: OgCalendarPalette,
+private fun CalendarPermissionPill(
+    palette: CalendarPalette,
     onGrant: () -> Unit,
 ) {
     Row(
@@ -839,8 +839,8 @@ private fun OgCalendarPermissionPill(
 }
 
 @Composable
-private fun OgCalendarMonthPanel(
-    palette: OgCalendarPalette,
+private fun CalendarMonthPanel(
+    palette: CalendarPalette,
     visibleMonth: YearMonth,
     selectedDate: LocalDate,
     today: LocalDate,
@@ -879,13 +879,13 @@ private fun OgCalendarMonthPanel(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OgCalendarPill(
+                CalendarPill(
                     palette = palette,
                     label = CalendarViewMode.DAY.label,
                     selected = activeView == CalendarViewMode.DAY,
                     onClick = { onSelectView(CalendarViewMode.DAY) },
                 )
-                OgCalendarPill(
+                CalendarPill(
                     palette = palette,
                     label = CalendarViewMode.AGENDA.label,
                     selected = activeView == CalendarViewMode.AGENDA,
@@ -1080,8 +1080,8 @@ internal fun weekSwipeDate(selected: LocalDate, dragPx: Float, direction: Layout
 }
 
 @Composable
-private fun OgCalendarWeekStrip(
-    palette: OgCalendarPalette,
+private fun CalendarWeekStrip(
+    palette: CalendarPalette,
     navigation: ScreenPlacements<CalendarPanel>,
     selectedDate: LocalDate,
     today: LocalDate,
@@ -1169,9 +1169,9 @@ private fun OgCalendarWeekStrip(
 }
 
 @Composable
-private fun OgCalendarTimelineView(
+private fun CalendarTimelineView(
     readNotice: String?,
-    palette: OgCalendarPalette,
+    palette: CalendarPalette,
     navigation: ScreenPlacements<CalendarPanel>,
     nowMinutes: Int,
     selectedDate: LocalDate,
@@ -1349,7 +1349,7 @@ private fun OgCalendarTimelineView(
                         val laneWidth = (trackWidth - laneGap * (block.laneCount - 1)) / block.laneCount
                         val laneStart = TimelineLineStart + (laneWidth + laneGap) * block.lane
 
-                        OgTimelineEventCard(
+                        TimelineEventCard(
                             palette = palette,
                             event = block.event,
                             zone = zone,
@@ -1415,8 +1415,8 @@ private fun TimelineTrack(
 }
 
 @Composable
-private fun OgTimelineEventCard(
-    palette: OgCalendarPalette,
+private fun TimelineEventCard(
+    palette: CalendarPalette,
     event: CalendarEntry,
     zone: ZoneId,
     onClick: () -> Unit,
@@ -1478,9 +1478,9 @@ private fun OgTimelineEventCard(
 }
 
 @Composable
-private fun OgCalendarScheduleView(
+private fun CalendarScheduleView(
     readNotice: String?,
-    palette: OgCalendarPalette,
+    palette: CalendarPalette,
     selectedDate: LocalDate,
     today: LocalDate,
     events: List<CalendarEvent>,
@@ -1582,7 +1582,7 @@ private fun OgCalendarScheduleView(
                             modifier = Modifier.padding(horizontal = 4.dp),
                         )
                         dayEvents.forEachIndexed { eventIndex, ev ->
-                            OgCalendarAgendaRow(
+                            CalendarAgendaRow(
                                 palette = palette,
                                 event = ev,
                                 zone = zone,
@@ -1598,8 +1598,8 @@ private fun OgCalendarScheduleView(
 }
 
 @Composable
-private fun OgCalendarAgendaRow(
-    palette: OgCalendarPalette,
+private fun CalendarAgendaRow(
+    palette: CalendarPalette,
     event: CalendarEntry,
     zone: ZoneId,
     onClick: () -> Unit,
@@ -1656,9 +1656,9 @@ private fun OgCalendarAgendaRow(
 }
 
 @Composable
-private fun OgCalendarSearchResults(
+private fun CalendarSearchResults(
     readNotice: String?,
-    palette: OgCalendarPalette,
+    palette: CalendarPalette,
     query: String,
     results: List<CalendarEntry>,
     zone: ZoneId,
@@ -1701,7 +1701,7 @@ private fun OgCalendarSearchResults(
 
 @Composable
 private fun CalendarEntryList(
-    palette: OgCalendarPalette,
+    palette: CalendarPalette,
     results: List<CalendarEntry>,
     zone: ZoneId,
     onOpen: (CalendarEntry) -> Unit,
@@ -1722,7 +1722,7 @@ private fun CalendarEntryList(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         itemsIndexed(results, key = { _, ev -> ev.searchKey() }) { index, ev ->
-            OgCalendarAgendaRow(
+            CalendarAgendaRow(
                 palette = palette,
                 event = ev,
                 zone = zone,
@@ -1745,7 +1745,7 @@ private fun Modifier.calendarEventRow(
 // spec/app/calendar/index.md, "Story: See reminders among my events"
 @Composable
 private fun CalendarReminderPage(
-    palette: OgCalendarPalette,
+    palette: CalendarPalette,
     reminder: CalendarReminder,
     zone: ZoneId,
     today: LocalDate,
@@ -1782,7 +1782,7 @@ private fun CalendarReminderPage(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             statusBanner?.let { message ->
-                item { OgCalendarStatusPill(palette, message, navigation, CalendarPanel.Closed, onDismissStatus) }
+                item { CalendarStatusPill(palette, message, navigation, CalendarPanel.Closed, onDismissStatus) }
             }
             item {
                 Text(reminder.title, fontSize = 24.sp, fontWeight = FontWeight.SemiBold, color = palette.foreground)
@@ -1853,7 +1853,7 @@ private fun CalendarReminderPage(
 // spec/app/calendar/editor.md, "A private quick reminder is sent once, then checked by its own identity"
 @Composable
 internal fun CreationUnavailable(unreadable: Boolean, back: () -> Unit) {
-    val palette = rememberOgCalendarPalette()
+    val palette = rememberCalendarPalette()
     BackHandler(onBack = back)
     Column(Modifier.fillMaxSize().background(palette.canvas).statusBarsPadding().padding(20.dp)) {
         Text(if (unreadable) "This draft couldn’t be read. Nothing was replaced." else "Opening reminder…",
@@ -1868,7 +1868,7 @@ internal fun QuickReminderPage(
     editor: ReminderComposer, current: () -> Boolean, send: suspend (CalendarCreateRequest) -> String?,
     finish: (Boolean) -> Unit,
 ) {
-    val palette = rememberOgCalendarPalette()
+    val palette = rememberCalendarPalette()
     val scope = rememberCoroutineScope()
     val draft = editor.draft
     val form = draft.form
@@ -2001,7 +2001,7 @@ internal fun QuickReminderPage(
 // spec/app/calendar/index.md, "Only the owner can complete or reschedule a selected reminder"
 @Composable
 private fun ReminderChangePage(
-    palette: OgCalendarPalette,
+    palette: CalendarPalette,
     review: ReminderChange,
     choose: (Long?) -> Unit,
     cancel: () -> Unit,
@@ -2078,7 +2078,7 @@ private fun ReminderChangePage(
 
 @Composable
 private fun CalendarReopenPage(
-    palette: OgCalendarPalette,
+    palette: CalendarPalette,
     review: CalendarReopen,
     onCancel: () -> Unit,
     onConfirm: () -> Unit,
@@ -2128,7 +2128,7 @@ private fun CalendarReopenPage(
 
 @Composable
 private fun CalendarEventPage(
-    palette: OgCalendarPalette,
+    palette: CalendarPalette,
     event: CalendarEvent,
     statusBanner: String?,
     navigation: ScreenPlacements<CalendarPanel>,
@@ -2236,9 +2236,9 @@ private fun CalendarEventPage(
                 }
 
                 if (statusBanner != null) {
-                    OgCalendarStatusPill(palette, statusBanner, navigation, panel, onDismissStatus)
+                    CalendarStatusPill(palette, statusBanner, navigation, panel, onDismissStatus)
                 }
-                if ((event.fromProvider || event.backedByLifeOps) && event.repeating) {
+                if ((event.fromProvider || event.backedByAgent) && event.repeating) {
                     Text(
                         if (event.fromProvider) "To edit a repeating event, use the calendar that created the series."
                         else "To change a repeating event, choose the occurrence or series in its original calendar.",
@@ -2321,7 +2321,7 @@ private fun CalendarEventPage(
 
 @Composable
 private fun EventDetailMetaRow(
-    palette: OgCalendarPalette,
+    palette: CalendarPalette,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     primary: String,
     secondary: String?,
@@ -2357,7 +2357,7 @@ private fun EventDetailMetaRow(
 
 @Composable
 private fun CalendarFormPage(
-    palette: OgCalendarPalette,
+    palette: CalendarPalette,
     draft: CalendarDraft,
     today: LocalDate,
     zone: ZoneId,
@@ -2481,7 +2481,7 @@ private fun CalendarFormPage(
                     val destinations = rememberLazyListState()
                     LazyRow(state = destinations, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         itemsIndexed(writableCalendars, key = { _, calendar -> calendar.selectionKey }) { index, calendar ->
-                            OgCalendarPill(
+                            CalendarPill(
                                 palette = palette,
                                 label = formatCalendarPickerLabel(calendar, writableCalendars),
                                 selected = draft.matchesCalendar(calendar),
@@ -2616,7 +2616,7 @@ private fun CalendarFormPage(
                                 )
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                OgCircleStepperButton(
+                                CircleStepperButton(
                                     palette = palette,
                                     icon = Icons.Outlined.Remove,
                                     step = CalendarTimeStep.EARLIER,
@@ -2624,7 +2624,7 @@ private fun CalendarFormPage(
                                     onPlaced = onControlPlaced,
                                     onClick = onTimeStep,
                                 )
-                                OgCircleStepperButton(
+                                CircleStepperButton(
                                     palette = palette,
                                     icon = Icons.Outlined.Add,
                                     step = CalendarTimeStep.LATER,
@@ -2655,7 +2655,7 @@ private fun CalendarFormPage(
                                 )
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                OgCircleStepperButton(
+                                CircleStepperButton(
                                     palette = palette,
                                     icon = Icons.Outlined.Remove,
                                     step = CalendarTimeStep.SHORTER,
@@ -2663,7 +2663,7 @@ private fun CalendarFormPage(
                                     onPlaced = onControlPlaced,
                                     onClick = onTimeStep,
                                 )
-                                OgCircleStepperButton(
+                                CircleStepperButton(
                                     palette = palette,
                                     icon = Icons.Outlined.Add,
                                     step = CalendarTimeStep.LONGER,
@@ -2701,7 +2701,7 @@ private fun CalendarFormPage(
                     }
                 }
 
-                OgFormSurfaceField(
+                FormSurfaceField(
                     palette = palette,
                     icon = Icons.Outlined.LocationOn,
                     value = draft.location,
@@ -2747,7 +2747,7 @@ private fun CalendarFormPage(
                     )
                 }
 
-                OgFormSurfaceField(
+                FormSurfaceField(
                     palette = palette,
                     icon = Icons.AutoMirrored.Outlined.Notes,
                     value = draft.description,
@@ -2768,8 +2768,8 @@ private fun Modifier.draftControl(
 ): Modifier = onGloballyPositioned { placed(control, it, current) }
 
 @Composable
-private fun OgCircleStepperButton(
-    palette: OgCalendarPalette,
+private fun CircleStepperButton(
+    palette: CalendarPalette,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     step: CalendarTimeStep,
     draft: CalendarDraft,
@@ -2795,8 +2795,8 @@ private fun OgCircleStepperButton(
 }
 
 @Composable
-private fun OgFormSurfaceField(
-    palette: OgCalendarPalette,
+private fun FormSurfaceField(
+    palette: CalendarPalette,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     value: String,
     field: CalendarDraftField,
@@ -2849,7 +2849,7 @@ private fun OgFormSurfaceField(
 
 @Composable
 private fun DeleteEventDialog(
-    palette: OgCalendarPalette,
+    palette: CalendarPalette,
     review: CalendarDeletionReview,
     onDismiss: () -> Unit,
     onConfirm: (CalendarDeleteScope) -> Unit,
@@ -2903,7 +2903,7 @@ private fun DeleteEventDialog(
     )
 }
 
-private fun eventAccentColor(palette: OgCalendarPalette, event: CalendarEntry): Color {
+private fun eventAccentColor(palette: CalendarPalette, event: CalendarEntry): Color {
     return when (event) {
         is CalendarReminder -> if (event.completedAtMs == null) palette.alphaBlue else palette.muted
         is CalendarEvent -> if (event.source == CalendarSource.DEVICE) palette.stripeDefault else palette.alphaBlue

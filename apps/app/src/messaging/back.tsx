@@ -21,13 +21,13 @@ export function BackButton({ onBack, label = "Back", thin }: {
   readonly thin?: { readonly layer: string; readonly bind: RefCallback<HTMLButtonElement> };
 }) {
   return onBack ? <Button ref={thin?.bind} variant="ghost" size="icon" aria-label={label}
-    data-alpha-thin-control={thin?.layer} onClick={onBack}><ChevronLeft aria-hidden /></Button> : null;
+    data-alpha-suite-control={thin?.layer} onClick={onBack}><ChevronLeft aria-hidden /></Button> : null;
 }
 
 /** The header's way back in Telegram and Slack, named `label`, drawn only while there is somewhere to go back to. */
 export function backButton(onBack: (() => void) | undefined, label = "Back", thin?: { readonly layer: string; readonly bind: RefCallback<HTMLButtonElement> }) {
   return onBack ? <Button ref={thin?.bind} variant="ghost" size="icon" aria-label={label}
-    data-alpha-thin-control={thin?.layer} onClick={onBack}><ChevronLeft aria-hidden /></Button> : undefined;
+    data-alpha-suite-control={thin?.layer} onClick={onBack}><ChevronLeft aria-hidden /></Button> : undefined;
 }
 
 const listVisits = new WeakMap<Element, string>();
@@ -54,7 +54,7 @@ export function messagingClockNow(runtime: Pick<MessagingAlphaRuntime, "runSync"
   return fromClock > 0 ? fromClock : fallbackMs;
 }
 
-/** Opens Ask Alpha from the unified messaging bottom bar on both the monolith launcher and standalone thin-app surfaces. */
+/** Opens Ask Alpha from the messaging bottom bar on both the integrated launcher and standalone suite-app surfaces. */
 export function openMessagingAlpha(runtime: MessagingAlphaRuntime): void {
   if (currentSurface().mode === "app") {
     void runtime.runPromise(openAlphaOverlay("messaging-bar", undefined, false));

@@ -2,7 +2,7 @@
 
 The owner's notes, kept by the resident agent: the list with its folders and
 pins, and what the agent may propose here. What [a note](./note.md) is,
-[the notes from before](./previous.md) on this phone, writing one in
+[saved imported notes](./savedImport.md) on this phone, writing one in
 [the editor](./editor.md) with [its actions menu](./actions.md),
 opening [a link note](./linkNote.md),
 allowing [the microphone](./microphone.md), [recording](./recording.md) and
@@ -15,7 +15,7 @@ agent's store, and every write in Notes names the revision it builds on, so
 the store refuses one that another writer overtook. The list then reads the
 store again, so what it shows is always what the store holds.
 
-A note, a voice note, a link note, the notes from before and Recently deleted
+A note, a voice note, a link note, saved imported notes and Recently deleted
 each rise over the list, and the list stays
 under them as it was, scrolled where the owner left it; Back takes the page
 away at once. Before the list has first been read, Notes shows its header

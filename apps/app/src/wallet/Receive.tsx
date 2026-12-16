@@ -20,8 +20,8 @@ export function Receive({ ledger, offered }: { ledger: Ledger; offered: boolean 
   return (
     <Sheet open onOpenChange={(open) => { if (!open) closeWalletSheet(can(close), closeButtonRef, returnedToCrypto, () => send(close)); }}>
       <SheetContent ref={sheetRef} title="Receive" closeLabel="Close receive" withAskAlpha={offered}
-        data-alpha-thin-layer={offered ? walletReceiveLayer : undefined}
-        closeButtonProps={offered ? { ref: bindClose, "data-alpha-thin-control": walletSectionsLayer, "data-screen-press-receipt": "" } : undefined}>
+        data-alpha-suite-layer={offered ? walletReceiveLayer : undefined}
+        closeButtonProps={offered ? { ref: bindClose, "data-alpha-suite-control": walletSectionsLayer, "data-screen-press-receipt": "" } : undefined}>
         <div className="flex flex-col gap-6 pb-2" data-screen-withheld="">
           {state.copy.status === "Failed" && <Alert variant="warn">Copy failed</Alert>}
           {state.accounts.map((account) => {

@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-export type AssetsProfile = "core" | "thin" | "ocr";
+export type AssetsProfile = "core" | "suite" | "ocr";
 export type SurfaceKind = "overlay" | "app";
 
 export interface IntentFilterSpec {
@@ -177,7 +177,7 @@ function parseAppEntry(raw: unknown, index: number): SuiteAppEntry {
   const allowedCloudRoutePrefixes = requireRoutePrefixes(raw, "allowedCloudRoutePrefixes", context);
   const allowedSecureStoreSlots = requireStringArray(raw, "allowedSecureStoreSlots", context);
   const profileRaw = requireString(raw, "assetsProfile", context);
-  if (profileRaw !== "core" && profileRaw !== "thin" && profileRaw !== "ocr") {
+  if (profileRaw !== "core" && profileRaw !== "suite" && profileRaw !== "ocr") {
     throw new Error(`${context}: invalid assetsProfile "${profileRaw}"`);
   }
   if (typeof raw.imageOnly !== "boolean") throw new Error(`${context}: imageOnly must be boolean`);
@@ -290,10 +290,10 @@ const FLAVOR_PLUGIN_PROFILES: Readonly<Record<string, FlavorPluginProfile>> = {
     modules: [":eliza-messages", ":eliza-phone", ":eliza-contacts", ":eliza-action-journal"],
     sourceDirs: ["src/plugins/telephony/java", "src/plugins/contacts/java"],
     pluginClasses: [
-      "ai.alphacompute.thinapp.ThinTelephonyPlugin",
-      "ai.alphacompute.thinapp.ThinContactsPlugin",
-      "ai.alphacompute.thinapp.ThinOngoingCallPlugin",
-      "ai.alphacompute.thinapp.ThinTelephonyActionJournalPlugin",
+      "ai.alphacompute.suiteapp.SuiteTelephonyPlugin",
+      "ai.alphacompute.suiteapp.SuiteContactsPlugin",
+      "ai.alphacompute.suiteapp.SuiteOngoingCallPlugin",
+      "ai.alphacompute.suiteapp.SuiteTelephonyActionJournalPlugin",
       "ai.alphacompute.alphaphone.AlphaCallStatePlugin",
     ],
   },
@@ -301,19 +301,19 @@ const FLAVOR_PLUGIN_PROFILES: Readonly<Record<string, FlavorPluginProfile>> = {
     modules: [":eliza-messages", ":eliza-phone", ":eliza-contacts", ":eliza-action-journal"],
     sourceDirs: ["src/plugins/telephony/java", "src/plugins/contacts/java", "src/plugins/scheduled-messages/java"],
     pluginClasses: [
-      "ai.alphacompute.thinapp.ThinTelephonyPlugin",
-      "ai.alphacompute.thinapp.ThinContactsPlugin",
-      "ai.alphacompute.thinapp.ThinTelephonyActionJournalPlugin",
-      "ai.alphacompute.thinapp.RemoteLegacyMessagesDraftPlugin",
+      "ai.alphacompute.suiteapp.SuiteTelephonyPlugin",
+      "ai.alphacompute.suiteapp.SuiteContactsPlugin",
+      "ai.alphacompute.suiteapp.SuiteTelephonyActionJournalPlugin",
+      "ai.alphacompute.suiteapp.RemoteImportedMessagesDraftPlugin",
     ],
   },
   contacts: {
     modules: [":eliza-messages", ":eliza-phone", ":eliza-contacts", ":eliza-action-journal"],
     sourceDirs: ["src/plugins/telephony/java", "src/plugins/contacts/java"],
     pluginClasses: [
-      "ai.alphacompute.thinapp.ThinTelephonyPlugin",
-      "ai.alphacompute.thinapp.ThinContactsPlugin",
-      "ai.alphacompute.thinapp.ThinTelephonyActionJournalPlugin",
+      "ai.alphacompute.suiteapp.SuiteTelephonyPlugin",
+      "ai.alphacompute.suiteapp.SuiteContactsPlugin",
+      "ai.alphacompute.suiteapp.SuiteTelephonyActionJournalPlugin",
     ],
   },
   browser: {
@@ -322,18 +322,18 @@ const FLAVOR_PLUGIN_PROFILES: Readonly<Record<string, FlavorPluginProfile>> = {
     resDirs: ["src/plugins/browser/res"],
     pluginClasses: [
       "ai.eliza.plugins.browsersurface.ElizaSurfaceManagerPlugin",
-      "ai.alphacompute.thinapp.ThinBrowserPlugin",
+      "ai.alphacompute.suiteapp.SuiteBrowserPlugin",
     ],
   },
   inbox: {
     modules: [":eliza-media"],
     sourceDirs: ["src/plugins/inbox/java"],
-    pluginClasses: ["ai.alphacompute.thinapp.ThinInboxAttachmentsPlugin"],
+    pluginClasses: ["ai.alphacompute.suiteapp.SuiteInboxAttachmentsPlugin"],
   },
   calendar: {
     modules: [":eliza-calendar"],
     sourceDirs: ["src/plugins/calendar/java"],
-    pluginClasses: ["ai.alphacompute.thinapp.ThinCalendarPlugin"],
+    pluginClasses: ["ai.alphacompute.suiteapp.SuiteCalendarPlugin"],
   },
   clock: {
     modules: [":eliza-system", ":eliza-secure-store"],
@@ -342,34 +342,34 @@ const FLAVOR_PLUGIN_PROFILES: Readonly<Record<string, FlavorPluginProfile>> = {
       "../../app/src/main/java/ai/alphacompute/alphaphone/clock",
     ],
     pluginClasses: [
-      "ai.alphacompute.thinapp.ThinSystemPlugin",
+      "ai.alphacompute.suiteapp.SuiteSystemPlugin",
       "ai.alphacompute.alphaphone.clock.AlphaClockAlertsPlugin",
     ],
   },
   reminders: {
     modules: [":eliza-reminders"],
     sourceDirs: ["src/plugins/reminders/java"],
-    pluginClasses: ["ai.alphacompute.thinapp.ThinRemindersPlugin"],
+    pluginClasses: ["ai.alphacompute.suiteapp.SuiteRemindersPlugin"],
   },
   camera: {
     modules: [":eliza-camera", ":eliza-media", ":eliza-filesystem"],
     sourceDirs: ["src/plugins/media/java", "src/plugins/documents/java"],
     pluginClasses: [
       "ai.eliza.plugins.camera.CameraPlugin",
-      "ai.alphacompute.thinapp.ThinPhotosPlugin",
-      "ai.alphacompute.thinapp.ThinPhotoLibraryPlugin",
-      "ai.alphacompute.thinapp.ThinPhotosPermissionsPlugin",
-      "ai.alphacompute.thinapp.ThinSelectedDocumentsPlugin",
-      "ai.alphacompute.thinapp.ThinScanPlugin",
+      "ai.alphacompute.suiteapp.SuitePhotosPlugin",
+      "ai.alphacompute.suiteapp.SuitePhotoLibraryPlugin",
+      "ai.alphacompute.suiteapp.SuitePhotosPermissionsPlugin",
+      "ai.alphacompute.suiteapp.SuiteSelectedDocumentsPlugin",
+      "ai.alphacompute.suiteapp.SuiteScanPlugin",
     ],
   },
   photos: {
     modules: [":eliza-media"],
     sourceDirs: ["src/plugins/media/java"],
     pluginClasses: [
-      "ai.alphacompute.thinapp.ThinPhotosPlugin",
-      "ai.alphacompute.thinapp.ThinPhotoLibraryPlugin",
-      "ai.alphacompute.thinapp.ThinPhotosPermissionsPlugin",
+      "ai.alphacompute.suiteapp.SuitePhotosPlugin",
+      "ai.alphacompute.suiteapp.SuitePhotoLibraryPlugin",
+      "ai.alphacompute.suiteapp.SuitePhotosPermissionsPlugin",
     ],
   },
   maps: {
@@ -377,34 +377,34 @@ const FLAVOR_PLUGIN_PROFILES: Readonly<Record<string, FlavorPluginProfile>> = {
     sourceDirs: ["src/plugins/maps/java"],
     pluginClasses: [
       "ai.eliza.plugins.location.LocationPlugin",
-      "ai.alphacompute.thinapp.ThinMapsTransportPlugin",
-      "ai.alphacompute.thinapp.ThinNetworkLocationPlugin",
+      "ai.alphacompute.suiteapp.SuiteMapsTransportPlugin",
+      "ai.alphacompute.suiteapp.SuiteNetworkLocationPlugin",
     ],
   },
   notes: {
     modules: [":eliza-media", ":eliza-voice-io"],
     sourceDirs: ["src/plugins/notes/java"],
     pluginClasses: [
-      "ai.alphacompute.thinapp.ThinNotesPlugin",
-      "ai.alphacompute.thinapp.ThinNoteDocumentsPlugin",
+      "ai.alphacompute.suiteapp.SuiteNotesPlugin",
+      "ai.alphacompute.suiteapp.SuiteNoteDocumentsPlugin",
     ],
   },
   files: {
     modules: [":eliza-filesystem", ":eliza-media"],
     sourceDirs: ["src/plugins/files/java", "src/plugins/media/java", "src/plugins/documents/java"],
     pluginClasses: [
-      "ai.alphacompute.thinapp.ThinSelectedDocumentsPlugin",
-      "ai.alphacompute.thinapp.ThinScanPlugin",
-      "ai.alphacompute.thinapp.ThinFilesPlugin",
-      "ai.alphacompute.thinapp.ThinPhotosPermissionsPlugin",
+      "ai.alphacompute.suiteapp.SuiteSelectedDocumentsPlugin",
+      "ai.alphacompute.suiteapp.SuiteScanPlugin",
+      "ai.alphacompute.suiteapp.SuiteFilesPlugin",
+      "ai.alphacompute.suiteapp.SuitePhotosPermissionsPlugin",
     ],
   },
   workflows: {
     modules: [":eliza-system", ":eliza-calendar"],
     sourceDirs: ["src/plugins/system/java", "src/plugins/calendar/java"],
     pluginClasses: [
-      "ai.alphacompute.thinapp.ThinSystemPlugin",
-      "ai.alphacompute.thinapp.ThinCalendarPlugin",
+      "ai.alphacompute.suiteapp.SuiteSystemPlugin",
+      "ai.alphacompute.suiteapp.SuiteCalendarPlugin",
     ],
   },
   settings: {
@@ -425,14 +425,14 @@ const FLAVOR_PLUGIN_PROFILES: Readonly<Record<string, FlavorPluginProfile>> = {
       "src/plugins/contacts/java",
     ],
     pluginClasses: [
-      "ai.alphacompute.thinapp.ThinSystemPlugin",
+      "ai.alphacompute.suiteapp.SuiteSystemPlugin",
       "ai.eliza.plugins.system.SensePlugin",
       "ai.eliza.plugins.wifi.WiFiPlugin",
       "ai.eliza.plugins.location.LocationPlugin",
-      "ai.alphacompute.thinapp.ThinFilesPlugin",
-      "ai.alphacompute.thinapp.ThinPhotosPermissionsPlugin",
-      "ai.alphacompute.thinapp.ThinCalendarPlugin",
-      "ai.alphacompute.thinapp.ThinContactsPlugin",
+      "ai.alphacompute.suiteapp.SuiteFilesPlugin",
+      "ai.alphacompute.suiteapp.SuitePhotosPermissionsPlugin",
+      "ai.alphacompute.suiteapp.SuiteCalendarPlugin",
+      "ai.alphacompute.suiteapp.SuiteContactsPlugin",
     ],
   },
 };
@@ -533,7 +533,7 @@ function renderFlavorComponents(app: SuiteAppEntry, ipcPermission: string): read
   }
   if (app.id === "clock" || app.id === "reminders") {
     const clock = app.id === "clock";
-    const receiver = clock ? "ai.alphacompute.alphaphone.clock.ClockAlertReceiver" : "ai.alphacompute.thinapp.ThinReminderReceiver";
+    const receiver = clock ? "ai.alphacompute.alphaphone.clock.ClockAlertReceiver" : "ai.alphacompute.suiteapp.SuiteReminderReceiver";
     return [
       ...(clock ? [
         `        <provider android:name="ai.alphacompute.alphaphone.clock.ClockAuthority"`,
@@ -558,13 +558,13 @@ function renderFlavorComponents(app: SuiteAppEntry, ipcPermission: string): read
   if (app.id === "phone") {
     return [
       `        <receiver`,
-      `            android:name="ai.alphacompute.thinapp.ThinSmsSendReceiver"`,
+      `            android:name="ai.alphacompute.suiteapp.SuiteSmsSendReceiver"`,
       `            android:exported="false" />`,
       `        <receiver`,
-      `            android:name="ai.alphacompute.thinapp.ThinTelephonyDeletionWakeup"`,
+      `            android:name="ai.alphacompute.suiteapp.SuiteTelephonyDeletionWakeup"`,
       `            android:exported="false" />`,
       `        <service`,
-      `            android:name="ai.alphacompute.thinapp.ThinInCallService"`,
+      `            android:name="ai.alphacompute.suiteapp.SuiteInCallService"`,
       `            android:exported="true"`,
       `            android:permission="android.permission.BIND_INCALL_SERVICE">`,
       `            <meta-data`,
@@ -578,7 +578,7 @@ function renderFlavorComponents(app: SuiteAppEntry, ipcPermission: string): read
       `            </intent-filter>`,
       `        </service>`,
       `        <activity`,
-      `            android:name="ai.alphacompute.thinapp.ThinCallActivity"`,
+      `            android:name="ai.alphacompute.suiteapp.SuiteCallActivity"`,
       `            android:exported="false"`,
       `            android:launchMode="singleTop"`,
       `            android:screenOrientation="portrait"`,
@@ -588,17 +588,17 @@ function renderFlavorComponents(app: SuiteAppEntry, ipcPermission: string): read
   if (app.id === "messages") {
     return [
       `        <service`,
-      `            android:name="ai.alphacompute.thinapp.ThinScheduledMessagesReaderService"`,
+      `            android:name="ai.alphacompute.suiteapp.SuiteScheduledMessagesReaderService"`,
       `            android:exported="true"`,
       `            android:permission="${escapeXml(ipcPermission)}" />`,
       `        <receiver`,
-      `            android:name="ai.alphacompute.thinapp.ThinSmsSendReceiver"`,
+      `            android:name="ai.alphacompute.suiteapp.SuiteSmsSendReceiver"`,
       `            android:exported="false" />`,
       `        <receiver`,
-      `            android:name="ai.alphacompute.thinapp.ThinTelephonyDeletionWakeup"`,
+      `            android:name="ai.alphacompute.suiteapp.SuiteTelephonyDeletionWakeup"`,
       `            android:exported="false" />`,
       `        <receiver`,
-      `            android:name="ai.alphacompute.thinapp.ThinSmsDeliverReceiver"`,
+      `            android:name="ai.alphacompute.suiteapp.SuiteSmsDeliverReceiver"`,
       `            android:exported="true"`,
       `            android:permission="android.permission.BROADCAST_SMS">`,
       `            <intent-filter>`,
@@ -606,7 +606,7 @@ function renderFlavorComponents(app: SuiteAppEntry, ipcPermission: string): read
       `            </intent-filter>`,
       `        </receiver>`,
       `        <receiver`,
-      `            android:name="ai.alphacompute.thinapp.ThinMmsWapPushReceiver"`,
+      `            android:name="ai.alphacompute.suiteapp.SuiteMmsWapPushReceiver"`,
       `            android:exported="true"`,
       `            android:permission="android.permission.BROADCAST_WAP_PUSH">`,
       `            <intent-filter>`,
@@ -615,10 +615,10 @@ function renderFlavorComponents(app: SuiteAppEntry, ipcPermission: string): read
       `            </intent-filter>`,
       `        </receiver>`,
       `        <receiver`,
-      `            android:name="ai.alphacompute.thinapp.ThinMmsResultReceiver"`,
+      `            android:name="ai.alphacompute.suiteapp.SuiteMmsResultReceiver"`,
       `            android:exported="false" />`,
       `        <service`,
-      `            android:name="ai.alphacompute.thinapp.ThinRespondViaMessageService"`,
+      `            android:name="ai.alphacompute.suiteapp.SuiteRespondViaMessageService"`,
       `            android:exported="true"`,
       `            android:permission="android.permission.SEND_RESPOND_VIA_MESSAGE">`,
       `            <intent-filter>`,
@@ -640,17 +640,17 @@ function renderFlavorComponents(app: SuiteAppEntry, ipcPermission: string): read
   if (app.id === "contacts") {
     return [
       `        <receiver`,
-      `            android:name="ai.alphacompute.thinapp.ThinSmsSendReceiver"`,
+      `            android:name="ai.alphacompute.suiteapp.SuiteSmsSendReceiver"`,
       `            android:exported="false" />`,
       `        <receiver`,
-      `            android:name="ai.alphacompute.thinapp.ThinTelephonyDeletionWakeup"`,
+      `            android:name="ai.alphacompute.suiteapp.SuiteTelephonyDeletionWakeup"`,
       `            android:exported="false" />`,
     ];
   }
   if (app.id === "notes") {
     return [
       `        <service`,
-      `            android:name="ai.alphacompute.thinapp.ThinNoteRecordingService"`,
+      `            android:name="ai.alphacompute.suiteapp.SuiteNoteRecordingService"`,
       `            android:exported="false"`,
       `            android:foregroundServiceType="microphone" />`,
     ];
@@ -658,7 +658,7 @@ function renderFlavorComponents(app: SuiteAppEntry, ipcPermission: string): read
   if (app.id === "maps") {
     return [
       `        <service`,
-      `            android:name="ai.alphacompute.thinapp.ThinNavigationService"`,
+      `            android:name="ai.alphacompute.suiteapp.SuiteNavigationService"`,
       `            android:exported="false"`,
       `            android:foregroundServiceType="location" />`,
     ];
@@ -666,7 +666,7 @@ function renderFlavorComponents(app: SuiteAppEntry, ipcPermission: string): read
   if (app.id === "files" || app.id === "camera") {
     return [
       `        <service`,
-      `            android:name="ai.alphacompute.thinapp.ThinIsolatedPdfService"`,
+      `            android:name="ai.alphacompute.suiteapp.SuiteIsolatedPdfService"`,
       `            android:exported="false"`,
       `            android:isolatedProcess="true"`,
       `            android:process=":isolated_pdf"`,
@@ -679,16 +679,16 @@ function renderFlavorComponents(app: SuiteAppEntry, ipcPermission: string): read
 function renderFlavorPluginsJava(app: SuiteAppEntry): string {
   const profile = FLAVOR_PLUGIN_PROFILES[app.id];
   const calls = (profile?.pluginClasses ?? []).map(
-    (cls) => `        activity.registerThinPlugin(${cls}.class);`,
+    (cls) => `        activity.registerSuitePlugin(${cls}.class);`,
   );
   return [
-    `package ai.alphacompute.thinapp;`,
+    `package ai.alphacompute.suiteapp;`,
     ``,
     `/** Generated per-flavor native Capacitor plugin registrar for {@code ${app.id}}. */`,
     `final class FlavorPlugins {`,
     `    private FlavorPlugins() {}`,
     ``,
-    `    static void register(ThinAppActivity activity) {`,
+    `    static void register(SuiteAppActivity activity) {`,
     ...calls,
     `    }`,
     `}`,
@@ -949,7 +949,7 @@ function renderIconMonochromeXml(appId: string): string {
   return renderIconLayerXml(appId, true);
 }
 
-function renderThinManifest(registry: SuiteRegistry, app: SuiteAppEntry): string {
+function renderSuiteManifest(registry: SuiteRegistry, app: SuiteAppEntry): string {
   const permSet = new Set(app.permissions);
   const permissionLines = [
     registry.ipcPermission,
@@ -990,7 +990,7 @@ function renderThinManifest(registry: SuiteRegistry, app: SuiteAppEntry): string
     `        android:roundIcon="@mipmap/ic_launcher_round"`,
     `        android:label="${escapeXml(app.label)}">`,
     `        <activity`,
-    `            android:name="ai.alphacompute.thinapp.ThinAppActivity"`,
+    `            android:name="ai.alphacompute.suiteapp.SuiteAppActivity"`,
     `            android:label="${escapeXml(app.label)}"`,
     `            android:exported="true"`,
     `            android:launchMode="singleTask"`,
@@ -1006,7 +1006,7 @@ function renderThinManifest(registry: SuiteRegistry, app: SuiteAppEntry): string
     `        </activity>`,
     ...(app.id === "photos" ? [
       `        <activity`,
-      `            android:name="ai.alphacompute.thinapp.ThinCameraCaptureActivity"`,
+      `            android:name="ai.alphacompute.suiteapp.SuiteCameraCaptureActivity"`,
       `            android:exported="false"`,
       `            android:taskAffinity="${escapeXml(app.taskAffinity)}.camera_capture"`,
       `            android:excludeFromRecents="true"`,
@@ -1047,8 +1047,8 @@ function renderThinManifest(registry: SuiteRegistry, app: SuiteAppEntry): string
 }
 
 function renderFlavorsGradle(registry: SuiteRegistry): string {
-  const thinApps = registry.apps.filter((app) => app.surface === "app");
-  const blocks = thinApps.map((app) => [
+  const suiteApps = registry.apps.filter((app) => app.surface === "app");
+  const blocks = suiteApps.map((app) => [
     `        ${app.id} {`,
     `            dimension 'alphaApp'`,
     `            applicationId '${app.applicationId}'`,
@@ -1066,7 +1066,7 @@ function renderFlavorsGradle(registry: SuiteRegistry): string {
     `        }`,
   ].join("\n"));
 
-  const sourceSetBlocks = thinApps.map((app) => {
+  const sourceSetBlocks = suiteApps.map((app) => {
     const profile = FLAVOR_PLUGIN_PROFILES[app.id];
     const javaDirs = [
       `file('../generated/flavors/${app.id}/java')`,
@@ -1087,7 +1087,7 @@ function renderFlavorsGradle(registry: SuiteRegistry): string {
   });
 
   const dependencyLines: string[] = [];
-  for (const app of thinApps) {
+  for (const app of suiteApps) {
     const profile = FLAVOR_PLUGIN_PROFILES[app.id];
     if (!profile) continue;
     if (app.id === "slack") dependencyLines.push("    slackImplementation 'androidx.browser:browser:1.9.0'");
@@ -1114,7 +1114,7 @@ function renderFlavorsGradle(registry: SuiteRegistry): string {
   ].join("\n");
 }
 
-/** Computes all deterministic generated files for the Alpha NEXT multi-APK suite. */
+/** Computes all deterministic generated files for the Alpha OS multi-APK suite. */
 export function buildSuiteOutputs(registry: SuiteRegistry, registryRaw: string): readonly GeneratedOutput[] {
   const outputs: GeneratedOutput[] = [];
   const push = (relativePath: string, content: string) => {
@@ -1123,8 +1123,8 @@ export function buildSuiteOutputs(registry: SuiteRegistry, registryRaw: string):
 
   for (const app of registry.apps) {
     if (app.surface !== "app") continue;
-    push(`flavors/${app.id}/AndroidManifest.xml`, renderThinManifest(registry, app));
-    push(`flavors/${app.id}/java/ai/alphacompute/thinapp/FlavorPlugins.java`, renderFlavorPluginsJava(app));
+    push(`flavors/${app.id}/AndroidManifest.xml`, renderSuiteManifest(registry, app));
+    push(`flavors/${app.id}/java/ai/alphacompute/suiteapp/FlavorPlugins.java`, renderFlavorPluginsJava(app));
     push(`flavors/${app.id}/res/mipmap-anydpi-v26/ic_launcher.xml`, renderAdaptiveIconXml());
     push(`flavors/${app.id}/res/mipmap-anydpi-v26/ic_launcher_round.xml`, renderAdaptiveIconXml());
     push(`flavors/${app.id}/res/drawable/ic_launcher_background.xml`, renderIconBackgroundXml());
@@ -1168,7 +1168,7 @@ export function buildSuiteOutputs(registry: SuiteRegistry, registryRaw: string):
     counts: {
       total: registry.apps.length,
       core: registry.apps.filter((app) => app.surface === "overlay").length,
-      thinApps: registry.apps.filter((app) => app.surface === "app").length,
+      suiteApps: registry.apps.filter((app) => app.surface === "app").length,
       imageOnly: registry.apps.filter((app) => app.imageOnly).length,
       ocrApps: registry.apps.filter((app) => app.assetsProfile === "ocr").length,
     },
@@ -1185,7 +1185,7 @@ export function buildSuiteOutputs(registry: SuiteRegistry, registryRaw: string):
         ? { VITE_ALPHA_SURFACE: "overlay" }
         : { VITE_ALPHA_SURFACE: "app", VITE_ALPHA_VIEW: app.view },
       webOutDir: app.surface === "overlay" ? "dist-suite/overlay" : `dist-suite/${app.id}`,
-      gradleTask: app.surface === "overlay" ? ":app:assembleLauncherRelease" : `:thin-app:assemble${app.id[0]?.toUpperCase() ?? ""}${app.id.slice(1)}Release`,
+      gradleTask: app.surface === "overlay" ? ":app:assembleLauncherRelease" : `:suite-app:assemble${app.id[0]?.toUpperCase() ?? ""}${app.id.slice(1)}Release`,
     })),
   }, null, 2)}\n`;
   push("suite-manifest.json", manifestJson);

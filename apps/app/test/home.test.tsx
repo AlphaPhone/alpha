@@ -18,7 +18,7 @@ import home from "../src/home/index.tsx";
 import type { Alpha } from "../src/runtime/area.tsx";
 import { button, closeAll, coverLifted, drawn, fill, hardware, heard, later, only, open, press, seen, underAct, until } from "./alpha.tsx";
 import { memoryIndexedDB } from "./fakes/indexeddb.ts";
-import { saveEarlierDefaultHome } from "./fakes/launcher.ts";
+import { saveDefaultHomeRecord } from "./fakes/launcher.ts";
 import { scene, type Scene } from "./fakes/scene.ts";
 import { agentEvent } from "./fakes/calendar.ts";
 import { actOnAddHome } from "../src/home/addHome.vibe";
@@ -249,17 +249,17 @@ describe("Home on a phone", () => {
     expect([tiles(), localStorage.getItem(savedKey)]).toEqual([["view:Reminders", "view:Clock", "view:Notes"], chosen]);
   });
 
-  it('Upgrades older Home records and keeps later removals (spec/app/home/tiles.md, "What was saved comes back as it was saved, an empty Home included; with no record Home shows its defaults")', async () => {
-    const legacyV1 = JSON.stringify({
+  it('Reads stored Home favorites formats and keeps later removals (spec/app/home/tiles.md, "What was saved comes back as it was saved, an empty Home included; with no record Home shows its defaults")', async () => {
+    const storedV1 = JSON.stringify({
       version: 1,
       tiles: [{ tag: "Own", view: "Inbox" }, { tag: "Own", view: "Calendar" }, { tag: "Own", view: "Notes" }],
     });
-    localStorage.setItem(savedKey, legacyV1);
+    localStorage.setItem(savedKey, storedV1);
 
-    const olderTiles = ["view:Inbox", "view:Calendar", "view:Clock", "view:Reminders", "view:Notes"];
+    const expandedTiles = ["view:Inbox", "view:Calendar", "view:Clock", "view:Reminders", "view:Notes"];
     const browser = await open({ ...scene(), phone: false }, only("home"));
     await until(browser.alpha, home.runtime(browser.alpha), Home.Machine, (state) => state.tiles.load.status === "Loaded");
-    expect(tiles()).toEqual(olderTiles);
+    expect(tiles()).toEqual(expandedTiles);
     await browser.close();
 
     const phoneWorld = holdingHome({ ...scene(), phone: true });
@@ -269,9 +269,9 @@ describe("Home on a phone", () => {
       await until(launched.alpha, homes, Home.Machine, (state) => state.host === "AsLauncher" && state.tiles.load.status === "Loaded");
       return { ...launched, homes };
     };
-    const earlierAndroid = await openLauncher();
-    expect(tiles()).toEqual(olderTiles);
-    await earlierAndroid.close();
+    const firstAndroid = await openLauncher();
+    expect(tiles()).toEqual(expandedTiles);
+    await firstAndroid.close();
 
     localStorage.setItem(savedKey, JSON.stringify({
       version: 2,
@@ -290,7 +290,7 @@ describe("Home on a phone", () => {
     await onImage.close();
 
     localStorage.removeItem(savedKey);
-    saveEarlierDefaultHome();
+    saveDefaultHomeRecord();
     const android = await openLauncher();
     expect(tiles()).toEqual(alphaApps);
 
@@ -718,7 +718,7 @@ describe("Home on a phone", () => {
         wanted.push(["Standup", marked(at + 2 * hour), new Date(at + 2 * hour).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", timeZone: where })]);
         await opened.close();
       }
-      // spec/app/home/cards.md, "An item stays on the card until it ends: a timed item through its last minute, an all-day item until its day is over, an overdue reminder until it is handled": an all-day event is the owner's date, as v121 read it. In Tokyo at 06:00 on the 11th (UTC still the 10th) yesterday's all-day event has ended; in Los Angeles at 18:00 on the 11th (UTC already the 12th) today's has not.
+      // spec/app/home/cards.md, "An item stays on the card until it ends: a timed item through its last minute, an all-day item until its day is over, an overdue reminder until it is handled"
       localStorage.clear();
       for (const [where, at] of [["Asia/Tokyo", day - 3 * hour], ["America/Los_Angeles", day + 26 * hour]] as const) {
         const opened = await open(phoneThere(where, at, [

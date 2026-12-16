@@ -29,10 +29,8 @@ function cancel(animation: Animation) {
 }
 
 /**
- * Voice phase motion, as the Sunday demo build draws it (v119 45f6bed30, apps/app/src/prototype/voice-activity.tsx:32-84:
- * the five-bar motif across 35 bars, the phase keyframes, the stagger and easing, Stopping as v119's interrupting;
- * phone.css:862-869: 28px tall, 30px wide in the pill (phone.css:878), the phase colours, and each bar easing 160ms
- * cubic-bezier(.22,1,.36,1) unless motion is reduced).
+ * Voice phase motion: a five-bar motif across 35 bars, 28px tall (30px wide in the pill),
+ * phase colours, and each bar easing 160ms cubic-bezier(.22,1,.36,1) unless motion is reduced.
  */
 export function VoiceWaveform({ phase, compact = false }: { phase: ShownPhase; compact?: boolean }) {
   const visual = motion[phase];

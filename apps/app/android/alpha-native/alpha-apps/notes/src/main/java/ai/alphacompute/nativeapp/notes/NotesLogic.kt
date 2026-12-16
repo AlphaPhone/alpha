@@ -2229,7 +2229,7 @@ object NotesContextBuilder {
                 sensitive = false,
                 metadata = meta,
                 selectedObject = SelectedObjectContext(
-                    kind = "canonical-note",
+                    kind = "saved-note",
                     id = editing.id,
                     revision = editing.updatedEpochSec.takeIf { it > 0L }?.toString(),
                 ),

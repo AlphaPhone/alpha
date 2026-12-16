@@ -1,4 +1,4 @@
-// Alpha-owned port of the upstream plugins/plugin-native-agent ai.eliza.plugins.agent.updater.RuntimeUpdatePause at the earlier pin fe5c02faed8 (removed upstream at the Vibestack pin).
+// Alpha-owned runtime update pause coordinator.
 package ai.alphacompute.alphaphone.runtime;
 
 import java.io.*;

@@ -30,7 +30,7 @@ import java.util.Locale;
 /**
  * Private Headless Core trampoline activity for Gmail and Resident Agent notifications.
  * Verifies the notification tap and routes directly to the signed pure-native Alpha APK
- * instead of mounting the legacy WebView {@link MainActivity}.
+ * instead of mounting the WebView {@link MainActivity}.
  */
 public final class AlphaHeadlessNoticeActivity extends Activity {
     static final String TELEGRAM_NOTICE = "alpha://telegram/notice";

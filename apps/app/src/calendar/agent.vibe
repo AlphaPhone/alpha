@@ -19,7 +19,7 @@ import { Requests, Shown } from "./stores.vibe"
 import { civilDay, dayStart, feedParams, zone } from "./time.ts"
 import { From } from "../runtime/index.vibe"
 
-const base = "/api/lifeops/calendar"
+const base = "/api/calendar"
 
 /** What a read of the agent's calendar says, as far as Calendar asks: whether Google answered. */
 schema Answered { readonly state: "complete" | "partial" | "unavailable" }
@@ -189,12 +189,12 @@ effect function rowsFor(request: Request, cached: ReadonlyArray<Row>): ReadonlyA
 }
 
 // spec/app/calendar/presentation.md, "The agent's calendar goes by the name the agent lists for it"
-/** Read the agent's calendar list each time the card reads its request, so the card names the calendar whether or not Calendar was opened and never by one the agent no longer lists, as v119 read the sources for each card (45f6bed30 calendar-approval-adapter.ts:33-37, calendar-approval-fields.ts:17). */
+/** Read the agent's calendar list each time the card reads its request, so the card names the calendar whether or not Calendar was opened and never by one the agent no longer lists. */
 effect function nameSource(): void!!(Agent | Requests | Shown) {
   const shown = try Shown
   const requests = try Requests
   const owner = requests.ownerRevision()
-  const listed = ask(Agent, HttpClientRequest.get("/api/lifeops/calendar/calendars"), Calendars) catch () => undefined
+  const listed = ask(Agent, HttpClientRequest.get("/api/calendar/calendars"), Calendars) catch () => undefined
   if (listed !== undefined && requests.ownerRevision() === owner) shown.listed(listed.calendars)
 }
 

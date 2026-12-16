@@ -85,7 +85,7 @@ export interface AlphaVoiceGatewayOptions {
   readonly owners: ReadonlyMap<string, AlphaVoiceGatewayOwner>;
 }
 
-/** Running loopback gateway handle fronting `elizaos-cloud serve` with Alpha's unified voice routes. */
+/** Running loopback gateway handle fronting `elizaos-cloud serve` with Alpha's voice routes. */
 export interface RunningAlphaVoiceGateway {
   readonly origin: string;
   stop(): Promise<void>;
@@ -2193,7 +2193,7 @@ async function handleGatewayStreamUpgrade(state: GatewayState, req: IncomingMess
 }
 
 /**
- * Start a loopback HTTP + WebSocket gateway in front of `elizaos-cloud serve` that intercepts Alpha's unified streaming
+ * Start a loopback HTTP + WebSocket gateway in front of `elizaos-cloud serve` that intercepts Alpha's streaming
  * voice endpoints (`/api/v1/alpha/voice/turn` and `/api/v1/alpha/voice/stream`) and forwards all other traffic upstream.
  */
 export async function startAlphaVoiceGateway(options: AlphaVoiceGatewayOptions): Promise<RunningAlphaVoiceGateway> {

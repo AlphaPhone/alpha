@@ -957,7 +957,7 @@ describe("UI component contracts", () => {
   });
 
   // spec/app/slack/index.md, "Story: See what changed in Slack while it is open"; spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"
-  it("renders compact channel rows without visual double hash, date divider pills, zero avatar gutter when showAvatar is false, and unified ChatComposer dock mark", () => {
+  it("renders compact channel rows without visual double hash, date divider pills, zero avatar gutter when showAvatar is false, and floating-dock ChatComposer mark", () => {
     const onReact = vi.fn();
     const onReply = vi.fn();
     const onCopy = vi.fn();
@@ -1052,7 +1052,7 @@ describe("UI component contracts", () => {
     expect(ownBubble.className).toContain("text-primary-foreground");
 
     const composerHost = render(
-      <ChatComposer unified value="" placeholder="Message" onValueChange={noop} onSwapTarget={noop} onAttach={onAttach} attachLabel="Attach media" />,
+      <ChatComposer floatingDock value="" placeholder="Message" onValueChange={noop} onSwapTarget={noop} onAttach={onAttach} attachLabel="Attach media" />,
     );
     expect(document.documentElement.hasAttribute("data-alpha-covers-dock")).toBe(true);
     const attachBtn = composerHost.querySelector<HTMLButtonElement>('button[aria-label="Attach media"]');
@@ -1064,7 +1064,7 @@ describe("UI component contracts", () => {
   });
 
   // spec/app/assistant/chats.md, "The list of conversations is read whenever it is shown"; spec/app/messages/composer.md, "Story: Let Alpha suggest a draft"
-  it("renders unified bottom AttachMediaSheet for Messages, Ask Alpha, and Slack inline composer attach triggers", () => {
+  it("renders bottom AttachMediaSheet for Messages, Ask Alpha, and Slack inline composer attach triggers", () => {
     const onAttach = vi.fn();
     const onSearch = vi.fn();
     const askHost = render(<AssistantChatActions placement="sheet" onAttach={onAttach} onSearch={onSearch} />);
@@ -1094,7 +1094,7 @@ describe("UI component contracts", () => {
 
     const onComposerAttach = vi.fn();
     const composerHost = render(
-      <ChatComposer unified value="" placeholder="Message" onValueChange={noop} onSwapTarget={noop} onAttach={onComposerAttach} attachLabel="Attach media" />,
+      <ChatComposer floatingDock value="" placeholder="Message" onValueChange={noop} onSwapTarget={noop} onAttach={onComposerAttach} attachLabel="Attach media" />,
     );
     const attachButton = composerHost.querySelector<HTMLButtonElement>('button[aria-label="Attach media"]')!;
     expect(attachButton).not.toBeNull();

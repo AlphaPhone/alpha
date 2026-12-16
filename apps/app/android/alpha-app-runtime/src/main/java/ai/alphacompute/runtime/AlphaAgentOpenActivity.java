@@ -29,7 +29,7 @@ import java.util.UUID;
  * Verifies {@code AlphaCore} caller identity and hands verified requests in-process to {@link AlphaBaseActivity}.
  */
 public final class AlphaAgentOpenActivity extends Activity {
-    private static final String TAG = "AlphaThinApp";
+    private static final String TAG = "AlphaSuiteApp";
     static final String EXTRA_INTERNAL_HANDOFF = "alpha.internal.handoff";
     static final long HANDOFF_TTL_MS = 30_000L;
     static final int MAX_PENDING_HANDOFFS = 32;
@@ -202,7 +202,7 @@ public final class AlphaAgentOpenActivity extends Activity {
     private void launchCameraCapture(VerifiedOpen open, Handler main) {
         String token = storeHandoffAt(open, SystemClock.elapsedRealtime());
         Intent launch = new Intent(AlphaIpcContract.ACTION_AGENT_OPEN, Uri.parse(AlphaCameraCaptureHandoff.URI))
-            .setClassName(getPackageName(), "ai.alphacompute.thinapp.ThinCameraCaptureActivity")
+            .setClassName(getPackageName(), "ai.alphacompute.suiteapp.SuiteCameraCaptureActivity")
             .putExtra(EXTRA_INTERNAL_HANDOFF, token)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
         try {

@@ -9,7 +9,7 @@ import { Machine as AlarmsMachine, savedAlarmReady, type Alarm } from "../../gen
 import { useMachine as useAlarms } from "../../gen/app__clock__alarms.react.ts";
 import type { Machine as ToastsMachine } from "../../gen/app__notices__toasts.effect.vibe";
 import { layerVisit } from "../assistant/screen-dom.ts";
-import { thinScreenDestination, thinScreenRowAt } from "../assistant/thin-web-screen.ts";
+import { suiteScreenDestination, suiteScreenRowAt } from "../assistant/suite-web-screen.ts";
 import type { Said } from "../notices/index.vibe";
 import { useTimed } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
@@ -49,22 +49,22 @@ function savedAlarmEdit(
   };
   let claim: AlarmEditClaim | undefined;
   return {
-    "data-alpha-thin-control": offered ? "clock-alarm-edit" : undefined,
+    "data-alpha-suite-control": offered ? "clock-alarm-edit" : undefined,
     "data-screen-label": offered ? singleton ? "Edit alarm" : `Edit alarm in row ${row + 1}` : undefined,
     ref: (element: HTMLButtonElement | null) => {
       if (element === null || opening === undefined || !offered) return undefined;
-      return thinScreenDestination(element, () => {
-        const tabs = element.closest("[data-alpha-thin-layer='clock-alarms']");
-        const card = element.closest("[data-alpha-thin-row]");
+      return suiteScreenDestination(element, () => {
+        const tabs = element.closest("[data-alpha-suite-layer='clock-alarms']");
+        const card = element.closest("[data-alpha-suite-row]");
         if (tabs === null || card === null) return undefined;
-        const readSource = () => !element.disabled && card.contains(element) && thinScreenRowAt(tabs, card, row) && holdsAlarm();
+        const readSource = () => !element.disabled && card.contains(element) && suiteScreenRowAt(tabs, card, row) && holdsAlarm();
         if (!readSource()) return undefined;
         const receipt: AlarmEditorOpening = { alarm, remoteId };
         claim = { receipt, readSource };
         return (destination) => {
           const mounted = receipt.mounted;
           return receipt.accepted === true && opening.current === receipt && mounted !== undefined && mounted.root === destination &&
-            layerVisit(destination) === mounted.visit && destination.getAttribute("data-alpha-thin-ready") === witness && holdsAlarm();
+            layerVisit(destination) === mounted.visit && destination.getAttribute("data-alpha-suite-ready") === witness && holdsAlarm();
         };
       }, JSON.stringify([witness, remoteId, row, singleton]), "local-draft");
     },
@@ -133,7 +133,7 @@ export function AlarmsTab({ runtime, opening }: AlarmsTabProps) {
               </span>
             ) : null}
           </div>
-          <Button size="sm" className="min-h-11 rounded-full px-4" aria-label="Add alarm" data-alpha-thin-control="clock-alarm-draft" disabled={!canOpenNew} onClick={openNew}>
+          <Button size="sm" className="min-h-11 rounded-full px-4" aria-label="Add alarm" data-alpha-suite-control="clock-alarm-draft" disabled={!canOpenNew} onClick={openNew}>
             <Plus aria-hidden className="size-4.5" />
             Add alarm
           </Button>
@@ -167,7 +167,7 @@ export function AlarmsTab({ runtime, opening }: AlarmsTabProps) {
 
       {sorted.length === 0 ? (
         <EmptyState icon={<AlarmClock aria-hidden />} title="No alarms">
-          <Button className="rounded-full px-5" data-alpha-thin-control="clock-alarm-draft" disabled={!canOpenNew} onClick={openNew}>
+          <Button className="rounded-full px-5" data-alpha-suite-control="clock-alarm-draft" disabled={!canOpenNew} onClick={openNew}>
             <Plus aria-hidden className="size-4.5" />
             Add alarm
           </Button>
@@ -188,7 +188,7 @@ export function AlarmsTab({ runtime, opening }: AlarmsTabProps) {
             const nextDismissFire = item.daysMask > 0 ? Math.max(minuteNow, item.fireAt, item.snoozeUntil, 1) + 31_536_000_000 : 0;
             const canDismiss = alarms.can({ type: "dismiss", id: item.id, nextFireAt: nextDismissFire, now: untimed });
             return (
-              <Card key={item.id} data-alpha-alarm-revision={shownSavedAlarm(item)} data-alpha-thin-row={standalone ? "" : undefined}
+              <Card key={item.id} data-alpha-alarm-revision={shownSavedAlarm(item)} data-alpha-suite-row={standalone ? "" : undefined}
                 className="gap-3 rounded-tile border-0 bg-secondary px-4 py-3.5">
                 <div className="flex items-center justify-between gap-3">
                   <button

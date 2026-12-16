@@ -38,7 +38,7 @@ import { type scan, startScan } from "./scan.vibe";
 import { scanDocumentLayer, type ScanLibraryReturn } from "./scan-dialog.ts";
 import { From } from "../runtime/index.vibe";
 import { bindScreenControlVisit, bindScreenFill, claimScreenPress, fillElement, isScreenTargetProtected, reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
-import { thinScreenDestination, thinScreenReview, thinScreenRowAt } from "../assistant/thin-web-screen.ts";
+import { suiteScreenDestination, suiteScreenReview, suiteScreenRowAt } from "../assistant/suite-web-screen.ts";
 import { type Answers, commitScreenFolder, prepareScreenFolder } from "./agent.vibe";
 
 export interface FilesProps {
@@ -49,23 +49,23 @@ export interface FilesProps {
 
 const categories: readonly [Kind, string][] = [["Download", "Downloads"], ["Image", "Images"], ["Video", "Videos"], ["Audio", "Audio"], ["Document", "Documents"]];
 const icons: Record<Kind, LucideIcon> = { Folder, Download, Image, Video, Audio: AudioLines, Document: FileText, Pdf: FileText, Other: File };
-/** Develop's sort rows: each order both ways, named by what comes first. */
+/** Sort rows: each order both ways, named by what comes first. */
 const sorts: readonly [Order, boolean, string, LucideIcon][] = [
   ["ByName", false, "Name A–Z", Type], ["ByName", true, "Name Z–A", Type], ["ByDate", false, "Newest first", Calendar],
   ["ByDate", true, "Oldest first", Calendar], ["BySize", false, "Largest first", HardDrive], ["BySize", true, "Smallest first", HardDrive],
 ];
-/** Develop's Files options: a 220px panel under the header, ringed, with 44px action rows and 48px sort rows. */
+/** Files options menu: a 220px panel under the header, ringed, with 44px action rows and 48px sort rows. */
 const optionsPanel = "w-55 min-w-0 rounded-tile p-1.5 ring-1 ring-border shadow-popup dark:shadow-popup-dark";
 const optionRow = "rounded-none px-3.5 py-2";
 const sortRow = "min-h-12 rounded-lg px-3 [&_svg]:shrink-0";
-/** Develop's browse tools: a text-only dropdown as wide as its words. */
+/** Browse tools menu: a text-only dropdown as wide as its words. */
 const topRow = "rounded-none";
 const shares: readonly [Dest, string][] = [["Chooser", "Share to an app"], ["Email", "Email"], ["Copy", "Copy"]];
 const kinds: readonly [Kind | undefined, string][] = [[undefined, "Any kind"], ["Image", "Images"], ["Video", "Videos"], ["Audio", "Audio"], ["Document", "Documents"], ["Pdf", "PDFs"]];
 const kindNames: Record<Kind, string> = { Folder: "Folder", Image: "Image", Video: "Video", Audio: "Audio", Document: "Document", Pdf: "PDF", Download: "Download", Other: "File" };
 /** A name no folder holds, since it is a path's separator: what asks whether a new name would be taken at all. */
 const unnamed = "/";
-/** The kind a downloaded or unknown file shows by its name's extension, as develop names and draws it. */
+/** The kind a downloaded or unknown file shows by its name's extension. */
 const byExtension: readonly [RegExp, string, LucideIcon][] = [
   [/\.pdf$/i, "PDF", FileText], [/\.(jpe?g|png|gif|webp|heic)$/i, "Image", Image], [/\.(mp4|mov|webm|mkv)$/i, "Video", Video],
   [/\.(mp3|m4a|wav|ogg|aac)$/i, "Audio", AudioLines], [/\.(zip|rar|7z|tar|gz)$/i, "Archive", FileArchive], [/\.(txt|md|docx?|rtf|odt)$/i, "Document", FileText],
@@ -76,10 +76,10 @@ function kindOf(item: Item): { name: string; icon: LucideIcon } {
   if (found && (item.kind === "Download" || item.kind === "Other" || found[1] === "PDF")) return { name: found[1], icon: found[2] };
   return { name: kindNames[item.kind], icon: icons[item.kind] };
 }
-/** Develop's empty folder: a large muted icon over one line, well below the header. */
+/** Empty folder state: a large muted icon over one line, well below the header. */
 const filesEmpty = "gap-3 px-4 pt-24 pb-4 [&_svg]:size-11";
 const changedFully = new Intl.DateTimeFormat(undefined, { year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-/** What develop's details call an item's type: by its extension where one names it, else by its kind. */
+/** What details call an item's type: by its extension where one names it, else by its kind. */
 const types: readonly [RegExp, string][] = [
   [/\.pdf$/i, "PDF"], [/\.(jpe?g|png|gif|webp|heic)$/i, "Image"], [/\.(mp4|mov|webm|mkv)$/i, "Video"], [/\.(mp3|m4a|wav|ogg|aac)$/i, "Audio"], [/\.(txt|md|csv|log)$/i, "Text"],
 ];
@@ -145,17 +145,17 @@ function FilterForm({ draft, read, search, close, bindClose }: {
     && filter.text === wanted.text && filter.kind === wanted.kind && filter.anyKind === wanted.anyKind
     && filter.from === wanted.from && filter.to === wanted.to;
   return (
-    <form data-alpha-thin-layer={offered ? "files-filter" : undefined} data-alpha-files-filter-draft={offered ? String(draft.from) : undefined}
-      data-alpha-thin-ready={settled ? String(read.query.ticket) : undefined}
+    <form data-alpha-suite-layer={offered ? "files-filter" : undefined} data-alpha-files-filter-draft={offered ? String(draft.from) : undefined}
+      data-alpha-suite-ready={settled ? String(read.query.ticket) : undefined}
       data-alpha-draft-revision={offered ? query.revision : undefined} className="flex shrink-0 flex-col gap-2 px-4 pb-2"
       onSubmit={(event) => { event.preventDefault(); search(wanted); }}>
       <div className="flex gap-2">
-        <SearchField aria-label="Filter" data-alpha-thin-control={offered ? "" : undefined} data-screen-value-withheld=""
+        <SearchField aria-label="Filter" data-alpha-suite-control={offered ? "" : undefined} data-screen-value-withheld=""
           value={query.text} onValueChange={(text) => setQuery((was) => ({ ...was, text, revision: was.revision + 1 }))} className="flex-1" />
-        <Button type="submit" variant="outline" data-alpha-thin-control={offered ? "files-filter" : undefined}
-          data-alpha-thin-ready={offered ? String(read.query.ticket + 1) : undefined}>Apply filter</Button>
+        <Button type="submit" variant="outline" data-alpha-suite-control={offered ? "files-filter" : undefined}
+          data-alpha-suite-ready={offered ? String(read.query.ticket + 1) : undefined}>Apply filter</Button>
         <Button ref={bindClose} type="button" variant="ghost" size="icon" aria-label="Close filter controls"
-          data-alpha-thin-control={offered ? "files-library" : undefined} onClick={close}><X /></Button>
+          data-alpha-suite-control={offered ? "files-library" : undefined} onClick={close}><X /></Button>
       </div>
       <div role="group" aria-label="Kind" className="flex flex-wrap gap-1">
         {kinds.map(([one, name]) => <Chip key={name} pressed={query.kind === one}
@@ -185,10 +185,10 @@ const openTopEvent = { type: "openTop" } as const;
 const emptySelectionLayer = "files-selection-empty";
 const singleSelectionLayer = "files-selection-single";
 const selectedDetailsLayer = "files-selection-details";
-const selectedDetailsDialog = `[role='dialog'][data-alpha-thin-layer='${selectedDetailsLayer}']`;
+const selectedDetailsDialog = `[role='dialog'][data-alpha-suite-layer='${selectedDetailsLayer}']`;
 const destinationLayers = { copy: "files-copy-to", move: "files-move-to" } as const;
 const shareLayer = "files-share";
-const shareDialog = `[role='dialog'][data-alpha-thin-layer='${shareLayer}']`;
+const shareDialog = `[role='dialog'][data-alpha-suite-layer='${shareLayer}']`;
 const destinationFolderDraftLayer = "files-destination-folder-draft";
 type ListingDisplay = Pick<FilesState, "layout" | "order" | "reversed">;
 type Sort = Pick<ListingDisplay, "order" | "reversed">;
@@ -245,7 +245,7 @@ function canBrowseStorage(state: FilesState): boolean {
 }
 
 function filesOptionsMenu(item: HTMLElement, library: HTMLElement, trigger: HTMLButtonElement | null): Element | undefined {
-  const menu = item.closest(":is([role='menu'],[role='dialog'][data-alpha-menu-dialog])[data-alpha-thin-layer='files-options']");
+  const menu = item.closest(":is([role='menu'],[role='dialog'][data-alpha-menu-dialog])[data-alpha-suite-layer='files-options']");
   return menu?.id && trigger && library.contains(trigger) && trigger.getAttribute("aria-expanded") === "true"
     && trigger.getAttribute("aria-controls") === menu.id ? menu : undefined;
 }
@@ -270,7 +270,7 @@ function bindLibraryMove({ element, from, runtime, currentLibrary, sourceVisit }
   sourceVisit: string;
 }) {
   const { move } = from;
-  return thinScreenDestination(element, () => {
+  return suiteScreenDestination(element, () => {
     const source = currentLibrary();
     const before = runtime.runSync(Effect.flatMap(Machine, (files) => files.get()));
     if (source === null) return undefined;
@@ -290,10 +290,10 @@ function bindLibraryMove({ element, from, runtime, currentLibrary, sourceVisit }
           || !settledLibrary(live) || !enabled(live, move, "Owner")) return false;
         if (from.kind === "volume") return source.contains(group) && group.matches('[role="group"][aria-label="Storage"]')
           && !isScreenTargetProtected(element) && browse(live) === "AtTop" && live.storage.ticket === from.ticket
-          && live.volumes[from.index]?.id === from.move.target && thinScreenRowAt(group, element, from.index);
+          && live.volumes[from.index]?.id === from.move.target && suiteScreenRowAt(group, element, from.index);
         const { depth } = from.move;
         return group === from.path && group.parentElement === source && !live.inCategory && !live.handed && !live.partial
-          && live.trail[depth - 1] === from.handle && thinScreenRowAt(group, element, depth - 1);
+          && live.trail[depth - 1] === from.handle && suiteScreenRowAt(group, element, depth - 1);
       };
       if (!current(before)) return undefined;
       libraryRowPresses.set(element, () => {
@@ -331,7 +331,7 @@ function bindTrashNavigation({ element, move, runtime, homeVisit }: {
     files: Effect.flatMap(Machine, (files) => files.get()),
     trash: Effect.flatMap(TrashMachine, (trash) => trash.get()),
   }));
-  return thinScreenDestination(element, () => {
+  return suiteScreenDestination(element, () => {
     const page = element.closest("[data-alpha-shell-page]");
     const before = current();
     const home = before.files.trash ? closeTrash(before.files, "Owner") : before.files;
@@ -446,12 +446,12 @@ function bindListingDisplay({ element, runtime, currentLibrary, source, change }
   const rowCount = change.kind === "layout" ? change.rows : change.rows.length;
   const expectedVisit = visitFor(target);
   if (expectedVisit === undefined) return undefined;
-  return thinScreenDestination(element, () => {
+  return suiteScreenDestination(element, () => {
     const library = currentLibrary();
     const listing = library?.querySelector(grouped(source.state)
       ? '[aria-label="Folders"][data-alpha-files-layout]' : '[aria-label="Listed"][data-alpha-files-layout]');
     const before = runtime.runSync(Effect.flatMap(Machine, (files) => files.get()));
-    if (!library || !listing || library.dataset.alphaThinReady !== source.filterVisit || visitFor(before) !== source.visit
+    if (!library || !listing || library.dataset.alphaSuiteReady !== source.filterVisit || visitFor(before) !== source.visit
       || finding(before.search) !== "NoFilter" || before.items !== source.state.items || !displaysListing(listing, before)
       || listing.children.length !== rowCount) return undefined;
     const beforeRows = Array.from(listing.children);
@@ -461,7 +461,7 @@ function bindListingDisplay({ element, runtime, currentLibrary, source, change }
       expected = orderItems(before.items, target).map(({ id }) => rows.get(id));
     }
     return (anchor) => {
-      if (anchor !== library || currentLibrary() !== library || library.dataset.alphaThinReady !== source.filterVisit || !library.contains(listing)) return false;
+      if (anchor !== library || currentLibrary() !== library || library.dataset.alphaSuiteReady !== source.filterVisit || !library.contains(listing)) return false;
       const after = runtime.runSync(Effect.flatMap(Machine, (files) => files.get()));
       return after.items === before.items && visitFor(after) === expectedVisit && finding(after.search) === "NoFilter"
         && displaysListing(listing, target) && listing.children.length === expected.length
@@ -481,10 +481,10 @@ function bindFilterDestination({ element, libraryRef, filterVisit, target, nextD
   target: "form" | "library";
   nextDraft: number;
 }) {
-  return thinScreenDestination(element, () => {
+  return suiteScreenDestination(element, () => {
     const library = libraryRef.current;
-    if (library?.dataset.alphaThinReady !== filterVisit) return undefined;
-    return (anchor) => libraryRef.current === library && library.dataset.alphaThinReady === filterVisit
+    if (library?.dataset.alphaSuiteReady !== filterVisit) return undefined;
+    return (anchor) => libraryRef.current === library && library.dataset.alphaSuiteReady === filterVisit
       && (target === "library" ? anchor === library : library.contains(anchor) && anchor.getAttribute("data-alpha-files-filter-draft") === String(nextDraft));
   });
 }
@@ -497,13 +497,13 @@ function bindClearFilter({ element, runtime, currentLibrary, listingVisit, filte
   filterVisit: string;
   filterTicket: number;
 }) {
-  return thinScreenDestination(element, () => {
+  return suiteScreenDestination(element, () => {
     const library = currentLibrary();
     const before = runtime.runSync(Effect.flatMap(Machine, (files) => files.get()));
-    if (!library?.contains(element) || library.dataset.alphaThinReady !== filterVisit
+    if (!library?.contains(element) || library.dataset.alphaSuiteReady !== filterVisit
       || folderListingVisit(before) !== listingVisit || appliedFilterTicket(before) !== filterTicket) return undefined;
     return (anchor) => {
-      if (anchor !== library || currentLibrary() !== library || library.dataset.alphaThinReady !== filterVisit || element.isConnected) return false;
+      if (anchor !== library || currentLibrary() !== library || library.dataset.alphaSuiteReady !== filterVisit || element.isConnected) return false;
       const after = runtime.runSync(Effect.flatMap(Machine, (files) => files.get()));
       const listing = library.querySelector("[data-alpha-files-layout]");
       return finding(after.search) === "NoFilter" && after.search.query.ticket === filterTicket && after.items === before.items
@@ -557,7 +557,7 @@ function captureListedOpen(button: HTMLButtonElement, { runtime, state, folderNa
   const open = target.action;
   const source = library.current;
   const listing = button.closest("[data-alpha-files-layout]");
-  const row = button.closest("[data-alpha-thin-row]");
+  const row = button.closest("[data-alpha-suite-row]");
   if (source === null || listing === null || row === null) return undefined;
   const current = (live: FilesState) => library.current === source && source.contains(listing)
     && listing.contains(button) && row.contains(button) && !button.disabled && !isScreenTargetProtected(button)
@@ -567,7 +567,7 @@ function captureListedOpen(button: HTMLButtonElement, { runtime, state, folderNa
     && ("group" in target
       ? grouped(live) && displaysListing(listing, live) && readGroups(runtime, live.listing.ticket)[position] === target.group
       : !live.inCategory && orderItems(live.items, live)[position] === target.item)
-    && thinScreenRowAt(listing, row, position)
+    && suiteScreenRowAt(listing, row, position)
     && enabled(live, open, "Owner");
   const before = readFilesState(runtime);
   if (!current(before)) return undefined;
@@ -589,7 +589,7 @@ function captureListedOpen(button: HTMLButtonElement, { runtime, state, folderNa
         }));
         return shown.viewer === viewer && shown.item === item.id && shown.revision === item.revision
           && (kind !== "Text" || (content.listedText?.ticket === before.listing.ticket && source.isConnected
-            && source.dataset.alphaThinReady === visit && library.current === source && source.contains(row)))
+            && source.dataset.alphaSuiteReady === visit && library.current === source && source.contains(row)))
           && listedPreviewDrawn(anchor, shown, kind, content);
       },
     };
@@ -617,7 +617,7 @@ function bindListedOpen(button: HTMLButtonElement, props: ListedSource, position
   if (!props.folderNavigation.standalone) return bindScreenControlVisit(button, props.folderNavigation);
   const source = "group" in target ? props.folderNavigation
     : JSON.stringify([props.folderNavigation.visit, props.state.layout, sortSetting(props.state), position, target.item.id, target.item.revision]);
-  return thinScreenDestination(button, () => {
+  return suiteScreenDestination(button, () => {
     const pending = captureListedOpen(button, props, position, target);
     if (pending === undefined) return undefined;
     listedPresses.set(button, () => pending.open());
@@ -674,7 +674,7 @@ const Listing = memo(function Listing(props: ListingProps) {
         const label = offered === undefined ? undefined : `Open ${offered.target.name} in position ${position + 1}`;
         const onClick = canClick ? listedClick(props, position, offered, () => tell(action)) : undefined;
         return (
-          <div key={item.id} data-alpha-thin-row={folderNavigation === undefined ? undefined : ""} className={cn("group relative min-w-0", !grid && "[contain-intrinsic-size:auto_4rem] [content-visibility:auto] focus-within:[content-visibility:visible]")}>
+          <div key={item.id} data-alpha-suite-row={folderNavigation === undefined ? undefined : ""} className={cn("group relative min-w-0", !grid && "[contain-intrinsic-size:auto_4rem] [content-visibility:auto] focus-within:[content-visibility:visible]")}>
             <FilesRow
               layout={grid ? "tile" : "row"}
               aria-label={item.name}
@@ -683,7 +683,7 @@ const Listing = memo(function Listing(props: ListingProps) {
               data-screen-withheld={privateMedia && offered === undefined ? "" : undefined}
               data-screen-fully-visible={offered === undefined ? undefined : ""}
               data-screen-press-receipt={offered !== undefined && !folderNavigation?.standalone ? "" : undefined}
-              data-alpha-thin-control={offered?.target.layer}
+              data-alpha-suite-control={offered?.target.layer}
               ref={offered === undefined ? undefined : (button) => button === null ? undefined : bindListedOpen(button, props, position, offered)}
               withholdDetails={privateMedia}
               name={item.name}
@@ -718,7 +718,7 @@ function bindFilesStartSelection({ item, libraryRef, toolsRef, runtime, state, n
   readonly firstListed: Item | undefined;
 }) {
   if (!item || chooseVisit === undefined || firstListed === undefined) return;
-  return thinScreenDestination(item, () => {
+  return suiteScreenDestination(item, () => {
     const library = libraryRef.current;
     const before = readFilesState(runtime);
     if (!library || library.dataset.alphaFilesNavigation !== navigationVisit || emptySelectionFolderVisit(before) !== chooseVisit
@@ -744,8 +744,8 @@ function bindFilesRefresh({ element, kind, visit, libraryRef, toolsRef, runtime 
   readonly runtime: FilesProps["runtime"];
 }) {
   if (!element) return;
-  return thinScreenDestination(element, () => {
-    const source = element.closest(kind === "retry" ? "[data-alpha-files-storage-retry]" : "[role='menu'][data-alpha-thin-layer='files-options']");
+  return suiteScreenDestination(element, () => {
+    const source = element.closest(kind === "retry" ? "[data-alpha-files-storage-retry]" : "[role='menu'][data-alpha-suite-layer='files-options']");
     const library = libraryRef.current;
     const viewport = library?.querySelector("[data-alpha-files-refresh-read]");
     const before = readFilesState(runtime);
@@ -778,11 +778,11 @@ function bindFilesCancelSelection({ element, libraryRef, runtime, state, cancelS
 }) {
   if (!element || cancelSelectionVisit === undefined) return;
   const empty = emptySelectionVisit !== undefined;
-  return thinScreenDestination(element, () => {
+  return suiteScreenDestination(element, () => {
     const library = libraryRef.current;
     const before = readFilesState(runtime);
     const liveVisit = empty ? emptySelectionFolderVisit(before) : selectedFolderVisit(before);
-    if (!library?.contains(element) || library.dataset.alphaThinLayer !== selectionLayer || liveVisit !== cancelSelectionVisit
+    if (!library?.contains(element) || library.dataset.alphaSuiteLayer !== selectionLayer || liveVisit !== cancelSelectionVisit
       || before.items !== state.items || before.picked !== state.picked) return undefined;
     const rows = heldSelectionRows(library, before);
     if (!rows || (empty && !rows(before, "empty"))) return undefined;
@@ -805,11 +805,11 @@ function bindFilesSelectAll({ button, libraryRef, runtime, state, selectAllVisit
   readonly selectionLayer: string;
 }) {
   if (!button || selectAllVisit === undefined) return;
-  return thinScreenDestination(button, () => {
+  return suiteScreenDestination(button, () => {
     const library = libraryRef.current;
     const before = readFilesState(runtime);
     const liveVisit = emptySelectionVisit === undefined ? selectedFolderVisit(before) : emptySelectionFolderVisit(before);
-    if (!library?.contains(button) || library.dataset.alphaThinLayer !== selectionLayer || liveVisit !== selectAllVisit
+    if (!library?.contains(button) || library.dataset.alphaSuiteLayer !== selectionLayer || liveVisit !== selectAllVisit
       || before.partial || before.handed || before.items !== state.items || before.picked !== state.picked
       || !enabled(before, selectAllEvent, "Owner")) return undefined;
     const expected = step(before, selectAllEvent, "Owner").state.picked;
@@ -818,7 +818,7 @@ function bindFilesSelectAll({ button, libraryRef, runtime, state, selectAllVisit
     return (anchor) => {
       const after = readFilesState(runtime);
       return anchor === library && libraryRef.current === library && library.contains(button)
-        && !button.hasAttribute("data-alpha-thin-control") && !after.partial && selectedFolderVisit(after) === selectAllVisit
+        && !button.hasAttribute("data-alpha-suite-control") && !after.partial && selectedFolderVisit(after) === selectAllVisit
         && after.picked.length === expected.length && after.picked.every((id, index) => id === expected[index]) && rows(after, "all");
     };
   }, state.picked);
@@ -832,7 +832,7 @@ function captureFilesDestination({ button, libraryRef, runtime, state, destinati
   readonly destinationLayer: "files-copy-to" | "files-move-to";
   readonly returnVisit: string | undefined;
 }) {
-  const selector = `[role='dialog'][data-alpha-thin-layer='${destinationLayer}']`;
+  const selector = `[role='dialog'][data-alpha-suite-layer='${destinationLayer}']`;
   const dialog = button.closest(selector);
   const library = libraryRef.current;
   if (returnVisit === undefined || !dialog?.contains(button) || !library || !dialog.querySelector('[role="group"][aria-label="Folders"]')) return undefined;
@@ -859,7 +859,7 @@ function captureFilesCloseShare({ button, libraryRef, runtime, state, filterVisi
   if (!rows) return undefined;
   const keepsSelection = (current: FilesState) => libraryRef.current === library
     && current.items === state.items && current.picked === state.picked && rows(current, "keep")
-    && library.dataset.alphaThinReady === filterVisit && libraryVisit(current) === filterVisit;
+    && library.dataset.alphaSuiteReady === filterVisit && libraryVisit(current) === filterVisit;
   const current = (before: FilesState) => button.closest(shareDialog) === dialog && seeScreen(button.ownerDocument)?.root === dialog
     && before.change.panel === state.change.panel && before.change.sharing === state.change.sharing
     && shareReturn(before) !== undefined && keepsSelection(before);
@@ -885,7 +885,7 @@ function captureFilesSelectedDetails({ button, operation, visit, libraryRef, sel
 }) {
   const library = libraryRef.current;
   const before = readFilesState(runtime);
-  if (!detailsEvent || !library || library.dataset.alphaThinReady !== filterVisit || before.items !== state.items
+  if (!detailsEvent || !library || library.dataset.alphaSuiteReady !== filterVisit || before.items !== state.items
     || before.picked !== state.picked || before.picked[0] !== detailsEvent.target) return undefined;
   const dialog = selectedDetailsRef.current;
   const rows = heldSelectionRows(library, before);
@@ -984,18 +984,18 @@ function FilesToolsMenu({
 }) {
   return (
     <Menu>
-      <MenuTrigger asChild><Button ref={toolsRef} variant="ghost" size="icon" aria-label={atTop ? "Files tools" : "Files options"} data-alpha-thin-control="files-options" className={atTop ? "size-11! min-w-11!" : undefined}><Ellipsis /></Button></MenuTrigger>
-      <MenuContent data-alpha-thin-layer="files-options" {...(atTop ? { className: "w-max min-w-0" } : { sideOffset: 44, alignOffset: 4, className: optionsPanel })}>
+      <MenuTrigger asChild><Button ref={toolsRef} variant="ghost" size="icon" aria-label={atTop ? "Files tools" : "Files options"} data-alpha-suite-control="files-options" className={atTop ? "size-11! min-w-11!" : undefined}><Ellipsis /></Button></MenuTrigger>
+      <MenuContent data-alpha-suite-layer="files-options" {...(atTop ? { className: "w-max min-w-0" } : { sideOffset: 44, alignOffset: 4, className: optionsPanel })}>
         {canScan && <MenuItem className={topRow} ref={scanOffered ? bindScanEntry : undefined}
-          data-alpha-thin-control={scanOffered ? scanDocumentLayer : undefined}
+          data-alpha-suite-control={scanOffered ? scanDocumentLayer : undefined}
           data-screen-press-receipt={scanOffered ? "" : undefined}
           onSelect={(event) => onScan(event.currentTarget)}>Scan document</MenuItem>}
         {canPick && <MenuItem className={topRow} onSelect={onPickFile}>Open and remember a file</MenuItem>}
-        {makeFolder && <MenuItem className={atTop ? topRow : optionRow} data-alpha-thin-control="files-new-folder" onSelect={onNewFolder}>{!atTop && <Plus />}New folder</MenuItem>}
+        {makeFolder && <MenuItem className={atTop ? topRow : optionRow} data-alpha-suite-control="files-new-folder" onSelect={onNewFolder}>{!atTop && <Plus />}New folder</MenuItem>}
         {!atTop && owner(changeLayout) && (
           <MenuItem className={optionRow} onSelect={() => tell(changeLayout)}
             ref={layoutVisit === undefined ? undefined : (element) => bindDisplayDestination(element, layoutVisit, { kind: "layout", layout: changeLayout.layout, rows: listingRows })}
-            data-alpha-thin-control={layoutVisit === undefined ? undefined : "files-library"}>
+            data-alpha-suite-control={layoutVisit === undefined ? undefined : "files-library"}>
             {grid ? <Rows /> : <LayoutGrid />}{grid ? "List view" : "Grid view"}
           </MenuItem>
         )}
@@ -1006,7 +1006,7 @@ function FilesToolsMenu({
           return (
             <MenuItem key={name} aria-checked={selected} className={sortRow} onSelect={() => sortTo(order, reversed)}
               ref={canOffer ? (element) => bindDisplayDestination(element, sortVisit, { kind: "sort", sort: { order, reversed }, rows: sorted }) : undefined}
-              data-alpha-thin-control={canOffer ? "files-library" : undefined}>
+              data-alpha-suite-control={canOffer ? "files-library" : undefined}>
               <Icon className="size-5" />{reversed ? <ArrowUp className="-ml-2.25 size-3" /> : <ArrowDown className="-ml-2.25 size-3" />}
               <span className="min-w-0 flex-1">{name}</span>
               {selected && <Check className="size-4.5 text-alpha" />}
@@ -1014,16 +1014,16 @@ function FilesToolsMenu({
           );
         })}
         {!atTop && canChoose && <MenuItem className={sortRow} onSelect={onStartChoosing}
-          ref={chooseVisit === undefined ? undefined : bindStartSelection} data-alpha-thin-control={chooseVisit === undefined ? undefined : emptySelectionLayer}>
+          ref={chooseVisit === undefined ? undefined : bindStartSelection} data-alpha-suite-control={chooseVisit === undefined ? undefined : emptySelectionLayer}>
           <Check className="size-5" /><span className="min-w-0 flex-1">Select</span></MenuItem>}
-        {showFilter && <MenuItem ref={(element) => filterDestination(element, "form")} className={atTop ? topRow : optionRow} data-alpha-thin-control="files-filter"
+        {showFilter && <MenuItem ref={(element) => filterDestination(element, "form")} className={atTop ? topRow : optionRow} data-alpha-suite-control="files-filter"
           onSelect={onOpenFilter}>{!atTop && <Search />}Filter files</MenuItem>}
         {refresh && <MenuItem className={atTop ? topRow : optionRow} onSelect={() => tell(refreshEvent)}
           ref={refreshVisit === undefined ? undefined : bindRefreshMenu}
-          data-alpha-thin-control={refreshVisit === undefined ? undefined : "files-library"}>{!atTop && <RefreshCw />}Refresh</MenuItem>}
+          data-alpha-suite-control={refreshVisit === undefined ? undefined : "files-library"}>{!atTop && <RefreshCw />}Refresh</MenuItem>}
         {showStorage && <MenuItem className={optionRow} onSelect={() => tell(openTopEvent)}
           ref={browseStorageVisit === undefined ? undefined : browseStorageRef}
-          data-alpha-thin-control={browseStorageVisit === undefined ? undefined : "files-library"}><HardDrive />Browse storage</MenuItem>}
+          data-alpha-suite-control={browseStorageVisit === undefined ? undefined : "files-library"}><HardDrive />Browse storage</MenuItem>}
       </MenuContent>
     </Menu>
   );
@@ -1056,7 +1056,7 @@ export function Files({ runtime, alpha }: FilesProps) {
     const allow = owner({ type: "allow" }) ? () => tell({ type: "allow" }) : undefined;
     return <div className={frame}>{header("Files")}
       <EmptyState icon={<FolderLock className="size-11" />} title="Allow all files access" className={filesEmpty}
-        data-alpha-thin-layer={standalone ? "files-access" : undefined} data-alpha-thin-describe="notice">
+        data-alpha-suite-layer={standalone ? "files-access" : undefined} data-alpha-suite-describe="notice">
         {allow && <Button onClick={allow}>{shown === "NotAsked" ? "Allow" : "Open Settings"}</Button>}
       </EmptyState>{scanner}</div>;
   }
@@ -1108,7 +1108,7 @@ function FilesFolderContent({ runtime, state, shown, groupedCategory, folderGrou
             const offered = folderNavigation && canOpen && position < maxListedPosition ? { group, action: open } : undefined;
             return <FilesRow key={group.folder} layout={grid ? "tile" : "row"} name={group.name} detail={group.folder || "Internal storage"}
               count={String(group.count)} icon={<CategoryIcon />} aria-label={`Open ${group.name}`} withholdDetails
-              data-alpha-thin-row="" data-alpha-thin-control={offered && "files-library"}
+              data-alpha-suite-row="" data-alpha-suite-control={offered && "files-library"}
               data-screen-withheld={offered ? undefined : ""} data-screen-fully-visible=""
               data-screen-label={offered && `Open folder in position ${position + 1}`}
               data-screen-press-receipt={offered && !folderNavigation?.standalone ? "" : undefined}
@@ -1176,12 +1176,12 @@ function createFilesScanEntry(input: {
     const arrived = (anchor: Element) => {
       const latest = readScanner();
       return current() && !menu.isConnected && latest.open && latest.origin === "Document" && latest.keeping.loading.ticket === ticket
-        && anchor.matches(`[role="dialog"][data-alpha-thin-layer="${scanDocumentLayer}"][data-alpha-scan-ticket="${ticket}"]`);
+        && anchor.matches(`[role="dialog"][data-alpha-suite-layer="${scanDocumentLayer}"][data-alpha-scan-ticket="${ticket}"]`);
     };
     return { accepts, arrived, back };
   };
   const bindScanEntry: RefCallback<HTMLDivElement> = (element) => element === null ? undefined
-    : thinScreenDestination(element, () => captureScanEntry(element)?.arrived, `${scanSourceVisit}:${scanReadTicket}`, "read");
+    : suiteScreenDestination(element, () => captureScanEntry(element)?.arrived, `${scanSourceVisit}:${scanReadTicket}`, "read");
   const openScanner = (target: EventTarget | null) => {
     const item = target instanceof HTMLElement ? target : undefined;
     const source = item === undefined ? undefined : captureScanEntry(item);
@@ -1223,7 +1223,7 @@ function createFilesDestinationControls(input: {
     const { dialog, library, keepsSelection } = source;
     const arrived = (anchor: Element) => {
       const after = readFilesState(runtime);
-      return anchor === library && !dialog.isConnected && library.dataset.alphaThinReady === filterVisit
+      return anchor === library && !dialog.isConnected && library.dataset.alphaSuiteReady === filterVisit
         && selectedFolderVisit(after) === returnVisit && keepsSelection(after);
     };
     return { ...source, arrived };
@@ -1243,7 +1243,7 @@ function createFilesDestinationControls(input: {
   };
   const bindCancelDestination: RefCallback<HTMLButtonElement> = (button) => {
     if (!button || returnVisit === undefined) return;
-    return thinScreenDestination(button, () => captureCloseDestination(button)?.arrived, state.sheet);
+    return suiteScreenDestination(button, () => captureCloseDestination(button)?.arrived, state.sheet);
   };
   const parentEvent = { type: "moveUp", depth: state.sheet.trail.length - 1 } as const;
   const captureParentDestination = (button: HTMLButtonElement) => {
@@ -1254,7 +1254,7 @@ function createFilesDestinationControls(input: {
     const arrived = (anchor: Element) => {
       const after = readFilesState(runtime);
       const ready = destinationRead(after.sheet);
-      return anchor === source.dialog && anchor.getAttribute("data-alpha-thin-layer") === destinationLayer
+      return anchor === source.dialog && anchor.getAttribute("data-alpha-suite-layer") === destinationLayer
         && destinationReturnVisit(after) === returnVisit && source.keepsSelection(after)
         && after.sheet.reading.ticket === expected.reading.ticket
         && after.sheet.trail.length === expected.trail.length && after.sheet.trail.every((folder, index) => folder === expected.trail[index])
@@ -1264,7 +1264,7 @@ function createFilesDestinationControls(input: {
   };
   const parentDestination = returnVisit === undefined || !owner(parentEvent) ? undefined : {
     ref: (button: HTMLButtonElement | null) => button === null ? undefined
-      : thinScreenDestination(button, () => {
+      : suiteScreenDestination(button, () => {
         const captured = captureParentDestination(button);
         if (!captured) return undefined;
         let accepted = false;
@@ -1298,8 +1298,8 @@ function createFilesDestinationControls(input: {
   const captureShareClose = (button: HTMLButtonElement) => captureFilesCloseShare({ button, libraryRef, runtime, state, filterVisit });
   const shareClose: ComponentProps<typeof SheetContent>["closeButtonProps"] = afterShare === undefined ? undefined : {
     ref: (button) => button === null ? undefined
-      : thinScreenDestination(button, () => captureShareClose(button)?.arrived, state.change.sharing),
-    "data-alpha-thin-control": selectedFolderVisit(afterShare) === undefined ? "files-library" : markedLayer,
+      : suiteScreenDestination(button, () => captureShareClose(button)?.arrived, state.change.sharing),
+    "data-alpha-suite-control": selectedFolderVisit(afterShare) === undefined ? "files-library" : markedLayer,
     "data-screen-press-receipt": "",
     onClick: (event) => {
       const button = event.currentTarget;
@@ -1386,7 +1386,7 @@ function FilesBrowser({ runtime, alpha, state, shown, scan, previewing, filterin
   const filterTicket = appliedFilterTicket(state);
   const clearButton: ComponentProps<typeof Chip>["clearButtonProps"] = listingVisit !== undefined && filterTicket !== undefined && owner(clearFilter)
     ? {
-      "data-alpha-thin-control": "files-library",
+      "data-alpha-suite-control": "files-library",
       "data-consequence": "none",
       ref: (element) => element === null ? undefined : bindClearFilter({ element, runtime, currentLibrary: () => libraryRef.current, listingVisit, filterVisit, filterTicket }),
     } : undefined;
@@ -1453,7 +1453,7 @@ function FilesBrowser({ runtime, alpha, state, shown, scan, previewing, filterin
   const selectionCancel = <Button variant="ghost" size="icon" aria-label="Cancel" onClick={endChoosing}
     ref={cancelSelectionVisit === undefined ? undefined : bindCancelSelection}
     data-screen-label={cancelSelectionVisit === undefined ? undefined : "Cancel selection"}
-    data-alpha-thin-control={cancelSelectionVisit === undefined ? undefined : "files-library"}><X /></Button>;
+    data-alpha-suite-control={cancelSelectionVisit === undefined ? undefined : "files-library"}><X /></Button>;
   const selectionActions = actionsOf({ owner, tell, chosenCount: marks.size, setDestination, rename: () => setNaming({ work: "Rename", name: firstPicked?.name ?? "", place: currentPlace }) });
   const detailsEvent = firstPicked !== undefined && picked.length === 1 ? { type: "showDetails", target: firstPicked.id } as const : undefined;
   const canDetails = detailsEvent !== undefined && owner(detailsEvent);
@@ -1461,11 +1461,11 @@ function FilesBrowser({ runtime, alpha, state, shown, scan, previewing, filterin
   const closeDetailsVisit = ordinaryFolder ? selectedDetailsVisit(state) : undefined;
   const bindOpenDetails: RefCallback<HTMLButtonElement> = (button) => {
     if (!button || openDetailsVisit === undefined) return;
-    return thinScreenDestination(button, () => captureFilesSelectedDetails({ button, operation: "open", visit: openDetailsVisit, libraryRef, selectedDetailsRef, runtime, state, filterVisit, detailsEvent })?.arrived, state.picked);
+    return suiteScreenDestination(button, () => captureFilesSelectedDetails({ button, operation: "open", visit: openDetailsVisit, libraryRef, selectedDetailsRef, runtime, state, filterVisit, detailsEvent })?.arrived, state.picked);
   };
   const bindCloseDetails: RefCallback<HTMLButtonElement> = (button) => {
     if (!button || closeDetailsVisit === undefined) return;
-    return thinScreenDestination(button, () => captureFilesSelectedDetails({ button, operation: "close", visit: closeDetailsVisit, libraryRef, selectedDetailsRef, runtime, state, filterVisit, detailsEvent })?.arrived, state.picked);
+    return suiteScreenDestination(button, () => captureFilesSelectedDetails({ button, operation: "close", visit: closeDetailsVisit, libraryRef, selectedDetailsRef, runtime, state, filterVisit, detailsEvent })?.arrived, state.picked);
   };
   const closeDetails = (button?: HTMLButtonElement) => {
     if (!owner(closeDetailsEvent)) return;
@@ -1479,16 +1479,16 @@ function FilesBrowser({ runtime, alpha, state, shown, scan, previewing, filterin
   };
   return (
     <section aria-label="Files" className={frame}>
-      <div key={atTop ? "top" : "folder"} ref={libraryRef} inert={previewing} data-alpha-thin-layer={selectionLayer} data-alpha-thin-ready={filterVisit}
+      <div key={atTop ? "top" : "folder"} ref={libraryRef} inert={previewing} data-alpha-suite-layer={selectionLayer} data-alpha-suite-ready={filterVisit}
         data-alpha-files-navigation={navigationVisit}
         className={cn("flex min-h-0 flex-1 flex-col", !atTop && "motion-safe:animate-rise")}>
         <AppHeader title={title} detail={selecting || !atTop} className={cn(selecting || !atTop ? cn("[&>h1]:ms-1.5 in-data-[alpha-title-row]:[&>h1]:ms-0", launcherInnerHeader) : launcherFirstHeader, selecting && "[&>h1]:font-display [&>h1]:text-2xl [&>h1]:font-light")} leading={selecting && (choosing || owner(cancelSelectionEvent)) ? selectionCancel : atTop ? firstBack : back}>
           {selecting && canDetails && <Button variant="ghost" size="icon" aria-label="Details" onClick={() => tell(detailsEvent)}
             ref={openDetailsVisit === undefined ? undefined : bindOpenDetails}
-            data-alpha-thin-control={openDetailsVisit === undefined ? undefined : selectedDetailsLayer}><Info /></Button>}
+            data-alpha-suite-control={openDetailsVisit === undefined ? undefined : selectedDetailsLayer}><Info /></Button>}
           {selecting && owner(selectAllEvent) && <Button variant="ghost" className="h-11 px-3" onClick={() => tell(selectAllEvent)}
             ref={selectAllVisit === undefined ? undefined : bindSelectAll}
-            data-alpha-thin-control={selectAllVisit === undefined ? undefined : allSelectedLayer}>Select all</Button>}
+            data-alpha-suite-control={selectAllVisit === undefined ? undefined : allSelectedLayer}>Select all</Button>}
           {!selecting && showTools && <FilesToolsMenu atTop={atTop} toolsRef={toolsRef} state={state} grid={grid} sorted={sorted} listingRows={listingRows} canScan={canScan} canPick={canPick} makeFolder={makeFolder} canChoose={canChoose} showFilter={showFilter} refresh={refresh} showStorage={showStorage} changeLayout={changeLayout} layoutVisit={layoutVisit} sortVisit={sortVisit} chooseVisit={chooseVisit} refreshVisit={refreshVisit} browseStorageVisit={browseStorageVisit} owner={owner} tell={tell} sortTo={sortTo} scanOffered={scanSourceVisit !== undefined} bindScanEntry={bindScanEntry} onScan={openScanner} onPickFile={() => void recent.send(pickFile, From.owner)} onNewFolder={newFolder} onStartChoosing={() => setChoosingAt(here)} onOpenFilter={() => { setDraft((was) => ({ text: state.search.filter.text, kind: state.search.filter.anyKind ? undefined : state.search.filter.kind, from: was.from + 1, visit: filterVisit })); setFiltering(true); }} bindDisplayDestination={bindDisplayDestination} bindStartSelection={bindStartSelection} filterDestination={filterDestination} bindRefreshMenu={(element) => refreshVisit === undefined ? undefined : bindFilesRefresh({ element, kind: "menu", visit: refreshVisit, libraryRef, toolsRef, runtime })} browseStorageRef={browseStorageRef} />}
         </AppHeader>
         {!atTop && !state.inCategory && (
@@ -1500,8 +1500,8 @@ function FilesBrowser({ runtime, alpha, state, shown, scan, previewing, filterin
               const crumbVisit = canReturn && crumb.depth <= maxListedPosition ? folderVisit : undefined;
               return at < state.trail.length - 1
                 ? <Fragment key={handle}><button type="button" className={cn("min-h-11 rounded-sm px-1", focusRing)} disabled={!canReturn} onClick={libraryRowClick(crumb, tell)}
-                    data-alpha-thin-row={folderVisit === undefined ? undefined : ""}
-                    data-alpha-thin-control={crumbVisit === undefined ? undefined : "files-library"}
+                    data-alpha-suite-row={folderVisit === undefined ? undefined : ""}
+                    data-alpha-suite-control={crumbVisit === undefined ? undefined : "files-library"}
                     data-screen-label={crumbVisit === undefined ? undefined : `Go to folder in path position ${crumb.depth}`}
                     ref={crumbVisit === undefined ? undefined : (element) => {
                       const path = element?.parentElement;
@@ -1555,7 +1555,7 @@ function FilesBrowser({ runtime, alpha, state, shown, scan, previewing, filterin
 }
 
 
-/** Develop's selection bar: Share, Move, Copy, Rename for one item, Delete; each shown while the rules take it, and dimmed while nothing is chosen. */
+/** Selection bar: Share, Move, Copy, Rename for one item, Delete; each shown while the rules take it, and dimmed while nothing is chosen. */
 function actionsOf({ owner, tell, chosenCount, setDestination, rename }: {
   readonly owner: (event: FilesEvent) => boolean;
   readonly tell: (event: FilesEvent) => void;
@@ -1587,19 +1587,19 @@ function FilesHome({ state, label, owner, tell, refresh, navigationRef, openTras
     {state.storage.status === "Loading" && <div className="mx-4 my-2"><Spinner label="Loading" /></div>}
     {state.storage.status === "Failed" && <Alert variant="destructive" data-alpha-files-storage-retry={retryRef === undefined ? undefined : ""}>
       <span>Storage unreadable</span>{refresh && <Button variant="ghost" size="sm" onClick={() => tell(refreshEvent)} ref={retryRef}
-        data-alpha-thin-control={retryRef === undefined ? undefined : "files-library"}>Retry</Button>}</Alert>}
+        data-alpha-suite-control={retryRef === undefined ? undefined : "files-library"}>Retry</Button>}</Alert>}
     {(state.storage.status === "Loaded" || state.volumes.length > 0) && (
       <>
         <div role="group" aria-label="Categories">
           {allFiles && owner(allFiles) && <FilesRow size="place" aria-label="All files" name="All files" icon={<Folder />}
-            data-alpha-thin-control={destination} ref={navigationRef?.(allFiles)} onClick={() => tell(allFiles)} />}
+            data-alpha-suite-control={destination} ref={navigationRef?.(allFiles)} onClick={() => tell(allFiles)} />}
           {categories.map(([kind, name]) => {
             const counted = state.tally.counts.find((count) => count.kind === kind);
             const Icon = icons[kind];
             const open = { type: "openCategory", kind } satisfies LibraryMove;
             const canOpen = owner(open);
             return <FilesRow key={kind} size="place" aria-label={name} aria-description={counted && `${counted.items} · ${sized(counted.bytes)}`} name={name} icon={<Icon />} count={counted === undefined ? undefined : String(counted.items)}
-              data-alpha-thin-control={canOpen ? destination : undefined} ref={canOpen ? navigationRef?.(open) : undefined} disabled={!canOpen} onClick={() => tell(open)} />;
+              data-alpha-suite-control={canOpen ? destination : undefined} ref={canOpen ? navigationRef?.(open) : undefined} disabled={!canOpen} onClick={() => tell(open)} />;
           })}
         </div>
         <h2 className="mx-2 mt-3.5 mb-1 text-caption font-semibold text-muted-foreground">Storage</h2>
@@ -1619,8 +1619,8 @@ function FilesHome({ state, label, owner, tell, refresh, navigationRef, openTras
                 icon={<HardDrive />}
                 detail={volume.total > 0 && <><span className="block">{`${sized(Math.max(0, volume.total - volume.used))} free of ${sized(volume.total)}`}</span><Progress className="mt-2 h-1.5" aria-label={`${name} used`} value={filled(volume.used, volume.total)} /></>}
                 withholdDetails={standalone}
-                data-alpha-thin-row={standalone ? "" : undefined}
-                data-alpha-thin-control={row === undefined ? undefined : destination}
+                data-alpha-suite-row={standalone ? "" : undefined}
+                data-alpha-suite-control={row === undefined ? undefined : destination}
                 data-screen-label={row === undefined ? undefined : `Open volume in position ${index + 1}`}
                 data-screen-fully-visible={row === undefined ? undefined : ""}
                 ref={row}
@@ -1631,7 +1631,7 @@ function FilesHome({ state, label, owner, tell, refresh, navigationRef, openTras
           })}
         </div>
         {owner({ type: "openTrash" }) && <FilesRow size="place" aria-label="Trash" name="Trash" icon={<Trash2 />} count={state.tally.trashed || undefined}
-          data-consequence="none" data-alpha-thin-control={destination === undefined ? undefined : "files-trash"} ref={openTrashRef} onClick={() => tell({ type: "openTrash" })} />}
+          data-consequence="none" data-alpha-suite-control={destination === undefined ? undefined : "files-trash"} ref={openTrashRef} onClick={() => tell({ type: "openTrash" })} />}
       </>
     )}
   </>;
@@ -1688,7 +1688,7 @@ function FileLayers({ runtime, state, destination, destinationChooser, closeDest
     && current.sheet === parent.sheet && current.picked === parent.picked && current.items === parent.items && destinationReturnVisit(current) !== undefined;
   const nestedDraft = naming?.destination !== undefined && sameDestination(state) ? naming : undefined;
   const draftInFront = (control: HTMLElement) => {
-    const dialog = control.closest(`[role='dialog'][data-alpha-thin-layer='${destinationFolderDraftLayer}']`);
+    const dialog = control.closest(`[role='dialog'][data-alpha-suite-layer='${destinationFolderDraftLayer}']`);
     return dialog !== null && seeScreen(control.ownerDocument)?.root === dialog
       && sameDestination(readFilesState(runtime)) ? dialog : undefined;
   };
@@ -1706,7 +1706,7 @@ function FileLayers({ runtime, state, destination, destinationChooser, closeDest
     const dialog = draftInFront(button);
     if (!nestedDraft || !dialog) return undefined;
     const { picker, mode } = nestedDraft.destination;
-    return (anchor: Element) => anchor === picker && !dialog.isConnected && picker.getAttribute("data-alpha-thin-layer") === destinationLayers[mode]
+    return (anchor: Element) => anchor === picker && !dialog.isConnected && picker.getAttribute("data-alpha-suite-layer") === destinationLayers[mode]
       && sameDestination(readFilesState(runtime));
   };
   const closeNaming = (button?: HTMLButtonElement) => {
@@ -1723,14 +1723,14 @@ function FileLayers({ runtime, state, destination, destinationChooser, closeDest
   };
   const bindDestinationDraftCancel = (button: HTMLButtonElement | null) => {
     if (!button || !nestedDraft) return;
-    return thinScreenDestination(button, () => cancelDestinationDraft(button), nestedDraft, "local-draft");
+    return suiteScreenDestination(button, () => cancelDestinationDraft(button), nestedDraft, "local-draft");
   };
   const submitName = () => {
     if (validDraft) { tell(namingEvent); closeNaming(); }
   };
   const offerCreate = (element: HTMLButtonElement | null) => {
     if (!element || namingEvent?.type !== "begin" || naming?.work !== "NewFolder") return;
-    return thinScreenReview(element, naming, async () => {
+    return suiteScreenReview(element, naming, async () => {
       const draft = await runtime.runPromise(prepareScreenFolder(namingEvent.name));
       if (draft === undefined) return undefined;
       const destination = folderLocation(label(state.trail[0] ?? 0), draft.operation.parent);
@@ -1774,7 +1774,7 @@ function FileLayers({ runtime, state, destination, destinationChooser, closeDest
           onClick={(event) => closeDetails(event.currentTarget)} ref={selectedDetailsClose?.button}
           data-screen-press-receipt={selectedDetailsClose === undefined ? undefined : ""}
           data-screen-label={selectedDetailsClose === undefined ? undefined : "Close details"}
-          data-alpha-thin-control={selectedDetailsClose === undefined ? undefined : singleSelectionLayer}>Close</button></div>
+          data-alpha-suite-control={selectedDetailsClose === undefined ? undefined : singleSelectionLayer}>Close</button></div>
       </FilesCard>
       <FilesCard
         screen={parent !== undefined && nestedDraft === undefined ? "withheld" : "draft"}
@@ -1793,7 +1793,7 @@ function FileLayers({ runtime, state, destination, destinationChooser, closeDest
           <Input
             ref={bindDestinationName}
             aria-label="Name"
-            data-alpha-thin-control=""
+            data-alpha-suite-control=""
             data-screen-value-withheld={parent === undefined ? undefined : ""}
             maxLength={255}
             value={naming?.name ?? ""}
@@ -1836,7 +1836,7 @@ function FileLayers({ runtime, state, destination, destinationChooser, closeDest
         <nav aria-label="Destination path" className="flex min-h-10 items-center gap-1 text-meta text-muted-foreground">
           {owner(moveUp) && <Button variant="ghost" size="icon" aria-label="Parent folder" ref={up?.ref}
             data-screen-withheld={up === undefined ? "" : undefined} data-screen-press-receipt={up === undefined ? undefined : ""}
-            data-alpha-thin-control={up === undefined ? undefined : destinationChooser?.layer}
+            data-alpha-suite-control={up === undefined ? undefined : destinationChooser?.layer}
             onClick={(event) => { if (up) up.press(event.currentTarget, event.isTrusted); else tell(moveUp); }}><ChevronLeft /></Button>}
           <span aria-current="location" data-screen-withheld="" className="min-w-0 flex-1 wrap-anywhere">{state.sheet.trail.length === 0 ? "Storage" : state.sheet.trail.map(label).join(" › ")}</span>
           {owner(newDestination) && <button type="button" data-screen-withheld="" className={cn(filesCardCancel, "shrink-0 px-3 text-sm font-semibold text-foreground")} onClick={(event) => {
@@ -1860,7 +1860,7 @@ function FileLayers({ runtime, state, destination, destinationChooser, closeDest
       <Sheet open={change.panel !== 0} onOpenChange={(open) => { if (!open && owner(closeShareEvent)) tell(closeShareEvent); }}>
         <SheetContent key={change.panel} title="Share" closeLabel={owner(closeShareEvent) ? "Close share" : undefined}
           withAskAlpha={shareClose !== undefined} closeButtonProps={shareClose}
-          data-alpha-thin-layer={shareClose === undefined ? undefined : shareLayer}
+          data-alpha-suite-layer={shareClose === undefined ? undefined : shareLayer}
           data-screen-withheld={shareClose === undefined ? "" : undefined}>
           <ListGroup surface="plain" data-screen-withheld="">
             {shares.map(([channel, name]) => owner({ type: "shareTo", channel }) && <ListRow key={channel} title={name} onClick={() => tell({ type: "shareTo", channel })} />)}

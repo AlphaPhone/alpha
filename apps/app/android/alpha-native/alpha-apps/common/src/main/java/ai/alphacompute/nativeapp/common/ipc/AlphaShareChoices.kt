@@ -10,7 +10,7 @@ import androidx.core.net.toUri
 /** The owner's saved sharing choices, read from AlphaCore's signature-protected preferences provider. */
 object AlphaShareChoices {
     private const val KEY_CHOICES = AlphaIpcContract.KEY_PREFERENCES
-    private const val KEY_PREVIOUS_CHOICES = AlphaIpcContract.KEY_LEGACY_PREFERENCES
+    private const val KEY_STORED_CHOICES = AlphaIpcContract.KEY_STORED_PREFERENCES
 
     /** Whether the phone read that the owner turned on Load images in Settings; an unanswered read loads none. */
     fun readImagesAllowed(context: Context): Boolean {
@@ -39,7 +39,7 @@ object AlphaShareChoices {
     /** Whether the phone read that the owner allows the open Browser page with a chat turn; an unanswered read allows nothing. */
     fun readBrowserPageAllowed(context: Context): Boolean {
         val snapshot = readSnapshot(context) ?: return false
-        return browserPageAllowed(snapshot.getString(KEY_CHOICES), snapshot.getString(KEY_PREVIOUS_CHOICES))
+        return browserPageAllowed(snapshot.getString(KEY_CHOICES), snapshot.getString(KEY_STORED_CHOICES))
     }
 
     /** Decodes the saved choices as the launcher does: a new phone allows the page, an unreadable document allows nothing. */
@@ -61,7 +61,7 @@ object AlphaShareChoices {
             null,
         ) ?: return null
         val snapshot = reply.getBundle(AlphaIpcContract.PREF_RESULT_SNAPSHOT) ?: return null
-        val activeKey = if (snapshot.containsKey(KEY_CHOICES)) KEY_CHOICES else KEY_PREVIOUS_CHOICES
+        val activeKey = if (snapshot.containsKey(KEY_CHOICES)) KEY_CHOICES else KEY_STORED_CHOICES
         snapshot.takeUnless { it.containsKey(activeKey) && it.getString(activeKey) == null }
     }.getOrNull()
 }

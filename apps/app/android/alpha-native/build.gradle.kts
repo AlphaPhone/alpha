@@ -25,7 +25,7 @@ fun resolveAlphaVersionCode(project: Project): Int {
     return parsed
 }
 
-// Shared SDK properties consumed by linked Phase 1 Groovy library modules (e.g. :alpha-ipc).
+// Shared SDK properties consumed by linked Groovy library modules (e.g. :alpha-ipc).
 extra["compileSdkVersion"] = 36
 extra["targetSdkVersion"] = 36
 extra["minSdkVersion"] = 29
@@ -43,7 +43,7 @@ fun resolveSharedDebugKeystore(projectDir: File): File? {
     return coreDebug.takeIf { it.isFile }
 }
 
-// Keep linked Phase 1 library build outputs isolated inside alpha-native/build/.
+// Keep linked library build outputs isolated inside alpha-native/build/.
 subprojects {
     if (project.name in setOf(
             "alpha-ipc",

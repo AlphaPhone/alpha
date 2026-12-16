@@ -601,7 +601,7 @@ function offeredBy(reply: DeviceActionReply, actions: ReadonlyMap<string, ReplyA
   return { reply: reply.messageId, only: actions.size === 1 && reply.actionResults.every(({ action }) => action === "PROPOSE_DEVICE_ACTION") }
 }
 
-/** What a reviewed read found, in v119's words (Alpha 45f6bed30: `ui/telephony/telephony-receipt-text.ts:179-196`). */
+/** What a reviewed read found, formatted as a receipt summary. */
 function readSaid(result: NonNullable<ReturnType<typeof latestSenderResult>> | { readonly kind: "messages-read" | "voicemail-read" | "calendar_availability" | "calendar_read_next" | "calls-recent" | "messages-recent" } | { readonly kind: "calendar_read_day" | "calendar_edit_local" | "calendar-draft"; readonly status: string }): string {
   switch (result.kind) {
     case "calendar_read_day": return result.status === "read" ? "Read your phone’s calendar." : "Calendar needs access to your phone’s calendar."

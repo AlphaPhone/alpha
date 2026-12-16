@@ -30,7 +30,7 @@ import { SlackDesk } from "../slack/desk.vibe"
 import { TelegramDesk } from "../telegram/desk.vibe"
 import { executeVoiceModeCommand, voiceModeCommand } from "../settings/voice-command.vibe"
 import type { MessageSmsRequest } from "../messages/agent-sim.vibe"
-import { AI_MODE_KEY, LLM_MODE_KEY, SystemSettings, classifyVoiceFault, interruptedByCall, nativeReadingAvailable, readStoredLlmMode, refusedForFunds, subscribeSharedPreferences, type AiMode, type NativePageSpeech, type UnifiedTurnMessage, type VoiceEvent, type VoiceMode, type VoicePreview, VoiceBridge } from "../platform/index.vibe"
+import { AI_MODE_KEY, LLM_MODE_KEY, SystemSettings, classifyVoiceFault, interruptedByCall, nativeReadingAvailable, readStoredLlmMode, refusedForFunds, subscribeSharedPreferences, type AiMode, type NativePageSpeech, type VoiceTurnMessage, type VoiceEvent, type VoiceMode, type VoicePreview, VoiceBridge } from "../platform/index.vibe"
 import { fresh } from "../runtime/index.vibe"
 import { type Job, Time, answer, applying, contained, due, filledStore, following, hearing, reacting, run, started, stream, together, untimed, withoutFields } from "../runtime/index.vibe"
 import { createShelf } from "../runtime/index.vibe"
@@ -70,7 +70,7 @@ export interface SpokenChatLease {
   readonly retired: Stream.Stream<void>
   settle(result: Extract<TurnResult, { kind: "Replied" }>, spoken: string, resent: boolean): void!!
   settleCommand(spoken: string, resolveAnswer: string!!, sourceCurrent: boolean!!, readAfterSwitch: boolean): SpokenCommandSettlement!!
-  settleUnified(spoken: string, answer: string): void!!
+  settleVoice(spoken: string, answer: string): void!!
 }
 
 export type SpokenChatContext = Agent | Device | VoiceBridge | VoiceWords | Voice.Machine | Speaker | Shell.Machine | Conversation | Chats | Phone | Views | Talk | MediaReview | KeyValueStore.KeyValueStore
@@ -552,7 +552,7 @@ module pure {
     return phoneAppOrToolPattern.test(trimmed) || contextualDevicePattern.test(trimmed) || screenOrActionPattern.test(trimmed)
   }
 
-  /** Format current local date, time, and timezone for Alpha's unified voice system prompt. @throws {never} */
+  /** Format current local date, time, and timezone for Alpha's voice system prompt. @throws {never} */
   export function currentLocalDateTime(): string {
     try {
       return new Intl.DateTimeFormat("en-US", {
@@ -778,7 +778,7 @@ function voiceTurnOutput({ session, turn, queue, memory }: VoiceOutput, screenCu
     const clean = speakableText(replyBlocks(written, true).words, true)
     if (clean === "") return
     if (!advance(clean, false)) return
-    // spec/app/voice/index.md, "What the owner said shows at once as their message, with Alpha's working dots and then its reply under it, until the conversation records it": v119 45f6bed30 agent-adapter.ts:2253-2254 set the spoken text and the chat text in the same frame.
+    // spec/app/voice/index.md, "What the owner said shows at once as their message, with Alpha's working dots and then its reply under it, until the conversation records it": the spoken text and the chat text are set in the same frame.
     memory.showSpoken(session, turn, written)
   }
 
@@ -1372,7 +1372,7 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
   if (conversation !== undefined && canLeave(try conversation.get())) try contained(conversation.send({ type: "leave" }), "moving past the last typed turn")
   const admittedScreen = direct === undefined ? sameScreen : try atSource
   const visit = screenVisit(admittedScreen ? observation?.captured : undefined, spoken)
-  const recentVoice = chat === undefined ? { turns: [], ids: [] } : recentVoiceTurnsPayload(chat.unsyncedUnifiedLinesFor(record.id))
+  const recentVoice = chat === undefined ? { turns: [], ids: [] } : recentVoiceTurnsPayload(chat.unsyncedVoiceLinesFor(record.id))
   const sent = effect (directTurn: typeof direct) => {
     output.beginAttempt(directTurn !== undefined)
     const metadata = {
@@ -1417,7 +1417,7 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
     return try stopForFunds(session, turn, chargedTo, result?.kind === "AgentFailed" ? result.reply?.messageId : undefined)
   }
   const { streamed } = transportState
-  if (result?.kind === "Replied" && recentVoice.ids.length > 0) chat?.markUnifiedSynced(record.id, recentVoice.ids)
+  if (result?.kind === "Replied" && recentVoice.ids.length > 0) chat?.markVoiceSynced(record.id, recentVoice.ids)
   try settleSpokenOutcome(lease, result, spoken, streamed, chat, chats, memory)
   const { filesRan, filesReport } = try runSpokenFiles({
     usedDirect: output.usedDirect, awaitingFiles: output.awaitingFiles, direct, review, files, origin, streamed, result,
@@ -1482,35 +1482,35 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
   return { type: "replyEnds", session, turn, asks, says }
 }
 
-const MAX_UNIFIED_HISTORY_MESSAGES = 20
-const UNIFIED_VOICE_SYSTEM_PROMPT =
+const MAX_VOICE_HISTORY_MESSAGES = 20
+const VOICE_SYSTEM_PROMPT =
   "You are Alpha, the personal voice assistant on Alpha Phone, made by Alpha Compute. "
   + "Address the person as \"you\". Give clear, accurate, concise spoken answers in plain conversational prose "
   + "without markdown formatting, bullet lists, or code fences unless asked. "
   + "Never claim you performed a phone action, opened an app, sent a message, or read their screen when you did not."
 
-/** Builds Alpha's unified voice system prompt with the current local date, time, and timezone. */
-function unifiedSystemPrompt(): string {
+/** Builds Alpha's voice system prompt with the current local date, time, and timezone. */
+function voiceSystemPrompt(): string {
   const now = currentLocalDateTime()
-  return now === "" ? UNIFIED_VOICE_SYSTEM_PROMPT : `${UNIFIED_VOICE_SYSTEM_PROMPT} Current local date and time: ${now}.`
+  return now === "" ? VOICE_SYSTEM_PROMPT : `${VOICE_SYSTEM_PROMPT} Current local date and time: ${now}.`
 }
 
-/** Builds compact recent conversation messages (with Alpha's voice system prompt) for a unified streaming voice turn. */
-function recentUnifiedMessages(
+/** Builds compact recent conversation messages (with Alpha's voice system prompt) for a streaming voice turn. */
+function recentVoiceMessages(
   chat: Talk.Shape["board"] | undefined,
   chatPage: Effect.Success<ReturnType<Chats.Shape["get"]>> | undefined,
-): ReadonlyArray<UnifiedTurnMessage> {
-  const system: UnifiedTurnMessage = { role: "system", content: unifiedSystemPrompt() }
+): ReadonlyArray<VoiceTurnMessage> {
+  const system: VoiceTurnMessage = { role: "system", content: voiceSystemPrompt() }
   if (chat === undefined || chatPage === undefined || chatPage.chosen <= 0 || chatPage.around !== 0) return [system]
   const pageLines = chat.page(chatPage.page.ticket)
   const recordId = chat.known(chatPage.chosen)?.record.id
   const persisted = recordId === undefined
     ? []
-    : chat.unifiedLinesFor(recordId).filter((line) => !pageLines.some((other) => other.id === line.id))
+    : chat.voiceLinesFor(recordId).filter((line) => !pageLines.some((other) => other.id === line.id))
   const combined = [...pageLines, ...persisted]
     .filter((line) => line.text.trim() !== "")
-    .slice(-MAX_UNIFIED_HISTORY_MESSAGES)
-    .map((line): UnifiedTurnMessage => ({
+    .slice(-MAX_VOICE_HISTORY_MESSAGES)
+    .map((line): VoiceTurnMessage => ({
       role: line.mine ? "user" : "assistant",
       content: line.text,
     }))
@@ -1526,8 +1526,8 @@ effect function resolvedLlmMode(memory: VoiceMemory): (AiMode | undefined)!!KeyV
   return mode
 }
 
-/** Whether the current chat and screen state admit a unified single-hop streaming voice turn. */
-effect function unifiedStateEligible(
+/** Whether the current chat and screen state admit a single-hop streaming voice turn. */
+effect function voiceStreamEligible(
   memory: VoiceMemory,
   chat: Talk.Shape["board"] | undefined,
   chatPage: Effect.Success<ReturnType<Chats.Shape["get"]>> | undefined,
@@ -1543,7 +1543,7 @@ effect function unifiedStateEligible(
   return true
 }
 
-/** Whether any pending review card or draft requires resident-agent decision handling instead of unified streaming. */
+/** Whether any pending review card or draft requires resident-agent decision handling instead of direct voice streaming. */
 effect function hasPendingVoiceReview(chat: Talk.Shape["board"] | undefined): boolean!! {
   if (chat !== undefined) {
     const snap = chat.snapshot()
@@ -1558,12 +1558,12 @@ effect function hasPendingVoiceReview(chat: Talk.Shape["board"] | undefined): bo
   return false
 }
 
-type UnifiedAttempt =
+type VoiceStreamAttempt =
   | { readonly kind: "handled"; readonly completion: VoiceCompletion | undefined; readonly lateSettle?: boolean }
   | { readonly kind: "fallback"; readonly leaseFiber: Fiber.Fiber<SpokenChatLease | "TurnRetired" | undefined>; readonly transcript: string }
 
-/** Attempts a single-hop unified streaming voice turn (Cloud Voice `tts: true` or Local Voice + Cloud LLM `tts: false`), falling back cleanly when resident-agent execution is required. */
-effect function tryUnifiedVoiceTurn(input: {
+/** Attempts a single-hop streaming voice turn (Cloud Voice `tts: true` or Local Voice + Cloud LLM `tts: false`), falling back cleanly when resident-agent execution is required. */
+effect function tryVoiceStreamTurn(input: {
   readonly session: number
   readonly turn: number
   readonly network: boolean
@@ -1572,11 +1572,11 @@ effect function tryUnifiedVoiceTurn(input: {
   readonly shared: SpokenChat
   readonly retired: Effect.Effect<Option.Option<Voice.Voice>>
   readonly output: ReturnType<typeof voiceTurnOutput>
-}): (UnifiedAttempt | undefined)!!SpokenChatContext {
+}): (VoiceStreamAttempt | undefined)!!SpokenChatContext {
   const { session, turn, network, spoken, queue, shared, retired, output } = input
   const bridge = try VoiceBridge
-  const streamUnifiedTurn = bridge.streamUnifiedTurn
-  if (streamUnifiedTurn === undefined) return undefined
+  const streamVoiceTurn = bridge.streamVoiceTurn
+  if (streamVoiceTurn === undefined) return undefined
   const { memory } = try VoiceWords
   const voice = try Voice.Machine
   const chat = Option.getOrUndefined(try Effect.serviceOption(Talk))?.board
@@ -1592,7 +1592,7 @@ effect function tryUnifiedVoiceTurn(input: {
   const cancelAutoIfNeeded = effect {
     if (autoCommitted !== undefined) try bridge.hush(turn)
   }
-  if (!(try unifiedStateEligible(memory, chat, chatPage, screen))) {
+  if (!(try voiceStreamEligible(memory, chat, chatPage, screen))) {
     try cancelAutoIfNeeded
     return undefined
   }
@@ -1608,7 +1608,7 @@ effect function tryUnifiedVoiceTurn(input: {
     try cancelAutoIfNeeded
     return undefined
   }
-  const messages = recentUnifiedMessages(chat, chatPage)
+  const messages = recentVoiceMessages(chat, chatPage)
   const sessionCurrent = effect {
     const live = try voice.get()
     return live.session === session && Voice.talking(live)
@@ -1640,7 +1640,7 @@ effect function tryUnifiedVoiceTurn(input: {
   const chargedTo = relayOwner(memory, session)
   const runStream = effect {
     return effect {
-      const result = try streamUnifiedTurn({
+      const result = try streamVoiceTurn({
         session,
         turn,
         turnId,
@@ -1736,14 +1736,14 @@ effect function tryUnifiedVoiceTurn(input: {
     const settled = try Effect.timeoutOption(Fiber.join(leaseFiber), "2 seconds")
     if (Option.isSome(settled)) {
       if (settled.value !== undefined && settled.value !== "TurnRetired") {
-        try settled.value.settleUnified(finalTranscript, finalReply)
+        try settled.value.settleVoice(finalTranscript, finalReply)
       }
       memory.retireSaid(session, turn)
     } else {
       lateSettle = true
       fork.detached Effect.ensuring(effect {
         const late = try Fiber.join(leaseFiber)
-        if (late !== "TurnRetired" && late !== undefined) try late.settleUnified(finalTranscript, finalReply)
+        if (late !== "TurnRetired" && late !== undefined) try late.settleVoice(finalTranscript, finalReply)
       }, sync(() => memory.retireSaid(session, turn)))
     }
   } else {
@@ -1764,7 +1764,7 @@ function sendVoiceTurn(session: number, turn: number, requestedNetwork: boolean)
     const spoken = heard?.session === session && heard.turn === turn ? heard.text.trim() : ""
     const live = try voice.get()
     const network = requestedNetwork && live.network && Voice.relayConsent(live.route) && live.session === session && live.turn === turn
-    const bufferedAudio = spoken === "" && network && bridge.streamUnifiedTurn !== undefined && bridge.hasBufferedAudio?.(session) === true
+    const bufferedAudio = spoken === "" && network && bridge.streamVoiceTurn !== undefined && bridge.hasBufferedAudio?.(session) === true
     // spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open": a review is decided only by the owner's touch on it.
     const finishLocally = (guard?: TalkTurnGuard) => effect {
       if (guard !== undefined) try noteTalkTurn(guard, session, turn)
@@ -1787,11 +1787,11 @@ function sendVoiceTurn(session: number, turn: number, requestedNetwork: boolean)
         if (!(try shared.free)) return undefined
         if (!(try Deferred.succeed(decided, undefined))) return try Effect.never
         const output = voiceTurnOutput({ session, turn, queue, memory })
-        const unified = try tryUnifiedVoiceTurn({ session, turn, network, spoken, queue, shared, retired, output })
-        if (unified?.kind === "handled") return { completion: unified.completion, lateSettle: unified.lateSettle }
-        const fallbackSpoken = unified?.kind === "fallback" ? unified.transcript : spoken
+        const streamed = try tryVoiceStreamTurn({ session, turn, network, spoken, queue, shared, retired, output })
+        if (streamed?.kind === "handled") return { completion: streamed.completion, lateSettle: streamed.lateSettle }
+        const fallbackSpoken = streamed?.kind === "fallback" ? streamed.transcript : spoken
         if (fallbackSpoken === "") {
-          if (unified?.kind === "fallback") fork.detached Fiber.interrupt(unified.leaseFiber)
+          if (streamed?.kind === "fallback") fork.detached Fiber.interrupt(streamed.leaseFiber)
           return "NothingHeard" as const
         }
         const views = Option.getOrUndefined(try Effect.serviceOption(Views))
@@ -1800,11 +1800,11 @@ function sendVoiceTurn(session: number, turn: number, requestedNetwork: boolean)
           const opening = openingReceipt(fallbackSpoken, try views.shown())
           if (opening !== undefined) output.opening(opening)
         }
-        const lease = unified?.kind === "fallback"
-          ? try Effect.raceFirst(Fiber.join(unified.leaseFiber), Effect.as(retired, "TurnRetired" as const))
+        const lease = streamed?.kind === "fallback"
+          ? try Effect.raceFirst(Fiber.join(streamed.leaseFiber), Effect.as(retired, "TurnRetired" as const))
           : try Effect.raceFirst(shared.begin(session, turn, current), Effect.as(retired, "TurnRetired" as const))
         if (lease === "TurnRetired" || lease === undefined) {
-          if (unified?.kind === "fallback") fork.detached Fiber.interrupt(unified.leaseFiber)
+          if (streamed?.kind === "fallback") fork.detached Fiber.interrupt(streamed.leaseFiber)
           return lease ?? "NoChat" as const
         }
         return { completion: try postVoiceTurn({ session, turn, queue, lease, spoken: fallbackSpoken }, output) }
@@ -1988,15 +1988,15 @@ function carryVoice(fx: Voice.Effect): Job<Voice.Event, Agent | Device | Layers.
             if (!hasHeard) {
               const interim = memory.interimSnapshot() ?? interimBeforeClose
               const interimText = interim?.session === session && interim.turn === state.turn ? interim.text.trim() : ""
-              const unifiedAllowed = state.network && bridge.streamUnifiedTurn !== undefined
+              const streamAllowed = state.network && bridge.streamVoiceTurn !== undefined
                 && (!memory.cachedLlmKnown || (memory.cachedLlmMode !== "local" && memory.cachedLlmMode !== "own-key"))
-              const hasAudio = unifiedAllowed && (
+              const hasAudio = streamAllowed && (
                 closed.drained?.hasBufferedAudio === true
                 || closed.flushed?.hasBufferedAudio === true
                 || bridge.hasBufferedAudio?.(session) === true
               )
               const pendingFinal = closed.drained?.pendingFinal === true || closed.flushed?.pendingFinal === true
-              if (unifiedAllowed && hasAudio && pendingFinal) {
+              if (streamAllowed && hasAudio && pendingFinal) {
                 memory.clearLastInterim()
                 if (interimText !== "") memory.publishSaid({ session, turn: state.turn, text: interimText })
               } else if (interimText !== "") {
@@ -2338,8 +2338,8 @@ function stored(key: string, start?: Voice.Voice) {
     const store = try KeyValueStore.KeyValueStore
     const current = store.get(key) catch () => undefined
     if (current !== undefined) return Layer.provide(Voice.stored(key, start), filledStore(key, previousConversation, Voice.parseState))
-    const earlier = store.get("alpha/app/voice/index@2") catch () => undefined
-    const raw = earlier ?? (store.get("alpha/app/voice/index@1") catch () => undefined)
+    const stored = store.get("alpha/app/voice/index@2") catch () => undefined
+    const raw = stored ?? (store.get("alpha/app/voice/index@1") catch () => undefined)
     const old = raw === undefined ? undefined : rememberedVoice(raw)
     const recovered = old === undefined ? undefined : (Voice.decodeState({ ...Voice.initial, ...old }) catch () => undefined)
     return Voice.stored(key, recovered ?? start)
@@ -2362,12 +2362,12 @@ const llmModeSync = started(Effect.scoped(effect {
   try Effect.never
 }), "caching shared LLM mode for voice")
 
-/** Pushes ahead-of-time conversation context to the unified voice WebSocket while listening so server auto-commits at 0 ms on `turn.end`. */
+/** Pushes ahead-of-time conversation context to the voice WebSocket while listening so server auto-commits at 0 ms on `turn.end`. */
 const contextArming = started(effect {
   const voice = try Voice.Machine
   const bridge = try VoiceBridge
   const { memory } = try VoiceWords
-  const arm = bridge.armUnifiedContext
+  const arm = bridge.armVoiceContext
   if (arm === undefined) return
   try Stream.runForEach(voice.changes, effect (state) => {
     if (state.phase !== "Listening" || state.mic !== "On" || state.muted || !state.network || !Voice.relayConsent(state.route)) return
@@ -2380,17 +2380,17 @@ const contextArming = started(effect {
       const conversation = Option.getOrUndefined(try Effect.serviceOption(Conversation))
       const screen = conversation === undefined ? undefined : try conversation.get()
       const chatPage = chats === undefined ? undefined : try chats.get()
-      if (!(try unifiedStateEligible(memory, chat, chatPage, screen))) return
+      if (!(try voiceStreamEligible(memory, chat, chatPage, screen))) return
       const live = try voice.get()
       if (live.session !== state.session || live.turn !== state.turn || live.phase !== "Listening" || live.mic !== "On" || live.muted
         || !live.network || !Voice.relayConsent(live.route) || live.route.key !== state.route.key) return
       const turnId = `voice-${state.session}-${state.turn}-${fresh()}`
-      const messages = recentUnifiedMessages(chat, chatPage)
+      const messages = recentVoiceMessages(chat, chatPage)
       memory.armedTurn = { session: state.session, turn: state.turn, turnId }
       try arm(state.session, { turnId, messages, tts: true })
     }, shared.context)
   })
-}, "arming unified voice context while listening")
+}, "arming voice context while listening")
 
 export const voicing = Layer.provideMerge(
   together(

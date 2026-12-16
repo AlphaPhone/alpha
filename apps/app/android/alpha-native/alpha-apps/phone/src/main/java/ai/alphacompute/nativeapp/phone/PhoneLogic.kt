@@ -338,7 +338,7 @@ object T9DialMatcher {
 }
 
 /**
- * Contacts consolidation queries shared by the Contacts tab and unified Phone search bar.
+ * Contacts directory queries shared by the Contacts tab and Phone search bar.
  */
 object ContactsOrganizer {
     fun favorites(contacts: List<ContactEntry>): List<ContactEntry> =

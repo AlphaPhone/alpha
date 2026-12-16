@@ -305,7 +305,7 @@ public final class AlphaAgentPluginDriveReviewTest {
     }
 
     @Test
-    public void monolithicWebChatStreamInjectsDriveReviewTurnShowsSecureNativeDialogAndApprovesOverNativeRoute() throws Exception {
+    public void integratedWebChatStreamInjectsDriveReviewTurnShowsSecureNativeDialogAndApprovesOverNativeRoute() throws Exception {
         AgentChannel channel = AgentService.channel();
         ChannelPolicy policy = channel.policy();
         Object originalClient = ReflectionHelpers.getField(channel, "client");

@@ -336,7 +336,7 @@ pure def sometimesNoTextSizeOnThisPhone(s: Preferences): bool = s.notice == Size
 ### Ask before Alpha acts covers the agent's actions on the web, with the camera, in Photos and Files, its reading of the latest texter's number and its text drafts
 
 The approvals area asks it before carrying one out. Settings names the
-covered actions under the switch as Alpha's earlier build did: Web, Camera,
+covered actions under the switch: Web, Camera,
 Photos, the texter's number and text drafts. A text Alpha drafts is only
 ever sent by the owner's own tap. Writing a note and moving between Alpha's
 own screens are never held for it, and neither is pressing the answer to a
@@ -686,9 +686,9 @@ pure def sometimesNotRecovered(s: Preferences): bool = s.notice == NotRecovered
 
 ### Alpha starts with the appearance and legible text it kept, or Light and ordinary text when nothing readable was kept, and the phone's look; it reads the text size and the device preferences again, and drops what was in flight
 
-On a phone updated from the previous Alpha, which kept light, dark or the
-phone's look on its own, the phone reports that as kept while Alpha has
-kept none of its own.
+When the phone holds a stored appearance preference (light, dark or system)
+and Alpha has kept none of its own, the phone reports that stored choice as
+kept.
 
 ```quint
 pure def drop(t: T::Timed): T::Timed = { ...t, read: R::retire(t.read) }

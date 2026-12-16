@@ -33,7 +33,7 @@ function LocalChatActionsSheet(props: ChatActionsSheetProps) {
 }
 
 /**
- * The + trigger and its unified Alpha bottom sheet. Opened by a touch or click, it returns focus to + without a
+ * The + trigger and its Alpha bottom sheet. Opened by a touch or click, it returns focus to + without a
  * visible ring when closed by selection; opened from the keyboard, or closed by Escape, the focus ring stays visible.
  */
 function ChatActionsSheet({
@@ -73,7 +73,7 @@ function ChatActionsSheet({
           triggerRef.current = element;
           return thin.trigger?.ref(element);
         } : triggerRef}
-        data-alpha-thin-control={thin?.trigger?.["data-alpha-thin-control"]}
+        data-alpha-suite-control={thin?.trigger?.["data-alpha-suite-control"]}
         id={triggerId}
         variant="ghost"
         size="icon"
@@ -116,7 +116,7 @@ function ChatActionsSheet({
   );
 }
 
-/** The available Ask Alpha actions beside a composer, as v119 offered them (45f6bed30 template.html:59-67): Attach media and Search chat. */
+/** The available Ask Alpha actions beside a composer: Attach media and Search chat. */
 export function AssistantChatActions({ triggerId, disabled, onAttach, onSearch }: AssistantChatActionsProps) {
   const tiles: AttachSheetTile[] = [
     ...(onAttach ? [{ id: "attach", label: "Attach media", icon: <Paperclip aria-hidden className="size-5 text-primary" />, onSelect: onAttach }] : []),
@@ -143,7 +143,7 @@ export interface MessageAttachmentsMenuProps {
     readonly open: boolean;
     readonly onOpen: () => void;
     readonly onClose: () => void;
-    readonly trigger: { readonly ref: RefCallback<HTMLButtonElement>; readonly "data-alpha-thin-control": string } | undefined;
+    readonly trigger: { readonly ref: RefCallback<HTMLButtonElement>; readonly "data-alpha-suite-control": string } | undefined;
     readonly close: AttachMediaSheetProps["thinClose"];
   } | undefined;
 }

@@ -93,7 +93,7 @@ function releaseSignerMeta(): { readonly signerSha256: string; readonly versionC
   return { signerSha256, versionCode };
 }
 
-/** The environment every build step runs in: monolithic launcher surface, never test mocks, Java and the Android SDK found. */
+/** The environment every build step runs in: integrated launcher surface, never test mocks, Java and the Android SDK found. */
 export function environment(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...base };
   for (const name of [...mockSwitches, ...surfaceOverrides]) delete env[name];
@@ -411,7 +411,7 @@ export async function stageRuntime(): Promise<string> {
 }
 
 /** How the launcher shows its apps: all in its one page, or each in a task of its own that Recents lists. */
-export type LauncherMode = "monolith" | "tasks";
+export type LauncherMode = "integrated" | "tasks";
 
 /** Serves the page a launcher APK builds, as Vite's development server with hot replacement, for a debug Alpha that `pnpm cli device serve` pointed at `port`. */
 export function serveWeb(port: number) {
@@ -421,7 +421,7 @@ export function serveWeb(port: number) {
 }
 
 /** The page, built with the test mocks off for the launcher's `mode`, and the record that says so. */
-export function buildWeb(mode: LauncherMode = "monolith") {
+export function buildWeb(mode: LauncherMode = "integrated") {
   run("pnpm", ["run", "build", "--mode", "android", "--outDir", androidPaths.web, "--emptyOutDir"], {
     env: { ...environment(), NODE_ENV: "production", VITE_ALPHA_SURFACE: mode === "tasks" ? "launcher" : "", VITE_ALPHA_VIEW: "" },
   });
@@ -444,7 +444,7 @@ const DEVELOPMENT_TEXT = [
 const TEST_ONLY_PATH = /(?:^|\/)(?:fixtures?(?:[.-][^/]*)?\.(?:js|mjs|css|json)|[^/]+\.meta(?:[.-][^/]*)?\.js|[^/]+\.stories(?:[.-][^/]*)?\.js|storybook-static\/|mockServiceWorker\.js$)/i;
 const ENGINE_PATH = /\.(?:onnx|ort|gguf|tflite|safetensors|pte)$|onnxruntime|ort-wasm|sherpa|k2fsa/i;
 const TEXT_FILE = /\.(?:html?|js|mjs|cjs|css|json|txt|svg|xml|webmanifest)$/i;
-const REQUIRED_MONOLITH_MOUNTS = ["view:Telegram", "view:Slack", "view:Wallet"] as const;
+const REQUIRED_INTEGRATED_MOUNTS = ["view:Telegram", "view:Slack", "view:Wallet"] as const;
 
 function parseCsp(policy: string): Map<string, readonly string[]> {
   const directives = new Map<string, readonly string[]>();
@@ -514,13 +514,13 @@ export function auditBundle(directory: string): string[] {
     if (!TEXT_FILE.test(file)) continue;
     const text = readFileSync(join(directory, file), "utf8");
     if (/\.(?:js|mjs|cjs)$/i.test(file)) {
-      for (const mount of REQUIRED_MONOLITH_MOUNTS) if (text.includes(mount)) foundMounts.add(mount);
+      for (const mount of REQUIRED_INTEGRATED_MOUNTS) if (text.includes(mount)) foundMounts.add(mount);
     }
     for (const marker of DEVELOPMENT_TEXT) if (text.includes(marker)) findings.push(`${file}: ${marker}`);
     if (/xoxb-[A-Za-z0-9]/.test(text)) findings.push(`${file}: Slack bot token literal`);
   }
-  for (const mount of REQUIRED_MONOLITH_MOUNTS) {
-    if (!foundMounts.has(mount)) findings.push(`monolithic launcher bundle lacks ${mount}`);
+  for (const mount of REQUIRED_INTEGRATED_MOUNTS) {
+    if (!foundMounts.has(mount)) findings.push(`integrated launcher bundle lacks ${mount}`);
   }
   return findings;
 }
@@ -586,7 +586,7 @@ interface BuildConsumer {
 const consumerModule: string = "@elizaos/os/android/build-consumer.mjs";
 
 /** Both distributions of the launcher: the debug APK, its instrumentation APK and, with `release`, the unsigned release APK and its mapping, which carries Telegram's registration unless `withoutTelegram`. */
-export async function build(release: boolean, flavor?: string, mode: LauncherMode = "monolith", withoutTelegram = false) {
+export async function build(release: boolean, flavor?: string, mode: LauncherMode = "integrated", withoutTelegram = false) {
   const env = environment();
   const variant = resolveFlavor(flavor, env);
   const telegramRequired = release && !withoutTelegram;
@@ -979,7 +979,7 @@ async function main(argv: readonly string[]) {
       process.stdout.write(`Staged the agent runtime in ${relative(app, await stageRuntime())}\n`);
       return 0;
     case "web":
-      buildWeb(parseFlavorFlag(rest, new Set(["--view-tasks"])).flags.has("--view-tasks") ? "tasks" : "monolith");
+      buildWeb(parseFlavorFlag(rest, new Set(["--view-tasks"])).flags.has("--view-tasks") ? "tasks" : "integrated");
       return auditOutcome(join(app, androidPaths.web));
     case "serve": {
       const port = Number(rest[0]);
@@ -996,7 +996,7 @@ async function main(argv: readonly string[]) {
     }
     case "build": {
       const parsed = parseFlavorFlag(rest, new Set(["--release", "--view-tasks", "--without-telegram"]));
-      await build(parsed.flags.has("--release"), parsed.flavor, parsed.flags.has("--view-tasks") ? "tasks" : "monolith", parsed.flags.has("--without-telegram"));
+      await build(parsed.flags.has("--release"), parsed.flavor, parsed.flags.has("--view-tasks") ? "tasks" : "integrated", parsed.flags.has("--without-telegram"));
       return 0;
     }
     case "verify": {

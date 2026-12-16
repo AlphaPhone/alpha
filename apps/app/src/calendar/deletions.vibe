@@ -222,7 +222,7 @@ const unnamed = started(effect {
   })
 }, "keeping unsent the deletions Calendar cannot name")
 
-// spec/app/platform/index.md, "A state kept in a shape an earlier build wrote is read in today's shape, with what the owner kept in it"
+// spec/app/platform/index.md, "A state kept in a partial shape is read in the current shape, with what the owner kept in it"
 /** Deletions kept before the reach of the one sent and the one hidden were held apart: read with each at a fresh machine's. */
 function storedDeletions(key: string, start = Held.initial) {
   const { asked, askedReach, askedRevision, sendingReach, hidingReach, changed } = Held.initial

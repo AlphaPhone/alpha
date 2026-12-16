@@ -52,7 +52,7 @@ export type AssistantComposerProps = Omit<ComponentProps<"div">, "children" | "o
   onValueChange: (value: string) => void;
   /** The draft's slot is not open yet, or could not be: the field takes no typing. */
   closed?: boolean;
-  /** The bar or pill is already in place, as after a drag: it changes between the two without an entrance (v119 45f6bed30 chat-overlay-motion-adapter.ts:637-646). */
+  /** The bar or pill is already in place, as after a drag: it changes between the two without an entrance. */
   still?: boolean;
   /** The draft's slot opening, or a draft too long to send, above the field and with no words on show. */
   notice?: AssistantDraftNoticeProps;
@@ -153,8 +153,7 @@ export function AssistantComposer({
   const targeting = !bar && placeholder !== undefined;
   /**
    * spec/app/assistant/dock.md, "Story: Drag Ask Alpha where I want it": the bar's, the pill's and the sheet's Stop and Talk are
-   * each their own button, as v119 drew them (45f6bed30 template.html:4751, :4796), so a sheet put away never fades its
-   * black Talk into the bar's.
+   * each their own button, so a sheet put away never fades its black Talk into the bar's.
    */
   const look = compact ? "pill" : bar ? "bar" : targeting ? "target" : "sheet";
   const pickedFiles = attachments.every(({ kind }) => kind === "image" || kind === "file");

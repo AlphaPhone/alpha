@@ -607,7 +607,7 @@ function makeClockHarness(startMs = Date.UTC(2026, 10, 24, 14, 0, 0)) {
 }
 
 describe("Alpha product plugin: Clock actions, provider, and routes", () => {
-  // spec/agent/index.md, "The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions, the wallet's action and the owner's Slack and Telegram actions, and every other action the bundle registers is listed as refused"
+  // spec/agent/index.md, "The agent may run Alpha's allowed actions, and every other action the bundle registers is listed as refused"
   it("runs CLOCK_ALARM, CLOCK_TIMER, CLOCK_WORLD actions and injects CLOCK_CONTEXT", async () => {
     const { store, runtime, plugin, advance } = makeClockHarness();
     expect(plugin.name).toBe(alphaAppsPluginName);
@@ -796,16 +796,16 @@ describe("Alpha product plugin: Clock actions, provider, and routes", () => {
     const store = open();
     const routes = createAlphaAppsPlugin({ store, timeZone: "UTC" }).plugin.routes!;
     const put = (body: Record<string, unknown>) => callRoute(routes, "PUT", "/api/alpha/clock", { body });
-    const legacy = { id: "legacy", hour: 6, minute: 0, revision: 1, updatedAtMs: 1000 };
+    const minimal = { id: "minimal", hour: 6, minute: 0, revision: 1, updatedAtMs: 1000 };
     const alarms = [
-      legacy,
-      { ...legacy, id: "off", enabled: false, snoozeMinutes: 9 },
-      { ...legacy, id: "later", phase: "snoozed", fireAtMs: 9000, snoozeUntilMs: 12_345 },
+      minimal,
+      { ...minimal, id: "off", enabled: false, snoozeMinutes: 9 },
+      { ...minimal, id: "later", phase: "snoozed", fireAtMs: 9000, snoozeUntilMs: 12_345 },
     ];
     expect((await put({ alarms })).status).toBe(200);
     const before = store.getClock();
     expect(before.alarms).toMatchObject([
-      { ...legacy, enabled: true, vibrate: true, missed: false, daysMask: 0, phase: "idle", snoozeMinutes: 10 },
+      { ...minimal, enabled: true, vibrate: true, missed: false, daysMask: 0, phase: "idle", snoozeMinutes: 10 },
       { id: "off", enabled: false, snoozeMinutes: 9 },
       { id: "later", phase: "snoozed", fireAtMs: 9000, snoozeUntilMs: 12_345 },
     ]);
@@ -814,14 +814,14 @@ describe("Alpha product plugin: Clock actions, provider, and routes", () => {
       { enabled: false, phase: "ringing" }, { phase: "snoozed" }, { phase: "snoozed", snoozeUntilMs: 0 },
       { fireAtMs: -1 }, { snoozeUntilMs: 1.5 }, { updatedAtMs: Number.MAX_SAFE_INTEGER + 1 },
     ]) {
-      expect((await put({ alarms: [{ ...legacy, revision: 2, ...invalid }], deletedAlarmIds: ["off"] })).status).toBe(400);
+      expect((await put({ alarms: [{ ...minimal, revision: 2, ...invalid }], deletedAlarmIds: ["off"] })).status).toBe(400);
     }
     const timer = { id: "bad", status: "running", durationMs: 1000, remainingMs: 1, revision: 1, updatedAtMs: 1000, startedAtMs: 1000 };
     for (const value of [timer, { ...timer, endAtMs: null }, { ...timer, endAtMs: 1000 }]) {
       expect((await put({ timers: [value] })).status).toBe(400);
     }
     expect(store.getClock()).toEqual(before);
-    const damaged = { ...before, alarms: [...alarms, { ...legacy, id: "bad", enabled: "false" }] };
+    const damaged = { ...before, alarms: [...alarms, { ...minimal, id: "bad", enabled: "false" }] };
     fs.writeFileSync(path.join(dir, "alpha-apps", "clock.json"), JSON.stringify(damaged));
     expect(open().getClock()).toEqual(before);
   });
@@ -942,7 +942,7 @@ describe("Alpha product plugin: Clock actions, provider, and routes", () => {
 const reminderAttempt = "e2dc83a0-8008-5ca8-9ec7-547afb635780";
 
 describe("Alpha product plugin: Reminders actions, provider, recurrence, and routes", () => {
-  // spec/agent/index.md, "The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions, the wallet's action and the owner's Slack and Telegram actions, and every other action the bundle registers is listed as refused"
+  // spec/agent/index.md, "The agent may run Alpha's allowed actions, and every other action the bundle registers is listed as refused"
   it("handles recurrence edge cases accurately", () => {
     expect(advanceDueDate("2026-01-31", "monthly")).toBe("2026-02-28");
     expect(advanceDueDate("2024-01-31", "monthly")).toBe("2024-02-29");
@@ -1467,7 +1467,7 @@ function createRemindersTestHarness(nowMs: number | (() => number), initialTasks
   });
 
   // spec/agent/index.md, "Standalone Reminders can undo only its exact confirmed completion within five seconds"
-  it("accepts the classic prior row once, retaining the real snooze, history and task across repeat Undo", async () => {
+  it("accepts the unversioned prior row once, retaining the real snooze, history and task across repeat Undo", async () => {
     let now = Date.UTC(2026, 10, 24, 8);
     const { store, tasks, routes, params } = await dailyReminder(() => now, 570);
     const until = now + 2 * 60 * 60_000;
@@ -1499,7 +1499,7 @@ function createRemindersTestHarness(nowMs: number | (() => number), initialTasks
   });
 
   // spec/agent/index.md, "Standalone Reminders can undo only its exact confirmed completion within five seconds"
-  it("never replaces a live reminder from a stale classic completion or deletion stash", async () => {
+  it("never replaces a live reminder from a stale unversioned completion or deletion stash", async () => {
     for (const change of ["edited", "during scheduling", "recreated", "expired", "rollback"]) {
       let now = Date.UTC(2026, 10, 24, 8);
       const { store, tasks, replies, routes, item, params } = await dailyReminder(() => now, 570);
@@ -1770,16 +1770,16 @@ function createRemindersTestHarness(nowMs: number | (() => number), initialTasks
       { method: "DELETE" as const, target: "/api/alpha/reminders/lists/list-1?mode=cascade" },
       { method: "DELETE" as const, target: `/api/alpha/reminders/items/rem-1?idempotencyKey=${reminderAttempt}` },
       { method: "DELETE" as const, target: `/api/alpha/reminders/lists/list-1?mode=cascade&idempotencyKey=${reminderAttempt}` },
-      { method: "DELETE" as const, target: "/api/lifeops/calendar/events/ev-1?expectedProviderVersion=v1&idempotencyKey=key-1&cancellationMode=organizer_cancel&notifyAttendees=false&recurrenceScope=instance" },
+      { method: "DELETE" as const, target: "/api/calendar/events/ev-1?expectedProviderVersion=v1&idempotencyKey=key-1&cancellationMode=organizer_cancel&notifyAttendees=false&recurrenceScope=instance" },
       { method: "POST" as const, target: "/api/views/interact-claim" },
       { method: "POST" as const, target: "/api/views/interact-result" },
       { method: "POST" as const, target: "/api/messages/reply-draft" },
       { method: "POST" as const, target: "/api/client-devices/revoke" },
       { method: "POST" as const, target: "/api/cloud/warm" },
-      { method: "GET" as const, target: "/api/lifeops/calendar/sync-control" },
-      { method: "POST" as const, target: "/api/lifeops/calendar/sync-control" },
-      { method: "GET" as const, target: "/api/lifeops/calendar/sync-control/destinations" },
-      { method: "GET" as const, target: "/api/lifeops/calendar/links" },
+      { method: "GET" as const, target: "/api/calendar/sync-control" },
+      { method: "POST" as const, target: "/api/calendar/sync-control" },
+      { method: "GET" as const, target: "/api/calendar/sync-control/destinations" },
+      { method: "GET" as const, target: "/api/calendar/links" },
       { method: "GET" as const, target: "/api/telegram/account/photo?chat=channel%3A9&revision=-911" },
       { method: "GET" as const, target: "/api/telegram/account/media?chat=channel%3A9&message=101&id=-911" },
       { method: "GET" as const, target: "/api/telegram/account/profile?chat=chat%3A20&offset=0&limit=50" },
@@ -2354,7 +2354,7 @@ describe("Bounded external app control in the Alpha product plugin", () => {
     }
     expect((await callRoute(routes, "GET", "/api/alpha-control/next")).body.op).toMatchObject({ opId: op2.opId });
     const receipt2 = await callRoute(routes, "POST", "/api/alpha-control/receipt", {
-      body: { ...postPress, pressAccepted: true, result: { label: "Private legacy press result" } },
+      body: { ...postPress, pressAccepted: true, result: { label: "Private press result" } },
     });
     expect(receipt2).toMatchObject({ status: 200, body: { receipt: { ...postPress, pressAccepted: true } } });
     expect(receipt2.body.receipt).not.toHaveProperty("result");
@@ -2626,10 +2626,10 @@ describe("Bounded external app control in the Alpha product plugin", () => {
   });
 });
 
-describe("Unified Safari Co-Pilot and Photo Graph memory in the Alpha product plugin", () => {
-  // spec/agent/index.md, "The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions, the wallet's action and the owner's Slack and Telegram actions, and every other action the bundle registers is listed as refused"
+describe("Safari Co-Pilot and Photo Graph memory in the Alpha product plugin", () => {
+  // spec/agent/index.md, "The agent may run Alpha's allowed actions, and every other action the bundle registers is listed as refused"
   // spec/app/browser/safariCopilot.md, "Sensitive domains are never passively captured or acted upon, and every executed Safari action requires owner approval"
-  it("serves unified memory routes, blocks sensitive Safari domains, injects MEMORY_GRAPH_CONTEXT, and requires owner approval for Safari actions", async () => {
+  it("serves memory routes, blocks sensitive Safari domains, injects MEMORY_GRAPH_CONTEXT, and requires owner approval for Safari actions", async () => {
     const memory = new AlphaMemoryGraphCoordinator();
     const { plugin } = createAlphaAppsPlugin({ memoryGraph: memory });
     const routes = plugin.routes!;

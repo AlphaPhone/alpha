@@ -1487,12 +1487,12 @@ import {
   testSwrLimitsOnlyAndWsDepletionRecovery,
 } from node
 
-describe("Alpha Cloud unified streaming voice pipeline", () => {
+describe("Alpha Cloud streaming voice pipeline", () => {
   it.live("keeps cloud route table valid and splits clauses within TTS bounds", () => Effect.try(() => testRoutesAndClauseSplitter()))
   it.live("streams Cloud Voice + Cloud LLM over NDJSON with one Cartesia TTS context and async usage", () => Effect.tryPromise(() => testCloudVoiceAndLlmTurn()))
   it.live("streams Local Voice + Cloud LLM and falls back to HTTP TTS when WS fails", () => Effect.tryPromise(() => testLocalVoiceAndTtsFallback()))
   it.live("streams full-duplex WebSocket audio, buffers pre-ready PCM16, and handles barge-in cancel on a warm socket", () => Effect.tryPromise(() => testFullDuplexWsAndBargeIn()))
-  it.live("caches credentials in-isolate with TTL and enforces Phase A security and concurrency bounds", () => Effect.tryPromise(() => testAuthCacheAndSecurityBounds()))
+  it.live("caches credentials in-isolate with TTL and enforces security and concurrency bounds", () => Effect.tryPromise(() => testAuthCacheAndSecurityBounds()))
   it.live("uses Cartesia ink-2/2026 protocol, strips Qwen <think>, pre-warms TTS, short-circuits finalized commit, and blocks unfunded WS PCM", () => Effect.tryPromise(() => testCartesiaProtocolThinkStripAndWsFunding()))
   it.live("parses real /billing/limits funding lanes and avoids caching transient 503 as 402", () => Effect.tryPromise(() => testRealBillingPrincipalAnd503Retry()))
   it.live("debits allowance_periods then funds JSONB in real PGlite while blocking client turnId replay", () => Effect.tryPromise(() => testPgliteRecordVoiceDebit()))

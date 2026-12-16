@@ -520,7 +520,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private static final int MAX_BROWSER_A11Y_TEXT_CHARS = 4_000;
     private static final Pattern BROWSER_TOKEN_PATTERN = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._:@=+-]{0,255}$");
     private static final String NATIVE_BROWSER_PACKAGE = AlphaIpcContract.NATIVE_BROWSER_PACKAGE;
-    private static final String LEGACY_BROWSER_PACKAGE = "ai.alphacompute.browser";
+    private static final String SUITE_BROWSER_PACKAGE = "ai.alphacompute.browser";
 
     private volatile SpeechDispatch speechDispatchOverride;
     private final Supplier<AlphaAccessibilityService.CapturedObservation> screenObservation;
@@ -993,7 +993,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         if (packageName == null || packageName.isBlank()) return false;
         String clean = packageName.trim();
         return NATIVE_BROWSER_PACKAGE.equals(clean)
-            || LEGACY_BROWSER_PACKAGE.equals(clean)
+            || SUITE_BROWSER_PACKAGE.equals(clean)
             || AlphaControlPolicy.isBrowserPackage(clean);
     }
 
@@ -1403,7 +1403,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
 
     private static String fallbackAppLabelFromPackage(String packageName, String view) {
-        if (NATIVE_BROWSER_PACKAGE.equals(packageName) || LEGACY_BROWSER_PACKAGE.equals(packageName)) {
+        if (NATIVE_BROWSER_PACKAGE.equals(packageName) || SUITE_BROWSER_PACKAGE.equals(packageName)) {
             return "Browser";
         }
         if (view != null && !view.isBlank()) {
@@ -1906,7 +1906,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         clearCachedConversation();
     }
 
-    /** Pauses active voice capture while keeping the dock in the OG voice-paused state. */
+    /** Pauses active voice capture while keeping the dock in the voice-paused state. */
     public void pauseVoiceCapture() {
         if (closed.get()) return;
         VoiceCapture capture = voiceCapture;
@@ -1916,7 +1916,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         retireVoiceCapture();
     }
 
-    /** Resumes voice capture directly from the OG voice-paused state. */
+    /** Resumes voice capture directly from the voice-paused state. */
     public void resumeVoiceCapture() {
         if (closed.get() || !voicePaused.get()) return;
         VoiceRoute route = lastVoiceRoute;

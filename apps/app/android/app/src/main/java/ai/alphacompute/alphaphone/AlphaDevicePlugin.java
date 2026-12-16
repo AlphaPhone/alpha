@@ -465,7 +465,7 @@ public final class AlphaDevicePlugin extends Plugin {
   return LauncherUpdateCoordinator.appSigner(context);
  }
 
- /** Headless readback of AlphaCore's update state for brokered thin-app and overlay callers. */
+ /** Headless readback of AlphaCore's update state for brokered suite-app and overlay callers. */
  static JSObject readHeadlessUpdateState(Context context) throws Exception {
   return LauncherUpdateCoordinator.get(context).readHeadlessUpdateState();
  }

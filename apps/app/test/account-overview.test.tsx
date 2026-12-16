@@ -97,7 +97,7 @@ describe("Account Overview polish", () => {
       expect(host.textContent).toContain("Gemma 4 E2B");
       expect(host.textContent).toContain("This phone");
     });
-    // spec/app/account/session.md, "Signed in to an account whose plan allows AI, a language model or voice the owner never chose runs on Alpha Cloud, and one the owner chose stays where they put it": an On-Device pick an earlier build stored without a marker is kept as the owner's choice.
+    // spec/app/account/session.md, "Signed in to an account whose plan allows AI, a language model or voice the owner never chose runs on Alpha Cloud, and one the owner chose stays where they put it"
     expect([localStorage.getItem(LLM_MODE_CHOSEN_KEY), localStorage.getItem(LLM_MODE_KEY)]).toEqual(["true", "local"]);
     expect(host.textContent).not.toContain("gemma-4-e2b-it-q4");
     expect(host.textContent).not.toContain("Resident agent");

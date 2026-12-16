@@ -1,10 +1,10 @@
 // spec/agent/index.md, "Story: Run Alpha's agent on the phone"; spec/app/voice/index.md, "Talk keeps what it sends in the selected Ask Alpha conversation"
 import { type AgentProvider, asRecord } from "./types.ts";
 
-/** Provider name exposing recent unified-voice turns carried in turn metadata for resident-agent follow-ups. */
+/** Provider name exposing recent voice turns carried in turn metadata for resident-agent follow-ups. */
 export const RECENT_VOICE_TURNS_PROVIDER_NAME = "RECENT_VOICE_TURNS";
 
-/** One validated prior unified-voice turn message carried in resident-agent follow-up metadata. */
+/** One validated recent voice turn message carried in resident-agent follow-up metadata. */
 export interface RecentVoiceTurn {
   readonly role: "user" | "assistant";
   readonly content: string;
@@ -23,7 +23,7 @@ function sanitizeVoiceTurnContent(raw: string): string {
 }
 
 /**
- * Parse, validate, and bound `message.content.metadata.recentVoiceTurns` carried from unified voice turns
+ * Parse, validate, and bound `message.content.metadata.recentVoiceTurns` carried from voice turns
  * into a resident-agent follow-up turn. Drops malformed entries, enforces 10-line and 4,000-char caps,
  * and sanitizes control characters.
  */
@@ -60,8 +60,8 @@ export function readRecentVoiceTurns(message: unknown): readonly RecentVoiceTurn
 }
 
 /**
- * Format bounded prior unified-voice turns as an untrusted reference-context note for the planner,
- * or `undefined` when the current turn carries no prior unified-voice exchanges.
+ * Format bounded recent voice turns as an untrusted reference-context note for the planner,
+ * or `undefined` when the current turn carries no recent voice exchanges.
  */
 export function formatRecentVoiceTurnsNote(message: unknown): string | undefined {
   const turns = readRecentVoiceTurns(message);
@@ -73,11 +73,11 @@ export function formatRecentVoiceTurnsNote(message: unknown): string | undefined
   ].join("\n");
 }
 
-/** Provider exposing recent unified-voice turns carried in follow-up turn metadata to the resident agent. */
+/** Provider exposing recent voice turns carried in follow-up turn metadata to the resident agent. */
 export function recentVoiceTurnsProvider(): AgentProvider {
   return {
     name: RECENT_VOICE_TURNS_PROVIDER_NAME,
-    description: "Recent unified-voice exchanges in this conversation carried into a resident-agent follow-up turn.",
+    description: "Recent voice exchanges in this conversation carried into a resident-agent follow-up turn.",
     dynamic: true,
     get: (_runtime, message) => {
       const turns = readRecentVoiceTurns(message);

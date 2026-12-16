@@ -88,7 +88,7 @@ function followEnd(viewport: HTMLElement, reading: TranscriptScroll) {
   }
 }
 
-/** v119's measure (45f6bed30 model.js:5585): within 80 points of the end as the conversation was last seen. */
+/** Within 80 points of the end as the conversation was last seen. */
 const atSeenEnd = (reading: TranscriptScroll, top: number) => reading.seen.height - top - reading.seen.view < 80;
 /** Within 80 points of the current rendered end, so a growing viewport clamping scrollTop keeps following. */
 const atCurrentEnd = (viewport: HTMLElement) => viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 80;
@@ -109,8 +109,8 @@ const MessageRows = memo(function MessageRows({ messages, hold }: { messages: re
 
 /**
  * The conversation as it was being read. New replies follow the end while it is in view; a history page or a search
- * hit opens around the message requested. A drag that reaches its end moves nothing else, as v119's page did not
- * (45f6bed30 phone.css:1), so the sheet around it never stretches with the finger.
+ * hit opens around the message requested. A drag that reaches its end moves nothing else, so the sheet around it never
+ * stretches with the finger.
  * @model spec/app/assistant/chats.md
  */
 /** Smooth top-edge fade height in pixels once scrolled past the top, preventing hard mid-line clipping under the header. */
@@ -169,7 +169,7 @@ export function AssistantTranscript({ messages, messagesAfterLater, send, holdMe
     observer.observe(viewport);
     observer.observe(content);
     return () => observer.disconnect();
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- each change to what the conversation shows is followed as it is drawn, as v119 did (45f6bed30 model.js:5561-5576), so a size the observer never sees still keeps the end
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- each change to what the conversation shows is followed as it is drawn, so a size the observer never sees still keeps the end
   }, [around, page, status, visible, send, messages, messagesAfterLater, briefing, liveMessages, standing, interim, turn, updateFade]);
   const pageFrom = (id: string | undefined, load: () => void) => {
     const content = contentRef.current;

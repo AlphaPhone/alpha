@@ -415,7 +415,7 @@ pure def restart(a: Approvals): Approvals = {
 On a split phone Core checks the saved notices at startup even when
 Workflows stays closed. A new sign-in ends the last visit. Renewing a
 live key or restarting during that visit leaves its pending work intact.
-An earlier build's route without a saved visit can stay only for the
+A persisted route without a saved visit can stay only for the
 same signed-in account. Opening still needs the exact agent and receipt.
 If retirement or its record fails, the phone retries before it accepts
 new notice work. It suspends a visible approval for a later fresh check

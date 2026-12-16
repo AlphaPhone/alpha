@@ -696,7 +696,7 @@ class CalendarLogicTest {
     }
 
     @Test
-    fun binderRemoteSyncParsesLifeOpsAndGoogleCloudFeedsAndMergesWithoutDuplicates() = runTest {
+    fun binderRemoteSyncParsesAgentAndGoogleCloudFeedsAndMergesWithoutDuplicates() = runTest {
         val agentProbe = object : BinderBrokerProbe {
             override val isConnected: Boolean = true
             override fun tryBind(onConnected: (String?) -> Unit, onDisconnected: () -> Unit): Boolean {
@@ -1502,7 +1502,7 @@ class CalendarLogicTest {
     }
 
     @Test
-    fun lifeOpsGoogleAndAgentEditAndDeleteSendExpectedProviderVersionNotesAndCancellationMode() = runTest {
+    fun agentAndGoogleEditAndDeleteSendExpectedProviderVersionNotesAndCancellationMode() = runTest {
         val requests = mutableListOf<BrokerRequestFrame>()
         var failNextDelete = false
         val original = CalendarReceipts.original()
@@ -1575,7 +1575,7 @@ class CalendarLogicTest {
         val googleEvent = store.uiState.value.events.single { it.eventId == "g-ev-1" }
         assertEquals(CalendarSource.GOOGLE_CLOUD, googleEvent.source)
         assertTrue(googleEvent.editable)
-        assertTrue(googleEvent.backedByLifeOps)
+        assertTrue(googleEvent.backedByAgent)
         assertEquals("etag-g-1", googleEvent.providerVersion)
         assertEquals("grant-42", googleEvent.grantId)
         assertEquals(CalendarEvent.DEFAULT_CANCELLATION_MODE, googleEvent.cancellationMode)
@@ -2408,7 +2408,7 @@ class CalendarLogicTest {
             title = "Q1 Summit",
             startEpochMs = futureRemoteStartMs,
             endEpochMs = futureRemoteStartMs + 3_600_000L,
-            backedByLifeOps = true,
+            backedByAgent = true,
         )
         val futureLocalEvent = CalendarEvent(
             id = "dev-909",
@@ -2575,7 +2575,7 @@ class CalendarLogicTest {
     // spec/app/calendar/editor.md, "Story: Keep each account's draft with that account"
     @Test
     fun staleAndUnqualifiedCalendarsCannotRedirectASave() = runTest {
-        val rows = CalendarSyncJsonParser.parseLifeOpsCalendars(
+        val rows = CalendarSyncJsonParser.parseAgentCalendars(
             """{"calendars":[
                 {"id":"primary","provider":"google","accessRole":"owner","grantId":"one","side":"owner","connectorAccountId":"work"},
                 {"id":"primary","provider":"google","accessRole":"writer","grantId":"two","side":"owner","connectorAccountId":"other"},
@@ -2730,7 +2730,7 @@ class CalendarLogicTest {
     @Test
     fun grantOriginAndRoleConflictsNeverRetargetAnExistingChoice() {
         val calendar = CalendarReceipts.calendar().put("email", "owner@example.org")
-        val owner = CalendarSyncJsonParser.parseLifeOpsCalendars("""{"calendars":[$calendar]}""").single()
+        val owner = CalendarSyncJsonParser.parseAgentCalendars("""{"calendars":[$calendar]}""").single()
         assertEquals("owner@example.org", owner.accountName)
         val original = requireNotNull(owner.origin)
         val replacement = owner.copy(origin = original.copy(connectorAccountId = "replacement"))
@@ -2822,7 +2822,7 @@ class CalendarLogicTest {
             providerVersion = "v3",
             grantId = "grant-work",
             origin = visibleCal.origin,
-            backedByLifeOps = true,
+            backedByAgent = true,
         )
         val hiddenEvent = visibleEvent.copy(id = "ev-2", eventId = "remote-2", calendarId = "cal-hidden")
         val detailState = CalendarUiState(
@@ -2832,7 +2832,7 @@ class CalendarLogicTest {
             selectedEventId = visibleEvent.id,
         )
         val detailCtx = CalendarContextBuilder.fromState(detailState, utc)
-        assertEquals("canonical-calendar-event", detailCtx.selectedObject?.kind)
+        assertEquals("calendar-event", detailCtx.selectedObject?.kind)
         assertEquals("remote-1", detailCtx.selectedObject?.id)
         assertEquals("v3", detailCtx.selectedObject?.revision)
         assertEquals("grant-work", detailCtx.selectedObject?.accountId)

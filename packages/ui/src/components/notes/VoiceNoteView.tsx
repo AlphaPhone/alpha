@@ -32,7 +32,7 @@ export type VoiceNoteViewProps = Omit<ComponentProps<"section">, "title"> & Note
     time: string;
     playing: boolean;
     toggle?: (button: HTMLButtonElement) => void;
-    toggleProps?: Pick<ComponentProps<"button">, "ref"> & { "data-alpha-thin-control"?: string; "data-screen-press-receipt"?: string };
+    toggleProps?: Pick<ComponentProps<"button">, "ref"> & { "data-alpha-suite-control"?: string; "data-screen-press-receipt"?: string };
     seek?: (index: number) => void;
   };
   /** The summary's points. */

@@ -77,7 +77,7 @@ describe('decision-models wire contract and Alpha plugin integration (spec/agent
       expect(jev.config.allowBetaImages).toBe(true);
     }
 
-    const withParityAliases = resolveDecisionModelConfig({
+    const withAliasConfig = resolveDecisionModelConfig({
       CLOUDFLARE_ACCOUNT_ID: "acct-alias",
       CLOUDFLARE_AUTH_TOKEN: "tok-alias",
       CLOUDFLARE_CLEF_MODEL: "clef-omni",
@@ -85,11 +85,11 @@ describe('decision-models wire contract and Alpha plugin integration (spec/agent
       DECISION_MODEL_TIMEOUT_MS: "2200",
       ALPHA_DECISION_TIMEOUT_MS: "4500",
     });
-    expect(withParityAliases?.kind).toBe("cloudflare-clef");
-    if (withParityAliases?.kind === "cloudflare-clef") {
-      expect(withParityAliases.config.model).toBe("clef-omni");
-      expect(withParityAliases.config.baseUrl).toBe("https://gateway.example.test/ai");
-      expect(withParityAliases.config.timeoutMs).toBe(2200);
+    expect(withAliasConfig?.kind).toBe("cloudflare-clef");
+    if (withAliasConfig?.kind === "cloudflare-clef") {
+      expect(withAliasConfig.config.model).toBe("clef-omni");
+      expect(withAliasConfig.config.baseUrl).toBe("https://gateway.example.test/ai");
+      expect(withAliasConfig.config.timeoutMs).toBe(2200);
     }
 
     const picked = pickDecisionModelEnv({

@@ -19,7 +19,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 import org.json.JSONTokener;
 
-/** Translucent intake activity receiving signed {@code STAGE_ATTACHMENT} handoffs from thin Alpha apps into the overlay composer. */
+/** Translucent intake activity receiving signed {@code STAGE_ATTACHMENT} handoffs from suite Alpha apps into the overlay composer. */
 public final class AlphaOverlayIntakeActivity extends Activity {
     private static final Set<String> ALLOWED_KINDS = Set.of("file", "transcript", "speech");
     private static final long STAGED_TTL_MS = 60_000L;

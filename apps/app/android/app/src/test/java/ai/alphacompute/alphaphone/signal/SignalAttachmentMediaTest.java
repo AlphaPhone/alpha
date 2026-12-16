@@ -282,9 +282,9 @@ public final class SignalAttachmentMediaTest {
             1_765_000_000_000L,
             false
         );
-        JSONObject legacy = att.toStorageJson();
-        legacy.remove("voiceNote");
-        assertFalse(SignalEncryptedStore.AttachmentRecord.fromStorageJson(legacy).voiceNote());
+        JSONObject withoutVoiceNote = att.toStorageJson();
+        withoutVoiceNote.remove("voiceNote");
+        assertFalse(SignalEncryptedStore.AttachmentRecord.fromStorageJson(withoutVoiceNote).voiceNote());
         writer.putAttachmentBlob(att.id(), rawBytes);
         SignalEncryptedStore.MessageRecord saved = writer.recordMessage(
             "alice-aci",
@@ -463,7 +463,7 @@ public final class SignalAttachmentMediaTest {
         try {
             SignalAttachmentCdnClient.parseUploadForm(
                 0,
-                new JSONObject().put("key", "legacy").put("policy", "p").put("signature", "s")
+                new JSONObject().put("key", "stored").put("policy", "p").put("signature", "s")
             );
             fail("Expected IOException for a form without a resumable upload location");
         } catch (IOException expected) {

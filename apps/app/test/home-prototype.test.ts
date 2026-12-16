@@ -11,7 +11,7 @@ async function home() {
   return { page, phone, control, jump };
 }
 
-it('Restores an app after the last tile leaves Classic Home (spec/app/home/index.md, "Story: Edit Home")', async () => {
+it('Restores an app after the last tile leaves launcher Home (spec/app/home/index.md, "Story: Edit Home")', async () => {
   const page = await openPage("index.html", "launcher");
   const phone = page.getByRole("main");
   const edit = phone.getByRole("button", { name: "Edit Home", exact: true });

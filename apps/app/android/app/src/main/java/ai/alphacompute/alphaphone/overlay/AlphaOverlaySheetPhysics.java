@@ -1,7 +1,7 @@
 package ai.alphacompute.alphaphone.overlay;
 
 /**
- * Pure 1:1 OG Ask Alpha sheet drag physics matching packages/ui/src/components/assistant/chat-overlay-motion.ts.
+ * Ask Alpha sheet drag physics matching packages/ui/src/components/assistant/chat-overlay-motion.ts.
  */
 final class AlphaOverlaySheetPhysics {
     static final float TAP_SLOP_DP = 8f;

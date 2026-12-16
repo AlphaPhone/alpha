@@ -240,9 +240,9 @@ public final class AlphaSignalBridgeTest {
         Path fileA = SignalEncryptedStore.storePath(app, "a".repeat(64));
         Path fileB = SignalEncryptedStore.storePath(app, "b".repeat(64));
         assertThrows(IllegalArgumentException.class, () -> SignalEncryptedStore.storePath(app, ".."));
-        Path legacy = fileA.getParent().getParent().resolve("store.enc");
+        Path unscoped = fileA.getParent().getParent().resolve("store.enc");
         SignalEncryptedStore.CipherEngine cipher = SignalEncryptedStore.aesGcmCipher(key32);
-        new SignalEncryptedStore(legacy, cipher).saveAccount(acct);
+        new SignalEncryptedStore(unscoped, cipher).saveAccount(acct);
         SignalEncryptedStore ownerA = new SignalEncryptedStore(fileA, cipher);
         assertNull(ownerA.account());
         ownerA.saveAccount(acct);
@@ -270,7 +270,7 @@ public final class AlphaSignalBridgeTest {
         assertNull(restored.getAttachmentBlob(blob));
         assertArrayEquals(new byte[] { 2 }, ownerB.getAttachmentBlob(blob));
         assertFalse(Files.exists(fileA));
-        assertTrue(Files.exists(legacy));
+        assertTrue(Files.exists(unscoped));
         restored.saveAccount(acct);
         assertTrue(Files.exists(fileA));
         ownerA.retire();

@@ -186,10 +186,10 @@ public final class SignalPniSessionIsolationTest {
     }
 
     @Test
-    public void pniViewReadsLegacySharedSessionAndDeletesOnlyItsOwnSlots() throws Exception {
+    public void pniViewReadsSharedSessionAndDeletesOnlyItsOwnSlots() throws Exception {
         InMemorySignalProtocolStore bob = new InMemorySignalProtocolStore(IdentityKeyPair.generate(), 3305);
         SignalClientEngine.LibSignalClientEngine.establishSession(bob, bobAddress, ownPniAddress, publishBundle(pniPair, OWN_PNI_REG_ID));
-        CiphertextMessage first = new SessionCipher(bob, bobAddress, ownPniAddress).encrypt(bytes("legacy"));
+        CiphertextMessage first = new SessionCipher(bob, bobAddress, ownPniAddress).encrypt(bytes("shared-session"));
         new SessionCipher(store.pniProtocolStore(), ownPniAddress, bobAddress)
             .decrypt(new PreKeySignalMessage(first.serialize()));
         byte[] negotiated = store.getRawSession("pni|" + BOB_ACI + ".1");
@@ -274,7 +274,7 @@ public final class SignalPniSessionIsolationTest {
     }
 
     @Test
-    public void legacyReversedBuilderSelfSlotRepairsFromLocalIdentityOnly() throws Exception {
+    public void reversedBuilderSelfSlotRepairsFromLocalIdentityOnly() throws Exception {
         IdentityKeyPair peer = reproduceReversedBuilder();
         SignalProtocolAddress primary = new SignalProtocolAddress(OWN_ACI, 1);
         store.saveIdentity(bobAddress, peer.getPublicKey());

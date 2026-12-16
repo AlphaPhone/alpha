@@ -31,10 +31,10 @@ public final class AlphaControlBridgeClient {
     /** Component class name of the platform-signed AOSP control bridge service. */
     public static final String BRIDGE_CLASS = "ai.alphacompute.control.AlphaControlBridgeService";
 
-    /** Minimum supported AIDL wire protocol version (v1 backwards compatibility). */
+    /** Minimum supported AIDL wire protocol version. */
     public static final int MIN_PROTOCOL_VERSION = 1;
 
-    /** Latest supported AIDL wire protocol version (v2 adds trusted VirtualDisplay & per-display input). */
+    /** Latest supported AIDL wire protocol version (supports trusted VirtualDisplay & per-display input). */
     public static final int EXPECTED_PROTOCOL_VERSION = 2;
 
     /** Capability bitmask for unthrottled display capture with captureSecureLayers=false. */

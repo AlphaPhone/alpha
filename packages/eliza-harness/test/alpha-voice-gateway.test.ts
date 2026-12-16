@@ -323,13 +323,13 @@ describe("startAlphaVoiceGateway", () => {
       }
       assert.isTrue(foreignWsRejected);
 
-      const legacyWs = await openWs(`${gateway.origin.replace(/^http/, "ws")}/api/v1/voice/speech/ws`);
+      const upstreamWs = await openWs(`${gateway.origin.replace(/^http/, "ws")}/api/v1/voice/speech/ws`);
       const echoed = await new Promise<string>((resolve) => {
-        legacyWs.addEventListener("message", (event) => resolve(String(event.data)));
-        legacyWs.send("ping");
+        upstreamWs.addEventListener("message", (event) => resolve(String(event.data)));
+        upstreamWs.send("ping");
       });
       assert.strictEqual(echoed, "echo:ping");
-      legacyWs.close(1000, "done");
+      upstreamWs.close(1000, "done");
 
       const pcm = Buffer.alloc(1600, 1);
       const turnRes = await fetch(`${gateway.origin}${ALPHA_VOICE_TURN_PATH}`, {

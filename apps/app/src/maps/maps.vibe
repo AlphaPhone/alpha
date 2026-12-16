@@ -557,8 +557,8 @@ function keptIn(text: string): ReadonlyArray<KeptPlace> | undefined {
   return kept.length === list.length ? kept : undefined
 }
 
-/** One place the previous Alpha kept: the place, `"skipped"` for one this version does not take (a Google place, or one without a name or valid coordinates), or `undefined` where its row cannot be read. */
-function previouslyKept(item: unknown): KeptPlace | "skipped" | undefined {
+/** One imported saved place: the place, `"skipped"` for a Google place or one without a name or valid coordinates, or `undefined` where its row cannot be read. */
+function importedPlace(item: unknown): KeptPlace | "skipped" | undefined {
   if (!isRecord(item) || typeof item.label !== "string" || !isRecord(item.coordinate)) return undefined
   const { latitude, longitude } = item.coordinate
   if (typeof latitude !== "number" || typeof longitude !== "number") return undefined
@@ -570,12 +570,12 @@ function previouslyKept(item: unknown): KeptPlace | "skipped" | undefined {
   return { name, spot: { name, category: "", at, providerId, id, google: false } }
 }
 
-// spec/app/maps/places.md, "A phone updated from the previous Alpha keeps its saved places"
-/** The places the previous Alpha kept under `previousKey` that this version takes, in its order; none where its list cannot be read. */
-function previouslyKeptIn(text: string): ReadonlyArray<KeptPlace> {
+// spec/app/maps/places.md, "Imported saved places are normalized once per place under a name"
+/** Imported saved places stored under `previousKey`, in order; none where the list cannot be read. */
+function importedPlacesIn(text: string): ReadonlyArray<KeptPlace> {
   const data = parsed(text)
   if (!isRecord(data) || data.version !== 1 || !Array.isArray(data.items)) return []
-  const read: ReadonlyArray<KeptPlace | "skipped" | undefined> = data.items.map(previouslyKept)
+  const read: ReadonlyArray<KeptPlace | "skipped" | undefined> = data.items.map(importedPlace)
   if (read.includes(undefined)) return []
   return read.filter((entry): entry is KeptPlace => entry !== undefined && entry !== "skipped")
 }
@@ -594,7 +594,7 @@ function savedOf(store: AtlasStore, kept: ReadonlyArray<KeptPlace>): Saved[] {
   return saved
 }
 
-// spec/app/maps/index.md, "Saved places are kept on the phone, and are what survives a restart"; spec/app/maps/index.md, "A list this version never wrote takes the previous Alpha's places once, and keeps them"; spec/app/maps/index.md, "A saved list that cannot be read is never written over, and a change is told only once it reads back"; spec/app/maps/places.md, "A saved place keeps its name, its coordinates and the provider's identity of it, and nothing else"
+// spec/app/maps/index.md, "Saved places are kept on the phone, and are what survives a restart"; spec/app/maps/index.md, "An empty saved list imports stored places once, and keeps them"; spec/app/maps/index.md, "A saved list that cannot be read is never written over, and a change is told only once it reads back"; spec/app/maps/places.md, "A saved place keeps its name, its coordinates and the provider's identity of it, and nothing else"
 effect function keep(saved: ReadonlyArray<Saved>, change: Change): Ev!!(KeyValueStore.KeyValueStore | Atlas) {
   const kv = try KeyValueStore.KeyValueStore
   const store = try Atlas
@@ -615,8 +615,8 @@ effect function restored(): readonly [Ev]!!(KeyValueStore.KeyValueStore | Atlas)
   const primary = try read(savedKey)
   if (!primary.ok) return [{ type: "savedUnreadable" }]
   if (primary.value === undefined) {
-    const previous = try read(previousKey)
-    return [{ type: "adoptPrevious", saved: !previous.ok || previous.value === undefined ? [] : savedOf(store, previouslyKeptIn(previous.value)).slice(0, maxSaved) }]
+    const stored = try read(previousKey)
+    return [{ type: "importSavedPlaces", saved: !stored.ok || stored.value === undefined ? [] : savedOf(store, importedPlacesIn(stored.value)).slice(0, maxSaved) }]
   }
   const kept = keptIn(primary.value)
   if (kept === undefined) return [{ type: "savedUnreadable" }]

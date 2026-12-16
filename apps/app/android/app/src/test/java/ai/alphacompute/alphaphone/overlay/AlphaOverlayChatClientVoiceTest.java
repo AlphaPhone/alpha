@@ -25,7 +25,7 @@ import ai.alphacompute.ipc.IAlphaBrowserPageReply;
 import ai.alphacompute.ipc.IAlphaBrowserPageSource;
 import ai.alphacompute.ipc.IAlphaContextRegistry;
 import ai.alphacompute.ipc.IAlphaFilesActionSource;
-import ai.alphacompute.ipc.ThinNotesObservation;
+import ai.alphacompute.ipc.SuiteScreenObservation;
 import ai.eliza.os.agent.AgentChannel;
 import ai.eliza.os.agent.AgentSocketClient;
 import ai.eliza.os.agent.ChannelPolicy;
@@ -567,34 +567,34 @@ public final class AlphaOverlayChatClientVoiceTest {
     // spec/app/clock/alarms.md, "Story: Manage my alarms"
     @Test
     public void preparedClockDiscardShowsOnlyTheFixedOwnerReview() {
-        var clock = new ComponentName("ai.alphacompute.clock", AlphaSuitePolicy.THIN_ACTIVITY);
+        var clock = new ComponentName("ai.alphacompute.clock", AlphaSuitePolicy.SUITE_ACTIVITY);
         String nonce = UUID.randomUUID().toString();
         String title = "Discard alarm changes?";
         String detail = "Close this editor and discard its unsaved changes. The saved alarm stays unchanged.";
         Bundle reply = new Bundle();
-        reply.putString(ThinNotesObservation.STATUS, "prepared");
-        reply.putString(ThinNotesObservation.REVIEW_NONCE, nonce);
-        reply.putString(ThinNotesObservation.REVIEW_TITLE, title);
-        reply.putString(ThinNotesObservation.REVIEW_DETAIL, detail);
+        reply.putString(SuiteScreenObservation.STATUS, "prepared");
+        reply.putString(SuiteScreenObservation.REVIEW_NONCE, nonce);
+        reply.putString(SuiteScreenObservation.REVIEW_TITLE, title);
+        reply.putString(SuiteScreenObservation.REVIEW_DETAIL, detail);
         String editor = "clock-alarm-edit";
         assertEquals(new AlphaNativeScreen.ReviewPreview(nonce, title, detail), AlphaNativeScreen.ReviewPreview.parse(reply, clock, editor, "Cancel"));
-        reply.putString(ThinNotesObservation.REVIEW_DETAIL, detail + " Private alarm label");
+        reply.putString(SuiteScreenObservation.REVIEW_DETAIL, detail + " Private alarm label");
         assertNull(AlphaNativeScreen.ReviewPreview.parse(reply, clock, editor, "Cancel"));
-        reply.putString(ThinNotesObservation.REVIEW_DETAIL, detail);
-        reply.putString(ThinNotesObservation.REVIEW_TITLE, "A different alarm action");
+        reply.putString(SuiteScreenObservation.REVIEW_DETAIL, detail);
+        reply.putString(SuiteScreenObservation.REVIEW_TITLE, "A different alarm action");
         assertNull(AlphaNativeScreen.ReviewPreview.parse(reply, clock, editor, "Cancel"));
         String saveTitle = "Save alarm changes?";
         String saveDetail = "Save this alarm's edited time. It will stay off.";
-        reply.putString(ThinNotesObservation.REVIEW_TITLE, saveTitle);
-        reply.putString(ThinNotesObservation.REVIEW_DETAIL, saveDetail);
+        reply.putString(SuiteScreenObservation.REVIEW_TITLE, saveTitle);
+        reply.putString(SuiteScreenObservation.REVIEW_DETAIL, saveDetail);
         assertEquals(new AlphaNativeScreen.ReviewPreview(nonce, saveTitle, saveDetail),
             AlphaNativeScreen.ReviewPreview.parse(reply, clock, editor, "Save"));
         assertNull(AlphaNativeScreen.ReviewPreview.parse(reply, clock, editor, "Cancel"));
-        reply.putString(ThinNotesObservation.REVIEW_TITLE, title);
-        reply.putString(ThinNotesObservation.REVIEW_DETAIL, detail);
+        reply.putString(SuiteScreenObservation.REVIEW_TITLE, title);
+        reply.putString(SuiteScreenObservation.REVIEW_DETAIL, detail);
         assertNull(AlphaNativeScreen.ReviewPreview.parse(reply, clock, editor, "Save"));
-        reply.putString(ThinNotesObservation.REVIEW_TITLE, "Remove World Clock city");
-        reply.putString(ThinNotesObservation.REVIEW_DETAIL, "Remove Rome from World Clock.");
+        reply.putString(SuiteScreenObservation.REVIEW_TITLE, "Remove World Clock city");
+        reply.putString(SuiteScreenObservation.REVIEW_DETAIL, "Remove Rome from World Clock.");
         assertNotNull(AlphaNativeScreen.ReviewPreview.parse(reply, clock, "clock-city-options", "Remove"));
     }
 
@@ -3101,9 +3101,9 @@ public final class AlphaOverlayChatClientVoiceTest {
             assertEquals(AlphaFloatingOverlayController.AppMode.CALL,
                 AlphaFloatingOverlayController.resolveAppMode("ai.alphacompute.native.phone", "InCallActivity"));
             assertEquals(AlphaFloatingOverlayController.AppMode.CAMERA,
-                AlphaFloatingOverlayController.resolveAppMode("ai.alphacompute.camera", "ThinAppActivity"));
+                AlphaFloatingOverlayController.resolveAppMode("ai.alphacompute.camera", "SuiteAppActivity"));
             assertEquals(AlphaFloatingOverlayController.AppMode.NAVIGATION,
-                AlphaFloatingOverlayController.resolveAppMode("ai.alphacompute.maps", "ThinAppActivity"));
+                AlphaFloatingOverlayController.resolveAppMode("ai.alphacompute.maps", "SuiteAppActivity"));
             assertEquals(AlphaFloatingOverlayController.AppMode.NATIVE_APP,
                 AlphaFloatingOverlayController.resolveAppMode("ai.alphacompute.native.notes", "NotesActivity"));
             assertTrue(AlphaFloatingOverlayController.AppMode.CAMERA.compactPill());
@@ -3944,7 +3944,7 @@ public final class AlphaOverlayChatClientVoiceTest {
             assertNull(AlphaContextRegistryService.currentActiveContextJson());
             assertFalse(registry.publishForegroundContext(left, now, "notes", "dead", "{}", false, 30_000L));
             registry.registerClient(right);
-            registry.publishContext("notes", "legacy", "{}", false, 30_000L);
+            registry.publishContext("notes", "unscoped", "{}", false, 30_000L);
             assertEquals(notes, AlphaContextRegistryService.currentActiveContextPackage());
             registry.clearContext("notes");
             assertNull(AlphaContextRegistryService.currentActiveContextJson());
@@ -4009,12 +4009,12 @@ public final class AlphaOverlayChatClientVoiceTest {
             ShadowBinder.setCallingUid(22009);
             registry.registerClient(new Binder() {
                 @Override public String getInterfaceDescriptor() {
-                    throw new AssertionError("Anonymous legacy Binder queried on the main thread");
+                    throw new AssertionError("Anonymous unscoped Binder queried on the main thread");
                 }
             });
-            registry.publishContext("browser", "legacy", "{}", false, 30_000L);
+            registry.publishContext("browser", "unscoped", "{}", false, 30_000L);
             assertNull(AlphaContextRegistryService.currentBrowserSource());
-            assertTrue(AlphaContextRegistryService.currentActiveContextJson().contains("legacy"));
+            assertTrue(AlphaContextRegistryService.currentActiveContextJson().contains("unscoped"));
             registry.clearContext("browser");
             assertNull(AlphaContextRegistryService.currentActiveContextJson());
             var source = new BrowserSource();

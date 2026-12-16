@@ -1281,7 +1281,7 @@ export const pixelReleaseCommand = defineCommand({
     attempt: { kind: "string", description: "GitHub workflow run attempt" },
     "job-attempt": { kind: "string", description: "GitHub workflow run attempt for this build or sign job (defaults to --attempt)" },
     purpose: { kind: "string", description: "Release or private qualification output lane (default release)" },
-    "native-ui": { kind: "boolean", description: "Opt-in normal-AOSP Alpha NEXT staging (Headless Core + Launcher3 + native/thin suite)" },
+    "native-ui": { kind: "boolean", description: "Opt-in normal-AOSP Alpha suite staging (Headless Core + Launcher3 + native/suite apps)" },
     "suite-apks": { kind: "string", description: "Directory of signed release-suite-apks outputs with SHA256SUMS.txt (requires --native-ui)" },
   },
   run: async ({ flags, positionals }, ctx) => {

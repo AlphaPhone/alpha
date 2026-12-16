@@ -312,7 +312,7 @@ function observeScreen(
   return moved.ok ? moved.effects.map(specEffectOf) : null;
 }
 
-/** Conformance driver exercising `AlphaControlCoordinator` against `spec/app/control/index.md` v2. */
+/** Conformance driver exercising `AlphaControlCoordinator` against `spec/app/control/index.md`. */
 export const driver: Driver<ObservedControlView> = {
   reset: () => {
     entries.clear();

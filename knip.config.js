@@ -42,7 +42,6 @@ const app = {
 export default {
   compilers: { vibe: vibelang, vibex: vibelang },
   "ignore": [
-    "legacy/**",
     "vibestack/examples/**",
     "**/test/fixtures/**",
     "prototype/**"

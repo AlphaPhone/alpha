@@ -24,7 +24,7 @@ Voice note shows the elapsed time, recent microphone levels, and the
 recording status. Pause and Stop recording sit below the waveform.
 While paused, Resume takes the place of Pause.
 
-As in the existing app, the status is one word: Starting…, Recording,
+The status is one word: Starting…, Recording,
 Paused or Saving…. A call pauses the recording quietly: the status reads
 Paused, the levels dim, and Resume waits for the call to end, with no
 words about the call. A recording picked up after a crash, or one an
@@ -178,7 +178,7 @@ only the next segment of the current capture counts, and a duplicate or one
 out of order is refused. Stopping finishes when its last segment is
 written; the recording is then kept as a voice note. A new saved note names
 that capture in the recording identity and the audio record. Recovery can
-also find a voice note saved by the earlier format with a flat audio handle.
+also find a voice note stored with a flat audio handle.
 
 ```quint
 pure def keepIt(segments: int, r: Recorder): Moved =
@@ -571,7 +571,7 @@ pure def sometimesErasureUnknown(r: Recorder): bool = r.erasing.outcome == A::Un
 
 The browser saves the audio and its elapsed time as the recorder sends each
 part. After a reload, it offers the saved parts only under the same Notes
-connection. A recording already bound to a canonical note uses that same
+connection. A recording already bound to a saved note uses that same
 note on retry.
 
 Alpha can also stop while the phone goes on. Closing Alpha leaves the

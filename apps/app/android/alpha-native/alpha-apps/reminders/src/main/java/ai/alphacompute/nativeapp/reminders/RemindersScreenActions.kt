@@ -61,7 +61,7 @@ internal class ReminderEditorChoice(
 
 internal fun ReminderEditorPage.choices(lists: List<ReminderList>): List<ReminderEditorChoice> = when (this) {
     ReminderEditorPage.REPEAT -> ReminderRecurrence.entries.map { recurrence ->
-        ReminderEditorChoice(recurrence.ogLabel) { it.copy(recurrence = recurrence) }
+        ReminderEditorChoice(recurrence.displayLabel) { it.copy(recurrence = recurrence) }
     }
     ReminderEditorPage.ALERT -> reminderAlertChoices.map { alert ->
         ReminderEditorChoice(alert.label) { it.copy(alertMinutes = alert.minutes) }

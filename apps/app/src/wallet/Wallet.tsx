@@ -13,7 +13,7 @@ import { useMachine as useTransfer } from "../../gen/app__wallet__transfer.react
 import { type Alpha, useTimed } from "../runtime/ui.tsx";
 import { accountRuntime } from "../account/index.tsx";
 import { bindScreenControlVisit, reportScreenPress, seeScreen, walletReceiveLayer, walletSections, walletSectionsLayer } from "../assistant/screen-dom.ts";
-import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
+import { suiteScreenDestination } from "../assistant/suite-web-screen.ts";
 import { SignInView } from "../account/SignInView.tsx";
 import { useMachine as useSignIn } from "../../gen/app__account__signIn.react.ts";
 import type { Time } from "../runtime/index.vibe";
@@ -143,12 +143,12 @@ function Serving({ ledger, sending, offerReceive }: { ledger: Ledger; sending: T
       || sections.querySelector('[data-alpha-wallet-tab="CryptoTab"][aria-selected="true"]') === null) return undefined;
     return (anchor: Element) => walletSections(button.ownerDocument) === sections
       && sections.querySelector('[data-alpha-wallet-tab="CryptoTab"][aria-selected="true"]') !== null
-      && anchor.matches(`[data-alpha-thin-layer="${walletReceiveLayer}"][data-state="open"]`);
+      && anchor.matches(`[data-alpha-suite-layer="${walletReceiveLayer}"][data-state="open"]`);
   };
   const bindReceive = (button: HTMLButtonElement | null) => {
     if (button === null) return;
     const retireVisit = bindScreenControlVisit(button, state.accounts);
-    const retireDestination = thinScreenDestination(button, () => receiveArrival(button), state.accounts);
+    const retireDestination = suiteScreenDestination(button, () => receiveArrival(button), state.accounts);
     return () => { retireDestination(); retireVisit(); };
   };
   const openReceive = (button: HTMLButtonElement) => {
@@ -164,7 +164,7 @@ function Serving({ ledger, sending, offerReceive }: { ledger: Ledger; sending: T
       <div className="flex gap-2 *:flex-1">
         {sends && sending.can(compose) && <Button data-screen-withheld="" onClick={() => void sending.send(compose)}><ArrowUpRight />Send</Button>}
         {can(receive) && <Button variant="secondary" ref={offerReceive ? bindReceive : undefined}
-          data-alpha-wallet-receive={offerReceive ? "" : undefined} data-alpha-thin-control={offerReceive ? walletReceiveLayer : undefined}
+          data-alpha-wallet-receive={offerReceive ? "" : undefined} data-alpha-suite-control={offerReceive ? walletReceiveLayer : undefined}
           data-screen-press-receipt={offerReceive ? "" : undefined} onClick={(event) => openReceive(event.currentTarget)}><ArrowDownLeft />Receive</Button>}
       </div>
       <div className="contents" data-screen-withheld="">
@@ -229,7 +229,7 @@ export function Wallet({ runtime, alpha }: WalletProps) {
         ref={sectionTabsRef}
         data-alpha-wallet-sections=""
         data-state={publicTabs ? "open" : "closed"}
-        data-alpha-thin-layer={publicTabs ? walletSectionsLayer : undefined}
+        data-alpha-suite-layer={publicTabs ? walletSectionsLayer : undefined}
         value={activeTab}
         onValueChange={(value) => {
           const tab = value === "passes" ? "PassesTab" : "CryptoTab";
@@ -246,8 +246,8 @@ export function Wallet({ runtime, alpha }: WalletProps) {
         }}
       >
         <TabsList aria-label="Wallet sections">
-          <TabsTrigger value="crypto" data-alpha-wallet-tab="CryptoTab" data-alpha-thin-control="" data-screen-press-receipt="">Crypto</TabsTrigger>
-          <TabsTrigger value="passes" data-alpha-wallet-tab="PassesTab" data-alpha-thin-control="" data-screen-press-receipt="">Passes &amp; Cards</TabsTrigger>
+          <TabsTrigger value="crypto" data-alpha-wallet-tab="CryptoTab" data-alpha-suite-control="" data-screen-press-receipt="">Crypto</TabsTrigger>
+          <TabsTrigger value="passes" data-alpha-wallet-tab="PassesTab" data-alpha-suite-control="" data-screen-press-receipt="">Passes &amp; Cards</TabsTrigger>
         </TabsList>
         <TabsContent value="crypto" className="flex flex-col gap-4">
           <div className="contents" data-screen-withheld="">

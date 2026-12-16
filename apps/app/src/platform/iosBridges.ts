@@ -168,7 +168,7 @@ export interface PlannerMessage {
   readonly toolCalls?: ReadonlyArray<{ readonly id: string; readonly name: string; readonly argumentsJSON: string }>;
 }
 
-/** Canonical JSON Schema tool specification exposed to both Local GGUF and Apple FoundationModels. */
+/** JSON Schema tool specification exposed to both Local GGUF and Apple FoundationModels. */
 export interface PlannerToolSpec {
   readonly name: string;
   readonly description: string;
@@ -342,7 +342,7 @@ export interface ElizaDirectVoiceConfig {
   readonly localNeuralAvailable?: boolean;
   readonly localNeuralDownloaded?: boolean;
   readonly localNeuralEngine?: string;
-  readonly modernSpeechAvailable?: boolean;
+  readonly speechAnalyzerAvailable?: boolean;
 }
 
 /** Options accepted by `ElizaDirectVoice.saveVoiceConfig()` and `setDirectVoiceConfig()`. */

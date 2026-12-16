@@ -1032,7 +1032,7 @@ In the standalone Files app, **Open volume in position 2** opens the
 second Storage row. The row must still be fully visible in the same
 storage listing. Alpha confirms the root of that volume without sharing
 the volume name, path or identifier.
-The thin Files tools menu can
+The suite Files tools menu can
 open Filter files for the folder or category it shows. The resulting
 form offers the Filter field, Apply filter and Close filter controls. Its offer follows
 the same listing and draft, and carries no query, folder or result names.
@@ -2100,13 +2100,13 @@ A fill of a closed chooser uses its own selection handler for one
 unique, enabled option by its displayed name. The phone checks the value
 drawn by the same chooser before reporting the selection applied.
 
-Within a thin app, line feeds and tabs go only to the current authorized
+Within a suite app, line feeds and tabs go only to the current authorized
 textarea through its own text input. Other control characters and the
-Unicode line and paragraph separators are refused. A reviewed thin fill
+Unicode line and paragraph separators are refused. A reviewed suite fill
 can carry line feeds and tabs in the Note body or Message composer of
 their exact reviewed draft.
 
-The phone dispatches a thin app's screen action once. Within its existing
+The phone dispatches a suite app's screen action once. Within its existing
 deadline it can ask the same foreground activity and screen visit again
 for the outcome of that exact attempt. A new screen reading retires the
 old result. If the phone cannot confirm the outcome in time, it reports
@@ -2191,7 +2191,7 @@ instruction prefix. The reviewed email is normalized and validated against the
 agent's `ReviewedEmail` schema at review time and revalidated on send so it
 goes in structured turn context (`metadata.reviewedEmail`), while the
 voice-note transcript goes as `metadata.useSelectedVoiceNoteTranscript: true`
-bound to the non-sensitive selected `canonical-note` observation, both encoded
+bound to the non-sensitive selected `saved-note` observation, both encoded
 through `encodeTurnContext` only for a peer that takes optional turn-context
 fields. When peer support has not yet loaded or failed transiently on this
 connection, Alpha re-checks `/api/status` before refusing; when the peer does

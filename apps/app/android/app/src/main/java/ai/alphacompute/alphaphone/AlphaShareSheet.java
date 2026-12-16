@@ -8,10 +8,8 @@ import java.io.IOException;
 
 /**
  * Alpha's Android share sheet for one selected document or one Photos item. Alpha owns the chooser
- * wording ({@link AlphaMediaCopy}); the opening rules are forked from the shared
- * SelectedDocuments.shareUri and SelectedDocumentCalls.share (elizaOS plugin-native-media) with the
- * same checks in the same order. The result statuses and sentences are the bridge
- * contract the renderer words ({@code apps/app/src/ui/files/selected-document-messages.ts}), so
+ * wording ({@link AlphaMediaCopy}) and the opening rules. The result statuses and sentences are the
+ * bridge contract the renderer words ({@code apps/app/src/ui/files/selected-document-messages.ts}), so
  * they are kept exactly. Nothing is sent until the owner picks an app.
  */
 final class AlphaShareSheet {

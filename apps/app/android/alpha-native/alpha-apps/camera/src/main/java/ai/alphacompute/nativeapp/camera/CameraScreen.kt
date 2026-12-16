@@ -117,7 +117,7 @@ private fun Modifier.cameraControl(label: String): Modifier {
     return screenPlacement(mounts, Unit, label)
 }
 
-private val CameraOgModeOrder = listOf(
+private val CameraModeOrder = listOf(
     CameraMode.VIDEO,
     CameraMode.PHOTO,
 )
@@ -377,7 +377,7 @@ fun CameraScreen(
                         modifier = Modifier.padding(horizontal = 12.dp),
                     )
                 } else {
-                    OgZoomCircles(
+                    ZoomCircles(
                         presets = uiState.availableZoomPresets,
                         currentZoom = uiState.zoomRatio,
                         onSelectPreset = onSelectZoomPreset,
@@ -386,7 +386,7 @@ fun CameraScreen(
             }
         }
 
-        CameraOgControlDeck(
+        CameraControlDeck(
             uiState = uiState,
             lastThumbnail = lastThumbnail,
             onSelectMode = onSelectMode,
@@ -643,7 +643,7 @@ private fun CameraTopChromeBar(
 }
 
 @Composable
-private fun OgZoomCircles(
+private fun ZoomCircles(
     presets: List<ZoomPreset>,
     currentZoom: Float,
     onSelectPreset: (ZoomPreset) -> Unit,
@@ -713,7 +713,7 @@ private fun OgZoomCircles(
 }
 
 @Composable
-private fun CameraOgControlDeck(
+private fun CameraControlDeck(
     uiState: CameraUiState,
     lastThumbnail: Bitmap?,
     onSelectMode: (CameraMode) -> Unit,
@@ -731,7 +731,7 @@ private fun CameraOgControlDeck(
         val visibleModes = if (uiState.mode == CameraMode.SCAN) {
             listOf(CameraMode.SCAN)
         } else {
-            CameraOgModeOrder
+            CameraModeOrder
         }
         Row(
             horizontalArrangement = Arrangement.spacedBy(28.dp),

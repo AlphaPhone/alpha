@@ -19,7 +19,7 @@ export type NotesListProps = Omit<ComponentProps<"div">, "children"> & {
   onClearFilter?: () => void;
   /** Screen-action props for the clear button of the current folder chip. */
   clearFilterButtonProps?: Pick<ComponentProps<"button">, "ref"> & {
-    readonly "data-alpha-thin-control": string;
+    readonly "data-alpha-suite-control": string;
     readonly "data-consequence": "none";
   };
   /** Why the notes are out of reach. */

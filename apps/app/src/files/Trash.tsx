@@ -13,7 +13,7 @@ import { sized } from "./entries.vibe";
 import { launcherTop } from "../shell/ui.tsx";
 import { From } from "../runtime/index.vibe";
 import { reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
-import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
+import { suiteScreenDestination } from "../assistant/suite-web-screen.ts";
 
 const closeDetailsEvent = { type: "closeItemDetails" } as const;
 const closeReviewEvent = { type: "keepThem" } as const;
@@ -74,7 +74,7 @@ export function Trash({ runtime, onBack, bindBack }: TrashProps) {
   };
   const captureCancel = (button: HTMLButtonElement, event: Dismissal, readTrash: () => HTMLElement | null, readList: () => HTMLDivElement | null) => {
     const scope = dismissalScope(event);
-    const selector = `[role='dialog'][data-alpha-thin-layer='${scope.layer}']`;
+    const selector = `[role='dialog'][data-alpha-suite-layer='${scope.layer}']`;
     const dialog = button.closest(selector);
     const trash = readTrash();
     const list = readList();
@@ -96,12 +96,12 @@ export function Trash({ runtime, onBack, bindBack }: TrashProps) {
   const bindCancelDetails: RefCallback<HTMLButtonElement> = (button) => {
     const scope = dismissalScope(closeDetailsEvent);
     if (!button || !scope.offered) return;
-    return thinScreenDestination(button, () => captureCancel(button, closeDetailsEvent, () => trashRef.current, () => listRef.current)?.arrived, scope.source);
+    return suiteScreenDestination(button, () => captureCancel(button, closeDetailsEvent, () => trashRef.current, () => listRef.current)?.arrived, scope.source);
   };
   const bindCancelReview: RefCallback<HTMLButtonElement> = (button) => {
     const scope = dismissalScope(closeReviewEvent);
     if (!button || !scope.offered) return;
-    return thinScreenDestination(button, () => captureCancel(button, closeReviewEvent, () => trashRef.current, () => listRef.current)?.arrived, scope.source);
+    return suiteScreenDestination(button, () => captureCancel(button, closeReviewEvent, () => trashRef.current, () => listRef.current)?.arrived, scope.source);
   };
   const dismiss = (event: Dismissal, button?: HTMLButtonElement) => {
     if (!owner(event)) return;
@@ -122,7 +122,7 @@ export function Trash({ runtime, onBack, bindBack }: TrashProps) {
   };
   const restoreMarked = { type: "restoreMarked", now: untimed } as const;
   return (
-    <section ref={trashRef} aria-label="Trash" data-alpha-thin-layer={offersBack ? "files-trash" : undefined}
+    <section ref={trashRef} aria-label="Trash" data-alpha-suite-layer={offersBack ? "files-trash" : undefined}
       data-alpha-files-trash-read={offersBack ? state.listing.ticket : undefined} className={cn("relative flex min-h-0 flex-1 flex-col", launcherTop)}>
       {selecting ? (
         <AppHeader title={`${state.marked.length} selected`} detail className="in-data-[alpha-launcher]:min-h-14 [&>h1]:ms-1.5 [&>h1]:font-display [&>h1]:text-2xl [&>h1]:font-light in-data-[alpha-title-row]:[&>h1]:ms-0" leading={<Button variant="ghost" size="icon" aria-label="Cancel selection" onClick={stopChoosing}><X /></Button>}>
@@ -130,7 +130,7 @@ export function Trash({ runtime, onBack, bindBack }: TrashProps) {
         </AppHeader>
       ) : (
         <AppHeader title="Trash" detail className="in-data-[alpha-launcher]:min-h-14 [&>h1]:ms-1.5 in-data-[alpha-title-row]:[&>h1]:ms-0" leading={onBack && <Button variant="ghost" size="icon" aria-label="Files" onClick={onBack}
-          data-alpha-thin-control={offersBack ? "files-library" : undefined} ref={offersBack ? bindBack(state.listing.ticket) : undefined}><ChevronLeft /></Button>}>
+          data-alpha-suite-control={offersBack ? "files-library" : undefined} ref={offersBack ? bindBack(state.listing.ticket) : undefined}><ChevronLeft /></Button>}>
           {owner({ type: "refresh" }) && <Button variant="ghost" size="icon" aria-label="Refresh" onClick={() => tell({ type: "refresh" })}><RefreshCw /></Button>}
           {owner({ type: "restoreAll", now: untimed }) && <Button variant="ghost" className="h-11 px-3.5" onClick={() => tell({ type: "restoreAll", now: untimed })}>Restore all</Button>}
           {owner({ type: "askToEmpty" }) && <Button variant="ghost" className="h-11 px-3.5" onClick={() => { setAsked("empty"); tell({ type: "askToEmpty" }); }}>Empty</Button>}
@@ -184,7 +184,7 @@ export function Trash({ runtime, onBack, bindBack }: TrashProps) {
           {restore !== undefined && owner(restore) && <button type="button" data-screen-withheld="" className={filesCardConfirm} onClick={() => tell(restore)}>Restore</button>}
           {erase !== undefined && owner(erase) && <button type="button" data-screen-withheld="" className={cn(filesCardConfirm, "bg-secondary text-foreground")}
             onClick={() => { setAsked("chosen"); tell(erase); }}>Delete now</button>}
-          <button ref={bindCancelDetails} type="button" className={filesCardCancel} data-alpha-thin-control={offersCancel ? "files-trash" : undefined}
+          <button ref={bindCancelDetails} type="button" className={filesCardCancel} data-alpha-suite-control={offersCancel ? "files-trash" : undefined}
             data-screen-press-receipt={offersCancel ? "" : undefined} onClick={(event) => dismiss(closeDetailsEvent, event.currentTarget)}>Cancel</button>
         </div>
       </FilesCard>
@@ -207,7 +207,7 @@ export function Trash({ runtime, onBack, bindBack }: TrashProps) {
   );
 }
 
-/** Undo of what was just deleted into the Trash, offered for its moment as develop's notice over the top of Files. */
+/** Undo of what was just deleted into the Trash, offered briefly as a notice over the top of Files. */
 export function Undo({ runtime }: Pick<TrashProps, "runtime">) {
   const { state, can, send } = useTimed(runtime, useMachine);
   const undo = { type: "undoDelete", now: untimed } as const;

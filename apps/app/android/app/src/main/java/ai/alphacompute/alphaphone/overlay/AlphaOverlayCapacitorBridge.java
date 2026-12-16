@@ -1,6 +1,6 @@
 package ai.alphacompute.alphaphone.overlay;
 
-import ai.alphacompute.alphaphone.AlphaAgentService.ClassicLifecycle;
+import ai.alphacompute.alphaphone.AlphaAgentService.LauncherLifecycle;
 import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.AlphaRecordsRecovery;
 import ai.alphacompute.alphaphone.AlphaCorePluginDispatch;
@@ -76,7 +76,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
 
     private final Context appContext;
     private final String overlayOrigin;
-    private final ClassicLifecycle lifecycle = new ClassicLifecycle();
+    private final LauncherLifecycle lifecycle = new LauncherLifecycle();
     private final String assetDomain;
     private final String owner = "overlay-" + UUID.randomUUID();
     private final Consumer<String> scriptSink;
@@ -299,11 +299,11 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
             + "   { name: 'startCloudSpeech', rtype: 'promise' }, { name: 'stopCloudSpeech', rtype: 'promise' },"
             + "   { name: 'setCloudSpeechMuted', rtype: 'promise' }, { name: 'setCloudSpeechOutputMuted', rtype: 'promise' },"
             + "   { name: 'speakCloudSpeech', rtype: 'promise' }, { name: 'cancelCloudSpeech', rtype: 'promise' },"
-            + "   { name: 'startUnifiedVoice', rtype: 'promise' }, { name: 'updateUnifiedContext', rtype: 'promise' },"
-            + "   { name: 'commitUnifiedVoice', rtype: 'promise' }, { name: 'cancelUnifiedVoice', rtype: 'promise' },"
-            + "   { name: 'stopUnifiedVoice', rtype: 'promise' }, { name: 'setUnifiedVoiceMuted', rtype: 'promise' },"
-            + "   { name: 'setUnifiedVoiceOutputMuted', rtype: 'promise' },"
-            + "   { name: 'streamUnifiedTextTurn', rtype: 'promise' }, { name: 'cancelUnifiedTextTurn', rtype: 'promise' },"
+            + "   { name: 'startVoice', rtype: 'promise' }, { name: 'updateVoiceContext', rtype: 'promise' },"
+            + "   { name: 'commitVoice', rtype: 'promise' }, { name: 'cancelVoice', rtype: 'promise' },"
+            + "   { name: 'stopVoice', rtype: 'promise' }, { name: 'setVoiceMuted', rtype: 'promise' },"
+            + "   { name: 'setVoiceOutputMuted', rtype: 'promise' },"
+            + "   { name: 'streamTextTurn', rtype: 'promise' }, { name: 'cancelTextTurn', rtype: 'promise' },"
             + "   { name: 'addListener' }, { name: 'removeListener' }"
             + "  ]},"
             + "  { name: 'AlphaDevice', methods: ["
@@ -718,13 +718,13 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
     private void handleAgent(String callId, String method, JSONObject options) {
         switch (method) {
             case "getStatus" -> resolveAgentStatus(callId);
-            case "start" -> runAgentLifecycle(callId, () -> lifecycle.start(appContext, ClassicLifecycle.request(
+            case "start" -> runAgentLifecycle(callId, () -> lifecycle.start(appContext, LauncherLifecycle.request(
                 Boolean.TRUE.equals(options.opt("resident")), Boolean.TRUE.equals(options.opt("explicit")))));
             case "stop" -> runAgentLifecycle(callId, () -> lifecycle.stop(appContext, options));
             // spec/app/account/index.md, "Story: Reopen Alpha"
             case "checkStop" -> resolveCall(callId, jsonObject("purpose",
                 lifecycle.checkStop(appContext, options)));
-            case "restart" -> runAgentLifecycle(callId, () -> lifecycle.start(appContext, ClassicLifecycle.Start.RESTART));
+            case "restart" -> runAgentLifecycle(callId, () -> lifecycle.start(appContext, LauncherLifecycle.Start.RESTART));
             case "request", "requestStream" -> submitAgentRequest(callId, method, options);
             case "abort", "unsubscribeEvents" -> {
                 String id = options.optString("id", "");
@@ -760,7 +760,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
     private void runAgentLifecycle(String callId, java.util.function.BooleanSupplier action) {
         try {
             if (action.getAsBoolean()) resolveAgentStatus(callId);
-            else resolveCall(callId, ClassicLifecycle.refused());
+            else resolveCall(callId, LauncherLifecycle.refused());
         } catch (IllegalStateException refused) {
             rejectCall(callId, "Broken", refused.getMessage());
         }

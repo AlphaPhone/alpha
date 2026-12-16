@@ -6,7 +6,7 @@ import { useMemo, useState, type RefObject } from "react";
 import { Machine } from "../../gen/app__files__scan.effect.vibe";
 import { canCancelSearch, currentSearch, type Scan } from "../../gen/app__files__scan.ts";
 import { bindScreenControlVisit, bindScreenFill, fillElement, reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
-import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
+import { suiteScreenDestination } from "../assistant/suite-web-screen.ts";
 import { native } from "../platform/index.vibe";
 import { From } from "../runtime/index.vibe";
 import type { Shown, Resident } from "../runtime/ui.tsx";
@@ -30,14 +30,14 @@ type ReviewProps = {
 
 function captureCancel(button: HTMLButtonElement, { state, scanner, layer, reviewLayer, ownerCurrent }: ReviewProps,
   runtime: Shown<Runtime>["runtime"]) {
-  const dialog = button.closest(`[role='dialog'][data-alpha-thin-layer='${reviewLayer}']`);
+  const dialog = button.closest(`[role='dialog'][data-alpha-suite-layer='${reviewLayer}']`);
   const parent = scanner.current;
   if (dialog === null || parent === null) return undefined;
   const read = () => runtime.runSync(Effect.flatMap(Machine, (machine) => machine.get()));
   const pages = `${scanPageVersions(state.pages)}`;
   const { search, pdf } = state;
   const sameScan = (latest: Scan) => ownerCurrent?.() !== false && scanner.current === parent && parent.isConnected
-    && parent.getAttribute("data-alpha-thin-layer") === layer && latest.open && latest.origin === state.origin
+    && parent.getAttribute("data-alpha-suite-layer") === layer && latest.open && latest.origin === state.origin
     && latest.images === state.images && scanPageVersions(latest.pages) === pages
     && latest.pdf.id === pdf.id && latest.pdf.outcome === pdf.outcome;
   const current = (latest: Scan) => sameScan(latest) && currentSearch(latest, search.ticket)
@@ -84,11 +84,11 @@ export function ScanSearchable({ runtime, ...review }: Pick<Shown<Runtime>, "run
   };
   const bindClose = (button: HTMLButtonElement | null) => {
     if (!button || !offersCancel) return;
-    return thinScreenDestination(button, () => captureCancel(button, review, runtime)?.arrived, visit);
+    return suiteScreenDestination(button, () => captureCancel(button, review, runtime)?.arrived, visit);
   };
   const bindDraftLine = (field: HTMLTextAreaElement | null, before: string) => {
     if (!field || !offersCancel || !ready) return;
-    const dialog = field.closest(`[role='dialog'][data-alpha-thin-layer='${reviewLayer}']`);
+    const dialog = field.closest(`[role='dialog'][data-alpha-suite-layer='${reviewLayer}']`);
     if (dialog === null) return;
     const read = () => runtime.runSync(Effect.flatMap(Machine, (machine) => machine.get()));
     const stillShows = (revision: number, value: string) => {
@@ -116,14 +116,14 @@ export function ScanSearchable({ runtime, ...review }: Pick<Shown<Runtime>, "run
   return (
     <Dialog open onOpenChange={(open) => { if (!open) close(); }}>
       <DialogContent aria-label="Review searchable PDF" aria-describedby={undefined} withAskAlpha={offersCancel}
-        data-alpha-thin-layer={offersCancel ? reviewLayer : undefined} data-screen-withheld={offersCancel ? undefined : ""}
+        data-alpha-suite-layer={offersCancel ? reviewLayer : undefined} data-screen-withheld={offersCancel ? undefined : ""}
         data-alpha-search-ticket={offersCancel ? search.ticket : undefined}
         data-alpha-search-revision={offersCancel ? draft.revision : undefined}
         className={cn(scanPanel, "inset-x-0 w-[calc(100%_-_38px)] max-w-[35rem] shrink-0 overflow-hidden bg-background text-foreground")}>
         <div className="mt-4 flex shrink-0 items-center justify-between gap-3">
           <DialogTitle className={scanTitle}>Review text</DialogTitle>
           <Button key={visit} ref={bindClose} variant="ghost" size="icon" className="size-11 shrink-0" aria-label="Cancel searchable PDF"
-            data-alpha-thin-control={offersCancel ? layer : undefined} data-screen-press-receipt={offersCancel ? "" : undefined}
+            data-alpha-suite-control={offersCancel ? layer : undefined} data-screen-press-receipt={offersCancel ? "" : undefined}
             onClick={(event) => close(event.currentTarget)}><X aria-hidden /></Button>
         </div>
         <div role="region" aria-label="Review details" tabIndex={0} data-screen-scrollport="" className={cn("min-h-0 space-y-4 overflow-y-auto overscroll-contain", focusRing)}>
@@ -152,7 +152,7 @@ export function ScanSearchable({ runtime, ...review }: Pick<Shown<Runtime>, "run
                       <span data-screen-withheld="">{label}</span>
                       <Textarea ref={(field) => bindDraftLine(field, text)} rows={2} className={cn(scanText, "mt-1.5 mb-3 field-sizing-fixed")}
                         data-screen-label={label} data-screen-value-withheld="" data-screen-viewport-only=""
-                        data-screen-withheld={ready ? undefined : ""} data-alpha-thin-control={ready ? "" : undefined}
+                        data-screen-withheld={ready ? undefined : ""} data-alpha-suite-control={ready ? "" : undefined}
                         maxLength={4_000} value={text} disabled={!ready}
                         onChange={(event) => {
                           const text = event.currentTarget.value;

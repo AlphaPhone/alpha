@@ -294,7 +294,7 @@ public final class AlphaHeadlessBridgeTest {
     public void localTimeChangeRetiresBothOldReadsWithoutClearingOtherSummaries() {
         var duringRead = new AtomicReference<Runnable>();
         var sync = new AlphaHeadlessWidgetSync(app, (method, path, body, headers) -> {
-            if (path.startsWith("/api/lifeops/calendar/feed?timeMin=") && path.contains("&timeMax=")
+            if (path.startsWith("/api/calendar/feed?timeMin=") && path.contains("&timeMax=")
                 && path.contains("&timeZone=")) return ok("{\"state\":\"complete\",\"events\":[]}");
             if (path.equals("/api/alpha/reminders")) return ok("{\"items\":[]}");
             if (!path.equals("/api/alpha/clock")) throw new AssertionError(path);
@@ -357,7 +357,7 @@ public final class AlphaHeadlessBridgeTest {
         AlphaHeadlessWidgetSync sync = new AlphaHeadlessWidgetSync(
             app,
             (method, path, body, headers) -> {
-                if (path.startsWith("/api/lifeops/calendar/feed?timeMin=")) return ok(calBody);
+                if (path.startsWith("/api/calendar/feed?timeMin=")) return ok(calBody);
                 if (path.equals("/api/alpha/reminders")) return ok(remBody);
                 if (path.equals("/api/notes/state")) return ok(notesBody);
                 if (path.equals("/api/alpha/clock")) return ok(clockBody);
@@ -431,7 +431,7 @@ public final class AlphaHeadlessBridgeTest {
     @Test
     public void dayRequestsTwoLocalDatesAcrossDstAndSelectsAnOngoingOccurrence() {
         var zone = ZoneId.of("America/Los_Angeles");
-        assertEquals("/api/lifeops/calendar/feed?timeMin=2026-03-08T08%3A00%3A00Z"
+        assertEquals("/api/calendar/feed?timeMin=2026-03-08T08%3A00%3A00Z"
             + "&timeMax=2026-03-10T07%3A00%3A00Z&timeZone=America%2FLos_Angeles",
             AlphaHeadlessWidgetSync.calendarFeed(LocalDate.of(2026, 3, 8), zone));
         long now = Instant.parse("2026-03-08T19:30:00Z").toEpochMilli();

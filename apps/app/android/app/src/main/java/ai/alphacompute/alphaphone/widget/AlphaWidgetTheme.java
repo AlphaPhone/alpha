@@ -23,7 +23,7 @@ import java.util.function.Predicate;
 
 /**
  * Resolves curated OKLCH Home widget palettes from Core-signed {@code AlphaThemeProvider},
- * routes widget taps to trusted Alpha companions before falling back to the legacy Core overlay,
+ * routes widget taps to trusted Alpha companions before falling back to the Core overlay,
  * and provides shared bounded cache and refresh helpers across all native Home widgets.
  */
 public final class AlphaWidgetTheme {
@@ -70,14 +70,14 @@ public final class AlphaWidgetTheme {
     public static final String NATIVE_REMINDERS_PACKAGE = "ai.alphacompute.native.reminders";
     public static final String NATIVE_REMINDERS_ACTIVITY = "ai.alphacompute.nativeapp.reminders.RemindersActivity";
 
-    public static final String THIN_CALENDAR_PACKAGE = "ai.alphacompute.calendar";
-    public static final String THIN_MESSAGES_PACKAGE = "ai.alphacompute.messages";
-    public static final String THIN_INBOX_PACKAGE = "ai.alphacompute.inbox";
-    public static final String THIN_CLOCK_PACKAGE = "ai.alphacompute.clock";
-    public static final String THIN_WORKFLOWS_PACKAGE = "ai.alphacompute.workflows";
-    public static final String THIN_NOTES_PACKAGE = "ai.alphacompute.notes";
-    public static final String THIN_REMINDERS_PACKAGE = "ai.alphacompute.reminders";
-    public static final String THIN_APP_ACTIVITY = "ai.alphacompute.thinapp.ThinAppActivity";
+    public static final String SUITE_CALENDAR_PACKAGE = "ai.alphacompute.calendar";
+    public static final String SUITE_MESSAGES_PACKAGE = "ai.alphacompute.messages";
+    public static final String SUITE_INBOX_PACKAGE = "ai.alphacompute.inbox";
+    public static final String SUITE_CLOCK_PACKAGE = "ai.alphacompute.clock";
+    public static final String SUITE_WORKFLOWS_PACKAGE = "ai.alphacompute.workflows";
+    public static final String SUITE_NOTES_PACKAGE = "ai.alphacompute.notes";
+    public static final String SUITE_REMINDERS_PACKAGE = "ai.alphacompute.reminders";
+    public static final String SUITE_APP_ACTIVITY = "ai.alphacompute.suiteapp.SuiteAppActivity";
 
     public static final String EXTRA_LAUNCH_SOURCE = "launch_source";
     public static final String EXTRA_START_VOICE = "start_voice";
@@ -293,8 +293,8 @@ public final class AlphaWidgetTheme {
         if (isInstalled(isTrustedInstalled, NATIVE_CALENDAR_PACKAGE)) {
             return mainTarget(NATIVE_CALENDAR_PACKAGE, NATIVE_CALENDAR_ACTIVITY, "day-widget");
         }
-        if (isInstalled(isTrustedInstalled, THIN_CALENDAR_PACKAGE)) {
-            return mainTarget(THIN_CALENDAR_PACKAGE, THIN_APP_ACTIVITY, "day-widget");
+        if (isInstalled(isTrustedInstalled, SUITE_CALENDAR_PACKAGE)) {
+            return mainTarget(SUITE_CALENDAR_PACKAGE, SUITE_APP_ACTIVITY, "day-widget");
         }
         return resolveOverlayOrAssistant("day-widget", false, isTrustedInstalled);
     }
@@ -304,8 +304,8 @@ public final class AlphaWidgetTheme {
         if (isInstalled(isTrustedInstalled, NATIVE_MESSAGES_PACKAGE)) {
             return mainTarget(NATIVE_MESSAGES_PACKAGE, NATIVE_MESSAGES_ACTIVITY, "comms-widget");
         }
-        if (isInstalled(isTrustedInstalled, THIN_MESSAGES_PACKAGE)) {
-            return mainTarget(THIN_MESSAGES_PACKAGE, THIN_APP_ACTIVITY, "comms-widget");
+        if (isInstalled(isTrustedInstalled, SUITE_MESSAGES_PACKAGE)) {
+            return mainTarget(SUITE_MESSAGES_PACKAGE, SUITE_APP_ACTIVITY, "comms-widget");
         }
         if (isInstalled(isTrustedInstalled, NATIVE_PHONE_PACKAGE)) {
             return mainTarget(NATIVE_PHONE_PACKAGE, NATIVE_PHONE_ACTIVITY, "comms-widget");
@@ -318,8 +318,8 @@ public final class AlphaWidgetTheme {
         if (isInstalled(isTrustedInstalled, NATIVE_INBOX_PACKAGE)) {
             return mainTarget(NATIVE_INBOX_PACKAGE, NATIVE_INBOX_ACTIVITY, "mail-widget");
         }
-        if (isInstalled(isTrustedInstalled, THIN_INBOX_PACKAGE)) {
-            return mainTarget(THIN_INBOX_PACKAGE, THIN_APP_ACTIVITY, "mail-widget");
+        if (isInstalled(isTrustedInstalled, SUITE_INBOX_PACKAGE)) {
+            return mainTarget(SUITE_INBOX_PACKAGE, SUITE_APP_ACTIVITY, "mail-widget");
         }
         return resolveOverlayOrAssistant("mail-widget", false, isTrustedInstalled);
     }
@@ -329,8 +329,8 @@ public final class AlphaWidgetTheme {
         if (isInstalled(isTrustedInstalled, NATIVE_CLOCK_PACKAGE)) {
             return mainTarget(NATIVE_CLOCK_PACKAGE, NATIVE_CLOCK_ACTIVITY, "clock-widget");
         }
-        if (isInstalled(isTrustedInstalled, THIN_CLOCK_PACKAGE)) {
-            return mainTarget(THIN_CLOCK_PACKAGE, THIN_APP_ACTIVITY, "clock-widget");
+        if (isInstalled(isTrustedInstalled, SUITE_CLOCK_PACKAGE)) {
+            return mainTarget(SUITE_CLOCK_PACKAGE, SUITE_APP_ACTIVITY, "clock-widget");
         }
         return resolveOverlayOrAssistant("clock-widget", false, isTrustedInstalled);
     }
@@ -346,14 +346,14 @@ public final class AlphaWidgetTheme {
         if (isInstalled(isTrustedInstalled, NATIVE_REMINDERS_PACKAGE)) {
             return mainTarget(NATIVE_REMINDERS_PACKAGE, NATIVE_REMINDERS_ACTIVITY, "brief-widget");
         }
-        if (isInstalled(isTrustedInstalled, THIN_WORKFLOWS_PACKAGE)) {
-            return mainTarget(THIN_WORKFLOWS_PACKAGE, THIN_APP_ACTIVITY, "brief-widget");
+        if (isInstalled(isTrustedInstalled, SUITE_WORKFLOWS_PACKAGE)) {
+            return mainTarget(SUITE_WORKFLOWS_PACKAGE, SUITE_APP_ACTIVITY, "brief-widget");
         }
-        if (isInstalled(isTrustedInstalled, THIN_NOTES_PACKAGE)) {
-            return mainTarget(THIN_NOTES_PACKAGE, THIN_APP_ACTIVITY, "brief-widget");
+        if (isInstalled(isTrustedInstalled, SUITE_NOTES_PACKAGE)) {
+            return mainTarget(SUITE_NOTES_PACKAGE, SUITE_APP_ACTIVITY, "brief-widget");
         }
-        if (isInstalled(isTrustedInstalled, THIN_REMINDERS_PACKAGE)) {
-            return mainTarget(THIN_REMINDERS_PACKAGE, THIN_APP_ACTIVITY, "brief-widget");
+        if (isInstalled(isTrustedInstalled, SUITE_REMINDERS_PACKAGE)) {
+            return mainTarget(SUITE_REMINDERS_PACKAGE, SUITE_APP_ACTIVITY, "brief-widget");
         }
         return resolveOverlayOrAssistant("brief-widget", false, isTrustedInstalled);
     }

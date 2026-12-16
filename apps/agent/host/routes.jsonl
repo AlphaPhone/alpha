@@ -26,17 +26,17 @@
 { "method": "POST", "path": "/api/client-devices/maps-navigation", "maxBodyBytes": 8192 }
 { "method": "GET", "path": "/api/approvals" }
 { "method": "POST", "path": "/api/approvals/{id}/resolve" }
-{ "method": "GET", "path": "/api/lifeops/calendar/feed" }
-{ "method": "GET", "path": "/api/lifeops/calendar/calendars" }
-{ "method": "POST", "path": "/api/lifeops/calendar/events" }
-{ "method": "PATCH", "path": "/api/lifeops/calendar/events/{eventId}" }
-{ "method": "DELETE", "path": "/api/lifeops/calendar/events/{eventId}" }
-{ "method": "POST", "path": "/api/lifeops/calendar/events/{eventId}/response" }
+{ "method": "GET", "path": "/api/calendar/feed" }
+{ "method": "GET", "path": "/api/calendar/calendars" }
+{ "method": "POST", "path": "/api/calendar/events" }
+{ "method": "PATCH", "path": "/api/calendar/events/{eventId}" }
+{ "method": "DELETE", "path": "/api/calendar/events/{eventId}" }
+{ "method": "POST", "path": "/api/calendar/events/{eventId}/response" }
 { "method": "GET", "path": "/api/notifications", "query": [{ "key": "nativeTransport", "accepts": { "kind": "pinned", "value": "true" } }, { "key": "nativeEpoch", "accepts": { "kind": "pattern", "pattern": "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}" } }, { "key": "limit", "accepts": { "kind": "pattern", "pattern": "0|[1-9][0-9]{0,15}" } }, { "key": "afterSequence", "accepts": { "kind": "pattern", "pattern": "0|[1-9][0-9]{0,15}" } }, { "key": "throughSequence", "accepts": { "kind": "pattern", "pattern": "0|[1-9][0-9]{0,15}" } }] }
-{ "method": "GET", "path": "/api/lifeops/calendar/sync-control" }
-{ "method": "POST", "path": "/api/lifeops/calendar/sync-control" }
-{ "method": "GET", "path": "/api/lifeops/calendar/sync-control/destinations" }
-{ "method": "GET", "path": "/api/lifeops/calendar/links" }
+{ "method": "GET", "path": "/api/calendar/sync-control" }
+{ "method": "POST", "path": "/api/calendar/sync-control" }
+{ "method": "GET", "path": "/api/calendar/sync-control/destinations" }
+{ "method": "GET", "path": "/api/calendar/links" }
 { "method": "POST", "path": "/api/notifications/{id}/read" }
 { "method": "GET", "path": "/api/scheduled-tasks" }
 { "method": "GET", "path": "/api/alpha/clock" }

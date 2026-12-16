@@ -51,7 +51,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 import org.json.JSONTokener;
 
-/** Drop-in Capacitor {@code AlphaDevice} plugin for thin standalone Alpha apps, combining local device actions with brokered AlphaCore operations. */
+/** Drop-in Capacitor {@code AlphaDevice} plugin for standalone Alpha suite apps, combining local device actions with brokered AlphaCore operations. */
 @CapacitorPlugin(name = "AlphaDevice", permissions = {
     @Permission(alias = "camera", strings = { Manifest.permission.CAMERA }),
     @Permission(alias = "notifications", strings = { Manifest.permission.POST_NOTIFICATIONS })
@@ -223,13 +223,13 @@ public final class RemoteDevicePlugin extends CorePluginProxy {
                 call.reject("Alpha view is unavailable");
                 return;
             }
-            AlphaThinThemeSync.Palette curated = AlphaThinThemeSync.curatedPaletteForMode(
-                AlphaThinThemeSync.queryActiveThemeMode(activity)
+            AlphaSuiteThemeSync.Palette curated = AlphaSuiteThemeSync.curatedPaletteForMode(
+                AlphaSuiteThemeSync.queryActiveThemeMode(activity)
             );
-            boolean effectiveDark = AlphaThinThemeSync.effectiveSystemBarDark(curated, dark);
+            boolean effectiveDark = AlphaSuiteThemeSync.effectiveSystemBarDark(curated, dark);
             if (curated != null) {
                 var bridge = getBridge();
-                AlphaThinThemeSync.applyToWindow(activity, bridge == null ? null : bridge.getWebView(), curated, true);
+                AlphaSuiteThemeSync.applyToWindow(activity, bridge == null ? null : bridge.getWebView(), curated, true);
             } else {
                 WindowInsetsControllerCompat bars = WindowCompat.getInsetsController(activity.getWindow(), activity.getWindow().getDecorView());
                 bars.setAppearanceLightStatusBars(!effectiveDark);
@@ -246,12 +246,12 @@ public final class RemoteDevicePlugin extends CorePluginProxy {
             return;
         }
         Activity activity = getActivity();
-        if (!(activity instanceof AlphaBaseActivity thinActivity)) {
+        if (!(activity instanceof AlphaBaseActivity suiteActivity)) {
             call.reject("Alpha view is unavailable");
             return;
         }
         activity.runOnUiThread(() -> {
-            thinActivity.setVolumeShutter(enabled);
+            suiteActivity.setVolumeShutter(enabled);
             call.resolve();
         });
     }
@@ -529,7 +529,7 @@ public final class RemoteDevicePlugin extends CorePluginProxy {
                 }
             }
             JSObject fallback = new JSObject();
-            fallback.put("variant", "thin");
+            fallback.put("variant", "suite");
             fallback.put("testMocks", false);
             fallback.put("sdkInt", Build.VERSION.SDK_INT);
             fallback.put("androidRelease", Build.VERSION.RELEASE);
@@ -571,7 +571,7 @@ public final class RemoteDevicePlugin extends CorePluginProxy {
     }
 
     @PluginMethod public void openAlphaOverlay(PluginCall call) {
-        String entrySource = call.getString("entrySource", "thin-app");
+        String entrySource = call.getString("entrySource", "suite-app");
         String initialQuery = call.getString("initialQuery", "");
         boolean startVoice = Boolean.TRUE.equals(call.getBoolean("startVoice", false));
         runOnWorker(call, () -> {

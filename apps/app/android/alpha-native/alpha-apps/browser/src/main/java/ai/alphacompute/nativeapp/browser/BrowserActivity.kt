@@ -98,7 +98,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableAlphaEdgeToEdge()
-        lifecycleScope.launch(Dispatchers.IO) { LegacyBrowserIcons.clear(applicationContext.cacheDir) }
+        lifecycleScope.launch(Dispatchers.IO) { CachedBrowserIcons.clear(applicationContext.cacheDir) }
 
         overlayBridge = AndroidBrowserOverlayBridge(applicationContext)
         database = AlphaBrowserDatabase(applicationContext)
@@ -417,7 +417,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         }
         webViewPool.onResume()
         try {
-            for (key in listOf(AlphaIpcContract.KEY_PREFERENCES, AlphaIpcContract.KEY_LEGACY_PREFERENCES)) {
+            for (key in listOf(AlphaIpcContract.KEY_PREFERENCES, AlphaIpcContract.KEY_STORED_PREFERENCES)) {
                 contentResolver.registerContentObserver(AlphaIpcContract.preferenceKeyUri(key), false, shareObserver)
             }
             topVisit.resume()

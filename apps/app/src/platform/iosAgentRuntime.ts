@@ -1280,7 +1280,7 @@ function buildAlphaViewsPlugin(): Plugin {
   const navigateAction: Action = {
     name: "VIEWS",
     similes: ["OPEN_VIEW", "NAVIGATE_VIEW", "GO_HOME"],
-    description: "Navigate AlphaPhone to Home or an admitted Alpha app view using Alpha's canonical navigation binding.",
+    description: "Navigate AlphaPhone to Home or an admitted Alpha app view using Alpha's navigation binding.",
     parameters: [
       {
         name: "viewId",

@@ -38,7 +38,7 @@
       "INBOX_SNOOZE": "Snoozing stays with the owner's Inbox controls.",
       "INBOX_SUMMARIZE": "The assistant starts an Inbox summary with Alpha's Inbox read action.",
       "INBOX_TRIAGE": "The owner's Inbox controls handle triage.",
-      "CALCULATE": "The old phone's agent had no calculator: develop's plugins registered no calculate action.",
+      "CALCULATE": "The agent does not expose a standalone calculator action.",
       "MEMORY_GRAPH": "Nothing on the phone fills the Safari and Photo Graph memory it searches: the phone has no Safari.",
       "SAFARI_COPILOT": "The phone has no Safari: the page the owner has open is the Browser page the turn carries."
     }

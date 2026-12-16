@@ -19,7 +19,7 @@ import org.json.JSONTokener;
 
 public final class ScheduledMessagesWire {
     public static final String MESSAGES = "ai.alphacompute.messages";
-    public static final String SERVICE = "ai.alphacompute.thinapp.ThinScheduledMessagesReaderService";
+    public static final String SERVICE = "ai.alphacompute.suiteapp.SuiteScheduledMessagesReaderService";
     public static final long TIMEOUT_MS = 10_000;
     private static final long MAX_WINDOW_MS = 26 * 60 * 60 * 1000L;
     private static final int MAX_BODY_BYTES = 16_384;

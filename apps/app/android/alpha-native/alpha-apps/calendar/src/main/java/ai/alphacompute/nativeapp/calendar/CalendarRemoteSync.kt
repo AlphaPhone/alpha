@@ -37,9 +37,9 @@ import org.json.JSONObject
 object CalendarRemoteRoutes {
     const val REMINDER_DAYS = "/api/alpha/calendar/reminder-days"
     const val REOPEN_REMINDER = "/api/alpha/calendar/reopen-reminder"
-    const val AGENT_CALENDAR_FEED = "/api/lifeops/calendar/feed"
-    const val AGENT_CALENDAR_LIST = "/api/lifeops/calendar/calendars"
-    const val AGENT_CALENDAR_EVENTS = "/api/lifeops/calendar/events"
+    const val AGENT_CALENDAR_FEED = "/api/calendar/feed"
+    const val AGENT_CALENDAR_LIST = "/api/calendar/calendars"
+    const val AGENT_CALENDAR_EVENTS = "/api/calendar/events"
 
     const val CLOUD_GOOGLE_STATUS = "/api/v1/eliza/google/status"
     const val CLOUD_GOOGLE_ACCOUNTS = "/api/v1/eliza/google/accounts"
@@ -741,7 +741,7 @@ object CalendarSyncJsonParser {
             (!has("accessRole") || string("accessRole") in setOf("owner", "writer"))
 
     fun parseMutationEvent(json: String?): CalendarEvent? =
-        parseObject(json)?.optJSONObject("event")?.let(::parseLifeOpsEventObject)
+        parseObject(json)?.optJSONObject("event")?.let(::parseAgentEventObject)
 
     fun parseMutationId(json: String?): String? {
         val root = parseObject(json) ?: return null
@@ -757,7 +757,7 @@ object CalendarSyncJsonParser {
         return rows.takeIf { it.size == length() && it.all { row -> row.isNull("error") } }
     }
 
-    fun parseLifeOpsCalendars(json: String?): List<CalendarAccount> = readCalendarList(json).orEmpty()
+    fun parseAgentCalendars(json: String?): List<CalendarAccount> = readCalendarList(json).orEmpty()
 
     internal fun readCalendarList(json: String?): List<CalendarAccount>? {
         val root = parseObject(json)?.takeIf { it.wholePage() } ?: return null
@@ -798,7 +798,7 @@ object CalendarSyncJsonParser {
             ?: return null
         val checked = rows.checkedRows() ?: return null
         val events = if (account == null) {
-            checked.mapNotNull(::parseLifeOpsEventObject)
+            checked.mapNotNull(::parseAgentEventObject)
         } else {
             fun validSource(source: JSONObject): Boolean {
                 val grant = source.string("grantId", "connectionId")
@@ -813,12 +813,12 @@ object CalendarSyncJsonParser {
         return Feed(events, status == 200 && root.wholePage())
     }
 
-    fun parseLifeOpsFeed(json: String?): List<CalendarEvent> {
+    fun parseAgentFeed(json: String?): List<CalendarEvent> {
         if (json.isNullOrBlank()) return emptyList()
-        return parseObject(json)?.optJSONArray("events").objects().mapNotNull(::parseLifeOpsEventObject)
+        return parseObject(json)?.optJSONArray("events").objects().mapNotNull(::parseAgentEventObject)
     }
 
-    internal fun parseLifeOpsEventObject(obj: JSONObject): CalendarEvent? {
+    internal fun parseAgentEventObject(obj: JSONObject): CalendarEvent? {
         val id = obj.string("id") ?: return null
         val title = obj.string("title", "summary") ?: "Untitled event"
         val startRaw = obj.string("startAt") ?: return null
@@ -859,7 +859,7 @@ object CalendarSyncJsonParser {
             providerVersion = providerVersion,
             grantId = grantId ?: obj.string("connectionId"),
             cancellationMode = cancellationMode,
-            backedByLifeOps = true,
+            backedByAgent = true,
             conferenceUrl = extractConferenceUrl(obj),
             iCalUid = obj.calendarUid(),
             repeating = repeating,

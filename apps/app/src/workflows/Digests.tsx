@@ -10,7 +10,7 @@ import { Machine } from "../../gen/app__digests__schedules.effect.vibe";
 import { type Change, type Event, type Schedules, type Template, canPickTemplate, canSetTime as canSetDigestTime, free } from "../../gen/app__digests__schedules.ts";
 import { canFile } from "../../gen/app__workflows__request.ts";
 import { bindScreenFill } from "../assistant/screen-dom.ts";
-import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
+import { suiteScreenDestination } from "../assistant/suite-web-screen.ts";
 import type { Resident, Shown } from "../runtime/ui.tsx";
 import { type DigestNoticeIdentity, sameDigestNoticeResult } from "../platform/index.vibe";
 import { setBrowserDigestChecks } from "./browser-digests.vibe";
@@ -145,7 +145,7 @@ export function Digests({ runtime, owner, result, panelRef, thin, notice, onResu
   const source = `${owner}/${state.schedules.ticket}/${revision}`;
   const bindEditor = (button: HTMLButtonElement | null, open: boolean) => {
     if (!button) return;
-    return thinScreenDestination(button, () => {
+    return suiteScreenDestination(button, () => {
       const before = read();
       const panel = panelRef.current;
       const editor = editorRef.current;
@@ -161,7 +161,7 @@ export function Digests({ runtime, owner, result, panelRef, thin, notice, onResu
   };
   const bindTemplate = (button: HTMLButtonElement | null, template: Template) => {
     if (!button) return;
-    return thinScreenDestination(button, () => {
+    return suiteScreenDestination(button, () => {
       const before = read();
       const editor = editorRef.current;
       if (!editor?.contains(button) || !samePanel(before) || !canPickTemplate(before, template)) return undefined;
@@ -242,7 +242,7 @@ export function Digests({ runtime, owner, result, panelRef, thin, notice, onResu
       )}
     </div>}
     {!home.partial && sources.length > 0 && model.can({ type: "openEditor", zone: 0 }) && (
-      <Button data-alpha-thin-control={thin ? digestDraftLayer : undefined} ref={thin ? (button) => bindEditor(button, true) : undefined}
+      <Button data-alpha-suite-control={thin ? digestDraftLayer : undefined} ref={thin ? (button) => bindEditor(button, true) : undefined}
         onClick={() => void runtime.runPromiseExit(newDigest())}><Plus aria-hidden />Schedule digest</Button>
     )}
     {state.editing && <div ref={editorRef} data-alpha-draft-revision={thinEditor ? revision : undefined} className="flex flex-col gap-3 rounded-tile bg-secondary p-4">
@@ -252,14 +252,14 @@ export function Digests({ runtime, owner, result, panelRef, thin, notice, onResu
           const offersTemplate = thinEditor && model.can(pick);
           return (
             <Button key={template} variant={state.draft.template === template ? "primary" : "outline"} aria-pressed={state.draft.template === template}
-              data-alpha-thin-control={offersTemplate ? digestDraftLayer : undefined} ref={offersTemplate ? (button) => bindTemplate(button, template) : undefined}
+              data-alpha-suite-control={offersTemplate ? digestDraftLayer : undefined} ref={offersTemplate ? (button) => bindTemplate(button, template) : undefined}
               disabled={state.draft.template !== template && !model.can(pick)} onClick={() => editDraft(pick)}>{template}</Button>
           );
         })}
       </div>
       <label className="grid gap-1 text-sm">Time in {zone}
         <Input type="time" value={time} disabled={!timeEnabled} aria-label={thinEditor ? "Time" : undefined}
-          data-alpha-thin-control={thinEditor ? "" : undefined} data-screen-value-withheld={thinEditor ? "" : undefined} ref={thinEditor ? bindTime : undefined}
+          data-alpha-suite-control={thinEditor ? "" : undefined} data-screen-value-withheld={thinEditor ? "" : undefined} ref={thinEditor ? bindTime : undefined}
           onChange={(event) => {
             const edit = workflowTimeEdit(event.currentTarget.value);
             if (edit) editDraft(edit);
@@ -278,7 +278,7 @@ export function Digests({ runtime, owner, result, panelRef, thin, notice, onResu
       <div className="flex gap-2">
         {model.can(review("Create")) && <Button onClick={() => tell(review("Create"))}>Review</Button>}
         <Button variant="outline" disabled={!model.can({ type: "closeEditor" })}
-          data-alpha-thin-control={thinEditor ? digestListLayer : undefined} ref={thinEditor ? (button) => bindEditor(button, false) : undefined}
+          data-alpha-suite-control={thinEditor ? digestListLayer : undefined} ref={thinEditor ? (button) => bindEditor(button, false) : undefined}
           onClick={() => tell({ type: "closeEditor" })}>Cancel</Button>
       </div>
     </div>}

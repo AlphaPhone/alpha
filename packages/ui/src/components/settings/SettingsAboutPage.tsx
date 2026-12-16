@@ -29,7 +29,7 @@ export type SettingsAboutPageProps = SettingsAndroidProps &
   };
 
 /**
- * About as Alpha's earlier build drew it: Alpha's mark, name and version, then on a phone Android's version, Agent
+ * About page: Alpha's mark, name and version, then on a phone Android's version, Agent
  * activity and the licences.
  * @model spec/app/settings/index.md
  */
@@ -52,9 +52,9 @@ export function SettingsAboutPage({ alphaVersion, androidVersion, onPhone = true
         </ListGroup>
       ) : null}
       <ListGroup>
-        {onPhone ? <SettingsNavRow title="Agent activity" data-alpha-thin-control={thinActivity ? "settings-activity" : undefined}
+        {onPhone ? <SettingsNavRow title="Agent activity" data-alpha-suite-control={thinActivity ? "settings-activity" : undefined}
           icon={<Clock />} onOpen={onOpen && (() => onOpen("activity"))} {...at(0)} /> : null}
-        <SettingsNavRow title="Licenses" data-alpha-thin-control="settings-licences" icon={<SlidersHorizontal />} onOpen={onOpen && (() => onOpen("licences"))} {...at(1)} />
+        <SettingsNavRow title="Licenses" data-alpha-suite-control="settings-licences" icon={<SlidersHorizontal />} onOpen={onOpen && (() => onOpen("licences"))} {...at(1)} />
       </ListGroup>
       {children}
     </SettingsPage>

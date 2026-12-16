@@ -10,7 +10,7 @@ and with which exit code are eliza's too (`spec/agent/host/launch.md`,
 `spec/agent/host/process.md`), as is the route gate (`spec/agent/access/routes.md`).
 This spec holds only what Alpha decides: who the agent is, which of eliza's
 plugins the bundle carries and which of the agent's own modules the launch
-loads, as the old phone's agent did, which actions it may run, which routes
+loads, which actions it may run, which routes
 the page may reach, that it remembers, which cloud model it asks, which
 workflow worker it pins, and which host services the phone does not give the
 plugins yet. `apps/agent` builds the pack into `apps/agent/dist/bundle` and
@@ -20,7 +20,7 @@ then `check`).
 ## Story: Run Alpha's agent on the phone
 
 > As the owner, I want the agent on my phone to be Alpha, to answer me
-> through my cloud account, to do what the old phone's agent did with my
+> through my cloud account, to work with my
 > calendar, mail, notes, files, workflows, maps and browser, to hold my own
 > Slack and Telegram accounts, to remember our conversation when it
 > restarts, and to be reachable from the page only where the page needs it.
@@ -95,7 +95,7 @@ pure def lawLocalLaunchAcceptsReady(launch: int): bool =
   localLaunchReady(TypedHealth({ status: 200, ready: true, runtimeOk: true, running: true, epoch: launch }), launch)
 ```
 
-### A thin app accepts status only from its current subscription
+### A suite app accepts status only from its current subscription
 
 In the optional Capacitor suite, each screen keeps one status subscription
 for its connected Core broker. Only newer events for that subscription can
@@ -104,12 +104,12 @@ retires the previous subscription. If registration finishes late, the app
 removes it from the original broker without disturbing the replacement.
 
 ```quint
-pure def thinStatusAccepted(linked: bool, active: int, callback: int, seen: int, incoming: int): bool =
+pure def suiteStatusAccepted(linked: bool, active: int, callback: int, seen: int, incoming: int): bool =
   linked and active > 0 and active == callback and incoming > 0 and incoming > seen
 
-pure def lawThinStatusRejectsRetiredOrRepeated(linked: bool, active: int, callback: int, seen: int, incoming: int): bool =
+pure def lawSuiteStatusRejectsRetiredOrRepeated(linked: bool, active: int, callback: int, seen: int, incoming: int): bool =
   (not(linked) or callback != active or incoming <= seen) implies
-    not(thinStatusAccepted(linked, active, callback, seen, incoming))
+    not(suiteStatusAccepted(linked, active, callback, seen, incoming))
 ```
 
 ### Settings verifies the current resident session
@@ -189,26 +189,15 @@ pure def lawRetiredOverlayBindingsStayRetired(wanted: bool, active: int, callbac
 
 ### The agent is Alpha, made by Alpha Compute, with a system prompt
 
-The name is the product's character name, `identity.characterName` of the
-old product record (`legacy/apps/app/src/product/alpha-product-registration.ts`),
-and the bio is the one the old agent was given
-(the old tree's agent identity script at `26e827f06`, line 14). The old agent had no system
-prompt of its own and kept its preset's origin line, "{{name}}, made by Alpha
-Compute" (line 10); eliza's launch needs one, so that line, with the name, is
-its start. eliza's tools, notes and results name the person in the
+The agent's name is Alpha, and its system prompt begins with
+"{{name}}, made by Alpha Compute". eliza's tools, notes and results name the person in the
 conversation "the owner", which the model repeated back to them, so the
 prompt also tells the agent to speak to that person as "you", never as "the
-owner" or "the user". The model also described example.com from memory when
-asked to summarize "this page" on Home, where no page goes with the turn, so
-the prompt tells the agent that it sees a web page only in the latest
+owner" or "the user". The prompt tells the agent that it sees a web page only in the latest
 message's Browser page, and with none to say that no page is open rather
-than describe one. With a page that had little text, the model filled in
-what it knew of the site, calling example.com a reserved placeholder domain
-when the page said nothing of it, so the prompt also tells the agent to answer
+than describe one. The prompt also tells the agent to answer
 from the page's title, address and text alone and to say when a page has
-little on it. Asked "Go home." from Notes, with Home declared as a
-view, the model most often planned directions to a saved Home place or asked
-which was meant, where the old phone went to its home screen. So the prompt
+little on it. Because "Go home." from Notes can be confused with directions to a saved Home place, the prompt
 tells the agent that the phone's screens are its views and Home is the home
 screen, and that a request to go to one of these screens by its name, with no
 directions, route or travel asked for, means that screen, shown with VIEWS
@@ -275,7 +264,7 @@ moving a tile. The request must mention the Home screen or a tile, or
 name a visible button or a declared app view on Home. A reference to a
 place called home alone does not qualify.
 
-The instructions follow the Home in use. Classic Alpha Home has Add to
+The instructions follow the Home in use. Launcher Home has Add to
 Home and Done. On the split image, a verified Launcher3 Home menu or
 Apps list gets the owner's drag instructions. From the menu, choose
 Apps list first. In the list, long press an app and drag it to a free
@@ -327,7 +316,7 @@ Voice/Listening, and Permissions; Home editing, which the agent cannot do
 itself and answers without opening any view, using the current screen’s
 guide for the Home editor or the Android launcher. Both Cloud and local
 answers follow the controls on that surface. This includes Add to Home
-in the classic editor and dragging from the Apps list in the launcher.
+in the launcher Home editor and dragging from the Apps list in the launcher.
 The guide also covers saving a password; clearing
 Browser history; and Contacts access, which Contacts asks for and App
 Permissions does not hold (without these paths the model gave a generic
@@ -449,36 +438,30 @@ pure val characterName: str = "Alpha"
 pure def characterAdmitted(name: str, system: str): bool = name == characterName and system != ""
 ```
 
-### The pack carries the plugins the old phone's agent loaded, under the pinned eliza's names, and the launch loads them with the agent's own modules the old agent had
+### The pack carries Alpha's mobile plugins and agent modules
 
-The old phone (Alpha develop `bd70db55b2b`, eliza `17116b70e6`) loaded eliza's
-mobile plugin set: its core group (personal assistant with reminders, goals
-and todos, calendar, inbox, notes, files on the device, workflows) and its
-view group (maps, browser) (`packages/agent/src/runtime/core-plugins.ts` there,
-`MOBILE_CORE_PLUGINS` and `MOBILE_VIEW_PLUGINS`). The pinned eliza names them
+The pack bundles eliza's mobile plugin set: its core group (personal
+assistant with reminders, goals and todos, calendar, inbox, notes, files
+on the device, workflows) and its view group (maps, browser) — namely
 `@elizaos/plugin-personal-assistant` (whose reminders, goals and todos are
-its own subpaths now), `-calendar`, `-inbox`, `-notes`, `-files`,
-`-workflow`, `-maps` and `-browser`, and the pack carries each in the same
-group. The core group also bundles `@elizaos/plugin-drive`. Alpha applies
+its own subpaths), `-calendar`, `-inbox`, `-notes`, `-files`,
+`-workflow`, `-maps` and `-browser`. The core group also bundles `@elizaos/plugin-drive`. Alpha applies
 the [Drive approval rules](../app/drive/agent.md) at registration. Both
 Drive providers stay empty, including on owner turns, so the model cannot
 read account details or recent files by requesting background context.
 Notes exports no plugin, only a module the entry builds
 (`notesModule`), so it is hosted rather than bundled. Alpha opens Notes
 with three days of Trash retention. The wallet is eliza's `walletModule`,
-hosted the same way: the old phone's agent never loaded a wallet (the
-earlier product deferred it), and this one carries it so that the Wallet
-app has an agent to ask. Scheduling is now the
+hosted the same way, so that the Wallet
+app has an agent to ask. Scheduling uses the
 agent's own `scheduled-tasks`, `tasks` and `triggers` modules; the
 proposal of a device step is its `device-actions` module, and a drafted
 reply its `reply-draft`; approvals, notifications, views and the task
 surface are modules too, and the launch loads each. SQL storage is the
-agent's fixed storage, which no launch lists. What the old phone loaded
-and the pack does not: vision, whose `sharp` eliza never ships on a device;
-the agent orchestrator's view and the mobile remote target, which the
-pinned eliza does not have; the OpenAI and Eliza Cloud provider plugins,
-because the model is the launch's own cloud model; and `basic-actions`,
-whose only action is the calculator the old agent never had. The pack includes
+agent's fixed storage, which no launch lists. The pack omits vision
+(whose `sharp` dependency does not ship on a device), the OpenAI and
+Eliza Cloud provider plugins (because the model is the launch's own
+cloud model), and `basic-actions` (calculator). The pack includes
 Eliza's hosted local inference module for speech. On Android it uses the
 bundled speech models through the app's peer-checked local socket. Browser
 and pack smoke launches with no socket load no speech model. Text replies
@@ -581,10 +564,9 @@ pure def telegramIdentityGiven(id: str, hash: str): bool = id != "" and hash != 
 pure def lawTelegramNeedsBoth(id: str, hash: str): bool = telegramIdentityGiven(id, hash) implies (id != "" and hash != "")
 ```
 
-### The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions, the wallet's action and the owner's Slack and Telegram actions, and every other action the bundle registers is listed as refused
+### The agent may run Alpha's allowed actions, and every other action the bundle registers is listed as refused
 
-The old agent had no allowlist: every action its plugins registered could
-run. The pack's plugins register those same actions under the pinned
+The pack's plugins register their actions under the pinned
 eliza's names, and Alpha's `alpha-apps` product plugin registers
 `CLOCK_ALARM`, `CLOCK_TIMER`, `CLOCK_STOPWATCH`, `CLOCK_WORLD`,
 `REMINDERS_MANAGE`, `DEVICE_CONTROL`, `DECIDE_PENDING_REVIEW`, `MEMORY_GRAPH`,
@@ -602,9 +584,8 @@ writable grant and the owner's live Drive changes permission. When
 revoking access, the phone shows the recipient and role from the
 current permission. The agent cannot supply a role for a revocation.
 `CLOCK_ALARM` tells the model that an alarm rings at a clock time, that
-being woken up is an alarm, and that a reminder never stands in for one,
-as the old phone's agent was told; which tool a request needs stays the
-model's to decide. Its list names when each alarm next rings, and given a
+being woken up is an alarm, and that a reminder never stands in for one;
+which tool a request needs stays the model's to decide. Its list names when each alarm next rings, and given a
 day, today, tomorrow or a date in the owner's zone, lists only the alarms
 that ring that day, so a question about one day's alarms names no other. An
 alarm the model names by its label where its id is asked is still found.
@@ -648,7 +629,7 @@ elapsed time and laps. Each change ends the turn in one step without
 opening a view and answers with the stopwatch it left: running, paused
 or reset, and its elapsed time. `DEVICE_CONTROL` lets the agent observe and act inside
 an owner-approved third-party app within the lease and screen-safety rules
-of `spec/app/control/index.md`. `MEMORY_GRAPH` searches unified Safari
+of `spec/app/control/index.md`. `MEMORY_GRAPH` searches Safari
 and Photo Graph memory and `SAFARI_COPILOT` inspects an active Safari tab;
 the phone has no Safari and nothing on it fills that memory, so the phone's
 agent refuses both, and the page the owner has open is the Browser page
@@ -677,7 +658,7 @@ of a Telegram send is the message body, and a conversation summary reads
 the messages in both directions from the named chat's recent history.
 `BROWSER_OPEN` hands a web page the owner asks for to the screen they asked
 from, where no enrolled phone takes the open as a proposed step; the screen
-shows it for the owner to open, as the old phone did. `WEB_SEARCH` from
+shows it for the owner to open. `WEB_SEARCH` from
 `@elizaos/plugin-web-search` runs credential-free, read-only public web
 searches with bounded citations without a local Chromium profile or provider
 key, failing closed on provider outages or unsafe URLs. A request from Home to search contacts by name uses `CONTACTS_SEARCH`
@@ -707,7 +688,7 @@ email drafts for review with `INBOX_COMPOSE_EMAIL`. Core's `REPLY`,
 `IGNORE` and `NONE` are always allowed. Every other registered action is named
 in the policy's refused list, which is checked by name. The policy also writes
 beside each name why the phone does not run it, which the check does not read:
-`CALCULATE` because the old agent had no calculator, and `MEMORY_GRAPH` and
+`CALCULATE` because the pack omits the calculator, and `MEMORY_GRAPH` and
 `SAFARI_COPILOT` because the phone has no Safari.
 
 ```quint
@@ -925,9 +906,8 @@ pure def lawCommsNeverReportsTruncatedTotalsAsExact(complete: bool, count: int):
 
 ### A reminder with a due time keeps one scheduled task, and the task follows what the owner does to the reminder
 
-The old phone fired a reminder through the agent's own scheduler, so a
-dated, open reminder in Alpha's Reminders keeps one owner-visible
-personal-assistant task, and a reminder the owner asks for in chat is that
+A dated, open reminder in Alpha's Reminders keeps one owner-visible
+personal-assistant task in the agent's scheduler, and a reminder the owner asks for in chat is that
 task. Whatever the owner does to the reminder, in the Reminders app or in
 chat, its task follows: deleting it, or taking its due time away, dismisses
 the task, so it never comes back; completing it completes the task, and
@@ -1005,14 +985,14 @@ revision. Another change, restart, clock rollback or expiry ends this
 offer. A missing or mismatched binding never invokes ordinary item recovery.
 The restored reminder receives a new revision and its task follows it.
 
-Classic Reminders instead sends the prior row to undo a completion made
+Launcher Reminders instead sends the prior row to undo a completion made
 without a revision guard. The same five-second, one-use limit applies.
 The id, prior revision and editable fields must match the resident's
 retained row. The resident restores its own copy, including its history
-and any pending snooze. Classic adopts the confirmed revision. It cannot
-consume a Standalone offer. Classic marks the request `completionOnly`
-so a late tap cannot recreate a deleted reminder. Earlier clients can
-recover a deleted reminder with a bare restore or its matching revision.
+and any pending snooze. Launcher adopts the confirmed revision. It cannot
+consume a Standalone offer. Launcher marks the request `completionOnly`
+so a late tap cannot recreate a deleted reminder. Clients without a revision
+guard can recover a deleted reminder with a bare restore or its matching revision.
 Neither a deletion stash nor a caller-supplied replacement can
 overwrite a live row. Reusing an id still held by the resident advances
 its revision.
@@ -1233,11 +1213,11 @@ pure def stopwatchElapsed(s: Stopwatch::Stopwatch, now: int): int = Stopwatch::e
 
 ### A proposed device step goes through eliza's device-action module, and the phone says which steps it takes
 
-The old agent asked the phone to do things on the device (create an event,
+The agent asks the phone to do things on the device (create an event,
 save a note, call, text, open a page) by proposing a step the owner
 reviews. The pack loads eliza's `device-actions` and `reply-draft` modules
 and allows `PROPOSE_DEVICE_ACTION`. Which steps the phone takes, and which
-the old phone withheld (`notes.organize.v1` and the telephony contact
+the phone withholds (`notes.organize.v1` and the telephony contact
 lookup), is the phone's capability offer (`spec/app/platform/index.md`,
 `spec/app/phone/`, `spec/app/messages/`, `spec/app/contacts/`), not the agent's policy.
 
@@ -1250,7 +1230,7 @@ pure def proposalsAdmitted(loaded: List[str], allowed: List[str]): bool =
 
 ### The launch names Home and every Alpha app but Notes and Browser as a view the agent may show, by the id the phone opens it by
 
-The old phone opened any of its apps, and Home, when the owner asked.
+The phone opens any of its apps, and Home, when the owner asks.
 eliza's views module declares, once at boot, the views of the plugins
 loaded before it and the launch's own `views` (`spec/agent/views.md` in
 eliza); its VIEWS action prepares a view only by a name declared there.
@@ -1312,7 +1292,7 @@ Settings on Agent activity with the conversations listed: asked to show
 their previous chats, the model listed the owner's Telegram chats, the only
 chats it could name. Native mode's standalone Assistant app also appears as
 its own view, Assistant (also named ask alpha), by `/assistant`, which the
-native phone opens as `ai.alphacompute.native.assistant` while the monolith
+native phone opens as `ai.alphacompute.native.assistant` while the integrated
 shell omits it from `uiViews`.
 Some of these views carry a few other names too, at most four, as a launch
 allows: Alarms and Timers their singulars, the New Reminder form the
@@ -1523,18 +1503,18 @@ pure val pageRoutesCore: List[Route] = List(
   { method: Post, path: "/api/client-devices/maps-navigation", stream: false },
   { method: Get, path: "/api/approvals", stream: false },
   { method: Post, path: "/api/approvals/{id}/resolve", stream: false },
-  { method: Get, path: "/api/lifeops/calendar/feed", stream: false },
-  { method: Get, path: "/api/lifeops/calendar/calendars", stream: false },
-  { method: Post, path: "/api/lifeops/calendar/events", stream: false },
-  { method: Patch, path: "/api/lifeops/calendar/events/{eventId}", stream: false },
-  { method: Delete, path: "/api/lifeops/calendar/events/{eventId}", stream: false },
+  { method: Get, path: "/api/calendar/feed", stream: false },
+  { method: Get, path: "/api/calendar/calendars", stream: false },
+  { method: Post, path: "/api/calendar/events", stream: false },
+  { method: Patch, path: "/api/calendar/events/{eventId}", stream: false },
+  { method: Delete, path: "/api/calendar/events/{eventId}", stream: false },
 )
 pure val pageRoutesApps: List[Route] = List(
-  { method: Post, path: "/api/lifeops/calendar/events/{eventId}/response", stream: false },
-  { method: Get, path: "/api/lifeops/calendar/sync-control", stream: false },
-  { method: Post, path: "/api/lifeops/calendar/sync-control", stream: false },
-  { method: Get, path: "/api/lifeops/calendar/sync-control/destinations", stream: false },
-  { method: Get, path: "/api/lifeops/calendar/links", stream: false },
+  { method: Post, path: "/api/calendar/events/{eventId}/response", stream: false },
+  { method: Get, path: "/api/calendar/sync-control", stream: false },
+  { method: Post, path: "/api/calendar/sync-control", stream: false },
+  { method: Get, path: "/api/calendar/sync-control/destinations", stream: false },
+  { method: Get, path: "/api/calendar/links", stream: false },
   { method: Get, path: "/api/notifications", stream: false },
   { method: Post, path: "/api/notifications/{id}/read", stream: false },
   { method: Get, path: "/api/scheduled-tasks", stream: false },
@@ -2224,21 +2204,21 @@ pure val pageQueries: List[RequestQuery] = List(
   { method: Get, path: historyQueryPath, key: "before", kind: PatternQuery, value: "0|[1-9][0-9]{0,15}", example: "1795478400000" },
   { method: Get, path: historyQueryPath, key: "beforeId", kind: PatternQuery, value: historyMessageId, example: "test-message" },
   { method: Get, path: historyQueryPath, key: "limit", kind: PatternQuery, value: "1", example: "1" },
-  { method: Get, path: "/api/lifeops/calendar/feed", key: "timeMin", kind: AnyQuery, value: "", example: "2026-11-24T00:00:00.000Z" },
-  { method: Get, path: "/api/lifeops/calendar/feed", key: "timeMax", kind: AnyQuery, value: "", example: "2026-11-25T00:00:00.000Z" },
-  { method: Get, path: "/api/lifeops/calendar/feed", key: "timeZone", kind: AnyQuery, value: "", example: "America/New_York" },
+  { method: Get, path: "/api/calendar/feed", key: "timeMin", kind: AnyQuery, value: "", example: "2026-11-24T00:00:00.000Z" },
+  { method: Get, path: "/api/calendar/feed", key: "timeMax", kind: AnyQuery, value: "", example: "2026-11-25T00:00:00.000Z" },
+  { method: Get, path: "/api/calendar/feed", key: "timeZone", kind: AnyQuery, value: "", example: "America/New_York" },
   { method: Get, path: "/api/notifications", key: "nativeTransport", kind: FixedQuery, value: "true", example: "true" },
   { method: Get, path: "/api/notifications", key: "nativeEpoch", kind: PatternQuery, value: "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", example: "00000000-0000-0000-0000-000000000000" },
   { method: Get, path: "/api/notifications", key: "limit", kind: PatternQuery, value: "0|[1-9][0-9]{0,15}", example: "50" },
   { method: Get, path: "/api/notifications", key: "afterSequence", kind: PatternQuery, value: "0|[1-9][0-9]{0,15}", example: "0" },
   { method: Get, path: "/api/notifications", key: "throughSequence", kind: PatternQuery, value: "0|[1-9][0-9]{0,15}", example: "0" },
-  { method: Delete, path: "/api/lifeops/calendar/events/{eventId}", key: "calendarId", kind: AnyQuery, value: "", example: "primary" },
-  { method: Delete, path: "/api/lifeops/calendar/events/{eventId}", key: "grantId", kind: AnyQuery, value: "", example: "grant-1" },
-  { method: Delete, path: "/api/lifeops/calendar/events/{eventId}", key: "recurrenceScope", kind: PatternQuery, value: "instance|this_and_following|series", example: "instance" },
-  { method: Delete, path: "/api/lifeops/calendar/events/{eventId}", key: "expectedProviderVersion", kind: AnyQuery, value: "", example: "v1" },
-  { method: Delete, path: "/api/lifeops/calendar/events/{eventId}", key: "idempotencyKey", kind: AnyQuery, value: "", example: "attempt-1" },
-  { method: Delete, path: "/api/lifeops/calendar/events/{eventId}", key: "cancellationMode", kind: PatternQuery, value: "organizer_cancel|decline_invitation|remove_private_copy", example: "organizer_cancel" },
-  { method: Delete, path: "/api/lifeops/calendar/events/{eventId}", key: "notifyAttendees", kind: PatternQuery, value: "true|false", example: "false" },
+  { method: Delete, path: "/api/calendar/events/{eventId}", key: "calendarId", kind: AnyQuery, value: "", example: "primary" },
+  { method: Delete, path: "/api/calendar/events/{eventId}", key: "grantId", kind: AnyQuery, value: "", example: "grant-1" },
+  { method: Delete, path: "/api/calendar/events/{eventId}", key: "recurrenceScope", kind: PatternQuery, value: "instance|this_and_following|series", example: "instance" },
+  { method: Delete, path: "/api/calendar/events/{eventId}", key: "expectedProviderVersion", kind: AnyQuery, value: "", example: "v1" },
+  { method: Delete, path: "/api/calendar/events/{eventId}", key: "idempotencyKey", kind: AnyQuery, value: "", example: "attempt-1" },
+  { method: Delete, path: "/api/calendar/events/{eventId}", key: "cancellationMode", kind: PatternQuery, value: "organizer_cancel|decline_invitation|remove_private_copy", example: "organizer_cancel" },
+  { method: Delete, path: "/api/calendar/events/{eventId}", key: "notifyAttendees", kind: PatternQuery, value: "true|false", example: "false" },
   { method: Get, path: "/api/approvals", key: "state", kind: PatternQuery, value: "pending", example: "pending" },
   { method: Get, path: "/api/approvals", key: "limit", kind: PatternQuery, value: "50", example: "50" },
   { method: Get, path: "/api/scheduled-tasks", key: "ownerVisibleOnly", kind: FixedQuery, value: "1", example: "1" },
@@ -2301,37 +2281,33 @@ pure val nativeDigestQueries: List[RequestQuery] = List(
 
 ### The agent keeps its memory across restarts, without embeddings
 
-The old agent kept its history when it restarted, so the launch asks the
-agent to persist its store. The old phone embedded memory on the device
-with local inference; whether the pack does the same waits on the owner's
-choice of model and embeddings, and until then memory is kept without
-embeddings.
+The launch asks the agent to persist its store so history survives restarts.
+Memory is kept without local embeddings until an embedding model is configured.
 
 ```quint
 pure val persistMemory: bool = true
 pure val localEmbeddings: bool = false
 ```
 
-### The agent brings in the earlier agent's store when it starts, before it is ready, only as the adoption rules allow
+### The agent brings in an archived agent store when it starts, before it is ready, only as the storage import rules allow
 
 Alpha's product plugin does it in its `init`, from the store and owner the
-phone passes in the launch's environment, `ALPHA_LEGACY_STORE_DIR` and
-`ALPHA_LEGACY_OWNER`, and only when that owner is the account the launch
-names (`spec/app/platform/adoption.md`, "Story: Keep what the earlier
-on-device agent stored").
+phone passes in the launch's environment, `ALPHA_IMPORT_STORE_DIR` and
+`ALPHA_IMPORT_OWNER`, and only when that owner is the account the launch
+names (`spec/app/platform/adoption.md`, "Story: Import archived on-device
+agent state").
 
 ```quint
 import adoption as Adoption from "../app/platform/adoption"
 
-pure def bringsInEarlierStore(ownerUser: str, ownerOrganization: str, user: str, organization: str): bool =
-  Adoption::isEarlierOwner(ownerUser, ownerOrganization, user, organization)
+pure def bringsInArchivedStore(ownerUser: str, ownerOrganization: str, user: str, organization: str): bool =
+  Adoption::isImportOwner(ownerUser, ownerOrganization, user, organization)
 ```
 
 ### The agent swaps the owner's secrets and personal details out of what it sends the cloud
 
-The old agent was launched with eliza's secret swap and personal-detail
-swap on (`legacy/android/app/src/main/java/ai/alphacompute/alphaphone/AlphaLocalAgentPlugin.java`,
-`ELIZA_SECRET_SWAP_ENABLED` and `ELIZA_PII_SWAP_ENABLED`), so a key, a
+The agent launches with eliza's secret swap and personal-detail swap enabled
+(`ELIZA_SECRET_SWAP_ENABLED` and `ELIZA_PII_SWAP_ENABLED`), so a key, a
 number or an address the owner writes reaches the model only as a stable
 reference. The Android host accepts only `secretSwap` and `piiSwap` in
 its privacy settings. It requests both. Alpha starts the local inference
@@ -2373,10 +2349,9 @@ pure def googleAdmitted(gmail: bool, calendar: bool, drive: bool): bool =
   gmail == gmailChanges and calendar == calendarEdits and drive == driveChanges
 ```
 
-### In cloud mode the agent asks the owner's cloud account for the model the old agent used
+### In cloud mode the agent asks the owner's cloud account for Alpha's default model
 
-The old agent's default model was `qwen-3.8-27b` (the old tree's agent model script at
-`26e827f06`, line 4), called directly at its provider. In cloud mode the agent asks
+Alpha's default cloud model is `qwen-3.8-27b`. In cloud mode the agent asks
 for that model at the deployment origin in `packages/deployment`. The phone can also
 use its on-device model when the owner selects local mode. The local
 environment has no fixed origin (the harness's cloud listens where it can), so
@@ -2598,8 +2573,8 @@ pure def workerAdmitted(named: str, pinned: str): bool = named == pinned
 ## Story: Give the plugins the phone's device services, and say plainly which it cannot give yet
 
 > As the owner, I want my workflows to take steps on my phone and Maps to
-> keep my saved places, as the old agent did, and the phone to tell me which
-> parts of the old agent's work have no device service behind them yet,
+> keep my saved places, and the phone to tell me which
+> agent capabilities have no device service behind them yet,
 > rather than pretend they do.
 
 ### The pack's entry gives the workflow plugin the enrolled phone's steps and Maps its saved places
@@ -2609,8 +2584,8 @@ supplies (`spec/agent/plugins/profile.md` in eliza, "Host runtime services
 register with storage before every listed plugin, never under an agent
 service's name, and a pinned worker is the workflow-worker service"). The
 entry is written inside the pinned clone, beside Alpha's product plugin,
-and starts eliza's agent with runtime services of its own, as the old
-phone's resident did: `workflow-device`, which uses eliza's workflow offer
+and starts eliza's agent with runtime services of its own:
+`workflow-device`, which uses eliza's workflow offer
 and waits for the receipt from the exact enrolled phone, keeping Android's
 decision, claim and receipt protocol even when a run is already approved in
 Workflows; and Maps' saved places, one file per owner under the agent's
@@ -2622,10 +2597,9 @@ pure val entryServices: Set[str] = Set("workflow-device", "maps-saved-places")
 
 ### The native digest sources the phone does not give its plugins yet are named, and nothing in the pack fakes them
 
-The old phone read a digest's native sources (its calendar, messages and
-notifications) through a bridge in its own app process, which eliza's agent
-service does not carry: the agent reaches the app process only for local
-inference, and no launch names such a bridge. The entry gives no
+eliza's agent service reaches the app process only for local
+inference, and no launch names a native digest bridge for calendar, messages
+or notifications. The entry gives no
 `workflow-native-digests` service, so the workflow plugin answers that
 native sources are unavailable on this agent, and its status offers no
 native source.

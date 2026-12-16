@@ -65,28 +65,28 @@ const SUITE_BRANDING_MAKEFILE = "aosp/branding/branding.mk";
 const SUITE_BRANDING_LAUNCHER_POLICY_DIR = "aosp/branding/launcher-policy";
 const SUITE_LAUNCHER_DIR = "launcher";
 const SUITE_LAUNCHER_POLICY_DIR = "launcher-features";
-const ALPHA_NEXT_ROLES_OVERLAY_MODULE = "AlphaNextRolesOverlay";
+const ALPHA_ROLES_OVERLAY_MODULE = "AlphaRolesOverlay";
 const ALPHA_SUITE_PRIVAPP_PERMISSIONS_MODULE = "AlphaSuitePrivappPermissions";
 const ALPHA_NATIVE_PHONE_PACKAGE = "ai.alphacompute.native.phone";
 const ALPHA_NATIVE_MESSAGES_PACKAGE = "ai.alphacompute.native.messages";
 const NATIVE_SUITE_MARKERS = [
   "native-suite/native-suite.mk",
-  "alpha-next-suite/native-suite/native-suite.mk",
+  "alpha-suite/native-suite/native-suite.mk",
 ] as const;
 const NATIVE_TELEPHONY_DEFAULTS = [
   { key: "config_defaultDialer", resource: "string/config_defaultDialer", expected: ALPHA_NATIVE_PHONE_PACKAGE },
   { key: "config_defaultSms", resource: "string/config_defaultSms", expected: ALPHA_NATIVE_MESSAGES_PACKAGE },
 ] as const;
-const ALPHA_NEXT_DEFAULT_ROLES: Readonly<Record<string, string>> = {
+const ALPHA_DEFAULT_ROLES: Readonly<Record<string, string>> = {
   BROWSER: "ai.alphacompute.browser",
   NOTES: "ai.alphacompute.notes",
 };
-const ALPHA_NEXT_NATIVE_DEFAULT_ROLES: Readonly<Record<string, string>> = {
+const ALPHA_NATIVE_DEFAULT_ROLES: Readonly<Record<string, string>> = {
   BROWSER: "ai.alphacompute.native.browser",
   NOTES: "ai.alphacompute.native.notes",
   SYSTEM_GALLERY: "ai.alphacompute.native.photos",
 };
-const NATIVE_SUITE_REPLACED_THIN_IDS = new Set([
+const NATIVE_SUITE_REPLACED_SUITE_IDS = new Set([
   "phone",
   "messages",
   "contacts",
@@ -496,7 +496,7 @@ export const writeProductionImageProvisioning = (features: string, target: strin
 
 const GESTURE_NAV_OVERLAY = "com.android.internal.systemui.navbar.gestural";
 const THREE_BUTTON_NAV_OVERLAY = "com.android.internal.systemui.navbar.threebutton";
-/** Android's optional default (`?=`), which `post_process_props.py` renders as `=` on monolith images and deduplicates against `branding.mk`'s explicit `=` on `native_ui=true` suite images. */
+/** Android's optional default (`?=`), which `post_process_props.py` renders as `=` on integrated images and deduplicates against `branding.mk`'s explicit `=` on `native_ui=true` suite images. */
 const GESTURE_NAV_OVERLAY_PROP = `ro.boot.vendor.overlay.theme?=${GESTURE_NAV_OVERLAY}`;
 const KEYBOARD_OVERLAY_DIR = "aosp/branding/keyboard-overlay";
 const LATIN_IME = { name: "LatinIME", packageName: "com.android.inputmethod.latin", apk: "app/LatinIME/LatinIME.apk", key: "alpha_keyboard_theme_v1" } as const;
@@ -514,7 +514,7 @@ const KEYBOARD_CONTACTS_NOTICE_ENABLED = "bool/config_show_suggest_contacts_noti
 const KEYBOARD_DARK_THEME_ID = "4";
 const KEYBOARD_DARK_BG_COLOR = "#ff101010";
 
-/** Stages Alpha's minimalist dark LatinIME overlay and modern gesture-navigation boot default (keeping 3-button available in Settings). */
+/** Stages Alpha's minimalist dark LatinIME overlay and gesture-navigation boot default (keeping 3-button available in Settings). */
 export function stageKeyboardAndNavigationDefaults(features: string): void {
   copyDirectoryTreeClean(place(KEYBOARD_OVERLAY_DIR), join(features, "keyboard-overlay"));
   appendFileSync(
@@ -1785,7 +1785,7 @@ export interface SuiteAppEntry {
   readonly allowedAgentRoutePrefixes: readonly string[];
   readonly allowedCloudRoutePrefixes: readonly string[];
   readonly allowedSecureStoreSlots: readonly string[];
-  readonly assetsProfile: "core" | "thin" | "ocr";
+  readonly assetsProfile: "core" | "suite" | "ocr";
   readonly imageOnly: boolean;
   readonly taskAffinity: string;
 }
@@ -1860,7 +1860,7 @@ export function parseSuiteRegistry(raw: unknown): { readonly registry?: SuiteReg
     const applicationId = typeof candidate.applicationId === "string" ? candidate.applicationId : "";
     const taskAffinity = typeof candidate.taskAffinity === "string" ? candidate.taskAffinity : "";
     const surface = candidate.surface === "overlay" || candidate.surface === "app" ? candidate.surface : undefined;
-    const assetsProfile = candidate.assetsProfile === "core" || candidate.assetsProfile === "thin" || candidate.assetsProfile === "ocr" ? candidate.assetsProfile : undefined;
+    const assetsProfile = candidate.assetsProfile === "core" || candidate.assetsProfile === "suite" || candidate.assetsProfile === "ocr" ? candidate.assetsProfile : undefined;
     const view = candidate.view === null || typeof candidate.view === "string" ? candidate.view : undefined;
     const imageOnly = typeof candidate.imageOnly === "boolean" ? candidate.imageOnly : undefined;
     if (!/^[a-z][a-z0-9-]*$/.test(id)) problems.push(`apps[${index}].id is invalid: ${JSON.stringify(candidate.id)}`);
@@ -1871,7 +1871,7 @@ export function parseSuiteRegistry(raw: unknown): { readonly registry?: SuiteReg
     else seenPackages.add(applicationId);
     if (label.trim() === "") problems.push(`apps[${index}].label must be non-empty`);
     if (surface === undefined) problems.push(`apps[${index}].surface must be overlay or app`);
-    if (assetsProfile === undefined) problems.push(`apps[${index}].assetsProfile must be core, thin, or ocr`);
+    if (assetsProfile === undefined) problems.push(`apps[${index}].assetsProfile must be core, suite, or ocr`);
     if (view === undefined) problems.push(`apps[${index}].view must be a string or null`);
     else if (surface === "overlay" && view !== null) problems.push(`apps[${index}] overlay surface must have view: null`);
     else if (surface === "app" && (view === null || view.trim() === "")) problems.push(`apps[${index}] app surface must name a view`);
@@ -2231,7 +2231,7 @@ function writeCuttlefishProductFiles(outputDir: string): { readonly androidProdu
     "",
   ].join("\n");
   const productMakefileContent = [
-    "# Alpha NEXT Cuttlefish x86_64 phone product definition.",
+    "# Alpha Cuttlefish x86_64 phone product definition.",
     `$(error ${CUTTLEFISH_UPDATER_UNAVAILABLE})`,
     "alpha_product_dir := $(patsubst %/,%,$(dir $(lastword $(MAKEFILE_LIST))))",
     "",
@@ -2313,12 +2313,12 @@ function renderSuiteMakefile(
   const own = suiteOwnApps(apps);
   const packages = [
     ...own.map((entry) => suiteModuleName(entry)),
-    ALPHA_NEXT_ROLES_OVERLAY_MODULE,
+    ALPHA_ROLES_OVERLAY_MODULE,
     ...(own.some((entry) => suiteAppIsPrivileged(entry)) ? [ALPHA_SUITE_PRIVAPP_PERMISSIONS_MODULE] : []),
     ...(modules.launcher3.enabled ? ["Launcher3QuickStep"] : []),
   ];
   const lines: string[] = [
-    `# Alpha NEXT multi-APK suite product configuration (${target}).`,
+    `# Alpha multi-APK suite product configuration (${target}).`,
     "alpha_suite_dir := $(patsubst %/,%,$(dir $(lastword $(MAKEFILE_LIST))))",
     target === "Pixel10a" ? PIXEL_UPDATER_REQUIRED : `$(error ${CUTTLEFISH_UPDATER_UNAVAILABLE})`,
     `$(call inherit-product, $(alpha_suite_dir)/${SUITE_LAUNCHER_DIR}/product.mk)`,
@@ -2443,7 +2443,7 @@ function renderSuiteBlueprint(
   return `${blocks.join("\n\n")}\n`;
 }
 
-function writeAlphaNextRolesOverlay(
+function writeAlphaRolesOverlay(
   outputDir: string,
   effectiveRoles: Readonly<Record<string, string>>,
 ): void {
@@ -2456,7 +2456,7 @@ function writeAlphaNextRolesOverlay(
     '}',
     "",
     "runtime_resource_overlay {",
-    `    name: "${ALPHA_NEXT_ROLES_OVERLAY_MODULE}",`,
+    `    name: "${ALPHA_ROLES_OVERLAY_MODULE}",`,
     '    manifest: "AndroidManifest.xml",',
     "    product_specific: true,",
     '    certificate: "platform",',
@@ -2499,14 +2499,14 @@ function writeAlphaNextRolesOverlay(
   writeFileSync(jsonPath, `${JSON.stringify({ schemaVersion: 1, roles: effectiveRoles }, null, 2)}\n`, { flag: "wx" });
 }
 
-/** Rewrites Launcher3 partner_default_layout.xml in place for native-suite images, replacing skipped thin icons and ensuring AlphaAssistant is placed on page 0. */
+/** Rewrites Launcher3 partner_default_layout.xml in place for native-suite images, replacing skipped suite icons and ensuring AlphaAssistant is placed on page 0. */
 export function renderNativePartnerDefaultLayout(baseXml: string): string {
   let updated = baseXml;
   for (const spec of NATIVE_SUITE_APKS) {
-    if (spec.replacesThinPackage === null || spec.launcherActivity === null) continue;
-    const escapedThinPkg = spec.replacesThinPackage.replaceAll(".", "\\.");
+    if (spec.replacesSuitePackage === null || spec.launcherActivity === null) continue;
+    const escapedSuitePkg = spec.replacesSuitePackage.replaceAll(".", "\\.");
     const pattern = new RegExp(
-      `(<favorite\\s+className=")ai\\.alphacompute\\.thinapp\\.ThinAppActivity("\\s+packageName=")${escapedThinPkg}(")`,
+      `(<favorite\\s+className=")ai\\.alphacompute\\.suiteapp\\.SuiteAppActivity("\\s+packageName=")${escapedSuitePkg}(")`,
       "g",
     );
     updated = updated.replace(pattern, `$1${spec.launcherActivity}$2${spec.applicationId}$3`);
@@ -2619,7 +2619,7 @@ function resolveStagedApkSource(apksDir: string, appId: string): string | undefi
       "alpha-core-debug.apk",
       "ai.alphacompute.alphaphone.apk",
     ]
-    : [`${appId}.apk`, `${appId}-debug.apk`, `${appId}-release.apk`, `alpha-thin-${appId}-release.apk`, `alpha-thin-${appId}-debug.apk`, `ai.alphacompute.${appId}.apk`];
+    : [`${appId}.apk`, `${appId}-debug.apk`, `${appId}-release.apk`, `alpha-suite-${appId}-release.apk`, `alpha-suite-${appId}-debug.apk`, `ai.alphacompute.${appId}.apk`];
   for (const name of candidates) {
     const candidate = join(apksDir, name);
     if (existsSync(candidate)) return candidate;
@@ -2800,9 +2800,9 @@ const stageSuiteLauncher = (options: {
     const launcherDir = join(options.output, SUITE_LAUNCHER_DIR);
     const policyDir = join(options.output, SUITE_LAUNCHER_POLICY_DIR);
     const nativeTelephony = core === "HeadlessCore" && options.withNativeUi;
-    const uiRoles = options.withNativeUi ? ALPHA_NEXT_NATIVE_DEFAULT_ROLES : ALPHA_NEXT_DEFAULT_ROLES;
+    const uiRoles = options.withNativeUi ? ALPHA_NATIVE_DEFAULT_ROLES : ALPHA_DEFAULT_ROLES;
     const roleOverrides = nativeTelephony ? { ...uiRoles, DIALER: ALPHA_NATIVE_PHONE_PACKAGE, SMS: ALPHA_NATIVE_MESSAGES_PACKAGE } : uiRoles;
-    yield* attempt(() => writeAlphaNextRolesOverlay(options.output, roleOverrides));
+    yield* attempt(() => writeAlphaRolesOverlay(options.output, roleOverrides));
     const writePolicy = Effect.gen(function* () {
       yield* attempt(() => { mkdirSync(policyDir); writeFileSync(join(policyDir, "product.mk"), "", { flag: "wx" }); });
       yield* writeLauncherPolicy(policyDir, options.packageName, yield* aaptManifestTree(join(launcherDir, "Launcher.apk"), { aapt: options.aapt }), { telephonyDefaults: !nativeTelephony });
@@ -2923,7 +2923,7 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
       const checked = yield* attempt(() => validateSuiteFor(found.switches, found.values.registry));
       const withNativeUi = checked.modules.nativeSuite.enabled;
       const activeApps = withNativeUi
-        ? checked.registry.apps.filter((entry) => !NATIVE_SUITE_REPLACED_THIN_IDS.has(entry.id))
+        ? checked.registry.apps.filter((entry) => !NATIVE_SUITE_REPLACED_SUITE_IDS.has(entry.id))
         : checked.registry.apps;
       return {
         valid: true,
@@ -2933,10 +2933,10 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
         corePackage: checked.registry.corePackage,
         ipcPermission: checked.registry.ipcPermission,
         appCount: activeApps.length,
-        thinAppCount: activeApps.filter((entry) => entry.surface === "app").length,
+        suiteAppCount: activeApps.filter((entry) => entry.surface === "app").length,
         nativeAppCount: withNativeUi ? NATIVE_SUITE_APKS.length : 0,
-        skippedThinAppIds: withNativeUi
-          ? checked.registry.apps.filter((entry) => NATIVE_SUITE_REPLACED_THIN_IDS.has(entry.id)).map((entry) => entry.id)
+        skippedSuiteAppIds: withNativeUi
+          ? checked.registry.apps.filter((entry) => NATIVE_SUITE_REPLACED_SUITE_IDS.has(entry.id)).map((entry) => entry.id)
           : [],
         imageOnlyIds: activeApps.filter((entry) => entry.imageOnly).map((entry) => entry.id),
         modules: checked.modules,
@@ -2963,10 +2963,10 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
         return yield* new UsageError({ message: `--output ${output} already exists; provide a new directory` });
       }
       const activeRegistryApps = withNativeUi
-        ? checked.registry.apps.filter((entry) => !NATIVE_SUITE_REPLACED_THIN_IDS.has(entry.id))
+        ? checked.registry.apps.filter((entry) => !NATIVE_SUITE_REPLACED_SUITE_IDS.has(entry.id))
         : checked.registry.apps;
-      const skippedThinAppIds = withNativeUi
-        ? checked.registry.apps.filter((entry) => NATIVE_SUITE_REPLACED_THIN_IDS.has(entry.id)).map((entry) => entry.id)
+      const skippedSuiteAppIds = withNativeUi
+        ? checked.registry.apps.filter((entry) => NATIVE_SUITE_REPLACED_SUITE_IDS.has(entry.id)).map((entry) => entry.id)
         : [];
       const resolvedApks = yield* attempt(() => {
         const missing: string[] = [];
@@ -3129,7 +3129,7 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
         roleOverrides,
         launcher,
         nativeLibraries: stagedNativeLibraries,
-        skippedThinAppIds,
+        skippedSuiteAppIds,
         nativeApps: stagedNativeApps,
         apps: effectiveStagedApps,
         ...(target === "Cuttlefish" && { buildRefused: CUTTLEFISH_UPDATER_UNAVAILABLE }),

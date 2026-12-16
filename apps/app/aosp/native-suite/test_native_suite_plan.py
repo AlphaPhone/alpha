@@ -77,7 +77,7 @@ EXPECTED_MODULES = {
         "manifest_rel": "alpha-os-settings/src/main/AndroidManifest.xml",
         "launcher_activity": ".AlphaSettingsHubActivity",
         "launcher_class": "ai.alphacompute.os.settings.AlphaSettingsHubActivity",
-        "replaces_thin_package": "ai.alphacompute.settings",
+        "replaces_suite_package": "ai.alphacompute.settings",
     },
     "AlphaOverlay": {
         "apk": "apks/AlphaOverlay.apk",
@@ -89,7 +89,7 @@ EXPECTED_MODULES = {
         "manifest_rel": "alpha-overlay/src/main/AndroidManifest.xml",
         "launcher_activity": None,
         "launcher_class": None,
-        "replaces_thin_package": None,
+        "replaces_suite_package": None,
     },
     "AlphaAssistant": {
         "apk": "apks/AlphaAssistant.apk",
@@ -101,7 +101,7 @@ EXPECTED_MODULES = {
         "manifest_rel": "alpha-apps/assistant/src/main/AndroidManifest.xml",
         "launcher_activity": ".AssistantActivity",
         "launcher_class": "ai.alphacompute.nativeapp.assistant.AssistantActivity",
-        "replaces_thin_package": None,
+        "replaces_suite_package": None,
     },
     "AlphaNativePhone": {
         "apk": "apks/AlphaNativePhone.apk",
@@ -113,7 +113,7 @@ EXPECTED_MODULES = {
         "manifest_rel": "alpha-apps/phone/src/main/AndroidManifest.xml",
         "launcher_activity": ".PhoneActivity",
         "launcher_class": "ai.alphacompute.nativeapp.phone.PhoneActivity",
-        "replaces_thin_package": "ai.alphacompute.phone",
+        "replaces_suite_package": "ai.alphacompute.phone",
     },
     "AlphaMessages": {
         "apk": "apks/AlphaMessages.apk",
@@ -125,7 +125,7 @@ EXPECTED_MODULES = {
         "manifest_rel": "alpha-apps/messages/src/main/AndroidManifest.xml",
         "launcher_activity": ".MessagesActivity",
         "launcher_class": "ai.alphacompute.nativeapp.messages.MessagesActivity",
-        "replaces_thin_package": "ai.alphacompute.messages",
+        "replaces_suite_package": "ai.alphacompute.messages",
     },
     "AlphaNotes": {
         "apk": "apks/AlphaNotes.apk",
@@ -137,7 +137,7 @@ EXPECTED_MODULES = {
         "manifest_rel": "alpha-apps/notes/src/main/AndroidManifest.xml",
         "launcher_activity": ".NotesActivity",
         "launcher_class": "ai.alphacompute.nativeapp.notes.NotesActivity",
-        "replaces_thin_package": "ai.alphacompute.notes",
+        "replaces_suite_package": "ai.alphacompute.notes",
     },
     "AlphaContacts": {
         "apk": "apks/AlphaContacts.apk",
@@ -149,7 +149,7 @@ EXPECTED_MODULES = {
         "manifest_rel": "alpha-apps/contacts/src/main/AndroidManifest.xml",
         "launcher_activity": ".ContactsActivity",
         "launcher_class": "ai.alphacompute.nativeapp.contacts.ContactsActivity",
-        "replaces_thin_package": "ai.alphacompute.contacts",
+        "replaces_suite_package": "ai.alphacompute.contacts",
     },
     "AlphaBrowser": {
         "apk": "apks/AlphaBrowser.apk",
@@ -161,7 +161,7 @@ EXPECTED_MODULES = {
         "manifest_rel": "alpha-apps/browser/src/main/AndroidManifest.xml",
         "launcher_activity": ".BrowserActivity",
         "launcher_class": "ai.alphacompute.nativeapp.browser.BrowserActivity",
-        "replaces_thin_package": "ai.alphacompute.browser",
+        "replaces_suite_package": "ai.alphacompute.browser",
     },
     "AlphaInbox": {
         "apk": "apks/AlphaInbox.apk",
@@ -173,7 +173,7 @@ EXPECTED_MODULES = {
         "manifest_rel": "alpha-apps/inbox/src/main/AndroidManifest.xml",
         "launcher_activity": ".InboxActivity",
         "launcher_class": "ai.alphacompute.nativeapp.inbox.InboxActivity",
-        "replaces_thin_package": "ai.alphacompute.inbox",
+        "replaces_suite_package": "ai.alphacompute.inbox",
     },
     "AlphaTelegram": {
         "apk": "apks/AlphaTelegram.apk",
@@ -185,7 +185,7 @@ EXPECTED_MODULES = {
         "manifest_rel": "alpha-apps/telegram/src/main/AndroidManifest.xml",
         "launcher_activity": ".TelegramActivity",
         "launcher_class": "ai.alphacompute.nativeapp.telegram.TelegramActivity",
-        "replaces_thin_package": "ai.alphacompute.telegram",
+        "replaces_suite_package": "ai.alphacompute.telegram",
     },
     "AlphaSlack": {
         "apk": "apks/AlphaSlack.apk",
@@ -197,7 +197,7 @@ EXPECTED_MODULES = {
         "manifest_rel": "alpha-apps/slack/src/main/AndroidManifest.xml",
         "launcher_activity": ".SlackActivity",
         "launcher_class": "ai.alphacompute.nativeapp.slack.SlackActivity",
-        "replaces_thin_package": "ai.alphacompute.slack",
+        "replaces_suite_package": "ai.alphacompute.slack",
     },
     "AlphaSignal": {
         "apk": "apks/AlphaSignal.apk",
@@ -209,7 +209,7 @@ EXPECTED_MODULES = {
         "manifest_rel": "alpha-apps/signal/src/main/AndroidManifest.xml",
         "launcher_activity": ".SignalActivity",
         "launcher_class": "ai.alphacompute.nativeapp.signal.SignalActivity",
-        "replaces_thin_package": None,
+        "replaces_suite_package": None,
     },
     "AlphaCalendar": {
         "apk": "apks/AlphaCalendar.apk",
@@ -221,7 +221,7 @@ EXPECTED_MODULES = {
         "manifest_rel": "alpha-apps/calendar/src/main/AndroidManifest.xml",
         "launcher_activity": ".CalendarActivity",
         "launcher_class": "ai.alphacompute.nativeapp.calendar.CalendarActivity",
-        "replaces_thin_package": "ai.alphacompute.calendar",
+        "replaces_suite_package": "ai.alphacompute.calendar",
     },
     "AlphaClock": {
         "apk": "apks/AlphaClock.apk",
@@ -233,7 +233,7 @@ EXPECTED_MODULES = {
         "manifest_rel": "alpha-apps/clock/src/main/AndroidManifest.xml",
         "launcher_activity": ".ClockActivity",
         "launcher_class": "ai.alphacompute.nativeapp.clock.ClockActivity",
-        "replaces_thin_package": "ai.alphacompute.clock",
+        "replaces_suite_package": "ai.alphacompute.clock",
     },
     "AlphaReminders": {
         "apk": "apks/AlphaReminders.apk",
@@ -245,7 +245,7 @@ EXPECTED_MODULES = {
         "manifest_rel": "alpha-apps/reminders/src/main/AndroidManifest.xml",
         "launcher_activity": ".RemindersActivity",
         "launcher_class": "ai.alphacompute.nativeapp.reminders.RemindersActivity",
-        "replaces_thin_package": "ai.alphacompute.reminders",
+        "replaces_suite_package": "ai.alphacompute.reminders",
     },
     "AlphaCamera": {
         "apk": "apks/AlphaCamera.apk",
@@ -257,7 +257,7 @@ EXPECTED_MODULES = {
         "manifest_rel": "alpha-apps/camera/src/main/AndroidManifest.xml",
         "launcher_activity": ".CameraActivity",
         "launcher_class": "ai.alphacompute.nativeapp.camera.CameraActivity",
-        "replaces_thin_package": "ai.alphacompute.camera",
+        "replaces_suite_package": "ai.alphacompute.camera",
     },
     "AlphaPhotos": {
         "apk": "apks/AlphaPhotos.apk",
@@ -269,7 +269,7 @@ EXPECTED_MODULES = {
         "manifest_rel": "alpha-apps/photos/src/main/AndroidManifest.xml",
         "launcher_activity": ".PhotosActivity",
         "launcher_class": "ai.alphacompute.nativeapp.photos.PhotosActivity",
-        "replaces_thin_package": "ai.alphacompute.photos",
+        "replaces_suite_package": "ai.alphacompute.photos",
     },
     "AlphaMaps": {
         "apk": "apks/AlphaMaps.apk",
@@ -281,7 +281,7 @@ EXPECTED_MODULES = {
         "manifest_rel": "alpha-apps/maps/src/main/AndroidManifest.xml",
         "launcher_activity": ".MapsActivity",
         "launcher_class": "ai.alphacompute.nativeapp.maps.MapsActivity",
-        "replaces_thin_package": "ai.alphacompute.maps",
+        "replaces_suite_package": "ai.alphacompute.maps",
     },
     "AlphaFiles": {
         "apk": "apks/AlphaFiles.apk",
@@ -293,7 +293,7 @@ EXPECTED_MODULES = {
         "manifest_rel": "alpha-apps/files/src/main/AndroidManifest.xml",
         "launcher_activity": ".FilesActivity",
         "launcher_class": "ai.alphacompute.nativeapp.files.FilesActivity",
-        "replaces_thin_package": "ai.alphacompute.files",
+        "replaces_suite_package": "ai.alphacompute.files",
     },
     "AlphaWorkflows": {
         "apk": "apks/AlphaWorkflows.apk",
@@ -305,7 +305,7 @@ EXPECTED_MODULES = {
         "manifest_rel": "alpha-apps/workflows/src/main/AndroidManifest.xml",
         "launcher_activity": ".WorkflowsActivity",
         "launcher_class": "ai.alphacompute.nativeapp.workflows.WorkflowsActivity",
-        "replaces_thin_package": "ai.alphacompute.workflows",
+        "replaces_suite_package": "ai.alphacompute.workflows",
     },
     "AlphaWallet": {
         "apk": "apks/AlphaWallet.apk",
@@ -317,7 +317,7 @@ EXPECTED_MODULES = {
         "manifest_rel": "alpha-apps/wallet/src/main/AndroidManifest.xml",
         "launcher_activity": ".WalletActivity",
         "launcher_class": "ai.alphacompute.nativeapp.wallet.WalletActivity",
-        "replaces_thin_package": "ai.alphacompute.wallet",
+        "replaces_suite_package": "ai.alphacompute.wallet",
     },
 }
 
@@ -790,7 +790,7 @@ class NativeSuitePlanTest(unittest.TestCase):
             self.assertIsNotNone(match, f"missing applicationId in {build_file}")
             self.assertEqual(match.group(1), spec["application_id"], f"{name} applicationId drift")
 
-    def test_transitive_manifest_privapp_permissions_exact_bidirectional_parity(self):
+    def test_transitive_manifest_privapp_permissions_exact_bidirectional_match(self):
         settings_gradle = NATIVE_GRADLE_ROOT / "settings.gradle.kts"
         if not settings_gradle.exists():
             return
@@ -839,7 +839,7 @@ class NativeSuitePlanTest(unittest.TestCase):
                 self.assertEqual(
                     privileged_requested,
                     whitelisted_by_pkg[spec["application_id"]],
-                    f"privapp-permissions parity mismatch for {name} ({spec['application_id']})",
+                    f"privapp-permissions mismatch for {name} ({spec['application_id']})",
                 )
             else:
                 self.assertEqual(
@@ -863,7 +863,7 @@ class NativeSuitePlanTest(unittest.TestCase):
             else:
                 self.assertEqual(accessibility_nodes, [], f"unexpected AlphaAccessibilityService in {name}")
 
-    def test_native_launcher_activities_and_partner_default_layout_parity(self):
+    def test_native_launcher_activities_and_partner_default_layout(self):
         settings_gradle = NATIVE_GRADLE_ROOT / "settings.gradle.kts"
         if settings_gradle.exists():
             for name, spec in EXPECTED_MODULES.items():
@@ -927,7 +927,7 @@ class NativeSuitePlanTest(unittest.TestCase):
             y = int(fav.attrib["y"])
             pkg = fav.attrib["packageName"]
             cls = fav.attrib["className"]
-            self.assertNotEqual(cls, "ai.alphacompute.thinapp.ThinAppActivity")
+            self.assertNotEqual(cls, "ai.alphacompute.suiteapp.SuiteAppActivity")
             if container == -101:
                 self.assertGreaterEqual(screen, 0)
                 self.assertLess(screen, cols)
@@ -1045,10 +1045,10 @@ class NativeSuitePlanTest(unittest.TestCase):
         }
         self.assertIn("ai.alphacompute.os.settings", play_queries)
 
-    def test_role_manager_eligibility_manifest_parity(self):
+    def test_role_manager_eligibility_manifest_alignment(self):
         aosp_ts = (APP_ROOT / "scripts" / "aosp.ts").read_text()
-        default_roles = parse_ts_string_record(aosp_ts, "ALPHA_NEXT_DEFAULT_ROLES")
-        native_roles = parse_ts_string_record(aosp_ts, "ALPHA_NEXT_NATIVE_DEFAULT_ROLES")
+        default_roles = parse_ts_string_record(aosp_ts, "ALPHA_DEFAULT_ROLES")
+        native_roles = parse_ts_string_record(aosp_ts, "ALPHA_NATIVE_DEFAULT_ROLES")
         self.assertEqual(default_roles, {"BROWSER": "ai.alphacompute.browser", "NOTES": "ai.alphacompute.notes"})
         self.assertEqual(
             native_roles,
@@ -1079,15 +1079,15 @@ class NativeSuitePlanTest(unittest.TestCase):
                 f"ROLE_BROWSER missing unrestricted {scheme} VIEW/BROWSABLE filter",
             )
 
-        thin_notes_entry = suite_by_pkg[default_roles["NOTES"]]
-        self.assertIn("ROLE_NOTES", thin_notes_entry["defaultRoles"])
+        suite_notes_entry = suite_by_pkg[default_roles["NOTES"]]
+        self.assertIn("ROLE_NOTES", suite_notes_entry["defaultRoles"])
         self.assertTrue(
             any(
                 f.get("action") == "android.intent.action.CREATE_NOTE"
                 and f.get("category") == "android.intent.category.DEFAULT"
-                for f in thin_notes_entry["intentFilters"]
+                for f in suite_notes_entry["intentFilters"]
             ),
-            "thin ROLE_NOTES missing CREATE_NOTE/DEFAULT filter",
+            "suite ROLE_NOTES missing CREATE_NOTE/DEFAULT filter",
         )
 
         branding_config = ET.fromstring(
@@ -1390,7 +1390,7 @@ class NativeSuitePlanTest(unittest.TestCase):
                 "device_root", "device_file", "device_database", "device_sharedpref",
             })
 
-    def test_default_permissions_exact_bidirectional_manifest_parity_and_revocable(self):
+    def test_default_permissions_exact_bidirectional_manifest_match_and_revocable(self):
         bp = (ROOT / "Android.bp").read_text()
         etc_blocks = parse_named_soong_blocks(bp, "prebuilt_etc")
         self.assertIn("AlphaNativeSuiteDefaultPermissions", etc_blocks)
@@ -1500,7 +1500,7 @@ class NativeSuitePlanTest(unittest.TestCase):
             self.assertIn(app_id, core_queried_pkgs, f"Core manifest queries missing {app_id}")
             self.assertIn(app_id, policy_pkgs, f"alpha-suite-policy.json missing {app_id}")
 
-    def test_native_appops_patch_manifest_and_special_appop_parity(self):
+    def test_native_appops_patch_manifest_and_special_appop_alignment(self):
         patch_dir = ROOT / "patches" / "native-appops"
         manifest = json.loads((patch_dir / "manifest.json").read_text())
         self.assertEqual(manifest["schema"], 1)

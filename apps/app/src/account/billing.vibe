@@ -14,7 +14,7 @@ import type { Attempts } from "../runtime/index.vibe"
 import { contained, due, filledStore, type Job, reacting, run, started, together, untimed } from "../runtime/index.vibe"
 import { accountIsInFront, AccountWrites, type Buyer, buyerOf, type Catalog, type ProfileShelf, type PurchaseVisibility, readAccount, readCatalog, sameBuyer, signInOf } from "./profile.vibe"
 
-// spec/app/platform/index.md, "A state kept in a shape an earlier build wrote is read in today's shape, with what the owner kept in it"
+// spec/app/platform/index.md, "A state kept in a partial shape is read in the current shape, with what the owner kept in it"
 // spec/app/account/billing.md, "A visit can be orphaned by a restart"
 /** Both account surfaces read the same record. Only restart may decide what an old visit does. */
 export function storedBilling(key: string, start = Billing.initial) {

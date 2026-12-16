@@ -382,7 +382,7 @@ describe("Settings", () => {
     await vi.waitFor(() => expect(titled("Account")?.textContent).toContain("Signed out"));
     world.signedIn = true;
 
-    // spec/app/settings/index.md, "Each page links to what another area owns there": Agent activity offers the conversations as Alpha's earlier build did, New and History; New starts one, which the shell opens over the app.
+    // spec/app/settings/index.md, "Each page links to what another area owns there"
     await press("About");
     await tap("Agent activity");
     expect([Boolean(button("New conversation")), Boolean(button("Load conversations"))]).toEqual([true, true]);
@@ -1212,7 +1212,7 @@ describe("Settings", () => {
   });
 
   it("Choose how Alpha looks, at my size, and keep it (spec/app/settings/preferences.md, \"Story: Choose how Alpha looks\"; spec/app/settings/preferences.md, \"Story: Make the text larger or smaller\"; spec/app/settings/preferences.md, \"Story: Keep my preferences through a restart\")", async () => {
-    // spec/app/settings/preferences.md, "Alpha starts with the appearance and legible text it kept, or Light and ordinary text when nothing readable was kept, and the phone's look; it reads the text size and the device preferences again, and drops what was in flight": the previous Alpha's dark theme is kept.
+    // spec/app/settings/preferences.md, "Alpha starts with the appearance and legible text it kept, or Light and ordinary text when nothing readable was kept, and the phone's look; it reads the text size and the device preferences again, and drops what was in flight"
     localStorage.setItem("alpha.appearance.v1", "dark");
     const world = { ...scene(), phone: true };
     const first = await open(world);
@@ -1505,12 +1505,12 @@ describe("Settings", () => {
     await vi.waitFor(() => expect(world.settings.consents.at(-1)).toEqual(noGoogleChanges));
   });
 
-  it('A phone updated from the previous Alpha keeps its choices (spec/app/settings/preferences.md, "The device preferences are read when Alpha starts, when Settings opens, when Alpha comes back while Settings shows, after a change the phone did not answer in time and when that recovery ends, with ten seconds to answer, never while a change or a recovery is in flight")', async () => {
+  it('Imports stored device preferences once when none are written yet (spec/app/settings/preferences.md, "The device preferences are read when Alpha starts, when Settings opens, when Alpha comes back while Settings shows, after a change the phone did not answer in time and when that recovery ends, with ten seconds to answer, never while a change or a recovery is in flight")', async () => {
     localStorage.setItem("alpha.browser.device.v1", JSON.stringify({ askBeforeAgentActions: false, agentLocationEnabled: false, autoLoadMailImages: true }));
     const { alpha } = await open({ ...scene(), phone: true, signedIn: false });
     await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Loaded");
-    const adopted = await alpha.runtime.runPromise(Prefs.Machine.use((prefs) => prefs.get()));
-    expect([adopted.askFirst, adopted.images, adopted.shares]).toEqual([false, true, ["BrowserPage", "GmailChanges", "CalendarEdits", "DriveChanges", "TelegramContext", "SlackContext", "SignalContext"]]);
+    const imported = await alpha.runtime.runPromise(Prefs.Machine.use((prefs) => prefs.get()));
+    expect([imported.askFirst, imported.images, imported.shares]).toEqual([false, true, ["BrowserPage", "GmailChanges", "CalendarEdits", "DriveChanges", "TelegramContext", "SlackContext", "SignalContext"]]);
     expect(localStorage.getItem("alpha.preferences")).toBeNull();
   });
 

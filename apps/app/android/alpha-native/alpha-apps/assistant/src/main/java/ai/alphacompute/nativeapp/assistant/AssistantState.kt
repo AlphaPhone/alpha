@@ -284,7 +284,7 @@ object AssistantShareIntentParser {
         streamUris: List<String>,
         explicitPrompt: String? = null,
         sourcePackage: String? = null,
-        legacySourcePackage: String? = null,
+        alternateSourcePackage: String? = null,
     ): AssistantSharePayload? {
         val isScreenshotAction = action == AssistantScreenshotCodec.ACTION_ADD_SCREENSHOT_TO_CHAT
         val isSendAction = action == "android.intent.action.SEND" || action == "android.intent.action.SEND_MULTIPLE"
@@ -304,7 +304,7 @@ object AssistantShareIntentParser {
             }
         }
         if (AssistantScreenshotCodec.isSelfScreenshotSource(sourcePackage) ||
-            AssistantScreenshotCodec.isSelfScreenshotSource(legacySourcePackage)
+            AssistantScreenshotCodec.isSelfScreenshotSource(alternateSourcePackage)
         ) {
             return AssistantSharePayload(
                 draftText = "",

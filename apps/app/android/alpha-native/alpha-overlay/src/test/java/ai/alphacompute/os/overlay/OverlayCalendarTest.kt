@@ -94,7 +94,7 @@ class OverlayCalendarTest {
     }
 
     @Test
-    fun exactEarlierTurnSurvivesRedeliveryRestartAndAnUnrelatedActiveComposer() = runBlocking {
+    fun exactSubmittedTurnSurvivesRedeliveryRestartAndAnUnrelatedActiveComposer() = runBlocking {
         var shown = settle(settle(AssistSheetState())).copy(
             composerText = "Unsent", voicePhase = OverlayVoiceUiPhase.SPEAKING, readingAloudTurnId = 2,
             selectedActionMessageKey = "a:2", conversationVisit = 12L,

@@ -798,7 +798,7 @@ export function remindersAction(
       { name: "notes", description: "Notes.", required: false, schema: { type: "string" } },
       { name: "dueDate", description: "Due day, owner zone: YYYY-MM-DD, today, tomorrow, a weekday name (thursday), or month and day (december 10). Omit if no day was named so a dueTime uses the next occurrence.", required: false, schema: { type: "string" } },
       { name: "dueTime", description: "Owner's exact local clock time in 24-hour HH:MM (e.g. 17:00 for 5pm). Preferred over dueMinute. Without dueDate, uses the next occurrence.", required: false, schema: { type: "string" } },
-      { name: "dueMinute", description: "Legacy local clock time as minutes since midnight (0-1439); prefer dueTime (HH:MM).", required: false, schema: { type: "integer", minimum: 0, maximum: 1439 } },
+      { name: "dueMinute", description: "Local clock time as minutes since midnight (0-1439); prefer dueTime (HH:MM).", required: false, schema: { type: "integer", minimum: 0, maximum: 1439 } },
       { name: "alertMinutes", description: "Minutes before due to alert (0=at due, default 0 for dated; null=no alert).", required: false, schema: { anyOf: [{ type: "integer", minimum: 0, maximum: 1440 }, { type: "null" }] } },
       { name: "recurrence", description: "Repeat.", required: false, schema: { type: "string", enum: ["none", "daily", "weekdays", "weekends", "weekly", "biweekly", "monthly", "quarterly", "halfyearly", "yearly"] } },
       { name: "priority", description: "Priority.", required: false, schema: { type: "string", enum: ["none", "low", "medium", "high"] } },
@@ -911,9 +911,9 @@ function completeReminderRoute(store: AlphaAppsStore, runtime: AgentRuntimeLike 
       const version = store.getReminders().version;
       const followed = await followTask(store, runtime, before, result.item, timeZone);
       if (!followed.followed) return taskAnswer(store, followed);
-      const classic = expectedRevision === undefined;
-      const undoCompletion = (body.offerUndo === true || classic) && before !== undefined && followed.item !== undefined
-        ? store.offerCompletionUndo(before, result.item, followed.item, version, classic) : undefined;
+      const unversioned = expectedRevision === undefined;
+      const undoCompletion = (body.offerUndo === true || unversioned) && before !== undefined && followed.item !== undefined
+        ? store.offerCompletionUndo(before, result.item, followed.item, version, unversioned) : undefined;
       const offer = undoCompletion === undefined ? {} : { undoCompletion };
       return { status: 200, body: { item: followed.item, nextItem: result.nextItem === null ? null : followed.item, snapshot: store.getReminders(), ...offer } };
     },

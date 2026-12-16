@@ -57,7 +57,7 @@ type LauncherRoute = readonly [LauncherView, ...LauncherView[]];
 /** A cross-app story may be owned by one area but never show its view. Verify every shot against the declared journey. */
 export function verifiedLauncherRoute(route: LauncherRoute, steps: readonly { readonly controls: ControlAudit | null }[]): boolean {
   const surface = steps[0]?.controls?.surface;
-  if (surface !== "launcher" && surface !== "monolith") return false;
+  if (surface !== "launcher" && surface !== "integrated") return false;
   let at = -1;
   for (const { controls } of steps) {
     if (!controls || controls.surface !== surface || controls.status !== "ok" || !controls.view || controls.startupPrivacy) return false;

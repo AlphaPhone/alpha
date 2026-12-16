@@ -255,7 +255,7 @@ export function migratedStore(key: string, migrate: (raw: string | undefined) =>
 }
 
 /**
- * The store for a state kept in a shape an earlier build wrote: `filled` brings what is kept under `key` to today's
+ * The store for a state kept in a partial shape: `filled` brings what is kept under `key` to the current
  * shape, giving each field it lacks the value a fresh machine starts with and dropping each it no longer has, and
  * `parse` says whether that is a state. A state in today's shape, and what is still not a state after it is filled, are
  * read as they were, so that the one is never changed and the other is set aside.

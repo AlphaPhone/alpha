@@ -5,7 +5,7 @@ import { subscribePluginListener } from "./capacitor.ts"
 import { iosOnDeviceEngine, isIOS, registered } from "./device.vibe"
 import { notifyLocalSharedPreference } from "./sharedStore.vibe"
 
-/** Earlier shared preference key mirrored alongside `alpha.llmMode` for compatibility. */
+/** Shared preference key mirrored alongside `alpha.llmMode`. */
 export const AI_MODE_KEY = "alpha.aiMode"
 
 /** Shared preference key selecting the active LLM provider (`"local" | "cloud" | "own-key"`). */
@@ -429,10 +429,10 @@ export effect function writeStoredLlmMode(mode: AiMode): boolean!!KeyValueStore.
   } catch () => false
 }
 
-/** Compatibility alias reading the persisted LLM mode (`alpha.llmMode` with `alpha.aiMode` fallback). */
+/** Alias reading the persisted LLM mode (`alpha.llmMode` with `alpha.aiMode` fallback). */
 export const readStoredAiMode = readStoredLlmMode
 
-/** Compatibility alias persisting the LLM mode (`alpha.llmMode` + `alpha.aiMode`). */
+/** Alias persisting the LLM mode (`alpha.llmMode` + `alpha.aiMode`). */
 export const writeStoredAiMode = writeStoredLlmMode
 
 /** Reads the persisted independent Voice mode (`"local" | "cloud"`), falling back to `alpha.aiMode === "local"`. */
@@ -441,10 +441,10 @@ export effect function readStoredVoiceMode(): (VoiceMode | undefined)!!KeyValueS
   const rawVoice = store.get(VOICE_MODE_KEY) catch () => undefined
   const parsedVoice = parseVoiceMode(rawVoice)
   if (parsedVoice !== undefined) return parsedVoice
-  const rawEarlier = store.get(AI_MODE_KEY) catch () => undefined
-  const earlierMode = parseAiMode(rawEarlier)
-  if (earlierMode === "local") return "local"
-  if (earlierMode !== undefined) return "cloud"
+  const rawFallback = store.get(AI_MODE_KEY) catch () => undefined
+  const fallbackMode = parseAiMode(rawFallback)
+  if (fallbackMode === "local") return "local"
+  if (fallbackMode !== undefined) return "cloud"
   return undefined
 }
 

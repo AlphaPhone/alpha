@@ -39,7 +39,7 @@ import org.robolectric.annotation.LooperMode;
  * Facebook's hops through one Browser tab, as the Android WebView reports them to the tab's
  * callbacks (AlphaBrowserPlugin.tabClient): facebook.com redirected to m.facebook.com, the mobile
  * page's own address rewrite before first paint, and a tapped link through the l.facebook.com shim.
- * Each stays in the tab it started in. The v121 release fixed the rewrite, which had left the page
+ * Each stays in the tab it started in; the address rewrite must not leave the page
  * behind the loading notice until the 30-second timeout.
  *
  * <p>The engine is a WebView whose current address, progress and renderer the test sets, so the

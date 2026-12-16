@@ -37,7 +37,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 /**
- * Phone-verified Drive review bridge for monolithic WebView launcher chat ({@code AlphaAgentPlugin}).
+ * Phone-verified Drive review bridge for integrated WebView launcher chat ({@code AlphaAgentPlugin}).
  * Reuses {@link AlphaDriveReview} over {@link CallerKind#NATIVE} and presents an explicit native Android
  * {@link AlertDialog} so page scripts, metadata, and spoken text can never forge or approve a Drive card.
  */
@@ -146,7 +146,7 @@ public final class AlphaLauncherDriveReview {
         return true;
     }
 
-    /** Prepares a streaming monolithic chat turn with a phone-owned {@code driveReviewTurn} when eligible. */
+    /** Prepares a streaming integrated chat turn with a phone-owned {@code driveReviewTurn} when eligible. */
     public PreparedStreamTurn prepareStreamingTurn(
         Context context,
         Supplier<Activity> activitySupplier,
@@ -285,7 +285,7 @@ public final class AlphaLauncherDriveReview {
         }
     }
 
-    /** Phone-only native {@link AlertDialog} presenter for monolithic launcher Drive approval cards. */
+    /** Phone-only native {@link AlertDialog} presenter for integrated launcher Drive approval cards. */
     private static final class NativeDriveReviewPresenter implements AlphaHeadlessReviewCoordinator.ReviewPresenter {
         private final Context context;
         private final Supplier<Activity> activitySupplier;

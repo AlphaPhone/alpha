@@ -3,12 +3,12 @@ import { cn, focusRing } from "./cn.ts";
 /** Leave the last scrolling content clear of Ask Alpha and the bottom system inset. */
 export const dockClearance = "pb-[calc(--spacing(6)+max(var(--alpha-dock-overlap,5.75rem),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px))))] scroll-pb-[calc(--spacing(6)+max(var(--alpha-dock-overlap,5.75rem),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px))))]";
 
-/** The look of a field a person types or chooses in: filled, as develop's are; a single-line one is 48px, as tall as a `Button`. */
+/** The look of a field a person types or chooses in: filled, 48px single-line height matching a `Button`. */
 export const field = cn(
   "w-full rounded-lg border border-transparent bg-secondary px-3.5 text-md text-foreground placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive",
 );
 
-/** A field typed in: its caret marks focus, so it draws no ring, as develop's fields draw none. */
+/** A field typed in: its caret marks focus, so it draws no ring. */
 export const textField = cn(field, "outline-none");
 
 /** A field chosen from: it has no caret, so keyboard focus draws the ring. */
@@ -22,10 +22,10 @@ export const floatingRow = cn(
   "flex min-h-11 cursor-default items-center gap-3 rounded-md px-3.5 text-base outline-none select-none data-disabled:pointer-events-none data-disabled:opacity-50 data-highlighted:bg-accent",
 );
 
-/** The dimmed page behind a dialog or a sheet: it dims at once, without a fade, as v119's scrims do (phone.css:1165, automations.css:70, template.html:114). */
+/** The dimmed page behind a dialog or a sheet: it dims at once, without a fade. */
 export const overlay = cn("fixed inset-0 overflow-hidden overscroll-contain bg-foreground/18 in-data-[alpha-portal-root]:absolute dark:bg-background/55");
 
-/** The panel of a dialog: a card held over the foot of the dimmed page, clear of Ask Alpha, as develop's are. */
+/** The panel of a dialog: a card held over the foot of the dimmed page, clear of Ask Alpha. */
 export const dialogPanel = cn(
   "fixed inset-x-4 bottom-30 z-dialog mx-auto flex max-h-[min(75dvh,calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top,0px)_-_--spacing(34)))] max-w-sm flex-col gap-3 overflow-y-auto overscroll-contain scroll-pb-4 rounded-sheet border border-border/60 bg-popover px-5 pt-5.5 pb-6 text-popover-foreground shadow-md outline-none motion-safe:animate-rise dark:border-border",
   "in-data-[alpha-portal-root]:absolute",
@@ -39,7 +39,7 @@ export const dialogKeyboard = cn(
 
 /**
  * While Ask Alpha is drawn and no keyboard or full-screen panel covers it, a sheet and its dimming stop 108px above the
- * foot, as develop's do, so Ask Alpha shows below them: while the root holds both `data-alpha-assistant-shown`, which Ask
+ * foot, so Ask Alpha shows below them: while the root holds both `data-alpha-assistant-shown`, which Ask
  * Alpha's host marks while it is not hidden, and `data-alpha-detent-drawn`, which `AssistantConversation` marks while its
  * sheet is drawn, and none of `data-alpha-covered`, `data-alpha-native-keyboard=true`, `data-alpha-field-keyboard` or
  * `data-alpha-covers-assistant`.
@@ -71,7 +71,7 @@ export const sheetKeyboard = cn(
 /** The grab handle at the top of a sheet, drawn before its content so it adds nothing to the content's layout; decorative. */
 export const sheetHandle = cn("before:absolute before:top-3 before:left-1/2 before:h-1 before:w-10 before:-translate-x-1/2 before:rounded-full before:bg-muted-foreground/40");
 
-/** The heading of a floating surface, a dialog or a sheet: develop's serif display title. */
+/** The heading of a floating surface, a dialog or a sheet: serif display title. */
 export const surfaceTitle = cn("font-display text-surface font-light wrap-anywhere");
 
 /** What a floating surface asks or says, under its heading. */

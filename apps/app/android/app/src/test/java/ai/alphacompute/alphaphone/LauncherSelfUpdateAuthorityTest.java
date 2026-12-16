@@ -122,16 +122,16 @@ public final class LauncherSelfUpdateAuthorityTest {
   String signer = LauncherUpdateCoordinator.appSigner(app);
   var record = new RuntimeUpdatePause.Record("e115e240-34e4-4d3b-be7b-f634c9b80271", sessionId, 4,
    1, "1".repeat(64), 3, "3".repeat(64), signer, true);
-  String legacy = "alpha-update://" + app.getPackageName() + "/3/" + record.targetDigest + "/" + signer + "/4/intent";
+  String unsealed = "alpha-update://" + app.getPackageName() + "/3/" + record.targetDigest + "/" + signer + "/4/intent";
   ReflectionHelpers.setField(session, "installerPackageName", app.getPackageName());
-  ReflectionHelpers.setField(session, "referrerUri", Uri.parse(legacy));
+  ReflectionHelpers.setField(session, "referrerUri", Uri.parse(unsealed));
   assertTrue(LauncherUpdateCoordinator.UpdatePause.binds(record, session));
   packages.installPackage(variantPackage(app, LauncherApkVariant.CORE, 2));
   assertFalse(LauncherUpdateCoordinator.UpdatePause.binds(record, session));
-  ReflectionHelpers.setField(session, "referrerUri", Uri.parse(legacy + "/core/automatic"));
+  ReflectionHelpers.setField(session, "referrerUri", Uri.parse(unsealed + "/core/automatic"));
   assertTrue(LauncherUpdateCoordinator.UpdatePause.binds(record, session));
-  assertTrue(LauncherUpdatePolicy.UPDATE_BINDING.matcher(legacy + "/core/automatic").matches());
-  ReflectionHelpers.setField(session, "referrerUri", Uri.parse(legacy + "/automatic"));
+  assertTrue(LauncherUpdatePolicy.UPDATE_BINDING.matcher(unsealed + "/core/automatic").matches());
+  ReflectionHelpers.setField(session, "referrerUri", Uri.parse(unsealed + "/automatic"));
   assertFalse(LauncherUpdateCoordinator.UpdatePause.binds(record, session));
   ReflectionHelpers.setField(session, "sealed", true);
   LauncherUpdateCoordinator.UpdatePause.store().acquire(record);
@@ -140,7 +140,7 @@ public final class LauncherSelfUpdateAuthorityTest {
   assertEquals(record.id, LauncherUpdateCoordinator.UpdatePause.store().read().id);
  }
 
- @Test public void coreRemovesAnUnsealedLegacySessionThatNeverAcquiredRuntimeOwnership() throws Exception {
+ @Test public void coreRemovesAnUnsealedSessionThatNeverAcquiredRuntimeOwnership() throws Exception {
   Application app = RuntimeEnvironment.getApplication();
   LauncherUpdateCoordinator.configureOnBoot(app);
   shadowOf(app.getPackageManager()).installPackage(variantPackage(app, LauncherApkVariant.CORE, 2));

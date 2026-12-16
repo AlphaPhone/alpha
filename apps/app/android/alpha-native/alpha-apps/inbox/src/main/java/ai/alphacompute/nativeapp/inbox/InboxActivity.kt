@@ -630,10 +630,10 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         if (runCatching { startActivity(osSettingsIntent) }.isSuccess) return
-        val legacySettingsIntent = Intent(AlphaBinderContract.ACTION_SETTINGS).apply {
+        val fallbackSettingsIntent = Intent(AlphaBinderContract.ACTION_SETTINGS).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        if (runCatching { startActivity(legacySettingsIntent) }.isSuccess) return
+        if (runCatching { startActivity(fallbackSettingsIntent) }.isSuccess) return
         val systemSettingsIntent = Intent(android.provider.Settings.ACTION_SETTINGS).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }

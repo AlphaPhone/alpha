@@ -5,7 +5,7 @@ import { Building2, ExternalLink, FileUp, IdCard, Nfc, Pin, Plane, Plus, QrCode,
 import { useMemo, useState, useSyncExternalStore } from "react";
 import { Machine as PassesMachine, type Notice, type PassKind, type PassSummary } from "../../gen/app__wallet__passes.effect.vibe";
 import { walletPassDraftLayer, walletSections } from "../assistant/screen-dom.ts";
-import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
+import { suiteScreenDestination } from "../assistant/suite-web-screen.ts";
 import { AddPassSheet } from "./AddPassSheet.tsx";
 import { type Passing, reportWalletScreenPress } from "./machines.ts";
 import { PassDetailSheet } from "./PassDetailSheet.tsx";
@@ -150,11 +150,11 @@ export function Passes({ passing, runtime, publicPasses }: PassesProps) {
       || sections.querySelector('[data-alpha-wallet-tab="PassesTab"][aria-selected="true"]') === null) return undefined;
     return (anchor: Element) => walletSections(button.ownerDocument) === sections
       && sections.querySelector('[data-alpha-wallet-tab="PassesTab"][aria-selected="true"]') !== null
-      && anchor.matches(`[data-alpha-thin-layer="${walletPassDraftLayer}"][data-state="open"]`);
+      && anchor.matches(`[data-alpha-suite-layer="${walletPassDraftLayer}"][data-state="open"]`);
   };
   const bindManualAdd = (button: HTMLButtonElement | null) => {
     if (button === null) return;
-    return thinScreenDestination(button, () => manualAddArrival(button), walletSections(button.ownerDocument) ?? undefined);
+    return suiteScreenDestination(button, () => manualAddArrival(button), walletSections(button.ownerDocument) ?? undefined);
   };
   const openManual = (button: HTMLButtonElement) => {
     reportWalletScreenPress(button, offerAdd ? manualAddArrival(button) : undefined, launchAdd("manual"));
@@ -189,7 +189,7 @@ export function Passes({ passing, runtime, publicPasses }: PassesProps) {
           Import .pkpass
         </Button>
         <Button size="sm" variant="secondary" disabled={!can(openAdd)} ref={offerAdd ? bindManualAdd : undefined}
-          data-alpha-wallet-add-pass={offerAdd ? "" : undefined} data-alpha-thin-control={offerAdd ? walletPassDraftLayer : undefined}
+          data-alpha-wallet-add-pass={offerAdd ? "" : undefined} data-alpha-suite-control={offerAdd ? walletPassDraftLayer : undefined}
           data-screen-press-receipt={offerAdd ? "" : undefined} onClick={(event) => openManual(event.currentTarget)}>
           <Plus className="size-4" />
           Add pass

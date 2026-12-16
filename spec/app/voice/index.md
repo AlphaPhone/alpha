@@ -191,7 +191,7 @@ under the same authority, and a stopped or replaced owner gets no late
 transcript. The on-device speech route needs no network for capture. The transcript
 is sent to the agent as a text turn using its configured backend, or, in
 Local Voice + Cloud LLM mode when no resident-agent tool, review or screen
-context is needed, streamed directly through the unified Cloud LLM turn
+context is needed, streamed directly through the Cloud LLM voice turn
 endpoint (`tts: false`) and spoken by the phone's own speech output.
 
 The native overlay can also record one clip for recognition on this
@@ -374,7 +374,7 @@ pure def sometimesEngineHeldWhileListening(v: Voice): bool = v.phase == Listenin
 
 ### Talk started from the bar or the pill stays there with speech on the phone; with Cloud speech or while typing it brings up the sheet
 
-As in Alpha's Sunday demo build, the bar and the pill draw Talk's small
+The bar and the pill draw Talk's small
 controls while speech runs on the phone. An open sheet or full view stays
 as it is. A hold on a communications bar brings up the sheet before Talk
 starts.
@@ -433,9 +433,8 @@ pure def permissionChanged(v: Voice, grant: P::Grant): Voice = { ...v, permissio
 
 ### The prompt hiding Alpha does not end a start that waits on it
 
-Discovered in the existing app: the first grant of the microphone could
-fail, because the pause the prompt causes cancelled the start. Hiding
-Alpha otherwise ends the conversation.
+The first grant of the microphone must not fail when the permission prompt
+pauses the app. Hiding Alpha otherwise ends the conversation.
 
 ```quint
 pure def canPageHidden(v: Voice): bool = talking(v)
@@ -548,7 +547,7 @@ end-of-speech pause passes after the relay's final words with no new
 speech, or immediately when the owner presses Send. Speech that starts
 again before the pause ends continues the same turn: its words join the
 ones before, so a pause inside a sentence never sends half of it. Speech
-on the phone keeps its own timing. On the unified streaming route, a sent
+on the phone keeps its own timing. On the direct streaming route, a sent
 turn streams the LLM reply text first and TTS audio chunks immediately on
 the same connection.
 
@@ -558,8 +557,7 @@ words it holds, and speech after Unmute starts a new turn.
 A gap that ends while the microphone is still closing ends the turn as
 it closes, and one that ends while it is still opening ends the
 turn as soon as it is open. An unexpected relay capture end within the gap
-sends nothing, as the Sunday demo build's voice session dropped an
-utterance whose capture ended (voice-assistant-session.ts:786-797).
+sends nothing and drops the utterance.
 
 The turn's own capture has closed before it is sent on non-duplex and
 on-device routes; a microphone opened after the send is a new capture that
@@ -716,17 +714,12 @@ become one is not said past it until the next words decide.
 Where the microphone's capture cancels Alpha's own voice, the microphone
 opens again once the turn is sent, or at the latest with the first
 sentence, while Talk continues with its microphone unmuted. The owner
-speaking over Alpha then
-interrupts it, as the Sunday demo build kept the phone's microphone open
-through the reply (v119 apps/app/src/prototype/voice-adapter.ts:885-889).
+speaking over Alpha then interrupts it.
 This holds on the phone's own recognizer and on the Cloud speech relay
 alike: the relay hears the owner while it plays the reply, and says when
-speech starts. Discovered on the owner's Pixel: the relay's microphone was
-held closed through every reply, so speaking over Alpha never stopped it.
-Where the capture does not cancel Alpha's voice, the microphone stays
-closed until the whole reply has been heard, as v119 held its Cloud
-streaming input closed through the reply (voice-adapter.ts:889 and
-984-986), so Alpha's own voice never reaches it. On the unified streaming
+speech starts. Where the capture does not cancel Alpha's voice, the microphone stays
+closed until the whole reply has been heard, so Alpha's own voice never
+reaches it. On the direct streaming
 route, continuous TTS audio for a turn is tracked as a single playback unit
 (`queued == 1`) from its first audio chunk until audio drain completes or
 `Hush` silences it; `Hush` cuts local playback immediately and cancels both
@@ -832,8 +825,8 @@ listens, its notice follows any matching pending review still shown, including
 while the decision is being confirmed. When that review settles or leaves this
 chat, the notice clears without stopping Talk. A turn that asked Files
 directly and ran its Files step says that step's result even beside the
-page's card it shows ([Files](../files/index.md)), as v119 never hushed a
-direct turn. The result is said in full. Talk then listens and the notice
+page's card it shows ([Files](../files/index.md)); a direct turn is never hushed.
+The result is said in full. Talk then listens and the notice
 still follows that card.
 
 The owner's words are never matched against a phrase regex to approve or
@@ -855,7 +848,7 @@ nothing in the owner's words to route a turn, and a text review works from
 any non-sensitive screen (using Messages' chosen SIM on Messages or the
 phone's default texting SIM away from Messages) and names the recipient the
 agent proposed, for the owner to check before Send: by the contact's name
-with its number where Messages names that number, as v119's review did, and
+with its number where Messages names that number, and
 by its number otherwise. A spoken
 turn from another screen such as Messages keeps the session's capabilities
 and non-Files review cards even when direct Files actions are allowed, and
@@ -996,9 +989,9 @@ while the editor is empty and no other send is in hand. An unsent draft
 keeps its own slot. Typed and spoken turns take the same exclusive posting
 place while either may still reach the agent. The recorded user and reply
 rows appear under the identities the agent confirms, on the latest page
-of that conversation; conversational turns answered on the unified
+of that conversation; conversational turns answered on the direct
 streaming fast path record client-local rows on that latest page
-(`settleUnified`) and carry unsynced recent voice turns (`recentVoiceTurns`)
+(`settleVoice`) and carry unsynced recent voice turns (`recentVoiceTurns`)
 to the resident agent on subsequent agent-handled turns so follow-ups keep
 full context. Opening older history keeps its place. An explicit
 voice mode command uses that same posting place and the active
@@ -1103,15 +1096,11 @@ The microphone control acts while Alpha listens, and whenever the
 microphone is open while Alpha answers. While Talk connects it waits,
 dimmed and unconfirmed. While Alpha answers a turn (transcribing, thinking
 or speaking) with the microphone really closed, it waits, dimmed, and shows
-the microphone paused, as the Sunday demo build held it ("Microphone paused
-while Alpha responds" only while its input was held closed, v119
-apps/app/src/prototype/voice-adapter.ts:1116-1118 and 1631-1633,
-phone.css:920; demo frames v89-064, v89-072, v89-076). Where the
+the microphone paused ("Microphone paused while Alpha responds" only while
+its input is held closed). Where the
 microphone's capture does not cancel Alpha's voice that is the whole reply.
 Where the microphone opens again while Alpha thinks or speaks, so that speaking over
-Alpha interrupts it, the control shows it open and mutes it, as v119 kept the phone's
-microphone open through the reply and offered Mute there
-(voice-adapter.ts:885-889, 1117 and 1631). The control never shows the
+Alpha interrupts it, the control shows it open and offers Mute. The control never shows the
 microphone paused or off while it is open. Stop and the speaker stay
 available. Mute while Alpha listens discards what the owner said that
 has not been sent.
@@ -1150,9 +1139,7 @@ pure def alwaysAMicrophoneThatHearsAlphaIsClosedWhileItSpeaks(v: Voice): bool =
 The owner can silence Alpha without changing the microphone or interrupting
 the answer. The button waits for a receipt owned by the current session and
 request. While Talk connects and while that first receipt is awaited, the
-speaker control stands in its place, dimmed, as the Sunday demo build drew it
-(v119 apps/app/src/prototype/voice-adapter.ts:1121, the control disabled
-while starting or pending). The receipt says which gain the bridge confirmed. The phone retires
+speaker control stands in its place, dimmed and disabled. The receipt says which gain the bridge confirmed. The phone retires
 its Talk gain before another conversation or reading can use local playback.
 
 ```quint
@@ -1184,8 +1171,8 @@ pure def stepChangingOutputKeepsTheMicrophone(before: Voice, via: str, after: Vo
 Recognized words admitted by the current capture hush playback or give
 up the reply Alpha is thinking about. Those words start the next turn.
 Alpha's recent spoken words, including streamed sentences, are the
-reference for detecting echo. Discovered in the existing app: during streamed
-playback that reference was empty, so Alpha's own reply could interrupt it.
+reference for detecting echo so Alpha's own reply cannot interrupt it
+during streamed playback.
 A hush silences the whole reply, the sentences still waiting to be spoken
 included. Discovered on the owner's Pixel: a hush asked the phone to stop
 only the newest sentence, which was still waiting behind the one being
@@ -1215,7 +1202,7 @@ only at the final, 1.4 seconds after the owner spoke. When they began is when
 the speech started, not when the recognizer's final arrived after its
 end-of-speech silence. A capture that cannot cancel Alpha's voice keeps the
 microphone closed while Alpha speaks. On a full-duplex echo-cancelled capture
-(on-device recognizer or Cloud/unified speech), sustained user voice
+(on-device recognizer or Cloud speech), sustained user voice
 onset (`VoiceDetected` — echo-cancelled and filtered speech activity,
 distinct from brief clicks, ambient noise without voice, or identified echo)
 interrupts Alpha immediately while it is Speaking or Thinking, hushing
@@ -1534,7 +1521,7 @@ pure def sometimesStopUnconfirmed(v: Voice): bool = v.latched
 
 ### A failed conversation ends quietly: why it failed is kept only until voice returns to idle, and nothing is shown
 
-As in the existing app, a conversation that could not start or went on
+A conversation that could not start or went on
 failing shows no words: voice returns to idle at once, and Talk is offered
 again. Talk asked for during a call or while speech is unavailable, from
 Ask Alpha or the communications bar, does nothing and shows no words, and
@@ -1875,7 +1862,7 @@ pure val eval_witness_sometimesFollowedAgentNavigationWhileListening = (
 
 An account or provider key is told with its key, and signing out with none.
 Signing in to Alpha Cloud is the owner's agreement to have speech processed
-there, as it was in the existing app: Talk asks nothing more.
+there: Talk asks nothing more.
 If a provider key is selected when the phone changes accounts, Alpha
 ends the old conversation and retires its permission to use that key.
 The provider choice remains separate from Cloud. Reading the same owner
@@ -2029,10 +2016,9 @@ pure def lawPageNeverSplitsSpeech(trackLive: bool, interrupted: bool, speechSent
 ### After a restart only the account and the owner's answer to the disclosure remain
 
 The account keeps its key and disclosure answer. A restart clears Cloud's last reported limit, the hold after a network failure, any unconfirmed stop and anything in flight. Android retains the microphone permission.
-Earlier versions could keep a conversation marked as using the network
-under an account without a Cloud relay grant. A restart ends that
-conversation. It keeps the owner's route, answer and permission without
-starting the microphone or sending audio.
+A persisted conversation marked as using the network under an account without
+a Cloud relay grant is ended on restart. A restart keeps the owner's route,
+answer and permission without starting the microphone or sending audio.
 
 ```quint
 pure def restart(v: Voice): Voice = { ...initial, permission: v.permission, route: R::limit(R::clearHold(v.route), false) }
@@ -2174,8 +2160,8 @@ pure def typeTranscript(v: Voice, ticket: int): Voice = { ...v, recorder: D::typ
 A messaging bar's dictation fills that bar, never Ask Alpha. The fill names
 its own number, so a late delivery cannot fill the field of a newer recording.
 Dictation asked for on a phone without speech does not start, and shows
-no words. A transcript goes into the field whole, as Sunday's v119 put it
-there, even past the longest text the phone sends: the owner shortens the
+no words. A transcript goes into the field whole,
+even past the longest text the phone sends: the owner shortens the
 text before it can be sent, and nothing dictated is lost. A call state the phone has not told does not keep dictation from
 starting. A messaging bar's recorder shows no words: its stage, a failed
 transcription included, is said only to a screen reader, and its retry,

@@ -73,7 +73,7 @@ export interface InboxScene {
   rejectDraftReply?: boolean;
   /** Google's answer about the owner's access never comes, as on a network that hangs. */
   stalled?: boolean;
-  /** How Gmail stands on a request the earlier Alpha sent, by its request id; one not here is unknown to the cloud. */
+  /** How Gmail stands on an imported pending request, by its request id; one not here is unknown to the cloud. */
   readonly receipts: Map<string, MailOperation["receipt"]["state"]>;
   /** Receipts belong to Gmail and survive a restart of the phone. */
   readonly completedOperations: Map<string, MailOperation>;
@@ -156,7 +156,7 @@ export function letter(id: number, subject: string, labels: string[], body = `Ab
   };
 }
 
-/** `hour`:`minute` on the day the scene is made, or `days` before it, on the phone's clock: develop's fixture mail arrived today. */
+/** `hour`:`minute` on the day the scene is made, or `days` before it, on the phone's clock: fixture mail arrived today. */
 function today(hour: number, minute: number, days = 0): number {
   const at = new Date();
   at.setDate(at.getDate() - days);
@@ -168,7 +168,7 @@ function today(hour: number, minute: number, days = 0): number {
 const file = (partId: string, name: string, size: number): Stored["files"][number] => ({ partId, name, mimeType: "application/pdf", size, supported: true });
 const withFiles = (message: Stored, files: Stored["files"]): Stored => ({ ...message, card: { ...message.card, hasAttachments: true }, files });
 
-/** Develop's fixture mailbox: seven messages in Inbox, newest unread first, one in Spam and one sent. */
+/** Fixture mailbox: seven messages in Inbox, newest unread first, one in Spam and one sent. */
 export function inboxScene(): InboxScene {
   return {
     google: { email: "you@gmail.example", connection: "grant-1", capabilities: everything },

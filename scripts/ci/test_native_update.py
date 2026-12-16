@@ -72,7 +72,7 @@ class NativeUpdate(unittest.TestCase):
         with TemporaryDirectory() as tmp, patch.dict(os.environ, GITHUB_RUN_ID="111", GITHUB_RUN_ATTEMPT="2", ANDROID_HOME=tmp):
             path = Path(tmp)
             receipt = dict(sourceSha=sha, runId="111", runAttempt="2", requestedVersionCode="43", resolvedVersion="43",
-                           includeHeadlessCore=True, includeThinSuite=False, headlessCoreApk=native.APK, apkCount=22)
+                           includeHeadlessCore=True, includeCapacitorSuite=False, headlessCoreApk=native.APK, apkCount=22)
             core = path / native.APK
             core.write_bytes(b"core-package")
             for n in range(21):
@@ -86,7 +86,7 @@ class NativeUpdate(unittest.TestCase):
                 with patch.object(native.subprocess, "check_output", side_effect=[badge, xml]):
                     return native.offer(path, sha, "43", "a" * 64)
             self.assertEqual(manifest(), {**row(43), "sizeBytes": core.stat().st_size, "sha256": hashlib.sha256(core.read_bytes()).hexdigest()})
-            for key, value in [("runAttempt", "1"), ("sourceSha", "0"*40), ("includeThinSuite", True),
+            for key, value in [("runAttempt", "1"), ("sourceSha", "0"*40), ("includeCapacitorSuite", True),
                                ("resolvedVersion", "42"), ("includeHeadlessCore", False), ("runId", "112")]:
                 with self.assertRaises(ValueError):
                     manifest({key: value})
@@ -154,7 +154,7 @@ class NativeUpdate(unittest.TestCase):
             native.queue("70")
             self.assertEqual(json.loads(dispatch.call_args.kwargs["input"]),
                              {"ref": "main", "inputs": {"version_code": "1632", "include_headless_core": True,
-                              "include_thin_suite": False, "publish_release": True, "launcher_publication": "70.2"}})
+                              "include_capacitor_suite": False, "publish_release": True, "launcher_publication": "70.2"}})
             self.assertEqual(Path(os.environ["GITHUB_OUTPUT"]).read_text(), "suite_run=87\nsuite_attempt=1\n")
             for problem in [dict(head_sha="d"*40), dict(display_title="another suite"), dict(conclusion="failure"),
                             dict(path=".github/workflows/other.yml"), dict(repository=dict(id=1))]:

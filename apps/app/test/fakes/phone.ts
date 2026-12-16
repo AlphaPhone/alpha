@@ -305,7 +305,7 @@ export function elizaSecureStore(secrets: Map<string, string>, permits: (key: st
 
 type NativeMethods = Record<string, (options: unknown) => unknown>;
 
-function legacySmsSlot(input: unknown, fields: number): string {
+function importedSmsSlot(input: unknown, fields: number): string {
   if (typeof input === "object" && input !== null && Object.keys(input).length === fields && "threadId" in input) {
     const { threadId } = input;
     if (threadId === null) return "sms-draft:v1:new";
@@ -332,7 +332,7 @@ export function injectedPort(receive: (data: string) => void) {
   return { port, answer };
 }
 
-function legacySmsDrafts(earlier: NativeMethods | undefined) {
+function importedSmsDrafts(stored: NativeMethods | undefined) {
   const { port, answer: reply } = injectedPort((data) => { void receive(data); });
   async function receive(data: string) {
     let message: unknown;
@@ -342,17 +342,17 @@ function legacySmsDrafts(earlier: NativeMethods | undefined) {
     const { kind, ...fields } = input;
     try {
       if (kind === "read") {
-        const slot = legacySmsSlot(fields, 1);
-        const result = await Promise.resolve(earlier?.secureRead?.({ slot }) ?? { value: null });
+        const slot = importedSmsSlot(fields, 1);
+        const result = await Promise.resolve(stored?.secureRead?.({ slot }) ?? { value: null });
         reply({ requestId, result });
         return;
       }
-      const slot = legacySmsSlot(fields, 2);
+      const slot = importedSmsSlot(fields, 2);
       const expected = fields.expected;
       if (kind !== "retire" || typeof expected !== "string" || expected.length === 0 || expected.length > 8 * 1024 * 1024) {
         throw rejection("Invalid saved Messages draft", "invalid");
       }
-      const retired = await earlier?.secureCompareExchange?.({ slot, expectedValue: expected, value: null });
+      const retired = await stored?.secureCompareExchange?.({ slot, expectedValue: expected, value: null });
       const status = typeof retired === "object" && retired !== null && "status" in retired && retired.status === "saved" ? "removed" : "conflict";
       reply({ requestId, result: { status } });
     } catch (reason) {
@@ -427,10 +427,10 @@ export function plugIn(plugins: Readonly<Record<string, Faked>>, unavailable?: U
       (cleanup) => { cleanups.push(cleanup); },
     ) as NativeMethods,
   ]));
-  const web = typeof window === "undefined" ? undefined : window as Window & { alphaLegacySmsDrafts?: ReturnType<typeof legacySmsDrafts> };
-  const legacy = made.ElizaTelephony === undefined || made.AlphaLegacyMessagesDraft !== undefined
-    ? undefined : legacySmsDrafts(made.AlphaConnection);
-  if (web && legacy) web.alphaLegacySmsDrafts = legacy;
+  const web = typeof window === "undefined" ? undefined : window as Window & { alphaImportedSmsDrafts?: ReturnType<typeof importedSmsDrafts> };
+  const imported = made.ElizaTelephony === undefined || made.AlphaImportedMessagesDraft !== undefined
+    ? undefined : importedSmsDrafts(made.AlphaConnection);
+  if (web && imported) web.alphaImportedSmsDrafts = imported;
   page.androidBridge = {};
   const releaseHeaders = holdHeaders(capacitor, made);
   capacitor.nativePromise = (name, method, options) => Promise.resolve().then(() => {
@@ -453,7 +453,7 @@ export function plugIn(plugins: Readonly<Record<string, Faked>>, unavailable?: U
     for (const cleanup of cleanups.splice(0)) cleanup();
     hearing.clear();
     currentHearing = previousHearing;
-    if (web && web.alphaLegacySmsDrafts === legacy) delete web.alphaLegacySmsDrafts;
+    if (web && web.alphaImportedSmsDrafts === imported) delete web.alphaImportedSmsDrafts;
     if (previousBridge === undefined) delete page.androidBridge;
     else page.androidBridge = previousBridge;
     releaseHeaders();

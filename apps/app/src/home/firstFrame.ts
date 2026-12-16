@@ -7,8 +7,8 @@ let fetching: ((place?: Place) => void) | undefined;
 
 /**
  * Home's first complete frame: its tiles read and its day cards' first answer in, so nothing pushes the tiles after
- * it shows. Home tells it once; whatever waits for a finished Home reads it as an external store (the startup cover,
- * as v119 kept Home under its cover until it was whole, 45f6bed30 apps/app/src/main.tsx:357), and boot fetches the
+ * it shows. Home tells it once; whatever waits for a finished Home reads it as an external store (the startup cover
+ * holds Home until it is whole), and boot fetches the
  * screens' chunks once it is drawn, so an app's first open shows the app rather than an empty frame.
  */
 export const homeFrame = {

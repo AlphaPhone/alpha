@@ -15,7 +15,7 @@ import { type Shell, enabled } from "../../gen/app__shell.ts";
 import { type Alpha, shallow, useStore, useTyped } from "../runtime/ui.tsx";
 import { useFirstPageBack } from "../shell/ui.tsx";
 import { StandaloneView } from "../surface.ts";
-import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
+import { suiteScreenDestination } from "../assistant/suite-web-screen.ts";
 import { screenFullyVisible } from "../assistant/screen-dom.ts";
 import { Time } from "../runtime/index.vibe";
 import { Dialer, type Dialing, keypadDigits } from "./phone.vibe";
@@ -49,7 +49,7 @@ function voicemailTab(runtime: PhoneProps["runtime"], phone: PhoneState, voice: 
   const visit = JSON.stringify([phone.tab, phone.lookup.ticket, phone.recents.ticket, phone.dial.ticket, voice.list.ticket, voice.audio.ticket]);
   return (button: HTMLButtonElement | null) => {
     if (!button) return;
-    return thinScreenDestination(button, () => {
+    return suiteScreenDestination(button, () => {
       const root = button.closest("[data-alpha-phone]");
       const readPhone = () => runtime.runSync(Effect.flatMap(PhoneMachine, (machine) => machine.get()));
       const readVoice = () => runtime.runSync(Effect.flatMap(VoicemailMachine, (machine) => machine.get()));
@@ -138,7 +138,7 @@ export function Phone({ runtime, alpha }: PhoneProps) {
   };
   const thinKeypad = standalone && preCallKeypad(state) && typedDigits === dialer.digits && state.digits === typedDigits.length;
   const keyReadiness = thinKeypad ? String(state.lookup.ticket + 1) : undefined;
-  const confirmDigit = (element: HTMLButtonElement, key?: string) => thinScreenDestination(element, () => {
+  const confirmDigit = (element: HTMLButtonElement, key?: string) => suiteScreenDestination(element, () => {
     const anchor = element.closest("[data-alpha-phone]");
     const number = anchor?.querySelector<HTMLInputElement>("[data-alpha-phone-number]");
     const current = enteredDigits();
@@ -171,8 +171,8 @@ export function Phone({ runtime, alpha }: PhoneProps) {
   const rows = state.rows > 0 ? dialer.rows : [];
   const voicemailPlayback = standalone && voicemail !== undefined && voicemailPlaybackReady(state, voicemail);
   return (
-    <section aria-label="Phone" data-alpha-phone="" data-alpha-thin-layer={state.front && !voicemailPlayback ? thinKeypad ? "phone-keypad" : "phone-tabs" : undefined}
-      data-alpha-thin-ready={thinKeypad ? String(state.lookup.ticket) : undefined} className="flex min-h-0 flex-1 flex-col">
+    <section aria-label="Phone" data-alpha-phone="" data-alpha-suite-layer={state.front && !voicemailPlayback ? thinKeypad ? "phone-keypad" : "phone-tabs" : undefined}
+      data-alpha-suite-ready={thinKeypad ? String(state.lookup.ticket) : undefined} className="flex min-h-0 flex-1 flex-col">
       <Tabs value={state.tab} onValueChange={select} className="min-h-0 flex-1 gap-0">
         <PhoneTabs title={state.tab} contacts={shell.state?.contacts ?? false} voicemail={state.voicemail} unheard={(voicemail?.unheard ?? 0) > 0} thinNavigation={state.front}
           thinVoicemail={standalone && voicemail && typedDigits === dialer.digits ? voicemailTab(runtime, state, voicemail, typedDigits) : undefined}
@@ -226,7 +226,7 @@ export function Phone({ runtime, alpha }: PhoneProps) {
                   const readiness = symbol ? undefined : keyReadiness;
                   return (
                     <Button key={key} variant="secondary" size="icon" aria-label={key} data-screen-withheld={symbol ? "" : undefined}
-                      data-alpha-thin-control={readiness === undefined ? undefined : "phone-keypad"} data-alpha-thin-ready={readiness}
+                      data-alpha-suite-control={readiness === undefined ? undefined : "phone-keypad"} data-alpha-suite-ready={readiness}
                       ref={readiness === undefined ? undefined : (element) => element ? confirmDigit(element, key) : undefined}
                       className="size-(--dial-key) flex-col gap-px" disabled={waiting || !can({ type: "press", typed: judge(dialer.digits + key) })}
                       onPointerDown={key === "0" ? (event) => {
@@ -266,7 +266,7 @@ export function Phone({ runtime, alpha }: PhoneProps) {
                   size="icon" data-alpha-phone-call="" data-screen-withheld="" aria-label="Call" disabled={!can({ type: "dialTyped" }) || !dialable(state)}
                   onClick={() => void send({ type: "dialTyped" })}><Handset className="size-7.5" /></Button>
                 {dialer.digits !== "" && <Button variant="ghost" size="icon" aria-label="Delete digit" className="col-start-3 size-14 rounded-none"
-                  data-alpha-thin-control={keyReadiness === undefined ? undefined : "phone-keypad"} data-alpha-thin-ready={keyReadiness}
+                  data-alpha-suite-control={keyReadiness === undefined ? undefined : "phone-keypad"} data-alpha-suite-ready={keyReadiness}
                   data-consequence={keyReadiness === undefined ? undefined : "none"}
                   ref={keyReadiness === undefined ? undefined : (element) => element ? confirmDigit(element) : undefined}
                   disabled={waiting || !can({ type: "takeBack", typed: judge(dialer.digits.slice(0, -1)) })} onClick={() => changeDigit()}><EraseDigit className="size-6.5" /></Button>}

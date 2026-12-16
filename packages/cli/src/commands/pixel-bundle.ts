@@ -685,9 +685,9 @@ async function channelPointer(root: string, tag = stableTag) {
 export async function openStable(root: string, source: string) {
   const released = rows("releases?per_page=100", '.[] | select(.draft == false and (.tag_name | test("^alpha-(v[0-9]+$|os-alpha[.])"))) | {id,tag_name}');
   if (released.length) throw new Error("A versioned Pixel release already exists. Reconcile its signed record before stable bootstrap");
-  const legacy = await channelPointer(root, "os-pilot");
-  const fingerprint = legacy?.manifest.buildFingerprint;
-  if (legacy && (typeof fingerprint !== "string" || legacy.manifest.product !== "alpha_stallion_phone" || legacy.manifest.device !== "stallion" ||
+  const pilot = await channelPointer(root, "os-pilot");
+  const fingerprint = pilot?.manifest.buildFingerprint;
+  if (pilot && (typeof fingerprint !== "string" || pilot.manifest.product !== "alpha_stallion_phone" || pilot.manifest.device !== "stallion" ||
     !/^Alpha\/alpha_stallion_phone\/stallion:[^/\s:]+\/[^/\s:]+\/[^/\s:]+:userdebug\/test-keys$/.test(fingerprint))) {
     throw new Error("The previous public OS manifest does not identify the test-key pilot. Reconcile its signed record before stable bootstrap");
   }
@@ -747,9 +747,9 @@ export async function stableRollout(
   const prepare = otaAssetName === undefined ? undefined : async (candidate: PixelPublication, prior?: PixelPublication) => {
     const work = await mkdtemp(path.join(dir, "manifest-"));
     try {
-      const legacyUrl = downloadPrefix + stableTag + "/" + otaAssetName;
+      const stableUrl = downloadPrefix + stableTag + "/" + otaAssetName;
       const incomingSha = string(candidate.manifest.sha256, sha, "OTA digest");
-      if (prior && prior.manifest.sha256 === incomingSha && prior.manifest.url === legacyUrl) {
+      if (prior && prior.manifest.sha256 === incomingSha && prior.manifest.url === stableUrl) {
         resolvedIncoming = { ...candidate, manifest: prior.manifest };
         return resolvedIncoming;
       }

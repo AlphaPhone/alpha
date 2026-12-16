@@ -18,8 +18,8 @@ import org.json.JSONObject;
 
 /**
  * Core-proxied {@code ElizaCloudSpeech} Capacitor plugin delegating cloud speech and
- * unified voice streaming to AlphaCore and relaying {@code unifiedVoiceEvent} and
- * {@code cloudSpeechEvent} callbacks back to the thin app WebView.
+ * voice streaming to AlphaCore and relaying {@code voiceEvent} and
+ * {@code cloudSpeechEvent} callbacks back to the suite app WebView.
  */
 @CapacitorPlugin(name = "ElizaCloudSpeech")
 public final class RemoteCloudSpeechPlugin extends CorePluginProxy {
@@ -76,15 +76,15 @@ public final class RemoteCloudSpeechPlugin extends CorePluginProxy {
     @PluginMethod public void speakCloudSpeech(PluginCall call) { forwardCloudSpeech(call, "speakCloudSpeech"); }
     @PluginMethod public void setCloudSpeechMuted(PluginCall call) { forwardCloudSpeech(call, "setCloudSpeechMuted"); }
     @PluginMethod public void setCloudSpeechOutputMuted(PluginCall call) { forwardCloudSpeech(call, "setCloudSpeechOutputMuted"); }
-    @PluginMethod public void startUnifiedVoice(PluginCall call) { forwardCloudSpeech(call, "startUnifiedVoice"); }
-    @PluginMethod public void updateUnifiedContext(PluginCall call) { forwardCloudSpeech(call, "updateUnifiedContext"); }
-    @PluginMethod public void commitUnifiedVoice(PluginCall call) { forwardCloudSpeech(call, "commitUnifiedVoice"); }
-    @PluginMethod public void cancelUnifiedVoice(PluginCall call) { forwardCloudSpeech(call, "cancelUnifiedVoice"); }
-    @PluginMethod public void stopUnifiedVoice(PluginCall call) { forwardCloudSpeech(call, "stopUnifiedVoice"); }
-    @PluginMethod public void setUnifiedVoiceMuted(PluginCall call) { forwardCloudSpeech(call, "setUnifiedVoiceMuted"); }
-    @PluginMethod public void setUnifiedVoiceOutputMuted(PluginCall call) { forwardCloudSpeech(call, "setUnifiedVoiceOutputMuted"); }
-    @PluginMethod public void streamUnifiedTextTurn(PluginCall call) { forwardCloudSpeech(call, "streamUnifiedTextTurn"); }
-    @PluginMethod public void cancelUnifiedTextTurn(PluginCall call) { forwardCloudSpeech(call, "cancelUnifiedTextTurn"); }
+    @PluginMethod public void startVoice(PluginCall call) { forwardCloudSpeech(call, "startVoice"); }
+    @PluginMethod public void updateVoiceContext(PluginCall call) { forwardCloudSpeech(call, "updateVoiceContext"); }
+    @PluginMethod public void commitVoice(PluginCall call) { forwardCloudSpeech(call, "commitVoice"); }
+    @PluginMethod public void cancelVoice(PluginCall call) { forwardCloudSpeech(call, "cancelVoice"); }
+    @PluginMethod public void stopVoice(PluginCall call) { forwardCloudSpeech(call, "stopVoice"); }
+    @PluginMethod public void setVoiceMuted(PluginCall call) { forwardCloudSpeech(call, "setVoiceMuted"); }
+    @PluginMethod public void setVoiceOutputMuted(PluginCall call) { forwardCloudSpeech(call, "setVoiceOutputMuted"); }
+    @PluginMethod public void streamTextTurn(PluginCall call) { forwardCloudSpeech(call, "streamTextTurn"); }
+    @PluginMethod public void cancelTextTurn(PluginCall call) { forwardCloudSpeech(call, "cancelTextTurn"); }
     @Override @PluginMethod public void requestPermissions(PluginCall call) { forwardCloudSpeech(call, "requestPermissions"); }
 
     private void registerObserverAsync() {

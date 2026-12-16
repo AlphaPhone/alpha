@@ -337,8 +337,7 @@ function crossAreaLayers(getAlpha: () => Alpha) {
  * Alpha over `platform`: one root runtime of the resident machines, and each screen of `mounts` at its place, opened
  * when it is first drawn, and contained: one that throws or cannot be loaded stops alone. Each screen's code is a chunk
  * of its own; once Home's first frame is drawn the chunks are fetched one per idle moment (and a tile's on a press), so
- * an app's first open waits only for its machines to start, not for its code, closer to v119, whose one bundle held
- * every view (45f6bed30 apps/app/src/main.tsx). A heavy chunk is left to the press on its tile or its first draw, so
+ * an app's first open waits only for its machines to start, not for its code. A heavy chunk is left to the press on its tile or its first draw, so
  * reading it never stalls what the owner is doing. An area that asks to be warmed has its machines started as soon as
  * the idle sweep has read its chunk, so its first opening finds what they read ahead. `previous` is the Alpha this one
  * replaces in a hot update: the screens it opened are opened again, and Home, drawn already, is not waited for again.
@@ -371,7 +370,7 @@ export function boot(platform: Layer.Layer<Platform>, mounts: readonly Mount[] =
   const signIn = Layer.tap(startupSignIn(requireNativeSignIn), (context) => Effect.sync(() => { builtSignIn = Context.get(context, StartupSignIn); }));
   const accountSheet = usesSheetCommerce((place) => mounts.some((mount) => mount.at === place));
   // spec/app/startup/access.md, "Story: Walk through each access in order"; spec/app/shell/index.md, "Back closes one layer: Ask Alpha by a step, then the app on top"
-  const showsStartup = requireNativeSignIn && (surface.mode === "launcher" || surface.mode === "monolith");
+  const showsStartup = requireNativeSignIn && (surface.mode === "launcher" || surface.mode === "integrated");
   const startup = Layer.provideMerge(startupAccessLifecycle(showsStartup), Layer.provideMerge(signIn, Layer.provideMerge(resident(accountSheet), lateSignIn)));
   const root = rooted(Layer.provideMerge(startup, Layer.merge(platform, crossAreaLayers(() => alpha))));
   const placed = new Map<Place, ReactElement[]>();

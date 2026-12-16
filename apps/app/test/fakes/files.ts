@@ -135,10 +135,10 @@ export function elizaFiles(scene: FilesScene): Faked {
     onUnplug?.(() => { bursts += 1; });
     const children = (volume: string, folder: string) => scene.stored.filter((one) => one.volume === volume && parent(one.path) === folder);
     const denied = () => scene.access !== "granted";
-    /** `FilesPlugin.access()` (FilesPlugin.java:204-209, eliza ec5458230278): always `ready`, with Android's grant beside it, whatever the grant is. */
-    const access = () => ({ status: "ready" as const, access: scene.access, legacy: false });
+    /** `FilesPlugin.access()` (FilesPlugin.java:204-209): always `ready`, with Android's grant beside it, whatever the grant is. */
+    const access = () => ({ status: "ready" as const, access: scene.access, externalStoragePermissions: false });
     /** `FilesPlugin.denied()` (FilesPlugin.java:77-82), which `admitted()` answers for every read and change while the grant is not `granted` (:162). */
-    const refused = () => ({ status: "denied" as const, message: "Allow all-files access to browse storage.", access: scene.access, legacy: false });
+    const refused = () => ({ status: "denied" as const, message: "Allow all-files access to browse storage.", access: scene.access, externalStoragePermissions: false });
     const on = (volume: string | undefined) => volume ?? "primary";
     const find = (volume: string, path: string) => scene.stored.find((one) => one.volume === volume && one.path === path);
     const inside = (volume: string, path: string) => scene.stored.filter((one) => one.volume === volume && (one.path === path || one.path.startsWith(`${path}/`)));

@@ -67,7 +67,7 @@ import org.robolectric.util.ReflectionHelpers;
 
 /**
  * Verifies {@link AlphaPlatformBrokerService#keepGoogleConsent(boolean, boolean)} delegates to
- * {@link AlphaAgentService#keep} so consent persistence and zero-cloud local runner restarts stay unified.
+ * {@link AlphaAgentService#keep} so consent persistence and zero-cloud local runner restarts stay aligned.
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35)

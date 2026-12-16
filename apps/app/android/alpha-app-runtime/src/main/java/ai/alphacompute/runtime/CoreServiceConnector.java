@@ -15,7 +15,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 
-/** Signature-verified Binder service connector for binding from thin Alpha apps to {@code AlphaCore}. */
+/** Signature-verified Binder service connector for binding from Alpha suite apps to {@code AlphaCore}. */
 public final class CoreServiceConnector<T extends IInterface> implements Closeable {
     private static final long DEFAULT_CONNECT_TIMEOUT_MS = 5_000L;
 

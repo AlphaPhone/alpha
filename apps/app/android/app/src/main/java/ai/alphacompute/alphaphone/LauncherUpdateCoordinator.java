@@ -483,8 +483,8 @@ final class LauncherUpdateCoordinator {
    reconcileUpdate();
    if (updating.compareAndSet(false, true)) {
     try {
-     File legacy = new File(context.getCacheDir(), "alpha-update.apk");
-     if (Files.exists(legacy.toPath(), LinkOption.NOFOLLOW_LINKS)) legacy.delete();
+     File cachedApk = new File(context.getCacheDir(), "alpha-update.apk");
+     if (Files.exists(cachedApk.toPath(), LinkOption.NOFOLLOW_LINKS)) cachedApk.delete();
     } finally {
      updating.set(false);
     }
@@ -565,7 +565,7 @@ final class LauncherUpdateCoordinator {
   }, () -> call.reject("Update status unavailable"));
  }
 
- /** Headless readback of AlphaCore's update state for brokered thin-app and overlay callers. */
+ /** Headless readback of AlphaCore's update state for brokered suite-app and overlay callers. */
  JSObject readHeadlessUpdateState() throws Exception {
   if (BARRIER.currentActivation() == null) reconcileUpdate();
   synchronized (BARRIER.lock()) {
@@ -781,7 +781,7 @@ final class LauncherUpdateCoordinator {
   }
  }
 
- /** Headless verified HTTPS manifest check shared by Capacitor and brokered thin-app callers. */
+ /** Headless verified HTTPS manifest check shared by Capacitor and brokered suite-app callers. */
  JSObject checkForUpdateHeadless() throws Exception {
   reconcileUpdate();
   String url = LauncherUpdateEndpoint.manifestUrl(context);

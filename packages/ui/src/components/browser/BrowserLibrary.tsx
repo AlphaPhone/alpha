@@ -59,11 +59,10 @@ const sections = ["Bookmarks", "History"] as const;
 export type BrowserLibrarySection = typeof sections[number];
 
 /**
- * Bookmarks and history from the phone's Browser session, as v119 (Alpha 45f6bed30
- * apps/app/src/prototype/template.html:1802-1846): the back control and the Bookmarks and History segments in a 56px
- * header, and on History a trash button that opens the time range for clearing history, with Reset browser data. The
- * time range is the repo's `Select` and the actions its `Button`, drawn as v119's: a 44px white field with a 14px corner
- * beside a dark Clear history, and Reset browser data as quiet text under them.
+ * Bookmarks and history from the phone's Browser session: the back control and the Bookmarks and History segments in a
+ * 56px header, and on History a trash button that opens the time range for clearing history, with Reset browser data.
+ * The time range is the repo's `Select` and the actions its `Button`: a 44px white field with a 14px corner beside a
+ * dark Clear history, and Reset browser data as quiet text under them.
  */
 export function BrowserLibrary({ section, onSection, bookmarks, history, loading, failed, onBack, thin, onDownloads, onOpen, onRemoveBookmark, onRemoveHistory, historyRanges = [], onClearHistory, onResetData, onRetry }: BrowserLibraryProps) {
   const [clearOpen, setClearOpen] = useState(false);
@@ -75,10 +74,10 @@ export function BrowserLibrary({ section, onSection, bookmarks, history, loading
     <Tabs value={section} onValueChange={(value) => { onSection?.(value as BrowserLibrarySection); setClearOpen(false); }} className="absolute inset-0 z-50 min-h-0 gap-0 bg-background motion-safe:animate-rise">
       <header data-host-chrome="" className="flex min-h-13 shrink-0 items-center gap-0.5 px-2 in-data-[alpha-launcher]:mt-11 in-data-[alpha-launcher]:min-h-14 in-data-[alpha-launcher]:gap-2 in-data-[alpha-launcher]:pr-3">
         <h1 className="sr-only">Browser library</h1>
-        <Button variant="ghost" size="icon" aria-label="Back to page" ref={thinNavigation?.backRef} data-alpha-thin-control={thinNavigation?.returnTo}
-          data-alpha-thin-ready={thinNavigation?.visit} className="size-13 rounded-lg in-data-[alpha-launcher]:size-11" onClick={onBack}><ChevronLeft aria-hidden /></Button>
+        <Button variant="ghost" size="icon" aria-label="Back to page" ref={thinNavigation?.backRef} data-alpha-suite-control={thinNavigation?.returnTo}
+          data-alpha-suite-ready={thinNavigation?.visit} className="size-13 rounded-lg in-data-[alpha-launcher]:size-11" onClick={onBack}><ChevronLeft aria-hidden /></Button>
         <TabsList aria-label="Browser library" className="gap-0.5 p-0.75">
-          {sections.map((one) => <TabsTrigger key={one} value={one} data-alpha-thin-control={thinNavigation ? "" : undefined}
+          {sections.map((one) => <TabsTrigger key={one} value={one} data-alpha-suite-control={thinNavigation ? "" : undefined}
             className="min-h-11 flex-none data-[state=active]:bg-alpha data-[state=active]:text-alpha-foreground">{one}</TabsTrigger>)}
         </TabsList>
         {historyShown && (onClearHistory || onResetData) && (
@@ -129,8 +128,8 @@ type LibraryListProps = Pick<BrowserLibraryProps, "onOpen" | "onRetry" | "loadin
 function LibraryList({ title, entries, loading, failed, onRetry, retry, onOpen, onRemove }: LibraryListProps) {
   if (failed) return <div className="flex flex-col items-center gap-3 px-6 py-10" role="status">
     <p>Could not read the library</p>
-    {onRetry && <Button variant="secondary" ref={retry?.ref} data-alpha-thin-control={retry === undefined ? undefined : "browser-library"}
-      data-alpha-thin-ready={retry?.visit} onClick={onRetry}>Retry</Button>}
+    {onRetry && <Button variant="secondary" ref={retry?.ref} data-alpha-suite-control={retry === undefined ? undefined : "browser-library"}
+      data-alpha-suite-ready={retry?.visit} onClick={onRetry}>Retry</Button>}
   </div>;
   if (loading) return <div className="flex justify-center py-10"><Spinner label={`Loading ${title.toLowerCase()}`} /></div>;
   if (entries.length === 0) return <div role="status" aria-label={`No ${title.toLowerCase()}`} className="flex flex-col items-center gap-2.5 px-6 py-15 text-center text-body text-muted-foreground"><Star aria-hidden className="size-7" />Empty</div>;

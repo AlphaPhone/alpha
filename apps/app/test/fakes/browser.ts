@@ -88,7 +88,7 @@ export interface BrowserScene {
   emitFindResult?: (event: TabEvents["findResult"]) => void;
 }
 
-/** develop's fixture photographs, served beside the fakes. */
+/** Fixture photographs, served beside the fakes. */
 const enclaveImage = new URL("./img/enclave.webp", import.meta.url).href;
 const newsImage = new URL("./img/news.webp", import.meta.url).href;
 const nopaImage = new URL("./img/nopa.webp", import.meta.url).href;
@@ -97,7 +97,7 @@ const news = "https://news.example/on-device-agents";
 const enclave = "https://enclave.example/keys-in-hardware";
 const book = "https://tables.example/nopa";
 
-/** The reference pages of develop's fixtures: what a site there draws, by its address. */
+/** Reference fixture pages: what a site there draws, by its address. */
 const sites: Record<string, { title: string; snip: string; draw: () => string }> = {
   [news]: { title: "The case for on-device agents", snip: "An assistant that lives on your phone sees everything you do. The question is who else gets to see it.", draw: () => article(newsImage, "The case for on-device agents", "news.example · 6 min", [
     "An assistant that lives on your phone sees everything you do. The question is who else gets to see it. Keeping the model and its memory on the device changes the answer.",
@@ -132,7 +132,7 @@ ${paragraphs.map((text, at) => `<p style="${paragraph}${at === 0 ? ";margin-top:
 </div>`;
 }
 
-/** A 24-unit stroke icon, drawn as develop draws its glyphs. */
+/** A 24-unit stroke icon for fixture pages. */
 const icon = (size: number, paths: string) => `<svg viewBox="0 0 24 24" aria-hidden="true" style="${style({ width: `${size}px`, height: `${size}px`, fill: "none", stroke: "currentColor", "stroke-width": "2", "stroke-linecap": "round", "stroke-linejoin": "round", "flex-shrink": "0" })}">${paths}</svg>`;
 
 function booking(): string {
@@ -249,7 +249,7 @@ function statusView(tab: Held): HTMLElement {
 /**
  * `AlphaBrowserPlugin.java`, the `AlphaBrowser` tab host: native tabs in one session, each a web view that loads,
  * commits and moves through its history, emitting `stateChanged` as it goes. `present` draws the shown tab's page
- * over the place the Browser marks, as Android lays the web view there; here it draws develop's reference pages.
+ * over the place the Browser marks, as Android lays the web view there; here it draws the fixture reference pages.
  */
 export function alphaBrowser(world: BrowserScene): Faked {
   return plugin<Omit<BrowserTabHostPlugin, "stepFind"> & {

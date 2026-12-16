@@ -5,7 +5,7 @@ plugins {
 val stagedMainDir = layout.buildDirectory.dir("staged-src/main/java")
 val stagedTestDir = layout.buildDirectory.dir("staged-src/test/java")
 
-// Stage Phase 1's pure Java AlphaPlayBridge + SandboxedPlayPolicy (and unit tests)
+// Stage pure Java AlphaPlayBridge + SandboxedPlayPolicy (and unit tests)
 // inside alpha-native/build/ excluding only the Capacitor wrapper plugin.
 val syncPureBridgeMain by tasks.registering(Sync::class) {
     from("../../alpha-play-bridge/src/main/java") {

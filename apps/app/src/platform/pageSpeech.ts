@@ -8,7 +8,7 @@ import {
   SpeechOnsetVad,
   VOICE_FRAME_BYTES,
   VOICE_SAMPLE_RATE,
-} from "./unifiedVoice.ts";
+} from "./voiceStream.ts";
 
 const PHRASE = 1_024;
 const SPEECH_ENERGY_PEAK_THRESHOLD = 0.015;
@@ -55,8 +55,8 @@ interface Live {
   sourceNode: MediaStreamAudioSourceNode | undefined;
   workletNode: AudioWorkletNode | undefined;
   serverId: string | undefined;
-  legacyStarted: boolean;
-  streamedToUnified: boolean;
+  relayStarted: boolean;
+  streamedToVoice: boolean;
   hasSpeechEnergy: boolean;
   ready: boolean;
   muted: boolean;
@@ -73,11 +73,11 @@ interface Minted {
   readonly token: string;
 }
 
-/** Optional hooks connecting the page speech relay to unified streaming playback and voice-onset barge-in. */
+/** Optional hooks connecting the page speech relay to streaming playback and voice-onset barge-in. */
 export interface PageSpeechOptions {
   readonly isExternalPlaybackActive?: () => boolean;
   readonly isExternalTurnActive?: () => boolean;
-  readonly preferUnifiedTransport?: () => boolean;
+  readonly preferStreamTransport?: () => boolean;
   readonly onUplinkFrame?: (frame: Uint8Array<ArrayBuffer>) => boolean;
   readonly onBargeIn?: (sessionId: SpeechSessionId) => void;
   readonly onLevel?: (peak: number) => void;
@@ -155,7 +155,7 @@ function isLocalPlaying(own: Live): boolean {
   return false;
 }
 
-function ensureLegacyOutput(own: Live): { readonly output: AudioContext; readonly gain: GainNode } {
+function ensureRelayOutput(own: Live): { readonly output: AudioContext; readonly gain: GainNode } {
   if (own.output !== undefined && own.gain !== undefined) {
     if (own.output.state === "suspended") void own.output.resume().catch(() => undefined);
     return { output: own.output, gain: own.gain };
@@ -227,7 +227,7 @@ function playLiveFrame(own: Live, frame: Uint8Array, emit: EmitEvent): void {
   const utterance = own.utterances.get(id);
   const pcm = frame.subarray(2 + size);
   if (frame[0] !== 1 || utterance === undefined || pcm.byteLength < 2) return;
-  const { output, gain } = ensureLegacyOutput(own);
+  const { output, gain } = ensureRelayOutput(own);
   const samples = floats(pcm);
   const buffer = output.createBuffer(1, samples.length, VOICE_SAMPLE_RATE);
   buffer.copyToChannel(samples, 0);
@@ -264,7 +264,7 @@ function handleLiveHeard(own: Live, type: string, transcript: string, emit: Emit
     own.turn = false;
     own.heard = "";
     own.turnRing.clear();
-    own.streamedToUnified = false;
+    own.streamedToVoice = false;
     own.hasSpeechEnergy = false;
     emit(own.sessionId, { type: "speech-end", text: transcript, final: true });
   }
@@ -289,7 +289,7 @@ function closeLiveSession(own: Live, base: string, clearLive: () => void, emit: 
   own.ring.clear();
   own.turnRing.clear();
   own.preRollRing.clear();
-  own.streamedToUnified = false;
+  own.streamedToVoice = false;
   own.hasSpeechEnergy = false;
   own.assembler.reset();
   own.pendingOutgoing.length = 0;
@@ -353,7 +353,7 @@ async function attachLiveUplink(own: Live, options: PageSpeechOptions): Promise<
           }
           own.turnRing.clear();
           own.ring.clear();
-          own.streamedToUnified = false;
+          own.streamedToVoice = false;
           own.hasSpeechEnergy = false;
           options.onBargeIn?.(own.sessionId);
           if (preRoll.byteLength > 0) {
@@ -369,11 +369,11 @@ async function attachLiveUplink(own: Live, options: PageSpeechOptions): Promise<
                   allSent = false;
                 }
               }
-              if (allSent) own.streamedToUnified = true;
+              if (allSent) own.streamedToVoice = true;
             } else {
               own.turnRing.push(preRoll);
             }
-            if (!allSent && own.legacyStarted) {
+            if (!allSent && own.relayStarted) {
               own.ring.push(preRoll);
               flushLiveSocket(own);
             }
@@ -384,10 +384,10 @@ async function attachLiveUplink(own: Live, options: PageSpeechOptions): Promise<
       own.vad.observePcm16(frame, false);
       if (peak >= SPEECH_ENERGY_PEAK_THRESHOLD) own.hasSpeechEnergy = true;
       if (options.onUplinkFrame?.(frame) === true) {
-        own.streamedToUnified = true;
+        own.streamedToVoice = true;
       } else if (!own.ended) {
         own.turnRing.push(frame);
-        if (own.legacyStarted) {
+        if (own.relayStarted) {
           own.ring.push(frame);
           flushLiveSocket(own);
         }
@@ -397,15 +397,15 @@ async function attachLiveUplink(own: Live, options: PageSpeechOptions): Promise<
   source.connect(node);
 }
 
-function connectLegacySpeechSocket(
+function connectRelaySpeechSocket(
   own: Live,
   base: string,
   received: (own: Live, data: unknown) => void,
   close: (own: Live, code?: string) => void,
   onFailure?: (error: Error) => void,
 ): Promise<void> {
-  if (own.legacyStarted || own.ended) return Promise.resolve();
-  own.legacyStarted = true;
+  if (own.relayStarted || own.ended) return Promise.resolve();
+  own.relayStarted = true;
   const post = async (route: string, body: unknown) => {
     const answer = await fetch(`${base}${speechPath}/${route}`, {
       method: "POST",
@@ -498,8 +498,8 @@ export function pageSpeechRelay(base: string, options: PageSpeechOptions = {}): 
     if (frame.t === "error") close(own, frame.code ?? "protocol");
   };
 
-  const connectLegacySocket = (own: Live, onFailure?: (error: Error) => void): Promise<void> =>
-    connectLegacySpeechSocket(own, base, received, close, onFailure);
+  const connectRelaySocket = (own: Live, onFailure?: (error: Error) => void): Promise<void> =>
+    connectRelaySpeechSocket(own, base, received, close, onFailure);
 
   return {
     async startCloudSpeech({ sessionId, muted }): Promise<CloudSpeechStarted> {
@@ -528,7 +528,7 @@ export function pageSpeechRelay(base: string, options: PageSpeechOptions = {}): 
       } finally {
         if (acquiring === request) acquiring = undefined;
       }
-      const unifiedPreferred = options.preferUnifiedTransport?.() === true;
+      const streamPreferred = options.preferStreamTransport?.() === true;
       const own: Live = {
         sessionId,
         socket: undefined,
@@ -548,8 +548,8 @@ export function pageSpeechRelay(base: string, options: PageSpeechOptions = {}): 
         sourceNode: undefined,
         workletNode: undefined,
         serverId: undefined,
-        legacyStarted: false,
-        streamedToUnified: false,
+        relayStarted: false,
+        streamedToVoice: false,
         hasSpeechEnergy: false,
         ready: false,
         muted: muted === true,
@@ -567,15 +567,15 @@ export function pageSpeechRelay(base: string, options: PageSpeechOptions = {}): 
 
       let socketFailure: Error | undefined;
       try {
-        if (!unifiedPreferred) ensureLegacyOutput(own);
+        if (!streamPreferred) ensureRelayOutput(own);
         const micReady = attachLiveUplink(own, options);
-        if (!unifiedPreferred) void connectLegacySocket(own, (err) => { socketFailure = err; });
+        if (!streamPreferred) void connectRelaySocket(own, (err) => { socketFailure = err; });
         await micReady;
       } catch (failure) {
         close(own);
         throw microphoneFailure(failure);
       }
-      if (!unifiedPreferred) {
+      if (!streamPreferred) {
         for (let step = 0; step < 6 && own.socket === undefined && !own.ended; step += 1) {
           await Promise.resolve();
         }
@@ -620,8 +620,8 @@ export function pageSpeechRelay(base: string, options: PageSpeechOptions = {}): 
       if (own?.sessionId !== sessionId || own.ended) return Promise.reject(Object.assign(new Error("Cloud speech is not connected"), { code: "not-connected" }));
       if (!identity.test(utteranceId)) return Promise.reject(new Error("Invalid speech identity"));
       try {
-        ensureLegacyOutput(own);
-        if (!own.legacyStarted) void connectLegacySocket(own);
+        ensureRelayOutput(own);
+        if (!own.relayStarted) void connectRelaySocket(own);
         own.utterances.set(utteranceId, { started: false, complete: false, playing: 0, sources: new Set() });
         for (const phrase of phrases(text)) sendOrQueueFrame(own, JSON.stringify({ t: "tts", id: utteranceId, text: phrase, flush: true }));
         sendOrQueueFrame(own, JSON.stringify({ t: "finish", id: utteranceId }));
@@ -655,11 +655,11 @@ export function pageSpeechRelay(base: string, options: PageSpeechOptions = {}): 
       return Promise.resolve({ remove: () => { listeners.delete(callback); return Promise.resolve(); } });
     },
     hasBufferedAudio(): boolean {
-      return live !== undefined && !live.ended && live.hasSpeechEnergy && (live.turnRing.byteLength > 0 || live.streamedToUnified);
+      return live !== undefined && !live.ended && live.hasSpeechEnergy && (live.turnRing.byteLength > 0 || live.streamedToVoice);
     },
     consumeBufferedAudio(): Uint8Array<ArrayBuffer> {
       if (live === undefined || live.ended) return new Uint8Array(0);
-      live.streamedToUnified = false;
+      live.streamedToVoice = false;
       live.hasSpeechEnergy = false;
       return live.turnRing.drainAll();
     },
@@ -667,13 +667,13 @@ export function pageSpeechRelay(base: string, options: PageSpeechOptions = {}): 
       if (live === undefined || live.ended || live.turnRing.byteLength === 0) return;
       live.turnRing.drainFrames(VOICE_FRAME_BYTES, (frame) => {
         emit(frame);
-        if (live !== undefined) live.streamedToUnified = true;
+        if (live !== undefined) live.streamedToVoice = true;
       });
     },
     discardBufferedAudio(): void {
       if (live === undefined) return;
       live.turnRing.clear();
-      live.streamedToUnified = false;
+      live.streamedToVoice = false;
       live.hasSpeechEnergy = false;
     },
     stopAllPlayback(): void {
@@ -681,18 +681,18 @@ export function pageSpeechRelay(base: string, options: PageSpeechOptions = {}): 
     },
     recoverSocket(interrupted: boolean): void {
       if (live === undefined || live.ended) return;
-      if (!pageCanResumeListening(live.input.readyState === "live", interrupted, live.streamedToUnified && live.hasSpeechEnergy)) {
+      if (!pageCanResumeListening(live.input.readyState === "live", interrupted, live.streamedToVoice && live.hasSpeechEnergy)) {
         live.connectionLost();
         return;
       }
-      if (live.legacyStarted) return;
+      if (live.relayStarted) return;
       try {
-        ensureLegacyOutput(live);
+        ensureRelayOutput(live);
       } catch {
         close(live, "connect");
         return;
       }
-      void connectLegacySocket(live);
+      void connectRelaySocket(live);
     },
     muteCaptureOnly(muted: boolean): void {
       if (live !== undefined && !live.ended) {

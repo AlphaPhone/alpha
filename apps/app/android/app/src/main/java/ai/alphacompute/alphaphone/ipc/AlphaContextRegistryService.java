@@ -115,8 +115,8 @@ public final class AlphaContextRegistryService extends Service {
     private volatile AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
     private final RemoteCallbackList<IAlphaContextObserver> observers = new RemoteCallbackList<>();
     private final Map<IBinder, ClientRegistration> clientRegistrations = new ConcurrentHashMap<>();
-    private volatile ClientRegistration legacyBrowserSource;
-    private volatile ClientRegistration legacyFilesSource;
+    private volatile ClientRegistration unscopedBrowserSource;
+    private volatile ClientRegistration unscopedFilesSource;
     private ClientRegistration contextVisit;
     private long newestVisitNanos;
     private long activeCalendarVisitSerial;
@@ -298,11 +298,11 @@ public final class AlphaContextRegistryService extends Service {
                 if (DriveCloudRequest.CALLER.equals(callingPkg)
                     && AlphaCameraCaptureHandoff.signedOnlyPackage(AlphaContextRegistryService.this, Binder.getCallingUid(), callingPkg)
                     && isFilesActionSource(clientToken)) {
-                    legacyFilesSource = registration;
+                    unscopedFilesSource = registration;
                 }
                 if (signedBrowserCaller(callingPkg) && isBrowserPageSource(clientToken)) {
                     synchronized (STATE_LOCK) {
-                        if (contextVisit == null) legacyBrowserSource = registration;
+                        if (contextVisit == null) unscopedBrowserSource = registration;
                     }
                 }
             } catch (RemoteException alreadyDead) {
@@ -389,7 +389,7 @@ public final class AlphaContextRegistryService extends Service {
                 || !DriveCloudRequest.CALLER.equals(current.packageName())) return null;
             var source = service.contextVisit;
             if (source == null) {
-                source = service.legacyFilesSource;
+                source = service.unscopedFilesSource;
                 if (source == null || service.clientRegistrations.get(source.token()) != source) return null;
             }
             return source.token().isBinderAlive() ? IAlphaFilesActionSource.Stub.asInterface(source.token()) : null;
@@ -436,7 +436,7 @@ public final class AlphaContextRegistryService extends Service {
             retired = contextVisit;
             if (!claimVisitLocked(AlphaIpcContract.NATIVE_BROWSER_PACKAGE, token, resumedAtNanos)) return false;
             if (retired == contextVisit) return true;
-            legacyBrowserSource = null;
+            unscopedBrowserSource = null;
             changed = currentContext != null;
             currentContext = null;
             clearForegroundRegisteredLocked();
@@ -519,7 +519,7 @@ public final class AlphaContextRegistryService extends Service {
             }
             var registration = service.contextVisit;
             if (registration == null) {
-                registration = service.legacyBrowserSource;
+                registration = service.unscopedBrowserSource;
                 if (registration == null || service.clientRegistrations.get(registration.token()) != registration) return null;
             }
             return registration.token().isBinderAlive()
@@ -972,8 +972,8 @@ public final class AlphaContextRegistryService extends Service {
             registration.unlink();
         }
         clientRegistrations.clear();
-        legacyFilesSource = null;
-        legacyBrowserSource = null;
+        unscopedFilesSource = null;
+        unscopedBrowserSource = null;
         observers.kill();
         super.onDestroy();
     }

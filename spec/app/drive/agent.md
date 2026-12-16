@@ -128,7 +128,7 @@ The resident gates the bundled Drive actions at the phone boundary. Background
 providers return no Drive data. A running Drive step in the overlay can prepare
 one card on the native-only `POST /api/alpha-runtime/drive-review` route.
 When an action needs approval and the chat has no native reviewer,
-as in classic launcher chat, Alpha directs the owner to open Drive and
+as in launcher chat, Alpha directs the owner to open Drive and
 complete the action there. It neither queues an approval nor reads or
 changes any Drive data.
 The phone verifies the conversation, turn, action, account, full arguments,

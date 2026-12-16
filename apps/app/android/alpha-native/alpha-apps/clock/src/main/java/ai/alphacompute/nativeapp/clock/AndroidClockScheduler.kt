@@ -221,17 +221,17 @@ class AndroidClockAlertScheduler(context: Context, private val ownerScope: Strin
         internal fun fallbackTag(id: String, kind: RingingAlert.Kind) = "clock:$kind:$id"
 
         internal fun prepareNotificationId(context: Context, id: String, kind: RingingAlert.Kind): Int {
-            val legacyId = notificationIdFor(id)
+            val sharedId = notificationIdFor(id)
             val alarm = kind == RingingAlert.Kind.ALARM
-            val currentId = if (alarm) legacyId else (abs(id.hashCode().toLong()) % 100_000L).toInt() + 101_000
+            val currentId = if (alarm) sharedId else (abs(id.hashCode().toLong()) % 100_000L).toInt() + 101_000
             val nm = context.getSystemService(NotificationManager::class.java) ?: return currentId
             runCatching {
                 val actions = if (alarm) 2 else 1
                 for (row in nm.activeNotifications) {
-                    if (row.tag != null || (row.id != legacyId && row.id != currentId)) continue
-                    val legacy = row.notification
-                    if (legacy.category == Notification.CATEGORY_ALARM && legacy.actions?.size == actions &&
-                        legacy.flags and Notification.FLAG_FOREGROUND_SERVICE == 0
+                    if (row.tag != null || (row.id != sharedId && row.id != currentId)) continue
+                    val posted = row.notification
+                    if (posted.category == Notification.CATEGORY_ALARM && posted.actions?.size == actions &&
+                        posted.flags and Notification.FLAG_FOREGROUND_SERVICE == 0
                     ) nm.cancel(row.id)
                 }
             }

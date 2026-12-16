@@ -45,6 +45,6 @@ two builds. Each build needs its own evidence.
 - [Phone](./phone/): calls, voicemail, phone details and Home cards, on an Alpha image
 - [Messages](./messages/): SMS and MMS threads, composer and send, on an Alpha image
 - [Contacts](./contacts/): the phone's address book and agent contact requests, on an Alpha image
-- [Platform](./platform/): the world outside the page as services: the phone, the resident agent, the cloud, what the build allows and what the earlier Alpha kept
+- [Platform](./platform/): the world outside the page as services: the phone, the resident agent, the cloud, what the build allows and stored device state import
 - [Image](./image/): the Alpha image, what it grants the launcher, the cable tools and the licences of what ships
 - [Updates](./update/): Alpha updating itself from its channel, and each page saving its work while it does

@@ -216,7 +216,7 @@ const ceiling = Number.MAX_SAFE_INTEGER - 2 ** 40;
 const restartFloor = 2 ** 32;
 
 /**
- * The least number a start at `now`, Alpha's time, begins from: past any number an earlier build gave, and a thousand and
+ * The least number a start at `now`, Alpha's time, begins from: past any low sequential id, and a thousand and
  * twenty-four numbers past an earlier start for each millisecond between them, so two starts collide only where the
  * first gave more numbers than that before the second; past 2109, when that would pass the `ceiling`, only the floor.
  * @throws {never}

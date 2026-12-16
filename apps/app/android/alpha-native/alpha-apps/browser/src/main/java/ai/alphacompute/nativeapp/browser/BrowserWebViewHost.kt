@@ -151,7 +151,7 @@ object BrowserPageExtractionCodec {
 }
 
 /** Previous versions retained decoded icons by host. No current surface writes or reads those files. */
-internal object LegacyBrowserIcons {
+internal object CachedBrowserIcons {
     private val generatedName = Regex("""(?:[a-f0-9]{64}\.png|favicon-?[0-9]+\.tmp)""")
 
     fun clear(cacheRoot: File): Boolean = runCatching {
@@ -438,7 +438,7 @@ class BrowserWebViewPool(
         }.isSuccess
         val normalIds = entries.filterValues { !it.isPrivate }.keys
         normalIds.forEach { entries.remove(it)?.let(::destroyManaged) }
-        val iconsCleared = LegacyBrowserIcons.clear(context.cacheDir)
+        val iconsCleared = CachedBrowserIcons.clear(context.cacheDir)
         val ok = cacheCleared && iconsCleared
         runCatching {
             val storage = WebStorage.getInstance()

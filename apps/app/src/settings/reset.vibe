@@ -46,7 +46,7 @@ const dropped = ["recording", "pending", "mayBeRecorded", "tries", "made", "laun
 /** The words a reset said then that Alpha no longer says. */
 const unsaid: ReadonlyArray<unknown> = ["NotConfirmedItsYou", "ReviewExpired", "ReviewAlreadyOpen", "SetAScreenLock", "NoDeviceAuth", "MayStillGoAhead", "NotErased", "CouldNotTell", "Erased"]
 
-/** A reset an earlier build kept: read with only its review and what was said, a word no longer said read as a fresh machine has it. */
+/** Stored reset state normalized to its review and status fields, replacing unknown statuses with the initial state. */
 function stored(key: string, start = Reset.initial) {
   return Layer.provide(Reset.stored(key, start), filledStore(key, (kept) => {
     const { said, ...rest } = fieldsOf(withoutFields(kept, dropped)) ?? {}

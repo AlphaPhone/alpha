@@ -11,11 +11,11 @@ import { holdHomeRole, scene, services } from "./fakes/scene.ts";
 import { alsoPending, textReview } from "./fakes/text-review.ts";
 import { fakeWorld } from "./fakes/world.vibe";
 import { bindDirect, deviceReceipts, directProposal, lastOwnerTurn, setAskFirst } from "./review-support.tsx";
-import type { ThinWebScreenBridge } from "../src/assistant/thin-web-screen.ts";
+import type { SuiteWebScreenBridge } from "../src/assistant/suite-web-screen.ts";
 import "../src/main.css";
 
-const host: Window & { alphaThinScreen?: ThinWebScreenBridge } = window;
-const read = () => host.alphaThinScreen?.read();
+const host: Window & { alphaSuiteScreen?: SuiteWebScreenBridge } = window;
+const read = () => host.alphaSuiteScreen?.read();
 
 type NotesScene = ReturnType<typeof scene> & { phone: true; image: true };
 type ReviewFixture = ReturnType<typeof textReview>;
@@ -42,7 +42,7 @@ async function openLauncherNotes(
   options.prepare?.(world);
   const review = textReview(world.notes.owner, operationId, action);
   world.telephony.textReview = review;
-  const { alpha, close } = await openOver(fakeWorld(world), only("home", "assistant", "notice", "view:Notes"), { world, surface: { mode: "monolith" } });
+  const { alpha, close } = await openOver(fakeWorld(world), only("home", "assistant", "notice", "view:Notes"), { world, surface: { mode: "integrated" } });
   const asking = assistant.runtime(alpha);
   await coverLifted(alpha);
   await setAskFirst(alpha, false);
@@ -110,7 +110,7 @@ it('Keeps the exact checklist Add item review in the mounted Notes editor (spec/
   const world = { ...scene(), phone: true };
   const review = textReview(world.notes.owner, "embedded-checklist-add", { type: "screen_press", label: "Add item" });
   world.telephony.textReview = review;
-  const { alpha, close } = await openOver(fakeWorld(world), only("home", "assistant", "notice", "view:Notes"), { world, surface: { mode: "monolith" } });
+  const { alpha, close } = await openOver(fakeWorld(world), only("home", "assistant", "notice", "view:Notes"), { world, surface: { mode: "integrated" } });
   await coverLifted(alpha);
   await setAskFirst(alpha, false);
   await page.getByRole("button", { name: "Notes", exact: true }).click();
@@ -221,8 +221,8 @@ async function pressNamed(label: string) {
   const control = read()?.offer?.controls.find((entry) => entry.role === "button" && entry.label === label);
   expect(control?.id).toBeDefined();
   const id = control?.id ?? "";
-  const outcome = host.alphaThinScreen?.perform(id);
-  await expect.poll(() => outcome === "pending" ? host.alphaThinScreen?.status(id) : outcome).toBe("applied");
+  const outcome = host.alphaSuiteScreen?.perform(id);
+  await expect.poll(() => outcome === "pending" ? host.alphaSuiteScreen?.status(id) : outcome).toBe("applied");
 }
 
 function positionOfNote(button: Element) {
@@ -508,7 +508,7 @@ it('Launcher recorder commands (spec/app/notes/recording.md, "Story: Record a vo
   await discard.click();
   await expect.element(warning.getByRole("button", { name: "Keep", exact: true })).toBeEnabled();
   const held = retained.ownerDocument.createElement("style");
-  held.textContent = '[data-test-held-recorder][data-alpha-thin-layer="notes-recording-active"] { display: none !important; }';
+  held.textContent = '[data-test-held-recorder][data-alpha-suite-layer="notes-recording-active"] { display: none !important; }';
   retained.setAttribute("data-test-held-recorder", "");
   retained.ownerDocument.head.append(held);
   try {
@@ -555,17 +555,17 @@ it('Standalone recorder commands (spec/app/notes/recording.md, "Story: Record a 
   const acknowledgement = Promise.withResolvers<void>();
   world.notes.commandGate = acknowledgement.promise;
   try {
-    expect(host.alphaThinScreen?.perform(id)).toBe("pending");
+    expect(host.alphaSuiteScreen?.perform(id)).toBe("pending");
     await expect.element(recorder.getByText("Paused", { exact: true })).toBeVisible();
-    expect(host.alphaThinScreen?.status(id)).toBe("pending");
+    expect(host.alphaSuiteScreen?.status(id)).toBe("pending");
     expect(world.notes.tape.state).toBe("recording");
   } finally {
     delete world.notes.commandGate;
     acknowledgement.resolve();
   }
-  await expect.poll(() => host.alphaThinScreen?.status(id)).toBe("applied");
+  await expect.poll(() => host.alphaSuiteScreen?.status(id)).toBe("applied");
   expect(world.notes.tape.state).toBe("paused");
-  expect(host.alphaThinScreen?.perform(id)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(id)).toBe("refused");
   await pressNamed("Resume");
   const discard = recorder.getByRole("button", { name: "Discard recording", exact: true });
   const warning = recorder.getByRole("group", { name: "Discard this recording?", exact: true });
@@ -579,7 +579,7 @@ it('Standalone recorder commands (spec/app/notes/recording.md, "Story: Record a 
   await expect.element(warning).not.toBeInTheDocument();
   await discard.click();
   await expect.element(warning).toBeVisible();
-  expect(host.alphaThinScreen?.perform(oldKeep)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(oldKeep)).toBe("refused");
   await pressNamed("Keep");
   await expect.element(warning).not.toBeInTheDocument();
   expect(discard.element()).toBe(originalDiscard);
@@ -667,7 +667,7 @@ it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Selec
   await expect.element(folder).toBeVisible();
   await userEvent.keyboard("{Escape}");
   await expect.element(folder).not.toBeInTheDocument();
-  expect(host.alphaThinScreen?.perform(previous)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(previous)).toBe("refused");
 
   const trigger = options.element();
   const offered = read()?.offer?.controls;
@@ -685,10 +685,10 @@ it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Selec
   await later(alpha, 31_000);
   await expect.element(page.getByRole("button", { name: `Open ${refreshedTitle}`, exact: true })).toBeVisible();
   expect(options.element()).toBe(trigger);
-  expect(host.alphaThinScreen?.perform(beforeRefresh)).toBe("refused");
-  expect(host.alphaThinScreen?.perform(earlierNewNote)).toBe("refused");
-  const menuOpened = host.alphaThinScreen?.perform(currentOptions);
-  await expect.poll(() => menuOpened === "pending" ? host.alphaThinScreen?.status(currentOptions) : menuOpened).toBe("applied");
+  expect(host.alphaSuiteScreen?.perform(beforeRefresh)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(earlierNewNote)).toBe("refused");
+  const menuOpened = host.alphaSuiteScreen?.perform(currentOptions);
+  await expect.poll(() => menuOpened === "pending" ? host.alphaSuiteScreen?.status(currentOptions) : menuOpened).toBe("applied");
   await expect.element(folder).toBeVisible();
   const openMenu = read();
   expect(openMenu).toEqual({ offer: expect.objectContaining({ layer: "notes-options", controls: [
@@ -701,8 +701,8 @@ it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Selec
   const menu = folderBeforeRead.closest('[role="menu"]');
   expect(menu).not.toBeNull();
   const shelf = trigger.closest('[data-alpha-subview="notes-list"]');
-  const shelfRevision = shelf?.getAttribute("data-alpha-thin-ready");
-  const newNoteInShelf = () => shelf?.querySelector('[data-alpha-thin-control="notes-editor"]');
+  const shelfRevision = shelf?.getAttribute("data-alpha-suite-ready");
+  const newNoteInShelf = () => shelf?.querySelector('[data-alpha-suite-control="notes-editor"]');
   const noteBeforeRead = newNoteInShelf();
   expect(noteBeforeRead).toBeInstanceOf(HTMLElement);
 
@@ -722,12 +722,12 @@ it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Selec
   expect(trigger.isConnected).toBe(true);
   expect(trigger.getAttribute("aria-expanded")).toBe("true");
   expect(trigger.closest('[data-alpha-subview="notes-list"]')).toBe(shelf);
-  expect(shelf?.getAttribute("data-alpha-thin-ready")).toBe(shelfRevision);
+  expect(shelf?.getAttribute("data-alpha-suite-ready")).toBe(shelfRevision);
   expect(newNoteInShelf()).toBeInstanceOf(HTMLElement);
   expect(newNoteInShelf()).not.toBe(noteBeforeRead);
   expect(folder.element().closest('[role="menu"]')).toBe(menu);
   expect(folder.element()).not.toBe(folderBeforeRead);
-  expect(host.alphaThinScreen?.perform(earlierFolder)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(earlierFolder)).toBe("refused");
 
   await pressNamed("New folder");
   const field = page.getByRole("textbox", { name: "Folder name", exact: true });
@@ -738,9 +738,9 @@ it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Selec
     { id: expect.any(String) as unknown, role: "button", label: "Cancel" },
   ] }) as unknown });
   const fieldId = draft?.offer?.controls.find((control) => control.role === "field")?.id ?? "";
-  expect(host.alphaThinScreen?.perform(fieldId, "Private folder draft")).toBe("applied");
+  expect(host.alphaSuiteScreen?.perform(fieldId, "Private folder draft")).toBe("applied");
   await expect.element(field).toHaveValue("Private folder draft");
-  expect(host.alphaThinScreen?.perform(fieldId, "Replay")).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(fieldId, "Replay")).toBe("refused");
   expect(JSON.stringify(read())).not.toContain("Private folder draft");
   await pressNamed("Cancel");
   await expect.element(field).not.toBeInTheDocument();
@@ -763,7 +763,7 @@ it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Selec
   await expect.element(selectingRow).toHaveAttribute("aria-pressed", "true");
   await selectingRow.click();
   await expect.element(selectingRow).toHaveAttribute("aria-pressed", "false");
-  expect(host.alphaThinScreen?.perform(oldDone)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(oldDone)).toBe("refused");
   await selectingRow.click();
   await expect.element(selectingRow).toHaveAttribute("aria-pressed", "true");
   await expect.element(page.getByRole("heading", { name: "1 selected", exact: true })).toBeVisible();
@@ -781,7 +781,7 @@ it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Selec
   await expect.element(otherRow).toHaveAttribute("aria-pressed", "true");
   await expect.element(page.getByRole("heading", { name: "1 selected", exact: true })).toBeVisible();
   expect(done.element()).toBe(doneButton);
-  expect(host.alphaThinScreen?.perform(heldDone)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(heldDone)).toBe("refused");
   await pressNamed("Done");
   await expect.element(ordinaryRow).toBeVisible();
   expect(ordinaryRow.element()).toBe(row);
@@ -811,7 +811,7 @@ it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Selec
   expect(unfilteredOptions).not.toBe("");
   await pick(firstFolder).click();
   await expect.element(page.getByRole("status").filter({ hasText: firstFolder })).toBeVisible();
-  expect(host.alphaThinScreen?.perform(unfilteredOptions)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(unfilteredOptions)).toBe("refused");
   await expect.element(folder).not.toBeInTheDocument();
   await pressNamed("Notes options");
   const rename = page.getByRole("menuitem", { name: "Rename folder", exact: true });
@@ -822,7 +822,7 @@ it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Selec
   await pick(otherFolder).click();
   await options.click();
   await expect.element(rename).toBeVisible();
-  expect(host.alphaThinScreen?.perform(oldRename)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(oldRename)).toBe("refused");
 
   await pressNamed("Rename folder");
   await expect.element(field).toHaveValue(otherFolder);
@@ -834,10 +834,10 @@ it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Selec
   expect(JSON.stringify(renameDraft)).not.toContain(otherFolder);
   const oldName = renameDraft?.offer?.controls.find(({ role }) => role === "field")?.id ?? "";
   await field.fill("Owner started editing");
-  expect(host.alphaThinScreen?.perform(oldName, "Stale text")).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(oldName, "Stale text")).toBe("refused");
   await expect.element(field).toHaveValue("Owner started editing");
   const currentName = read()?.offer?.controls.find(({ role }) => role === "field")?.id ?? "";
-  expect(host.alphaThinScreen?.perform(currentName, "Unsubmitted private rename")).toBe("applied");
+  expect(host.alphaSuiteScreen?.perform(currentName, "Unsubmitted private rename")).toBe("applied");
   await expect.element(field).toHaveValue("Unsubmitted private rename");
   expect(JSON.stringify(read())).not.toContain("Unsubmitted private rename");
   await pressNamed("Cancel");
@@ -863,7 +863,7 @@ it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Selec
   await pick(firstFolder).click();
   await expect.element(page.getByRole("status").filter({ hasText: firstFolder })).toBeVisible();
   expect(clear.element()).toBe(fromOtherFolder);
-  expect(host.alphaThinScreen?.perform(initialClear?.id ?? "")).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(initialClear?.id ?? "")).toBe("refused");
   await expect.element(page.getByRole("heading", { name: "No matches", exact: true })).toBeVisible();
   expect(JSON.stringify(read())).not.toContain(firstFolder);
   const readsBeforeClear = listReads;
@@ -875,7 +875,7 @@ it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Selec
   expect(folders()).toEqual(persisted);
   expect(mutations).toEqual([]);
   await close();
-  expect(host.alphaThinScreen).toBeUndefined();
+  expect(host.alphaSuiteScreen).toBeUndefined();
 });
 
 async function openNotesAppTrackingMutations(world: ReturnType<typeof scene>) {
@@ -897,8 +897,8 @@ async function openNotesOptionsMenu() {
   return { options, original };
 }
 
-// spec/app/notes/previous.md, "Story: Look at the notes from before"
-it('Launcher Previous notes (spec/app/notes/previous.md, "Story: Leave the notes from before")', async () => {
+// spec/app/notes/savedImport.md, "Story: Look at saved imported notes"
+it('Launcher saved imported notes (spec/app/notes/savedImport.md, "Story: Leave saved imported notes")', async () => {
   const title = "Private earlier Launcher memo";
   const body = "Private text from the earlier library";
   const store = { records: [{ id: "old-launcher", kind: "text" as const, title, body }], trash: [], failing: true };
@@ -940,7 +940,7 @@ it('Launcher Previous notes (spec/app/notes/previous.md, "Story: Leave the notes
   await earlier.click();
   await expect.element(article.getByText(body, { exact: true })).toBeVisible();
   const held = earlierList.ownerDocument.createElement("style");
-  held.textContent = '[data-test-held-earlier][data-alpha-thin-layer="notes-previous-list"] { display: none !important; }';
+  held.textContent = '[data-test-held-earlier][data-alpha-suite-layer="notes-previous-list"] { display: none !important; }';
   earlierList.setAttribute("data-test-held-earlier", "");
   earlierList.ownerDocument.head.append(held);
   try {
@@ -972,8 +972,8 @@ it('Launcher Previous notes (spec/app/notes/previous.md, "Story: Leave the notes
   await close();
 });
 
-// spec/app/notes/previous.md, "Story: Look at the notes from before"
-it('Leaves owner-opened Previous notes (spec/app/notes/previous.md, "Story: Leave the notes from before")', async () => {
+// spec/app/notes/savedImport.md, "Story: Look at saved imported notes"
+it('Leaves owner-opened saved imported notes (spec/app/notes/savedImport.md, "Story: Leave saved imported notes")', async () => {
   onTestFinished(closeAll);
   await page.viewport(390, 844);
   const world = { ...scene(), phone: true };
@@ -1002,7 +1002,7 @@ it('Leaves owner-opened Previous notes (spec/app/notes/previous.md, "Story: Leav
   store.failing = true;
   await options.click();
   await expect.element(previous).toBeEnabled();
-  expect(host.alphaThinScreen?.perform(oldOpen)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(oldOpen)).toBe("refused");
   await previous.click();
   await expect.element(page.getByRole("button", { name: "Try again", exact: true })).toBeEnabled();
   const failure = read()?.offer;
@@ -1016,7 +1016,7 @@ it('Leaves owner-opened Previous notes (spec/app/notes/previous.md, "Story: Leav
   await options.click();
   await previous.click();
   await expect.element(page.getByRole("button", { name: "Try again", exact: true })).toBeEnabled();
-  expect(host.alphaThinScreen?.perform(earlierRetry)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(earlierRetry)).toBe("refused");
   store.failing = false;
   await pressNamed("Try again");
 
@@ -1030,7 +1030,7 @@ it('Leaves owner-opened Previous notes (spec/app/notes/previous.md, "Story: Leav
 
   await earlier.click();
   await expect.element(page.getByRole("article").getByText(body, { exact: true })).toBeVisible();
-  expect(host.alphaThinScreen?.perform(oldReturn)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(oldReturn)).toBe("refused");
   const note = read()?.offer;
   expect(note).toMatchObject({ layer: "notes-previous-note", controls: [{ id: expect.any(String) as unknown, role: "button", label: "Back to previous notes" }] });
   expect(JSON.stringify(note)).not.toMatch(/Private/u);
@@ -1116,7 +1116,7 @@ it('Works Notes details (spec/app/notes/linkNote.md, "Story: Leave a link note";
     await expect.element(menu).toBeVisible();
     await userEvent.keyboard("{Escape}");
     await expect.element(menu).not.toBeInTheDocument();
-    expect(host.alphaThinScreen?.perform(old)).toBe("refused");
+    expect(host.alphaSuiteScreen?.perform(old)).toBe("refused");
     await pressNamed("More");
     await expect.element(menu).toBeVisible();
     expect(menu.element().id).toBe(trigger.getAttribute("aria-controls"));
@@ -1136,14 +1136,14 @@ it('Works Notes details (spec/app/notes/linkNote.md, "Story: Leave a link note";
   await expect.element(linkDetail).not.toBeInTheDocument();
   await link.click();
   await expect.element(linkDetail).toBeVisible();
-  expect(host.alphaThinScreen?.perform(oldLink)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(oldLink)).toBe("refused");
   await detailActions();
   const beforeReview = offeredBack("notes-linked-note");
   await linkDetail.getByRole("button", { name: "More", exact: true }).click();
   await page.getByRole("menuitem", { name: "Remove source", exact: true }).click();
   const remove = linkDetail.getByRole("button", { name: "Remove", exact: true });
   await expect.element(remove).toBeVisible();
-  expect(host.alphaThinScreen?.perform(beforeReview)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(beforeReview)).toBe("refused");
   const review = read()?.offer;
   expect(review).toMatchObject({ layer: "notes-link-remove-review", controls: [{ id: expect.any(String) as unknown, role: "button", label: "Cancel" }] });
   expect(JSON.stringify(review)).not.toContain(linkTitle);
@@ -1154,7 +1154,7 @@ it('Works Notes details (spec/app/notes/linkNote.md, "Story: Leave a link note";
   await linkDetail.getByRole("button", { name: "More", exact: true }).click();
   await page.getByRole("menuitem", { name: "Remove source", exact: true }).click();
   await expect.element(remove).toBeVisible();
-  expect(host.alphaThinScreen?.perform(staleCancel)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(staleCancel)).toBe("refused");
   await pressNamed("Cancel");
   await expect.element(remove).not.toBeInTheDocument();
   expect(linkDetail.element()).toBe(originalPane);
@@ -1188,7 +1188,7 @@ it('Works Notes details (spec/app/notes/linkNote.md, "Story: Leave a link note";
   await voiceShare.getByRole("button", { name: "Close share", exact: true }).click();
   await expect.element(voiceShare).not.toBeInTheDocument();
   await openVoiceShare();
-  expect(host.alphaThinScreen?.perform(oldShare)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(oldShare)).toBe("refused");
   await pressNamed("Close share");
   await expect.element(voiceShare).not.toBeInTheDocument();
   await expect.element(voiceMore).toBeEnabled();
@@ -1207,18 +1207,18 @@ it('Works Notes details (spec/app/notes/linkNote.md, "Story: Leave a link note";
     const playId = playHandle();
     expect(playId).not.toBe("");
     try {
-      expect(host.alphaThinScreen?.perform(playId)).toBe("pending");
+      expect(host.alphaSuiteScreen?.perform(playId)).toBe("pending");
       await expect.element(stop).toBeVisible();
       await expect.poll(() => world.notes.preparingPlayback).toBe(true);
       expect(world.notes.playing).toBeUndefined();
       late?.();
-      expect(host.alphaThinScreen?.status(playId)).toBe("pending");
+      expect(host.alphaSuiteScreen?.status(playId)).toBe("pending");
     } finally {
       delete world.notes.playGate;
       release.resolve();
     }
     await expect.poll(() => world.notes.playing).toEqual({ audioId, noteId, offsetMs: 0 });
-    await expect.poll(() => host.alphaThinScreen?.status(playId)).toBe("applied");
+    await expect.poll(() => host.alphaSuiteScreen?.status(playId)).toBe("applied");
   };
   await start();
   const retainedPlayback = world.notes.playing;
@@ -1237,7 +1237,7 @@ it('Works Notes details (spec/app/notes/linkNote.md, "Story: Leave a link note";
 
   const late = world.notes.tellPlaybackStarted;
   expect(late).toBeDefined();
-  expect(host.alphaThinScreen?.perform(beforePlaying)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(beforePlaying)).toBe("refused");
   const stopOffer = () => read()?.offer;
   expect(stopOffer()).toMatchObject({ layer: "notes-voice-playback", controls: [
     { id: expect.any(String) as unknown, role: "button", label: "Stop recording playback" },
@@ -1251,14 +1251,14 @@ it('Works Notes details (spec/app/notes/linkNote.md, "Story: Leave a link note";
   expect(earlierShare).not.toBe("");
   world.notes.endPlaying?.();
   await expect.poll(() => voicePane.querySelector('button[aria-label="Play recording"]:not([disabled])') !== null).toBe(true);
-  expect(host.alphaThinScreen?.perform(earlierShare)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(earlierShare)).toBe("refused");
   await pressNamed("Close share");
   await expect.element(voiceShare).not.toBeInTheDocument();
   await expect.element(play).toBeEnabled();
   await start(late);
   await expect.element(stop).toBeEnabled();
   expect(stop.element()).toBe(player);
-  expect(host.alphaThinScreen?.perform(earlierClip)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(earlierClip)).toBe("refused");
   expect(world.notes.playing?.noteId).toBe(noteId);
 
   await openVoiceShare();
@@ -1271,7 +1271,7 @@ it('Works Notes details (spec/app/notes/linkNote.md, "Story: Leave a link note";
   try {
     const closingShare = read()?.offer?.controls[0]?.id ?? "";
     expect(closingShare).not.toBe("");
-    expect(host.alphaThinScreen?.perform(closingShare)).toBe("pending");
+    expect(host.alphaSuiteScreen?.perform(closingShare)).toBe("pending");
     expect(closingDialog.isConnected).toBe(true);
     world.notes.endPlaying?.();
     await expect.poll(() => voicePane.querySelector('button[aria-label="Play recording"]:not([disabled])') !== null).toBe(true);
@@ -1280,7 +1280,7 @@ it('Works Notes details (spec/app/notes/linkNote.md, "Story: Leave a link note";
     animation?.finish();
     await expect.element(voiceShare).not.toBeInTheDocument();
     await expect.element(play).toBeEnabled();
-    await expect.poll(() => host.alphaThinScreen?.status(closingShare)).toBe("applied");
+    await expect.poll(() => host.alphaSuiteScreen?.status(closingShare)).toBe("applied");
   } finally {
     exitMotion.remove();
   }
@@ -1292,8 +1292,8 @@ it('Works Notes details (spec/app/notes/linkNote.md, "Story: Leave a link note";
   world.notes.haltRefused = true;
   const refusedStop = stopHandle();
   expect(refusedStop).not.toBe("");
-  const failedStop = host.alphaThinScreen?.perform(refusedStop);
-  await expect.poll(() => failedStop === "pending" ? host.alphaThinScreen?.status(refusedStop) : failedStop, { timeout: 6_000 }).toBe("uncertain");
+  const failedStop = host.alphaSuiteScreen?.perform(refusedStop);
+  await expect.poll(() => failedStop === "pending" ? host.alphaSuiteScreen?.status(refusedStop) : failedStop, { timeout: 6_000 }).toBe("uncertain");
   await expect.element(stop).toBeEnabled();
   expect(world.notes.playing?.noteId).toBe(noteId);
   delete world.notes.haltRefused;
@@ -1303,15 +1303,15 @@ it('Works Notes details (spec/app/notes/linkNote.md, "Story: Leave a link note";
   const currentStop = stopHandle();
   expect(currentStop).not.toBe("");
   try {
-    expect(host.alphaThinScreen?.perform(currentStop)).toBe("pending");
+    expect(host.alphaSuiteScreen?.perform(currentStop)).toBe("pending");
     await expect.element(stop).toBeDisabled();
     expect(world.notes.playing?.noteId).toBe(noteId);
-    expect(host.alphaThinScreen?.status(currentStop)).toBe("pending");
+    expect(host.alphaSuiteScreen?.status(currentStop)).toBe("pending");
   } finally {
     delete world.notes.haltGate;
     release.resolve();
   }
-  await expect.poll(() => host.alphaThinScreen?.status(currentStop)).toBe("applied");
+  await expect.poll(() => host.alphaSuiteScreen?.status(currentStop)).toBe("applied");
   await expect.element(play).toBeEnabled();
   expect(play.element()).toBe(player);
   await expect.poll(() => world.notes.playing).toBeUndefined();
@@ -1321,7 +1321,7 @@ it('Works Notes details (spec/app/notes/linkNote.md, "Story: Leave a link note";
   await expect.element(voiceDetail).not.toBeInTheDocument();
   await voice.click();
   await expect.element(play).toBeEnabled();
-  expect(host.alphaThinScreen?.perform(previousVisitPlay)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(previousVisitPlay)).toBe("refused");
   expect(world.notes.playing).toBeUndefined();
   await pressNamed("Back to notes");
   await expect.element(voiceDetail).not.toBeInTheDocument();
@@ -1360,7 +1360,7 @@ it('Works Notes details (spec/app/notes/linkNote.md, "Story: Leave a link note";
   await pressNamed("Try again");
   await expect.element(cancelTranscription).toBeEnabled();
   await expect.poll(() => transcribedWindows).toEqual([0, 0]);
-  expect(host.alphaThinScreen?.perform(oldTranscription)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(oldTranscription)).toBe("refused");
   await expect.element(reviewTranscript).not.toBeInTheDocument();
   const playReviewClip = page.getByRole("button", { name: "Play recording", exact: true });
   const stopReviewClip = page.getByRole("button", { name: "Stop recording playback", exact: true });
@@ -1382,7 +1382,7 @@ it('Works Notes details (spec/app/notes/linkNote.md, "Story: Leave a link note";
   expect(beforeFinish).not.toBe("");
   world.notes.endPlaying?.();
   await expect.element(playReviewClip).toBeEnabled();
-  expect(host.alphaThinScreen?.perform(beforeFinish)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(beforeFinish)).toBe("refused");
   await pressNamed("Cancel transcription");
   await expect.element(retryTranscript).toBeEnabled();
   expect(world.notes.playing).toBeUndefined();
@@ -1394,14 +1394,14 @@ it('Works Notes details (spec/app/notes/linkNote.md, "Story: Leave a link note";
   await playReviewClip.click();
   await expect.poll(() => world.notes.playing).toEqual({ audioId: reviewClip.audioId, noteId: reviewClip.noteId, offsetMs: 0 });
   const renderAfterFinish = retainedPane.ownerDocument.createElement("style");
-  renderAfterFinish.textContent = '[data-test-cancel-readback][data-alpha-thin-layer="notes-voice-playback"] { display: none !important; }';
+  renderAfterFinish.textContent = '[data-test-cancel-readback][data-alpha-suite-layer="notes-voice-playback"] { display: none !important; }';
   retainedPane.setAttribute("data-test-cancel-readback", "");
   retainedPane.ownerDocument.head.append(renderAfterFinish);
   try {
     const cancellation = findReviewControl("Cancel transcription")?.id ?? "";
-    expect(host.alphaThinScreen?.perform(cancellation)).toBe("pending");
+    expect(host.alphaSuiteScreen?.perform(cancellation)).toBe("pending");
     world.notes.endPlaying?.();
-    await expect.poll(() => host.alphaThinScreen?.status(cancellation)).toBe("applied");
+    await expect.poll(() => host.alphaSuiteScreen?.status(cancellation)).toBe("applied");
   } finally {
     renderAfterFinish.remove();
     retainedPane.removeAttribute("data-test-cancel-readback");
@@ -1422,7 +1422,7 @@ it('Works Notes details (spec/app/notes/linkNote.md, "Story: Leave a link note";
   await reviewTranscript.click();
   await expect.element(transcriptDialog.getByText(transcriptWords)).toBeVisible();
   const priorDialog = transcriptDialog.element();
-  expect(host.alphaThinScreen?.perform(priorOpen?.id ?? "")).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(priorOpen?.id ?? "")).toBe("refused");
   const priorCancel = findReviewControl("Cancel");
   expect(priorCancel).toMatchObject({ role: "button", id: expect.any(String) as unknown });
   await cancelReview.click();
@@ -1432,7 +1432,7 @@ it('Works Notes details (spec/app/notes/linkNote.md, "Story: Leave a link note";
   await expect.element(transcriptDialog.getByText(transcriptWords)).toBeVisible();
   expect(transcriptDialog.element()).not.toBe(priorDialog);
   await expect.element(transcriptDialog.getByRole("button", { name: "Add to note", exact: true })).toBeEnabled();
-  expect(host.alphaThinScreen?.perform(priorCancel?.id ?? "")).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(priorCancel?.id ?? "")).toBe("refused");
   expect(read()?.offer).toMatchObject({ layer: "notes-voice-transcript-review", controls: [
     { id: expect.any(String) as unknown, role: "button", label: "Cancel" },
   ] });
@@ -1466,8 +1466,8 @@ it('Works Notes details (spec/app/notes/linkNote.md, "Story: Leave a link note";
   const activeCancel = findReviewControl("Cancel")?.id ?? "";
   expect(activeCancel).not.toBe("");
   world.notes.endPlaying?.();
-  await expect.element(cancelReview).toHaveAttribute("data-alpha-thin-control", "notes-voice-note");
-  expect(host.alphaThinScreen?.perform(activeCancel)).toBe("refused");
+  await expect.element(cancelReview).toHaveAttribute("data-alpha-suite-control", "notes-voice-note");
+  expect(host.alphaSuiteScreen?.perform(activeCancel)).toBe("refused");
   await pressNamed("Cancel");
   await expect.element(page.getByRole("button", { name: "Play recording", exact: true })).toBeEnabled();
   await expect.element(reviewTranscript).toBeEnabled();
@@ -1484,14 +1484,14 @@ it('Works Notes details (spec/app/notes/linkNote.md, "Story: Leave a link note";
   closingTranscript.ownerDocument.head.append(exitTranscript);
   try {
     const exactCancel = findReviewControl("Cancel")?.id ?? "";
-    expect(host.alphaThinScreen?.perform(exactCancel)).toBe("pending");
+    expect(host.alphaSuiteScreen?.perform(exactCancel)).toBe("pending");
     expect(closingTranscript.isConnected).toBe(true);
     world.notes.endPlaying?.();
     await expect.poll(() => retainedPane.querySelector('button[aria-label="Play recording"]:not([disabled])') !== null).toBe(true);
     const [animation] = closingTranscript.getAnimations();
     expect(animation).toBeDefined();
     animation?.finish();
-    await expect.poll(() => host.alphaThinScreen?.status(exactCancel)).toBe("applied");
+    await expect.poll(() => host.alphaSuiteScreen?.status(exactCancel)).toBe("applied");
   } finally {
     exitTranscript.remove();
   }
@@ -1501,7 +1501,7 @@ it('Works Notes details (spec/app/notes/linkNote.md, "Story: Leave a link note";
   await back.click();
   await page.getByRole("button", { name: `Open ${reviewClip.title}`, exact: true }).click();
   await expect.element(generateTranscript).toBeEnabled();
-  expect(host.alphaThinScreen?.perform(originalGenerate?.id ?? "")).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(originalGenerate?.id ?? "")).toBe("refused");
   await generateTranscript.click();
   await expect.element(page.getByText("Transcription failed", { exact: true })).toBeVisible();
   expect(transcribedWindows).toEqual([0, 0, 0, 0, 0, 0]);
@@ -1613,7 +1613,7 @@ it('Opens and returns from Recently deleted with Ask Alpha (spec/app/notes/trash
   await expect.element(confirmation).not.toBeInTheDocument();
   await empty.click();
   await expect.element(confirmation).toBeVisible();
-  expect(host.alphaThinScreen?.perform(retiredCancel)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(retiredCancel)).toBe("refused");
   await pressNamed("Cancel");
   await expect.element(confirmation).not.toBeInTheDocument();
   await expect.element(row).toBeVisible();
@@ -1621,7 +1621,7 @@ it('Opens and returns from Recently deleted with Ask Alpha (spec/app/notes/trash
   await row.click();
   const entrySheet = page.getByRole("dialog", { name: `Recover “${title}”?` });
   await expect.element(entrySheet).toBeVisible();
-  expect(host.alphaThinScreen?.perform(oldBack)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(oldBack)).toBe("refused");
   expect(read()?.offer).toBeUndefined();
   await userEvent.keyboard("{Escape}");
   await expect.element(entrySheet).not.toBeInTheDocument();
@@ -1655,8 +1655,8 @@ it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent 
   const { alpha, close } = await openOver(fakeWorld(world), only("view:Notes", "notice"), { world, surface: { mode: "app", view: "Notes" } });
   const offered = (label: string) => read()?.offer?.controls.find((one) => one.label === label);
   const press = async (id: string, reviewed?: true) => {
-    const outcome = host.alphaThinScreen?.perform(id, undefined, reviewed);
-    await expect.poll(() => outcome === "pending" ? host.alphaThinScreen?.status(id) : outcome).toBe("applied");
+    const outcome = host.alphaSuiteScreen?.perform(id, undefined, reviewed);
+    await expect.poll(() => outcome === "pending" ? host.alphaSuiteScreen?.status(id) : outcome).toBe("applied");
   };
   // spec/app/notes/index.md, "Opening Notes, or trying again, reads the owner's notes"
   const newNote = page.getByRole("button", { name: "New note", exact: true });
@@ -1677,7 +1677,7 @@ it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent 
     return id;
   };
   world.notes.revision += 1;
-  expect(host.alphaThinScreen?.perform(await refreshedEmpty())).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(await refreshedEmpty())).toBe("refused");
   const mounted = newNote.element();
   const unchanged = await refreshedEmpty();
   expect(newNote.element()).toBe(mounted);
@@ -1709,42 +1709,42 @@ it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent 
   await press(pristine?.controls.find(({ label }) => label === "More")?.id ?? "");
   await expect.poll(read).toMatchObject({ offer: { layer: "notes-editor-actions", controls: [] } });
   expect(world.notes.notes).toHaveLength(originalCount);
-  expect(host.alphaThinScreen?.perform(priorTitle, "No longer in front", true)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(priorTitle, "No longer in front", true)).toBe("refused");
   await userEvent.keyboard("{Escape}");
   await expect.poll(() => offered("Title")?.id).toBeDefined();
   await expect.element(title).toHaveValue("");
   for (const character of ["\n", "\t"]) {
     const target = offered("Title")?.id ?? "";
-    expect(host.alphaThinScreen?.perform(target, `First${character}second`, true)).toBe("refused");
+    expect(host.alphaSuiteScreen?.perform(target, `First${character}second`, true)).toBe("refused");
   }
   const beforeTyping = read()?.offer;
   const titleId = beforeTyping?.controls.find(({ label }) => label === "Title")?.id ?? "";
   const priorMore = beforeTyping?.controls.find(({ label }) => label === "More")?.id;
   expect(priorMore).toBeDefined();
-  expect(host.alphaThinScreen?.perform(titleId, "Unapproved name")).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(titleId, "Unapproved name")).toBe("refused");
   await expect.element(title).toHaveValue("");
   expect(world.notes.notes).toHaveLength(originalCount);
-  expect(host.alphaThinScreen?.perform(titleId, "Screen draft title", true)).toBe("applied");
+  expect(host.alphaSuiteScreen?.perform(titleId, "Screen draft title", true)).toBe("applied");
   await expect.element(title).toHaveValue("Screen draft title");
-  expect(host.alphaThinScreen?.perform(priorMore ?? "")).toBe("refused");
-  expect(host.alphaThinScreen?.perform(titleId, "Replay", true)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(priorMore ?? "")).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(titleId, "Replay", true)).toBe("refused");
   const bodyId = offered("Note")?.id ?? "";
   const body = "Private draft words\n\tKept through the existing Notes autosave";
-  expect(host.alphaThinScreen?.perform(bodyId, body)).toBe("refused");
-  expect(host.alphaThinScreen?.perform(bodyId, body, true)).toBe("applied");
+  expect(host.alphaSuiteScreen?.perform(bodyId, body)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(bodyId, body, true)).toBe("applied");
   await expect.element(bodyText).toHaveValue(body);
   expect(JSON.stringify(read())).not.toMatch(/Screen draft title|Private draft words|Enclave launch/u);
   await later(alpha, 1_000);
   await expect.poll(() => world.notes.notes.filter((row) => row.title === "Screen draft title").map(({ body }) => body)).toEqual([`\n${body}`]);
   const unreviewed = offered("Back to notes")?.id ?? "";
   expect(unreviewed).not.toBe("");
-  expect(host.alphaThinScreen?.perform(unreviewed)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(unreviewed)).toBe("refused");
   await expect.element(bodyText).toBeVisible();
   const returnId = offered("Back to notes")?.id ?? "";
   await press(returnId, true);
   await expect.element(bodyText).not.toBeInTheDocument();
   expect(read()?.offer?.layer).toBe("notes-list");
-  expect(host.alphaThinScreen?.perform(returnId, undefined, true)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(returnId, undefined, true)).toBe("refused");
   expect(world.notes.notes).toHaveLength(originalCount + 1);
   await openListedNote("Screen draft title");
   await expect.element(bodyText).toHaveValue(body);
@@ -1765,7 +1765,7 @@ it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent 
   expect(staleOpen).not.toBe("");
   await userEvent.keyboard("{Escape}");
   await expect.element(actions).not.toBeInTheDocument();
-  expect(host.alphaThinScreen?.perform(savedMore?.id ?? "")).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(savedMore?.id ?? "")).toBe("refused");
 
   const freshMore = offered("More");
   expect(freshMore?.id).toBeDefined();
@@ -1774,7 +1774,7 @@ it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent 
   await expect.element(page.getByRole("menuitem", { name: "Delete", exact: true })).toBeVisible();
   const actionsMenu = actions.element();
   const previewItem = shareNote.element();
-  expect(host.alphaThinScreen?.perform(staleOpen)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(staleOpen)).toBe("refused");
   const share = page.getByRole("dialog", { name: "Share", exact: true });
   const closeShare = share.getByRole("button", { name: "Close share", exact: true });
   await shareNote.click();
@@ -1798,7 +1798,7 @@ it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent 
   await pressNamed("Share note");
   await expect.element(closeShare).toBeVisible();
   expect(share.element()).not.toBe(oldShare);
-  expect(host.alphaThinScreen?.perform(staleClose)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(staleClose)).toBe("refused");
   await pressNamed("Close share");
   await expect.element(share).not.toBeInTheDocument();
   await expect.element(actions).toBeVisible();
@@ -1824,10 +1824,10 @@ it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent 
   await expect.element(savedRow).toBeVisible();
   await savedRow.click();
   await expect.element(bodyText).toHaveValue(body);
-  expect(host.alphaThinScreen?.perform(earlierDone?.id ?? "", undefined, true)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(earlierDone?.id ?? "", undefined, true)).toBe("refused");
   const reviewedDone = offered("Done")?.id ?? "";
   expect(reviewedDone).not.toBe("");
-  expect(host.alphaThinScreen?.perform(reviewedDone)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(reviewedDone)).toBe("refused");
   await press(reviewedDone, true);
   await expect.element(done).not.toBeInTheDocument();
   await expect.element(savedRow).toBeVisible();
@@ -1849,12 +1849,12 @@ it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent 
     const reviewId = offer?.reviewOffer?.controls.find(({ label }) => label === "Turn into checklist")?.id ?? "";
     expect(reviewId).not.toBe("");
     expect(JSON.stringify(offer)).not.toMatch(/Private trip preparation|Pack charger|Confirm the gate|very long packing item/u);
-    expect(host.alphaThinScreen?.perform(reviewId, undefined, true)).toBe("refused");
-    expect(host.alphaThinScreen?.prepare(reviewId)).toBe("pending");
-    await expect.poll(() => host.alphaThinScreen?.reviewStatus(reviewId)).toMatchObject({
+    expect(host.alphaSuiteScreen?.perform(reviewId, undefined, true)).toBe("refused");
+    expect(host.alphaSuiteScreen?.prepare(reviewId)).toBe("pending");
+    await expect.poll(() => host.alphaSuiteScreen?.reviewStatus(reviewId)).toMatchObject({
       status: "prepared", reviewTitle: "Turn note into checklist", reviewNonce: expect.any(String) as unknown,
     });
-    return host.alphaThinScreen?.reviewStatus(reviewId);
+    return host.alphaSuiteScreen?.reviewStatus(reviewId);
   };
   const staleFormat = await prepareFormat();
   const request = { type: "screen_press", label: "Turn into checklist" } as const;
@@ -1868,7 +1868,7 @@ it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent 
   expect(sourceSaved()?.format?.kind).toBeUndefined();
   await more.click();
   await expect.element(actions).toBeVisible();
-  expect(host.alphaThinScreen?.commit(typeof staleFormat === "object" ? staleFormat.reviewNonce : "")).toBe("refused");
+  expect(host.alphaSuiteScreen?.commit(typeof staleFormat === "object" ? staleFormat.reviewNonce : "")).toBe("refused");
   await userEvent.keyboard("{Escape}");
   await expect.element(actions).not.toBeInTheDocument();
   const approvedFormat = await prepareFormat();
@@ -1878,8 +1878,8 @@ it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent 
   world.notes.interactGate = formatGate.promise;
   const items = page.getByRole("textbox", { name: "Item", exact: true });
   try {
-    expect(host.alphaThinScreen?.commit(nonce)).toBe("pending");
-    await expect.poll(() => host.alphaThinScreen?.status(nonce)).toBe("applied");
+    expect(host.alphaSuiteScreen?.commit(nonce)).toBe("pending");
+    await expect.poll(() => host.alphaSuiteScreen?.status(nonce)).toBe("applied");
     await expect.element(bodyText).not.toBeInTheDocument();
     expect(page.getByRole("button", { name: "Turn into text", exact: true }).element()).toBe(button);
     expect(button.closest('[data-alpha-subview="notes-editor"]')).toBe(sourceEditor);
@@ -1891,7 +1891,7 @@ it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent 
     const converting = read();
     expect(converting?.offer).toMatchObject({ layer: "notes-checklist-draft", controls: [] });
     expect(JSON.stringify(converting)).not.toMatch(/Private trip preparation|Pack charger|Confirm the gate|very long packing item/u);
-    expect(host.alphaThinScreen?.commit(nonce)).toBe("refused");
+    expect(host.alphaSuiteScreen?.commit(nonce)).toBe("refused");
     await later(alpha, 1_000);
     expect([world.notes.revision, sourceSaved()?.format?.kind]).toEqual([savedBeforeFormat, undefined]);
   } finally {
@@ -1988,19 +1988,19 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
   await field.fill("The owner's unadded words");
   await field.fill("");
   expect(field.element()).toBe(input);
-  expect(host.alphaThinScreen?.perform(stale, "Stale replacement")).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(stale, "Stale replacement")).toBe("refused");
   await title.click();
   const holdFocus = document.activeElement;
   expect(holdFocus).toBe(title.element());
   const current = handle();
   expect(current).not.toBe("");
   const item = "Pick up a small paper bag of local peaches after visiting the hardware store";
-  const result = host.alphaThinScreen?.perform(current, item);
-  await expect.poll(() => result === "pending" ? host.alphaThinScreen?.status(current) : result).toBe("applied");
+  const result = host.alphaSuiteScreen?.perform(current, item);
+  await expect.poll(() => result === "pending" ? host.alphaSuiteScreen?.status(current) : result).toBe("applied");
   await expect.element(field).toHaveValue(item);
   expect(field.element()).toBe(input);
   expect(document.activeElement).toBe(holdFocus);
-  expect(host.alphaThinScreen?.perform(current, "Replay")).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(current, "Replay")).toBe("refused");
   expect(JSON.stringify(read())).not.toMatch(/Groceries|Oat milk|local peaches/u);
   expect([world.notes.revision, savedChecklist()]).toEqual([revision, original]);
 
@@ -2013,13 +2013,13 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
   await field.fill(item);
   expect(field.element()).toBe(input);
   expect(more.element()).toBe(trigger);
-  expect(host.alphaThinScreen?.perform(earlierItem)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(earlierItem)).toBe("refused");
   const earlierMenu = moreHandle();
   await more.click();
   await expect.element(actions).toBeVisible();
   await userEvent.keyboard("{Escape}");
   await expect.element(actions).not.toBeInTheDocument();
-  expect(host.alphaThinScreen?.perform(earlierMenu)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(earlierMenu)).toBe("refused");
   await pressNamed("More");
   await expectEditorActionsMenu(actions, trigger);
   const originalMenu = actions.element();
@@ -2046,19 +2046,19 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
   const prepareAdd = async () => {
     const candidate = addHandle();
     expect(candidate).not.toBe("");
-    expect(host.alphaThinScreen?.prepare(candidate)).toBe("pending");
-    await expect.poll(() => host.alphaThinScreen?.reviewStatus(candidate)).toMatchObject({
+    expect(host.alphaSuiteScreen?.prepare(candidate)).toBe("pending");
+    await expect.poll(() => host.alphaSuiteScreen?.reviewStatus(candidate)).toMatchObject({
       status: "prepared", reviewTitle: "Add checklist item", reviewDetail: `Checklist “Groceries”. Item “${item}”.`,
     });
-    const packet = host.alphaThinScreen?.reviewStatus(candidate);
+    const packet = host.alphaSuiteScreen?.reviewStatus(candidate);
     return typeof packet === "object" ? packet.reviewNonce : "";
   };
   const staleAdd = await prepareAdd();
   expect(staleAdd).not.toBe("");
   await field.fill("Pending item changed while awaiting approval");
   await field.fill(item);
-  expect(host.alphaThinScreen?.commit(staleAdd)).toBe("refused");
-  expect(host.alphaThinScreen?.perform(addHandle(), undefined, true)).toBe("refused");
+  expect(host.alphaSuiteScreen?.commit(staleAdd)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(addHandle(), undefined, true)).toBe("refused");
   expect([world.notes.revision, savedChecklist()]).toEqual([revision, original]);
   const editor = input.closest("section");
   const renderedItems = () => Array.from(editor?.querySelectorAll<HTMLInputElement>('input[aria-label="Item"]') ?? [], ({ value }) => value);
@@ -2074,8 +2074,8 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
   const release = Promise.withResolvers<void>();
   world.notes.interactGate = release.promise;
   try {
-    const added = host.alphaThinScreen?.commit(approved);
-    await expect.poll(() => added === "pending" ? host.alphaThinScreen?.status(approved) : added).toBe("applied");
+    const added = host.alphaSuiteScreen?.commit(approved);
+    await expect.poll(() => added === "pending" ? host.alphaSuiteScreen?.status(approved) : added).toBe("applied");
     expect(field.element()).toBe(input);
     await expect.element(field).toHaveValue("");
     expect(renderedItems()).toEqual([...originalRows, item]);
@@ -2083,7 +2083,7 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
     await later(alpha, 1_000);
     await expect.poll(() => editsSent).toBe(1);
     expect([world.notes.revision, savedChecklist()]).toEqual([revision, original]);
-    expect(host.alphaThinScreen?.commit(approved)).toBe("refused");
+    expect(host.alphaSuiteScreen?.commit(approved)).toBe("refused");
     await expect.element(saving).toBeVisible();
     const busy = read();
     expect(busy?.offer).toMatchObject({
@@ -2097,17 +2097,17 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
       ],
     });
     expect(busy?.reviewOffer).toBeUndefined();
-    expect(host.alphaThinScreen?.perform(titleHandle(), "Unapproved title")).toBe("refused");
-    expect(host.alphaThinScreen?.perform(itemHandle(), "Unapproved row")).toBe("refused");
+    expect(host.alphaSuiteScreen?.perform(titleHandle(), "Unapproved title")).toBe("refused");
+    expect(host.alphaSuiteScreen?.perform(itemHandle(), "Unapproved row")).toBe("refused");
     const pendingVisit = handle();
     expect(pendingVisit).not.toBe("");
     await field.fill("Owner typed while saving");
     await field.fill("");
-    expect(host.alphaThinScreen?.perform(pendingVisit, localItem)).toBe("refused");
+    expect(host.alphaSuiteScreen?.perform(pendingVisit, localItem)).toBe("refused");
     const fresh = handle();
     expect(fresh).not.toBe("");
-    const pending = host.alphaThinScreen?.perform(fresh, localItem);
-    await expect.poll(() => pending === "pending" ? host.alphaThinScreen?.status(fresh) : pending).toBe("applied");
+    const pending = host.alphaSuiteScreen?.perform(fresh, localItem);
+    await expect.poll(() => pending === "pending" ? host.alphaSuiteScreen?.status(fresh) : pending).toBe("applied");
     await expect.element(field).toHaveValue(localItem);
     expect(handle()).toBe("");
     const visible = seeScreen(document);
@@ -2124,7 +2124,7 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
   ]);
   expect(world.notes.revision).toBe(revision + 1);
   await expect.element(saving).not.toBeInTheDocument();
-  expect(host.alphaThinScreen?.perform(savingTitle, "Stale after save", true)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(savingTitle, "Stale after save", true)).toBe("refused");
   await expect.element(title).toHaveValue("Groceries");
   await expect.element(field).toHaveValue(localItem);
   expect(editsSent).toBe(1);
@@ -2138,13 +2138,13 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
   expect(earlierDone).not.toBe("");
   await field.fill("Owner edit while Done was awaiting approval");
   await field.fill(doneItem);
-  expect(host.alphaThinScreen?.perform(earlierDone, undefined, true)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(earlierDone, undefined, true)).toBe("refused");
   const reviewedDone = doneHandle();
   expect(reviewedDone).not.toBe("");
-  expect(host.alphaThinScreen?.perform(reviewedDone)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(reviewedDone)).toBe("refused");
   expect([world.notes.revision, savedChecklist()]).toEqual([revision + 1, afterAdd]);
-  const finished = host.alphaThinScreen?.perform(reviewedDone, undefined, true);
-  await expect.poll(() => finished === "pending" ? host.alphaThinScreen?.status(reviewedDone) : finished).toBe("applied");
+  const finished = host.alphaSuiteScreen?.perform(reviewedDone, undefined, true);
+  await expect.poll(() => finished === "pending" ? host.alphaSuiteScreen?.status(reviewedDone) : finished).toBe("applied");
   await expect.element(opener).toBeVisible();
   await expect.element(field).not.toBeInTheDocument();
   expect(read()?.offer?.layer).toBe("notes-list");
@@ -2152,7 +2152,7 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
     ...initialItems, expect.objectContaining({ t: item, done: false }), expect.objectContaining({ t: doneItem, done: false }),
   ]);
   expect(world.notes.revision).toBe(revision + 2);
-  expect(host.alphaThinScreen?.perform(reviewedDone, undefined, true)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(reviewedDone, undefined, true)).toBe("refused");
   await opener.click();
   await expect.element(field).toHaveValue("");
   const ownerItem = "Owner addition converted to text";
@@ -2163,11 +2163,11 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
   expect(staleTitle).not.toBe("");
   await field.fill("Owner revised the pending checklist item");
   await field.fill(ownerItem);
-  expect(host.alphaThinScreen?.perform(staleTitle, "Stale title", true)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(staleTitle, "Stale title", true)).toBe("refused");
   const renamed = "Weekend groceries list";
-  expect(host.alphaThinScreen?.perform(titleHandle(), renamed)).toBe("refused");
-  expect(host.alphaThinScreen?.perform(titleHandle(), "A".repeat(241), true)).toBe("refused");
-  expect(host.alphaThinScreen?.perform(titleHandle(), "Two\nlines", true)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(titleHandle(), renamed)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(titleHandle(), "A".repeat(241), true)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(titleHandle(), "Two\nlines", true)).toBe("refused");
   await expect.element(title).toHaveValue("Groceries");
   const titleChange = titleHandle();
   expect(titleChange).not.toBe("");
@@ -2177,14 +2177,14 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
   let failedSaveTitle: string;
   world.notes.interactGate = renameGate.promise;
   try {
-    const applied = host.alphaThinScreen?.perform(titleChange, renamed, true);
-    await expect.poll(() => applied === "pending" ? host.alphaThinScreen?.status(titleChange) : applied).toBe("applied");
+    const applied = host.alphaSuiteScreen?.perform(titleChange, renamed, true);
+    await expect.poll(() => applied === "pending" ? host.alphaSuiteScreen?.status(titleChange) : applied).toBe("applied");
     expect(title.element()).toBe(titleInput);
     expect(field.element()).toBe(pendingInput);
     await expect.element(title).toHaveValue(renamed);
     await expect.element(field).toHaveValue(ownerItem);
     expect(JSON.stringify(read())).not.toMatch(/Groceries|Weekend groceries list|Owner addition/u);
-    expect(host.alphaThinScreen?.perform(titleChange, "Replay", true)).toBe("refused");
+    expect(host.alphaSuiteScreen?.perform(titleChange, "Replay", true)).toBe("refused");
     await later(alpha, 1_000);
     await expect.poll(() => editsSent).toBe(priorEdits + 1);
     expect([world.notes.revision, savedChecklist()]).toEqual([revision + 2, beforeRename]);
@@ -2203,9 +2203,9 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
   try {
     await retry.click();
     await expect.poll(() => editsSent).toBe(priorEdits + 2);
-    expect(host.alphaThinScreen?.perform(failedSaveTitle, "Replay", true)).toBe("refused");
+    expect(host.alphaSuiteScreen?.perform(failedSaveTitle, "Replay", true)).toBe("refused");
     await expect.poll(titleHandle).not.toBe("");
-    expect(host.alphaThinScreen?.perform(titleHandle(), "Unreviewed")).toBe("refused");
+    expect(host.alphaSuiteScreen?.perform(titleHandle(), "Unreviewed")).toBe("refused");
     await expect.element(title).toHaveValue(renamed);
     await expect.element(field).toHaveValue(ownerItem);
   } finally {
@@ -2221,17 +2221,17 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
   expect(staleBack).not.toBe("");
   await field.fill("Owner temporarily changed the item while reviewing Back");
   await field.fill(ownerItem);
-  expect(host.alphaThinScreen?.perform(staleBack, undefined, true)).toBe("refused");
-  expect(host.alphaThinScreen?.perform(backHandle())).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(staleBack, undefined, true)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(backHandle())).toBe("refused");
   await expect.element(field).toHaveValue(ownerItem);
   expect(world.notes.revision).toBe(revision + 3);
   const approvedBack = backHandle();
   expect(approvedBack).not.toBe("");
-  const returned = host.alphaThinScreen?.perform(approvedBack, undefined, true);
-  await expect.poll(() => returned === "pending" ? host.alphaThinScreen?.status(approvedBack) : returned).toBe("applied");
+  const returned = host.alphaSuiteScreen?.perform(approvedBack, undefined, true);
+  await expect.poll(() => returned === "pending" ? host.alphaSuiteScreen?.status(approvedBack) : returned).toBe("applied");
   await expect.element(back).not.toBeInTheDocument();
   expect(read()?.offer?.layer).toBe("notes-list");
-  expect(host.alphaThinScreen?.perform(approvedBack, undefined, true)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(approvedBack, undefined, true)).toBe("refused");
   const reopened = page.getByRole("button", { name: `Open ${renamed}`, exact: true });
   await reopened.click();
   await expect.element(field).toHaveValue("");
@@ -2254,10 +2254,10 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
   const staleItem = itemHandle();
   await field.fill("Pending item changed while reviewing the row");
   await field.fill(formatItem);
-  expect(host.alphaThinScreen?.perform(staleItem, duplicateText, true)).toBe("refused");
-  expect(host.alphaThinScreen?.perform(itemHandle(), duplicateText)).toBe("refused");
-  expect(host.alphaThinScreen?.perform(itemHandle(), "X".repeat(501), true)).toBe("refused");
-  expect(host.alphaThinScreen?.perform(itemHandle(), "First\nSecond", true)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(staleItem, duplicateText, true)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(itemHandle(), duplicateText)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(itemHandle(), "X".repeat(501), true)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(itemHandle(), "First\nSecond", true)).toBe("refused");
   expect([world.notes.revision, savedChecklist()]).toEqual([revision + 4, beforeEdit]);
   const reviewedItem = itemHandle();
   expect(reviewedItem).not.toBe("");
@@ -2265,8 +2265,8 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
   const itemGate = Promise.withResolvers<void>();
   world.notes.interactGate = itemGate.promise;
   try {
-    const changed = host.alphaThinScreen?.perform(reviewedItem, duplicateText, true);
-    await expect.poll(() => changed === "pending" ? host.alphaThinScreen?.status(reviewedItem) : changed).toBe("applied");
+    const changed = host.alphaSuiteScreen?.perform(reviewedItem, duplicateText, true);
+    await expect.poll(() => changed === "pending" ? host.alphaSuiteScreen?.status(reviewedItem) : changed).toBe("applied");
     expect(existingRows.nth(0).element()).toBe(previousRow);
     expect(existingRows.nth(1).element()).toBe(editedRow);
     await expect.element(existingRows.nth(0)).toHaveValue(duplicateText);
@@ -2279,7 +2279,7 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
     await later(alpha, 1_000);
     await expect.poll(() => editsSent).toBe(previousWrites + 1);
     expect([world.notes.revision, savedChecklist()]).toEqual([revision + 4, beforeEdit]);
-    expect(host.alphaThinScreen?.perform(reviewedItem, "Replay", true)).toBe("refused");
+    expect(host.alphaSuiteScreen?.perform(reviewedItem, "Replay", true)).toBe("refused");
   } finally {
     delete world.notes.interactGate;
     itemGate.resolve();
@@ -2295,8 +2295,8 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
   const oldTick = toggleHandle("Check item 2");
   await field.fill("Owner temporarily changed the item while reviewing the checkbox");
   await field.fill(formatItem);
-  expect(host.alphaThinScreen?.perform(oldTick, undefined, true)).toBe("refused");
-  expect(host.alphaThinScreen?.perform(toggleHandle("Check item 2"))).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(oldTick, undefined, true)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(toggleHandle("Check item 2"))).toBe("refused");
   await expect.element(checks.nth(1)).toHaveAttribute("aria-checked", "false");
   const approvedTick = toggleHandle("Check item 2");
   expect(approvedTick).not.toBe("");
@@ -2304,15 +2304,15 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
   const tickGate = Promise.withResolvers<void>();
   world.notes.interactGate = tickGate.promise;
   try {
-    const checked = host.alphaThinScreen?.perform(approvedTick, undefined, true);
-    await expect.poll(() => checked === "pending" ? host.alphaThinScreen?.status(approvedTick) : checked).toBe("applied");
+    const checked = host.alphaSuiteScreen?.perform(approvedTick, undefined, true);
+    await expect.poll(() => checked === "pending" ? host.alphaSuiteScreen?.status(approvedTick) : checked).toBe("applied");
     expect(checks.nth(0).element()).toBe(firstCheck);
     expect(checks.nth(1).element()).toBe(secondCheck);
     await expect.element(checks.nth(0)).toHaveAttribute("aria-checked", "true");
     await expect.element(checks.nth(1)).toHaveAttribute("aria-checked", "true");
     await expect.element(field).toHaveValue(formatItem);
     expect(JSON.stringify(read())).not.toContain(duplicateText);
-    expect(host.alphaThinScreen?.perform(approvedTick, undefined, true)).toBe("refused");
+    expect(host.alphaSuiteScreen?.perform(approvedTick, undefined, true)).toBe("refused");
     await later(alpha, 1_000);
     await expect.poll(() => editsSent).toBe(priorTickWrites + 1);
     expect([world.notes.revision, savedChecklist()?.format?.data.items]).toEqual([revision + 5, expectedRows]);
@@ -2325,8 +2325,8 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
   expect(world.notes.revision).toBe(revision + 6);
   await expect.poll(() => toggleHandle("Uncheck item 2")).not.toBe("");
   const undoTick = toggleHandle("Uncheck item 2");
-  const unchecked = host.alphaThinScreen?.perform(undoTick, undefined, true);
-  await expect.poll(() => unchecked === "pending" ? host.alphaThinScreen?.status(undoTick) : unchecked).toBe("applied");
+  const unchecked = host.alphaSuiteScreen?.perform(undoTick, undefined, true);
+  await expect.poll(() => unchecked === "pending" ? host.alphaSuiteScreen?.status(undoTick) : unchecked).toBe("applied");
   await expect.element(checks.nth(1)).toHaveAttribute("aria-checked", "false");
   // spec/kit/draft.md, "Edits made during a save are never reported as saved"
   const writesBeforeUncheck = editsSent;
@@ -2341,15 +2341,15 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
     const savingRow = existingRows.nth(1).element();
     const pendingRow = itemHandle();
     expect(pendingRow).not.toBe("");
-    const changed = host.alphaThinScreen?.perform(pendingRow, duringSave, true);
-    await expect.poll(() => changed === "pending" ? host.alphaThinScreen?.status(pendingRow) : changed).toBe("applied");
+    const changed = host.alphaSuiteScreen?.perform(pendingRow, duringSave, true);
+    await expect.poll(() => changed === "pending" ? host.alphaSuiteScreen?.status(pendingRow) : changed).toBe("applied");
     expect(existingRows.nth(1).element()).toBe(savingRow);
     await expect.element(existingRows.nth(0)).toHaveValue(duplicateText);
     await expect.element(existingRows.nth(1)).toHaveValue(duringSave);
     await expect.element(checks.nth(1)).toHaveAttribute("aria-checked", "false");
     await expect.element(field).toHaveValue(formatItem);
     await expect.element(title).toHaveValue(renamed);
-    expect(host.alphaThinScreen?.perform(pendingRow, "Replay", true)).toBe("refused");
+    expect(host.alphaSuiteScreen?.perform(pendingRow, "Replay", true)).toBe("refused");
     await expect.poll(offered).toMatchObject({ layer: "notes-checklist-draft", controls: [] });
     expect(JSON.stringify(read())).not.toMatch(/Roasted almonds|Weekend groceries|Another owner item|Oat milk/u);
     await later(alpha, 1_000);
@@ -2372,15 +2372,15 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
   const staleFormat = formatHandle();
   await field.fill("Owner revised the trailing item while reviewing the format");
   await field.fill(formatItem);
-  expect(host.alphaThinScreen?.perform(staleFormat, undefined, true)).toBe("refused");
-  expect(host.alphaThinScreen?.perform(formatHandle())).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(staleFormat, undefined, true)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(formatHandle())).toBe("refused");
   const formattingEditor = field.element().closest("section");
   const checklistRows = Array.from(formattingEditor?.querySelectorAll<HTMLInputElement>('input[aria-label="Item"]') ?? [], ({ value }) => value);
   const convertedText = [...checklistRows, formatItem].join("\n");
   const approvedFormat = formatHandle();
   expect(approvedFormat).not.toBe("");
-  const converted = host.alphaThinScreen?.perform(approvedFormat, undefined, true);
-  await expect.poll(() => converted === "pending" ? host.alphaThinScreen?.status(approvedFormat) : converted).toBe("applied");
+  const converted = host.alphaSuiteScreen?.perform(approvedFormat, undefined, true);
+  await expect.poll(() => converted === "pending" ? host.alphaSuiteScreen?.status(approvedFormat) : converted).toBe("applied");
   await expect.element(format).not.toBeInTheDocument();
   await expect.element(field).not.toBeInTheDocument();
   const body = page.getByRole("textbox", { name: "Note", exact: true });
@@ -2395,7 +2395,7 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
   ]));
   expect(JSON.stringify(description)).not.toMatch(/Weekend groceries list|Oat milk|local peaches|Another owner item/u);
   expect([world.notes.revision, savedChecklist()?.format?.kind]).toEqual([revision + 8, "list"]);
-  expect(host.alphaThinScreen?.perform(approvedFormat, undefined, true)).toBe("refused");
+  expect(host.alphaSuiteScreen?.perform(approvedFormat, undefined, true)).toBe("refused");
   await page.getByRole("button", { name: "Done", exact: true }).click();
   await expect.poll(() => savedChecklist()?.body).toContain(convertedText);
   expect(savedChecklist()?.format?.kind).toBe("text");

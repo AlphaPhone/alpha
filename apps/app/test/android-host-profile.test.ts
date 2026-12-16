@@ -197,7 +197,7 @@ describe("Android host profile manifest placeholders and flavors (spec/app/image
   it('Packages the read-only call-state reader with the standalone keypad (spec/app/phone/index.md, "Story: Type a number")', () => {
     const registryPath = join(appDir, "android/suite/apps.json");
     const outputs = buildSuiteOutputs(loadSuiteRegistry(registryPath), readFileSync(registryPath, "utf8"));
-    const registration = "activity.registerThinPlugin(ai.alphacompute.alphaphone.AlphaCallStatePlugin.class)";
+    const registration = "activity.registerSuitePlugin(ai.alphacompute.alphaphone.AlphaCallStatePlugin.class)";
     const registered = outputs.filter(({ relativePath, content }) =>
       relativePath.endsWith("/FlavorPlugins.java") && content.includes(registration));
     expect(registered.map(({ relativePath }) => relativePath.split("/")[1])).toEqual(["phone"]);

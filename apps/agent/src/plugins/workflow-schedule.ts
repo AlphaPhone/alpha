@@ -37,7 +37,7 @@ const formatterCache = new Map<string, Intl.DateTimeFormat>();
 const configuredActions = new WeakSet<AgentAction>();
 
 let activeWorkflowCalls = 0;
-let installedTemporalShim: MinimalTemporal | undefined;
+let installedTemporalPolyfill: MinimalTemporal | undefined;
 
 function getZonedFormatter(timeZone: string): Intl.DateTimeFormat {
   const cached = formatterCache.get(timeZone);
@@ -170,35 +170,35 @@ function parsePlainDate(raw: string): MinimalPlainDate {
   return makePlainDate(year, month, day);
 }
 
-const temporalPlainDateCompat: MinimalTemporal = {
+const temporalPlainDatePolyfill: MinimalTemporal = {
   PlainDate: {
     from: parsePlainDate,
   },
 };
 
-function acquireWorkflowTemporalCompat(): boolean {
+function acquireWorkflowTemporalPolyfill(): boolean {
   const host = globalThis as { Temporal?: unknown };
   if (host.Temporal === undefined) {
-    host.Temporal = temporalPlainDateCompat;
-    installedTemporalShim = temporalPlainDateCompat;
+    host.Temporal = temporalPlainDatePolyfill;
+    installedTemporalPolyfill = temporalPlainDatePolyfill;
     activeWorkflowCalls = 1;
     return true;
   }
-  if (installedTemporalShim !== undefined && host.Temporal === installedTemporalShim) {
+  if (installedTemporalPolyfill !== undefined && host.Temporal === installedTemporalPolyfill) {
     activeWorkflowCalls += 1;
     return true;
   }
   return false;
 }
 
-function releaseWorkflowTemporalCompat(): void {
+function releaseWorkflowTemporalPolyfill(): void {
   activeWorkflowCalls = Math.max(0, activeWorkflowCalls - 1);
-  if (activeWorkflowCalls === 0 && installedTemporalShim !== undefined) {
+  if (activeWorkflowCalls === 0 && installedTemporalPolyfill !== undefined) {
     const host = globalThis as { Temporal?: unknown };
-    if (host.Temporal === installedTemporalShim) {
+    if (host.Temporal === installedTemporalPolyfill) {
       delete host.Temporal;
     }
-    installedTemporalShim = undefined;
+    installedTemporalPolyfill = undefined;
   }
 }
 
@@ -208,23 +208,23 @@ function releaseWorkflowTemporalCompat(): void {
  * Node builds compiled with `--v8-disable-temporal-support`.
  *
  * When `globalThis.Temporal` is absent, installs a ref-counted minimal `Temporal.PlainDate`
- * shim backed by `Intl.DateTimeFormat` strictly for the duration of `WORKFLOW` execution and
+ * polyfill backed by `Intl.DateTimeFormat` strictly for the duration of `WORKFLOW` execution and
  * removes it once no `WORKFLOW` calls remain in flight.
  *
  * @public main.vibe imports it by name in the generated host entry.
  */
-export function withWorkflowScheduleCompat(plugin: AgentPlugin): AgentPlugin {
+export function withWorkflowSchedulePolyfill(plugin: AgentPlugin): AgentPlugin {
   const action = plugin.actions?.find(({ name }) => name === "WORKFLOW");
   if (action === undefined || configuredActions.has(action)) return plugin;
   configuredActions.add(action);
   const original = action.handler;
   action.handler = async (runtime, message, state, options, callback, responses) => {
-    const acquired = acquireWorkflowTemporalCompat();
+    const acquired = acquireWorkflowTemporalPolyfill();
     try {
       return await original(runtime, message, state, options, callback, responses);
     } finally {
       if (acquired) {
-        releaseWorkflowTemporalCompat();
+        releaseWorkflowTemporalPolyfill();
       }
     }
   };

@@ -55,8 +55,8 @@ export function InboxDraftStatus({ keeping: kept, gmail: copy, sent: went, onRet
   const statusLayer = describeCopy && routine && went === "none" && (copy === "saving" || copy === "saved" || copy === "deleting")
     ? `inbox-copy-${copy}` : undefined;
   return (
-    <div role="status" aria-label="Draft status" data-alpha-thin-layer={statusLayer}
-      data-alpha-thin-describe={statusLayer ? "notice" : undefined} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2 text-xs text-muted-foreground">
+    <div role="status" aria-label="Draft status" data-alpha-suite-layer={statusLayer}
+      data-alpha-suite-describe={statusLayer ? "notice" : undefined} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2 text-xs text-muted-foreground">
       {marks.map(({ status, label }) => <StatusDot key={label} status={status} label={label} showLabel />)}
       {retry ? <button type="button" onClick={onRetry} className={cn(focusRing, "inline-flex min-h-11 items-center gap-1.5 rounded-sm px-3 text-foreground")}><RotateCw aria-hidden className="size-4" />Retry</button> : null}
     </div>

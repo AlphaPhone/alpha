@@ -191,9 +191,9 @@ the assistant, dialer, SMS, Autofill, notification and Do Not Disturb
 access, the power-save exemption and the image feature, written and checked
 as for any launcher, and the suite manifest leaves Home out of the core's
 default roles. When the native UI suite is staged alongside a headless core,
-`AlphaNextRolesOverlay` names Alpha's native Phone (`ai.alphacompute.native.phone`)
+`AlphaRolesOverlay` names Alpha's native Phone (`ai.alphacompute.native.phone`)
 and Messages (`ai.alphacompute.native.messages`) apps as Android's default
-dialer and SMS apps instead of the headless core, the core keeps its legacy
+dialer and SMS apps instead of the headless core, the core keeps its bundled
 telephony components disabled, and the core holds the assistant, Autofill,
 notification and Do Not Disturb access, the power-save exemption and the image
 feature. The native Browser and Notes apps hold their respective roles.
@@ -498,9 +498,9 @@ pure def lawAFallbackReadsOnlyTheJournal(command: OtaCommand): bool =
 ### Alpha signs with one release key and never rotates it: a signer record that still carries a rotation is refused
 
 This is the signer record's side of [Release](../../release/)'s one signer
-and no rotation. Phones of Alpha's version 49, signed by the old key, are
-wiped rather than updated in place, so nothing reads a rotation lineage any
-more; a record that names one is refused rather than ignored.
+and no rotation. Phones signed with a different key are
+wiped rather than updated in place, so nothing reads a rotation lineage;
+a record that names one is refused rather than ignored.
 
 ```quint
 import release as Rel from "../../release"

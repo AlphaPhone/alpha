@@ -186,7 +186,7 @@ public final class AlphaOverlayBrowserAndBridgeTest {
         }
     }
 
-    @Test public void nativeBrowserNeverReconstructsAWithheldPageFromAccessibilityOrLegacyMetadata() throws Exception {
+    @Test public void nativeBrowserNeverReconstructsAWithheldPageFromAccessibilityOrFallbackMetadata() throws Exception {
         var staleMeta = new JSONObject()
             .put("packageName", NATIVE_BROWSER_PKG)
             .put("view", "browser")
@@ -277,7 +277,7 @@ public final class AlphaOverlayBrowserAndBridgeTest {
     }
 
     @Test public void browserA11yFallbackPopulatesBrowserPageWhenDomContextAbsentAndRespectsSeeScreenOff() throws Exception {
-        var nodes = List.of(node("Alpha NEXT Browser"), node("Taco Tuesday begins at 7pm."));
+        var nodes = List.of(node("Alpha Browser"), node("Taco Tuesday begins at 7pm."));
         var withheld = AlphaOverlayChatClient.snapshotFromObservation(
             NATIVE_BROWSER_PKG, "Browser", "BrowserActivity", AlphaControlPolicy.ScreenProtection.ScreenClear,
             "https://docs.example.com", nodes, null

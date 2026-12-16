@@ -819,10 +819,10 @@ export function formatAuditProbeMarkdown(report: AuditProbeReport): string {
     "| --- | --- | --- | --- |",
     `| Probe A | wireText O(N) prompt growth (6 views) | ${report.probeA.firstTurnBytes}B -> ${report.probeA.lastTurnBytes}B (${report.probeA.growthRatio}x), compacted=${String(report.probeA.compactionFired)} | ${report.probeA.blindspotDetected ? "BLINDSPOT_DETECTED" : "BOUNDED"} |`,
     `| Probe B | pre_model tool-hash stability (3 Home turns) | ${report.probeB.uniqueToolHashes} unique hashes, ${report.probeB.cacheBustTransitions} bust transitions | ${report.probeB.cacheBustTransitions > 0 ? "CACHE_THRASH" : "PREFIX_STABLE"} |`,
-    `| Probe C | Stage 3 evaluator false positives (2s window) | ${report.probeC.spuriousTextSmallCalls} TEXT_SMALL calls (${report.probeC.spuriousEvaluators.join(", ") || "none"}) | ${report.probeC.spuriousTextSmallCalls > 0 ? "SPURIOUS_EVALUATORS" : "CLEAN"} |`,
+    `| Probe C | Post-turn evaluator false positives (2s window) | ${report.probeC.spuriousTextSmallCalls} TEXT_SMALL calls (${report.probeC.spuriousEvaluators.join(", ") || "none"}) | ${report.probeC.spuriousTextSmallCalls > 0 ? "SPURIOUS_EVALUATORS" : "CLEAN"} |`,
     `| Probe D | Deferred 3-hop tax (Slack read) | ${report.probeD.largeModelHops} TEXT_LARGE hops (${report.probeD.toolSequence.join(" -> ") || "direct"}), toolRecord=${report.probeD.persistedToolRecordBytes}B | ${report.probeD.largeModelHops >= 3 ? "THREE_HOP_TAX" : "COMPACT"} |`,
     `| Probe E | Calendar pre-turn TEXT_SMALL waste | ${report.probeE.preTurnTextSmallCalls} pre-turn calls, ${report.probeE.wastedPromptBytes}B wasted | ${report.probeE.preTurnTextSmallCalls > 0 ? "WASTED_PRE_TURN" : "CLEAN"} |`,
-    `| Probe F | Stage 4 logs growth (${report.probeF.logRowCount} rows) | ${report.probeF.totalLogBytes}B total (${report.probeF.avgBytesPerTurn}B/turn, ~${report.probeF.projectedMbPer100Turns} MB / 100 turns) | RETENTION_AUDIT |`,
+    `| Probe F | Turn logs growth (${report.probeF.logRowCount} rows) | ${report.probeF.totalLogBytes}B total (${report.probeF.avgBytesPerTurn}B/turn, ~${report.probeF.projectedMbPer100Turns} MB / 100 turns) | RETENTION_AUDIT |`,
   ];
   return lines.join("\n");
 }

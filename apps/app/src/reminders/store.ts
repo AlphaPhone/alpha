@@ -37,7 +37,7 @@ export type ScheduledBucket = "Overdue" | "Today" | "Tomorrow" | "Upcoming";
 /** Default Reminders list constant. */
 export const DEFAULT_LIST_ID = "default";
 
-/** Create the canonical default Reminders list record. @throws {never} */
+/** Create the default Reminders list record. @throws {never} */
 export function createDefaultList(nowMs = 0): ReminderListRecord {
   return {
     id: DEFAULT_LIST_ID,

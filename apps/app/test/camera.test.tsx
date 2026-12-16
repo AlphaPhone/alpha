@@ -190,7 +190,7 @@ describe("Camera on a phone", () => {
     const cameraSession = await onCamera();
     const { alpha, runtime, world } = cameraSession;
 
-    // spec/app/camera/index.md, "Story: Frame the shot": v119's Camera header holds only back, flip and flash, and landscape controls clear the Ask Alpha dock.
+    // spec/app/camera/index.md, "Story: Frame the shot"
     expect(button("Framing grid")).toBeUndefined();
     expect(button("Aspect ratio 4:3")).toBeUndefined();
     expect(button("Timer off")).toBeUndefined();
@@ -276,7 +276,7 @@ describe("Camera on a phone", () => {
     world.settings.roles = world.settings.roles.map((role) => role.role === "home" ? { ...role, held: true } : role);
     const { alpha, runtime } = await onCamera(world);
     await vi.waitFor(() => expect(document.querySelector("main")?.hasAttribute("data-alpha-launcher")).toBe(true));
-    // spec/app/camera/index.md, "Story: Open the camera": v119's header (template.html at 45f6bed30, lines 1861-1868) drew back only off the launcher and had no Scan document.
+    // spec/app/camera/index.md, "Story: Open the camera"
     expect(button("Back to apps")).toBeUndefined();
     expect(button("Scan document")).toBeUndefined();
     expect(button("Switch to front camera")).toBeDefined();
@@ -284,7 +284,7 @@ describe("Camera on a phone", () => {
     await until(alpha, runtime, Machine, (state) => !state.showing);
   });
 
-  it('Camera has no scan of its own, as v119 drew none, and its shutter still takes a photo (spec/app/camera/index.md, "Story: Open the camera")', async () => {
+  it('Camera has no scan of its own and its shutter still takes a photo (spec/app/camera/index.md, "Story: Open the camera")', async () => {
     expect(Object.keys(CameraModel).filter((name) => /scan/i.test(name))).toEqual([]);
     const session = await onCamera();
     expect(button("Scan document")).toBeUndefined();

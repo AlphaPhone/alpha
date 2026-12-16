@@ -13,7 +13,7 @@ import { useMachine as useVoicemail } from "../../gen/app__phone__voicemail.reac
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import type { Shell } from "../../gen/app__shell.ts";
 import type { PhoneProps } from "./Phone.tsx";
-import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
+import { suiteScreenDestination } from "../assistant/suite-web-screen.ts";
 import { CallAvatar } from "./CallAvatar.tsx";
 import { type Heard, Player, Voicemails, askVoicemailDeletion } from "./voicemail.vibe";
 import { useStore } from "../runtime/ui.tsx";
@@ -35,8 +35,8 @@ export function voicemailPlaybackReady(phone: PhoneState, voice: VoicemailState)
 function bindVoicemailPlayback(button: HTMLButtonElement | null, runtime: Props["runtime"], row: ListedVoicemail,
   voice: VoicemailState, event: PlaybackEvent, prepare: (source: PlaybackSource) => void) {
   if (button === null) return undefined;
-  return thinScreenDestination(button, () => {
-    const pane = button.closest(`[data-alpha-thin-layer='${playbackLayer}']`);
+  return suiteScreenDestination(button, () => {
+    const pane = button.closest(`[data-alpha-suite-layer='${playbackLayer}']`);
     if (pane === null) return undefined;
     const audio = runtime.runSync(Effect.flatMap(Player, (player) => player.element()));
     const currentVoice = () => runtime.runSync(Effect.flatMap(VoicemailMachine, (machine) => machine.get()));
@@ -118,7 +118,7 @@ function OpenVoicemail({ runtime, thinPlayback, row, label, title, date }: Pick<
   const canCall = phone.can({ type: "dialVoicemail", number: row.number });
   return (
     <section aria-label="Open voicemail" data-alpha-phone-voicemail-open=""
-      data-alpha-thin-layer={playbackVisit === undefined ? undefined : playbackLayer} data-alpha-thin-ready={playbackVisit}
+      data-alpha-suite-layer={playbackVisit === undefined ? undefined : playbackLayer} data-alpha-suite-ready={playbackVisit}
       data-screen-withheld={playbackVisit === undefined ? "" : undefined} className="mx-4 my-2 flex flex-col gap-3.5 rounded-panel bg-secondary p-3.5">
       <button type="button" aria-label={label} aria-expanded="true" className={cn(focusRing, "flex min-h-11 items-center gap-3 text-left")}
         data-screen-withheld="" disabled={!can({ type: "close" }) || busy} onClick={() => void send({ type: "close" })}>
@@ -137,7 +137,7 @@ function OpenVoicemail({ runtime, thinPlayback, row, label, title, date }: Pick<
         {state.audio.status === "Loaded" && (
           <Button size="icon" className={cn("bg-foreground text-background hover:bg-foreground/90 active:bg-foreground/80", state.confirming && "disabled:opacity-100")} data-alpha-phone-play=""
             aria-label={state.playback === "Playing" ? "Pause" : "Play"} disabled={!can(pause) && !can(play)}
-            data-alpha-thin-control={playbackVisit === undefined ? undefined : playbackLayer} data-alpha-thin-ready={playbackVisit}
+            data-alpha-suite-control={playbackVisit === undefined ? undefined : playbackLayer} data-alpha-suite-ready={playbackVisit}
             ref={playbackVisit === undefined ? undefined : (button) => bindVoicemailPlayback(button, runtime, row, state, playback, (source) => { pendingPlaybackRef.current = source; })}
             onClick={togglePlayback}>
             {state.playback === "Playing" ? <PauseGlyph className="size-4.5" /> : <Play className="size-4.5" />}

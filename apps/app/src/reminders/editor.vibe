@@ -261,7 +261,7 @@ const restoredDraft = started(effect {
   if (Option.isSome(decoded)) draftShelf.set(decoded.value)
 }, "restoring reminder editor draft")
 
-// spec/app/platform/index.md, "A state kept in a shape an earlier build wrote is read in today's shape, with what the owner kept in it"
+// spec/app/platform/index.md, "A state kept in a partial shape is read in the current shape, with what the owner kept in it"
 /** An editor kept before it showed its choices as pages, or while it counted subtasks, is read on its form. */
 function stored(key: string, start = Editor.initial) {
   return Layer.provide(Editor.stored(key, start), filledStore(key, (kept) => ({ page: Editor.initial.page, ...fieldsOf(withoutFields(kept, ["subtaskCount"])) }), Editor.parseState))

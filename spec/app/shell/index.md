@@ -150,7 +150,7 @@ pure def raise(s: Shell, detent: Detent): Shell = recordRoute({ before: s, after
 
 ### On Phone, Messages and Contacts the app's own bar stands in for Ask Alpha's bar at rest, and Core stows Ask Alpha to a pill beside it, until Ask Alpha rises
 
-In Classic these apps draw one bar that addresses the person on screen
+In the launcher these apps draw one bar that addresses the person on screen
 or Alpha. The app's bar takes the place of the whole resting
 [Dock](../assistant/dock.md), even after the owner has stowed or restored
 the pill in another app. Tapping Alpha's mark or dragging up opens the
@@ -239,8 +239,8 @@ pure def goBack(s: Shell): Shell =
 
 ### On the launcher the first page of Settings and of Workflows draws no Back, and Android's Back still leaves it
 
-As in Sunday's v119, which drew an app's Back only when Alpha was not the
-phone's launcher, the first page of Settings and of Workflows has no Back
+An app's Back is drawn only when Alpha is not the
+phone's launcher: the first page of Settings and of Workflows has no Back
 control in its header while Alpha is the launcher, and nor has the first
 page of Inbox, of Calendar, of Notes, of Files or of Photos (the notes
 list, the top of Files, the photo library or albums). A page inside any
@@ -259,8 +259,8 @@ Camera closes its capture instead. If the handoff arrives late or Android
 cannot leave the task, the same view stays active and the owner can try
 again. When the owner opens the app again, its rendered view and session agree.
 
-Phone, Messages and Contacts draw their first page the same way, as v119's
-telephony headers did: the Phone tabs (on Recents, Keypad, Voicemail and
+Phone, Messages and Contacts draw their first page the same way:
+the Phone tabs (on Recents, Keypad, Voicemail and
 Contacts), the Messages conversation list and the Contacts list have no
 Back on the launcher. A conversation, a contact and a new message keep
 theirs.
@@ -302,16 +302,15 @@ The owner's action can open an admitted communications app from the app
 currently on stage. Back can return to the source at the same height.
 
 While Ask Alpha rests at its sheet in portrait, a switch of the staged app
-slides the app layer in over 0.42 s on v119's curve (cubic-bezier(.22, 1,
-.36, 1)), from 18% at 0.4 opacity: from the right when a communications app
-opens over another, from the left when the stage returns to the one before
-(45f6bed30 prototype/model.js:5759-5785, phone.css:412-417). A return chosen
-from Phone's tabs on its Contacts tab swaps at once, as v119's Phone tabs did
-(phone-adapter.ts:256-270); that choice holds only for the return it makes, so
+slides the app layer in over 0.42 s on `cubic-bezier(.22, 1, .36, 1)`,
+from 18% at 0.4 opacity: from the right when a communications app
+opens over another, from the left when the stage returns to the one before.
+A return chosen from Phone's tabs on its Contacts tab swaps at once;
+that choice holds only for the return it makes, so
 choosing Contacts again on Contacts, or any Back after the view has changed,
-slides as v119's Back did (model.js:6018), and going Home ends that choice
-too. An emergency call is never staged, so nothing slides while one is live
-(model.js:6286), and nothing slides under reduced motion.
+slides back, and going Home ends that choice
+too. An emergency call is never staged, so nothing slides while one is live,
+and nothing slides under reduced motion.
 
 ```quint
 pure def canOpenCommsView(s: Shell, view: View): bool =
@@ -348,8 +347,8 @@ pure def goHome(s: Shell): Shell =
 ### Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it
 
 When the agent navigates during an open conversation or voice session, Ask
-Alpha stays at its current height so the conversation is not interrupted,
-as in v119: a destination opened beside or above a sheet is in sight.
+Alpha stays at its current height so the conversation is not interrupted:
+a destination opened beside or above a sheet is in sight.
 Where Ask Alpha would still hide the destination, it lowers to its rest in
 the same move, so the owner sees where the agent went: the full screen over
 any destination, or a sheet over the view already showing, Home included.
@@ -361,13 +360,11 @@ agent opens is a page inside Notes: a sheet over Notes stays, with the
 note in sight above it, while the full screen lowers to the bar, since it
 would hide the note.
 
-This departs from v119, and the owner sees it. v119 kept Ask Alpha's
-height on every agent navigation. Here the full screen lowers to the bar
+Thus the full screen lowers to the bar
 whenever the agent shows Home, an app or a saved note, and a sheet lowers
 when the view the agent was asked for is already showing, Home included.
-So "go home" with the full screen up, or with a sheet over Home, now shows
-Home where v119 changed nothing on screen, and a note the agent opens
-under the full screen shows where v119 kept it hidden.
+So "go home" with the full screen up, or with a sheet over Home, shows
+Home, and a note the agent opens under the full screen becomes visible.
 
 ```quint
 pure def canAgentOpenView(s: Shell, view: View): bool = available(s, view) and not(showing(s, view))
@@ -436,8 +433,8 @@ pure def sometimesAgentNavigatesKeepingSheet(s: Shell): bool = s.assistant == Sh
 ### A page the agent opens in Browser lowers Ask Alpha to its bar
 
 When the page the agent asked for opens in Browser, at once or after the
-owner's Open, Ask Alpha lowers to its bar so the page fills the screen, as
-on Sunday's v119 demo phone. Only a page opening lowers it to the bar this
+owner's Open, Ask Alpha lowers to its bar so the page fills the screen.
+Only a page opening lowers it to the bar this
 way; any other agent navigation keeps Ask Alpha where it is unless it would
 hide the view asked for (above).
 
@@ -573,7 +570,7 @@ standalone Clock is, opens in that app in place of a task of Alpha's, as
 it does on the one-page launcher, and Alpha stays where it was behind it.
 A launcher built to show every app in its one page opens no app in a task of its own: Home,
 Ask Alpha and every app stay on that one page, and the shell opens Home
-for an app's task an earlier build left in Recents; the rules do not tell
+for any leftover app task in Recents; the rules do not tell
 the two launchers apart.
 
 ### Android bringing an app's window forward shows that app, with Ask Alpha where it was

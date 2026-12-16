@@ -1,4 +1,4 @@
-// spec/app/notes/voiceDeletion.md, "Story: Finish deleting a voice note for good"; spec/app/notes/voiceDeletion.md, "A canonical pending receipt can be taken up in this run"
+// spec/app/notes/voiceDeletion.md, "Story: Finish deleting a voice note for good"; spec/app/notes/voiceDeletion.md, "A pending note-deletion receipt can be taken up in this run"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import * as Recovery from "../../gen/app__notes__voiceDeletion.effect.vibe"
 import { Machine as Notes } from "../../gen/app__notes.effect.vibe"
@@ -20,7 +20,7 @@ const phone = From.phone
 const marker = (owner: number, operation: string) => `alpha/notes-recording-cleanup/${owner}/${operation}`
 type Scope = Agent | NoteDevice | NoteStore | Recovery.Machine | KeyValueStore.KeyValueStore
 
-effect function finish(change: Extract<Recovery.Effect, { readonly tag: "FinishesCanonical" }>): Recovery.Event!!Scope {
+effect function finish(change: Extract<Recovery.Effect, { readonly tag: "FinishesNoteDelete" }>): Recovery.Event!!Scope {
   const { owner, note, recording, operation, ticket, keep } = change
   const unknown: Recovery.Event = { type: "planDone", ticket, ok: false, known: false }
   const identity = ownerAt() catch () => ""
@@ -45,7 +45,7 @@ effect function finish(change: Extract<Recovery.Effect, { readonly tag: "Finishe
 
 function carry(out: Recovery.Effect): Job<Recovery.Event, Scope, SentBy<Actor>> {
   switch (out.tag) {
-    case "FinishesCanonical":
+    case "FinishesNoteDelete":
       return answer("finish recording cleanup", finish(out), { type: "planDone", ticket: out.ticket, ok: false, known: false }, phone)
     case "Defers":
       return run("defer recording cleanup", effect {
@@ -56,11 +56,11 @@ function carry(out: Recovery.Effect): Job<Recovery.Event, Scope, SentBy<Actor>> 
     case "Inspects": {
       const unread: Recovery.Event = { type: "inspected", ticket: out.ticket, ok: false, fate: "Altered", known: false,
         owned: false, held: false, receipt: "Unreadable", shared: true }
-      return answer("inspect earlier recording", succeed(unread), unread, phone)
+      return answer("inspect pending recording", succeed(unread), unread, phone)
     }
     case "Settles": {
       const lost: Recovery.Event = { type: "planDone", ticket: out.ticket, ok: false, known: false }
-      return answer("settle earlier recording", succeed(lost), lost, phone)
+      return answer("settle pending recording", succeed(lost), lost, phone)
     }
   }
 }
@@ -79,7 +79,7 @@ effect function take(owner: number): void!!Scope {
     if (!device.canPurge(receipt.audioId)) continue
     const kept = shelf.get(marker(owner, receipt.operationId)) catch () => "review"
     if (kept === "held") continue
-    const event: Recovery.Event = { type: "foundCanonical", operation: receipt.operationId,
+    const event: Recovery.Event = { type: "foundNote", operation: receipt.operationId,
       note: numberOf("note", receipt.noteId), recording: numberOf("recording", receipt.audioId), deferred: kept !== undefined }
     if (kept === undefined) {
       review = event

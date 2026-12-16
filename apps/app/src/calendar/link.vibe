@@ -9,7 +9,7 @@ import { accountShelfSnapshot, accountShelfUpdates } from "../account/bridge.vib
 import { Agent, Cloud, Refused, ask } from "../platform/index.vibe"
 import { type Job, Time, answer, contained, following, reacting, run, started, together } from "../runtime/index.vibe"
 
-const base = "/api/lifeops/calendar"
+const base = "/api/calendar"
 const cacheTtlMs = 15_000
 
 /** One of the owner's Google calendars, as eliza's linked sync names a destination. */

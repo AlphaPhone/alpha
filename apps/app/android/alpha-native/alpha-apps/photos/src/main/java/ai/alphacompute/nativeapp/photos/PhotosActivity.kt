@@ -74,7 +74,7 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
 
     private var isActivityResumed by mutableStateOf(false)
     private var pendingDeleteUri: String? = null
-    private var pendingConfirmLegacyDelete: PhotoItem? by mutableStateOf(null)
+    private var pendingConfirmDirectDelete: PhotoItem? by mutableStateOf(null)
     private var mediaObserverRegistered = false
     private var libraryLoadJob: Job? = null
     private var activeScope: PhotosScope? = null
@@ -179,7 +179,7 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
                     PhotosScreen(
                         uiState = uiState,
                         thumbnailCache = thumbnailCache,
-                        pendingConfirmDeleteItem = pendingConfirmLegacyDelete,
+                        pendingConfirmDeleteItem = pendingConfirmDirectDelete,
                         onSelectTab = store::selectTab,
                         onOpenAlbum = store::openAlbum,
                         onCloseAlbum = store::closeAlbum,
@@ -194,8 +194,8 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
                         onOpenInfo = { item -> openInfoSheet(item) },
                         onCloseInfo = { store.setInfoSheetOpen(false) },
                         onRequestDelete = { item -> requestDelete(item) },
-                        onConfirmLegacyDelete = { item -> performLegacyDelete(item) },
-                        onDismissLegacyDelete = { pendingConfirmLegacyDelete = null },
+                        onConfirmDirectDelete = { item -> performDirectDelete(item) },
+                        onDismissDirectDelete = { pendingConfirmDirectDelete = null },
                         onOpenCamera = { openNativeCamera() },
                         onRequestPermissions = { requestMediaPermissions(shownAccess) },
                         onOpenAppSettings = { openAppSettings() },
@@ -242,7 +242,7 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
         if (preview != null) {
             store.closeViewer()
             thumbnailCache.evictAll()
-            pendingConfirmLegacyDelete = null
+            pendingConfirmDirectDelete = null
         }
         if (!AlphaCrossAppIntents.isUnlocked(this)) syncPermissions(null)
         contextPublisher.clear()
@@ -273,7 +273,7 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
     override fun currentScreen(): PhotosScreenFrame? {
         val state = displayed?.takeIf {
             isActivityResumed && visit != null && it === store.uiState.value && pendingDeleteUri == null &&
-                pendingConfirmLegacyDelete == null && preview == null && pendingOpen == null && !isFinishing
+                pendingConfirmDirectDelete == null && preview == null && pendingOpen == null && !isFinishing
         }
         val frame = frames.capture(state, placements.visible(rowViewportBottom()))
         screenRendered(frame)
@@ -335,7 +335,7 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
                 preview = parsed
                 contextPublisher.clear()
                 libraryLoadJob?.cancel()
-                pendingConfirmLegacyDelete = null
+                pendingConfirmDirectDelete = null
                 store.closeViewer()
                 thumbnailCache.evictAll()
                 if (isActivityResumed) resolvePreview()
@@ -375,7 +375,7 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
         if (hasExternalRead(item.uriString.toUri())) return true
         store.closeViewer()
         thumbnailCache.evictAll()
-        pendingConfirmLegacyDelete = null
+        pendingConfirmDirectDelete = null
         contextPublisher.clear()
         finish()
         return false
@@ -457,7 +457,7 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
         val foreground = visit ?: return
         val revision = store.navigationRevision
         fun current() = foreground === visit && hasWindowFocus() && preview == null && pendingOpen == null &&
-            pendingDeleteUri == null && pendingConfirmLegacyDelete == null &&
+            pendingDeleteUri == null && pendingConfirmDirectDelete == null &&
             store.canAsk(item, revision) && canActOnLibraryItem(item)
         if (askJob?.isActive == true || !current()) return
         askJob = lifecycleScope.launch {
@@ -482,16 +482,16 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
                 true
             }.getOrElse {
                 pendingDeleteUri = null
-                pendingConfirmLegacyDelete = item
+                pendingConfirmDirectDelete = item
                 true
             }
         }
-        pendingConfirmLegacyDelete = item
+        pendingConfirmDirectDelete = item
         return true
     }
 
-    private fun performLegacyDelete(item: PhotoItem) {
-        pendingConfirmLegacyDelete = null
+    private fun performDirectDelete(item: PhotoItem) {
+        pendingConfirmDirectDelete = null
         if (!canActOnLibraryItem(item)) return
         lifecycleScope.launch {
             val deletedRows = withContext(Dispatchers.IO) {
@@ -605,7 +605,7 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
         if (state != PhotosPermissionState.FULL || readFailed) {
             libraryLoadJob?.cancel()
             thumbnailCache.evictAll()
-            pendingConfirmLegacyDelete = null
+            pendingConfirmDirectDelete = null
             if (!state.readable || readFailed) refusePendingOpen()
         }
         val external = store.uiState.value.externalViewItem

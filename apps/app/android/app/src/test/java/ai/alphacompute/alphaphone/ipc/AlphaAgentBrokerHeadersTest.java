@@ -62,7 +62,7 @@ public final class AlphaAgentBrokerHeadersTest {
     // spec/agent/index.md, "Day, Brief and Comms show only current results and distinguish incomplete reads from an empty list"
     @Test
     public void agendaRefreshTargetsOnlyTheAffectedWidgetsAfterWrites() {
-        String events = "/api/lifeops/calendar/events";
+        String events = "/api/calendar/events";
         String item = "/api/alpha/reminders/items";
         assertEquals(Agenda.DAY, AlphaAgentBrokerService.changedAgenda("POST", events));
         assertEquals(Agenda.DAY, AlphaAgentBrokerService.changedAgenda("PATCH", events + "/e1/"));
@@ -214,14 +214,14 @@ public final class AlphaAgentBrokerHeadersTest {
         ));
         assertTrue(policy.open(1L, "token-1").allowed());
 
-        String nativeLegacyHeaders = "{"
+        String nativeHeaders = "{"
             + "\"content-type\":\"application/json\","
             + "\"X-Alpha-Client\":\"alpha-overlay\","
             + "\"X-ElizaOS-Client-Id\":\"alpha-overlay\","
             + "\"x-elizaos-client-id\":\"alpha-overlay\","
             + "\"X-Eliza-Device-Model\":\"Pixel 10a\""
             + "}";
-        Map<String, Object> parsed = AlphaAgentBrokerService.parseHeaders(nativeLegacyHeaders);
+        Map<String, Object> parsed = AlphaAgentBrokerService.parseHeaders(nativeHeaders);
         byte[] normalizedEmptyBody = AlphaAgentBrokerService.normalizeRequestBody(new byte[0]);
         assertEquals(null, normalizedEmptyBody);
 

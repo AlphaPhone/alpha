@@ -80,10 +80,10 @@ class InvalidJsonError extends Error {
 }
 
 const standaloneHostNote = /^Note from the agent host(?:, not the person)?: /u;
-const pathEMessageTimestamp = /^\[message_at=[^\]]*\]\s*/u;
+const plannerMessageTimestamp = /^\[message_at=[^\]]*\]\s*/u;
 const ownerWords = (text: string) =>
   text
-    .replace(pathEMessageTimestamp, "")
+    .replace(plannerMessageTimestamp, "")
     .split(/(?:^|\n+)(?:Note from the agent host\b|\[(?:ctx\b|mode=|turn\b))/u, 1)[0]
     .trimEnd();
 const repeated = (said: string) => `[answer] You said: ${ownerWords(said)}`;

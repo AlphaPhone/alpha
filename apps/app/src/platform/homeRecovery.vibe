@@ -21,7 +21,7 @@ module phone {
 
   function canRecover(): boolean {
     const { mode } = currentSurface()
-    return (mode === "monolith" || mode === "launcher") && launchPlatform() === "android"
+    return (mode === "integrated" || mode === "launcher") && launchPlatform() === "android"
       && native().PluginHeaders?.some((header) => header.name === "AlphaDevice"
         && header.methods?.some((method) => method.name === "openHomeRecovery")) === true
   }

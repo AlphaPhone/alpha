@@ -166,7 +166,7 @@ The Pixel's log was read again on November 20 (launcher build 617, the same runt
 behaviour). The conversation had grown from 283 to 580 messages, and with no history
 limit its requests had doubled. The right-hand column is a host replay, not a phone
 result: the same turns of November 19 and 20 sent through the upstream branch's Stage 1
-and planner code as in the replay section below, with the reworked device tool and the
+and planner code as in the replay section below, with the stable device tool and the
 phone's output caps. It covers Stage 1 and the first planner call of each turn.
 
 | November 19 and 20 | Pixel as recorded, tools counted | Same turns through the branch |
@@ -279,14 +279,14 @@ shares a branch between operations that take the same arguments.
 | Planner's phone instruction | 9,340 | 7,058 |
 
 The same operations are offered and the same arguments accepted: over 1.18 million
-generated operations the old and new schemas gave the same verdict, and two requests in
+generated operations both schemas gave the same verdict, and two requests in
 one view get the same bytes. The rule for a number the owner wrote stays in full on
 each of the six fields that take one.
 
 On the model, the same 39 requests five times each, interleaved, with the planner's
 request as each tree renders it:
 
-| | Before the rework | After |
+| | Per-turn schema | Stable schema |
 | --- | --- | --- |
 | Device requests routed correctly | 169 of 175 | 168 of 175 |
 | Prompt tokens per request | 11,676 | 9,670 |
@@ -303,7 +303,7 @@ Other forms were measured on the replay and not built:
 | Device tool on a planner call | All input | Planner tokens reused |
 | --- | --- | --- |
 | Per view, same every turn (28.8K characters) | 2.52M | 78% |
-| Per view, changing on one turn in eight (the phone before the rework) | 2.52M | 66% |
+| Per view, changing on one turn in eight (per-turn schema) | 2.52M | 66% |
 | One tool for every view (41.6K), never changing | 2.77M | 80% |
 | Operations chosen per request (14.4K), differing on half the turns | 2.24M | 35% |
 | One tool per family (6.5K), differing on half the turns | 2.09M | 33% |
@@ -318,7 +318,7 @@ history after it a miss. That is why the tool stays one per view.
 in the order and bytes each sends, were put to the model five times, interleaved. A
 request passes when the device operation it calls is the expected one.
 
-| | Pin `f17ac0ccc45` | Branch, before the device-tool rework |
+| | Pin `f17ac0ccc45` | Branch, per-turn device tool |
 | --- | --- | --- |
 | Device requests routed correctly | 169 of 175 | 170 of 175 |
 | Every operation of a two-step request | 162 of 175 | 163 of 175 |
@@ -382,7 +382,7 @@ is still a desktop process with a desktop's plugins. It is not an APK or a devic
 Direct Cerebras key, references swapped as on the phone, one run of the case set per
 arm. "Base" is the product pin `de690c72f9b`. "Branch" is upstream `a5a361580a3` with
 the settings the phone launches with: stable references and output caps of 4,096.
-"Rework" is upstream `274e719ac37`: the same with the device-tool rework and the device
+"`274e719`" is upstream `274e719ac37`: the same with the stable device tool and the device
 tool offered to requests routed as files tasks. "Tip" is upstream `5b885c53d06` with the
 phone's full settings: a re-send for a refused first step, caps on the side calls, a
 four-second model hold and the Clock route sentence. The base runtime does not record
@@ -404,7 +404,7 @@ Desktop mode:
 
 Android mode:
 
-| | Base | Branch | Rework | Tip |
+| | Base | Branch | `274e719` | Tip |
 | --- | --- | --- | --- | --- |
 | Turns 1.5 s apart: answered before the provider refused | 8 of 36 | 36 of 36 | 36 of 36 | 37 of 37 |
 | Turns 1.5 s apart: cases passing, of those asked | 7 of 8 | 31 of 36 | 30 of 36 | 32 of 37 |
@@ -447,15 +447,15 @@ Read with these in mind:
 
 - **One run per arm.** Two or three cases move between runs of the same arm. The same
   cases fail at the base and on the branch: a vague text ("Ping my brother") and a text
-  with an alarm in one request. "Show my PDFs in Files" failed in every arm before the
-  rework and passes in every arm since.
+  with an alarm in one request. "Show my PDFs in Files" failed in every arm before
+  `274e719` and passes in every arm since.
 - **A refusal stops more than one turn.** On this route the runtime held a refused
   model for the provider's `Retry-After`, 59 seconds, and answered every turn in that
   time without asking the model. "Answered before the provider refused" is therefore
   the turn at which the account's allowance ran out. In the branch's 10-second arm a
   side call was refused while the run itself had used a tenth of the allowance:
   something else on the account had used the rest, and five turns were lost to the
-  hold. Upstream `217b4a92be9` lets a host cap the hold. The base, branch and rework
+  hold. Upstream `217b4a92be9` lets a host cap the hold. The base, branch and `274e719`
   arms ran without it; the tip arms ran with the phone's four seconds.
 - **The account is shared.** While the probe ran on an otherwise idle key, another
   device's calls appeared as allowance held and then drained to 5K. The Pixel's own log
@@ -633,7 +633,7 @@ Charged tokens fall by 41%. On synthetic rows the planner routed as well as befo
 of 20 in both forms, then 19 against 17 for the shorter legend), and a line in another
 person's text in the form's own record format misled the model no more often than
 today's (6 of 10 against 8 of 10; 1 of 5 against 4 of 5 for the shorter legend). A room
-with one record is now below the old form in provider tokens (532 against 589). The keys
+with one record is below the full-record format in provider tokens (532 against 589). The keys
 are positions in the dialogue window, so rows stay append-only only inside it (100
 messages by default).
 
@@ -680,7 +680,7 @@ Upstream branch `claude/agent-context-followups` (local, on upstream develop
 | Role-word contact query | "Ping my brother" becoming a contact lookup | Lookups first 0 of 15 (3 of 8 recorded before) |
 | Constant evaluator schema, no planner routing text | Evaluator bytes changing every turn | One request: 3,072 to 17,408 of 17.5K reused |
 | Guessed tools left behind tool search on device turns | Tool lists changing every turn | 9.4 to 6.2 tools per request, definitions down 26% |
-| Typed Cloud refusal, canonical form for a product Cloud | Up to ten uploads per refused step | One upload per refusal |
+| Typed Cloud refusal, standard form for a product Cloud | Up to ten uploads per refused step | One upload per refusal |
 | Stage 1 re-send on `parser_error`; cut-off Stage 1 replies "cut off" | "I hit a snag" after a cut-off reasoning call | Re-send answered 20 of 20 |
 | Minute stamps | 25 tokens per stamp | 4% at Stage 1 and the planner, 9% at the evaluator |
 | `ELIZA_PLANNER_MAX_TOKENS=model`; no re-call after a model-maximum stop | The planner's 8,192 default; three retries of a cut-off | |
@@ -726,8 +726,8 @@ words, not exclude other verbs.
 - **Tools chosen per request sit before the system prompt** in the provider's read
   order: Calendar (18K characters), reminders (20K), messaging (13K). A turn whose tool
   set differs from the last one's re-reads the system prompt and the history. In the
-  one-conversation run the planner reused 51% for that reason. RESTORE_CONTEXT used to
-  be one more such change: it went out in one of three forms, or not at all, depending
+  one-conversation run the planner reused 51% for that reason. RESTORE_CONTEXT previously
+  added one more such change: it went out in one of three forms, or not at all, depending
   on what the request deferred. Since upstream
   [#40250](https://github.com/elizaOS/eliza/pull/40250) (`efb13246fb`) every request
   with tools carries one form, placed after discovery and ahead of the device tool. A
@@ -821,7 +821,7 @@ When the owner says “open Maps”, Alpha should acknowledge the request immedi
 
 The phone already had an acknowledgement channel. The resident planner attached a short, model-written cue to its first tool call. It stripped the cue from the tool arguments, wrote an `acknowledgment` frame and ran the tools. This could describe work on a normal lookup, but only after the model selected a tool and supplied an admissible cue. The planner instruction explicitly exempted a request just to open one app. The streaming tests even asserted that exemption. A handler-level “Sure” would still arrive after model selection. [Planner prompt](https://github.com/elizaOS/eliza/blob/cd19d5391fd815582fd2a2dc9af454c59629d046/packages/agent-host/src/conversation/reply-text.vibe) · [Resident stream tests](https://github.com/elizaOS/eliza/blob/cd19d5391fd815582fd2a2dc9af454c59629d046/packages/agent-host/test/client-stream.test.vibe)
 
-The exception was deliberate. The original change records that an open request yielded two spoken lines. A follow-up records that making the model infer the exception also caused it to skip unrelated cues and occasionally announce a destination without calling the tool. The requested behavior reverses the old product choice. A turn-scoped receipt preserves an immediate response while leaving navigation and its outcome with their existing owners. [Original decision](https://github.com/elizaOS/eliza/commit/bb5a42720695d246086291510aec8ff2801ade6e) · [Follow-up model observations](https://github.com/elizaOS/eliza/commit/7116f4ea92fdc6c7ba893a63fc3bd456d8cc5cf6)
+The exception was deliberate. The original change records that an open request yielded two spoken lines. A follow-up records that making the model infer the exception also caused it to skip unrelated cues and occasionally announce a destination without calling the tool. The requested behavior reverses that initial product choice. A turn-scoped receipt preserves an immediate response while leaving navigation and its outcome with their existing owners. [Original decision](https://github.com/elizaOS/eliza/commit/bb5a42720695d246086291510aec8ff2801ade6e) · [Follow-up model observations](https://github.com/elizaOS/eliza/commit/7116f4ea92fdc6c7ba893a63fc3bd456d8cc5cf6)
 
 Eliza already reported tool starts and results as ordered step snapshots. Each step carried a tool name, a short app label and one of four states: running, done, proposed or not done. Parallel reads could settle in any order. The resident exposed these facts, but the sheet kept its original acknowledgement on screen until reply text arrived. The one-off acknowledgement and final answer had speech paths, while the step list was display-only. The lightweight Ask example subscribed only to reply previews. Its mount is confined to tests. Production mounts the assistant sheet and Talk. On iOS the in-process planner streamed tokens and a final frame and bypassed the resident planner altogether. These are distinct places where the same turn could sound silent. [Stream contract](https://github.com/elizaOS/eliza/blob/cd19d5391fd815582fd2a2dc9af454c59629d046/spec/agent/conversation/replyStream.md) · [Full assistant](../../apps/app/src/assistant/assistant.vibe) · [Ask example mount audit](../../apps/app/test/capture/flows/ask.ts) · [iOS host](../../apps/app/src/platform/iosAgentRuntime.ts)
 

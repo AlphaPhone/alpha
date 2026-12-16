@@ -8,7 +8,7 @@ public final class AlphaCameraCaptureHandoff {
     public static final String CAMERA_PACKAGE = "ai.alphacompute.camera";
     public static final String PHOTOS_PACKAGE = "ai.alphacompute.photos";
     public static final String PHOTOS_CAPTURE_HOST = "alpha-camera-capture.localhost";
-    public static final String PHOTOS_CAPTURE_ACTIVITY = "ai.alphacompute.thinapp.ThinCameraCaptureActivity";
+    public static final String PHOTOS_CAPTURE_ACTIVITY = "ai.alphacompute.suiteapp.SuiteCameraCaptureActivity";
     public static final String PHOTO_LAYER = "photos-camera-photo";
     public static final String VIDEO_LAYER = "photos-camera-video";
     public static final String URI = "alpha://photos/camera-capture";
@@ -27,9 +27,9 @@ public final class AlphaCameraCaptureHandoff {
 
     private AlphaCameraCaptureHandoff() {}
 
-    public static String kindFor(ThinNotesObservation.Profile profile, String layer, String role, String label) {
+    public static String kindFor(SuiteScreenObservation.Profile profile, String layer, String role, String label) {
         if (profile == null || !CAMERA_PACKAGE.equals(profile.app().applicationId())
-            || !ThinNotesObservation.APP_ACTION.equals(profile.carrier()) || !"camera-mode".equals(layer)
+            || !SuiteScreenObservation.APP_ACTION.equals(profile.carrier()) || !"camera-mode".equals(layer)
             || !"button".equals(role)) return null;
         if ("Open last photo".equals(label)) return PHOTO;
         if ("Open last video".equals(label)) return VIDEO;

@@ -88,7 +88,7 @@ import { phoneStatus } from "../settings/status.vibe"
 import { replyBlocks, withoutTurnTags } from "./words.ts"
 import type { MessageSelection } from "./message-actions.vibe"
 import { type DraftAddress, exchangePhoneDraft, readPhoneDraft } from "./draft-device.vibe"
-import { adoptEarlierDraft } from "./earlier-draft.vibe"
+import { importSavedDraft } from "./imported-draft.vibe"
 import { offerRecordingSummary } from "./recording-summary.vibe"
 import { From } from "../runtime/index.vibe"
 
@@ -396,7 +396,7 @@ function observed(
   const timeZone = Locator.zoneOf(context.zone, "", "", zone())
   const selectedObject = sensitive ? undefined : front?.selection ?? (selected?.kind === "settings" ? selected : section === "" ? selected : { kind: "settings", id: section })
   const carriesEmail = Locator.sendsReviewedEmail(email !== undefined, email !== undefined, told)
-  const carriesTranscript = Locator.sendsVoiceNoteTranscript(useTranscript, selectedObject?.kind === "canonical-note", sensitive, told)
+  const carriesTranscript = Locator.sendsVoiceNoteTranscript(useTranscript, selectedObject?.kind === "saved-note", sensitive, told)
   const carriesChatHeight = chatHeight !== undefined && Locator.sendsChatHeight(!sensitive, told)
   const screen = nativeScreen === undefined
     ? screenShown(view, context.revision, sensitive, told, reviewWaits, ownerWords)
@@ -449,7 +449,7 @@ function remoteNoteOf(remote: ActiveForegroundContext | undefined): RendererNote
   const candidate = remote?.snapshot?.selectedObject
   if (typeof candidate !== "object" || candidate === null) return undefined
   const record = candidate as Record<string, unknown>
-  if ((record.kind !== "canonical-note" && record.kind !== "canonical-note-source")
+  if ((record.kind !== "saved-note" && record.kind !== "saved-note-source")
     || typeof record.id !== "string" || typeof record.revision !== "string") return undefined
   return { kind: record.kind, id: record.id, revision: record.revision }
 }
@@ -559,7 +559,7 @@ effect function screenTold(told: boolean, context: Conversation.Context, reviewW
   const accountId = Locator.accountSelection(accountOpen, account?.signingIn === true, accountTabOf(account?.tab))
   const accountSelected = seeSelection && accountId !== "" ? { kind: "settings" as const, id: accountId } : undefined
   const remoteNote = seeSelection && view === "notes" ? remoteNoteOf(overlayContext) : undefined
-  const note = (seen?.kind === "canonical-note" && !context.selected ? undefined : seen) ?? remoteNote
+  const note = (seen?.kind === "saved-note" && !context.selected ? undefined : seen) ?? remoteNote
   const event = seeSelection && view === "calendar" && context.selected ? subjectNow().event : undefined
   const explicitFront = seeSelection ? attachedFrontOf(attachedPage, now) : undefined
   const front = explicitFront ?? localFront ?? safariFront ?? (seeSelection ? remoteFrontOf(overlayContext, context.revision, browserShareAllowed, now) : undefined)
@@ -687,9 +687,9 @@ effect function spokenChat(session: number, turn: number, current: boolean!!): (
         settleSpoken(board, seat, chosen, record, result, spoken, resent, current), Chats.Machine, chats), Agent, agent)
       fork.detached Effect.provideContext(syncAlphaApps(result.reply.actionResults, { conversation: chosen, message: result.reply.messageId }), apps)
     },
-    settleUnified: effect (spoken, answer) => {
+    settleVoice: effect (spoken, answer) => {
       if (board.draftSeat !== seat) return
-      const base = `unified-voice-${session}-${turn}-${fresh()}`
+      const base = `voice-${session}-${turn}-${fresh()}`
       const lines: Line[] = []
       if (spoken !== "") lines.push({ id: `${base}-user`, mine: true, text: spoken })
       if (answer !== "") lines.push({ id: `${base}-reply`, mine: false, text: answer })
@@ -699,8 +699,8 @@ effect function spokenChat(session: number, turn: number, current: boolean!!): (
       const onLivePage = live !== undefined && live.chosen === chosen && live.around === 0 && board.draftSeat === seat
       const page = onLivePage ? live.page.ticket : undefined
       const prior = page === undefined ? undefined : board.page(page)
-      const afterId = prior !== undefined ? (prior.at(-1)?.id ?? "") : board.unifiedLinesFor(record.id).at(-1)?.id
-      board.recordUnifiedTurn(record.id, lines, afterId)
+      const afterId = prior !== undefined ? (prior.at(-1)?.id ?? "") : board.voiceLinesFor(record.id).at(-1)?.id
+      board.recordVoiceTurn(record.id, lines, afterId)
       if (!onLivePage || page === undefined || prior === undefined) return
       const added = lines.filter((line) => !prior.some((other) => other.id === line.id))
       if (added.length > 0) {
@@ -1049,7 +1049,7 @@ function sameStagedTranscript(
   return transcript !== undefined && transcript === board.snapshot().transcript &&
     staged === board.staged && currentComposer.away === "Asked" && currentComposer.held.transcript &&
     currentComposer.hold === composer.hold && sameBinding(currentComposer.binding, composer.binding) &&
-    !current.context.sensitive && current.context.selected && selected?.kind === "canonical-note" &&
+    !current.context.sensitive && current.context.selected && selected?.kind === "saved-note" &&
     selected.id === transcript.offered.record.id && selected.revision === transcript.offered.record.revision
 }
 
@@ -1348,7 +1348,7 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
     const marked = request === undefined && currentComposer.away === "Asked" ? draftSlot(board, currentComposer.binding) : undefined
     const store = try KeyValueStore.KeyValueStore
     const mark = { revision: currentComposer.draft.base, length: board.outgoing.length }
-    const recentVoice = recentVoiceTurnsPayload(choice === undefined ? board.unsyncedUnifiedLinesFor(known.record.id) : [])
+    const recentVoice = recentVoiceTurnsPayload(choice === undefined ? board.unsyncedVoiceLinesFor(known.record.id) : [])
     const sent = effect (direct: boolean) => {
       const metadata = {
         ...screen,
@@ -1415,7 +1415,7 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
     if (request !== undefined && (heard || event.type !== "refuse")) try clearAcceptedRequest(board, request)
     const finishing = Conversation.canFinish(try conversation.get(), ticket)
     if (result?.kind === "Replied" && finishing) {
-      if (recentVoice.ids.length > 0) board.markUnifiedSynced(known.record.id, recentVoice.ids)
+      if (recentVoice.ids.length > 0) board.markVoiceSynced(known.record.id, recentVoice.ids)
       try settleReplied({
         newNote: plainWords !== undefined && !context.sensitive && attachedPage === undefined && openFile === undefined
           && pendingBeforeTurn.summaries.length === 0 && /^open notes and (?:press|tap|click) (?:the )?new note(?: button)?[.!]?$/iu.test(plainWords.trim()),
@@ -2143,7 +2143,7 @@ effect function repaired(board: Board, slot: DraftSlot, held: SlotReading): Slot
   return landed ? { found: draft.sending ? "Sending" : "Saved", revision: 1, text: draft.text, raw } : emptySlot("Failure")
 }
 
-// spec/app/assistant/composer.md, "The slot's answer fills the empty editor with the saved draft, or reports it damaged or unreadable"; spec/app/assistant/composer.md, "A damaged slot is recovered on the owner's word"; spec/app/assistant/composer.md, "A draft the earlier Alpha kept for the conversation is taken once into an unused slot, and one it was sending comes back for review"
+// spec/app/assistant/composer.md, "The slot's answer fills the empty editor with the saved draft, or reports it damaged or unreadable"; spec/app/assistant/composer.md, "A damaged slot is recovered on the owner's word"; spec/app/assistant/composer.md, "An imported conversation draft is taken once into an unused slot, and one that was sending comes back for review"
 effect function slotRead(ticket: number, binding: Composer.Binding, recover: boolean, keep: boolean): Composer.Event!!(Agent | KeyValueStore.KeyValueStore | Talk | Composer.Machine) {
   const { board, initialDraftOwner } = try Talk
   try Deferred.await(initialDraftOwner)
@@ -2167,7 +2167,7 @@ effect function slotRead(ticket: number, binding: Composer.Binding, recover: boo
       write: (value: string) => Effect.flatMap(Effect.provideContext(putSlot(board, slot, undefined, value), services), (landed) => (landed ? Effect.void : Effect.fail("not landed"))),
       clear: () => Effect.void,
     }
-    if (try adoptEarlierDraft(binding.conversation === 0 ? null : board.known(binding.conversation)?.record.id ?? null, into)) held = try slotOf(board, slot)
+    if (try importSavedDraft(binding.conversation === 0 ? null : board.known(binding.conversation)?.record.id ?? null, into)) held = try slotOf(board, slot)
   }
   const { found, revision, text } = held
   const now = try machine.get()
@@ -3156,8 +3156,8 @@ export const assistantBack = effect {
   return false
 }
 
-// spec/app/platform/index.md, "A state kept in a shape an earlier build wrote is read in today's shape, with what the owner kept in it"
-/** Settings pages an earlier build had and this one does not: Apps and the pages of the apps it listed. */
+// spec/app/platform/index.md, "A state kept in a partial shape is read in the current shape, with what the owner kept in it"
+/** Unknown Settings page names normalized to the main Settings page on restore. */
 const removedSections: ReadonlyArray<unknown> = ["Apps", "WorkflowsApp", "CameraApp", "PhotosApp", "MapsApp", "NotesApp"]
 
 /** A conversation kept before its context named the section shown, its turn named brings, or while it named a Settings page since removed: read in today's shape. */
@@ -3172,7 +3172,7 @@ function storedConversation(key: string, start = Conversation.initial) {
   }), Conversation.parseState))
 }
 
-// spec/app/platform/index.md, "A state kept in a shape an earlier build wrote is read in today's shape, with what the owner kept in it"
+// spec/app/platform/index.md, "A state kept in a partial shape is read in the current shape, with what the owner kept in it"
 /** Chats kept before a fresh chat, the map cards that opened Maps and the questions answered were remembered: read as none. */
 function storedChats(key: string, start = Chats.initial) {
   return Layer.provide(Chats.stored(key, start), filledStore(key, (kept) => ({ fresh: Chats.initial.fresh, mapped: Chats.initial.mapped, answered: Chats.initial.answered, ...kept }), Chats.parseState))

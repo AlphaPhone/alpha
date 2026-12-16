@@ -143,18 +143,18 @@ public class CoreProbe {
   String a=AlphaQsDefaultsPolicy.ALPHA;
   String unrelatedTile="custom(owner.other.home/.AlphaQuickSettingsTile)";
   List<String> defaults=list(a+",wifi,bt,dnd,airplane,rotation,flashlight,battery,alarm,screenrecord");
-  String legacy="wifi,bt,cell,cast,dnd,wallet,airplane,rotation,flashlight,battery,alarm,controls,screenrecord";
-  check(AlphaQsDefaultsPolicy.shouldMigrate(list(legacy),defaults,0));
-  check(AlphaQsDefaultsPolicy.shouldMigrate(list(a+","+legacy),defaults,0));
+  String stock="wifi,bt,cell,cast,dnd,wallet,airplane,rotation,flashlight,battery,alarm,controls,screenrecord";
+  check(AlphaQsDefaultsPolicy.shouldMigrate(list(stock),defaults,0));
+  check(AlphaQsDefaultsPolicy.shouldMigrate(list(a+","+stock),defaults,0));
   check(!AlphaQsDefaultsPolicy.shouldMigrate(list("bt,wifi,flashlight"),defaults,0));
-  check(!AlphaQsDefaultsPolicy.shouldMigrate(list(a+","+legacy+",inversion"),defaults,0));
+  check(!AlphaQsDefaultsPolicy.shouldMigrate(list(a+","+stock+",inversion"),defaults,0));
   check(!AlphaQsDefaultsPolicy.shouldMigrate(defaults,defaults,0));
-  check(!AlphaQsDefaultsPolicy.shouldMigrate(list(legacy),list("wifi,bt"),0));
+  check(!AlphaQsDefaultsPolicy.shouldMigrate(list(stock),list("wifi,bt"),0));
   check(!AlphaQsDefaultsPolicy.shouldMigrate(Collections.emptyList(),defaults,0));
-  check(!AlphaQsDefaultsPolicy.shouldMigrate(list(legacy),defaults,3));
-  check(!AlphaQsDefaultsPolicy.shouldMigrate(list(a+","+legacy),defaults,3));
-  check(AlphaQsDefaultsPolicy.migrate(list(legacy),defaults,2).equals(list(legacy)));
-  check(AlphaQsDefaultsPolicy.migrate(list(a+","+legacy),defaults,2).equals(list(a+","+legacy)));
+  check(!AlphaQsDefaultsPolicy.shouldMigrate(list(stock),defaults,3));
+  check(!AlphaQsDefaultsPolicy.shouldMigrate(list(a+","+stock),defaults,3));
+  check(AlphaQsDefaultsPolicy.migrate(list(stock),defaults,2).equals(list(stock)));
+  check(AlphaQsDefaultsPolicy.migrate(list(a+","+stock),defaults,2).equals(list(a+","+stock)));
   check(AlphaQsDefaultsPolicy.migrate(list("bt,"+unrelatedTile),defaults,2).equals(list("bt,"+unrelatedTile)));
   System.out.println("PASS core and QS policy "+checks);
  }

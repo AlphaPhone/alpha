@@ -20,7 +20,7 @@ import { fadeIn } from "../shell/ui.tsx";
 import { launcherInnerHeader, launcherTop } from "../shell/ui.tsx";
 import { From } from "../runtime/index.vibe";
 import { bindScreenControlVisit, bindScreenFill, cameraCaptureDrawn, claimScreenPress, screenControlVisit, screenFullyVisible, screenMediaVisible, type OwnedScreenFill } from "../assistant/screen-dom.ts";
-import { thinCameraReturn, thinScreenConfirmation, thinScreenDestination, thinScreenMenu } from "../assistant/thin-web-screen.ts";
+import { suiteCameraReturn, suiteScreenConfirmation, suiteScreenDestination, suiteScreenMenu } from "../assistant/suite-web-screen.ts";
 
 const filters: readonly Look[] = ["Original", "Vivid", "Warm", "Cool", "Mono", "Fade", "Noir"];
 type ClipEditEvent = Extract<Event, { type: "crop" | "rotate" | "trim" }>;
@@ -49,12 +49,12 @@ const formatDate = new Intl.DateTimeFormat(undefined, { weekday: "short", month:
 const formatTime = new Intl.DateTimeFormat(undefined, { timeStyle: "short" });
 const hiddenChrome = "pointer-events-none opacity-0 focus-within:pointer-events-auto focus-within:opacity-100";
 /**
- * While an item is looked at, its header and its controls float over the media as v119's did (template.html:2120,2140
- * at 45f6bed30): the header under the launcher's status bar on a fade 150px deep, and the controls on a fade just above
- * Ask Alpha, so the media has the whole screen above Ask Alpha (phone.css:1092). The editor keeps them in its column.
+ * While an item is looked at, its header and controls float over the media: the header under the launcher's status bar
+ * on a fade 150px deep, and the controls on a fade just above Ask Alpha, so the media fills the screen above Ask Alpha.
+ * The editor keeps them in its column.
  */
 const viewerTop = "pointer-events-none absolute inset-x-0 top-0 z-10 bg-linear-to-b from-background/80 from-67% to-transparent pb-12.5";
-/** The foot of the media and of its controls: v119's reserve above Ask Alpha, 108px or 6px over the dock (phone.css:475). */
+/** The foot of the media and of its controls: 108px reserve above Ask Alpha, or 6px over the dock. */
 const viewerReserve = "[--alpha-viewer-reserve:max(108px,calc(var(--alpha-dock-clearance,102px)+6px))] pb-(--alpha-viewer-reserve)";
 const viewerFoot = "pointer-events-none absolute inset-x-0 bottom-(--alpha-viewer-reserve) z-10 flex flex-col";
 const dragX = "--alpha-photo-drag-x";
@@ -98,8 +98,8 @@ function infoSize(bytes: number): string {
 }
 
 /**
- * v119's media frame (template.html:2105 `data-alpha-photo-frame`, phone.css:741 at 45f6bed30): the largest 3:4 frame
- * the media area holds, centred, so 412 by 549px on a 412px screen and letterboxed in landscape.
+ * Media frame (`data-alpha-photo-frame`): the largest 3:4 frame the media area holds, centred,
+ * 412 by 549px on a 412px screen and letterboxed in landscape.
  */
 const mediaFrame = "h-[min(133.333cqw,100cqh)] w-[min(100cqw,75cqh)]";
 /** A photo whole inside that frame, which clips it when zoomed and is what it pans within. */
@@ -202,12 +202,12 @@ function bindViewerCrop(
   const visit = (view: ViewerState) => JSON.stringify([view.open, view.read.ticket, view.revision, view.edit]);
   const source = visit(state);
   const revision = state.preview.revision;
-  return thinScreenDestination(button, () => {
+  return suiteScreenDestination(button, () => {
     const shown = button.closest("[data-alpha-subview]");
     const before = current();
     if (!shown || visit(before) !== source || before.preview.revision !== revision || before.cropping !== cancel
       || !(cancel ? canCancelCrop(before, "Owner") : canBeginCrop(before, "Owner"))
-      || shown.getAttribute(cancel ? "data-alpha-thin-ready" : "data-alpha-photo-editor-decoded") !== String(revision)) return undefined;
+      || shown.getAttribute(cancel ? "data-alpha-suite-ready" : "data-alpha-photo-editor-decoded") !== String(revision)) return undefined;
     return (drawn) => {
       const after = current();
       return visit(after) === source && after.preview.revision === revision + 1 && after.cropping !== cancel
@@ -235,11 +235,11 @@ function StillEditTools({ state, allows, rotate, crop, cropActive, offersStillRo
     <div aria-label="Photo edit tools" className="mt-6.5 flex shrink-0 flex-col gap-5 px-4 pb-4 landscape:mt-2 landscape:gap-2">
       <div className="flex items-center justify-center gap-4">
         <Button variant="secondary" size="icon" className={editTool} aria-label="Rotate" disabled={!allows(rotate)}
-          data-alpha-thin-control={offersStillRotate ? "photos-still-editor" : undefined}
-          data-alpha-thin-ready={offersStillRotate ? stillPreview(state.preview.revision + 1, state.edit.look, (state.edit.turns + 1) % 4) : undefined}
+          data-alpha-suite-control={offersStillRotate ? "photos-still-editor" : undefined}
+          data-alpha-suite-ready={offersStillRotate ? stillPreview(state.preview.revision + 1, state.edit.look, (state.edit.turns + 1) % 4) : undefined}
           onClick={() => action(rotate)}><RotateCw /></Button>
         <Button ref={state.kind === "Still" ? attachCrop : undefined} variant="secondary" size="icon" aria-label="Crop"
-          data-alpha-thin-control={cropTarget === undefined ? undefined : "photos-crop"} data-alpha-thin-ready={cropTarget}
+          data-alpha-suite-control={cropTarget === undefined ? undefined : "photos-crop"} data-alpha-suite-ready={cropTarget}
           aria-pressed={cropActive} disabled={!allows(crop)} onClick={openCrop}
           className={cropActive ? "bg-foreground text-background hover:bg-foreground/90 active:bg-foreground/80" : editTool}><Crop /></Button>
         {allows({ type: "retryPreview" }) && <Button variant="secondary" onClick={() => action({ type: "retryPreview" })}>Retry preview</Button>}
@@ -249,8 +249,8 @@ function StillEditTools({ state, allows, rotate, crop, cropActive, offersStillRo
           const change = { type: "restyle", look } satisfies Event;
           const offersFilter = stillEditReady && allows(change);
           return <Button key={look} variant="ghost" aria-label={look} aria-pressed={state.edit.look === look}
-            data-alpha-thin-control={offersFilter ? "photos-still-editor" : undefined}
-            data-alpha-thin-ready={offersFilter ? stillPreview(state.preview.revision + 1, look, state.edit.turns) : undefined}
+            data-alpha-suite-control={offersFilter ? "photos-still-editor" : undefined}
+            data-alpha-suite-ready={offersFilter ? stillPreview(state.preview.revision + 1, look, state.edit.turns) : undefined}
             className="group h-auto min-w-14.5 flex-col gap-2 rounded-xl p-0 text-caption hover:bg-transparent" disabled={state.edit.look !== look && !allows(change)} onClick={() => action(change)}>
             <span className="relative size-14.5 overflow-hidden rounded-xl bg-secondary group-aria-pressed:outline-solid group-aria-pressed:outline-focus group-aria-pressed:outline-foreground">
               {swatchSource && <img src={swatchSource} alt="" className="absolute inset-0 size-full object-cover" style={{ filter: photoLooks[photoLook(look)], transform: `rotate(${state.edit.turns * 90}deg)` }} />}
@@ -305,8 +305,8 @@ function ViewerActionBars({ runtime, state, showing, chrome, positionId, canSeek
             <span aria-live="off" className="flex-1 tabular-nums">{clipTime(position)} / {clipTime(state.duration)}</span>
             {allows(toggleMute) && <Button ref={videoSound.bind} variant="ghost" className="h-11 rounded-full bg-foreground/15 px-4 font-normal"
               aria-label={muteLabel(state.muted)} aria-pressed={state.muted}
-              data-alpha-thin-control={videoSound.thin ? "" : undefined}
-              data-alpha-thin-ready={videoSound.thin ? String(state.muted) : undefined}
+              data-alpha-suite-control={videoSound.thin ? "" : undefined}
+              data-alpha-suite-ready={videoSound.thin ? String(state.muted) : undefined}
               data-screen-press-receipt={videoSound.ready && !videoSound.thin ? "" : undefined}
               data-screen-observe-only={videoSound.ready ? undefined : ""}
               onClick={(event) => videoSound.press(event.currentTarget)}>{muteLabel(state.muted)}</Button>}
@@ -318,10 +318,10 @@ function ViewerActionBars({ runtime, state, showing, chrome, positionId, canSeek
         {before !== undefined && allows({ type: "swipe", neighbour: before }) && <Button className="sr-only focus:not-sr-only" variant="ghost" size="icon" aria-label="Previous photo" onClick={() => action({ type: "swipe", neighbour: before })}><ChevronLeft /></Button>}
         {!inTrash && control(state.favourite ? "Remove from favorites" : "Favorite", { type: "toggleFavourite" }, <Heart className={state.favourite ? "fill-current" : undefined} />, "none")}
         {!inTrash && allows({ type: "startEdit" }) && <Button variant="ghost" size="icon" aria-label={state.kind === "Clip" ? "Edit video" : "Edit photo"}
-          data-alpha-thin-control={offersClipOpening ? "photos-clip-editor" : offersStillOpening ? "photos-still-editor" : thinClip === "photos-clip-viewer" && chrome ? "" : undefined}
-          data-alpha-thin-ready={offersClipOpening ? clipOpening : offersStillOpening ? stillPreview(state.preview.revision + 1, "Original", 0) : undefined}
+          data-alpha-suite-control={offersClipOpening ? "photos-clip-editor" : offersStillOpening ? "photos-still-editor" : thinClip === "photos-clip-viewer" && chrome ? "" : undefined}
+          data-alpha-suite-ready={offersClipOpening ? clipOpening : offersStillOpening ? stillPreview(state.preview.revision + 1, "Original", 0) : undefined}
           onClick={() => editAction({ type: "startEdit" })}><Pencil /></Button>}
-        {!inTrash && allows({ type: "toggleInfo" }) && <Button ref={keepInfoButton} variant="ghost" size="icon" aria-label={infoLabel} data-alpha-thin-control={openInfoLayer}
+        {!inTrash && allows({ type: "toggleInfo" }) && <Button ref={keepInfoButton} variant="ghost" size="icon" aria-label={infoLabel} data-alpha-suite-control={openInfoLayer}
           onClick={() => action({ type: "toggleInfo" })}><Info /></Button>}
         {after !== undefined && allows({ type: "swipe", neighbour: after }) && <Button className="sr-only focus:not-sr-only" variant="ghost" size="icon" aria-label="Next photo" onClick={() => action({ type: "swipe", neighbour: after })}><ChevronRight /></Button>}
       </div>}
@@ -348,7 +348,7 @@ function ViewerHeader({ state, clipEditor, showing, chrome, returnGrid, bindBorr
   readonly date: Date | undefined;
   readonly privateScreenDetails?: boolean;
   readonly photosMenu: readonly { readonly label: string; readonly icon: React.ReactNode; readonly select: () => void }[];
-  readonly actions: ReturnType<typeof thinScreenMenu> | undefined;
+  readonly actions: ReturnType<typeof suiteScreenMenu> | undefined;
   readonly preview: EditView | undefined;
   readonly canEditClip: boolean;
 }) {
@@ -356,8 +356,8 @@ function ViewerHeader({ state, clipEditor, showing, chrome, returnGrid, bindBorr
     <div data-screen-withheld={chrome ? undefined : ""} className={state.editing ? "contents" : cn(viewerTop, launcherTop, !chrome && "opacity-0 focus-within:opacity-100")}>
       <header data-host-chrome="" className={cn("motion-safe:transition-opacity", clipEditor ? "flex shrink-0 items-center gap-2 bg-foreground/[0.066667] px-3 pt-3 pb-2" : state.editing ? editHeader : cn("pointer-events-auto flex min-h-13 shrink-0 items-center gap-0.5 px-2 in-data-[alpha-launcher]:gap-1.5", launcherInnerHeader), !chrome && hiddenChrome)}>
         <Button ref={clipCancel ? bindClipCancel : bindBorrowedBack ?? returnGrid?.bind} variant="ghost" size="icon" className={clipEditor ? "size-11" : state.editing ? undefined : "size-13 rounded-tile in-data-[alpha-launcher]:size-11"} aria-label={backLabel}
-          data-alpha-thin-control={clipCancel ? "photos-clip-viewer" : stillCancel ? "photos-still-viewer" : bindBorrowedBack ? "" : returnGrid?.layer}
-          data-alpha-thin-ready={stillCancel ? stillOriginal : undefined}
+          data-alpha-suite-control={clipCancel ? "photos-clip-viewer" : stillCancel ? "photos-still-viewer" : bindBorrowedBack ? "" : returnGrid?.layer}
+          data-alpha-suite-ready={stillCancel ? stillOriginal : undefined}
           onClick={close}>{state.editing && !clipEditor ? <X /> : <ChevronLeft />}</Button>
         {clipEditor ? <h1 className="flex-1 text-base font-normal">Edit video</h1> : state.editing ? <div className="flex-1"><h1 className="sr-only">Edit photo</h1></div> : <div className="min-w-0 flex-1" data-screen-withheld={privateScreenDetails ? "" : undefined}>
           <h1 className="truncate text-base font-semibold">{day}</h1>
@@ -371,7 +371,7 @@ function ViewerHeader({ state, clipEditor, showing, chrome, returnGrid, bindBorr
         {state.editing && preview?.canReplace && <Button variant="secondary" size="sm" className={editTool} aria-pressed={state.replace} disabled={!allows({ type: "chooseReplace", replace: !state.replace })} onClick={() => action({ type: "chooseReplace", replace: !state.replace })}>Replace</Button>}
         {state.editing && <Button key={clipEditor ? state.preview.revision : undefined} data-consequence="outward"
           className={clipEditor ? "h-11 px-4 text-base font-normal disabled:opacity-100" : "px-4.5"} size="sm"
-          data-alpha-thin-control={thinEditReady ? "" : undefined}
+          data-alpha-suite-control={thinEditReady ? "" : undefined}
           aria-label={clipEditor ? "Save video copy" : undefined} disabled={(!canEditClip && clipEditor) || !allows({ type: "save" })}
           onClick={() => editAction({ type: "save" })}>{state.replace ? "Replace" : "Save copy"}</Button>}
         {control("Check saved copy", { type: "checkCopy" }, <Info />)}
@@ -451,7 +451,7 @@ function PlayClipButton({ state, chrome, replay, canPlayOrPause, originalPlaybac
   readonly ownerPlayback: () => void;
 }) {
   return (
-    <Button ref={originalPlaybackRef} data-alpha-thin-control={originalPlaybackRef === undefined ? undefined : ""}
+    <Button ref={originalPlaybackRef} data-alpha-suite-control={originalPlaybackRef === undefined ? undefined : ""}
       data-screen-withheld={state.playing && !chrome ? "" : undefined}
       variant="ghost" size="icon" className={cn("absolute top-1/2 left-1/2 z-20 size-18 -translate-1/2 rounded-full bg-background/70 font-normal text-foreground hover:bg-background/80 motion-safe:transition-opacity", state.playing && !chrome && hiddenChrome)}
       disabled={!canPlayOrPause && !replay} aria-label={state.playing ? "Pause video" : replay ? "Replay video" : "Play video"} onClick={ownerPlayback}>
@@ -464,7 +464,7 @@ const photoVisit = (state: ViewerState) => `${state.open}:${state.read.ticket}:$
 
 // spec/app/photos/viewer.md, "Story: Look at a photo or video"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 function viewerActions(runtime: Props["runtime"], viewerRef: RefObject<HTMLDivElement | null>, item: string) {
-  return thinScreenMenu({
+  return suiteScreenMenu({
     layer: "photos-viewer-actions",
     source: item,
     current: (trigger) => {
@@ -484,7 +484,7 @@ function bindViewerInfo(
   infoRef: RefObject<HTMLDivElement | null>,
   destination: "sheet" | "viewer",
 ) {
-  return button === null || infoScope === undefined ? undefined : thinScreenDestination(button, () => {
+  return button === null || infoScope === undefined ? undefined : suiteScreenDestination(button, () => {
     const viewed = viewerRef.current;
     if (viewed === null || viewed.dataset.alphaPhotoItem !== infoScope.item) return undefined;
     return (anchor) => viewerRef.current === viewed && viewed.dataset.alphaPhotoItem === infoScope.item
@@ -526,7 +526,7 @@ function clipSoundControl({ runtime, standalone, soundReady, soundVisit, mounted
     bind: (button) => {
       if (!button || !soundReady) return undefined;
       if (!standalone) return bindScreenControlVisit(button, soundVisit);
-      return thinScreenConfirmation(button, JSON.stringify(soundVisit), async (press) => {
+      return suiteScreenConfirmation(button, JSON.stringify(soundVisit), async (press) => {
         const plan = prepareSound(button);
         const attempt: { done?: Promise<boolean> } = {};
         if (!plan || !press(() => { attempt.done = plan.run(); })) return false;
@@ -617,7 +617,7 @@ function useClipThinBindings({
   ]) : undefined;
   const bindPlayback = (button: HTMLButtonElement | null) => {
     if (!button || playbackWitness === undefined || playbackRange === undefined) return undefined;
-    return thinScreenConfirmation(button, playbackWitness, async (press) => {
+    return suiteScreenConfirmation(button, playbackWitness, async (press) => {
       const mounted = mountedClip(button);
       if (!mounted) return false;
       const exact = (playing: boolean) => {
@@ -670,7 +670,7 @@ function useClipThinBindings({
     return () => { unbind(); release(); };
   };
   const positionThumb = {
-    ref: bindPosition, "data-screen-fully-visible": "", "data-alpha-thin-control": standalone && positionReady ? "" : undefined,
+    ref: bindPosition, "data-screen-fully-visible": "", "data-alpha-suite-control": standalone && positionReady ? "" : undefined,
   } satisfies SliderProps["thumbProps"];
   const soundReady = (ownerLibraryClip || borrowedClip) && originalClip && chrome && !state.info && decodingLoaded && allows(toggleMute);
   const soundVisit = useMemo(() => ({ clipEditVisit, muted: state.muted }), [clipEditVisit, state.muted]);
@@ -738,7 +738,7 @@ function useClipThinBindings({
     return plan !== undefined && await plan.run() ? plan.confirmed : false;
   };
   const bindEdit = (event: ClipPress): RefCallback<HTMLButtonElement> | undefined => ordinaryOwnerClip && thinEditReady && allows(event)
-    ? (button) => button === null ? undefined : thinScreenConfirmation(button, clipEditVisit, async (press) => {
+    ? (button) => button === null ? undefined : suiteScreenConfirmation(button, clipEditVisit, async (press) => {
       const plan = preparePress(button, event);
       const attempt: { sent?: Promise<boolean> } = {};
       if (plan === undefined || !press(() => { attempt.sent = plan.run(); })) return false;
@@ -768,7 +768,7 @@ function useClipThinBindings({
   const clipCancel = thinClip === "photos-clip-editor" && (thinEditReady || ordinaryOwnerClip) && allows({ type: "cancelEdit" });
   const bindClipCancel = (button: HTMLButtonElement | null) => {
     if (!button || !clipCancel) return undefined;
-    return thinScreenDestination(button, () => {
+    return suiteScreenDestination(button, () => {
       const mounted = mountedClip(button);
       const before = mounted?.read();
       if (!mounted || !before || before.preview.revision !== state.preview.revision || !canCancelEdit(before, "Owner")) return undefined;
@@ -1003,7 +1003,7 @@ function MediaViewerOpen({
   const bindBorrowedBack: RefCallback<HTMLButtonElement> | undefined =
     backToCamera && chrome && (borrowedStill !== undefined || thinClip === "photos-camera-video") ? (button) => {
       if (button === null) return undefined;
-      return thinCameraReturn(button, itemVisit, (nonce) => {
+      return suiteCameraReturn(button, itemVisit, (nonce) => {
         const pane = viewerRef.current;
         const live = runtime.runSync(Effect.flatMap(Machine, (machine) => machine.get()));
         const media = mediaShelf.snapshot();
@@ -1059,7 +1059,7 @@ function MediaViewerOpen({
   const refusalKey = `${state.open}:${state.preview.revision}:${state.refusal}`;
   const showRefusal = state.refusal !== "NoRefusal" && dismissedRefusal !== refusalKey;
   if (state.cropping) return (
-    <div aria-label="Crop photo" data-alpha-subview="photos-crop" data-alpha-thin-layer={cropReady ? "photos-crop" : undefined} data-alpha-thin-ready={cropReady}
+    <div aria-label="Crop photo" data-alpha-subview="photos-crop" data-alpha-suite-layer={cropReady ? "photos-crop" : undefined} data-alpha-suite-ready={cropReady}
       // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- design.md, "Dark": the crop tools follow the photo editor's fixed dark theme
       className={cn("dark absolute inset-0 z-50 flex min-h-0 flex-col bg-background text-foreground", launcherTop, dockClearance)}>
       <ViewerCropBody state={state} edited={edited} cropReady={cropReady} cancelCropTarget={cancelCropTarget}
@@ -1071,10 +1071,10 @@ function MediaViewerOpen({
     ? <PlayClipButton state={state} chrome={chrome} replay={replay} canPlayOrPause={canPlayOrPause} originalPlaybackRef={originalPlaybackRef} ownerPlayback={ownerPlayback} /> : undefined;
   return (
     <div ref={syncVideoPlaying} role={clipEditor ? "group" : undefined} aria-label={clipEditor ? "Edit video" : name} data-alpha-subview={clipEditor ? "photos-clip-editor" : state.editing ? "photos-editor" : "photos-viewer"}
-      data-alpha-thin-layer={viewerStatus ?? thinClip ?? thinStill ?? borrowedStill} data-alpha-thin-ready={thinOpeningReady ? clipOpening : stillReady}
+      data-alpha-suite-layer={viewerStatus ?? thinClip ?? thinStill ?? borrowedStill} data-alpha-suite-ready={thinOpeningReady ? clipOpening : stillReady}
       data-screen-withheld={viewerStatus === undefined ? undefined : ""}
       data-alpha-photo-grid-decoded={gridDecoded}
-      data-alpha-thin-describe={viewerStatus !== undefined || borrowedStill !== undefined || thinClip === "photos-camera-video" ? "" : undefined}
+      data-alpha-suite-describe={viewerStatus !== undefined || borrowedStill !== undefined || thinClip === "photos-camera-video" ? "" : undefined}
       data-alpha-photo-editor-decoded={editorDecoded} data-alpha-photo-item={infoScope?.item}
       // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- design.md, "Dark": the photo viewer and its controls keep their dark tokens in either app theme
       className={cn("dark absolute inset-0 z-50 flex min-h-0 flex-col bg-background text-foreground", fadeIn, state.editing && launcherTop, state.editing ? dockClearance : viewerReserve)}>
@@ -1130,8 +1130,8 @@ function InfoSheet({ open, infoLabel, day, time, facts, privateDetails, infoRef,
       <SheetContent withAskAlpha ref={infoRef} closeLabel={`Close ${infoLabel.toLowerCase()}`} aria-label={infoLabel} aria-labelledby={undefined}
         title={privateDetails ? <span data-screen-withheld="">{day}</span> : day}
         description={privateDetails && time !== undefined ? <span data-screen-withheld="">{time}</span> : time}
-        data-alpha-thin-layer={scope?.layer} data-alpha-photo-item={scope?.item}
-        closeButtonProps={scope === undefined ? undefined : { ref: scope.bindClose, "data-alpha-thin-control": scope.closeLayer }}
+        data-alpha-suite-layer={scope?.layer} data-alpha-photo-item={scope?.item}
+        closeButtonProps={scope === undefined ? undefined : { ref: scope.bindClose, "data-alpha-suite-control": scope.closeLayer }}
         className="inset-x-2 -translate-y-2 gap-1 rounded-sheet px-6 pt-6 pb-[max(--spacing(8),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px)))]"
         overlayClassName="bg-black/35 dark:bg-black/35"
         onCloseAutoFocus={(event) => {

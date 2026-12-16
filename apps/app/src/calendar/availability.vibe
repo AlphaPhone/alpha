@@ -37,7 +37,7 @@ const checkedCalendars = Layer.sync(CheckedCalendars, () => {
   return { get: () => sync(() => held), set: (change: Partial<Checked>) => sync(() => { held = { ...held, ...change } }) }
 })
 
-/** An instant of a check as v119 wrote it: its date, its time to the minute, and its zone's short name. */
+/** An instant of a check: its date, its time to the minute, and its zone's short name. */
 export function checkTime(value: string, timeZone: string): string {
   const at = new Date(value)
   return new Intl.DateTimeFormat("en-US", {
@@ -52,7 +52,7 @@ function labelled(value: unknown, fallback: string): unknown {
   return typeof value === "string" && (value.trim() === "" || value.includes("\0")) ? fallback : value
 }
 
-/** A calendar of the phone's list with Alpha's words where the phone left its name or account blank, as v119 showed them. */
+/** A calendar of the phone's list with Alpha's fallback labels where the phone left its name or account blank. */
 function labelledSource(row: unknown): unknown {
   if (typeof row !== "object" || row === null) return row
   const { name, account } = row as { readonly name?: unknown; readonly account?: unknown }

@@ -1,6 +1,6 @@
 import { createLucideIcon } from "lucide-react";
 
-/** Develop's own Phone glyphs, drawn on lucide's 24px grid with its 2px round stroke. */
+/** Phone glyphs drawn on lucide's 24px grid with a 2px round stroke. */
 const glyph = (name: string, d: string) => createLucideIcon({ name, node: [["path", { key: name, d }]] });
 
 export const RecentsGlyph = glyph("Recents", "M21 12a9 9 0 1 1-18 0a9 9 0 1 1 18 0zM12 7v5l3 2");
@@ -16,5 +16,5 @@ export const Close = glyph("Close", "M6 6l12 12M18 6L6 18");
 export const PauseGlyph = glyph("PauseGlyph", "M9 6v12M15 6v12");
 export const RetryGlyph = glyph("RetryGlyph", "M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5");
 
-/** The red End control: develop's call red in both themes, its handset turned down. */
+/** The red End control: call red in both themes, with its handset turned down. */
 export const hangupButton = "bg-hangup text-alpha-foreground hover:bg-hangup/90 active:bg-hangup/80";

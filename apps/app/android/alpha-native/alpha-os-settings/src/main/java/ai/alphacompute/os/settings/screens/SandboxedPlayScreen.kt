@@ -103,7 +103,7 @@ internal fun SandboxedPlayScreen(
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
                                 Text(
-                                    text = "Sandboxed compatibility layer",
+                                    text = "Sandboxed runtime layer",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )

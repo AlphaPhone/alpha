@@ -16,7 +16,7 @@ export function versions(): { readonly app: string; readonly mode: string } {
 
 /**
  * Whether Settings shows its developer surfaces, the Developer page, its Problem log and Refresh: only in a development
- * build opened with `?tools=1`, as Alpha's earlier build gated them. @throws {never}
+ * build opened with `?tools=1`. @throws {never}
  */
 export function developerTools(): boolean {
   return development() && toolsAsked();

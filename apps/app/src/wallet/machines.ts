@@ -3,7 +3,7 @@ import type { useMachine } from "../../gen/app__wallet.react.ts";
 import type { useMachine as usePasses } from "../../gen/app__wallet__passes.react.ts";
 import type { useMachine as useTransfer } from "../../gen/app__wallet__transfer.react.ts";
 import { bindScreenControlVisit, reportScreenPress, seeScreen, walletSections } from "../assistant/screen-dom.ts";
-import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
+import { suiteScreenDestination } from "../assistant/suite-web-screen.ts";
 
 /** The wallet machine as a screen holds it, once it has a state. */
 export type Ledger = ReturnType<typeof useMachine> & { state: NonNullable<ReturnType<typeof useMachine>["state"]> };
@@ -35,7 +35,7 @@ export function bindWalletSheetClose(
   if (button === null) return undefined;
   closeButtonRef.current = button;
   const retireVisit = bindScreenControlVisit(button, source);
-  const retireDestination = thinScreenDestination(button, () => arrival(button), source);
+  const retireDestination = suiteScreenDestination(button, () => arrival(button), source);
   return () => {
     retireDestination();
     retireVisit();

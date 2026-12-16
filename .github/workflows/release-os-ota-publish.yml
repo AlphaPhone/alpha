@@ -48,7 +48,7 @@ on:
         required: false
         type: string
       channel_tag:
-        description: Optional legacy pilot channel. Protected Pixel production receipts always use os-stable.
+        description: Optional pilot channel. Protected Pixel production receipts always use os-stable.
         required: false
         type: string
 

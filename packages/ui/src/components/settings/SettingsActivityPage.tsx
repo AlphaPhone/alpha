@@ -33,7 +33,7 @@ export type SettingsActivityPageProps = {
   failed?: boolean;
   /** The last decision was sent or attempted and the agent could not confirm it. */
   unconfirmed?: boolean;
-  /** The conversations, owned by Ask Alpha: New, History and each saved conversation, above the phone actions as Alpha's earlier build had them. */
+  /** The conversations, owned by Ask Alpha: New, History and each saved conversation, above the phone actions. */
   children?: ReactNode;
   /** This is a development build, which links the agent's restart details. */
   development?: boolean;

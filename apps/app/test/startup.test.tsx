@@ -463,7 +463,7 @@ describe("startup", () => {
     host.remove();
   });
 
-  it('Keeps a previous launcher’s on-device choice through the upgrade and the next cold start (spec/app/settings/preferences.md, "Story: Keep my preferences through a restart"; spec/app/account/signIn.md, "Story: Sign in when Alpha needs it")', async () => {
+  it('Keeps a stored on-device AI choice across restart and cold start (spec/app/settings/preferences.md, "Story: Keep my preferences through a restart"; spec/app/account/signIn.md, "Story: Sign in when Alpha needs it")', async () => {
     underAct();
     const mode = "alpha.aiMode";
     const model = "alpha.localModel";

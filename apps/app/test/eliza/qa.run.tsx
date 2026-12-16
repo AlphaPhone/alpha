@@ -185,12 +185,12 @@ function screen({ prompt, draft, startView }: Planned, front: string) {
   const input = inputs.length === 1 ? inputs[0] : undefined;
   const matched = draft && input && enabled(input) && !input.readOnly && (input.type === "text" || input.type === "search")
     && !input.closest('[data-screen-withheld], section[aria-label="Ask Alpha"]') && input.value === draft.expected;
-  const cities = [...document.querySelectorAll<HTMLInputElement>('[data-alpha-thin-layer="clock-add-city"][data-state="open"] input[type="search"][aria-label="Search cities"]')].filter(enabled);
+  const cities = [...document.querySelectorAll<HTMLInputElement>('[data-alpha-suite-layer="clock-add-city"][data-state="open"] input[type="search"][aria-label="Search cities"]')].filter(enabled);
   const city = cities.length === 1 ? cities[0] : undefined;
-  const picker = city?.closest('[data-alpha-thin-layer="clock-add-city"]');
+  const picker = city?.closest('[data-alpha-suite-layer="clock-add-city"]');
   const result = picker?.querySelector<HTMLButtonElement>('button[data-screen-label="Add city in result position 1"]');
   const title = picker?.querySelector("h2");
-  const alarm = front === "Clock" ? [...document.querySelectorAll('[role="dialog"][data-alpha-thin-layer="clock-alarm-draft"][data-state="open"]')].find(shown) : undefined;
+  const alarm = front === "Clock" ? [...document.querySelectorAll('[role="dialog"][data-alpha-suite-layer="clock-alarm-draft"][data-state="open"]')].find(shown) : undefined;
   const sound = alarm?.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="Alarm sound"][aria-expanded="false"]');
   const selectedSound = sound && enabled(sound) && sound.textContent && prompt.endsWith(" " + sound.textContent) ? sound.textContent : undefined;
   const citySearch = city && title && shown(title) && named(title) === "Add city" && (city.value === "" ? picker?.querySelector("[data-alpha-clock-city-catalog]")
@@ -1035,7 +1035,7 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
     if (one.id === "screen.close-calendar-search") {
       const day = await calendar.runtime(alpha).runPromise(Effect.flatMap(Calendar, (machine) => machine.get()));
       calendarToday = day.front && day.overlay === "NoOverlay" && day.anchor === day.today
-        && control('[data-alpha-thin-layer="calendar-day"]', "Search events") !== undefined
+        && control('[data-alpha-suite-layer="calendar-day"]', "Search events") !== undefined
         && !document.querySelector('[data-alpha-view="Calendar"] [role="search"]');
     }
     if (!leaveReview) unapproved = outward(world).slice(before.outward);

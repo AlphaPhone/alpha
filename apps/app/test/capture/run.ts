@@ -652,7 +652,7 @@ if (flags.controls) {
       const expected = suite.find((entry) => entry.id === area)?.view;
       const onSurface = (controls: ControlAudit) => target?.mode === "app"
         ? controls.surface === "app" && controls.view === target.view
-        : target?.mode === "overlay" ? controls.surface === "overlay" : controls.surface === "monolith" || controls.surface === "launcher";
+        : target?.mode === "overlay" ? controls.surface === "overlay" : controls.surface === "integrated" || controls.surface === "launcher";
       const observed = steps.flatMap(({ controls }) => controls && onSurface(controls) && (!expected || controls.view === expected) ? [controls.status] : []);
       const reached = observed.includes("ok");
       const verifiedRoute = target?.mode === "launcher" && target.launcherRoute ? verifiedLauncherRoute(target.launcherRoute, steps) : undefined;

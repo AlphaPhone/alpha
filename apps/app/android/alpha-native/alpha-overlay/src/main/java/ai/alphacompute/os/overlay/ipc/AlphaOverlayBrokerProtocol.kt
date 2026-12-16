@@ -181,7 +181,7 @@ object AlphaOverlayBrokerProtocol {
         val context: ActiveAppContext,
     )
 
-    /** Unified image payload matching Alpha Photos-to-Chat `{ data, mimeType, name }` contract. */
+    /** Image payload matching Alpha Photos-to-Chat `{ data, mimeType, name }` contract. */
     data class OverlayImageAttachment(
         val data: String,
         val mimeType: String,
@@ -213,7 +213,7 @@ object AlphaOverlayBrokerProtocol {
     }
 
     /**
-     * Builds a unified `POST /api/conversations/{id}/messages` Binder frame matching Alpha's
+     * Builds a `POST /api/conversations/{id}/messages` Binder frame matching Alpha's
      * Photos-to-Chat `{ text, images: [{ data, mimeType, name }], metadata }` vision contract.
      */
     fun buildConversationMessageRequest(

@@ -5,7 +5,7 @@ umask 077
 test "$(git rev-parse HEAD)" = "$TOOL_COMMIT"
 test "$PIXEL_RELEASE_IMAGE" = "https://www.googleapis.com/compute/v1/projects/alpha-aosp-lab-20261024/global/images/alpha-pixel-signer-$TOOL_COMMIT"
 [[ "$PIXEL_RELEASE_IMAGE_ID" =~ ^[1-9][0-9]*$ ]]
-if [[ "${PIXEL_LEGACY_OTA:-none}" != none ]]; then
+if [[ "${PIXEL_OTA:-none}" != none ]]; then
   [[ "$PIXEL_SOURCE" == "$GITHUB_SHA" && -z "$BUILDER_IMAGE_ID" && -z "$RESOLVED_IMAGE_ID" ]]
   gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" -f branch=main -f event=push -f status=success -f head_sha="$GITHUB_SHA" |
     jq -e --arg sha "$GITHUB_SHA" 'any(.workflow_runs[]; .head_sha == $sha and .head_repository.id == 1396333361 and .head_branch == "main" and .event == "push" and .conclusion == "success")' >/dev/null
@@ -20,7 +20,7 @@ for commit in "$PIXEL_SOURCE" "$GITHUB_SHA"; do
 done
 policy=(apps/app/aosp/pixel10a.json apps/app/aosp/pixel10a-release.json apps/app/aosp/pixel10a-ota-channel.json
   apps/app/aosp/pixel10a-enrollment.json apps/app/aosp/pilot-system-update-enrollment.json apps/app/aosp/signing)
-selection=${PIXEL_LEGACY_OTA:-none}
+selection=${PIXEL_OTA:-none}
 case "$selection" in
   none) ;;
   field|original-v1508-v1532)

@@ -5,7 +5,7 @@ import { native, openedThrough, registered } from "./device.vibe"
 /** Photos library authorization level reported by iOS `PHPhotoLibrary`. */
 export type PhotoGraphAccess = "full" | "limited" | "denied" | "notDetermined"
 
-/** One indexed on-device Photo Graph or unified memory record returned by `ElizaPhotoGraph`. */
+/** One indexed on-device Photo Graph or memory graph record returned by `ElizaPhotoGraph`. */
 export interface PhotoGraphRecord {
   readonly id: string
   readonly source: string
@@ -313,7 +313,7 @@ module held {
     return { record, deletedId, totalCount, remainingUnindexed }
   }
 
-  /** Normalize a raw `searchMemory` response so older hosts lacking totals still decode cleanly. @throws {never} */
+  /** Normalize a raw `searchMemory` response so replies omitting totals still decode cleanly. @throws {never} */
   export function normalizeSearchPage(reply: RawSearchReply): PhotoGraphSearchPage {
     const records = Array.isArray(reply.records)
       ? reply.records.flatMap((item) => {

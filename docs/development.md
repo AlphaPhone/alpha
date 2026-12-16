@@ -26,12 +26,8 @@ directly; land shared changes upstream and advance the pin with `pnpm cli eliza-
 the third-party notices, which name the pinned commit; commit the lock and `apps/app/public/licenses/`
 together. Nothing fails on stale notices: every APK build regenerates the ones it ships.
 
-The former Pixel signing SDK pin `32593d70b1b8` is reachable from Eliza
-`develop` through the signing SDK merge. At `0215152740a3`, the production
-agent build refused the Inbox route list, and `pnpm check --frozen`
-reported a missing `stepFind` method in the Browser test bridge. Alpha
-now pins `5d83ada8add` after the upstream Inbox route repair and Eliza-Pi
-Hybrid integration. The app typecheck and production agent build pass with
+Alpha pins `5d83ada8add` with the upstream signing SDK, Inbox route
+support, and planner runtime integration. The app typecheck and production agent build pass with
 the native Find interface, `OWNER_TODOS`, and the existing Inbox action
 restrictions.
 [Signing SDK merge](https://github.com/elizaOS/eliza/pull/41636) ·
@@ -171,8 +167,8 @@ the APK's page. Only the zero-cloud local runner (local AI, signed out of Alpha 
 agent: signed in, eliza's `AgentService` starts the APK's, and `device agent` says which one runs.
 The runner reads the agent's host, character and policy and its workflow worker from the APK, so
 `device agent` refuses a pack that changes any of them: that needs an APK. The release build has no
-such loader. The launcher sets Capacitor's `DisableDeploy` (`capacitor.config.ts`), and the thin
-apps set it in `suite/thin-app/src/main/res/xml/config.xml`, so a page cannot persist another page
+such loader. The launcher sets Capacitor's `DisableDeploy` (`capacitor.config.ts`), and the suite
+apps set it in `suite/suite-app/src/main/res/xml/config.xml`, so a page cannot persist another page
 to be served; `android verify` fails a launcher APK without the setting and a release APK with the
 loader.
 
@@ -358,7 +354,7 @@ for its version. Before recording the release, the workflow checks the anonymous
 the exact public manifest, GitHub’s retained digests and the release floor. It retries
 the APK download on HTTP 404, 429 and 5xx responses. Recording the publication
 starts [the Pixel workflow](../.github/workflows/release-pixel.yml) after fleet enrollment.
-The automatic Pixel release sets `native_ui=false` and embeds the original all-in-one
+The automatic Pixel release sets `native_ui=false` and embeds the integrated
 Alpha launcher as Home. Its Home screen shows only built-in Alpha tiles over the
 Alpha wallpaper. Pixel uses the compact dark Alpha Keyboard. The suite workflow
 only produces internal artifacts, and native UI is restricted to private qualification.
@@ -610,10 +606,10 @@ OS signer and OS publisher by workflow ID. Confirm each reports
 workers holding a Pixel guest service account. Cancel outstanding OS jobs,
 finish worker cleanup and allow existing credentials to expire. Record the
 latest run number across **all** refs for each ID and match it to
-`last_legacy_run` in the reviewed plan. A new run since review requires an
+`last_ota_run` in the reviewed plan. A new run since review requires an
 updated floor. The launcher release can continue throughout. [GitHub rerun rules](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)
 
-The plan's `legacy_pilot_cutoff` output contains the current and proposed
+The plan's `pilot_cutoff` output contains the current and proposed
 conditions for the separately administered app release provider. Compare its
 live condition to `current`, apply `required` to that provider alone, then
 read back exact equality. The additional predicate covers the standalone OS
@@ -721,7 +717,7 @@ GitHub requires in that case. [GitHub release API](https://docs.github.com/en/re
 
 For the preserving hardware drill from the original v1508 to the original v1532, use the
 protected `release-pixel.yml` dispatch with `purpose=release`. The default
-`legacy_ota=none` signs the full release without opening the legacy archives.
+`ota=none` signs the full release without opening the retained archives.
 `original-v1508-v1532` signs only the incremental between the two versioned
 original archives. Dispatch it on green main and leave the launcher publication
 and alternate OS source empty. Its `alpha-pixel-historical-signing/v1` receipt
@@ -749,7 +745,7 @@ receipts, and the completed stable ledger's parent, next and published object
 generations. Grant access to that exact pair, bake the reviewed signer image,
 and pin the matching signer workflow and IAM binding. Then enable `field`
 in both the dispatch choices and the private admission step of
-`release-pixel.yml`. Dispatch `legacy_ota=field`
+`release-pixel.yml`. Dispatch `ota=field`
 with the launcher and alternate OS inputs empty. The `alpha-pixel-field-signing/v1`
 receipt binds each private incremental to the completed public target and
 the protected signer that produced it.
@@ -972,7 +968,7 @@ menu, invoke the Android Assistant gesture, and ask what controls are
 available. Ask it to press **Apps list** and confirm the drawer opened. Invoke
 Assistant again and ask to fill **Search apps** with a synthetic search term.
 Confirm the field contains the text without launching a result. Repeat with
-the legacy and Compose workspace menus where the product supports both.
+the launcher and Compose workspace menus where the product supports both.
 
 Read an offer and then switch Home, dismiss and reopen the menu, leave the
 drawer, edit the search field, or lock the owner before dispatch. Each action
@@ -1385,7 +1381,7 @@ qualification lane’s APK points to the lab feed. The production lane’s APK p
 to the stable public feed.
 
 Before offering the APK to owners of an older release, start a spare on that exact
-release with a data marker and the old input settings. Open the matching production
+release with a data marker and the baseline input settings. Open the matching production
 APK through Android Files, confirm the update, and collect the unattended OS
 observation below. Verify that the marker survives, gestures are active and a typed
 message can be sent above the dark keyboard. Record the APK digest and the OS
@@ -1463,7 +1459,7 @@ and offer with the qualified bytes.
 
 Check the launcher handoff separately on each eligible source before announcing it.
 
-1. Start the spare with the original system updater, the old input settings and
+1. Start the spare with the original system updater, the baseline input settings and
    a fresh data marker. Update the existing launcher (including v1563 for the
    first rollout) through the [launcher channel](#check-the-update-channels-and-a-phone).
    Match its version and SHA-256 to the signed delivery. Keep the OS fingerprint
@@ -1570,7 +1566,7 @@ Keep verification layers strictly distinct; never claim one proves another:
 4. **Full AOSP image boot:** Cuttlefish or Pixel 10a (`stallion`) Android 17 image staging and boot.
 5. **Real integrations and physical device/owner acceptance:** live services, carrier, hardware audio, and owner sign-off.
 
-See [pixel-cutover-baseline.md](pixel-cutover-baseline.md) for Pixel hardware baseline capture.
+See [pixel-release-baseline.md](pixel-release-baseline.md) for Pixel hardware baseline capture.
 
 ## Third-party licences and SBOM
 

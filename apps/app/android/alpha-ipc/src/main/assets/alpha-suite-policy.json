@@ -155,7 +155,7 @@
         "/api/health",
         "/api/status",
         "/api/auth/me",
-        "/api/lifeops/calendar",
+        "/api/calendar",
         "/api/approvals",
         "/api/notes/",
         "/api/views/",
@@ -303,7 +303,7 @@
         "/api/notifications",
         "/api/approvals",
         "/api/notes/",
-        "/api/lifeops/calendar",
+        "/api/calendar",
         "/api/alpha/reminders",
         "/api/views/",
         "/api/client-devices/"
@@ -343,7 +343,7 @@
         "/api/conversations",
         "/api/agents",
         "/api/turns/",
-        "/api/lifeops/calendar",
+        "/api/calendar",
         "/api/alpha/local-llm",
         "/api/views/",
         "/api/client-devices/"
@@ -452,7 +452,7 @@
         "/api/auth/me",
         "/api/alpha/local-llm",
         "/api/alpha/privacy/local-pii",
-        "/api/lifeops/calendar/sync-control"
+        "/api/calendar/sync-control"
       ],
       "allowedCloudRoutePrefixes": [
         "/api/v1/user",
@@ -569,7 +569,7 @@
         "/api/health",
         "/api/status",
         "/api/auth/me",
-        "/api/lifeops/calendar",
+        "/api/calendar",
         "/api/alpha/calendar/reminder-days",
         "/api/alpha/calendar/reopen-reminder"
       ],
@@ -684,7 +684,7 @@
         "/api/scheduled-tasks",
         "/api/notifications",
         "/api/approvals",
-        "/api/lifeops/calendar",
+        "/api/calendar",
         "/api/alpha/reminders"
       ],
       "allowedCloudRoutePrefixes": [],

@@ -2019,11 +2019,11 @@ public final class AlphaHeadlessViewOpenHandlerTest {
         assertEquals(List.of(), refusedExec.launchedPackages);
 
         for (String receipt : List.of("{\"view\":\"telegram\"}", "invalid", "{\"view\":\"other\",\"target\":\"saved-messages\"}")) {
-            RecordingExecutor legacy = new RecordingExecutor(Set.of("ai.alphacompute.native.telegram"));
-            legacy.nextReceipt = new AlphaHeadlessViewOpenHandler.ActionOpenReceipt(true, receipt, null);
-            assertFalse(AlphaHeadlessViewOpenHandler.executePreparedView(savedView, policy, legacy, rpc));
-            assertEquals(List.of("alpha://telegram/saved"), legacy.agentOpenUris);
-            assertTrue(legacy.launchedPackages.isEmpty());
+            RecordingExecutor fallback = new RecordingExecutor(Set.of("ai.alphacompute.native.telegram"));
+            fallback.nextReceipt = new AlphaHeadlessViewOpenHandler.ActionOpenReceipt(true, receipt, null);
+            assertFalse(AlphaHeadlessViewOpenHandler.executePreparedView(savedView, policy, fallback, rpc));
+            assertEquals(List.of("alpha://telegram/saved"), fallback.agentOpenUris);
+            assertTrue(fallback.launchedPackages.isEmpty());
         }
 
         JSONArray spoofedTurn = new JSONArray()

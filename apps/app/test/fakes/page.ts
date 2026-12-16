@@ -1,7 +1,7 @@
 import "./page-first.ts";
 import { closedChoice } from "@repo/ui";
 import { currentSurface, parseView } from "../../src/surface.ts";
-import type { ThinWebScreenBridge } from "../../src/assistant/thin-web-screen.ts";
+import type { SuiteWebScreenBridge } from "../../src/assistant/suite-web-screen.ts";
 import type { PhotoLook } from "../../src/platform/photoCanvas.vibe";
 import { type AuditedTarget, type ControlAudit, type ControlGap, withheldDialog } from "../capture/flow.ts";
 import { developedRecording } from "./notes.ts";
@@ -45,7 +45,7 @@ async function auditControls(): Promise<ControlAudit> {
   const gaps: ControlAudit["gaps"][number][] = [];
   const takesBack = document.documentElement.dataset.alphaCanGoBack === "true" || !!document.querySelector("[data-alpha-app-back]");
   const result = { surface, view, counts, gaps, takesBack, namedOnly: 0 };
-  const launcher = surface === "monolith" || surface === "launcher";
+  const launcher = surface === "integrated" || surface === "launcher";
   const visible = (selector: string) => document.querySelector(selector)?.checkVisibility({ checkVisibilityCSS: true }) === true;
   const waiting = launcher && !view && visible('[role=status][aria-label="Loading Alpha"]');
   const firstRun = launcher && !view && page?.querySelector("[data-alpha-first-run][data-screen-withheld-view]");
@@ -102,11 +102,11 @@ async function auditControls(): Promise<ControlAudit> {
   if (screenSensitive(name, !!page.querySelector("[data-screen-withheld-view],[data-alpha-sensitive=true]"))) return { ...result, status: "protected" };
   const seen = dom.seeScreen(document);
   const menu = seen?.layer && seen.root?.matches("[role=menu],[data-alpha-menu-dialog]") ? seen.root : undefined;
-  const host: Window & { alphaThinScreen?: ThinWebScreenBridge } = window;
-  const thin = standalone ? host.alphaThinScreen?.read() : undefined;
+  const host: Window & { alphaSuiteScreen?: SuiteWebScreenBridge } = window;
+  const suite = standalone ? host.alphaSuiteScreen?.read() : undefined;
   const reviewWaits = !!document.querySelector("[data-alpha-review]");
   const initial = standalone ? undefined : screenShown(name, 1, false, true, reviewWaits);
-  const available = standalone ? thin?.offer?.view === name && thin.offer.layer !== `${name}-image-unavailable`
+  const available = standalone ? suite?.offer?.view === name && suite.offer.layer !== `${name}-image-unavailable`
     : screenReadCommand("What am I looking at?", initial)?.kind === "describe";
   function classify(element: HTMLElement, fill: boolean): Exclude<keyof ControlAudit["counts"], ControlGap["kind"]> | ControlGap {
     if (dom.isScreenTargetProtected(element)) return "protected";
@@ -117,25 +117,25 @@ async function auditControls(): Promise<ControlAudit> {
       || (seenControl?.value === "selected" && (seenControl.role === "tab" || seenControl.role === "option"))) return "selected";
     if (!seenControl && (name === "wallet" || element.closest("[data-alpha-contacts-card-screen]")
       || (name === "drive" && !element.hasAttribute("data-alpha-drive-navigation")))) return "protected";
-    const row = standalone && element.closest("[data-alpha-thin-row]");
+    const row = standalone && element.closest("[data-alpha-suite-row]");
     if (!dom.screenFullyVisible(element) || (row && !dom.screenFullyVisible(row))) return "partial";
     if (!available) return { kind: "absent", reason: "no-offer" };
     if (!seenControl) return { kind: "absent", reason: "not-seen" };
     const role = !fill && closedChoice(element) ? "button" : seenControl.role;
     if ((role === "field") !== fill) return { kind: "absent", reason: "wrong-role" };
     const label = standalone && element instanceof HTMLTextAreaElement && element.placeholder === "Message"
-      && (thin?.offer?.layer === "slack-composer" || thin?.offer?.layer === "telegram-composer") ? element.placeholder : seenControl.label;
+      && (suite?.offer?.layer === "slack-composer" || suite?.offer?.layer === "telegram-composer") ? element.placeholder : seenControl.label;
     const words = fill ? `Fill ${label} with example` : `Press ${label}`;
     const captured = standalone ? undefined : screenShown(name, 1, false, true, reviewWaits, words);
-    const offered = thin?.offer?.controls ?? captured?.description.controls ?? [];
+    const offered = suite?.offer?.controls ?? captured?.description.controls ?? [];
     const [match, duplicate] = offered.filter((one) => (one.role === "field") === fill && one.label.toLowerCase() === label.toLowerCase());
     if (duplicate) return { kind: "ambiguous" };
-    if (standalone && !element.hasAttribute("data-alpha-thin-control")) return { kind: "absent", reason: "unbound" };
+    if (standalone && !element.hasAttribute("data-alpha-suite-control")) return { kind: "absent", reason: "unbound" };
     if (!match) return { kind: "absent", reason: "not-offered" };
     if (match.role !== role || match.label !== label) return { kind: "absent", reason: "mismatch" };
     if (match.disabled) return { kind: "absent", reason: "disabled-offer" };
     if (standalone) {
-      if (match.role === "button" && thin?.reviewOffer?.controls.some((one) => one.label === label)) return "review";
+      if (match.role === "button" && suite?.reviewOffer?.controls.some((one) => one.label === label)) return "review";
       if (!("id" in match && match.id)) return { kind: "absent", reason: "no-action" };
       return match.consequence ? "review" : "direct";
     }
@@ -145,7 +145,7 @@ async function auditControls(): Promise<ControlAudit> {
     return run === "ControlRunsNow" ? "direct" : run === "ControlNeedsReview" ? "review" : run === "ControlAnswers" ? "answer" : { kind: "absent", reason: "refused" };
   }
   const privateLayer = standalone ? privateCommsLayer(page, view) : null;
-  const checkDialog = !available && (!standalone || thin === null);
+  const checkDialog = !available && (!standalone || suite === null);
   const touched: AuditedTarget[] = [];
   for (const element of document.querySelectorAll<HTMLElement>(targets)) {
     const box = touchTarget(element);
@@ -167,8 +167,8 @@ async function auditControls(): Promise<ControlAudit> {
     }
   }
   if (privateLayer) {
-    if (available || thin !== null) throw new Error("A private communication exposed a standalone screen or lost its bridge");
-    return { ...result, status: verifiedPrivateComms(privateLayer, page, thin, seen, touched) ? "protected" : "unavailable" };
+    if (available || suite !== null) throw new Error("A private communication exposed a standalone screen or lost its bridge");
+    return { ...result, status: verifiedPrivateComms(privateLayer, page, suite, seen, touched) ? "protected" : "unavailable" };
   }
   const status = available ? "ok" : withheldDialog(seen, touched) ? "protected" : "unavailable";
   return { ...result, ...(initial && { truncated: initial.description.truncated }), status };

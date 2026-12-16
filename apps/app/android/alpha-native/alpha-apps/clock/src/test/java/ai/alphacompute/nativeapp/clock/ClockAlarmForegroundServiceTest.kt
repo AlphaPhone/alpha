@@ -272,26 +272,26 @@ class ClockAlarmForegroundServiceTest {
 
     // spec/app/clock/timers.md, "Story: Run multiple countdown timers"
     @Test
-    fun aLegacyTimerNoticeCanBeRemovedWithoutRemovingAnAlarmWithItsId() {
+    fun anUntaggedTimerNoticeCanBeRemovedWithoutRemovingAnAlarmWithItsId() {
         val alarm = requireNotNull(ClockUiState(alarms = listOf(wake)).ringingAlert).audioRequest(null)
         val timer = requireNotNull(ClockUiState(timers = listOf(tea)).ringingAlert).audioRequest(null)
         withService {
             val manager = requireNotNull(getSystemService(NotificationManager::class.java))
             val scheduler = AndroidClockAlertScheduler(this)
-            val legacyId = AndroidClockAlertScheduler.notificationIdFor(timer.id)
+            val sharedId = AndroidClockAlertScheduler.notificationIdFor(timer.id)
             fun post(request: ClockAlarmAudioRequest) {
-                manager.notify(legacyId, ClockAlarmNotificationFactory.build(this, request, ClockAlertContract.CHANNEL_ALARM_RINGING))
+                manager.notify(sharedId, ClockAlarmNotificationFactory.build(this, request, ClockAlertContract.CHANNEL_ALARM_RINGING))
             }
             post(timer)
             scheduler.cancelAlarm(wake.id)
-            assertTrue(manager.activeNotifications.any { it.id == legacyId })
+            assertTrue(manager.activeNotifications.any { it.id == sharedId })
             scheduler.cancelTimer(tea.id)
-            assertFalse(manager.activeNotifications.any { it.id == legacyId })
+            assertFalse(manager.activeNotifications.any { it.id == sharedId })
             post(alarm)
             scheduler.cancelTimer(tea.id)
-            assertTrue(manager.activeNotifications.any { it.id == legacyId })
+            assertTrue(manager.activeNotifications.any { it.id == sharedId })
             scheduler.cancelAlarm(wake.id)
-            assertFalse(manager.activeNotifications.any { it.id == legacyId })
+            assertFalse(manager.activeNotifications.any { it.id == sharedId })
 
             val timerId = AndroidClockAlertScheduler.prepareNotificationId(this, timer.id, timer.kind)
             manager.notify(timerId, ClockAlarmNotificationFactory.build(this, timer, ClockAlertContract.CHANNEL_ALARM_RINGING))

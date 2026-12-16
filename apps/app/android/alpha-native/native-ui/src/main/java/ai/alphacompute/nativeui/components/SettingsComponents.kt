@@ -68,7 +68,7 @@ import ai.alphacompute.nativeui.theme.AlphaTheme
 
 private val AlphaElectricBlue = Color(0xFF0000FF)
 
-/** Corner radius geometry matching OG Alpha rounded-group Settings panels. */
+/** Corner radius geometry matching Alpha rounded-group Settings panels. */
 object SettingsCardTokens {
     val OuterRadius = 26.dp
     val InnerRadius = 4.dp
@@ -94,7 +94,7 @@ object SettingsCardTokens {
 }
 
 /**
- * Clean OG Alpha Settings scaffold with single top status-bar inset, editorial display header,
+ * Clean Alpha Settings scaffold with single top status-bar inset, editorial display header,
  * and generous bottom dock clearance.
  */
 @Composable
@@ -193,7 +193,7 @@ fun AndroidSettingsScaffold(
     }
 }
 
-/** Quiet editorial section header label matching OG Alpha ListGroup headings. */
+/** Quiet editorial section header label matching Alpha ListGroup headings. */
 @Composable
 fun SettingsSectionHeader(
     title: String,
@@ -221,7 +221,7 @@ class SettingsGroupScope {
 }
 
 /**
- * Clean OG Alpha grouped preference panel (`rounded-group` 26dp surface with subtle hairlines).
+ * Clean Alpha grouped preference panel (`rounded-group` 26dp surface with subtle hairlines).
  */
 @Composable
 fun SettingsCardGroup(

@@ -24,7 +24,7 @@ are shown at all.
 A calendar answers that it was read, that access is off, that it failed,
 that this phone cannot reach it, or that no account is connected; a read
 that gets no answer in time runs out. Days are the owner's civil dates,
-counted in whole days in the phone's own time zone, as v121 counted them:
+counted in whole days in the phone's own time zone:
 the shell tells Home the day, as it tells Calendar, and nothing in Home
 turns a time into a day. Times are milliseconds, passed in by the shell.
 
@@ -317,7 +317,7 @@ pure def candidates(c: Cards, o: Others): List[Item] =
 
 An all-day item's dates are the owner's civil dates: the shell passes
 them in as the midnights of the phone's own time zone they begin and end
-at, as v121 read them, so today's all-day event stays until the owner's
+at, so today's all-day event stays until the owner's
 midnight wherever the phone is. A reminder with a date but no time
 counts as all day. The morning alert leaves it on the card. Home checks
 again at local midnight and when a snooze ends, even without a sync.
@@ -433,7 +433,7 @@ pure def sometimesAnAgendaOutlivesAFailedRead(c: Cards): bool = c.calendar.items
 ### The Messages and Phone cards show their waiting rows, only on an Alpha image, and are not drawn without a row
 
 Each card shows how many wait as a badge on its app's icon and lists the
-two newest rows, worded as v121 worded them (a number's new missed calls as
+two newest rows (a number's new missed calls as
 one "Missed" or "Missed · 2" row, an unheard voicemail as "Voicemail ·
 0:42"), with when the newest came ("now", "11m", "6:30 PM", "Fri") beside
 the first, measured against Alpha's latest time.
@@ -450,9 +450,7 @@ did not see every message. Beside the first message the card says
 "Updating…" while Inbox reads its page, and otherwise when Inbox read it
 ("10:24 PM", or "Wed, Nov 25 10:24 PM" for an earlier day), marked when it
 is not up to date. Only when Inbox's last read or account check failed does
-a line under the messages say "Open to retry · last updated 10:24 PM", as
-the Sunday demo build said it (Alpha 45f6bed30,
-`apps/app/src/ui/overview/daily-overview.ts:171-198`). The card's spoken
+a line under the messages say "Open to retry · last updated 10:24 PM". The card's spoken
 description says that, or "Updating email…", or else "Recent email" when
 Inbox's page did not see every message, else the account it read, and when
 it was read ("Updated 10:24 PM").
@@ -495,8 +493,7 @@ unavailable.
 While Workflows reads its list again, as on every return to Home, the
 card keeps what the last answer said: up to date after a read that
 succeeded, stale after one that failed. It is not current only before
-any answer, so a return to Home never flashes a freshness mark (the v119
-card had none, 45f6bed30 apps/app/src/prototype/automations-adapter.ts:202).
+any answer, so a return to Home never flashes a freshness mark.
 
 ```quint
 pure def flowRows(f: Flows): List[Row] = f.rows.foldl(List(), (l, r) => if (l.length() < 2) l.append(r) else l)

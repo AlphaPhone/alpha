@@ -78,7 +78,7 @@
       ],
       "allowedCloudRoutePrefixes": [],
       "allowedSecureStoreSlots": [],
-      "assetsProfile": "thin",
+      "assetsProfile": "suite",
       "imageOnly": true,
       "taskAffinity": "ai.alphacompute.phone"
     },
@@ -117,7 +117,7 @@
         "sms-draft:v2:*",
         "sms-outgoing:v2:device"
       ],
-      "assetsProfile": "thin",
+      "assetsProfile": "suite",
       "imageOnly": true,
       "taskAffinity": "ai.alphacompute.messages"
     },
@@ -145,7 +145,7 @@
       ],
       "allowedCloudRoutePrefixes": [],
       "allowedSecureStoreSlots": [],
-      "assetsProfile": "thin",
+      "assetsProfile": "suite",
       "imageOnly": true,
       "taskAffinity": "ai.alphacompute.contacts"
     },
@@ -179,7 +179,7 @@
       ],
       "allowedCloudRoutePrefixes": [],
       "allowedSecureStoreSlots": [],
-      "assetsProfile": "thin",
+      "assetsProfile": "suite",
       "imageOnly": false,
       "taskAffinity": "ai.alphacompute.browser"
     },
@@ -216,7 +216,7 @@
       "allowedSecureStoreSlots": [
         "inbox-saved-bodies"
       ],
-      "assetsProfile": "thin",
+      "assetsProfile": "suite",
       "imageOnly": false,
       "taskAffinity": "ai.alphacompute.inbox"
     },
@@ -245,7 +245,7 @@
       ],
       "allowedCloudRoutePrefixes": [],
       "allowedSecureStoreSlots": ["messaging-sessions:telegram:v2"],
-      "assetsProfile": "thin",
+      "assetsProfile": "suite",
       "imageOnly": false,
       "taskAffinity": "ai.alphacompute.telegram"
     },
@@ -275,7 +275,7 @@
       ],
       "allowedCloudRoutePrefixes": [],
       "allowedSecureStoreSlots": ["messaging-sessions:slack:v2"],
-      "assetsProfile": "thin",
+      "assetsProfile": "suite",
       "imageOnly": false,
       "taskAffinity": "ai.alphacompute.slack"
     },
@@ -299,7 +299,7 @@
         "/api/health",
         "/api/status",
         "/api/auth/me",
-        "/api/lifeops/calendar",
+        "/api/calendar",
         "/api/approvals",
         "/api/notes/",
         "/api/views/",
@@ -312,7 +312,7 @@
         "/api/v1/eliza/google/calendar/"
       ],
       "allowedSecureStoreSlots": [],
-      "assetsProfile": "thin",
+      "assetsProfile": "suite",
       "imageOnly": false,
       "taskAffinity": "ai.alphacompute.calendar"
     },
@@ -349,7 +349,7 @@
       ],
       "allowedCloudRoutePrefixes": [],
       "allowedSecureStoreSlots": [],
-      "assetsProfile": "thin",
+      "assetsProfile": "suite",
       "imageOnly": false,
       "taskAffinity": "ai.alphacompute.clock"
     },
@@ -377,7 +377,7 @@
       ],
       "allowedCloudRoutePrefixes": [],
       "allowedSecureStoreSlots": [],
-      "assetsProfile": "thin",
+      "assetsProfile": "suite",
       "imageOnly": false,
       "taskAffinity": "ai.alphacompute.reminders"
     },
@@ -474,7 +474,7 @@
         "/api/v1/maps/"
       ],
       "allowedSecureStoreSlots": [],
-      "assetsProfile": "thin",
+      "assetsProfile": "suite",
       "imageOnly": false,
       "taskAffinity": "ai.alphacompute.maps"
     },
@@ -509,7 +509,7 @@
         "notes-draft:*",
         "notes-folders:*"
       ],
-      "assetsProfile": "thin",
+      "assetsProfile": "suite",
       "imageOnly": false,
       "taskAffinity": "ai.alphacompute.notes"
     },
@@ -565,14 +565,14 @@
         "/api/notifications",
         "/api/approvals",
         "/api/notes/",
-        "/api/lifeops/calendar",
+        "/api/calendar",
         "/api/alpha/reminders",
         "/api/views/",
         "/api/client-devices/"
       ],
       "allowedCloudRoutePrefixes": [],
       "allowedSecureStoreSlots": [],
-      "assetsProfile": "thin",
+      "assetsProfile": "suite",
       "imageOnly": false,
       "taskAffinity": "ai.alphacompute.workflows"
     },
@@ -597,7 +597,7 @@
       ],
       "allowedCloudRoutePrefixes": [],
       "allowedSecureStoreSlots": [],
-      "assetsProfile": "thin",
+      "assetsProfile": "suite",
       "imageOnly": false,
       "taskAffinity": "ai.alphacompute.wallet"
     },
@@ -638,7 +638,7 @@
         "/api/conversations",
         "/api/agents",
         "/api/turns/",
-        "/api/lifeops/calendar",
+        "/api/calendar",
         "/api/alpha/local-llm",
         "/api/views/",
         "/api/client-devices/"
@@ -655,7 +655,7 @@
         "/api/v1/eliza/google/disconnect"
       ],
       "allowedSecureStoreSlots": [],
-      "assetsProfile": "thin",
+      "assetsProfile": "suite",
       "imageOnly": false,
       "taskAffinity": "ai.alphacompute.settings"
     }
@@ -669,7 +669,7 @@
     {
       "id": "os_settings",
       "applicationId": "ai.alphacompute.os.settings",
-      "allowedAgentRoutePrefixes": ["/api/health", "/api/status", "/api/auth/me", "/api/alpha/local-llm", "/api/alpha/privacy/local-pii", "/api/lifeops/calendar/sync-control"],
+      "allowedAgentRoutePrefixes": ["/api/health", "/api/status", "/api/auth/me", "/api/alpha/local-llm", "/api/alpha/privacy/local-pii", "/api/calendar/sync-control"],
       "allowedCloudRoutePrefixes": ["/api/v1/user", "/api/v1/referrals", "/api/v1/subscriptions/", "/api/v1/subscription/", "/api/v1/billing/", "/api/v1/eliza/google/accounts", "/api/v1/eliza/google/status", "/api/v1/eliza/google/connect/initiate", "/api/v1/eliza/google/disconnect"]
     },
     { "id": "native_contacts", "applicationId": "ai.alphacompute.native.contacts", "allowedAgentRoutePrefixes": ["/api/health", "/api/status"] },
@@ -686,7 +686,7 @@
     {
       "id": "native_calendar",
       "applicationId": "ai.alphacompute.native.calendar",
-      "allowedAgentRoutePrefixes": ["/api/health", "/api/status", "/api/auth/me", "/api/lifeops/calendar", "/api/alpha/calendar/reminder-days", "/api/alpha/calendar/reopen-reminder"],
+      "allowedAgentRoutePrefixes": ["/api/health", "/api/status", "/api/auth/me", "/api/calendar", "/api/alpha/calendar/reminder-days", "/api/alpha/calendar/reopen-reminder"],
       "allowedCloudRoutePrefixes": ["/api/v1/user", "/api/v1/eliza/google/status", "/api/v1/eliza/google/accounts", "/api/v1/eliza/google/calendar/"]
     },
     { "id": "native_clock", "applicationId": "ai.alphacompute.native.clock", "allowedAgentRoutePrefixes": ["/api/health", "/api/status", "/api/alpha/clock"] },
@@ -700,7 +700,7 @@
       "allowedCloudRoutePrefixes": ["/api/v1/user", "/api/v1/maps/"]
     },
     { "id": "native_files", "applicationId": "ai.alphacompute.native.files", "allowedAgentRoutePrefixes": ["/api/health", "/api/status"], "allowedCloudRoutePrefixes": ["/api/v1/eliza/google/accounts", "/api/v1/eliza/google/status", "/api/v1/eliza/google/drive/"] },
-    { "id": "native_workflows", "applicationId": "ai.alphacompute.native.workflows", "allowedAgentRoutePrefixes": ["/api/health", "/api/status", "/api/auth/me", "/api/workflow/", "/api/triggers", "/api/scheduled-tasks", "/api/notifications", "/api/approvals", "/api/lifeops/calendar", "/api/alpha/reminders"] },
+    { "id": "native_workflows", "applicationId": "ai.alphacompute.native.workflows", "allowedAgentRoutePrefixes": ["/api/health", "/api/status", "/api/auth/me", "/api/workflow/", "/api/triggers", "/api/scheduled-tasks", "/api/notifications", "/api/approvals", "/api/calendar", "/api/alpha/reminders"] },
     { "id": "native_wallet", "applicationId": "ai.alphacompute.native.wallet", "allowedAgentRoutePrefixes": ["/api/health", "/api/status", "/api/wallet", "/api/approvals"] }
   ]
 }
