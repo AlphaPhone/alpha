@@ -4391,14 +4391,18 @@
         "19637610a6b4"
       ],
       "Story: Let my agent know where I am when I allow it / The network is looked up only when GPS has nothing current, and its answer is reused before it is asked again": [
-        "4b6464199a66",
+        "6c719dfc6f9f",
         "707436da9ca5",
         "11cb28191a36"
       ],
       "Story: Let my agent know where I am when I allow it / A turn the locator holds no position for waits at most a second and a half for the reads under way, and never while the owner or Android withholds the location": [
-        "6a82689f3ab5",
+        "995ff55093a9",
         "c54584b093d6",
         "11cb28191a36"
+      ],
+      "Story: Let my agent know where I am when I allow it / Opening an app does not wait for a new position or Android status": [
+        "311acdf1b7ff",
+        "45f68a3ae909"
       ],
       "Story: Let my agent know where I am when I allow it / A turn carries the location only while the owner allows it, from a screen that is not sensitive, to a peer that declares it, and only a GPS fix at most thirty minutes old or a network answer that still stands": [
         "e3b0c44298fc",
@@ -4438,7 +4442,7 @@
         "0d9a7e494f97"
       ],
       "Story: Tell my agent what my screen shows, and nothing more / A turn carries what the phone reads of itself as it is sent: the battery, the volumes, the appearance, the text size, the account signed in, Alpha's version and update, and the notifications Alpha collects": [
-        "d833f5022a63",
+        "abd778ebc1b7",
         "4c0fc80a4c33",
         "e74ec73b2f8e"
       ],
@@ -5282,7 +5286,7 @@
         "ff124cbfdd60"
       ],
       "## Story: Hear a brief acknowledgment and still get the whole answer": [
-        "8eac7cfcc579"
+        "168da075d03a"
       ],
       "Story: Hear a brief acknowledgment and still get the whole answer / A reply belongs to one turn, and shows its status, how much text is shown and spoken, whether that text is provisional, its acknowledgment and its final length": [
         "886096cc768a",
@@ -5294,7 +5298,7 @@
         "b019fa3cac77"
       ],
       "Story: Hear a brief acknowledgment and still get the whole answer / The planning label shows until the first settled text, and provisional text is neither shown nor spoken": [
-        "211cd825dabd",
+        "62bc80ce4350",
         "c11bcf1a4e7f",
         "b019fa3cac77"
       ],
@@ -5309,13 +5313,18 @@
         "99916a4e2801"
       ],
       "Story: Hear a brief acknowledgment and still get the whole answer / The settled reply is the whole final answer, shown and spoken, never the acknowledgment": [
-        "e3b0c44298fc",
+        "a81ac798c393",
         "5cca82de10ca",
         "b019fa3cac77"
       ],
       "Story: Hear a brief acknowledgment and still get the whole answer / Spoken action feedback starts at once and gives way to the reply within 2.5 s": [
         "5859fe56f66e",
         "2485e80c8ac7"
+      ],
+      "Story: Hear a brief acknowledgment and still get the whole answer / Talk gives a short acknowledgment time to play before a phone action": [
+        "8b5ed52125e0",
+        "593a9c8c9c9d",
+        "6e220b030ac4"
       ],
       "## Story: Understand why a reply did not finish": [
         "ec5e476badec"
@@ -24288,7 +24297,7 @@
         "b5d08ec64983"
       ],
       "Story: Hold a spoken conversation / A reply that needs the owner's review in chat keeps voice listening with the microphone open": [
-        "66644b322e02",
+        "a66b9f130b90",
         "035c2c11f951",
         "1a38596523c1"
       ],
@@ -24402,12 +24411,16 @@
         "eb66a2f5921d"
       ],
       "## Story: Go where the conversation takes me": [
-        "ea6d381a81f2"
+        "681e042aa3a2"
       ],
       "Story: Go where the conversation takes me / An active voice conversation may ask the shell to open Home or any admitted screen": [
-        "ccefe1733c12",
+        "138b785c98c6",
         "1144ee2b0655",
         "df3edec1fd22"
+      ],
+      "Story: Go where the conversation takes me / A stored reply for one app can open it before the stream ends": [
+        "df4f1e9d29ba",
+        "8d6aa2f3d2e9"
       ],
       "Story: Go where the conversation takes me / An exact spoken Files request may follow its own leased navigation once": [
         "cc1cbe285f73",
