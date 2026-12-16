@@ -30,11 +30,11 @@ export function subscribePluginListener(
   let active = true;
   let handle: { remove(): Promise<void> } | undefined;
   void attach(() => active).then((attached) => {
-    if (!active) void attached.remove();
+    if (!active) void attached.remove().catch(() => undefined);
     else handle = attached;
   }, () => undefined);
   return () => {
     active = false;
-    if (handle !== undefined) void handle.remove();
+    if (handle !== undefined) void handle.remove().catch(() => undefined);
   };
 }

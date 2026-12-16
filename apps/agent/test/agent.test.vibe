@@ -11,7 +11,7 @@ import {
   calendarEdits, configurationExit, coreActions, driveChanges, entryCarried, gmailChanges, googleAdmitted, launchViews, loadList, packedPlugins, productPluginName, proposalsAdmitted, refusedActions,
   serviceAvailable, pageBodyLimits, viewsAdmitted, workerAdmitted,
 } from "../gen/agent.effect.vibe"
-import { type Running, call, hostFile, launchFor, listed, manifest, pinnedWorker, policy, readWorkerWithExtra, ready, socketBridge, startInboxBroker, startPhoneAgent, startRun, taskStorageKey } from "./phone.ts"
+import { type Running, call, hostFile, launchFor, listed, manifest, pinnedWorker, policy, readWorkerWithExtra, ready, socketBridge, startInboxBroker, startPhoneAgent, startRun, startVaultBridge, taskStorageKey } from "./phone.ts"
 
 type Run = Awaited<ReturnType<typeof startRun>>
 
@@ -227,6 +227,35 @@ describe("Build the pack only from the pinned eliza", () => {
 })
 
 describe("Run Alpha's agent on the phone", () => {
+  it.live(`Protect a simple text turn (spec/agent/index.md, "The agent swaps the owner's secrets and personal details out of what it sends the cloud")`, () => scoped(effect {
+    const run = try acquireRelease(promise(() => startRun()), (started) => promise(() => started.stop()))
+    const vault = try acquireRelease(promise(() => startVaultBridge()), (started) => promise(() => started.stop()))
+    const phone = try Effect.try(() => run.place("vault"))
+    const launch = try promise(async () => launchFor(run.cloud, run.key, phone, { environment: vault.environment, workflowWorker: await pinnedWorker() }))
+    const agent = try acquireRelease(Effect.try(() => startPhoneAgent(launch, phone, run.cloud, run.key)), (running) => promise(() => running.stop()))
+    try promise(() => ready(agent))
+    const runtime = client(agent)
+    const controller = new TurnController(runtime)
+    const { conversation } = try Schema.decodeUnknownEffect(Created)(try promise(() => runtime.request("/api/conversations", { title: "Ask Alpha" })))
+    try promise(() => controller.bind(conversation))
+    const calls = () => tryPromise(() => said<unknown>(run.cloud.provider + "/operator/asked")).pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.Array(Schema.Unknown)))))
+    const prior = (try calls()).length
+    const answer = "A quiet afternoon."
+    try tryPromise(() => said<unknown>(run.cloud.provider + "/operator/model", { body: { system: "", reply: { kind: "text", parts: [`[answer] ${answer}`] } } }))
+    const before = try Effect.try(() => vault.requests())
+    const result = try promise(() => controller.send({ text: `What does the word ${vault.secret} evoke?` }, { stream: { onPreview: () => {} } }))
+    const redactions = (try Effect.try(() => vault.requests())) - before
+    const requests = (try calls()).slice(prior)
+    try Effect.logInfo(`Simple text turn used ${redactions} vault HTTP requests and ${requests.length} model request(s)`)
+    try Effect.try(() => {
+      const heard = JSON.stringify(requests)
+      expect({
+        answered: result.kind === "Replied" && result.reply.text.includes(answer),
+        replaced: heard.includes(vault.replacement), leaked: heard.includes(vault.secret), modelRequests: requests.length,
+      }).toEqual({ answered: true, replaced: true, leaked: false, modelRequests: 1 })
+    })
+  }), 180_000)
+
   it.live("keeps own-key native scope bound to the device or the signed-in owner", () => scoped(effect {
     const run = try acquireRelease(promise(() => startRun()), (started) => promise(() => started.stop()))
     for (const signedIn of [false, true]) {

@@ -315,9 +315,12 @@ function useMapInputs(runtime: MapsRuntime, { state, can, send }: Screen, store:
       : worldMap,
     [basemap, tiles, runtime],
   );
-  const opening = useMemo(() => openingOf(seen.view, style.kind), [seen.view, style.kind]);
-  const pins = useMemo(() => pinsOf(store, seen, searching, results, place), [store, seen, searching, results, place]);
   const here = useMemo(() => seen.here === undefined ? undefined : degreesOf(seen.here.at), [seen.here]);
+  const opening = useMemo(
+    () => (seen.view === undefined && here !== undefined ? { at: here, zoom: placeZoom } : openingOf(seen.view, style.kind)),
+    [seen.view, here, style.kind],
+  );
+  const pins = useMemo(() => pinsOf(store, seen, searching, results, place), [store, seen, searching, results, place]);
   const following = state !== undefined && followsThePhone(state) && seen.here !== undefined;
   const compass = useCallback((bearing: number, pitch: number) => compassShown(bearing, pitch, following), [following]);
   const mapEvents = useMemo(() => {

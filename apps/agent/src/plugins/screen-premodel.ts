@@ -727,6 +727,9 @@ export async function planScreenTurn(runtime: IAgentRuntime, params: Record<stri
   }
   if ("operation" in target) {
     params.messages = [{ role: "user", content: request + HOST_NOTE_SEPARATOR + instruction }];
+  } else if (target.name === "VIEWS") {
+    const note = "Only a tool call can perform this request. " + instruction + " Set cue to an empty string. Do not write a reply before the result.";
+    params.messages = [{ role: "user", content: request + HOST_NOTE_SEPARATOR + note }];
   } else {
     const note = "Only a tool call can perform this request. " + instruction + " Set cue to an empty string. Do not write a reply before the result.";
     params.messages = [...messages.slice(0, -1), { ...latest, content: String(latest.content) + "\n" + note }];

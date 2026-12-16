@@ -1,4 +1,4 @@
-// spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"; spec/app/voice/index.md, "Pressing Send while listening commits what was captured at once without waiting for silence"; spec/app/voice/index.md, "Stop shuts the conversation down, and a stop asked for the keyboard then hands it over"
+// spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"; spec/app/voice/index.md, "Automatic audio endpointing while listening commits what was captured at once without waiting for silence"; spec/app/voice/index.md, "Stop shuts the conversation down, and a stop asked for the keyboard then hands it over"
 import type { CredentialId, EnvironmentName, SpeechSessionId, UtteranceId } from "@elizaos/os-bridges";
 import { Effect } from "effect";
 import { afterEach, expect, it } from "vitest";
@@ -90,7 +90,7 @@ it("Chromium AudioContext playback cuts on SpeechOnsetVad barge-in with pre-roll
   }
 });
 
-it("Chromium TalkControls 360px touch targets, Send slot stability, Enter and Escape", async () => {
+it("Chromium TalkControls 360px touch targets, no separate Send button, Enter and Escape", async () => {
   await page.viewport(360, 780);
   const world = { ...scene(), phone: true, signedIn: false };
   const { alpha } = await open(world, only("home", "assistant", "notice"));
@@ -106,14 +106,11 @@ it("Chromium TalkControls 360px touch targets, Send slot stability, Enter and Es
   const stopBtn = page.getByRole("button", { name: "Stop voice conversation", exact: true });
   const sendBtn = page.getByRole("button", { name: "Send voice message", exact: true });
   await expect.element(stopBtn).toBeVisible();
-  await expect.element(sendBtn).toBeVisible();
+  expect(sendBtn.elements()).toHaveLength(0);
 
   const stopRect = stopBtn.element().getBoundingClientRect();
-  const sendRect = sendBtn.element().getBoundingClientRect();
   expect(stopRect.width).toBeGreaterThanOrEqual(44);
   expect(stopRect.height).toBeGreaterThanOrEqual(44);
-  expect(sendRect.width).toBeGreaterThanOrEqual(44);
-  expect(sendRect.height).toBeGreaterThanOrEqual(44);
 
   const stopGate = Promise.withResolvers<void>();
   world.voice.liveCaptureStopGate = () => stopGate.promise;
@@ -128,8 +125,9 @@ it("Chromium TalkControls 360px touch targets, Send slot stability, Enter and Es
   if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
   await userEvent.keyboard("{Enter}");
   await until(alpha, area, Voice.Machine, ({ phase }) => phase === "Transcribing");
-  await expect.element(sendBtn).toBeVisible();
-  await expect.element(sendBtn).toBeDisabled();
+  await expect.element(stopBtn).toBeVisible();
+  await expect.element(stopBtn).toBeEnabled();
+  expect(sendBtn.elements()).toHaveLength(0);
 
   world.voice.hearFinal?.("What is the capital of France?");
   world.voice.liveCaptureStopGate = undefined;

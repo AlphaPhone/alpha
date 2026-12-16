@@ -5,7 +5,16 @@ import android.app.Application
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.Service
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
+import android.location.LocationManager
+import android.os.Looper
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -44,6 +53,56 @@ class MapsNavigationServiceTest {
     }
 
     private fun journey() = MapsJourney(app, 41, window, { current }) { ended += it }
+
+    // spec/app/maps/index.md, "Leaving Maps keeps guidance with its service and ends it without; a pending "Use my location" and the Calendar return end"
+    @Test
+    fun leavingAndReopeningMapsDoesNotWaitForAndroidOrReviveTheFirstWatch() = runBlocking {
+        val manager = requireNotNull(app.getSystemService(LocationManager::class.java))
+        val locations = shadowOf(manager)
+        locations.setLocationEnabled(true)
+        locations.setProviderEnabled(LocationManager.GPS_PROVIDER, true)
+        val checking = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        val phone = object : ContextWrapper(app) {
+            override fun getApplicationContext(): Context = this
+            override fun getSystemService(name: String): Any? {
+                if (name != Context.LOCATION_SERVICE) return super.getSystemService(name)
+                check(Looper.myLooper() != Looper.getMainLooper())
+                if (checking.count == 0L) return manager
+                checking.countDown()
+                check(resume.await(5, TimeUnit.SECONDS))
+                return null
+            }
+        }
+        val received = mutableListOf<MapsLocationAccess>()
+        val tracker = AndroidMapsLocationTracker(phone, {}, { received.add(it) })
+        try {
+            tracker.start()
+            assertTrue(checking.await(5, TimeUnit.SECONDS))
+            tracker.stop()
+            tracker.start()
+            assertNull(tracker.access)
+            assertTrue(received.isEmpty())
+            resume.countDown()
+            withTimeout(5_000) {
+                while (received.isEmpty()) {
+                    shadowOf(Looper.getMainLooper()).idle()
+                    yield()
+                }
+            }
+            assertEquals(listOf(MapsLocationAccess.PRECISE), received)
+            assertTrue(tracker.watching(true))
+            assertEquals(1, locations.getLocationUpdateListeners(LocationManager.GPS_PROVIDER).size)
+            tracker.stop()
+            assertFalse(tracker.watching(true))
+        } finally {
+            resume.countDown()
+            tracker.close()
+        }
+        withTimeout(5_000) {
+            while (locations.locationUpdateListeners.isNotEmpty()) yield()
+        }
+    }
 
     private fun MapsNavigationService.deliver(intent: Intent?) {
         assertEquals(Service.START_NOT_STICKY, onStartCommand(intent, 0, ++startId))

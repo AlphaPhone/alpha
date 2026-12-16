@@ -25,7 +25,171 @@ const tag = String.raw`(?:\[(?:answer|promise)\](?!\()|<(?:answer|promise)>)`;
 const turnTag = new RegExp(String.raw`[ \t]*${tag}[ \t]*(?=\r?$)|${tag}[ \t]*`, "g");
 const turnTagSoFar = /(?:[[<](?:a(?:n(?:s(?:w(?:e(?:r)?)?)?)?)?|p(?:r(?:o(?:m(?:i(?:s(?:e)?)?)?)?)?)?)?|\[(?:answer|promise)\])$/;
 const inlineCode = /(`+[^`]*`+|`.*$)/;
+const thinkTag = /<\/?think>/i;
+const partialThink = /<(?:t(?:h(?:i(?:n(?:k)?)?)?)?|\/(?:t(?:h(?:i(?:n(?:k)?)?)?)?)?)?$/i;
 const partialOpener = /^\s*\[(?:M(?:A(?:P(?:S(?:C(?:A(?:R(?:D)?)?)?)?)?)?)?|C(?:H(?:O(?:I(?:C(?:E(?::[^\]\n]*)?)?)?)?)?)?|F(?:O(?:R(?:M)?)?)?)?$/;
+
+function findThinkInLine(line: string, offset: number, inThink: boolean): { readonly index: number; readonly length: number; readonly closing: boolean } | undefined {
+  let cursor = 0;
+  for (const [at, piece] of line.split(inlineCode).entries()) {
+    const pieceEnd = cursor + piece.length;
+    if (pieceEnd > offset && (inThink || at % 2 === 0)) {
+      const startInPiece = Math.max(0, offset - cursor);
+      const slice = piece.slice(startInPiece);
+      const found = inThink ? /<\/think>/i.exec(slice) : thinkTag.exec(slice);
+      if (found !== null) {
+        return {
+          index: cursor + startInPiece + found.index,
+          length: found[0].length,
+          closing: found[0].startsWith("</"),
+        };
+      }
+    }
+    cursor = pieceEnd;
+  }
+  return undefined;
+}
+
+function joinAroundTag(before: string, after: string): string {
+  if (before === "") return after;
+  if (after === "") return before;
+  if (/[ \t]$/.test(before) && /^[ \t]/.test(after)) return before + after.replace(/^[ \t]+/, "");
+  return before + after;
+}
+
+function holdPartialThinkTail(line: string): string {
+  const pieces = line.split(inlineCode);
+  const lastIndex = pieces.length - 1;
+  if (lastIndex < 0 || lastIndex % 2 !== 0) return line;
+  const tail = pieces[lastIndex] ?? "";
+  const held = tail.replace(partialThink, "");
+  if (held === tail) return line;
+  pieces[lastIndex] = held;
+  return pieces.join("");
+}
+
+function stripThinkBlocks(text: string, streaming: boolean): string {
+  const rawLines = text.split("\n");
+  const out: string[] = [];
+  let fenced = false;
+  let inThink = false;
+  let strippedLeading = false;
+  let emittedVisible = false;
+  let openBefore = "";
+  let unclosedLine = -1;
+  let unclosedPrefix = "";
+
+  const restoreUnclosed = (upTo: number) => {
+    if (unclosedLine < 0) return;
+    out.push(unclosedPrefix);
+    for (let back = unclosedLine + 1; back < upTo; back++) out.push(rawLines[back] ?? "");
+    unclosedLine = -1;
+    unclosedPrefix = "";
+    openBefore = "";
+  };
+
+  for (let lineIdx = 0; lineIdx < rawLines.length; lineIdx++) {
+    let line = rawLines[lineIdx] ?? "";
+    if (fence.test(line)) {
+      if (inThink) {
+        if (streaming) break;
+        inThink = false;
+        restoreUnclosed(lineIdx);
+      }
+      fenced = !fenced;
+      emittedVisible = true;
+      out.push(line);
+      continue;
+    }
+    if (fenced) {
+      emittedVisible = true;
+      out.push(line);
+      continue;
+    }
+
+    let cursor = 0;
+    let removedOnLine = false;
+    while (cursor <= line.length) {
+      const hit = findThinkInLine(line, cursor, inThink);
+      if (hit === undefined) break;
+      const afterIndex = hit.index + hit.length;
+      if (inThink) {
+        inThink = false;
+        unclosedLine = -1;
+        unclosedPrefix = "";
+        removedOnLine = true;
+        const after = line.slice(afterIndex);
+        if (!emittedVisible && openBefore.trim() === "") {
+          strippedLeading = true;
+          line = after.replace(/^[ \t]+/, "");
+          cursor = 0;
+        } else {
+          line = joinAroundTag(openBefore, after);
+          cursor = openBefore.length;
+        }
+        openBefore = "";
+        continue;
+      }
+      const before = line.slice(0, hit.index);
+      const after = line.slice(afterIndex);
+      if (hit.closing) {
+        removedOnLine = true;
+        if (!emittedVisible && before.trim() === "") {
+          strippedLeading = true;
+          line = after.replace(/^[ \t]+/, "");
+          cursor = 0;
+        } else {
+          if (before.trim() !== "") emittedVisible = true;
+          line = joinAroundTag(before, after);
+          cursor = before.length;
+        }
+        continue;
+      }
+      const sameLineClose = /<\/think>/i.exec(after);
+      if (sameLineClose !== null) {
+        removedOnLine = true;
+        const rest = after.slice(sameLineClose.index + sameLineClose[0].length);
+        if (!emittedVisible && before.trim() === "") {
+          strippedLeading = true;
+          line = rest.replace(/^[ \t]+/, "");
+          cursor = 0;
+        } else {
+          if (before.trim() !== "") emittedVisible = true;
+          line = joinAroundTag(before, rest);
+          cursor = before.length;
+        }
+        continue;
+      }
+      if (before.trim() !== "") emittedVisible = true;
+      else if (!emittedVisible) strippedLeading = true;
+      inThink = true;
+      openBefore = before;
+      unclosedLine = lineIdx;
+      unclosedPrefix = joinAroundTag(before, after);
+      removedOnLine = true;
+      break;
+    }
+
+    if (inThink) continue;
+    if (!emittedVisible && strippedLeading && line.trim() === "" && (removedOnLine || out.length === 0)) continue;
+    if (!emittedVisible && strippedLeading) line = line.replace(/^[ \t]+/, "");
+    if (streaming && lineIdx === rawLines.length - 1) line = holdPartialThinkTail(line);
+    if (line.trim() !== "") {
+      emittedVisible = true;
+      strippedLeading = false;
+    }
+    out.push(line);
+  }
+
+  if (inThink) {
+    if (streaming) {
+      if (openBefore !== "") out.push(openBefore);
+    } else {
+      restoreUnclosed(rawLines.length);
+    }
+  }
+  return out.join("\n");
+}
 
 /** Where a written-out tool call opens on a line, in prose only: never inside inline code, as with the turn tag. */
 function callIn(line: string): { readonly index: number; readonly length: number } | undefined {
@@ -50,8 +214,9 @@ interface Blocks {
  * for the owner's own words. @throws {never}
  */
 export function withoutTurnTags(text: string, streaming = false): string {
+  const withoutThink = stripThinkBlocks(text, streaming);
   let fenced = false;
-  return (streaming ? text.replace(turnTagSoFar, "") : text).split("\n").map((line) => {
+  return (streaming ? withoutThink.replace(turnTagSoFar, "") : withoutThink).split("\n").map((line) => {
     const fenceMark = fence.test(line);
     if (fenceMark) fenced = !fenced;
     return fenceMark || fenced ? line : line.split(inlineCode).map((piece, at) => (at % 2 === 0 ? piece.replace(turnTag, "") : piece)).join("");

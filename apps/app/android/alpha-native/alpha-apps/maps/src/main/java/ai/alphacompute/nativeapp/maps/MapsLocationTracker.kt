@@ -27,10 +27,7 @@ import java.io.InputStream
 import java.net.URI
 import java.nio.charset.StandardCharsets
 import java.util.Locale
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.HttpsURLConnection
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -38,7 +35,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 
 data class MapsLocationFix(
     val point: GeoPoint,
@@ -158,17 +158,6 @@ internal data class MapsLocationFixPolicy(
 )
 
 internal object MapsInitialLocationPolicy {
-    fun forInitialSearch(
-        hasLocationPermission: Boolean,
-        isLocationEnabled: Boolean,
-    ): MapsLocationFixPolicy? {
-        if (!hasLocationPermission || !isLocationEnabled) return null
-        return MapsLocationFixPolicy(
-            allowNetworkFallback = true,
-            networkGraceMs = AndroidMapsLocationTracker.INITIAL_SEARCH_NETWORK_GRACE_MS,
-        )
-    }
-
     fun forStartupSync(
         hasLocationPermission: Boolean,
         isLocationEnabled: Boolean,
@@ -181,57 +170,240 @@ internal object MapsInitialLocationPolicy {
     }
 }
 
-class AndroidMapsLocationTracker(
-    private val context: Context,
+internal enum class MapsLocationAccess {
+    DENIED, DISABLED, APPROXIMATE, PRECISE;
+
+    val allowed get() = this == PRECISE || this == APPROXIMATE
+}
+
+internal class AndroidMapsLocationTracker(
+    context: Context,
     private val onLocationFix: (MapsLocationFix) -> Unit,
-    private val onLocationLost: () -> Unit,
+    private val onAccess: (MapsLocationAccess) -> Unit,
     private val onLiveFix: ((MapsLocationFix, Long) -> Unit)? = null,
 ) {
+    private class Visit
+    private class Request(val visit: Visit?, val fix: MapsLocationFixPolicy? = null)
+
     private val appContext = context.applicationContext
-    private val locationManager: LocationManager? =
-        appContext.getSystemService(LocationManager::class.java)
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val fallbackScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-
-    private val fixLock = Any()
+    private val worker = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+    private val changes = Channel<Request>(Channel.CONFLATED)
+    @Volatile private var wanted = Request(null)
+    private var registered: Visit? = null
+    private var registeredAccess: MapsLocationAccess? = null
+    private var manager: LocationManager? = null
+    private val listeners = mutableListOf<LocationListener>()
+    private val signals = mutableListOf<CancellationSignal>()
+    private var fallback: Job? = null
     private var latestFix: MapsLocationFix? = null
-    private var latestPreciseFixElapsedMs: Long = Long.MIN_VALUE
-    private var pendingFixWaiters = mutableListOf<CompletableDeferred<GeoPoint?>>()
+    private var lastPrecise: Long? = null
 
-    private val providerListeners = LinkedHashMap<String, LocationListener>()
-    private val activeSignals = mutableListOf<CancellationSignal>()
-    private val freshFixGeneration = AtomicLong(0L)
-    private val gpsReceivedForRequest = AtomicBoolean(false)
-    private var networkFallbackJob: Job? = null
+    var access: MapsLocationAccess? = null
+        private set
+    private var listening = false
 
-    fun hasFineLocationPermission(): Boolean =
-        ContextCompat.checkSelfPermission(
-            appContext,
-            Manifest.permission.ACCESS_FINE_LOCATION,
-        ) == PackageManager.PERMISSION_GRANTED
+    init {
+        worker.launch {
+            var handled: Request? = null
+            try {
+                for (request in changes) {
+                    if (wanted !== request) continue
+                    val fresh = handled !== request
+                    handled = request
+                    if (fresh) cancelRequests()
+                    if (registered !== request.visit) unregister()
+                    val visit = request.visit ?: continue
+                    val lm = runCatching { appContext.getSystemService(LocationManager::class.java) }.getOrNull()
+                    val grant = readAccess(lm)
+                    if (wanted.visit !== visit) continue
+                    if (registeredAccess != grant) {
+                        if (!fresh) cancelRequests()
+                        unregister()
+                    }
+                    if (grant.allowed && lm != null && listeners.isEmpty()) register(lm, visit, grant)
+                    val active = listeners.isNotEmpty()
+                    mainHandler.post {
+                        if (wanted.visit === visit) {
+                            listening = active
+                            if (access != grant) {
+                                access = grant
+                                onAccess(grant)
+                            }
+                        }
+                    }
+                    if (fresh && request.fix != null && wanted === request && grant.allowed && lm != null) {
+                        requestFix(lm, visit, grant, request, request.fix)
+                    }
+                }
+            } finally {
+                cancelRequests()
+                unregister()
+                worker.cancel()
+            }
+        }
+    }
 
-    fun hasCoarseLocationPermission(): Boolean =
-        ContextCompat.checkSelfPermission(
-            appContext,
-            Manifest.permission.ACCESS_COARSE_LOCATION,
-        ) == PackageManager.PERMISSION_GRANTED
+    fun watching(fine: Boolean) = listening && access?.allowed == true && fine == (access == MapsLocationAccess.PRECISE)
 
-    internal fun watching(fine: Boolean) = providerListeners.isNotEmpty() && hasLocationPermission() &&
-        fine == hasFineLocationPermission() && isLocationEnabled()
+    private fun submit(request: Request) {
+        wanted = request
+        changes.trySend(request)
+    }
 
-    fun hasLocationPermission(): Boolean =
-        hasFineLocationPermission() || hasCoarseLocationPermission()
+    fun start() {
+        access = null
+        listening = false
+        submit(Request(Visit()))
+    }
 
-    fun isLocationEnabled(): Boolean {
-        val lm = locationManager ?: return false
-        return runCatching { lm.isLocationEnabled }.getOrDefault(false)
+    fun refresh() {
+        if (wanted.visit == null) start() else changes.trySend(wanted)
+    }
+
+    fun requestFreshFix(policy: MapsLocationFixPolicy) {
+        val visit = wanted.visit ?: return
+        submit(Request(visit, policy))
+    }
+
+    fun cancelFreshFixRequests() {
+        val visit = wanted.visit ?: return
+        if (wanted.fix != null) submit(Request(visit))
+    }
+
+    fun stop() {
+        access = null
+        listening = false
+        submit(Request(null))
+    }
+
+    fun close() {
+        stop()
+        changes.close()
+    }
+
+    private fun hasFineLocationPermission(): Boolean =
+        ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+    private fun readAccess(lm: LocationManager?): MapsLocationAccess = runCatching {
+        val fine = hasFineLocationPermission()
+        when {
+            !fine && ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_COARSE_LOCATION) !=
+                PackageManager.PERMISSION_GRANTED -> MapsLocationAccess.DENIED
+            lm?.isLocationEnabled != true -> MapsLocationAccess.DISABLED
+            fine -> MapsLocationAccess.PRECISE
+            else -> MapsLocationAccess.APPROXIMATE
+        }
+    }.getOrDefault(MapsLocationAccess.DENIED)
+
+    private fun valid(visit: Visit, grant: MapsLocationAccess): Boolean {
+        if (wanted.visit !== visit) return false
+        if (readAccess(manager) == grant) return wanted.visit === visit
+        mainHandler.post { if (wanted.visit === visit) start() }
+        return false
     }
 
     @SuppressLint("MissingPermission")
-    private fun readLastKnownLocation(): MapsLocationFix? {
-        if (!hasLocationPermission() || !isLocationEnabled()) return null
-        val lm = locationManager ?: return null
-        val fine = hasFineLocationPermission()
+    private fun register(lm: LocationManager, visit: Visit, grant: MapsLocationAccess) {
+        manager = lm
+        registered = visit
+        registeredAccess = grant
+        for (provider in eligibleLiveProviders(lm, grant == MapsLocationAccess.PRECISE)) {
+            if (wanted.visit !== visit) return
+            val listener = object : LocationListener {
+                override fun onLocationChanged(location: Location) {
+                    val source = this
+                    worker.launch {
+                        if (source in listeners && valid(visit, grant)) {
+                            deliverLocation(visit, grant, location, provider, live = true)
+                        }
+                    }
+                }
+
+                @Deprecated("Deprecated in Android framework")
+                @Suppress("OVERRIDE_DEPRECATION")
+                override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) = Unit
+
+                override fun onProviderEnabled(provider: String) = Unit
+
+                override fun onProviderDisabled(provider: String) {
+                    val source = this
+                    worker.launch { if (source in listeners) valid(visit, grant) }
+                }
+            }
+            runCatching {
+                lm.requestLocationUpdates(provider, MIN_UPDATE_TIME_MS, MIN_UPDATE_DISTANCE_METERS, listener, Looper.getMainLooper())
+                listeners.add(listener)
+            }
+        }
+    }
+
+    private fun unregister() {
+        val lm = manager
+        registered = null
+        registeredAccess = null
+        manager = null
+        latestFix = null
+        lastPrecise = null
+        for (listener in listeners) runCatching { lm?.removeUpdates(listener) }
+        listeners.clear()
+    }
+
+    private fun cancelRequests() {
+        fallback?.cancel()
+        fallback = null
+        for (signal in signals) runCatching { signal.cancel() }
+        signals.clear()
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun requestFix(
+        lm: LocationManager,
+        visit: Visit,
+        grant: MapsLocationAccess,
+        request: Request,
+        policy: MapsLocationFixPolicy,
+    ) {
+        val fine = grant == MapsLocationAccess.PRECISE
+        readLastKnownLocation(lm, fine)?.let {
+            if (wanted === request && valid(visit, grant)) deliverFix(visit, it, request)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            for (provider in eligibleLiveProviders(lm, fine)) {
+                if (wanted !== request) return
+                val signal = CancellationSignal()
+                runCatching {
+                    lm.getCurrentLocation(provider, signal, { task -> worker.launch { task.run() } }) { location ->
+                        if (signals.remove(signal) && location != null && wanted === request && valid(visit, grant)) {
+                            deliverLocation(visit, grant, location, provider, request = request)
+                        }
+                    }
+                    signals.add(signal)
+                }
+            }
+        }
+        if (!policy.allowNetworkFallback || recentPrecise() || wanted !== request) return
+        fallback = worker.launch {
+            delay(policy.networkGraceMs.coerceAtLeast(0L))
+            if (wanted !== request || recentPrecise() || !valid(visit, grant)) return@launch
+            val sample = if (policy.shareWithBeaconDb) {
+                withContext(Dispatchers.IO) {
+                    queryBeaconDbNetworkLocation(lm, request, grant)?.copy(capturedAtMs = SystemClock.elapsedRealtime())
+                }
+            } else readLastKnownLocation(lm, fine)
+            if (sample != null && wanted === request && sample != latestFix && !recentPrecise() && valid(visit, grant)) {
+                deliverFix(visit, sample, request)
+            }
+        }
+    }
+
+    private fun recentPrecise(): Boolean {
+        val taken = lastPrecise ?: return false
+        return SystemClock.elapsedRealtime() - taken in -MAPS_MAX_FIX_AHEAD_MS..MAPS_MAX_FIX_AGE_MS
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun readLastKnownLocation(lm: LocationManager, fine: Boolean): MapsLocationFix? {
         val providers = buildList {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 add(LocationManager.FUSED_PROVIDER)
@@ -265,164 +437,7 @@ class AndroidMapsLocationTracker(
             isApproximate = isApproximate,
             capturedAtMs = SystemClock.elapsedRealtime() - bestAgeMs,
         )
-        return sample.takeIf { fine == hasFineLocationPermission() && it.fresh(SystemClock.elapsedRealtime()) }
-    }
-
-    private fun currentPoint(): GeoPoint? {
-        val fine = hasFineLocationPermission()
-        if ((!fine && !hasCoarseLocationPermission()) || !isLocationEnabled()) return null
-        return synchronized(fixLock) {
-            latestFix?.takeIf { (fine || it.isApproximate) && it.fresh(SystemClock.elapsedRealtime()) }?.point
-        }
-    }
-
-    suspend fun awaitInitialLocation(timeoutMs: Long = DEFAULT_INITIAL_LOCATION_TIMEOUT_MS): GeoPoint? {
-        val policy = MapsInitialLocationPolicy.forInitialSearch(hasLocationPermission(), isLocationEnabled()) ?: return null
-        currentPoint()?.let { return it }
-        if (!requestFreshFix(policy)) return null
-        val waiter = CompletableDeferred<GeoPoint?>()
-        synchronized(fixLock) { pendingFixWaiters.add(waiter) }
-        return try {
-            currentPoint()?.let { return it }
-            withTimeoutOrNull(timeoutMs.coerceAtLeast(0L)) { waiter.await() }
-            currentPoint()
-        } finally {
-            synchronized(fixLock) { pendingFixWaiters.remove(waiter) }
-        }
-    }
-
-    @SuppressLint("MissingPermission")
-    fun start(): Boolean {
-        if (!hasLocationPermission() || !isLocationEnabled()) return false
-        val lm = locationManager ?: return false
-        val fine = hasFineLocationPermission()
-
-        val liveProviders = eligibleLiveProviders(lm, fine)
-        for (provider in liveProviders) {
-            if (providerListeners.containsKey(provider)) continue
-            val providerListener = createProviderListener(provider)
-            val registered = runCatching {
-                lm.requestLocationUpdates(
-                    provider,
-                    MIN_UPDATE_TIME_MS,
-                    MIN_UPDATE_DISTANCE_METERS,
-                    providerListener,
-                    Looper.getMainLooper(),
-                )
-                true
-            }.getOrDefault(false)
-            if (registered) {
-                providerListeners[provider] = providerListener
-            }
-        }
-        return providerListeners.isNotEmpty()
-    }
-
-    @SuppressLint("MissingPermission")
-    internal fun requestFreshFix(policy: MapsLocationFixPolicy): Boolean {
-        if (!hasLocationPermission() || !isLocationEnabled()) return false
-        val lm = locationManager ?: return false
-        val fine = hasFineLocationPermission()
-
-        cancelFreshFixRequests()
-        start()
-
-        val generation = freshFixGeneration.incrementAndGet()
-        gpsReceivedForRequest.set(false)
-
-        readLastKnownLocation()?.let { fresh ->
-            if (!fresh.isApproximate) {
-                gpsReceivedForRequest.set(true)
-            }
-            deliverFix(fresh)
-        }
-
-        val liveProviders = eligibleLiveProviders(lm, fine)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val mainExecutor = ContextCompat.getMainExecutor(appContext)
-            for (provider in liveProviders) {
-                val signal = CancellationSignal()
-                synchronized(activeSignals) {
-                    activeSignals.add(signal)
-                }
-                val ok = runCatching {
-                    lm.getCurrentLocation(provider, signal, mainExecutor) { location ->
-                        synchronized(activeSignals) {
-                            activeSignals.remove(signal)
-                        }
-                        if (location != null && generation == freshFixGeneration.get() && fine == hasFineLocationPermission()) {
-                            deliverLocation(location, providerHint = provider)
-                        }
-                    }
-                    true
-                }.getOrDefault(false)
-                if (!ok) {
-                    synchronized(activeSignals) {
-                        activeSignals.remove(signal)
-                    }
-                }
-            }
-        }
-
-        if (policy.allowNetworkFallback && !gpsReceivedForRequest.get()) {
-            networkFallbackJob = fallbackScope.launch {
-                delay(policy.networkGraceMs.coerceAtLeast(0L))
-                if (freshFixGeneration.get() != generation || gpsReceivedForRequest.get()) return@launch
-                if (!hasLocationPermission() || !isLocationEnabled()) return@launch
-                if (fine != hasFineLocationPermission()) return@launch
-                val fallbackFix = if (policy.shareWithBeaconDb) {
-                    queryBeaconDbNetworkLocation(generation, fine)?.copy(capturedAtMs = SystemClock.elapsedRealtime())
-                } else {
-                    readLastKnownLocation()
-                } ?: return@launch
-                if (freshFixGeneration.get() != generation || gpsReceivedForRequest.get()) return@launch
-                if (hasRecentPreciseFix()) return@launch
-                mainHandler.post {
-                    if (freshFixGeneration.get() == generation && !gpsReceivedForRequest.get() && !hasRecentPreciseFix() &&
-                        fine == hasFineLocationPermission() && fallbackFix != synchronized(fixLock) { latestFix }
-                    ) {
-                        deliverFix(fallbackFix)
-                    }
-                }
-            }
-        }
-        return true
-    }
-
-    fun cancelFreshFixRequests() {
-        freshFixGeneration.incrementAndGet()
-        networkFallbackJob?.cancel()
-        networkFallbackJob = null
-        val signalsToCancel = synchronized(activeSignals) {
-            val copy = activeSignals.toList()
-            activeSignals.clear()
-            copy
-        }
-        for (signal in signalsToCancel) {
-            runCatching { signal.cancel() }
-        }
-    }
-
-    fun stop() {
-        cancelFreshFixRequests()
-        val lm = locationManager
-        if (lm != null && providerListeners.isNotEmpty()) {
-            for (listener in providerListeners.values) {
-                runCatching { lm.removeUpdates(listener) }
-            }
-        }
-        providerListeners.clear()
-        synchronized(fixLock) {
-            latestFix = null
-            latestPreciseFixElapsedMs = Long.MIN_VALUE
-            pendingFixWaiters.forEach { it.complete(null) }
-            pendingFixWaiters.clear()
-        }
-    }
-
-    fun close() {
-        stop()
-        fallbackScope.cancel()
+        return sample.takeIf { it.fresh(SystemClock.elapsedRealtime()) }
     }
 
     private fun eligibleLiveProviders(lm: LocationManager, fine: Boolean): List<String> = buildList {
@@ -437,71 +452,43 @@ class AndroidMapsLocationTracker(
         runCatching { lm.isProviderEnabled(provider) }.getOrDefault(false)
     }
 
-    private fun createProviderListener(provider: String): LocationListener = object : LocationListener {
-        private val preciseGranted = hasFineLocationPermission()
-
-        override fun onLocationChanged(location: Location) {
-            if (providerListeners[provider] !== this) return
-            if (!hasLocationPermission() || !isLocationEnabled() || preciseGranted != hasFineLocationPermission()) {
-                onLocationLost()
-                return
-            }
-            deliverLocation(location, providerHint = provider, liveNanos = location.elapsedRealtimeNanos)
-        }
-
-        @Deprecated("Deprecated in Android framework")
-        @Suppress("OVERRIDE_DEPRECATION")
-        override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) = Unit
-
-        override fun onProviderEnabled(provider: String) = Unit
-
-        override fun onProviderDisabled(provider: String) {
-            if (providerListeners[provider] === this && !isLocationEnabled()) onLocationLost()
-        }
-    }
-
-    private fun deliverLocation(location: Location, providerHint: String? = null, liveNanos: Long? = null) {
-        val fine = hasFineLocationPermission()
+    private fun deliverLocation(
+        visit: Visit,
+        grant: MapsLocationAccess,
+        location: Location,
+        provider: String,
+        request: Request? = null,
+        live: Boolean = false,
+    ) {
         val age = locationAgeMs(location)
         if (age !in -MAPS_MAX_FIX_AHEAD_MS..MAPS_MAX_FIX_AGE_MS) return
-        val isApproximate = !isPreciseLocation(location, fine, providerHint)
-        if (!isApproximate) {
-            gpsReceivedForRequest.set(true)
-            networkFallbackJob?.cancel()
-            networkFallbackJob = null
-        }
         val sample = MapsLocationFix(
             point = GeoPoint(
                 latitude = MapsProjection.clampLatitude(location.latitude),
                 longitude = MapsProjection.normalizeLongitude(location.longitude),
             ),
             accuracyMeters = if (location.hasAccuracy()) location.accuracy else null,
-            isApproximate = isApproximate,
+            isApproximate = !isPreciseLocation(location, grant == MapsLocationAccess.PRECISE, provider),
             capturedAtMs = SystemClock.elapsedRealtime() - age,
         )
-        deliverFix(sample, liveNanos)
+        deliverFix(visit, sample, request, if (live) location.elapsedRealtimeNanos else null)
     }
 
-    private fun deliverFix(sample: MapsLocationFix, liveNanos: Long? = null) {
-        if (!hasLocationPermission() || !isLocationEnabled() || !sample.isApproximate && !hasFineLocationPermission()) {
-            onLocationLost()
-            return
+    private fun deliverFix(visit: Visit, sample: MapsLocationFix, request: Request? = null, liveNanos: Long? = null) {
+        if (!sample.fresh(SystemClock.elapsedRealtime()) || latestFix?.let { it.capturedAtMs > sample.capturedAtMs } == true) return
+        latestFix = sample
+        if (!sample.isApproximate) {
+            lastPrecise = sample.capturedAtMs
+            fallback?.cancel()
+            fallback = null
         }
-        if (!sample.fresh(SystemClock.elapsedRealtime())) return
-        val waiting = synchronized(fixLock) {
-            if (latestFix?.let { it.capturedAtMs > sample.capturedAtMs } == true) return
-            latestFix = sample
-            if (!sample.isApproximate) latestPreciseFixElapsedMs = sample.capturedAtMs
-            pendingFixWaiters.toList().also { pendingFixWaiters.clear() }
+        mainHandler.post {
+            if (wanted.visit !== visit || request != null && wanted !== request ||
+                !sample.fresh(SystemClock.elapsedRealtime()) || access?.allowed != true ||
+                !sample.isApproximate && access != MapsLocationAccess.PRECISE
+            ) return@post
+            if (liveNanos != null && onLiveFix != null) onLiveFix(sample, liveNanos) else onLocationFix(sample)
         }
-        if (liveNanos != null && onLiveFix != null) onLiveFix(sample, liveNanos) else onLocationFix(sample)
-        waiting.forEach { it.complete(sample.point) }
-    }
-
-    private fun hasRecentPreciseFix(): Boolean {
-        val lastPrecise = synchronized(fixLock) { latestPreciseFixElapsedMs }
-        if (lastPrecise == Long.MIN_VALUE) return false
-        return SystemClock.elapsedRealtime() - lastPrecise in -MAPS_MAX_FIX_AHEAD_MS..MAPS_MAX_FIX_AGE_MS
     }
 
     private fun isPreciseLocation(location: Location, fine: Boolean, providerHint: String? = null): Boolean {
@@ -525,7 +512,7 @@ class AndroidMapsLocationTracker(
     }
 
     @SuppressLint("MissingPermission")
-    private fun queryBeaconDbNetworkLocation(generation: Long, fine: Boolean): MapsLocationFix? {
+    private suspend fun queryBeaconDbNetworkLocation(lm: LocationManager, request: Request, grant: MapsLocationAccess): MapsLocationFix? {
         val builder = MapsNetworkLocationCodec.QueryBuilder()
         runCatching { collectWifiObservations(builder) }
         runCatching { collectCellObservations(builder) }
@@ -543,9 +530,7 @@ class AndroidMapsLocationTracker(
                 setRequestProperty("User-Agent", MapsNetworkLocationCodec.USER_AGENT)
                 setFixedLengthStreamingMode(payload.size)
             }
-            if (generation != freshFixGeneration.get() || !hasLocationPermission() || !isLocationEnabled() ||
-                fine != hasFineLocationPermission() || gpsReceivedForRequest.get()
-            ) return null
+            if (wanted !== request || readAccess(lm) != grant || !currentCoroutineContext().isActive) return null
             connection.outputStream.use { it.write(payload) }
             if (connection.responseCode != 200) return null
             val responseText = connection.inputStream.use { readBounded(it) }
@@ -636,8 +621,6 @@ class AndroidMapsLocationTracker(
         const val MIN_UPDATE_TIME_MS = 1_000L
         const val MIN_UPDATE_DISTANCE_METERS = 0f
         const val NETWORK_GRACE_MS = 4_000L
-        const val INITIAL_SEARCH_NETWORK_GRACE_MS = 150L
-        const val DEFAULT_INITIAL_LOCATION_TIMEOUT_MS = 2_000L
         private const val WIFI_MAX_AGE_MS = 360_000L
     }
 }

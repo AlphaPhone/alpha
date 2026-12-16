@@ -278,6 +278,7 @@ export class StreamingPcmPlayer {
   #muted = false;
   #started = false;
   #streamComplete = false;
+  #turnGen = 0;
   #onStart: (() => void) | undefined;
   #onEnd: (() => void) | undefined;
   #drainResolve: (() => void) | undefined;
@@ -300,6 +301,8 @@ export class StreamingPcmPlayer {
 
   /** Prepare lifecycle callbacks for a new streaming reply turn. @throws {never} */
   beginTurn(onStart?: () => void, onEnd?: () => void): void {
+    if (this.#sources.size > 0) this.stopNow();
+    this.#turnGen += 1;
     this.#started = false;
     this.#streamComplete = false;
     this.#onStart = onStart;
@@ -337,8 +340,10 @@ export class StreamingPcmPlayer {
       this.#onStart?.();
     }
 
+    const gen = this.#turnGen;
     source.onended = () => {
       this.#sources.delete(source);
+      if (gen !== this.#turnGen) return;
       if (this.#sources.size === 0 && this.#streamComplete) {
         this.#finishTurn();
       }
@@ -366,6 +371,7 @@ export class StreamingPcmPlayer {
 
   /** Cut audio immediately (<10 ms) by zeroing gain, stopping every queued source, and resetting the playhead. @throws {never} */
   stopNow(): void {
+    this.#turnGen += 1;
     if (this.#gain !== undefined) this.#gain.gain.value = 0;
     const active = [...this.#sources];
     this.#sources.clear();

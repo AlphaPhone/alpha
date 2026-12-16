@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-// spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"; spec/app/voice/index.md, "A page served by Alpha's development server talks through that server's own Cloud speech relay, and a page that names none offers no Talk"; spec/app/voice/index.md, "The microphone opens for the current session only, and a microphone that cannot open fails the conversation"; spec/app/voice/index.md, "Pressing Send while listening commits what was captured at once without waiting for silence"; spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"
+// spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"; spec/app/voice/index.md, "A page served by Alpha's development server talks through that server's own Cloud speech relay, and a page that names none offers no Talk"; spec/app/voice/index.md, "The microphone opens for the current session only, and a microphone that cannot open fails the conversation"; spec/app/voice/index.md, "Automatic audio endpointing while listening commits what was captured at once without waiting for silence"; spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"
 import { Effect, Fiber, Layer, ManagedRuntime, Stream } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CLOUD_TURN_GAP_MS } from "../src/platform/turnGap.ts";
@@ -266,7 +266,7 @@ async function pageBridge() {
     flushTurn: (session: number) => run(bridge.flushTurn?.(session) ?? Effect.void),
     hasBufferedAudio: (session: number) => bridge.hasBufferedAudio?.(session) ?? false,
     playSentence: (session: number, turn: number, text: string) => run(bridge.playSentence(session, turn, text, false)),
-    playCue: (session: number, turn: number, text: string) => run(bridge.playCue(session, turn, text, () => undefined)),
+    playCue: (session: number, turn: number, text: string, started?: () => void) => run(bridge.playCue(session, turn, text, started ?? (() => undefined))),
     hush: (turn: number) => run(bridge.hush(turn)),
     stop: async () => {
       await run(bridge.shut(sessionToStop));
@@ -337,7 +337,7 @@ describe("Talk in a page over its own relay (spec/app/voice/index.md, \"Story: H
     await expectSentOnce(page, 50);
   });
 
-  // spec/app/voice/index.md, "Pressing Send while listening commits what was captured at once without waiting for silence"
+  // spec/app/voice/index.md, "Automatic audio endpointing while listening commits what was captured at once without waiting for silence"
   it("flushTurn and immediate closeMic flush held speech with zero TurnGap wait", async () => {
     RelaySocket.failUnifiedCold = true;
     const page = await pageBridge();
@@ -709,7 +709,7 @@ describe("Talk in a page over its own relay (spec/app/voice/index.md, \"Story: H
     expect(RelaySocket.byUrl("/api/v1/voice/speech/ws")).toBeUndefined();
   });
 
-  // spec/app/voice/index.md, "Stop shuts the conversation down, and a stop asked for the keyboard then hands it over"; spec/app/voice/index.md, "Pressing Send while listening commits what was captured at once without waiting for silence"
+  // spec/app/voice/index.md, "Stop shuts the conversation down, and a stop asked for the keyboard then hands it over"; spec/app/voice/index.md, "Automatic audio endpointing while listening commits what was captured at once without waiting for silence"
   it("cleans up Stop while getUserMedia is pending and gates hasBufferedAudio on speech energy peak", async () => {
     const gumGate = Promise.withResolvers<{ getTracks: () => (typeof track)[]; getAudioTracks: () => (typeof track)[] }>();
     let trackStopped = 0;
@@ -747,6 +747,11 @@ describe("Talk in a page over its own relay (spec/app/voice/index.md, \"Story: H
     expect(page2.hasBufferedAudio(2)).toBe(false);
     PageUplink.last?.pushFrame(speechToneFrame(0.25));
     expect(page2.hasBufferedAudio(2)).toBe(true);
+    // spec/app/voice/index.md, "Automatic audio endpointing while listening commits what was captured at once without waiting for silence"
+    await page2.flushTurn(2);
+    expect(await page2.closeMic(2, true, true)).toMatchObject({ hasBufferedAudio: true });
+    await pause(0);
+    expect(page2.sent()).toEqual([]);
     await page2.stop();
   });
 });

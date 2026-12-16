@@ -235,6 +235,14 @@ public final class AlphaLinuxLoopbackBridgeTest {
         assertEquals(84, batteryJson.getInt("batteryPercent"));
         assertTrue(batteryJson.getBoolean("charging"));
         assertTrue(batteryJson.getBoolean("plugged"));
+        batteryIntent.putExtra(BatteryManager.EXTRA_LEVEL, 100)
+            .putExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_FULL);
+        app.sendStickyBroadcast(batteryIntent);
+        RawHttpReply full = sendRaw(port, buildRequest("GET", "/v1/battery", host, auth, null, null));
+        assertEquals(200, full.status);
+        JSONObject fullBattery = new JSONObject(full.body);
+        assertEquals(100, fullBattery.getInt("batteryPercent"));
+        assertTrue(fullBattery.getBoolean("charging"));
 
         String notifyPayload = new JSONObject().put("title", "Build complete").put("body", "Debian task finished").toString();
         RawHttpReply notifyDenied = sendRaw(port, buildRequest("POST", "/v1/notify", host, auth, null, notifyPayload));

@@ -146,7 +146,7 @@ it('Open Notes, write two notes, and organize a named note with the resident age
     expect([preferences.document.read.status, preferences.askFirst], "Notes journey ready").toEqual(["Loaded", false]);
   }, 60_000);
   await raise();
-  await send("Open notes", "VIEWS", { view: "notes" }, "Opening Notes.");
+  await send("Could you open notes?", "VIEWS", { view: "notes" }, "Opening Notes.");
   await onScreen(async () => expect((await shell()).trail.at(-1), "Open Notes switched to the app").toBe("Notes"), 60_000);
   await raise();
 

@@ -230,18 +230,11 @@ export interface Board {
   lastTranscriptOffer: number
   previewFile(file: Attached): number
   bindArchiveAuthority(authority: ArchiveAuthority | undefined): boolean
-  /** Keep `sighting` under the `ticket` the locator accepted. */
-  rememberPosition(ticket: number, sighting: Sighting): void
-  /** Forget any remembered position once the locator has none. */
-  forgetPosition(): void
-  /** The remembered position for `ticket`, if the locator still holds that ticket. */
-  positionFor(ticket: number): Sighting | undefined
-  /** Keep a network `sighting` under the `ticket` the locator accepted. */
-  rememberNetwork(ticket: number, sighting: Sighting): void
-  /** Forget any remembered network position once the locator has none. */
-  forgetNetwork(): void
-  /** The remembered network position for `ticket`, if the locator still holds that ticket. */
-  networkFor(ticket: number): Sighting | undefined
+  /** The last accepted positions, kept through refreshes only while the locator still holds their timestamps. */
+  rememberPosition(sighting: Sighting | undefined): void
+  positionAt(taken: number): Sighting | undefined
+  rememberNetwork(sighting: Sighting | undefined): void
+  networkAt(taken: number): Sighting | undefined
   waitingRequest: (CommsRequest & { readonly ticket: number }) | undefined
   postingRequest: { readonly ticket: number; readonly request: CommsRequest } | undefined
   change(patch: Partial<Seen>): void
@@ -397,8 +390,8 @@ export const talk = Layer.effect(Talk, effect {
   const messages: string[] = []
   const numbers = new Map<string, number>()
   const listeners = new Set<() => void>()
-  let position: { readonly ticket: number; readonly sighting: Sighting } | undefined
-  let network: { readonly ticket: number; readonly sighting: Sighting } | undefined
+  let position: Sighting | undefined
+  let network: Sighting | undefined
   let loadedPage: number | undefined
   let turnPage: { readonly ticket: number } | undefined
   let readLines: readonly ReadLine[] = []
@@ -444,12 +437,10 @@ export const talk = Layer.effect(Talk, effect {
       board.change({ preview: { ticket, file } })
       return ticket
     },
-    rememberPosition: (ticket, sighting) => { position = { ticket, sighting } },
-    forgetPosition: () => { position = undefined },
-    positionFor: (ticket) => (position?.ticket === ticket ? position.sighting : undefined),
-    rememberNetwork: (ticket, sighting) => { network = { ticket, sighting } },
-    forgetNetwork: () => { network = undefined },
-    networkFor: (ticket) => (network?.ticket === ticket ? network.sighting : undefined),
+    rememberPosition: (sighting) => { position = sighting },
+    positionAt: (taken) => position?.taken === taken ? position : undefined,
+    rememberNetwork: (sighting) => { network = sighting },
+    networkAt: (taken) => network?.taken === taken ? network : undefined,
     get waitingRequest() { return waitingRequest },
     set waitingRequest(request: Board["waitingRequest"]) {
       if (request === waitingRequest) return

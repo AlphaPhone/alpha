@@ -6,7 +6,7 @@ import type { Fault } from "../../gen/app__voice__route.effect.vibe"
 import { fresh } from "../runtime/index.vibe"
 import { Agent } from "./agent.vibe"
 import { registered } from "./device.vibe"
-import { pageMicrophone, pageSpeechBase, pageSpeechRelay, prewarmPageUplink } from "./pageSpeech.ts"
+import { pageMicrophone, pageSpeechBase, pageSpeechRelay, prewarmPageUplink, speechPhrases, type PageSpeechRelay } from "./pageSpeech.ts"
 import { readInProcessSharedPreference, subscribeSharedPreferences } from "./sharedStore.vibe"
 import { FINAL_LAG_MS, type Sentence, SpokenReference, localSpeechLastsMs, nowMs } from "./spokenReference.ts"
 import { CLOUD_TURN_GAP_MS, TurnGap, UNIFIED_TURN_GAP_MS } from "./turnGap.ts"
@@ -575,40 +575,41 @@ effect function signedInKey(accounts: ReturnType<typeof signInAccounts>): Creden
   return status.account.credentialId
 }
 
-/** True when the owner selected on-device Local Voice mode (`alpha.voiceMode`, falling back to `alpha.aiMode`). */
-effect function readLocalVoiceMode(): boolean!! {
+function parseLocalVoiceValue(raw: string | undefined | null): boolean | undefined {
+  if (typeof raw !== "string") return undefined
+  const trimmed = raw.trim()
+  if (trimmed === "local") return true
+  if (trimmed === "cloud") return false
+  return undefined
+}
+
+/** Reads a boolean mode preference (`primaryKey`, falling back to `alpha.aiMode`) from Capacitor prefs, in-process store, or localStorage. */
+effect function readModePreference(primaryKey: string, parse: (raw: string | undefined | null) => boolean | undefined): boolean!! {
   if (registered(PREFS_PLUGIN)) {
-    const voiceReply = try Effect.orElseSucceed(
-      timeout(tryPromise(() => sharedPrefsPlugin().get({ key: "alpha.voiceMode" })), RELAY_WARMUP_BOUND),
+    const primaryReply = try Effect.orElseSucceed(
+      timeout(tryPromise(() => sharedPrefsPlugin().get({ key: primaryKey })), RELAY_WARMUP_BOUND),
       () => ({ value: undefined }),
     )
-    if (typeof voiceReply.value === "string") {
-      const trimmed = voiceReply.value.trim()
-      if (trimmed === "local") return true
-      if (trimmed === "cloud") return false
-    }
+    const parsedPrimary = parse(primaryReply.value)
+    if (parsedPrimary !== undefined) return parsedPrimary
     const legacyReply = try Effect.orElseSucceed(
       timeout(tryPromise(() => sharedPrefsPlugin().get({ key: "alpha.aiMode" })), RELAY_WARMUP_BOUND),
       () => ({ value: undefined }),
     )
-    if (typeof legacyReply.value === "string" && legacyReply.value.trim() !== "") return legacyReply.value.trim() === "local"
+    const parsedLegacy = parse(legacyReply.value)
+    if (parsedLegacy !== undefined) return parsedLegacy
   }
-  const inProcessVoice = readInProcessSharedPreference("alpha.voiceMode")
-  if (typeof inProcessVoice === "string") {
-    const trimmed = inProcessVoice.trim()
-    if (trimmed === "local") return true
-    if (trimmed === "cloud") return false
-  }
-  const storedVoice = readLocalStorageKey("alpha.voiceMode")?.trim()
-  if (storedVoice === "local") return true
-  if (storedVoice === "cloud") return false
-  const inProcessLegacy = readInProcessSharedPreference("alpha.aiMode")
-  if (typeof inProcessLegacy === "string" && inProcessLegacy.trim() !== "") return inProcessLegacy.trim() === "local"
-  return readLocalStorageKey("alpha.aiMode")?.trim() === "local"
+  const inProcessPrimary = parse(readInProcessSharedPreference(primaryKey))
+  if (inProcessPrimary !== undefined) return inProcessPrimary
+  const storedPrimary = parse(readLocalStorageKey(primaryKey))
+  if (storedPrimary !== undefined) return storedPrimary
+  const inProcessLegacy = parse(readInProcessSharedPreference("alpha.aiMode"))
+  if (inProcessLegacy !== undefined) return inProcessLegacy
+  return parse(readLocalStorageKey("alpha.aiMode")) ?? false
 }
 
-/** Scoped, preference-invalidated cache for `alpha.voiceMode` / `alpha.aiMode` avoiding repeated Capacitor IPC on hot voice paths. */
-effect function createLocalVoiceModeCache() {
+/** Scoped, preference-invalidated cache for a mode preference (`primaryKey` / `alpha.aiMode`) avoiding repeated Capacitor IPC on hot voice paths. */
+effect function createModePreferenceCache(primaryKey: string, parse: (raw: string | undefined | null) => boolean | undefined) {
   let cached: boolean | undefined
   let revision = 0
   const invalidate = () => {
@@ -616,14 +617,14 @@ effect function createLocalVoiceModeCache() {
     cached = undefined
   }
   const unsubscribe = subscribeSharedPreferences((change) => {
-    if (change.key === null || change.key === "alpha.voiceMode" || change.key === "alpha.aiMode") invalidate()
+    if (change.key === null || change.key === primaryKey || change.key === "alpha.aiMode") invalidate()
   })
   try addFinalizer(() => sync(unsubscribe))
   return {
     active: effect {
       while (cached === undefined) {
         const started = revision
-        const resolved = try readLocalVoiceMode()
+        const resolved = try readModePreference(primaryKey, parse)
         if (revision === started) cached = resolved
       }
       return cached
@@ -631,6 +632,11 @@ effect function createLocalVoiceModeCache() {
     revision: () => revision,
     invalidate,
   }
+}
+
+/** Scoped, preference-invalidated cache for `alpha.voiceMode` / `alpha.aiMode` avoiding repeated Capacitor IPC on hot voice paths. */
+effect function createLocalVoiceModeCache() {
+  return try createModePreferenceCache("alpha.voiceMode", parseLocalVoiceValue)
 }
 
 /** Who the phone's sign-in says holds its Cloud key now, or unknown where there is no sign-in to ask or it did not answer in time. */
@@ -823,8 +829,63 @@ effect function phoneDictation(publish: (event: VoiceEvent) => void): PhoneDicta
   }
 }
 
-function phoneReading(restoreOutput: () => boolean!!): Pick<VoiceBridge.Shape, "readAloud" | "silenceReading"> & { reading(): boolean } {
-  const readings = new Map<number, { readonly id: string; readonly stopped: Deferred.Deferred<boolean> }>()
+function refuseReading(queue: Queue.Enqueue<ReadingEvent, Cause.Done>): void {
+  Queue.offerUnsafe(queue, { kind: "ready", ok: false })
+  Queue.endUnsafe(queue)
+}
+
+function browserReading(getRelay: () => PageSpeechRelay | undefined): Pick<VoiceBridge.Shape, "readAloud" | "silenceReading"> {
+  const readings = new Map<number, { readonly abort: AbortController }>()
+  let stoppedThrough = 0
+
+  effect function silenceReading(ticket: number): boolean!! {
+    stoppedThrough = Math.max(stoppedThrough, ticket)
+    const current = readings.get(ticket)
+    if (current === undefined) return true
+    readings.delete(ticket)
+    current.abort.abort()
+    return true
+  }
+
+  function readAloud(ticket: number, text: string | NativePageSpeech, stillCurrent?: () => boolean!!): Stream.Stream<ReadingEvent> {
+    return Stream.callback<ReadingEvent>((queue) => effect {
+      const relay = getRelay()
+      if (relay === undefined || typeof text !== "string" || text.trim() === "" || ticket <= stoppedThrough ||
+        (stillCurrent !== undefined && !(try stillCurrent()))) {
+        refuseReading(queue)
+        return
+      }
+      const abort = makeAbort()
+      let readySent = false
+      uninterruptible {
+        readings.set(ticket, { abort })
+        try addFinalizer(() => ignore(silenceReading(ticket)))
+      }
+      const completed = tryPromise(() => relay.speakText(text, abort.signal, () => {
+        if (readings.get(ticket)?.abort !== abort || abort.signal.aborted) {
+          abort.abort()
+          return
+        }
+        if (!readySent) {
+          readySent = true
+          Queue.offerUnsafe(queue, { kind: "ready", ok: true })
+        }
+      })) catch () => false
+      if (readings.get(ticket)?.abort === abort) readings.delete(ticket)
+      if (readySent) {
+        Queue.offerUnsafe(queue, { kind: "ended", ok: completed && !abort.signal.aborted })
+      } else {
+        Queue.offerUnsafe(queue, { kind: "ready", ok: false })
+      }
+      Queue.endUnsafe(queue)
+    })
+  }
+
+  return { readAloud, silenceReading }
+}
+
+function phoneReading(restoreOutput: () => boolean!!, cloudCredential: () => (CredentialId | undefined)!!): Pick<VoiceBridge.Shape, "readAloud" | "silenceReading"> & { reading(): boolean } {
+  const readings = new Map<number, { readonly id: string; readonly stop: () => boolean!! }>()
   let stoppedThrough = 0
 
   // spec/app/voice/output.md, "A reading waiting behind earlier audio is prepared once that audio is confirmed stopped; if it cannot be confirmed, reading aloud closes until Alpha restarts"
@@ -832,26 +893,70 @@ function phoneReading(restoreOutput: () => boolean!!): Pick<VoiceBridge.Shape, "
     stoppedThrough = Math.max(stoppedThrough, ticket)
     const current = readings.get(ticket)
     if (current === undefined) return true
-    const plugin = localPlugin()
-    const confirmed = effect {
-      try tryPromise(() => plugin.cancel({ requestId: current.id }))
-      try tryPromise(() => plugin.stopPlayback({ requestId: current.id }))
-      return true
-    } catch () => false
-    if (confirmed) {
-      readings.delete(ticket)
-      try Deferred.succeed(current.stopped, false)
-    }
+    const confirmed = try current.stop()
+    if (confirmed && readings.get(ticket)?.id === current.id) readings.delete(ticket)
     return confirmed
   }
 
   // spec/app/voice/output.md, "Only the current reading's audio plays, and it ends once, as its own answer says"
   function readAloud(ticket: number, text: string | NativePageSpeech, stillCurrent?: () => boolean!!): Stream.Stream<ReadingEvent> {
     return Stream.callback<ReadingEvent>((queue) => effect {
+      if (ticket <= stoppedThrough || (stillCurrent !== undefined && !(try stillCurrent()))) {
+        refuseReading(queue)
+        return
+      }
+      if (typeof text === "string" && text.trim() !== "") {
+        const credentialId = try cloudCredential()
+        if (credentialId !== undefined && ticket > stoppedThrough && (stillCurrent === undefined || (try stillCurrent()))) {
+          const id = fresh()
+          const abort = makeAbort()
+          let readySent = false
+          const stream = createCloudStreamingSpeech({
+            environment: CLOUD_ENVIRONMENT,
+            credentialId,
+            assertCurrent: makeSessionGuard(() => (readings.get(ticket)?.id === id && !abort.signal.aborted ? 1 : 0), 1),
+          }, relayPlugin())
+          const stopCloud = effect (): boolean!! => {
+            abort.abort()
+            return (effect { try tryPromise(() => stream.stop()); return true }) catch () => false
+          }
+          uninterruptible {
+            readings.set(ticket, { id, stop: stopCloud })
+            try addFinalizer(() => ignore(silenceReading(ticket)))
+          }
+          const completed = effect {
+            const parts = try Effect.try(() => speechPhrases(text))
+            for (const part of parts) {
+              if (abort.signal.aborted || readings.get(ticket)?.id !== id) return false
+              try tryPromise(() => stream.speak(part, abort.signal, () => {
+                if (readings.get(ticket)?.id !== id || abort.signal.aborted) {
+                  abort.abort()
+                  return
+                }
+                if (!readySent) {
+                  readySent = true
+                  Queue.offerUnsafe(queue, { kind: "ready", ok: true })
+                }
+              }))
+            }
+            return readySent && !abort.signal.aborted
+          } catch () => false
+          try ignore(tryPromise(() => stream.stop()))
+          if (readings.get(ticket)?.id === id) readings.delete(ticket)
+          if (readySent) {
+            Queue.offerUnsafe(queue, { kind: "ended", ok: completed && !abort.signal.aborted })
+            Queue.endUnsafe(queue)
+            return
+          }
+          if (abort.signal.aborted || ticket <= stoppedThrough || !registered(LOCAL_PLUGIN)) {
+            refuseReading(queue)
+            return
+          }
+        }
+      }
       if (!registered(LOCAL_PLUGIN) || !(try restoreOutput()) || ticket <= stoppedThrough ||
         (stillCurrent !== undefined && !(try stillCurrent()))) {
-        Queue.offerUnsafe(queue, { kind: "ready", ok: false })
-        Queue.endUnsafe(queue)
+        refuseReading(queue)
         return
       }
       const plugin = localPlugin()
@@ -860,8 +965,17 @@ function phoneReading(restoreOutput: () => boolean!!): Pick<VoiceBridge.Shape, "
       let playbackId: string | undefined
       let stoppedInBrowser = false
       let listenersReady = true
+      const stopLocal = effect (): boolean!! => {
+        const confirmed = effect {
+          try tryPromise(() => plugin.cancel({ requestId: id }))
+          try tryPromise(() => plugin.stopPlayback({ requestId: id }))
+          return true
+        } catch () => false
+        if (confirmed) try Deferred.succeed(stopped, false)
+        return confirmed
+      }
       uninterruptible {
-        readings.set(ticket, { id, stopped })
+        readings.set(ticket, { id, stop: stopLocal })
         try addFinalizer(() => ignore(silenceReading(ticket)))
         for (const [event, ok] of [["playbackEnded", true], ["playbackFailed", false], ["playbackStopped", false]] as const) {
           const listener = tryPromise(() => plugin.addListener(event, (data) => {
@@ -926,7 +1040,7 @@ const phoneVoiceAccess = {
   releaseEngineHold: () => registered(LOCAL_PLUGIN)
     ? ignore(tryPromise(() => localPlugin().releaseSpeechEngineHold({})))
     : Effect.void,
-  canRead: () => sync(nativeReadingAvailable),
+  canRead: () => sync(() => nativeReadingAvailable() || registered(CLOUD_STREAM_PLUGIN)),
 } satisfies Pick<VoiceBridge.Shape, "available" | "checkPermission" | "requestPermission" | "streamTimings" | "holdEngine" | "releaseEngineHold" | "canRead">
 
 interface SpeakerSession {
@@ -1161,7 +1275,7 @@ effect function closeCloudCapture(
   immediate: boolean,
   hasBufferedAudio: boolean,
 ): (CloseMicDrain | undefined)!VoiceBridgeFailed {
-  const { flushed, pendingFinal } = closeGap(owner, keep, immediate)
+  const { flushed, pendingFinal } = closeGap(owner, keep, immediate, hasBufferedAudio)
   if (owner.capture !== undefined) {
     const capture = owner.capture
     owner.capture = undefined
@@ -1329,7 +1443,10 @@ function cloudMicController(config: CloudMicConfig) {
     owner.duplex = capture.fullDuplex
     return capture.fullDuplex
   }
-  return { clearPreview, listen }
+  effect function reattachGap(owner: CloudVoiceSession, preview?: VoicePreview): void!! {
+    try attachCloudTurnGap(owner, gapConfig, preview, config.turnGapMs ?? CLOUD_TURN_GAP_MS)
+  }
+  return { clearPreview, listen, reattachGap }
 }
 
 /** Ask the phone to stop each of `requests`, where `undefined` is all of its speech, answering those it did not confirm stopped. */
@@ -1587,11 +1704,13 @@ effect function playLocalCue(text: string, requestId: string, current: () => boo
       if (listener === undefined) throw new VoiceBridgeFailed({ method: "addListener", cause: event })
       listeners.push(listener)
     }
-    const prepared = try tryPromise({
+    if (!current() || (try Deferred.isDone(stop))) return
+    const preparing = tryPromise({
       try: () => plugin.synthesizeLocal({ requestId, text, append: false, replace: true }),
       catch: (cause) => new VoiceBridgeFailed({ method: "synthesizeLocal", cause }),
     })
-    if (!current() || prepared.playbackId === undefined || prepared.playbackId === "") return
+    const prepared = try Effect.raceFirst(preparing, Effect.as(Deferred.await(stop), undefined))
+    if (!current() || prepared?.playbackId === undefined || prepared.playbackId === "") return
     const playback = prepared.playbackId
     playbackId = playback
     try tryPromise({
@@ -1722,12 +1841,12 @@ function phoneNativeCapture(
   return { current: () => nativeCapture, openLocal, stop, retire }
 }
 
-function closeGap(owner: CloudVoiceSession, keep: boolean, immediate = false): { readonly flushed: string; readonly pendingFinal: boolean } {
+function closeGap(owner: CloudSpeechOwner, keep: boolean, immediate = false, buffered = false): { readonly flushed: string; readonly pendingFinal: boolean } {
   // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically": words Stop finds waiting on the gap, or still being spoken, are still sent when the gap after them ends, Send flushes them immediately, and Mute drops them.
   if (keep) {
     const pendingFinal = owner.gap?.speaking ?? false
     const flushed = immediate ? (owner.gap?.flushNow() ?? "") : ""
-    owner.gap?.close()
+    owner.gap?.close(immediate && buffered)
     return { flushed, pendingFinal }
   }
   if (owner.gap !== undefined) {
@@ -1827,7 +1946,12 @@ export const phoneVoiceBridge = Layer.effect(VoiceBridge, effect {
   const { restoreLocalOutput, setLocalSpeakerMuted } = try phoneSpeaker()
   const reference = new SpokenReference()
   const nativeCap = phoneNativeCapture(lifetime, () => activeSession, restoreLocalOutput, reference)
-  const { readAloud, silenceReading, reading } = phoneReading(() => restoreLocalOutput(() => true))
+  const cloudReadCredential = effect (): (CredentialId | undefined)!! => {
+    if (!registered(CLOUD_STREAM_PLUGIN) || (try localVoiceMode.active)) return undefined
+    const account = try signedInAccount(localVoiceMode.active)
+    return account.kind === "signedIn" ? account.credential as CredentialId : undefined
+  }
+  const { readAloud, silenceReading, reading } = phoneReading(() => restoreLocalOutput(() => true), cloudReadCredential)
   const playback = try phonePlayback(() => activeSession, (session) => (cloudSpeech?.session === session && !cloudSpeech.failed ? cloudSpeech.stream : undefined), reading, reference)
   const unconfirmed = try unconfirmedStops()
   const eventSubscribers = new Set<(event: VoiceEvent) => void>()
@@ -2031,6 +2155,7 @@ export const browserVoiceBridge = Layer.effect(VoiceBridge, effect {
     turnGapMs: UNIFIED_TURN_GAP_MS,
   })
   const clearCloudPreview = browserMic.clearPreview
+  const { readAloud, silenceReading } = browserReading(() => relay)
 
   effect function openMic(session: number, network: boolean, preview?: VoicePreview): boolean!VoiceBridgeFailed {
     const activeRelay = relay
@@ -2040,6 +2165,12 @@ export const browserVoiceBridge = Layer.effect(VoiceBridge, effect {
       if (activeSession !== 0) throw new VoiceBridgeFailed({ method: "startCloudSpeech", cause: "session-changed" })
     }
     activeSession = session
+    activeRelay.unlockAudio()
+    const existing = cloudSpeech
+    if (existing?.session === session && !existing.failed && existing.capture !== undefined && activeRelay.isLive()) {
+      try browserMic.reattachGap(existing, preview)
+      return existing.duplex
+    }
     return try browserMic.listen(session, PAGE_CREDENTIAL, activeRelay, preview)
   }
 
@@ -2065,9 +2196,7 @@ export const browserVoiceBridge = Layer.effect(VoiceBridge, effect {
     return { hasBufferedAudio: activeSession === session && buffered, pendingFinal: false }
   }
 
-  function hasBufferedAudio(session: number): boolean {
-    return activeSession === session && (relay?.hasBufferedAudio() ?? false)
-  }
+  function hasBufferedAudio(session: number): boolean { return activeSession === session && (relay?.hasBufferedAudio() ?? false) }
 
   effect function speak(session: number, turn: number, text: string, started: () => void): void!VoiceBridgeFailed {
     const cloud = cloudSpeech
@@ -2143,9 +2272,9 @@ export const browserVoiceBridge = Layer.effect(VoiceBridge, effect {
     playCue: (session, turn, text, started) => speech.withCue((stop) => Effect.raceFirst(speak(session, turn, text, started), Deferred.await(stop))),
     setSpeakerMuted,
     hush,
-    canRead: () => succeed(false),
-    readAloud: () => Stream.succeed<ReadingEvent>({ kind: "ready", ok: false }),
-    silenceReading: () => succeed(true),
+    canRead: () => succeed(relay !== undefined),
+    readAloud,
+    silenceReading,
     toPhone: () => Effect.void,
     shut,
     release: unconfirmed.release,
