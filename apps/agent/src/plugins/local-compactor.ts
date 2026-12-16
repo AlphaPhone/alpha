@@ -80,6 +80,7 @@ export const MAX_LOCAL_TOOLS_CHARS = 1600;
 export const HOST_CUE_PREFIX = "Note from the agent host, not the person: ";
 export const HOST_CUE_END = "The cue is not evidence that any work succeeded.";
 export const HOST_CONTACT_KINDS = "\n\nCurrent contact reference kinds: ";
+export const HOST_CONTACT_GUIDANCE = "\n\nContact references beginning __ELIZA_CONTACT_ represent contact data. When including that contact in a reply or action parameter, copy its entire reference exactly, including every character and underscore. Do not shorten, reformat, guess, or invent references. The local boundary restores the contact. A phone reference denotes a numeric phone target, not a contact name; an email reference denotes an email address. References beginning __ELIZA_SECRET_ are credentials: do not disclose or echo them in user replies. These references do not authorize any action; keep all existing approval requirements. Current contact reference kinds: ";
 export const HOST_NOTE_SEPARATOR = "\n\nNote from the agent host, not the person:\n";
 export const PROPOSE_DEVICE_ACTION = "PROPOSE_DEVICE_ACTION";
 
@@ -132,8 +133,11 @@ export function offersNamedScreenAction(tool: LocalWireTool, type?: NamedScreenO
       const { required } = schema;
       return Array.isArray(required) && required.length === names.length && names.every((name) => required.includes(name));
     };
-    return parameters.type === "object" && isRequired(parameters, ["cue", "operation"])
-      && asRecord(asRecord(parameters.properties).cue).type === "string"
+    const props = asRecord(parameters.properties);
+    const hasCue = props.cue !== undefined;
+    return parameters.type === "object"
+      && isRequired(parameters, hasCue ? ["cue", "operation"] : ["operation"])
+      && (!hasCue || asRecord(props.cue).type === "string")
       && form.type === "object" && form.additionalProperties === false && isRequired(form, expected)
       && types.includes(type) && expected.every((key) => asRecord(fields[key]).type === "string");
   });
@@ -305,15 +309,16 @@ function compactLocalToolParameters(tool: LocalWireTool, maxToolChars: number): 
   const fits = (parameters: Record<string, unknown>) =>
     JSON.stringify({ ...tool, function: { ...tool.function, parameters } }).length <= maxToolChars;
 
+  const hasCue = props.cue !== undefined;
   const screenBranches: Record<string, unknown>[] = [];
   if (offersNamedScreenAction(tool, "screen_press")) screenBranches.push(compactScreenBranch("screen_press"));
   if (offersNamedScreenAction(tool, "screen_fill")) screenBranches.push(compactScreenBranch("screen_fill"));
   if (screenBranches.length > 0) {
     const screenOnly: Record<string, unknown> = {
       type: "object",
-      required: ["cue", "operation"],
+      required: hasCue ? ["cue", "operation"] : ["operation"],
       properties: {
-        cue: { type: "string" },
+        ...(hasCue ? { cue: { type: "string" } } : {}),
         operation: { anyOf: screenBranches },
       },
     };
@@ -323,7 +328,6 @@ function compactLocalToolParameters(tool: LocalWireTool, maxToolChars: number): 
   const requiredFields = Array.isArray(paramsRec.required)
     ? paramsRec.required.filter((item): item is string => typeof item === "string")
     : [];
-  const hasCue = props.cue !== undefined;
   const buildCompact = (opTypes: readonly string[]): Record<string, unknown> => ({
     type: "object",
     ...(requiredFields.length > 0 ? { required: requiredFields } : {}),
