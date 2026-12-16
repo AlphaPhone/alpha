@@ -91,7 +91,7 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
         },
     )
     val reviewedRecenter = ReviewedRecenter()
-    private val tracker = AndroidMapsLocationTracker(application, { acceptFix(it, null) }, ::locationLost, ::acceptFix)
+    private val tracker = AndroidMapsLocationTracker(application, { acceptFix(it, null) }, ::locationAccess, ::acceptFix)
     private var scope: CoroutineScope? = null
     private var capabilitiesJob: Job? = null
     private var capabilitiesVisit: MapsVisits.Visit? = null
@@ -179,12 +179,7 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
             remote.connect()
             watchCapabilities()
         }
-        if (!syncLocation()) return
-        if (store.currentLocation() == null) {
-            val policy = MapsInitialLocationPolicy.forStartupSync(tracker.hasLocationPermission(), tracker.isLocationEnabled())
-                ?: return
-            tracker.requestFreshFix(policy)
-        }
+        tracker.start()
     }
 
     private fun watchCapabilities() {
@@ -283,18 +278,27 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun syncLocation(): Boolean {
-        if (scope == null || !current()) return false
+    fun refreshLocation() {
+        if (scope == null || !current()) return
         store.expireFix()
-        if (!tracker.hasLocationPermission() || !tracker.isLocationEnabled()) {
+        tracker.refresh()
+    }
+
+    private fun locationAccess(access: MapsLocationAccess) {
+        if (scope == null || !current()) return
+        if (!access.allowed || fine && access != MapsLocationAccess.PRECISE) {
             locationLost()
-            return false
         }
-        if (fine && !tracker.hasFineLocationPermission()) locationLost()
-        fine = tracker.hasFineLocationPermission()
+        fine = access == MapsLocationAccess.PRECISE
+        if (scope == null) return
+        val policy = MapsInitialLocationPolicy.forStartupSync(hasPermission(), access.allowed) ?: return
         store.setLocationPermissionGranted(true)
-        tracker.start()
-        return true
+        if (recenterAfterGrant && window.showing) {
+            recenterAfterGrant = false
+            recenter()
+        } else if (store.currentLocation() == null) {
+            tracker.requestFreshFix(policy)
+        }
     }
 
     fun watchedPrecision(visit: MapsVisits.Visit): Boolean? = fine.takeIf {
@@ -315,6 +319,7 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
         val accepted = store.uiState.value.takeIf { scope === current && it.userFix == fix }
         recenter?.complete(accepted)
         if (accepted == null) return
+        if (store.previewOnFix && window.showing) current.launch(start = CoroutineStart.UNDISPATCHED) { store.previewWithFix() }
         expiry?.cancel()
         expiry = current.launch {
             delay((fix.capturedAtMs + MAPS_MAX_FIX_AGE_MS + 1 - SystemClock.elapsedRealtime()).coerceAtLeast(1L))
@@ -333,7 +338,6 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
         retireJourney()
         expiry?.cancel()
         waiting?.cancel()
-        tracker.stop()
         store.setLocationPermissionGranted(false)
         if (guiding) {
             store.showStatusMessage("Location unavailable. Navigation ended.")
@@ -341,11 +345,20 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun hasPermission() = tracker.hasLocationPermission()
+    val checkingLocation get() = tracker.access == null
+
+    fun hasPermission() = tracker.access?.let { it != MapsLocationAccess.DENIED } == true
+
+    fun grantedLocation() {
+        recenterAfterGrant = true
+        if (scope != null) tracker.start()
+    }
 
     fun recenter() {
         reviewedRecenter.cancel()
-        if (!syncLocation()) {
+        if (scope == null || !current()) return
+        store.expireFix()
+        if (tracker.access?.allowed != true) {
             if (!hasPermission()) store.onLocationPermissionDenied() else store.onDeviceLocationDisabled()
             return
         }
@@ -360,7 +373,8 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
     }
 
     fun tryNetwork(shown: MapsUiState) {
-        if (store.uiState.value !== shown || !shown.canTryNetwork || !syncLocation() || !store.beginNetworkLookup(shown)) return
+        if (store.uiState.value !== shown || !shown.canTryNetwork || tracker.access?.allowed != true ||
+            scope == null || !current() || !store.beginNetworkLookup(shown)) return
         tracker.requestFreshFix(MapsLocationFixPolicy(true, 0L, shareWithBeaconDb = true))
         waiting?.cancel()
         waiting = scope?.launch {
@@ -405,12 +419,6 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
         if (store.uiState.value !== before || !before.emptyMapSearch || frame.visit !== provider.owner ||
             !visits.accepts(provider.owner) || !provider.available() || category !in frame.targets
         ) return false
-        if (before.userFix != null && (!hasPermission() || !tracker.isLocationEnabled() ||
-                fine && !tracker.hasFineLocationPermission())
-        ) {
-            locationLost()
-            return false
-        }
         work.launch(start = CoroutineStart.UNDISPATCHED) {
             store.search(category.query, store.retireRequest(), pane = pane, category = provider)
         }
@@ -418,14 +426,14 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
     }
 
     fun directions(place: MapPlace?, mode: TravelMode) {
-        syncLocation()
+        store.expireFix()
         if (place == null || store.uiState.value.selectedPlace != place) return
         scope?.launch { store.requestDirectionsToSelected(mode) }
     }
 
     // spec/app/maps/index.md, "The phone guides with the screen off only for the journey that just started"
     fun guide(visit: MapsVisits.Visit, route: RoutePlan?, taskId: Int, ask: (() -> Unit)? = null) {
-        if (!window.showing || permissionPending || !visits.accepts(visit) || !syncLocation() || route == null) return
+        if (!window.showing || permissionPending || !visits.accepts(visit) || tracker.access?.allowed != true || route == null) return
         val state = store.uiState.value
         if (state.activeRoute !== route || state.isNavigating || state.isLoadingRoute) return
         if (ask != null && visit.session != null && !MapsJourney.permitted(getApplication()) &&
@@ -438,12 +446,12 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
         }
         if (!store.startNavigation(route)) return
         val live = MapsJourney(getApplication(), taskId, window, {
-            scope != null && visits.accepts(visit) && tracker.hasFineLocationPermission() &&
-                tracker.isLocationEnabled() && store.uiState.value.isNavigating
-        }, ::serviceEnded)
+            scope != null && visits.accepts(visit) && tracker.access == MapsLocationAccess.PRECISE &&
+                store.uiState.value.isNavigating
+        }, ::refreshLocation, ::serviceEnded)
         arrival?.clearArrival()
         arrival = null
-        if (visit.session != null && tracker.start() && live.start(instruction(store.uiState.value))) {
+        if (visit.session != null && tracker.watching(true) && live.start(instruction(store.uiState.value))) {
             journey = live
             scope?.launch {
                 delay(5_000L)
@@ -461,8 +469,8 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
     }
 
     private fun spokenTurn(): MapsTurn? {
-        if (!speechFocused || !store.uiState.value.isNavigating || !window.showing || !fine ||
-            !tracker.hasFineLocationPermission() || !tracker.isLocationEnabled()) return null
+        if (!speechFocused || !store.uiState.value.isNavigating || !window.showing ||
+            tracker.access != MapsLocationAccess.PRECISE) return null
         val visit = visits.current.value
         return if (visits.accepts(visit)) store.uiState.value.spokenTurn(visit) else null
     }
@@ -488,7 +496,7 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
             refreshOwner()
             return
         }
-        if (!tracker.hasFineLocationPermission() || !tracker.isLocationEnabled()) {
+        if (tracker.access != MapsLocationAccess.PRECISE) {
             locationLost()
             return
         }
@@ -534,7 +542,6 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
             val visit = visits.current.value
             if (signed) {
                 val verified = AlphaNativeAgentOpenActivity.consumeHandoff(intent, visit.session) ?: return@launch
-                val route = verified.parseTarget()?.firstSegment()?.lowercase() in setOf("directions", "navigate")
                 work.launch handoff@{
                     if (!visits.accepts(visit)) {
                         verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
@@ -545,9 +552,7 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
                         verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
                         return@handoff
                     }
-                    MapsAgentOpenHandler.apply(store, verified) {
-                        if (route) tracker.awaitInitialLocation(15_000L) else tracker.awaitInitialLocation()
-                    }
+                    MapsAgentOpenHandler.apply(store, verified)
                 }.invokeOnCompletion { failure ->
                     if (failure != null) verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
                 }
@@ -556,7 +561,7 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
                 work.launch {
                     ensureCapabilities(visit)
                     if (work === scope && current() && visits.accepts(visit)) {
-                        store.handleParsedIntent(parsed) { tracker.awaitInitialLocation(15_000L) }
+                        store.handleParsedIntent(parsed)
                     }
                 }
             }
@@ -565,7 +570,7 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
 
     fun resume() {
         window.resumed = true
-        if (scope == null) startWork() else syncLocation()
+        if (scope == null) startWork() else refreshLocation()
     }
 
     fun pause() {
@@ -667,8 +672,7 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
         task.permissionVisit = null
         if (visit == null || !task.visits.accepts(visit)) return@registerForActivityResult
         if (granted) {
-            task.recenterAfterGrant = !isActivityResumed
-            if (isActivityResumed) task.recenter()
+            task.grantedLocation()
         } else {
             task.recenterAfterGrant = false
             store.onLocationPermissionDenied()
@@ -879,7 +883,7 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
         task.offer(intent)
         setIntent(Intent(this, MapsActivity::class.java))
         if (isActivityResumed) {
-            task.syncLocation()
+            task.refreshLocation()
             task.consumeIntent()
         }
     }
@@ -896,7 +900,7 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
         task.resume()
         task.speechFocus(foregroundVisit != null && hasWindowFocus())
         task.resumeGuide(taskId)
-        if (task.recenterAfterGrant) {
+        if (task.recenterAfterGrant && !task.checkingLocation) {
             task.recenterAfterGrant = false
             if (task.hasPermission()) task.recenter()
         }
@@ -997,7 +1001,7 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
 
     private fun handleGpsRecenterTap(visit: MapsVisits.Visit) {
         if (!isActivityResumed || disclosure != null) return
-        when (store.uiState.value.locateAction(task.hasPermission(), access.getBoolean("asked", false), task.permissionPending)) {
+        when (store.uiState.value.locateAction(task.hasPermission(), access.getBoolean("asked", false), task.permissionPending || task.checkingLocation)) {
             LocateAction.IGNORE -> Unit
             LocateAction.EXPLAIN -> disclosure = LocationDisclosure(visit)
             LocateAction.RECENTER -> task.recenter()

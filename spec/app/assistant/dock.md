@@ -302,7 +302,7 @@ pure def canPress(d: Dock, detent: S::Detent, now: int): bool = d.gesture == Idl
 
 pure def press(d: Dock, detent: S::Detent, now: int): Dock = { ...d, gesture: Pressed, start: detent, at: now }
 
-pure def canDrag(d: Dock): bool = d.gesture == Pressed and not(d.voice)
+pure def canDrag(d: Dock): bool = d.gesture == Pressed
 
 pure def drag(d: Dock): Dock = { ...d, gesture: Dragging }
 ```
@@ -404,8 +404,8 @@ pure def lawATapOfThePillNeverOpensTheSheet(d: Dock, now: int): bool =
 Navigation, a resize or the window losing focus ends the gesture, pressed
 or dragging: it asks for nothing, and its late click is ignored. A drag cut
 short this way after it began from the bar or the pill leaves the dock in
-place. Voice is not one of these: it lets go only a drag, and a press still
-taps. Opening another app leaves a stowed Ask Alpha stowed, so the app's
+place. Voice is not one of these: starting or ending voice keeps any press or drag
+going. Opening another app leaves a stowed Ask Alpha stowed, so the app's
 own controls at the foot of the screen stay clear until the owner brings
 it back. A tap that brought Ask Alpha back also survives navigation. Neither
 choice adds a second dock to a communications app in Classic.
@@ -442,27 +442,25 @@ pure def stepOnlyTheSheetOpeningUndoesThePlace(before: Dock, via: str, after: Do
   (before.placed and not(after.placed)) implies (via == "opened" or via == "release")
 ```
 
-### While voice owns Ask Alpha nothing drags it, a drag under way is let go, and it is dragged again once voice ends
+### While voice owns Ask Alpha, the sheet can still be dragged and a stowed pill stays stowed once voice ends
 
-As on v119, while Talk or dictation holds the chat no drag starts from the
-bar, the pill or the sheet, so the voice controls stay where they are; a
-press on them still taps. While voice holds a stowed Ask Alpha its controls
-show in place of the white pill, and Ask Alpha stays stowed once voice
-ends, as the phone's own overlay does.
+While Talk or dictation holds the chat, dragging Ask Alpha from the bar,
+the pill or the sheet still moves it between the bar, a sheet and the full
+screen, and starting or ending voice keeps any press or drag under way.
+While voice holds a stowed Ask Alpha its controls show in place of the
+white pill, and Ask Alpha stays stowed once voice ends, as the phone's own
+overlay does.
 
 ```quint
 pure def canVoicing(d: Dock, on: bool, now: int): bool = on != d.voice and now >= d.at
 
 pure def voicing(d: Dock, on: bool, now: int): Moved =
-  { state: { ...d, voice: on, at: now, gesture: if (on and d.gesture == Dragging) Idle else d.gesture,
-      quiet: if (on and d.gesture == Dragging) now + clickWindow else d.quiet }, out: List() }
-
-pure def alwaysVoiceDragsNothing(d: Dock): bool = d.voice implies d.gesture != Dragging
+  { state: { ...d, voice: on, at: now }, out: List() }
 
 pure def lawVoiceLeavesAStowedPillStowed(d: Dock, on: bool, now: int): bool =
   canVoicing(d, on, now) implies voicing(d, on, now).state.stow == d.stow
 
-pure def sometimesVoiceHoldsTheSheet(d: Dock): bool = d.voice and isOpen(d.start) and d.gesture == Pressed
+pure def sometimesVoiceDragsTheSheet(d: Dock): bool = d.voice and isOpen(d.start) and d.gesture == Dragging
 ```
 
 ### Ask Alpha put away forgets the height its sheet was left at

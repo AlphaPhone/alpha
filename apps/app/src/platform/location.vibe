@@ -1,22 +1,52 @@
 // spec/app/maps/connection.md, "Story: Use my location"; spec/app/maps/index.md, "Continuing past the disclosure asks Android, once, and then locates"
 import type { LocationResult, LocationPermissionStatus } from "@elizaos/os-bridges"
+import type { Grant as Allowed } from "../../gen/kit__permission.effect.vibe"
 import { registered } from "./device.vibe"
 import { phoneSystem } from "./launcher.vibe"
 
 module held {
-  import { type LocationClient, type LocationPlugin, locationClient } from "@elizaos/os-bridges"
-  import { plugin as capacitorPlugin } from "./capacitor.ts"
+  import type { PluginListenerHandle } from "@capacitor/core"
+  import { type LocationClient, type LocationPlugin, type LocationResult, locationClient } from "@elizaos/os-bridges"
+  import { plugin as capacitorPlugin, subscribePluginListener } from "./capacitor.ts"
 
   let made: LocationClient | undefined
   /** eliza's client of the phone's `ElizaLocation` plugin, made once: Capacitor registers a plugin a single time. @throws {never} */
   export function client(): LocationClient {
     return (made ??= locationClient(capacitorPlugin<LocationPlugin>("ElizaLocation")))
   }
+
+  /** Each stream owns its listeners and watch ID even when Android answers after retirement. @throws {never} */
+  export function subscribe(native: LocationClient, receive: (result: LocationResult) => void, failed: (error: unknown) => void, started: () => void): () => void {
+    const release: Array<() => void> = []
+    let active = true
+    const own = (registration: Promise<PluginListenerHandle>) => {
+      release.push(subscribePluginListener(() => registration))
+      return registration
+    }
+    const start = async () => {
+      await own(native.onLocation((result) => { if (active) receive(result) }))
+      if (!active) return
+      await own(native.onError((error) => { if (active) failed(error) }))
+      if (!active) return
+      await own(native.watchPosition({ accuracy: "high", minInterval: 1000, maxAge: 30_000 })
+        .then(({ watchId }) => ({ remove: () => native.clearWatch({ watchId }) })))
+      if (active) started()
+    }
+    void start().catch((cause) => { if (active) failed(cause) })
+    return () => {
+      active = false
+      for (const retire of release) retire()
+    }
+  }
 }
-import { client } from held
+import { client, subscribe } from held
 
 /** What Android answers about location: allowed precisely, allowed only roughly, refused, or not yet asked. */
 export type Grant = "precise" | "approximate" | "denied" | "prompt"
+
+export function allowedOf(grant: Grant): Allowed {
+  return grant === "precise" ? "Granted" : grant === "approximate" ? "Limited" : grant === "denied" ? "Denied" : "Unasked"
+}
 
 /** One position the phone reported, in whole millionths of a degree and meters, with the time it was taken. */
 export interface Sighting {
@@ -33,17 +63,15 @@ export type Heard = { readonly kind: "started" } | ({ readonly kind: "fix" } & S
 /** The native watch could not be started. */
 export error Unavailable { cause: unknown }
 
-/** The phone's location: its permission, one watch at a time, and what the watch reports until it fails. */
+/** The phone's location: its permission and the positions reported by an active watch. */
 export service Location {
   permission(): Grant!!
   /** Android's prompt, shown only for what the owner asked for. */
   request(): Grant!!
-  /** A new native watch: that it started, then each position, high accuracy and at most one a second, until it fails; the watch outlives the stream until `clear`. */
+  /** A new native watch: that it started, then each position, high accuracy and at most one a second, until the stream ends. */
   watch(): Stream.Stream<Heard, Unavailable>
   /** One position from the network, approximate, where the phone has one: what stands in while GPS is silent. */
   rough(): Option.Option<Sighting>!!
-  /** Remove every native watch this page started: whether Android confirmed it. */
-  clear(): boolean!!
   /** Android's location settings, where the owner can allow what they refused: whether they opened. */
   openSettings(): boolean!!
   /** One rough position, never prompting: a fix at most five minutes old, or none where Android gave none. */
@@ -67,44 +95,18 @@ const locationPluginName = "ElizaLocation"
 export const phoneLocation = Layer.sync(Location, () => {
   const present = registered(locationPluginName)
   const native = present ? client() : undefined
-  const watches = new Set<string>()
-  const clearWatch = (watchId: string) => native === undefined
-    ? succeed(true)
-    : effect {
-      const cleared = try (tryPromise(() => native.clearWatch({ watchId })) |> Effect.as(%, true) |> Effect.orElseSucceed(%, () => false))
-      if (cleared) watches.delete(watchId)
-      return cleared
-    }
   return {
     permission: () => native === undefined ? succeed<Grant>("denied") : tryPromise(() => native.checkPermissions()) |> Effect.map(%, grantOf) |> Effect.orElseSucceed(%, (): Grant => "denied"),
     request: () => native === undefined ? succeed<Grant>("denied") : tryPromise(() => native.requestPermissions()) |> Effect.map(%, grantOf) |> Effect.orElseSucceed(%, (): Grant => "denied"),
-    watch: () => native === undefined ? Stream.fail(new Unavailable({ cause: "location plugin is absent" })) : Stream.callback<Heard, Unavailable>((queue) => effect {
-      const fixes = try acquireRelease(
-        tryPromise({ try: () => native.onLocation((result) => { Queue.offerUnsafe(queue, { kind: "fix", ...sightingOf(result) }) }), catch: (cause) => new Unavailable({ cause }) }),
-        (handle) => ignore(tryPromise(() => handle.remove())),
-      )
-      const errors = try acquireRelease(
-        tryPromise({ try: () => native.onError(() => { Queue.failCauseUnsafe(queue, Cause.fail(new Unavailable({ cause: "the watch failed" }))) }), catch: (cause) => new Unavailable({ cause }) }),
-        (handle) => ignore(tryPromise(() => handle.remove())),
-      )
-      const watchId = try acquireRelease(
-        effect {
-          const started = try tryPromise({ try: () => native.watchPosition({ accuracy: "high", minInterval: 1000, maxAge: 30_000 }), catch: (cause) => new Unavailable({ cause }) })
-          watches.add(started.watchId)
-          return started.watchId
-        },
-        (id) => watches.has(id) ? Effect.asVoid(clearWatch(id)) : Effect.void,
-      )
-      Queue.offerUnsafe(queue, { kind: "started" })
-      return [fixes, errors, watchId]
-    }),
-    clear: () => effect {
-      let confirmed = true
-      for (const watchId of [...watches]) {
-        confirmed = (try clearWatch(watchId)) && confirmed
-      }
-      return confirmed
-    },
+    watch: () => native === undefined ? Stream.fail(new Unavailable({ cause: "location plugin is absent" })) : Stream.callback<Heard, Unavailable>((queue) =>
+      acquireRelease(
+        sync(() => subscribe(native,
+          (result) => { Queue.offerUnsafe(queue, { kind: "fix", ...sightingOf(result) }) },
+          (cause) => { Queue.failCauseUnsafe(queue, Cause.fail(new Unavailable({ cause }))) },
+          () => { Queue.offerUnsafe(queue, { kind: "started" }) },
+        )),
+        (retire) => sync(retire),
+      )),
     rough: () => native === undefined ? succeed(Option.none<Sighting>()) : tryPromise(() => native.getCurrentPosition({ accuracy: "low", timeout: 5_000, maxAge: 300_000 }))
       |> Effect.map(%, (read) => (read.kind === "fix"
         ? Option.some<Sighting>({ lat: Math.round(read.coords.latitude * 1e6), lng: Math.round(read.coords.longitude * 1e6), accuracy: Math.round(read.coords.accuracy), precise: false, taken: read.coords.timestamp })
@@ -123,7 +125,6 @@ export const browserLocation = Layer.succeed(Location, {
   request: () => succeed<Grant>("denied"),
   watch: () => Stream.fail(new Unavailable({ cause: "a browser gives Maps no location" })),
   rough: () => succeed(Option.none<Sighting>()),
-  clear: () => succeed(true),
   openSettings: () => succeed(false),
   fix: () => succeed(Option.none<Sighting>()),
 })

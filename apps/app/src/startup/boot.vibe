@@ -5,6 +5,7 @@ import * as Access from "../../gen/app__startup__access.effect.vibe"
 import * as Layers from "../../gen/app__shell__layers.effect.vibe"
 import * as Recovery from "../../gen/app__startup__recovery.effect.vibe"
 import * as Shell from "../../gen/app__shell.effect.vibe"
+import { localComms } from "../shell/index.vibe"
 import { ClockRecords } from "../clock/shelf.vibe"
 import { detectHour24 } from "../clock/time.ts"
 import { Agent, Device, Launcher, native, testMocks, SystemSettings } from "../platform/index.vibe"
@@ -144,7 +145,7 @@ function carry(fx: Startup.Effect, proof: Accepted<"app__startup", Startup.Event
   return match (fx) {
     when { tag: "ReadFacts", let ticket }: answer(`startup-facts-${ticket}`, receipted(readStartupFacts(ticket), (said) => said.type === "learn", filed), { type: "miss", ticket } as const);
     when { tag: "Admit", let image, let contacts }: run("startup-admit", effect {
-      filedIf(Exit.isSuccess(try exit((try Shell.Machine).send({ type: "admit", image, contacts }))))
+      filedIf(Exit.isSuccess(try exit((try Shell.Machine).send({ type: "admit", image, contacts, localComms: localComms() }))))
     });
     when { tag: "Format", let hours }: run("startup-format", map(format(hours), filedIf));
     when { tag: "Present", let presentation }: run("startup-present", effect {

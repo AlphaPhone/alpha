@@ -507,7 +507,15 @@ export function startupSignIn(enabled: boolean) {
         try set({ ...empty, stage: "Admitted", accountConfirmed })
         try engaged.report("startup/sign-in", { card: "NoCard", connecting: false })
       }
-      const networkWarning = Effect.provideService(networkWarningOf(), WiFi, wifi)
+      const warnings = try FiberMap.make<string>()
+      const refreshConnection = () => FiberMap.run(warnings, "connection", effect {
+        const connection = try Effect.provideService(networkWarningOf(), WiFi, wifi)
+        if (!(try foreground)) return
+        const state = try current()
+        if (state.stage !== "Admitted" && state.stage !== "Disabled" && state.connection !== connection) {
+          try set({ ...state, connection })
+        }
+      })
       const move = (event: SignIn.Event) => Effect.option(signIn.send(event))
 
       try publishEngagement()
@@ -541,7 +549,7 @@ export function startupSignIn(enabled: boolean) {
         try set({
           stage: "Required",
           accountConfirmed: false,
-          connection,
+          connection: (try current()).connection,
           email: readiness.methodsKnown && readiness.email,
           phone: readiness.methodsKnown && readiness.sms,
           google: readiness.methodsKnown && readiness.google,
@@ -550,12 +558,9 @@ export function startupSignIn(enabled: boolean) {
       }
 
       const check = () => effect {
-        let before = try current()
+        const before = try current()
         if (before.stage === "Disabled" || before.stage === "Admitted" || !(try foreground)) return
-        const connection = try networkWarning
-        before = try current()
-        if (before.stage === "Admitted") return
-        if (before.connection !== connection) try set({ ...before, connection })
+        try refreshConnection()
         const model = try signIn.get()
         if (
           signedInBy === undefined && model.step !== "Closed" && (model.step !== "Choose" || model.work !== "Resting")
@@ -616,7 +621,8 @@ export function startupSignIn(enabled: boolean) {
         ownerTouch,
         move,
         setUnavailable: () => effect {
-          try set({ ...empty, stage: "Unavailable", connection: try networkWarning })
+          try set({ ...empty, stage: "Unavailable", connection: (try current()).connection })
+          try refreshConnection()
           try publishEngagement()
         },
         admitted,

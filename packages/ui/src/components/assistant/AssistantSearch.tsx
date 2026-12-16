@@ -1,5 +1,5 @@
-import type { ComponentProps } from "react";
-import { SearchX } from "lucide-react";
+import { type ComponentProps, useState } from "react";
+import { Search, SearchX } from "lucide-react";
 import { Banner } from "../Banner.tsx";
 import { Button } from "../Button.tsx";
 import { EmptyState } from "../EmptyState.tsx";
@@ -43,14 +43,28 @@ export type AssistantSearchProps = Omit<ComponentProps<"div">, "children"> & {
  * @model spec/app/assistant/search.md
  */
 export function AssistantSearch({ words, hits, status = "idle", blocked = false, onWordsChange, onMore, onOpenHit, ...props }: AssistantSearchProps) {
+  const [typed, setTyped] = useState(words ?? "");
+  const active = typed.trim().length >= 2;
+  const shownHits = active ? hits : [];
   return (
     <div className="flex flex-col gap-4" {...props}>
-      <Input type="search" aria-label="Search chats" placeholder="Search messages" defaultValue={words} onChange={(event) => onWordsChange(event.target.value)} className="rounded-action border-0 px-4 text-base leading-plain [&::-webkit-search-cancel-button]:hidden" />
-      {blocked && hits.some((hit) => !hit.here) ? <Banner variant="info">Send or remove what you are writing to open another chat</Banner> : null}
-      {hits.length ? (
+      <Input
+        type="search"
+        aria-label="Search chats"
+        placeholder="Search messages"
+        value={typed}
+        onChange={(event) => {
+          const next = event.target.value;
+          setTyped(next);
+          onWordsChange(next);
+        }}
+        className="rounded-action border-0 px-4 text-base leading-plain [&::-webkit-search-cancel-button]:hidden"
+      />
+      {blocked && shownHits.some((hit) => !hit.here) ? <Banner variant="info">Send or remove what you are writing to open another chat</Banner> : null}
+      {shownHits.length ? (
         <section aria-label="Results">
           <div className="flex flex-col">
-            {hits.map((hit) => (
+            {shownHits.map((hit) => (
               <button
                 key={hit.id}
                 type="button"
@@ -65,10 +79,11 @@ export function AssistantSearch({ words, hits, status = "idle", blocked = false,
           </div>
         </section>
       ) : null}
-      {status === "loading" ? <div role="status" aria-label="Searching chats" aria-busy className="flex flex-col gap-2"><Skeleton className="h-13" /><Skeleton className="h-13" /></div> : null}
-      {status === "failed" ? <Banner variant="warn">Search did not finish</Banner> : null}
-      {status === "loaded" && !hits.length ? <EmptyState icon={<SearchX />} title="Nothing found" /> : null}
-      {status === "loaded" && onMore ? <Button variant="ghost" className="w-full" onClick={onMore}>More results</Button> : null}
+      {!active ? <EmptyState icon={<Search />} title="Search your messages" /> : null}
+      {active && status === "loading" && !shownHits.length ? <div role="status" aria-label="Searching chats" aria-busy className="flex flex-col gap-2"><Skeleton className="h-13" /><Skeleton className="h-13" /></div> : null}
+      {active && status === "failed" && !shownHits.length ? <p role="status" className="py-6 text-center text-sm text-muted-foreground">Search did not finish</p> : null}
+      {active && status === "loaded" && !shownHits.length ? <EmptyState icon={<SearchX />} title="Nothing found" /> : null}
+      {active && status === "loaded" && onMore ? <Button variant="ghost" className="w-full" onClick={onMore}>More results</Button> : null}
     </div>
   );
 }

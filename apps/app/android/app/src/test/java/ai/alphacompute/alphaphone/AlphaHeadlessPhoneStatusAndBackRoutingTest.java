@@ -1,6 +1,12 @@
 package ai.alphacompute.alphaphone;
 
 import ai.eliza.os.agent.AgentChannel;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.ContextWrapper;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.os.BatteryManager;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -15,6 +21,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 import ai.alphacompute.alphaphone.ipc.AlphaAgentBrokerService;
@@ -255,7 +263,7 @@ public class AlphaHeadlessPhoneStatusAndBackRoutingTest {
 
     @Test
     public void installedAppFactsUseTheRunningBuildAndDoNotClaimAnUpdateTime() throws Exception {
-        JSONObject status = AlphaHeadlessPhoneStatus.readPhoneStatusJson(org.robolectric.RuntimeEnvironment.getApplication());
+        JSONObject status = AlphaHeadlessPhoneStatus.readPhoneStatusJson(org.robolectric.RuntimeEnvironment.getApplication(), "What version of Alpha am I on?");
         assertNotNull(status);
         JSONObject app = status.getJSONObject("app");
         assertEquals(BuildConfig.VERSION_CODE, app.getInt("build"));
@@ -264,6 +272,70 @@ public class AlphaHeadlessPhoneStatusAndBackRoutingTest {
         else assertEquals(name.trim(), app.getString("version"));
         assertFalse(app.has("appUpdatedAt"));
         assertFalse(app.has("installedAt"));
+    }
+
+    @Test
+    public void delayedPowerReadCannotHoldAppSwitchesOrSupplyAnotherTurn() throws Exception {
+        CountDownLatch reading = new CountDownLatch(2);
+        CountDownLatch release = new CountDownLatch(1);
+        Context phone = new ContextWrapper(org.robolectric.RuntimeEnvironment.getApplication()) {
+            @Override public Context getApplicationContext() { return this; }
+            @Override public Intent registerReceiver(BroadcastReceiver receiver, IntentFilter filter) {
+                reading.countDown();
+                try {
+                    if (!release.await(5, TimeUnit.SECONDS)) throw new AssertionError("The app switch waited for Android");
+                } catch (InterruptedException interrupted) {
+                    throw new AssertionError(interrupted);
+                }
+                return new Intent(Intent.ACTION_BATTERY_CHANGED)
+                    .putExtra(BatteryManager.EXTRA_LEVEL, 43)
+                    .putExtra(BatteryManager.EXTRA_SCALE, 100)
+                    .putExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_DISCHARGING)
+                    .putExtra(BatteryManager.EXTRA_PLUGGED, 0);
+            }
+        };
+        CompletableFuture<JSONObject> pending = AlphaHeadlessPhoneStatus.battery(phone);
+        CompletableFuture<JSONObject> report = new CompletableFuture<>();
+        JSONObject opening;
+        JSONObject ordinary;
+        try {
+            assertTrue(AlphaCorePluginDispatch.dispatch(phone, null, "ElizaSystem", "getSystemFacts", null,
+                report::complete, (code, message) -> report.completeExceptionally(new AssertionError(code))));
+            assertTrue(reading.await(5, TimeUnit.SECONDS));
+            for (String field : List.of("wifiActive", "locationEnabled")) {
+                CompletableFuture<JSONObject> one = new CompletableFuture<>();
+                assertTrue(AlphaCorePluginDispatch.dispatch(phone, null, "ElizaSystem", "getSystemFacts",
+                    new JSONObject().put("field", field), one::complete,
+                    (code, message) -> one.completeExceptionally(new AssertionError(code))));
+                JSONObject result = one.get(5, TimeUnit.SECONDS);
+                assertTrue(result.has(field));
+                assertEquals(1, result.length());
+            }
+            assertFalse(report.isDone());
+            opening = AlphaHeadlessPhoneStatus.readPhoneStatusJson(phone, "Open Battery settings");
+            ordinary = AlphaHeadlessPhoneStatus.readPhoneStatusJson(phone, "Tell Sam my battery is low");
+            assertTrue(opening.has("app"));
+            assertTrue(ordinary.has("app"));
+            assertFalse(pending.isDone());
+        } finally {
+            release.countDown();
+        }
+        assertEquals(43, pending.get(5, TimeUnit.SECONDS).getInt("percent"));
+        assertEquals(43, report.get(5, TimeUnit.SECONDS).getInt("batteryPercent"));
+        assertFalse(opening.has("battery"));
+        assertFalse(ordinary.has("battery"));
+        JSONObject answer = CompletableFuture.supplyAsync(() ->
+            AlphaHeadlessPhoneStatus.readPhoneStatusJson(phone, "How much battery do I have left?"))
+            .get(5, TimeUnit.SECONDS);
+        assertEquals(43, answer.getJSONObject("battery").getInt("percent"));
+        assertFalse(answer.has("volumes"));
+        assertFalse(answer.has("account"));
+        for (String words : List.of("What is a lithium battery?", "How much do they charge?", "What is the volume of a cube?")) {
+            JSONObject incidental = CompletableFuture.supplyAsync(() -> AlphaHeadlessPhoneStatus.readPhoneStatusJson(phone, words))
+                .get(5, TimeUnit.SECONDS);
+            assertTrue(incidental.has("app"));
+            assertEquals(1, incidental.length());
+        }
     }
 
     @Test

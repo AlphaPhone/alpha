@@ -4,7 +4,8 @@
 // spec/app/drive/viewer.md, "Story: Open, view and edit Drive files safely"; spec/app/drive/viewer.md, "Story: Edit Docs, Sheets, Slides and Plain Text with conflict safety"; spec/app/drive/viewer.md, "Story: View PDF, media, images, text and sandboxed HTML safely"
 // spec/app/drive/sharing.md, "Story: Share files, resolve access proposals and manage permissions safely"; spec/app/drive/sharing.md, "Story: Two-step confirmation for public links, external sharing, access-proposal approval and permanent deletion"
 // spec/app/drive/agent.md, "Story: Classify every Drive agent action and enforce owner approval"; spec/app/drive/agent.md, "Story: Execute approved Drive actions with phone-verified cards, live revocation, untrusted-data framing and strict bounds"
-import { DRIVE_MIME_TYPES, driveCacheKey } from "@elizaos/plugin-drive-client";
+import { CloudRefused } from "@elizaos/os-bridges";
+import { DRIVE_MIME_TYPES, DriveProtocolFailed, driveCacheKey } from "@elizaos/plugin-drive-client";
 import { Effect } from "effect";
 import * as KeyValueStore from "effect/persistence/KeyValueStore";
 import { act } from "react";
@@ -26,12 +27,12 @@ import { inFlight } from "../gen/kit__attempt.ts";
 import { screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
 import { openDriveTarget, proposeDriveAgentAction } from "../src/drive/agent-shell.vibe";
 import driveArea from "../src/drive/index.tsx";
-import { canonicalDriveApprovalDigest, frameUntrustedDriveData, isExternalEmailForAccount } from "../src/drive/mapping.ts";
+import { canonicalDriveApprovalDigest, frameUntrustedDriveData, isExternalEmailForAccount, parseCsvToDisplayCells } from "../src/drive/mapping.ts";
 import { clearDriveCache, syncDriveAccounts } from "../src/drive/shell.vibe";
 import { type DriveRuntime } from "../src/drive/runtime.ts";
 import { DriveStore, driveOwnerFor, driveStoreFor } from "../src/drive/store.vibe";
 import home from "../src/home/index.tsx";
-import { readOfflinePin, removeOfflinePin, saveOfflinePin } from "../src/platform/drive.vibe";
+import { cloudDriveClient, readOfflinePin, removeOfflinePin, saveOfflinePin } from "../src/platform/drive.vibe";
 import { From, untimed } from "../src/runtime/index.vibe";
 import { closeAll, drawn, later, only, open, openOver, press, underAct, until } from "./alpha.tsx";
 import type { FakeDriveAccount } from "./fakes/drive.ts";
@@ -1251,5 +1252,69 @@ describe("Alpha Phone Google Drive app", () => {
     const standaloneRt = driveArea.runtime(standalone.alpha);
     await until(standalone.alpha, standaloneRt, Drive, (d) => d.account === 1 && d.listing.status === "Loaded");
     expect(document.querySelector('[data-alpha-drive] header button[aria-label="Back"]')).toBeNull();
+  });
+
+  it("classifies CloudRefused(not-listed) as DriveProtocolFailed, falls back to Drive export for Google Docs/Sheets without false-offline errors, and shows a spinner while listing loads", async () => {
+    const refusedClient = cloudDriveClient({
+      fetch: () => Promise.reject(new TypeError("the cloud request failed", { cause: new CloudRefused({ method: "GET", failure: "not-listed" }) })),
+    } as unknown as Parameters<typeof cloudDriveClient>[0]);
+    const failure = await Effect.runPromise(Effect.flip(refusedClient.getDoc("doc-q4", {})));
+    expect(failure).toBeInstanceOf(DriveProtocolFailed);
+    expect((failure as DriveProtocolFailed).status).toBe(501);
+
+    expect(parseCsvToDisplayCells('Item,"Notes, Q4"\r\n"Alpha ""One""",42')).toEqual([
+      ["Item", "Notes, Q4", "", "", ""],
+      ['Alpha "One"', "42", "", "", ""],
+      ...Array.from({ length: 6 }, () => ["", "", "", "", ""]),
+    ]);
+
+    const hugeCsv = `${Array.from({ length: 120 }, (_, i) => `c${i}`).join(",")}\n${"x".repeat(5_000)}`;
+    const bounded = parseCsvToDisplayCells(hugeCsv);
+    expect(bounded[0]).toHaveLength(50);
+    expect(bounded[0]?.[49]).toBe("c49");
+    expect(bounded[1]?.[0]).toHaveLength(2_000);
+
+    const { world, alpha, rt } = await openDriveWorld((w) => {
+      w.drive.accounts = [readOnlyDriveAccount()];
+      w.drive.docs.delete("doc-q4");
+      w.drive.sheets.delete("sheet-budget");
+    });
+    const store = rt.runSync(DriveStore);
+    const viewer = rt.runSync(Viewer);
+
+    for (const [fileId, kind, sizeBytes, expectedText] of [
+      ["doc-q4", "GoogleDoc", 31_130, "exported:doc-q4:text/plain"],
+      ["sheet-budget", "GoogleSheet", 4_096, "exported:sheet-budget:text/csv"],
+    ] as const) {
+      await rt.runPromise(viewer.send({
+        type: "openViewer",
+        account: 1,
+        itemId: store.fileNumber(fileId),
+        kind,
+        writable: false,
+        offlineAvailable: false,
+        sizeBytes,
+        revision: 1,
+      }, From.owner));
+      await until(alpha, rt, Viewer, (v) => v.content.status === "Loaded");
+      await afterDraw(() => {
+        expect(document.body.textContent).toContain(expectedText);
+        expect(document.body.textContent).not.toContain("You are offline");
+      });
+      await rt.runPromise(viewer.send({ type: "closeViewer" }, From.owner));
+    }
+    expect(world.drive.recordedRequests.some((r) => r.method === "GET" && r.path.startsWith("/files/doc-q4/export"))).toBe(true);
+
+    let releaseList!: () => void;
+    world.drive.listGate = new Promise<void>((resolve) => { releaseList = resolve; });
+    await rt.runPromise(store.update((s) => ({ ...s, files: [] })));
+    await rt.runPromise(Drive.use((m) => m.send({ type: "selectTab", tab: "StarredTab" }, From.owner)));
+    await afterDraw(() => {
+      expect(document.querySelector('[data-alpha-drive] [role="status"][aria-label="Loading files"]')).not.toBeNull();
+      expect(document.body.textContent).not.toContain("No files here");
+    });
+    world.drive.listGate = undefined;
+    releaseList();
+    await until(alpha, rt, Drive, (d) => d.listing.status === "Loaded");
   });
 });

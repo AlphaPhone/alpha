@@ -1,5 +1,6 @@
 package ai.alphacompute.alphaphone;
 
+import ai.alphacompute.ipc.BackgroundReading;
 import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
 import ai.alphacompute.alphaphone.overlay.AlphaDisplayRequest;
 import ai.alphacompute.ipc.AlphaIpcContract;
@@ -10,7 +11,6 @@ import ai.eliza.plugins.signin.CredentialReader;
 import ai.eliza.plugins.signin.DeviceCustody;
 import ai.eliza.plugins.signin.LargeBodyGrant;
 import ai.eliza.plugins.system.SystemDeviceReader;
-import ai.eliza.plugins.system.SystemFacts;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -22,6 +22,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.EnumSet;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
@@ -32,6 +33,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -47,7 +49,57 @@ public final class AlphaHeadlessPhoneStatus {
     private static final String ROUTE_USER_PROFILE = "/api/v1/user";
     private static final int MAX_CONTACT_LENGTH = 320;
     private static final int MAX_USER_REPLY_BYTES = 256 * 1024;
-    private static final long CONTACT_FETCH_WAIT_MS = 1_200L;
+    private static final long REQUESTED_READING_MS = 600L;
+    private static final BackgroundReading<BatteryFacts> BATTERY = new BackgroundReading<>("battery");
+    private static final BackgroundReading<JSONArray> VOLUMES = new BackgroundReading<>("volumes");
+    private static final BackgroundReading<JSONObject> ACCOUNT = new BackgroundReading<>("account");
+    private static final BackgroundReading<String> APPEARANCE = new BackgroundReading<>("appearance");
+    private static final BackgroundReading<Integer> TEXT_SIZE = new BackgroundReading<>("text-size");
+    private static final Pattern REQUEST_START = Pattern.compile(
+        "^(?:hey alpha[, ]+)?(?:please )?(?:(?:can|could|would) you (?:please )?)?(?:(?:show me|tell me|give me|read|check|report)(?: on)? )?"
+            + "(?:(?:what(?:'s| is| are)?|how(?:'s| is)|how much|how many|which|is|are|am|do i have|who am|how (?:big|large) is) )?"
+    );
+    private static final Pattern REQUEST_END = Pattern.compile("(?:,? (?:right now|now|please))?[?!.]{0,3}$");
+    private static final Pattern OWNER = Pattern.compile("^(?:(?:my|the|this|i|it) )?(?:(?:phone|device|alpha)(?:'s)? )?(?:current )?");
+    private static final Pattern CONJUNCTION = Pattern.compile(", (?:and )?| and ");
+
+    private enum Reading {
+        POWER("(?:battery(?: (?:level|life|percent(?:age)?|status|charge|power|saver))?|charge|charging|plugged in|power sav(?:er|ing)(?: mode)?)"
+            + "(?: (?:at|left|remaining|low|on|off|enabled|is left|do i have(?: left)?|i have left|am i at|is remaining))?"),
+        SOUND("(?:(?:media|music|ring|ringer|alarm|notification|sound) )?volumes?(?: (?:level|levels|at|set to|muted))?"
+            + "|how loud is (?:it|(?:my |the )?(?:phone|media|ringer|alarm|volume))"),
+        IDENTITY("(?:account|email address)(?: (?:am i (?:signed|logged) in (?:as|with|to)|signed in|on file|am i using))?(?: (?:to|on) alpha)?"
+            + "|(?:signed|logged) in(?: (?:as|to alpha|with alpha))?"),
+        THEME("(?:appearance|theme|dark mode|light mode)(?: (?:on|enabled|am i using))?"),
+        SIZE("(?:text|font) size(?: (?:at|set to|am i using))?");
+
+        final Pattern subject;
+
+        Reading(String pattern) {
+            subject = Pattern.compile(pattern);
+        }
+
+        static EnumSet<Reading> requested(String words) {
+            EnumSet<Reading> requested = EnumSet.noneOf(Reading.class);
+            if (words == null || words.isBlank()) return requested;
+            String question = words.trim().toLowerCase(Locale.ROOT).replace('’', '\'').replaceAll("\\s+", " ");
+            String body = REQUEST_END.matcher(REQUEST_START.matcher(question).replaceFirst("")).replaceFirst("");
+            for (String clause : CONJUNCTION.split(body)) {
+                String topic = OWNER.matcher(clause).replaceFirst("");
+                Reading match = null;
+                for (Reading reading : values()) {
+                    if (reading.subject.matcher(topic).matches()) {
+                        match = reading;
+                        break;
+                    }
+                }
+                if (match == null) return EnumSet.noneOf(Reading.class);
+                requested.add(match);
+            }
+            return requested;
+        }
+    }
+
     private static final long CONTACT_FETCH_DEADLINE_MS = 4_000L;
     private static final long CONTACT_FETCH_BACKOFF_MS = 60_000L;
 
@@ -70,35 +122,60 @@ public final class AlphaHeadlessPhoneStatus {
 
     private AlphaHeadlessPhoneStatus() {}
 
-    /** Builds the {@code metadata.phoneStatus} JSON object for Headless Core turns, omitting unreadable fields. */
-    public static JSONObject readPhoneStatusJson(Context context) {
+    /** The local battery API can report charging or plug state even when capacity is unknown. */
+    public record BatteryFacts(Integer percent, Boolean charging, Boolean plugged, Boolean powerSave) {}
+
+    static CompletableFuture<JSONObject> battery(Context context) {
+        return BATTERY.request(() -> readBattery(context)).thenApply(power -> {
+            if (power == null) return null;
+            try {
+                return buildBatteryJson(power.percent(), power.charging(), power.plugged(), power.powerSave());
+            } catch (JSONException unavailable) {
+                return null;
+            }
+        });
+    }
+
+    private static void awaitRequested(CompletableFuture<?> pending) {
+        if (Looper.myLooper() == Looper.getMainLooper()) return;
+        try {
+            pending.get(REQUESTED_READING_MS, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException unavailable) {
+        }
+    }
+
+    /** A direct battery query from a loopback request worker uses the same deadline as a spoken question. */
+    public static BatteryFacts requestedBattery(Context context) {
+        var answer = BATTERY.request(() -> readBattery(context));
+        awaitRequested(answer);
+        return answer.isCompletedExceptionally() ? null : answer.getNow(null);
+    }
+
+    /** Only a direct question may wait for the requested fields, together on one deadline and never on the main thread. */
+    static JSONObject readPhoneStatusJson(Context context, String words) {
         if (context == null) return null;
-        Context appContext = context.getApplicationContext();
         JSONObject status = new JSONObject();
         try {
-            JSONObject battery = readBatteryJson(appContext);
-            if (battery != null) {
-                status.put("battery", battery);
+            status.putOpt("app", readAppJson());
+            EnumSet<Reading> requested = Reading.requested(words);
+            if (requested.isEmpty()) return status;
+            Context app = context.getApplicationContext();
+            Map<String, CompletableFuture<?>> pending = new java.util.LinkedHashMap<>();
+            if (requested.contains(Reading.POWER)) pending.put("battery", battery(app));
+            if (requested.contains(Reading.SOUND)) pending.put("volumes", VOLUMES.request(() -> readVolumesJson(app)));
+            if (requested.contains(Reading.IDENTITY)) pending.put("account", ACCOUNT.request(() -> readAccountJson(app)));
+            if (requested.contains(Reading.THEME)) pending.put("appearance", APPEARANCE.request(() -> readAppearance(app)));
+            if (requested.contains(Reading.SIZE)) pending.put("textSize", TEXT_SIZE.request(() -> {
+                int size = AlphaDisplayRequest.readTextSize(app);
+                return size > 0 ? size : null;
+            }));
+            if (!pending.isEmpty()) awaitRequested(CompletableFuture.allOf(pending.values().toArray(new CompletableFuture<?>[0])));
+            for (var field : pending.entrySet()) {
+                if (!field.getValue().isCompletedExceptionally()) status.putOpt(field.getKey(), field.getValue().getNow(null));
             }
-            JSONArray volumes = readVolumesJson(appContext);
-            if (volumes != null && volumes.length() > 0) {
-                status.put("volumes", volumes);
-            }
-            int size = AlphaDisplayRequest.readTextSize(appContext);
-            if (size > 0) status.put("textSize", size);
-            String appearance = readAppearance(appContext);
-            if (appearance != null) {
-                status.put("appearance", appearance);
-            }
-            JSONObject account = readAccountJson(appContext);
-            if (account != null) {
-                status.put("account", account);
-            }
-            JSONObject app = readAppJson();
-            if (app != null) {
-                status.put("app", app);
-            }
-        } catch (JSONException | RuntimeException ignored) {
+        } catch (JSONException | RuntimeException unavailable) {
         }
         return status.length() > 0 ? status : null;
     }
@@ -160,26 +237,25 @@ public final class AlphaHeadlessPhoneStatus {
         };
     }
 
-    private static JSONObject readBatteryJson(Context appContext) {
+    private static BatteryFacts readBattery(Context appContext) {
         Integer percent = null;
         Boolean charging = null;
         Boolean plugged = null;
         Boolean powerSave = null;
         try {
-            Map<String, Object> facts = SystemFacts.read(appContext);
-            if (facts != null) {
-                Object rawPercent = facts.get("batteryPercent");
-                if (rawPercent instanceof Number num) {
-                    int value = num.intValue();
-                    if (value >= 0 && value <= 100) percent = value;
-                }
-                if (facts.get("charging") instanceof Boolean b) charging = b;
-                if (facts.get("plugged") instanceof Boolean b) plugged = b;
-                if (facts.get("powerSave") instanceof Boolean b) powerSave = b;
+            Intent sticky = appContext.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            if (sticky != null) {
+                int level = sticky.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+                int scale = sticky.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
+                if (level >= 0 && scale > 0 && level <= scale) percent = Math.round(level * 100f / scale);
+                int plugFlags = sticky.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1);
+                if (plugFlags >= 0) plugged = plugFlags != 0;
+                int status = sticky.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
+                if (status >= 0) charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL;
             }
         } catch (RuntimeException ignored) {
         }
-        if (percent == null || charging == null || plugged == null) {
+        if (percent == null || charging == null) {
             try {
                 BatteryManager manager = appContext.getSystemService(BatteryManager.class);
                 if (manager != null) {
@@ -187,53 +263,17 @@ public final class AlphaHeadlessPhoneStatus {
                         int capacity = manager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
                         if (capacity >= 0 && capacity <= 100) percent = capacity;
                     }
-                    if (charging == null) {
-                        charging = manager.isCharging();
-                    }
-                }
-            } catch (RuntimeException ignored) {
-            }
-            try {
-                Intent sticky = appContext.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
-                if (sticky != null) {
-                    if (percent == null) {
-                        int level = sticky.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
-                        int scale = sticky.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
-                        if (level >= 0 && scale > 0) {
-                            int computed = Math.round((level * 100f) / (float) scale);
-                            if (computed >= 0 && computed <= 100) percent = computed;
-                        }
-                    }
-                    if (plugged == null) {
-                        int plugFlags = sticky.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1);
-                        if (plugFlags >= 0) {
-                            plugged = plugFlags != 0;
-                        }
-                    }
-                    if (charging == null) {
-                        int status = sticky.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
-                        if (status >= 0) {
-                            charging = status == BatteryManager.BATTERY_STATUS_CHARGING;
-                        }
-                    }
-                }
-            } catch (RuntimeException ignored) {
-            }
-        }
-        if (powerSave == null) {
-            try {
-                PowerManager pm = appContext.getSystemService(PowerManager.class);
-                if (pm != null) {
-                    powerSave = pm.isPowerSaveMode();
+                    if (charging == null) charging = manager.isCharging();
                 }
             } catch (RuntimeException ignored) {
             }
         }
         try {
-            return buildBatteryJson(percent, charging, plugged, powerSave);
-        } catch (JSONException ignored) {
-            return null;
+            PowerManager pm = appContext.getSystemService(PowerManager.class);
+            if (pm != null) powerSave = pm.isPowerSaveMode();
+        } catch (RuntimeException ignored) {
         }
+        return new BatteryFacts(percent, charging, plugged, powerSave);
     }
 
     private static JSONArray readVolumesJson(Context appContext) {
@@ -463,7 +503,7 @@ public final class AlphaHeadlessPhoneStatus {
             String credentialId = active.credentialId();
             String contact = readVerifiedAccountContact(appContext, userId, orgId, credentialId);
             if (contact == null) {
-                contact = resolveMissingAccountContact(appContext, userId, orgId, credentialId);
+                startAccountContactFetch(appContext, userId, orgId, credentialId);
             }
             if (!isCurrentActiveCredential(appContext, userId, orgId, credentialId)) {
                 return null;
@@ -473,30 +513,6 @@ public final class AlphaHeadlessPhoneStatus {
             }
             return account;
         } catch (JSONException | RuntimeException ignored) {
-            return null;
-        }
-    }
-
-    private static String resolveMissingAccountContact(
-        Context appContext,
-        String userId,
-        String orgId,
-        String credentialId
-    ) {
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            startAccountContactFetch(appContext, userId, orgId, credentialId);
-            return null;
-        }
-        CompletableFuture<String> pending = startAccountContactFetch(appContext, userId, orgId, credentialId);
-        if (pending == null) return null;
-        try {
-            String fetched = pending.get(CONTACT_FETCH_WAIT_MS, TimeUnit.MILLISECONDS);
-            if (fetched == null) return null;
-            return readVerifiedAccountContact(appContext, userId, orgId, credentialId);
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-            return null;
-        } catch (Exception unavailable) {
             return null;
         }
     }

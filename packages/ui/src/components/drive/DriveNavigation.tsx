@@ -231,7 +231,7 @@ export function DriveNavigationDrawer({ open, activeSection, storageUsedGb, stor
         tabIndex={-1}
         aria-label="Drive navigation"
         onClick={(event) => event.stopPropagation()}
-        className="flex h-full w-4/5 max-w-78 flex-col overflow-y-auto rounded-r-xl bg-drive-bg px-3 pt-[max(--spacing(4),var(--alpha-safe-top))] pb-5 text-drive-fg shadow-lg outline-none dark:shadow-md-dark"
+        className="flex h-full w-4/5 max-w-78 flex-col overflow-y-auto rounded-r-xl bg-drive-bg px-3 pt-[max(--spacing(4),var(--alpha-safe-top))] pb-[calc(--spacing(5)+var(--alpha-dock-overlap,0px)+var(--alpha-safe-bottom))] text-drive-fg shadow-lg outline-none dark:shadow-md-dark"
       >
         <div className="mb-2 flex items-center gap-2.5 border-b border-drive-border px-3 pt-2 pb-3.5">
           <DriveBrandIcon className="size-6.5" />

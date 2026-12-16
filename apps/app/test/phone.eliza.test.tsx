@@ -72,7 +72,7 @@ it('Fills the current native contact draft through Core (spec/app/assistant/cont
 it('Open Phone, Contacts and the empty dial pad through Ask Alpha (spec/app/assistant/index.md, "Story: Let Alpha open what it is talking about"; spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it"; spec/app/phone/index.md, "Story: Type a number")', async () => {
   const mine = owner();
   const { alpha, runtime, world, journal, send } = await askOnPhone(mine);
-  for (const { prompt, view } of [{ prompt: "Open phone", view: "Phone" }, { prompt: "Open Contacts", view: "Contacts" }] as const) {
+  for (const { prompt, view } of [{ prompt: "Could you open phone?", view: "Phone" }, { prompt: "Could you open Contacts?", view: "Contacts" }] as const) {
     await raiseConversation(alpha, runtime);
     await mine.script({ kind: "tool", name: "VIEWS", input: { view } }, prompt);
     await mine.script({ kind: "text", parts: ["[answer] Opening it."] }, prompt);
