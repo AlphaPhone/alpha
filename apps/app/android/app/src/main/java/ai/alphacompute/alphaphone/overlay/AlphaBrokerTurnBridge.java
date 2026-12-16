@@ -166,7 +166,7 @@ public final class AlphaBrokerTurnBridge {
         }
     }
 
-    private static void collectRoomObject(Map<String, String> out, JSONObject record) {
+    static void collectRoomObject(Map<String, String> out, JSONObject record) {
         if (record == null) return;
         String id = record.optString("id", "").trim();
         String roomId = record.optString("roomId", "").trim();
@@ -463,7 +463,25 @@ public final class AlphaBrokerTurnBridge {
         return source != null ? source : () -> false;
     }
 
-    private static boolean isMetadataSensitive(JSONObject metadata) {
+    static JSONObject decodeSseLine(ByteArrayOutputStream buffer, boolean overflow) {
+        if (overflow || buffer.size() == 0) {
+            buffer.reset();
+            return null;
+        }
+        String line = new String(buffer.toByteArray(), StandardCharsets.UTF_8).trim();
+        buffer.reset();
+        if (line.isEmpty()) return null;
+        String jsonText = line.startsWith("data:") ? line.substring(5).trim() : line;
+        if (!jsonText.startsWith("{")) return null;
+        try {
+            JSONObject event = new JSONObject(jsonText);
+            return event.optBoolean("provisional", false) ? null : event;
+        } catch (JSONException ignored) {
+            return null;
+        }
+    }
+
+    static boolean isMetadataSensitive(JSONObject metadata) {
         if (metadata == null) return false;
         JSONObject observation = metadata.optJSONObject("observation");
         return observation != null && observation.optBoolean("sensitive", false);
@@ -688,28 +706,15 @@ public final class AlphaBrokerTurnBridge {
         }
 
         private void flushSseLine() {
-            boolean dropped = sseLineOverflow;
+            JSONObject event = decodeSseLine(sseLineBuffer, sseLineOverflow);
             sseLineOverflow = false;
-            if (dropped || sseLineBuffer.size() == 0) {
-                sseLineBuffer.reset();
-                return;
-            }
-            String line = new String(sseLineBuffer.toByteArray(), StandardCharsets.UTF_8).trim();
-            sseLineBuffer.reset();
-            if (line.isEmpty()) return;
-            String jsonText = line.startsWith("data:") ? line.substring(5).trim() : line;
-            if (!jsonText.startsWith("{")) return;
-            try {
-                JSONObject event = new JSONObject(jsonText);
-                if (event.optBoolean("provisional", false)) return;
-                String type = event.optString("type", "");
-                if (failedReply(event) || "done".equals(type) || "message".equals(type) || "final".equals(type)
-                    || (type.isEmpty() && event.has("actionResults"))) {
-                    terminalEvent = event;
-                } else if (driveReview != null) {
-                    driveReview.onProgress(event);
-                }
-            } catch (JSONException ignored) {
+            if (event == null) return;
+            String type = event.optString("type", "");
+            if (failedReply(event) || "done".equals(type) || "message".equals(type) || "final".equals(type)
+                || (type.isEmpty() && event.has("actionResults"))) {
+                terminalEvent = event;
+            } else if (driveReview != null) {
+                driveReview.onProgress(event);
             }
         }
 
