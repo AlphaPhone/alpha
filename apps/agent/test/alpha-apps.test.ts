@@ -3940,9 +3940,11 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask("Open Clock", linked)).toMatchObject({
           text: "", finishReason: "tool_calls", toolCalls: [{ name: "VIEWS", arguments: { cue: "", view: "clock" } }],
         });
-        expect(await ask("Open Clock", { ...linked, hosted: true })).toMatchObject({
+        const hostedClock = await ask("Open Clock", { ...linked, hosted: true });
+        expect(hostedClock).toMatchObject({
           toolChoice: "required", tools: [{ name: "VIEWS", parameters: { properties: { view: { enum: ["clock"] } } } }],
         });
+        expect((hostedClock as { messages?: unknown[] }).messages).toHaveLength(1);
         expect(await ask("Open Clock", {
           view: "home", renderer: true, tools: linked.tools, displayed: [{ role: "button", label: "Clock" }],
         })).toMatchObject({ toolCalls: [{ name: "VIEWS", arguments: { view: "clock" } }] });
