@@ -44,6 +44,7 @@ public final class AlphaPasswordsBridge {
     static final int MAX_HEADER_BYTES = 8_192;
     static final int MAX_HEADERS = 32;
     static final int MAX_BODY_BYTES = 262_144;
+    private static final int MAX_BATCH_SIZE = 256;
     private static final int MAX_KEEPALIVE_REQUESTS = 4_096;
     private static final int MAX_KEEPALIVE_SOCKETS = 2;
     private static final int WORKER_THREADS = 6;
@@ -200,19 +201,12 @@ public final class AlphaPasswordsBridge {
             InputStream in = new BufferedInputStream(socket.getInputStream(), 8_192);
             OutputStream out = socket.getOutputStream();
             for (int handled = 0; handled < MAX_KEEPALIVE_REQUESTS; handled++) {
-                if (handled == 0 && (!active || !current.getAsBoolean())) {
-                    socket.setSoTimeout(SOCKET_TIMEOUT_MS);
-                    writeJson(out, 503, "Service Unavailable", errorBody("RETIRED", "Bridge retired"), false);
-                    return;
-                }
                 socket.setSoTimeout(handled == 0 ? SOCKET_TIMEOUT_MS : KEEPALIVE_IDLE_TIMEOUT_MS);
+                if (handled == 0 && rejectRetired(out)) return;
                 String requestLine = readAsciiLine(in, MAX_HEADER_BYTES);
                 if (requestLine == null || requestLine.isEmpty()) return;
                 socket.setSoTimeout(SOCKET_TIMEOUT_MS);
-                if (!active || !current.getAsBoolean()) {
-                    writeJson(out, 503, "Service Unavailable", errorBody("RETIRED", "Bridge retired"), false);
-                    return;
-                }
+                if (rejectRetired(out)) return;
                 String[] parts = requestLine.split(" ");
                 if (parts.length < 2) {
                     writeJson(out, 400, "Bad Request", errorBody("BAD_REQUEST", "Malformed request line"), false);
@@ -281,14 +275,32 @@ public final class AlphaPasswordsBridge {
                     writeJson(out, 400, "Bad Request", errorBody("TRUNCATED_BODY", "Truncated request body"), false);
                     return;
                 }
-                JSONObject req = new JSONObject(new String(bodyBytes, StandardCharsets.UTF_8));
-                if (!(req.opt("text") instanceof String text)) {
-                    writeJson(out, 400, "Bad Request", errorBody("INVALID_TEXT", "Expected string text"), false);
+                JSONObject req;
+                try {
+                    req = new JSONObject(new String(bodyBytes, StandardCharsets.UTF_8));
+                } catch (JSONException malformed) {
+                    writeJson(out, 400, "Bad Request", errorBody("BAD_REQUEST", "Malformed request body"), false);
                     return;
                 }
-                JSONObject result = backend.redact(text);
+                String[] texts = requestedTexts(req);
+                if (texts == null) {
+                    writeJson(out, 400, "Bad Request", errorBody("INVALID_TEXT", "Expected text or a bounded array of strings"), false);
+                    return;
+                }
+                JSONArray results = new JSONArray();
+                for (String text : texts) {
+                    if (rejectRetired(out)) return;
+                    JSONObject result = backend.redact(text);
+                    if (result == null || !Boolean.TRUE.equals(result.opt("ok"))) {
+                        writeJson(out, 503, "Service Unavailable", errorBody("REDACTION_FAILED", "Redaction unavailable"), false);
+                        return;
+                    }
+                    results.put(result);
+                }
+                JSONObject response = req.has("texts")
+                    ? new JSONObject().put("ok", true).put("results", results)
+                    : results.getJSONObject(0);
                 boolean keepAlive = handled + 1 < MAX_KEEPALIVE_REQUESTS
-                    && active && current.getAsBoolean()
                     && wantsKeepAlive(parts, headers);
                 if (keepAlive && !holdingKeepAlive) {
                     if (tryAcquireKeepAliveSlot()) {
@@ -297,16 +309,35 @@ public final class AlphaPasswordsBridge {
                         keepAlive = false;
                     }
                 }
-                writeJson(out, 200, "OK", result, keepAlive);
+                if (rejectRetired(out)) return;
+                writeJson(out, 200, "OK", response, keepAlive);
                 if (!keepAlive) return;
             }
-        } catch (JSONException malformed) {
-            // Connection closes after malformed JSON payload.
-        } catch (IOException ignored) {
+        } catch (JSONException | IOException ignored) {
         } finally {
             if (holdingKeepAlive) activeKeepAlive.decrementAndGet();
             activeClients.remove(client);
         }
+    }
+
+    private static String[] requestedTexts(JSONObject req) {
+        if (req.has("text")) {
+            return !req.has("texts") && req.opt("text") instanceof String text ? new String[] { text } : null;
+        }
+        JSONArray batch = req.optJSONArray("texts");
+        if (batch == null || batch.length() == 0 || batch.length() > MAX_BATCH_SIZE) return null;
+        String[] texts = new String[batch.length()];
+        for (int i = 0; i < texts.length; i++) {
+            if (!(batch.opt(i) instanceof String text)) return null;
+            texts[i] = text;
+        }
+        return texts;
+    }
+
+    private boolean rejectRetired(OutputStream out) throws IOException {
+        if (active && current.getAsBoolean()) return false;
+        writeJson(out, 503, "Service Unavailable", errorBody("RETIRED", "Bridge retired"), false);
+        return true;
     }
 
     private boolean tryAcquireKeepAliveSlot() {

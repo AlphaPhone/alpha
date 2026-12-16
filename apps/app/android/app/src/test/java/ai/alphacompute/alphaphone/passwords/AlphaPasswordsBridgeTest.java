@@ -35,7 +35,7 @@ public final class AlphaPasswordsBridgeTest {
     private record HttpResponse(int status, JSONObject json) {}
 
     private static final class FakeRedactorBackend implements AlphaPasswordsBridge.RedactorBackend {
-        String lastText;
+        volatile String lastText;
 
         @Override
         public JSONObject redact(String text) throws JSONException {
@@ -74,7 +74,11 @@ public final class AlphaPasswordsBridgeTest {
     public void enforcesLoopbackHardeningAuthHostOriginAndRetiresCleanly() throws Exception {
         FakeRedactorBackend backend = new FakeRedactorBackend();
         AtomicBoolean live = new AtomicBoolean(true);
-        bridge = new AlphaPasswordsBridge(backend, live::get);
+        bridge = new AlphaPasswordsBridge(text -> {
+            JSONObject result = backend.redact(text);
+            if ("retire".equals(text)) live.set(false);
+            return result;
+        }, live::get);
         AlphaPasswordsBridge.Session session = bridge.startSession();
         assertEquals(64, session.bearerToken().length());
 
@@ -112,7 +116,41 @@ public final class AlphaPasswordsBridgeTest {
         assertEquals(1, ok.json().getInt("replacementCount"));
         assertEquals("use vault-secret-99 now", backend.lastText);
 
-        live.set(false);
+        JSONArray texts = new JSONArray().put("vault-").put("secret-99").put("use vault-secret-99 now");
+        while (texts.length() < 256) texts.put("");
+        HttpResponse batch = sendPost(session, "/redact", new JSONObject().put("texts", texts).toString(), "");
+        assertEquals(200, batch.status());
+        assertTrue(batch.json().getBoolean("ok"));
+        JSONArray results = batch.json().getJSONArray("results");
+        assertEquals(256, results.length());
+        assertEquals("vault-", results.getJSONObject(0).getString("redacted"));
+        assertEquals("secret-99", results.getJSONObject(1).getString("redacted"));
+        JSONObject redacted = results.getJSONObject(2);
+        assertTrue(redacted.getBoolean("ok"));
+        assertEquals(ok.json().getString("redacted"), redacted.getString("redacted"));
+        assertEquals(1, redacted.getInt("replacementCount"));
+        assertEquals(0, redacted.getJSONArray("matches").length());
+        assertEquals("", results.getJSONObject(255).getString("redacted"));
+
+        HttpResponse single = sendPost(session, "/redact", "{\"texts\":[\"one\"]}", "");
+        assertEquals("one", single.json().getJSONArray("results").getJSONObject(0).getString("redacted"));
+        for (String invalid : new String[] {
+            "{\"texts\":[]}",
+            "{\"texts\":\"vault-secret-99\"}",
+            "{\"texts\":[\"vault-secret-99\",null]}",
+            "{\"text\":\"vault-secret-99\",\"texts\":[\"other\"]}",
+            new JSONObject().put("texts", texts.put("overflow")).toString()
+        }) {
+            HttpResponse rejected = sendPost(session, "/redact", invalid, "");
+            assertEquals(400, rejected.status());
+            assertFalse(rejected.json().toString().contains("vault-secret-99"));
+            assertEquals("one", backend.lastText);
+        }
+
+        HttpResponse interrupted = sendPost(session, "/redact", "{\"texts\":[\"retire\",\"next\"]}", "");
+        assertEquals(503, interrupted.status());
+        assertFalse(interrupted.json().has("results"));
+        assertEquals("retire", backend.lastText);
         HttpResponse retired = sendPost(session, "/redact", body, "");
         assertEquals(503, retired.status());
         assertEquals("RETIRED", retired.json().getString("code"));
@@ -149,6 +187,13 @@ public final class AlphaPasswordsBridgeTest {
             HttpResponse first = exchangeKeepAlive(out, in, session, new JSONObject().put("text", "plain hello").toString());
             assertEquals(200, first.status());
             assertEquals("plain hello", first.json().getString("redacted"));
+
+            JSONArray texts = new JSONArray().put("vault-secret-99").put("plain");
+            HttpResponse batch = exchangeKeepAlive(out, in, session, new JSONObject().put("texts", texts).toString());
+            assertEquals(200, batch.status());
+            JSONArray results = batch.json().getJSONArray("results");
+            assertEquals("__ELIZA_SECRET_1__", results.getJSONObject(0).getString("redacted"));
+            assertEquals("plain", results.getJSONObject(1).getString("redacted"));
 
             HttpResponse second = exchangeKeepAlive(out, in, session, new JSONObject().put("text", "use vault-secret-99 now").toString());
             assertEquals(200, second.status());

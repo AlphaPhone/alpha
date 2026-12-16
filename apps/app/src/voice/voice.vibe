@@ -1674,8 +1674,9 @@ effect function tryUnifiedVoiceTurn(input: {
   const chatPage = chats === undefined ? undefined : try chats.get()
   const shownViews = views !== undefined && screen !== undefined && !screen.context.sensitive ? try views.shown() : undefined
   const autoCommitted = memory.autoCommittedTurn?.session === session && memory.autoCommittedTurn.turn === turn ? memory.autoCommittedTurn : undefined
+  const armed = memory.armedTurn?.session === session && memory.armedTurn.turn === turn ? memory.armedTurn : undefined
   memory.autoCommittedTurn = undefined
-  if (memory.armedTurn?.session === session && memory.armedTurn.turn === turn) memory.armedTurn = undefined
+  if (armed !== undefined) memory.armedTurn = undefined
   const cancelAutoIfNeeded = effect {
     if (autoCommitted !== undefined) try bridge.hush(turn)
   }
@@ -1699,7 +1700,7 @@ effect function tryUnifiedVoiceTurn(input: {
   const sessionEnded = Stream.runHead(Stream.filter(voice.changes, (live) => live.session !== session || !Voice.talking(live)))
   const leaseFiber = try fork.detached Effect.raceFirst(shared.begin(session, turn, sessionCurrent), Effect.as(sessionEnded, "TurnRetired" as const))
   const tts = network
-  const turnId = autoCommitted !== undefined ? autoCommitted.turnId : `voice-${session}-${turn}-${fresh()}`
+  const turnId = autoCommitted?.turnId ?? armed?.turnId ?? `voice-${session}-${turn}-${fresh()}`
   const fallbackRequested = try Deferred.make<string>()
   let transcriptText = spoken
   let accumulated = ""
@@ -2048,6 +2049,7 @@ function carryVoice(fx: Voice.Effect): Job<Voice.Event, Agent | Device | Layers.
       const voice = try Voice.Machine
       const beforeClose = try voice.get()
       const forTurnEnd = !keep && beforeClose.phase === "Transcribing"
+      if (!keep && !forTurnEnd && memory.armedTurn?.session === session) memory.armedTurn = undefined
       const interimBeforeClose = keep ? (memory.interimSnapshot() ?? memory.lastInterimSnapshot()) : undefined
       if (!keep) memory.clearLastInterim()
       const closed = effect {
