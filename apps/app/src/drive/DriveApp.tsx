@@ -763,7 +763,7 @@ function DriveAccountSurface({ runtime, alpha }: { readonly runtime: DriveRuntim
       className={cn(
         "relative flex min-h-0 flex-1 flex-col overflow-hidden bg-drive-bg text-drive-fg",
         publicPanel && "[&:not(:has([data-screen-withheld-view]))]:isolate",
-        publicPanel && clearDock && !fabOpen && "[&_[data-alpha-covers-assistant]]:pb-[var(--alpha-dock-overlap,0px)]",
+        publicPanel && clearDock && !fabOpen && !d.drawerOpen && "[&_[data-alpha-covers-assistant]]:pb-[var(--alpha-dock-overlap,0px)]",
       )}
     >
       <DriveTopChrome

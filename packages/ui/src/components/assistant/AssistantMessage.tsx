@@ -1,6 +1,6 @@
 /* eslint-disable @eslint-react/no-array-index-key -- A reply's blocks and runs are read from its text in order and never move. */
-import { type ComponentProps, createContext, Fragment, type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, useCallback, use, useId, useMemo, useRef, useState } from "react";
-import { ArrowLeft, AudioLines, Copy, CornerUpLeft, Ellipsis, GitBranch, Mail, Pencil, Square } from "lucide-react";
+import { type ComponentProps, createContext, Fragment, type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, useCallback, useId, useMemo, useRef, useState } from "react";
+import { Copy, CornerUpLeft, Mail, Pencil, Square, Volume2 } from "lucide-react";
 import { cn, focusRing } from "../../lib/cn.ts";
 import { Mark } from "../Mark.tsx";
 import { AssistantAttachmentChip, type AssistantAttachment } from "./AssistantAttachmentChip.tsx";
@@ -110,7 +110,7 @@ function roam(event: KeyboardEvent<HTMLDivElement>, close: () => void) {
   }
 }
 
-type Open = false | "pointer" | "keys" | "more" | "back";
+type Open = false | "pointer" | "keys";
 
 /** Keeps focus where it is as an action is pressed, so the press does not blur the message and close its row first. */
 const keepMenuFocus = (event: ReactPointerEvent<HTMLButtonElement> | MouseEvent<HTMLButtonElement>) => event.preventDefault();
@@ -119,19 +119,15 @@ const keepMenuFocus = (event: ReactPointerEvent<HTMLButtonElement> | MouseEvent<
  * The row of what can be done with an open message, each action only where it is offered: a new chat from here only
  * while the conversation is not held (`AssistantConversationHeldContext`), which only an open row reads.
  */
-function ActionsRow({ rowId, owner, open, setOpen, close, pick, pressMenu, onQuote, onCopy, onUseInEmail, onEditAgain, onFork, onReadAloud, readAloudActive }: Pick<AssistantMessageProps, "onQuote" | "onCopy" | "onUseInEmail" | "onEditAgain" | "onFork" | "onReadAloud"> & {
+function ActionsRow({ rowId, owner, open, close, pick, pressMenu, onQuote, onCopy, onUseInEmail, onEditAgain, onReadAloud, readAloudActive }: Pick<AssistantMessageProps, "onQuote" | "onCopy" | "onUseInEmail" | "onEditAgain" | "onReadAloud"> & {
   rowId: string;
   owner: boolean;
   open: Exclude<Open, false>;
-  setOpen: (open: Open) => void;
   close: () => void;
   pick: (event: MouseEvent<HTMLButtonElement>, act: () => void) => void;
   pressMenu: (pressing: boolean) => void;
   readAloudActive: boolean;
 }) {
-  const held = use(AssistantConversationHeldContext);
-  const forkable = held ? undefined : onFork;
-  const fork = open === "more" ? forkable : undefined;
   const dismissible = useCallback((node: HTMLDivElement | null) => {
     if (node) return watchMessageMenu(node, close);
   }, [close]);
@@ -142,7 +138,7 @@ function ActionsRow({ rowId, owner, open, setOpen, close, pick, pressMenu, onQuo
       ref={dismissible}
       id={rowId}
       role="menu"
-      aria-label={fork ? "More message actions" : "Message actions"}
+      aria-label="Message actions"
       aria-orientation="horizontal"
       className={cn("flex max-w-full flex-wrap items-center gap-0.5 rounded-md bg-secondary p-1", owner ? "self-end justify-end" : "self-start")}
       onPointerDownCapture={holdMenuPress}
@@ -150,43 +146,33 @@ function ActionsRow({ rowId, owner, open, setOpen, close, pick, pressMenu, onQuo
       onTouchStartCapture={holdMenuPress}
       onPointerCancelCapture={releaseMenuPress}
       onClickCapture={releaseMenuPress}
-      onKeyDown={(event) => roam(event, fork ? () => setOpen("back") : close)}
+      onKeyDown={(event) => roam(event, close)}
     >
-      {fork ? (
-        <>
-          <button type="button" role="menuitem" autoFocus className={actionItem} onPointerDown={keepMenuFocus} onMouseDown={keepMenuFocus} onClick={(event) => pick(event, fork)}><GitBranch aria-hidden />New chat from here</button>
-          <button type="button" role="menuitem" aria-label="Back to message actions" className={actionItem} onPointerDown={keepMenuFocus} onMouseDown={keepMenuFocus} onClick={() => setOpen("back")}><ArrowLeft aria-hidden /></button>
-        </>
-      ) : (
-        <>
-          {[
-            onQuote && { key: "reply", act: onQuote, icon: <CornerUpLeft aria-hidden />, text: "Reply" },
-            onCopy && { key: "copy", act: onCopy, icon: <Copy aria-hidden />, text: "Copy" },
-            onUseInEmail && { key: "email", act: onUseInEmail, icon: <Mail aria-hidden />, text: "Email", label: "Use in email" },
-            onReadAloud && { key: "read", act: onReadAloud, icon: readAloudActive ? <Square aria-hidden /> : <AudioLines aria-hidden />, text: "Read aloud", label: readAloudActive ? "Stop reading" : undefined, className: "text-primary" },
-            onEditAgain && { key: "edit", act: onEditAgain, icon: <Pencil aria-hidden />, text: "Edit", label: "Edit and resend" },
-          ].filter((item) => item !== undefined).map((item, index) => {
-            const props = {
-              type: "button",
-              role: "menuitem",
-              autoFocus: open === "keys" && index === 0,
-              "aria-label": item.label,
-              className: cn(actionItem, item.className),
-              onPointerDown: keepMenuFocus,
-              onMouseDown: keepMenuFocus,
-              onClick: item.key === "read" ? (event) => {
-                event.currentTarget.focus({ preventScroll: true });
-                item.act();
-              } : (event) => pick(event, item.act),
-            } satisfies ComponentProps<"button">;
-            if (item.key !== "read") return <button key={item.key} {...props}>{item.icon}{item.text}</button>;
-            return readAloudActive
-              ? <button key={item.key} {...props} data-story='spec/app/voice/output.md, "Story: Listen to a message, a note or a page"' data-quint="stop">{item.icon}{item.text}</button>
-              : <button key={item.key} {...props} data-story='spec/app/voice/output.md, "Story: Listen to a message, a note or a page"' data-quint="read">{item.icon}{item.text}</button>;
-          })}
-          {forkable && <button type="button" role="menuitem" aria-label="More message actions" autoFocus={open === "back"} className={actionItem} onPointerDown={keepMenuFocus} onMouseDown={keepMenuFocus} onClick={() => setOpen("more")}><Ellipsis aria-hidden /></button>}
-        </>
-      )}
+      {[
+        onQuote && { key: "reply", act: onQuote, icon: <CornerUpLeft aria-hidden />, text: "Reply" },
+        onCopy && { key: "copy", act: onCopy, icon: <Copy aria-hidden />, text: "Copy" },
+        onUseInEmail && { key: "email", act: onUseInEmail, icon: <Mail aria-hidden />, text: "Email", label: "Use in email" },
+        onEditAgain && { key: "edit", act: onEditAgain, icon: <Pencil aria-hidden />, text: "Edit", label: "Edit and resend" },
+        onReadAloud && { key: "read", act: onReadAloud, icon: readAloudActive ? <Square aria-hidden /> : <Volume2 aria-hidden />, text: "", label: readAloudActive ? "Stop reading" : "Read aloud", className: "px-2.5 text-primary" },
+      ].filter((item) => item !== undefined).map((item, index) => {
+        const props = {
+          type: "button",
+          role: "menuitem",
+          autoFocus: open === "keys" && index === 0,
+          "aria-label": item.label,
+          className: cn(actionItem, item.className),
+          onPointerDown: keepMenuFocus,
+          onMouseDown: keepMenuFocus,
+          onClick: item.key === "read" ? (event) => {
+            event.currentTarget.focus({ preventScroll: true });
+            item.act();
+          } : (event) => pick(event, item.act),
+        } satisfies ComponentProps<"button">;
+        if (item.key !== "read") return <button key={item.key} {...props}>{item.icon}{item.text}</button>;
+        return readAloudActive
+          ? <button key={item.key} {...props} data-story='spec/app/voice/output.md, "Story: Listen to a message, a note or a page"' data-quint="stop">{item.icon}</button>
+          : <button key={item.key} {...props} data-story='spec/app/voice/output.md, "Story: Listen to a message, a note or a page"' data-quint="read">{item.icon}</button>;
+      })}
     </div>
   );
 }
@@ -198,14 +184,14 @@ function ActionsRow({ rowId, owner, open, setOpen, close, pick, pressMenu, onQuo
  * (spec/app/assistant/reply.md).
  * @model spec/app/assistant/chats.md
  */
-export function AssistantMessage({ author, text, literal, quote, attachments = [], children, onPreview, onQuote, onCopy, onUseInEmail, onEditAgain, onFork, onReadAloud, readAloudActive = false, hold, onOpenLink, streaming = false, className, ...props }: AssistantMessageProps) {
+export function AssistantMessage({ author, text, literal, quote, attachments = [], children, onPreview, onQuote, onCopy, onUseInEmail, onEditAgain, onFork: _onFork, onReadAloud, readAloudActive = false, hold, onOpenLink, streaming = false, className, ...props }: AssistantMessageProps) {
   const owner = author === "owner";
   const shown = useMemo(() => owner || literal
     ? <span className="wrap-anywhere whitespace-pre-line">{text}</span>
     : <span className="flex flex-col gap-3 wrap-anywhere"><ReplyBlocks blocks={replyMarkdown(text, streaming)} onOpenLink={onOpenLink} /></span>,
   [literal, onOpenLink, owner, streaming, text]);
   const bubble = cn("max-w-full text-left text-base", owner ? "rounded-tile rounded-br-box bg-alpha px-4 py-2.75 leading-normal text-alpha-foreground" : "text-body leading-chat");
-  const actions = Boolean(onQuote || onCopy || onUseInEmail || onEditAgain || onFork || onReadAloud);
+  const actions = Boolean(onQuote || onCopy || onUseInEmail || onEditAgain || onReadAloud);
   const [open, setOpen] = useState<Open>(false);
   const rowId = useId();
   const menuPressingRef = useRef(false);
@@ -264,8 +250,8 @@ export function AssistantMessage({ author, text, literal, quote, attachments = [
         </div>
       ) : null}
       {text && actions && open ? (
-        <ActionsRow rowId={rowId} owner={owner} open={open} setOpen={setOpen} close={close} pick={pick} pressMenu={pressMenu} onQuote={onQuote} onCopy={onCopy} onUseInEmail={onUseInEmail}
-          onEditAgain={onEditAgain} onFork={onFork} onReadAloud={onReadAloud} readAloudActive={readAloudActive} />
+        <ActionsRow rowId={rowId} owner={owner} open={open} close={close} pick={pick} pressMenu={pressMenu} onQuote={onQuote} onCopy={onCopy} onUseInEmail={onUseInEmail}
+          onEditAgain={onEditAgain} onReadAloud={onReadAloud} readAloudActive={readAloudActive} />
       ) : null}
       {children ? <div className="flex w-full flex-col gap-3">{children}</div> : null}
     </article>

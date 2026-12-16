@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-// spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"; spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"; spec/app/voice/index.md, "Pressing Send while listening commits what was captured at once without waiting for silence"; spec/app/voice/index.md, "Stop shuts the conversation down, and a stop asked for the keyboard then hands it over"
+// spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"; spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"; spec/app/voice/index.md, "Automatic audio endpointing while listening commits what was captured at once without waiting for silence"; spec/app/voice/index.md, "Stop shuts the conversation down, and a stop asked for the keyboard then hands it over"
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Effect, Fiber, Layer, ManagedRuntime, Stream } from "effect";
 import { closeAll, later, open, press, underAct, until } from "./alpha.tsx";
@@ -183,7 +183,7 @@ describe("Loud-room voice protection, preview safety, and draining over Local Ta
     const stopsBeforeSend = world.voice.stopLiveCaptureCalls;
     const stopGate = Promise.withResolvers<void>();
     world.voice.liveCaptureStopGate = () => stopGate.promise;
-    await press("Send voice message");
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
     await until(alpha, area, Voice.Machine, ({ phase, mic }) => phase === "Transcribing" && mic === "Closing");
     for (let i = 0; i < 40 && world.voice.stopLiveCaptureCalls === stopsBeforeSend; i += 1) await area.runPromise(Effect.yieldNow);
     world.voice.hearFinal?.("Wait what time is it", { turnId: "t4", levelDbfs: -14 });

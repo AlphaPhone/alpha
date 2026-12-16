@@ -6,7 +6,7 @@ import type { Fault } from "../../gen/app__voice__route.effect.vibe"
 import { fresh } from "../runtime/index.vibe"
 import { Agent } from "./agent.vibe"
 import { registered } from "./device.vibe"
-import { pageMicrophone, pageSpeechBase, pageSpeechRelay, prewarmPageUplink, type PageSpeechRelay } from "./pageSpeech.ts"
+import { pageMicrophone, pageSpeechBase, pageSpeechRelay, prewarmPageUplink, speechPhrases, type PageSpeechRelay } from "./pageSpeech.ts"
 import { readInProcessSharedPreference, subscribeSharedPreferences } from "./sharedStore.vibe"
 import { FINAL_LAG_MS, type Sentence, SpokenReference, localSpeechLastsMs, nowMs } from "./spokenReference.ts"
 import { CLOUD_TURN_GAP_MS, TurnGap, UNIFIED_TURN_GAP_MS } from "./turnGap.ts"
@@ -966,8 +966,63 @@ effect function phoneDictation(publish: (event: VoiceEvent) => void): PhoneDicta
   }
 }
 
-function phoneReading(restoreOutput: () => boolean!!): Pick<VoiceBridge.Shape, "readAloud" | "silenceReading"> & { reading(): boolean } {
-  const readings = new Map<number, { readonly id: string; readonly stopped: Deferred.Deferred<boolean> }>()
+function refuseReading(queue: Queue.Enqueue<ReadingEvent, Cause.Done>): void {
+  Queue.offerUnsafe(queue, { kind: "ready", ok: false })
+  Queue.endUnsafe(queue)
+}
+
+function browserReading(getRelay: () => PageSpeechRelay | undefined): Pick<VoiceBridge.Shape, "readAloud" | "silenceReading"> {
+  const readings = new Map<number, { readonly abort: AbortController }>()
+  let stoppedThrough = 0
+
+  effect function silenceReading(ticket: number): boolean!! {
+    stoppedThrough = Math.max(stoppedThrough, ticket)
+    const current = readings.get(ticket)
+    if (current === undefined) return true
+    readings.delete(ticket)
+    current.abort.abort()
+    return true
+  }
+
+  function readAloud(ticket: number, text: string | NativePageSpeech, stillCurrent?: () => boolean!!): Stream.Stream<ReadingEvent> {
+    return Stream.callback<ReadingEvent>((queue) => effect {
+      const relay = getRelay()
+      if (relay === undefined || typeof text !== "string" || text.trim() === "" || ticket <= stoppedThrough ||
+        (stillCurrent !== undefined && !(try stillCurrent()))) {
+        refuseReading(queue)
+        return
+      }
+      const abort = makeAbort()
+      let readySent = false
+      uninterruptible {
+        readings.set(ticket, { abort })
+        try addFinalizer(() => ignore(silenceReading(ticket)))
+      }
+      const completed = tryPromise(() => relay.speakText(text, abort.signal, () => {
+        if (readings.get(ticket)?.abort !== abort || abort.signal.aborted) {
+          abort.abort()
+          return
+        }
+        if (!readySent) {
+          readySent = true
+          Queue.offerUnsafe(queue, { kind: "ready", ok: true })
+        }
+      })) catch () => false
+      if (readings.get(ticket)?.abort === abort) readings.delete(ticket)
+      if (readySent) {
+        Queue.offerUnsafe(queue, { kind: "ended", ok: completed && !abort.signal.aborted })
+      } else {
+        Queue.offerUnsafe(queue, { kind: "ready", ok: false })
+      }
+      Queue.endUnsafe(queue)
+    })
+  }
+
+  return { readAloud, silenceReading }
+}
+
+function phoneReading(restoreOutput: () => boolean!!, cloudCredential: () => (CredentialId | undefined)!!): Pick<VoiceBridge.Shape, "readAloud" | "silenceReading"> & { reading(): boolean } {
+  const readings = new Map<number, { readonly id: string; readonly stop: () => boolean!! }>()
   let stoppedThrough = 0
 
   // spec/app/voice/output.md, "A reading waiting behind earlier audio is prepared once that audio is confirmed stopped; if it cannot be confirmed, reading aloud closes until Alpha restarts"
@@ -975,26 +1030,70 @@ function phoneReading(restoreOutput: () => boolean!!): Pick<VoiceBridge.Shape, "
     stoppedThrough = Math.max(stoppedThrough, ticket)
     const current = readings.get(ticket)
     if (current === undefined) return true
-    const plugin = localPlugin()
-    const confirmed = effect {
-      try tryPromise(() => plugin.cancel({ requestId: current.id }))
-      try tryPromise(() => plugin.stopPlayback({ requestId: current.id }))
-      return true
-    } catch () => false
-    if (confirmed) {
-      readings.delete(ticket)
-      try Deferred.succeed(current.stopped, false)
-    }
+    const confirmed = try current.stop()
+    if (confirmed && readings.get(ticket)?.id === current.id) readings.delete(ticket)
     return confirmed
   }
 
   // spec/app/voice/output.md, "Only the current reading's audio plays, and it ends once, as its own answer says"
   function readAloud(ticket: number, text: string | NativePageSpeech, stillCurrent?: () => boolean!!): Stream.Stream<ReadingEvent> {
     return Stream.callback<ReadingEvent>((queue) => effect {
+      if (ticket <= stoppedThrough || (stillCurrent !== undefined && !(try stillCurrent()))) {
+        refuseReading(queue)
+        return
+      }
+      if (typeof text === "string" && text.trim() !== "") {
+        const credentialId = try cloudCredential()
+        if (credentialId !== undefined && ticket > stoppedThrough && (stillCurrent === undefined || (try stillCurrent()))) {
+          const id = fresh()
+          const abort = makeAbort()
+          let readySent = false
+          const stream = createCloudStreamingSpeech({
+            environment: CLOUD_ENVIRONMENT,
+            credentialId,
+            assertCurrent: makeSessionGuard(() => (readings.get(ticket)?.id === id && !abort.signal.aborted ? 1 : 0), 1),
+          }, relayPlugin())
+          const stopCloud = effect (): boolean!! => {
+            abort.abort()
+            return (effect { try tryPromise(() => stream.stop()); return true }) catch () => false
+          }
+          uninterruptible {
+            readings.set(ticket, { id, stop: stopCloud })
+            try addFinalizer(() => ignore(silenceReading(ticket)))
+          }
+          const completed = effect {
+            const parts = try Effect.try(() => speechPhrases(text))
+            for (const part of parts) {
+              if (abort.signal.aborted || readings.get(ticket)?.id !== id) return false
+              try tryPromise(() => stream.speak(part, abort.signal, () => {
+                if (readings.get(ticket)?.id !== id || abort.signal.aborted) {
+                  abort.abort()
+                  return
+                }
+                if (!readySent) {
+                  readySent = true
+                  Queue.offerUnsafe(queue, { kind: "ready", ok: true })
+                }
+              }))
+            }
+            return readySent && !abort.signal.aborted
+          } catch () => false
+          try ignore(tryPromise(() => stream.stop()))
+          if (readings.get(ticket)?.id === id) readings.delete(ticket)
+          if (readySent) {
+            Queue.offerUnsafe(queue, { kind: "ended", ok: completed && !abort.signal.aborted })
+            Queue.endUnsafe(queue)
+            return
+          }
+          if (abort.signal.aborted || ticket <= stoppedThrough || !registered(LOCAL_PLUGIN)) {
+            refuseReading(queue)
+            return
+          }
+        }
+      }
       if (!registered(LOCAL_PLUGIN) || !(try restoreOutput()) || ticket <= stoppedThrough ||
         (stillCurrent !== undefined && !(try stillCurrent()))) {
-        Queue.offerUnsafe(queue, { kind: "ready", ok: false })
-        Queue.endUnsafe(queue)
+        refuseReading(queue)
         return
       }
       const plugin = localPlugin()
@@ -1003,8 +1102,17 @@ function phoneReading(restoreOutput: () => boolean!!): Pick<VoiceBridge.Shape, "
       let playbackId: string | undefined
       let stoppedInBrowser = false
       let listenersReady = true
+      const stopLocal = effect (): boolean!! => {
+        const confirmed = effect {
+          try tryPromise(() => plugin.cancel({ requestId: id }))
+          try tryPromise(() => plugin.stopPlayback({ requestId: id }))
+          return true
+        } catch () => false
+        if (confirmed) try Deferred.succeed(stopped, false)
+        return confirmed
+      }
       uninterruptible {
-        readings.set(ticket, { id, stopped })
+        readings.set(ticket, { id, stop: stopLocal })
         try addFinalizer(() => ignore(silenceReading(ticket)))
         for (const [event, ok] of [["playbackEnded", true], ["playbackFailed", false], ["playbackStopped", false]] as const) {
           const listener = tryPromise(() => plugin.addListener(event, (data) => {
@@ -1069,7 +1177,7 @@ const phoneVoiceAccess = {
   releaseEngineHold: () => registered(LOCAL_PLUGIN)
     ? ignore(tryPromise(() => localPlugin().releaseSpeechEngineHold({})))
     : Effect.void,
-  canRead: () => sync(nativeReadingAvailable),
+  canRead: () => sync(() => nativeReadingAvailable() || registered(CLOUD_STREAM_PLUGIN)),
 } satisfies Pick<VoiceBridge.Shape, "available" | "checkPermission" | "requestPermission" | "streamTimings" | "holdEngine" | "releaseEngineHold" | "canRead">
 
 interface SpeakerSession {
@@ -2851,7 +2959,12 @@ export const phoneVoiceBridge = Layer.effect(VoiceBridge, effect {
   const { restoreLocalOutput, setLocalSpeakerMuted } = try phoneSpeaker()
   const reference = new SpokenReference()
   const nativeCap = phoneNativeCapture(lifetime, () => activeSession, restoreLocalOutput, reference)
-  const { readAloud, silenceReading, reading } = phoneReading(() => restoreLocalOutput(() => true))
+  const cloudReadCredential = effect (): (CredentialId | undefined)!! => {
+    if (!registered(CLOUD_STREAM_PLUGIN) || (try localVoiceMode.active)) return undefined
+    const account = try signedInAccount(localVoiceMode.active)
+    return account.kind === "signedIn" ? account.credential as CredentialId : undefined
+  }
+  const { readAloud, silenceReading, reading } = phoneReading(() => restoreLocalOutput(() => true), cloudReadCredential)
   const playback = try phonePlayback(() => activeSession, (session) => (cloudSpeech?.session === session && !cloudSpeech.failed ? cloudSpeech.stream : undefined), reading, reference)
   const unconfirmed = try unconfirmedStops()
   const eventSubscribers = new Set<(event: VoiceEvent) => void>()
@@ -3379,6 +3492,7 @@ export const browserVoiceBridge = Layer.effect(VoiceBridge, effect {
     turnGapMs: UNIFIED_TURN_GAP_MS,
   })
   const clearCloudPreview = browserMic.clearPreview
+  const { readAloud, silenceReading } = browserReading(() => relay)
 
   effect function releasePendingSendMute(session: number): void!! {
     sendMute.release(session, true)
@@ -3551,9 +3665,9 @@ export const browserVoiceBridge = Layer.effect(VoiceBridge, effect {
     playCue: (session, turn, text, started) => speech.withCue((stop) => Effect.raceFirst(speak(session, turn, text, started), Deferred.await(stop))),
     setSpeakerMuted,
     hush,
-    canRead: () => succeed(false),
-    readAloud: () => Stream.succeed<ReadingEvent>({ kind: "ready", ok: false }),
-    silenceReading: () => succeed(true),
+    canRead: () => succeed(relay !== undefined),
+    readAloud,
+    silenceReading,
     toPhone: () => Effect.void,
     shut,
     release: unconfirmed.release,

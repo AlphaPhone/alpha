@@ -264,6 +264,8 @@ export interface Board {
   unsyncedUnifiedLinesFor(conversationId: string): ReadonlyArray<Line>
   /** Mark unified-voice lines as synced once the resident agent has accepted a follow-up turn carrying them. */
   markUnifiedSynced(conversationId: string, ids: ReadonlyArray<string>): void
+  /** Persisted unified-voice lines matching `query` across known conversations under the current authority, newest first. */
+  searchUnifiedLines(query: string): ReadonlyArray<{ readonly conversation: number; readonly message: number; readonly id: string; readonly mine: boolean; readonly text: string }>
   append(ticket: number, conversation: number, line: Line): void
   rename(ticket: number, line: Line, id: string): void
   drop(ticket: number, line: Line): void
@@ -502,6 +504,10 @@ function createUnifiedVoiceStore(store: KeyValueStore.KeyValueStore) {
       return entries
         .filter((entry) => entry.conversationId === conversationId)
         .map((entry): Line => ({ id: entry.id, mine: entry.mine, text: entry.text }))
+    },
+    search(query: string): ReadonlyArray<UnifiedStoredLine> {
+      const needle = query.toLowerCase()
+      return entries.filter((entry) => entry.text.toLowerCase().includes(needle)).toReversed()
     },
     unsyncedFor(conversationId: string): ReadonlyArray<Line> {
       const active = entries.filter((entry) => entry.conversationId === conversationId && unifiedSyncCount(entry) < maxCarriedSyncTurns)
@@ -761,6 +767,7 @@ export const talk = Layer.effect(Talk, effect {
     unifiedLinesFor: (conversationId) => unifiedStore.forConversation(conversationId),
     unsyncedUnifiedLinesFor: (conversationId) => unifiedStore.unsyncedFor(conversationId),
     markUnifiedSynced: (conversationId, ids) => unifiedStore.markSynced(conversationId, ids),
+    searchUnifiedLines: (query) => unifiedStore.search(query).flatMap((e) => { const c = board.conversationNamed(e.conversationId); return c > 0 ? [{ conversation: c, message: board.messageNumber(e.id), id: e.id, mine: e.mine, text: e.text }] : [] }),
     append: (ticket, conversation, line) => {
       const current = board.page(ticket)
       if (!current.some((one) => one.id === line.id)) board.putPage(ticket, conversation, [...current, line])

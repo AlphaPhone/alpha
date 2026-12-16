@@ -1,8 +1,8 @@
-// spec/app/voice/index.md, "Story: Hold a spoken conversation"; spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open"; spec/app/voice/index.md, "Story: Pause for a phone call"; spec/app/voice/index.md, "A failed conversation ends quietly: why it failed is kept only until voice returns to idle, and nothing is shown"; spec/app/voice/index.md, "Speaker mute is offered after the current speech bridge confirms gain control"; spec/app/voice/index.md, "Stop shuts the conversation down, and a stop asked for the keyboard then hands it over"; spec/app/voice/index.md, "Pressing Send while listening commits what was captured at once without waiting for silence"
+// spec/app/voice/index.md, "Story: Hold a spoken conversation"; spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open"; spec/app/voice/index.md, "Story: Pause for a phone call"; spec/app/voice/index.md, "A failed conversation ends quietly: why it failed is kept only until voice returns to idle, and nothing is shown"; spec/app/voice/index.md, "Speaker mute is offered after the current speech bridge confirms gain control"; spec/app/voice/index.md, "Stop shuts the conversation down, and a stop asked for the keyboard then hands it over"; spec/app/voice/index.md, "Automatic audio endpointing while listening commits what was captured at once without waiting for silence"
 import { Button, ConfirmDialog, cn } from "@repo/ui";
 import type { ManagedRuntime } from "effect";
 import { type ReactNode, useCallback, useRef } from "react";
-import { ArrowUp, Mic, MicOff, Volume2, VolumeX } from "lucide-react";
+import { Mic, MicOff, Volume2, VolumeX } from "lucide-react";
 import type { Machine as Shell } from "../../gen/app__shell.effect.vibe";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import type { Machine } from "../../gen/app__voice.effect.vibe";
@@ -35,8 +35,8 @@ function isInteractiveTarget(target: EventTarget | null): boolean {
 
 /**
  * The controls the Voice machine offers while Talk owns the composer: phase motion (or connecting ring while starting),
- * speaker mute/interrupt, microphone mute, Stop (which cancels immediately and exits Talk), and Send (shown while
- * starting, listening, or committing so the owner can commit captured speech right away, even in a loud room).
+ * speaker mute/interrupt, microphone mute, and Stop (which cancels immediately and exits Talk; automatic endpointing
+ * or Enter commits captured speech without a separate Send button beside Stop).
  */
 export function TalkControls({ runtime, trailing, compact = false }: TalkControlsProps) {
   const { state, can, send } = useMachine(runtime);
@@ -77,13 +77,14 @@ export function TalkControls({ runtime, trailing, compact = false }: TalkControl
   const connecting = state.phase === "Starting";
   const phase = state.muted ? "Muted" : state.phase;
   const canMute = can(mute);
-  const showSend = connecting || state.phase === "Listening" || state.phase === "Transcribing" || canSend;
   const micUnconfirmed = connecting || state.phase === "Stopping";
   const speakerMuted = state.speaker === "SpeakerOff" || state.speaker === "SpeakerUnmuting";
   const speakerConfirmed = speakerMuted || state.speaker === "SpeakerOn" || state.speaker === "SpeakerMuting";
   const speakerWaits = !speakerConfirmed && (connecting || state.speaker === "SpeakerChecking");
   const off = state.muted;
+  const responding = state.phase === "Transcribing" || state.phase === "Thinking" || state.phase === "Speaking";
   const held = !micUnconfirmed && !off && micHeld(state);
+  const speakingNow = state.phase === "Speaking" && !speakerMuted;
   const micLabel = micUnconfirmed ? "Microphone status unconfirmed"
     : canMute ? (state.muted ? "Unmute microphone" : "Mute microphone")
     : off ? "Microphone off"
@@ -113,23 +114,19 @@ export function TalkControls({ runtime, trailing, compact = false }: TalkControl
           </div>
         )}
         {!speakerConfirmed && !speakerWaits && can({ type: "interrupt" }) && <Button variant="ghost" size="icon" aria-label="Stop speaking" onClick={() => void send({ type: "interrupt" })}><VolumeX /></Button>}
-        {(speakerConfirmed || speakerWaits) && <Button variant="ghost" size="icon" className="disabled:opacity-35" disabled={speakerWaits || !can(setSpeaker)} aria-pressed={speakerMuted}
+        {(speakerConfirmed || speakerWaits) && <Button variant="ghost" size="icon" className={cn("disabled:opacity-35", speakingNow && "text-alpha")} disabled={speakerWaits || !can(setSpeaker)} aria-pressed={speakerMuted}
           data-story='spec/app/voice/index.md, "Story: Mute, interrupt and stop"' data-quint="setSpeakerMuted"
           aria-label={speakerMuted ? "Unmute speaker" : "Mute speaker"} onClick={() => void send(setSpeaker)}>
           {speakerMuted ? <VolumeX /> : <Volume2 />}
         </Button>}
-        <Button variant="ghost" size="icon" className="disabled:opacity-35" disabled={!canMute} aria-pressed={micUnconfirmed ? "mixed" : off || held}
+        <Button variant="ghost" size="icon" className={cn("disabled:opacity-35", !off && (held || responding) && "opacity-45")} disabled={!canMute} aria-pressed={micUnconfirmed ? "mixed" : off || held}
           aria-label={micLabel} onClick={() => void send(mute)}>
-          {off || held ? <MicOff /> : <Mic />}
+          {off || held || responding ? <MicOff /> : <Mic />}
         </Button>
         <Button variant="outline" size="icon" className="disabled:opacity-35" disabled={!canStop} aria-label="Stop voice conversation" onClick={() => void send(STOP_EVENT)}
           data-story='spec/app/voice/index.md, "Story: Mute, interrupt and stop"' data-quint="stop">
           <VoiceStopIcon />
         </Button>
-        {showSend && <Button variant="primary" size="icon" className="disabled:opacity-35" disabled={!canSend} aria-label="Send voice message" onClick={() => void send(SEND_EVENT)}
-          data-story='spec/app/voice/index.md, "Story: Hold a spoken conversation"' data-quint="sendTurn">
-          <ArrowUp aria-hidden />
-        </Button>}
         {trailing}
       </section>
       {state.disclosing && (can(allow)

@@ -1855,7 +1855,6 @@ function ensureSessionStt(session: WsSession): Promise<OutboundSocket | undefine
     model: CARTESIA_VERSIONS.realtimeSttModel,
     encoding: "pcm_s16le",
     sample_rate: String(session.inputSampleRate),
-    language: speech.sttLanguage,
     cartesia_version: CARTESIA_VERSIONS.sttWs,
     turn_start_threshold: "0.5",
     turn_eager_end_threshold: "0.3",

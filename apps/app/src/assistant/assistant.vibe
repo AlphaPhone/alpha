@@ -2122,15 +2122,16 @@ effect function paged(conversation: number, around: number, ticket: number): Cha
     const authority = seat?.authority
     const pivot = around > 0 ? board.messageId(around) : undefined
     if (around > 0 && pivot === undefined) return { type: "paged", ticket, ok: false, messages: 0 }
+    const localPivot = pivot !== undefined && board.unifiedLinesFor(known.record.id).some((one) => one.id === pivot)
     const path = `/api/conversations/${encodeURIComponent(known.record.id)}/messages`
-    const answer = try ask(Agent, HttpClientRequest.get(path, { urlParams: pivot === undefined ? {} : { around: pivot } }), page())
+    const answer = try ask(Agent, HttpClientRequest.get(path, { urlParams: pivot === undefined || localPivot ? {} : { around: pivot } }), page())
     const { messages } = answer
-    if (pivot !== undefined && !messages.some((one) => one.id === pivot)) return { type: "paged", ticket, ok: false, messages: 0 }
+    if (pivot !== undefined && !localPivot && !messages.some((one) => one.id === pivot)) return { type: "paged", ticket, ok: false, messages: 0 }
     const edgeCurrent = effect {
       const live = try (try Chats.Machine).get()
       return live.chosen === conversation && live.page.ticket === ticket && (try ownsSeat(board, seat))
     }
-    const bounds = try historyBounds(path, pivot, answer, edgeCurrent)
+    const bounds = try historyBounds(path, localPivot ? undefined : pivot, answer, edgeCurrent)
     const redacted = new Set(messages.filter((one) => one.text === privateHistoryNotice).map((one) => one.id))
     const keys = messages.flatMap((one) => {
       const key = one.clientMessageId
@@ -2511,15 +2512,31 @@ effect function found(words: string, from: number, ticket: number): Search.Event
     const { board } = try Talk
     const seat = board.draftSeat
     if (!(try ownsSeat(board, seat))) return { type: "found", ticket, ok: false, count: 0, further: false }
-    const { results } = try ask(Agent, HttpClientRequest.get("/api/conversations/messages/search", { urlParams: { q: words, offset: String(from), limit: String(pageSize) } }), hits())
+    const normalized = words.trim().replace(/\s+/gu, " ")
+    if (normalized.length < 2) {
+      const searching = try (try Search.Machine).get()
+      if (!Search.canFound(searching, ticket, 0) || searching.origin.tag === "ContactDock" && !(try contactSearchCurrent(searching.origin))) {
+        return { type: "found", ticket, ok: false, count: 0, further: false }
+      }
+      if (from === 0) board.change({ hits: [] })
+      return { type: "found", ticket, ok: true, count: 0, further: false }
+    }
+    const { results } = try ask(Agent, HttpClientRequest.get("/api/conversations/messages/search", { urlParams: { q: normalized, offset: String(from), limit: String(pageSize) } }), hits())
     if (!(try ownsSeat(board, seat))) return { type: "found", ticket, ok: false, count: 0, further: false }
+    const serverHits = results.map((one) => ({ conversation: board.numberOf({ id: one.conversationId, roomId: one.roomId } as ConversationRecord), message: board.messageNumber(one.messageId), text: one.role === "assistant" ? withoutTurnTags(one.text) : one.text }))
+    const seenIds = new Set(results.map((one) => one.messageId))
+    const unifiedHits = from === 0
+      ? board.searchUnifiedLines(normalized)
+        .filter((one) => !seenIds.has(one.id))
+        .map((one) => ({ conversation: one.conversation, message: one.message, text: one.mine ? one.text : withoutTurnTags(one.text) }))
+      : []
+    const shown = [...serverHits, ...unifiedHits].slice(0, pageSize)
     const searching = try (try Search.Machine).get()
-    if (!Search.canFound(searching, ticket, results.length) || searching.origin.tag === "ContactDock" && !(try contactSearchCurrent(searching.origin))) {
+    if (!Search.canFound(searching, ticket, shown.length) || searching.origin.tag === "ContactDock" && !(try contactSearchCurrent(searching.origin))) {
       return { type: "found", ticket, ok: false, count: 0, further: false }
     }
-    const shown = results.map((one) => ({ conversation: board.numberOf({ id: one.conversationId, roomId: one.roomId } as ConversationRecord), message: board.messageNumber(one.messageId), text: one.role === "assistant" ? withoutTurnTags(one.text) : one.text }))
     board.change({ hits: [...(from === 0 ? [] : board.snapshot().hits.slice(0, from)), ...shown] })
-    return { type: "found", ticket, ok: true, count: results.length, further: results.length === pageSize }
+    return { type: "found", ticket, ok: true, count: shown.length, further: results.length === pageSize }
   } catch () => ({ type: "found", ticket, ok: false, count: 0, further: false })
 }
 

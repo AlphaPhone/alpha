@@ -54,7 +54,6 @@ lemma lawAKeptShareIsBelowTheFullScreen_ensures(start: app__shell_Detent, direct
 }
 
 lemma release_ensures(d: Dock, direction: Direction, flick: bool, height: int, floor: int, full: int, now: int)
-  ensures (inv(d) ==> canRelease(d, direction, flick, height, floor, full, now) ==> alwaysVoiceDragsNothing(release(d, direction, flick, height, floor, full, now).state))
   ensures (inv(d) ==> canRelease(d, direction, flick, height, floor, full, now) ==> alwaysAKeptHeightIsAShare(release(d, direction, flick, height, floor, full, now).state))
   ensures (inv(d) ==> canRelease(d, direction, flick, height, floor, full, now) ==> stepOnlyTheSheetOpeningUndoesThePlace(d, "release", release(d, direction, flick, height, floor, full, now).state))
   ensures (inv(d) ==> canRelease(d, direction, flick, height, floor, full, now) ==> stepAPutAwaySheetForgetsItsHeight(d, "release", release(d, direction, flick, height, floor, full, now).state))
@@ -64,7 +63,7 @@ lemma release_ensures(d: Dock, direction: Direction, flick: bool, height: int, f
 {
   hide *;
   reveal inv, canRelease, release, asked, moves,
-    alwaysVoiceDragsNothing, alwaysAKeptHeightIsAShare,
+    alwaysAKeptHeightIsAShare,
     stepOnlyTheSheetOpeningUndoesThePlace, stepAPutAwaySheetForgetsItsHeight,
     stepOneGestureAsksOnce, stepAPressDoesOneThing, stepTimeNeverGoesBack,
     lawAKeptShareIsBelowTheFullScreen, shareScale;

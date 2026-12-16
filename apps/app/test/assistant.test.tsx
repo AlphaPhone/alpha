@@ -164,6 +164,16 @@ function messageActionLabels(text: string): string[] {
   return labels;
 }
 
+/** Check that owner messages omit the removed overflow menu, fork action, and Read aloud. */
+function expectOwnerActionsWithoutFork(prompts: readonly string[]) {
+  for (const ownerText of prompts) {
+    const actions = messageActionLabels(ownerText);
+    expect(actions).not.toContain("More message actions");
+    expect(actions).not.toContain("New chat from here");
+    expect(actions).not.toContain("Read aloud");
+  }
+}
+
 /** The saved conversations Agent activity lists, by title. */
 const restorable = () => [...document.querySelectorAll("button[aria-label^='Restore conversation: ']")].map((found) => found.getAttribute("aria-label")?.slice("Restore conversation: ".length));
 
@@ -1019,7 +1029,7 @@ it('A delayed screen press cannot run in a reopened Notes menu (spec/app/assista
   expect(menu()).toBeDefined();
 });
 
-it('Read aloud and New chat from here stay on every reply across chats (spec/app/assistant/chats.md, "Read aloud hands a message of Alpha\'s in the conversation showing to the voice area"; spec/app/assistant/chats.md, "A fork is asked for from a message of the conversation showing")', async () => {
+it('Read aloud stays on every reply across chats without New chat from here or overflow menu (spec/app/assistant/chats.md, "Read aloud hands a message of Alpha\'s in the conversation showing to the voice area")', async () => {
   const world = { ...scene(), phone: true };
   const opened = await openAssistant(world);
 
@@ -1028,23 +1038,20 @@ it('Read aloud and New chat from here stay on every reply across chats (spec/app
       await vi.waitFor(() => {
         const actions = messageActionLabels(replyText);
         expect(actions).toContain("Read aloud");
-        expect(actions).toContain("New chat from here");
+        expect(actions).not.toContain("More message actions");
+        expect(actions).not.toContain("New chat from here");
       });
     }
   };
 
   for (const prompt of firstChatPrompts) await sendTurn(opened, prompt);
 
-  for (const ownerText of firstChatPrompts) {
-    const actions = messageActionLabels(ownerText);
-    expect(actions).toContain("New chat from here");
-    expect(actions).not.toContain("Read aloud");
-  }
+  expectOwnerActionsWithoutFork(firstChatPrompts);
   await expectReplyActions(["You said: First prompt", "You said: Second prompt", "You said: Third prompt"]);
 
   await acrossChats(opened, ["Fresh chat first", "Fresh chat second"], async () => {
     await expectReplyActions(["You said: Fresh chat first", "You said: Fresh chat second"]);
-    expect(messageActionLabels("Fresh chat first")).toContain("New chat from here");
+    expect(messageActionLabels("Fresh chat first")).not.toContain("New chat from here");
   }, "Fourth prompt back in chat one");
 
   await expectReplyActions([
@@ -1055,6 +1062,22 @@ it('Read aloud and New chat from here stay on every reply across chats (spec/app
   ]);
 
   expect(await readAloudInTurn(opened, world, readAcrossChats)).toEqual(spokenAcrossChats);
+
+  const playing = Promise.withResolvers<void>();
+  world.voice.playbackHold = () => playing.promise;
+  try {
+    onMessage("You said: First prompt", "Read aloud");
+    await until(opened.alpha, opened.runtime, Speaker, (s) => s.stage === "Playing" && s.text === "Message");
+    expect(button("Talk")).toBeDefined();
+    await press("Talk");
+    await until(opened.alpha, opened.runtime, Speaker, (s) => s.stage === "Silent" && !s.retiring && s.outcome === "Stopped");
+    await until(opened.alpha, opened.runtime, Voice, (s) => s.phase === "Listening" && s.mic === "On");
+    await press("Stop voice conversation");
+    await until(opened.alpha, opened.runtime, Voice, (s) => s.phase === "Idle");
+  } finally {
+    world.voice.playbackHold = undefined;
+    playing.resolve();
+  }
 });
 
 // spec/app/platform/index.md, "Story: Hear what my agent tells me on my phone"
@@ -1172,8 +1195,10 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
 
     // spec/app/assistant/chats.md, "A fork is asked for from a message of the conversation showing"
     // spec/app/assistant/chats.md, "A conversation made new here shows what it holds while its page is read": a fork shows as loading until its page answers.
+    expect(messageActionLabels("Hello")).not.toContain("More message actions");
+    expect(messageActionLabels("Hello")).not.toContain("New chat from here");
     world.ask.holdPages = true;
-    onMessage("Hello", "More message actions", "New chat from here");
+    await runtime.runPromise(Effect.flatMap(Chats, (machine) => machine.send({ type: "fork", message: 1, replying: false, holding: false })));
     await until(alpha, runtime, Chats, (s) => s.origin === 1 && s.page.status === "Loading");
     expect(loadingRows()).not.toBeNull();
     world.ask.holdPages = false;
@@ -2866,19 +2891,15 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
   });
 
   // spec/app/assistant/chats.md, "Read aloud hands a message of Alpha's in the conversation showing to the voice area"
-  it("offers Read aloud consistently on first, middle, and latest assistant messages across chats while keeping fork on non-iOS", async () => {
+  it("offers Read aloud consistently on first, middle, and latest assistant messages across chats without More message actions", async () => {
     const world = { ...scene(), phone: true };
     const opened = await openAssistant(world);
     for (const prompt of firstChatPrompts) await sendTurn(opened, prompt);
 
-    for (const ownerText of firstChatPrompts) {
-      const actions = messageActionLabels(ownerText);
-      expect(actions).toContain("More message actions");
-      expect(actions).not.toContain("Read aloud");
-    }
+    expectOwnerActionsWithoutFork(firstChatPrompts);
     for (const replyText of ["You said: First prompt", "You said: Second prompt", "You said: Third prompt"]) {
       await drawn(() => vi.waitFor(() => expect(messageActionLabels(replyText)).toContain("Read aloud")));
-      expect(messageActionLabels(replyText)).toContain("More message actions");
+      expect(messageActionLabels(replyText)).not.toContain("More message actions");
     }
 
     await acrossChats(opened, ["Fresh chat first", "Fresh chat second"], async () => {

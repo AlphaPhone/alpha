@@ -1845,7 +1845,19 @@ effect function tryUnifiedVoiceTurn(input: {
     },
   )
   if (outcome.kind === "retired" || !Voice.canSentence(try voice.get(), session, turn)) {
-    fork.detached Fiber.interrupt(leaseFiber)
+    const partialTranscript = normalizeSpokenDomains((transcriptText || spoken).trim())
+    const partialReply = accumulated.trim()
+    if (partialTranscript !== "" || partialReply !== "") {
+      fork.detached Effect.ensuring(effect {
+        const settled = try Effect.timeoutOption(Fiber.join(leaseFiber), "2 seconds")
+        if (Option.isSome(settled) && settled.value !== undefined && settled.value !== "TurnRetired") {
+          try settled.value.settleUnified(partialTranscript, partialReply)
+        }
+      }, sync(() => memory.retireSaid(session, turn)))
+    } else {
+      fork.detached Fiber.interrupt(leaseFiber)
+      memory.retireSaid(session, turn)
+    }
     return { kind: "handled", completion: undefined }
   }
   if (outcome.kind === "transcriptFallback") {
