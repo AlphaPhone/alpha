@@ -15,12 +15,13 @@ case "$1" in
     pnpm install --offline --frozen-lockfile --ignore-scripts --store-dir /srv/pnpm-store
     node packages/eliza-harness/src/cli.ts --ready
     pnpm gen
-    pnpm --filter @repo/deployment build
     pnpm --filter @repo/eliza-harness build
-    pnpm --filter @repo/cloud exec vibelang -p tsconfig.build.json
     ;;
   build)
     test "$(git rev-parse HEAD)" = "$2"
+    if [[ -d /opt/alpha-abfs/bin ]]; then
+      export PATH="/opt/alpha-abfs/bin:$PATH"
+    fi
     pnpm cli pixel-release build --delivery /srv/alpha-release/input.json --commit "$2" --run "$3" --attempt "$4" --purpose "${5:-release}" "${@:6}" --json
     ;;
   sign|historical|field)

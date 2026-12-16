@@ -138,7 +138,8 @@ describe('Verify the signed Pixel factory and full OTA (spec/release/os.md, "Sto
       const fake = path.join(tools, "ota_extractor");
       writeFileSync(fake, [
         "#!/bin/sh", "set -eu", 'for arg; do case "$arg" in',
-        '--payload=*) payload="${arg#*=}";;', '--output_dir=*) out="${arg#*=}";;', "esac; done",
+        '--payload=*) payload="${arg#*=}";;', '--output_dir=*) out="${arg#*=}";;',
+        '--single_thread=true) echo "unexpected single_thread flag" >&2; exit 2;;', "esac; done",
         'unzip -oq "$payload" -d "$out"',
         'unzip -Z1 "$payload" | while read -r file; do echo "Extracted partition ${file%.img}" >&2; done',
       ].join("\n"), { mode: 0o700 });

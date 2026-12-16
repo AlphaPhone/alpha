@@ -1,0 +1,89 @@
+{
+  "qualificationBasis": "protected-compiler",
+  "qualified": true,
+  "oldEngine": false,
+  "fingerprint": "Alpha/alpha_stallion_phone/stallion:17/CP2A.260605.016/alpha.qual.49672936838.1:user/release-keys",
+  "run": "49672936838",
+  "signReceiptSha256": "77639e35240f41341e6bb4676203cc092bec4f95a9de3740365df9cb60800259",
+  "buildReceiptSha256": "d9265acc9ce62fa74bf364a450b21a678911c6f6afa97b7df59f32cd2bab8797",
+  "vendorBootSha256": "3a371d14d21ec1b46187181c9ef601993a70b21bd3cf1d0d2216638749788e8c",
+  "otaVendorBootSha256": "3a371d14d21ec1b46187181c9ef601993a70b21bd3cf1d0d2216638749788e8c",
+  "patchManifestSha256": "70e9c48da2223116ea256e5fc5ec5a05e26791c9675317b107aeadf5e8f655a7",
+  "patchSha256": "4d66038bd4ffcbbea2facd7e8db632fc8970cd6582ab62cf4bba42c0f8accc17",
+  "compiledSourceSha256": "4446c2868409fa0f73834a9fe63cfd7d6a3308be61d3271de70fcdd231712625",
+  "sdkCommit": "82dbba513dda9bb16cab56b67f44da9ba0805560",
+  "alphaCommit": "c208a5e6ac98aae58af5b0c2f3a368668eeaaf34",
+  "engine": {
+    "elfSha256": "db5ea5ac7fc9225cf7d36aff95585451615e47d40e4a3487ea055d8e8593936b",
+    "textSha256": "8ca370bf0cb8462e84a21769b7da4aeb5e527b575bf87622b282b71418420ac3",
+    "gnuBuildId": "88b2a822dfccde38d05a9a2eedb9776d",
+    "mappingDiagnostic": true,
+    "sideloadMain": true
+  },
+  "symbolsSha256": "ced16b2df4630109314dc14df256805f22c5ce0c5821ba87427b419fb90a0ff4",
+  "codeReferences": [
+    {
+      "symbol": "chromeos_update_engine::PostinstallRunnerAction::PerformAction()",
+      "pc": "0xe96f0",
+      "instruction": "ADRP+ADD"
+    }
+  ],
+  "compilerObjects": {
+    "symbols": {
+      "bucket": "alpha-aosp-lab-20261024-pixel-qualification",
+      "object": "pixel-qualification/49672936838/1/build/recovery/update_engine_sideload.symbols",
+      "generation": "1797383564789346",
+      "bytes": 14191736,
+      "sha256": "ced16b2df4630109314dc14df256805f22c5ce0c5821ba87427b419fb90a0ff4",
+      "observedBytes": 14191736,
+      "observedSha256": "ced16b2df4630109314dc14df256805f22c5ce0c5821ba87427b419fb90a0ff4"
+    },
+    "postinstallSource": {
+      "bucket": "alpha-aosp-lab-20261024-pixel-qualification",
+      "object": "pixel-qualification/49672936838/1/build/recovery/postinstall_runner_action.cc",
+      "generation": "1797383564929660",
+      "bytes": 18576,
+      "sha256": "4446c2868409fa0f73834a9fe63cfd7d6a3308be61d3271de70fcdd231712625",
+      "observedBytes": 18576,
+      "observedSha256": "4446c2868409fa0f73834a9fe63cfd7d6a3308be61d3271de70fcdd231712625"
+    }
+  },
+  "archives": {
+    "factory": {
+      "bucket": "alpha-aosp-lab-20261024-pixel-qualification",
+      "object": "pixel-qualification/49672936838/1/sign/fastboot-image.zip",
+      "generation": "1797385409427107",
+      "bytes": 1898614983,
+      "sha256": "93e17038875b414589e5219b39d420ba8628ea0160f6d2711c1a2839be923084",
+      "observedBytes": 1898614983,
+      "observedSha256": "93e17038875b414589e5219b39d420ba8628ea0160f6d2711c1a2839be923084"
+    },
+    "signedTargetFiles": {
+      "bucket": "alpha-aosp-lab-20261024-pixel-qualification",
+      "object": "pixel-qualification/49672936838/1/sign/signed-target-files.zip",
+      "generation": "1797385382743618",
+      "bytes": 4415110325,
+      "sha256": "ed1d4e3d3c2194b8db7b6296a35db86e0b5be0933168a9ea4f5c67cf1daf70e6",
+      "observedBytes": 4415110325,
+      "observedSha256": "ed1d4e3d3c2194b8db7b6296a35db86e0b5be0933168a9ea4f5c67cf1daf70e6"
+    },
+    "ota": {
+      "bucket": "alpha-aosp-lab-20261024-pixel-qualification",
+      "object": "pixel-qualification/49672936838/1/sign/ota.zip",
+      "generation": "1797385394495781",
+      "bytes": 1601120032,
+      "sha256": "b2b27509b233320bffab1f84df7bba079705ab96e722b44582230b180f982849",
+      "observedBytes": 1601120032,
+      "observedSha256": "b2b27509b233320bffab1f84df7bba079705ab96e722b44582230b180f982849"
+    },
+    "compilerTargetFiles": {
+      "bucket": "alpha-aosp-lab-20261024-pixel-qualification",
+      "object": "pixel-qualification/49672936838/1/build/target-files.zip",
+      "generation": "1797383564456291",
+      "bytes": 3917220578,
+      "sha256": "9294d971feb979b75666d94dfc940ac126cd60d388216f0fe2d7e226f198811b",
+      "observedBytes": 3917220578,
+      "observedSha256": "9294d971feb979b75666d94dfc940ac126cd60d388216f0fe2d7e226f198811b"
+    }
+  }
+}
