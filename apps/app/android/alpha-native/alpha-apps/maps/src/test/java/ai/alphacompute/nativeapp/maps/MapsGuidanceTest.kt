@@ -94,23 +94,41 @@ class MapsGuidanceTest {
     }
 
     @Test
-    fun backDuringAnAgentLocationWaitRejectsTheDelayedSearchBeforeItCanRun() = runTest {
+    fun anAgentSearchStartsWithoutLocationAndBackRejectsTheLateResult() = runTest {
         store.dropPin(end)
         assertEquals(route, store.requestDirectionsToSelected(explicitOrigin = start))
-        val location = CompletableDeferred<GeoPoint?>()
+        val gate = CompletableDeferred<MapsSearchOutcome>()
+        results = gate
         val ask = VerifiedAgentOpen("alpha://maps/search?q=Monument", null, 0, null, null)
         val pending = async(start = CoroutineStart.UNDISPATCHED) {
-            MapsAgentOpenHandler.apply(store, ask) { location.await() }
+            MapsAgentOpenHandler.apply(store, ask)
         }
+        assertTrue(state.isSearching)
         assertNull(state.activeRoute)
         assertEquals("Monument", state.searchQuery)
         assertTrue(state.canGoBack)
         store.goBack()
-        location.complete(start)
+        store.setLocationPermissionGranted(true)
+        store.onUserLocationUpdated(start, 10f)
+        store.previewWithFix()
+        gate.complete(MapsSearchOutcome(listOf(MapPlace("old", "Monument", point = end)), MapsDataSource.ALPHA_CLOUD, ""))
         assertFalse(pending.await())
         assertFalse(state.canGoBack)
         assertEquals("", state.searchQuery)
         assertNull(state.selectedPlace)
+
+        val completion = CompletableDeferred<MapsSearchOutcome>()
+        results = completion
+        val fresh = async(start = CoroutineStart.UNDISPATCHED) { store.submitSearch("Museum") }
+        assertTrue(state.isSearching)
+        now += 30_001L
+        store.expireFix()
+        assertNull(state.userFix)
+        assertTrue(state.isSearching)
+        val museum = MapPlace("new", "Museum", point = end)
+        completion.complete(MapsSearchOutcome(listOf(museum), MapsDataSource.ALPHA_CLOUD, ""))
+        assertEquals(listOf(museum), fresh.await())
+        assertEquals(listOf(museum), state.searchResults)
     }
 
     // spec/app/maps/index.md, "Back leaves one mode: navigation to its directions, directions to the place, the place to the search, the search to the map"
@@ -230,8 +248,9 @@ class MapsGuidanceTest {
         val gate = CompletableDeferred<Unit>()
         delay = gate
         store.setLocationPermissionGranted(true)
+        store.onUserLocationUpdated(start, 10f)
         val pending = async(start = CoroutineStart.UNDISPATCHED) {
-            store.handleParsedIntent(requireNotNull(MapsIntentParser.parseUri("google.navigation:q=0,0.01"))) { start }
+            store.handleParsedIntent(requireNotNull(MapsIntentParser.parseUri("google.navigation:q=0,0.01")))
         }
         assertTrue(state.isLoadingRoute)
         val pin = requireNotNull(state.selectedPlace)
@@ -257,17 +276,17 @@ class MapsGuidanceTest {
         var session: ResidentSession? = owner('a')
         val visits = MapsVisits({ session }, { null })
         val old = visits.current.value
-        val location = CompletableDeferred<GeoPoint?>()
-        val pending = async(start = CoroutineStart.UNDISPATCHED) {
-            MapsAgentOpenHandler.apply(store, navigate) { location.await() }
-        }
+        assertTrue(MapsAgentOpenHandler.apply(store, navigate))
+        assertEquals(end, state.selectedPlace?.point)
         session = null
         assertTrue(visits.refresh(store) {})
         session = owner('a')
         assertTrue(visits.refresh(store) {})
         assertFalse(visits.accepts(old))
-        location.complete(start)
-        assertFalse(pending.await())
+        store.setLocationPermissionGranted(true)
+        store.onUserLocationUpdated(start, 10f)
+        store.previewWithFix()
+        assertNull(state.selectedPlace)
         assertEquals(0, requests)
         store.dropPin(end)
         val gate = CompletableDeferred<Unit>()
@@ -384,7 +403,7 @@ class MapsGuidanceTest {
             "alpha://maps/directions?lat=0&lng=0.01", "id", 1, "ticket", null,
             AgentOpenReplySink { _, _, body, _ -> result = body },
         )
-        assertTrue(MapsAgentOpenHandler.apply(store, ask) { start })
+        assertTrue(MapsAgentOpenHandler.apply(store, ask))
         assertTrue(result.orEmpty().contains("awaiting-location"))
         assertEquals(0, requests)
         assertEquals(end, state.selectedPlace?.point)

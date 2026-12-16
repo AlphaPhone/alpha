@@ -45,7 +45,7 @@ import { memoryIndexedDB } from "./fakes/indexeddb.ts";
 import { cloudRoute } from "./fakes/maps.ts";
 import { publish } from "./fakes/platform.ts";
 import { listenerCount, rejection } from "./fakes/phone.ts";
-import { scene, type Scene } from "./fakes/scene.ts";
+import { installSmsDefault, scene, type Scene } from "./fakes/scene.ts";
 import { note, prepared } from "./fakes/notes.ts";
 import { alsoPending, askedPage, textReview } from "./fakes/text-review.ts";
 import { agentRequest } from "./fakes/calendar.ts";
@@ -59,6 +59,10 @@ type VoiceRuntime = ManagedRuntime.ManagedRuntime<
 >;
 
 const opened: VoiceRuntime[] = [];
+
+const pressTalkKey = (key: "Enter" | "Escape") => drawn(() => {
+  document.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+});
 
 function bootVoice(world: Scene, saved?: string, version: 2 | 3 = 2): VoiceRuntime {
   localStorage.clear();
@@ -211,6 +215,24 @@ async function startComposerRecording(world: Scene, stage: "Starting" | "Recordi
 
 function speakUtterance(world: Scene, text: string): void {
   world.voice.hearFinal?.(text);
+}
+
+const preparedFor = (view: string) => (metadata: unknown) => [
+  prepared(readTurnContext({ content: { metadata } }).voiceUi?.uiClientId ?? "", view, false),
+];
+
+async function askToOpenMessages(world: Scene, answer = "Opening Messages.") {
+  const runtime = await startListening(world);
+  await until(runtime, Conversation, (s) => s.observing && !s.context.sensitive && s.context.showing.tag === "Home");
+  world.ask.nextActions = preparedFor("messages");
+  world.ask.nextReplyChunks = [answer];
+  world.ask.nextReplyProvisional = true;
+  world.ask.nextReplySettled = true;
+  return {
+    runtime,
+    heard: () => world.voice.played.map(({ text }) => text),
+    route: () => world.notes.views.map(({ path }) => path),
+  };
 }
 
 underAct();
@@ -1400,6 +1422,158 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     expect(document.body.textContent).not.toContain("Review in chat");
   });
 
+  // spec/app/voice/index.md, "Story: Go where the conversation takes me"; spec/app/assistant/reply.md, "Talk gives a short acknowledgment time to play before a phone action"
+  it.each(["finish", "stop", "move", "Android", "changed default", "Phone"] as const)("opens an exact app command after speech only while current across %s", async (event) => {
+    const world = { ...scene(), phone: true, image: event !== "Android" && event !== "changed default", signedIn: false };
+    const holders = installSmsDefault(world);
+    const { runtime, heard, route } = await askToOpenMessages(world);
+    const playback = Promise.withResolvers<void>();
+    world.ask.stalled = true;
+    world.voice.playbackHold = () => playback.promise;
+    try {
+      speakUtterance(world, event === "Phone" ? "Open Phone" : "Open Messages");
+      await untilCondition(runtime, () => heard().length === 1);
+      expect((await getShell(runtime)).trail).toEqual([]);
+      expect(world.launcher.opened).toEqual([]);
+      if (event === "changed default") holders[0] = "org.fixture.lookalike";
+      if (event === "stop") await sendVoice(runtime, { type: "stop", keyboard: false });
+      if (event === "move") await sendShell(runtime, { type: "openView", view: "Notes" });
+    } finally {
+      playback.resolve();
+    }
+    await until(runtime, Voice.Machine, (s) => event === "stop" ? s.phase === "Idle" : listening(s) && s.sent === 1 && s.claim === 0);
+    const target = event === "move" ? "Notes" : event === "Phone" ? "Phone" : "Messages";
+    expect(world.launcher.opened).toEqual([]);
+    expect({ trail: (await getShell(runtime)).trail, heard: heard(), sent: world.ask.said, claims: route() })
+      .toEqual({ trail: event === "stop" ? [] : [target], heard: ["Sure."], sent: [], claims: [] });
+  });
+
+  // spec/app/assistant/reply.md, "Story: Hear a brief acknowledgment and still get the whole answer"; spec/app/voice/index.md, "A stored reply for one app can open it before the stream ends"; spec/app/assistant/context.md, "Opening an app does not wait for a new position or Android status"
+  it.each(["speech", "stream", "location", "location permission", "phone status"] as const)("acknowledges Open Messages before switching once, even with slow %s", async (slow) => {
+    const world = { ...scene(), phone: true, image: true, signedIn: false };
+    const context = Promise.withResolvers<void>();
+    if (slow === "location") {
+      world.maps.here = undefined;
+      world.platform.network.answer = context.promise;
+    }
+    const { runtime, heard, route } = await askToOpenMessages(world);
+    if (slow === "location permission") world.maps.permissionRead = () => context.promise;
+    if (slow === "phone status") world.settings.gate = context.promise;
+    const synthesis = Promise.withResolvers<void>();
+    const playback = Promise.withResolvers<void>();
+    const done = Promise.withResolvers<void>();
+    world.ask.acknowledgeWithReady = "Sure.";
+    world.ask.holdDoneAfterReady = done.promise;
+    if (slow === "speech") {
+      world.voice.synthesisGate = () => synthesis.promise;
+      world.voice.playbackHold = () => playback.promise;
+    }
+    if (slow !== "stream") done.resolve();
+    try {
+      speakUtterance(world, "Could you open Messages?");
+      await untilCondition(runtime, () => world.voice.spoken.length > 0 && world.notes.views.length > 0,
+        () => ({ speech: world.voice.spoken, sent: world.ask.said, navigation: route() }));
+      if (slow === "location") expect(world.platform.network.asked).toEqual([undefined]);
+      if (slow === "speech") {
+        await advance(runtime, 0);
+        expect({ view: (await getShell(runtime)).trail, heard: heard(), navigation: route() }).toEqual({ view: [], heard: [], navigation: ["claim"] });
+        synthesis.resolve();
+        await untilCondition(runtime, () => heard().length > 0);
+        await advance(runtime, 0);
+        expect({ view: (await getShell(runtime)).trail, heard: heard() }).toEqual({ view: [], heard: ["Sure."] });
+        playback.resolve();
+      }
+      await untilCondition(runtime, () => world.notes.views.length === 2, () => ({ heard: heard(), navigation: route() }));
+      expect({ view: (await getShell(runtime)).trail, heard: heard() }).toEqual({ view: ["Messages"], heard: ["Sure."] });
+    } finally {
+      context.resolve();
+      synthesis.resolve();
+      playback.resolve();
+      done.resolve();
+    }
+    await until(runtime, Voice.Machine, (s) => listening(s) && s.sent === 1 && s.claim === 0);
+    expect({ navigation: route(), heard: heard(), chat: world.ask.kept.get("c1")?.messages.map(({ text }) => text) })
+      .toEqual({ navigation: ["claim", "result"], heard: ["Sure."], chat: ["Could you open Messages?", "Opening Messages."] });
+  });
+
+  // spec/app/assistant/reply.md, "Talk gives a short acknowledgment time to play before a phone action"
+  it.each(["synthesis", "playback"] as const)("opens Messages when stalled %s runs out of time and retires the cue", async (stage) => {
+    const world = { ...scene(), phone: true, image: true, signedIn: false };
+    const { runtime, heard, route } = await askToOpenMessages(world);
+    const held = Promise.withResolvers<void>();
+    const claim = Promise.withResolvers<void>();
+    world.notes.viewClaimGate = claim.promise;
+    if (stage === "synthesis") world.voice.synthesisGate = () => held.promise;
+    else world.voice.playbackHold = () => held.promise;
+    try {
+      speakUtterance(world, "Could you open Messages?");
+      await untilCondition(runtime, () => world.notes.views.length === 1 && (stage === "synthesis" ? world.voice.spoken : world.voice.played).length > 0);
+      await advance(runtime, 300);
+      claim.resolve();
+      await advance(runtime, 0);
+      await advance(runtime, (stage === "synthesis" ? 750 : 2500) - 301);
+      expect({ view: (await getShell(runtime)).trail, navigation: route() }).toEqual({ view: [], navigation: ["claim"] });
+      await advance(runtime, 1);
+      await untilCondition(runtime, () => world.notes.views.length === 2);
+      expect((await getShell(runtime)).trail).toEqual(["Messages"]);
+    } finally {
+      claim.resolve();
+      held.resolve();
+    }
+    await until(runtime, Voice.Machine, (s) => listening(s) && s.sent === 1);
+    await advance(runtime, 0);
+    expect({ heard: heard(), playing: world.voice.sounding.size, navigation: route() })
+      .toEqual({ heard: stage === "synthesis" ? [] : ["Sure."], playing: 0, navigation: ["claim", "result"] });
+  });
+
+  // spec/app/assistant/reply.md, "Talk gives a short acknowledgment time to play before a phone action"; spec/app/voice/index.md, "Talk keeps talking wherever the owner or the conversation goes, and follows only the navigation it asked for"
+  it.each(["mute", "stop", "switch apps"] as const)("respects the owner's choice to %s while the opening acknowledgment is pending", async (event) => {
+    const world = { ...scene(), phone: true, image: true, signedIn: false };
+    const { runtime, heard, route } = await askToOpenMessages(world);
+    const held = Promise.withResolvers<void>();
+    world.voice.synthesisGate = () => held.promise;
+    try {
+      speakUtterance(world, "Could you open Messages?");
+      await untilCondition(runtime, () => world.voice.spoken.length > 0 && world.notes.views.length === 1);
+      await advance(runtime, 0);
+      if (event === "mute") await sendVoice(runtime, { type: "setSpeakerMuted", muted: true });
+      if (event === "stop") await sendVoice(runtime, { type: "stop", keyboard: false });
+      if (event === "switch apps") await sendShell(runtime, { type: "openView", view: "Notes" });
+      await untilCondition(runtime, () => world.notes.views.length === 2);
+    } finally {
+      held.resolve();
+    }
+    await until(runtime, Voice.Machine, (s) => event === "stop" ? s.phase === "Idle" : listening(s) && s.sent === 1);
+    const target = event === "mute" ? ["Messages"] : event === "switch apps" ? ["Notes"] : [];
+    expect({ view: (await getShell(runtime)).trail, navigation: route(), opened: world.notes.views.at(-1)?.body.success, heard: heard() })
+      .toEqual({ view: target, navigation: ["claim", "result"], opened: event === "mute", heard: [] });
+  });
+
+  // spec/app/voice/index.md, "A stored reply for one app can open it before the stream ends"
+  it.each(["refused", "more to say", "no action"] as const)("keeps the spoken outcome accurate when opening Messages has %s", async (caseName) => {
+    const world = { ...scene(), phone: true, image: true, signedIn: false };
+    const answer = caseName === "more to say" ? "Opening Messages. Your draft is still there." : "Opening Messages.";
+    const { runtime, heard, route } = await askToOpenMessages(world, answer);
+    world.notes.viewClaimRefused = caseName === "refused";
+    if (caseName === "no action") world.ask.nextActions = () => [];
+    const done = Promise.withResolvers<void>();
+    world.ask.holdDoneAfterReady = done.promise;
+    try {
+      speakUtterance(world, "Could you open Messages?");
+      if (caseName === "refused") await untilCondition(runtime, () => world.notes.views.length > 0);
+      else await untilCondition(runtime, () => heard().length > 1);
+    } finally {
+      done.resolve();
+    }
+    await until(runtime, Voice.Machine, (s) => listening(s) && s.sent === 1);
+    expect({ view: (await getShell(runtime)).trail, heard: heard(), navigation: route() }).toEqual({
+      view: caseName === "more to say" ? ["Messages"] : [],
+      heard: caseName === "refused" ? ["Sure.", "I couldn't open Messages."]
+        : caseName === "more to say" ? ["Sure.", "Opening Messages.", "Your draft is still there."] : ["Sure.", "Opening Messages."],
+      navigation: caseName === "refused" ? ["claim"] : caseName === "more to say" ? ["claim", "result"] : [],
+    });
+  });
+
   // spec/app/voice/index.md, "An active voice conversation may ask the shell to open Home or any admitted screen"; spec/app/voice/index.md, "Talk keeps talking wherever the owner or the conversation goes, and follows only the navigation it asked for"; spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it"
   it("keeps voice and mic open across agent navigation to an app, to Home, and to Home again, keeping a raised Sheet where the view is in sight and lowering it or Full where they would hide it, and across the owner's own switch of apps and Home", async () => {
     const world = { ...scene(), phone: true, signedIn: false };
@@ -1407,16 +1581,15 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     // spec/app/assistant/context.md, "A spoken turn carries what a typed turn sent at that moment would, the view claim included"; spec/app/assistant/index.md, "A screen that changed takes a new revision and stops the turn in flight, unless the turn's own request brought it forward; an unchanged one is ignored": the turn is sent once this screen is told to an agent that takes it; raising the sheet tells nothing new, so its prepared view opens on that same screen.
     await until(runtime, Conversation, (s) => s.observing && !s.context.sensitive && s.context.revision > 0 && s.context.showing.tag === "Home");
     await sendShell(runtime, { type: "raise", detent: "Sheet" });
-    const shows = (viewId: string) => (metadata: unknown) => [prepared(String((metadata as { viewClientId?: unknown }).viewClientId), viewId, false)];
 
     world.ask.nextReplyChunks = ["Opening Calendar."];
-    world.ask.nextActions = shows("calendar");
+    world.ask.nextActions = preparedFor("calendar");
     speakUtterance(world, "Open my calendar");
     await until(runtime, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.followed === placeOf("Calendar") && s.claim === 0);
     expect(await getShell(runtime)).toMatchObject({ trail: ["Calendar"], assistant: "Sheet" });
 
     world.ask.nextReplyChunks = ["Back on Home."];
-    world.ask.nextActions = shows("home");
+    world.ask.nextActions = preparedFor("home");
     speakUtterance(world, "Go home");
     await until(runtime, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.followed === placeOf(undefined) && s.claim === 0);
     expect(await getShell(runtime)).toMatchObject({ trail: [], assistant: "Sheet" });
@@ -1424,7 +1597,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it": asked for Home with the sheet over Home, Talk lowers it and keeps listening.
     const route = (await getShell(runtime)).route;
     world.ask.nextReplyChunks = ["Here is Home."];
-    world.ask.nextActions = shows("home");
+    world.ask.nextActions = preparedFor("home");
     speakUtterance(world, "Go home");
     await until(runtime, Shell.Machine, (s) => s.route === route + 1);
     await until(runtime, Voice.Machine, (s) => s.sent === 3 && s.phase === "Listening" && s.mic === "On" && s.claim === 0);
@@ -1433,7 +1606,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it": Full over Home hides any destination, so opening Calendar lowers it in the same move.
     await sendShell(runtime, { type: "raise", detent: "Full" });
     world.ask.nextReplyChunks = ["Opening Calendar."];
-    world.ask.nextActions = shows("calendar");
+    world.ask.nextActions = preparedFor("calendar");
     speakUtterance(world, "Open my calendar");
     await until(runtime, Voice.Machine, (s) => s.sent === 4 && s.phase === "Listening" && s.mic === "On" && s.followed === placeOf("Calendar") && s.claim === 0);
     expect(await getShell(runtime)).toMatchObject({ trail: ["Calendar"], assistant: "Bar" });
@@ -1542,6 +1715,11 @@ async function onComposer(world: Scene, ...otherMounts: Mount[]) {
 }
 
 const listening = (state: Voice.Voice) => state.phase === "Listening" && state.mic === "On";
+
+async function endVoiceConversation(alpha: Alpha, area: ReturnType<typeof assistant.runtime>) {
+  await press("Stop voice conversation");
+  await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Idle");
+}
 
 /** Ask Alpha alone on `world`, with Talk tapped from its composer and `ready`, listening unless it says otherwise. */
 async function talkingOnComposer(world: Scene, ready: (state: Voice.Voice) => boolean = listening) {
@@ -1858,16 +2036,17 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     expect(world.voice.speakerMutedAtPlayback).toEqual([false]);
   });
 
-  // spec/app/voice/index.md, "Stop shuts the conversation down, and a stop asked for the keyboard then hands it over"; spec/app/voice/index.md, "Pressing Send while listening commits what was captured at once without waiting for silence"
-  it("offers Stop and Send with no keyboard control in Talk: Stop always cancels immediately, while Send commits captured speech or recovers when empty", async () => {
+  // spec/app/voice/index.md, "Stop shuts the conversation down, and a stop asked for the keyboard then hands it over"; spec/app/voice/index.md, "Automatic audio endpointing while listening commits what was captured at once without waiting for silence"
+  it("offers Stop with no separate Send or keyboard control in Talk: Stop always cancels immediately, while sendTurn commits captured speech or recovers when empty", async () => {
     const world = { ...scene(), phone: true, signedIn: false };
     const { alpha, area } = await talkingOnComposer(world, (state) => listening(state) && state.speaker === "SpeakerOn");
     await press("Open conversation");
     const row = document.querySelector<HTMLElement>('section[aria-label="Voice conversation"]');
     expect(row).not.toBeNull();
     expect(button("Switch to keyboard")).toBeUndefined();
+    expect(button("Send voice message")).toBeUndefined();
     expect([...row!.querySelectorAll("button")].map((control) => control.getAttribute("aria-label"))).toEqual([
-      "Mute speaker", "Mute microphone", "Stop voice conversation", "Send voice message",
+      "Mute speaker", "Mute microphone", "Stop voice conversation",
     ]);
     expect(row!.textContent?.trim()).toBe("Listening");
     expect(row!.querySelector('[role="status"]')?.className).toContain("sr-only");
@@ -1893,7 +2072,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
 
     await talksAgain(world, alpha, area);
     const stopsBeforeEmptySend = world.voice.stopLiveCaptureCalls;
-    await press("Send voice message");
+    await pressTalkKey("Enter");
     await drawnUntil(alpha, area, Voice.Machine, (state) => world.voice.stopLiveCaptureCalls > stopsBeforeEmptySend && state.phase === "Listening" && state.mic === "On" && !state.heard);
     expect([(await getVoice(area)).sent, world.ask.said]).toEqual([0, []]);
 
@@ -1909,7 +2088,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     const closing = Promise.withResolvers<void>();
     world.voice.liveCaptureStopGate = () => closing.promise;
     try {
-      await press("Send voice message");
+      await pressTalkKey("Enter");
       await drawnUntil(alpha, area, Voice.Machine, (state) => state.phase === "Transcribing" && state.mic === "Closing");
       await settleComposer(alpha, () => world.voice.stopLiveCaptureCalls > stopsBeforeSend);
       await drawn(() => speakUtterance(world, spoken));
@@ -2054,7 +2233,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     const { alpha, area } = await talkingWithTextComposer(world);
     world.ask.holdCreates = true;
     world.ask.nextReplyChunks = ["Opened Notes."];
-    speakUtterance(world, "Open Notes");
+    speakUtterance(world, "Could you open Notes?");
     try {
       await settleComposer(alpha, () => world.ask.heldCreates.length === 1 && world.voice.played.length === 1);
       const cue = world.voice.played[0]?.text;
@@ -2315,7 +2494,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     return { world, alpha, area };
   }
 
-  // spec/app/voice/index.md, "Starting asks for the microphone the first time, opens it once it is allowed, and holds the speech engine while talking"; spec/app/voice/index.md, "Signing in, out or to another account changes the route, invalidates warmup, and ends a running conversation"; spec/app/voice/index.md, "Stop shuts the conversation down, and a stop asked for the keyboard then hands it over"; spec/app/assistant/dock.md, "While voice owns Ask Alpha nothing drags it, a drag under way is let go, and it is dragged again once voice ends"
+  // spec/app/voice/index.md, "Starting asks for the microphone the first time, opens it once it is allowed, and holds the speech engine while talking"; spec/app/voice/index.md, "Signing in, out or to another account changes the route, invalidates warmup, and ends a running conversation"; spec/app/voice/index.md, "Stop shuts the conversation down, and a stop asked for the keyboard then hands it over"; spec/app/assistant/dock.md, "While voice owns Ask Alpha, the sheet can still be dragged and a stowed pill stays stowed once voice ends"
   it("a signed-in owner taps Talk and talks over the relay under the account's key, Stop ends it, and after signing in to another account the first Talk speaks under the new key", async () => {
     const { world, alpha, area } = await openCloudVoiceSheet(true);
 
@@ -2393,10 +2572,10 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Starting");
     const row = () => [...document.querySelectorAll<HTMLButtonElement>('section[aria-label="Voice conversation"] button')]
       .map((control) => `${control.getAttribute("aria-label")}${control.disabled ? " (dimmed)" : ""}`);
-    expect(row()).toEqual(["Mute speaker (dimmed)", "Microphone status unconfirmed (dimmed)", "Stop voice conversation", "Send voice message (dimmed)"]);
+    expect(row()).toEqual(["Mute speaker (dimmed)", "Microphone status unconfirmed (dimmed)", "Stop voice conversation"]);
     connected.resolve();
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.speaker === "SpeakerOn");
-    expect(row()).toEqual(["Mute speaker", "Mute microphone", "Stop voice conversation", "Send voice message"]);
+    expect(row()).toEqual(["Mute speaker", "Mute microphone", "Stop voice conversation"]);
 
     const said = () => document.querySelector("[data-alpha-voice-said]")?.textContent;
     const dots = () => document.querySelector('[role="status"][aria-label="Sending"]');
@@ -2445,7 +2624,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.turn === 2 && s.mic === "On");
     await settleComposer(alpha, () => recorded() === 1);
     expect([said(), dots(), replying(), world.ask.said]).toEqual([undefined, null, undefined, [asked]]);
-    expect(row()).toEqual(["Mute speaker", "Mute microphone", "Stop voice conversation", "Send voice message"]);
+    expect(row()).toEqual(["Mute speaker", "Mute microphone", "Stop voice conversation"]);
 
     await press("Stop voice conversation");
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Idle");
@@ -2579,11 +2758,6 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Idle");
   }
 
-  async function endVoiceConversation(alpha: Alpha, area: ReturnType<typeof assistant.runtime>) {
-    await press("Stop voice conversation");
-    await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Idle");
-  }
-
   async function withUnifiedPageFetch(
     handler: (url: string, body: Record<string, unknown>) => Response,
     run: () => Promise<void>,
@@ -2609,12 +2783,12 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     }
   }
 
-  // spec/app/voice/index.md, "Pressing Send while listening commits what was captured at once without waiting for silence"; spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"
-  it("over the Cloud relay, Send within the gap commits the finished sentence immediately with zero gap wait, Alpha answers it, and Talk stays listening", async () => {
+  // spec/app/voice/index.md, "Automatic audio endpointing while listening commits what was captured at once without waiting for silence"; spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"
+  it("over the Cloud relay, committing within the gap sends the finished sentence immediately with zero gap wait, Alpha answers it, and Talk stays listening", async () => {
     const { world, alpha, area, state, heard } = await startCloudTalk();
     const asked = "What is on my calendar tomorrow?";
     await heard(asked);
-    await press("Send voice message");
+    await pressTalkKey("Enter");
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.sent === 1 && s.turn === 2 && s.phase === "Listening" && s.mic === "On");
     const after = await state();
     expect([after.sent, after.mic, world.ask.said]).toEqual([1, "On", [asked]]);
@@ -2622,11 +2796,11 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Idle");
   });
 
-  // spec/app/voice/index.md, "Pressing Send while listening commits what was captured at once without waiting for silence"; spec/app/voice/index.md, "What the owner says is shown as it is heard"
-  it("over the Cloud relay, empty Send returns cleanly to Listening, and Send while speaking commits interim words without waiting for silence", async () => {
+  // spec/app/voice/index.md, "Automatic audio endpointing while listening commits what was captured at once without waiting for silence"; spec/app/voice/index.md, "What the owner says is shown as it is heard"
+  it("over the Cloud relay, empty commit returns cleanly to Listening, and committing while speaking flushes interim words without waiting for silence", async () => {
     const { world, alpha, area, sessionId, state } = await startCloudTalk();
     const asked = "What is on my calendar tomorrow?";
-    await press("Send voice message");
+    await pressTalkKey("Enter");
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && !s.heard);
     expect([(await state()).sent, world.ask.said]).toEqual([0, []]);
 
@@ -2635,7 +2809,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
       world.voice.emitCloud?.({ type: "transcript", sessionId, text: asked, final: false });
     });
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.heard);
-    await press("Send voice message");
+    await pressTalkKey("Enter");
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.sent === 1 && s.turn === 2 && s.phase === "Listening" && s.mic === "On");
     expect(world.ask.said).toEqual([asked]);
     await endVoiceConversation(alpha, area);
@@ -2828,14 +3002,15 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     });
   });
 
-  // spec/app/voice/index.md, "Pressing Send while listening commits what was captured at once without waiting for silence"; spec/app/voice/index.md, "Stop shuts the conversation down, and a stop asked for the keyboard then hands it over"
-  it("recovers cleanly on Send in dead silence (utteranceEmpty), keeps Send mounted during Transcribing, and handles Enter/Escape shortcuts", async () => {
+  // spec/app/voice/index.md, "Automatic audio endpointing while listening commits what was captured at once without waiting for silence"; spec/app/voice/index.md, "Stop shuts the conversation down, and a stop asked for the keyboard then hands it over"
+  it("recovers cleanly on sendTurn in dead silence (utteranceEmpty), omits a separate Send button during Transcribing, and handles Enter/Escape shortcuts", async () => {
     const { world, alpha, area } = await openPhoneTalk(false);
     await raiseSheet(alpha);
     await press("Talk");
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On");
 
-    await press("Send voice message");
+    expect(button("Send voice message")).toBeUndefined();
+    await pressTalkKey("Enter");
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && !s.heard && s.sent === 0);
     expect(world.ask.said).toEqual([]);
 
@@ -2851,13 +3026,10 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     });
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.heard);
 
-    await drawn(() => {
-      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-    });
+    await pressTalkKey("Enter");
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Transcribing");
-    const sendControl = button("Send voice message");
-    expect(sendControl).toBeDefined();
-    expect(sendControl?.disabled).toBe(true);
+    expect(button("Send voice message")).toBeUndefined();
+    expect(button("Stop voice conversation")?.disabled).toBe(false);
 
     await drawn(() => world.voice.hearFinal?.("Commit with Enter key"));
     world.voice.liveCaptureStopGate = undefined;
@@ -2865,9 +3037,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.sent === 1);
     expect(world.ask.said).toEqual(["Commit with Enter key"]);
 
-    await drawn(() => {
-      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-    });
+    await pressTalkKey("Escape");
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Idle");
   });
 
@@ -2957,9 +3127,6 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
 
     // spec/app/voice/index.md, "An active voice conversation may ask the shell to open Home or any admitted screen"
     const shellState = () => alpha.runtime.runSync(Shell.Machine.use((machine) => machine.get()));
-    const preparedFor = (view: string) => (metadata: unknown) => [
-      prepared(String((metadata as { viewClientId?: unknown }).viewClientId), view, false),
-    ];
     const client = (typed as { viewClientId: string }).viewClientId;
     const binding = (viewId: string) => ({ requestId: `request-${viewId}`, clientId: client, viewId, viewType: "gui", installationId: "alpha" });
     world.ask.nextReplyChunks = ["Opening Calendar."];
@@ -2979,7 +3146,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
       await drawnUntil(alpha, area, Conversation, (s) => s.observing && s.context.showing.tag === "App" && s.context.showing.view === "Calendar");
       world.ask.nextReplyChunks = ["Opening Notes."];
       world.ask.nextActions = preparedFor("notes");
-      speakUtterance(world, "Open Notes");
+      speakUtterance(world, "Could you open Notes?");
       await drawn(() => vi.waitFor(() => expect(world.notes.views.at(-1)).toEqual({ path: "claim", body: binding("notes") }), { timeout: 10_000 }));
       await drawn(() => alpha.runtime.runPromise(Shell.Machine.use((machine) => machine.send({ type: "openView", view: "Notes" }))));
     } finally {
@@ -3010,6 +3177,11 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
   it('answers typed and spoken screen reads locally when the peer cannot take the current screen (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
     const world = { ...scene(), phone: true, signedIn: false };
     world.ask.noOptionalFields = true;
+    // spec/app/assistant/context.md, "The day and the location go only to a peer that takes them, and a sensitive screen sends no optional field"
+    world.maps.here = undefined;
+    world.platform.network.failing = true;
+    const network = Promise.withResolvers<void>();
+    world.maps.networkAnswer = network.promise;
     const { alpha, area } = await onComposer(world);
     await drawnUntil(alpha, area, Conversation, (state) => state.ready && state.support.status === "Loaded" && !state.observing);
     await drawnUntil(alpha, area, Voice.Machine, (state) => state.warmed);
@@ -3021,6 +3193,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
 
     world.ask.nextReplyChunks = [oldReply];
     await sendScreenTurn(alpha, area, earlier, 1);
+    network.resolve();
     expect(world.ask.kept.get("c1")?.messages.at(-1)?.text).toBe(oldReply);
 
     await sendScreenTurn(alpha, area, "Describe the screen", 2);
@@ -4200,7 +4373,10 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     if (directions) world.maps.routes = [cloudRoute("spoken-starbucks", from, to, 140, 3)];
     const { alpha, area } = await openPhoneTalk(true, world, ...(directions ? only("view:Maps") : []));
 
+    const acknowledged = Promise.withResolvers<void>();
     if (directions) {
+      world.ask.acknowledgment = "One second.";
+      world.voice.cloudAudioHold = () => acknowledged.promise;
       world.ask.nextReplyChunks = ["Here are directions to Starbucks. Press Start in Maps."];
       world.ask.nextActions = () => [{
         action: "MAPS_NAVIGATION_START",
@@ -4214,7 +4390,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
         return [{ action: "VIEWS", data: { values: { navigationBinding: { requestId: "req-cal", clientId, viewId: view, viewType: "gui", installationId: "inst-1" } } } }];
       };
     }
-    const request = directions ? "Give me directions to the nearest starbucks" : "Open Calendar";
+    const request = directions ? "Give me directions to the nearest starbucks" : "Could you open Calendar?";
     if (directions) {
       const sessionId = world.voice.activeMicSession;
       expect([world.voice.startCloudSpeechCalls, sessionId !== undefined]).toEqual([1, true]);
@@ -4223,13 +4399,22 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
         world.voice.emitCloud?.({ type: "speech-end", sessionId, text: request });
       });
       await later(alpha, CLOUD_TURN_GAP_MS);
-      await drawn(() => vi.waitFor(() => expect(world.ask.said).toEqual([request])));
+      try {
+        await drawn(() => vi.waitFor(() => expect(world.ask.said).toEqual([request])));
+        await drawn(() => untilCondition(area, () => world.voice.spoken.length > 0 && world.ask.kept.get("c1")?.messages.length === 2));
+        await later(alpha, 0);
+        expect({ spoken: world.voice.spoken.map(({ text }) => text), trail: (await getShell(area)).trail })
+          .toEqual({ spoken: ["One second."], trail: [] });
+      } finally {
+        acknowledged.resolve();
+      }
     } else {
       speakUtterance(world, request);
     }
     await drawnUntil(alpha, alpha.runtime, Shell.Machine, (s) => s.trail.at(-1) === view);
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.followed === placeOf(view));
     if (directions) {
+      expect(world.voice.spoken.map(({ text }) => text)).toEqual(["One second.", "Here are directions to Starbucks.", "Press Start in Maps."]);
       await drawnUntil(alpha, maps.runtime(alpha), Maps, (s) => s.directions && s.trip.route !== 0);
       expect(world.maps.asked.filter(({ path }) => path === "/api/v1/maps/routes").map(({ body }) => body)).toEqual([{ from, to, mode: "drive" }]);
       await expect.poll(async () => {
@@ -4596,7 +4781,7 @@ describe('Voice follows in-app sign-out immediately (spec/app/voice/index.md, "S
   });
 });
 
-describe('Duplex unified voice transitions and 0-RTT auto-commit (spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"; spec/app/voice/index.md, "Pressing Send while listening commits what was captured at once without waiting for silence")', () => {
+describe('Duplex unified voice transitions and 0-RTT auto-commit (spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"; spec/app/voice/index.md, "Automatic audio endpointing while listening commits what was captured at once without waiting for silence")', () => {
   async function startUnifiedComposer(options: { readonly holdOpen?: Promise<void>; readonly mounts?: Mount[] } = {}) {
     const world = { ...scene(), phone: true, signedIn: true };
     world.voice.unifiedCloud = true;
@@ -4610,12 +4795,58 @@ describe('Duplex unified voice transitions and 0-RTT auto-commit (spec/app/voice
   }
 
   async function waitArmedTurn(world: Scene, area: VoiceRuntime) {
-    const sessionId = world.voice.activeMicSession!;
     await untilCondition(area, () => world.voice.unifiedContexts.length === 1, () => world.voice.unifiedContexts);
-    return { sessionId, armedTurnId: world.voice.unifiedContexts[0].turnId! };
+    return { sessionId: world.voice.activeMicSession!, armedTurnId: world.voice.unifiedContexts[0].turnId! };
   }
 
-  // spec/app/voice/index.md, "Pressing Send while listening commits what was captured at once without waiting for silence"
+  async function startArmedUnifiedComposer(options: { readonly holdOpen?: Promise<void>; readonly mounts?: Mount[] } = {}) {
+    const started = await startUnifiedComposer(options);
+    await drawnUntil(started.alpha, started.area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.network);
+    const armed = await waitArmedTurn(started.world, started.area);
+    return { ...started, ...armed };
+  }
+
+  // spec/app/voice/index.md, "Automatic audio endpointing while listening commits what was captured at once without waiting for silence"; spec/app/voice/index.md, "Talk keeps what it sends in the selected Ask Alpha conversation"
+  it.each([
+    { arrival: "during", level: true },
+    { arrival: "after", level: true },
+    { arrival: "after", level: false },
+  ])("sends waveform-only audio once with level event $level and cloud final $arrival microphone close", async ({ arrival, level }) => {
+    const { world, alpha, area } = await startUnifiedComposer();
+    const { sessionId, armedTurnId: turnId } = await waitArmedTurn(world, area);
+    const mute = Promise.withResolvers<{ hasBufferedAudio?: boolean }>();
+    world.voice.unifiedMuteGate = () => mute.promise;
+    const transcript = "What is two plus two?";
+    const text = "Four.";
+    const final = () => world.voice.emitUnified?.({ sessionId, type: "sttFinal", turnId, text: transcript, endOfTurn: true, autoCommitted: true });
+    if (level) world.voice.emitUnified?.({ sessionId, type: "level", peak: 0.35 });
+    await pressTalkKey("Enter");
+    await untilCondition(area, () => world.voice.unifiedMutes.some((entry) => entry.muted));
+    if (arrival === "during") await drawn(final);
+    mute.resolve(level ? {} : { hasBufferedAudio: true });
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.sent === 1 || s.phase === "Listening");
+    expect((await getVoice(area)).sent).toBe(1);
+    if (arrival === "after") {
+      await untilCondition(area, () => world.voice.unifiedCommits.length > 0);
+      expect(world.voice.unifiedCommits).toEqual([{ sessionId, turnId, text: undefined, tts: true }]);
+      final();
+    } else {
+      expect(world.voice.unifiedCommits).toEqual([]);
+    }
+    world.voice.emitUnified?.({ sessionId, type: "llmDelta", turnId, delta: text });
+    world.voice.emitUnified?.({ sessionId, type: "audioStart", turnId });
+    world.voice.emitUnified?.({ sessionId, type: "audioEnd", turnId });
+    world.voice.emitUnified?.({ sessionId, type: "turnDone", turnId, transcript, text });
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.turn === 2);
+    const { board } = await area.runPromise(Talk);
+    const saved = () => board.unifiedLinesFor(board.known(1)?.record.id ?? "");
+    await untilCondition(area, () => saved().length >= 2);
+    expect(saved().map((line) => line.text)).toEqual([transcript, text]);
+    expect(world.ask.said).toEqual([]);
+    await endVoiceConversation(alpha, area);
+  });
+
+  // spec/app/voice/index.md, "Automatic audio endpointing while listening commits what was captured at once without waiting for silence"
   it("refuses sendTurn while mic is Opening and keeps mic On across direct duplex Cloud turnEnded", async () => {
     const openGate = Promise.withResolvers<void>();
     const { world, alpha, area } = await startUnifiedComposer({ holdOpen: openGate.promise });
@@ -4676,5 +4907,86 @@ describe('Duplex unified voice transitions and 0-RTT auto-commit (spec/app/voice
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Idle" && s.mic === "Off");
     const after = await getVoice(area);
     expect([after.failure, after.retries, fundingRows()]).toEqual(["NoFailure", 0, 1]);
+  });
+
+  // spec/app/voice/index.md, "Automatic audio endpointing while listening commits what was captured at once without waiting for silence"
+  it("keeps Android unified mic muted across duplex reopen until commitUnifiedVoice starts", async () => {
+    const { world, alpha, area, sessionId } = await startArmedUnifiedComposer();
+
+    const mute = Promise.withResolvers<{ hasBufferedAudio?: boolean }>();
+    world.voice.unifiedMuteGate = () => mute.promise;
+    world.voice.emitUnified?.({ sessionId, type: "level", peak: 0.35 });
+    await pressTalkKey("Enter");
+    await untilCondition(area, () => world.voice.unifiedMutes.some((m) => m.muted === true));
+    mute.resolve({ hasBufferedAudio: true });
+    await untilCondition(area, () => world.voice.unifiedCommits.length === 1, () => ({
+      commits: world.voice.unifiedCommits,
+      mutes: world.voice.unifiedMutes,
+    }));
+    const sendTurnId = world.voice.unifiedCommits[0].turnId!;
+    expect(world.voice.unifiedCommits[0].text).toBeUndefined();
+    expect(world.voice.unifiedMutes.map((m) => m.muted)).toEqual([true, false]);
+
+    world.voice.emitUnified?.({ sessionId, type: "sttFinal", turnId: sendTurnId, text: "What is the capital of France?", endOfTurn: true });
+    world.voice.emitUnified?.({ sessionId, type: "llmDelta", turnId: sendTurnId, delta: "Paris." });
+    world.voice.emitUnified?.({ sessionId, type: "audioStart", turnId: sendTurnId });
+    world.voice.emitUnified?.({ sessionId, type: "audioEnd", turnId: sendTurnId });
+    world.voice.emitUnified?.({ sessionId, type: "turnDone", turnId: sendTurnId, transcript: "What is the capital of France?", text: "Paris." });
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.sent === 1 && s.turn === 2);
+  });
+
+  // spec/app/voice/index.md, "An active voice conversation may ask the shell to open Home or any admitted screen"; spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"
+  it("routes view-open, search, and live-info voice utterances to the resident agent, cancels auto-committed view opens, and interrupts raced unified audio on transcript fallback", async () => {
+    for (const phrase of [
+      "show the clock view",
+      "show me the clock",
+      "go to settings",
+      "bring up drive",
+      "switch to home view",
+      "web search weather",
+      "search restaurants",
+      "what time is it in Tokyo",
+    ]) {
+      expect(needsResidentAgent(phrase), phrase).toBe(true);
+    }
+    for (const general of [
+      "What is the capital of France?",
+      "Tell me a quick joke",
+      "What is binary search?",
+      "Why did the clock laugh?",
+    ]) {
+      expect(needsResidentAgent(general), general).toBe(false);
+    }
+
+    const { world, alpha, area, sessionId, armedTurnId } = await startArmedUnifiedComposer();
+
+    world.voice.emitUnified?.({ sessionId, type: "sttFinal", turnId: armedTurnId, text: "show me the clock", endOfTurn: true, autoCommitted: true });
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.sent === 1 && s.turn === 2);
+    expect(world.ask.said).toContain("show me the clock");
+    expect(world.voice.unifiedCancels.some((entry) => entry.turnId === armedTurnId)).toBe(true);
+
+    world.voice.emitUnified?.({ sessionId, type: "level", peak: 0.35 });
+    await pressTalkKey("Enter");
+    await untilCondition(area, () => world.voice.unifiedCommits.length === 1, () => world.voice.unifiedCommits);
+    const racedTurnId = world.voice.unifiedCommits[0].turnId!;
+    world.voice.emitUnified?.({ sessionId, type: "audioStart", turnId: racedTurnId });
+    world.voice.emitUnified?.({ sessionId, type: "sttFinal", turnId: racedTurnId, text: "web search weather", endOfTurn: true });
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.sent === 2 && s.turn === 3);
+    expect(world.ask.said).toContain("web search weather");
+    expect(world.voice.unifiedCancels.some((entry) => entry.turnId === racedTurnId)).toBe(true);
+  });
+
+  // spec/app/voice/index.md, "Automatic audio endpointing while listening commits what was captured at once without waiting for silence"
+  it("preserves interimText as fallback transcript when a buffered-audio unified Send fails before audio starts", async () => {
+    const { world, alpha, area, sessionId } = await startArmedUnifiedComposer();
+
+    world.voice.emitUnified?.({ sessionId, type: "level", peak: 0.35 });
+    world.voice.emitUnified?.({ sessionId, type: "sttInterim", text: "Remind me to buy milk" });
+    await pressTalkKey("Enter");
+    await untilCondition(area, () => world.voice.unifiedCommits.length === 1, () => world.voice.unifiedCommits);
+    const failedTurnId = world.voice.unifiedCommits[0].turnId!;
+    world.voice.emitUnified?.({ sessionId, type: "error", turnId: failedTurnId, code: "upstream_unavailable", message: "Unified stream dropped" });
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.sent === 1 && s.turn === 2);
+    expect(world.ask.said).toContain("Remind me to buy milk");
   });
 });

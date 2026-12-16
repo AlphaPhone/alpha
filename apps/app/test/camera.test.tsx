@@ -117,7 +117,7 @@ describe("Camera on a phone", () => {
     world.ask.nextActions = (metadata) => typeof metadata === "object" && metadata !== null &&
       "viewClientId" in metadata && typeof metadata.viewClientId === "string" ? [prepared(metadata.viewClientId, "camera", false)] : [];
     world.ask.nextReplyChunks = ["Opening Camera."];
-    await send("Open camera");
+    await send("Could you open Camera?");
     await until(alpha, runtime, Machine, (s) => CameraModel.ready(s));
     await until(alpha, asking, Conversation, (s) => s.context.showing.tag === "App" && s.context.showing.view === "Camera");
 

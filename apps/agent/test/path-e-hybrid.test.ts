@@ -98,6 +98,7 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
     expect(character.system).toContain("`new-reminder`");
     expect(character.system).toContain("open `google` with `VIEWS`");
     expect(character.system).toContain("DRIVE_STORAGE_QUOTA");
+    expect(character.system).toContain("WEATHER_LOOKUP");
   });
 
   it("declares the GUI back and Telegram Saved Messages views via withBackNavigationView on a plugin loaded before @elizaos/agent/views", () => {
@@ -125,11 +126,12 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
   });
 
   it("freezes the ASCII-sorted Layer-0 core tool set, 36 direct device ops, and macOS core parity", () => {
-    expect(ALPHA_LAYER0_CORE_TOOLS).toHaveLength(34);
+    expect(ALPHA_LAYER0_CORE_TOOLS).toHaveLength(35);
     const sorted = [...ALPHA_LAYER0_CORE_TOOLS].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
     expect(ALPHA_LAYER0_CORE_TOOLS).toEqual(sorted);
     expect(ALPHA_LAYER0_DOMAIN_TOOLS).toContain("CLOCK_WORLD");
     expect(ALPHA_LAYER0_DOMAIN_TOOLS).toContain("MAPS_PLACE");
+    expect(ALPHA_LAYER0_DOMAIN_TOOLS).toContain("WEATHER_LOOKUP");
     expect(ALPHA_LAYER0_DOMAIN_TOOLS).toContain("NOTES_DELETE");
     expect(ALPHA_LAYER0_DOMAIN_TOOLS).toContain("NOTES_MOVE");
     expect(ALPHA_LAYER0_DOMAIN_TOOLS).toContain("NOTES_RESTORE");
@@ -163,6 +165,7 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("SIGNAL_READ_MESSAGES");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("SIGNAL_STATUS");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("VIEWS");
+    expect(ALPHA_LAYER0_CORE_TOOLS).toContain("WEATHER_LOOKUP");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("WEB_SEARCH");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("WORKFLOW");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("tool_search");
@@ -190,6 +193,7 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
     expect(phoneTools).toEqual([...ALPHA_LAYER0_DOMAIN_TOOLS]);
     expect(phoneTools).toContain("MAPS_PLACE");
     expect(phoneTools).toContain("VIEWS");
+    expect(phoneTools).toContain("WEATHER_LOOKUP");
 
     const macTools = selectAlphaCoreTools({ actions: [{ name: "CLOCK_ALARM" }, { name: "COMPUTER_USE" }, { name: "SHELL" }] } as unknown as AgentRuntimeLike);
     expect(macTools).toHaveLength(ALPHA_LAYER0_DOMAIN_TOOLS.length + ALPHA_MACOS_LAYER0_DOMAIN_TOOLS.length);

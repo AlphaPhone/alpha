@@ -17,6 +17,7 @@ export type FakeGoogleEntry = Pick<GoogleStatus, "connected" | "identity" | "gra
 export interface AccountScene {
   now: number;
   online: boolean;
+  connectivityGate?: Promise<void>;
   signedIn: boolean;
   userId: string;
   organizationId: string;
@@ -814,7 +815,10 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
   });
 
   const elizaWiFiFake: Faked = () => ({
-    getConnectivity: () => Promise.resolve({ online: scene.online, validated: scene.online, captivePortal: false }),
+    getConnectivity: async () => {
+      await scene.connectivityGate;
+      return { online: scene.online, validated: scene.online, captivePortal: false };
+    },
     connectivity: () => Promise.resolve({ online: scene.online, transport: scene.online ? "wifi" : "none" }),
   });
 

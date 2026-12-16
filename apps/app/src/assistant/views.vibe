@@ -24,6 +24,7 @@ import { checkFromAgent, updatesViewId } from "../update/agent.vibe"
 import { agentNewReminder, agentReminderLists } from "../reminders/agent.vibe"
 import { contained, externalStore, started, together } from "../runtime/index.vibe"
 import { currentSurface } from "../surface.ts"
+import { localComms } from "../shell/index.vibe"
 import { MapsContext, openMapsDirections, type MapsShown } from "./maps-context.vibe"
 import { accountLayerId } from "./account-context.ts"
 import { screenAction, screenRunNow, screenShown, screenVisit } from "./screen-control.vibe"
@@ -47,6 +48,7 @@ schema Binding {
 
 /** A view the agent prepared for this screen in a turn's completed action. */
 schema Handoff {
+  readonly navigationPrepared?: boolean
   readonly subview?: string
   readonly navigationBinding: Binding
 }
@@ -85,6 +87,7 @@ type DirectionsHeld = { readonly asked: number; readonly directions: MapsShown }
 type HeldReply = Held | PageHeld | DirectionsHeld
 
 type TypedHeld = HeldReply
+  | { readonly asked: number; readonly root: View }
   | { readonly asked: number; readonly continueFiles: Effect.Effect<void> }
   | { readonly asked: number; readonly openAsked: boolean!!; readonly handoff?: Handoff; readonly handoffAfter?: boolean }
 
@@ -173,9 +176,51 @@ export function screenViewIds(image: boolean, contacts: boolean): readonly strin
   return [homeViewId, ...screenViews(image, contacts).flatMap((view) => view === "Clock" ? ["clock", ...clockTabs.keys()] : view === "Reminders" ? ["reminders", newReminderViewId] : view === "Files" ? ["files", ...filesPlaces.keys()] : view === "Photos" ? ["photos", ...photosTabs.keys()] : view === "Browser" ? ["browser", ...browserLibrary.keys()] : view === "Settings" ? ["settings", ...accountSections.keys(), updatesViewId, ...settingsSections.keys()] : [view.toLowerCase()])]
 }
 
+/** The local launcher can show the Phone and Messages roots without giving the agent telephony access. */
+function localRoots(shown: readonly string[]): readonly string[] {
+  return shown.length > 0 && !shown.includes("messages") && localComms() ? [...shown, "messages", "phone"] : shown
+}
+
+const viewOpenVerb = /^((?:(?:can|could|would|will)\s+you\s+)?(?:please[, ]+)?)(?:show\s+me|take\s+me\s+to|pull\s+up|navigate\s+to|head\s+to|jump\s+to)\s+/iu
+const trailingViewNoun = /\s+(?:view|screen|page|tab)(?=(?:\s+for me)?(?:,?\s+please)?[.?!]*$)/iu
+const viewAliases: ReadonlyArray<readonly [RegExp, string]> = [
+  [/\bworld\s+clock\b/iu, "world"],
+  [/\bgoogle\s+drive\b/iu, "drive"],
+  [/\bnew\s+reminder\b/iu, "new-reminder"],
+  [/\balpha\s+updates\b/iu, "updates"],
+]
+
+/** Normalizes natural view-opening phrasing (navigation verbs, trailing view/screen/page/tab nouns, and multi-word view aliases) into the canonical app-open shape. */
+function normalizeOpeningRequest(text: string): string {
+  let normalized = text.trim()
+  normalized = normalized.replace(viewOpenVerb, "$1show ")
+  normalized = normalized.replace(trailingViewNoun, "")
+  for (const [pattern, target] of viewAliases) {
+    normalized = normalized.replace(pattern, target)
+  }
+  return normalized
+}
+
 /** A local receipt may recognize Home’s cached, unlocked apps in addition to the views offered to the agent. */
 export function openingReceipt(text: string, shown: readonly string[]): string | undefined {
-  return appOpenAcknowledgment(text, shown) ?? appOpenAcknowledgment(text, catalog.snapshot().unlockedLabels)
+  const roots = localRoots(shown)
+  const direct = appOpenAcknowledgment(text, roots) ?? appOpenAcknowledgment(text, catalog.snapshot().unlockedLabels)
+  if (direct !== undefined) return direct
+  const normalized = normalizeOpeningRequest(text)
+  if (normalized === text.trim()) return undefined
+  return appOpenAcknowledgment(normalized, roots) ?? appOpenAcknowledgment(normalized, catalog.snapshot().unlockedLabels)
+}
+
+// spec/app/assistant/index.md, "A turn tells the agent the views this screen can show, so a reply never promises one it cannot open"
+/** An explicit command naming one built-in app offered here, never a tab, installed label or inferred destination. */
+export function appCommand(text: string, shown: readonly string[]) {
+  if (currentSurface().mode === "overlay") return undefined
+  const name = /^(?:please[, ]+)?(?:open(?: up)?|launch|bring up|pull up|switch to|go to|show)\s+(?:the\s+)?([a-z]+)(?:\s+(?:app|view|screen|page|tab))?(?:,?\s+please)?[.!]?$/iu.exec(text.trim())?.[1]?.toLowerCase()
+  const roots = localRoots(shown)
+  if (name === undefined || !roots.includes(name)) return undefined
+  const root = voiceViews.find((view) => view.toLowerCase() === name)
+  const receipt = appOpenAcknowledgment(text, roots) ?? appOpenAcknowledgment(normalizeOpeningRequest(text), roots)
+  return root === undefined || receipt === undefined ? undefined : { kind: "app", root, receipt } as const
 }
 
 export const handoffs = Layer.effect(Views, effect {
@@ -236,6 +281,16 @@ export function delivery(clientId: string, shown: readonly string[], directFiles
 export function preparedIn(results: ReadonlyArray<{ readonly action: string; readonly data: unknown }>, clientId: string): Handoff | undefined {
   const found = results.filter((result) => result.action === "VIEWS").map((result) => Option.getOrUndefined(preparedOf(result.data))?.values).at(-1)
   return found?.navigationBinding.clientId === clientId ? found : undefined
+}
+
+// spec/app/voice/index.md, "A stored reply for one app can open it before the stream ends"
+/** An ordinary app or Home prepared for this renderer, with no subview, other step or special destination. */
+export function soleRootView(results: Parameters<typeof preparedIn>[0], clientId: string): Place | undefined {
+  const held = results.length === 1 ? preparedIn(results, clientId) : undefined
+  if (held?.navigationPrepared !== true || held.subview !== undefined) return undefined
+  const id = held.navigationBinding.viewId
+  const place = viewPlace(id)
+  return place?.toLowerCase() === id ? place : undefined
 }
 
 /** The page this screen was asked to open: eliza's typed open of the reply's last `BROWSER_OPEN` that opened one, and whether it opens at once, if any. */
@@ -382,7 +437,7 @@ effect function carryOverlayHandoff(
   const needsReceipt = photoTab !== undefined || librarySection !== undefined || clockTab !== undefined
     || reminderForm !== undefined || accountView !== undefined || viewId === chatsViewId
     || settingsTarget !== undefined || opensUpdates
-  const targetTimeout = filesPlace !== undefined ? 9_000 : needsReceipt ? 20_000 : undefined
+  const targetTimeout = filesPlace !== undefined ? 5_000 : needsReceipt ? 5_000 : saved ? 4_000 : 2_500
   const receipt = try openAppViaOverlayAndWait(`alpha://${place.toLowerCase()}/`, claimId, payload, targetTimeout)
   const switched = receipt.switched
     && (filesPlace === undefined || Option.getOrUndefined(filesPlaceReceipt(receipt.resultJson))?.filesPlace === filesPlace)
@@ -547,6 +602,10 @@ effect function openPrepared(ticket: number) {
   const views = try Views
   const held = try views.take(ticket)
   if (Option.isNone(held) || held.value.asked !== (try views.current())) return
+  if ("root" in held.value) {
+    try navigated(ticket, held.value.root)
+    return
+  }
   if ("continueFiles" in held.value) return try held.value.continueFiles
   if ("openAsked" in held.value) {
     const ran = try held.value.openAsked
