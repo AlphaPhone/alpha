@@ -1418,6 +1418,27 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     expect(document.body.textContent).not.toContain("Review in chat");
   });
 
+  // spec/app/voice/index.md, "Story: Go where the conversation takes me"; spec/app/assistant/reply.md, "Talk gives a short acknowledgment time to play before a phone action"
+  it.each(["finish", "stop", "move"] as const)("opens an exact app command after speech only while current across %s", async (event) => {
+    const world = { ...scene(), phone: true, image: true, signedIn: false };
+    const { runtime, heard, route } = await askToOpenMessages(world);
+    const playback = Promise.withResolvers<void>();
+    world.ask.stalled = true;
+    world.voice.playbackHold = () => playback.promise;
+    try {
+      speakUtterance(world, "Open Messages");
+      await untilCondition(runtime, () => heard().length === 1);
+      expect((await getShell(runtime)).trail).toEqual([]);
+      if (event === "stop") await sendVoice(runtime, { type: "stop", keyboard: false });
+      if (event === "move") await sendShell(runtime, { type: "openView", view: "Notes" });
+    } finally {
+      playback.resolve();
+    }
+    await until(runtime, Voice.Machine, (s) => event === "stop" ? s.phase === "Idle" : listening(s) && s.sent === 1 && s.claim === 0);
+    expect({ trail: (await getShell(runtime)).trail, heard: heard(), sent: world.ask.said, claims: route() })
+      .toEqual({ trail: event === "finish" ? ["Messages"] : event === "move" ? ["Notes"] : [], heard: ["Sure."], sent: [], claims: [] });
+  });
+
   // spec/app/assistant/reply.md, "Story: Hear a brief acknowledgment and still get the whole answer"; spec/app/voice/index.md, "A stored reply for one app can open it before the stream ends"; spec/app/assistant/context.md, "Opening an app does not wait for a new position or Android status"
   it.each(["speech", "stream", "location", "phone status"] as const)("acknowledges Open Messages before switching once, even with slow %s", async (slow) => {
     const world = { ...scene(), phone: true, image: true, signedIn: false };
@@ -1439,7 +1460,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     }
     if (slow !== "stream") done.resolve();
     try {
-      speakUtterance(world, "Open Messages");
+      speakUtterance(world, "Could you open Messages?");
       await untilCondition(runtime, () => world.voice.spoken.length > 0 && world.notes.views.length > 0,
         () => ({ speech: world.voice.spoken, sent: world.ask.said, navigation: route() }));
       if (slow === "location") expect(world.platform.network.asked).toEqual([undefined]);
@@ -1462,7 +1483,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     }
     await until(runtime, Voice.Machine, (s) => listening(s) && s.sent === 1 && s.claim === 0);
     expect({ navigation: route(), heard: heard(), chat: world.ask.kept.get("c1")?.messages.map(({ text }) => text) })
-      .toEqual({ navigation: ["claim", "result"], heard: ["Sure."], chat: ["Open Messages", "Opening Messages."] });
+      .toEqual({ navigation: ["claim", "result"], heard: ["Sure."], chat: ["Could you open Messages?", "Opening Messages."] });
   });
 
   // spec/app/assistant/reply.md, "Talk gives a short acknowledgment time to play before a phone action"
@@ -1475,7 +1496,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     if (stage === "synthesis") world.voice.synthesisGate = () => held.promise;
     else world.voice.playbackHold = () => held.promise;
     try {
-      speakUtterance(world, "Open Messages");
+      speakUtterance(world, "Could you open Messages?");
       await untilCondition(runtime, () => world.notes.views.length === 1 && (stage === "synthesis" ? world.voice.spoken : world.voice.played).length > 0);
       await advance(runtime, 300);
       claim.resolve();
@@ -1502,7 +1523,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     const held = Promise.withResolvers<void>();
     world.voice.synthesisGate = () => held.promise;
     try {
-      speakUtterance(world, "Open Messages");
+      speakUtterance(world, "Could you open Messages?");
       await untilCondition(runtime, () => world.voice.spoken.length > 0 && world.notes.views.length === 1);
       await advance(runtime, 0);
       if (event === "mute") await sendVoice(runtime, { type: "setSpeakerMuted", muted: true });
@@ -1528,7 +1549,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     const done = Promise.withResolvers<void>();
     world.ask.holdDoneAfterReady = done.promise;
     try {
-      speakUtterance(world, "Open Messages");
+      speakUtterance(world, "Could you open Messages?");
       if (caseName === "refused") await untilCondition(runtime, () => world.notes.views.length > 0);
       else await untilCondition(runtime, () => heard().length > 1);
     } finally {
@@ -2196,7 +2217,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     const { alpha, area } = await talkingWithTextComposer(world);
     world.ask.holdCreates = true;
     world.ask.nextReplyChunks = ["Opened Notes."];
-    speakUtterance(world, "Open Notes");
+    speakUtterance(world, "Could you open Notes?");
     try {
       await settleComposer(alpha, () => world.ask.heldCreates.length === 1 && world.voice.played.length === 1);
       const cue = world.voice.played[0]?.text;
@@ -3118,7 +3139,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
       await drawnUntil(alpha, area, Conversation, (s) => s.observing && s.context.showing.tag === "App" && s.context.showing.view === "Calendar");
       world.ask.nextReplyChunks = ["Opening Notes."];
       world.ask.nextActions = preparedFor("notes");
-      speakUtterance(world, "Open Notes");
+      speakUtterance(world, "Could you open Notes?");
       await drawn(() => vi.waitFor(() => expect(world.notes.views.at(-1)).toEqual({ path: "claim", body: binding("notes") }), { timeout: 10_000 }));
       await drawn(() => alpha.runtime.runPromise(Shell.Machine.use((machine) => machine.send({ type: "openView", view: "Notes" }))));
     } finally {
@@ -4356,7 +4377,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
         return [{ action: "VIEWS", data: { values: { navigationBinding: { requestId: "req-cal", clientId, viewId: view, viewType: "gui", installationId: "inst-1" } } } }];
       };
     }
-    const request = directions ? "Give me directions to the nearest starbucks" : "Open Calendar";
+    const request = directions ? "Give me directions to the nearest starbucks" : "Could you open Calendar?";
     if (directions) {
       const sessionId = world.voice.activeMicSession;
       expect([world.voice.startCloudSpeechCalls, sessionId !== undefined]).toEqual([1, true]);

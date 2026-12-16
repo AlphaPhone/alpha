@@ -1276,7 +1276,7 @@ describe("Notes", () => {
 
     // spec/app/assistant/index.md, "A complete reply may open one view, once, while the screen it was asked from still shows": a reply that prepared another of Alpha's apps opens it in front, and the agent is told it switched.
     const shell = () => alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.get()));
-    await ask("open Calendar", true, "calendar");
+    await ask("Could you open Calendar?", true, "calendar");
     await drawn(() => vi.waitFor(() => expect(results()).toHaveLength(4)));
     expect(world.notes.views.at(-2)).toMatchObject({ path: "claim", body: { viewId: "calendar" } });
     expect(world.notes.views.at(-2)?.body).not.toHaveProperty("targetProtocol");
@@ -1287,8 +1287,8 @@ describe("Notes", () => {
     await drawn(() => vi.waitFor(() => expect(results()).toHaveLength(5)));
     expect(world.notes.views.at(-2)).toMatchObject({ path: "claim", body: { viewId: "home" } });
     expect([results()[4], (await shell()).trail, (await shell()).assistant]).toEqual([{ switched: true }, [], panel]);
-    // spec/app/assistant/index.md, "A complete reply may open one view, once, while the screen it was asked from still shows": "Open the browser." from Home, which VIEWS answers with the browser view, brings Browser forward.
-    await ask("Open the browser.", true, "browser");
+    // spec/app/assistant/index.md, "A complete reply may open one view, once, while the screen it was asked from still shows": "Could you open the browser?" from Home, which VIEWS answers with the browser view, brings Browser forward.
+    await ask("Could you open the browser?", true, "browser");
     await drawn(() => vi.waitFor(() => expect(results()).toHaveLength(6)));
     expect(world.notes.views.at(-2)).toMatchObject({ path: "claim", body: { viewId: "browser" } });
     expect([results()[5], showing(await shell(), "Browser")]).toEqual([{ switched: true }, true]);

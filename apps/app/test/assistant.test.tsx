@@ -236,6 +236,26 @@ async function sendTurn({ alpha, runtime }: Opened, prompt: string) {
   await drawn(() => vi.waitFor(() => expect(lines()).toContain(`You said: ${prompt}`)));
 }
 
+it('switches between Notes and Clock while resident replies are stalled (spec/app/assistant/index.md, "Story: Let Alpha open what it is talking about")', async () => {
+  const world = { ...scene(), phone: true };
+  const { alpha, runtime, close } = await openAssistant(world, true, true, [...mounts, ...only("view:Notes", "view:Clock")]);
+  world.ask.stalled = true;
+  for (const [prompt, view] of [["Open Notes", "Notes"], ["Open Clock", "Clock"], ["Switch to Notes.", "Notes"]] as const) {
+    await until(alpha, runtime, Composer, (s) => s.slot === "Open" && s.away === "Free");
+    write(prompt);
+    await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept" && s.editor.text);
+    await press("Send");
+    await until(alpha, alpha.runtime, Shell, (s) => showing(s, view));
+    await until(alpha, runtime, Conversation, (s) => s.context.showing.tag === "App" && s.context.showing.view === view);
+    await drawn(() => vi.waitFor(() => expect(lines().slice(-2)).toEqual([prompt, "Sure."])));
+  }
+  expect([world.ask.said, world.notes.views]).toEqual([[], []]);
+  world.ask.stalled = false;
+  await sendTurn({ alpha, runtime, close }, "Open Clock and set a timer");
+  await sendTurn({ alpha, runtime, close }, "Open Messages");
+  expect(world.ask.said).toEqual(["Open Clock and set a timer", "Open Messages"]);
+});
+
 it('Keeps the draft and leaves the provider out of chat as the binding changes (spec/app/assistant/context.md, "Story: Know when my words leave the phone")', async () => {
   const world = { ...scene(), phone: true };
   const opened = await openAssistant(world);
@@ -1339,7 +1359,7 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
 
   it('acknowledges an app opening while the first conversation is still being created (spec/app/assistant/reply.md, "Story: Hear a brief acknowledgment and still get the whole answer")', async () => {
     const world = { ...scene(), phone };
-    const prompt = phone ? "Open Spotify" : "Open Notes";
+    const prompt = phone ? "Open Spotify" : "Could you open Notes?";
     if (phone) {
       world.launcher.apps.push(
         { packageName: "org.fixture.music", activityName: "Player", label: "Spotify" },
@@ -1906,14 +1926,14 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     world.ask.stalled = true;
     world.ask.nextReplyChunks = ["I can't open", " the Camera"];
     world.ask.nextReplyProvisional = true;
-    write("Open the camera");
+    write("Could you open the camera?");
     await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept");
     await press("Send");
     await until(alpha, runtime, Reply, (s) => s.provisional && s.shown === 0);
     await press("Stop reply");
     await until(alpha, runtime, Conversation, (s) => s.turn.reply === "Stopped" && s.check !== "Aborting" && s.recheck.status !== "Loading");
     const nothingSettled = await runtime.runPromise(Effect.flatMap(Reply, (machine) => machine.get()));
-    expect([nothingSettled.stopped, nothingSettled.shown, writingReply(), lines()]).toEqual([true, 0, undefined, ["Open the camera"]]);
+    expect([nothingSettled.stopped, nothingSettled.shown, writingReply(), lines()]).toEqual([true, 0, undefined, ["Could you open the camera?"]]);
     expect(document.body.textContent?.includes("I can't open")).toBe(false);
 
     world.ask.stalled = false;
@@ -1931,7 +1951,7 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
       await until(alpha, runtime, Conversation, (s) => s.turn.reply === "Stopped" && s.check !== "Aborting" && s.recheck.status !== "Loading");
       const settled = await runtime.runPromise(Effect.flatMap(Reply, (machine) => machine.get()));
       expect([settled.stopped, settled.shown]).toEqual([true, "I can't open the Camera for you.".length]);
-      await vi.waitFor(() => expect([writingReply(), lines()]).toEqual(["I can't open the Camera for you.", ["Open the camera", "Open the camera now", "I can't open the Camera for you."]]));
+      await vi.waitFor(() => expect([writingReply(), lines()]).toEqual(["I can't open the Camera for you.", ["Could you open the camera?", "Open the camera now", "I can't open the Camera for you."]]));
     } finally {
       done.resolve();
     }
@@ -1946,7 +1966,7 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     world.ask.nextReplyChunks = ["I can't open", " the Camera from here."];
     world.ask.nextReplyProvisional = true;
     world.ask.nextReplySettled = true;
-    write("Open the camera");
+    write("Could you open the camera?");
     await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept");
     await press("Send");
     await until(alpha, runtime, Reply, (s) => s.status === "Working" && s.acks === 1 && !s.provisional && s.shown === "I can't open the Camera from here.".length);
@@ -1956,7 +1976,7 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     await until(alpha, runtime, Conversation, (s) => s.turn.reply === "Stopped" && s.check !== "Aborting" && s.recheck.status !== "Loading");
     const stopped = await runtime.runPromise(Effect.flatMap(Reply, (machine) => machine.get()));
     expect([stopped.stopped, stopped.shown]).toEqual([true, "I can't open the Camera from here.".length]);
-    expect([writingReply(), lines()]).toEqual(["I can't open the Camera from here.", ["Open the camera", "I can't open the Camera from here."]]);
+    expect([writingReply(), lines()]).toEqual(["I can't open the Camera from here.", ["Could you open the camera?", "I can't open the Camera from here."]]);
   });
 
   // spec/app/assistant/index.md, "Story: Stop a reply"
@@ -2988,7 +3008,7 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
 
     world.ask.nextReplyChunks = ["Opening Notes."];
     world.ask.nextActions = (metadata) => [prepared(String((metadata as { viewClientId?: unknown }).viewClientId), "notes", false)];
-    write("Open notes");
+    write("Could you open Notes?");
     await press("Send");
     await until(alpha, alpha.runtime, Shell, (s) => showing(s, "Notes"));
     if (detent(alpha) !== "Sheet") await sheet(alpha);
