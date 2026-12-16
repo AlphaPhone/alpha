@@ -439,6 +439,16 @@ module node {
     const crossChunkVisible = crossChunkThink.push("  Hello world. Next sentence. ") + crossChunkThink.flush()
     assert.strictEqual(crossChunkVisible, "Hello world. Next sentence. ")
 
+    const bareClose = new ThinkStripper()
+    const bareVisible = [
+      bareClose.push("\n"),
+      bareClose.push("</thi"),
+      bareClose.push("nk>\n\nYou're welcome."),
+      bareClose.push(" </THINK>"),
+      bareClose.flush(),
+    ].join("")
+    assert.strictEqual(bareVisible, "You're welcome. ")
+
     const leadingNewlineSplitter = new ClauseSplitter()
     assert.deepStrictEqual(leadingNewlineSplitter.push("\n\nHello world. Next. "), ["Hello world.", "Next."])
 
@@ -1587,12 +1597,173 @@ module node {
       await cartesia.stop()
     }
   }
+
+  /** Verify empty STT transcript returns empty done without calling Cerebras even when system/history messages are present. */
+  export async function testEmptyAudioTranscriptSkipsLlmWithSystemMessages(): Promise<void> {
+    const emptyStt = http.createServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ text: "" }))
+    })
+    await new Promise<void>((resolve) => emptyStt.listen(0, "127.0.0.1", () => resolve()))
+    const sttPort = (emptyStt.address() as AddressInfo).port
+    const cartesia = await startCartesiaVoiceProvider()
+    const cerebras = await startCerebrasFixture(["Should never be spoken."])
+    try {
+      const { profileText, env, allowedOrigin, transport } = buildProfileAndEnv(cerebras.baseUrl, {
+        ...cartesia,
+        origin: `http://127.0.0.1:${sttPort}`,
+      })
+      const pendingTasks: Promise<unknown>[] = []
+      const worker = alphaCloudWorker(profileText, {
+        ...transport,
+        verifyToken: async () => ({ userId: "usr-empty", organizationId: "org-empty", funded: true, remainingMicros: 50_000 }),
+      })
+      const postTurn = (payload: Record<string, unknown>) => worker.fetch(
+        new Request(`https://api.alphaphone.dev${ALPHA_VOICE_TURN_PATH}`, {
+          method: "POST",
+          headers: { Authorization: "Bearer empty-token", Origin: allowedOrigin, "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        }),
+        env,
+        { waitUntil: (p) => { pendingTasks.push(p) } },
+      )
+      const pcm = makePcm16(1600)
+      const response = await postTurn({
+        turnId: "empty-http-1",
+        audio: { pcm16Base64: Buffer.from(pcm).toString("base64"), sampleRate: 16000 },
+        messages: [
+          { role: "system", content: "You are Alpha." },
+          { role: "user", content: "Earlier question" },
+          { role: "assistant", content: "Earlier answer" },
+        ],
+        tts: true,
+      })
+      assert.strictEqual(response.status, 200)
+      const events = await readNdjson(response)
+      await Promise.all(pendingTasks)
+      const done = events[events.length - 1]
+      assert.strictEqual(done.t, "done")
+      assert.strictEqual(done.transcript, "")
+      assert.strictEqual(done.text, "")
+      assert.strictEqual(done.audioChunks, 0)
+      assert.strictEqual(cerebras.requests.length, 0)
+
+      const rejected = await postTurn({
+        turnId: "system-only-1",
+        messages: [{ role: "system", content: "You are Alpha." }],
+        tts: false,
+      })
+      assert.strictEqual(rejected.status, 400)
+      assert.strictEqual(cerebras.requests.length, 0)
+    } finally {
+      await cerebras.close()
+      await cartesia.stop()
+      await new Promise<void>((resolve) => {
+        emptyStt.close(() => resolve())
+        emptyStt.closeAllConnections()
+      })
+    }
+  }
+
+  /** Verify bare `</think>` stripping, direct `{ t: "speak" }` cue audio, and no duplicate synthesis on fast auto-commit + commit/context races. */
+  export async function testBareThinkDedupAndDirectSpeak(): Promise<void> {
+    const cartesia = await startCartesiaVoiceProvider()
+    const cerebras = await startCerebrasFixture(["\n</thi", "nk>\n\nYou're welcome."])
+    let sttServer: VoiceSocket | undefined
+    let sttReadyResolve: (() => void) | undefined
+    const sttReady = new Promise<void>((resolve) => { sttReadyResolve = resolve })
+    try {
+      const { profileText, env, allowedOrigin, transport } = buildProfileAndEnv(cerebras.baseUrl, cartesia)
+      const { pairs, createSocketPair } = makePairCollector()
+      const usageRecords: Array<{ readonly turnId: string; readonly sttBytes: number; readonly ttsChars: number; readonly llmChars: number; readonly costMicros: number }> = []
+      let depleteSpeak = false
+      let verifyFunded = true
+      const worker = alphaCloudWorker(profileText, {
+        ...transport,
+        connectWebSocket: async (url, headers, signal) => {
+          if (url.includes("/stt/turns/websocket")) {
+            const pair = createMemorySocketPair()
+            sttServer = pair.server
+            sttReadyResolve?.()
+            return pair.client
+          }
+          return transport.connectWebSocket(url, headers, signal)
+        },
+        verifyToken: async () => ({ userId: "usr-cue", organizationId: "org-1", funded: verifyFunded, remainingMicros: verifyFunded ? 50_000 : 0 }),
+        reportUsage: async (record) => {
+          usageRecords.push({
+            turnId: record.turnId,
+            sttBytes: record.sttBytes,
+            ttsChars: record.ttsChars,
+            llmChars: record.llmChars,
+            costMicros: record.costMicros,
+          })
+          if (depleteSpeak && record.turnId === "cue-deplete") {
+            depleteSpeak = false
+            verifyFunded = false
+            return { depleted: true }
+          }
+          return { depleted: false }
+        },
+        createSocketPair,
+      })
+
+      const { client, collected } = await openWsTestClient(worker, env, allowedOrigin, pairs, "cue-token")
+      assert.strictEqual(collected.jsonFrames.find((f) => f.t === "ready")?.speak, true)
+
+      client.send(JSON.stringify({ t: "speak", turnId: "cue-home-1", text: "Opening Home." }))
+      await collected.waitFor(() => collected.jsonFrames.some((f) => f.t === "turn_done" && f.turnId === "cue-home-1"))
+      const cueDone = collected.jsonFrames.find((f) => f.t === "turn_done" && f.turnId === "cue-home-1")
+      assert.strictEqual(cueDone?.text, "Opening Home.")
+      assert.isTrue(Number(cueDone?.audioChunks ?? 0) >= 1)
+      assert.isTrue(collected.binaryFrames.some((f) => f.turnId === "cue-home-1"))
+      assert.strictEqual(cerebras.requests.length, 0)
+      await collected.waitFor(() => usageRecords.some((r) => r.turnId === "cue-home-1"))
+      const cueUsage = usageRecords.find((r) => r.turnId === "cue-home-1")
+      assert.strictEqual(cueUsage?.ttsChars, "Opening Home.".length)
+      assert.strictEqual(cueUsage?.sttBytes, 0)
+      assert.strictEqual(cueUsage?.llmChars, 0)
+      assert.isTrue(Number(cueUsage?.costMicros ?? 0) > 0)
+
+      client.send(JSON.stringify({ t: "context", turnId: "short-auto-1", messages: [{ role: "system", content: "Brief." }] }))
+      await sttReady
+      sttServer?.send(JSON.stringify({ type: "turn.end", transcript: "Thank you." }))
+      await collected.waitFor(() => collected.jsonFrames.some((f) => f.t === "turn_done" && f.turnId === "short-auto-1"))
+      const shortDone = collected.jsonFrames.find((f) => f.t === "turn_done" && f.turnId === "short-auto-1")
+      assert.strictEqual(shortDone?.text, "You're welcome.")
+      assert.strictEqual(cerebras.requests.length, 1)
+
+      client.send(JSON.stringify({ t: "commit" }))
+      await Effect.runPromise(Effect.sleep("40 millis"))
+      assert.strictEqual(cerebras.requests.length, 1)
+
+      sttServer?.send(JSON.stringify({ type: "turn.end", transcript: "One more thing." }))
+      await collected.waitFor(() => collected.jsonFrames.some((f) => f.t === "stt_final" && f.text === "One more thing."))
+      client.send(JSON.stringify({ t: "context", turnId: "next-turn-2", messages: [{ role: "system", content: "Brief." }] }))
+      await Effect.runPromise(Effect.sleep("40 millis"))
+      assert.strictEqual(collected.jsonFrames.filter((f) => f.t === "stt_final" && f.text === "One more thing.").length, 1)
+      assert.strictEqual(cerebras.requests.length, 1)
+
+      depleteSpeak = true
+      client.send(JSON.stringify({ t: "speak", turnId: "cue-deplete", text: "Opening Notes." }))
+      await collected.waitFor(() => collected.jsonFrames.some((f) => f.t === "turn_done" && f.turnId === "cue-deplete"))
+      await collected.waitFor(() => usageRecords.some((r) => r.turnId === "cue-deplete"))
+      await Effect.runPromise(Effect.sleep("20 millis"))
+      client.send(JSON.stringify({ t: "speak", turnId: "cue-blocked", text: "Should block." }))
+      await collected.waitFor(() => collected.jsonFrames.some((f) => f.t === "error" && f.turnId === "cue-blocked" && f.code === "insufficient_credits"))
+      client.close(1000, "done")
+    } finally {
+      await cerebras.close()
+      await cartesia.stop()
+    }
+  }
 }
 
 import {
   testAuthCacheAndSecurityBounds,
+  testBareThinkDedupAndDirectSpeak,
   testCartesiaProtocolThinkStripAndWsFunding,
   testCloudVoiceAndLlmTurn,
+  testEmptyAudioTranscriptSkipsLlmWithSystemMessages,
   testFullDuplexWsAndBargeIn,
   testLocalVoiceAndTtsFallback,
   testMultipartBinaryTurnUpload,
@@ -1618,5 +1789,7 @@ describe("Alpha Cloud unified streaming voice pipeline", () => {
   it.live("detaches closing STT sockets for Turn 2 audio, recycles idle TTS >25s, and falls back to HTTP on zero-audio WS drop", () => Effect.tryPromise(() => testSttSocketDetachAndIdleTtsRecycleFallback()))
   it.live("uses SWR limits-only refresh and recovers mid-WS 402 depletion after top-up without reconnecting", () => Effect.tryPromise(() => testSwrLimitsOnlyAndWsDepletionRecovery()))
   it.live("accepts multipart/form-data binary PCM16 uploads on HTTP /turn without base64 bloat", () => Effect.tryPromise(() => testMultipartBinaryTurnUpload()))
+  it.live("short-circuits empty STT transcripts and system-only payloads without calling the LLM", () => Effect.tryPromise(() => testEmptyAudioTranscriptSkipsLlmWithSystemMessages()))
   it.live("handles Cartesia STT WS error frames without reconnect storm and falls back to batch HTTP STT on commit", () => Effect.tryPromise(() => testSttWsErrorBackoffAndBatchFallback()))
+  it.live("strips bare </think> tags, speaks direct cues over warm TTS, and deduplicates fast auto-commit races", () => Effect.tryPromise(() => testBareThinkDedupAndDirectSpeak()))
 })

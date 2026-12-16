@@ -212,6 +212,12 @@ module voiceWire {
       maxTokens: Schema.optional(Schema.Number),
     }),
     Schema.Struct({
+      t: Schema.Literal("speak"),
+      turnId: Schema.optional(turnIdField),
+      text: Schema.String,
+      voiceId: Schema.optional(voiceIdField),
+    }),
+    Schema.Struct({
       t: Schema.Literal("cancel"),
       turnId: Schema.optional(turnIdField),
     }),
@@ -273,6 +279,19 @@ module voiceWire {
     private emittedAny = false
     private trimLeadingWhitespace = false
 
+    private emitBeforeTag(endIndex: number): string {
+      const before = this.pending.slice(0, endIndex)
+      if (this.emittedAny || before.trim().length > 0) {
+        if (before.length > 0) {
+          this.emittedAny = true
+          this.trimLeadingWhitespace = false
+        }
+        return before
+      }
+      this.trimLeadingWhitespace = true
+      return ""
+    }
+
     /** Consume an LLM delta and return only visible spoken/displayable text outside `<think>` tags. @throws {never} */
     push(delta: string): string {
       if (delta.length === 0) return ""
@@ -300,21 +319,30 @@ module voiceWire {
           break
         }
         const openAt = lower.indexOf("<think>")
-        if (openAt >= 0) {
-          const before = this.pending.slice(0, openAt)
-          if (before.length > 0) {
-            out += before
-            this.emittedAny = true
-            this.trimLeadingWhitespace = false
+        const bareCloseAt = lower.indexOf("</think>")
+        if (bareCloseAt >= 0 && (openAt < 0 || bareCloseAt < openAt)) {
+          out += this.emitBeforeTag(bareCloseAt)
+          this.pending = this.pending.slice(bareCloseAt + 8)
+          if (!this.emittedAny && this.trimLeadingWhitespace) {
+            this.pending = this.pending.trimStart()
           }
+          continue
+        }
+        if (openAt >= 0) {
+          out += this.emitBeforeTag(openAt)
           this.pending = this.pending.slice(openAt + 7)
           this.inThink = true
           continue
         }
-        const keep = partialTagSuffixLength(lower, "<think>")
+        const keep = Math.max(
+          partialTagSuffixLength(lower, "<think>"),
+          partialTagSuffixLength(lower, "</think>"),
+        )
         const safeLen = this.pending.length - keep
         if (safeLen > 0) {
-          out += this.pending.slice(0, safeLen)
+          const ready = this.pending.slice(0, safeLen)
+          if (!this.emittedAny && ready.trim().length === 0) break
+          out += ready
           this.emittedAny = true
           this.trimLeadingWhitespace = false
           this.pending = this.pending.slice(safeLen)
@@ -1375,6 +1403,7 @@ module voiceWire {
         settleDone()
         return
       }
+      detachListeners()
       if (ws && !ownedSocket) sharedSocket?.onBroken?.(ws)
       if (!receivedAnyAudio && sentClauses.length > 0 && !fallbackMode) {
         enqueueFallbackText(sentClauses.join(" "))
@@ -1386,7 +1415,7 @@ module voiceWire {
     const onSocketClosedOrErrored = () => handleSocketFailure(socket)
 
     const onMessage = (event: VoiceSocketMessageEvent) => {
-      if (typeof event.data !== "string" || signal.aborted || sessionClosed) return
+      if (typeof event.data !== "string" || fallbackMode || signal.aborted || sessionClosed) return
       try {
         const msg = JSON.parse(event.data) as { type?: unknown; context_id?: unknown; data?: unknown }
         if (msg.context_id !== undefined && msg.context_id !== contextId) return
@@ -1547,6 +1576,10 @@ module voiceWire {
     const last = messages[messages.length - 1]
     if (last?.role === "user" && last.content.trim() === cleanTranscript) return messages
     return [...messages, { role: "user", content: cleanTranscript }]
+  }
+
+  function hasNonSystemUserMessage(messages: ReadonlyArray<ChatMessage>): boolean {
+    return messages.some((msg) => msg.role === "user" && msg.content.trim().length > 0)
   }
 
   interface SharedTtsSocketBinding {
@@ -1818,7 +1851,7 @@ module voiceWire {
     const maxTokens = clampMaxTokens(body.maxTokens)
     const ttsEnabled = body.tts !== false
     const textInput = body.text?.trim() ?? ""
-    if (!audioPcm && textInput.length === 0 && messages.length === 0) throw new VoiceRefusal(400, "empty_turn")
+    if (!audioPcm && textInput.length === 0 && !hasNonSystemUserMessage(messages)) throw new VoiceRefusal(400, "empty_turn")
     assertPrincipalFunded(auth.principal, Boolean(audioPcm) || ttsEnabled, (runtime.deps.now ?? Date.now)())
 
     const turnId = body.turnId ?? generateTurnId()
@@ -1854,7 +1887,7 @@ module voiceWire {
           if (abortController.signal.aborted) return
           emit({ t: "transcript", turnId, text: transcript, ms: sttMs })
         }
-        if (audioPcm && transcript.length === 0) {
+        if (transcript.trim().length === 0 && (audioPcm !== undefined || !hasNonSystemUserMessage(messages))) {
           emit({
             t: "done",
             turnId,
@@ -1863,7 +1896,7 @@ module voiceWire {
             audioChunks: 0,
             timing: { sttMs, llmFirstTokenMs: 0, ttsFirstAudioMs: 0, totalMs: Math.max(0, now() - startedAt) },
           })
-          const sttBytes = audioPcm.byteLength
+          const sttBytes = audioPcm?.byteLength ?? 0
           if (sttBytes > 0) {
             scheduleUsage(runtime, auth.keyHash, bound, execution, {
               principal: auth.principal,
@@ -2401,6 +2434,48 @@ module voiceWire {
     }
   }
 
+  async function authorizeWsTurn(
+    ctx: WsSessionContext,
+    turnId: string,
+    needsSpeech: boolean,
+  ): Promise<VoicePrincipal | undefined> {
+    let principal: VoicePrincipal | undefined
+    try {
+      principal = await resolveWsTurnPrincipal(ctx)
+    } catch (error) {
+      const code = error instanceof VoiceRefusal ? error.code : "invalid_credentials"
+      sendWsJson(ctx.server, { t: "error", turnId, code })
+      if (error instanceof VoiceRefusal && (error.status === 401 || error.status === 403)) {
+        closeSocketQuietly(ctx.server, 4401, code)
+      }
+      return undefined
+    }
+    if (!principal || ctx.closed) return undefined
+    try {
+      assertPrincipalFunded(principal, needsSpeech, ctx.now())
+    } catch (error) {
+      abortSpeculativeWsTurn(ctx)
+      sendWsJson(ctx.server, { t: "error", turnId, code: error instanceof VoiceRefusal ? error.code : "insufficient_credits" })
+      return undefined
+    }
+    return principal
+  }
+
+  function acquireWsTurnSlotOrNotify(ctx: WsSessionContext, keyHash: string, turnId: string): (() => void) | undefined {
+    try {
+      return acquireTurnSlot(ctx.runtime, keyHash)
+    } catch (error) {
+      sendWsJson(ctx.server, { t: "error", turnId, code: error instanceof VoiceRefusal ? error.code : "rate_limited" })
+      return undefined
+    }
+  }
+
+  function reportWsTurnFailure(ctx: WsSessionContext, controller: AbortController, turnId: string, error: unknown): void {
+    if (!controller.signal.aborted && !ctx.closed) {
+      sendWsJson(ctx.server, { t: "error", turnId, code: error instanceof VoiceRefusal ? error.code : "turn_failed" })
+    }
+  }
+
   async function runWsTurn(
     ctx: WsSessionContext,
     turnId: string,
@@ -2414,27 +2489,10 @@ module voiceWire {
   ): Promise<void> {
     const auth = ctx.auth
     if (!auth || ctx.closed) return
-    let principal: VoicePrincipal | undefined
-    try {
-      principal = await resolveWsTurnPrincipal(ctx)
-    } catch (error) {
-      const code = error instanceof VoiceRefusal ? error.code : "invalid_credentials"
-      sendWsJson(ctx.server, { t: "error", turnId, code })
-      if (error instanceof VoiceRefusal && (error.status === 401 || error.status === 403)) {
-        closeSocketQuietly(ctx.server, 4401, code)
-      }
-      return
-    }
-    if (!principal || ctx.closed) return
-    try {
-      assertPrincipalFunded(principal, ttsEnabled || ctx.sttStreamedBytes > 0, ctx.now())
-    } catch (error) {
-      abortSpeculativeWsTurn(ctx)
-      sendWsJson(ctx.server, { t: "error", turnId, code: error instanceof VoiceRefusal ? error.code : "insufficient_credits" })
-      return
-    }
+    const principal = await authorizeWsTurn(ctx, turnId, ttsEnabled || ctx.sttStreamedBytes > 0)
+    if (!principal) return
     const hasAudio = commitHadAudio || ctx.sttStreamedBytes > 0 || ctx.sttBufferBytes > 0 || ctx.sttTurnPcmBytes > 0
-    if (transcript.trim().length === 0 && (hasAudio || messages.length === 0)) {
+    if (transcript.trim().length === 0 && (hasAudio || !hasNonSystemUserMessage(messages))) {
       abortSpeculativeWsTurn(ctx)
       sendWsJson(ctx.server, {
         t: "turn_done",
@@ -2475,12 +2533,9 @@ module voiceWire {
       usageId = promotedSpec.usageId
       startedAt = promotedSpec.startedAt
     } else {
-      try {
-        releaseSlot = acquireTurnSlot(ctx.runtime, auth.keyHash)
-      } catch (error) {
-        sendWsJson(ctx.server, { t: "error", turnId, code: error instanceof VoiceRefusal ? error.code : "rate_limited" })
-        return
-      }
+      const slot = acquireWsTurnSlotOrNotify(ctx, auth.keyHash, turnId)
+      if (!slot) return
+      releaseSlot = slot
       controller = new AbortController()
       ttsContextId = generateTurnId()
       usageId = generateTurnId()
@@ -2546,10 +2601,106 @@ module voiceWire {
         () => markWsPrincipalDepleted(ctx, auth.keyHash),
       )
     } catch (error) {
-      if (!controller.signal.aborted && !ctx.closed) {
-        sendWsJson(ctx.server, { t: "error", turnId, code: error instanceof VoiceRefusal ? error.code : "turn_failed" })
-      }
+      reportWsTurnFailure(ctx, controller, turnId, error)
     } finally {
+      if (ctx.activeTurn === active) ctx.activeTurn = undefined
+      releaseSlot()
+    }
+  }
+
+  async function runWsSpeakTurn(
+    ctx: WsSessionContext,
+    turnId: string,
+    rawText: string,
+    voiceId: string,
+  ): Promise<void> {
+    const auth = ctx.auth
+    if (!auth || ctx.closed) return
+    const text = rawText.trim().slice(0, VOICE_LIMITS.maxTtsChars)
+    if (text.length === 0 || !ctx.ttsEnabled) {
+      sendWsJson(ctx.server, {
+        t: "turn_done",
+        turnId,
+        transcript: "",
+        text,
+        audioChunks: 0,
+        timing: { sttMs: 0, llmFirstTokenMs: 0, ttsFirstAudioMs: 0, totalMs: 0 },
+      })
+      return
+    }
+    const principal = await authorizeWsTurn(ctx, turnId, true)
+    if (!principal) return
+    abortSpeculativeWsTurn(ctx)
+    cancelWsTurn(ctx, false)
+    const releaseSlot = acquireWsTurnSlotOrNotify(ctx, auth.keyHash, turnId)
+    if (!releaseSlot) return
+    const controller = new AbortController()
+    const usageId = generateTurnId()
+    const ttsContextId = generateTurnId()
+    const startedAt = ctx.now()
+    const active: ActiveWsTurn = { turnId, ttsContextId, controller, releaseSlot }
+    ctx.activeTurn = active
+    const turnIdBytes = encoder.encode(turnId)
+    let audioChunks = 0
+    let ttsFirstAudioMs = -1
+    let dispatchedTts = false
+    const tts = createCartesiaTtsSession(
+      ctx.config,
+      ttsContextId,
+      voiceId,
+      ctx.sampleRate,
+      ctx.runtime,
+      controller.signal,
+      (base64) => {
+        if (controller.signal.aborted || ctx.closed) return
+        if (ttsFirstAudioMs < 0) ttsFirstAudioMs = Math.max(0, ctx.now() - startedAt)
+        audioChunks += 1
+        sendWsBinarySafe(ctx, packBinaryAudioFrame(turnIdBytes, decodeBase64Fast(base64)), () => controller.abort())
+      },
+      buildSharedTtsBinding(ctx),
+    )
+    const onAbort = () => tts.cancel()
+    controller.signal.addEventListener("abort", onAbort, { once: true })
+    try {
+      dispatchedTts = true
+      await tts.sendClause(text, true)
+      if (!controller.signal.aborted && !ctx.closed) await tts.finish()
+      if (!controller.signal.aborted && !ctx.closed) {
+        const totalMs = Math.max(0, ctx.now() - startedAt)
+        sendWsJson(ctx.server, {
+          t: "turn_done",
+          turnId,
+          transcript: "",
+          text,
+          audioChunks,
+          timing: { sttMs: 0, llmFirstTokenMs: 0, ttsFirstAudioMs: ttsFirstAudioMs < 0 ? 0 : ttsFirstAudioMs, totalMs },
+        })
+      }
+    } catch (error) {
+      reportWsTurnFailure(ctx, controller, turnId, error)
+    } finally {
+      if (dispatchedTts || audioChunks > 0) {
+        scheduleUsage(
+          ctx.runtime,
+          auth.keyHash,
+          ctx.bound,
+          ctx.execution,
+          {
+            principal,
+            usageId,
+            turnId,
+            sttBytes: 0,
+            ttsChars: text.length,
+            llmChars: 0,
+            llmPromptChars: 0,
+            costMicros: estimateTurnCostMicros(ctx.config, principal, 0, ctx.inputSampleRate, text.length, 0, 0),
+            totalMs: Math.max(0, ctx.now() - startedAt),
+          },
+          () => markWsPrincipalDepleted(ctx, auth.keyHash),
+        )
+      }
+      controller.signal.removeEventListener("abort", onAbort)
+      tts.close()
       if (ctx.activeTurn === active) ctx.activeTurn = undefined
       releaseSlot()
     }
@@ -2611,7 +2762,7 @@ module voiceWire {
       }
       if (!isCurrentSocket) return
       const armed = ctx.armed
-      if (armed && text.trim().length > 0) {
+      if (armed && !ctx.activeTurn && text.trim().length > 0) {
         ctx.armed = undefined
         ctx.sttFinal = ""
         ctx.sttInterim = ""
@@ -2865,7 +3016,7 @@ module voiceWire {
       }
       ctx.ttsEnabled = nextTts
       if (ctx.ttsEnabled) void ensureWarmTtsSocket(ctx)
-      sendWsJson(ctx.server, { t: "ready", pcm16Input: true, sampleRate: ctx.sampleRate, voiceId: ctx.voiceId, tts: ctx.ttsEnabled })
+      sendWsJson(ctx.server, { t: "ready", pcm16Input: true, sampleRate: ctx.sampleRate, voiceId: ctx.voiceId, tts: ctx.ttsEnabled, speak: ctx.ttsEnabled })
       return
     }
     if (!ctx.auth) {
@@ -2880,6 +3031,12 @@ module voiceWire {
       cancelWsTurn(ctx, true, frame.turnId)
       return
     }
+    if (frame.t === "speak") {
+      const turnId = frame.turnId ?? generateTurnId()
+      const voiceId = validateVoiceId(frame.voiceId ?? ctx.voiceId, ctx.config)
+      await runWsSpeakTurn(ctx, turnId, frame.text, voiceId)
+      return
+    }
     if (frame.t === "context") {
       triggerWsAuthRefresh(ctx)
       const armed: ArmedContext = {
@@ -2890,25 +3047,19 @@ module voiceWire {
         maxTokens: clampMaxTokens(frame.maxTokens),
       }
       ctx.armed = armed
+      ctx.sttFinal = ""
       if (armed.ttsEnabled) {
         void ensureWarmTtsSocket(ctx)
         if (ctx.ttsEnabled) void ensureSttSocket(ctx)
-      }
-      if (ctx.sttFinal.trim().length > 0 && !ctx.activeTurn) {
-        const pendingText = ctx.sttFinal
-        ctx.armed = undefined
-        ctx.sttFinal = ""
-        ctx.sttInterim = ""
-        clearTurnPcm(ctx)
-        ctx.lastAutoCommittedTurnId = armed.turnId
-        sendWsJson(ctx.server, { t: "stt_final", text: pendingText, endOfTurn: true, turnId: armed.turnId, autoCommitted: true })
-        void runWsTurn(ctx, armed.turnId, pendingText, 0, armed.messages, armed.voiceId, armed.ttsEnabled, armed.maxTokens)
       }
       return
     }
     if (
       (frame.turnId !== undefined && frame.turnId === ctx.lastAutoCommittedTurnId) ||
-      (frame.turnId === undefined && ctx.lastAutoCommittedTurnId !== undefined && ctx.activeTurn?.turnId === ctx.lastAutoCommittedTurnId)
+      (frame.turnId === undefined && ctx.lastAutoCommittedTurnId !== undefined && (
+        ctx.activeTurn?.turnId === ctx.lastAutoCommittedTurnId ||
+        (ctx.sttStreamedBytes === 0 && ctx.sttBufferBytes === 0 && !(frame.text?.trim()))
+      ))
     ) {
       ctx.lastAutoCommittedTurnId = undefined
       return

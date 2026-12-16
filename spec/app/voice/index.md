@@ -520,7 +520,7 @@ after the pending work returns. This does not extend the handoff
 deadline or allow a late result to reach the conversation.
 
 A completed utterance without words clears what was heard,
-returns to Listening if the owner had pressed Send before saying anything,
+returns to Listening if automatic endpointing committed before anything was said,
 and leaves the number of sent turns unchanged.
 
 ```quint
@@ -545,7 +545,7 @@ pure def stepAnEmptyUtteranceSendsNothing(before: Voice, via: str, after: Voice,
 
 Over Cloud streaming speech, the owner has finished speaking once the
 end-of-speech pause passes after the relay's final words with no new
-speech, or immediately when the owner presses Send. Speech that starts
+speech, or immediately when automatic audio endpointing commits the turn. Speech that starts
 again before the pause ends continues the same turn: its words join the
 ones before, so a pause inside a sentence never sends half of it. Speech
 on the phone keeps its own timing. On the unified streaming route, a sent
@@ -633,17 +633,16 @@ pure def lawAGapThatEndsWhileTheMicrophoneClosesEndsTheTurnAsItCloses(session: i
     and micClosed(ended, session).out == List(Send({ session: session, turn: 1, network: true }))
 ```
 
-### Pressing Send while listening commits what was captured at once without waiting for silence
+### Automatic audio endpointing while listening commits what was captured at once without waiting for silence
 
 While Talk is listening with an unmuted, open microphone (`mic == On`),
-Talk offers both Stop (to cancel immediately) and Send (to commit and send
-immediately); an automatic native audio endpoint (`audioEndpoint`) commits
-through this same transition. Send waits while the microphone is still
-opening (`mic == Opening`) so it never interrupts an in-flight capture or
-WebSocket open. Send closes the turn's capture while keeping its captured
-audio or words so the bridge flushes them with zero trailing silence wait;
-if nothing was said, an empty utterance returns cleanly to Listening and
-reopens the microphone.
+Talk offers Stop (to cancel immediately) without a separate Send button beside it;
+automatic audio endpointing (`audioEndpoint`, or pressing Enter on a hardware keyboard)
+commits and sends captured speech immediately through `sendTurn`. It waits while the
+microphone is still opening (`mic == Opening`) so it never interrupts an in-flight capture
+or WebSocket open, and closes the turn's capture while keeping its captured audio or words
+so the bridge flushes them with zero trailing silence wait; if nothing was said, an empty
+utterance returns cleanly to Listening and reopens the microphone.
 
 ```quint
 pure def canSendTurn(v: Voice): bool =
@@ -1454,14 +1453,14 @@ pure def stepInterruptKeepsTheSessionAndHushesBeforeListening(before: Voice, via
 
 Stop always cancels immediately: it discards any unsent audio or words,
 closes the microphone, hushes playback, aborts any turn in flight, and
-shuts the conversation down. To commit and send captured speech without
-waiting for silence, the owner presses Send instead. A stop is settled once
+shuts the conversation down. Automatic endpointing commits and sends captured speech without a separate
+Send button beside Stop. A stop is settled once
 the microphone and speech are confirmed off. Only
 what could go on listening or making sound counts: the agent acknowledging
 that it closed its side of the speech session, a Cloud speech session the
 relay was never asked to start or refused to start, and the speaker's volume
 being set back do not. Talk's
-controls offer Stop (cancel), Send while listening, and no keyboard switch.
+controls offer Stop (cancel) without a separate Send button beside it, and no keyboard switch.
 Stop sends one shutdown request for the current session. Its only other
 request is to release the speech engine if this conversation held it.
 

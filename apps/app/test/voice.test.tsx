@@ -60,6 +60,10 @@ type VoiceRuntime = ManagedRuntime.ManagedRuntime<
 
 const opened: VoiceRuntime[] = [];
 
+const pressTalkKey = (key: "Enter" | "Escape") => drawn(() => {
+  document.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+});
+
 function bootVoice(world: Scene, saved?: string, version: 2 | 3 = 2): VoiceRuntime {
   localStorage.clear();
   if (saved !== undefined) localStorage.setItem(`alpha/app/voice/index@${version}`, saved);
@@ -2032,16 +2036,17 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     expect(world.voice.speakerMutedAtPlayback).toEqual([false]);
   });
 
-  // spec/app/voice/index.md, "Stop shuts the conversation down, and a stop asked for the keyboard then hands it over"; spec/app/voice/index.md, "Pressing Send while listening commits what was captured at once without waiting for silence"
-  it("offers Stop and Send with no keyboard control in Talk: Stop always cancels immediately, while Send commits captured speech or recovers when empty", async () => {
+  // spec/app/voice/index.md, "Stop shuts the conversation down, and a stop asked for the keyboard then hands it over"; spec/app/voice/index.md, "Automatic audio endpointing while listening commits what was captured at once without waiting for silence"
+  it("offers Stop with no separate Send or keyboard control in Talk: Stop always cancels immediately, while sendTurn commits captured speech or recovers when empty", async () => {
     const world = { ...scene(), phone: true, signedIn: false };
     const { alpha, area } = await talkingOnComposer(world, (state) => listening(state) && state.speaker === "SpeakerOn");
     await press("Open conversation");
     const row = document.querySelector<HTMLElement>('section[aria-label="Voice conversation"]');
     expect(row).not.toBeNull();
     expect(button("Switch to keyboard")).toBeUndefined();
+    expect(button("Send voice message")).toBeUndefined();
     expect([...row!.querySelectorAll("button")].map((control) => control.getAttribute("aria-label"))).toEqual([
-      "Mute speaker", "Mute microphone", "Stop voice conversation", "Send voice message",
+      "Mute speaker", "Mute microphone", "Stop voice conversation",
     ]);
     expect(row!.textContent?.trim()).toBe("Listening");
     expect(row!.querySelector('[role="status"]')?.className).toContain("sr-only");
@@ -2067,7 +2072,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
 
     await talksAgain(world, alpha, area);
     const stopsBeforeEmptySend = world.voice.stopLiveCaptureCalls;
-    await press("Send voice message");
+    await pressTalkKey("Enter");
     await drawnUntil(alpha, area, Voice.Machine, (state) => world.voice.stopLiveCaptureCalls > stopsBeforeEmptySend && state.phase === "Listening" && state.mic === "On" && !state.heard);
     expect([(await getVoice(area)).sent, world.ask.said]).toEqual([0, []]);
 
@@ -2083,7 +2088,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     const closing = Promise.withResolvers<void>();
     world.voice.liveCaptureStopGate = () => closing.promise;
     try {
-      await press("Send voice message");
+      await pressTalkKey("Enter");
       await drawnUntil(alpha, area, Voice.Machine, (state) => state.phase === "Transcribing" && state.mic === "Closing");
       await settleComposer(alpha, () => world.voice.stopLiveCaptureCalls > stopsBeforeSend);
       await drawn(() => speakUtterance(world, spoken));
@@ -2489,7 +2494,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     return { world, alpha, area };
   }
 
-  // spec/app/voice/index.md, "Starting asks for the microphone the first time, opens it once it is allowed, and holds the speech engine while talking"; spec/app/voice/index.md, "Signing in, out or to another account changes the route, invalidates warmup, and ends a running conversation"; spec/app/voice/index.md, "Stop shuts the conversation down, and a stop asked for the keyboard then hands it over"; spec/app/assistant/dock.md, "While voice owns Ask Alpha nothing drags it, a drag under way is let go, and it is dragged again once voice ends"
+  // spec/app/voice/index.md, "Starting asks for the microphone the first time, opens it once it is allowed, and holds the speech engine while talking"; spec/app/voice/index.md, "Signing in, out or to another account changes the route, invalidates warmup, and ends a running conversation"; spec/app/voice/index.md, "Stop shuts the conversation down, and a stop asked for the keyboard then hands it over"; spec/app/assistant/dock.md, "While voice owns Ask Alpha, the sheet can still be dragged and a stowed pill stays stowed once voice ends"
   it("a signed-in owner taps Talk and talks over the relay under the account's key, Stop ends it, and after signing in to another account the first Talk speaks under the new key", async () => {
     const { world, alpha, area } = await openCloudVoiceSheet(true);
 
@@ -2567,10 +2572,10 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Starting");
     const row = () => [...document.querySelectorAll<HTMLButtonElement>('section[aria-label="Voice conversation"] button')]
       .map((control) => `${control.getAttribute("aria-label")}${control.disabled ? " (dimmed)" : ""}`);
-    expect(row()).toEqual(["Mute speaker (dimmed)", "Microphone status unconfirmed (dimmed)", "Stop voice conversation", "Send voice message (dimmed)"]);
+    expect(row()).toEqual(["Mute speaker (dimmed)", "Microphone status unconfirmed (dimmed)", "Stop voice conversation"]);
     connected.resolve();
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.speaker === "SpeakerOn");
-    expect(row()).toEqual(["Mute speaker", "Mute microphone", "Stop voice conversation", "Send voice message"]);
+    expect(row()).toEqual(["Mute speaker", "Mute microphone", "Stop voice conversation"]);
 
     const said = () => document.querySelector("[data-alpha-voice-said]")?.textContent;
     const dots = () => document.querySelector('[role="status"][aria-label="Sending"]');
@@ -2619,7 +2624,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.turn === 2 && s.mic === "On");
     await settleComposer(alpha, () => recorded() === 1);
     expect([said(), dots(), replying(), world.ask.said]).toEqual([undefined, null, undefined, [asked]]);
-    expect(row()).toEqual(["Mute speaker", "Mute microphone", "Stop voice conversation", "Send voice message"]);
+    expect(row()).toEqual(["Mute speaker", "Mute microphone", "Stop voice conversation"]);
 
     await press("Stop voice conversation");
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Idle");
@@ -2778,12 +2783,12 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     }
   }
 
-  // spec/app/voice/index.md, "Pressing Send while listening commits what was captured at once without waiting for silence"; spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"
-  it("over the Cloud relay, Send within the gap commits the finished sentence immediately with zero gap wait, Alpha answers it, and Talk stays listening", async () => {
+  // spec/app/voice/index.md, "Automatic audio endpointing while listening commits what was captured at once without waiting for silence"; spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"
+  it("over the Cloud relay, committing within the gap sends the finished sentence immediately with zero gap wait, Alpha answers it, and Talk stays listening", async () => {
     const { world, alpha, area, state, heard } = await startCloudTalk();
     const asked = "What is on my calendar tomorrow?";
     await heard(asked);
-    await press("Send voice message");
+    await pressTalkKey("Enter");
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.sent === 1 && s.turn === 2 && s.phase === "Listening" && s.mic === "On");
     const after = await state();
     expect([after.sent, after.mic, world.ask.said]).toEqual([1, "On", [asked]]);
@@ -2791,11 +2796,11 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Idle");
   });
 
-  // spec/app/voice/index.md, "Pressing Send while listening commits what was captured at once without waiting for silence"; spec/app/voice/index.md, "What the owner says is shown as it is heard"
-  it("over the Cloud relay, empty Send returns cleanly to Listening, and Send while speaking commits interim words without waiting for silence", async () => {
+  // spec/app/voice/index.md, "Automatic audio endpointing while listening commits what was captured at once without waiting for silence"; spec/app/voice/index.md, "What the owner says is shown as it is heard"
+  it("over the Cloud relay, empty commit returns cleanly to Listening, and committing while speaking flushes interim words without waiting for silence", async () => {
     const { world, alpha, area, sessionId, state } = await startCloudTalk();
     const asked = "What is on my calendar tomorrow?";
-    await press("Send voice message");
+    await pressTalkKey("Enter");
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && !s.heard);
     expect([(await state()).sent, world.ask.said]).toEqual([0, []]);
 
@@ -2804,7 +2809,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
       world.voice.emitCloud?.({ type: "transcript", sessionId, text: asked, final: false });
     });
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.heard);
-    await press("Send voice message");
+    await pressTalkKey("Enter");
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.sent === 1 && s.turn === 2 && s.phase === "Listening" && s.mic === "On");
     expect(world.ask.said).toEqual([asked]);
     await endVoiceConversation(alpha, area);
@@ -2997,14 +3002,15 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     });
   });
 
-  // spec/app/voice/index.md, "Pressing Send while listening commits what was captured at once without waiting for silence"; spec/app/voice/index.md, "Stop shuts the conversation down, and a stop asked for the keyboard then hands it over"
-  it("recovers cleanly on Send in dead silence (utteranceEmpty), keeps Send mounted during Transcribing, and handles Enter/Escape shortcuts", async () => {
+  // spec/app/voice/index.md, "Automatic audio endpointing while listening commits what was captured at once without waiting for silence"; spec/app/voice/index.md, "Stop shuts the conversation down, and a stop asked for the keyboard then hands it over"
+  it("recovers cleanly on sendTurn in dead silence (utteranceEmpty), omits a separate Send button during Transcribing, and handles Enter/Escape shortcuts", async () => {
     const { world, alpha, area } = await openPhoneTalk(false);
     await raiseSheet(alpha);
     await press("Talk");
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On");
 
-    await press("Send voice message");
+    expect(button("Send voice message")).toBeUndefined();
+    await pressTalkKey("Enter");
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && !s.heard && s.sent === 0);
     expect(world.ask.said).toEqual([]);
 
@@ -3020,13 +3026,10 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     });
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.heard);
 
-    await drawn(() => {
-      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-    });
+    await pressTalkKey("Enter");
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Transcribing");
-    const sendControl = button("Send voice message");
-    expect(sendControl).toBeDefined();
-    expect(sendControl?.disabled).toBe(true);
+    expect(button("Send voice message")).toBeUndefined();
+    expect(button("Stop voice conversation")?.disabled).toBe(false);
 
     await drawn(() => world.voice.hearFinal?.("Commit with Enter key"));
     world.voice.liveCaptureStopGate = undefined;
@@ -3034,9 +3037,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.sent === 1);
     expect(world.ask.said).toEqual(["Commit with Enter key"]);
 
-    await drawn(() => {
-      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-    });
+    await pressTalkKey("Escape");
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Idle");
   });
 
@@ -4780,7 +4781,7 @@ describe('Voice follows in-app sign-out immediately (spec/app/voice/index.md, "S
   });
 });
 
-describe('Duplex unified voice transitions and 0-RTT auto-commit (spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"; spec/app/voice/index.md, "Pressing Send while listening commits what was captured at once without waiting for silence")', () => {
+describe('Duplex unified voice transitions and 0-RTT auto-commit (spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"; spec/app/voice/index.md, "Automatic audio endpointing while listening commits what was captured at once without waiting for silence")', () => {
   async function startUnifiedComposer(options: { readonly holdOpen?: Promise<void>; readonly mounts?: Mount[] } = {}) {
     const world = { ...scene(), phone: true, signedIn: true };
     world.voice.unifiedCloud = true;
@@ -4798,7 +4799,14 @@ describe('Duplex unified voice transitions and 0-RTT auto-commit (spec/app/voice
     return { sessionId: world.voice.activeMicSession!, armedTurnId: world.voice.unifiedContexts[0].turnId! };
   }
 
-  // spec/app/voice/index.md, "Pressing Send while listening commits what was captured at once without waiting for silence"; spec/app/voice/index.md, "Talk keeps what it sends in the selected Ask Alpha conversation"
+  async function startArmedUnifiedComposer(options: { readonly holdOpen?: Promise<void>; readonly mounts?: Mount[] } = {}) {
+    const started = await startUnifiedComposer(options);
+    await drawnUntil(started.alpha, started.area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.network);
+    const armed = await waitArmedTurn(started.world, started.area);
+    return { ...started, ...armed };
+  }
+
+  // spec/app/voice/index.md, "Automatic audio endpointing while listening commits what was captured at once without waiting for silence"; spec/app/voice/index.md, "Talk keeps what it sends in the selected Ask Alpha conversation"
   it.each([
     { arrival: "during", level: true },
     { arrival: "after", level: true },
@@ -4812,7 +4820,7 @@ describe('Duplex unified voice transitions and 0-RTT auto-commit (spec/app/voice
     const text = "Four.";
     const final = () => world.voice.emitUnified?.({ sessionId, type: "sttFinal", turnId, text: transcript, endOfTurn: true, autoCommitted: true });
     if (level) world.voice.emitUnified?.({ sessionId, type: "level", peak: 0.35 });
-    await press("Send voice message");
+    await pressTalkKey("Enter");
     await untilCondition(area, () => world.voice.unifiedMutes.some((entry) => entry.muted));
     if (arrival === "during") await drawn(final);
     mute.resolve(level ? {} : { hasBufferedAudio: true });
@@ -4838,7 +4846,7 @@ describe('Duplex unified voice transitions and 0-RTT auto-commit (spec/app/voice
     await endVoiceConversation(alpha, area);
   });
 
-  // spec/app/voice/index.md, "Pressing Send while listening commits what was captured at once without waiting for silence"
+  // spec/app/voice/index.md, "Automatic audio endpointing while listening commits what was captured at once without waiting for silence"
   it("refuses sendTurn while mic is Opening and keeps mic On across direct duplex Cloud turnEnded", async () => {
     const openGate = Promise.withResolvers<void>();
     const { world, alpha, area } = await startUnifiedComposer({ holdOpen: openGate.promise });
@@ -4899,5 +4907,86 @@ describe('Duplex unified voice transitions and 0-RTT auto-commit (spec/app/voice
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Idle" && s.mic === "Off");
     const after = await getVoice(area);
     expect([after.failure, after.retries, fundingRows()]).toEqual(["NoFailure", 0, 1]);
+  });
+
+  // spec/app/voice/index.md, "Automatic audio endpointing while listening commits what was captured at once without waiting for silence"
+  it("keeps Android unified mic muted across duplex reopen until commitUnifiedVoice starts", async () => {
+    const { world, alpha, area, sessionId } = await startArmedUnifiedComposer();
+
+    const mute = Promise.withResolvers<{ hasBufferedAudio?: boolean }>();
+    world.voice.unifiedMuteGate = () => mute.promise;
+    world.voice.emitUnified?.({ sessionId, type: "level", peak: 0.35 });
+    await pressTalkKey("Enter");
+    await untilCondition(area, () => world.voice.unifiedMutes.some((m) => m.muted === true));
+    mute.resolve({ hasBufferedAudio: true });
+    await untilCondition(area, () => world.voice.unifiedCommits.length === 1, () => ({
+      commits: world.voice.unifiedCommits,
+      mutes: world.voice.unifiedMutes,
+    }));
+    const sendTurnId = world.voice.unifiedCommits[0].turnId!;
+    expect(world.voice.unifiedCommits[0].text).toBeUndefined();
+    expect(world.voice.unifiedMutes.map((m) => m.muted)).toEqual([true, false]);
+
+    world.voice.emitUnified?.({ sessionId, type: "sttFinal", turnId: sendTurnId, text: "What is the capital of France?", endOfTurn: true });
+    world.voice.emitUnified?.({ sessionId, type: "llmDelta", turnId: sendTurnId, delta: "Paris." });
+    world.voice.emitUnified?.({ sessionId, type: "audioStart", turnId: sendTurnId });
+    world.voice.emitUnified?.({ sessionId, type: "audioEnd", turnId: sendTurnId });
+    world.voice.emitUnified?.({ sessionId, type: "turnDone", turnId: sendTurnId, transcript: "What is the capital of France?", text: "Paris." });
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.sent === 1 && s.turn === 2);
+  });
+
+  // spec/app/voice/index.md, "An active voice conversation may ask the shell to open Home or any admitted screen"; spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"
+  it("routes view-open, search, and live-info voice utterances to the resident agent, cancels auto-committed view opens, and interrupts raced unified audio on transcript fallback", async () => {
+    for (const phrase of [
+      "show the clock view",
+      "show me the clock",
+      "go to settings",
+      "bring up drive",
+      "switch to home view",
+      "web search weather",
+      "search restaurants",
+      "what time is it in Tokyo",
+    ]) {
+      expect(needsResidentAgent(phrase), phrase).toBe(true);
+    }
+    for (const general of [
+      "What is the capital of France?",
+      "Tell me a quick joke",
+      "What is binary search?",
+      "Why did the clock laugh?",
+    ]) {
+      expect(needsResidentAgent(general), general).toBe(false);
+    }
+
+    const { world, alpha, area, sessionId, armedTurnId } = await startArmedUnifiedComposer();
+
+    world.voice.emitUnified?.({ sessionId, type: "sttFinal", turnId: armedTurnId, text: "show me the clock", endOfTurn: true, autoCommitted: true });
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.sent === 1 && s.turn === 2);
+    expect(world.ask.said).toContain("show me the clock");
+    expect(world.voice.unifiedCancels.some((entry) => entry.turnId === armedTurnId)).toBe(true);
+
+    world.voice.emitUnified?.({ sessionId, type: "level", peak: 0.35 });
+    await pressTalkKey("Enter");
+    await untilCondition(area, () => world.voice.unifiedCommits.length === 1, () => world.voice.unifiedCommits);
+    const racedTurnId = world.voice.unifiedCommits[0].turnId!;
+    world.voice.emitUnified?.({ sessionId, type: "audioStart", turnId: racedTurnId });
+    world.voice.emitUnified?.({ sessionId, type: "sttFinal", turnId: racedTurnId, text: "web search weather", endOfTurn: true });
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.sent === 2 && s.turn === 3);
+    expect(world.ask.said).toContain("web search weather");
+    expect(world.voice.unifiedCancels.some((entry) => entry.turnId === racedTurnId)).toBe(true);
+  });
+
+  // spec/app/voice/index.md, "Automatic audio endpointing while listening commits what was captured at once without waiting for silence"
+  it("preserves interimText as fallback transcript when a buffered-audio unified Send fails before audio starts", async () => {
+    const { world, alpha, area, sessionId } = await startArmedUnifiedComposer();
+
+    world.voice.emitUnified?.({ sessionId, type: "level", peak: 0.35 });
+    world.voice.emitUnified?.({ sessionId, type: "sttInterim", text: "Remind me to buy milk" });
+    await pressTalkKey("Enter");
+    await untilCondition(area, () => world.voice.unifiedCommits.length === 1, () => world.voice.unifiedCommits);
+    const failedTurnId = world.voice.unifiedCommits[0].turnId!;
+    world.voice.emitUnified?.({ sessionId, type: "error", turnId: failedTurnId, code: "upstream_unavailable", message: "Unified stream dropped" });
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.sent === 1 && s.turn === 2);
+    expect(world.ask.said).toContain("Remind me to buy milk");
   });
 });

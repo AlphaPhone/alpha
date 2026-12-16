@@ -477,7 +477,7 @@ describe("UI component contracts", () => {
     const menu = container.querySelector<HTMLElement>("[role=menu]");
     expect(menu).not.toBeNull();
     const readAloud = [...(menu?.querySelectorAll<HTMLButtonElement>("[role=menuitem]") ?? [])]
-      .find((item) => item.textContent === "Read aloud");
+      .find((item) => item.getAttribute("aria-label") === "Read aloud");
     expect(readAloud).toBeDefined();
 
     act(() => {
@@ -1104,7 +1104,7 @@ describe("UI component contracts", () => {
   });
 
   // spec/app/assistant/chats.md, "The list of conversations is read whenever it is shown"; spec/app/messages/composer.md, "Story: Let Alpha suggest a draft"
-  it("renders unified bottom AttachMediaSheet for Messages, Ask Alpha, and Slack inline composer attach triggers", () => {
+  it("renders compact Chat actions popover for Ask Alpha and unified AttachMediaSheet for Messages and Slack", () => {
     const onAttach = vi.fn();
     const onSearch = vi.fn();
     const askHost = render(<AssistantChatActions placement="sheet" onAttach={onAttach} onSearch={onSearch} />);
@@ -1112,12 +1112,13 @@ describe("UI component contracts", () => {
     act(() => {
       askTrigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     });
-    expect(document.querySelector('[data-alpha-attach-sheet="assistant"]')).not.toBeNull();
+    expect(document.querySelector('[data-alpha-attach-sheet="assistant"]')).toBeNull();
+    expect(document.querySelector('[role="menu"][aria-label="Chat actions"]')).not.toBeNull();
     const askItems = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
     expect(askItems.map((el) => el.textContent)).toEqual(["Attach media", "Search chat"]);
     act(() => { askItems[0].click(); });
     expect(onAttach).toHaveBeenCalledTimes(1);
-    expect(document.querySelector('[data-alpha-attach-sheet="assistant"]')).toBeNull();
+    expect(document.querySelector('[role="menu"][aria-label="Chat actions"]')).toBeNull();
 
     const onCamera = vi.fn();
     const onFiles = vi.fn();

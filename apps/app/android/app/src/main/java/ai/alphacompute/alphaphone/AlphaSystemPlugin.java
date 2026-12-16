@@ -10,25 +10,11 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
-import ai.alphacompute.ipc.SystemReadings;
-import ai.eliza.plugins.system.SystemFacts;
 import ai.eliza.plugins.system.SystemPlugin;
 import ai.eliza.plugins.system.clock.ClockHandoff;
 
 @CapacitorPlugin(name = "ElizaSystem", permissions = @Permission(alias = "camera", strings = {Manifest.permission.CAMERA}))
 public final class AlphaSystemPlugin extends SystemPlugin {
- @PluginMethod
- public void readSystemFacts(PluginCall call) {
-  SystemReadings.read(getContext(), call.getString("field", ""), SystemFacts::read).thenAccept(facts -> {
-   try {
-    if (facts == null) call.reject("System information is unavailable", "UNAVAILABLE");
-    else call.resolve(JSObject.fromJSONObject(facts));
-   } catch (JSONException invalid) {
-    call.reject("System information is unavailable", "UNAVAILABLE");
-   }
-  });
- }
-
  @PluginMethod
  public void getBatteryStatus(PluginCall call) {
   AlphaHeadlessPhoneStatus.battery(getContext().getApplicationContext()).thenAccept(battery -> {

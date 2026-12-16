@@ -464,7 +464,7 @@ public final class AlphaUnifiedVoiceBargeInTest {
   assertTrue(turnDoneIndex > audioEndIndex);
  }
 
- // spec/app/voice/index.md, "Pressing Send while listening commits what was captured at once without waiting for silence"
+ // spec/app/voice/index.md, "Automatic audio endpointing while listening commits what was captured at once without waiting for silence"
  @Test public void relayWithoutPcmInputKeepsTextOnWebSocketAndSendsSpeechOnceOverHttp() throws Exception {
   List<JSONObject> httpTurns = new CopyOnWriteArrayList<>();
   List<String> wsFrames = new CopyOnWriteArrayList<>();
@@ -912,7 +912,7 @@ public final class AlphaUnifiedVoiceBargeInTest {
   assertEquals(401, events.get(errIdx).getInt("status"));
  }
 
- // spec/app/voice/index.md, "Pressing Send while listening commits what was captured at once without waiting for silence"
+ // spec/app/voice/index.md, "Automatic audio endpointing while listening commits what was captured at once without waiting for silence"
  @Test public void zeroRttAutoCommitAdoptsTurnSupportsBargeInAndDisconnect() throws Exception {
   CountDownLatch readySeen = new CountDownLatch(1);
   CountDownLatch sttResumeSeen = new CountDownLatch(1);

@@ -1,5 +1,5 @@
 // spec/app/assistant/attachments.md, "Story: Choose files to attach"; spec/app/assistant/attachments.md, "Cancel closes the picker, and files still being read are not attached"
-import { Button, Dialog, DialogContent, DialogTitle, Input, SearchField, Skeleton, cn } from "@repo/ui";
+import { Button, Dialog, DialogContent, DialogTitle, EmptyState, Input, SearchField, Skeleton, cn } from "@repo/ui";
 import { Check, ChevronLeft, ChevronRight, File as FileIcon, Folder, Image, X } from "lucide-react";
 import { memo, useCallback, useRef } from "react";
 import type { Tab } from "../../gen/app__assistant__attachments.ts";
@@ -102,12 +102,13 @@ const SourceRow = memo(function SourceRow({ photos, reading, onChoose, ...row }:
 /** Shows the picker's current source, page, permission and reviewed selection. */
 export function AttachmentSources({
   tab, room, accept, query, rows, selected, reading, status, problem, access, location, truncated,
-  onChoose, onSearch, onRetry, onMore, onClear, onAttach, onClose, onReturnFocus, onTab, onBrowse, onImport, importLabel = "From computer",
+  onChoose, onSearch, onRetry, onMore, onClear, onAttach, onClose, onReturnFocus, onTab, onBrowse, onImport, importLabel,
 }: AttachmentSourcesProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const openerRef = useRef<HTMLButtonElement>(null);
   const photos = tab === "Photos";
   const source = photos ? "photos" : "files";
+  const pickLabel = importLabel ?? (photos ? "Choose photos" : "Choose files");
   const loading = status === "Loading";
   const empty = status === "Loaded" && rows.length === 0 && !access && !problem;
   const failure = problem ?? (status === "Failed" ? `Could not load ${source}` : undefined);
@@ -120,16 +121,16 @@ export function AttachmentSources({
         aria-describedby={undefined}
         overlayClassName="bg-black/28"
         style={{ top: "8dvh" }}
-        className={cn("inset-x-0 bottom-0 max-h-none max-w-103 translate-y-0 gap-0 overflow-hidden rounded-t-sheet rounded-b-none border-t border-border bg-background p-0 text-foreground",
+        className={cn("inset-x-0 bottom-0 mx-auto max-h-none w-full max-w-none translate-y-0 gap-0 overflow-hidden rounded-t-sheet rounded-b-none border-x-0 border-b-0 border-t border-border/60 bg-background p-0 text-foreground",
           native() && "max-w-none")}
-        onOpenAutoFocus={(event) => { event.preventDefault(); openerRef.current?.focus(); }}
+        onOpenAutoFocus={(event) => { event.preventDefault(); openerRef.current?.focus({ preventScroll: true, focusVisible: false }); }}
         onCloseAutoFocus={(event) => { event.preventDefault(); onReturnFocus(); }}
       >
         <header className="flex shrink-0 items-center gap-2.5 px-4 py-3">
           <Button ref={openerRef} variant="ghost" size="icon" aria-label="Close attachments" onClick={onClose}><X /></Button>
-          <DialogTitle className="flex-1 font-display text-title font-normal">Attach</DialogTitle>
-          <Button aria-label="Attach selected files" size="icon" className="w-auto px-[1.125rem] text-base disabled:opacity-50"
-            disabled={!onAttach || selected === 0 || selected > room || reading || loading} onClick={onAttach}>Attach</Button>
+          <DialogTitle className="flex-1 font-sans text-lg font-semibold tracking-tight">Attach</DialogTitle>
+          {selected > 0 && <Button aria-label="Attach selected files" size="icon" className="w-auto px-[1.125rem] text-sm font-semibold"
+            disabled={!onAttach || selected > room || reading || loading} onClick={onAttach}>Add ({selected})</Button>}
         </header>
         <SearchField className="mx-5 mb-3 shrink-0" style={{ height: 46, minHeight: 46, borderRadius: 16 }} aria-label={`Search ${source}`}
           placeholder={`Search ${source}`} value={query} disabled={reading || !onSearch} onValueChange={onSearch ?? (() => {})} />
@@ -158,21 +159,22 @@ export function AttachmentSources({
           {loading && rows.length === 0 && <div role="status" aria-label={`Loading ${source}`} className={photos ? "-mx-2 grid grid-cols-3 gap-0.75" : "grid gap-2"}>
             {placeholders.map((key) => <Skeleton key={key} className={photos ? "aspect-square rounded-frame" : "h-13 rounded-action"} />)}
           </div>}
-          {empty && <p role="status" className="pt-8 text-center text-sm text-muted-foreground">
-            {query.trim() ? "No matches" : photos ? "No photos" : "Empty folder"}
-          </p>}
+          {empty && <EmptyState icon={photos ? <Image /> : <Folder />} title={query.trim() ? "No matches" : photos ? "No photos" : "Empty folder"}>
+            {!query.trim() && onImport ? <Button variant="secondary" disabled={reading} onClick={() => inputRef.current?.click()}>{pickLabel}</Button> : null}
+            {!query.trim() && !onImport && onBrowse ? <Button variant="secondary" disabled={reading} onClick={onBrowse}>{`Choose ${source}`}</Button> : null}
+          </EmptyState>}
           {rows.length > 0 && <div className={photos ? "-mx-2 grid grid-cols-3 gap-0.75" : undefined}>
             {rows.map((row) => <SourceRow key={row.id} {...row} photos={photos} reading={reading || loading} onChoose={onChoose} />)}
           </div>}
           {truncated && <p role="status" className="my-3 text-sm text-muted-foreground">Showing partial list</p>}
           {onMore && <Button variant="ghost" className="mx-auto my-3 flex" disabled={reading || loading} onClick={onMore}>{photos ? "More photos" : "More files"}</Button>}
         </div>
-        <footer style={{ minHeight: 81 }} className="flex shrink-0 items-center gap-3 border-t border-border px-5 pt-2 pb-[max(--spacing(3.5),calc(var(--alpha-safe-bottom)+--spacing(2)))] text-meta">
+        {(selected > 0 || !empty) && <footer style={{ minHeight: 72 }} className="flex shrink-0 items-center gap-3 border-t border-border/60 px-5 pt-2 pb-[max(--spacing(3.5),calc(var(--alpha-safe-bottom)+--spacing(2)))] text-meta">
           <span role="status" className="flex-1 text-muted-foreground">{selected > 0 ? `${selected} selected` : ""}</span>
           {selected > 0 && onClear && <Button variant="secondary" size="icon" className="w-auto px-3.5 text-sm font-medium" disabled={reading} onClick={onClear}>Clear</Button>}
           {onBrowse && <Button variant="secondary" size="icon" className="w-auto px-3.5 text-sm" disabled={reading} onClick={onBrowse}>{`Choose ${source}`}</Button>}
-          {onImport && <Button variant="secondary" size="icon" className="w-auto px-3.5 text-sm" disabled={reading} onClick={() => inputRef.current?.click()}>{importLabel}</Button>}
-        </footer>
+          {onImport && !empty && <Button variant="secondary" size="icon" className="w-auto px-3.5 text-sm" disabled={reading} onClick={() => inputRef.current?.click()}>{pickLabel}</Button>}
+        </footer>}
       </DialogContent>
     </Dialog>
   );

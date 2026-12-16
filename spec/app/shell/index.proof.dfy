@@ -18,10 +18,10 @@ lemma openView_ensures(s: Shell, view: View)
 {
   if inv(s) && canOpenView(s, view) {
     var after := openView(s, view);
-    forall v | v in after.trail ensures available(after, v) {
+    forall v | v in after.trail ensures rootAvailable(after, v) {
       assert v in s.trail + [view];
       assert v in s.trail || v == view;
-      assert available(after, v) == available(s, v);
+      assert rootAvailable(after, v) == rootAvailable(s, v);
     }
   }
 }
@@ -46,10 +46,10 @@ lemma agentOpenView_ensures(s: Shell, view: View)
 {
   if inv(s) && canAgentOpenView(s, view) {
     var after := agentOpenView(s, view);
-    forall v | v in after.trail ensures available(after, v) {
+    forall v | v in after.trail ensures rootAvailable(after, v) {
       assert v in s.trail + [view];
       assert v in s.trail || v == view;
-      assert available(after, v) == available(s, v);
+      assert rootAvailable(after, v) == rootAvailable(s, v);
     }
   }
 }
@@ -74,10 +74,10 @@ lemma agentShowView_ensures(s: Shell, view: View)
 {
   if inv(s) && canAgentShowView(s, view) {
     var after := agentShowView(s, view);
-    forall v | v in after.trail ensures available(after, v) {
+    forall v | v in after.trail ensures rootAvailable(after, v) {
       assert v in s.trail + [view];
       assert v in s.trail || v == view;
-      assert available(after, v) == available(s, v);
+      assert rootAvailable(after, v) == rootAvailable(s, v);
     }
     if !showing(s, view) {
       assert after.trail[|after.trail| - 1] == view;
@@ -148,9 +148,9 @@ lemma goBack_ensures(s: Shell)
 {
   if inv(s) && canGoBack(s) {
     var after := goBack(s);
-    forall v | v in after.trail ensures available(after, v) {
+    forall v | v in after.trail ensures rootAvailable(after, v) {
       assert v in s.trail;
-      assert available(after, v) == available(s, v);
+      assert rootAvailable(after, v) == rootAvailable(s, v);
     }
   }
 }
@@ -175,9 +175,9 @@ lemma returnCommsView_ensures(s: Shell, previous: View)
 {
   if inv(s) && canReturnCommsView(s, previous) {
     var after := returnCommsView(s, previous);
-    forall v | v in after.trail ensures available(after, v) {
+    forall v | v in after.trail ensures rootAvailable(after, v) {
       assert v in s.trail;
-      assert available(after, v) == available(s, v);
+      assert rootAvailable(after, v) == rootAvailable(s, v);
     }
   }
 }
@@ -202,10 +202,10 @@ lemma openCommsView_ensures(s: Shell, view: View)
 {
   if inv(s) && canOpenCommsView(s, view) {
     var after := openCommsView(s, view);
-    forall v | v in after.trail ensures available(after, v) {
+    forall v | v in after.trail ensures rootAvailable(after, v) {
       assert v in s.trail + [view];
       assert v in s.trail || v == view;
-      assert available(after, v) == available(s, v);
+      assert rootAvailable(after, v) == rootAvailable(s, v);
     }
   }
 }
@@ -253,10 +253,10 @@ lemma agentShowInside_ensures(s: Shell, view: View)
 {
   if inv(s) && canAgentShowInside(s, view) {
     var after := agentShowInside(s, view);
-    forall v | v in after.trail ensures available(after, v) {
+    forall v | v in after.trail ensures rootAvailable(after, v) {
       assert v in s.trail + [view];
       assert v in s.trail || v == view;
-      assert available(after, v) == available(s, v);
+      assert rootAvailable(after, v) == rootAvailable(s, v);
     }
   }
 }
@@ -303,9 +303,9 @@ lemma appInFront_ensures(s: Shell, view: View)
   if inv(s) && canAppInFront(s, view) {
     var after := appInFront(s, view);
     KeptToFacts(s.trail, view);
-    forall v | v in after.trail ensures available(after, v) {
+    forall v | v in after.trail ensures rootAvailable(after, v) {
       assert v in s.trail || v == view;
-      assert available(after, v) == available(s, v);
+      assert rootAvailable(after, v) == rootAvailable(s, v);
     }
   }
 }

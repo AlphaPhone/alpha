@@ -2,7 +2,6 @@
 import { type JoinableWiFiSecurity, type WiFiSecurity, rejectionCode } from "@elizaos/os-bridges"
 import type { Joined, Scan, Security } from "../../gen/app__settings__network.ts"
 import { registered } from "./device.vibe"
-import { systemFacts } from "./systemSettings.vibe"
 
 module held {
   import { wifiClient, type WiFiPlugin } from "@elizaos/os-bridges"
@@ -13,8 +12,13 @@ module held {
   export function client(): ReturnType<typeof wifiClient> {
     return (made ??= wifiClient(capacitorPlugin<WiFiPlugin>("ElizaWiFi")))
   }
+
+  export async function activeTransport() {
+    const { System } = await import("@elizaos/os-bridges")
+    return (await System.getSystemFacts({ field: "wifiActive" })).wifiActive
+  }
 }
-import { client } from held
+import { activeTransport, client } from held
 
 /** One network a scan found: its name, how strong it is, and its security as Android parsed it. */
 export interface Nearby {
@@ -80,7 +84,7 @@ export const phoneWiFi = Layer.succeed(WiFi, {
   connectivity: () => registered(wifiPluginName)
     ? Effect.map(Effect.option(tryPromise(() => client().getConnectivity())), Option.map((read) => ({ online: read.online, validated: read.validated, portal: read.captivePortal })))
     : succeed(Option.none()),
-  usingWifi: () => Effect.map(Effect.option(tryPromise(() => systemFacts("wifiActive"))), Option.flatMap((read) => Option.fromUndefinedOr(read.wifiActive))),
+  usingWifi: () => Effect.map(Effect.orElseSucceed(tryPromise(activeTransport), () => undefined), Option.fromUndefinedOr),
 })
 
 /** A browser has no Wi-Fi of its own. */

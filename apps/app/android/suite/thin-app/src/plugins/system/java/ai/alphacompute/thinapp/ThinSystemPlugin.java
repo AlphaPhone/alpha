@@ -1,8 +1,6 @@
 package ai.alphacompute.thinapp;
 
 import ai.alphacompute.ipc.SystemAudioControls;
-import ai.alphacompute.ipc.SystemReadings;
-import ai.eliza.plugins.system.SystemFacts;
 import ai.eliza.plugins.system.SystemPlugin;
 import ai.eliza.plugins.system.clock.ClockHandoff;
 import android.Manifest;
@@ -18,18 +16,6 @@ import org.json.JSONException;
 /** Thin standalone {@code ElizaSystem} with Alpha's audio controls and clock handoff. */
 @CapacitorPlugin(name = "ElizaSystem", permissions = @Permission(alias = "camera", strings = { Manifest.permission.CAMERA }))
 public final class ThinSystemPlugin extends SystemPlugin {
-    @PluginMethod
-    public void readSystemFacts(PluginCall call) {
-        SystemReadings.read(getContext(), call.getString("field", ""), SystemFacts::read).thenAccept(facts -> {
-            try {
-                if (facts == null) call.reject("System information is unavailable", "UNAVAILABLE");
-                else call.resolve(JSObject.fromJSONObject(facts));
-            } catch (JSONException invalid) {
-                call.reject("System information is unavailable", "UNAVAILABLE");
-            }
-        });
-    }
-
     /** An exported app window never doubles as the trusted assistant entry. */
     @Override protected boolean isAssistantLaunch(android.content.Intent intent) {
         return false;
