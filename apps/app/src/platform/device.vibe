@@ -105,7 +105,7 @@ export function openedThrough<E>(
 ) {
   return (url: string) => Effect.map(called(() => open({ url })), (reply) => reply.opened)
 }
-export { iosOnDeviceEngine, isAndroidNative, isIOS, native, registered }
+export { iosOnDeviceEngine, isAndroidNative, isIOS, native, registered, showing as pageVisible }
 
 const CheckoutReturn = Schema.Struct({ session: Schema.NullOr(Schema.String.check(Schema.isPattern(/^cs_[A-Za-z0-9_]{1,250}$/))) })
 

@@ -1013,7 +1013,9 @@ place and owner. Talk gives the acknowledgment time to play, keeps it as
 the answer and opens the app through the current turn's route claim. It
 checks the source screen, conversation and pending reviews again after
 speech. A changed screen or stopped turn cancels the move. An interim
-transcript alone cannot take this shortcut. Success needs no second line.
+transcript alone cannot take this shortcut. The same ordering applies
+when Android's default SMS app handles “Open Messages” outside Alpha.
+Success needs no second line.
 
 ```quint
 pure def alwaysSentTurnsBelongToASession(v: Voice): bool =

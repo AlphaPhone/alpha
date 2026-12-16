@@ -95,8 +95,8 @@ pure def sometimesSettledTextShowsBeforeTheReply(r: Reply): bool = r.status == S
 ### A turn accepts one brief acknowledgment before its first tool
 
 For an explicit app-opening request, the phone matches the owner's words
-against the views it offers and Home’s latest local list of unlocked installed
-app labels, using the resident’s app matcher. Home’s labels stay on the
+against the views it offers, Messages on Android and Home’s latest local
+list of unlocked installed app labels, using the resident’s app matcher. Home’s labels stay on the
 phone, and matching a label sends no launch instruction. Ask shows the
 receipt while its draft or new conversation is being saved. Talk queues
 the receipt before opening its conversation. For a direct built-in app
