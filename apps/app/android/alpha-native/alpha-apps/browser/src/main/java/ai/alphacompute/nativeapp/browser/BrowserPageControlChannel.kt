@@ -5,9 +5,6 @@ import ai.eliza.plugins.browsersurface.BrowserPageReading
 import ai.eliza.plugins.browsersurface.BrowserWebOrigin
 import android.content.Context
 import android.net.Uri
-import android.webkit.WebView
-import androidx.webkit.JavaScriptReplyProxy
-import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import java.util.Locale
 import org.json.JSONArray
@@ -437,22 +434,35 @@ internal object BrowserPageControlPolicy {
     }
 }
 
+internal interface PageControlHost {
+    val currentUrl: String?
+    fun attachChannel(
+        worldName: String,
+        channelName: String,
+        script: String,
+        onMessage: (data: String?, origin: Uri, mainFrame: Boolean, reply: (String) -> Unit) -> Unit,
+    )
+    fun detachChannel(worldName: String, channelName: String)
+    fun postDelayed(action: Runnable, delayMs: Long)
+    fun removeCallbacks(action: Runnable)
+}
+
 /**
  * Capacitor-free isolated-world page control channel for standalone native Browser tabs.
  *
  * Uses AndroidX WebKit isolated execution world `eliza-surface-control-v1` + `control-channel.js`
  * (generated from Eliza's `native-control-channel.mjs` + `page-command.mjs` + `page-guidance.mjs`)
  * paired with `BrowserEffectWatch` network monitoring. Never runs in the page's JS world and
- * never attaches to private tabs.
+ * never attaches to private tabs. WebView binding is supplied by `BrowserWebViewHost`.
  */
 internal class BrowserPageControlChannel(
-    private val webView: WebView,
+    private val host: PageControlHost,
     script: String,
     private val effects: BrowserEffectWatch,
 ) {
     private var documentId: String? = null
     private var documentOrigin: Uri? = null
-    private var proxy: JavaScriptReplyProxy? = null
+    private var replyChannel: ((String) -> Unit)? = null
     private var snapshotId: String? = null
     private var observedControls: Map<String, ObservedPageControl> = emptyMap()
     private var sequence = 0L
@@ -476,34 +486,28 @@ internal class BrowserPageControlChannel(
     private var watchedEffect: WatchedEffect? = null
 
     val isReady: Boolean
-        get() = !closed && documentId != null && proxy != null &&
-            documentOrigin?.let { sameOrigin(it, webView.url) } == true
+        get() = !closed && documentId != null && replyChannel != null &&
+            documentOrigin?.let { sameOrigin(it, host.currentUrl) } == true
 
     init {
         if (supported() && script.isNotBlank()) {
             runCatching {
-                val world = WebViewCompat.getExecutionWorld(webView, WORLD_NAME)
-                WebViewCompat.addWebMessageListener(
-                    webView,
-                    CHANNEL_NAME,
-                    setOf("*"),
-                    world,
-                ) { _, message, origin, mainFrame, reply ->
+                host.attachChannel(WORLD_NAME, CHANNEL_NAME, script) { rawData, origin, mainFrame, reply ->
                     if (closed || !mainFrame || origin.scheme !in setOf("http", "https")) {
-                        return@addWebMessageListener
+                        return@attachChannel
                     }
-                    val data = runCatching { JSONObject(message.data ?: return@addWebMessageListener) }.getOrNull()
-                        ?: return@addWebMessageListener
+                    val data = runCatching { JSONObject(rawData ?: return@attachChannel) }.getOrNull()
+                        ?: return@attachChannel
                     val incomingDocument = data.optString("documentId")
-                    if (incomingDocument.isBlank()) return@addWebMessageListener
+                    if (incomingDocument.isBlank()) return@attachChannel
                     if (data.optBoolean("ready")) {
                         if (documentId != incomingDocument) interrupt("The browser document changed")
                         documentId = incomingDocument
                         documentOrigin = origin
-                        proxy = reply
-                        return@addWebMessageListener
+                        replyChannel = reply
+                        return@attachChannel
                     }
-                    if (!sameOrigin(origin, webView.url)) return@addWebMessageListener
+                    if (!sameOrigin(origin, host.currentUrl)) return@attachChannel
                     watchedEffect?.takeIf {
                         it.documentId == incomingDocument && it.sequence == data.optLong("sequence", -1)
                     }?.let { watched ->
@@ -520,20 +524,20 @@ internal class BrowserPageControlChannel(
                             }
                         }
                     }
-                    val request = pending ?: return@addWebMessageListener
+                    val request = pending ?: return@attachChannel
                     if (incomingDocument != request.documentId || data.optLong("sequence", -1) != request.sequence) {
-                        return@addWebMessageListener
+                        return@attachChannel
                     }
                     pending = null
-                    webView.removeCallbacks(request.timeout)
+                    host.removeCallbacks(request.timeout)
                     if (!request.isCurrent()) {
                         request.callback(PageControlOutcome.Failure(outcomeCode(request.effect)))
-                        return@addWebMessageListener
+                        return@attachChannel
                     }
                     val result = data.optJSONObject("result")
                     if (result == null) {
                         request.callback(PageControlOutcome.Failure(outcomeCode(request.effect)))
-                        return@addWebMessageListener
+                        return@attachChannel
                     }
                     val error = result.optJSONObject("error")
                     val handoff = result.optJSONObject("watchHandoff")
@@ -563,7 +567,7 @@ internal class BrowserPageControlChannel(
                             BrowserPageControlPolicy.handoffDetailJson(
                                 handoff = mappedCode,
                                 category = category,
-                                origin = BrowserWebOrigin.of(webView.url),
+                                origin = BrowserWebOrigin.of(host.currentUrl),
                             )
                         } else null
                         request.callback(PageControlOutcome.Failure(mappedCode, detailJson))
@@ -585,13 +589,6 @@ internal class BrowserPageControlChannel(
                         request.callback(PageControlOutcome.Success(envelope.toString()))
                     }
                 }
-                WebViewCompat.addJavaScriptOnEvent(
-                    webView,
-                    script,
-                    WebViewCompat.INJECTION_EVENT_DOCUMENT_START,
-                    setOf("*"),
-                    world,
-                )
             }.onFailure { close() }
         }
     }
@@ -607,9 +604,9 @@ internal class BrowserPageControlChannel(
             return
         }
         val currentDocument = documentId
-        val currentProxy = proxy
-        if (currentDocument == null || currentProxy == null ||
-            documentOrigin?.let { sameOrigin(it, webView.url) } != true
+        val currentReply = replyChannel
+        if (currentDocument == null || currentReply == null ||
+            documentOrigin?.let { sameOrigin(it, host.currentUrl) } != true
         ) {
             callback(PageControlOutcome.Failure("UNAVAILABLE"))
             return
@@ -621,7 +618,7 @@ internal class BrowserPageControlChannel(
 
         val prepared = BrowserPageControlPolicy.prepareCommand(
             rawCommandJson = rawCommandJson,
-            currentUrl = webView.url,
+            currentUrl = host.currentUrl,
             tabId = tabId,
             currentDocumentId = currentDocument,
             currentSnapshotId = snapshotId,
@@ -677,9 +674,9 @@ internal class BrowserPageControlChannel(
                     watchToken = watchToken,
                     watchScope = watchScope,
                 )
-                webView.postDelayed(timeout, COMMAND_TIMEOUT_MS)
+                host.postDelayed(timeout, COMMAND_TIMEOUT_MS)
                 try {
-                    currentProxy.postMessage(
+                    currentReply(
                         JSONObject().apply {
                             put("documentId", currentDocument)
                             put("sequence", sequence)
@@ -701,11 +698,11 @@ internal class BrowserPageControlChannel(
         if (navigation) {
             documentId = null
             documentOrigin = null
-            proxy = null
+            replyChannel = null
             effects.close(System.currentTimeMillis())
         }
         if (request != null) {
-            webView.removeCallbacks(request.timeout)
+            host.removeCallbacks(request.timeout)
             request.callback(PageControlOutcome.Failure(outcomeCode(request.effect)))
         }
     }
@@ -714,10 +711,7 @@ internal class BrowserPageControlChannel(
         if (closed) return
         closed = true
         interrupt("The browser tab closed", navigation = true)
-        runCatching {
-            val world = WebViewCompat.getExecutionWorld(webView, WORLD_NAME)
-            WebViewCompat.removeWebMessageListener(webView, world, CHANNEL_NAME)
-        }
+        runCatching { host.detachChannel(WORLD_NAME, CHANNEL_NAME) }
     }
 
     private fun handoffOf(handoff: JSONObject?): BrowserEffectWatch.Handoff {

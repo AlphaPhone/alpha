@@ -740,19 +740,6 @@ class NativeSuitePlanTest(unittest.TestCase):
                 / "browser"
                 / "BrowserWebViewHost.kt"
             ).resolve(),
-            (
-                NATIVE_GRADLE_ROOT
-                / "alpha-apps"
-                / "browser"
-                / "src"
-                / "main"
-                / "java"
-                / "ai"
-                / "alphacompute"
-                / "nativeapp"
-                / "browser"
-                / "BrowserPageControlChannel.kt"
-            ).resolve(),
         }
         for kt_file in NATIVE_GRADLE_ROOT.rglob("*.kt"):
             normalized = kt_file.as_posix()

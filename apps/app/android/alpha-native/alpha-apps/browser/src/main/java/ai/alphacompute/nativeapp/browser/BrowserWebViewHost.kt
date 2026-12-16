@@ -728,7 +728,49 @@ class BrowserWebViewPool(
                 readingWorld = runCatching { BrowserReadingWorld(this) }.getOrNull()
                 val script = BrowserPageControlChannel.loadScript(context)
                 if (script != null && BrowserPageControlChannel.supported()) {
-                    controlChannel = BrowserPageControlChannel(this, script, effectWatch)
+                    val hostView = this
+                    val controlHost = object : PageControlHost {
+                        override val currentUrl: String?
+                            get() = hostView.url
+
+                        override fun attachChannel(
+                            worldName: String,
+                            channelName: String,
+                            script: String,
+                            onMessage: (data: String?, origin: Uri, mainFrame: Boolean, reply: (String) -> Unit) -> Unit,
+                        ) {
+                            val world = WebViewCompat.getExecutionWorld(hostView, worldName)
+                            WebViewCompat.addWebMessageListener(
+                                hostView,
+                                channelName,
+                                setOf("*"),
+                                world,
+                            ) { _, message, origin, mainFrame, reply ->
+                                onMessage(message.data, origin, mainFrame, reply::postMessage)
+                            }
+                            WebViewCompat.addJavaScriptOnEvent(
+                                hostView,
+                                script,
+                                WebViewCompat.INJECTION_EVENT_DOCUMENT_START,
+                                setOf("*"),
+                                world,
+                            )
+                        }
+
+                        override fun detachChannel(worldName: String, channelName: String) {
+                            val world = WebViewCompat.getExecutionWorld(hostView, worldName)
+                            WebViewCompat.removeWebMessageListener(hostView, world, channelName)
+                        }
+
+                        override fun postDelayed(action: Runnable, delayMs: Long) {
+                            hostView.postDelayed(action, delayMs)
+                        }
+
+                        override fun removeCallbacks(action: Runnable) {
+                            hostView.removeCallbacks(action)
+                        }
+                    }
+                    controlChannel = BrowserPageControlChannel(controlHost, script, effectWatch)
                 }
             }
 
