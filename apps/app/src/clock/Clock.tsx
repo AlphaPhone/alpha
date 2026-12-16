@@ -128,9 +128,9 @@ function ClockTabs({ activeTab, isDisabled }: { activeTab: Tab; isDisabled?: (ta
             ref={item.value === activeTab ? scrollClockTabIntoView : undefined}
             disabled={isDisabled?.(item.value)}
             data-alpha-thin-control={item.value === activeTab ? "" : `clock-${item.value.toLowerCase()}`}
-            className="inline-flex flex-auto shrink-0 items-center justify-center gap-1 px-2.5 text-xs whitespace-nowrap sm:gap-1.5 sm:px-3 sm:text-sm"
+            className="inline-flex flex-auto shrink-0 items-center justify-center gap-0.5 px-1.5 text-xs whitespace-nowrap sm:gap-1.5 sm:px-3 sm:text-sm"
           >
-            <Icon aria-hidden className="size-3.5 shrink-0" />
+            <Icon aria-hidden className="size-3 shrink-0 sm:size-3.5" />
             {item.label}
           </TabsTrigger>
         );

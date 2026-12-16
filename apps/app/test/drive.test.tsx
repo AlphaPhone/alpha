@@ -33,9 +33,10 @@ import { DriveStore, driveOwnerFor, driveStoreFor } from "../src/drive/store.vib
 import home from "../src/home/index.tsx";
 import { readOfflinePin, removeOfflinePin, saveOfflinePin } from "../src/platform/drive.vibe";
 import { From, untimed } from "../src/runtime/index.vibe";
-import { closeAll, drawn, later, only, open, press, underAct, until } from "./alpha.tsx";
+import { closeAll, drawn, later, only, open, openOver, press, underAct, until } from "./alpha.tsx";
 import type { FakeDriveAccount } from "./fakes/drive.ts";
 import { type Scene, scene } from "./fakes/scene.ts";
+import { fakeWorld } from "./fakes/world.vibe";
 
 underAct();
 afterEach(closeAll);
@@ -1224,5 +1225,31 @@ describe("Alpha Phone Google Drive app", () => {
       revision: 1,
     }, From.owner)));
     await until(alpha, rt, Viewer, (v) => v.loadError === "ViewerTooLarge");
+  });
+
+  it("shows top-level Back to Home in monolithic launcher Drive and hides it in standalone Drive", async () => {
+    const world = scene();
+    world.drive.accounts = [fullDriveAccount()];
+    const { alpha } = await open(world, driveMounts);
+    await until(alpha, home.runtime(alpha), Home, (h) => h.tiles.load.status === "Loaded");
+    await press("Drive");
+    const rt = driveArea.runtime(alpha);
+    await until(alpha, rt, Drive, (d) => d.account === 1 && d.listing.status === "Loaded");
+
+    const backBtn = document.querySelector<HTMLButtonElement>('[data-alpha-drive] header button[aria-label="Back"]');
+    expect(backBtn).not.toBeNull();
+    await press("Back");
+    await until(alpha, alpha.runtime, Shell, (s) => s.trail.length === 0);
+
+    await closeAll();
+    const standaloneWorld = scene();
+    standaloneWorld.drive.accounts = [fullDriveAccount()];
+    const standalone = await openOver(fakeWorld(standaloneWorld), only("view:Drive"), {
+      world: standaloneWorld,
+      surface: { mode: "app", view: "Drive" },
+    });
+    const standaloneRt = driveArea.runtime(standalone.alpha);
+    await until(standalone.alpha, standaloneRt, Drive, (d) => d.account === 1 && d.listing.status === "Loaded");
+    expect(document.querySelector('[data-alpha-drive] header button[aria-label="Back"]')).toBeNull();
   });
 });

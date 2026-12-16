@@ -26,7 +26,7 @@ import {
 } from "@repo/ui";
 import { Effect, Stream } from "effect";
 import { CloudOff, FolderOpen, HardDrive, Lock, Star, Trash2, Users } from "lucide-react";
-import { use, useCallback, useRef, useState } from "react";
+import { type ReactNode, use, useCallback, useRef, useState } from "react";
 import { Machine as DriveMachine } from "../../gen/app__drive.effect.vibe";
 import { useMachine as useDrive } from "../../gen/app__drive.react.ts";
 import {
@@ -54,7 +54,8 @@ import { useMachineSelector as useShell } from "../../gen/app__shell.react.ts";
 import type { Shell as ShellState } from "../../gen/app__shell.ts";
 import { pickLocalFiles } from "../platform/index.vibe";
 import { From, untimed } from "../runtime/index.vibe";
-import { useTimed } from "../runtime/ui.tsx";
+import { type Alpha, useTimed } from "../runtime/ui.tsx";
+import { AppBack } from "../shell/ui.tsx";
 import { StandaloneView } from "../surface.ts";
 import { DriveOverlays } from "./DriveOverlays.tsx";
 import { DriveViewerHost } from "./DriveViewerHost.tsx";
@@ -93,11 +94,12 @@ const drawerTitles: Record<Exclude<DriveState["drawerView"], "NoDrawerView">, st
   StorageView: "Storage",
 };
 
-function DriveTopChrome({ runtime, d, listSummaries, selectedFileIds, onOverlayChange, onStartDownload, onShareFile, onDeleteForever }: {
+function DriveTopChrome({ runtime, d, listSummaries, selectedFileIds, leading, onOverlayChange, onStartDownload, onShareFile, onDeleteForever }: {
   readonly runtime: DriveRuntime;
   readonly d: DriveState;
   readonly listSummaries: readonly DriveItemSummary[];
   readonly selectedFileIds: readonly string[];
+  readonly leading?: ReactNode;
   readonly onOverlayChange: (next: DriveLocalOverlay) => void;
   readonly onStartDownload: (file: DriveFile) => void;
   readonly onShareFile: (file: DriveFile) => void;
@@ -208,6 +210,7 @@ function DriveTopChrome({ runtime, d, listSummaries, selectedFileIds, onOverlayC
   }
   return (
     <DriveTopBar
+      leading={leading}
       account={active}
       onOpenDrawer={() => { if (drive.can({ type: "openDrawer" }, "Owner")) void drive.send({ type: "openDrawer" }, From.owner); }}
       onOpenSearch={openSearch}
@@ -643,12 +646,12 @@ function useDriveAppActions(
 }
 
 /** Main Google Drive screen for Alpha Phone, driven by the 4 proved Drive Quint machines and `@repo/ui` M3 Expressive components. */
-export function DriveApp({ runtime }: { readonly runtime: DriveRuntime }) {
+export function DriveApp({ runtime, alpha }: { readonly runtime: DriveRuntime; readonly alpha?: Alpha }) {
   const { readGeneration } = useDriveStore(runtime);
-  return <DriveAccountSurface key={readGeneration} runtime={runtime} />;
+  return <DriveAccountSurface key={readGeneration} runtime={runtime} alpha={alpha} />;
 }
 
-function DriveAccountSurface({ runtime }: { readonly runtime: DriveRuntime }) {
+function DriveAccountSurface({ runtime, alpha }: { readonly runtime: DriveRuntime; readonly alpha?: Alpha }) {
   const drive = useTimed(runtime, useDrive);
   const viewer = useViewer(runtime);
   const sharing = useSharing(runtime);
@@ -760,6 +763,7 @@ function DriveAccountSurface({ runtime }: { readonly runtime: DriveRuntime }) {
         d={d}
         listSummaries={listSummaries}
         selectedFileIds={selectedFileIds}
+        leading={!standalone && alpha ? <AppBack alpha={alpha} standaloneHide className="size-11 shrink-0 rounded-full text-drive-fg hover:bg-drive-fg/8 active:bg-drive-fg/12" /> : undefined}
         onOverlayChange={setOverlay}
         onStartDownload={(file) => actions.startDownload(file)}
         onShareFile={actions.openShareFromSelection}
