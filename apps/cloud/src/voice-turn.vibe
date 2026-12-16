@@ -77,6 +77,7 @@ module voiceWire {
   /** Runtime-neutral WebSocket handle used for both client upgrades and Cartesia sockets. */
   export interface VoiceSocket {
     readonly readyState: number
+    binaryType: "blob" | "arraybuffer"
     send(data: string | Uint8Array): void
     close(code?: number, reason?: string): void
     accept?(): void
@@ -613,13 +614,18 @@ module voiceWire {
     return (globalThis as { WebSocketPair?: WebSocketPairCtor }).WebSocketPair
   }
 
+  function acceptVoiceSocket(socket: VoiceSocket): void {
+    socket.binaryType = "arraybuffer"
+    socket.accept?.()
+  }
+
   function createUpgradeResponse(headers: Headers, factory?: AlphaVoiceDeps["createSocketPair"]): {
     readonly server: VoiceSocket
     readonly response: Response
   } {
     if (factory) {
       const pair = factory()
-      pair.server.accept?.()
+      acceptVoiceSocket(pair.server)
       const response = new Response(null, { status: 200, headers }) as Response & { webSocket?: VoiceSocket }
       response.webSocket = pair.client
       return { server: pair.server, response }
@@ -627,7 +633,7 @@ module voiceWire {
     const Pair = workerPairCtor()
     if (!Pair) throw new VoiceRefusal(501, "websocket_unavailable")
     const pair = new Pair()
-    pair[1].accept()
+    acceptVoiceSocket(pair[1])
     const init: UpgradeResponseInit = { status: 101, headers, webSocket: pair[0] }
     return { server: pair[1], response: new Response(null, init) }
   }
@@ -705,7 +711,7 @@ module voiceWire {
         void response.body?.cancel().catch(() => undefined)
         throw new VoiceRefusal(502, "upstream_ws_failed")
       }
-      socket.accept()
+      acceptVoiceSocket(socket)
       return socket
     }
     return connectHeaderWebSocket(url, headers, signal)
@@ -2748,7 +2754,7 @@ module voiceWire {
       }
       ctx.ttsEnabled = nextTts
       if (ctx.ttsEnabled) void ensureWarmTtsSocket(ctx)
-      sendWsJson(ctx.server, { t: "ready", sampleRate: ctx.sampleRate, voiceId: ctx.voiceId, tts: ctx.ttsEnabled })
+      sendWsJson(ctx.server, { t: "ready", pcm16Input: true, sampleRate: ctx.sampleRate, voiceId: ctx.voiceId, tts: ctx.ttsEnabled })
       return
     }
     if (!ctx.auth) {

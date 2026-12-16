@@ -930,6 +930,7 @@ final class AlphaUnifiedVoiceBridge {
   volatile String armedTurnId = "";
   volatile boolean contextArmed;
   volatile String pendingContextFrame;
+  volatile boolean wsTextOnly;
   volatile long wsLastFailureMs;
   volatile int outputSampleRate = AlphaUnifiedVoiceWire.DEFAULT_OUTPUT_SAMPLE_RATE;
   volatile WebSocket socket;
@@ -1204,7 +1205,7 @@ final class AlphaUnifiedVoiceBridge {
 
      if (!currentlyMuted) {
       synchronized (uplinkLock) {
-       if (wsReady.get()) {
+       if (wsReady.get() && !wsTextOnly) {
         flushRingBufferToWsLocked();
         if (sendBinaryFrame(frame, count)) {
          turnAudioBackup.write(frame, 0, count);
@@ -1215,7 +1216,7 @@ final class AlphaUnifiedVoiceBridge {
         ringBuffer.write(frame, 0, count);
        }
       }
-      if (wsFailed.get() && activeTurnId.isEmpty() && decision.endOfSpeechTriggered) {
+      if ((wsTextOnly || wsFailed.get()) && activeTurnId.isEmpty() && decision.endOfSpeechTriggered) {
        emitEndpoint();
       }
      }
@@ -1252,9 +1253,7 @@ final class AlphaUnifiedVoiceBridge {
     turnAudioBackup.clear();
     if (preRoll.length > 0) {
      ringBuffer.write(preRoll, 0, preRoll.length);
-     if (wsReady.get()) {
-      flushRingBufferToWsLocked();
-     }
+     flushRingBufferToWsLocked();
     }
    }
    try {
@@ -1283,6 +1282,7 @@ final class AlphaUnifiedVoiceBridge {
    try {
     String payload = AlphaUnifiedVoiceWire.contextFrame(normalizedTurn, messages, voiceId, tts, maxTokens);
     synchronized (uplinkLock) {
+     if (wsTextOnly) return;
      armedTurnId = normalizedTurn;
      contextArmed = true;
      if (wsReady.get() && !wsFailed.get() && sendText(payload)) {
@@ -1383,7 +1383,7 @@ final class AlphaUnifiedVoiceBridge {
   }
 
   private void maybeReconnectWebSocket() {
-   if (closed.get() || wsReady.get() || wsConnecting.get() || !wsFailed.get()) return;
+   if (closed.get() || wsTextOnly || wsReady.get() || wsConnecting.get() || !wsFailed.get()) return;
    long now = System.currentTimeMillis();
    if (now - wsLastFailureMs < WS_RECONNECT_COOLDOWN_MS) return;
    wsFailed.set(false);
@@ -1391,7 +1391,7 @@ final class AlphaUnifiedVoiceBridge {
   }
 
   private void flushRingBufferToWsLocked() {
-   while (!closed.get() && wsReady.get()) {
+   while (!closed.get() && wsReady.get() && !wsTextOnly) {
     byte[] chunk = ringBuffer.peekUpTo(BURST_FLUSH_BYTES);
     if (chunk.length == 0) break;
     if (!sendBinaryFrame(chunk, chunk.length)) {
@@ -1439,12 +1439,14 @@ final class AlphaUnifiedVoiceBridge {
     armedTurnId = "";
     contextArmed = false;
     pendingContextFrame = null;
-    if (wsReady.get() && !wsFailed.get()) {
+    boolean hasText = text != null && !text.isBlank();
+    if (wsReady.get() && !wsFailed.get() && (hasText || !wsTextOnly)) {
      flushRingBufferToWsLocked();
      try {
       String commitJson = AlphaUnifiedVoiceWire.commitFrame(turnId, messages, text, effectiveVoice, effectiveTts, maxTokens);
       wsActiveTurnId = turnId;
       if (sendText(commitJson)) {
+       if (wsTextOnly) ringBuffer.clear();
        return;
       }
       wsActiveTurnId = "";
@@ -2249,10 +2251,14 @@ final class AlphaUnifiedVoiceBridge {
        int rate = row.optInt("sampleRate", AlphaUnifiedVoiceWire.DEFAULT_OUTPUT_SAMPLE_RATE);
        if (rate >= 8_000 && rate <= 48_000) outputSampleRate = rate;
        synchronized (uplinkLock) {
+        wsTextOnly = !Boolean.TRUE.equals(row.opt("pcm16Input"));
         wsReady.set(true);
         wsFailed.set(false);
-        String pendingCtx = pendingContextFrame;
-        if (pendingCtx != null && sendText(pendingCtx)) {
+        if (wsTextOnly) {
+         armedTurnId = "";
+         contextArmed = false;
+         pendingContextFrame = null;
+        } else if (pendingContextFrame != null && sendText(pendingContextFrame)) {
          pendingContextFrame = null;
         }
         flushRingBufferToWsLocked();

@@ -5154,6 +5154,11 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
     expect(protectedTexts[255].spans).toMatchObject([{ start: 3, end: 18, placeholder: "<password:15>" }]);
     expect(batchSizes.slice(batchStart)).toEqual([256, 256, 256, 256, 153]);
 
+    let occurrence = 0;
+    const repeated = await batch([texts[255], "middle", texts[255]], () => `<${++occurrence}>`);
+    expect(repeated.map((item) => item.redacted)).toEqual(["🔑 <1>", "middle", "🔑 <2>"]);
+    expect(batchSizes.at(-1)).toBe(2);
+
     const edgeStart = batchSizes.length;
     const prefix = '💬"\n'.repeat(100);
     const edge = prefix + "x".repeat(262_144 - Buffer.byteLength(JSON.stringify({ texts: [prefix] })));

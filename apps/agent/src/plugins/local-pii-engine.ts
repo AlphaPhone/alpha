@@ -475,16 +475,20 @@ export function createLoopbackPasswordsRedactorBackend(
   };
   return {
     async redactBatch(texts) {
-      const results: SecretReply[] = [];
-      for (const batch of secretBatches(texts)) {
+      const results = new Map<string, SecretReply>();
+      for (const batch of secretBatches([...new Set(texts)])) {
         const reply = decodeSecretBatch(await post({ texts: batch }));
         if (Option.isNone(reply) || reply.value.results.length !== batch.length ||
           !reply.value.results.every((item, i) => validRedaction(batch[i], item))) {
           throw new Error("Invalid vault redaction batch");
         }
-        results.push(...reply.value.results);
+        for (const [i, result] of reply.value.results.entries()) results.set(batch[i], result);
       }
-      return results;
+      return texts.map((text) => {
+        const result = results.get(text);
+        if (!result) throw new Error("Incomplete vault redaction batch");
+        return result;
+      });
     },
     async redact(text: string) {
       try {
