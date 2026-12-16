@@ -22,7 +22,7 @@ import org.robolectric.annotation.Config;
 @RunWith(RobolectricTestRunner.class)
 @Config(application = Application.class, sdk = 35)
 public final class AlphaInferenceNoticeTest {
-    @Test public void sheetVisitsKeepPrivateScreenFeedbackWithoutAnnouncingTheProvider() {
+    @Test public void openSheetTracksPrivateScreensWithoutAnnouncingTheProvider() {
         try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
             var host = activity.get();
             var overlay = new AlphaFloatingOverlayController(host, () -> null);
@@ -30,15 +30,15 @@ public final class AlphaInferenceNoticeTest {
                 View root = callInstanceMethod(overlay, "buildRootHierarchy", from(Context.class, host));
                 host.setContentView(root);
                 setField(overlay, "rootView", root);
+                callInstanceMethod(overlay, "setMode", from(AlphaFloatingOverlayController.Mode.class, AlphaFloatingOverlayController.Mode.SHEET));
                 View privacy = root.findViewById(R.id.alpha_overlay_privacy_badge);
                 for (boolean sensitive : new boolean[] {true, false}) {
-                    callInstanceMethod(overlay, "setMode", from(AlphaFloatingOverlayController.Mode.class, AlphaFloatingOverlayController.Mode.SHEET));
                     overlay.setCapturedScreenForTest(new AlphaOverlayChatClient.ScreenSnapshot(
                         "ai.alphacompute.native.browser", "Browser", null, sensitive, false, "", 1));
                     assertEquals(sensitive ? View.VISIBLE : View.GONE, privacy.getVisibility());
                     assertQuietHeader(getField(overlay, "sheetHeaderRow"));
-                    callInstanceMethod(overlay, "setMode", from(AlphaFloatingOverlayController.Mode.class, AlphaFloatingOverlayController.Mode.PILL));
                 }
+                callInstanceMethod(overlay, "setMode", from(AlphaFloatingOverlayController.Mode.class, AlphaFloatingOverlayController.Mode.PILL));
             }
         }
     }
