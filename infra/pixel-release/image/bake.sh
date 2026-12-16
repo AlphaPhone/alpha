@@ -210,7 +210,22 @@ finish() {
   [[ "$name" =~ ^"$machine_prefix"-[1-9][0-9]*-[1-9][0-9]*$ ]]
   while (( SECONDS < deadline )); do
     state=$(gcloud compute instances get-guest-attributes "$name" "${where[@]}" --query-path=alpha-release/bake --format='value(value)' 2>/dev/null || true)
-    case "$state" in ready) break ;; failed) echo "Image preparation failed on $name" >&2; exit 1 ;; esac
+    case "$state" in
+      ready) break ;;
+      failed)
+        echo "Image preparation failed on $name" >&2
+        local bake_error serial_tail
+        bake_error=$(gcloud compute instances get-guest-attributes "$name" "${where[@]}" --query-path=alpha-release/bake-error --format='value(value)' 2>/dev/null || true)
+        if [[ -n "$bake_error" ]]; then
+          printf '=== Guest bake error (%s) ===\n%s\n' "$name" "$bake_error" >&2
+        fi
+        serial_tail=$(gcloud compute instances get-serial-port-output "$name" "${where[@]}" --port=1 2>/dev/null | tail -n 120 || true)
+        if [[ -n "$serial_tail" ]]; then
+          printf '=== Serial console tail (%s) ===\n%s\n' "$name" "$serial_tail" >&2
+        fi
+        exit 1
+        ;;
+    esac
     sleep 45
   done
   if [[ "$state" != ready ]]; then emit ready false; return 0; fi

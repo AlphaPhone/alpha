@@ -359,6 +359,7 @@ resource "google_project_iam_custom_role" "bake_compute" {
     "compute.instances.delete",
     "compute.instances.get",
     "compute.instances.getGuestAttributes",
+    "compute.instances.getSerialPortOutput",
     "compute.instances.setLabels",
     "compute.instances.setMetadata",
     "compute.instances.stop",
