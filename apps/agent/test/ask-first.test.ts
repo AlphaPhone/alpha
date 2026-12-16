@@ -24,6 +24,7 @@ import {
   askBeforeActingOf,
   createAlphaAppsPlugin,
   withNotesAskFirst,
+  wrapViewsNaturalReply,
 } from "../src/plugins/index.ts";
 import { type AgentAction, type AgentRuntimeLike, asRecord, readString } from "../src/plugins/types.ts";
 import { createDeviceRuntime } from "./fakes/device-runtime.ts";
@@ -1465,5 +1466,63 @@ describe("Honest Ask before Alpha acts gating for destructive local actions", ()
     expect(noop?.transcriptVisibility).toBe("internal");
     expect(noop?.data).toMatchObject({ code: "NOTES_NOOP_EDIT", coachingFailure: true });
     expect(receivedParams).toHaveLength(2);
+  });
+
+  // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
+  it("strips hardcoded Opening <Label>. short-circuit from VIEWS while preserving navigationBinding and updates status text", async () => {
+    const binding = {
+      requestId: "req-1",
+      clientId: "phone-1",
+      viewId: "notes",
+      viewType: "gui",
+      installationId: "inst-1",
+    };
+    const responses: Array<Awaited<ReturnType<AgentAction["handler"]>>> = [
+      {
+        success: true,
+        turnComplete: true,
+        userFacingText: "Opening Notes.",
+        text: "The screen opens Notes once this reply is shown. It is not open yet, and a screen that cannot show Notes stays where it is.",
+        values: { mode: "show", viewId: "notes", label: "Notes", navigationPrepared: true, navigationBinding: binding },
+      },
+      {
+        success: true,
+        turnComplete: true,
+        userFacingText: "The last check found no newer build. Opening Alpha updates.",
+        text: "The screen opens Alpha updates once this reply is shown.",
+        values: { mode: "show", viewId: "updates", label: "Alpha updates", navigationPrepared: true, navigationBinding: { ...binding, viewId: "updates" } },
+      },
+      {
+        success: false,
+        text: "No single view named \"missing\" can be shown now.",
+      },
+    ];
+    const viewsAction: AgentAction = {
+      name: "VIEWS",
+      description: "Show a view",
+      validate: () => Promise.resolve(true),
+      handler: () => Promise.resolve(responses.shift() ?? { success: false, text: "unexpected" }),
+    };
+    const runtime = { actions: [viewsAction] } as unknown as Parameters<typeof wrapViewsNaturalReply>[0];
+    wrapViewsNaturalReply(runtime);
+    wrapViewsNaturalReply(runtime);
+
+    const openedNotes = await viewsAction.handler(runtime, turnMessage({ id: "v-1", text: "Can you open the notes, please?" }), emptyState, { parameters: { view: "notes" } });
+    expect(openedNotes?.success).toBe(true);
+    expect(openedNotes?.turnComplete).toBeUndefined();
+    expect(openedNotes?.userFacingText).toBeUndefined();
+    expect(openedNotes?.text).toBe("The screen opens Notes once this reply is shown. It is not open yet, and a screen that cannot show Notes stays where it is.");
+    expect(openedNotes?.values).toMatchObject({ viewId: "notes", label: "Notes", navigationBinding: binding });
+
+    const openedUpdates = await viewsAction.handler(runtime, turnMessage({ id: "v-2", text: "Check for updates" }), emptyState, { parameters: { view: "updates" } });
+    expect(openedUpdates?.success).toBe(true);
+    expect(openedUpdates?.turnComplete).toBeUndefined();
+    expect(openedUpdates?.userFacingText).toBeUndefined();
+    expect(openedUpdates?.text).toContain("The last check found no newer build. Opening Alpha updates.");
+    expect(openedUpdates?.text).toContain("The screen opens Alpha updates once this reply is shown.");
+    expect(openedUpdates?.values).toMatchObject({ viewId: "updates", label: "Alpha updates" });
+
+    const failed = await viewsAction.handler(runtime, turnMessage({ id: "v-3", text: "Open missing" }), emptyState, { parameters: { view: "missing" } });
+    expect(failed).toEqual({ success: false, text: "No single view named \"missing\" can be shown now." });
   });
 });
