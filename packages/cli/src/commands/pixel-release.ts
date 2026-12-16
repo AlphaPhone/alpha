@@ -217,6 +217,21 @@ function runCommand(program: string, args: readonly string[], cwd: string, optio
   execFileSync(program, args, { cwd, env: exactEnv ? (env ?? environment()) : { ...environment(), ...env }, stdio: [stdin, 2, 2] });
 }
 
+function spawnCommand(
+  program: string,
+  args: readonly string[],
+  cwd: string,
+  options: { readonly env?: NodeJS.ProcessEnv; readonly detached?: boolean } = {},
+): ChildProcess {
+  const { env, detached = false } = options;
+  return spawn(program, args, {
+    cwd,
+    env: { ...environment(), ...env },
+    stdio: ["ignore", 2, 2],
+    detached,
+  });
+}
+
 const pixelArchiveIsolationScript = [
   "exec 3<&0 </dev/null",
   "ulimit -c 0",
@@ -272,11 +287,9 @@ function runPixelArchiveToolAsync(
       if (err) reject(err);
       else resolve();
     };
-    const child = spawn("unshare", ["--net", "--mount", "--propagation", "private", "--", "bash", "-e", "-c",
-      pixelArchiveIsolationScript, "pixel-archive", program, ...args], {
-      cwd,
-      env: { ...environment(), TMPDIR: "/tmp", TMP: "/tmp", TEMP: "/tmp" },
-      stdio: ["ignore", 2, 2],
+    const child = spawnCommand("unshare", ["--net", "--mount", "--propagation", "private", "--", "bash", "-e", "-c",
+      pixelArchiveIsolationScript, "pixel-archive", program, ...args], cwd, {
+      env: { TMPDIR: "/tmp", TMP: "/tmp", TEMP: "/tmp" },
       detached: true,
     });
     const onAbort = () => {
