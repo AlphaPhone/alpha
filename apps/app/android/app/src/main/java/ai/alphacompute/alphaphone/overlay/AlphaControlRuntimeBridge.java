@@ -48,6 +48,8 @@ public final class AlphaControlRuntimeBridge {
             session = current;
             executor = new AlphaUiControlExecutor(app,
                 (method, path, body) -> dispatchNativeRequest(app, current, method, path, body));
+            AlphaUiControlExecutor.setBrowserDomBridge(AlphaBrowserTabs.createDomBridge(
+                app, current, () -> current == session && current.equals(AlphaAgentService.servingSession(app))));
             Log.i(TAG, "Starting control executor for resident epoch " + current.epoch());
             executor.start();
         }
@@ -55,6 +57,7 @@ public final class AlphaControlRuntimeBridge {
 
     private static void stopLocked() {
         session = null;
+        AlphaUiControlExecutor.setBrowserDomBridge(null);
         if (executor != null) executor.stop();
         executor = null;
     }

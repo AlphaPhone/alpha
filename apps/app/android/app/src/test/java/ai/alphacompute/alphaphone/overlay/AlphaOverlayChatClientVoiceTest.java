@@ -3605,6 +3605,9 @@ public final class AlphaOverlayChatClientVoiceTest {
             answer(ticket, !commit ? "ready" : validReceipt ? operation : "wrong-action", reply);
         }
 
+        @Override public void controlPage(String owner, long epoch, long deadlineMs, String ticket, String tabId,
+            String revision, String commandJson, IAlphaActionCallback reply) throws android.os.RemoteException {}
+
         private void answer(String ticket, String action, IAlphaActionCallback reply) throws android.os.RemoteException {
             ShadowBinder.setCallingUid(signed ? 22009 : 22010);
             reply.onResult(ticket, true, action, null);
