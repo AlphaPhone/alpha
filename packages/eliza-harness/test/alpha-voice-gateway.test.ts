@@ -517,6 +517,7 @@ describe("startAlphaVoiceGateway", () => {
       await withTimeout("readyPromise", readyPromise);
       const readyFrames = jsonFrames.filter((frame) => frame.t === "ready");
       assert.strictEqual(readyFrames.length, 1);
+      assert.strictEqual(readyFrames[0].pcm16Input, true);
       assert.strictEqual(readyFrames[0].sampleRate, 24000);
       ws.send(JSON.stringify({ t: "commit", turnId: "gw-ws-1", text: "Stream this reply." }));
       await withTimeout("donePromise", donePromise);
@@ -550,12 +551,40 @@ describe("startAlphaVoiceGateway", () => {
 
       cerebras.setChunks(["Opening barge-in sentence right away. ", "Second sentence cancelled."]);
       const held = cerebras.holdFirstChunk();
+      let resolveStaleCancelled: (() => void) | undefined;
+      const staleCancelledPromise = new Promise<void>((resolve) => {
+        resolveStaleCancelled = resolve;
+      });
+      const onStaleMessage = (event: MessageEvent) => {
+        if (typeof event.data !== "string") return;
+        const parsed = JSON.parse(event.data) as Record<string, unknown>;
+        if (parsed.t === "cancelled" && parsed.turnId === "gw-ws-stale-other") resolveStaleCancelled?.();
+      };
+      ws.addEventListener("message", onStaleMessage);
       ws.send(JSON.stringify({ t: "commit", turnId: "gw-ws-barge", text: "Start speaking then cancel." }));
       await withTimeout("held.firstChunk", held.firstChunk);
+      ws.send(JSON.stringify({ t: "cancel", turnId: "gw-ws-stale-other" }));
+      await withTimeout("staleCancelled", staleCancelledPromise);
+      ws.removeEventListener("message", onStaleMessage);
+      assert.isFalse(cerebras.requests[cerebras.requests.length - 1].aborted);
       ws.send(JSON.stringify({ t: "cancel", turnId: "gw-ws-barge" }));
       await withTimeout("bargeInCancel", Promise.all([cancelledPromise, held.requestAborted]));
       cerebras.release();
       assert.isTrue(cerebras.requests[cerebras.requests.length - 1].aborted);
+      const assistantEnded = await fetch(`${gateway.origin}${ALPHA_VOICE_TURN_PATH}`, {
+        method: "POST",
+        headers: { Authorization: "Bearer dev-owner-token", "Content-Type": "application/json" },
+        body: JSON.stringify({
+          turnId: "gw-assistant-ended",
+          messages: [
+            { role: "system", content: "You are Alpha." },
+            { role: "user", content: "Earlier" },
+            { role: "assistant", content: "Earlier reply" },
+          ],
+          tts: false,
+        }),
+      });
+      assert.strictEqual(assistantEnded.status, 400);
       ws.close(1000, "done");
 
       const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-gw-tls-"));

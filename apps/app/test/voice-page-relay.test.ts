@@ -3,7 +3,7 @@
 import { Effect, Fiber, Layer, ManagedRuntime, Stream } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CLOUD_TURN_GAP_MS } from "../src/platform/turnGap.ts";
-import { createBrowserUnifiedVoice, encodePcm16Base64, PcmFrameAssembler, VOICE_BINARY_AUDIO_TAG, VOICE_FRAME_BYTES, VOICE_FRAME_SAMPLES, VOICE_SAMPLE_RATE } from "../src/platform/unifiedVoice.ts";
+import { createBrowserUnifiedVoice, encodePcm16Base64, PcmFrameAssembler, SpeechOnsetVad, StreamingPcmPlayer, VOICE_BINARY_AUDIO_TAG, VOICE_FRAME_BYTES, VOICE_FRAME_SAMPLES, VOICE_SAMPLE_RATE } from "../src/platform/unifiedVoice.ts";
 import { browserVoiceBridge, classifyVoiceFault, phoneVoiceBridge, type UnifiedTurnInput, type VoiceEvent, VoiceBridge } from "../src/platform/voice.vibe";
 import { notifyLocalSharedPreference } from "../src/platform/sharedStore.vibe";
 import { scene } from "./fakes/scene.ts";
@@ -1423,6 +1423,183 @@ describe("Android unified voice bridge over ElizaCloudSpeech (spec/app/voice/ind
       expect(await androidShort).toEqual({ transcript: "Thank you.", text: "You're welcome.", playedAudio: true });
       await runtime.runPromise(bridge.shut(1));
     } finally {
+      await dispose();
+    }
+  });
+
+  // spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"
+  it("keeps TurnGap open after full-duplex bargeIn so the interrupting sttFinal completes as speechEnd on Android and Browser unified voice", async () => {
+    const android = await openAndroidUnifiedBridge();
+    try {
+      await android.runtime.runPromise(android.bridge.openMic(1, true));
+      const sessionId = android.world.voice.activeMicSession!;
+      const turn1 = android.runtime.runPromise(android.bridge.streamUnifiedTurn!({
+        session: 1,
+        turn: 1,
+        turnId: "android-barge-turn-1",
+        text: "Tell me a story",
+        messages: [],
+        tts: true,
+        onTextDelta: () => undefined,
+      })).catch((err: unknown) => err);
+      await pause(0);
+      android.world.voice.emitUnified?.({ sessionId, type: "audioStart", turnId: "android-barge-turn-1" });
+      android.world.voice.emitUnified?.({ sessionId, type: "bargeIn", reason: "voiceOnset", turnId: "android-barge-turn-1", level: 0.4 });
+      expect(await turn1).toBeInstanceOf(Error);
+      await pause(0);
+      android.world.voice.emitUnified?.({ sessionId, type: "sttFinal", text: "What time is it?", endOfTurn: true });
+      await pause(0);
+      expect(android.events).toContainEqual({ kind: "speechEnd", session: 1, text: "What time is it?" });
+      await android.runtime.runPromise(android.bridge.shut(1));
+    } finally {
+      await android.dispose();
+    }
+
+    const page = await pageBridge();
+    try {
+      await page.openMic(1);
+      const unifiedWs = await waitForSocket("/api/v1/alpha/voice/stream");
+      await pause(0);
+      const turnPromise = page.streamUnifiedTurn({
+        session: 1,
+        turn: 1,
+        turnId: "browser-barge-turn-1",
+        text: "Tell me a story",
+        messages: [],
+        tts: true,
+        onTextDelta: () => undefined,
+      }).catch((err: unknown) => err);
+      await pause(0);
+      PageAudio.autoFinishPlayback = false;
+      const pcmChunk = new Uint8Array(VOICE_FRAME_BYTES);
+      new DataView(pcmChunk.buffer).setInt16(0, 3000, true);
+      unifiedWs.binary(binaryAudioFrame("browser-barge-turn-1", pcmChunk));
+      await pause(0);
+      for (let i = 0; i < 6; i += 1) PageUplink.last?.pushFrame(speechToneFrame(0.35));
+      expect(await turnPromise).toBeInstanceOf(Error);
+      await pause(0);
+      unifiedWs.frame({ t: "stt_final", text: "What time is it?", endOfTurn: true });
+      await pause(0);
+      expect(page.events()).toContainEqual({ kind: "speechEnd", session: 1, text: "What time is it?" });
+    } finally {
+      PageAudio.autoFinishPlayback = true;
+      await page.stop();
+    }
+  });
+
+  // spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"
+  it("routes StreamingPcmPlayer through MediaStreamAudioDestinationNode for AEC, gates SpeechOnsetVad on bandpass and playback RMS, and auto-reconnects unified WS after ready drops", async () => {
+    const assembler = new PcmFrameAssembler(VOICE_FRAME_BYTES, VOICE_SAMPLE_RATE);
+    const toPcm = (floats: Float32Array): Uint8Array => {
+      let out = new Uint8Array(VOICE_FRAME_BYTES);
+      assembler.reset();
+      assembler.pushFloat32(floats, VOICE_SAMPLE_RATE, (frame) => { out = frame; });
+      return out;
+    };
+
+    const vad = new SpeechOnsetVad({ minRmsThreshold: 0.06, floorMultiplier: 3.0 });
+    const lowRumble = toPcm(speechToneFrame(0.14, 55));
+    let triggeredOnRumble = false;
+    for (let i = 0; i < 8; i += 1) {
+      if (vad.observePcm16(lowRumble, true, 0)) triggeredOnRumble = true;
+    }
+    expect(triggeredOnRumble).toBe(false);
+
+    vad.reset();
+    const echoLeak = toPcm(speechToneFrame(0.16, 440));
+    let triggeredOnEchoLeak = false;
+    for (let i = 0; i < 10; i += 1) {
+      if (vad.observePcm16(echoLeak, true, 0.35)) {
+        triggeredOnEchoLeak = true;
+      }
+    }
+    expect(triggeredOnEchoLeak).toBe(false);
+
+    let destCreated = 0;
+    let audioPlayed = 0;
+    const savedAudioContext = globalThis.AudioContext;
+    const savedAudio = globalThis.Audio;
+    class AecPageAudio extends PageAudio {
+      createMediaStreamDestination() {
+        destCreated += 1;
+        return { stream: { id: "aec-stream" } };
+      }
+    }
+    class FakeAudioElement {
+      srcObject: unknown = null;
+      autoplay = false;
+      play() {
+        audioPlayed += 1;
+        return Promise.resolve();
+      }
+      pause() { return undefined; }
+    }
+    vi.stubGlobal("AudioContext", AecPageAudio);
+    vi.stubGlobal("Audio", FakeAudioElement);
+    try {
+      const player = new StreamingPcmPlayer();
+      player.unlock();
+      expect(destCreated).toBe(1);
+      expect(audioPlayed).toBe(1);
+      await player.close();
+    } finally {
+      vi.stubGlobal("AudioContext", savedAudioContext);
+      vi.stubGlobal("Audio", savedAudio);
+    }
+
+    const scheduled: Array<() => void> = [];
+    const client = createBrowserUnifiedVoice("/cloud", {
+      reconnectClock: {
+        set: (run) => {
+          scheduled.push(run);
+          return scheduled.length;
+        },
+        clear: () => undefined,
+      },
+      reconnectDelaysMs: [10, 20],
+    });
+    client.connectSocket();
+    const ws1 = await waitForSocket("/api/v1/alpha/voice/stream");
+    await pause(0);
+    expect(client.isSocketReady()).toBe(true);
+    ws1.dropConnection();
+    expect(client.isUnavailable()).toBe(false);
+    expect(scheduled.length).toBe(1);
+    scheduled.shift()?.();
+    const ws2 = await waitForSocket("/api/v1/alpha/voice/stream");
+    expect(ws2).not.toBe(ws1);
+    await pause(0);
+    expect(client.isSocketReady()).toBe(true);
+    await client.close();
+  });
+
+  // spec/app/voice/index.md, "Story: Hold a spoken conversation"
+  it("cleanly stops unifiedAndroid and passes real credentialId on mid-session alpha.llmMode switch and exposes warmSocket on phoneVoiceBridge", async () => {
+    const { world, runtime, bridge, dispose } = await openAndroidUnifiedBridge();
+    try {
+      expect(typeof bridge.warmSocket).toBe("function");
+      await runtime.runPromise(bridge.openMic(1, true));
+      expect(world.voice.unifiedStarts.length).toBe(1);
+      const firstUnifiedId = world.voice.activeMicSession!;
+
+      notifyLocalSharedPreference("alpha.llmMode", "local");
+      await runtime.runPromise(bridge.invalidateCache());
+      const duplexLocal = await runtime.runPromise(bridge.openMic(1, true));
+      expect(duplexLocal).toBe(true);
+      expect(world.voice.unifiedStops).toContain(firstUnifiedId);
+      expect(world.voice.startCloudSpeechCalls).toBe(1);
+      expect(world.voice.cloudStarts[0]?.credentialId).toBe(world.voice.credentialId);
+
+      notifyLocalSharedPreference("alpha.llmMode", "cloud");
+      await runtime.runPromise(bridge.invalidateCache());
+      const duplexCloud = await runtime.runPromise(bridge.openMic(1, true));
+      expect(duplexCloud).toBe(true);
+      expect(world.voice.stopCloudSpeechCalls).toBe(1);
+      expect(world.voice.unifiedStarts.length).toBe(2);
+      expect(world.voice.unifiedStarts[1]?.credentialId).toBe(world.voice.credentialId);
+      await runtime.runPromise(bridge.shut(1));
+    } finally {
+      notifyLocalSharedPreference("alpha.llmMode", null);
       await dispose();
     }
   });
