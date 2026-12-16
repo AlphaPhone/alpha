@@ -1239,6 +1239,92 @@ public final class AlphaUnifiedVoiceBargeInTest {
   assertTrue("Expected reportCredentialRefused called", refusedCalls.get() >= 1);
  }
 
+ @Test public void listeningNoiseGateSilencesAmbientNoiseFlushesPreRollOnSpeechAndClosesAfterHangover() throws Exception {
+  CountDownLatch readySeen = new CountDownLatch(1);
+  CountDownLatch ambientFramesSeen = new CountDownLatch(10);
+  CountDownLatch speechFramesSeen = new CountDownLatch(1);
+  CountDownLatch postHangoverSilenceSeen = new CountDownLatch(3);
+  AtomicBoolean ambientPhase = new AtomicBoolean(true);
+  AtomicBoolean sawSpeechOnWire = new AtomicBoolean(false);
+  AtomicInteger nonZeroDuringAmbient = new AtomicInteger();
+  ByteArrayOutputStream speechWireBytes = new ByteArrayOutputStream();
+
+  String origin = startLoopbackServer((path, headers, body, in, out) -> {
+   if (!"/api/v1/alpha/voice/stream".equals(path)) {
+    writeHttpResponse(out, 404, "text/plain", "not found", null);
+    return;
+   }
+   upgradeWebSocket(headers, out);
+   while (!Thread.currentThread().isInterrupted()) {
+    WsFrame frame = readClientWsFrame(in);
+    if (frame == null || frame.opcode == 8) break;
+    if (frame.opcode == 9) {
+     writeServerWsFrame(out, 10, frame.payload);
+    } else if (frame.opcode == 1) {
+     JSONObject msg = new JSONObject(new String(frame.payload, StandardCharsets.UTF_8));
+     if ("hello".equals(msg.optString("t"))) {
+      writeServerWsText(out, "{\"t\":\"ready\",\"pcm16Input\":true,\"sampleRate\":24000,\"voiceId\":\"voice-a\",\"tts\":true}");
+     }
+    } else if (frame.opcode == 2) {
+     boolean hasSignal = false;
+     for (byte b : frame.payload) {
+      if (b != 0) {
+       hasSignal = true;
+       break;
+      }
+     }
+     if (ambientPhase.get()) {
+      if (hasSignal) nonZeroDuringAmbient.incrementAndGet();
+      ambientFramesSeen.countDown();
+     } else if (hasSignal) {
+      synchronized (speechWireBytes) {
+       speechWireBytes.write(frame.payload);
+      }
+      sawSpeechOnWire.set(true);
+      speechFramesSeen.countDown();
+     } else if (sawSpeechOnWire.get()) {
+      postHangoverSilenceSeen.countDown();
+     }
+    }
+   }
+  });
+
+  List<JSONObject> events = new CopyOnWriteArrayList<>();
+  CountDownLatch ambientLevelSeen = new CountDownLatch(2);
+  bridge = new AlphaUnifiedVoiceBridge(new TestHost(origin, "valid-token", Long.MAX_VALUE, events, null, null, null) {
+   @Override public void emit(String eventName, JSONObject payload) {
+    super.emit(eventName, payload);
+    String type = payload.optString("type");
+    if ("ready".equals(type)) readySeen.countDown();
+    if ("level".equals(type) && payload.optDouble("peak", 0.0d) > 0.02d) ambientLevelSeen.countDown();
+   }
+  });
+
+  bridge.start(new AlphaUnifiedVoiceBridge.StartConfig("sess-gate", "staging", "cred-1", "voice-a", false, true, false));
+  assertTrue("Expected WS ready", readySeen.await(5, TimeUnit.SECONDS));
+
+  AlphaDebugAudioFeed.shared().injectSpeechBurst(240, 0.08f, null);
+  assertTrue("Expected capture loop to process ambient noise", ambientLevelSeen.await(5, TimeUnit.SECONDS));
+  assertTrue("Expected WS silence keepalive frames during ambient noise", ambientFramesSeen.await(5, TimeUnit.SECONDS));
+  assertEquals("Ambient noise must be gated to zeroed silence on WS", 0, nonZeroDuringAmbient.get());
+  assertFalse("Ambient noise must not populate turnAudioBackup", bridge.setMuted("sess-gate", true));
+
+  ambientPhase.set(false);
+  bridge.setMuted("sess-gate", false);
+  byte[] foregroundSpeech = AlphaDebugAudioFeed.synthesizeSpeechBurst(240, 0.45f);
+  AlphaDebugAudioFeed.shared().injectPcm16(foregroundSpeech, null);
+
+  assertTrue("Expected foreground speech to open gate and stream over WS", speechFramesSeen.await(5, TimeUnit.SECONDS));
+  assertTrue("Expected gate to close back to silence after hangover", postHangoverSilenceSeen.await(5, TimeUnit.SECONDS));
+  byte[] streamed;
+  synchronized (speechWireBytes) {
+   streamed = speechWireBytes.toByteArray();
+  }
+  assertTrue("Expected pre-roll flush to preserve first syllable without clipping",
+   okio.ByteString.of(streamed).indexOf(foregroundSpeech, 0) >= 0);
+  assertTrue("Foreground speech must be recorded in turnAudioBackup", bridge.setMuted("sess-gate", true));
+ }
+
  @Test public void openingANewSpeechHostOnlyPurgesItsOwnStaleDrafts() throws IOException {
   var context = RuntimeEnvironment.getApplication();
   for (var owner : AlphaLocalSpeechPlugin.Storage.values()) {
@@ -1296,6 +1382,24 @@ public final class AlphaUnifiedVoiceBargeInTest {
   int idx = emittedNames.indexOf("liveCaptureBargeIn");
   assertEquals("cap-headless-1", emittedPayloads.get(idx).getString("captureId"));
   assertEquals("voiceOnset", emittedPayloads.get(idx).getString("reason"));
+ }
+
+ @Test public void localBargeInGateArmsOnSentenceOneWithoutResettingHoldoffOnAppendedSentences() {
+  AlphaLocalSpeechPlugin.LocalBargeInGate gate = new AlphaLocalSpeechPlugin.LocalBargeInGate();
+  assertTrue(gate.onPlaybackStarted(1_000L));
+  assertFalse(gate.observe(true, true, false, 0.25d, 1_100L));
+  assertFalse(gate.onPlaybackStarted(1_200L));
+  assertFalse(gate.observe(true, true, false, 0.14d, 1_250L));
+  assertTrue(gate.observe(true, false, false, 0.14d, 1_346L));
+  assertFalse(gate.observe(true, false, false, 0.14d, 1_442L));
+
+  gate.onPlaybackStopped();
+  gate.onCaptureReset();
+  assertTrue(gate.onPlaybackStarted(2_000L));
+  assertFalse(gate.observe(false, true, false, 0.30d, 2_250L));
+  assertFalse(gate.observe(false, false, false, 0.30d, 2_346L));
+  assertFalse(gate.observe(true, false, false, 0.25d, 2_400L));
+  assertFalse(gate.observe(true, false, false, 0.03d, 2_496L));
  }
 
  @Test public void echoCancelledUplinkContinuesDuringSpeakingAndForwardsTranscriptsWhileNonAecSuppressesUplink() throws Exception {
@@ -1477,85 +1581,6 @@ public final class AlphaUnifiedVoiceBargeInTest {
   } finally {
    manager.setStreamVolume(AudioManager.STREAM_MUSIC, original, 0);
   }
- }
-
- @Test public void localSpeechPluginTriggersBargeInOnSingleSpeechStartAtRealisticPeakAndSinglePlay() throws Exception {
-  List<String> emittedNames = new CopyOnWriteArrayList<>();
-  List<JSONObject> emittedPayloads = new CopyOnWriteArrayList<>();
-  AtomicBoolean speakerPlaying = new AtomicBoolean(true);
-  AtomicBoolean stopPlaybackCalled = new AtomicBoolean(false);
-  AlphaLocalSpeechPlugin local = new AlphaLocalSpeechPlugin(AlphaLocalSpeechPlugin.Storage.OVERLAY) {
-   @Override public Context getContext() {
-    return RuntimeEnvironment.getApplication();
-   }
-   @Override boolean isLocalSpeakerBusy() {
-    return speakerPlaying.get();
-   }
-   @Override protected void deliverPluginEvent(String eventName, JSObject data, boolean retainUntilConsumed) {
-    emittedNames.add(eventName);
-    emittedPayloads.add(data);
-   }
-   @Override public void stopPlayback(PluginCall call) {
-    stopPlaybackCalled.set(true);
-    call.resolve();
-   }
-  };
-
-  Field capField = AlphaLocalSpeechPlugin.class.getDeclaredField("activeLocalCaptureId");
-  capField.setAccessible(true);
-  capField.set(local, "cap-single-play");
-
-  Field echoField = AlphaLocalSpeechPlugin.class.getDeclaredField("activeLocalEchoCancelled");
-  echoField.setAccessible(true);
-  echoField.setBoolean(local, true);
-
-  Field activeField = AlphaLocalSpeechPlugin.class.getDeclaredField("localPlaybackActive");
-  activeField.setAccessible(true);
-
-  Field latchedField = AlphaLocalSpeechPlugin.class.getDeclaredField("localPlaybackBargeLatched");
-  latchedField.setAccessible(true);
-
-  Method notifyMethod = AlphaLocalSpeechPlugin.class.getDeclaredMethod("notifyListeners", String.class, JSObject.class, boolean.class);
-  notifyMethod.setAccessible(true);
-
-  JSONArray vadEdges = new JSONArray().put(new JSONObject().put("type", "speech-start"));
-  JSObject warmupFrame = new JSObject()
-   .put("captureId", "cap-single-play")
-   .put("vad", vadEdges)
-   .put("peak", 0.12d);
-  notifyMethod.invoke(local, "liveCaptureFrames", warmupFrame, false);
-  assertFalse("Expected AEC warmup to hold off single-play barge-in", emittedNames.contains("liveCaptureBargeIn"));
-
-  ShadowSystemClock.advanceBy(Duration.ofMillis(220));
-  JSObject residualEchoFrame = new JSObject()
-   .put("captureId", "cap-single-play")
-   .put("vad", vadEdges)
-   .put("peak", 0.03d);
-  notifyMethod.invoke(local, "liveCaptureFrames", residualEchoFrame, false);
-  assertFalse("Expected quiet residual echo not to trigger local barge-in", emittedNames.contains("liveCaptureBargeIn"));
-
-  JSObject realisticSpeechFrame = new JSObject()
-   .put("captureId", "cap-single-play")
-   .put("vad", vadEdges)
-   .put("peak", 0.08d);
-  notifyMethod.invoke(local, "liveCaptureFrames", realisticSpeechFrame, false);
-
-  assertTrue("Expected stopPlayback invoked on single-play barge-in", stopPlaybackCalled.get());
-  assertEquals(1L, emittedNames.stream().filter("liveCaptureBargeIn"::equals).count());
-  int idx = emittedNames.indexOf("liveCaptureBargeIn");
-  assertEquals("cap-single-play", emittedPayloads.get(idx).getString("captureId"));
-  assertEquals("voiceOnset", emittedPayloads.get(idx).getString("reason"));
-
-  ShadowSystemClock.advanceBy(Duration.ofMillis(220));
-  notifyMethod.invoke(local, "liveCaptureFrames", realisticSpeechFrame, false);
-  assertFalse("Expected localPlaybackActive to stay false while stopping", activeField.getBoolean(local));
-  assertTrue("Expected latch to hold while speaker is still stopping", latchedField.getBoolean(local));
-  assertEquals(1L, emittedNames.stream().filter("liveCaptureBargeIn"::equals).count());
-
-  speakerPlaying.set(false);
-  notifyMethod.invoke(local, "liveCaptureFrames", realisticSpeechFrame, false);
-  assertFalse("Expected latch cleared once speaker stopped", latchedField.getBoolean(local));
-  assertEquals(1L, emittedNames.stream().filter("liveCaptureBargeIn"::equals).count());
  }
 
  @Test public void staleCancelPreservesNextArmedContextAndPluginDefaultsDiscardAudioTrue() throws Exception {

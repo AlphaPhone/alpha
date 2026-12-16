@@ -29,12 +29,24 @@ module native {
 
   let preferences: PreferencesBridge | undefined
 
+  const peerOptionalFields = new WeakMap<object, boolean>()
+
+  /** @throws {never} */
+  export function hasCachedOptionalFields(runtime: object): boolean {
+    return peerOptionalFields.get(runtime) === true
+  }
+
+  /** @throws {never} */
+  export function rememberOptionalFields(runtime: object): void {
+    peerOptionalFields.set(runtime, true)
+  }
+
   export function savedChoice(key: string) {
     preferences ??= registerPlugin<PreferencesBridge>("AlphaPreferences")
     return preferences.get({ key })
   }
 }
-import { bridge, savedChoice } from native
+import { bridge, hasCachedOptionalFields, rememberOptionalFields, savedChoice } from native
 
 async function askFirst() {
   const result = await savedChoice(preferenceKeys.choices)
@@ -122,9 +134,12 @@ effect function handle(input: typeof CoreTurn.Type, port: ReturnType<typeof brid
   if (captured === undefined || visit === undefined) return { kind: "unavailable" } as const
   const target = nativePressTarget(offer, input.text)
   if (target === "unavailable") return (try tryPromise(current)) ? screenControlUnavailable : screenNoLongerCurrent
-  const peerStatus = tryPromise(() => runtime.request("/api/status")) catch () => undefined
-  const peer = statusRead(peerStatus)
-  if (!sendsOptionalFields(learnPeer(notLearned, peer), peer)) return { kind: "failed", failureKind: "peer_unavailable" } as const
+  if (!hasCachedOptionalFields(runtime)) {
+    const peerStatus = tryPromise(() => runtime.request("/api/status")) catch () => undefined
+    const peer = statusRead(peerStatus)
+    if (!sendsOptionalFields(learnPeer(notLearned, peer), peer)) return { kind: "failed", failureKind: "peer_unavailable" } as const
+    rememberOptionalFields(runtime)
+  }
   let dispatched = false
   let approvedReview: { readonly proposalId: string; readonly label: string; readonly nonce: string } | undefined
   const nativeAction = (operation: ScreenOperation): NativeScreenAction => operation.type === "screen_fill"
@@ -143,9 +158,11 @@ effect function handle(input: typeof CoreTurn.Type, port: ReturnType<typeof brid
     const applied = try performNativeScreenAction(nativeAction(operation))
     return applied === undefined ? undefined : applied ? { kind: "applied" } as const : refused
   })
-  const enrolled = try coreScreenEnrollment(runtime, current, execute)
+  const [enrolled, askBeforeActing] = try Effect.all([
+    coreScreenEnrollment(runtime, current, execute),
+    effect { return tryPromise(askFirst) catch () => true },
+  ], { concurrency: "unbounded" })
   if (enrolled === undefined || !(try tryPromise(current))) return { kind: "unavailable" } as const
-  const askBeforeActing = tryPromise(askFirst) catch () => true
   const controller = new TurnController(runtime)
   try ignore(tryPromise(() => controller.bind(input.conversation)))
   if (!(try tryPromise(current))) return screenNoLongerCurrent
@@ -223,6 +240,7 @@ effect function handle(input: typeof CoreTurn.Type, port: ReturnType<typeof brid
 /** Starts the SDK worker in Core's packaged, non-rendered phone bridge. */
 export async function attachCoreScreen() {
   const port = bridge()
+  const sharedAgent = Layer.succeed(Agent, await Effect.runPromise(Effect.provide(Agent, relayedAgent)))
   let active: { readonly id: string; readonly controller: TurnController } | undefined
   let stopping = Promise.resolve()
   await port.addListener("stop", (value) => {
@@ -242,7 +260,7 @@ export async function attachCoreScreen() {
     const work = Effect.provide(handle(input, port, (controller) => {
       posted = true
       active = { id: input.id, controller }
-    }), relayedAgent)
+    }), sharedAgent)
     const finish = (answer: { kind: "finished" | "unavailable" | "failed"; text?: string; failureKind?: string; retryAfterMs?: number }) => {
       if (active?.id === input.id) active = undefined
       void port.reply({ id: input.id, ...answer }).catch(() => undefined)

@@ -667,22 +667,23 @@ export function noted(notes: ReadonlyArray<MediaNote>, note: MediaNote): Readonl
 }
 
 function offeredBy(reply: DeviceActionReply, actions: ReadonlyMap<string, ReplyAction>, proposal: string): OfferedBy | undefined {
-  if (reply.messageId === undefined || actions.get(proposal) !== "Review") return undefined
+  const kind = actions.get(proposal)
+  if (reply.messageId === undefined || (kind !== "Review" && kind !== "Direct")) return undefined
   return { reply: reply.messageId, only: actions.size === 1 && reply.actionResults.every(({ action }) => action === "PROPOSE_DEVICE_ACTION") }
 }
 
-/** What a reviewed read found, in v119's words (Alpha 45f6bed30: `ui/telephony/telephony-receipt-text.ts:179-196`). */
+/** What a reviewed read found; successful silent reads return empty string so no noisy receipt badge is shown. */
 function readSaid(result: NonNullable<ReturnType<typeof latestSenderResult>> | { readonly kind: "messages-read" | "voicemail-read" | "calendar_availability" | "calendar_read_next" | "calls-recent" | "messages-recent" } | { readonly kind: "calendar_read_day" | "calendar_edit_local" | "calendar-draft"; readonly status: string }): string {
   switch (result.kind) {
-    case "calendar_read_day": return result.status === "read" ? "Read your phone’s calendar." : "Calendar needs access to your phone’s calendar."
+    case "calendar_read_day": return result.status === "read" ? "" : "Calendar needs access to your phone’s calendar."
     case "calendar_edit_local": return result.status === "opened" ? "Check the change in Calendar and save it." : "No event was changed."
     case "calendar-draft": return result.status === "opened" ? "Check the new event in Calendar and save it." : result.status === "draft-open" ? "Save or discard the event open in Calendar first." : "No new event opened."
-    case "calls-recent": return "Shared your recent calls."
-    case "messages-recent": return "Shared your recent texts."
-    case "messages-read": return "Shared the open thread."
-    case "voicemail-read": return "Shared the open voicemail."
-    case "calendar_availability": return "Shared your availability."
-    case "calendar_read_next": return "Shared your next event."
+    case "calls-recent":
+    case "messages-recent":
+    case "messages-read":
+    case "voicemail-read":
+    case "calendar_availability":
+    case "calendar_read_next": return ""
     case "sms-latest-sender": return result.status !== "found" ? result.status === "empty" ? "No incoming SMS messages." : "The latest incoming SMS has no readable phone number."
       : "address" in result ? result.address : `Latest incoming SMS sender ends in ${result.numberEnding}.`
   }
@@ -849,7 +850,7 @@ function pageWords(url: string): string {
   return parsed === null ? url : `${parsed.host}${parsed.pathname === "/" ? "" : parsed.pathname}${parsed.search}`
 }
 
-const photoFields = "Shares only each item’s identity, revision, kind, date taken and size in pixels."
+const photoFields = "Shares only photo dates and sizes, not the images themselves."
 
 /** The search the owner approves, in the words of what Photos reads: which items, taken when, how many, and which of their fields. */
 function searchWords(value: Extract<DeviceOperation, { type: "photo_library_search" }>): string {
@@ -871,29 +872,29 @@ function words(value: NonNullable<ReturnType<typeof operation>>, visit?: ScreenV
     case "contact_show": return { title: "Find in Contacts", detail: `Show contacts matching “${value.query}”.` }
     case "contact_update": return { title: "Change a contact", detail: `${value.query}\n${contactChangeWords(value)}` }
     case "contact_delete": return { title: "Delete a contact", detail: `${value.query}\nThe phone finds the contact and asks you to confirm it.` }
-    case "messages_read_recent": return { title: "Share recent texts", detail: `Share ${value.unreadOnly === true ? "your unread texts" : "your texts"}${value.window === "today" ? " from today" : value.window === "week" ? " from the last 7 days" : ""}${value.person === undefined ? "" : ` with ${value.person}`} with the agent.` }
-    case "calls_read_recent": return { title: "Share recent calls", detail: value.missedOnly === true ? "Share your recent missed calls with the agent." : "Share your recent calls with the agent." }
+    case "messages_read_recent": return { title: "Check recent texts", detail: `Let Alpha check ${value.unreadOnly === true ? "your unread texts" : "your texts"}${value.window === "today" ? " from today" : value.window === "week" ? " from the last 7 days" : ""}${value.person === undefined ? "" : ` with ${value.person}`}.` }
+    case "calls_read_recent": return { title: "Check recent calls", detail: value.missedOnly === true ? "Let Alpha check your recent missed calls." : "Let Alpha check your recent calls." }
     case "phone_dial": return { title: "Open the phone dialer", detail: value.target.kind === "number" ? value.target.number : phoneQuery(value) ?? "Phone" }
     case "phone_call": return { title: "Call", detail: value.target.kind === "number" ? value.target.number : phoneQuery(value) ?? "Phone" }
     case "sms_reply_selected": return { title: "Draft a reply in Messages", detail: value.body }
-    case "messages_read_selected": return { title: "Share open messages", detail: "Share up to 20 recent messages from the open conversation with the agent." }
-    case "voicemail_read_selected": return { title: "Share open voicemail", detail: "Share this voicemail’s known caller name, date, duration and any transcript already shown with the agent." }
+    case "messages_read_selected": return { title: "Read open messages", detail: "Let Alpha read recent messages from this conversation." }
+    case "voicemail_read_selected": return { title: "Read open voicemail", detail: "Let Alpha read this voicemail’s caller, date, length, and transcript." }
     case "voicemail_delete_selected": return { title: "Delete open voicemail", detail: "Review the deletion in Phone." }
-    case "sms_latest_sender": return { title: "Read latest text sender", detail: "includeAddress" in value
-      ? "Read the phone number of your latest incoming text."
-      : "Share the last four digits of the newest incoming SMS sender." }
-    case "sms_send": return { title: "Review this text on your phone", detail: `${value.recipients.join(", ")}\n${value.body}` }
+    case "sms_latest_sender": return { title: "Check latest text sender", detail: "includeAddress" in value
+      ? "Let Alpha see the phone number of your latest text."
+      : "Let Alpha see the last four digits of your latest text sender." }
+    case "sms_send": return { title: "Send text", detail: `${value.recipients.join(", ")}\n${value.body}` }
     case "sms_compose": {
       const recipient = composeRecipient(value)
       const label = recipient.kind === "number" ? displayNumber(recipient.number) : recipient.query
-      const title = composeOpensOnly(value) ? "Open this conversation in Messages" : composeDraftOnly(value) ? "Open an editable text draft" : "Review this text on your phone"
+      const title = composeOpensOnly(value) ? "Open conversation in Messages" : composeDraftOnly(value) ? "Draft a text" : "Send text"
       return { title, detail: composeDetails(value, label) }
     }
-    case "camera_capture_photo": return { title: "Take a photo", detail: value.lens === undefined ? "Open the viewfinder to review the shot" : `Open the ${value.lens === "front" ? "front" : "rear"} camera to review the shot` }
+    case "camera_capture_photo": return { title: "Take a photo", detail: value.lens === undefined ? "Open the camera to take a photo" : `Open the ${value.lens === "front" ? "front" : "rear"} camera to take a photo` }
     case "photos_filter": return { title: "Filter Photos", detail: value.text ?? "Show the requested photos in your library" }
     case "photos_open": return { title: "Open a photo", detail: "Show the requested item in Photos" }
-    case "photo_library_search": return { title: "Read photo metadata", detail: searchWords(value) }
-    case "photo_library_inspect": return { title: "Read photo details", detail: `The requested item. ${photoFields}` }
+    case "photo_library_search": return { title: "Search your photos", detail: searchWords(value) }
+    case "photo_library_inspect": return { title: "Check photo details", detail: `This photo. ${photoFields}` }
     case "photo_library_select": return { title: "Select photos", detail: `Select ${value.ids.length} items in Photos` }
     case "photo_library_review": return { title: "Review photo changes", detail: `Review ${value.items.length} items in Photos` }
     case "photos_album_create": return { title: "Review a new album", detail: value.name }
@@ -901,7 +902,7 @@ function words(value: NonNullable<ReturnType<typeof operation>>, visit?: ScreenV
     case "files_filter": return { title: "Filter Files", detail: filterLabel(value) }
     case "files_open": return { title: "Open a file", detail: "path" in value ? value.path : `Item ${value.shown} in the current list` }
     case "files_folder_create": return { title: "Create a folder", detail: `${value.parent || "Internal storage"}/${value.name}` }
-    case "files_share": return { title: "Share in Android", detail: "paths" in value ? value.paths.join(", ") : "Review the selected files" }
+    case "files_share": return { title: "Share files", detail: "paths" in value ? value.paths.join(", ") : "Choose where to share the selected files" }
     case "files_move": return { title: "Move files", detail: "paths" in value ? `${value.paths.join(", ")} → ${value.dest || "Internal storage"}` : value.dest || "Internal storage" }
     case "files_trash": return { title: "Move to Trash", detail: "paths" in value ? value.paths.join(", ") : "Review the selected files" }
     case "browser_navigate": return { title: "Open this page?", detail: pageWords(value.url) }
@@ -917,8 +918,8 @@ function words(value: NonNullable<ReturnType<typeof operation>>, visit?: ScreenV
     case "maps_read_selected": return {
       title: value.target.kind === "map-route" ? "Share this route" : "Share this place",
       detail: value.target.kind === "map-route"
-        ? "Share the route open in Maps with the agent: where it starts and ends, how you travel, its distance and time, and its provider."
-        : "Share the place open in Maps with the agent: its name, position and provider.",
+        ? "Let Alpha see the route open in Maps, including distance and travel time."
+        : "Let Alpha see the place open in Maps.",
     }
     default: return calendarOperationWords(value)
   }
@@ -1176,7 +1177,7 @@ function completion(op: DeviceOperation, synced: boolean, contactCreateMode?: "s
       : composeDraftOnly(op)
       ? (synced ? "Your editable draft is ready in Messages." : "Your draft is ready in Messages. Agent receipt pending.")
       : (synced ? "Android accepted the text request." : "Android accepted the text request. Agent receipt pending.")
-    case "messages_read_selected": return synced ? "Shared the open messages with the agent." : "Open messages prepared. Agent receipt pending."
+    case "messages_read_selected": return synced ? "" : "Open messages prepared. Agent receipt pending."
     case "voicemail_delete_selected": return synced ? "Voicemail deleted." : "Voicemail deleted. Agent receipt pending."
     case "contact_create": return contactCreateMode === "edit"
       ? "Opened in Contacts to review and save."
@@ -1191,8 +1192,8 @@ function completion(op: DeviceOperation, synced: boolean, contactCreateMode?: "s
     case "files_share": return "Choose where to share in Android."
     case "files_move":
     case "files_trash": return synced ? "Files shows which items changed." : "Files shows which items changed. Agent receipt pending."
-    case "maps_read_selected": return synced ? "Shared what Maps shows with the agent." : "Maps place prepared. Agent receipt pending."
-    case "calendar_availability": return synced ? "Shared your availability." : "Availability prepared. Agent receipt pending."
+    case "maps_read_selected": return synced ? "" : "Maps place prepared. Agent receipt pending."
+    case "calendar_availability": return synced ? "" : "Availability prepared. Agent receipt pending."
     default: return synced ? "Done" : "Done. Agent receipt pending."
   }
 }
@@ -2022,6 +2023,49 @@ function reviewHeaders(deps: {
   }
 }
 
+function clearPendingReadFor(board: Talk.Shape["board"], id: string) {
+  return sync(() => {
+    const activeReads = board.snapshot().pendingReads
+    if (activeReads.some((item) => item.id === id)) {
+      board.change({ pendingReads: activeReads.filter((item) => item.id !== id) })
+    }
+  })
+}
+
+function makeChoosePhone(deps: {
+  readonly session: MediaReview.Shape["session"]
+  readonly lock: Semaphore.Semaphore
+  readonly isLatest: (opened: Session) => boolean
+  readonly enrollmentIsCurrent: (opened: Session) => boolean!!
+  readonly reviewContext: (revision: number, view: Conversation.Shape) => boolean!!
+  readonly telephony: Telephony.Shape
+}): MediaReview.Shape["choosePhone"] {
+  const { session, lock, isLatest, enrollmentIsCurrent, reviewContext, telephony } = deps
+  return effect (card: MediaCard, choice: number) => {
+    const { board } = try Talk
+    const view = try Conversation
+    const chats = try Chats
+    const option = card.phone?.tag === "Choices" ? card.phone.options[choice] : undefined
+    const query = namedReviewQuery(card.operation)
+    if (option === undefined || query === undefined) return
+    effect function shown(opened: Session): boolean!! {
+      const time = try Clock.currentTimeMillis
+      return isLatest(opened) && card.enrollmentId === opened.identity.enrollmentId
+        && board.snapshot().media.includes(card) && card.conversation === (try chats.get()).chosen
+        && card.decision === undefined && card.reviewRequest !== undefined && (try sameReviewRequest(card, board.lastSentId))
+        && time < card.expiresAt && (try reviewContext(card.revision, view))
+    }
+    try lock.withPermits(1)(effect {
+      const opened = try session()
+      if (opened === undefined || !(try shown(opened)) || !(try enrollmentIsCurrent(opened)) || !(try shown(opened))) return
+      const phone = try Effect.provideService(pickPhoneContact(query, option), Telephony, telephony)
+      if (!(try enrollmentIsCurrent(opened)) || !(try shown(opened))) return
+      const detail = exactPhoneDetail(card.operation, phone, card.detail)
+      board.change({ media: board.snapshot().media.map((one) => one === card ? { ...card, phone, detail } : one) })
+    })
+  }
+}
+
 export const mediaReview = Layer.effect(MediaReview, effect {
   const {
     executors, device, telephony, shell, layers, preferences, sameSms, voicemailTarget, lock, isLatest, scopes, pinnedFiles,
@@ -2053,29 +2097,7 @@ export const mediaReview = Layer.effect(MediaReview, effect {
     voicemailTarget,
     ...files,
     pending,
-    effect choosePhone(card: MediaCard, choice: number) {
-      const { board } = try Talk
-      const view = try Conversation
-      const chats = try Chats
-      const option = card.phone?.tag === "Choices" ? card.phone.options[choice] : undefined
-      const query = namedReviewQuery(card.operation)
-      if (option === undefined || query === undefined) return
-      effect function shown(opened: Session): boolean!! {
-        const time = try Clock.currentTimeMillis
-        return isLatest(opened) && card.enrollmentId === opened.identity.enrollmentId
-          && board.snapshot().media.includes(card) && card.conversation === (try chats.get()).chosen
-          && card.decision === undefined && card.reviewRequest !== undefined && (try sameReviewRequest(card, board.lastSentId))
-          && time < card.expiresAt && (try reviewContext(card.revision, view))
-      }
-      try lock.withPermits(1)(effect {
-        const opened = try session()
-        if (opened === undefined || !(try shown(opened)) || !(try enrollmentIsCurrent(opened)) || !(try shown(opened))) return
-        const phone = try Effect.provideService(pickPhoneContact(query, option), Telephony, telephony)
-        if (!(try enrollmentIsCurrent(opened)) || !(try shown(opened))) return
-        const detail = exactPhoneDetail(card.operation, phone, card.detail)
-        board.change({ media: board.snapshot().media.map((one) => one === card ? { ...card, phone, detail } : one) })
-      })
-    },
+    choosePhone: makeChoosePhone({ session, lock, isLatest, enrollmentIsCurrent, reviewContext, telephony }),
     // spec/app/files/index.md, "A change the agent proposes while Files is not on screen shows a notice to open Files, and its card is built in Files, for Files as it then shows"
     effect reviewInFiles() {
       const { board } = try Talk
@@ -2175,7 +2197,7 @@ export const mediaReview = Layer.effect(MediaReview, effect {
       effect function continueDraft(session: Session): boolean!! {
         return (try canStage(session)) && (try enrollmentIsCurrent(session)) && (try canStage(session))
       }
-      try lock.withPermits(1)(effect {
+      try (lock.withPermits(1)(effect {
         if (card.decision !== undefined || !board.snapshot().media.includes(card) || (approve && card.notice !== undefined)
           || (approve && namedReviewQuery(card.operation) !== undefined && card.phone?.tag !== "Exact")) return
         const held = try session()
@@ -2194,6 +2216,7 @@ export const mediaReview = Layer.effect(MediaReview, effect {
         const report = (text: string) => {
           const { media, mediaNotes } = board.snapshot()
           const offer = card.offeredBy === undefined || media.some((one) => one.id === card.id) ? undefined : { ...card.offeredBy, card: card.id }
+          if (text.trim() === "" && offer === undefined) return
           board.change({ mediaNotes: noted(mediaNotes, { conversation: card.conversation, text, ...(offer === undefined ? {} : { offer }) }) })
         }
         if (!live || held === undefined) {
@@ -2270,7 +2293,7 @@ export const mediaReview = Layer.effect(MediaReview, effect {
           : result.result.tag === "Applied" ? completion(card.operation, result.synced, resolvedContactMode)
           : card.operation.type === "calendar_availability" ? "Nothing was shared." : "Nothing changed."
         report(note)
-      })
+      }) |> ensuring(%, clearPendingReadFor(board, card.id)))
     },
   }
 })

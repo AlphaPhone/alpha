@@ -506,14 +506,8 @@ function latestUserPromptText(messages: readonly PlannerMessage[], fallbackPromp
   return fallbackPrompt;
 }
 
-function buildDynamicSystemPrompt(options: {
-  readonly activeModelLabel?: string;
-  readonly includeModelIdentity?: boolean;
-  readonly nowDate: Date;
-  readonly availableViews: readonly string[];
-}): string {
-  const isoDate = options.nowDate.toISOString().slice(0, 10);
-  const localNow = options.nowDate.toLocaleString("en-US", {
+function formatLocalNow(nowDate: Date): string {
+  return nowDate.toLocaleString("en-US", {
     weekday: "short",
     year: "numeric",
     month: "short",
@@ -521,10 +515,26 @@ function buildDynamicSystemPrompt(options: {
     hour: "numeric",
     minute: "2-digit",
   });
+}
+
+const TEMPORAL_CUE_RE = /\b(?:what time|current time|today|tonight|tomorrow|yesterday|this week|next week|schedule|calendar|meeting|event|remind|alarm|timer|in \d+\s*(?:sec|min|hr|hour))\b/i;
+
+function currentTurnUserContent(userText: string, nowDate: Date, hasLargeContext: boolean): string {
+  if (!hasLargeContext && !TEMPORAL_CUE_RE.test(userText)) return userText;
+  return `${userText}\n[Now: ${formatLocalNow(nowDate)}]`;
+}
+
+function buildDynamicSystemPrompt(options: {
+  readonly activeModelLabel?: string;
+  readonly includeModelIdentity?: boolean;
+  readonly nowDate: Date;
+  readonly availableViews: readonly string[];
+}): string {
+  const isoDate = options.nowDate.toISOString().slice(0, 10);
   const viewsList = options.availableViews.length > 0 ? options.availableViews.join(",") : DEFAULT_AVAILABLE_VIEWS.join(",");
   const lines = [
     "You are Alpha, the personal assistant on Alpha Phone by Alpha Compute. Be direct, warm, and concise in plain text (no JSON/markup).",
-    `Now: ${localNow} (${isoDate}). Views: ${viewsList}.`,
+    `Date: ${isoDate}. Views: ${viewsList}.`,
     "Use tools for views, Notes, Clock, Reminders, Calendar, Photos, and Safari. Only confirm actions whose tools ran this turn; never fabricate data.",
   ];
   const label = options.activeModelLabel?.trim() ?? "";
@@ -2011,6 +2021,69 @@ function buildPlannerToolSpecs(actions: readonly Action[], availableViews: reado
   });
 }
 
+const IOS_TOOL_DOMAIN_RULES: ReadonlyArray<{
+  readonly prefix: string;
+  readonly pattern: RegExp;
+}> = [
+  { prefix: "NOTES_", pattern: /\b(?:notes?|notebook|folder|jot|memo|draft|write down|save (?:a |this |the )?note|checklist)\b/i },
+  { prefix: "CLOCK_", pattern: /\b(?:clock|timer|timers|alarm|alarms|countdown|stopwatch|wake me|snooze|minute|minutes|seconds?)\b/i },
+  { prefix: "REMINDERS_", pattern: /\b(?:remind(?:er|ers)?|to-?do|todo|task|tasks|due|overdue|complete|check off)\b/i },
+  { prefix: "MEMORY_GRAPH_", pattern: /\b(?:photo|photos|picture|pictures|receipt|receipts|screenshot|screenshots|ticket|tickets|flight|library|memory|memories|spend|spent|invoice|document)\b/i },
+  { prefix: "SAFARI_COPILOT_", pattern: /\b(?:safari|browser|tab|tabs|webpage|web page|page|website|url|link|site|article|listing|hidden fees?)\b/i },
+  { prefix: "CALENDAR_", pattern: /\b(?:calendar|schedule|event|events|meeting|meetings|appointment|appointments|agenda|tomorrow|today|next week|free|busy)\b/i },
+];
+
+const STANDALONE_GREETING_OR_ACK_RE = /^(?:(?:hi|hey|hello|yo|sup|howdy|good\s+(?:morning|afternoon|evening|night)|thanks?|thank\s+you|thx|ok(?:ay)?|cool|great|awesome|got\s+it|nice|bye|goodbye|see\s+ya)(?:[\s,!?.]+(?:alpha|there|again|for\s+that|so\s+much|a\s+lot))?|(?:who\s+are\s+you|what(?:'s|\s+is)\s+your\s+name|how\s+are\s+you)(?:[\s,!?.]+alpha)?)[\s!?.]*$/i;
+
+const GENERAL_CHAT_QUESTION_RE = /^(?:tell\s+me\s+(?:a|an)\s+(?:joke|fun\s+fact|story|riddle|quote)\b|what(?:'s|\s+is)\s+the\s+capital\s+of\b|(?:explain|define)\b|why\s+(?:is|are|do|does)\b|how\s+(?:does|do|many|far|tall|old)\b)/i;
+
+const PERSONAL_DATA_OR_ACTION_RE = /\b(?:my|mine|i|i'm|i've|i'd|did\s+i|do\s+i|have\s+i|last\s+(?:week|month|year|night)|this\s+(?:week|month|morning|afternoon|evening)|next\s+(?:week|month)|add|create|set|book|schedule|save|delete|remove|update|edit|buy|bought|spend|spent|paid|list|check|find|search|send|call|text|email)\b/i;
+
+const VIEW_ACTION_RE = /\b(?:open|go(?: to)?|show|switch(?: to)?|navigate|launch|view|home|settings|messages|mail|inbox|phone|contacts|files|maps|camera|wallet|workflows)\b/i;
+
+function selectPlannerToolSpecs(
+  allSpecs: readonly PlannerToolSpec[],
+  userText: string,
+  history: readonly IosStoredMessage[],
+  hasLargeContext: boolean,
+): readonly PlannerToolSpec[] {
+  if (allSpecs.length === 0) return allSpecs;
+  const trimmed = userText.trim();
+  const matchedPrefixes = new Set<string>();
+  for (const rule of IOS_TOOL_DOMAIN_RULES) {
+    if (rule.pattern.test(trimmed)) matchedPrefixes.add(rule.prefix);
+  }
+  const hasRecentToolTrace = history.some((m) => Array.isArray(m.toolTrace) && m.toolTrace.length > 0);
+  const asksView = VIEW_ACTION_RE.test(trimmed);
+  const isStandaloneChat = STANDALONE_GREETING_OR_ACK_RE.test(trimmed)
+    || isModelIdentityQuestion(trimmed)
+    || (GENERAL_CHAT_QUESTION_RE.test(trimmed) && !PERSONAL_DATA_OR_ACTION_RE.test(trimmed));
+  const pureChat = matchedPrefixes.size === 0
+    && !asksView
+    && !hasRecentToolTrace
+    && isStandaloneChat;
+
+  if (pureChat) {
+    if (hasLargeContext) return [];
+    return allSpecs.filter((spec) => spec.name === "VIEWS");
+  }
+
+  if (hasLargeContext) return allSpecs;
+
+  for (const entry of history.slice(-4)) {
+    for (const rule of IOS_TOOL_DOMAIN_RULES) {
+      if (rule.pattern.test(entry.text)) matchedPrefixes.add(rule.prefix);
+    }
+    for (const trace of entry.toolTrace ?? []) {
+      const prefix = IOS_TOOL_DOMAIN_RULES.find((r) => trace.name.startsWith(r.prefix))?.prefix;
+      if (prefix !== undefined) matchedPrefixes.add(prefix);
+    }
+  }
+
+  if (matchedPrefixes.size === 0 && !asksView) return allSpecs;
+  return allSpecs.filter((spec) => spec.name === "VIEWS" || [...matchedPrefixes].some((prefix) => spec.name.startsWith(prefix)));
+}
+
 function serializeToolResultForLlm(result: ActionResult): string {
   const payload = {
     ok: result.success,
@@ -2790,7 +2863,7 @@ export class IosElizaAgentHost {
   }
 
   private async planTurn(input: PlannedTurnInput & { readonly history: readonly IosStoredMessage[] }): Promise<PlannedTurn> {
-    const toolSpecs = buildPlannerToolSpecs(input.rt.actions, input.availableViews);
+    const allToolSpecs = buildPlannerToolSpecs(input.rt.actions, input.availableViews);
     const actionMap = new Map<string, Action>(input.rt.actions.map((a) => [a.name, a]));
     const usingDirectKey = Boolean(this.activeDirectLlmConfig);
     const usingLocalGguf = !usingDirectKey && Boolean(this.activeLocalModelId);
@@ -2798,7 +2871,12 @@ export class IosElizaAgentHost {
     const maxHistoryTurns = hasLargeContext ? 8 : 4;
     const maxHistoryChars = hasLargeContext ? 400 : 240;
     const cleanHistory = filterCleanHistory(input.history, maxHistoryTurns);
-    const currentUserMessage: PlannerMessage = { role: "user", content: input.userText };
+    const toolSpecs = selectPlannerToolSpecs(allToolSpecs, input.userText, cleanHistory, hasLargeContext);
+    const nowDate = new Date();
+    const currentUserMessage: PlannerMessage = {
+      role: "user",
+      content: currentTurnUserContent(input.userText, nowDate, hasLargeContext),
+    };
     const messages: PlannerMessage[] = [
       ...buildHistoryPlannerMessages(cleanHistory, hasLargeContext, maxHistoryChars),
       currentUserMessage,
@@ -2811,7 +2889,7 @@ export class IosElizaAgentHost {
     const systemPrompt = buildDynamicSystemPrompt({
       activeModelLabel: activeLabel,
       includeModelIdentity: askModelIdentity,
-      nowDate: new Date(),
+      nowDate,
       availableViews: input.availableViews,
     });
 

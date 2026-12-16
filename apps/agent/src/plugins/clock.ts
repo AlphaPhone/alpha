@@ -372,7 +372,7 @@ function restoreAlarms(store: AlphaAppsStore, timeZone: string, lastDeleted: Las
     })));
     lastDeleted.alarms = [];
     const told = restored.map((alarm) => `${formatHourMinute(alarm.hour, alarm.minute)}${alarm.label ? ` "${alarm.label}"` : ""}${repeating(alarm)}${alarm.enabled ? nextRing(alarm, timeZone) : ", off as it was"}`);
-    return { success: true, text: `Restored the deleted alarm${restored.length === 1 ? "" : "s"}: ${told.join("; ")}.`, data: { op: "restore", alarms: restored } };
+    return { success: true, turnComplete: true, text: `Restored the deleted alarm${restored.length === 1 ? "" : "s"}: ${told.join("; ")}.`, data: { op: "restore", alarms: restored } };
   } catch (error) {
     if (error instanceof AlphaStoreCapacityError) return { success: false, text: error.message };
     throw error;
@@ -414,7 +414,7 @@ function handleClockAlarm(
     if (removed.length > 0) lastDeleted.alarms = removed;
     const left = store.getClock().alarms.length;
     const told = removed.length === 0 ? "There were no alarms to delete." : `Deleted ${removed.length} alarm${removed.length === 1 ? "" : "s"}: ${removed.map((alarm) => formatHourMinute(alarm.hour, alarm.minute)).join(", ")}.`;
-    return { success: left === 0, text: left === 0 ? told : `${told} ${left} could not be deleted.`, data: { op, alarms: removed } };
+    return { success: left === 0, ...(left === 0 ? { turnComplete: true } : {}), text: left === 0 ? told : `${told} ${left} could not be deleted.`, data: { op, alarms: removed } };
   }
   if (op === "disable_all") {
     const enabledAlarms = snapshot.alarms.filter((alarm) => alarm.enabled);
@@ -504,7 +504,7 @@ function handleClockAlarm(
     const removed = store.deleteAlarm(target.id);
     if (removed === undefined) return noMatch;
     lastDeleted.alarms = [removed];
-    return { success: true, text: `Deleted ${formatHourMinute(target.hour, target.minute)} alarm; restore brings it back as it was.`, data: { op, alarm: removed } };
+    return { success: true, turnComplete: true, text: `Deleted ${formatHourMinute(target.hour, target.minute)} alarm; restore brings it back as it was.`, data: { op, alarm: removed } };
   }
   const enabled = request.enabled ?? !target.enabled;
   if (enabled === target.enabled) return unchanged;
@@ -549,7 +549,7 @@ function handleClockTimer(
     const removed = snapshot.timers.flatMap((timer) => store.deleteTimer(timer.id) ?? []);
     const left = store.getClock().timers.length;
     const told = removed.length === 0 ? "There were no timers to cancel." : `Cancelled ${removed.length} timer${removed.length === 1 ? "" : "s"}.`;
-    return { success: left === 0, text: left === 0 ? told : `${told} ${left} could not be cancelled.`, data: { op, timers: removed } };
+    return { success: left === 0, ...(left === 0 ? { turnComplete: true } : {}), text: left === 0 ? told : `${told} ${left} could not be cancelled.`, data: { op, timers: removed } };
   }
   if (op === "pause_all") {
     const running = snapshot.timers.filter((timer) => timer.status === "running");
@@ -589,7 +589,7 @@ function handleClockTimer(
     if (blocked !== undefined) return blocked;
     const removed = store.deleteTimer(target.id);
     if (removed === undefined) return { success: false, text: "That timer is no longer available." };
-    return { success: true, text: `Cancelled timer${target.label ? ` (${target.label})` : ""}.`, data: { op: "cancel", timer: removed } };
+    return { success: true, turnComplete: true, text: `Cancelled timer${target.label ? ` (${target.label})` : ""}.`, data: { op: "cancel", timer: removed } };
   }
   if (op === "add_time") {
     const addMs = parseTimerDurationMs(params, true);
@@ -642,7 +642,7 @@ function handleClockWorld(store: AlphaAppsStore, params: Record<string, unknown>
         ?? (resolved !== undefined ? snapshot.world.find((c) => c.city.toLowerCase() === resolved.city.toLowerCase()) : undefined);
     if (match === undefined) return { success: false, text: `World city "${query || id || ""}" is not pinned.` };
     const removed = store.removeWorldCity(match.id);
-    return { success: true, text: `Removed ${match.city} from World Clock.`, data: { op, city: removed } };
+    return { success: true, turnComplete: true, text: `Removed ${match.city} from World Clock.`, data: { op, city: removed } };
   }
   if (op !== "add_city" && op !== "time_in") {
     return { success: false, text: `Unknown world clock action "${op}".` };
@@ -652,13 +652,13 @@ function handleClockWorld(store: AlphaAppsStore, params: Record<string, unknown>
   if (op === "add_city") {
     try {
       const added = store.addWorldCity(resolved);
-      return { success: true, text: `Added ${added.city} (${formatClockTime(nowMs, added.timeZone)}) to World Clock.`, data: { op, city: added } };
+      return { success: true, turnComplete: true, text: `Added ${added.city} (${formatClockTime(nowMs, added.timeZone)}) to World Clock.`, data: { op, city: added } };
     } catch (error) {
       if (error instanceof AlphaStoreCapacityError) return { success: false, text: error.message };
       throw error;
     }
   }
-  return { success: true, text: `It is ${formatClockTime(nowMs, resolved.timeZone)} in ${resolved.city}.`, data: { op: "time_in", city: resolved, formatted: formatClockTime(nowMs, resolved.timeZone), readOnlyOperation: true } };
+  return { success: true, turnComplete: true, text: `It is ${formatClockTime(nowMs, resolved.timeZone)} in ${resolved.city}.`, data: { op: "time_in", city: resolved, formatted: formatClockTime(nowMs, resolved.timeZone), readOnlyOperation: true } };
 }
 
 const stopwatchCommands: ReadonlyMap<string, StopwatchCommand> = new Map([

@@ -224,7 +224,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     expect(workerRegistrations).toEqual([]);
 
     const interrupted = "Read the native Notes toolbar.";
-    await mine.script({ kind: "stall", first: "[answer] Reading the toolbar" }, interrupted);
+    await mine.script({ kind: "stall", first: "Reading the toolbar" }, interrupted);
     lease = crypto.randomUUID();
     sendEvent?.("turn", { id: "interrupted", text: interrupted, conversation });
     await onScreen(() => expect(exchanges.find(({ path, asked }) => path.endsWith("/messages/stream") && asked.includes(interrupted))?.answered)

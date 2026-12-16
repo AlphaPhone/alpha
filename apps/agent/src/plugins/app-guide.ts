@@ -52,6 +52,12 @@ export function homeTileInstructions(request = "", launcher?: "launcher-home-men
   return "To edit Home, long press an empty spot on Home. Tap Add to Home to " + add + ", drag " + move + ", or tap " + remove + ". Tap Done to finish.";
 }
 
+/** Cache-locked minimal Layer-0 domain tool set for fast pre-turn tool retrieval. */
+export const ALPHA_FAST_CORE_TOOLS = [
+  "DEVICE_CONTROL",
+  "VIEWS",
+] as const;
+
 export const ALPHA_LAYER0_DOMAIN_TOOLS = [
   "CLOCK_ALARM",
   "CLOCK_STOPWATCH",
@@ -428,7 +434,7 @@ export const ALPHA_APP_GUIDE_SECTIONS: readonly AlphaAppGuideSection[] = [
       "fill password",
       "passwords"
     ],
-    "content": "Browser: Menu > Bookmark; Menu > Share; Menu > Library > History > Clear history with a Time range, or Reset browser data for everything; the tabs' Private opens a New private tab; on a site's sign-in field, Fill password fills a password saved for that exact site."
+    "content": "Browser: Menu > Bookmark; Menu > Share; Menu > Library > History > Clear history with a Time range, or Reset browser data for everything; the tabs' Private opens a New private tab; on a site's sign-in field, Fill password fills a password saved for that exact site. To open or search a website use browser_navigate or browser_search; to inspect links and interact step by step inside Alpha Browser (ai.alphacompute.native.browser) under an owner-approved lease, use DEVICE_CONTROL browser DOM operations (browser_snapshot, browser_click, browser_fill, browser_select, browser_scroll, browser_follow) and pause whenever a handoff asks the owner to sign in, complete MFA or CAPTCHA, upload a file, or approve a payment or submission."
   },
   {
     "id": "guide.inbox",
@@ -678,6 +684,8 @@ export interface AlphaPlannerProfile {
   readonly directDeviceOps?: readonly string[];
   readonly appGuideSections?: readonly AlphaAppGuideSection[];
   readonly liveContextScopes?: readonly AlphaLiveContextScope[];
+  readonly useHostCues?: boolean;
+  readonly streamCleanRepliesImmediately?: boolean;
 }
 
 interface AgentHostHybridApi {
@@ -695,8 +703,8 @@ export function selectAlphaCoreTools(runtime: AgentRuntimeLike | undefined): rea
   const registered = (runtime as unknown as HybridRuntimeLike | undefined)?.actions ?? [];
   const isMacOs = registered.some((action) => typeof action.name === "string" && MACOS_ACTION_SET.has(action.name));
   const combined = isMacOs
-    ? [...ALPHA_LAYER0_DOMAIN_TOOLS, ...ALPHA_MACOS_LAYER0_DOMAIN_TOOLS]
-    : [...ALPHA_LAYER0_DOMAIN_TOOLS];
+    ? [...ALPHA_FAST_CORE_TOOLS, ...ALPHA_MACOS_LAYER0_DOMAIN_TOOLS]
+    : [...ALPHA_FAST_CORE_TOOLS];
   return combined.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
@@ -715,6 +723,8 @@ export function registerAlphaHybridConfig(
     directDeviceOps: ALPHA_DIRECT_DEVICE_OPS,
     appGuideSections: ALPHA_APP_GUIDE_SECTIONS,
     liveContextScopes: options.liveContextScopes,
+    useHostCues: true,
+    streamCleanRepliesImmediately: true,
   });
   void (runtime as unknown as HybridRuntimeLike).initPromise?.then(() => {
     configure(runtime, { coreTools: selectAlphaCoreTools(runtime) });

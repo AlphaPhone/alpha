@@ -183,12 +183,24 @@ function localRoots(shown: readonly string[]): readonly string[] {
 
 const viewOpenVerb = /^((?:(?:can|could|would|will)\s+you\s+)?(?:please[, ]+)?)(?:show\s+me|take\s+me\s+to|pull\s+up|navigate\s+to|head\s+to|jump\s+to)\s+/iu
 const trailingViewNoun = /\s+(?:view|screen|page|tab)(?=(?:\s+for me)?(?:,?\s+please)?[.?!]*$)/iu
+const ambiguousBareViews: ReadonlySet<string> = new Set(["world", "google", "ai"])
+const explicitViewQualifier = /\b(?:world\s+clock|google\s+drive|view|screen|page|tab|settings)\b/iu
 const viewAliases: ReadonlyArray<readonly [RegExp, string]> = [
   [/\bworld\s+clock\b/iu, "world"],
   [/\bgoogle\s+drive\b/iu, "drive"],
   [/\bnew\s+reminder\b/iu, "new-reminder"],
   [/\balpha\s+updates\b/iu, "updates"],
+  [/\bdisplay\s+settings\b/iu, "display"],
+  [/\bsound\s+settings\b/iu, "sound"],
+  [/\bbattery\s+settings\b/iu, "battery"],
+  [/\bprivacy\s+settings\b/iu, "privacy"],
+  [/\bnotifications?\s+settings\b/iu, "notifications"],
+  [/\bgeneral\s+settings\b/iu, "general"],
+  [/\b(?:app\s+)?permissions(?:\s+settings)?\b/iu, "permissions"],
 ]
+const localCommandAliases: Readonly<Record<string, string>> = {
+  "google drive": "drive",
+}
 
 /** Normalizes natural view-opening phrasing (navigation verbs, trailing view/screen/page/tab nouns, and multi-word view aliases) into the canonical app-open shape. */
 function normalizeOpeningRequest(text: string): string {
@@ -201,9 +213,21 @@ function normalizeOpeningRequest(text: string): string {
   return normalized
 }
 
+function receiptRoots(text: string, shown: readonly string[]): readonly string[] {
+  const roots = localRoots(shown)
+  return explicitViewQualifier.test(text) ? roots : roots.filter((id) => !ambiguousBareViews.has(id))
+}
+
+const genericViewAck = /^I['’]ll check the view\.?$/iu
+
+/** True for generic fallback view acknowledgments synthesized by the stream reader when no natural cue was supplied. */
+export function isGenericViewAcknowledgment(text: string): boolean {
+  return genericViewAck.test(text.trim())
+}
+
 /** A local receipt may recognize Home’s cached, unlocked apps in addition to the views offered to the agent. */
 export function openingReceipt(text: string, shown: readonly string[]): string | undefined {
-  const roots = localRoots(shown)
+  const roots = receiptRoots(text, shown)
   const direct = appOpenAcknowledgment(text, roots) ?? appOpenAcknowledgment(text, catalog.snapshot().unlockedLabels)
   if (direct !== undefined) return direct
   const normalized = normalizeOpeningRequest(text)
@@ -212,15 +236,20 @@ export function openingReceipt(text: string, shown: readonly string[]): string |
 }
 
 // spec/app/assistant/index.md, "A turn tells the agent the views this screen can show, so a reply never promises one it cannot open"
-/** An explicit command naming one built-in app offered here, never a tab, installed label or inferred destination. */
+/** An explicit command naming one built-in app offered here, on the phone's own screen. */
 export function appCommand(text: string, shown: readonly string[]) {
   if (currentSurface().mode === "overlay") return undefined
-  const name = /^(?:please[, ]+)?(?:open(?: up)?|launch|bring up|pull up|switch to|go to|show)\s+(?:the\s+)?([a-z]+)(?:\s+(?:app|view|screen|page|tab))?(?:,?\s+please)?[.!]?$/iu.exec(text.trim())?.[1]?.toLowerCase()
+  const trimmed = text.trim()
+  const match = /^(?:please[, ]+)?(?:open(?: up)?|launch|bring up|pull up|switch to|go to|take me to|navigate to|head to|jump to|show)\s+(?:the\s+)?([a-z]+(?:\s+[a-z]+)??)(?:\s+(?:app|view|screen|page))?(?:,?\s+please)?[.!]?$/iu.exec(trimmed)
+  if (match === null) return undefined
+  const rawPhrase = match[1]?.toLowerCase().replace(/\s+/gu, " ")
+  if (rawPhrase === undefined) return undefined
+  const resolved = localCommandAliases[rawPhrase] ?? rawPhrase
   const roots = localRoots(shown)
-  if (name === undefined || !roots.includes(name)) return undefined
-  const root = voiceViews.find((view) => view.toLowerCase() === name)
-  const receipt = appOpenAcknowledgment(text, roots) ?? appOpenAcknowledgment(normalizeOpeningRequest(text), roots)
-  return root === undefined || receipt === undefined ? undefined : { kind: "app", root, receipt } as const
+  const root = voiceViews.find((view) => view.toLowerCase() === resolved)
+  if (root === undefined || !roots.includes(resolved)) return undefined
+  const receipt = appOpenAcknowledgment(trimmed, roots) ?? appOpenAcknowledgment(normalizeOpeningRequest(trimmed), roots)
+  return receipt === undefined ? undefined : { kind: "app", root, receipt } as const
 }
 
 export const handoffs = Layer.effect(Views, effect {
@@ -437,7 +466,7 @@ effect function carryOverlayHandoff(
   const needsReceipt = photoTab !== undefined || librarySection !== undefined || clockTab !== undefined
     || reminderForm !== undefined || accountView !== undefined || viewId === chatsViewId
     || settingsTarget !== undefined || opensUpdates
-  const targetTimeout = filesPlace !== undefined ? 5_000 : needsReceipt ? 5_000 : saved ? 4_000 : 2_500
+  const targetTimeout = filesPlace !== undefined || needsReceipt ? 5_000 : 4_000
   const receipt = try openAppViaOverlayAndWait(`alpha://${place.toLowerCase()}/`, claimId, payload, targetTimeout)
   const switched = receipt.switched
     && (filesPlace === undefined || Option.getOrUndefined(filesPlaceReceipt(receipt.resultJson))?.filesPlace === filesPlace)

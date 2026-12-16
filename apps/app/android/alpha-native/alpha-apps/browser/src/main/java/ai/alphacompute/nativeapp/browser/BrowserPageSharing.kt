@@ -91,6 +91,9 @@ internal class BrowserPageSharing(
         refresh(null)
     }
 
+    fun isApprovedFor(owner: ResidentSession?): Boolean =
+        owner != null && approved === owner && owner === sessions.value
+
     fun permits(page: BrowserTab): Boolean = !page.isPrivate && permitsReview(page)
 
     fun permitsReview(page: BrowserTab): Boolean = pages.value.activeTab === page && approvedPage(page)

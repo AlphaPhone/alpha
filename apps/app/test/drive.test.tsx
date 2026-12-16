@@ -49,7 +49,8 @@ const fullDriveAccount = (email = "owner@alpha.test", connectionId = "grant-driv
   configured: true,
   connected: true,
   reason: "connected",
-  identity: { email, name: email.split("@")[0] },
+  identity: { id: `google-${email}`, email, name: email.split("@")[0] },
+  linkedAt: "2026-11-01T10:00:00.000Z",
   grantedCapabilities: ["google.basic_identity", "google.drive.read", "google.drive.write"],
   connectionId,
 });
@@ -58,7 +59,8 @@ const readOnlyDriveAccount = (email = "reader@alpha.test", connectionId = "grant
   configured: true,
   connected: true,
   reason: "connected",
-  identity: { email, name: "Reader" },
+  identity: { id: `google-${email}`, email, name: "Reader" },
+  linkedAt: "2026-11-01T10:00:00.000Z",
   grantedCapabilities: ["google.basic_identity", "google.drive.read"],
   connectionId,
 });

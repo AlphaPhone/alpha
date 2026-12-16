@@ -24,6 +24,7 @@ import {
   askBeforeActingOf,
   createAlphaAppsPlugin,
   withNotesAskFirst,
+  wrapViewsNaturalReply,
 } from "../src/plugins/index.ts";
 import { type AgentAction, type AgentRuntimeLike, asRecord, readString } from "../src/plugins/types.ts";
 import { createDeviceRuntime } from "./fakes/device-runtime.ts";
@@ -1117,9 +1118,6 @@ describe("Honest Ask before Alpha acts gating for destructive local actions", ()
         text: "",
         toolCalls: [{ id: "call-del-2", name: "NOTES_DELETE", arguments: { cue: "", content: "qa delete gate", confirmed: true } }],
       },
-      {
-        text: '[answer] Done — "qa delete gate" is deleted and in Recently deleted.',
-      },
     );
     const turn2 = await runTurn("not02-turn2", "Yes, delete it", true);
     expect(turn2.res.didRespond).toBe(true);
@@ -1128,13 +1126,11 @@ describe("Honest Ask before Alpha acts gating for destructive local actions", ()
     expect((afterDelete.trash ?? []).map((entry) => entry.note.title)).toEqual(["qa delete gate"]);
 
     const callIndexBeforeRestore = seenToolNamesPerCall.length;
+    scripted.length = 0;
     scripted.push(
       {
         text: "",
         toolCalls: [{ id: "call-restore-1", name: "NOTES_RESTORE", arguments: { cue: "", content: "qa delete gate" } }],
-      },
-      {
-        text: '[answer] Restored "qa delete gate" from Recently deleted.',
       },
     );
     const turn3 = await runTurn("not02-turn3", "Restore the deleted note titled qa delete gate", false);
@@ -1203,19 +1199,18 @@ describe("Honest Ask before Alpha acts gating for destructive local actions", ()
     const t1 = await runTurn("restore-t1", "Delete the note titled qa delete gate", true);
     expect(t1.res.responseContent?.text).toContain("Nothing was changed yet");
 
+    scripted.length = 0;
     scripted.push(
       { text: "", toolCalls: [{ id: "c-del-2", name: "NOTES_DELETE", arguments: { cue: "", content: "qa delete gate", confirmed: true } }] },
-      { text: '[answer] Deleted "qa delete gate".' },
     );
     const t2 = await runTurn("restore-t2", "Yes, confirm deleting the note qa delete gate", true);
     expect(t2.res.didRespond).toBe(true);
     expect((await readNotesState()).trash?.length).toBe(2);
 
     resetReaskAttempts();
+    scripted.length = 0;
     scripted.push(
       { text: "", toolCalls: [{ id: "c-res-3", name: "NOTES_RESTORE", arguments: { cue: "", content: "qa delete gate" } }] },
-      { text: '[answer] Restored "qa delete gate" from Recently deleted.' },
-      { text: "not valid json for reask" },
     );
     const t3 = await runTurn("restore-t3", "Restore the deleted note titled qa delete gate", true);
     expect(t3.res.didRespond).toBe(true);
@@ -1465,5 +1460,63 @@ describe("Honest Ask before Alpha acts gating for destructive local actions", ()
     expect(noop?.transcriptVisibility).toBe("internal");
     expect(noop?.data).toMatchObject({ code: "NOTES_NOOP_EDIT", coachingFailure: true });
     expect(receivedParams).toHaveLength(2);
+  });
+
+  // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
+  it("strips hardcoded Opening <Label>. short-circuit from VIEWS while preserving navigationBinding and updates status text", async () => {
+    const binding = {
+      requestId: "req-1",
+      clientId: "phone-1",
+      viewId: "notes",
+      viewType: "gui",
+      installationId: "inst-1",
+    };
+    const responses: Array<Awaited<ReturnType<AgentAction["handler"]>>> = [
+      {
+        success: true,
+        turnComplete: true,
+        userFacingText: "Opening Notes.",
+        text: "The screen opens Notes once this reply is shown. It is not open yet, and a screen that cannot show Notes stays where it is.",
+        values: { mode: "show", viewId: "notes", label: "Notes", navigationPrepared: true, navigationBinding: binding },
+      },
+      {
+        success: true,
+        turnComplete: true,
+        userFacingText: "The last check found no newer build. Opening Alpha updates.",
+        text: "The screen opens Alpha updates once this reply is shown.",
+        values: { mode: "show", viewId: "updates", label: "Alpha updates", navigationPrepared: true, navigationBinding: { ...binding, viewId: "updates" } },
+      },
+      {
+        success: false,
+        text: "No single view named \"missing\" can be shown now.",
+      },
+    ];
+    const viewsAction: AgentAction = {
+      name: "VIEWS",
+      description: "Show a view",
+      validate: () => Promise.resolve(true),
+      handler: () => Promise.resolve(responses.shift() ?? { success: false, text: "unexpected" }),
+    };
+    const runtime = { actions: [viewsAction] } as unknown as Parameters<typeof wrapViewsNaturalReply>[0];
+    wrapViewsNaturalReply(runtime);
+    wrapViewsNaturalReply(runtime);
+
+    const openedNotes = await viewsAction.handler(runtime, turnMessage({ id: "v-1", text: "Can you open the notes, please?" }), emptyState, { parameters: { view: "notes" } });
+    expect(openedNotes?.success).toBe(true);
+    expect(openedNotes?.turnComplete).toBeUndefined();
+    expect(openedNotes?.userFacingText).toBeUndefined();
+    expect(openedNotes?.text).toBe("The screen opens Notes once this reply is shown. It is not open yet, and a screen that cannot show Notes stays where it is.");
+    expect(openedNotes?.values).toMatchObject({ viewId: "notes", label: "Notes", navigationBinding: binding });
+
+    const openedUpdates = await viewsAction.handler(runtime, turnMessage({ id: "v-2", text: "Check for updates" }), emptyState, { parameters: { view: "updates" } });
+    expect(openedUpdates?.success).toBe(true);
+    expect(openedUpdates?.turnComplete).toBeUndefined();
+    expect(openedUpdates?.userFacingText).toBeUndefined();
+    expect(openedUpdates?.text).toContain("The last check found no newer build. Opening Alpha updates.");
+    expect(openedUpdates?.text).toContain("The screen opens Alpha updates once this reply is shown.");
+    expect(openedUpdates?.values).toMatchObject({ viewId: "updates", label: "Alpha updates" });
+
+    const failed = await viewsAction.handler(runtime, turnMessage({ id: "v-3", text: "Open missing" }), emptyState, { parameters: { view: "missing" } });
+    expect(failed).toEqual({ success: false, text: "No single view named \"missing\" can be shown now." });
   });
 });
