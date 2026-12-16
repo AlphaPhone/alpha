@@ -4,7 +4,7 @@ import * as Shell from "../../gen/app__shell.effect.vibe"
 import * as Layers from "../../gen/app__shell__layers.effect.vibe"
 import { AgentNoticeTaps, Device, isAndroidNative, type NoticeLink, type NoticeLinkFor } from "../platform/index.vibe"
 import { currentSurface } from "../surface.ts"
-import { contained, following, reacting } from "../runtime/index.vibe"
+import { contained, filledStore, following, reacting } from "../runtime/index.vibe"
 import { answerImageCheck } from "./image-check.ts"
 
 /** The screens that take Back before the shell does: a screen with a step of its own, such as a thread over its list. */
@@ -32,7 +32,7 @@ module previous {
     try {
       const parsed: unknown = JSON.parse(raw)
       return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
-        ? { ...parsed, ...(needsDrawer ? { drawer: false } : {}), ...(needsRoute ? { route: 0 } : {}), ...(needsSpokenRoute ? { spokenRoute: 0 } : {}), textAsk: { tag: "NoTextAsk" }, textAskThrough: 0, front: { tag: "HomeFront" } }
+        ? { localComms: false, ...parsed, ...(needsDrawer ? { drawer: false } : {}), ...(needsRoute ? { route: 0 } : {}), ...(needsSpokenRoute ? { spokenRoute: 0 } : {}), textAsk: { tag: "NoTextAsk" }, textAskThrough: 0, front: { tag: "HomeFront" } }
         : undefined
     } catch {
       return undefined
@@ -46,7 +46,7 @@ function stored(key: string, start?: Shell.Shell) {
   return Layer.unwrap(effect {
     const store = try KeyValueStore.KeyValueStore
     const current = store.get(key) catch () => undefined
-    if (current !== undefined) return Shell.stored(key, start)
+    if (current !== undefined) return Layer.provide(Shell.stored(key, start), filledStore(key, (kept) => ({ localComms: Shell.initial.localComms, ...kept }), Shell.parseState))
     const withFront = store.get("alpha/app/shell/index@5") catch () => undefined
     const withSpokenRoute = withFront ?? (store.get("alpha/app/shell/index@4") catch () => undefined)
     const withRoute = withSpokenRoute ?? (store.get("alpha/app/shell/index@3") catch () => undefined)
