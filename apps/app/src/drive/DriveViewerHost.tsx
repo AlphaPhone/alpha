@@ -245,6 +245,7 @@ function DocsViewerSurface({ runtime, v, content, file, activeAccountNum, action
       : undefined;
 
   const applyDocMutation = (docAct: "DocEditText" | "DocFormat" | "DocInsert", nextBody: string, req?: Readonly<Record<string, unknown>>) => {
+    if (!content.doc) return;
     void runtime.runPromise(Effect.gen(function* () {
       const vm = yield* ViewerMachine;
       const store = yield* DriveStore;
@@ -332,7 +333,7 @@ function DocsViewerSurface({ runtime, v, content, file, activeAccountNum, action
       activeTabId={activeTab.id}
       conflictMessage={conflictMessage}
       onClose={actions.closeViewer}
-      onStartEdit={() => { if (viewer.can({ type: "enterEdit" }, "Owner")) void viewer.send({ type: "enterEdit" }, From.owner); }}
+      onStartEdit={() => { if (content.doc && viewer.can({ type: "enterEdit" }, "Owner")) void viewer.send({ type: "enterEdit" }, From.owner); }}
       onDoneEdit={doneEdit}
       onRenameTitle={actions.openRename}
       onBodyChange={handleDocBodyChange}
@@ -385,11 +386,14 @@ function SheetsViewerSurface({ runtime, v, content, file, activeAccountNum, acti
   const runSheetEdit = (
     kind: { readonly type: "cell" } | { readonly type: "mut"; readonly mut: SheetMutation },
     applyStore: (store: DriveStore.Shape) => Effect.Effect<void>,
-  ) => runWorkspaceEdit(runtime, applyStore, (vm, s1) => (
-    kind.type === "cell"
-      ? (canApplyGridOrTextEdit(s1, "Owner") ? vm.send({ type: "applyGridOrTextEdit" }, From.owner) : Effect.void)
-      : (canMutateSheetTabs(s1, kind.mut, "Owner") ? vm.send({ type: "mutateSheetTabs", mut: kind.mut }, From.owner) : Effect.void)
-  ));
+  ) => {
+    if (!content.spreadsheet) return;
+    runWorkspaceEdit(runtime, applyStore, (vm, s1) => (
+      kind.type === "cell"
+        ? (canApplyGridOrTextEdit(s1, "Owner") ? vm.send({ type: "applyGridOrTextEdit" }, From.owner) : Effect.void)
+        : (canMutateSheetTabs(s1, kind.mut, "Owner") ? vm.send({ type: "mutateSheetTabs", mut: kind.mut }, From.owner) : Effect.void)
+    ));
+  };
 
   const commitCell = () => {
     const row = v.activeRow - 1;
@@ -532,11 +536,14 @@ function SlidesViewerSurface({ runtime, v, content, file, activeAccountNum, acti
   const runSlideEdit = (
     kind: { readonly type: "text" } | { readonly type: "mut"; readonly mut: SlideMutation },
     applyStore: (store: DriveStore.Shape) => Effect.Effect<void>,
-  ) => runWorkspaceEdit(runtime, applyStore, (vm, s1) => (
-    kind.type === "text"
-      ? (canApplyGridOrTextEdit(s1, "Owner") ? vm.send({ type: "applyGridOrTextEdit" }, From.owner) : Effect.void)
-      : (canMutateSlideFilmstrip(s1, kind.mut, "Owner") ? vm.send({ type: "mutateSlideFilmstrip", mut: kind.mut }, From.owner) : Effect.void)
-  ));
+  ) => {
+    if (!content.presentation) return;
+    runWorkspaceEdit(runtime, applyStore, (vm, s1) => (
+      kind.type === "text"
+        ? (canApplyGridOrTextEdit(s1, "Owner") ? vm.send({ type: "applyGridOrTextEdit" }, From.owner) : Effect.void)
+        : (canMutateSlideFilmstrip(s1, kind.mut, "Owner") ? vm.send({ type: "mutateSlideFilmstrip", mut: kind.mut }, From.owner) : Effect.void)
+    ));
+  };
 
   const updateSlideList = (
     mut: SlideMutation,

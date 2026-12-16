@@ -22,6 +22,7 @@ import {
   DriveTopBar,
   DriveUndoToast,
   DriveUploadToast,
+  Spinner,
   cn,
 } from "@repo/ui";
 import { Effect, Stream } from "effect";
@@ -339,6 +340,13 @@ function DriveBodyContent({ runtime, d, listSummaries, selectedFileIds, onOpenFi
     );
   }
   if (listSummaries.length === 0) {
+    if (d.listing.status === "Loading") {
+      return (
+        <div role="status" aria-label="Loading files" className="flex flex-1 items-center justify-center py-16">
+          <Spinner className="size-6 text-drive-muted" />
+        </div>
+      );
+    }
     const emptyIcon = d.drawerView === "TrashView" ? <Trash2 className="size-7" />
       : d.tab === "StarredTab" ? <Star className="size-7" />
       : d.tab === "SharedTab" ? <Users className="size-7" />

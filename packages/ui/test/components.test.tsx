@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const mapState = vi.hoisted(() => ({
   markers: [] as { element: HTMLElement; removed: boolean }[],
+  easeTo: [] as unknown[],
   fitBounds: [] as unknown[],
   maps: [] as { style: unknown; center?: unknown; zoom?: unknown; bearing?: unknown; pitch?: unknown }[],
   paint: [] as { layer: string; prop: string; value: unknown }[],
@@ -56,7 +57,7 @@ vi.mock("maplibre-gl", () => {
     getLayer(id: string) { return this.layers.has(id) ? { id } : undefined; }
     setPaintProperty(layer: string, prop: string, value: unknown) { mapState.paint.push({ layer, prop, value }); }
     getSource() { return { setData() {} }; }
-    easeTo() {}
+    easeTo(options?: unknown) { mapState.easeTo.push(options); }
     fitBounds(_bounds: unknown, options?: unknown) { mapState.fitBounds.push(options); }
     getCenter() {
       const point = { lng: mapState.center.lng, lat: mapState.center.lat, wrap() { return point; } };
@@ -648,6 +649,45 @@ describe("UI component contracts", () => {
     expect(mapState.maps.length).toBe(beforeRaster + 1);
     expect(mapState.paint.slice(paintBefore).map((entry) => entry.layer)).toContain("land");
     expect(mapState.paint.slice(paintBefore).map((entry) => entry.layer)).toContain("route-line");
+  });
+
+  // spec/app/maps/credits.md, "The camera goes to what the owner picked, on every map"
+  it("mounts directly at a known centre camera without an opening world jump and reacts to colorScheme style mutations", async () => {
+    const bright = "https://tiles.openfreemap.org/styles/bright";
+    const dark = "https://tiles.openfreemap.org/styles/dark";
+    document.documentElement.classList.remove("dark", "light");
+    document.documentElement.style.colorScheme = "";
+    const easeBefore = mapState.easeTo.length;
+    render(
+      <MapView
+        label="Map"
+        surface={3}
+        style={{ kind: "vector", url: bright, darkUrl: dark }}
+        opening={{ at: { lat: 45, lng: -98 }, zoom: 2 }}
+        pins={[]}
+        camera={{ kind: "centre", key: "here:1", at: { lat: 37.908, lng: -121.601 }, zoom: 14 }}
+        compass={() => false}
+        onReady={noop}
+        onTrouble={noop}
+        onPin={noop}
+        onPress={noop}
+        onPressMove={noop}
+        onPressEnd={noop}
+        onSettled={noop}
+      />,
+    );
+    expect(mapState.maps.at(-1)).toMatchObject({ style: bright, center: [-121.601, 37.908], zoom: 14 });
+    expect(mapState.easeTo.length).toBe(easeBefore);
+
+    await act(async () => {
+      document.documentElement.style.colorScheme = "dark";
+      await Promise.resolve();
+    });
+    expect(mapState.maps.at(-1)?.style).toBe(dark);
+    await act(async () => {
+      document.documentElement.style.colorScheme = "";
+      await Promise.resolve();
+    });
   });
 
   // spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone"

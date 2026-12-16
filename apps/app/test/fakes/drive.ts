@@ -101,6 +101,7 @@ export interface DriveScene {
   readonly failRevokePermissionIds: Set<string>;
   uploadReceiptOffset?: number;
   readonly rateLimitOnceIds: Set<string>;
+  listGate?: Promise<void>;
   readonly recordedRequests: Array<{ method: string; path: string; body?: unknown }>;
   readonly connectCapabilities: string[][];
   storageUsed: number;
@@ -337,6 +338,7 @@ export function driveRoutes(scene: DriveScene): Route[] {
           const ownerEmail = url.searchParams.get("ownerEmail")?.toLowerCase();
           const pageSize = Number(url.searchParams.get("pageSize") ?? "50");
           const pageToken = url.searchParams.get("pageToken");
+          if (scene.listGate) await scene.listGate;
 
           let list = scene.files.filter((f) => {
             if (trashedParam === "true" && !f.trashed) return false;
