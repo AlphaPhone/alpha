@@ -5141,6 +5141,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
     expect(swapped).toMatch(/__ELIZA_SECRET_/);
     expect(seenAuth).toEqual([`Bearer ${token}`, `Bearer ${token}`, `Bearer ${token}`, `Bearer ${token}`]);
 
+    const batchStart = batchSizes.length;
     const batch = redactor.redactKnownSecretsBatchAsync;
     if (!batch) throw new Error("Loopback redactor lacks batch support");
     expect(await batch([])).toEqual([]);
@@ -5151,13 +5152,14 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
     const protectedTexts = await batch(texts, (span) => `<${span.kind}:${span.rawMatch.length}>`);
     expect(protectedTexts.map((item) => item.redacted)).toEqual(texts.map((text) => text.replace("s3cr3t-vau1t-pw", "<password:15>")));
     expect(protectedTexts[255].spans).toMatchObject([{ start: 3, end: 18, placeholder: "<password:15>" }]);
-    expect(batchSizes).toEqual([256, 256, 256, 256, 153]);
+    expect(batchSizes.slice(batchStart)).toEqual([256, 256, 256, 256, 153]);
 
+    const edgeStart = batchSizes.length;
     const prefix = '💬"\n'.repeat(100);
     const edge = prefix + "x".repeat(262_144 - Buffer.byteLength(JSON.stringify({ texts: [prefix] })));
     expect((await batch([edge, "tail"])).map((item) => item.redacted)).toEqual([edge, "tail"]);
     await expect(batch([edge + "x"])).rejects.toThrow();
-    expect(batchSizes.slice(5)).toEqual([1, 1]);
+    expect(batchSizes.slice(edgeStart)).toEqual([1, 1]);
 
     const native = { ok: true, redacted: "[REDACTED_SECRET]", replacementCount: 1 };
     batchReply = { ok: true, results: [native] };
