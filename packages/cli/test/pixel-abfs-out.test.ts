@@ -1,0 +1,311 @@
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { Effect } from "effect";
+import { describe, expect, it } from "vitest";
+import {
+  ABFS_OUT_MIN_FREE_BYTES,
+  PIXEL_BUILD_DIST_DIR,
+  abfsOutCacheKey,
+  parseAbfsOutManifest,
+  pixelBuildProcessEnvironment,
+  restoreAbfsOutCache,
+  runFailClosedPair,
+  runPixelMakeWithAbfsFallback,
+  saveAbfsOutCache,
+} from "../src/commands/pixel-release.ts";
+
+async function withTempDir(run: (dir: string) => Promise<void>): Promise<void> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "alpha-pixel-abfs-out-"));
+  try {
+    await run(dir);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+describe('Pixel ABFS persistent out/ cache, env hygiene, and parallel signing (spec/app/image/index.md, "Story: Stage Alpha into an image")', () => {
+  it("sanitizes the build process environment with fixed DIST_DIR and strips volatile host variables", () => {
+    const env = pixelBuildProcessEnvironment({
+      baseEnv: {
+        PATH: "/opt/alpha-abfs/bin:/usr/bin:/bin",
+        HOME: "/root",
+        USER: "operator",
+        JAVA_HOME: "/usr/lib/jvm/java-21",
+        INVOCATION_ID: "volatile-systemd-id",
+        SSH_CONNECTION: "10.0.0.1 12345 10.0.0.2 22",
+        GITHUB_RUN_ID: "99999",
+        TMPDIR: "/tmp/random-12345",
+        ALPHA_OS_RELEASE_KEYS_PART1_B64: "secret",
+      },
+      buildNumber: "alpha.42.1",
+      buildDateUtc: "1797000000",
+      abfs: true,
+    });
+    expect(env).toEqual({
+      PATH: "/opt/alpha-abfs/bin:/usr/bin:/bin",
+      HOME: "/root",
+      USER: "abfs-builder",
+      SHELL: "/bin/bash",
+      TERM: "dumb",
+      LANG: "C.UTF-8",
+      LC_ALL: "C",
+      TMPDIR: "/tmp",
+      JAVA_HOME: "/usr/lib/jvm/java-21",
+      BUILD_NUMBER: "alpha.42.1",
+      BUILD_DATETIME: "1797000000",
+      DIST_DIR: PIXEL_BUILD_DIST_DIR,
+      SOONG_NINJA: "ninjago",
+      BUILD_HOSTNAME: "abfs-builder",
+      BUILD_USERNAME: "abfs-builder",
+      SKIP_ABFS_COERCE: "1",
+    });
+    expect(PIXEL_BUILD_DIST_DIR).toBe("/srv/alpha-release/dist");
+  });
+
+  it("isolates ABFS out/ cache keys by sourceKey, purpose, and nativeUi and validates manifests strictly", () => {
+    const sourceA = "a".repeat(64);
+    const sourceB = "b".repeat(64);
+    const releaseMono = abfsOutCacheKey({ sourceKey: sourceA, purpose: "release", nativeUi: false });
+    const releaseNative = abfsOutCacheKey({ sourceKey: sourceA, purpose: "release", nativeUi: true });
+    const qualMono = abfsOutCacheKey({ sourceKey: sourceA, purpose: "qualification", nativeUi: false });
+    const otherSource = abfsOutCacheKey({ sourceKey: sourceB, purpose: "release", nativeUi: false });
+    expect(new Set([releaseMono, releaseNative, qualMono, otherSource]).size).toBe(4);
+
+    const hash = "0123456789abcdef0123456789abcdef01234567";
+    const expected = { outKey: releaseMono, sourceKey: sourceA, purpose: "release" as const, nativeUi: false };
+    expect(parseAbfsOutManifest({
+      schema: "alpha-pixel-abfs-out/v1",
+      ...expected,
+      outHash: hash,
+      buildNumber: "alpha.10.1",
+      savedAt: "2026-12-16T00:00:00.000Z",
+    }, expected)).toMatchObject({ outHash: hash, buildNumber: "alpha.10.1" });
+
+    expect(() => parseAbfsOutManifest({
+      schema: "alpha-pixel-abfs-out/v1",
+      ...expected,
+      purpose: "qualification",
+      outHash: hash,
+      buildNumber: "alpha.10.1",
+      savedAt: "2026-12-16T00:00:00.000Z",
+    }, expected)).toThrow("Invalid cached ABFS out manifest");
+
+    expect(() => parseAbfsOutManifest({
+      schema: "alpha-pixel-abfs-out/v1",
+      ...expected,
+      outHash: "not-a-sha1",
+      buildNumber: "alpha.10.1",
+      savedAt: "2026-12-16T00:00:00.000Z",
+    }, expected)).toThrow();
+  });
+
+  it("restores cached CASFS out/, scrubs volatile identity files, and falls back cleanly on corruption or error", async () => {
+    await withTempDir(async (dir) => {
+      const sourceKey = "a".repeat(64);
+      const outKey = abfsOutCacheKey({ sourceKey, purpose: "release", nativeUi: false });
+      const expected = { outKey, sourceKey, purpose: "release" as const, nativeUi: false };
+      const manifestPath = path.join(dir, `out-${outKey}.json`);
+      const outDir = path.join(dir, "out");
+      const hash = "abcdef0123456789abcdef0123456789abcdef01";
+
+      await writeFile(manifestPath, JSON.stringify({
+        schema: "alpha-pixel-abfs-out/v1",
+        ...expected,
+        outHash: hash,
+        buildNumber: "alpha.50.1",
+        savedAt: "2026-12-16T00:00:00.000Z",
+      }));
+
+      const restored = await restoreAbfsOutCache({
+        manifestPath,
+        outDir,
+        expected,
+        log: () => {},
+        setHash: (givenHash, targetDir) => {
+          expect(givenHash).toBe(hash);
+          expect(targetDir).toBe(outDir);
+          mkdirSync(path.join(targetDir, "soong/.temp"), { recursive: true });
+          mkdirSync(path.join(targetDir, "soong/.intermediates/keep"), { recursive: true });
+          mkdirSync(path.join(targetDir, "target/product/stallion/obj/PACKAGING/target_files_intermediates"), { recursive: true });
+          mkdirSync(path.join(targetDir, "target/product/stallion/product/priv-app/AlphaPhone"), { recursive: true });
+          mkdirSync(path.join(targetDir, "target/product/stallion/product/priv-app/ElizaSystemUpdater"), { recursive: true });
+          writeFileSync(path.join(targetDir, ".lock"), "locked");
+          writeFileSync(path.join(targetDir, "error.log.1"), "old error");
+          writeFileSync(path.join(targetDir, "soong/build_number.txt"), "alpha.50.1");
+          writeFileSync(path.join(targetDir, "build_date.txt"), "1797000000");
+          writeFileSync(path.join(targetDir, "target/product/stallion/product.img"), "old");
+          writeFileSync(path.join(targetDir, "target/product/stallion/vbmeta.img"), "old");
+          writeFileSync(path.join(targetDir, "soong/.intermediates/keep/obj.o"), "reusable");
+        },
+      });
+      expect(restored).toBe(true);
+      expect(existsSync(path.join(outDir, ".lock"))).toBe(false);
+      expect(existsSync(path.join(outDir, "error.log.1"))).toBe(false);
+      expect(existsSync(path.join(outDir, "soong/.temp"))).toBe(false);
+      expect(existsSync(path.join(outDir, "soong/build_number.txt"))).toBe(false);
+      expect(existsSync(path.join(outDir, "build_date.txt"))).toBe(false);
+      expect(existsSync(path.join(outDir, "target/product/stallion/obj/PACKAGING/target_files_intermediates"))).toBe(false);
+      expect(existsSync(path.join(outDir, "target/product/stallion/product.img"))).toBe(false);
+      expect(existsSync(path.join(outDir, "target/product/stallion/vbmeta.img"))).toBe(false);
+      expect(existsSync(path.join(outDir, "target/product/stallion/product/priv-app/AlphaPhone"))).toBe(false);
+      expect(existsSync(path.join(outDir, "target/product/stallion/product/priv-app/ElizaSystemUpdater"))).toBe(false);
+      expect(existsSync(path.join(outDir, "soong/.intermediates/keep/obj.o"))).toBe(true);
+
+      await writeFile(manifestPath, "{corrupt json");
+      const badRestore = await restoreAbfsOutCache({
+        manifestPath,
+        outDir,
+        expected,
+        log: () => {},
+        setHash: () => {
+          throw new Error("should not be called");
+        },
+      });
+      expect(badRestore).toBe(false);
+      expect(existsSync(manifestPath)).toBe(false);
+      expect(existsSync(outDir)).toBe(false);
+
+      await writeFile(manifestPath, JSON.stringify({
+        schema: "alpha-pixel-abfs-out/v1",
+        ...expected,
+        outHash: hash,
+        buildNumber: "alpha.50.1",
+        savedAt: "2026-12-16T00:00:00.000Z",
+      }));
+      const failedSetHash = await restoreAbfsOutCache({
+        manifestPath,
+        outDir,
+        expected,
+        log: () => {},
+        setHash: () => {
+          throw new Error("missing CAS blob");
+        },
+      });
+      expect(failedSetHash).toBe(false);
+      expect(existsSync(manifestPath)).toBe(false);
+      expect(existsSync(outDir)).toBe(false);
+    });
+  });
+
+  it("retries make once with clean out/ after a restored-out failure and never retries clean builds", async () => {
+    const events: string[] = [];
+    let attempts = 0;
+    await runPixelMakeWithAbfsFallback({
+      restoredOut: true,
+      log: () => {},
+      prepareDist: () => {
+        events.push("prepareDist");
+        return Promise.resolve();
+      },
+      resetOut: () => {
+        events.push("resetOut");
+        return Promise.resolve();
+      },
+      runMake: () => {
+        attempts += 1;
+        events.push(`make-${attempts}`);
+        if (attempts === 1) throw new Error("stale incremental graph");
+      },
+    });
+    expect(events).toEqual(["prepareDist", "make-1", "resetOut", "prepareDist", "make-2"]);
+
+    let cleanAttempts = 0;
+    await expect(runPixelMakeWithAbfsFallback({
+      restoredOut: false,
+      log: () => {},
+      prepareDist: () => Promise.resolve(),
+      resetOut: () => Promise.reject(new Error("must not reset clean build")),
+      runMake: () => {
+        cleanAttempts += 1;
+        throw new Error("real compile failure");
+      },
+    })).rejects.toThrow("real compile failure");
+    expect(cleanAttempts).toBe(1);
+  });
+
+  it("saves verified CASFS out/ snapshots atomically and prunes stale manifests when free space is low", async () => {
+    await withTempDir(async (dir) => {
+      const stateDir = path.join(dir, "state");
+      const outDir = path.join(dir, "out");
+      await mkdir(stateDir, { recursive: true });
+      await mkdir(path.join(outDir, "soong/.temp"), { recursive: true });
+      await mkdir(path.join(outDir, "target/product/stallion/obj/PACKAGING/target_files_intermediates"), { recursive: true });
+      await writeFile(path.join(outDir, ".lock"), "lock");
+      await writeFile(path.join(outDir, "error.log"), "err");
+      await writeFile(path.join(outDir, "keep.txt"), "ok");
+
+      const sourceKey = "c".repeat(64);
+      const outKey = abfsOutCacheKey({ sourceKey, purpose: "release", nativeUi: false });
+      const expected = { outKey, sourceKey, purpose: "release" as const, nativeUi: false };
+      const manifestPath = path.join(stateDir, `out-${outKey}.json`);
+      const staleManifest = path.join(stateDir, `out-${"d".repeat(64)}.json`);
+      await writeFile(staleManifest, "{}");
+
+      const skipped = await saveAbfsOutCache({
+        stateDir,
+        manifestPath,
+        outDir,
+        cacheRoot: dir,
+        expected,
+        buildNumber: "alpha.60.1",
+        freeBytes: () => Promise.resolve(ABFS_OUT_MIN_FREE_BYTES - 1),
+        captureHash: () => {
+          throw new Error("must not hash when disk is low");
+        },
+        log: () => {},
+      });
+      expect(skipped).toBe(false);
+      expect(existsSync(staleManifest)).toBe(false);
+      expect(existsSync(manifestPath)).toBe(false);
+
+      const outHash = "1234567890abcdef1234567890abcdef12345678";
+      const saved = await saveAbfsOutCache({
+        stateDir,
+        manifestPath,
+        outDir,
+        cacheRoot: dir,
+        expected,
+        buildNumber: "alpha.60.1",
+        freeBytes: () => Promise.resolve(ABFS_OUT_MIN_FREE_BYTES),
+        captureHash: () => outHash,
+        log: () => {},
+      });
+      expect(saved).toBe(true);
+      expect(existsSync(path.join(outDir, ".lock"))).toBe(false);
+      expect(existsSync(path.join(outDir, "error.log"))).toBe(false);
+      expect(existsSync(path.join(outDir, "soong/.temp"))).toBe(false);
+      expect(existsSync(path.join(outDir, "target/product/stallion/obj/PACKAGING/target_files_intermediates"))).toBe(false);
+      expect(existsSync(path.join(outDir, "keep.txt"))).toBe(true);
+      const stored = JSON.parse(await readFile(manifestPath, "utf8")) as Record<string, unknown>;
+      expect(parseAbfsOutManifest(stored, expected)).toMatchObject({ outHash, buildNumber: "alpha.60.1" });
+    });
+  });
+
+  it("runs fail-closed concurrent pairs, aborting and waiting for the sibling before rethrowing", async () => {
+    expect(await runFailClosedPair(() => Promise.resolve("checks-ok"), () => Promise.resolve("img-ok"))).toEqual(["checks-ok", "img-ok"]);
+
+    let siblingAborted = false;
+    let siblingSettled = false;
+    await expect(runFailClosedPair(
+      async () => {
+        await Effect.runPromise(Effect.sleep("10 millis"));
+        throw new Error("post-sign verification refused");
+      },
+      async (signal) => {
+        await new Promise<void>((resolve) => {
+          signal.addEventListener("abort", () => {
+            siblingAborted = true;
+            void Effect.runPromise(Effect.sleep("20 millis")).then(() => {
+              siblingSettled = true;
+              resolve();
+            });
+          }, { once: true });
+        });
+      },
+    )).rejects.toThrow("post-sign verification refused");
+    expect(siblingAborted).toBe(true);
+    expect(siblingSettled).toBe(true);
+  });
+});

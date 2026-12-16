@@ -3,7 +3,7 @@ import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { createHash, X509Certificate } from "node:crypto";
 import { closeSync, createWriteStream, existsSync, globSync, openAsBlob, openSync } from "node:fs";
 import { pipeline } from "node:stream/promises";
-import { chmod, cp, link, lstat, mkdir, mkdtemp, open, readFile, readdir, readlink, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, cp, link, lstat, mkdir, mkdtemp, open, readFile, readdir, readlink, realpath, rename, rm, stat, statfs, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
@@ -212,20 +212,84 @@ function capture(program: string, args: readonly string[], cwd: string): string 
   return execFileSync(program, args, { cwd, env: environment(), encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 }
 
-function runCommand(program: string, args: readonly string[], cwd: string, options: { readonly env?: NodeJS.ProcessEnv; readonly stdin?: 0 } = {}) {
-  const { env, stdin = "ignore" } = options;
-  execFileSync(program, args, { cwd, env: { ...environment(), ...env }, stdio: [stdin, 2, 2] });
+function runCommand(program: string, args: readonly string[], cwd: string, options: { readonly env?: NodeJS.ProcessEnv; readonly exactEnv?: boolean; readonly stdin?: 0 } = {}) {
+  const { env, exactEnv = false, stdin = "ignore" } = options;
+  execFileSync(program, args, { cwd, env: exactEnv ? (env ?? environment()) : { ...environment(), ...env }, stdio: [stdin, 2, 2] });
 }
 
+const pixelArchiveIsolationScript = [
+  "exec 3<&0 </dev/null",
+  "ulimit -c 0",
+  'for scratch in /tmp /var/tmp /dev/shm; do',
+  '  mount -t tmpfs -o mode=1777,nosuid,nodev,nosymfollow tmpfs "$scratch" 3<&-',
+  'done',
+  'exec setpriv --no-new-privs --bounding-set=-all --inh-caps=-all --ambient-caps=-all "$@" <&3 3<&-',
+].join("\n");
+
 function runPixelArchiveTool(program: string, args: readonly string[], cwd: string, stdin?: 0) {
-  runCommand("unshare", ["--net", "--mount", "--propagation", "private", "--", "bash", "-e", "-c", [
-    "exec 3<&0 </dev/null",
-    "ulimit -c 0",
-    'for scratch in /tmp /var/tmp /dev/shm; do',
-    '  mount -t tmpfs -o mode=1777,nosuid,nodev,nosymfollow tmpfs "$scratch" 3<&-',
-    'done',
-    'exec setpriv --no-new-privs --bounding-set=-all --inh-caps=-all --ambient-caps=-all "$@" <&3 3<&-',
-  ].join("\n"), "pixel-archive", program, ...args], cwd, { env: { TMPDIR: "/tmp", TMP: "/tmp", TEMP: "/tmp" }, stdin });
+  runCommand("unshare", ["--net", "--mount", "--propagation", "private", "--", "bash", "-e", "-c",
+    pixelArchiveIsolationScript, "pixel-archive", program, ...args], cwd, { env: { TMPDIR: "/tmp", TMP: "/tmp", TEMP: "/tmp" }, stdin });
+}
+
+function runPixelArchiveToolAsync(
+  program: string,
+  args: readonly string[],
+  cwd: string,
+  options: { readonly signal?: AbortSignal } = {},
+): Promise<void> {
+  if (options.signal?.aborted) {
+    return Promise.reject(new Error(`Pixel archive tool ${path.basename(program)} aborted before start`));
+  }
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (err?: Error) => {
+      if (settled) return;
+      settled = true;
+      options.signal?.removeEventListener("abort", onAbort);
+      if (err) reject(err);
+      else resolve();
+    };
+    const child = spawn("unshare", ["--net", "--mount", "--propagation", "private", "--", "bash", "-e", "-c",
+      pixelArchiveIsolationScript, "pixel-archive", program, ...args], {
+      cwd,
+      env: { ...environment(), TMPDIR: "/tmp", TMP: "/tmp", TEMP: "/tmp" },
+      stdio: ["ignore", 2, 2],
+    });
+    const onAbort = () => {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill("SIGTERM");
+        void sleepMs(5_000).then(() => {
+          if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+        });
+      }
+    };
+    options.signal?.addEventListener("abort", onAbort, { once: true });
+    child.once("error", (err) => finish(err));
+    child.once("close", (code, sig) => {
+      if (code === 0) finish();
+      else finish(new Error(`Pixel archive tool ${path.basename(program)} failed (${sig ?? `exit ${code ?? "unknown"}`})`));
+    });
+  });
+}
+
+/** Runs two independent async tasks concurrently and aborts the sibling on first failure, waiting for both to settle before rethrowing. */
+export async function runFailClosedPair<A, B>(
+  first: (signal: AbortSignal) => Promise<A>,
+  second: (signal: AbortSignal) => Promise<B>,
+): Promise<readonly [A, B]> {
+  const controller = new AbortController();
+  const guardedFirst = Promise.resolve().then(() => first(controller.signal)).catch((err: unknown) => {
+    controller.abort();
+    throw err;
+  });
+  const guardedSecond = Promise.resolve().then(() => second(controller.signal)).catch((err: unknown) => {
+    controller.abort();
+    throw err;
+  });
+  const [firstResult, secondResult] = await Promise.allSettled([guardedFirst, guardedSecond]);
+  if (firstResult.status === "rejected") throw firstResult.reason;
+  if (secondResult.status === "rejected") throw secondResult.reason;
+  return [firstResult.value, secondResult.value] as const;
 }
 
 async function digest(file: string): Promise<string> {
@@ -772,6 +836,8 @@ export function pixelBuildMakeCommand(): string {
   return `source build/envsetup.sh; lunch alpha_stallion_phone-cp2a-user; m ${PIXEL_BUILD_MAKE_TARGETS.join(" ")}`;
 }
 
+export const PIXEL_BUILD_DIST_DIR = path.join(workRoot, "dist");
+
 /** Returns the build environment for `m`, activating ABFS ninjago and deterministic host/user metadata when ABFS is mounted. */
 export function pixelBuildEnvironment(options: {
   readonly buildNumber: string;
@@ -792,6 +858,35 @@ export function pixelBuildEnvironment(options: {
   };
 }
 
+/** Builds the strictly sanitized, deterministic environment passed to `m` so volatile host vars never bust ABFS ninjago cache keys. */
+export function pixelBuildProcessEnvironment(options: {
+  readonly baseEnv: NodeJS.ProcessEnv;
+  readonly buildNumber: string;
+  readonly buildDateUtc: string;
+  readonly distDir?: string;
+  readonly abfs: boolean;
+}): Record<string, string> {
+  const distDir = options.distDir ?? PIXEL_BUILD_DIST_DIR;
+  const env: Record<string, string> = {
+    PATH: options.baseEnv.PATH ?? "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+    HOME: options.baseEnv.HOME ?? "/root",
+    USER: options.abfs ? "abfs-builder" : (options.baseEnv.USER ?? "root"),
+    SHELL: "/bin/bash",
+    TERM: "dumb",
+    LANG: "C.UTF-8",
+    LC_ALL: "C",
+    TMPDIR: "/tmp",
+    ...pixelBuildEnvironment({
+      buildNumber: options.buildNumber,
+      buildDateUtc: options.buildDateUtc,
+      distDir,
+      abfs: options.abfs,
+    }),
+  };
+  if (options.baseEnv.JAVA_HOME) env.JAVA_HOME = options.baseEnv.JAVA_HOME;
+  return env;
+}
+
 type AbfsTreeEntry =
   | { readonly path: string; readonly kind: "dir"; readonly hash: string }
   | { readonly path: string; readonly kind: "file"; readonly hash: string; readonly mode: number }
@@ -803,10 +898,220 @@ type AbfsTreeManifest = {
   readonly entries: readonly AbfsTreeEntry[];
 };
 
+export type AbfsOutManifest = {
+  readonly schema: "alpha-pixel-abfs-out/v1";
+  readonly outKey: string;
+  readonly sourceKey: string;
+  readonly purpose: Purpose;
+  readonly nativeUi: boolean;
+  readonly outHash: string;
+  readonly buildNumber: string;
+  readonly savedAt: string;
+};
+
 const abfsBinary = path.join(abfsBinDir, "abfs");
 const abfsHashPattern = /^[0-9a-f]{40}$/;
+export const ABFS_OUT_MIN_FREE_BYTES = 150 * 1024 * 1024 * 1024;
 const abfsSkippedTopLevel = new Set([".ctrl", ".abfs.socket", ".abfs.mount-details", ".ninjago.conf", "out"]);
 const abfsSkippedVendor = new Set(["alphaphone", "abfs"]);
+const abfsOutSaveScrubPaths = [
+  ".lock",
+  "soong/.temp",
+  "target/product/stallion/obj/PACKAGING/target_files_intermediates",
+] as const;
+const abfsOutRestoreScrubPaths = [
+  ...abfsOutSaveScrubPaths,
+  "soong/build_number.txt",
+  "build_date.txt",
+  "target/product/stallion/product.img",
+  "target/product/stallion/system.img",
+  "target/product/stallion/vbmeta.img",
+  "target/product/stallion/vbmeta_system.img",
+  "target/product/stallion/vbmeta_vendor.img",
+  "target/product/stallion/product/priv-app/AlphaPhone",
+  "target/product/stallion/product/priv-app/ElizaSystemUpdater",
+  "target/product/stallion/system/priv-app/ElizaSystemUpdater",
+  "target/product/stallion/system_ext/priv-app/ElizaSystemUpdater",
+] as const;
+
+/** Computes the cache key isolating persistent CASFS `out/` snapshots by source lock, purpose, and native-UI mode. */
+export function abfsOutCacheKey(options: {
+  readonly sourceKey: string;
+  readonly purpose: Purpose;
+  readonly nativeUi: boolean;
+}): string {
+  return createHash("sha256")
+    .update(`alpha-pixel-abfs-out/v1\n${options.sourceKey}\n${productName}\n${options.purpose}\n${String(options.nativeUi)}`)
+    .digest("hex");
+}
+
+/** Validates a cached CASFS `out/` manifest against the expected cache key, source key, purpose, and native-UI mode. */
+export function parseAbfsOutManifest(
+  raw: JsonRecord,
+  expected: {
+    readonly outKey: string;
+    readonly sourceKey: string;
+    readonly purpose: Purpose;
+    readonly nativeUi: boolean;
+  },
+): AbfsOutManifest {
+  if (
+    raw.schema !== "alpha-pixel-abfs-out/v1" ||
+    raw.outKey !== expected.outKey ||
+    raw.sourceKey !== expected.sourceKey ||
+    raw.purpose !== expected.purpose ||
+    raw.nativeUi !== expected.nativeUi ||
+    typeof raw.buildNumber !== "string" ||
+    raw.buildNumber.length === 0 ||
+    typeof raw.savedAt !== "string" ||
+    raw.savedAt.length === 0
+  ) {
+    throw new Error("Invalid cached ABFS out manifest");
+  }
+  const outHash = stringFrom(raw.outHash, abfsHashPattern, "ABFS out hash");
+  return {
+    schema: "alpha-pixel-abfs-out/v1",
+    outKey: expected.outKey,
+    sourceKey: expected.sourceKey,
+    purpose: expected.purpose,
+    nativeUi: expected.nativeUi,
+    outHash,
+    buildNumber: raw.buildNumber,
+    savedAt: raw.savedAt,
+  };
+}
+
+async function scrubAbfsOutPaths(outDir: string, relativePaths: readonly string[]): Promise<void> {
+  if (!existsSync(outDir)) return;
+  for (const rel of relativePaths) {
+    await rm(path.join(outDir, rel), { recursive: true, force: true });
+  }
+  for (const entry of await readdir(outDir)) {
+    if (entry.startsWith("error.log")) {
+      await rm(path.join(outDir, entry), { recursive: true, force: true });
+    }
+  }
+}
+
+async function pruneStaleAbfsOutManifests(stateDir: string, keepFile: string): Promise<void> {
+  if (!existsSync(stateDir)) return;
+  const keepName = path.basename(keepFile);
+  for (const entry of await readdir(stateDir)) {
+    if (entry.startsWith("out-") && entry.endsWith(".json") && entry !== keepName) {
+      await rm(path.join(stateDir, entry), { force: true });
+    }
+  }
+}
+
+/** Restores a cached CASFS `out/` snapshot and scrubs volatile per-build artifacts, falling back cleanly on corruption or error. */
+export async function restoreAbfsOutCache(options: {
+  readonly manifestPath: string;
+  readonly outDir: string;
+  readonly expected: {
+    readonly outKey: string;
+    readonly sourceKey: string;
+    readonly purpose: Purpose;
+    readonly nativeUi: boolean;
+  };
+  readonly setHash: (hash: string, dir: string) => void;
+  readonly log?: (message: string) => void;
+}): Promise<boolean> {
+  if (!existsSync(options.manifestPath)) return false;
+  const log = options.log ?? logAbfs;
+  try {
+    const manifest = parseAbfsOutManifest(await readJson(options.manifestPath, "cached ABFS out manifest"), options.expected);
+    log(`Restoring warm CASFS out/ (${options.expected.outKey.slice(0, 12)}, from ${manifest.buildNumber})`);
+    await rm(options.outDir, { recursive: true, force: true });
+    await mkdir(options.outDir, { recursive: true, mode: 0o755 });
+    options.setHash(manifest.outHash, options.outDir);
+    await scrubAbfsOutPaths(options.outDir, abfsOutRestoreScrubPaths);
+    return true;
+  } catch (err) {
+    log(`Warm CASFS out/ restore failed, falling back to clean out/: ${err instanceof Error ? err.message : String(err)}`);
+    await rm(options.manifestPath, { force: true });
+    await rm(options.outDir, { recursive: true, force: true });
+    return false;
+  }
+}
+
+/** Snapshots a verified CASFS `out/` directory to a manifest after enforcing the free-space guard and scrubbing temporary build files. */
+export async function saveAbfsOutCache(options: {
+  readonly stateDir: string;
+  readonly manifestPath: string;
+  readonly outDir: string;
+  readonly cacheRoot: string;
+  readonly expected: {
+    readonly outKey: string;
+    readonly sourceKey: string;
+    readonly purpose: Purpose;
+    readonly nativeUi: boolean;
+  };
+  readonly buildNumber: string;
+  readonly captureHash: (dir: string) => string;
+  readonly freeBytes?: () => Promise<number>;
+  readonly minFreeBytes?: number;
+  readonly log?: (message: string) => void;
+}): Promise<boolean> {
+  const log = options.log ?? logAbfs;
+  const minFreeBytes = options.minFreeBytes ?? ABFS_OUT_MIN_FREE_BYTES;
+  try {
+    if (!existsSync(options.outDir)) return false;
+    const readFreeBytes = options.freeBytes ?? (async () => {
+      const stats = await statfs(options.cacheRoot);
+      return Number(stats.bavail) * Number(stats.bsize);
+    });
+    let available = await readFreeBytes();
+    if (available < minFreeBytes) {
+      await pruneStaleAbfsOutManifests(options.stateDir, options.manifestPath);
+      available = await readFreeBytes();
+      if (available < minFreeBytes) {
+        log(`Skipping CASFS out/ snapshot: ${Math.floor(available / (1024 ** 3))} GiB free < ${Math.floor(minFreeBytes / (1024 ** 3))} GiB threshold`);
+        return false;
+      }
+    }
+    await scrubAbfsOutPaths(options.outDir, abfsOutSaveScrubPaths);
+    const outHash = stringFrom(options.captureHash(options.outDir), abfsHashPattern, "CASFS out hash");
+    const manifest: AbfsOutManifest = {
+      schema: "alpha-pixel-abfs-out/v1",
+      outKey: options.expected.outKey,
+      sourceKey: options.expected.sourceKey,
+      purpose: options.expected.purpose,
+      nativeUi: options.expected.nativeUi,
+      outHash,
+      buildNumber: options.buildNumber,
+      savedAt: new Date().toISOString(),
+    };
+    const tmpManifest = `${options.manifestPath}.${process.pid}.tmp`;
+    await writeFile(tmpManifest, `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 });
+    await rename(tmpManifest, options.manifestPath);
+    log(`Saved warm CASFS out/ snapshot (${options.expected.outKey.slice(0, 12)}, hash ${outHash.slice(0, 12)})`);
+    return true;
+  } catch (err) {
+    log(`Failed to save CASFS out/ snapshot (continuing with verified build): ${err instanceof Error ? err.message : String(err)}`);
+    return false;
+  }
+}
+
+/** Runs `runMake` and retries once on a clean `out/` if an incremental build with restored CASFS `out/` fails. */
+export async function runPixelMakeWithAbfsFallback(options: {
+  readonly restoredOut: boolean;
+  readonly prepareDist: () => Promise<void>;
+  readonly resetOut: () => Promise<void>;
+  readonly runMake: () => void;
+  readonly log?: (message: string) => void;
+}): Promise<void> {
+  const log = options.log ?? logAbfs;
+  await options.prepareDist();
+  try {
+    options.runMake();
+  } catch (err) {
+    if (!options.restoredOut) throw err;
+    log(`Incremental build with restored CASFS out/ failed (${err instanceof Error ? err.message : String(err)}); retrying once with clean out/`);
+    await options.resetOut();
+    await options.prepareDist();
+    options.runMake();
+  }
+}
 
 function abfsAvailable(): boolean {
   return process.env.ALPHA_PIXEL_ABFS !== "0" &&
@@ -984,17 +1289,24 @@ function unmountCasfsQuietly(mountRoot: string) {
 
 async function withAbfsWorkspace<T>(
   guest: Guest,
+  options: { readonly nativeUi: boolean },
   perform: (workspace: {
     readonly enabled: boolean;
     readonly buildRoot: string;
     readonly prepareForBuild: (stagedDir: string) => Promise<void>;
+    readonly restoreOut: () => Promise<boolean>;
+    readonly resetOut: () => Promise<void>;
+    readonly saveOut: (buildNumber: string) => Promise<boolean>;
   }) => Promise<T>,
 ): Promise<T> {
   if (!abfsAvailable()) {
     return perform({
       enabled: false,
       buildRoot: aospRoot,
-      prepareForBuild: async () => {},
+      prepareForBuild: () => Promise.resolve(),
+      restoreOut: () => Promise.resolve(false),
+      resetOut: () => Promise.resolve(),
+      saveOut: () => Promise.resolve(false),
     });
   }
 
@@ -1070,6 +1382,12 @@ async function withAbfsWorkspace<T>(
       await rename(tmpManifest, manifestPath);
     }
 
+    const stateDir = path.join(abfsCacheRoot, "state");
+    const outKey = abfsOutCacheKey({ sourceKey, purpose: guest.purpose, nativeUi: options.nativeUi });
+    const outManifestPath = path.join(stateDir, `out-${outKey}.json`);
+    const outDir = path.join(abfsMountRoot, "out");
+    const outExpected = { outKey, sourceKey, purpose: guest.purpose, nativeUi: options.nativeUi };
+
     return await perform({
       enabled: true,
       buildRoot: abfsMountRoot,
@@ -1080,6 +1398,25 @@ async function withAbfsWorkspace<T>(
         await cp(stagedDir, targetStaged, { recursive: true, verbatimSymlinks: true });
         runAbfs(["setup", "--compiled", abfsBinDir, "--no-ares=true", abfsMountRoot], abfsMountRoot);
       },
+      restoreOut: () => restoreAbfsOutCache({
+        manifestPath: outManifestPath,
+        outDir,
+        expected: outExpected,
+        setHash: (hash, dir) => runAbfs(["hash", "--set", hash, dir], abfsMountRoot),
+      }),
+      resetOut: async () => {
+        await rm(outManifestPath, { force: true });
+        await rm(outDir, { recursive: true, force: true });
+      },
+      saveOut: (currentBuildNumber: string) => saveAbfsOutCache({
+        stateDir,
+        manifestPath: outManifestPath,
+        outDir,
+        cacheRoot: abfsCacheRoot,
+        expected: outExpected,
+        buildNumber: currentBuildNumber,
+        captureHash: (dir) => captureAbfs(["hash", dir], abfsMountRoot),
+      }),
     });
   } finally {
     if (casfsMounted) unmountCasfsQuietly(abfsMountRoot);
@@ -1114,7 +1451,9 @@ async function build(
     "--certificate-sha256", guest.signerSha256, "--output", descriptor], guest.root);
   const buildDateUtc = String(Math.floor(Date.now() / 1000));
   const staged = path.join(aospRoot, "vendor/alphaphone");
-  return withAbfsWorkspace(guest, async ({ enabled: abfsActive, buildRoot, prepareForBuild }) => {
+  return withAbfsWorkspace(guest, { nativeUi: nativeSuiteDir !== undefined }, async ({
+    enabled: abfsActive, buildRoot, prepareForBuild, restoreOut, resetOut, saveOut,
+  }) => {
     runCommand("pnpm", ["--filter", "@repo/app", "aosp", "stage", "--target", "pixel10a", "--apk", apk, "--descriptor", descriptor,
       "--aosp-source", aospRoot, "--factory-image", guest.factory, "--output", staged, "--updater-build-date-utc", buildDateUtc,
       ...(guest.purpose === "qualification" ? ["--purpose", guest.purpose] : [])], guest.root);
@@ -1140,77 +1479,96 @@ async function build(
     if (nativeStage !== undefined) {
       stageNativeDependencies(guest.root, buildRoot, runCommand);
     }
-    const dist = path.join(work, "dist");
-    await mkdir(dist);
+    const restoredOut = await restoreOut();
+    const dist = abfsActive ? PIXEL_BUILD_DIST_DIR : path.join(work, "dist");
     const number = buildNumber(run);
-    runCommand("bash", ["-e", "-c", pixelBuildMakeCommand()],
-      buildRoot, { env: pixelBuildEnvironment({ buildNumber: number, buildDateUtc, distDir: dist, abfs: abfsActive }) });
-    const targets = (await readdir(dist)).filter((entry) => /^alpha_stallion_phone-target_files-.+\.zip$/.test(entry));
-    if (targets.length !== 1 || targets[0] === undefined) throw new Error("Expected one Pixel production target-files archive");
-    const targetFiles = path.join(dist, targets[0]);
-    const otaKey = capture("unzip", ["-p", targetFiles, "META/otakeys.txt"], guest.app);
-    const misc = capture("unzip", ["-p", targetFiles, "META/misc_info.txt"], guest.app);
-    if (otaKey !== "vendor/alphaphone/system-update-enrollment/releasekey.x509.pem" || /^extra_(?:ota|recovery)_keys=[ \t]*\S/m.test(misc)) {
-      throw new Error("Pixel signing requires just the primary enrolled key for OTA and recovery");
-    }
-    const productOut = path.join(buildRoot, "out/target/product/stallion");
-    const stagedInBuild = path.join(buildRoot, "vendor/alphaphone");
-    runCommand("pnpm", ["--filter", "@repo/app", "aosp", "launcher-check", "--staged", stagedInBuild, "--apk", effectiveApk, "--aosp-source", buildRoot,
-      "--out", productOut, "--aapt2", path.join(buildRoot, "out/host/linux-x86/bin/aapt2")], guest.root);
-    await verifyUpdaterEnrollment(targetFiles, work, guest, run);
-    const mapping = pixelReleaseMapping(targetFiles, guest.signingSources);
-    if (dependencies) verifyNativeDependencies(targetFiles, dependencies, mapping, environment());
-    await verifyPixelInputPackages(targetFiles, productOut);
-    if (nativeStage) {
-      verifyPixelBootAnimation(guest.root, targetFiles, nativeStage.bootAnimationSha256, environment());
-      verifyPixelNativeApks(guest.root, targetFiles, nativeStage.suiteChecksums, effectiveLauncherSha256, environment());
-    }
-    const installedSymbols = path.join(productOut, "symbols/recovery/root/system/bin/update_engine_sideload");
-    const moduleSymbols = existsSync(installedSymbols) ? [installedSymbols] : globSync(
-      path.join(buildRoot, "out/soong/.intermediates/system/update_engine/update_engine_sideload/android_recovery_arm64*/unstripped/update_engine_sideload"),
-    );
-    const symbols = moduleSymbols.length === 1 ? moduleSymbols[0] : undefined;
-    const sourceFile = "payload_consumer/postinstall_runner_action.cc";
-    const postinstallSource = path.join(buildRoot, "system/update_engine", sourceFile);
-    if (run.purpose === "qualification") {
-      if (!symbols || !/\s\.symtab\s+SYMTAB\s/.test(capture("readelf", ["--wide", "--sections", symbols], work))) {
-        throw new Error("Pixel qualification requires one unstripped update_engine_sideload recovery binary");
+    const makeEnv = pixelBuildProcessEnvironment({
+      baseEnv: environment(),
+      buildNumber: number,
+      buildDateUtc,
+      distDir: dist,
+      abfs: abfsActive,
+    });
+    try {
+      await runPixelMakeWithAbfsFallback({
+        restoredOut,
+        prepareDist: async () => {
+          await rm(dist, { recursive: true, force: true });
+          await mkdir(dist, { recursive: true, mode: 0o700 });
+        },
+        resetOut,
+        runMake: () => runCommand("bash", ["-e", "-c", pixelBuildMakeCommand()], buildRoot, { env: makeEnv, exactEnv: true }),
+      });
+      const targets = (await readdir(dist)).filter((entry) => /^alpha_stallion_phone-target_files-.+\.zip$/.test(entry));
+      if (targets.length !== 1 || targets[0] === undefined) throw new Error("Expected one Pixel production target-files archive");
+      const targetFiles = path.join(dist, targets[0]);
+      const otaKey = capture("unzip", ["-p", targetFiles, "META/otakeys.txt"], guest.app);
+      const misc = capture("unzip", ["-p", targetFiles, "META/misc_info.txt"], guest.app);
+      if (otaKey !== "vendor/alphaphone/system-update-enrollment/releasekey.x509.pem" || /^extra_(?:ota|recovery)_keys=[ \t]*\S/m.test(misc)) {
+        throw new Error("Pixel signing requires just the primary enrolled key for OTA and recovery");
       }
-      const manifest = fileURLToPath(import.meta.resolve("@elizaos/os/aosp/patches/recovery-postinstall-snapshots/manifest.json"));
-      const patch = await readJson(manifest, "reviewed recovery patch");
-      const files = Array.isArray(patch.files) ? patch.files.map(file => objectFrom(file, "reviewed recovery source")) : [];
-      const matched = files.filter(file => file.path === sourceFile);
-      if (matched.length !== 1 || matched[0]?.afterSha256 !== await digest(postinstallSource)) {
-        throw new Error("Pixel qualification requires the reviewed postinstall recovery source");
+      const productOut = path.join(buildRoot, "out/target/product/stallion");
+      const stagedInBuild = path.join(buildRoot, "vendor/alphaphone");
+      runCommand("pnpm", ["--filter", "@repo/app", "aosp", "launcher-check", "--staged", stagedInBuild, "--apk", effectiveApk, "--aosp-source", buildRoot,
+        "--out", productOut, "--aapt2", path.join(buildRoot, "out/host/linux-x86/bin/aapt2")], guest.root);
+      await verifyUpdaterEnrollment(targetFiles, work, guest, run);
+      const mapping = pixelReleaseMapping(targetFiles, guest.signingSources);
+      if (dependencies) verifyNativeDependencies(targetFiles, dependencies, mapping, environment());
+      await verifyPixelInputPackages(targetFiles, productOut);
+      if (nativeStage) {
+        verifyPixelBootAnimation(guest.root, targetFiles, nativeStage.bootAnimationSha256, environment());
+        verifyPixelNativeApks(guest.root, targetFiles, nativeStage.suiteChecksums, effectiveLauncherSha256, environment());
       }
+      const installedSymbols = path.join(productOut, "symbols/recovery/root/system/bin/update_engine_sideload");
+      const moduleSymbols = existsSync(installedSymbols) ? [installedSymbols] : globSync(
+        path.join(buildRoot, "out/soong/.intermediates/system/update_engine/update_engine_sideload/android_recovery_arm64*/unstripped/update_engine_sideload"),
+      );
+      const symbols = moduleSymbols.length === 1 ? moduleSymbols[0] : undefined;
+      const sourceFile = "payload_consumer/postinstall_runner_action.cc";
+      const postinstallSource = path.join(buildRoot, "system/update_engine", sourceFile);
+      if (run.purpose === "qualification") {
+        if (!symbols || !/\s\.symtab\s+SYMTAB\s/.test(capture("readelf", ["--wide", "--sections", symbols], work))) {
+          throw new Error("Pixel qualification requires one unstripped update_engine_sideload recovery binary");
+        }
+        const manifest = fileURLToPath(import.meta.resolve("@elizaos/os/aosp/patches/recovery-postinstall-snapshots/manifest.json"));
+        const patch = await readJson(manifest, "reviewed recovery patch");
+        const files = Array.isArray(patch.files) ? patch.files.map(file => objectFrom(file, "reviewed recovery source")) : [];
+        const matched = files.filter(file => file.path === sourceFile);
+        if (matched.length !== 1 || matched[0]?.afterSha256 !== await digest(postinstallSource)) {
+          throw new Error("Pixel qualification requires the reviewed postinstall recovery source");
+        }
+      }
+      const [storedTargets, productArtifact, enrollmentArtifact, recoveryEvidence] = await Promise.all([
+        upload(targetFiles, run.bucket, `${run.prefix}/build/target-files.zip`),
+        upload(productFile, run.bucket, `${run.prefix}/build/physical-product.json`),
+        upload(applied, run.bucket, `${run.prefix}/build/enrollment.json`),
+        symbols === undefined
+          ? Promise.resolve(undefined)
+          : Promise.all([
+            upload(symbols, run.bucket, `${run.prefix}/build/recovery/update_engine_sideload.symbols`),
+            upload(postinstallSource, run.bucket, `${run.prefix}/build/recovery/postinstall_runner_action.cc`),
+          ]).then(([storedSymbols, storedPostinstallSource]) => ({
+            symbols: storedSymbols,
+            postinstallSource: storedPostinstallSource,
+          })),
+      ]);
+      await saveOut(number);
+      const body: BuildReceipt = {
+        ...(recoveryEvidence === undefined ? {} : { recoveryEvidence }),
+        schema: "alpha-pixel-build/v1", commit: run.commit, sdkCommit: guest.sdkCommit, run: run.run, attempt: run.attempt,
+        buildAttempt: run.jobAttempt,
+        ...qualificationBinding(guest),
+        buildNumber: number, sourceLockSha256: guest.sourceLockSha256, launcherSha256: effectiveLauncherSha256,
+        ...(nativeStage === undefined ? {} : { nativeUi: true as const, suiteManifestSha256: nativeStage.suiteManifestSha256, suiteChecksums: nativeStage.suiteChecksums }),
+        mapping, mappingSha256: pixelReleaseMappingSha256(mapping),
+        targetFiles: storedTargets, inputDefaultsTargetFilesSha256: storedTargets.sha256,
+        product: productArtifact,
+        enrollment: { qualificationSha256: guest.enrollment.qualificationSha256, receipt: enrollmentArtifact },
+      };
+      return receipt(path.join(workRoot, "build-receipt.json"), run.bucket, `${run.prefix}/build/receipt.json`, body);
+    } finally {
+      if (abfsActive) await rm(dist, { recursive: true, force: true });
     }
-    const [storedTargets, productArtifact, enrollmentArtifact, recoveryEvidence] = await Promise.all([
-      upload(targetFiles, run.bucket, `${run.prefix}/build/target-files.zip`),
-      upload(productFile, run.bucket, `${run.prefix}/build/physical-product.json`),
-      upload(applied, run.bucket, `${run.prefix}/build/enrollment.json`),
-      symbols === undefined
-        ? Promise.resolve(undefined)
-        : Promise.all([
-          upload(symbols, run.bucket, `${run.prefix}/build/recovery/update_engine_sideload.symbols`),
-          upload(postinstallSource, run.bucket, `${run.prefix}/build/recovery/postinstall_runner_action.cc`),
-        ]).then(([storedSymbols, storedPostinstallSource]) => ({
-          symbols: storedSymbols,
-          postinstallSource: storedPostinstallSource,
-        })),
-    ]);
-    const body: BuildReceipt = {
-      ...(recoveryEvidence === undefined ? {} : { recoveryEvidence }),
-      schema: "alpha-pixel-build/v1", commit: run.commit, sdkCommit: guest.sdkCommit, run: run.run, attempt: run.attempt,
-      buildAttempt: run.jobAttempt,
-      ...qualificationBinding(guest),
-      buildNumber: number, sourceLockSha256: guest.sourceLockSha256, launcherSha256: effectiveLauncherSha256,
-      ...(nativeStage === undefined ? {} : { nativeUi: true as const, suiteManifestSha256: nativeStage.suiteManifestSha256, suiteChecksums: nativeStage.suiteChecksums }),
-      mapping, mappingSha256: pixelReleaseMappingSha256(mapping),
-      targetFiles: storedTargets, inputDefaultsTargetFilesSha256: storedTargets.sha256,
-      product: productArtifact,
-      enrollment: { qualificationSha256: guest.enrollment.qualificationSha256, receipt: enrollmentArtifact },
-    };
-    return receipt(path.join(workRoot, "build-receipt.json"), run.bucket, `${run.prefix}/build/receipt.json`, body);
   });
 }
 
@@ -1532,29 +1890,42 @@ async function sign(guest: Guest, run: Run, controllerCommit: string, built: Bui
     "--scratch", "/dev/shm", ...(signer ? ["--signal-ready"] : [])], guest.app, 0);
 
   const signedFiles = path.join(output, "signed-target_files.zip");
-  runPixelArchiveTool(process.execPath, [path.join(guest.app, "scripts/aosp.ts"), "sign-input-check", "--target-files", signedFiles], guest.app);
-  const { launcherSha256 } = built;
-  if (built.suiteChecksums) verifyPixelNativeApks(guest.root, signedFiles, built.suiteChecksums, launcherSha256, environment());
-  else verifyPixelLauncher(signedFiles, launcherSha256, work);
-  const updaterApk = path.join(work, "signed-system-updater.apk");
-  const entry = await verifyUpdaterEnrollment(signedFiles, work, guest, run, updaterApk);
-  const updater = verifiedUpdaterPackage(updaterApk, work, guest.platformCertificateSha256);
-  const signedRecordFile = path.join(output, "release-record.json");
-  const release = await readJson(signedRecordFile, "signed Pixel release record");
-  if (dependencies) verifyNativeDependencies(signedFiles, dependencies, mapping, environment(),
-    objectFrom(release.certificates, "signed Pixel certificates"));
-  const releaseBuild = objectFrom(release.build, "signed Pixel build");
-  const fingerprint = stringFrom(releaseBuild.fingerprint, /^Alpha\/alpha_stallion_phone\/stallion:17\/\S+:user\/release-keys$/, "signed production fingerprint");
-  if (releaseBuild.incremental !== built.buildNumber) throw new Error("Signed OS build number differs from the build receipt");
   const signedImage = path.join(output, "fastboot-image.zip");
-  runPixelArchiveTool(path.join(tools, "bin/img_from_target_files"), [signedFiles, signedImage], work);
+  const imgWork = path.join(work, "img-work");
+  const verifyWork = path.join(work, "verify-work");
+  await Promise.all([
+    mkdir(imgWork, { mode: 0o700 }),
+    mkdir(verifyWork, { mode: 0o700 }),
+  ]);
+  const { launcherSha256 } = built;
+  const updaterApk = path.join(work, "signed-system-updater.apk");
+  const signedRecordFile = path.join(output, "release-record.json");
   const attemptKey = pixelOtaAttemptKey(run.run, run.attempt, run.jobAttempt);
   const ota = path.join(output, "ota.zip");
-  const otaBytes = (await stat(ota)).size;
-  const otaRecord = objectFrom(objectFrom(release.artifacts, "signed artifacts").ota, "signed OTA record");
-  if (otaBytes <= 0 || otaBytes > pixelPolicyImageLimit || otaRecord.type !== "full" || otaRecord.sizeBytes !== otaBytes) {
-    throw new Error("The signed full OTA size differs from its release record");
-  }
+  const [verified] = await runFailClosedPair(
+    async (signal) => {
+      await runPixelArchiveToolAsync(process.execPath, [path.join(guest.app, "scripts/aosp.ts"), "sign-input-check", "--target-files", signedFiles], guest.app, { signal });
+      if (signal.aborted) throw new Error("Post-sign checks aborted after fastboot image failure");
+      if (built.suiteChecksums) verifyPixelNativeApks(guest.root, signedFiles, built.suiteChecksums, launcherSha256, environment());
+      else verifyPixelLauncher(signedFiles, launcherSha256, verifyWork);
+      const entry = await verifyUpdaterEnrollment(signedFiles, verifyWork, guest, run, updaterApk);
+      const updater = verifiedUpdaterPackage(updaterApk, verifyWork, guest.platformCertificateSha256);
+      const release = await readJson(signedRecordFile, "signed Pixel release record");
+      if (dependencies) verifyNativeDependencies(signedFiles, dependencies, mapping, environment(),
+        objectFrom(release.certificates, "signed Pixel certificates"));
+      const releaseBuild = objectFrom(release.build, "signed Pixel build");
+      const fingerprint = stringFrom(releaseBuild.fingerprint, /^Alpha\/alpha_stallion_phone\/stallion:17\/\S+:user\/release-keys$/, "signed production fingerprint");
+      if (releaseBuild.incremental !== built.buildNumber) throw new Error("Signed OS build number differs from the build receipt");
+      const otaBytes = (await stat(ota)).size;
+      const otaRecord = objectFrom(objectFrom(release.artifacts, "signed artifacts").ota, "signed OTA record");
+      if (otaBytes <= 0 || otaBytes > pixelPolicyImageLimit || otaRecord.type !== "full" || otaRecord.sizeBytes !== otaBytes) {
+        throw new Error("The signed full OTA size differs from its release record");
+      }
+      return { entry, updater, release, fingerprint, otaBytes, otaRecord };
+    },
+    (signal) => runPixelArchiveToolAsync(path.join(tools, "bin/img_from_target_files"), [signedFiles, signedImage], imgWork, { signal }),
+  );
+  const { entry, updater, release, fingerprint, otaBytes, otaRecord } = verified;
   const policyFile = path.join(work, "final-image-policy.json");
   runPixelArchiveTool("prlimit", [`--fsize=${pixelPolicyImageLimit}:${pixelPolicyImageLimit}`, "--", process.execPath,
     path.join(import.meta.dirname, "pixel-image-policy.ts"), signedFiles, signedImage, ota, signedRecordFile, path.join(tools, "bin"), work, policyFile], work);
