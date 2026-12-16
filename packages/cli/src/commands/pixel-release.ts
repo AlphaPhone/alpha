@@ -1305,6 +1305,61 @@ async function restoreAbfsTreeManifest(mountRoot: string, manifest: AbfsTreeMani
   }
 }
 
+const abfsShardedDirs = new Set(["prebuilts", "frameworks", "packages", "system", "external", ".repo", "vendor"]);
+
+async function runCommandAsync(program: string, args: readonly string[], cwd: string): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    const child = spawnCommand(program, args, cwd);
+    child.once("error", reject);
+    child.once("exit", (code, signal) => {
+      if (code === 0) resolve();
+      else reject(new Error(`${program} exited with ${signal ? `signal ${signal}` : `code ${String(code)}`}`));
+    });
+  });
+}
+
+/** Copies a pristine AOSP tree into a mounted CASFS directory in parallel using POSIX `cp -RPp`, avoiding upstream `abfs importer`'s double-close bug. */
+export async function importAbfsTree(sourceRoot: string, mountRoot: string, workers = 32): Promise<void> {
+  const tasks: { readonly src: string; readonly dst: string }[] = [];
+  const topNames = (await readdir(sourceRoot)).sort();
+  for (const name of topNames) {
+    if (abfsSkippedTopLevel.has(name)) continue;
+    const src = path.join(sourceRoot, name);
+    const dst = path.join(mountRoot, name);
+    const info = await lstat(src);
+    if (info.isDirectory() && abfsShardedDirs.has(name)) {
+      await mkdir(dst, { recursive: true, mode: info.mode & 0o777 });
+      const children = (await readdir(src)).sort();
+      for (const child of children) {
+        if (name === "vendor" && abfsSkippedVendor.has(child)) continue;
+        tasks.push({ src: path.join(src, child), dst: path.join(dst, child) });
+      }
+    } else {
+      tasks.push({ src, dst });
+    }
+  }
+  let next = 0;
+  let failure: Error | undefined;
+  const concurrency = Math.max(1, Math.min(workers, tasks.length));
+  await Promise.all(
+    Array.from({ length: concurrency }, async () => {
+      while (failure === undefined) {
+        const index = next++;
+        if (index >= tasks.length) return;
+        const item = tasks[index];
+        if (!item) return;
+        try {
+          await runCommandAsync("cp", ["-RPp", "--", item.src, item.dst], "/");
+        } catch (err) {
+          failure = err instanceof Error ? err : new Error(String(err));
+          return;
+        }
+      }
+    }),
+  );
+  if (failure !== undefined) throw failure;
+}
+
 function sleepMs(ms: number): Promise<void> {
   return Effect.runPromise(Effect.sleep(`${ms} millis`));
 }
@@ -1451,7 +1506,7 @@ async function withAbfsWorkspace<T>(
     }
     if (!restored) {
       logAbfs(`Cold CASFS import of pristine ${aospRoot} (${sourceKey.slice(0, 12)})`);
-      runAbfs(["importer", aospRoot, abfsMountRoot], "/");
+      await importAbfsTree(aospRoot, abfsMountRoot);
       const manifest = await captureAbfsTreeManifest(abfsMountRoot, sourceKey);
       const tmpManifest = `${manifestPath}.${process.pid}.tmp`;
       await writeFile(tmpManifest, `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 });

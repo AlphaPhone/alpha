@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, readlink, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Effect } from "effect";
@@ -8,6 +8,7 @@ import {
   ABFS_OUT_MIN_FREE_BYTES,
   PIXEL_BUILD_DIST_DIR,
   abfsOutCacheKey,
+  importAbfsTree,
   parseAbfsOutManifest,
   pixelBuildProcessEnvironment,
   restoreAbfsOutCache,
@@ -349,5 +350,36 @@ describe('Pixel ABFS persistent out/ cache, env hygiene, and parallel signing (s
     )).rejects.toThrow("post-sign verification refused");
     expect(siblingAborted).toBe(true);
     expect(siblingSettled).toBe(true);
+  });
+
+  it("imports a pristine AOSP tree in parallel, preserving symlinks and skipping out/ and vendor/alphaphone", async () => {
+    await withTempDir(async (dir) => {
+      const src = path.join(dir, "aosp");
+      const dst = path.join(dir, "aosp-abfs");
+      await mkdir(path.join(src, ".repo/manifests"), { recursive: true });
+      await mkdir(path.join(src, "frameworks/base"), { recursive: true });
+      await mkdir(path.join(src, "vendor/google_devices"), { recursive: true });
+      await mkdir(path.join(src, "vendor/alphaphone"), { recursive: true });
+      await mkdir(path.join(src, "out"), { recursive: true });
+      await mkdir(dst, { recursive: true });
+
+      await writeFile(path.join(src, ".repo/manifests/default.xml"), "<manifest/>", "utf8");
+      await symlink("manifests/default.xml", path.join(src, ".repo/manifest.xml"));
+      await writeFile(path.join(src, "frameworks/base/hello.txt"), "hello", "utf8");
+      await writeFile(path.join(src, "vendor/google_devices/blob.bin"), "blob", "utf8");
+      await writeFile(path.join(src, "vendor/alphaphone/skip.txt"), "skip", "utf8");
+      await writeFile(path.join(src, "out/skip.txt"), "skip", "utf8");
+      await writeFile(path.join(src, "Android.bp"), "// root", "utf8");
+
+      await importAbfsTree(src, dst, 4);
+
+      expect(await readFile(path.join(dst, "Android.bp"), "utf8")).toBe("// root");
+      expect(await readFile(path.join(dst, "frameworks/base/hello.txt"), "utf8")).toBe("hello");
+      expect(await readFile(path.join(dst, "vendor/google_devices/blob.bin"), "utf8")).toBe("blob");
+      expect((await lstat(path.join(dst, ".repo/manifest.xml"))).isSymbolicLink()).toBe(true);
+      expect(await readlink(path.join(dst, ".repo/manifest.xml"))).toBe("manifests/default.xml");
+      expect(existsSync(path.join(dst, "vendor/alphaphone"))).toBe(false);
+      expect(existsSync(path.join(dst, "out"))).toBe(false);
+    });
   });
 });
