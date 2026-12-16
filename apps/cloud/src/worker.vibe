@@ -9,6 +9,7 @@ import { sha256Hex } from "./digest.ts"
 import { workerAnswer } from "../gen/cloud__rollout.effect.vibe"
 import { hostedChatFits } from "./hosted.vibe"
 import { bundledProfile, profileUnavailable, type AssetFetcher } from "./profile-asset.ts"
+import { DEFAULT_MAPS_TILE_TIMEOUT_MS, isMapsTileRequest, serveMapsTile } from "./maps-tiles.ts"
 import { ALPHA_VOICE_STREAM_PATH, ALPHA_VOICE_TURN_PATH, createAlphaVoiceRuntime, serveAlphaVoice, type AlphaVoiceDeps, type VoiceTurnUsage, type VoiceUsageOutcome } from "./voice-turn.vibe"
 
 export { ALPHA_VOICE_STREAM_PATH, ALPHA_VOICE_TURN_PATH, type AlphaVoiceDeps }
@@ -178,8 +179,15 @@ effect function recordVoiceDebit(usage: VoiceTurnUsage, bound: CloudBindings) {
   }
 }
 
+export interface AlphaWorkerDeps {
+  readonly upstreamFetch?: (request: Request, env: CloudBindings, execution?: WorkerExecution) => Promise<Response>
+  readonly tileTimeoutMs?: number
+}
+
 /** Alpha Cloud's API Worker checks the bundled profile once, and serves browser return pages from ASSETS. */
-export function alphaCloudWorker(profile: string | undefined, voiceDeps?: AlphaVoiceDeps) {
+export function alphaCloudWorker(profile: string | undefined, voiceDeps?: AlphaVoiceDeps, workerDeps?: AlphaWorkerDeps) {
+  const forwardUpstream = workerDeps?.upstreamFetch ?? ((req: Request, envBound: CloudBindings, exec?: WorkerExecution) => upstream.fetch(req, envBound, exec))
+  const tileTimeoutMs = workerDeps?.tileTimeoutMs ?? DEFAULT_MAPS_TILE_TIMEOUT_MS
   const digest = profile === undefined ? undefined : sha256Hex(profile)
   const profiledBindings = new WeakMap<AlphaCloudBindings, CloudBindings>()
   const defaultReportUsage = async (usage: VoiceTurnUsage, bound: CloudBindings): Promise<VoiceUsageOutcome> =>
@@ -273,9 +281,12 @@ export function alphaCloudWorker(profile: string | undefined, voiceDeps?: AlphaV
         })
       }
       if (path === ALPHA_VOICE_TURN_PATH || path === ALPHA_VOICE_STREAM_PATH) {
-        return serveAlphaVoice(request, bound, voiceRuntime, (req, envBound, exec) => upstream.fetch(req, envBound, exec), execution)
+        return serveAlphaVoice(request, bound, voiceRuntime, forwardUpstream, execution)
       }
-      return upstream.fetch(request, bound, execution)
+      if (isMapsTileRequest(request.method, path)) {
+        return serveMapsTile(() => forwardUpstream(request, bound, execution), tileTimeoutMs)
+      }
+      return forwardUpstream(request, bound, execution)
     },
   }
 }
