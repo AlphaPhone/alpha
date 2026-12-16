@@ -1606,7 +1606,7 @@ describe("Clock journeys", () => {
     await idleSession.waitFor(Stopwatch.Machine, (s) => s.status === "Running" && s.startedAt === startMs - 1_000);
   });
 
-  it("uses compact narrow-viewport spacing on ClockTabs so all four tabs including Stopwatch fit cleanly", async () => {
+  it('uses compact narrow-viewport spacing on ClockTabs so all four tabs including Stopwatch fit cleanly (spec/app/clock/index.md, "Switching tabs happens when no sheet is open")', async () => {
     const startMs = new Date(2026, 10, 24, 10, 0, 0, 0).getTime();
     await mountClock(startMs, emptyRemote(startMs));
     const tabs = [...document.querySelectorAll<HTMLButtonElement>('[role="tablist"][aria-label="Clock sections"] [role="tab"]')];
