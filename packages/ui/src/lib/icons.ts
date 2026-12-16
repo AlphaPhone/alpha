@@ -13,3 +13,14 @@ export const CalendarGlyph = createLucideIcon({
     ["path", { key: "rule", d: "M3 10h18" }],
   ],
 });
+
+/** Monochrome Lucide-style outline glyph for the Drive Home tile, matching the rest of the launcher icon set. */
+export const DriveGlyph = createLucideIcon({
+  name: "Drive",
+  node: [
+    ["path", { key: "outer", d: "M9 4h6l6.5 11-3 5h-13l-3-5Z" }],
+    ["path", { key: "right", d: "M9 4l6.5 11" }],
+    ["path", { key: "left", d: "M5.5 20 12 9" }],
+    ["path", { key: "bottom", d: "M21.5 15h-13" }],
+  ],
+});
