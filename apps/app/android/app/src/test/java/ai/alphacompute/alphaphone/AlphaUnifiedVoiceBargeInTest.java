@@ -464,6 +464,80 @@ public final class AlphaUnifiedVoiceBargeInTest {
   assertTrue(turnDoneIndex > audioEndIndex);
  }
 
+ // spec/app/voice/index.md, "Pressing Send while listening commits what was captured at once without waiting for silence"
+ @Test public void relayWithoutPcmInputKeepsTextOnWebSocketAndSendsSpeechOnceOverHttp() throws Exception {
+  List<JSONObject> httpTurns = new CopyOnWriteArrayList<>();
+  List<String> wsFrames = new CopyOnWriteArrayList<>();
+  CountDownLatch sendPressed = new CountDownLatch(1);
+  String origin = startLoopbackServer((path, headers, body, in, out) -> {
+   if ("/api/v1/alpha/voice/turn".equals(path)) {
+    httpTurns.add(new JSONObject(body));
+    if (!sendPressed.await(5, TimeUnit.SECONDS)) return;
+    writeHttpResponse(out, 200, "application/x-ndjson",
+     "{\"t\":\"transcript\",\"turnId\":\"spoken\",\"text\":\"hello\"}\n"
+      + "{\"t\":\"done\",\"turnId\":\"spoken\",\"transcript\":\"hello\",\"text\":\"hi\"}\n", null);
+    return;
+   }
+   upgradeWebSocket(headers, out);
+   while (true) {
+    WsFrame frame = readClientWsFrame(in);
+    if (frame == null || frame.opcode == 8) break;
+    if (frame.opcode == 9) {
+     writeServerWsFrame(out, 10, frame.payload);
+    } else if (frame.opcode == 2) {
+     wsFrames.add("pcm");
+    } else if (frame.opcode == 1) {
+     JSONObject msg = new JSONObject(new String(frame.payload, StandardCharsets.UTF_8));
+     String type = msg.getString("t");
+     wsFrames.add(type);
+     if ("hello".equals(type)) {
+      writeServerWsText(out, "{\"t\":\"ready\",\"sampleRate\":24000}");
+     } else if ("commit".equals(type) && "typed".equals(msg.optString("turnId")) && "next".equals(msg.optString("text"))) {
+      writeServerWsText(out, "{\"t\":\"turn_done\",\"turnId\":\"typed\",\"text\":\"ok\"}");
+     }
+    }
+   }
+  });
+
+  CountDownLatch ready = new CountDownLatch(1);
+  CountDownLatch endpoint = new CountDownLatch(1);
+  CountDownLatch spokenDone = new CountDownLatch(1);
+  CountDownLatch typedDone = new CountDownLatch(1);
+  List<JSONObject> events = new CopyOnWriteArrayList<>();
+  bridge = new AlphaUnifiedVoiceBridge(new TestHost(origin, "valid-token", Long.MAX_VALUE, events, null, null, null) {
+   @Override public void emit(String eventName, JSONObject payload) {
+    super.emit(eventName, payload);
+    String type = payload.optString("type");
+    if ("ready".equals(type)) ready.countDown();
+    if ("endpoint".equals(type)) endpoint.countDown();
+    if ("turnDone".equals(type) && "spoken".equals(payload.optString("turnId"))) spokenDone.countDown();
+    if ("turnDone".equals(type) && "typed".equals(payload.optString("turnId"))) typedDone.countDown();
+   }
+  });
+  bridge.start(new AlphaUnifiedVoiceBridge.StartConfig("sess-legacy", "staging", "cred-1", "voice-a", false, true, false));
+  assertTrue(ready.await(5, TimeUnit.SECONDS));
+  JSONArray messages = new JSONArray();
+  bridge.updateContext("sess-legacy", "spoken", messages, "voice-a", true, 128);
+  byte[] speech = AlphaDebugAudioFeed.synthesizeSpeechBurst(240, 0.45f);
+  AlphaDebugAudioFeed.shared().injectPcm16(speech, null);
+  assertTrue("Local VAD should end the turn", endpoint.await(5, TimeUnit.SECONDS));
+  bridge.setMuted("sess-legacy", true);
+  bridge.commit("sess-legacy", "spoken", messages, null, "voice-a", true, 128);
+  bridge.commit("sess-legacy", "spoken", messages, null, "voice-a", true, 128);
+  sendPressed.countDown();
+  assertTrue(spokenDone.await(5, TimeUnit.SECONDS));
+  assertEquals("hello", events.get(firstEventIndex(events, "sttFinal")).getString("text"));
+  bridge.commit("sess-legacy", "typed", messages, "next", "voice-a", true, 128);
+  assertTrue(typedDone.await(5, TimeUnit.SECONDS));
+  assertEquals(List.of("hello", "commit"), wsFrames);
+  assertEquals(1, httpTurns.size());
+  assertEquals("spoken", httpTurns.get(0).getString("turnId"));
+  JSONObject audio = httpTurns.get(0).getJSONObject("audio");
+  assertEquals(16_000, audio.getInt("sampleRate"));
+  byte[] sent = Base64.getDecoder().decode(audio.getString("pcm16Base64"));
+  assertTrue("Expected the entire captured utterance", okio.ByteString.of(sent).indexOf(speech, 0) >= 0);
+ }
+
  @Test public void debugBroadcastTriggersLiveVoiceOnsetBargeInDuringPlayback() throws Exception {
   CountDownLatch playbackActive = new CountDownLatch(1);
   CountDownLatch bargeInSeen = new CountDownLatch(1);
@@ -587,7 +661,7 @@ public final class AlphaUnifiedVoiceBargeInTest {
      JSONObject msg = new JSONObject(new String(frame.payload, StandardCharsets.UTF_8));
      String t = msg.optString("t");
      if ("hello".equals(t)) {
-      writeServerWsText(out, "{\"t\":\"ready\",\"sampleRate\":24000,\"voiceId\":\"voice-a\",\"tts\":true}");
+      writeServerWsText(out, "{\"t\":\"ready\",\"pcm16Input\":true,\"sampleRate\":24000,\"voiceId\":\"voice-a\",\"tts\":true}");
      } else if ("commit".equals(t)) {
       String tid = msg.optString("turnId");
       if ("ws-turn-1".equals(tid)) {
@@ -861,7 +935,7 @@ public final class AlphaUnifiedVoiceBargeInTest {
      JSONObject msg = new JSONObject(new String(frame.payload, StandardCharsets.UTF_8));
      String t = msg.optString("t");
      if ("hello".equals(t)) {
-      writeServerWsText(out, "{\"t\":\"ready\",\"sampleRate\":24000,\"voiceId\":\"voice-a\",\"tts\":true}");
+      writeServerWsText(out, "{\"t\":\"ready\",\"pcm16Input\":true,\"sampleRate\":24000,\"voiceId\":\"voice-a\",\"tts\":true}");
      } else if ("commit".equals(t)) {
       receivedCommitFrame.set(true);
      } else if ("context".equals(t)) {
@@ -1003,7 +1077,7 @@ public final class AlphaUnifiedVoiceBargeInTest {
     if (frame.opcode == 1) {
      JSONObject msg = new JSONObject(new String(frame.payload, StandardCharsets.UTF_8));
      if ("hello".equals(msg.optString("t"))) {
-      writeServerWsText(out, "{\"t\":\"ready\",\"sampleRate\":24000,\"voiceId\":\"voice-a\",\"tts\":true}");
+      writeServerWsText(out, "{\"t\":\"ready\",\"pcm16Input\":true,\"sampleRate\":24000,\"voiceId\":\"voice-a\",\"tts\":true}");
      }
     } else if (frame.opcode == 2) {
      int len = frame.payload.length;

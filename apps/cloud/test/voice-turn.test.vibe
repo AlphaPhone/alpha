@@ -167,6 +167,7 @@ module node {
       }
       const state: { readyState: number; peer: MemoryEndpoint | undefined } = { readyState: 1, peer: undefined }
       const socket: VoiceSocket = {
+        binaryType: "blob",
         get readyState() {
           return state.readyState
         },
@@ -176,7 +177,9 @@ module node {
         send(data: string | Uint8Array) {
           const peer = state.peer
           if (!peer || state.readyState !== 1 || peer.state.readyState !== 1) return
-          const delivered = data instanceof Uint8Array ? new Uint8Array(data) : data
+          const delivered = typeof data === "string" ? data : peer.socket.binaryType === "arraybuffer"
+            ? new Uint8Array(data).buffer
+            : new Blob([new Uint8Array(data)])
           void Promise.resolve().then(() => {
             for (const fn of [...peer.listeners.message]) fn({ data: delivered })
           })
@@ -276,17 +279,19 @@ module node {
       }
     }
     const textDecoder = new TextDecoder()
+    socket.binaryType = "arraybuffer"
     socket.addEventListener("message", (event) => {
       if (typeof event.data === "string") {
         jsonFrames.push(JSON.parse(event.data) as Record<string, unknown>)
         notify()
         return
       }
-      if (event.data instanceof Uint8Array && event.data.byteLength >= 2) {
-        const tag = event.data[0]
-        const idLen = event.data[1]
-        const turnId = textDecoder.decode(event.data.subarray(2, 2 + idLen))
-        const pcm = event.data.subarray(2 + idLen)
+      if (event.data instanceof ArrayBuffer && event.data.byteLength >= 2) {
+        const frame = new Uint8Array(event.data)
+        const tag = frame[0]
+        const idLen = frame[1]
+        const turnId = textDecoder.decode(frame.subarray(2, 2 + idLen))
+        const pcm = frame.subarray(2 + idLen)
         binaryFrames.push({ tag, turnId, pcm })
         notify()
       }
@@ -603,6 +608,7 @@ module node {
 
       client.send(JSON.stringify({ t: "hello", token: "ws-token", sampleRate: 24000, inputSampleRate: 16000 }))
       await collected.waitFor(() => collected.jsonFrames.some((f) => f.t === "ready"))
+      assert.include(collected.jsonFrames.find((f) => f.t === "ready"), { pcm16Input: true, sampleRate: 24000, tts: true })
 
       client.send(makePcm16(640))
       client.send(makePcm16(640))
@@ -1302,8 +1308,9 @@ module node {
           const pair = createMemorySocketPair()
           if (url.includes("/stt/turns/websocket")) {
             const entry = { pair, binary: [] as Uint8Array[], text: [] as string[] }
+            pair.server.binaryType = "arraybuffer"
             pair.server.addEventListener("message", (ev) => {
-              if (ev.data instanceof Uint8Array) entry.binary.push(ev.data)
+              if (ev.data instanceof ArrayBuffer) entry.binary.push(new Uint8Array(ev.data))
               else if (typeof ev.data === "string") entry.text.push(ev.data)
             })
             sttSockets.push(entry)
