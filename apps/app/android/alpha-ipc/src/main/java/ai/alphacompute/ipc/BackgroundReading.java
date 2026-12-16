@@ -1,4 +1,4 @@
-package ai.alphacompute.alphaphone.headless;
+package ai.alphacompute.ipc;
 
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;

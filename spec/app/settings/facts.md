@@ -22,6 +22,9 @@ each with the value it read, the grant of each access it could read, and its ale
 Settings shows the location grant that comes with the phone's report.
 A pending location read never holds the other rows back. A missing grant
 is unavailable until a report supplies it.
+Home and app changes go ahead while a report is pending. Checking whether
+Wi-Fi is active or the location switch is on reads just that setting.
+Neither check waits for the full report or a battery reading.
 Nothing here is kept: after a restart every row waits for a fresh answer.
 
 ```quint

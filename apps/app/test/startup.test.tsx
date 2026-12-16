@@ -360,11 +360,15 @@ describe("startup", () => {
       return world;
     };
     const held = allowing();
+    const report = Promise.withResolvers<void>();
+    onTestFinished(() => report.resolve());
+    held.settings.reportGate = report.promise;
     const fresh = await openOver(fakeWorld(held), startupMounts(), { world: held, requireNativeSignIn: true });
     // spec/app/startup/access.md, "The walkthrough shows only for an owner who is set up, with nothing over it, until its last step": our own image grants every access at first boot, so no step shows
     await until(fresh.alpha, fresh.alpha.runtime, Access, (s) => AccessGen.completed(s) && s.ahead === 7);
     expect([document.body.textContent?.includes("Step 1 of"), held.settings.permissionRequests, held.settings.opened]).toEqual([false, [], []]);
     await fresh.close();
+    report.resolve();
 
     localStorage.clear();
     const filesOff = allowing();
@@ -563,7 +567,9 @@ describe("startup", () => {
   // spec/app/startup/index.md, "Story: Wait for the agent"; spec/app/account/signIn.md, "Story: Sign in when Alpha needs it"
   it("Suppresses the unreachable assistant banner during active first-run sign-in, probes once admitted, and still shows it when sign-in is disabled and unreachable", async () => {
     underAct();
-    const acc = accountScene({ signedIn: false });
+    const connectivity = Promise.withResolvers<void>();
+    onTestFinished(() => connectivity.resolve());
+    const acc = accountScene({ signedIn: false, connectivityGate: connectivity.promise });
     const { alpha: signInAlpha, close: closeSignIn } = await openOver(accountPlatform(acc), startupMounts(), { requireNativeSignIn: true });
     const signInRuntime = startupArea.runtime(signInAlpha);
     await until(signInAlpha, signInRuntime, UpdatePage, (s) => s.mount === "Mounted");
@@ -581,11 +587,15 @@ describe("startup", () => {
     expect(document.body.textContent).not.toContain("Alpha could not reach your assistant");
 
     await drawn(() => signInRuntime.runPromise(StartupSignIn.use((s) => s.useLocalMode())));
+    acc.online = false;
+    await drawn(() => connectivity.resolve());
     await vi.waitFor(async () => {
       const snap = await signInRuntime.runPromise(Effect.flatMap(StartupDesk, (desk) => Effect.sync(() => desk.snapshot())));
       expect([snap.probingAfterSignIn, snap.agentHealthy]).toEqual([false, true]);
     });
     expect(document.querySelector("[data-alpha-connection-notice]")).toBeNull();
+    const admitted = await signInRuntime.runPromise(Effect.map(signInShelf, (s) => s.snapshot()));
+    expect([admitted.stage, admitted.connection]).toEqual(["Admitted", undefined]);
     await closeSignIn();
 
     const stopped = accountScene({ signedIn: true, agentState: "stopped" });

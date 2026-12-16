@@ -83,19 +83,22 @@ effect function noticesNow(): (Notices | undefined)!! {
 }
 
 // spec/app/assistant/context.md, "Opening an app does not wait for a new position or Android status"
-const statusQuestion = /^(?:hey alpha[, ]+)?(?:please )?(?:(?:can|could|would) you (?:please )?)?(?:what(?:'s| is| are)?|how (?:much|many|loud)|which|is (?:my|the|this|it)|am i|do i have|check|read|show me|tell me|give me|report|battery|volume|notifications?)\b/u
+const requestStart = /^(?:hey alpha[, ]+)?(?:please )?(?:(?:can|could|would) you (?:please )?)?(?:(?:show me|tell me|give me|read|check|report)(?: on)? )?(?:(?:what(?:'s| is| are)?|how(?:'s| is)|how much|how many|which|is|are|am|do i have|who am|how (?:big|large) is) )?/u
+const requestEnd = /(?:,? (?:right now|now|please))?[?!.]{0,3}$/u
+const owner = /^(?:(?:my|the|this|i|it) )?(?:(?:phone|device|alpha)(?:'s)? )?(?:current )?/u
 const reading = {
-  battery: /\b(?:battery|charg(?:e|ing)|plugged in|power sav(?:er|ing))\b/u,
-  volumes: /\b(?:volumes?|how loud)\b/u,
-  notices: /\b(?:notifications?|notices?)\b/u,
+  battery: /^(?:(?:battery(?: (?:level|life|percent(?:age)?|status|charge|power|saver))?|charge|charging|plugged in|power sav(?:er|ing)(?: mode)?)(?: (?:at|left|remaining|low|on|off|enabled|is left|do i have(?: left)?|i have left|am i at|is remaining))?)$/u,
+  volumes: /^(?:(?:(?:media|music|ring|ringer|alarm|notification|sound) )?volumes?(?: (?:level|levels|at|set to|muted))?|how loud is (?:it|(?:my |the )?(?:phone|media|ringer|alarm|volume)))$/u,
+  notices: /^(?:new |unread |pending )?(?:notifications?|notices?)(?: (?:do i have|i have|are there|on|enabled|am i getting|from other apps))?$/u,
 } satisfies Record<keyof Pick<PhoneStatus, "battery" | "volumes" | "notices">, RegExp>
 
 /** Only the owner's direct question can require a live reading. Quoted text and attachments never request one. */
 export effect function phoneStatus(words = "", opening = false): (PhoneStatus | undefined)!!Prefs.Machine {
   const prefs = try (try Prefs.Machine).get()
-  const question = words.trim().toLowerCase().replaceAll("’", "'").replace(/\s+/gu, " ")
-  const direct = statusQuestion.test(question) && !/\b(?:settings|open|launch|switch to)\b/u.test(question)
-  const needs = (field: keyof typeof reading) => refreshForTurn(opening, direct && reading[field].test(question))
+  const question = opening ? "" : words.trim().toLowerCase().replaceAll("’", "'").replace(/\s+/gu, " ")
+  const subjects = question.replace(requestStart, "").replace(requestEnd, "").split(/, (?:and )?| and /u).map((part) => part.replace(owner, ""))
+  const direct = subjects.every((part) => Object.values(reading).some((pattern) => pattern.test(part)))
+  const needs = (field: keyof typeof reading) => refreshForTurn(opening, direct && subjects.some((part) => reading[field].test(part)))
   const [power, settings, notices, account, app] = try Effect.all([
     needs("battery") && registered("ElizaSystem") ? answered(async () => batteryOf()) : succeed(undefined),
     needs("volumes") && registered("ElizaSystem") ? answered(async () => (await systemOf()).getDeviceSettings()) : succeed(undefined),

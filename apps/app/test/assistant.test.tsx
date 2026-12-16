@@ -2335,6 +2335,14 @@ it('Sends only the reading I ask for while unrelated sensors are stalled (spec/a
   const answer = readPhoneStatus(world.ask.metadata.at(-1));
   expect([answer?.battery, answer?.volumes, answer?.notices]).toEqual([{ percent: 80, charging: true }, undefined, undefined]);
   expect(world.ask.metadata.map(locationIn)).toEqual([undefined, undefined, undefined]);
+  for (const question of ["What's the volume of a cube?", "How much do they charge?", "Read my notes about battery life", "Tell me how to mute notifications"]) {
+    await sendTurn(opened, question);
+    const incidental = readPhoneStatus(world.ask.metadata.at(-1));
+    expect([incidental?.battery, incidental?.volumes, incidental?.notices], question).toEqual([undefined, undefined, undefined]);
+  }
+  await sendTurn(opened, "Check my battery and media volume.");
+  const both = readPhoneStatus(world.ask.metadata.at(-1));
+  expect([both?.battery?.percent, both?.volumes?.map((entry) => entry.stream), both?.notices]).toEqual([80, ["media", "ring", "alarm"], undefined]);
 });
 
 it("A Maps request keeps going when the phone's position has not arrived yet (spec/app/assistant/context.md, \"Story: Let my agent know where I am when I allow it\")", async () => {

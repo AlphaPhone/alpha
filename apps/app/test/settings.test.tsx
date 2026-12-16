@@ -547,6 +547,16 @@ describe("Settings", () => {
     await seen(false);
     await seen(true);
     await until(alpha, machines, Facts.Machine, (s) => Facts.word(s, "Bluetooth") === "Reported");
+    const report = Promise.withResolvers<void>();
+    onTestFinished(() => report.resolve());
+    world.settings.reportGate = report.promise;
+    await seen(false);
+    await seen(true);
+    await until(alpha, machines, Facts.Machine, (s) => s.read.read.status === "Loading");
+    await hardware("home");
+    await until(alpha, alpha.runtime, Shell, (s) => s.trail.length === 0);
+    await until(alpha, machines, Facts.Machine, (s) => s.reported.length === 0 && s.read.read.status !== "Loading");
+    report.resolve();
   });
 
   it.each([3, 2])("Review retained agent records before restarting (spec/app/account/records.md, \"Story: Restart after a failure that kept records\")", async (archived) => {
