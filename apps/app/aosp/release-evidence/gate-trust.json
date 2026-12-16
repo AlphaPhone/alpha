@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "gate": "trust",
+  "result": "passed",
+  "product": "alpha_stallion_phone",
+  "device": "stallion",
+  "pinned": {
+    "otaCertificateSha256": "66046a0729fe8d14b9bb53051b2225b396f7bcb07b2a757eac6fc799b1aee11e",
+    "platformCertificateSha256": "e76e132cb233d302b93e4fb9b561f114215ea884235dfba8ed675878047e3998",
+    "avbPublicKeySha256": "ef17e93cb331c37187cb15c666c09b3861d539f8b24662f4fa3fd7314d806daa",
+    "rotate": false,
+    "wipe": false,
+    "downgrade": false,
+    "rollbackFloors": {
+      "0": 1791158400,
+      "1": 1791158400,
+      "2": 1791158400,
+      "3": 1791158400,
+      "4": 1791158400
+    }
+  },
+  "verifiedRecords": [
+    {
+      "file": "aosp/release-evidence/release-v1508.json",
+      "sha256": "0194e29e493c6412122fc8354deeda27b4e424076065d725c36b51f8a8d335ec"
+    },
+    {
+      "file": "aosp/release-evidence/release-v1532.json",
+      "sha256": "dea12da8a177c8b1826f217ae1bf2b865fb3d9f2ae66ab4bdd90238ce430a813"
+    },
+    {
+      "file": "aosp/release-evidence/qual-release-49672936838.json",
+      "sha256": "e905369ae02a3f54b308f5e3fc2849225c1174a33ed77c711a858615e0d6c4fe"
+    }
+  ],
+  "sourceLockSha256": "b7041cce4faf186f5c6e410694b52d8ee4ef2edab8edbef58119e943089d2ce3"
+}

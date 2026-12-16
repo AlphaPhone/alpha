@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "gate": "selinux",
+  "result": "passed",
+  "product": "alpha_stallion_phone",
+  "device": "stallion",
+  "policyVerification": {
+    "signerReceipt": {
+      "file": "aosp/release-evidence/qual-signer-49672936838.json",
+      "sha256": "77639e35240f41341e6bb4676203cc092bec4f95a9de3740365df9cb60800259"
+    },
+    "policyCount": 5,
+    "macPermissionsSha256": "bc2ed28766b4aa6f08007142e7b980838ffd41378bc7f5db753916cea0fdddb3"
+  },
+  "observedDeviceEnforcing": [
+    {
+      "file": "aosp/release-evidence/signed-update.json",
+      "sha256": "fe7b8b590e8fb6fd336d44b55c3382975ae21df166cf2b586bc220e6d287875a"
+    },
+    {
+      "file": "aosp/release-evidence/interrupted-update.json",
+      "sha256": "d92253fb75e527e93a78c59134455965958e58a40b30b818695faea8692bd0e1"
+    },
+    {
+      "file": "aosp/release-evidence/compatible-rollback.json",
+      "sha256": "b762da5adce4bc3fa3de6807ba635bd22cd008d6e6d89aee44e25859f2079d7c"
+    },
+    {
+      "file": "aosp/release-evidence/stock-recovery.json",
+      "sha256": "403acdf10efc696e6893885054cbd81d1672efd1c3a601aad56e4ad7ff84e8ad"
+    }
+  ]
+}
