@@ -5249,7 +5249,7 @@
         "04cc4471b53a"
       ],
       "Story: Let Alpha open what it is talking about / A turn tells the agent the views this screen can show, so a reply never promises one it cannot open": [
-        "145e4c199559",
+        "e9f0ffaf12c2",
         "97131a536ab4",
         "f348f948d16e"
       ],
@@ -5303,7 +5303,7 @@
         "b019fa3cac77"
       ],
       "Story: Hear a brief acknowledgment and still get the whole answer / A turn accepts one brief acknowledgment before its first tool": [
-        "a0561fe391be",
+        "3745b9428fa7",
         "1dd50b685b2d",
         "7db4f6c1ad66"
       ],
@@ -24297,7 +24297,7 @@
         "b5d08ec64983"
       ],
       "Story: Hold a spoken conversation / A reply that needs the owner's review in chat keeps voice listening with the microphone open": [
-        "a66b9f130b90",
+        "06829fe36c96",
         "035c2c11f951",
         "1a38596523c1"
       ],
@@ -24327,7 +24327,7 @@
         "b5d08ec64983"
       ],
       "Story: Hold a spoken conversation / Talk keeps what it sends in the selected Ask Alpha conversation": [
-        "0b8668b46da1",
+        "f1cff6d5808a",
         "36129c722b9b",
         "b5d08ec64983"
       ],
