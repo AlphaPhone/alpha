@@ -1607,25 +1607,26 @@ module node {
         ...transport,
         verifyToken: async () => ({ userId: "usr-empty", organizationId: "org-empty", funded: true, remainingMicros: 50_000 }),
       })
-      const pcm = makePcm16(1600)
-      const response = await worker.fetch(
+      const postTurn = (payload: Record<string, unknown>) => worker.fetch(
         new Request(`https://api.alphaphone.dev${ALPHA_VOICE_TURN_PATH}`, {
           method: "POST",
           headers: { Authorization: "Bearer empty-token", Origin: allowedOrigin, "Content-Type": "application/json" },
-          body: JSON.stringify({
-            turnId: "empty-http-1",
-            audio: { pcm16Base64: Buffer.from(pcm).toString("base64"), sampleRate: 16000 },
-            messages: [
-              { role: "system", content: "You are Alpha." },
-              { role: "user", content: "Earlier question" },
-              { role: "assistant", content: "Earlier answer" },
-            ],
-            tts: true,
-          }),
+          body: JSON.stringify(payload),
         }),
         env,
         { waitUntil: (p) => { pendingTasks.push(p) } },
       )
+      const pcm = makePcm16(1600)
+      const response = await postTurn({
+        turnId: "empty-http-1",
+        audio: { pcm16Base64: Buffer.from(pcm).toString("base64"), sampleRate: 16000 },
+        messages: [
+          { role: "system", content: "You are Alpha." },
+          { role: "user", content: "Earlier question" },
+          { role: "assistant", content: "Earlier answer" },
+        ],
+        tts: true,
+      })
       assert.strictEqual(response.status, 200)
       const events = await readNdjson(response)
       await Promise.all(pendingTasks)
@@ -1636,19 +1637,11 @@ module node {
       assert.strictEqual(done.audioChunks, 0)
       assert.strictEqual(cerebras.requests.length, 0)
 
-      const rejected = await worker.fetch(
-        new Request(`https://api.alphaphone.dev${ALPHA_VOICE_TURN_PATH}`, {
-          method: "POST",
-          headers: { Authorization: "Bearer empty-token", Origin: allowedOrigin, "Content-Type": "application/json" },
-          body: JSON.stringify({
-            turnId: "system-only-1",
-            messages: [{ role: "system", content: "You are Alpha." }],
-            tts: false,
-          }),
-        }),
-        env,
-        { waitUntil: (p) => { pendingTasks.push(p) } },
-      )
+      const rejected = await postTurn({
+        turnId: "system-only-1",
+        messages: [{ role: "system", content: "You are Alpha." }],
+        tts: false,
+      })
       assert.strictEqual(rejected.status, 400)
       assert.strictEqual(cerebras.requests.length, 0)
     } finally {

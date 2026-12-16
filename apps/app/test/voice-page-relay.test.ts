@@ -192,6 +192,17 @@ function binaryAudioFrame(turnId: string, pcm: Uint8Array): ArrayBuffer {
   return frame.buffer;
 }
 
+function ndjsonResponse(lines: readonly string[]): Response {
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const line of lines) controller.enqueue(encoder.encode(`${line}\n`));
+      controller.close();
+    },
+  });
+  return new Response(stream, { status: 200, headers: { "content-type": "application/x-ndjson" } });
+}
+
 beforeEach(() => {
   RelaySocket.holdReady = false;
   RelaySocket.holdUnified = false;
@@ -449,7 +460,6 @@ describe("Talk in a page over its own relay (spec/app/voice/index.md, \"Story: H
 
   // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"
   it("streams unified full-duplex WS (llm_delta first + zero-gap binary PCM16), HTTP NDJSON fallback (Cloud Voice + Local Voice tts=false), and 404 fallback", async () => {
-    const encoder = new TextEncoder();
     const pcmChunk = new Uint8Array(VOICE_FRAME_BYTES);
     new DataView(pcmChunk.buffer).setInt16(0, 4096, true);
     const pcmBase64 = encodePcm16Base64(pcmChunk);
@@ -475,13 +485,7 @@ describe("Talk in a page over its own relay (spec/app/voice/index.md, \"Story: H
           ] : []),
           JSON.stringify({ t: "done", turnId, transcript: "Check my inbox", text: "You have two messages.", audioChunks: withTts ? 2 : 0 }),
         ];
-        const stream = new ReadableStream<Uint8Array>({
-          start(controller) {
-            for (const line of lines) controller.enqueue(encoder.encode(`${line}\n`));
-            controller.close();
-          },
-        });
-        return Promise.resolve(new Response(stream, { status: 200, headers: { "content-type": "application/x-ndjson" } }));
+        return Promise.resolve(ndjsonResponse(lines));
       }
       return Promise.resolve(Response.json({}));
     };
@@ -1281,21 +1285,16 @@ describe("Android unified voice bridge over ElizaCloudSpeech (spec/app/voice/ind
   it("preserves buffered browser audio across duplex immediate closeMic and openMic without emitting spurious empty speechEnd", async () => {
     RelaySocket.holdUnified = true;
     const requests: Array<Record<string, unknown>> = [];
-    const encoder = new TextEncoder();
     fetchOverride = (url, init) => {
       if (url.endsWith("/api/v1/alpha/voice/turn")) {
         const body = typeof init?.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : {};
         requests.push(body);
         const turnId = typeof body.turnId === "string" ? body.turnId : "t-browser-send";
-        const stream = new ReadableStream<Uint8Array>({
-          start(controller) {
-            controller.enqueue(encoder.encode(`${JSON.stringify({ t: "transcript", turnId, text: "Hello browser voice", ms: 15 })}\n`));
-            controller.enqueue(encoder.encode(`${JSON.stringify({ t: "llm_delta", turnId, delta: "Hi there." })}\n`));
-            controller.enqueue(encoder.encode(`${JSON.stringify({ t: "done", turnId, transcript: "Hello browser voice", text: "Hi there.", audioChunks: 0 })}\n`));
-            controller.close();
-          },
-        });
-        return Promise.resolve(new Response(stream, { status: 200, headers: { "content-type": "application/x-ndjson" } }));
+        return Promise.resolve(ndjsonResponse([
+          JSON.stringify({ t: "transcript", turnId, text: "Hello browser voice", ms: 15 }),
+          JSON.stringify({ t: "llm_delta", turnId, delta: "Hi there." }),
+          JSON.stringify({ t: "done", turnId, transcript: "Hello browser voice", text: "Hi there.", audioChunks: 0 }),
+        ]));
       }
       return Promise.resolve(Response.json({}));
     };

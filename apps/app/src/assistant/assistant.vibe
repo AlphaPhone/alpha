@@ -1360,19 +1360,11 @@ effect function tryUnifiedTextTurn(input: {
     return "handled"
   }
   if (outcome.kind === "error") {
-    if (refusedForFunds(outcome.failure.cause)) {
-      board.lastPost = undefined
-      try allowanceSpent(chargedTo)
-      const ending: Reply.Event = { type: "failed", turn: ticket, kind: "OutOfFunds" }
-      show(ending, () => board.change(replyEndingChange(ending, undefined, undefined)))
-      try flushShown
-      Queue.offerUnsafe(queue, { type: "lose", ticket })
-      Queue.endUnsafe(queue)
-      return "handled"
-    }
-    if (!settledAny) return "fallback"
+    const outOfFunds = refusedForFunds(outcome.failure.cause)
+    if (!outOfFunds && !settledAny) return "fallback"
     board.lastPost = undefined
-    const ending: Reply.Event = { type: "failed", turn: ticket, kind: "OtherFailure" }
+    if (outOfFunds) try allowanceSpent(chargedTo)
+    const ending: Reply.Event = { type: "failed", turn: ticket, kind: outOfFunds ? "OutOfFunds" : "OtherFailure" }
     show(ending, () => board.change(replyEndingChange(ending, undefined, undefined)))
     try flushShown
     Queue.offerUnsafe(queue, { type: "lose", ticket })

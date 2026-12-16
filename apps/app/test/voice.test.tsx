@@ -4798,6 +4798,13 @@ describe('Duplex unified voice transitions and 0-RTT auto-commit (spec/app/voice
     return { sessionId: world.voice.activeMicSession!, armedTurnId: world.voice.unifiedContexts[0].turnId! };
   }
 
+  async function startArmedUnifiedComposer(options: { readonly holdOpen?: Promise<void>; readonly mounts?: Mount[] } = {}) {
+    const started = await startUnifiedComposer(options);
+    await drawnUntil(started.alpha, started.area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.network);
+    const armed = await waitArmedTurn(started.world, started.area);
+    return { ...started, ...armed };
+  }
+
   // spec/app/voice/index.md, "Pressing Send while listening commits what was captured at once without waiting for silence"; spec/app/voice/index.md, "Talk keeps what it sends in the selected Ask Alpha conversation"
   it.each([
     { arrival: "during", level: true },
@@ -4903,9 +4910,7 @@ describe('Duplex unified voice transitions and 0-RTT auto-commit (spec/app/voice
 
   // spec/app/voice/index.md, "Pressing Send while listening commits what was captured at once without waiting for silence"
   it("keeps Android unified mic muted across duplex reopen until commitUnifiedVoice starts", async () => {
-    const { world, alpha, area } = await startUnifiedComposer();
-    await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.network);
-    const { sessionId } = await waitArmedTurn(world, area);
+    const { world, alpha, area, sessionId } = await startArmedUnifiedComposer();
 
     const mute = Promise.withResolvers<{ hasBufferedAudio?: boolean }>();
     world.voice.unifiedMuteGate = () => mute.promise;
@@ -4952,9 +4957,7 @@ describe('Duplex unified voice transitions and 0-RTT auto-commit (spec/app/voice
       expect(needsResidentAgent(general), general).toBe(false);
     }
 
-    const { world, alpha, area } = await startUnifiedComposer();
-    await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.network);
-    const { sessionId, armedTurnId } = await waitArmedTurn(world, area);
+    const { world, alpha, area, sessionId, armedTurnId } = await startArmedUnifiedComposer();
 
     world.voice.emitUnified?.({ sessionId, type: "sttFinal", turnId: armedTurnId, text: "show me the clock", endOfTurn: true, autoCommitted: true });
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.sent === 1 && s.turn === 2);
@@ -4974,9 +4977,7 @@ describe('Duplex unified voice transitions and 0-RTT auto-commit (spec/app/voice
 
   // spec/app/voice/index.md, "Pressing Send while listening commits what was captured at once without waiting for silence"
   it("preserves interimText as fallback transcript when a buffered-audio unified Send fails before audio starts", async () => {
-    const { world, alpha, area } = await startUnifiedComposer();
-    await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.network);
-    const { sessionId } = await waitArmedTurn(world, area);
+    const { world, alpha, area, sessionId } = await startArmedUnifiedComposer();
 
     world.voice.emitUnified?.({ sessionId, type: "level", peak: 0.35 });
     world.voice.emitUnified?.({ sessionId, type: "sttInterim", text: "Remind me to buy milk" });
