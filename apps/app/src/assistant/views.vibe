@@ -24,6 +24,7 @@ import { checkFromAgent, updatesViewId } from "../update/agent.vibe"
 import { agentNewReminder, agentReminderLists } from "../reminders/agent.vibe"
 import { contained, externalStore, started, together } from "../runtime/index.vibe"
 import { currentSurface } from "../surface.ts"
+import { localComms } from "../shell/shell.vibe"
 import { MapsContext, openMapsDirections, type MapsShown } from "./maps-context.vibe"
 import { accountLayerId } from "./account-context.ts"
 import { screenAction, screenRunNow, screenShown, screenVisit } from "./screen-control.vibe"
@@ -175,9 +176,14 @@ export function screenViewIds(image: boolean, contacts: boolean): readonly strin
   return [homeViewId, ...screenViews(image, contacts).flatMap((view) => view === "Clock" ? ["clock", ...clockTabs.keys()] : view === "Reminders" ? ["reminders", newReminderViewId] : view === "Files" ? ["files", ...filesPlaces.keys()] : view === "Photos" ? ["photos", ...photosTabs.keys()] : view === "Browser" ? ["browser", ...browserLibrary.keys()] : view === "Settings" ? ["settings", ...accountSections.keys(), updatesViewId, ...settingsSections.keys()] : [view.toLowerCase()])]
 }
 
+/** The local launcher can show the Phone and Messages roots without giving the agent telephony access. */
+function localRoots(shown: readonly string[]): readonly string[] {
+  return shown.length > 0 && !shown.includes("messages") && localComms() ? [...shown, "messages", "phone"] : shown
+}
+
 /** A local receipt may recognize Home’s cached, unlocked apps in addition to the views offered to the agent. */
 export function openingReceipt(text: string, shown: readonly string[]): string | undefined {
-  return appOpenAcknowledgment(text, shown) ?? appOpenAcknowledgment(text, catalog.snapshot().unlockedLabels)
+  return appOpenAcknowledgment(text, localRoots(shown)) ?? appOpenAcknowledgment(text, catalog.snapshot().unlockedLabels)
 }
 
 // spec/app/assistant/index.md, "A turn tells the agent the views this screen can show, so a reply never promises one it cannot open"
@@ -185,9 +191,10 @@ export function openingReceipt(text: string, shown: readonly string[]): string |
 export function appCommand(text: string, shown: readonly string[]) {
   if (currentSurface().mode === "overlay") return undefined
   const name = /^(?:please[, ]+)?(?:open(?: up)?|launch|bring up|switch to|go to)\s+(?:the\s+)?([a-z]+)(?:\s+app)?(?:,?\s+please)?[.!]?$/iu.exec(text.trim())?.[1]?.toLowerCase()
-  if (name === undefined || !shown.includes(name)) return undefined
+  const roots = localRoots(shown)
+  if (name === undefined || !roots.includes(name)) return undefined
   const root = voiceViews.find((view) => view.toLowerCase() === name)
-  const receipt = appOpenAcknowledgment(text, shown)
+  const receipt = appOpenAcknowledgment(text, roots)
   return root === undefined || receipt === undefined ? undefined : { kind: "app", root, receipt } as const
 }
 

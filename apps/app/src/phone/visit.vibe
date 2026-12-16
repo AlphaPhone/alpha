@@ -3,8 +3,8 @@ import { Machine as Shell, type Shell as Where, type View, showing } from "../..
 import { Device } from "../platform/index.vibe"
 import { contained, started } from "../runtime/index.vibe"
 
-/** Whether `view` is the app on top of the shell's trail. */
-export const on = (view: View) => (state: Where) => showing(state, view)
+/** Only a live communications app may start a read. Its access screen owns no phone data. */
+export const on = (view: View) => (state: Where) => state.image && showing(state, view)
 
 /**
  * Tell the machine `target` names whether what `inFront` picks out of the shell is in front while the page is

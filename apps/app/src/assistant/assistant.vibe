@@ -1142,7 +1142,7 @@ function phoneCommandForTurn<F extends { readonly id: string; readonly mimeType:
   })
   const plainScreen = mayFinish && (plainWords !== undefined || (request !== undefined && request.contact === undefined))
     && attachedPage === undefined && !attachesOpenFile
-  const app = plainCommand && plainScreen && current.observing && !current.context.sensitive && openFile === undefined && pending.summaries.length === 0
+  const app = plainScreen && current.observing && !current.context.sensitive && openFile === undefined && pending.summaries.length === 0
     ? appCommand(text, shown) : undefined
   const screenRead = plainScreen ? screenReadCommand(text, captured) : undefined
   const ownerReview = plainCommand && plainScreen && /^(?:approve it|(?:tap|press|click) approve)[.!]?$/iu.test(text)
@@ -1246,7 +1246,7 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
       return try endRefused(queue, ticket, false)
     }
     const plainWords = choice === undefined && request === undefined && !held.mail && !held.transcript && files.length === 0 && quoted === undefined ? text : undefined
-    const reading = try turnRead(choice === undefined && told && !context.sensitive, plainWords)
+    const reading = try turnRead(choice === undefined && told && !context.sensitive, request !== undefined && contact === undefined ? text : plainWords)
     if (controller.conversation?.id !== known.record.id) try ignore(tryPromise(() => controller.bind(known.record)))
     const review = try MediaReview
     const enrolled = context.sensitive || choice !== undefined ? undefined : try review.session()

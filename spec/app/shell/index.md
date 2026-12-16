@@ -31,9 +31,9 @@ type View = Phone | Messages | Inbox | Telegram | Slack | Signal | Calendar | Cl
 type Detent = Bar | Typing | Sheet | Full
 type TextAsk = NoTextAsk | TextAskVisit({ ticket: int, prior: Detent, closing: bool })
 type Front = HomeFront | AppFront({ view: View })
-type Shell = { trail: List[View], drawer: bool, assistant: Detent, image: bool, contacts: bool, route: int, spokenRoute: int, textAsk: TextAsk, textAskThrough: int, front: Front }
+type Shell = { trail: List[View], drawer: bool, assistant: Detent, image: bool, contacts: bool, localComms: bool, route: int, spokenRoute: int, textAsk: TextAsk, textAskThrough: int, front: Front }
 
-pure val initial: Shell = { trail: List(), drawer: false, assistant: Bar, image: false, contacts: false, route: 0, spokenRoute: 0, textAsk: NoTextAsk, textAskThrough: 0, front: HomeFront }
+pure val initial: Shell = { trail: List(), drawer: false, assistant: Bar, image: false, contacts: false, localComms: false, route: 0, spokenRoute: 0, textAsk: NoTextAsk, textAskThrough: 0, front: HomeFront }
 pure val maxTrail = 6
 
 type RouteMove = { before: Shell, after: Shell }
@@ -60,19 +60,32 @@ When Android opens one of these standalone apps on a phone that does not
 admit it, the app says it is unavailable on this device and explains that
 it requires the Alpha Phone system image. No list, editor or dialer opens.
 
+In the all-in-one Android launcher, an explicit request to open Phone or
+Messages can always reach that app's first screen inside Alpha. When the
+launcher lacks system access, that screen explains the limit and keeps Ask
+Alpha available. It cannot enter the call log, dialer or conversations.
+Home and the agent still offer only apps with full access.
+
 ```quint
 pure def available(s: Shell, view: View): bool =
   if (view == Phone or view == Messages) s.image
   else if (view == Contacts) s.image and s.contacts
   else true
+
+pure def canShowRoot(s: Shell, view: View): bool =
+  available(s, view) or (s.localComms and (view == Phone or view == Messages))
+
+pure def lawOnlyPhoneAndMessagesCanShowAccess(s: Shell, view: View): bool =
+  (canShowRoot(s, view) and not(available(s, view))) implies
+    (s.localComms and not(s.image) and (view == Phone or view == Messages))
 ```
 
 ### The phone says what it admits, and an app it no longer admits leaves the trail
 
 ```quint
-pure def admit(s: Shell, image: bool, contacts: bool): Shell =
-  val told = { ...s, image: image, contacts: contacts }
-  recordRoute({ before: s, after: { ...told, trail: s.trail.select(view => available(told, view)) } })
+pure def admit(s: Shell, image: bool, contacts: bool, localComms: bool): Shell =
+  val told = { ...s, image: image, contacts: contacts, localComms: localComms }
+  recordRoute({ before: s, after: { ...told, trail: s.trail.select(view => canShowRoot(told, view)) } })
 ```
 
 ### Opening an app shows it on top, with Ask Alpha where it was unless the full screen would hide the app
@@ -177,7 +190,7 @@ ends. The bar and the pill work with Accessibility off.
 pure def barApp(view: View): bool = view == Phone or view == Messages or view == Contacts
 
 pure def ownBarStandsIn(s: Shell): bool =
-  s.assistant == Bar and s.trail.length() > 0 and barApp(s.trail.nthOr(s.trail.length() - 1, Settings))
+  s.image and s.assistant == Bar and s.trail.length() > 0 and barApp(s.trail.nthOr(s.trail.length() - 1, Settings))
 
 pure def alwaysHomeKeepsAskAlphasOwnBar(s: Shell): bool = s.trail.length() == 0 implies not(ownBarStandsIn(s))
 
@@ -393,7 +406,7 @@ pure def hides(s: Shell, arrived: bool): bool =
 
 pure def shownOver(s: Shell, arrived: bool): Detent = if (hides(s, arrived)) Bar else s.assistant
 
-pure def canAgentShowView(s: Shell, view: View): bool = available(s, view) and (not(showing(s, view)) or hides(s, true))
+pure def canAgentShowView(s: Shell, view: View): bool = canShowRoot(s, view) and (not(showing(s, view)) or hides(s, true))
 
 pure def agentShowView(s: Shell, view: View): Shell =
   val arrived = showing(s, view)
@@ -510,8 +523,11 @@ pure def alwaysTrailIsBounded(s: Shell): bool = s.trail.length() <= maxTrail
 
 ### Every app on the trail is one this phone admits
 
+Phone and Messages may stay on the trail as access screens in the
+Android launcher. They never grant access to the phone's data.
+
 ```quint
-pure def alwaysTrailIsAdmitted(s: Shell): bool = s.trail.every(view => available(s, view))
+pure def alwaysTrailIsAdmitted(s: Shell): bool = s.trail.every(view => canShowRoot(s, view))
 ```
 
 ### Back never closes more than one layer

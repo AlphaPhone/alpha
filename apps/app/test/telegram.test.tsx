@@ -153,7 +153,7 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     // spec/app/telegram/index.md, "A Telegram notice opens its chat while the account is signed in and the list holds the chat; any other opens the chats, above which the agent's proposal waits"
     await goHome(alpha);
     world.settings.textAsk = { ticket: 1, canReturn: true, returned: [] };
-    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "admit", image: true, contacts: false }))));
+    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "admit", image: true, contacts: false, localComms: false }))));
     await drawn(() => window.dispatchEvent(new CustomEvent("alpha-text-ask")));
     await until(alpha, alpha.runtime, Shell, (state) => state.textAsk.tag === "TextAskVisit");
     await drawn(() => tapNotice(world.noticeTaps, "alphaphone://telegram/chats/channel:9"));

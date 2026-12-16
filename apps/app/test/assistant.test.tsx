@@ -241,7 +241,7 @@ it('switches between Notes and Clock while resident replies are stalled (spec/ap
   const world = { ...scene(), phone: true };
   const { alpha, runtime, close } = await openAssistant(world, true, true, [...mounts, ...only("view:Notes", "view:Clock")]);
   world.ask.stalled = true;
-  for (const [prompt, view] of [["Open Notes", "Notes"], ["Open Clock", "Clock"], ["Switch to Notes.", "Notes"]] as const) {
+  for (const [prompt, view] of [["Open Notes", "Notes"], ["Open Clock", "Clock"], ["Open Messages", "Messages"], ["Open Phone", "Phone"], ["Switch to Notes.", "Notes"]] as const) {
     await until(alpha, runtime, Composer, (s) => s.slot === "Open" && s.away === "Free");
     write(prompt);
     await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept" && s.editor.text);
@@ -250,11 +250,11 @@ it('switches between Notes and Clock while resident replies are stalled (spec/ap
     await until(alpha, runtime, Conversation, (s) => s.context.showing.tag === "App" && s.context.showing.view === view);
     await drawn(() => vi.waitFor(() => expect(lines().slice(-2)).toEqual([prompt, "Sure."])));
   }
-  expect([world.ask.said, world.notes.views]).toEqual([[], []]);
+  expect([world.ask.said, world.notes.views, world.launcher.opened]).toEqual([[], [], []]);
   world.ask.stalled = false;
   await sendTurn({ alpha, runtime, close }, "Open Clock and set a timer");
-  await sendTurn({ alpha, runtime, close }, "Open Messages");
-  expect(world.ask.said).toEqual(["Open Clock and set a timer", "Open Messages"]);
+  await sendTurn({ alpha, runtime, close }, "Open Messages and read the latest text");
+  expect(world.ask.said).toEqual(["Open Clock and set a timer", "Open Messages and read the latest text"]);
 });
 
 it('Keeps the draft and leaves the provider out of chat as the binding changes (spec/app/assistant/context.md, "Story: Know when my words leave the phone")', async () => {
