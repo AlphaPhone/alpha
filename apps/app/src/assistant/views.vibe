@@ -142,7 +142,7 @@ function viewPlace(viewId: string): Place | undefined {
   return opened?.type === "openView" ? opened.view : undefined
 }
 
-// spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it"
+// spec/app/shell/index.md, "Agent navigation shows an admitted app or Home without minimizing Ask Alpha"
 /** Whether a handoff opens a saved note: a page inside Notes, which keeps a sheet and lowers the full screen. */
 function savedNote(handoff: Handoff): boolean {
   return handoff.subview === "saved-note-v1"

@@ -74,6 +74,7 @@ interface ApprovalScope extends ReviewDetails {
 module native {
   import { Capacitor, registerPlugin } from "@capacitor/core"
   import type { DeviceJournal, JournalEntry } from "@elizaos/agent"
+  import { isBrowserDevRuntime } from "../platform/index.vibe"
 
   interface EnrollmentPlugin {
     enrollmentKey(input: { slot: string }): Promise<{ key: string }>
@@ -86,12 +87,80 @@ module native {
   }
   let enrolled: EnrollmentPlugin | undefined
   let journalPlugin: JournalPlugin | undefined
+  let webDevOverride: boolean | undefined
+  const webKeys = new Map<string, string>()
+  const webJournalEntries = new Map<string, JournalEntry>()
 
   /** @throws {never} */
-  export function enrollment() { return (enrolled ??= registerPlugin<EnrollmentPlugin>("AlphaMediaEnrollment")) }
+  export function setWebDevEnrollmentForTest(enabled: boolean | undefined): void {
+    webDevOverride = enabled
+    if (enabled === undefined) {
+      webKeys.clear()
+      webJournalEntries.clear()
+    }
+  }
+
+  /** @throws {never} */
+  function webDevEnrollmentEnabled(): boolean {
+    if (Capacitor.isNativePlatform()) return false
+    const allowed = webDevOverride !== undefined ? webDevOverride : isBrowserDevRuntime()
+    return allowed && typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function"
+  }
+
+  /** @throws {never} */
+  export function hasEnrollmentBridge(nativeRegistered: boolean): boolean {
+    return nativeRegistered || webDevEnrollmentEnabled()
+  }
+
+  /** @throws {never} */
+  function webEnrollmentKey(slot: string): string {
+    const storageKey = `alpha/dev/enrollment-key/${slot}@1`
+    try {
+      const stored = globalThis.localStorage?.getItem(storageKey)
+      if (stored && /^[a-f0-9]{64}$/.test(stored)) return stored
+    } catch {
+      void 0
+    }
+    const existing = webKeys.get(slot)
+    if (existing !== undefined) return existing
+    const bytes = new Uint8Array(32)
+    crypto.getRandomValues(bytes)
+    const fresh = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")
+    webKeys.set(slot, fresh)
+    try {
+      globalThis.localStorage?.setItem(storageKey, fresh)
+    } catch {
+      void 0
+    }
+    return fresh
+  }
+
+  const webEnrollmentPlugin: EnrollmentPlugin = {
+    enrollmentKey: async ({ slot }) => ({ key: webEnrollmentKey(slot) }),
+    authority: async () => ({ active: typeof document === "undefined" || document.visibilityState === "visible" }),
+  }
+
+  const webDeviceJournal: DeviceJournal = {
+    get: async (proposalId) => webJournalEntries.get(proposalId),
+    edit: async (proposalId, expectedRevision, next) => {
+      const current = webJournalEntries.get(proposalId)
+      const currentRevision = current === undefined ? 0 : (current as { readonly revision?: number }).revision ?? 0
+      if (currentRevision !== expectedRevision) return false
+      webJournalEntries.set(proposalId, next)
+      return true
+    },
+    list: async () => [...webJournalEntries.values()],
+  }
+
+  /** @throws {never} */
+  export function enrollment(nativeRegistered = true) {
+    if (!nativeRegistered && webDevEnrollmentEnabled()) return webEnrollmentPlugin
+    return (enrolled ??= registerPlugin<EnrollmentPlugin>("AlphaMediaEnrollment"))
+  }
 
   /** Reuse an already-registered `ElizaActionJournal` plugin instance when available to avoid duplicate Capacitor registrations. @throws {never} */
-  export function journal(): DeviceJournal {
+  export function journal(nativeRegistered = true): DeviceJournal {
+    if (!nativeRegistered && webDevEnrollmentEnabled()) return webDeviceJournal
     const existing = (Capacitor as { Plugins?: Record<string, unknown> }).Plugins?.ElizaActionJournal as JournalPlugin | undefined
     const held = existing ?? (journalPlugin ??= registerPlugin<JournalPlugin>("ElizaActionJournal"))
     return {
@@ -111,7 +180,8 @@ module native {
     return `device:${hex}`
   }
 }
-import { enrollment, journal, slotFor } from native
+import { enrollment, hasEnrollmentBridge, journal, setWebDevEnrollmentForTest, slotFor } from native
+export { setWebDevEnrollmentForTest }
 
 const prefix = "/api/client-devices"
 const protocol = Schema.Struct({ agentId: Schema.NonEmptyString, identityId: Schema.NonEmptyString, deviceActions: Schema.Struct({ protocol: Schema.Literal(1), capabilities: Schema.Array(Schema.String) }) })
@@ -954,7 +1024,7 @@ effect function enrolled(
   if (offer.agentId !== owner) throw new EnrollmentRefused({ reason: "Device agent changed" })
   const origin = "https://device.alpha.invalid"
   const slot = try tryPromise(() => slotFor([origin, owner, offer.agentId]))
-  const { key } = try tryPromise(() => enrollment().enrollmentKey({ slot }))
+  const { key } = try tryPromise(() => enrollment(registered("AlphaMediaEnrollment")).enrollmentKey({ slot }))
   if (!/^[a-f0-9]{64}$/.test(key)) throw new EnrollmentRefused({ reason: "Invalid enrollment key" })
   // spec/app/assistant/context.md, "Story: Be offered only what this phone can do"
   const capabilities = [
@@ -1027,7 +1097,7 @@ effect function enrolled(
   const identity = { origin, ownerId: owner, ...confirmed }
   const agent = routes(runtime, headers, capabilities.includes(cameraLibraryIdCapability))
   const execute = new DeviceExecution<DeviceOperation>({
-    identity, agent, journal: journal(), validate: (value) => workflowOperation(value) ?? operation(value),
+    identity, agent, journal: journal(registered("ElizaActionJournal")), validate: (value) => workflowOperation(value) ?? operation(value),
     execute: executeAction,
     readBack,
   })
@@ -1041,7 +1111,7 @@ export effect function coreScreenEnrollment(runtime: Runtime, current: () => Pro
   if (!offered.deviceActions.capabilities.includes(screenControlCapability) || !(try tryPromise(current))) return undefined
   const origin = "https://device.alpha.invalid"
   const slot = try tryPromise(() => slotFor([origin, offered.agentId, offered.agentId]))
-  const { key } = try tryPromise(() => enrollment().enrollmentKey({ slot }))
+  const { key } = try tryPromise(() => enrollment(registered("AlphaMediaEnrollment")).enrollmentKey({ slot }))
   if (!/^[a-f0-9]{64}$/.test(key) || !(try tryPromise(current))) return undefined
   const headers = { "x-eliza-device-id": offered.agentId, "x-eliza-device-key": key, "x-eliza-device-capabilities": screenControlCapability }
   const ownerContext = () => runtime.request(`${prefix}/context`, undefined, headers)
@@ -1053,7 +1123,7 @@ export effect function coreScreenEnrollment(runtime: Runtime, current: () => Pro
   const identity = { origin, ownerId: offered.agentId, ...confirmed }
   const agent = routes(runtime, headers, false)
   const execute = new DeviceExecution<ScreenOperation>({
-    identity, agent, journal: journal(),
+    identity, agent, journal: journal(registered("ElizaActionJournal")),
     validate: (value) => {
       const found = readOperation(value)?.operation
       return found !== undefined && isScreenOperation(found) ? found : undefined
@@ -1629,7 +1699,7 @@ const mediaReviewContext = effect {
     return state.front && state.pane === "Conversation" && state.page.status === "Loaded" && state.sms.grant === "Granted" ? { thread: state.thread, ticket: state.page.ticket } : undefined
   }
   effect function session(): (Session | undefined)!! {
-    if (!registered("AlphaMediaEnrollment") || !registered("ElizaActionJournal")) return undefined
+    if (!hasEnrollmentBridge(registered("AlphaMediaEnrollment")) || !hasEnrollmentBridge(registered("ElizaActionJournal"))) return undefined
     const status = life.status() catch () => undefined
     if (status?.state !== "running") { latest = undefined; pinnedFiles.clear(); return undefined }
     return try enrolling.withPermits(1)(effect {
@@ -1661,7 +1731,7 @@ const mediaReviewContext = effect {
     const status = life.status() catch () => undefined
     const owner = Effect.provideService(ownerAt(), Agent, agent) catch () => ""
     if (opened !== latest || status?.state !== "running" || status.epoch !== opened.epoch || owner !== opened.identity.ownerId) return false
-    const front = (tryPromise(() => enrollment().authority()) |> map(%, (one) => one.active === true)) catch () => false
+    const front = (tryPromise(() => enrollment(registered("AlphaMediaEnrollment")).authority()) |> map(%, (one) => one.active === true)) catch () => false
     const after = life.status() catch () => undefined
     return front && opened === latest && after?.state === "running" && after.epoch === opened.epoch && (try device.showing())
   }
@@ -1943,7 +2013,7 @@ function reviewHeaders(deps: {
     turnHeaders: activeHeaders,
     effect warmHeaders() {
       if (!(try device.showing())) return undefined
-      if (!registered("AlphaMediaEnrollment")) return {}
+      if (!hasEnrollmentBridge(registered("AlphaMediaEnrollment"))) return {}
       const opened = try session()
       if (opened === undefined || !(try enrollmentIsCurrent(opened))) return undefined
       const headers = try activeHeaders(opened, false)
