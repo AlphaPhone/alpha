@@ -374,21 +374,23 @@ where another sentence says to show a view or change a setting when asked;
 it names no control, menu, gesture or other phone's steps the guide, the
 paths above or a screen description do not give, and says plainly that
 Alpha cannot block a number yet, naming no other app or Android setting to block
-it with. To keep the session's top-level tool prefix immutable across turns,
-Alpha registers its frozen ASCII-sorted Layer-0 core tool set (`CLOCK_ALARM`,
-`CLOCK_STOPWATCH`, `CLOCK_TIMER`, `DECIDE_PENDING_REVIEW`, `DEVICE_CONTROL`,
-`INBOX_COMPOSE_EMAIL`, `INBOX_READ`, `MAPS_PLACE`, `MAPS_SELECT`, `MAPS_WHERE_AM_I`,
-`NOTES_CREATE`, `NOTES_GET`, `NOTES_LIST`, `PROPOSE_DEVICE_ACTION` with its 26
-direct device operations,
-`REMINDERS_MANAGE`, `VIEWS`, `WEB_SEARCH`, `WORKFLOW`, plus `get_live_context`, `run_action`,
-and `tool_search`, and on macOS desktop builds the registered coding/desktop
-tools `COMPUTER_USE`, `EDIT`, `FILE`, `READ`, `SHELL`, `WRITE`) while
-deferring remaining actions, rare device operations, and the 27 registered
-volatile context providers behind owner-exclusive `get_live_context` scopes
-and on-demand `tool_search` discovery; safe, non-destructive Clock, Reminders,
-and non-blocked `NOTES_CREATE` mutations set `turnComplete: true` for 1-hop
-completion without bypassing `askFirst` confirmations (`NOTES_DELETE`) or
-outward review cards. A switch to a named Browser tab uses `browser_tab_switch`
+it with. To keep the session's top-level tool prefix compact and immutable across turns for
+prefix caching, Alpha registers a cache-locked minimal Layer-0 core tool set
+(`DEVICE_CONTROL`, `VIEWS`, plus `get_live_context`, `run_action`, and `tool_search`, and on macOS
+desktop builds the registered coding/desktop tools `COMPUTER_USE`, `EDIT`, `FILE`,
+`READ`, `SHELL`, `WRITE`) alongside a pre-turn local tool retriever that inspects
+only owner-authored words and trusted structured screen state (never untrusted
+screen text, browser text, emails, or folder names) to inject bounded
+`[retrieved_tools]` candidate schemas into the current turn note for direct
+`run_action` execution, while deferring remaining actions, device operations (with
+`ALPHA_DIRECT_DEVICE_OPS` retained for device-history fast completion), and the 27
+registered volatile context providers behind owner-exclusive `get_live_context`
+scopes and on-demand `tool_search` discovery; safe, non-destructive or confirmed
+terminal Clock, Reminders, and Notes mutations (including `CLOCK_WORLD` city time
+and edits, confirmed deletions/cancellations, and non-blocked `NOTES_CREATE`,
+`NOTES_UPDATE`, `NOTES_MOVE`, `NOTES_RESTORE`, and confirmed `NOTES_DELETE`) set
+`turnComplete: true` for 1-hop completion without bypassing `askFirst`
+confirmations or outward review cards. A switch to a named Browser tab uses `browser_tab_switch`
 with the name or site the person gave. The phone matches it locally without
 returning a list of tabs. An empty private tab uses `browser_tab_new` with
 `private` set. Tab lists stay on the phone. In-page search and page history

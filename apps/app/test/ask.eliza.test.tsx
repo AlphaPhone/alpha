@@ -133,7 +133,7 @@ it('Ask and stop a reply from Home through the real resident and cloud (spec/app
 
   const next = "Read the schedule before you answer.";
   const partial = "I am reading the schedule.";
-  await mine.script({ kind: "stall", first: `[answer] ${partial}` }, next);
+  await mine.script({ kind: "stall", first: partial }, next);
   await send(next);
   await until(alpha, runtime, Conversation, (state) => state.turn.reply === "Streaming");
   await waitForScreen(() => {

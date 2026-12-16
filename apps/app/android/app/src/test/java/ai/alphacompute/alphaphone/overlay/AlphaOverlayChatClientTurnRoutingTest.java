@@ -67,6 +67,7 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
         final List<List<AlphaOverlayChatClient.StepSummary>> progressSteps = new CopyOnWriteArrayList<>();
         final List<String> replies = new CopyOnWriteArrayList<>();
         final List<String> errors = new CopyOnWriteArrayList<>();
+        final List<String> voiceStatuses = new CopyOnWriteArrayList<>();
         final List<AlphaOverlayChatClient.TurnError> structuredErrors = new CopyOnWriteArrayList<>();
         final AtomicReference<CountDownLatch> settled = new AtomicReference<>(new CountDownLatch(1));
         volatile boolean seeScreen = true;
@@ -105,7 +106,9 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
             onAssistantError(error.message());
         }
 
-        @Override public void onVoiceState(boolean listening, String statusText) {}
+        @Override public void onVoiceState(boolean listening, String statusText) {
+            voiceStatuses.add(statusText);
+        }
         @Override public void onLeaseRequested(String packageName, String appLabel) {}
         @Override public void onControlState(boolean active, String packageName, String label, int usedOps, int maxOps) {}
     }
@@ -397,6 +400,228 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
                 client.stopActiveVoiceSession();
             } finally {
                 finishReply.countDown();
+                channel.retire(1);
+            }
+        }
+    }
+
+    @Test
+    public void echoCancelledLiveCaptureSendsBargeInOptionsAndReopensDuringSpokenReply() throws Exception {
+        var channel = newStreamChannel(200, prompt ->
+            "data: {\"type\":\"done\",\"fullText\":\"Here is a longer spoken reply.\"}\n\n", null);
+        assertTrue(channel.open(1, "fixture-token", Path.of("/tmp/voice-duplex.sock")));
+        var listener = new RecordingListener();
+        var started = new ArrayList<String>();
+        var events = new ArrayList<String>();
+        var owner = new AlphaAgentService.Session(1L, "fixture");
+        try (var client = new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
+            events.add(method);
+            switch (method) {
+                case "synthesizeLocal" -> resolve.accept(new JSONObject(Map.of("playbackId", id)));
+                case "play", "cancel", "stopPlayback" -> resolve.accept(new JSONObject());
+                case "liveCaptureStatus" -> resolve.accept(new JSONObject(Map.of(
+                    "available", true, "permission", true, "nativeTransport", true)));
+                case "startLiveCapture" -> {
+                    assertTrue(options.optBoolean("bargeIn"));
+                    assertEquals(288, options.optInt("bargeInMs"));
+                    assertTrue(options.optBoolean("echoCancel"));
+                    started.add(options.optString("captureId"));
+                    resolve.accept(new JSONObject(Map.of(
+                        "captureId", options.optString("captureId"),
+                        "nativeAsr", true,
+                        "echoCancelled", true)));
+                }
+                case "stopLiveCapture" -> resolve.accept(new JSONObject(Map.of(
+                    "captureId", options.optString("captureId"), "serverClosed", true)));
+                default -> throw new AssertionError(method);
+            }
+            return true;
+        }, null, null, () -> owner)) {
+            client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
+            var delivered = new ArrayList<String>();
+            client.toggleVoiceInput(delivered::add);
+            assertEquals(1, started.size());
+            assertTrue(client.recorderStarted());
+
+            var finalSegment = new JSONObject().put("turnId", "t1").put("text", "tell me a story");
+            client.handleSpeechEvent("liveCaptureTranscript",
+                new JSONObject().put("captureId", started.get(0)).put("final", finalSegment), 1L);
+            assertEquals(List.of("tell me a story"), delivered);
+            assertFalse(client.recorderStarted());
+
+            client.sendPrompt("tell me a story", null, false, true, null, null);
+            assertTrue(listener.settled.get().await(5, TimeUnit.SECONDS));
+            ShadowLooper.shadowMainLooper().idle();
+
+            assertEquals("Expected echo-cancelled capture reopened during spoken reply", 2, started.size());
+            assertTrue(client.recorderStarted());
+            assertFalse(events.contains("stopPlayback"));
+
+            client.handleSpeechEvent("liveCaptureBargeIn",
+                new JSONObject().put("captureId", started.get(1)), 2L);
+            assertTrue("Expected liveCaptureBargeIn to stop playback immediately", events.contains("stopPlayback"));
+            assertTrue("Expected reopened capture to keep listening after barge-in", client.recorderStarted());
+            client.stopActiveVoiceSession();
+        } finally {
+            channel.retire(1);
+        }
+    }
+
+    @Test
+    public void unusedBargeInCaptureRetiresOnPlaybackEndAndFinishedTranscriptInterruptsSpeaking() throws Exception {
+        var channel = newStreamChannel(200, prompt ->
+            "data: {\"type\":\"done\",\"fullText\":\"Here is a spoken answer.\"}\n\n", null);
+        assertTrue(channel.open(1, "fixture-token", Path.of("/tmp/voice-barge-lifecycle.sock")));
+        var listener = new RecordingListener();
+        var started = new CopyOnWriteArrayList<String>();
+        var playbackIds = new CopyOnWriteArrayList<String>();
+        var events = new CopyOnWriteArrayList<String>();
+        var owner = new AlphaAgentService.Session(1L, "fixture");
+        try (var client = new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
+            events.add(method);
+            switch (method) {
+                case "synthesizeLocal" -> {
+                    playbackIds.add(id);
+                    resolve.accept(new JSONObject(Map.of("playbackId", id)));
+                }
+                case "play", "cancel", "stopPlayback" -> resolve.accept(new JSONObject());
+                case "liveCaptureStatus" -> resolve.accept(new JSONObject(Map.of(
+                    "available", true, "permission", true, "nativeTransport", true)));
+                case "startLiveCapture" -> {
+                    started.add(options.optString("captureId"));
+                    resolve.accept(new JSONObject(Map.of(
+                        "captureId", options.optString("captureId"),
+                        "nativeAsr", true,
+                        "echoCancelled", true)));
+                }
+                case "stopLiveCapture" -> resolve.accept(new JSONObject(Map.of(
+                    "captureId", options.optString("captureId"), "serverClosed", true)));
+                default -> throw new AssertionError(method);
+            }
+            return true;
+        }, null, null, () -> owner)) {
+            client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
+            var delivered = new CopyOnWriteArrayList<String>();
+            client.toggleVoiceInput(delivered::add);
+            assertEquals(1, started.size());
+
+            var turn1Final = new JSONObject().put("turnId", "t1").put("text", "first question");
+            client.handleSpeechEvent("liveCaptureTranscript",
+                new JSONObject().put("captureId", started.get(0)).put("final", turn1Final), 1L);
+            assertEquals(List.of("first question"), delivered);
+            listener.voiceStatuses.clear();
+
+            client.sendPrompt("first question", null, false, true, null, null);
+            assertTrue(listener.settled.get().await(5, TimeUnit.SECONDS));
+            ShadowLooper.shadowMainLooper().idle();
+            assertEquals(2, started.size());
+            assertTrue(client.recorderStarted());
+            assertFalse("Expected bargeInOnly capture not to flash Listening status while speaking",
+                listener.voiceStatuses.contains("Listening..."));
+
+            client.handleSpeechEvent("playbackEnded", new JSONObject().put("playbackId", playbackIds.get(0)), 2L);
+            ShadowLooper.shadowMainLooper().idle();
+            assertFalse("Expected untouched bargeInOnly capture retired when playback ends", client.recorderStarted());
+
+            listener.resetLatch();
+            events.clear();
+            client.sendPrompt("second question", null, false, true, null, null);
+            assertTrue(listener.settled.get().await(5, TimeUnit.SECONDS));
+            ShadowLooper.shadowMainLooper().idle();
+            assertEquals(3, started.size());
+            assertTrue(client.recorderStarted());
+
+            var weakFinal = new JSONObject().put("turnId", "weak").put("text", "ok");
+            client.handleSpeechEvent("liveCaptureTranscript",
+                new JSONObject().put("captureId", started.get(2)).put("final", weakFinal), 3L);
+            assertFalse("Expected weak short final during speaking rejected by bargeInGuard", events.contains("stopPlayback"));
+            assertEquals(List.of("first question"), delivered);
+            assertTrue(client.recorderStarted());
+
+            var realFinal = new JSONObject().put("turnId", "real").put("text", "actually wait check tomorrow");
+            client.handleSpeechEvent("liveCaptureTranscript",
+                new JSONObject().put("captureId", started.get(2)).put("final", realFinal), 4L);
+            assertTrue("Expected real final transcript during speaking to stop playback", events.contains("stopPlayback"));
+            assertEquals(List.of("first question", "actually wait check tomorrow"), delivered);
+            client.stopActiveVoiceSession();
+        } finally {
+            channel.retire(1);
+        }
+    }
+
+    @Test
+    public void turnOneAfterHandoffAttemptsBargeInCaptureAndFiltersSpokenEchoWhileClosingNonAec() throws Exception {
+        for (boolean aecConfirmed : List.of(true, false)) {
+            var channel = newStreamChannel(200, prompt ->
+                "data: {\"type\":\"done\",\"fullText\":\"Here is the full weather breakdown for the week.\"}\n\n", null);
+            assertTrue(channel.open(1, "fixture-token", Path.of("/tmp/voice-handoff-" + aecConfirmed + ".sock")));
+            var listener = new RecordingListener();
+            var started = new CopyOnWriteArrayList<String>();
+            var events = new CopyOnWriteArrayList<String>();
+            var owner = new AlphaAgentService.Session(1L, "fixture");
+            try (var client = new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
+                events.add(method);
+                switch (method) {
+                    case "localSpeechStatus" -> resolve.accept(new JSONObject(Map.of(
+                        "ready", true, "execution", "device", "ttsOnly", false)));
+                    case "startRecording" -> resolve.accept(new JSONObject(Map.of(
+                        "recordingId", "draft-1", "status", "recording")));
+                    case "stopRecording" -> resolve.accept(new JSONObject(Map.of("recordingId", "draft-1")));
+                    case "transcribeLocalRecording" -> resolve.accept(new JSONObject(Map.of("text", "for today")));
+                    case "discardRecording", "cancelRecording", "play", "cancel", "stopPlayback" -> resolve.accept(new JSONObject());
+                    case "synthesizeLocal" -> resolve.accept(new JSONObject(Map.of("playbackId", id)));
+                    case "liveCaptureStatus" -> resolve.accept(new JSONObject(Map.of(
+                        "available", true, "permission", true, "nativeTransport", true)));
+                    case "startLiveCapture" -> {
+                        started.add(options.optString("captureId"));
+                        resolve.accept(new JSONObject(Map.of(
+                            "captureId", options.optString("captureId"),
+                            "nativeAsr", true,
+                            "echoCancelled", aecConfirmed)));
+                    }
+                    case "stopLiveCapture" -> resolve.accept(new JSONObject(Map.of(
+                        "captureId", options.optString("captureId"), "serverClosed", true)));
+                    default -> throw new AssertionError(method);
+                }
+                return true;
+            }, null, null, () -> owner)) {
+                client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
+                var delivered = new CopyOnWriteArrayList<String>();
+                client.continueHandedOffVoice("", "", delivered::add);
+                assertTrue(client.recorderStarted());
+                assertTrue(client.finishCurrentRecording());
+                assertEquals(List.of("for today"), delivered);
+                assertEquals(0, started.size());
+
+                client.sendPrompt("for today", null, false, true, null, null);
+                assertTrue(listener.settled.get().await(5, TimeUnit.SECONDS));
+                ShadowLooper.shadowMainLooper().idle();
+
+                assertEquals("Expected Turn 1 after handoff to probe live capture", 1, started.size());
+                if (!aecConfirmed) {
+                    assertFalse("Expected non-AEC bargeInOnly capture closed immediately", client.recorderStarted());
+                    assertTrue("Expected stopLiveCapture called for non-AEC probe", events.contains("stopLiveCapture"));
+
+                    listener.resetLatch();
+                    client.sendPrompt("second turn", null, false, true, null, null);
+                    assertTrue(listener.settled.get().await(5, TimeUnit.SECONDS));
+                    ShadowLooper.shadowMainLooper().idle();
+                    assertEquals("Expected cached non-AEC device not to reopen live capture on Turn 2", 1, started.size());
+                    continue;
+                }
+
+                assertTrue("Expected AEC-confirmed Turn 1 bargeInOnly capture to stay active", client.recorderStarted());
+                var echoPartial = new JSONObject().put("turnId", "e1").put("text", "weather breakdown");
+                client.handleSpeechEvent("liveCaptureTranscript",
+                    new JSONObject().put("captureId", started.get(0)).put("soFar", echoPartial), 1L);
+                assertFalse("Expected 2-word spoken echo not to stop playback", events.contains("stopPlayback"));
+
+                var quietStop = new JSONObject().put("turnId", "u1").put("text", "No");
+                client.handleSpeechEvent("liveCaptureTranscript",
+                    new JSONObject().put("captureId", started.get(0)).put("soFar", quietStop), 2L);
+                assertTrue("Expected quiet single-word 'No' to stop playback immediately", events.contains("stopPlayback"));
+                client.stopActiveVoiceSession();
+            } finally {
                 channel.retire(1);
             }
         }

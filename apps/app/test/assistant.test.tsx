@@ -3494,140 +3494,35 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
   });
 
   // spec/app/assistant/reply.md, "The planning label shows until the first settled text, and provisional text is neither shown nor spoken"
-  it("streams plain general text turns through unified cloud fast path progressively, opens exact view commands locally, and falls back to resident agent with carried context", async () => {
+  it("routes general text turns through the resident agent without shadow history, opens exact view commands locally, and forwards follow-ups directly", async () => {
     const world = { ...scene(), phone: true, signedIn: true };
     world.voice.unifiedCloud = true;
     world.ask.metadata = [];
+    world.ask.nextReplyChunks = ["Paris is the capital of France."];
     const { alpha, runtime } = await openAssistant(world, true, true, [...mounts, ...only("view:Clock")]);
 
     write("What is the capital of France?");
     await press("Send");
-    await drawn(() => vi.waitFor(() => expect(world.voice.unifiedTextTurns).toHaveLength(1)));
-    const firstTurn = world.voice.unifiedTextTurns[0];
-    if (firstTurn === undefined) throw new Error("expected unified text turn");
-    expect([firstTurn.text, world.ask.said]).toEqual(["What is the capital of France?", []]);
-
-    await drawn(() => {
-      world.voice.emitUnified?.({ type: "llmDelta", sessionId: firstTurn.sessionId, turnId: firstTurn.turnId, delta: "Paris " });
-    });
-    await drawn(() => vi.waitFor(() => expect(writingReply()).toBe("Paris")));
-    await drawn(() => {
-      world.voice.emitUnified?.({ type: "llmDelta", sessionId: firstTurn.sessionId, turnId: firstTurn.turnId, delta: "is the capital of France." });
-    });
-    await drawn(() => vi.waitFor(() => expect(writingReply()).toBe("Paris is the capital of France.")));
-    await drawn(() => {
-      world.voice.emitUnified?.({ type: "turnDone", sessionId: firstTurn.sessionId, turnId: firstTurn.turnId, text: "Paris is the capital of France." });
-    });
-
     await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 1 && s.turn.reply === "Complete");
     await until(alpha, runtime, Reply, (s) => s.turn === 1 && s.status === "Settled");
-    expect([lines(), world.ask.said]).toEqual([["What is the capital of France?", "Paris is the capital of France."], []]);
+    expect([world.voice.unifiedTextTurns, world.ask.said]).toEqual([[], ["What is the capital of France?"]]);
+    expect(lines()).toEqual(["What is the capital of France?", "Paris is the capital of France."]);
 
     world.ask.stalled = true;
     write("Show the clock view");
     await press("Send");
     await until(alpha, alpha.runtime, Shell, (s) => showing(s, "Clock"));
     await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 2 && s.turn.reply === "Complete");
-    expect([world.voice.unifiedTextTurns.length, world.ask.said]).toEqual([1, []]);
+    expect([world.voice.unifiedTextTurns.length, world.ask.said]).toEqual([0, ["What is the capital of France?"]]);
 
     world.ask.stalled = false;
     await until(alpha, runtime, Composer, (s) => s.slot === "Open" && s.away === "Free");
     write("Show me the clock");
     await press("Send");
     await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 3 && s.turn.reply === "Complete");
-    expect(world.voice.unifiedTextTurns).toHaveLength(1);
-    expect(world.ask.said).toEqual(["Show me the clock"]);
-    expect((world.ask.metadata.at(-1) as { recentVoiceTurns?: unknown } | undefined)?.recentVoiceTurns).toEqual([
-      { role: "user", content: "What is the capital of France?" },
-      { role: "assistant", content: "Paris is the capital of France." },
-    ]);
-  });
-
-  // spec/app/assistant/index.md, "Story: Stop a reply"
-  it("cancels an in-flight unified text turn on Stop and keeps settled streamed text", async () => {
-    const world = { ...scene(), phone: true, signedIn: true };
-    world.voice.unifiedCloud = true;
-    const { alpha, runtime } = await openAssistant(world);
-
-    write("Explain quantum mechanics");
-    await press("Send");
-    await drawn(() => vi.waitFor(() => expect(world.voice.unifiedTextTurns).toHaveLength(1)));
-    const active = world.voice.unifiedTextTurns[0];
-    if (active === undefined) throw new Error("expected active unified text turn");
-
-    await drawn(() => {
-      world.voice.emitUnified?.({ type: "llmDelta", sessionId: active.sessionId, turnId: active.turnId, delta: "Quantum mechanics describes " });
-    });
-    await drawn(() => vi.waitFor(() => expect(writingReply()).toBe("Quantum mechanics describes")));
-
-    await press("Stop reply");
-    await until(alpha, runtime, Reply, (s) => s.turn === 1 && s.status === "Interrupted" && s.stopped);
-    await until(alpha, runtime, Conversation, (s) => s.turn.reply === "Stopped" && s.check !== "Aborting" && s.recheck.status !== "Loading");
-    const stoppedConversation = await runtime.runPromise(Effect.flatMap(Conversation, (m) => m.get()));
-    expect(stoppedConversation.check).toBe("StoppedForSure");
-    expect(world.voice.unifiedTextCancels).toContain(active.turnId);
-    expect(writingReply()).toBe("Quantum mechanics describes");
-  });
-
-  // spec/app/assistant/index.md, "Story: Ask Alpha something"
-  it("short-circuits resident pre-flight on fast unified text turns, ignores leading whitespace deltas, and isolates streaming renders", async () => {
-    const world = { ...scene(), phone: true, signedIn: true };
-    world.voice.unifiedCloud = true;
-    world.ask.metadata = [];
-    const { alpha, runtime } = await openAssistant(world);
-    const agent = await alpha.runtime.runPromise(Agent);
-    const { board } = await runtime.runPromise(Talk);
-
-    write("What is 7 times 8?");
-    await press("Send");
-    await drawn(() => vi.waitFor(() => expect(world.voice.unifiedTextTurns).toHaveLength(1)));
-    const warm = world.voice.unifiedTextTurns[0];
-    if (warm === undefined) throw new Error("expected warm unified text turn");
-    await drawn(() => {
-      world.voice.emitUnified?.({ type: "turnDone", sessionId: warm.sessionId, turnId: warm.turnId, text: "56." });
-    });
-    await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 1 && s.turn.reply === "Complete");
-    await until(alpha, runtime, Composer, (s) => s.away === "Free" && s.draft.sync === "Kept");
-
-    write("What is 9 times 9?");
-    await until(alpha, runtime, Composer, (s) => s.editor.text && s.draft.sync === "Kept");
-    const statusSpy = vi.spyOn(agent.life, "status");
-    const pageSpy = vi.spyOn(board, "page");
-    try {
-      await press("Send");
-      await drawn(() => vi.waitFor(() => expect(world.voice.unifiedTextTurns).toHaveLength(2)));
-      const second = world.voice.unifiedTextTurns[1];
-      if (second === undefined) throw new Error("expected second unified text turn");
-      expect(statusSpy.mock.calls.length).toBe(1);
-
-      await drawn(() => {
-        world.voice.emitUnified?.({ type: "llmDelta", sessionId: second.sessionId, turnId: second.turnId, delta: "   \n" });
-      });
-      expect(writingReply()).toBeUndefined();
-
-      await drawn(() => {
-        world.voice.emitUnified?.({ type: "llmDelta", sessionId: second.sessionId, turnId: second.turnId, delta: "Eighty" });
-      });
-      await drawn(() => vi.waitFor(() => expect(writingReply()).toBe("Eighty")));
-
-      pageSpy.mockClear();
-      for (const piece of ["-one", " is", " the", " product", " of", " nine", " times", " nine", "."]) {
-        await drawn(() => {
-          world.voice.emitUnified?.({ type: "llmDelta", sessionId: second.sessionId, turnId: second.turnId, delta: piece });
-        });
-      }
-      await drawn(() => vi.waitFor(() => expect(writingReply()).toBe("Eighty-one is the product of nine times nine.")));
-      expect(pageSpy.mock.calls.length).toBe(0);
-
-      await drawn(() => {
-        world.voice.emitUnified?.({ type: "turnDone", sessionId: second.sessionId, turnId: second.turnId, text: "Eighty-one is the product of nine times nine." });
-      });
-      await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 2 && s.turn.reply === "Complete");
-      expect(statusSpy.mock.calls.length).toBe(2);
-    } finally {
-      statusSpy.mockRestore();
-      pageSpy.mockRestore();
-    }
+    expect(world.voice.unifiedTextTurns).toEqual([]);
+    expect(world.ask.said).toEqual(["What is the capital of France?", "Show me the clock"]);
+    expect((world.ask.metadata.at(-1) as { recentVoiceTurns?: unknown } | undefined)?.recentVoiceTurns).toBeUndefined();
   });
 
   // spec/app/assistant/reply.md, "A turn accepts one brief acknowledgment before its first tool"

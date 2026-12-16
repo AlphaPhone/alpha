@@ -891,8 +891,9 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
       expect(witness.status).toBe(200);
       expect(contactWitnesses.length).toBeGreaterThan(0);
       for (const { rules, request, transcript } of contactWitnesses) {
-        expect(rules).toContain("do not disclose or echo");
-        expect(rules).toContain("keep all existing approval requirements");
+        expect(rules).not.toContain("do not disclose or echo");
+        expect(request).toContain("do not disclose or echo");
+        expect(request).toContain("keep all existing approval requirements");
         expect(request).toMatch(/What contact formats are __ELIZA_CONTACT_[\da-f]+_\d+__ and __ELIZA_CONTACT_[\da-f]+_\d+__\?/u);
         expect(request).toContain("Current contact reference kinds:");
         expect(request).toContain(": phone");

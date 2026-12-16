@@ -6,7 +6,7 @@ import { percentOfLevel } from "../../gen/app__settings__facts.effect.vibe"
 import * as Prefs from "../../gen/app__settings__preferences.effect.vibe"
 import * as Updates from "../../gen/app__update.effect.vibe"
 import { AccountShelf, authorityOf } from "../account/bridge.vibe"
-import { appVersion, batteryOf, noticesOf, registered, systemOf } from "../platform/index.vibe"
+import { appVersion, batteryOf, finishNativeBridgeRefresh, noticesOf, readNativeBridgeCache, registered, saveNativeBridgeCache, systemOf } from "../platform/index.vibe"
 
 const streams = [["music", "media"], ["ring", "ring"], ["alarm", "alarm"]] as const
 type Account = NonNullable<PhoneStatus["account"]>
@@ -60,6 +60,23 @@ function appLabel(label: string): string {
 /** Android's answer to `call`, or nothing where it did not answer within a moment. */
 const answered = <A>(call: () => Promise<A>) => Effect.map(Effect.option(timeout(tryPromise(call), androidWait)), Option.getOrUndefined)
 
+/** Reads `load` through the per-plugin SWR cache, returning `undefined` if Android does not answer in time. */
+effect function cachedNative<T>(pluginName: string, cacheKey: string, load: () => Promise<T>): (T | undefined)!! {
+  const probe = readNativeBridgeCache<T>(pluginName, cacheKey)
+  if (probe.hit) {
+    if (probe.refresh) {
+      fork.detached Effect.ensuring(
+        Effect.map(answered(load), (freshValue) => { saveNativeBridgeCache(pluginName, cacheKey, freshValue) }),
+        sync(() => { finishNativeBridgeRefresh(pluginName, cacheKey) }),
+      )
+    }
+    return probe.value
+  }
+  const freshValue = try answered(load)
+  saveNativeBridgeCache(pluginName, cacheKey, freshValue)
+  return freshValue
+}
+
 // spec/app/assistant/context.md, "A turn carries what the phone reads of itself as it is sent: the battery, the volumes, the appearance, the text size, the account signed in, Alpha's version and update, and the notifications Alpha collects"
 /** Whether the phone collects other apps' notifications for Alpha and, while it does, how many each app has out as it lists them now, never their titles or text, beside how many of Alpha's own notices are out; nothing where the phone did not answer in time. */
 effect function noticesNow(): (Notices | undefined)!! {
@@ -100,8 +117,8 @@ export effect function phoneStatus(words = "", opening = false): (PhoneStatus | 
   const direct = subjects.every((part) => Object.values(reading).some((pattern) => pattern.test(part)))
   const needs = (field: keyof typeof reading) => refreshForTurn(opening, direct && subjects.some((part) => reading[field].test(part)))
   const [power, settings, notices, account, app] = try Effect.all([
-    needs("battery") && registered("ElizaSystem") ? answered(async () => batteryOf()) : succeed(undefined),
-    needs("volumes") && registered("ElizaSystem") ? answered(async () => (await systemOf()).getDeviceSettings()) : succeed(undefined),
+    needs("battery") && registered("ElizaSystem") ? cachedNative("ElizaSystem", "getBatteryStatus", () => batteryOf()) : succeed(undefined),
+    needs("volumes") && registered("ElizaSystem") ? cachedNative("ElizaSystem", "getDeviceSettings", async () => (await systemOf()).getDeviceSettings()) : succeed(undefined),
     needs("notices") ? noticesNow() : succeed(undefined),
     accountNow(),
     appNow(),

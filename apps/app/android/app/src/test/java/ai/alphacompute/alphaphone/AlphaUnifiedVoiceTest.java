@@ -125,6 +125,54 @@ public final class AlphaUnifiedVoiceTest {
   assertFalse(restored.bargeInTriggered);
  }
 
+ @Test public void vadTriggersBargeInOnConversationalSpeechDuringPlaybackWhileRejectingResidualEcho() {
+  AlphaVoiceVad vad = new AlphaVoiceVad();
+  vad.onPlaybackStarted();
+
+  byte[] residualEcho = AlphaDebugAudioFeed.synthesizeSpeechBurst(640, 0.06f);
+  int echoTriggers = 0;
+  for (int i = 0; i * AlphaUnifiedVoiceWire.PCM_FRAME_BYTES + AlphaUnifiedVoiceWire.PCM_FRAME_BYTES <= residualEcho.length; i++) {
+   int offset = i * AlphaUnifiedVoiceWire.PCM_FRAME_BYTES;
+   AlphaVoiceVad.Decision d = vad.processPcm16(
+    residualEcho, offset, AlphaUnifiedVoiceWire.PCM_FRAME_BYTES, true, 0.25f, 200L + (long) i * AlphaUnifiedVoiceWire.PCM_FRAME_MS
+   );
+   if (d.bargeInTriggered) echoTriggers++;
+  }
+  assertEquals(0, echoTriggers);
+
+  byte[] conversationalSpeech = AlphaDebugAudioFeed.synthesizeSpeechBurst(360, 0.16f);
+  int bargeTriggers = 0;
+  float maxFullRms = 0f;
+  for (int i = 0; i * AlphaUnifiedVoiceWire.PCM_FRAME_BYTES + AlphaUnifiedVoiceWire.PCM_FRAME_BYTES <= conversationalSpeech.length; i++) {
+   int offset = i * AlphaUnifiedVoiceWire.PCM_FRAME_BYTES;
+   AlphaVoiceVad.Decision d = vad.processPcm16(
+    conversationalSpeech, offset, AlphaUnifiedVoiceWire.PCM_FRAME_BYTES, true, 0.08f, 900L + (long) i * AlphaUnifiedVoiceWire.PCM_FRAME_MS
+   );
+   if (d.fullRms > maxFullRms) maxFullRms = d.fullRms;
+   if (d.bargeInTriggered) bargeTriggers++;
+  }
+  assertTrue("Expected realistic conversational speech RMS (~0.04-0.07), got " + maxFullRms, maxFullRms >= 0.04f && maxFullRms <= 0.08f);
+  assertEquals(1, bargeTriggers);
+
+  vad.onPlaybackStarted();
+  byte[] quietEcho = AlphaDebugAudioFeed.synthesizeSpeechBurst(320, 0.05f);
+  for (int i = 0; i * AlphaUnifiedVoiceWire.PCM_FRAME_BYTES + AlphaUnifiedVoiceWire.PCM_FRAME_BYTES <= quietEcho.length; i++) {
+   int offset = i * AlphaUnifiedVoiceWire.PCM_FRAME_BYTES;
+   assertFalse(vad.processPcm16(
+    quietEcho, offset, AlphaUnifiedVoiceWire.PCM_FRAME_BYTES, true, 0.15f, 200L + (long) i * AlphaUnifiedVoiceWire.PCM_FRAME_MS
+   ).bargeInTriggered);
+  }
+  byte[] normalVoice = AlphaDebugAudioFeed.synthesizeSpeechBurst(360, 0.18f);
+  int normalTriggers = 0;
+  for (int i = 0; i * AlphaUnifiedVoiceWire.PCM_FRAME_BYTES + AlphaUnifiedVoiceWire.PCM_FRAME_BYTES <= normalVoice.length; i++) {
+   int offset = i * AlphaUnifiedVoiceWire.PCM_FRAME_BYTES;
+   if (vad.processPcm16(
+    normalVoice, offset, AlphaUnifiedVoiceWire.PCM_FRAME_BYTES, true, 0.15f, 600L + (long) i * AlphaUnifiedVoiceWire.PCM_FRAME_MS
+   ).bargeInTriggered) normalTriggers++;
+  }
+  assertEquals(1, normalTriggers);
+ }
+
  @Test public void vadDetectsEndOfSpeechSilenceForHandsFreeHttpFallback() {
   AlphaVoiceVad vad = new AlphaVoiceVad();
   byte[] speech = AlphaDebugAudioFeed.synthesizeSpeechBurst(256, 0.35f);
@@ -139,6 +187,28 @@ public final class AlphaUnifiedVoiceTest {
    if (d.endOfSpeechTriggered) endpoints++;
   }
   assertEquals(1, endpoints);
+ }
+
+ @Test public void vadSuppressesAmbientNoiseBelowThresholdAndDetectsForegroundSpeech() {
+  assertEquals(0.042f, AlphaVoiceVad.MIN_SPEECH_RMS, 0.0001f);
+  assertEquals(3.0f, AlphaVoiceVad.SPEECH_SNR_MULTIPLIER, 0.0001f);
+  assertEquals(3, AlphaVoiceVad.SPEECH_ONSET_FRAMES);
+
+  AlphaVoiceVad vad = new AlphaVoiceVad();
+  byte[] ambientRoom = AlphaDebugAudioFeed.synthesizeSpeechBurst(400, 0.08f);
+  for (int offset = 0; offset + AlphaUnifiedVoiceWire.PCM_FRAME_BYTES <= ambientRoom.length; offset += AlphaUnifiedVoiceWire.PCM_FRAME_BYTES) {
+   AlphaVoiceVad.Decision d = vad.processPcm16(ambientRoom, offset, AlphaUnifiedVoiceWire.PCM_FRAME_BYTES, false);
+   assertFalse("Ambient room noise must not trigger listening speechFrame", d.speechFrame);
+   assertFalse(d.endOfSpeechTriggered);
+  }
+
+  byte[] foreground = AlphaDebugAudioFeed.synthesizeSpeechBurst(240, 0.35f);
+  int speechFrames = 0;
+  for (int offset = 0; offset + AlphaUnifiedVoiceWire.PCM_FRAME_BYTES <= foreground.length; offset += AlphaUnifiedVoiceWire.PCM_FRAME_BYTES) {
+   AlphaVoiceVad.Decision d = vad.processPcm16(foreground, offset, AlphaUnifiedVoiceWire.PCM_FRAME_BYTES, false);
+   if (d.speechFrame) speechFrames++;
+  }
+  assertTrue("Foreground speech must trigger multiple speech frames", speechFrames >= AlphaVoiceVad.SPEECH_ONSET_FRAMES);
  }
 
  @Test public void localVadBackupEndpointTriggersWhenServerSttIsSilent() {
@@ -200,6 +270,15 @@ public final class AlphaUnifiedVoiceTest {
   assertEquals("commit", commit.getString("t"));
   assertEquals("turn-1", commit.getString("turnId"));
   assertEquals(512, commit.getInt("maxTokens"));
+
+  JSONObject cancelDiscard = new JSONObject(AlphaUnifiedVoiceWire.cancelFrame("turn-1"));
+  assertEquals("cancel", cancelDiscard.getString("t"));
+  assertEquals("turn-1", cancelDiscard.getString("turnId"));
+  assertFalse(cancelDiscard.has("discardAudio"));
+  JSONObject cancelKeepStt = new JSONObject(AlphaUnifiedVoiceWire.cancelFrame("turn-1", false));
+  assertEquals("cancel", cancelKeepStt.getString("t"));
+  assertEquals("turn-1", cancelKeepStt.getString("turnId"));
+  assertFalse(cancelKeepStt.getBoolean("discardAudio"));
 
   JSONObject turnBody = new JSONObject(AlphaUnifiedVoiceWire.httpTurnBody("turn-2", pcm, 16_000, null, messages, "voice-a", true, 24_000, 256));
   assertEquals("turn-2", turnBody.getString("turnId"));

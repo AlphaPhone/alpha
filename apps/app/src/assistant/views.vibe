@@ -218,6 +218,13 @@ function receiptRoots(text: string, shown: readonly string[]): readonly string[]
   return explicitViewQualifier.test(text) ? roots : roots.filter((id) => !ambiguousBareViews.has(id))
 }
 
+const genericViewAck = /^I['’]ll check the view\.?$/iu
+
+/** True for generic fallback view acknowledgments synthesized by the stream reader when no natural cue was supplied. */
+export function isGenericViewAcknowledgment(text: string): boolean {
+  return genericViewAck.test(text.trim())
+}
+
 /** A local receipt may recognize Home’s cached, unlocked apps in addition to the views offered to the agent. */
 export function openingReceipt(text: string, shown: readonly string[]): string | undefined {
   const roots = receiptRoots(text, shown)
