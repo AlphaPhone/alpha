@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { ArrowLeft, CheckCircle2, Download, FolderInput, Link2, Menu as MenuIcon, MoreVertical, Pin, RotateCcw, Search, Star, Trash2, UserPlus, X } from "lucide-react";
 import { cn, focusRing } from "../../lib/cn.ts";
 import { Avatar } from "../Avatar.tsx";
@@ -10,6 +11,8 @@ const iconBtn = cn(
 );
 
 export type DriveTopBarProps = {
+  /** Optional leading control (e.g. Back to Home in monolithic launcher). */
+  leading?: ReactNode;
   /** Active Google account shown in the outer 32px avatar button. */
   account: DriveAccount;
   /** Opens the slide-over navigation drawer. */
@@ -28,9 +31,10 @@ export type DriveTopBarProps = {
  * Material 3 Expressive Google Drive top bar: outer hamburger menu and outer 32px account avatar
  * flanking a 50px "Search in Drive" pill.
  */
-export function DriveTopBar({ account, onOpenDrawer, onOpenSearch, onOpenAccountSwitcher, searchPlaceholder = "Search in Drive", className }: DriveTopBarProps) {
+export function DriveTopBar({ leading, account, onOpenDrawer, onOpenSearch, onOpenAccountSwitcher, searchPlaceholder = "Search in Drive", className }: DriveTopBarProps) {
   return (
     <header className={cn("flex shrink-0 items-center gap-1.5 bg-drive-bg px-3 pt-[max(--spacing(3),var(--alpha-safe-top))] pb-1.5", className)}>
+      {leading}
       <button
         data-alpha-drive-navigation=""
         data-story='spec/app/drive/index.md, "Story: Browse my Google Drive"' data-quint="openDrawer"

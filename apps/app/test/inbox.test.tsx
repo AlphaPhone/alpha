@@ -1746,3 +1746,38 @@ it(`Renders the multi-account chooser inside Inbox main without duplicating top 
   expect(chipGroup?.querySelector('button[aria-label="work@alpha.test"]')?.getAttribute("aria-pressed")).toBe("true");
   expect(chipGroup?.querySelector('button[aria-label="personal@alpha.test"]')?.getAttribute("aria-pressed")).toBe("false");
 });
+
+it(`Decodes HTML entities in Inbox preview snippets and thread rows safely without double-decoding or HTML injection (spec/app/inbox/index.md, "Story: See my mail")`, async () => {
+  const world = { ...scene(), phone: true };
+  const primary = letter(501, "Contractor update", ["INBOX", "UNREAD"], "Plain body", "Sam <sam@alpha.test>");
+  primary.card = {
+    ...primary.card,
+    threadId: "thread-entities",
+    snippet: "Don&#39;t miss &quot;Q4&quot; &amp; it&#x27;s ready &lt;script&gt;alert(1)&lt;/script&gt; &amp;#39; &constructor; &toString;",
+  };
+  const earlier = letter(502, "Contractor update", ["INBOX"], "Earlier plain body", "Pat <pat@alpha.test>");
+  earlier.card = {
+    ...earlier.card,
+    threadId: "thread-entities",
+    snippet: "Pat&#39;s reply &amp; notes",
+  };
+  world.inbox.mail.splice(0, world.inbox.mail.length, primary, earlier);
+
+  const { alpha } = await open(world, inboxMounts);
+  const runtime = inbox.runtime(alpha);
+  await openInboxFromHome(alpha);
+  await until(alpha, runtime, List, (s) => s.list.status === "Loaded");
+
+  const listRow = opens().find((openBtn) => subjectOf(openBtn) === "Contractor update");
+  expect(listRow).toBeDefined();
+  expect(listRow?.textContent).toContain(`Don't miss "Q4" & it's ready <script>alert(1)</script> &#39; &constructor; &toString;`);
+  expect(listRow?.textContent).not.toContain("Don&#39;t");
+  expect(listRow?.textContent).not.toContain("function Object");
+  expect(listRow?.querySelector("script")).toBeNull();
+
+  await row("Contractor update");
+  await until(alpha, runtime, Shown, (s) => s.body.status === "Loaded" && s.thread > 1);
+  const bodyText = document.body.textContent ?? "";
+  expect(bodyText).toContain("Pat's reply & notes");
+  expect(bodyText).not.toContain("Pat&#39;s");
+});

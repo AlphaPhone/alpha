@@ -10,14 +10,23 @@ html {
 }
 
 [data-alpha-launcher-home] {
-  background-image: url("../aosp/wallpaper/alpha-next-wallpaper.png");
+  background-image: url("../aosp/wallpaper/alpha-next-wallpaper-light.svg");
   background-size: cover;
   background-repeat: no-repeat;
   background-position: center;
 }
 
 [data-alpha-launcher-home] [data-home-tile] {
-  --muted-foreground: var(--color-white, white);
+  --secondary: oklch(93% 0.008 260deg / 82%);
+}
+
+:root.dark [data-alpha-launcher-home] {
+  background-image: url("../aosp/wallpaper/alpha-next-wallpaper.png");
+}
+
+:root.dark [data-alpha-launcher-home] [data-home-tile] {
+  --secondary: oklch(21% 0.008 260deg / 84%);
+  --muted-foreground: oklch(92% 0 0deg);
 }
 
 :root[data-alpha-surface-overlay],

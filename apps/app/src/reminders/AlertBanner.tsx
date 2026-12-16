@@ -44,7 +44,7 @@ export function AlertBanner({
     <div
       role="alertdialog"
       aria-label={`Due reminder: ${item.title}`}
-      className="fixed inset-x-4 top-[calc(var(--alpha-safe-top)+--spacing(3))] z-alert mx-auto flex max-w-md flex-col gap-3 rounded-home-card border border-border bg-card p-4 text-card-foreground shadow-sheet"
+      className="fixed inset-x-4 bottom-[calc(max(min(var(--alpha-dock-overlap,5.75rem),--spacing(28)),var(--alpha-safe-bottom))+--spacing(3))] z-alert mx-auto flex max-w-md flex-col gap-3 rounded-home-card border border-border bg-card p-4 text-card-foreground shadow-sheet in-data-[alpha-covered]:bottom-[calc(var(--alpha-safe-bottom)+--spacing(3))] in-data-[alpha-native-keyboard=true]:bottom-[calc(var(--alpha-safe-bottom)+--spacing(3))]"
     >
       <div className="flex items-center gap-3">
         <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-alpha text-alpha-foreground">

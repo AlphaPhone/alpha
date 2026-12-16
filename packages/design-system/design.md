@@ -409,7 +409,7 @@ this prose into tokens. To change the design, describe it, and have the change w
 | `animate.fadein` | fade 700ms cubic-bezier(0.19, 1, 0.22, 1) both |
 | `animate.startup` | fade 700ms ease 300ms both |
 | `animate.page-loading` | page-loading 1.2s linear infinite |
-| `animate.sweep` | sweep 1s linear infinite |
+| `animate.sweep` | sweep 1.8s linear infinite |
 | `animate.wiggle` | wiggle 300ms ease-in-out infinite alternate |
 | `animate.blink` | blink 1.2s ease-in-out infinite |
 | `breakpoint.sm` | 40rem |
