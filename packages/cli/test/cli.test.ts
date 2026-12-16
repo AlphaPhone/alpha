@@ -527,11 +527,39 @@ esac
       const signer = JSON.parse(fs.readFileSync(signerFile, "utf8")) as { readonly signerSha256: string };
       fs.writeFileSync(signerFile, JSON.stringify({ ...signer, lastRelease: { versionCode: 1400 } }));
       const product = commit("Product SDK and recorded launcher floor");
+      const channelFile = path.join(aosp, "pixel10a-ota-channel.json");
+      const releaseFile = path.join(aosp, "pixel10a-release.json");
+      const productFile = path.join(aosp, "pixel10a.json");
+      const channelData = JSON.parse(fs.readFileSync(channelFile, "utf8")) as Record<string, unknown>;
+      const releaseData = JSON.parse(fs.readFileSync(releaseFile, "utf8")) as Record<string, unknown>;
+      const productData = JSON.parse(fs.readFileSync(productFile, "utf8")) as Record<string, unknown>;
+      fs.writeFileSync(path.join(aosp, "pilot-system-update-enrollment.json"), JSON.stringify({ updated: true }));
+      fs.writeFileSync(releaseFile, JSON.stringify({ ...releaseData, releaseQualified: true, deviceAcceptanceVerified: true }));
+      fs.writeFileSync(channelFile, JSON.stringify({
+        ...channelData,
+        drills: { signedUpdate: "passed", interruptedUpdate: "passed", compatibleRollback: "passed", stockRecovery: "passed" },
+      }));
+      const metadataOnly = commit("Non-key metadata and unused pilot enrollment update");
+      git("switch", "--quiet", "--detach", product);
       fs.writeFileSync(path.join(aosp, "signing/release-signer.json"), JSON.stringify({ signerSha256: "c".repeat(64) }));
       const otherKey = commit("Different release certificate");
       git("switch", "--quiet", "--detach", product);
-      fs.writeFileSync(path.join(aosp, "pixel10a-ota-channel.json"), "{}");
+      fs.writeFileSync(channelFile, "{}");
       const otherChannel = commit("Different OTA policy");
+      git("switch", "--quiet", "--detach", product);
+      fs.writeFileSync(productFile, JSON.stringify({ ...productData, releaseConfig: "other" }));
+      const otherBoard = commit("Different board releaseConfig");
+      git("switch", "--quiet", "--detach", product);
+      fs.writeFileSync(releaseFile, JSON.stringify({
+        ...releaseData,
+        sourceLock: { ...(releaseData.sourceLock as Record<string, unknown>), sha256: "f".repeat(64) },
+      }));
+      const otherSourceLock = commit("Different source lock SHA-256");
+      git("switch", "--quiet", "--detach", product);
+      fs.writeFileSync(path.join(aosp, "pixel10a-enrollment.json"), JSON.stringify({
+        schema: 1, sourceLockSha256: "a".repeat(64), productMakefileSha256: "b".repeat(64),
+      }));
+      const addedEnrollment = commit("Added fleet enrollment without signer bake");
       git("switch", "--quiet", "--detach", product);
       fs.writeFileSync(lab, JSON.stringify({ url: "https://other.example.invalid/" }));
       const otherLab = commit("Different qualification feed");
@@ -547,6 +575,7 @@ esac
       const run = (script: string, args: string[], extra: Record<string, string> = {}, input = "") =>
         execFileSync("bash", [path.join(vm, script), ...args], { cwd: root, env: { ...env, ...extra }, input, stdio: "pipe", timeout: 12_000 });
       run("signer.sh", [], { PIXEL_PURPOSE: "qualification" });
+      run("signer.sh", [], { PIXEL_SOURCE: metadataOnly, GITHUB_SHA: metadataOnly });
       run("signer.sh", []);
       expect(JSON.parse(fs.readFileSync(path.join(root, "pixel-signer.json"), "utf8"))).toEqual({
         toolCommit: tool, productSdk, builderImageId: "101", signerImageId: "102",
@@ -555,11 +584,42 @@ esac
         { PIXEL_LEGACY_OTA: "arbitrary-source" }, { PIXEL_LEGACY_OTA: "field", PIXEL_NATIVE_UI: "true" },
         { PIXEL_LEGACY_OTA: "original-v1508-v1532", PIXEL_PURPOSE: "qualification" },
         { PIXEL_SOURCE: otherKey, GITHUB_SHA: otherKey }, { PIXEL_SOURCE: otherChannel, GITHUB_SHA: otherChannel },
+        { PIXEL_SOURCE: otherBoard, GITHUB_SHA: otherBoard }, { PIXEL_SOURCE: otherSourceLock, GITHUB_SHA: otherSourceLock },
+        { PIXEL_SOURCE: addedEnrollment, GITHUB_SHA: addedEnrollment },
         { PIXEL_SOURCE: product, GITHUB_SHA: tool }, { PIXEL_PURPOSE: "other" },
         { PIXEL_PURPOSE: "qualification", PIXEL_SOURCE: otherLab, GITHUB_SHA: otherLab },
         { BUILDER_IMAGE_ID: "102", RESOLVED_IMAGE_ID: "102" }, { RESOLVED_IMAGE_ID: "999" },
       ];
       for (const denied of refused) expect(() => run("signer.sh", [], denied)).toThrow();
+
+      git("switch", "--quiet", "--detach", addedEnrollment);
+      const enrolledTool = addedEnrollment;
+      fs.writeFileSync(path.join(aosp, "pixel10a-enrollment.json"), JSON.stringify({
+        schema: 1, sourceLockSha256: "a".repeat(64), productMakefileSha256: "b".repeat(64),
+        evidence: { drill: { file: "aosp/release-evidence/new.json", sha256: "9".repeat(64) } },
+      }));
+      const enrolledEvidenceUpdate = commit("Non-key enrollment drill metadata update");
+      git("switch", "--quiet", "--detach", enrolledTool);
+      fs.writeFileSync(path.join(aosp, "pixel10a-enrollment.json"), JSON.stringify({
+        schema: 1, sourceLockSha256: "a".repeat(64), productMakefileSha256: "c".repeat(64),
+      }));
+      const enrolledMakefileTamper = commit("Tampered enrollment productMakefileSha256");
+      git("switch", "--quiet", "--detach", enrolledTool);
+      fs.writeFileSync(path.join(aosp, "pixel10a-enrollment.json"), JSON.stringify({
+        schema: 1, sourceLockSha256: "a".repeat(64), productMakefileSha256: "b".repeat(64),
+        manifestUrl: "https://evil.example.invalid/feed.json",
+      }));
+      const enrolledChannelTamper = commit("Injected enrollment manifestUrl override");
+      git("switch", "--quiet", "--detach", enrolledTool);
+      const enrolledEnv = {
+        TOOL_COMMIT: enrolledTool,
+        PIXEL_RELEASE_IMAGE: "https://www.googleapis.com/compute/v1/projects/alpha-aosp-lab-20261024/global/images/alpha-pixel-signer-" + enrolledTool,
+      };
+      run("signer.sh", [], { ...enrolledEnv, PIXEL_SOURCE: enrolledEvidenceUpdate, GITHUB_SHA: enrolledEvidenceUpdate });
+      for (const tampered of [enrolledMakefileTamper, enrolledChannelTamper]) {
+        expect(() => run("signer.sh", [], { ...enrolledEnv, PIXEL_SOURCE: tampered, GITHUB_SHA: tampered })).toThrow();
+      }
+      git("switch", "--quiet", "--detach", tool);
 
       fs.writeFileSync(path.join(bin, "gcloud"), `#!/bin/sh
 case "$2 $3" in
@@ -573,7 +633,7 @@ esac
       run("transport.sh", ["create"], { TEST_BOOT_ID: "102" });
       const instance = fs.readFileSync(path.join(root, "instance"), "utf8").trim().split("\n");
       expect(instance).toEqual(expect.arrayContaining(["--image=alpha-pixel-signer-" + tool,
-        "--machine-type=n2-highmem-32", "--min-cpu-platform=Intel Ice Lake", "--boot-disk-size=1500GB", "--boot-disk-type=pd-ssd",
+        "--machine-type=n2-highmem-64", "--min-cpu-platform=Intel Ice Lake", "--boot-disk-size=1500GB", "--boot-disk-type=pd-ssd",
         "--service-account=alpha-pixel-sign@alpha-aosp-lab-20261024.iam.gserviceaccount.com", "--no-address"]));
 
       fs.writeFileSync(path.join(bin, "ssh"), `#!/usr/bin/env python3
