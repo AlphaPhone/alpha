@@ -121,6 +121,14 @@ public final class AlphaUnifiedVoiceTest {
   assertEquals(1, endpoints);
  }
 
+ @Test public void localVadBackupEndpointTriggersWhenServerSttIsSilent() {
+  assertFalse(AlphaUnifiedVoiceBridge.shouldEmitLocalEndpoint(false, true, false, false));
+  assertFalse(AlphaUnifiedVoiceBridge.shouldEmitLocalEndpoint(false, true, true, true));
+  assertTrue(AlphaUnifiedVoiceBridge.shouldEmitLocalEndpoint(true, false, false, true));
+  assertTrue(AlphaUnifiedVoiceBridge.shouldEmitLocalEndpoint(false, false, false, true));
+  assertTrue(AlphaUnifiedVoiceBridge.shouldEmitLocalEndpoint(false, true, false, true));
+ }
+
  @Test public void emulatorDetectionDistinguishesEmulatorFromPhysicalPhone() {
   assertTrue(AlphaVoiceEmulator.isEmulatorProps(
    "google/sdk_phone64_arm64/emu64a:15/AP3A/1234:userdebug/dev-keys",

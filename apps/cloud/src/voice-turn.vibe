@@ -701,11 +701,19 @@ module voiceWire {
     if (signal?.aborted) throw new VoiceRefusal(499, "aborted")
     if (workerPairCtor()) {
       const httpUrl = url.replace(/^ws(s?):/, "http$1:")
-      const response = await send(httpUrl, {
-        headers: { ...headers, Upgrade: "websocket" },
-        redirect: "manual",
-        signal,
-      }) as Response & { webSocket?: WorkerWebSocket }
+      const handshake = new AbortController()
+      const onAbort = () => handshake.abort()
+      signal?.addEventListener("abort", onAbort, { once: true })
+      let response: Response & { webSocket?: WorkerWebSocket }
+      try {
+        response = await send(httpUrl, {
+          headers: { ...headers, Upgrade: "websocket" },
+          redirect: "manual",
+          signal: handshake.signal,
+        }) as Response & { webSocket?: WorkerWebSocket }
+      } finally {
+        signal?.removeEventListener("abort", onAbort)
+      }
       const socket = response.webSocket
       if (!socket) {
         void response.body?.cancel().catch(() => undefined)
@@ -1999,6 +2007,9 @@ module voiceWire {
     sttOpeningGen: number
     sttBuffer: Uint8Array[]
     sttBufferBytes: number
+    sttTurnPcm: Uint8Array[]
+    sttTurnPcmBytes: number
+    sttRetryAfterMs: number
     sttStreamedBytes: number
     sessionSttBytes: number
     sttInterim: string
@@ -2187,12 +2198,42 @@ module voiceWire {
     }
   }
 
+  function clearTurnPcm(ctx: WsSessionContext): void {
+    ctx.sttTurnPcm = []
+    ctx.sttTurnPcmBytes = 0
+  }
+
+  function recordTurnPcm(ctx: WsSessionContext, bytes: Uint8Array): void {
+    ctx.sttTurnPcm.push(bytes)
+    ctx.sttTurnPcmBytes += bytes.byteLength
+    while (ctx.sttTurnPcmBytes > VOICE_LIMITS.maxAudioBytes && ctx.sttTurnPcm.length > 1) {
+      const dropped = ctx.sttTurnPcm.shift()
+      if (dropped) ctx.sttTurnPcmBytes -= dropped.byteLength
+    }
+  }
+
+  function takeTurnPcm(ctx: WsSessionContext): Uint8Array {
+    const chunks = ctx.sttTurnPcm
+    const total = ctx.sttTurnPcmBytes
+    clearTurnPcm(ctx)
+    if (chunks.length === 0 || total === 0) return new Uint8Array(0)
+    if (chunks.length === 1) return chunks[0]
+    const merged = new Uint8Array(total)
+    let cursor = 0
+    for (const part of chunks) {
+      merged.set(part, cursor)
+      cursor += part.byteLength
+    }
+    return merged
+  }
+
   function clearSttTurnState(ctx: WsSessionContext, rotateIfStreamed = false): void {
     const hadStreamed = ctx.sttStreamedBytes > 0
     meterAbandonedStt(ctx)
     ctx.finalizeEpoch += 1
     ctx.sttBuffer = []
     ctx.sttBufferBytes = 0
+    clearTurnPcm(ctx)
     ctx.sttStreamedBytes = 0
     ctx.sttInterim = ""
     ctx.sttFinal = ""
@@ -2369,6 +2410,7 @@ module voiceWire {
     voiceId: string,
     ttsEnabled: boolean,
     maxTokens: number,
+    commitHadAudio = false,
   ): Promise<void> {
     const auth = ctx.auth
     if (!auth || ctx.closed) return
@@ -2391,7 +2433,7 @@ module voiceWire {
       sendWsJson(ctx.server, { t: "error", turnId, code: error instanceof VoiceRefusal ? error.code : "insufficient_credits" })
       return
     }
-    const hasAudio = ctx.sttStreamedBytes > 0 || ctx.sttBufferBytes > 0
+    const hasAudio = commitHadAudio || ctx.sttStreamedBytes > 0 || ctx.sttBufferBytes > 0 || ctx.sttTurnPcmBytes > 0
     if (transcript.trim().length === 0 && (hasAudio || messages.length === 0)) {
       abortSpeculativeWsTurn(ctx)
       sendWsJson(ctx.server, {
@@ -2403,6 +2445,7 @@ module voiceWire {
         timing: { sttMs, llmFirstTokenMs: 0, ttsFirstAudioMs: 0, totalMs: sttMs },
       })
       meterAbandonedStt(ctx)
+      clearTurnPcm(ctx)
       return
     }
     const normalized = normalizeTranscript(transcript)
@@ -2524,6 +2567,18 @@ module voiceWire {
     const isCurrentSocket = ctx.sttSocket === source
     if (!isCurrentSocket && !socketWaiter) return
 
+    if (parsed.type === "error") {
+      if (isCurrentSocket) {
+        ctx.sttSocket = undefined
+        ctx.sttRetryAfterMs = ctx.now() + 2_000
+      }
+      if (socketWaiter) {
+        ctx.sttSocketWaiters.delete(source)
+        socketWaiter(ctx.sttFinal || ctx.sttInterim)
+      }
+      closeSocketQuietly(source, 1000, "stt_error")
+      return
+    }
     if (parsed.type === "turn.resume") {
       if (!isCurrentSocket) return
       abortSpeculativeWsTurn(ctx)
@@ -2532,6 +2587,7 @@ module voiceWire {
     }
     if (parsed.type === "turn.update" || parsed.type === "turn.eager_end") {
       if (!isCurrentSocket) return
+      ctx.sttRetryAfterMs = 0
       if (text.length > 0) {
         ctx.sttInterim = text
         sendWsJson(ctx.server, {
@@ -2546,6 +2602,7 @@ module voiceWire {
       return
     }
     if (parsed.type === "turn.end") {
+      ctx.sttRetryAfterMs = 0
       if (socketWaiter) {
         ctx.sttSocketWaiters.delete(source)
         sendWsJson(ctx.server, { t: "stt_final", text, endOfTurn: true })
@@ -2558,6 +2615,7 @@ module voiceWire {
         ctx.armed = undefined
         ctx.sttFinal = ""
         ctx.sttInterim = ""
+        clearTurnPcm(ctx)
         ctx.lastAutoCommittedTurnId = armed.turnId
         sendWsJson(ctx.server, { t: "stt_final", text, endOfTurn: true, turnId: armed.turnId, autoCommitted: true })
         void runWsTurn(ctx, armed.turnId, text, 0, armed.messages, armed.voiceId, armed.ttsEnabled, armed.maxTokens)
@@ -2573,7 +2631,6 @@ module voiceWire {
       model: CARTESIA_PROTOCOL.realtimeSttModel,
       encoding: "pcm_s16le",
       sample_rate: String(ctx.inputSampleRate),
-      language: ctx.config.sttLanguage,
       cartesia_version: CARTESIA_PROTOCOL.sttWsVersion,
       turn_start_threshold: "0.5",
       turn_eager_end_threshold: "0.3",
@@ -2587,6 +2644,7 @@ module voiceWire {
     if (ctx.closed || ctx.sessionController.signal.aborted) return Promise.resolve(undefined)
     if (ctx.sttSocket && ctx.sttSocket.readyState === 1) return Promise.resolve(ctx.sttSocket)
     if (ctx.sttOpening) return ctx.sttOpening
+    if (ctx.sttRetryAfterMs > ctx.now()) return Promise.resolve(undefined)
     const gen = ctx.sttOpeningGen
     const sttUrl = sttTurnsWebSocketUrl(ctx)
     ctx.sttOpening = ctx.connectWs(sttUrl, {
@@ -2599,11 +2657,18 @@ module voiceWire {
         return undefined
       }
       ctx.sttSocket = opened
+      let receivedEvent = false
       opened.addEventListener("message", (event: VoiceSocketMessageEvent) => {
-        if (typeof event.data === "string") handleSttMessage(ctx, opened, event.data)
+        if (typeof event.data === "string") {
+          receivedEvent = true
+          handleSttMessage(ctx, opened, event.data)
+        }
       })
       const onSttGone = (shouldClose: boolean) => {
-        if (ctx.sttSocket === opened) ctx.sttSocket = undefined
+        if (ctx.sttSocket === opened) {
+          ctx.sttSocket = undefined
+          if (!receivedEvent) ctx.sttRetryAfterMs = ctx.now() + 2_000
+        }
         const waiter = ctx.sttSocketWaiters.get(opened)
         ctx.sttSocketWaiters.delete(opened)
         waiter?.(ctx.sttFinal || ctx.sttInterim)
@@ -2621,6 +2686,7 @@ module voiceWire {
       return opened
     }).catch(() => {
       if (ctx.sttOpeningGen === gen) ctx.sttOpening = undefined
+      ctx.sttRetryAfterMs = ctx.now() + 2_000
       if (!ctx.closed) sendWsJson(ctx.server, { t: "error", code: "stt_connect_failed" })
       return undefined
     })
@@ -2659,36 +2725,76 @@ module voiceWire {
       closeSocketQuietly(ctx.server, 1009, "audio_too_large")
       return
     }
-    const firstTurnAudio = ctx.sttStreamedBytes === 0 && ctx.sttBufferBytes === 0
+    const firstTurnAudio = ctx.sttStreamedBytes === 0 && ctx.sttBufferBytes === 0 && ctx.sttTurnPcmBytes === 0
     if (firstTurnAudio) {
       triggerWsAuthRefresh(ctx)
       if (ctx.ttsEnabled) void ensureWarmTtsSocket(ctx)
     }
     ctx.sessionSttBytes += bytes.byteLength
+    recordTurnPcm(ctx, bytes)
     if (ctx.sttSocket && ctx.sttSocket.readyState === 1) {
       ctx.sttStreamedBytes += bytes.byteLength
       ctx.sttSocket.send(bytes)
       return
     }
+    if (ctx.sttRetryAfterMs > ctx.now()) return
     ctx.sttBuffer.push(bytes)
     ctx.sttBufferBytes += bytes.byteLength
     void ensureSttSocket(ctx)
   }
 
+  async function tryBatchSttFallback(ctx: WsSessionContext, epoch: number): Promise<string> {
+    if (ctx.closed || ctx.finalizeEpoch !== epoch) return ""
+    if (ctx.sttTurnPcmBytes < 1_600) {
+      clearTurnPcm(ctx)
+      return ""
+    }
+    const pcm = takeTurnPcm(ctx)
+    if (pcm.byteLength < 1_600) return ""
+    const send = ctx.runtime.deps.fetch ?? defaultFetch
+    try {
+      const text = await runCartesiaStt(pcm, ctx.inputSampleRate, ctx.config, send, ctx.sessionController.signal)
+      if (ctx.closed || ctx.finalizeEpoch !== epoch) return ""
+      if (text.length > 0) {
+        ctx.sttStreamedBytes = Math.max(ctx.sttStreamedBytes, pcm.byteLength)
+        sendWsJson(ctx.server, { t: "stt_final", text, endOfTurn: true })
+      }
+      return text
+    } catch {
+      return ""
+    }
+  }
+
   async function finalizeSttTranscript(ctx: WsSessionContext, epoch: number): Promise<{ readonly text: string; readonly sttMs: number; readonly closedSocket: boolean }> {
     const start = ctx.now()
     if (ctx.sttFinal.trim().length > 0) {
+      clearTurnPcm(ctx)
       return { text: ctx.sttFinal.trim(), sttMs: 0, closedSocket: false }
     }
     if (!ctx.sttSocket && !ctx.sttOpening && ctx.sttBufferBytes === 0) {
-      return { text: ctx.sttInterim.trim(), sttMs: 0, closedSocket: false }
+      const interim = ctx.sttInterim.trim()
+      if (interim.length > 0) {
+        clearTurnPcm(ctx)
+        return { text: interim, sttMs: 0, closedSocket: false }
+      }
+      const batch = await tryBatchSttFallback(ctx, epoch)
+      return { text: batch, sttMs: Math.max(0, ctx.now() - start), closedSocket: false }
     }
     const ws = await ensureSttSocket(ctx)
     if (ctx.closed || ctx.finalizeEpoch !== epoch) return { text: "", sttMs: Math.max(0, ctx.now() - start), closedSocket: false }
     if (ctx.sttFinal.trim().length > 0) {
+      clearTurnPcm(ctx)
       return { text: ctx.sttFinal.trim(), sttMs: Math.max(0, ctx.now() - start), closedSocket: false }
     }
-    if (!ws || ws.readyState !== 1) return { text: (ctx.sttFinal || ctx.sttInterim).trim(), sttMs: Math.max(0, ctx.now() - start), closedSocket: false }
+    if (!ws || ws.readyState !== 1) {
+      const partial = (ctx.sttFinal || ctx.sttInterim).trim()
+      if (partial.length > 0) {
+        clearTurnPcm(ctx)
+        return { text: partial, sttMs: Math.max(0, ctx.now() - start), closedSocket: false }
+      }
+      const batch = await tryBatchSttFallback(ctx, epoch)
+      return { text: batch, sttMs: Math.max(0, ctx.now() - start), closedSocket: false }
+    }
     if (ctx.sttSocket === ws) ctx.sttSocket = undefined
     const fallbackText = ctx.sttFinal || ctx.sttInterim
     const deadline = AbortSignal.timeout(VOICE_LIMITS.sttFinalizeTimeoutMs)
@@ -2714,7 +2820,12 @@ module voiceWire {
       waiter?.(fallbackText)
     }
     const transcript = (await waited).trim()
-    return { text: transcript, sttMs: Math.max(0, ctx.now() - start), closedSocket: true }
+    if (transcript.length > 0) {
+      clearTurnPcm(ctx)
+      return { text: transcript, sttMs: Math.max(0, ctx.now() - start), closedSocket: true }
+    }
+    const batch = await tryBatchSttFallback(ctx, epoch)
+    return { text: batch, sttMs: Math.max(0, ctx.now() - start), closedSocket: true }
   }
 
   async function handleWsControlFrame(ctx: WsSessionContext, frame: WsClientFrame): Promise<void> {
@@ -2788,6 +2899,7 @@ module voiceWire {
         ctx.armed = undefined
         ctx.sttFinal = ""
         ctx.sttInterim = ""
+        clearTurnPcm(ctx)
         ctx.lastAutoCommittedTurnId = armed.turnId
         sendWsJson(ctx.server, { t: "stt_final", text: pendingText, endOfTurn: true, turnId: armed.turnId, autoCommitted: true })
         void runWsTurn(ctx, armed.turnId, pendingText, 0, armed.messages, armed.voiceId, armed.ttsEnabled, armed.maxTokens)
@@ -2812,9 +2924,11 @@ module voiceWire {
     if (explicitText !== undefined && explicitText.length > 0) {
       ctx.sttFinal = ""
       ctx.sttInterim = ""
+      clearTurnPcm(ctx)
       await runWsTurn(ctx, turnId, explicitText, 0, messages, voiceId, ttsEnabled, maxTokens)
       return
     }
+    const commitHadAudio = ctx.sttStreamedBytes > 0 || ctx.sttBufferBytes > 0 || ctx.sttTurnPcmBytes > 0
     const epoch = ++ctx.finalizeEpoch
     const finalized = await finalizeSttTranscript(ctx, epoch)
     if (ctx.closed || ctx.finalizeEpoch !== epoch) return
@@ -2823,7 +2937,7 @@ module voiceWire {
     if (finalized.closedSocket && ctx.sessionSttBytes > 0 && ctx.sessionSttBytes < VOICE_LIMITS.maxSessionSttBytes) {
       void ensureSttSocket(ctx)
     }
-    await runWsTurn(ctx, turnId, finalized.text, finalized.sttMs, messages, voiceId, ttsEnabled, maxTokens)
+    await runWsTurn(ctx, turnId, finalized.text, finalized.sttMs, messages, voiceId, ttsEnabled, maxTokens, commitHadAudio)
   }
 
   function attachVoiceStreamSession(
@@ -2865,6 +2979,9 @@ module voiceWire {
       sttOpeningGen: 0,
       sttBuffer: [],
       sttBufferBytes: 0,
+      sttTurnPcm: [],
+      sttTurnPcmBytes: 0,
+      sttRetryAfterMs: 0,
       sttStreamedBytes: 0,
       sessionSttBytes: 0,
       sttInterim: "",
