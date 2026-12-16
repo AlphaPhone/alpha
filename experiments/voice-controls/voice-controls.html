@@ -1,0 +1,340 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Ask Alpha · Voice controls</title>
+<style>
+*{box-sizing:border-box}html{color-scheme:light}
+body{margin:0;background:#f4f5f8;color:#14151a;font:16px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;cursor:pointer;border:0;padding:0;background:transparent;touch-action:manipulation}
+button:focus-visible{outline:3px solid #517bff;outline-offset:3px}button[disabled]{cursor:default;opacity:.42}button:not([disabled]):active{transform:scale(.97)}
+button[hidden], [hidden]{display:none!important}
+svg{display:block;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;width:22px;height:22px}
+main{max-width:935px;min-height:100svh;display:grid;grid-template-columns:minmax(255px,350px) auto;align-items:center;justify-content:space-between;gap:52px;margin:auto;padding:32px 45px}
+.intro{display:flex;flex-direction:column;align-items:flex-start}
+.kicker{font-size:12px;font-weight:600;letter-spacing:.01em;color:#555863;display:flex;align-items:center;gap:9px}
+.orb{background:repeating-conic-gradient(from 4deg,#1a2cff 0deg 7deg,#fff 7deg 10deg);border-radius:50%;width:25px;height:25px;display:block;flex:none;position:relative}
+.orb:after{position:absolute;content:"";inset:23%;background:#1a2cff;clip-path:polygon(50% 0,62% 30%,100% 20%,74% 50%,99% 80%,62% 70%,50% 100%,38% 70%,1% 80%,26% 50%,0 20%,38% 30%)}
+h1{font-size:clamp(31px,4.8vw,54px);letter-spacing:-.055em;line-height:1.07;font-weight:630;margin:24px 0 28px}
+.tabs{display:flex;align-self:stretch;padding:4px;border-radius:14px;background:#e5e7ed;gap:3px}
+.tabs button{flex:1;color:#555968;padding:10px 6px;font-size:14px;font-weight:520;border-radius:11px}
+.tabs [aria-pressed=true]{background:#fff;box-shadow:0 1px 3px #0f102819,0 0 0 .5px #0f102808;color:#14151a}
+#detail{min-height:3em;max-width:330px;color:#555968;margin:18px 0 26px;font-size:16px}
+.actions{display:flex;align-items:center;gap:12px}
+#speak{display:flex;justify-content:center;align-items:center;gap:10px;background:#1223f9;color:white;border-radius:15px;min-width:202px;padding:0 17px;height:50px;font-weight:550;font-size:15px}
+#reset{width:46px;height:46px;display:grid;place-items:center;border-radius:50%;color:#464953}
+#reset:hover{background:#e7e9ef}.help{margin:29px 0 0;padding-top:19px;border-top:1px solid #d8dbe3;width:100%;font-size:13px;color:#626673}
+.help p{margin:0 0 9px;display:flex;gap:12px;align-items:center}.help svg{width:17px;height:17px;flex:none;color:#23262d}
+.privacy{font-size:12px;color:#686d7b;margin:17px 0 0}
+#frame{position:relative;margin:0 auto;width:350px;height:745px}
+#phone{width:380px;height:808px;position:absolute;top:0;left:0;transform-origin:top left;border:7px solid #101115;border-radius:46px;overflow:hidden;background:#020305;color:white;box-shadow:0 0 0 1px #767883,0 4px 7px #181f401a,0 26px 66px -24px #1117295e}
+#phone:after{position:absolute;content:"";bottom:7px;height:4px;left:50%;transform:translateX(-50%);width:119px;border-radius:5px;background:white}
+.home{height:100%;background:radial-gradient(ellipse at 47% 46%,#232db9bf 0,#16238785 15%,#070c2954 36%,transparent 59%);overflow:hidden}
+#sun{position:absolute;top:186px;left:-10px;width:388px;height:388px;opacity:.56;stroke:none}
+.statusbar{height:38px;display:flex;align-items:center;padding:3px 21px 0 25px;gap:6px;font-size:13px;font-weight:550;position:relative}
+.statusbar:after{content:"";position:absolute;left:50%;top:13px;background:#000;width:15px;height:15px;box-shadow:0 0 0 1px #101117;border-radius:50%;transform:translateX(-50%)}
+.statusbar svg{width:17px;height:17px;stroke-width:2.2}.time{margin-right:auto}
+.battery{padding:0 4px;border-radius:6px;background:#ceeeda;color:#132c1f;font-size:10px}
+.priority{display:flex;gap:9px;margin:19px 0 0 18px}
+.notice{height:87px;flex:0 0 238px;border-radius:25px;background:#222533ae;border:1px solid #ffffff19;padding:13px 16px;display:flex;gap:12px;align-items:center}
+.notice .day{height:45px;width:43px;display:flex;flex-direction:column;align-items:center;justify-content:center;border-radius:13px;background:#ffffff16;font-weight:600;font-size:18px;line-height:1.1}
+.notice small{font-size:10px;line-height:1.4;letter-spacing:.02em;font-weight:550}
+.notice strong{font-weight:590;font-size:16px}.notice span{display:block;font-size:13px;opacity:.72;margin-top:2px}.notice:nth-child(2){background:#242eacb0}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:16px 0;text-align:center;position:relative;margin-top:23px;padding:0 10px}
+.app{display:flex;align-items:center;gap:6px;flex-direction:column;font-size:12px;font-weight:480;text-shadow:0 1px 4px #111}
+.tile{width:58px;height:58px;display:grid;place-items:center;background:linear-gradient(145deg,#ffffff38,#ffffff1e);border:1px solid #ffffff20;box-shadow:inset 0 1px #ffffff0f;backdrop-filter:blur(10px);border-radius:19px}
+.tile svg{width:26px;height:26px;stroke-width:1.8}
+.sheet{position:absolute;inset:auto 0 0;min-height:333px;background:#050507;border:1px solid #ffffff24;border-bottom:0;border-radius:31px 31px 0 0;padding:10px 15px 31px;box-shadow:0 -60px 125px #000a}
+.handle{width:44px;height:4px;background:#ffffff26;margin:0 auto 12px;border-radius:3px}
+.chathead{display:flex;align-items:center;gap:9px;margin:0 3px 10px;font-size:15px;font-weight:570}
+.chathead .orb{width:23px;height:23px}.chathead svg{margin-left:auto;width:21px;color:#aaa}
+.history{height:191px;overflow-y:auto;display:flex;flex-direction:column;gap:12px;scrollbar-width:none;overscroll-behavior:contain;padding:8px 0 12px}
+.history:before{content:"";margin-top:auto}
+.bubble{font-size:16px;line-height:1.34;flex:none;overflow-wrap:anywhere}
+.mine{margin-left:auto;max-width:88%;border-radius:22px 22px 5px 22px;background:#1523fc;padding:10px 15px;color:#fff}
+.them{padding:0 7px;max-width:97%}
+.live:after{content:"";display:inline-block;background:#b8c8ff;width:2px;height:1em;vertical-align:-.12em;margin-left:3px;animation:blink .8s steps(1,end) infinite}
+.interrupted{color:#b3b6bf}
+.composer{position:relative;height:62px;border-radius:31px;display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:6px 8px 6px 17px;background:#17171a;border:1px solid #ffffff12}
+.wave{position:absolute;pointer-events:none;left:17px;right:67px;top:6px;bottom:6px;overflow:hidden;transition:right .23s cubic-bezier(.22,.7,.24,1)}
+#phone[data-stage="Listening"] .wave{right:119px}
+.wave canvas,.classic{width:100%;height:100%;display:block}
+.classic{display:flex;align-items:center;justify-content:space-between}
+.classic i{width:2.5px;height:var(--h);border-radius:4px;background:#6882ff;animation:voice .75s ease-in-out infinite alternate;animation-delay:var(--d);flex:none}
+#phone[data-stage="Thinking"] .classic i{height:4px;animation:blink 1s ease-in-out infinite alternate}
+#phone[data-stage="Listening"][data-input="false"] .classic i{height:5px}
+#state{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.composer button{width:45px;height:45px;border-radius:50%;display:grid;place-items:center;background:#303036;flex:none}
+#send{background:#1d2cff}#send svg{stroke-width:2.3}#stop svg{width:19px}#mic{margin-left:auto}#hint{color:#999ba4;font-size:16px}
+@keyframes blink{50%{opacity:.4}}
+@keyframes voice{0%{transform:scaleY(.35)}100%{transform:scaleY(1)}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+@media(max-width:740px){main{display:flex;flex-direction:column;padding:18px 16px;gap:19px}.intro{width:min(100%,368px);display:grid;grid-template-columns:1fr auto;gap:11px 10px;align-items:center}.kicker{font-size:11px}.orb{width:19px;height:19px}h1{margin:0;font-size:22px;grid-column:1;grid-row:2}.tabs{grid-column:1/-1;grid-row:3}.actions{grid-column:2;grid-row:1/3;gap:1px}#speak{min-width:0;padding:0 10px;font-size:12px;gap:5px;height:42px}#speak svg{width:17px}#reset{width:33px;height:42px}#reset svg{width:17px}.privacy{margin:0;grid-column:1/-1;font-size:11px;text-align:center}.help,#detail{display:none}}
+@media(max-width:365px){h1{font-size:18px}#speak{padding:0 6px}.intro{column-gap:3px}}
+</style>
+</head>
+<body>
+<main>
+ <section class="intro">
+  <div class="kicker"><span class="orb"></span>Offline simulation</div>
+  <h1>Ask Alpha<br>voice controls</h1>
+  <div class="tabs" role="group" aria-label="Compare controls">
+   <button id="current" aria-pressed="false">Current</button>
+   <button id="proposed" aria-pressed="true">Live waveform</button>
+  </div>
+  <p id="detail">Blue bars follow your words. Three dots pulse while Alpha thinks. A wave flows as it speaks.</p>
+  <div class="actions">
+   <button id="speak"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 10v4m4-9v14M10 2v20m4-15v10m4-12v14m4-9v4"/></svg><span id="sayLabel">Try a turn</span></button>
+   <button id="reset" aria-label="Reset conversation" title="Reset conversation"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4v6h6M3.4 10a9 9 0 1 1 1.3 7.5"/></svg></button>
+  </div>
+  <div class="help">
+   <p><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V4m-7 7 7-7 7 7"/></svg>Send submits the words you see.</p>
+   <p><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg>Stop cancels the turn and exits voice.</p>
+  </div>
+  <p class="privacy">Sample dialogue only. Microphone and audio are off.</p>
+ </section>
+ <div id="frame">
+  <section id="phone" aria-label="Interactive Alpha phone preview">
+   <div class="home" aria-hidden="true">
+    <svg id="sun" viewBox="-180 -180 360 360"></svg>
+    <div class="statusbar"><span class="time">9:41</span><svg viewBox="0 0 24 24"><path d="M3 19v-2m5 2v-6m5 6V9m5 10V4"/></svg><svg viewBox="0 0 24 24"><path d="M3 9a15 15 0 0 1 18 0M6 12a10 10 0 0 1 12 0m-9 4a5 5 0 0 1 6 0M12 20h.1"/></svg><span class="battery">86</span></div>
+    <div class="priority">
+     <div class="notice"><div class="day"><small>TUE</small>15</div><div><strong>Lunch in the park</strong><span>Today, 12:30 PM</span></div></div>
+     <div class="notice"><svg viewBox="0 0 24 24"><path d="M3 18h18l-2-4v-4a7 7 0 0 0-14 0v4zM10 21h4"/></svg><strong>Pack lunch</strong></div>
+    </div>
+    <div class="grid" id="apps"></div>
+   </div>
+   <div class="sheet">
+    <div class="handle"></div>
+    <div class="chathead" aria-hidden="true"><span class="orb"></span>Ask Alpha<svg viewBox="0 0 24 24"><path d="m6 10 6 6 6-6"/></svg></div>
+    <div id="history" class="history" role="log" aria-label="Sample conversation" aria-live="off"></div>
+    <div class="composer">
+     <span id="state" role="status" aria-atomic="true"></span><span id="hint" hidden>Ask Alpha</span>
+     <div class="wave" id="wave" aria-hidden="true">
+      <canvas id="signal"></canvas>
+      <div id="classic" class="classic" hidden></div>
+     </div>
+     <button id="mic" title="Start voice mode" aria-label="Start voice mode" hidden><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0m-7 7v3m-4 0h8"/></svg></button>
+     <button id="send" title="Send current words" aria-label="Send current words"><svg viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button>
+     <button id="stop" title="Stop voice without sending" aria-label="Stop voice without sending"><svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="3" fill="currentColor" stroke="none"/></svg></button>
+    </div>
+   </div>
+  </section>
+ </div>
+</main>
+<script>
+'use strict';
+const byId = id => document.getElementById(id);
+const icons = {
+ Phone:'M5 3h4l2 5-3 2c1.5 3 3 4.5 6 6l2-3 5 2v4c-1 5-9 1-13-3S0 4 5 3Z',
+ Messages:'M5 4h14q2 0 2 2v10q0 2-2 2H9l-6 3V6q0-2 2-2Z',
+ Inbox:'M3 5h18v14H3zM3 6l9 7 9-7',
+ Telegram:'M2 10 21 3l-4 18-6-6-3 2 .5-4L17 7',
+ Slack:'M9 3 6 21M18 3l-3 18M4 9h17M3 15h17',
+ Signal:'M20 12a8 8 0 1 0-14 5l-1 3 4-1a8 8 0 0 0 11-7ZM3 6l2-2m5-2h3m5 2 2 2m2 5v2m-2 5-2 2',
+ Calendar:'M5 5h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V7q0-2 2-2ZM7 3v4m10-4v4M3 10h18',
+ Clock:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM12 6v6l4 2',
+ Reminders:'M4 6l1.5 1.5L8 4.5M11 6h9M4 12l1.5 1.5L8 10.5M11 12h9M4 18l1.5 1.5L8 16.5M11 18h9',
+ Browser:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM3 12h18M12 3c-6 5-6 13 0 18 6-5 6-13 0-18Z',
+ Camera:'M3 7h5l2-3h4l2 3h5v13H3ZM16 13a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z',
+ Photos:'M4 4h16v16H4zM4 16l5-5 4 4 3-3 4 4M16 8h.1'
+};
+byId('apps').innerHTML=Object.entries(icons).map(([name,d])=>'<div class="app"><div class="tile"><svg viewBox="0 0 24 24"><path d="'+d+'"/></svg></div>'+name+'</div>').join('');
+byId('sun').innerHTML=Array.from({length:28},(_,i)=>'<path transform="rotate('+(i*360/28)+')" fill="#8995ff" fill-opacity=".52" fill-rule="evenodd" d="M-43 -9L-94 -154L-54 -126L35 -4L-28 -61L-74 -121Z"/>').join('');
+byId('classic').innerHTML=Array.from({length:35},(_,i)=>'<i style="--h:'+(5+Math.round(21*Math.pow(Math.sin(i*1.43+1),2)))+'px;--d:'+(-((i*31)%70)/50)+'s"></i>').join('');
+const historyBox=byId('history');
+const lines=[
+ ['What should I pack for a picnic?', 'Bring a blanket, water, sandwiches and fruit. A small bag for trash helps too.'],
+ ['What if it rains?', 'Choose a covered spot and pack a waterproof blanket.'],
+ ['Any ideas for dessert?', 'Try berries or lemon bars. Both travel well.'],
+ ['Can we keep it simple?', 'A blanket, a bottle of water and a few snacks will do.']
+];
+let mode='Listening', proposal=true, index=0, task=0, pending=null, talking=null, words=[], answer='', nextWord=0;
+const wave=(()=>{
+ const canvas=byId('signal'), ctx=canvas.getContext('2d');
+ const reduced=matchMedia('(prefers-reduced-motion: reduce)');
+ const tau=2*Math.PI, {sin,cos,exp,pow,abs}=Math;
+ let frame=0, w=0, h=0, last=0, impulse=0, energy=0, active=false;
+ const mix={Listening:1,Thinking:0,Speaking:0};
+ function tint(stops){
+  const gradient=ctx.createLinearGradient(0,0,w,0);
+  stops.forEach((color,i)=>gradient.addColorStop(i/(stops.length-1),color));
+  return gradient;
+ }
+ function light(x,radius,color){
+  const glow=ctx.createRadialGradient(x,0,0,x,0,radius);
+  glow.addColorStop(0,color);glow.addColorStop(1,'transparent');
+  ctx.fillStyle=glow;ctx.fillRect(x-radius,-h/2,radius*2,h);
+ }
+ function dot(x,y,r){
+  ctx.beginPath();ctx.arc(x,y,r,0,tau);ctx.fill();
+ }
+ function listen(t,opacity){
+  const moving=!!pending, focus=.5+.22*sin(t*2.9);
+  const n=Math.round(w/5.6), step=w/n;
+  ctx.globalAlpha=opacity;light(focus*w,51,'rgba(37,88,255,.20)');
+  ctx.fillStyle=tint(['#4c61fe','#518cff','#85d7ff','#5681ff','#445afd']);
+  for(let i=0;i<n;i++){
+   const u=(i+.5)/n, x=u*w, taper=pow(sin(u*Math.PI),.55);
+   const swell=exp(-36*(u-focus)**2);
+   const syllable=.53+.29*sin(t*11+i*1.42)+.18*sin(t*17-i*2.34);
+   const tone=.3+.7*pow(.5+.5*cos(u*19+t*5.3),1.25);
+   const size=moving?3+taper*(6+26*energy)*(.29+syllable*.86)*tone:3+taper*(1+6*swell);
+   ctx.globalAlpha=opacity*(.54+.46*taper)*(.8+.2*swell);
+   ctx.beginPath();ctx.roundRect(x-1.55,-size/2,3.1,size,1.55);ctx.fill();
+  }
+ }
+ function think(t,opacity){
+  const mid=w/2, count=Math.floor((mid-31)/6);
+  ctx.globalAlpha=opacity;light(mid,39,'rgba(129,87,255,.27)');
+  for(let side of [-1,1]){
+   for(let i=0;i<count;i++){
+    const u=i/count, pulse=pow(.5+.5*cos(t*5.4+u*tau),4);
+    ctx.globalAlpha=opacity*(1-u*.72)*(.38+.58*pulse);
+    ctx.fillStyle='#9184ff';dot(mid+side*(31+i*6),0,1.15+pulse*.55);
+   }
+  }
+  for(let i=-1;i<=1;i++){
+   const pulse=pow(.5+.5*sin(t*6.1-i*1.22),2);
+   ctx.globalAlpha=opacity*(.67+.33*pulse);
+   ctx.fillStyle=i===0?'#d5caff':'#ae9bff';
+   dot(mid+i*14,2-5*pulse,3.35+1.25*pulse);
+  }
+ }
+ function speak(t,opacity){
+  const center=w*(.5+.23*sin(2.7*t));
+  ctx.globalAlpha=opacity;light(center,58,'rgba(39,198,255,.21)');
+  const stroke=tint(['#4169ff','#4dd3ff','#b1fcff','#46d5ff','#446bff']);
+  for(let layer=2;layer>=0;layer--){
+   ctx.beginPath();
+   for(let i=0;i<=140;i++){
+    const u=i/140, envelope=pow(sin(u*Math.PI),.86);
+    const phase=tau*u*(3.6+.35*sin(t*2))-t*7+layer*1.15;
+    const y=envelope*(9+10*energy)*(sin(phase)*.73+.27*sin(phase*1.67+t*4.8))/(1+layer*.32);
+    if(i===0)ctx.moveTo(0,y);else ctx.lineTo(u*w,y);
+   }
+   ctx.globalAlpha=opacity*[1,.52,.32][layer];
+   ctx.strokeStyle=stroke;ctx.lineWidth=layer?1.45:2.55;ctx.lineCap='round';
+   ctx.stroke();
+  }
+ }
+ function draw(now){
+  frame=0;
+  if(!active||document.hidden)return;
+  const ratio=Math.max(2,Math.min(3,Math.ceil(devicePixelRatio||1)));
+  w=canvas.clientWidth;h=canvas.clientHeight;
+  if(!w||!h)return;
+  if(canvas.width!==w*ratio||canvas.height!==h*ratio){
+   canvas.width=w*ratio;canvas.height=h*ratio;
+  }
+  ctx.setTransform(ratio,0,0,ratio,0,ratio*h/2);
+  ctx.clearRect(0,-h/2,w,h);
+  const dt=last?Math.min(80,Math.max(0,now-last)):40;last=now;
+  const still=reduced.matches, t=still ? .36 : now/1000;
+  impulse*=exp(-dt/240);
+  const goal=still ? .68 : (pending||mode==='Speaking' ? .30+.75*impulse : 0);
+  energy+=(goal-energy)*(1-exp(-dt/55));
+  for(const state of Object.keys(mix)){
+   const alpha=state===mode?1:0;
+   mix[state]=still?alpha:mix[state]+(alpha-mix[state])*(1-exp(-dt/63));
+  }
+  if(mix.Listening>.01)listen(t,mix.Listening);
+  if(mix.Thinking>.01)think(t,mix.Thinking);
+  if(mix.Speaking>.01)speak(t,mix.Speaking);
+  ctx.globalAlpha=1;
+  if(!still)frame=requestAnimationFrame(draw);
+ }
+ function sync(){
+  cancelAnimationFrame(frame);frame=0;
+  active=proposal&&mode!=='Off';
+  canvas.hidden=!proposal;byId('classic').hidden=proposal;
+  if(active)draw(performance.now());
+ }
+ const refresh=()=>{if(active)sync()};
+ new ResizeObserver(refresh).observe(canvas);
+ reduced.addEventListener('change',refresh);
+ document.addEventListener('visibilitychange',refresh);
+ return {sync, beat(word){impulse=Math.min(1,.47+word.length*.09);if(active&&reduced.matches)refresh()}};
+})();
+const later=(callback,delay)=>{clearTimeout(task);task=setTimeout(callback,delay)};
+function bubble(text,kind){
+ const el=document.createElement('div');el.className='bubble '+kind;el.textContent=text;historyBox.appendChild(el);
+ while(historyBox.children.length>18)historyBox.firstElementChild.remove();
+ historyBox.scrollTop=historyBox.scrollHeight;return el;
+}
+function render(){
+ const idle=mode==='Off', listening=mode==='Listening';
+ byId('phone').dataset.stage=mode;byId('phone').dataset.input=String(Boolean(pending));
+ const status=byId('state');
+ if(status.textContent!==mode)status.textContent=mode;
+ status.hidden=idle||!proposal;
+ byId('hint').hidden=!idle;byId('mic').hidden=!idle;byId('wave').hidden=idle;
+ byId('send').hidden=!listening;byId('stop').hidden=idle;
+ byId('send').disabled=!pending;
+ byId('speak').disabled=!!pending;
+ byId('sayLabel').textContent=pending?'Talking…':idle?'Start voice':listening?'Say a line':'Interrupt';
+ byId('speak').setAttribute('aria-label',pending?'Simulated speech in progress':idle?'Start another simulated turn':listening?'Speak a sample sentence':'Interrupt and start speaking');
+ if(pending)pending.hidden=!proposal;
+ wave.sync();
+ historyBox.scrollTop=historyBox.scrollHeight;
+}
+function endCurrent(){
+ clearTimeout(task);
+ if(pending)pending.remove();
+ if(talking&&talking.textContent!==answer){talking.classList.remove('live');talking.classList.add('interrupted');talking.textContent+='…'}
+ talking=null;pending=null;answer='';words=[];nextWord=0;
+}
+function stopTurn(){endCurrent();mode='Off';render()}
+function startTurn(){
+ if(pending)return;
+ endCurrent();mode='Listening';
+ const pair=lines[index%lines.length];index++;
+ words=pair[0].split(' ');answer=pair[1];pending=bubble('','mine live');render();
+ function hear(){
+  wave.beat(words[nextWord]);
+  pending.textContent=words.slice(0,++nextWord).join(' ');historyBox.scrollTop=historyBox.scrollHeight;
+  later(nextWord===words.length?submit:hear,nextWord===words.length?1650:480);
+ }
+ hear();
+}
+function submit(){
+ if(mode!=='Listening'||!pending||nextWord===0)return;
+ clearTimeout(task);pending.hidden=false;pending.classList.remove('live');pending=null;
+ if(nextWord<words.length)answer='Could you finish that thought?';
+ mode='Thinking';render();
+ later(()=>{
+  mode='Speaking';talking=bubble('','them live');render();
+  const response=answer.split(' ');let n=0;
+  function speak(){
+   wave.beat(response[n]);
+   talking.textContent=response.slice(0,++n).join(' ');historyBox.scrollTop=historyBox.scrollHeight;
+   if(n<response.length)later(speak,315);
+   else {talking.classList.remove('live');talking=null;later(()=>{mode='Listening';render()},650)}
+  }
+  speak();
+ },1750)
+}
+function variant(set){
+ proposal=set;byId('current').setAttribute('aria-pressed',String(!set));byId('proposed').setAttribute('aria-pressed',String(set));
+ byId('detail').textContent=set?'Blue bars follow your words. Three dots pulse while Alpha thinks. A wave flows as it speaks.':'Watch the waveform. The message appears after you send or pause.';
+ render();
+}
+function reset(){
+ endCurrent();historyBox.replaceChildren();index=0;
+ bubble('When is lunch?','mine');bubble('Today at 12:30 in the park.','them');
+ startTurn();
+}
+byId('current').onclick=()=>variant(false);byId('proposed').onclick=()=>variant(true);
+byId('stop').onclick=stopTurn;byId('send').onclick=submit;byId('reset').onclick=reset;
+byId('speak').onclick=startTurn;byId('mic').onclick=startTurn;
+function resize(){
+ const width=Math.min(innerWidth-35,380),height=innerWidth<=740?Math.max(515,innerHeight-205):Math.max(575,innerHeight-70);
+ const scale=Math.min(1,width/380,height/808,innerWidth>740?(innerWidth-410)/380:1);
+ byId('frame').style.width=(380*scale)+'px';byId('frame').style.height=(808*scale)+'px';byId('phone').style.transform='scale('+scale+')';
+}
+window.addEventListener('resize',resize);resize();reset()
+</script>
+</body>
+</html>
