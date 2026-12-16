@@ -1888,7 +1888,7 @@ effect function tryUnifiedVoiceTurn(input: {
   const finalReply = (outcome.result.text || accumulated).trim()
   if (finalReply !== "") {
     memory.lastReply = finalReply
-    if (!tts || !outcome.result.playedAudio) output.finishSpeech(finalReply)
+    if (!tts || (!outcome.result.playedAudio && !audioStarted)) output.finishSpeech(finalReply)
     else memory.showSpoken(session, turn, finalReply)
   }
   let lateSettle = false

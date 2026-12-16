@@ -191,6 +191,7 @@ module capacitor {
     readonly message?: string
     readonly status?: number
     readonly retryAfterMs?: number
+    readonly audioChunks?: number
     readonly timing?: unknown
   }
 
@@ -2333,9 +2334,11 @@ function handleUnifiedAndroidEvent(
   }
   if (kind === "turnDone") {
     const turn = owner.activeTurn
+    const hasServerAudio = typeof event.audioChunks === "number" && event.audioChunks > 0
     if (turn !== undefined && !turn.settled && (event.turnId === undefined || event.turnId === turn.turnId)) {
       const transcript = asString(event.transcript) || turn.transcript
       const text = asString(event.text) || turn.text
+      if (turn.tts && hasServerAudio) turn.playedAudio = true
       turn.settled = true
       owner.activeTurn = undefined
       owner.hasAudio = false
@@ -2344,6 +2347,7 @@ function handleUnifiedAndroidEvent(
       return
     }
     if (owner.autoBuffer !== undefined && event.turnId === owner.autoBuffer.turnId) {
+      if (hasServerAudio) owner.autoBuffer.audioStarted = true
       owner.autoBuffer.done = {
         transcript: asString(event.transcript) || owner.autoBuffer.transcript,
         text: asString(event.text) || owner.autoBuffer.deltas.join(""),
@@ -3423,6 +3427,57 @@ effect function runBrowserVoiceTurn(
   )
 }
 
+/** Speaks a short browser cue or sentence directly over the warm unified voice socket into the unlocked PCM player. */
+effect function runBrowserSpeakTurn(
+  session: number,
+  turn: number,
+  text: string,
+  started: () => void,
+  unified: BrowserUnifiedVoice,
+  reference: SpokenReference,
+  setActive: (next: BrowserActiveTurn | undefined) => void,
+  isActive: (candidate: BrowserActiveTurn) => boolean,
+): boolean!VoiceBridgeFailed {
+  if (!unified.canSpeakDirectly()) return false
+  const turnId = `speak-${session}-${turn}-${fresh()}`
+  const abort = makeAbort()
+  const tracking: BrowserActiveTurn = { turn, turnId, abort }
+  setActive(tracking)
+  const sentence = reference.saying(text)
+  let finishedRef = false
+  const finishRef = () => {
+    if (finishedRef) return
+    finishedRef = true
+    reference.said(nowMs())
+  }
+  return try ensuring(
+    onInterrupt(
+      tryPromise({
+        try: () => unified.speakText({
+          turnId,
+          text,
+          signal: abort.signal,
+          onAudioStart: () => {
+            reference.sounding(sentence, nowMs())
+            started()
+          },
+          onAudioEnd: finishRef,
+        }),
+        catch: (cause) => new VoiceBridgeFailed({ method: "speakCloudSpeech", cause }),
+      }),
+      () => sync(() => {
+        abort.abort()
+        if (isActive(tracking)) unified.cancelActiveTurn(turnId)
+        finishRef()
+      }),
+    ),
+    sync(() => {
+      if (isActive(tracking)) setActive(undefined)
+      finishRef()
+    }),
+  )
+}
+
 // spec/app/voice/index.md, "A page served by Alpha's development server talks through that server's own Cloud speech relay, and a page that names none offers no Talk"
 /**
  * A page that is no phone: Talk over the Cloud speech relay and unified streaming voice endpoint of the page's own
@@ -3494,9 +3549,7 @@ export const browserVoiceBridge = Layer.effect(VoiceBridge, effect {
   const clearCloudPreview = browserMic.clearPreview
   const { readAloud, silenceReading } = browserReading(() => relay)
 
-  effect function releasePendingSendMute(session: number): void!! {
-    sendMute.release(session, true)
-  }
+  effect function releasePendingSendMute(session: number): void!! { sendMute.release(session, true) }
 
   effect function openMic(session: number, network: boolean, preview?: VoicePreview): boolean!VoiceBridgeFailed {
     const activeRelay = relay
@@ -3558,9 +3611,7 @@ export const browserVoiceBridge = Layer.effect(VoiceBridge, effect {
     return { hasBufferedAudio: activeSession === session && buffered, pendingFinal: false }
   }
 
-  function hasBufferedAudio(session: number): boolean {
-    return activeSession === session && (relay?.hasBufferedAudio() ?? false)
-  }
+  function hasBufferedAudio(session: number): boolean { return activeSession === session && (relay?.hasBufferedAudio() ?? false) }
 
   effect function streamUnifiedTurn(input: UnifiedTurnInput): UnifiedTurnOutcome!VoiceBridgeFailed {
     if (unified === undefined || base === undefined) return { transcript: input.text ?? "", text: "", playedAudio: false, fallbackToAgent: true }
@@ -3579,6 +3630,18 @@ export const browserVoiceBridge = Layer.effect(VoiceBridge, effect {
     const cloud = cloudSpeech
     if (activeSession !== session || cloud?.session !== session) return
     speech.track(turn)
+    if (unified?.canSpeakDirectly() === true) {
+      const spoken = runBrowserSpeakTurn(
+        session, turn, text, started, unified, reference,
+        (next) => { activeUnifiedTurn = next },
+        (candidate) => activeUnifiedTurn === candidate,
+      ) catch effect (failure) => {
+        if (asString(asRecord(failure.cause)?.code) === "cancelled") throw failure
+        return false
+      }
+      if (spoken) return
+      if (activeSession !== session || cloudSpeech !== cloud) return
+    }
     if (!(try speech.speak(cloud.stream, text, started))) throw new VoiceBridgeFailed({ method: "speakCloudSpeech", cause: "relay-lost" })
   }
 
@@ -3600,9 +3663,8 @@ export const browserVoiceBridge = Layer.effect(VoiceBridge, effect {
       activeUnifiedTurn = undefined
       target.abort.abort()
       unified?.cancelActiveTurn(target.turnId)
-    } else if (turn === 0) {
-      unified?.cancelActiveTurn()
-    }
+    } else if (turn === 0) unified?.cancelActiveTurn()
+    else unified?.cancelAutoTurn()
     try speech.hush(turn)
   }
 

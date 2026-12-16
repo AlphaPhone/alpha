@@ -290,7 +290,7 @@ async function pageBridge() {
     armUnifiedContext: (session: number, turnId: string) => run(bridge.armUnifiedContext!(session, { turnId, messages: [], tts: true })),
     streamUnifiedTurn: (input: UnifiedTurnInput) => run(bridge.streamUnifiedTurn!(input)),
     playSentence: (session: number, turn: number, text: string) => run(bridge.playSentence(session, turn, text, false)),
-    playCue: (session: number, turn: number, text: string) => run(bridge.playCue(session, turn, text, () => undefined)),
+    playCue: (session: number, turn: number, text: string, started?: () => void) => run(bridge.playCue(session, turn, text, started ?? (() => undefined))),
     hush: (turn: number) => run(bridge.hush(turn)),
     stop: async () => {
       await run(bridge.shut(sessionToStop));
@@ -1358,6 +1358,71 @@ describe("Android unified voice bridge over ElizaCloudSpeech (spec/app/voice/ind
       await runtime.runPromise(bridge.shut(1));
     } finally {
       notifyLocalSharedPreference("alpha.llmMode", null);
+      await dispose();
+    }
+  });
+
+  // spec/app/voice/index.md, "Story: Hold a spoken conversation"; spec/app/assistant/reply.md, "Talk gives a short acknowledgment time to play before a phone action"
+  it("speaks Opening Home cues audibly over the warm unified socket and never double-speaks short replies when turn_done races audioStart", async () => {
+    const pcmChunk = new Uint8Array(VOICE_FRAME_BYTES);
+    new DataView(pcmChunk.buffer).setInt16(0, 4200, true);
+    const page = await pageBridge();
+    await page.openMic(1);
+    const unifiedWs = await waitForSocket("/api/v1/alpha/voice/stream");
+    await pause(0);
+    unifiedWs.frame({ t: "ready", version: 1, sampleRate: VOICE_SAMPLE_RATE, channels: 1, speak: true });
+    await pause(0);
+
+    let cueAudible = 0;
+    const cuePromise = page.playCue(1, 1, "Opening Home.", () => { cueAudible += 1; });
+    await pause(0);
+    const speakFrame = unifiedWs.sentFrames.find((frame) => frame.t === "speak" && frame.text === "Opening Home.");
+    expect(speakFrame).toBeDefined();
+    expect(RelaySocket.byUrl("/api/v1/voice/speech/ws")).toBeUndefined();
+    const cueTurnId = speakFrame?.turnId ?? "";
+    unifiedWs.binary(binaryAudioFrame(cueTurnId, pcmChunk));
+    unifiedWs.frame({ t: "turn_done", turnId: cueTurnId, transcript: "", text: "Opening Home.", audioChunks: 1 });
+    await cuePromise;
+    expect(cueAudible).toBe(1);
+    expect(PageAudio.sources.length).toBe(1);
+
+    PageAudio.sources = [];
+    const shortTurn = page.streamUnifiedTurn({
+      session: 1,
+      turn: 2,
+      turnId: "short-once-2",
+      text: "Thank you.",
+      messages: [],
+      tts: true,
+      onTextDelta: () => undefined,
+    });
+    await pause(0);
+    unifiedWs.frame({ t: "llm_delta", turnId: "short-once-2", delta: "You're welcome." });
+    unifiedWs.binary(binaryAudioFrame("short-once-2", pcmChunk));
+    unifiedWs.frame({ t: "turn_done", turnId: "short-once-2", transcript: "Thank you.", text: "You're welcome.", audioChunks: 1 });
+    expect(await shortTurn).toEqual({ transcript: "Thank you.", text: "You're welcome.", playedAudio: true });
+    expect(PageAudio.sources.length).toBe(1);
+    await page.stop();
+
+    const { world, runtime, bridge, dispose } = await openAndroidUnifiedBridge();
+    try {
+      await runtime.runPromise(bridge.openMic(1, true));
+      const sessionId = world.voice.activeMicSession!;
+      const androidShort = runtime.runPromise(bridge.streamUnifiedTurn!({
+        session: 1,
+        turn: 1,
+        turnId: "android-short-1",
+        text: "Thank you.",
+        messages: [],
+        tts: true,
+        onTextDelta: () => undefined,
+      }));
+      await pause(0);
+      world.voice.emitUnified?.({ sessionId, type: "llmDelta", turnId: "android-short-1", delta: "You're welcome." });
+      world.voice.emitUnified?.({ sessionId, type: "turnDone", turnId: "android-short-1", transcript: "Thank you.", text: "You're welcome.", audioChunks: 1 });
+      expect(await androidShort).toEqual({ transcript: "Thank you.", text: "You're welcome.", playedAudio: true });
+      await runtime.runPromise(bridge.shut(1));
+    } finally {
       await dispose();
     }
   });

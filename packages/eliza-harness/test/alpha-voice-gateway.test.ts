@@ -242,6 +242,104 @@ function sendTlsEchoFrame(port: number, caPem: Buffer, wsPath: string, message: 
   });
 }
 
+async function startFakeSpeechServer(onSttQuery?: (url: URL) => void) {
+  let sttServerWs: ReturnType<typeof acceptWebSocket> | undefined;
+  let sttConnectedResolve: (() => void) | undefined;
+  const sttConnected = new Promise<void>((resolve) => {
+    sttConnectedResolve = resolve;
+  });
+  const ttsSpoken: string[] = [];
+  const server = http.createServer((_req, res) => res.writeHead(404).end());
+  server.on("upgrade", (req, sock, head) => {
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    if (url.pathname === "/stt/turns/websocket") {
+      onSttQuery?.(url);
+      sttServerWs = acceptWebSocket(req, sock, { head });
+      sttServerWs.sendText(JSON.stringify({ type: "connected" }));
+      sttConnectedResolve?.();
+      return;
+    }
+    const ttsWs = acceptWebSocket(req, sock, {
+      head,
+      onText: (raw) => {
+        const msg = JSON.parse(raw) as { context_id?: string; transcript?: string; continue?: boolean };
+        if (typeof msg.transcript === "string" && msg.transcript.trim() !== "") ttsSpoken.push(msg.transcript.trim());
+        ttsWs.sendText(JSON.stringify({ type: "chunk", context_id: msg.context_id, data: Buffer.alloc(160, 2).toString("base64") }));
+        if (msg.continue === false) ttsWs.sendText(JSON.stringify({ type: "done", context_id: msg.context_id }));
+      },
+    });
+  });
+  await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
+  const port = (server.address() as AddressInfo).port;
+  return {
+    speech: {
+      baseUrl: `http://127.0.0.1:${port}`,
+      realtimeUrl: `ws://127.0.0.1:${port}`,
+      apiKey: "test-key",
+      defaultVoiceId: DEFAULT_CARTESIA_VOICE_ID,
+      voiceIds: [DEFAULT_CARTESIA_VOICE_ID],
+      ttsModelId: "sonic-3.6",
+      sttLanguage: "en",
+    },
+    sttConnected,
+    ttsSpoken,
+    get sttServerWs() {
+      return sttServerWs;
+    },
+    stop: () => shutdownServer(server),
+  };
+}
+
+function attachWsFrameCollector(ws: WebSocket) {
+  const frames: Array<Record<string, unknown>> = [];
+  const binaries: Uint8Array[] = [];
+  const waiters: Array<{ check: () => boolean; done: () => void }> = [];
+  const waitFrame = (check: () => boolean) =>
+    check() ? Promise.resolve() : new Promise<void>((done) => waiters.push({ check, done }));
+  ws.addEventListener("message", (ev) => {
+    if (typeof ev.data === "string") {
+      frames.push(JSON.parse(ev.data) as Record<string, unknown>);
+      for (let i = waiters.length - 1; i >= 0; i -= 1) {
+        if (waiters[i].check()) waiters.splice(i, 1)[0].done();
+      }
+      return;
+    }
+    if (ev.data instanceof ArrayBuffer) binaries.push(new Uint8Array(ev.data));
+  });
+  return { frames, binaries, waitFrame };
+}
+
+async function openFakeSpeechSession(
+  upstreamUrl: URL,
+  inferenceBaseUrl: string,
+  owners: ReadonlyMap<string, { token: string; accountId: string; organizationId: string }>,
+  onSttQuery?: (url: URL) => void,
+) {
+  const fakeSpeech = await startFakeSpeechServer(onSttQuery);
+  const gw = await startAlphaVoiceGateway({
+    upstream: upstreamUrl,
+    inferenceBaseUrl,
+    inferenceApiKey: "csk-local",
+    model: "qwen-3.8-27b",
+    speech: fakeSpeech.speech,
+    owners,
+  });
+  const ws = await openWs(`${gw.origin.replace(/^http/, "ws")}${ALPHA_VOICE_STREAM_PATH}`, {
+    Authorization: "Bearer dev-owner-token",
+  });
+  const collector = attachWsFrameCollector(ws);
+  return {
+    fakeSpeech,
+    ws,
+    ...collector,
+    close: async () => {
+      ws.close(1000, "done");
+      await gw.stop();
+      await fakeSpeech.stop();
+    },
+  };
+}
+
 describe("startAlphaVoiceGateway", () => {
   it("intercepts /api/v1/alpha/voice/turn and /api/v1/alpha/voice/stream while forwarding other HTTP and WS traffic upstream", async () => {
     const upstream = await startMockUpstream();
@@ -443,6 +541,7 @@ describe("startAlphaVoiceGateway", () => {
       const sttReq = cartesiaReqs.requests.find((req) => req.path === "/stt/turns/websocket");
       assert.isDefined(sttReq);
       assert.strictEqual(sttReq?.query.model, "ink-2");
+      assert.strictEqual(sttReq?.query.language, undefined);
       assert.strictEqual(sttReq?.query.cartesia_version, "2026-08-14");
       assert.strictEqual(sttReq?.headers["cartesia-version"], "2026-08-14");
       const ttsReq = cartesiaReqs.requests.find((req) => req.path === "/tts/websocket");
@@ -514,92 +613,36 @@ describe("startAlphaVoiceGateway", () => {
       await noSpeechGw.stop();
     }
 
-    let sttServerWs: ReturnType<typeof acceptWebSocket> | undefined;
-    let sttConnectedResolve: (() => void) | undefined;
-    const sttConnected = new Promise<void>((resolve) => {
-      sttConnectedResolve = resolve;
-    });
-    const fakeSpeech = http.createServer((_req, res) => res.writeHead(404).end());
-    fakeSpeech.on("upgrade", (req, sock, head) => {
-      const url = new URL(req.url ?? "/", "http://127.0.0.1");
-      if (url.pathname === "/stt/turns/websocket") {
-        sttServerWs = acceptWebSocket(req, sock, { head });
-        sttServerWs.sendText(JSON.stringify({ type: "connected" }));
-        sttConnectedResolve?.();
-        return;
-      }
-      const ttsWs = acceptWebSocket(req, sock, {
-        head,
-        onText: (raw) => {
-          const msg = JSON.parse(raw) as { context_id?: string; continue?: boolean };
-          ttsWs.sendText(JSON.stringify({ type: "chunk", context_id: msg.context_id, data: Buffer.alloc(160, 2).toString("base64") }));
-          if (msg.continue === false) ttsWs.sendText(JSON.stringify({ type: "done", context_id: msg.context_id }));
-        },
-      });
-    });
-    await new Promise<void>((ready) => fakeSpeech.listen(0, "127.0.0.1", ready));
-    const speechPort = (fakeSpeech.address() as AddressInfo).port;
-    const gw = await startAlphaVoiceGateway({
-      upstream: upstream.url,
-      inferenceBaseUrl: cerebras.baseUrl,
-      inferenceApiKey: "csk-local",
-      model: "qwen-3.8-27b",
-      speech: {
-        baseUrl: `http://127.0.0.1:${speechPort}`,
-        realtimeUrl: `ws://127.0.0.1:${speechPort}`,
-        apiKey: "test-key",
-        defaultVoiceId: DEFAULT_CARTESIA_VOICE_ID,
-        voiceIds: [DEFAULT_CARTESIA_VOICE_ID],
-        ttsModelId: "sonic-3.6",
-        sttLanguage: "en",
-      },
-      owners,
-    });
+    const session = await openFakeSpeechSession(upstream.url, cerebras.baseUrl, owners);
+    const { fakeSpeech, ws, frames, waitFrame } = session;
     try {
-      const ws = await openWs(`${gw.origin.replace(/^http/, "ws")}${ALPHA_VOICE_STREAM_PATH}`, {
-        Authorization: "Bearer dev-owner-token",
-      });
-      const frames: Array<Record<string, unknown>> = [];
-      const waiters: Array<{ check: () => boolean; done: () => void }> = [];
-      const waitFrame = (check: () => boolean) =>
-        check() ? Promise.resolve() : new Promise<void>((done) => waiters.push({ check, done }));
-      ws.addEventListener("message", (ev) => {
-        if (typeof ev.data === "string") {
-          frames.push(JSON.parse(ev.data) as Record<string, unknown>);
-          for (let i = waiters.length - 1; i >= 0; i -= 1) {
-            if (waiters[i].check()) waiters.splice(i, 1)[0].done();
-          }
-        }
-      });
       ws.send(JSON.stringify({ t: "hello", sampleRate: 16000, inputSampleRate: 16000 }));
       await waitFrame(() => frames.some((f) => f.t === "ready"));
 
       const hold1 = cerebras.holdFirstChunk();
       ws.send(JSON.stringify({ t: "context", turnId: "gw-spec-1", messages: [{ role: "system", content: "Brief." }] }));
-      await sttConnected;
-      sttServerWs?.sendText(JSON.stringify({ type: "turn.eager_end", transcript: "Set an alarm" }));
+      await fakeSpeech.sttConnected;
+      fakeSpeech.sttServerWs?.sendText(JSON.stringify({ type: "turn.eager_end", transcript: "Set an alarm" }));
       await hold1.firstChunk;
       assert.strictEqual(cerebras.requests.length, 1);
 
-      sttServerWs?.sendText(JSON.stringify({ type: "turn.resume" }));
+      fakeSpeech.sttServerWs?.sendText(JSON.stringify({ type: "turn.resume" }));
       await Promise.all([hold1.requestAborted, waitFrame(() => frames.some((f) => f.t === "stt_resume"))]);
       cerebras.release();
 
       const hold2 = cerebras.holdFirstChunk();
-      sttServerWs?.sendText(JSON.stringify({ type: "turn.eager_end", transcript: "Set an alarm for seven" }));
+      fakeSpeech.sttServerWs?.sendText(JSON.stringify({ type: "turn.eager_end", transcript: "Set an alarm for seven" }));
       await hold2.firstChunk;
       assert.strictEqual(cerebras.requests.length, 2);
 
-      sttServerWs?.sendText(JSON.stringify({ type: "turn.end", transcript: "Set an alarm for seven." }));
+      fakeSpeech.sttServerWs?.sendText(JSON.stringify({ type: "turn.end", transcript: "Set an alarm for seven." }));
       await waitFrame(() => frames.some((f) => f.t === "stt_final" && f.autoCommitted === true && f.turnId === "gw-spec-1"));
       ws.send(JSON.stringify({ t: "commit", turnId: "gw-spec-1" }));
       cerebras.release();
       await waitFrame(() => frames.some((f) => f.t === "turn_done" && f.turnId === "gw-spec-1"));
       assert.strictEqual(cerebras.requests.length, 2);
-      ws.close(1000, "done");
     } finally {
-      await gw.stop();
-      await shutdownServer(fakeSpeech);
+      await session.close();
       await cerebras.stop();
       await upstream.stop();
     }
@@ -666,6 +709,44 @@ describe("startAlphaVoiceGateway", () => {
     } finally {
       await gw.stop();
       await shutdownServer(emptyStt);
+      await cerebras.stop();
+      await upstream.stop();
+    }
+  });
+
+  // spec/app/voice/index.md, "Story: Hold a spoken conversation"; spec/app/assistant/reply.md, "The agent's turn tag is never drawn, copied, quoted, emailed or spoken, and a reply still being written holds back what may become one"
+  it("strips bare </think> tags, speaks direct Opening Home cues on warm TTS, and prevents duplicate synthesis on short auto-commit", async () => {
+    const upstream = await startMockUpstream();
+    const cerebras = await startMockCerebras(["\n</thi", "nk>\n\nYou're welcome."]);
+    const owners = new Map([["owner@alpha.test", { token: "dev-owner-token", accountId: "acc-1", organizationId: "org-1" }]]);
+    const session = await openFakeSpeechSession(upstream.url, cerebras.baseUrl, owners, (url) => {
+      assert.strictEqual(url.searchParams.get("language"), null);
+    });
+    const { fakeSpeech, ws, frames, binaries, waitFrame } = session;
+    try {
+      ws.send(JSON.stringify({ t: "hello", sampleRate: 16000, inputSampleRate: 16000 }));
+      await withTimeout("ready", waitFrame(() => frames.some((f) => f.t === "ready")));
+      assert.strictEqual(frames.find((f) => f.t === "ready")?.speak, true);
+
+      ws.send(JSON.stringify({ t: "speak", turnId: "gw-cue-home", text: "Opening Home." }));
+      await withTimeout("cueDone", waitFrame(() => frames.some((f) => f.t === "turn_done" && f.turnId === "gw-cue-home")));
+      assert.deepStrictEqual(fakeSpeech.ttsSpoken, ["Opening Home."]);
+      assert.isTrue(binaries.length >= 1);
+
+      ws.send(JSON.stringify({ t: "context", turnId: "gw-short-1", messages: [{ role: "system", content: "Brief." }] }));
+      await withTimeout("sttReady", fakeSpeech.sttConnected);
+      fakeSpeech.sttServerWs?.sendText(JSON.stringify({ type: "turn.end", transcript: "Thanks." }));
+      await withTimeout("shortDone", waitFrame(() => frames.some((f) => f.t === "turn_done" && f.turnId === "gw-short-1")));
+      assert.strictEqual(frames.find((f) => f.t === "turn_done" && f.turnId === "gw-short-1")?.text, "You're welcome.");
+      assert.deepStrictEqual(fakeSpeech.ttsSpoken, ["Opening Home.", "You're welcome."]);
+
+      ws.send(JSON.stringify({ t: "commit" }));
+      ws.send(JSON.stringify({ t: "speak", turnId: "gw-cue-notes", text: "Opening Notes." }));
+      await withTimeout("cueNotesDone", waitFrame(() => frames.some((f) => f.t === "turn_done" && f.turnId === "gw-cue-notes")));
+      assert.strictEqual(cerebras.requests.length, 1);
+      assert.deepStrictEqual(fakeSpeech.ttsSpoken, ["Opening Home.", "You're welcome.", "Opening Notes."]);
+    } finally {
+      await session.close();
       await cerebras.stop();
       await upstream.stop();
     }

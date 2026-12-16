@@ -588,12 +588,15 @@ function connectLegacySpeechSocket(
   received: (own: Live, data: unknown) => void,
   close: (own: Live, code?: string) => void,
   onFailure?: (error: Error) => void,
+  ttsOnly = false,
 ): Promise<void> {
   if (own.legacyStarted || own.ended) return Promise.resolve();
   own.legacyStarted = true;
 
-  const buffered = own.turnRing.readAll();
-  if (buffered.byteLength > 0) own.ring.push(buffered);
+  if (!ttsOnly) {
+    const buffered = own.turnRing.readAll();
+    if (buffered.byteLength > 0) own.ring.push(buffered);
+  }
   return (async () => {
     const minted = await mintSpeechSession(base, () => own.ended);
     if (minted === undefined) return;
@@ -660,7 +663,10 @@ export function pageSpeechRelay(base: string, options: PageSpeechOptions = {}): 
       }
       return;
     }
-    if (frame.t === "stt") return handleLiveHeard(own, frame.event?.type ?? "", frame.event?.transcript ?? "", emit);
+    if (frame.t === "stt") {
+      if (options.preferUnifiedTransport?.() === true && own.streamedToUnified) return;
+      return handleLiveHeard(own, frame.event?.type ?? "", frame.event?.transcript ?? "", emit);
+    }
     if (frame.t === "complete" && frame.id !== undefined) {
       const utterance = own.utterances.get(frame.id);
       if (utterance === undefined) return;
@@ -670,8 +676,8 @@ export function pageSpeechRelay(base: string, options: PageSpeechOptions = {}): 
     if (frame.t === "error") close(own, frame.code ?? "protocol");
   };
 
-  const connectLegacySocket = (own: Live, onFailure?: (error: Error) => void): Promise<void> =>
-    connectLegacySpeechSocket(own, base, received, close, onFailure);
+  const connectLegacySocket = (own: Live, onFailure?: (error: Error) => void, ttsOnly = false): Promise<void> =>
+    connectLegacySpeechSocket(own, base, received, close, onFailure, ttsOnly);
 
   return {
     async startCloudSpeech({ sessionId, muted }): Promise<CloudSpeechStarted> {
@@ -739,7 +745,7 @@ export function pageSpeechRelay(base: string, options: PageSpeechOptions = {}): 
 
       let socketFailure: Error | undefined;
       try {
-        if (!unifiedPreferred) ensureLegacyOutput(own);
+        ensureLegacyOutput(own);
         const micReady = attachLiveUplink(own, options);
         if (!unifiedPreferred) void connectLegacySocket(own, (err) => { socketFailure = err; });
         await micReady;
@@ -793,7 +799,7 @@ export function pageSpeechRelay(base: string, options: PageSpeechOptions = {}): 
       if (!identity.test(utteranceId)) return Promise.reject(new Error("Invalid speech identity"));
       try {
         ensureLegacyOutput(own);
-        if (!own.legacyStarted) void connectLegacySocket(own);
+        if (!own.legacyStarted) void connectLegacySocket(own, undefined, options.preferUnifiedTransport?.() === true);
         own.utterances.set(utteranceId, { started: false, complete: false, playing: 0, sources: new Set() });
         for (const phrase of speechPhrases(text)) sendOrQueueFrame(own, JSON.stringify({ t: "tts", id: utteranceId, text: phrase, flush: true }));
         sendOrQueueFrame(own, JSON.stringify({ t: "finish", id: utteranceId }));
@@ -848,9 +854,7 @@ export function pageSpeechRelay(base: string, options: PageSpeechOptions = {}): 
       live.streamedToUnified = false;
       live.hasSpeechEnergy = false;
     },
-    stopAllPlayback(): void {
-      if (live !== undefined && !live.ended) stopLivePlayback(live);
-    },
+    stopAllPlayback: () => { if (live !== undefined && !live.ended) stopLivePlayback(live); },
     recoverSocket(interrupted: boolean): void {
       if (live === undefined || live.ended) return;
       if (!pageCanResumeListening(live.input.readyState === "live", interrupted, live.streamedToUnified && live.hasSpeechEnergy)) {
@@ -872,11 +876,7 @@ export function pageSpeechRelay(base: string, options: PageSpeechOptions = {}): 
         if (muted) live.vad.reset();
       }
     },
-    isLive(): boolean {
-      return live !== undefined && !live.ended && live.input.readyState === "live";
-    },
-    speakText(text: string, signal: AbortSignal, onStarted?: () => void): Promise<boolean> {
-      return speakStandaloneText(base, text, signal, onStarted);
-    },
+    isLive: () => live !== undefined && !live.ended && live.input.readyState === "live",
+    speakText: (text, signal, onStarted) => speakStandaloneText(base, text, signal, onStarted),
   };
 }
