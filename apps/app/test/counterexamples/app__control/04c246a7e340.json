@@ -1,0 +1,50 @@
+{
+  "origin": "walk 133 of seed 2",
+  "seed": 2,
+  "trace": [
+    [
+      "a",
+      {
+        "type": "observe",
+        "snapId": 2,
+        "appId": 1,
+        "targetKind": "AllowedApp",
+        "protection": "ScreenClear",
+        "by": "Phone"
+      }
+    ],
+    [
+      "a",
+      {
+        "type": "setTier",
+        "tier": "TierAccessibility",
+        "by": "Phone"
+      }
+    ],
+    [
+      "a",
+      {
+        "type": "grantLease",
+        "leaseId": 2,
+        "appId": 1,
+        "maxOps": 1,
+        "expiresAt": 8,
+        "now": 5,
+        "mode": "ModeForeground",
+        "by": "Owner"
+      }
+    ],
+    [
+      "a",
+      {
+        "type": "dispatch",
+        "opId": 1,
+        "op": "OpSetText",
+        "snapId": 2,
+        "appId": 1,
+        "now": 5,
+        "by": "Agent"
+      }
+    ]
+  ]
+}
