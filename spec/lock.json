@@ -1526,14 +1526,19 @@
         "73fc62e2207d"
       ],
       "Story: See my Google accounts / A readback replaces the accounts, says when one allows less than before, and forgets the mail of every account no longer listed or no longer readable": [
-        "2a1cb5756dfa",
-        "cdf71ffe6b8e",
-        "39f009244ca6"
+        "a11f85555289",
+        "f485c91b236d",
+        "5d0ac15b5abd"
+      ],
+      "Story: See my Google accounts / A readback that shows a new or broader Google grant closes an open consent visit": [
+        "e3b0c44298fc",
+        "5e7a013ef0e7",
+        "8f8104a239b4"
       ],
       "Story: See my Google accounts / What an account allows never shrinks without the owner being told": [
         "e3b0c44298fc",
         "00119150e620",
-        "72f0704a8025"
+        "8f8104a239b4"
       ],
       "Story: See my Google accounts / An account that leaves the list, or no longer allows reading, holds no mail": [
         "e3b0c44298fc",
@@ -1566,7 +1571,7 @@
       "Story: Connect a Google account / Connecting is the owner's, opens a new visit, only once the accounts are known, and never asks for less than an account already allows": [
         "5e0d738d1723",
         "66ac66be183e",
-        "9d6cf5418bfb"
+        "ac37a7cccd34"
       ],
       "Story: Connect a Google account / Only the return of the visit that is open is taken, once, and it grants nothing: the accounts are read back": [
         "83f8f5e45c7f",
@@ -1662,7 +1667,7 @@
       "Story: Keep Google to its sign-in / A new sign-in, or signing out, forgets the accounts and their mail, ends a visit or disconnect in flight, and reads the new sign-in's accounts": [
         "9f9ef37b62e4",
         "10777232e45a",
-        "c0d609d87c9b"
+        "7a2c88740838"
       ],
       "Story: Keep Google to its sign-in / Accounts can be listed for the sign-in": [
         "e3b0c44298fc",
@@ -1672,7 +1677,7 @@
       "Story: Keep Google to its sign-in / A restart keeps the accounts last read back for the sign-in still saved, orphans an open visit, leaves a disconnect in flight unconfirmed, and reads the accounts again; with no sign-in it keeps nothing": [
         "c93632da49e7",
         "cc45e34353f2",
-        "88f41204964e"
+        "4e312b9116f4"
       ],
       "Story: Keep Google to its sign-in / A consent visit's return after a restart grants nothing and reads the accounts back": [
         "e3b0c44298fc",
@@ -1687,7 +1692,7 @@
       "Story: Keep Google to its sign-in / Erasing Alpha forgets every account and its mail and refuses every answer still in flight": [
         "e3b0c44298fc",
         "0b8a5613c4df",
-        "88f41204964e"
+        "4e312b9116f4"
       ]
     },
     "spec/app/account/index.md": {
@@ -7249,7 +7254,7 @@
         "fc6a176fc3fc"
       ],
       "Story: Look at an event / Opening an invitation over the days keeps the selected day and leaves the answer to the owner": [
-        "af47385be49c",
+        "e6b00e3eb732",
         "334d3a673780",
         "134d2defef31"
       ],
@@ -7922,7 +7927,7 @@
     },
     "spec/app/camera/index.md": {
       "@document": [
-        "5ba47b22a756"
+        "49f7be1cf4ea"
       ],
       "## Domain": [
         "e3b0c44298fc"
@@ -8075,7 +8080,7 @@
         "558b19e55db2"
       ],
       "Story: Frame the shot / The owner chooses the photo flash off, auto or on, each by its own control; the back lens lights video with a torch": [
-        "d569e47a34d8",
+        "866887214d04",
         "e9cd725c5bf8",
         "558b19e55db2"
       ],
@@ -8403,7 +8408,7 @@
         "cd4d59d05cc4"
       ],
       "## Story: Hear and prioritize ringing alerts": [
-        "7e3828ebb003"
+        "a5624fad919f"
       ],
       "Story: Hear and prioritize ringing alerts / A ringing alarm takes priority over a ringing timer": [
         "e3b0c44298fc",
@@ -9646,7 +9651,7 @@
         "c84069ac253a"
       ],
       "Story: Browse my Google Drive / Drive holds account readiness, navigation, pagination, sort, view mode, search, multi-select, offline pins, reads, mutations, resumable uploads, transfers and trash undo": [
-        "f128611509ec",
+        "3da891938cd3",
         "c4d0ed5092b9",
         "62b91443a025"
       ],
@@ -9822,7 +9827,7 @@
         "046120675be6"
       ],
       "## Story: Edit Docs, Sheets, Slides and Plain Text with conflict safety": [
-        "5bb7022f0b55"
+        "750222b9d6f8"
       ],
       "Story: Edit Docs, Sheets, Slides and Plain Text with conflict safety / Entering edit mode requires a loaded writable editable file; edits and discarding keep Draft and undo/redo in sync": [
         "e3b0c44298fc",
@@ -20660,7 +20665,7 @@
         "064a710a018a"
       ],
       "## Story: Organize reminders across smart views and custom lists": [
-        "dac5a4cd0c57"
+        "56853906f69f"
       ],
       "Story: Organize reminders across smart views and custom lists / Reminders holds the owner, sync read, write attempt, lists, items, active view, sort, filter, search, selection and a five-second Undo hold": [
         "52221b1f3ee0",
@@ -22312,6 +22317,10 @@
         "42aad1581264",
         "3828e6cff588"
       ],
+      "Story: Link and use my Signal account on my phone / Listed chats order pinned chats first and then newest message sent first": [
+        "0bf462367a9e",
+        "992950797a0b"
+      ],
       "Story: Link and use my Signal account on my phone / The open chat is read again when its row in the list names a newer message than the chat shows": [
         "3500acd84813",
         "ed44c711356a"
@@ -22363,7 +22372,7 @@
         "31231c4d3be6"
       ],
       "Story: Share bounded Signal context with Ask Alpha only on non-sensitive authenticated views / Ask Alpha receives Signal context only when authenticated, not on a sensitive surface, and Signal sharing is allowed": [
-        "94eea5901db4",
+        "69e09ee89070",
         "2454e155a6c1"
       ],
       "Story: Share bounded Signal context with Ask Alpha only on non-sensitive authenticated views / The signed Signal activity offers the labels of its current ordinary view and keeps message changes behind review": [
@@ -22401,6 +22410,10 @@
       "Story: See what changed in Slack while it is open / While Slack is open the phone asks the agent what changed after the newest event it saw, and never goes back": [
         "92e8db583e4f",
         "dcaa8457f5c6"
+      ],
+      "Story: See what changed in Slack while it is open / Typing keeps the Slack composer flush at the bottom, and sending scrolls all the way to the newest message": [
+        "60e696f1d9a4",
+        "461cbcbb8b6f"
       ],
       "## Story: Search my Slack workspace": [
         "df24bf8174be"
