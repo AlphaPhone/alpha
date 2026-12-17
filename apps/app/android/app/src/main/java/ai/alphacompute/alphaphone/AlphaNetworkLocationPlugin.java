@@ -7,9 +7,11 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
+import android.location.Location;
 import android.location.LocationManager;
 import android.net.wifi.ScanResult;
 import android.net.wifi.WifiManager;
+import android.os.Build;
 import android.os.SystemClock;
 import android.telephony.CellIdentityGsm;
 import android.telephony.CellIdentityLte;
@@ -40,11 +42,61 @@ import javax.net.ssl.HttpsURLConnection;
 public final class AlphaNetworkLocationPlugin extends Plugin {
  private static final long FRESH_SCAN_MS=120_000;
  private static final long SCAN_WAIT_MS=1_500;
+ static final long LAST_KNOWN_MAX_AGE_MS=72L*60L*60L*1000L;
+ static final float LAST_KNOWN_MAX_ACCURACY_METERS=500f;
+ static final double COARSE_IP_ACCURACY_METERS=5_000d;
+ static final double NO_RADIO_ACCURACY_METERS=1_000d;
  private final ExecutorService worker=Executors.newSingleThreadExecutor();
 
  static boolean hasLocationPermission(Context context){
   return context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED
    ||context.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)==PackageManager.PERMISSION_GRANTED;
+ }
+
+ static double[] lastKnownPreciseFix(Context context,LocationManager location){
+  if(context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED)return null;
+  if(location==null||!location.isLocationEnabled())return null;
+  String[] providers=Build.VERSION.SDK_INT>=Build.VERSION_CODES.S
+   ?new String[]{LocationManager.FUSED_PROVIDER,LocationManager.GPS_PROVIDER}
+   :new String[]{LocationManager.GPS_PROVIDER};
+  Location best=null;
+  long bestAgeMs=Long.MAX_VALUE;
+  long nowElapsedNanos=SystemClock.elapsedRealtimeNanos();
+  long nowWallMs=System.currentTimeMillis();
+  for(String provider:providers){
+   Location candidate;
+   try{candidate=location.getLastKnownLocation(provider);}catch(RuntimeException unavailable){continue;}
+   if(candidate==null)continue;
+   double lat=candidate.getLatitude(),lng=candidate.getLongitude();
+   if(!Double.isFinite(lat)||!Double.isFinite(lng)||lat<-90d||lat>90d||lng<-180d||lng>180d)continue;
+   if(lat==0d&&lng==0d)continue;
+   float acc=candidate.hasAccuracy()?candidate.getAccuracy():0f;
+   if(!Float.isFinite(acc)||acc<=0f||acc>LAST_KNOWN_MAX_ACCURACY_METERS)continue;
+   long ageMs;
+   if(candidate.getElapsedRealtimeNanos()>0L)ageMs=(nowElapsedNanos-candidate.getElapsedRealtimeNanos())/1_000_000L;
+   else if(candidate.getTime()>0L)ageMs=nowWallMs-candidate.getTime();
+   else continue;
+   if(ageMs<-60_000L||ageMs>LAST_KNOWN_MAX_AGE_MS)continue;
+   if(best==null||ageMs<bestAgeMs){best=candidate;bestAgeMs=ageMs;}
+  }
+  if(best==null)return null;
+  return new double[]{best.getLatitude(),best.getLongitude(),Math.max(best.getAccuracy(),100d)};
+ }
+
+ static boolean preferLastKnownOverNetwork(double[] networkFix,boolean queryUsable,double[] lastKnownFix){
+  if(lastKnownFix==null)return false;
+  if(networkFix==null)return true;
+  double networkAccuracy=networkFix[2];
+  if(!queryUsable&&networkAccuracy>NO_RADIO_ACCURACY_METERS)return true;
+  return networkAccuracy>COARSE_IP_ACCURACY_METERS;
+ }
+
+ private static void resolveFix(PluginCall call,double[] fix,String fingerprint,NetworkLocationQuery query){
+  JSObject result=new JSObject();
+  result.put("latitude",fix[0]);result.put("longitude",fix[1]);result.put("accuracy",fix[2]);
+  result.put("timestamp",System.currentTimeMillis());result.put("fingerprint",fingerprint);
+  result.put("wifi",query.wifi.size());result.put("cells",query.cells.size());
+  call.resolve(result);
  }
 
  @PluginMethod public void locate(PluginCall call){
@@ -59,12 +111,14 @@ public final class AlphaNetworkLocationPlugin extends Plugin {
   NetworkLocationQuery query=new NetworkLocationQuery();
   try{addWifi(context,query);}catch(RuntimeException unavailable){}
   try{addCells(context,query);}catch(RuntimeException unavailable){}
-  if(!query.usable())query=new NetworkLocationQuery();
-  String fingerprint=query.usable()?Integer.toHexString(query.fingerprint().hashCode()):"";
+  boolean queryUsable=query.usable();
+  if(!queryUsable)query=new NetworkLocationQuery();
+  String fingerprint=queryUsable?Integer.toHexString(query.fingerprint().hashCode()):"";
   if(Thread.currentThread().isInterrupted()){call.reject("Network location was stopped","unavailable");return;}
   if(!hasLocationPermission(context)){call.reject("Location permission is not granted","permission-denied");return;}
   if(!location.isLocationEnabled()){call.reject("Device location is off","location-off");return;}
   if(!fingerprint.isEmpty()&&fingerprint.equals(call.getString("unchangedFrom",""))){JSObject same=new JSObject();same.put("unchanged",true);same.put("fingerprint",fingerprint);call.resolve(same);return;}
+  double[] lastKnown=lastKnownPreciseFix(context,location);
   HttpsURLConnection connection=null;
   try{
    connection=(HttpsURLConnection)new URL(NetworkLocationQuery.ENDPOINT).openConnection();
@@ -75,17 +129,23 @@ public final class AlphaNetworkLocationPlugin extends Plugin {
    connection.setFixedLengthStreamingMode(body.length);
    try(OutputStream out=connection.getOutputStream()){out.write(body);}
    int status=connection.getResponseCode();
-   if(status==404){call.reject("No position is known for these signals","not-found");return;}
-   if(status!=200){call.reject("Network location service answered "+status,"unavailable");return;}
+   if(status==404){
+    if(lastKnown!=null){resolveFix(call,lastKnown,"",query);return;}
+    call.reject("No position is known for these signals","not-found");return;
+   }
+   if(status!=200){
+    if(lastKnown!=null){resolveFix(call,lastKnown,"",query);return;}
+    call.reject("Network location service answered "+status,"unavailable");return;
+   }
    double[] fix;
    try(InputStream in=connection.getInputStream()){fix=NetworkLocationQuery.parse(read(in));}
+   if(preferLastKnownOverNetwork(fix,queryUsable,lastKnown)){resolveFix(call,lastKnown,"",query);return;}
    if(fix==null){call.reject("Network location answer was not usable","invalid-response");return;}
-   JSObject result=new JSObject();
-   result.put("latitude",fix[0]);result.put("longitude",fix[1]);result.put("accuracy",fix[2]);
-   result.put("timestamp",System.currentTimeMillis());result.put("fingerprint",fingerprint);
-   result.put("wifi",query.wifi.size());result.put("cells",query.cells.size());
-   call.resolve(result);
-  }catch(Exception failed){call.reject("Network location service is unreachable","unavailable");}
+   resolveFix(call,fix,fingerprint,query);
+  }catch(Exception failed){
+   if(lastKnown!=null){resolveFix(call,lastKnown,"",query);return;}
+   call.reject("Network location service is unreachable","unavailable");
+  }
   finally{if(connection!=null)connection.disconnect();}
  }
 
