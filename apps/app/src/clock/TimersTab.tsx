@@ -234,7 +234,7 @@ export function TimersTab({ runtime }: TimersTabProps) {
         <div className="flex flex-col gap-2.5">
           {items.map((item, row) => {
             const record = timerMetaOf(meta, item.id);
-            const title = record.label || `Timer ${item.id}`;
+            const title = record.label || "Timer";
             const canRemove = timers.can({ type: "remove", id: item.id });
             const canStart = timers.can({ type: "start", id: item.id, at: untimed });
             const canPause = timers.can({ type: "pause", id: item.id, now: untimed });

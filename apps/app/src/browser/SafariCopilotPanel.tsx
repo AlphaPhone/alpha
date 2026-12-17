@@ -141,7 +141,6 @@ function SafariPageDetailSheet({
               <div className="rounded-md border border-border bg-secondary p-3 text-sm leading-details text-foreground">
                 <p className="mb-1 text-caption font-semibold text-muted-foreground">BS &amp; Fee Check</p>
                 <p>{analysis.answer}</p>
-                <p className="mt-1 text-caption text-muted-foreground">{analysis.engine}</p>
               </div>
             )}
           </div>
@@ -179,7 +178,7 @@ export function SafariCopilotPanel({ runtime }: SafariCopilotPanelProps) {
           <div className="flex items-center gap-2">
             <Compass aria-hidden className="size-4.5 text-alpha" />
             <CardTitle className="text-base">Safari Co-Pilot</CardTitle>
-            <StatusDot status="ok" label="Active" />
+            <StatusDot status={state.passiveCapture ? "ok" : "off"} label={state.passiveCapture ? "Active" : "Paused"} />
           </div>
           <Button
             variant="ghost"
@@ -190,9 +189,11 @@ export function SafariCopilotPanel({ runtime }: SafariCopilotPanelProps) {
             <RefreshCw className="size-4" />
           </Button>
         </div>
-        <p className="text-caption text-muted-foreground tabular-nums">
-          {status?.engine ?? "On-Device"} · {snap.pages.length} captured · privacy blocklist active
-        </p>
+        {snap.pages.length > 0 && (
+          <p className="text-caption text-muted-foreground tabular-nums">
+            {snap.pages.length === 1 ? "1 page captured" : `${snap.pages.length} pages captured`}
+          </p>
+        )}
         <div className="flex items-center justify-between gap-3 pt-1">
           <span className="text-sm text-foreground">Passive Safari capture</span>
           <Switch
@@ -250,7 +251,6 @@ export function SafariCopilotPanel({ runtime }: SafariCopilotPanelProps) {
           {analysis !== undefined && (
             <div className="rounded-md bg-secondary p-3 text-sm leading-details text-foreground">
               <p>{analysis.answer}</p>
-              <p className="mt-1 text-caption text-muted-foreground">{analysis.engine}</p>
             </div>
           )}
           {snap.lastActionMessage !== "" && (

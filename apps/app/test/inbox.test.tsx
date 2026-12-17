@@ -632,9 +632,9 @@ it("Connect Gmail and keep to its grant (spec/app/inbox/index.md, \"Story: Conne
   await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Send code"));
   expect(world.mailLease.asked).toBe(0);
 
-  // spec/app/inbox/index.md, "Opening Inbox, and every change to Google access, checks the accounts again, even while a check is out": signed in from Account above Inbox, Done brings the owner back to an Inbox that checks again in place.
+  // spec/app/inbox/index.md, "Opening Inbox, and every change to Google access, checks the accounts again, even while a check is out": signed in from Account above Inbox, Close Account brings the owner back to an Inbox that checks again in place.
   world.signedIn = true;
-  await pressOnTop("Done");
+  await pressOnTop("Close Account");
   await until(alpha, alpha.runtime, Layers.Machine, (s) => !Layers.listed(s, "account"));
   await until(alpha, runtime, List, (s) => s.signedIn && s.accounts.status === "Failed");
   expect([document.querySelector<HTMLInputElement>('input[aria-label="Search mail"]')?.value, told().includes("Sign in to Alpha")]).toEqual(["standup", false]);

@@ -425,7 +425,6 @@ function AccountSheetFrame({ open, onClose, children }: { open: boolean; onClose
             ? "max-h-[min(84dvh,calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top)_-_--spacing(31)))] px-6 pt-7 pb-[max(--spacing(5),var(--alpha-safe-bottom))] [&>div:first-child>h2]:min-h-10"
             : "px-6.5 pt-9 pb-[max(--spacing(7),var(--alpha-safe-bottom))] [&>div:first-child>h2]:min-h-12",
         )}
-        actions={<Button variant="secondary" className="mt-2 rounded-lg" onClick={onClose}>Done</Button>}
       >
         {children}
       </SheetContent>

@@ -4,7 +4,7 @@ import {
   type CalendarBlock, Button, CalendarAgendaRow, CalendarAnswer, CalendarAnswers, CalendarChip, CalendarDayChips, CalendarEventAction, CalendarEventBlock, CalendarEventMenu, CalendarEventPage,
   CalendarEventRow, CalendarEventRows, CalendarFieldRow, CalendarFormCard, CalendarFormDate, CalendarFormPage, CalendarFormRow, CalendarFormTitle, CalendarHeader, CalendarSwitch,
   CalendarHeaderAction, CalendarInvite, CalendarJoin, CalendarList, CalendarListHeading, CalendarMonthPanel, CalendarNotice, CalendarNoticeAction, CalendarNotesField,
-  CalendarPerson, CalendarPickerField, type CalendarPickerFieldProps, CalendarSearchBar, CalendarPill, CalendarTimeline, CalendarTimeRow, type CalendarTimeRowProps, CalendarWeekStrip, ConfirmDialog, Label, ListGroup, ListRow, Sheet, SheetClose, SheetContent, Spinner, StatusDot, Switch,
+  CalendarPerson, CalendarPickerField, type CalendarPickerFieldProps, CalendarSearchBar, CalendarPill, CalendarTimeline, CalendarTimeRow, type CalendarTimeRowProps, CalendarWeekStrip, ConfirmDialog, Label, ListGroup, ListRow, Sheet, SheetContent, Spinner, StatusDot, Switch,
   calendarHourHeight, cn, dockClearance, focusRing,
 } from "@repo/ui";
 import { Effect, Exit, type ManagedRuntime, Option, SubscriptionRef } from "effect";
@@ -14,6 +14,8 @@ import {
 import { type MouseEvent as ReactMouseEvent, type ReactNode, type RefCallback, type RefObject, memo, useCallback, useDeferredValue, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import * as View from "../../gen/app__calendar.ts";
 import { useMachine as useView } from "../../gen/app__calendar.react.ts";
+import type { Shell as ShellState } from "../../gen/app__shell.ts";
+import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import { type Canvas, daysFor } from "../../gen/app__shell__keyboard.ts";
 import { useMachine as useCanvas } from "../../gen/app__shell__keyboard.react.ts";
 import type * as Changes from "../../gen/app__calendar__agent.ts";
@@ -170,6 +172,7 @@ const selectHiding = (d: Deletions | undefined): Hiding | undefined => (d === un
 
 /** What the days read of the canvas: whether the agenda replaces the timeline, and the width and text size that set how many days fit. */
 const selectLayout = (c: Canvas | undefined) => (c === undefined ? undefined : { agenda: c.agenda, canvasWidth: c.canvasWidth, textScale: c.textScale });
+const assistantOf = (shell: ShellState | undefined) => shell?.assistant;
 
 /** What the days read of the editor: whether its form covers them, whether a change waits for approval, and whether a new event can start on `day`. */
 const coveringOn = (day: number) => (e: Editor.Editor | undefined) => (e === undefined ? undefined
@@ -1114,6 +1117,7 @@ const Month = memo(function Month({ runtime, schedule, restoreFocus, dateButton 
 /** The Calendars sheet: each calendar with its switch, and the Google row. */
 function Calendars({ runtime, dateButton }: CalendarProps & { dateButton: RefObject<HTMLButtonElement | null> }) {
   const view = useView(runtime);
+  const assistant = useShell(runtime, assistantOf).state;
   const s = view.state;
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   if (!s) return null;
@@ -1139,20 +1143,17 @@ function Calendars({ runtime, dateButton }: CalendarProps & { dateButton: RefObj
   };
   return (
     <Sheet open={s.overlay === "CalendarsSheet"} onOpenChange={(opened) => { if (!opened) close(); }}>
-      <SheetContent title="Calendars" withAskAlpha={visit !== undefined} data-alpha-suite-layer={visit === undefined ? undefined : calendarsLayer}
+      <SheetContent title="Calendars" closeLabel="Close calendars"
+        closeButtonProps={visit === undefined ? undefined : { ref: bind, "data-alpha-suite-control": "calendar-day", "data-screen-press-receipt": "" }}
+        withAskAlpha={visit !== undefined && assistant !== undefined && assistant !== "Bar"}
+        data-alpha-suite-layer={visit === undefined ? undefined : calendarsLayer}
         data-screen-withheld={visit === undefined ? "" : undefined} onCloseAutoFocus={(event) => {
           event.preventDefault();
           const dates = dateButton.current;
           if (dates === null || dates.ownerDocument.activeElement !== dates.ownerDocument.body) return;
           const trigger = s.wide ? dates : dates.closest(calendarRoot)?.querySelector<HTMLButtonElement>('button[aria-label="Calendars"]') ?? dates;
           trigger.focus({ preventScroll: true });
-        }} actions={(
-          <SheetClose asChild>
-            <Button key={visit} variant="secondary" ref={visit === undefined ? undefined : bind}
-              data-alpha-suite-control={visit === undefined ? undefined : "calendar-day"}
-              data-screen-press-receipt={visit === undefined ? undefined : ""}>Close calendars</Button>
-          </SheetClose>
-        )}>
+        }}>
         <div className="contents" data-screen-withheld="">
           <CalendarSwitches runtime={runtime} />
           <GoogleRow runtime={runtime} />
@@ -1219,10 +1220,10 @@ function CalendarSwitches({ runtime }: CalendarProps) {
         </ListGroup>
       ))}
       {phoneRows.length > 0 ? (
-        <ListGroup key="phone">
+        <ListGroup key="phone" heading="On this phone">
           {phoneRows.map((row) => (
             <Label key={row.calendar} className="flex items-center justify-between px-4 py-2">
-              {`Phone calendar ${row.calendarId}`}
+              {phoneRows.length === 1 && /^\d+$/.test(row.calendarId) ? "Phone calendar" : `Phone calendar ${row.calendarId}`}
               <Switch checked={rowShown(row.calendar, s.hidden)} disabled={!view.can({ type: "toggleCalendar", calendar: row.calendar })}
                 onCheckedChange={() => void view.send({ type: "toggleCalendar", calendar: row.calendar })} />
             </Label>
@@ -2411,7 +2412,7 @@ const rowWords: Readonly<Record<Link.GoogleRow, string>> = {
 };
 
 const rowDot: Readonly<Record<Link.GoogleRow, "ok" | "warn" | "off" | "error">> = {
-  RowConnected: "ok", RowFinishSetup: "warn", RowNotConnected: "off", RowCouldNotCheck: "error",
+  RowConnected: "ok", RowFinishSetup: "warn", RowNotConnected: "off", RowCouldNotCheck: "off",
 };
 
 const endings: Readonly<Record<Link.Outcome, string>> = {
@@ -2432,12 +2433,18 @@ function GoogleRow({ runtime }: CalendarProps) {
     ? cache.candidates.filter((candidate) => writableDestination(candidate, cache.accounts))
     : [];
   const connectedEmails = cache.accounts.map((account) => account.email).filter((email) => email !== "");
+  const canStart = link.can({ type: "start" });
+  const canCancel = link.can({ type: "cancel" });
+  const canPause = link.can({ type: "pauseAsked" }) && l.ending === "Synced";
+  const hasActions = canStart || canCancel || canPause;
+  const canRetry = row === "RowCouldNotCheck" && !running && !hasActions && view.can({ type: "refresh" });
   return (
     <ListGroup heading="Google Calendar">
       <ListRow
         leading={<StatusDot status={running ? "busy" : rowDot[row]} label={label} />}
         title={label}
         detail={said[l.said] || (l.ending === "NoOutcome" ? undefined : endings[l.ending])}
+        trailing={canRetry ? <Button size="sm" variant="secondary" onClick={() => void view.send({ type: "refresh" })}>Retry</Button> : undefined}
       />
       {connectedEmails.length > 1 ? (
         <p className="px-4 text-sm text-muted-foreground">{`Connected accounts: ${connectedEmails.join(", ")}`}</p>
@@ -2456,11 +2463,13 @@ function GoogleRow({ runtime }: CalendarProps) {
           })}
         </div>
       ) : null}
-      <div className="flex flex-wrap gap-2 p-2">
-        {link.can({ type: "start" }) ? <Button size="sm" variant={l.ending === "Synced" ? "secondary" : "primary"} onClick={() => void runtime.runPromise(setUp(l.owner, cache))}>{l.ending === "NoOutcome" ? "Link Google Calendar" : "Check again"}</Button> : null}
-        {link.can({ type: "cancel" }) ? <Button size="sm" variant="secondary" onClick={() => void link.send({ type: "cancel" })}>Cancel</Button> : null}
-        {link.can({ type: "pauseAsked" }) ? <Button size="sm" variant="secondary" onClick={() => void runtime.runPromise(pauseShown(l, cache))}>Pause sync</Button> : null}
-      </div>
+      {hasActions ? (
+        <div className="flex flex-wrap gap-2 p-2">
+          {canStart ? <Button size="sm" variant={l.ending === "Synced" ? "secondary" : "primary"} onClick={() => void runtime.runPromise(setUp(l.owner, cache))}>{l.ending === "NoOutcome" ? "Link Google Calendar" : "Check again"}</Button> : null}
+          {canCancel ? <Button size="sm" variant="secondary" onClick={() => void link.send({ type: "cancel" })}>Cancel</Button> : null}
+          {canPause ? <Button size="sm" variant="secondary" onClick={() => void runtime.runPromise(pauseShown(l, cache))}>Pause sync</Button> : null}
+        </div>
+      ) : null}
       {l.pause === "PauseConfirmed" ? <p className="px-4 text-sm text-muted-foreground">Paused</p> : l.pause === "PauseUnknown" ? <p className="px-4 text-sm text-muted-foreground">Pause unconfirmed</p> : null}
     </ListGroup>
   );

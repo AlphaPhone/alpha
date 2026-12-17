@@ -341,13 +341,10 @@ function PhotoGraphDetailSheet({ record, runtime, onSelectRecord, onClose }: Pho
 
       <Dialog open={lightboxOpen && showImage && record !== undefined} onOpenChange={setLightboxOpen}>
         {record !== undefined && showImage && (
-          <DialogContent aria-describedby={undefined} className="max-w-lg p-3">
+          <DialogContent aria-describedby={undefined} closeLabel="Close" className="max-w-lg p-3">
             <DialogTitle className="truncate pr-8 text-base">{record.title}</DialogTitle>
             <div className="overflow-y-auto rounded-md bg-secondary">
               <img src={imageSrc} alt={record.title} className="max-h-96 w-full object-contain" />
-            </div>
-            <div className="flex justify-end">
-              <Button variant="secondary" size="sm" onClick={() => setLightboxOpen(false)}>Close</Button>
             </div>
           </DialogContent>
         )}
@@ -541,7 +538,6 @@ function AskPhotoMemoryCard({
       {answer !== undefined && (
         <div className="flex flex-col gap-2.5 rounded-md bg-secondary p-3 text-sm leading-details text-foreground">
           <p className="whitespace-pre-line">{answer.answer}</p>
-          <p className="text-caption text-muted-foreground">{answer.engine}</p>
           {cited.length > 0 && (
             <div className="flex gap-2 overflow-x-auto pt-1">
               {cited.slice(0, 6).map((rec) => (

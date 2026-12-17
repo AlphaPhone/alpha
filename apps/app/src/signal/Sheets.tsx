@@ -1103,7 +1103,7 @@ export function LinkedDevicesSheet({
                 <ListRow
                   key={device.deviceId}
                   title={device.name}
-                  detail={device.isPrimary ? "Primary device" : `Device #${device.deviceId}`}
+                  detail={device.isPrimary ? "Primary device" : "Linked device"}
                   leading={device.isPrimary ? <Smartphone aria-hidden /> : <Laptop aria-hidden />}
                   trailing={!device.isPrimary && canLinkCompanion ? (
                     <Button
