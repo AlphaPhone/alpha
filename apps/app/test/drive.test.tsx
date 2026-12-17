@@ -125,6 +125,14 @@ async function openDriveWithChanges(configure?: (w: Scene) => void) {
   return { ...opened, store };
 }
 
+async function pinPlainTextOffline(rt: DriveRuntime) {
+  const store = rt.runSync(DriveStore);
+  const txtNum = store.fileNumber("txt-notes");
+  await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "toggleOfflinePin", itemId: txtNum, targetKind: "PlainTextFile" }, From.owner)));
+  await afterDraw(() => expect(store.snapshot().offlineFileIds).toContain("txt-notes"));
+  return txtNum;
+}
+
 describe("Alpha Phone Google Drive app", () => {
   it(`Restores the exact pending search on reconnect and forgets it on read revocation (spec/app/drive/index.md, "Story: Browse my Google Drive")`, async () => {
     const account = { type: "accountUpdated", account: 3, signedIn: true, grant: { read: true, write: true }, online: true } as const;
@@ -322,9 +330,7 @@ describe("Alpha Phone Google Drive app", () => {
     await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "selectTab", tab: "FilesTab" }, From.owner)));
     await waitState("FilesTab", getD, (d) => d.drawerView === "NoDrawerView" && d.listing.status === "Loaded");
 
-    const txtNum = store.fileNumber("txt-notes");
-    await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "toggleOfflinePin", itemId: txtNum, targetKind: "PlainTextFile" }, From.owner)));
-    await afterDraw(() => expect(store.snapshot().offlineFileIds).toContain("txt-notes"));
+    const txtNum = await pinPlainTextOffline(rt);
 
     await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({
       type: "accountUpdated",
@@ -522,17 +528,44 @@ describe("Alpha Phone Google Drive app", () => {
     itemId: number,
     kind: "GoogleDoc" | "GoogleSheet" | "GoogleSlide" | "PdfFile" | "VideoFile" | "AudioFile" | "ImageFile" | "PlainTextFile" | "HtmlFile",
     sizeBytes: number,
+    options?: { account?: number; writable?: boolean; offlineAvailable?: boolean },
   ) => {
     await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({
       type: "openViewer",
-      account: 1,
+      account: options?.account ?? 1,
       itemId,
       kind,
-      writable: true,
-      offlineAvailable: false,
+      writable: options?.writable ?? true,
+      offlineAvailable: options?.offlineAvailable ?? false,
       sizeBytes,
       revision: 1,
     }, From.owner)));
+  };
+
+  const setDocumentBody = async (value: string) => {
+    await drawn(() => {
+      const textarea = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Document body"]');
+      if (!textarea) throw new Error("Missing document textarea");
+      const desc = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value");
+      desc?.set?.call(textarea, value);
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  };
+
+  const confirmSheetFormula = async (
+    alpha: Parameters<typeof until>[0],
+    rt: DriveRuntime,
+    value: string,
+  ) => {
+    await drawn(() => {
+      const input = document.querySelector<HTMLInputElement>("input[aria-label='Formula bar']");
+      if (!input) throw new Error("Missing formula bar input");
+      const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+      desc?.set?.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await clickByText("Confirm formula");
+    await until(alpha, rt, Viewer, (v) => v.mode === "Editing" && v.draft.sync === "Kept" && !inFlight(v.saveAttempt));
   };
 
   it(`Edits Docs (with revision conflict refresh), Sheets (with 429 backoff), and Slides (notes & Present mode) (spec/app/drive/viewer.md, "Story: Edit Docs, Sheets, Slides and Plain Text with conflict safety")`, async () => {
@@ -577,16 +610,7 @@ describe("Alpha Phone Google Drive app", () => {
     await until(alpha, rt, Viewer, (v) => !isOpen(v));
 
     const slideNum = store.fileNumber("slide-pitch");
-    await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({
-      type: "openViewer",
-      account: 1,
-      itemId: slideNum,
-      kind: "GoogleSlide",
-      writable: true,
-      offlineAvailable: false,
-      sizeBytes: 18_500,
-      revision: 1,
-    }, From.owner)));
+    await openTestViewer(rt, slideNum, "GoogleSlide", 18_500);
     await until(alpha, rt, Viewer, (v) => isOpen(v) && v.content.status === "Loaded" && v.kind === "GoogleSlide");
     await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({ type: "selectSlide", slideIdx: 2 }, From.owner)));
     await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({ type: "toggleSpeakerNotes" }, From.owner)));
@@ -1132,15 +1156,7 @@ describe("Alpha Phone Google Drive app", () => {
     await openTestViewer(rt, store.fileNumber("sheet-budget"), "GoogleSheet", 8_400);
     await until(alpha, rt, Viewer, (v) => isOpen(v) && v.content.status === "Loaded" && v.kind === "GoogleSheet" && v.mode === "Viewing");
     const beforeSheetSave = world.drive.recordedRequests.length;
-    await drawn(() => {
-      const input = document.querySelector<HTMLInputElement>("input[aria-label='Formula bar']");
-      if (!input) throw new Error("Missing formula bar input");
-      const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
-      desc?.set?.call(input, "99999");
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    await clickByText("Confirm formula");
-    await until(alpha, rt, Viewer, (v) => v.mode === "Editing" && v.draft.sync === "Kept" && !inFlight(v.saveAttempt));
+    await confirmSheetFormula(alpha, rt, "99999");
     expect(world.drive.recordedRequests.slice(beforeSheetSave).some((r) => r.method === "POST" && r.path === "/sheets/sheet-budget/values/update")).toBe(true);
     await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({ type: "closeViewer" }, From.owner)));
     await until(alpha, rt, Viewer, (v) => !isOpen(v));
@@ -1291,16 +1307,7 @@ describe("Alpha Phone Google Drive app", () => {
     await until(alpha, rt, Drive, (d) => d.grant.read && !d.grant.write && d.listing.status === "Loaded");
     const store = rt.runSync(DriveStore);
     const docNum = store.fileNumber("doc-q4");
-    await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({
-      type: "openViewer",
-      account: store.snapshot().activeAccountNum,
-      itemId: docNum,
-      kind: "GoogleDoc",
-      writable: false,
-      offlineAvailable: false,
-      sizeBytes: 12_000,
-      revision: 1,
-    }, From.owner)));
+    await openTestViewer(rt, docNum, "GoogleDoc", 12_000, { account: store.snapshot().activeAccountNum, writable: false });
     await until(alpha, rt, Viewer, (v) => isOpen(v) && v.content.status === "Loaded" && v.kind === "GoogleDoc");
     await afterDraw(() => {
       expect(document.querySelector('button[aria-label="Edit document"]')).toBeNull();
@@ -1318,16 +1325,7 @@ describe("Alpha Phone Google Drive app", () => {
     await rt.runPromise(syncDriveAccounts());
     await until(alpha, rt, Drive, (d) => d.grant.read && d.grant.write && d.listing.status === "Loaded");
     const docNumFull = store.fileNumber("doc-q4");
-    await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({
-      type: "openViewer",
-      account: store.snapshot().activeAccountNum,
-      itemId: docNumFull,
-      kind: "GoogleDoc",
-      writable: true,
-      offlineAvailable: false,
-      sizeBytes: 12_000,
-      revision: 1,
-    }, From.owner)));
+    await openTestViewer(rt, docNumFull, "GoogleDoc", 12_000, { account: store.snapshot().activeAccountNum, writable: true });
     await until(alpha, rt, Viewer, (v) => isOpen(v) && v.content.status === "Loaded" && v.kind === "GoogleDoc" && v.mode === "Viewing");
     await clickByText("Edit document");
     await until(alpha, rt, Viewer, (v) => v.mode === "Editing");
@@ -1336,44 +1334,21 @@ describe("Alpha Phone Google Drive app", () => {
       expect(textarea).not.toBeNull();
       expect(document.activeElement).toBe(textarea);
     });
-    await drawn(() => {
-      const textarea = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Document body"]');
-      if (!textarea) throw new Error("Missing document textarea");
-      const desc = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value");
-      desc?.set?.call(textarea, "Edited via lower-right FAB");
-      textarea.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    await setDocumentBody("Edited via lower-right FAB");
     await clickByText("Done editing");
     await until(alpha, rt, Viewer, (v) => v.mode === "Viewing" && v.draft.sync === "Kept" && !inFlight(v.saveAttempt));
     await clickByText("Back");
     await until(alpha, rt, Viewer, (v) => !isOpen(v));
 
     const sheetNum = store.fileNumber("sheet-budget");
-    await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({
-      type: "openViewer",
-      account: store.snapshot().activeAccountNum,
-      itemId: sheetNum,
-      kind: "GoogleSheet",
-      writable: true,
-      offlineAvailable: false,
-      sizeBytes: 8_400,
-      revision: 1,
-    }, From.owner)));
+    await openTestViewer(rt, sheetNum, "GoogleSheet", 8_400, { account: store.snapshot().activeAccountNum, writable: true });
     await until(alpha, rt, Viewer, (v) => isOpen(v) && v.content.status === "Loaded" && v.kind === "GoogleSheet");
     await afterDraw(() => {
       const header = document.querySelector('[data-alpha-covers-assistant] header');
       expect(header?.querySelector('button[aria-label="Back"]')).not.toBeNull();
       expect(header?.querySelector('button[aria-label="Done"]')).toBeNull();
     });
-    await drawn(() => {
-      const input = document.querySelector<HTMLInputElement>("input[aria-label='Formula bar']");
-      if (!input) throw new Error("Missing formula bar input");
-      const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
-      desc?.set?.call(input, "42000");
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    await clickByText("Confirm formula");
-    await until(alpha, rt, Viewer, (v) => v.mode === "Editing" && v.draft.sync === "Kept" && !inFlight(v.saveAttempt));
+    await confirmSheetFormula(alpha, rt, "42000");
     await afterDraw(() => {
       const header = document.querySelector('[data-alpha-covers-assistant] header');
       expect(header?.querySelector('button[aria-label="Back"]')).not.toBeNull();
@@ -1457,13 +1432,7 @@ describe("Alpha Phone Google Drive app", () => {
 
     await clickByText("Edit document");
     await until(alpha, rt, Viewer, (v) => v.mode === "Editing");
-    await drawn(() => {
-      const textarea = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Document body"]');
-      if (!textarea) throw new Error("Missing document textarea");
-      const desc = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value");
-      desc?.set?.call(textarea, "Unsaved draft before failure");
-      textarea.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    await setDocumentBody("Unsaved draft before failure");
     await until(alpha, rt, Viewer, (v) => v.draft.sync === "Edited");
 
     const savedDoc = world.drive.docs.get("doc-q4");
@@ -1484,19 +1453,8 @@ describe("Alpha Phone Google Drive app", () => {
     await clickByText("Back");
     await until(alpha, rt, Viewer, (v) => !isOpen(v));
 
-    const txtNum = store.fileNumber("txt-notes");
-    await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "toggleOfflinePin", itemId: txtNum, targetKind: "PlainTextFile" }, From.owner)));
-    await afterDraw(() => expect(store.snapshot().offlineFileIds).toContain("txt-notes"));
-    await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({
-      type: "openViewer",
-      account: store.snapshot().activeAccountNum,
-      itemId: txtNum,
-      kind: "PlainTextFile",
-      writable: true,
-      offlineAvailable: true,
-      sizeBytes: 512,
-      revision: 1,
-    }, From.owner)));
+    const txtNum = await pinPlainTextOffline(rt);
+    await openTestViewer(rt, txtNum, "PlainTextFile", 512, { account: store.snapshot().activeAccountNum, offlineAvailable: true });
     await until(alpha, rt, Viewer, (v) => isOpen(v) && v.content.status === "Loaded" && v.kind === "PlainTextFile");
     await afterDraw(() => expect(document.body.textContent).toContain("Alpha Drive plain text readme"));
 
@@ -1522,16 +1480,7 @@ describe("Alpha Phone Google Drive app", () => {
     const store = rt.runSync(DriveStore);
 
     const sheetNum = store.fileNumber("sheet-budget");
-    await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({
-      type: "openViewer",
-      account: store.snapshot().activeAccountNum,
-      itemId: sheetNum,
-      kind: "GoogleSheet",
-      writable: false,
-      offlineAvailable: false,
-      sizeBytes: 8_400,
-      revision: 1,
-    }, From.owner)));
+    await openTestViewer(rt, sheetNum, "GoogleSheet", 8_400, { account: store.snapshot().activeAccountNum, writable: false });
     await until(alpha, rt, Viewer, (v) => isOpen(v) && v.content.status === "Loaded" && v.kind === "GoogleSheet");
     const cellBefore = store.snapshot().viewer?.sheets[0]?.displayCells[0]?.[0];
     const tabsBefore = store.snapshot().viewer?.sheets.length;
@@ -1554,16 +1503,7 @@ describe("Alpha Phone Google Drive app", () => {
     await until(alpha, rt, Viewer, (v) => !isOpen(v));
 
     const slideNum = store.fileNumber("slide-pitch");
-    await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({
-      type: "openViewer",
-      account: store.snapshot().activeAccountNum,
-      itemId: slideNum,
-      kind: "GoogleSlide",
-      writable: false,
-      offlineAvailable: false,
-      sizeBytes: 18_500,
-      revision: 1,
-    }, From.owner)));
+    await openTestViewer(rt, slideNum, "GoogleSlide", 18_500, { account: store.snapshot().activeAccountNum, writable: false });
     await until(alpha, rt, Viewer, (v) => isOpen(v) && v.content.status === "Loaded" && v.kind === "GoogleSlide");
     const slideTitleBefore = store.snapshot().viewer?.slides[0]?.title;
     const slidesBefore = store.snapshot().viewer?.slides.length;
