@@ -43,10 +43,10 @@ import {
   slackScreenEnabled,
   type SlackConversationView, type SlackDraftView, type SlackMessageView, type SlackScreen, type SlackScreenEvent, type SlackSection, type SlackUserView,
 } from "@elizaos/plugin-slack-client";
-import type { ManagedRuntime } from "effect";
+import { Effect, type Fiber, type ManagedRuntime } from "effect";
 import { Bell, BellOff, ChevronDown, Copy, Ellipsis, FileText, Hash, Image, Info, Lock, LogOut, MessageSquare, Plus, SquarePen, Users } from "lucide-react";
 import { type ChangeEvent, memo, use, useCallback, useMemo, useRef, useState } from "react";
-import { slackMentionOpensProfile, slackMentionReads } from "../../gen/app__slack.ts";
+import { slackMentionOpensProfile, slackMentionReads, slackPinsToBottom } from "../../gen/app__slack.ts";
 import { bindScreenControlVisit, bindScreenFill, claimScreenPress, screenControlVisit } from "../assistant/screen-dom.ts";
 import { thinScreenDestination, thinScreenMenu, useChatSheet } from "../assistant/thin-web-screen.ts";
 import { useAttachmentTask } from "../messaging/attachments.ts";
@@ -819,6 +819,84 @@ function useSlackConversationControls({ runtime, desk, shown, closing, thinList,
   return { draftFieldRef, bindBack, bindThreadBack, close, options, attachments, info };
 }
 
+function useSlackTimelineScroll(runtime: SlackRuntime, conversationKey: string) {
+  const { awayFromBottom, bindScroll, jumpToBottom, handleJumpBlur } = useChatScroll(runtime, conversationKey);
+  const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const pinToBottomRef = useRef(true);
+  const sendScrollPendingRef = useRef(false);
+  const settleScrollFiberRef = useRef<Fiber.Fiber<void, unknown> | undefined>(undefined);
+  const scrollToBottomNow = useCallback((el?: HTMLDivElement | null) => {
+    const target = el ?? scrollerRef.current;
+    if (!target) return;
+    target.scrollTop = target.scrollHeight;
+    settleScrollFiberRef.current?.interruptUnsafe();
+    settleScrollFiberRef.current = runtime.runFork(
+      Effect.andThen(
+        Effect.sleep("16 millis"),
+        Effect.sync(() => {
+          settleScrollFiberRef.current = undefined;
+          if (!target.isConnected) return;
+          if (slackPinsToBottom(pinToBottomRef.current, sendScrollPendingRef.current)) {
+            target.scrollTop = target.scrollHeight;
+            sendScrollPendingRef.current = false;
+          }
+        }),
+      ),
+    );
+  }, [runtime]);
+  const bindSlackScroll = useCallback((element: HTMLDivElement | null) => {
+    scrollerRef.current = element;
+    const unbindBase = bindScroll(element);
+    if (!element) return unbindBase;
+    pinToBottomRef.current = true;
+    sendScrollPendingRef.current = false;
+    element.scrollTop = element.scrollHeight;
+    const onScroll = () => {
+      if (sendScrollPendingRef.current) return;
+      pinToBottomRef.current = element.scrollHeight - element.scrollTop - element.clientHeight <= 48;
+    };
+    element.addEventListener("scroll", onScroll, { passive: true });
+    const keepPinned = () => {
+      if (slackPinsToBottom(pinToBottomRef.current, sendScrollPendingRef.current)) {
+        scrollToBottomNow(element);
+      }
+    };
+    let resize: ResizeObserver | undefined;
+    if (typeof ResizeObserver === "function") {
+      resize = new ResizeObserver(keepPinned);
+      resize.observe(element);
+      if (element.firstElementChild) resize.observe(element.firstElementChild);
+    }
+    let mutation: MutationObserver | undefined;
+    if (typeof MutationObserver === "function") {
+      mutation = new MutationObserver(keepPinned);
+      mutation.observe(element, { childList: true, subtree: true });
+    }
+    return () => {
+      element.removeEventListener("scroll", onScroll);
+      mutation?.disconnect();
+      resize?.disconnect();
+      settleScrollFiberRef.current?.interruptUnsafe();
+      settleScrollFiberRef.current = undefined;
+      scrollerRef.current = null;
+      unbindBase?.();
+    };
+  }, [bindScroll, scrollToBottomNow]);
+  const requestScrollToBottom = useCallback(() => {
+    pinToBottomRef.current = true;
+    sendScrollPendingRef.current = true;
+    scrollToBottomNow();
+  }, [scrollToBottomNow]);
+  const onFocusField = useCallback(() => {
+    if (pinToBottomRef.current) scrollToBottomNow();
+  }, [scrollToBottomNow]);
+  const onJumpToLatest = useCallback(() => {
+    pinToBottomRef.current = true;
+    jumpToBottom();
+  }, [jumpToBottom]);
+  return { awayFromBottom, bindSlackScroll, onJumpToLatest, handleJumpBlur, requestScrollToBottom, onFocusField };
+}
+
 function Conversation({ runtime, desk, shown, dismissed, onDismiss, thinList }: {
   runtime: SlackRuntime;
   desk: Desk;
@@ -858,7 +936,7 @@ function Conversation({ runtime, desk, shown, dismissed, onDismiss, thinList }: 
   const directory = directoryOf(shown, desk);
   const dmPeer = open?.peer !== undefined ? directoryUserOf(directory, open.peer) : undefined;
   const conversationKey = `${open?.id ?? ""}:${screen.thread}`;
-  const { awayFromBottom, bindScroll, jumpToBottom, handleJumpBlur } = useChatScroll(runtime, conversationKey);
+  const { awayFromBottom, bindSlackScroll, onJumpToLatest, handleJumpBlur, requestScrollToBottom, onFocusField } = useSlackTimelineScroll(runtime, conversationKey);
   const startEdit = (message: SlackMessageView) => {
     const started = editingOf(message, directoryOf(desk.shown.get(), desk));
     setEditing(started);
@@ -955,7 +1033,7 @@ function Conversation({ runtime, desk, shown, dismissed, onDismiss, thinList }: 
       />
       <div
         key={conversationKey}
-        ref={bindScroll}
+        ref={bindSlackScroll}
         role="region"
         aria-label={isThread ? `Thread in ${title}` : `${title} messages`}
         tabIndex={-1}
@@ -985,7 +1063,7 @@ function Conversation({ runtime, desk, shown, dismissed, onDismiss, thinList }: 
           )}
           <div data-alpha-scroll-sentinel="" aria-hidden className="h-0 w-0 shrink-0" />
         </div>
-        {messages.length > 0 ? <JumpToLatestButton onClick={jumpToBottom} onBlur={handleJumpBlur} /> : null}
+        {messages.length > 0 ? <JumpToLatestButton onClick={onJumpToLatest} onBlur={handleJumpBlur} /> : null}
       </div>
       <ChannelInfoSheet
         runtime={runtime}
@@ -1005,11 +1083,9 @@ function Conversation({ runtime, desk, shown, dismissed, onDismiss, thinList }: 
         isThread={isThread}
         threadExcerpt={isThread && messages[0] !== undefined ? formatSlackText(messages[0].text, mentionText(directory)) : undefined}
         onUpload={(upload, caption) => runtime.runPromise(desk.uploadFile({
-          base64: upload.base64,
-          fileName: upload.fileName,
-          mimeType: upload.mimeType,
+          base64: upload.base64, fileName: upload.fileName, mimeType: upload.mimeType,
           ...(caption === "" ? {} : { comment: caption }),
-        }))}
+        })).then((outcome) => { if (outcome.outcome === "uploaded") requestScrollToBottom(); return outcome; })}
         onClose={attachments.onClose}
       />
       <CopyToast message={toast} />
@@ -1025,9 +1101,11 @@ function Conversation({ runtime, desk, shown, dismissed, onDismiss, thinList }: 
       ) : null}
       <ChatComposer
         unified
+        className="in-data-[alpha-covered]:pb-1.5 in-data-[alpha-native-keyboard=true]:pb-1.5 in-data-[alpha-field-keyboard]:pb-1.5 in-data-[alpha-surface=app]:pb-1.5 focus-within:pb-1.5"
         thinDraft={thinDraft && !covered}
         thinAttach={attachments.trigger}
         fieldRef={draftFieldRef}
+        onFocusField={onFocusField}
         onSwapTarget={openAlpha}
         targetAvatar={{ name: title }}
         onAttach={!editing && canSend ? attachments.onOpen : undefined}
@@ -1058,6 +1136,7 @@ function Conversation({ runtime, desk, shown, dismissed, onDismiss, thinList }: 
             run(runtime, (d) => d.runCommand(slash.command, slash.text));
             return;
           }
+          requestScrollToBottom();
           run(runtime, (d) => d.write(text, false));
         } : undefined}
       />

@@ -220,6 +220,22 @@ pure def lawSlackNeverAsksForOlderEvents(seen: int, answered: int): bool =
   slackSeenThrough(seen, answered) >= seen and slackSeenThrough(seen, answered) >= answered
 ```
 
+### Typing keeps the Slack composer flush at the bottom, and sending scrolls all the way to the newest message
+
+When the owner focuses or types in a Slack channel or thread composer, the
+composer drops extra bottom dock and safe-area clearance so the message input
+sits cleanly at the bottom edge with no blank gap below it.
+
+When the owner sends a message, thread reply or attachment in Slack, the
+conversation pins to the bottom and scrolls all the way to the newest message
+once it renders, even if the owner had scrolled up before sending. When already
+near the bottom, incoming messages keep the newest message fully in view.
+
+```quint
+pure def slackPinsToBottom(nearBottom: bool, sent: bool): bool = nearBottom or sent
+pure def lawSlackSendAlwaysPinsToBottom(nearBottom: bool): bool = slackPinsToBottom(nearBottom, true)
+```
+
 ## Story: Search my Slack workspace
 
 > As the owner, I want to search my conversations and messages as I type,
