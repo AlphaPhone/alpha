@@ -2306,12 +2306,10 @@ describe("Account", () => {
       expect(button("Connect Drive for reading")?.disabled).toBe(true);
     });
 
-    // Returning before Cloud finishes persisting the grant keeps waiting without losing the ability to re-check on a subsequent return
     await seen(false);
     await seen(true);
     await waitFor(runtime, Google.Machine, (g) => g.list.status === "Loaded" && g.resumedFor === g.tab.number && g.tab.open);
 
-    // Once Cloud lists the new grant, returning again refreshes and closes the open visit automatically
     scene.googleAccounts = [{
       connected: true,
       identity: { email: "owner@gmail.com" },

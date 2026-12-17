@@ -4024,7 +4024,6 @@ describe("the agent on a phone", () => {
       expect.stringContaining("Tomorrow Invite"),
       expect.stringContaining("Bi-Weekly Sync"),
     ]);
-    // Timeline for the selected day stays rendered alongside the bounded strip
     expect(document.querySelector("[aria-label='Calendar timeline']")?.textContent).toContain("Today standup");
     await until(alpha, runtime, View, (s) => s.google.status === "Loaded");
   });

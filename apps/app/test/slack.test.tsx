@@ -1085,13 +1085,13 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     await press(/^#design/);
     await vi.waitFor(() => expect(shownText()).toContain("Second message"));
 
-    const composer = document.querySelector<HTMLElement>("[data-alpha-unified-composer]");
+    const composer = document.querySelector<HTMLElement>("[data-alpha-composer]");
     expect(composer).not.toBeNull();
-    expect(composer?.className).toContain("focus-within:pb-1.5");
-    expect(composer?.className).toContain("in-data-[alpha-field-keyboard]:pb-1.5");
-    expect(composer?.className).toContain("in-data-[alpha-covered]:pb-1.5");
-    expect(composer?.className).toContain("in-data-[alpha-native-keyboard=true]:pb-1.5");
-    expect(composer?.className).toContain("in-data-[alpha-surface=app]:pb-1.5");
+    expect(composer?.className).toContain("focus-within:pb-2");
+    expect(composer?.className).toContain("in-data-[alpha-field-keyboard]:pb-2");
+    expect(composer?.className).toContain("in-data-[alpha-covered]:pb-2");
+    expect(composer?.className).toContain("in-data-[alpha-native-keyboard=true]:pb-2");
+    expect(composer?.className).toContain("in-data-[alpha-surface=app]:pb-2");
 
     const scroller = document.querySelector<HTMLDivElement>("[data-alpha-chat-scroller]");
     expect(scroller).not.toBeNull();

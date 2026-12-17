@@ -1257,7 +1257,6 @@ describe("Alpha Phone Google Drive app", () => {
   });
 
   it(`Offers direct Allow Drive access and Check accounts in disconnected states, interactive lower-right Edit FAB in Docs, and clear top-left Back button in Sheets (spec/app/drive/index.md, "Story: Browse my Google Drive"; spec/app/drive/viewer.md, "Story: Edit Docs, Sheets, Slides and Plain Text with conflict safety")`, async () => {
-    // 1a. Signed-out with no Google account offers Open Settings + Check accounts, and Check accounts picks up newly connected accounts immediately.
     const { world, alpha, rt } = await openDriveWorld((w) => {
       w.drive.accounts = [];
     });
@@ -1267,7 +1266,6 @@ describe("Alpha Phone Google Drive app", () => {
       expect(document.body.textContent).toContain("Check accounts");
     });
 
-    // 1b. Linked Google account without Drive read access offers Allow Drive access + Check accounts.
     world.drive.accounts = [{
       configured: true,
       connected: true,
@@ -1288,7 +1286,6 @@ describe("Alpha Phone Google Drive app", () => {
       expect(world.drive.connectCapabilities.slice(beforeReadConsent).some((caps) => caps.includes("google.drive.read"))).toBe(true);
     });
 
-    // 2a. Read-only account opens a Google Doc and shows interactive "Allow editing" instead of a dead Edit FAB.
     world.drive.accounts = [readOnlyDriveAccount()];
     await clickByText("Check accounts");
     await until(alpha, rt, Drive, (d) => d.grant.read && !d.grant.write && d.listing.status === "Loaded");
@@ -1317,7 +1314,6 @@ describe("Alpha Phone Google Drive app", () => {
     await clickByText("Back");
     await until(alpha, rt, Viewer, (v) => !isOpen(v));
 
-    // 2b. Writable account opens a Google Doc, clicks the lower-right "Edit document" FAB, edits, and "Done editing" saves AND exits edit mode.
     world.drive.accounts = [fullDriveAccount()];
     await rt.runPromise(syncDriveAccounts());
     await until(alpha, rt, Drive, (d) => d.grant.read && d.grant.write && d.listing.status === "Loaded");
@@ -1352,7 +1348,6 @@ describe("Alpha Phone Google Drive app", () => {
     await clickByText("Back");
     await until(alpha, rt, Viewer, (v) => !isOpen(v));
 
-    // 3. Google Sheet header keeps a clear top-left "Back" button (never replaced by a green checkmark "Done") and shows "Saved" separately after editing.
     const sheetNum = store.fileNumber("sheet-budget");
     await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({
       type: "openViewer",
