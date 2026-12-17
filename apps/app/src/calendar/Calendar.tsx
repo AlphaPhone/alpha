@@ -659,7 +659,18 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
     return listed.filter((row) => !deleted(row));
   }, [listed, hiding, shown]);
   const schedule = useMemo(() => [...visible, ...reminders].map(onDays), [visible, reminders]);
-  const invites = useMemo(() => visible.filter((row) => row.answer === "AnswerAwaited" && row.end > dayStart(today)), [visible, today]);
+  const invites = useMemo(() => {
+    const upcoming = visible.filter((row) => row.answer === "AnswerAwaited" && row.end > dayStart(today));
+    const ordered = [...upcoming].sort((a, b) => Number(onDay(b, anchor)) - Number(onDay(a, anchor)) || a.begin - b.begin);
+    const seenSeries = new Set<string>();
+    return ordered.filter((row) => {
+      if (row.series === "") return true;
+      const key = `${row.source}:${row.calendarId}:${row.series}`;
+      if (seenSeries.has(key)) return false;
+      seenSeries.add(key);
+      return true;
+    });
+  }, [visible, today, anchor]);
   const openedReminder = reminders.find((row) => row.id === s?.reminder);
   const dayReminders = reminders.filter((row) => onDay(row, anchor)).length;
   const retryGuardRef = useRef<((latest: View.Calendar) => boolean) | undefined>(undefined);
@@ -899,7 +910,7 @@ const ShownDays = memo(function ShownDays({ runtime, schedule, invites, count, l
     <>
       <CalendarWeekStrip days={week} data-alpha-calendar-layout={s.layout} data-alpha-suite-ready={drawnDay(s)} />
       {invites.length > 0 && !month ? (
-        <div data-alpha-calendar-invites={invitations?.visit ?? ""} className="flex shrink-0 flex-col gap-2 px-4 pb-2">
+        <div data-alpha-calendar-invites={invitations?.visit ?? ""} className="flex max-h-36 shrink-0 flex-col gap-2 overflow-y-auto overscroll-contain px-4 pb-2">
           {invites.map((row, position) => {
             const opening = invitationOpening(row);
             const onOpen = row.source === "Google" && View.enabled(s, opening) ? send(opening) : openRow(row);

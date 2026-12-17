@@ -3988,4 +3988,43 @@ describe("the agent on a phone", () => {
     await until(alpha, runtime, Link, (l) => l.pause === "PauseConfirmed");
     expect(world.calendar.control.paused).toBe(true);
   });
+
+  it('Bounds pending invitations in a scrollable strip, deduplicates repeating invite series, and prioritizes the selected day (spec/app/calendar/index.md, "Opening an invitation over the days keeps the selected day and leaves the answer to the owner")', async () => {
+    const world = morning(true);
+    const todayStart = dayStart(civilDay(world.now));
+    const dayMs = 86_400_000;
+    const invite = (id: string, title: string, begin: number, recurringEventId?: string) => ({
+      ...agentEvent(title, begin, begin + hour),
+      id,
+      ...(recurringEventId ? { recurringEventId } : {}),
+      organizer: { email: "host@alpha.test", displayName: "Host", self: false },
+      attendees: [
+        { email: "host@alpha.test", displayName: "Host", responseStatus: "accepted", self: false, organizer: true, optional: false },
+        { email: "owner@alpha.test", displayName: "You", responseStatus: "needsAction", self: true, organizer: false, optional: false },
+      ],
+    });
+    world.calendar.events = [
+      agentEvent("Today standup", todayStart + 10 * hour, todayStart + 11 * hour),
+      invite("inv-series-1", "Bi-Weekly Sync", todayStart + 2 * dayMs + 14 * hour, "series-biweekly"),
+      invite("inv-series-2", "Bi-Weekly Sync", todayStart + 16 * dayMs + 14 * hour, "series-biweekly"),
+      invite("inv-series-3", "Bi-Weekly Sync", todayStart + 30 * dayMs + 14 * hour, "series-biweekly"),
+      invite("inv-today", "Today Invite", todayStart + 15 * hour),
+      invite("inv-other", "Tomorrow Invite", todayStart + dayMs + 12 * hour),
+    ];
+
+    const { alpha, runtime } = await mountCalendar(world, only("view:Calendar", "notice"), (s) => s.front && s.google.status === "Loaded" && s.googleRows === 2);
+    const strip = document.querySelector<HTMLElement>("[data-alpha-calendar-invites]");
+    expect(strip).not.toBeNull();
+    expect(strip?.className).toContain("max-h-36");
+    expect(strip?.className).toContain("overflow-y-auto");
+
+    const inviteButtons = [...(strip?.querySelectorAll<HTMLButtonElement>("button[aria-label^='Invite:']") ?? [])];
+    expect(inviteButtons.map((btn) => btn.getAttribute("aria-label"))).toEqual([
+      expect.stringContaining("Today Invite"),
+      expect.stringContaining("Tomorrow Invite"),
+      expect.stringContaining("Bi-Weekly Sync"),
+    ]);
+    expect(document.querySelector("[aria-label='Calendar timeline']")?.textContent).toContain("Today standup");
+    await until(alpha, runtime, View, (s) => s.google.status === "Loaded");
+  });
 });

@@ -31,19 +31,21 @@ type Fire = (event: Event) => void;
 const notices = { Quiet: "", NotTaken: "Not saved", NothingRecorded: "Not saved", NotSaved: "Save unconfirmed", LightUnchanged: "Light unchanged" } satisfies Record<Said, string>;
 
 /**
- * Camera's portrait bands on a 915px screen: header 0 to 52, viewfinder from 96,
- * zoom chips at 585, modes at 656 and the capture row at 712. Each stays anchored above Ask Alpha's resting bar
- * (`--alpha-dock-bar-clearance`) so dragging Ask Alpha's chat sheet up slides cleanly over Camera without moving it.
+ * Camera's portrait bands on a 915px screen: header sits at `--camera-header-top` strictly above the viewfinder
+ * (`--camera-finder-top`), zoom chips at 585, modes at 656 and the capture row at 712. Each stays anchored above Ask
+ * Alpha's resting bar (`--alpha-dock-bar-clearance`) so dragging Ask Alpha's chat sheet up slides cleanly over Camera
+ * without moving it.
  */
 const bands = {
-  finder: "top-24 h-[min(549px,calc(100%_-_var(--alpha-dock-bar-clearance,102px)_-_258px))]",
+  finder: "top-(--camera-finder-top) h-[min(549px,calc(100%_-_var(--alpha-dock-bar-clearance,102px)_-_var(--camera-finder-top)_-_162px))]",
   zoom: "top-[min(585px,calc(100%_-_var(--alpha-dock-bar-clearance,102px)_-_217px))]",
   modes: "top-[min(656px,calc(100%_-_var(--alpha-dock-bar-clearance,102px)_-_162px))]",
   capture: "top-[min(712px,calc(100%_-_var(--alpha-dock-bar-clearance,102px)_-_106px))]",
-  below: "top-[calc(6rem_+_min(549px,calc(100%_-_var(--alpha-dock-bar-clearance,102px)_-_258px)))]",
+  below: "top-[calc(var(--camera-finder-top)_+_min(549px,calc(100%_-_var(--alpha-dock-bar-clearance,102px)_-_var(--camera-finder-top)_-_162px)))]",
 } as const;
 /** In landscape the capture row is a 132px rail at the right, and what lies over the viewfinder stops at it. */
 const railed = "landscape:right-33";
+const cameraBands = "[--camera-header-top:max(--spacing(3),var(--alpha-native-inset-top,0px),env(safe-area-inset-top,0px))] [--camera-finder-top:max(--spacing(24),calc(var(--camera-header-top)+--spacing(15)))]";
 const headerButton = cn("relative flex size-13 shrink-0 items-center justify-center rounded-tile text-foreground active:bg-accent disabled:cursor-default", focusRing);
 
 /** The lens switch names the lens a press shows, so the lens in use is never guessed. */
@@ -488,11 +490,11 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
       data-alpha-suite-ready={thinLight && video ? lightSetting : undefined}
       ref={native ? pageMark("alpha-camera-native") : undefined}
       // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- design.md, "Dark": Camera keeps a dark viewfinder and controls in both themes, as in develop
-      className={cn("dark relative isolate min-h-0 flex-1 overflow-hidden text-foreground", !native && "bg-background")}
+      className={cn("dark relative isolate min-h-0 flex-1 overflow-hidden text-foreground", cameraBands, !native && "bg-background")}
     >
       {native && (
         <>
-          <span aria-hidden className="absolute inset-x-0 top-0 h-24 bg-background landscape:hidden" />
+          <span aria-hidden className="absolute inset-x-0 top-0 h-(--camera-finder-top) bg-background landscape:hidden" />
           <span aria-hidden className={cn("absolute inset-x-0 bottom-0 bg-background landscape:top-auto landscape:h-(--alpha-dock-bar-clearance,0px)", bands.below)} />
           <span aria-hidden className="absolute inset-y-0 right-0 hidden w-33 bg-background landscape:block" />
         </>
@@ -508,39 +510,43 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
         focusAt={(point, center) => runtime.runPromise(focus(point, center))}
       />
 
-      <header data-alpha-app-header="main" className="absolute inset-x-0 top-0 z-10 flex h-13 items-center px-2.5 portrait:top-[max(--spacing(11),var(--alpha-native-inset-top,0px),env(safe-area-inset-top))]">
-        {!standalone && shell && (launcher ? shell.backOnLauncher : shell.back) && <button type="button" className={cn(headerButton, "rounded-lg")} aria-label="Back to apps" onClick={() => void alpha.back()}><ChevronLeft className="size-5.5" aria-hidden /></button>}
-        <span className="flex-1" />
-        {inProgress && (
-          <span role="timer" aria-label="Recording" className="flex h-7.5 items-center gap-2 rounded-segment bg-background/75 px-3 text-sm font-semibold text-foreground tabular-nums">
-            <span aria-hidden className="size-1.75 rounded-full bg-record motion-safe:animate-blink" />{timed(state.film)}
-          </span>
-        )}
-        {!inProgress && (
-          <button
-            type="button" className={cn(headerButton, !alternate && "hidden")} hidden={!alternate} aria-label={flipLabels[state.lens]}
-            data-alpha-camera-setting={nextLens} data-alpha-suite-control={thinLens ? "" : undefined}
-            ref={thinLens ? bindSetting(nextLens) : undefined} disabled={!canFlip} onClick={() => {
-              if (canFlip) void runtime.runPromiseExit(Effect.flatMap(CameraMachine, (machine) =>
-                machine.send(flip, From.owner, samePreview)));
-            }}
-          >
-            <SwitchCamera className="size-5.5" aria-hidden />
-          </button>
-        )}
-        {lens?.flash && (writingLight || lights.some(({ choose }) => choose !== undefined)) &&
-          <Lights video={video} choices={lights} busy={writingLight} bind={bindLight} />}
-        {lens !== undefined && !lens.flash && !inProgress && (
-          <span data-alpha-camera="no-flash" className="flex h-13 shrink-0 items-center gap-1.5 px-2.5 text-sm font-semibold text-foreground/70">
-            <ZapOff className="size-4.5" aria-hidden />{state.lens === "Front" ? "Front" : "Back"} camera has no flash
-          </span>
-        )}
+      <header data-alpha-app-header="main" className={cn("absolute inset-x-0 top-0 z-10 grid h-13 grid-cols-[--spacing(13)_minmax(0,1fr)_--spacing(13)] items-center px-2.5 portrait:top-(--camera-header-top)", railed)}>
+        <div className="flex items-center justify-start">
+          {!standalone && shell && (launcher ? shell.backOnLauncher : shell.back) && <button type="button" className={cn(headerButton, "rounded-lg")} aria-label="Back to apps" onClick={() => void alpha.back()}><ChevronLeft className="size-5.5" aria-hidden /></button>}
+        </div>
+        <div className="flex min-w-0 items-center justify-center gap-1">
+          {inProgress && (
+            <span role="timer" aria-label="Recording" className="flex h-7.5 items-center gap-2 rounded-segment bg-background/75 px-3 text-sm font-semibold text-foreground tabular-nums">
+              <span aria-hidden className="size-1.75 rounded-full bg-record motion-safe:animate-blink" />{timed(state.film)}
+            </span>
+          )}
+          {lens?.flash && (writingLight || lights.some(({ choose }) => choose !== undefined)) && <Lights video={video} choices={lights} busy={writingLight} bind={bindLight} />}
+          {lens !== undefined && !lens.flash && !inProgress && (
+            <span data-alpha-camera="no-flash" className="flex h-13 shrink-0 items-center gap-1.5 px-2.5 text-sm font-semibold text-foreground/70">
+              <ZapOff className="size-4.5" aria-hidden />{state.lens === "Front" ? "Front" : "Back"} camera has no flash
+            </span>
+          )}
+        </div>
+        <div className="flex items-center justify-end">
+          {!inProgress && (
+            <button
+              type="button" className={cn(headerButton, !alternate && "hidden")} hidden={!alternate} aria-label={flipLabels[state.lens]}
+              data-alpha-camera-setting={nextLens} data-alpha-suite-control={thinLens ? "" : undefined}
+              ref={thinLens ? bindSetting(nextLens) : undefined} disabled={!canFlip} onClick={() => {
+                if (canFlip) void runtime.runPromiseExit(Effect.flatMap(CameraMachine, (machine) =>
+                  machine.send(flip, From.owner, samePreview)));
+              }}
+            >
+              <SwitchCamera className="size-5.5" aria-hidden />
+            </button>
+          )}
+        </div>
       </header>
 
       {state.said !== "Quiet" && (
         <button key={state.said} ref={noticeLayer === undefined ? undefined : bindNotice}
           type="button" data-alpha-camera="said" aria-label="Dismiss camera message" data-alpha-suite-control={noticeLayer}
-          className={cn("absolute inset-x-4 top-27 z-20 flex items-center rounded-tile bg-background/62 px-4 py-3 text-left text-foreground motion-safe:animate-drop landscape:right-37", focusRing)}
+          className={cn("absolute inset-x-4 top-[calc(var(--camera-finder-top)+--spacing(3))] z-20 flex items-center rounded-tile bg-background/62 px-4 py-3 text-left text-foreground motion-safe:animate-drop landscape:top-16 landscape:right-37", focusRing)}
           onClick={() => {
             if (can(dismiss)) void runtime.runPromiseExit(Effect.flatMap(CameraMachine, (machine) => machine.send(dismiss, From.owner, sameNotice)));
           }}>

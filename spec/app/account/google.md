@@ -123,7 +123,8 @@ lists an invalid or duplicate account ID, leaves a disconnect unconfirmed and th
 accounts as they were. A readback that lists a new account, or an account
 allowing more than before, shows that a connection went through after all,
 so a connection said to be denied, failed or cut by a restart is no longer
-said. Inbox takes `shrank` as the fact that a grant was narrowed.
+said, and an open consent visit closes at once. Inbox takes `shrank` as the
+fact that a grant was narrowed.
 
 ```quint
 pure def covers(a: Link, b: Link): bool =
@@ -152,16 +153,25 @@ pure def listed(g: Google, ticket: int, ok: bool, links: List[Link]): Moved =
   val dropped = confirming and not(holds(fresh, g.leaving))
   val except = if (dropped) g.leaving else 0
   val resumes = g.paused > 0 and holds(fresh, g.paused)
+  val connectedNow = g.tab.open and grew(g.links, fresh)
   if (not(ok) or not(links.every(l => l.id > 0 and links.select(other => other.id == l.id).length() == 1)))
     { state: { ...g, list: R::answer(g.list, false), work: Resting, leaving: if (confirming) 0 else g.leaving,
         note: if (confirming) Unconfirmed else g.note }, out: List() }
   else
-    { state: { ...g, list: R::answer(g.list, true), links: fresh, work: Resting, leaving: if (confirming) 0 else g.leaving,
+    { state: { ...g, list: R::answer(g.list, true), links: fresh, tab: if (connectedNow) O::back(g.tab) else g.tab,
+        work: Resting, leaving: if (confirming) 0 else g.leaving,
         review: if (fresh != g.links) V::revise(g.review) else g.review, paused: 0,
         gone: if (dropped) g.leaving else if (holds(fresh, g.gone)) 0 else g.gone,
         note: if (shrank(g.links, fresh, except)) Narrowed else if (dropped) Disconnected else if (confirming) StillConnected
           else if (attempt(g.note) and grew(g.links, fresh)) Quiet else g.note },
       out: forgotten(g.links, fresh).concat(if (resumes) List(ResumeSync({ account: g.paused })) else List()) }
+```
+
+### A readback that shows a new or broader Google grant closes an open consent visit
+
+```quint
+pure def stepConnectedGrantClosesVisit(before: Google, via: str, after: Google): bool =
+  (via == "listed" and before.tab.open and grew(before.links, after.links)) implies not(after.tab.open)
 ```
 
 ### What an account allows never shrinks without the owner being told

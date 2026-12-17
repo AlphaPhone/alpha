@@ -1256,6 +1256,133 @@ describe("Alpha Phone Google Drive app", () => {
     expect(document.querySelector('[data-alpha-drive] header button[aria-label="Back"]')).toBeNull();
   });
 
+  it(`Offers direct Allow Drive access and Check accounts in disconnected states, interactive lower-right Edit FAB in Docs, and clear top-left Back button in Sheets (spec/app/drive/index.md, "Story: Browse my Google Drive"; spec/app/drive/viewer.md, "Story: Edit Docs, Sheets, Slides and Plain Text with conflict safety")`, async () => {
+    const { world, alpha, rt } = await openDriveWorld((w) => {
+      w.drive.accounts = [];
+    });
+    await afterDraw(() => {
+      expect(document.body.textContent).toContain("Connect Google Drive");
+      expect(document.body.textContent).toContain("Open Settings");
+      expect(document.body.textContent).toContain("Check accounts");
+    });
+
+    world.drive.accounts = [{
+      configured: true,
+      connected: true,
+      reason: "connected",
+      identity: { email: "nodrive@alpha.test", name: "NoDrive" },
+      grantedCapabilities: ["google.basic_identity"],
+      connectionId: "grant-nodrive-1",
+    }];
+    await clickByText("Check accounts");
+    await afterDraw(() => {
+      expect(document.body.textContent).toContain("Allow Google Drive access");
+      expect(document.body.textContent).toContain("Allow Drive access");
+      expect(document.body.textContent).toContain("Check accounts");
+    });
+    const beforeReadConsent = world.drive.connectCapabilities.length;
+    await clickByText("Allow Drive access");
+    await afterDraw(() => {
+      expect(world.drive.connectCapabilities.slice(beforeReadConsent).some((caps) => caps.includes("google.drive.read"))).toBe(true);
+    });
+
+    world.drive.accounts = [readOnlyDriveAccount()];
+    await clickByText("Check accounts");
+    await until(alpha, rt, Drive, (d) => d.grant.read && !d.grant.write && d.listing.status === "Loaded");
+    const store = rt.runSync(DriveStore);
+    const docNum = store.fileNumber("doc-q4");
+    await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({
+      type: "openViewer",
+      account: store.snapshot().activeAccountNum,
+      itemId: docNum,
+      kind: "GoogleDoc",
+      writable: false,
+      offlineAvailable: false,
+      sizeBytes: 12_000,
+      revision: 1,
+    }, From.owner)));
+    await until(alpha, rt, Viewer, (v) => isOpen(v) && v.content.status === "Loaded" && v.kind === "GoogleDoc");
+    await afterDraw(() => {
+      expect(document.querySelector('button[aria-label="Edit document"]')).toBeNull();
+      expect(document.querySelector('button[aria-label="Allow editing"]')).not.toBeNull();
+    });
+    const beforeWriteUpgrade = world.drive.connectCapabilities.length;
+    await clickByText("Allow editing");
+    await afterDraw(() => {
+      expect(world.drive.connectCapabilities.slice(beforeWriteUpgrade).some((caps) => caps.includes("google.drive.write"))).toBe(true);
+    });
+    await clickByText("Back");
+    await until(alpha, rt, Viewer, (v) => !isOpen(v));
+
+    world.drive.accounts = [fullDriveAccount()];
+    await rt.runPromise(syncDriveAccounts());
+    await until(alpha, rt, Drive, (d) => d.grant.read && d.grant.write && d.listing.status === "Loaded");
+    const docNumFull = store.fileNumber("doc-q4");
+    await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({
+      type: "openViewer",
+      account: store.snapshot().activeAccountNum,
+      itemId: docNumFull,
+      kind: "GoogleDoc",
+      writable: true,
+      offlineAvailable: false,
+      sizeBytes: 12_000,
+      revision: 1,
+    }, From.owner)));
+    await until(alpha, rt, Viewer, (v) => isOpen(v) && v.content.status === "Loaded" && v.kind === "GoogleDoc" && v.mode === "Viewing");
+    await clickByText("Edit document");
+    await until(alpha, rt, Viewer, (v) => v.mode === "Editing");
+    await afterDraw(() => {
+      const textarea = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Document body"]');
+      expect(textarea).not.toBeNull();
+      expect(document.activeElement).toBe(textarea);
+    });
+    await drawn(() => {
+      const textarea = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Document body"]');
+      if (!textarea) throw new Error("Missing document textarea");
+      const desc = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value");
+      desc?.set?.call(textarea, "Edited via lower-right FAB");
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await clickByText("Done editing");
+    await until(alpha, rt, Viewer, (v) => v.mode === "Viewing" && v.draft.sync === "Kept" && !inFlight(v.saveAttempt));
+    await clickByText("Back");
+    await until(alpha, rt, Viewer, (v) => !isOpen(v));
+
+    const sheetNum = store.fileNumber("sheet-budget");
+    await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({
+      type: "openViewer",
+      account: store.snapshot().activeAccountNum,
+      itemId: sheetNum,
+      kind: "GoogleSheet",
+      writable: true,
+      offlineAvailable: false,
+      sizeBytes: 8_400,
+      revision: 1,
+    }, From.owner)));
+    await until(alpha, rt, Viewer, (v) => isOpen(v) && v.content.status === "Loaded" && v.kind === "GoogleSheet");
+    await afterDraw(() => {
+      const header = document.querySelector('[data-alpha-covers-assistant] header');
+      expect(header?.querySelector('button[aria-label="Back"]')).not.toBeNull();
+      expect(header?.querySelector('button[aria-label="Done"]')).toBeNull();
+    });
+    await drawn(() => {
+      const input = document.querySelector<HTMLInputElement>("input[aria-label='Formula bar']");
+      if (!input) throw new Error("Missing formula bar input");
+      const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+      desc?.set?.call(input, "42000");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await clickByText("Confirm formula");
+    await until(alpha, rt, Viewer, (v) => v.mode === "Editing" && v.draft.sync === "Kept" && !inFlight(v.saveAttempt));
+    await afterDraw(() => {
+      const header = document.querySelector('[data-alpha-covers-assistant] header');
+      expect(header?.querySelector('button[aria-label="Back"]')).not.toBeNull();
+      expect(header?.querySelector('[role="status"]')?.textContent).toContain("Saved");
+    });
+    await clickByText("Back");
+    await until(alpha, rt, Viewer, (v) => !isOpen(v));
+  });
+
   it("classifies CloudRefused(not-listed) as DriveProtocolFailed, falls back to Drive export for Google Docs/Sheets without false-offline errors, and shows a spinner while listing loads", async () => {
     const refusedClient = cloudDriveClient({
       fetch: () => Promise.reject(new TypeError("the cloud request failed", { cause: new CloudRefused({ method: "GET", failure: "not-listed" }) })),

@@ -42,6 +42,7 @@ import {
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import {
+  compareSignalChats,
   formatDisappearingShort,
   groupSenderLabel,
   proposalOutcomeMessage,
@@ -376,7 +377,7 @@ export function SignalChatsView({
   );
 
   const visibleChats = useMemo(
-    () => [...shown.list.chats].sort((a, b) => Number(b.pinned) - Number(a.pinned)),
+    () => [...shown.list.chats].sort(compareSignalChats),
     [shown.list.chats],
   );
 

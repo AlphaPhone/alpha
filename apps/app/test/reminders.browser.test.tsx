@@ -434,7 +434,7 @@ it('Opens saved reminders by their visible position from Launcher (spec/app/remi
   await minimize.click();
   await savedRows.getByRole("button", { name: "Back", exact: true }).click();
   await expect.element(smartLists).toBeVisible();
-  await smartLists.getByRole("button", { name: /^\d+ All$/u }).click();
+  await smartLists.getByRole("button", { name: /^All \d+$/u }).click();
   const allHeading = resultsArea.getByRole("heading", { name: "All", exact: true });
   await expect.element(allHeading).toBeVisible();
   await expect.element(heading).toBeVisible();

@@ -186,8 +186,9 @@ ID. The phone verifies the current account and the stored occurrence before
 presenting an alarm or playing its sound. A delayed start cannot revive a
 dismissed occurrence or show another account's alert.
 
-Clock shows when Android notification
-or exact alarm access limits delivery. Standalone Clock refreshes its exact alarm
+Clock has notifications enabled and allowed by default without asking the owner
+for notification permission. Clock shows an indicator only when Android exact
+alarm access limits delivery. Standalone Clock refreshes its exact alarm
 access indicator on opening and returning from settings. Timer ticks and agent
 reads keep that indicator without asking Android again. The scheduler checks
 current access when it schedules an alert.

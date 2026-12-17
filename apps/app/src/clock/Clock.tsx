@@ -64,10 +64,10 @@ export function Clock({ runtime }: ClockProps) {
     <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-x-hidden overflow-y-auto px-4 pt-2">
       {delivery ? (
         <Alert variant="warn" className="flex items-center justify-between gap-2">
-          <span>{delivery === "notifications" ? "Notifications off" : delivery === "exact" ? "Exact alarms off" : "Background alerts unavailable"}</span>
-          {delivery === "notifications" || delivery === "exact" ? (
+          <span>{delivery === "exact" ? "Exact alarms off" : "Background alerts unavailable"}</span>
+          {delivery === "exact" ? (
             <Button variant="ghost" size="sm" onClick={() => { void runtime.runPromise(configureClockDelivery(delivery)); }}>
-              {delivery === "notifications" ? "Allow notifications" : "Open alarm settings"}
+              Open alarm settings
             </Button>
           ) : null}
         </Alert>

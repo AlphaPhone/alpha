@@ -82,13 +82,12 @@ import { ListIcon, listColorBadgeClass, PriorityMark, REPEAT_LABELS } from "./vi
 const SMART_META: readonly {
   readonly view: SmartView;
   readonly label: string;
-  readonly badgeClass: string;
 }[] = [
-  { view: "TodayView", label: "Today", badgeClass: "bg-alpha text-alpha-foreground" },
-  { view: "ScheduledView", label: "Scheduled", badgeClass: "bg-info text-primary-foreground" },
-  { view: "AllView", label: "All", badgeClass: "bg-foreground text-background" },
-  { view: "OverdueView", label: "Overdue", badgeClass: "bg-destructive text-destructive-foreground" },
-  { view: "CompletedView", label: "Completed", badgeClass: "bg-ok text-primary-foreground" },
+  { view: "OverdueView", label: "Overdue" },
+  { view: "TodayView", label: "Today" },
+  { view: "ScheduledView", label: "Scheduled" },
+  { view: "AllView", label: "All" },
+  { view: "CompletedView", label: "Completed" },
 ];
 
 const SORT_KEYS: readonly SortKey[] = ["SortDue", "SortPriority", "SortTitle", "SortCreated"];
@@ -462,13 +461,21 @@ function ReminderItemsCard({
 function RemindersOverview({
   counts,
   lists,
+  activeItems,
+  listNames,
   snapshot,
   hiddenIds,
+  nowMs,
+  canCreateItem,
+  canCompleteItem,
   canCreateList,
   canRenameList,
   canDeleteList,
   thinSmartList,
   thinCustomList,
+  onQuickAdd,
+  onToggleComplete,
+  onEdit,
   onOpenSmart,
   onOpenCustomList,
   onNewList,
@@ -477,94 +484,137 @@ function RemindersOverview({
 }: {
   readonly counts: Readonly<Record<SmartView, number>>;
   readonly lists: readonly ReminderListRecord[];
+  readonly activeItems: readonly ReminderItemRecord[];
+  readonly listNames: ReadonlyMap<string, string>;
   readonly snapshot: RemindersSnapshot;
   readonly hiddenIds: ReadonlySet<string>;
+  readonly nowMs: number;
+  readonly canCreateItem: boolean;
+  readonly canCompleteItem: (item: ReminderItemRecord) => boolean;
   readonly canCreateList: boolean;
   readonly canRenameList: (list: ReminderListRecord) => boolean;
   readonly canDeleteList: (list: ReminderListRecord) => boolean;
   readonly thinSmartList: (view: SmartView) => { readonly "data-alpha-suite-control": "reminders-items"; readonly "data-alpha-suite-ready": string } | undefined;
   readonly thinCustomList?: ReturnType<typeof overviewListBindings>;
+  readonly onQuickAdd: (title: string, dueDate: string | null) => Promise<boolean>;
+  readonly onToggleComplete: (id: string) => void;
+  readonly onEdit: OpenReminderRow;
   readonly onOpenSmart: (view: SmartView) => void;
   readonly onOpenCustomList: (list: ReminderListRecord) => void;
   readonly onNewList: () => void;
   readonly onRenameList: (list: ReminderListRecord) => void;
   readonly onDeleteList: (list: ReminderListRecord) => void;
 }) {
+  const visibleSmart = SMART_META.filter((tile) => counts[tile.view] > 0);
+  const hasCustomLists = lists.some((list) => !list.isDefault);
   return (
-    <>
-      <section aria-label="Smart lists" className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-        {SMART_META.map((tile) => (
-          <button
-            key={tile.view}
-            type="button"
-            data-screen-label={tile.label}
-            {...thinSmartList(tile.view)}
-            onClick={() => onOpenSmart(tile.view)}
-            className={cn(
-              focusRing,
-              "flex min-h-20 flex-col gap-2 rounded-tile border-0 bg-secondary p-3.5 text-left transition-colors duration-fast ease-standard active:bg-accent",
-            )}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className={cn("flex size-8 items-center justify-center rounded-full", tile.badgeClass)}>
-                <SmartGlyph view={tile.view} />
-              </span>
-              <span className={cn("text-2xl font-semibold tabular-nums", tile.view === "OverdueView" && counts[tile.view] > 0 ? "text-destructive" : "text-foreground")}>{counts[tile.view]}</span>
-            </div>
-            <span className="text-sm font-medium text-muted-foreground">{tile.label}</span>
-          </button>
-        ))}
-      </section>
+    <div data-reminders-overview="" className="flex flex-col gap-3.5">
+      {visibleSmart.length > 0 ? (
+        <section aria-label="Smart lists" className="flex flex-wrap items-center gap-2">
+          {visibleSmart.map((tile) => {
+            const count = counts[tile.view];
+            const overdue = tile.view === "OverdueView";
+            return (
+              <button
+                key={tile.view}
+                type="button"
+                data-screen-label={tile.label}
+                {...thinSmartList(tile.view)}
+                onClick={() => onOpenSmart(tile.view)}
+                className={cn(
+                  focusRing,
+                  "inline-flex min-h-10 items-center gap-2 rounded-full bg-secondary px-3.5 py-1.5 text-sm font-medium transition-colors duration-fast ease-standard active:bg-accent",
+                  overdue ? "text-destructive" : "text-foreground",
+                )}
+              >
+                <span>{tile.label}</span>
+                <span data-screen-value="" className={cn("text-xs font-semibold tabular-nums", overdue ? "text-destructive" : "text-muted-foreground")}>{count}</span>
+              </button>
+            );
+          })}
+        </section>
+      ) : null}
 
-      <div className="flex items-center justify-between pt-1">
-        <h2 className="text-sm font-semibold tracking-caps text-muted-foreground uppercase">My Lists</h2>
-        <Button type="button" variant="ghost" size="sm" className="min-h-11" data-alpha-suite-control="reminders-list-draft" disabled={!canCreateList} onClick={onNewList}>
-          <Plus aria-hidden className="size-4.5" />
-          New list
-        </Button>
-      </div>
+      <QuickAddBar nowMs={nowMs} defaultDate={null} canCreate={canCreateItem} onAdd={onQuickAdd} />
 
-      <ListGroup data-alpha-reminders-lists={thinCustomList ? "" : undefined}>
-        {lists.map((list, index) => {
-          const count = listActiveCount(snapshot, hiddenIds, list.id);
-          const open = thinCustomList?.(list, index);
-          return (
-            <div key={list.id} data-alpha-reminders-list={list.id} data-alpha-suite-row={thinCustomList ? "" : undefined} className="flex items-center">
-              <div className="min-w-0 flex-1">
-                <ListRow
-                  title={list.name}
-                  data-screen-label={open ? `Open list in position ${index + 1}` : list.name}
-                  data-screen-value-withheld={open ? "" : undefined}
-                  {...open}
-                  leading={(
-                    <span className={cn("flex size-8 items-center justify-center rounded-full", listColorBadgeClass(list.color))}>
-                      <ListIcon icon={list.icon} />
-                    </span>
-                  )}
-                  trailing={<span data-screen-value="" className="text-sm font-medium tabular-nums text-muted-foreground">{count}</span>}
-                  onClick={() => onOpenCustomList(list)}
-                />
-              </div>
-              {!list.isDefault ? (
-                <div className="pr-2">
-                  <Menu>
-                    <MenuTrigger asChild>
-                      <Button type="button" variant="ghost" size="icon" aria-label={`Manage ${list.name}`}>
-                        <Ellipsis className="size-4.5" />
-                      </Button>
-                    </MenuTrigger>
-                    <MenuContent>
-                      <MenuItem disabled={!canRenameList(list)} onSelect={() => onRenameList(list)}>Rename list</MenuItem>
-                      <MenuItem destructive disabled={!canDeleteList(list)} onSelect={() => onDeleteList(list)}>Delete list</MenuItem>
-                    </MenuContent>
-                  </Menu>
+      {activeItems.length > 0 ? (
+        <ReminderItemsCard
+          group={{ key: "overview", start: 0, items: activeItems }}
+          listNames={listNames}
+          showListBadge={hasCustomLists}
+          privateRows
+          nowMs={nowMs}
+          canCompleteItem={canCompleteItem}
+          onToggleComplete={onToggleComplete}
+          onEdit={onEdit}
+        />
+      ) : (
+        <EmptyState
+          icon={<ListChecks aria-hidden />}
+          title={counts.CompletedView > 0 ? "All clear" : "No reminders"}
+        />
+      )}
+
+      {hasCustomLists ? (
+        <>
+          <div className="flex items-center justify-between pt-1">
+            <h2 className="text-sm font-semibold tracking-caps text-muted-foreground uppercase">Lists</h2>
+            <Button type="button" variant="ghost" size="sm" className="min-h-11" data-alpha-suite-control="reminders-list-draft" disabled={!canCreateList} onClick={onNewList}>
+              <Plus aria-hidden className="size-4.5" />
+              New list
+            </Button>
+          </div>
+
+          <ListGroup data-alpha-reminders-lists={thinCustomList ? "" : undefined}>
+            {lists.map((list, index) => {
+              const count = listActiveCount(snapshot, hiddenIds, list.id);
+              const open = thinCustomList?.(list, index);
+              return (
+                <div key={list.id} data-alpha-reminders-list={list.id} data-alpha-suite-row={thinCustomList ? "" : undefined} className="flex items-center">
+                  <div className="min-w-0 flex-1">
+                    <ListRow
+                      title={list.name}
+                      data-screen-label={open ? `Open list in position ${index + 1}` : list.name}
+                      data-screen-value-withheld={open ? "" : undefined}
+                      {...open}
+                      leading={(
+                        <span className={cn("flex size-8 items-center justify-center rounded-full", listColorBadgeClass(list.color))}>
+                          <ListIcon icon={list.icon} />
+                        </span>
+                      )}
+                      trailing={<span data-screen-value="" className="text-sm font-medium tabular-nums text-muted-foreground">{count}</span>}
+                      onClick={() => onOpenCustomList(list)}
+                    />
+                  </div>
+                  {!list.isDefault ? (
+                    <div className="pr-2">
+                      <Menu>
+                        <MenuTrigger asChild>
+                          <Button type="button" variant="ghost" size="icon" aria-label={`Manage ${list.name}`}>
+                            <Ellipsis className="size-4.5" />
+                          </Button>
+                        </MenuTrigger>
+                        <MenuContent>
+                          <MenuItem disabled={!canRenameList(list)} onSelect={() => onRenameList(list)}>Rename list</MenuItem>
+                          <MenuItem destructive disabled={!canDeleteList(list)} onSelect={() => onDeleteList(list)}>Delete list</MenuItem>
+                        </MenuContent>
+                      </Menu>
+                    </div>
+                  ) : null}
                 </div>
-              ) : null}
-            </div>
-          );
-        })}
-      </ListGroup>
-    </>
+              );
+            })}
+          </ListGroup>
+        </>
+      ) : (
+        <div className="flex justify-end">
+          <Button type="button" variant="ghost" size="sm" className="min-h-11 text-muted-foreground" data-alpha-suite-control="reminders-list-draft" disabled={!canCreateList} onClick={onNewList}>
+            <Plus aria-hidden className="size-4.5" />
+            New list
+          </Button>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -959,7 +1009,7 @@ function drawnReminderSearch(root: Element, { query, revision }: SearchDraft) {
   const input = panel?.querySelector<HTMLInputElement>('input[type="search"]');
   if (!panel || !input || input.value !== query || input.dataset.alphaDraftRevision !== String(revision)
     || panel.dataset.remindersSearchReady !== String(revision)
-    || panel.querySelector(searching ? "[data-reminders-search-results]" : "[aria-label='Smart lists']") === null) return undefined;
+    || panel.querySelector(searching ? "[data-reminders-search-results]" : "[data-reminders-overview]") === null) return undefined;
   return { panel, input };
 }
 
@@ -1176,6 +1226,10 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
   const searchingShown = shownSearch.query.trim() !== "";
   const sort = state?.sort;
   const searchMatches = useMemo(() => (searchingShown && sort !== undefined ? sortReminders(searchReminders(snapshot.items, shownSearch.query, hiddenIds), sort) : []), [searchingShown, sort, snapshot.items, shownSearch.query, hiddenIds]);
+  const overviewItems = useMemo(
+    () => selectViewItems(snapshot.items, { kind: "smart", view: "AllView" }, { showCompleted: false, priority: "none" }, "SortDue", hiddenIds, nowMs),
+    [snapshot.items, hiddenIds, nowMs],
+  );
   const handleToggleComplete = useCallback((id: string) => { void runtime.runPromise(toggleReminderComplete(id, store.findItem(id)?.revision)); }, [runtime, store]);
   const openEditEditor: OpenReminderRow = useCallback((item, current) => runtime.runPromise(Effect.gen(function* () {
     const specId = store.specIdForItem(item.id);
@@ -1263,6 +1317,8 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
     runtime.runPromise(createReminderItem({ listId: activeListId, title, dueDate })).then((created) => created !== undefined, () => false);
   const handleListSubmit = (name: string, color: ReminderListColor, icon: ReminderListIcon): Promise<boolean> =>
     runtime.runPromise(listDialog.editing ? updateReminderList(listDialog.editing.id, name, color, icon) : createReminderList(name, color, icon)).then((saved) => saved !== undefined, () => false);
+  const openListDialog = (editingList: ReminderListRecord | null) => setListDialog({ open: true, editing: editingList });
+  const sharedItemProps = { listNames, nowMs, canCompleteItem, onToggleComplete: handleToggleComplete, onEdit: openEditEditor };
   const groupsFor = (model: RemindersState, read: typeof storeView, time: number) => {
     const { view, sort, filter } = model;
     const source = view.tag === "Smart" ? { kind: "smart" as const, view: view.view } : { kind: "list" as const, listId: activeListId };
@@ -1324,7 +1380,7 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
 
         <div data-reminders-search-ready={searchScoped ? shownSearch.revision : undefined} data-screen-scrollport={rowVisit !== undefined || thinCustomList !== undefined ? "" : undefined}
           className={cn("flex min-h-0 flex-1 touch-pan-y flex-col gap-3.5 overflow-y-auto px-4 pt-2", dockClearance)}>
-          {!drilledIn || searching ? (
+          {(!drilledIn && snapshot.items.length > 0) || searching ? (
             <SearchField
               ref={searchBindings?.field}
               aria-label="Search reminders"
@@ -1348,49 +1404,26 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
           ) : null}
 
           {searchingShown ? (
-            <RemindersSearchView standalone={standalone} results={results} listNames={listNames} nowMs={nowMs}
-              canCompleteItem={canCompleteItem} onToggleComplete={handleToggleComplete} onEdit={openEditEditor}
+            <RemindersSearchView standalone={standalone} results={results} {...sharedItemProps}
               rowVisit={retainedSearch === undefined ? undefined : rowVisit} />
           ) : activeView.tag === "Overview" ? (
             <RemindersOverview
-              counts={counts}
-              lists={snapshot.lists}
-              snapshot={snapshot}
-              hiddenIds={hiddenIds}
-              canCreateList={canCreateList}
-              canRenameList={canRenameListRecord}
-              canDeleteList={canDeleteListRecord}
-              thinSmartList={thinSmartList}
-              thinCustomList={thinCustomList}
-              onOpenSmart={openSmart}
-              onOpenCustomList={openCustomList}
-              onNewList={() => setListDialog({ open: true, editing: null })}
-              onRenameList={(list) => setListDialog({ open: true, editing: list })}
-              onDeleteList={reviewDeletion}
+              counts={counts} lists={snapshot.lists} activeItems={overviewItems} snapshot={snapshot} hiddenIds={hiddenIds}
+              canCreateItem={canCreateItem} canCreateList={canCreateList} canRenameList={canRenameListRecord} canDeleteList={canDeleteListRecord}
+              thinSmartList={thinSmartList} thinCustomList={thinCustomList} onQuickAdd={handleQuickAdd}
+              onOpenSmart={openSmart} onOpenCustomList={openCustomList} onNewList={() => openListDialog(null)}
+              onRenameList={(list) => openListDialog(list)} onDeleteList={reviewDeletion} {...sharedItemProps}
             />
           ) : (
             <RemindersDetail
-              viewTag={activeView.tag}
-              smartView={activeView.tag === "Smart" ? activeView.view : null}
-              activeList={activeList}
-              groups={groups}
-              listNames={listNames}
-              completedCount={counts.CompletedView}
-              defaultQuickDue={defaultQuickDue}
+              viewTag={activeView.tag} smartView={activeView.tag === "Smart" ? activeView.view : null} activeList={activeList}
+              groups={groups} completedCount={counts.CompletedView} defaultQuickDue={defaultQuickDue}
               quickListReady={activeView.tag === "Smart" || shownCustomList ? readiness : undefined}
-              nowMs={nowMs}
-              canCreateItem={canCreateItem}
-              canClearCompleted={canClearCompleted}
-              canCompleteItem={canCompleteItem}
+              canCreateItem={canCreateItem} canClearCompleted={canClearCompleted}
               canRenameActive={activeList ? canRenameListRecord(activeList) : false}
               canDeleteActive={activeList ? canDeleteListRecord(activeList) : false}
-              onQuickAdd={handleQuickAdd}
-              onClearCompleted={reviewClear}
-              onToggleComplete={handleToggleComplete}
-              onEdit={openEditEditor}
-              onRenameList={(list) => setListDialog({ open: true, editing: list })}
-              onDeleteList={reviewDeletion}
-              rowVisit={rowVisit}
+              onQuickAdd={handleQuickAdd} onClearCompleted={reviewClear}
+              onRenameList={(list) => openListDialog(list)} onDeleteList={reviewDeletion} rowVisit={rowVisit} {...sharedItemProps}
             />
           )}
         </div>

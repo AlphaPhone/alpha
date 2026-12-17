@@ -11,6 +11,7 @@ import {
 } from "@elizaos/plugin-signal";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
+import { groupRendererRoutes } from "../src/main.vibe";
 import {
   allowedActions,
   bundledPlugins,
@@ -145,7 +146,7 @@ describe("agent Signal spec contract", () => {
       .split("\n")
       .filter((line) => line.trim() !== "")
       .map((line) => JSON.parse(line) as { method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; path: string; maxBodyBytes?: number; query?: { key: string; accepts: { kind: "any" } | { kind: "pattern"; pattern: string } | { kind: "pinned"; value: string } }[] });
-    const gate = defineRoutes(rawRoutes);
+    const gate = defineRoutes(groupRendererRoutes(rawRoutes));
     const admittedTargets = [
       { method: "GET" as const, target: "/api/signal/account/status" },
       { method: "POST" as const, target: "/api/signal/account/register/start" },
@@ -173,15 +174,18 @@ describe("agent Signal spec contract", () => {
       { method: "POST" as const, target: "/api/signal/account/devices/unlink/dismiss" },
       { method: "GET" as const, target: "/api/signal/account/chats?filter=all&query=Alex&cursor=c1&limit=50" },
       { method: "POST" as const, target: "/api/signal/account/chats/new" },
-      { method: "POST" as const, target: "/api/signal/account/chats/x/pin" },
-      { method: "POST" as const, target: "/api/signal/account/chats/x/mute" },
-      { method: "POST" as const, target: "/api/signal/account/chats/x/archive" },
-      { method: "POST" as const, target: "/api/signal/account/chats/x/block" },
-      { method: "POST" as const, target: "/api/signal/account/chats/x/clear" },
-      { method: "DELETE" as const, target: "/api/signal/account/chats/x" },
-      { method: "POST" as const, target: "/api/signal/account/chats/x/pin-message" },
-      { method: "POST" as const, target: "/api/signal/account/chats/x/request" },
-      { method: "POST" as const, target: "/api/signal/account/chats/x/disappearing" },
+      { method: "POST" as const, target: "/api/signal/account/chats/aci:alice/pin" },
+      { method: "POST" as const, target: "/api/signal/account/chats/aci:alice/mute" },
+      { method: "POST" as const, target: "/api/signal/account/chats/aci:alice/archive" },
+      { method: "POST" as const, target: "/api/signal/account/chats/group:team_1/archive" },
+      { method: "POST" as const, target: "/api/signal/account/chats/note:self/archive" },
+      { method: "POST" as const, target: "/api/signal/account/chats/+14155550199/archive" },
+      { method: "POST" as const, target: "/api/signal/account/chats/aci:alice/block" },
+      { method: "POST" as const, target: "/api/signal/account/chats/aci:alice/clear" },
+      { method: "DELETE" as const, target: "/api/signal/account/chats/aci:alice" },
+      { method: "POST" as const, target: "/api/signal/account/chats/aci:alice/pin-message" },
+      { method: "POST" as const, target: "/api/signal/account/chats/aci:alice/request" },
+      { method: "POST" as const, target: "/api/signal/account/chats/aci:alice/disappearing" },
       { method: "GET" as const, target: "/api/signal/account/history?chat=aci%3Aalice&cursor=120&limit=50" },
       { method: "GET" as const, target: "/api/signal/account/search?query=dinner&chat=aci%3Aalice&cursor=120&limit=25" },
       { method: "POST" as const, target: "/api/signal/account/send" },
@@ -196,13 +200,13 @@ describe("agent Signal spec contract", () => {
       { method: "GET" as const, target: "/api/signal/account/attachments/att1" },
       { method: "POST" as const, target: "/api/signal/account/groups" },
       { method: "POST" as const, target: "/api/signal/account/groups/join" },
-      { method: "PATCH" as const, target: "/api/signal/account/groups/g1" },
-      { method: "POST" as const, target: "/api/signal/account/groups/g1/members" },
-      { method: "DELETE" as const, target: "/api/signal/account/groups/g1/members/u1" },
-      { method: "POST" as const, target: "/api/signal/account/groups/g1/leave" },
-      { method: "POST" as const, target: "/api/signal/account/groups/g1/invite-link" },
-      { method: "GET" as const, target: "/api/signal/account/safety-number/c1" },
-      { method: "POST" as const, target: "/api/signal/account/safety-number/c1/verify" },
+      { method: "PATCH" as const, target: "/api/signal/account/groups/group:g1" },
+      { method: "POST" as const, target: "/api/signal/account/groups/group:g1/members" },
+      { method: "DELETE" as const, target: "/api/signal/account/groups/group:g1/members/aci:u1" },
+      { method: "POST" as const, target: "/api/signal/account/groups/group:g1/leave" },
+      { method: "POST" as const, target: "/api/signal/account/groups/group:g1/invite-link" },
+      { method: "GET" as const, target: "/api/signal/account/safety-number/aci:alice" },
+      { method: "POST" as const, target: "/api/signal/account/safety-number/aci:alice/verify" },
       { method: "GET" as const, target: "/api/signal/account/policy" },
       { method: "PATCH" as const, target: "/api/signal/account/policy" },
       { method: "POST" as const, target: "/api/signal/account/front" },
@@ -216,12 +220,14 @@ describe("agent Signal spec contract", () => {
     }
     for (const target of [
       "/api/signal/account/chats?limit=1000",
+      "/api/signal/account/chats/aci%3Aalice/archive",
+      "/api/conversations/aci:alice/messages",
       "/api/signal/account/history?chat=aci%3Aalice&limit=0",
       "/api/signal/account/search?query=dinner&cursor=%3Cscript%3E",
       "/api/signal/account/send-media",
       "/api/signal/account/media?id=att1",
     ]) {
-      expect(gate.admit({ method: target.includes("send-media") ? "POST" : "GET", target, streamed: false, body: undefined }).tag, target).not.toBe("Admitted");
+      expect(gate.admit({ method: target.includes("send-media") || target.includes("archive") ? "POST" : "GET", target, streamed: false, body: undefined }).tag, target).not.toBe("Admitted");
     }
     expect(pageQueries.filter((q) => q.path.startsWith("/api/signal/account/")).length).toBe(11);
   });

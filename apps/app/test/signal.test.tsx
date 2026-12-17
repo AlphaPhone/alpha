@@ -72,6 +72,7 @@ interface FakeSignalState {
   readonly inviteLinkUpdates: Array<{ readonly id: string; readonly body: Record<string, unknown> }>;
   readonly joinedLinks: string[];
   readonly blockedChats: Array<{ readonly chat: string; readonly blocked: boolean }>;
+  readonly archivePaths: string[];
   readonly clearedChats: string[];
   readonly deletedChats: string[];
   readonly pinnedMessages: Array<{ readonly chat: string; readonly message: number | null }>;
@@ -293,6 +294,7 @@ function createFakeSignalState(now: number, authenticated = false, mode: "Primar
     inviteLinkUpdates: [],
     joinedLinks: [],
     blockedChats: [],
+    archivePaths: [],
     clearedChats: [],
     deletedChats: [],
     pinnedMessages: [],
@@ -906,6 +908,7 @@ function signalFakeRoutes(state: FakeSignalState, now: () => number, enableSse =
           state.mutes.push({ chat: chatId, muted, ...(mutedUntil !== undefined ? { mutedUntil } : {}) });
           state.chats = state.chats.map((c) => (c.chat === chatId ? { ...c, muted, mutedUntil } : c));
         } else if (action === "archive") {
+          state.archivePaths.push(url.pathname);
           state.chats = state.chats.map((c) => (c.chat === chatId ? { ...c, archived: body.archived === true } : c));
         } else if (action === "block") {
           const blocked = body.blocked === true;
@@ -1742,6 +1745,77 @@ describe('Signal full UI & shell journeys (spec/app/signal/index.md, "Story: Lin
     await press("Undo");
     await vi.waitFor(() => expect(state.undoneProposals).toEqual([91]));
     await vi.waitFor(() => expect(document.querySelector("[data-signal-undo-banner]")).toBeNull());
+  });
+
+  it("orders All chats by pinned then newest message, archives without percent-encoded paths, omits top-bar and overflow Ask Alpha, and explains linked-device history", async () => {
+    const now = 1_700_001_000_000;
+    const state = createFakeSignalState(now, true, "LinkedDevice");
+    state.chats = [
+      makeChat("aci:old-unpinned", "Older Direct", {
+        pinned: false,
+        lastMessage: makeMsg(1, "aci:old-unpinned", "Earlier message", { timestamp: now - 60_000 }),
+      }),
+      makeChat("aci:old-pinned", "Older Pinned", {
+        pinned: true,
+        lastMessage: makeMsg(2, "aci:old-pinned", "Older pinned", { timestamp: now - 40_000 }),
+      }),
+      makeChat("aci:empty", "No History Yet", {
+        pinned: false,
+        lastMessage: undefined,
+      }),
+      makeChat("aci:new-unpinned", "Newest Direct", {
+        pinned: false,
+        lastMessage: makeMsg(3, "aci:new-unpinned", "Just sent!", { timestamp: now - 5_000, out: true }),
+      }),
+      makeChat("aci:new-pinned", "Newest Pinned", {
+        pinned: true,
+        lastMessage: makeMsg(4, "aci:new-pinned", "Newest pinned", { timestamp: now - 10_000, out: true }),
+      }),
+    ];
+
+    await openSignalApp(state, now);
+    await vi.waitFor(() => expect(shownText()).toContain("Newest Direct"));
+
+    const rowLabels = Array.from(document.querySelectorAll('main[aria-label="Signal chats"] ul > li > div > button'))
+      .map((el) => el.textContent ?? "");
+    expect(rowLabels.map((text) => {
+      if (text.includes("Newest Pinned")) return "Newest Pinned";
+      if (text.includes("Older Pinned")) return "Older Pinned";
+      if (text.includes("Newest Direct")) return "Newest Direct";
+      if (text.includes("Older Direct")) return "Older Direct";
+      if (text.includes("No History Yet")) return "No History Yet";
+      return text;
+    })).toEqual(["Newest Pinned", "Older Pinned", "Newest Direct", "Older Direct", "No History Yet"]);
+
+    expect(button("Ask Alpha in Signal")).toBeUndefined();
+    await drawn(() => button("Signal options")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    const menuItems = Array.from(document.querySelectorAll('[role="menuitem"]')).map((el) => el.textContent?.trim() ?? "");
+    expect(menuItems.length).toBeGreaterThan(0);
+    expect(menuItems.some((label) => /ask alpha/i.test(label))).toBe(false);
+    await drawn(() => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+
+    await choose("Actions for Newest Direct", "Archive");
+    await vi.waitFor(() => expect(state.archivePaths).toEqual(["/api/signal/account/chats/aci:new-unpinned/archive"]));
+    expect(shownText()).not.toContain("does not carry that route");
+    await vi.waitFor(() => expect(shownText()).not.toContain("Newest Direct"));
+    await selectTab("Archived");
+    await vi.waitFor(() => expect(shownText()).toContain("Newest Direct"));
+
+    await press(/Newest Direct/);
+    await vi.waitFor(() => expect(document.querySelector('[data-alpha-signal-conversation="aci:new-unpinned"]')).not.toBeNull());
+    expect(button("Ask Alpha about this chat")).toBeUndefined();
+    await press("Back to chats");
+
+    await closeAll();
+    const unlinked = createFakeSignalState(now, false, "LinkedDevice");
+    unlinked.status = {
+      configured: true,
+      now,
+      qrUri: "sgnl://linkdevice?uuid=link-1&pub_key=pubKey1",
+      auth: emptyAuth({ stage: "LinkSecondaryQr", mode: "LinkedDevice", qrExpiresAt: now + 120_000 }),
+    };
+    await openSignalApp(unlinked, now);
+    await vi.waitFor(() => expect(shownText()).toContain("Earlier chat history stays on your primary phone."));
   });
 
   it("renders native peer thumbnails, sanitizes raw identifiers, supports Sync from phone, auto-loads inline images, distinguishes delivered vs read, and gates android-loopback onboarding", async () => {

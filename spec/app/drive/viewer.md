@@ -386,6 +386,13 @@ pure def contentLoaded(v: Viewer, ticket: int, ok: bool, err: ViewerError, pages
 > optimistic concurrency (`requiredRevisionId`), re-fetch server content upon
 > conflict resolution so UTF-16 indices never desync, and recover cleanly from
 > save failures or Workspace HTTP 429 rate-limit backoff.
+> Every viewer and editor (including Google Sheets) keeps a clear Back (`<`)
+> button in the top-left of its header rather than replacing it with a
+> checkmark, placing any save or synced indicator separately. In Google Docs,
+> the lower-right Edit button enters and focuses Edit mode when writable (and
+> offers to grant Drive write access when the account is read-only instead of
+> failing silently), and Done editing saves unsaved changes and returns to
+> reading mode.
 
 ### Entering edit mode requires a loaded writable editable file; edits and discarding keep Draft and undo/redo in sync
 

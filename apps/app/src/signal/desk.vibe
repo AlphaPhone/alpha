@@ -63,7 +63,7 @@ import {
 } from "../../gen/app__signal.effect.vibe"
 import * as Prefs from "../../gen/app__settings__preferences.effect.vibe"
 import { messagingContextMessages } from "../../gen/app__assistant__context.effect.vibe"
-import { safetyQrBytes, safeLabel } from "./helpers.ts"
+import { normalizeSignalRoutePath, safetyQrBytes, safeLabel } from "./helpers.ts"
 import { waiting } from "../home/waiting.vibe"
 import { MessagingBridge, type MessagingContextSnapshot, boundedMessagingContext, contextTeller } from "../messaging/bridge.vibe"
 import { Agent, Device, Garbled, type NoticeLinkFor, type Reached, Refused, Unreachable, Unsent, agentRoute, ask } from "../platform/index.vibe"
@@ -261,7 +261,8 @@ function clientOver(
   onRawResponse: (path: string, status: number, body: unknown) => void,
 ): SignalAccountClient {
   return signalAccountClient({
-    request: (method, path, body) => {
+    request: (method, rawPath, body) => {
+      const path = normalizeSignalRoutePath(rawPath)
       if (method === "GET" || method === "POST") {
         return Effect.tap(
           Effect.mapError(

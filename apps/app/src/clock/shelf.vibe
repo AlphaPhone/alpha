@@ -55,7 +55,7 @@ export effect function activeSyncCoordinator(): SyncCoordinator!! {
   return try makeSyncCoordinator()
 }
 
-export type ClockDelivery = "" | "notifications" | "exact" | "unavailable"
+export type ClockDelivery = "" | "exact" | "unavailable"
 
 /** Scoped reactive Clock ticker shelves bound to a single runtime lifecycle. */
 export service ClockTicks {

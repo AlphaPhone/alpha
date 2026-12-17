@@ -57,7 +57,7 @@ function initialClockState() {
   return {
     tab: P.nativeSuite ? "Alarms" : "World",
     nowSec: 9 * 3600 + 48 * 60 + 12, // 09:48:12
-    deliveryWarning: "", // "" | "notifications" | "exact"
+    deliveryWarning: "", // "" | "exact"
     addCityOpen: false,
     citySearch: "",
     cityMenuId: null,
@@ -713,12 +713,12 @@ function renderClockView(S) {
       })}
     </div>
     <div class="screen-scroll" data-proto-id="clk-scroll">
-      ${clk.deliveryWarning ? `<div class="prod-stack" style="margin-bottom:0.75rem">${ui.banner({
+      ${clk.deliveryWarning === "exact" ? `<div class="prod-stack" style="margin-bottom:0.75rem">${ui.banner({
         id: "clk-delivery-warn",
         variant: "warn",
-        text: clk.deliveryWarning === "notifications" ? "Notifications off — alarms may not alert in the background." : "Exact alarms off — allow exact alarms in settings.",
+        text: "Exact alarms off — allow exact alarms in settings.",
         action: ui.button({
-          label: clk.deliveryWarning === "notifications" ? "Allow notifications" : "Open alarm settings",
+          label: "Open alarm settings",
           size: "sm",
           variant: "secondary",
           act: "clk-fix-delivery",
@@ -1017,14 +1017,17 @@ function renderRemindersView(S) {
   if (rem.view === "Overview") {
     const q = rem.searchQuery.trim().toLowerCase();
     const searchHits = q ? rem.items.filter((i) => i.title.toLowerCase().includes(q) || i.notes.toLowerCase().includes(q)) : [];
+    const hasCustomLists = rem.lists.some((l) => !l.isDefault);
     const smarts = [
-      { id: "Smart:Today", label: "Today", icon: "calendarDays", count: activeItems.filter((i) => i.dueDate === "2026-12-09").length, overdue: false },
-      { id: "Smart:Scheduled", label: "Scheduled", icon: "calendarClock", count: activeItems.filter((i) => Boolean(i.dueDate)).length, overdue: false },
-      { id: "Smart:All", label: "All", icon: "reminders", count: activeItems.length, overdue: false },
-      { id: "Smart:Overdue", label: "Overdue", icon: "alertCircle", count: activeItems.filter((i) => i.overdue).length, overdue: true },
-      { id: "Smart:Flagged", label: "Flagged", icon: "star", count: activeItems.filter((i) => i.flagged).length, overdue: false },
-      { id: "Smart:Completed", label: "Completed", icon: "checkCircle", count: completedItems.length, overdue: false },
-    ];
+      { id: "Smart:Overdue", label: "Overdue", count: activeItems.filter((i) => i.overdue).length, overdue: true },
+      { id: "Smart:Today", label: "Today", count: activeItems.filter((i) => i.dueDate === "2026-12-09").length, overdue: false },
+      { id: "Smart:Scheduled", label: "Scheduled", count: activeItems.filter((i) => Boolean(i.dueDate)).length, overdue: false },
+      { id: "Smart:All", label: "All", count: activeItems.length, overdue: false },
+      { id: "Smart:Completed", label: "Completed", count: completedItems.length, overdue: false },
+    ].filter((t) => t.count > 0);
+    const sortedActive = [...activeItems].sort((a, b) =>
+      (a.dueDate || "9999").localeCompare(b.dueDate || "9999") || (a.dueTime || "99").localeCompare(b.dueTime || "99")
+    );
 
     return `<div class="view-layer" data-alpha-view="Reminders" data-proto-id="view-reminders"${P.nativeSuite ? ` data-native-title="${q ? "Search reminders" : "Reminders"}"` : ""}>
       ${ui.header({
@@ -1033,11 +1036,11 @@ function renderRemindersView(S) {
         id: "rem-header",
         actions: ui.iconBtn({ icon: "plus", ariaLabel: "New reminder", act: "rem-new-editor", attrs: ui.native("New reminder"), id: "rem-new-btn" }),
       })}
-      <div class="search-wrap" data-proto-id="rem-search-wrap">
+      ${rem.items.length > 0 || q ? `<div class="search-wrap" data-proto-id="rem-search-wrap">
         <span class="search-ico">${ui.icon("search", "ico-sm")}</span>
         <input class="search-input" placeholder="Search reminders" value="${esc(rem.searchQuery)}" data-input="rem-search" data-proto-id="rem-search-input" aria-label="Search reminders"${P.nativeSuite ? ' data-native-control="Search reminders"' : ""}>
         ${P.nativeSuite && rem.searchQuery ? ui.iconBtn({ ariaLabel: "Clear", act: "rem-clear-search", icon: "x", attrs: ui.native("Clear") }) : ""}
-      </div>
+      </div>` : ""}
       <div class="screen-scroll" data-proto-id="rem-scroll">
         <div class="prod-stack">
           ${rem.syncError ? ui.alert({ variant: "warn", text: esc(rem.syncError), id: "rem-sync-err" }) : ""}
@@ -1048,7 +1051,7 @@ function renderRemindersView(S) {
             : ui.listGroup({
               id: "rem-search-results",
               heading: `${searchHits.length} ${searchHits.length === 1 ? "match" : "matches"}`,
-              rows: searchHits.map((it) => renderReminderRow(rem, it, true)),
+              rows: searchHits.map((it) => renderReminderRow(rem, it, hasCustomLists)),
             })) : ""}
 
           ${S.scenario !== "loading" && !q ? `
@@ -1067,19 +1070,39 @@ ${esc(rem.agentProposal.dueLabel)} · ${esc(rem.agentProposal.listName)} · ${es
               </div>
             </div>` : ""}
 
-            <div class="rem-smart-grid" data-proto-id="rem-smart-grid">
-              ${smarts.map((t) => `<button type="button" class="rem-smart-tile" data-act="rem-open-view" data-view="${esc(t.id)}"${P.nativeSuite && t.label !== "Flagged" ? ` data-native-control="${esc(t.label)}"` : ""} data-proto-id="rem-smart-${t.label.toLowerCase()}">
-                <div class="rem-smart-top">
-                  <span style="color:var(${t.overdue && t.count > 0 ? "--destructive" : "--alpha"})">${ui.icon(t.icon, "ico")}</span>
-                  <span class="rem-smart-count${t.overdue && t.count > 0 ? " overdue" : ""}">${t.count}</span>
-                </div>
-                <span style="font-size:var(--text-sm);font-weight:var(--weight-semibold)">${esc(t.label)}</span>
+            ${smarts.length > 0 ? `<div class="prod-wrap" role="region" aria-label="Smart lists" data-proto-id="rem-smart-grid">
+              ${smarts.map((t) => `<button type="button" class="chip" style="${t.overdue ? "color:var(--destructive)" : ""}" data-act="rem-open-view" data-view="${esc(t.id)}"${P.nativeSuite ? ` data-native-control="${esc(t.label)}"` : ""} data-proto-id="rem-smart-${t.label.toLowerCase()}">
+                <span>${esc(t.label)}</span>
+                <span class="tabular" style="opacity:0.75">${t.count}</span>
               </button>`).join("")}
+            </div>` : ""}
+
+            <div class="prod-inline-panel" data-proto-id="rem-quick-add">
+              <div class="prod-row">
+                <input class="field" placeholder="New reminder…" value="${esc(rem.quickTitle)}" data-input="rem-quick" data-enter="rem-quick-submit" data-proto-id="rem-quick-input" aria-label="${P.nativeSuite ? "New reminder..." : "Quick add reminder"}">
+                ${ui.button({ label: "Add", size: "sm", act: "rem-quick-submit", disabled: !rem.quickTitle.trim(), id: "rem-quick-submit" })}
+              </div>
+              <div class="prod-row">
+                ${["Today", "Tomorrow"].map(label => {
+                  const day = label.toLowerCase();
+                  return ui.chip({ label, active: rem.quickDay === day, act: "rem-quick-day",
+                    attrs: { "data-day": day }, id: "rem-qday-" + day });
+                }).join("")}
+              </div>
             </div>
 
-            <div class="prod-row-between" style="padding-top:0.25rem">
-              <h2 class="list-heading" style="padding-left:0.25rem">My Lists</h2>
-              ${ui.button({ label: "New list", size: "sm", variant: "secondary", icon: "plus", act: "rem-list-new", id: "rem-new-list-btn" })}
+            ${sortedActive.length === 0 ? ui.emptyState({
+              id: "rem-overview-empty",
+              icon: "checkCircle",
+              title: completedItems.length > 0 ? "All clear" : "No reminders",
+            }) : ui.listGroup({
+              id: "rem-overview-list",
+              rows: sortedActive.map((it) => renderReminderRow(rem, it, hasCustomLists)),
+            })}
+
+            ${hasCustomLists ? `<div class="prod-row-between" style="padding-top:0.25rem">
+              <h2 class="list-heading" style="padding-left:0.25rem">Lists</h2>
+              ${ui.button({ label: "New list", size: "sm", variant: "ghost", icon: "plus", act: "rem-list-new", id: "rem-new-list-btn" })}
             </div>
 
             ${ui.listGroup({
@@ -1087,24 +1110,28 @@ ${esc(rem.agentProposal.dueLabel)} · ${esc(rem.agentProposal.listName)} · ${es
               rows: rem.lists.map((l) => {
                 const cnt = activeItems.filter((i) => i.listId === l.id).length;
                 return `<div data-proto-id="rem-list-wrap-${esc(l.id)}">
-                  ${ui.listRow({
-                    id: `rem-list-${l.id}`,
-                    title: esc(l.name),
-                    leading: `<span class="rem-list-badge rem-color-${esc(l.color)}">${ui.icon(listIconName(l.icon), "ico-sm")}</span>`,
-                    trailing: `<div class="prod-row">
-                      <span class="tabular">${cnt}</span>
-                      ${!l.isDefault ? ui.iconBtn({ icon: "more", ariaLabel: `Manage ${l.name}`, act: "rem-list-manage", attrs: { "data-id": l.id }, id: `rem-list-mng-${l.id}` }) : ui.icon("chevronRight", "ico-sm")}
-                    </div>`,
-                    act: "rem-open-view",
-                    attrs: { "data-view": `List:${l.id}` },
-                  })}
+                  <div style="display:flex;align-items:center">
+                    <div style="min-width:0;flex:1">
+                      ${ui.listRow({
+                        id: `rem-list-${l.id}`,
+                        title: esc(l.name),
+                        leading: `<span class="rem-list-badge rem-color-${esc(l.color)}">${ui.icon(listIconName(l.icon), "ico-sm")}</span>`,
+                        trailing: `<span class="tabular prod-meta">${cnt}</span>`,
+                        act: "rem-open-view",
+                        attrs: { "data-view": `List:${l.id}` },
+                      })}
+                    </div>
+                    ${!l.isDefault ? `<div style="padding-right:0.5rem">${ui.iconBtn({ icon: "more", ariaLabel: `Manage ${l.name}`, act: "rem-list-manage", attrs: { "data-id": l.id }, id: `rem-list-mng-${l.id}` })}</div>` : ""}
+                  </div>
                   ${rem.manageListId === l.id ? `<div class="prod-row" style="padding:0 1rem 0.625rem" data-proto-id="rem-list-mng-bar-${esc(l.id)}">
                     ${ui.button({ label: "Rename list", size: "sm", variant: "secondary", act: "rem-list-edit", attrs: { "data-id": l.id }, id: `rem-list-ren-${l.id}` })}
                     ${ui.button({ label: "Delete list", size: "sm", variant: "destructive", act: "rem-list-del-ask", attrs: { "data-id": l.id }, id: `rem-list-del-${l.id}` })}
                   </div>` : ""}
                 </div>`;
               }),
-            })}
+            })}` : `<div class="prod-row" style="justify-content:flex-end">
+              ${ui.button({ label: "New list", size: "sm", variant: "ghost", icon: "plus", act: "rem-list-new", id: "rem-new-list-btn" })}
+            </div>`}
           ` : ""}
         </div>
       </div>
@@ -1843,6 +1870,7 @@ P.registerDomain("clock-reminders", {
       S.clk.alarms = [];
       S.clk.timers = [];
       S.rem = initialRemindersState();
+      S.rem.lists = [{ id: "default", name: "Reminders", color: "accent", icon: "list", isDefault: true }];
       S.rem.items = [];
       S.rem.agentProposal = null;
     },

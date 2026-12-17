@@ -1130,6 +1130,13 @@ function writeSlackDraft(sl, el, thread = false) {
   return true;
 }
 
+function scrollSlackToBottom() {
+  queueMicrotask(() => {
+    const scroller = document.querySelector('[data-proto-id="sl-ch-scroll"], [data-proto-id="sl-thread-scroll"]');
+    if (scroller) scroller.scrollTop = scroller.scrollHeight;
+  });
+}
+
 function renderSlack(S) {
   syncMessagingBadges(S);
   const sl = S.messaging.sl;
@@ -1206,6 +1213,7 @@ function renderSlack(S) {
       const active = safeChatMessages(ch.id, threadMsgs) && slackVisit(S, ws, ch);
       const draft = sl.threadDrafts[slackDraftKey(sl, parent.id, true)] || "";
       return `<div class="view-layer" data-proto-id="view-slack-thread"${active ? ' data-native-title="Slack thread"' : ""}>
+        <style>.view-layer[data-proto-id="view-slack-thread"] .chat-composer-wrap:focus-within{padding-bottom:0.375rem}</style>
         ${ui.header({
           title: "Thread",
           detail: true,
@@ -1219,7 +1227,7 @@ function renderSlack(S) {
           </div>`,
           id: "sl-thread-header",
         })}
-        <div class="screen-scroll no-dock-pad">
+        <div class="screen-scroll no-dock-pad" data-proto-id="sl-thread-scroll">
           <div class="screen-pad" style="display:flex;flex-direction:column;gap:0.75rem">
             <div class="card" style="padding:0.75rem" data-proto-id="sl-thread-parent">
               <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:0.35rem">
@@ -1265,6 +1273,7 @@ function renderSlack(S) {
       const active = !sl.openThreadMsgId && slackVisit(S, ws, ch);
       const draft = sl.composerDrafts[slackDraftKey(sl, ch.id)] || "";
       return `<div class="view-layer" data-proto-id="view-slack-channel"${active ? ' data-native-title="Slack conversation"' : ""}>
+        <style>.view-layer[data-proto-id="view-slack-channel"] .chat-composer-wrap:focus-within{padding-bottom:0.375rem}</style>
         ${ui.header({
           title: chTitle,
           detail: true,
@@ -1291,7 +1300,7 @@ function renderSlack(S) {
           id: "sl-slash-alert",
         })}</div>` : ""}
 
-        <div class="screen-scroll no-dock-pad">
+        <div class="screen-scroll no-dock-pad" data-proto-id="sl-ch-scroll">
           ${renderChatTimeline({
             messages: ch.messages,
             prefix: `sl-${ch.id}`,
@@ -2370,6 +2379,7 @@ P.registerDomain("messaging", {
       });
       S.messaging.sl.sheet = null;
       ctx.showToast(`Uploaded ${k}`);
+      scrollSlackToBottom();
     },
     "sl-ask-alpha": (S) => { S.assistantDetent = "Sheet"; },
     "sl-dismiss-slash": (S) => { S.messaging.sl.slashFeedback = null; },
@@ -2397,6 +2407,7 @@ P.registerDomain("messaging", {
           id: `slm-${Date.now()}`, userId: ws.directory[0].id, dir: "out",
           time: "Now", date: "Today", tsMin: 580, text, reactions: [], replies: [],
         });
+        scrollSlackToBottom();
       }
       sl.composerDrafts[slackDraftKey(sl, ch.id)] = "";
     },
@@ -2411,6 +2422,7 @@ P.registerDomain("messaging", {
       parent.replies = parent.replies || [];
       parent.replies.push({ id: `slr-${Date.now()}`, userId: ws.directory[0].id, dir: "out", time: "Now", text });
       sl.threadDrafts[slackDraftKey(sl, parent.id, true)] = "";
+      scrollSlackToBottom();
     },
     "sl-draft-toggle-edit": (S, el) => {
       const id = el.dataset.id;

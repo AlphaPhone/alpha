@@ -56,7 +56,7 @@ export const deviceClock = started(effect {
     })
     const desired = snapshot.alerts
     const result = try host.reconcile(snapshot)
-    delivery.set(desired.length === 0 ? "" : result === undefined ? "unavailable" : !result.notificationsEnabled ? "notifications" : !result.exact ? "exact" : "")
+    delivery.set(desired.length === 0 ? "" : result === undefined ? "unavailable" : !result.exact ? "exact" : "")
     if (!(try device.showing())) return
     const tap = try host.pendingTap()
     if (tap === undefined) return
@@ -88,7 +88,7 @@ export const deviceClock = started(effect {
   })
 }, "scheduling Clock alerts on Android")
 
-export effect function configureClockDelivery(access: "notifications" | "exact"): void!! {
+export effect function configureClockDelivery(access: "exact"): void!! {
   const host = Context.getOption(try Effect.context<never>(), PhoneClockAlerts)
   if (Option.isSome(host)) try host.value.configure(access)
 }

@@ -17,7 +17,7 @@ import type * as Reopen from "../../gen/app__calendar__reminderReopen.effect.vib
 import { allows } from "../../gen/kit__permission.effect.vibe"
 import type { AndroidCalendarEvent } from "@elizaos/os-bridges"
 import { EventRecord } from "@elizaos/plugin-calendar-client"
-import { Agent, type Cloud, Device, type Failure, PhoneCalendar, SystemSettings, ask } from "../platform/index.vibe"
+import { Agent, type Cloud, Device, type Failure, PhoneCalendar, Refused, SystemSettings, Unreachable, ask } from "../platform/index.vibe"
 import type { Said } from "../notices/index.vibe"
 import { Machine as Settings } from "../../gen/app__settings.effect.vibe"
 import { RemindersShelf } from "../reminders/shelf.vibe"
@@ -116,6 +116,14 @@ export effect function readWhole(day: number): Option.Option<{ readonly rows: Re
 const revisionsKey = "alpha.calendar.revisions"
 const decodeRevisions = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Array(Schema.Tuple([Schema.String, Schema.String, Schema.Number]))))
 
+function isGoogleDisconnected(cause: Failure): boolean {
+  return cause instanceof Refused && (cause.status === 401 || cause.status === 403 || cause.status === 409)
+}
+
+function isTransientGoogleFailure(cause: Failure): boolean {
+  return cause instanceof Unreachable || (cause instanceof Refused && (cause.status >= 500 || cause.status === 429))
+}
+
 // spec/app/calendar/index.md, "Only the newest answer for each source is shown, and only while it may still be read"; spec/app/calendar/index.md, "A read the phone cut short, or Google gave only in part, is shown as limited, never as complete"
 /** What `source` holds for `day`, as the answer to the read numbered `ticket`. */
 effect function readDay(source: Source, ticket: number, day: number): Event!!(PhoneCalendar | Agent | View.Machine | KeyValueStore.KeyValueStore | Shown) {
@@ -123,7 +131,12 @@ effect function readDay(source: Source, ticket: number, day: number): Event!!(Ph
   const view = try View.Machine
   if (source === "Google") {
     return effect {
-      const read = try readWhole(day)
+      const read = readWhole(day) catch effect (cause) => {
+        if (isTransientGoogleFailure(cause) && View.canGoogleAnswered(try view.get(), ticket)) {
+          return try readWhole(day)
+        }
+        throw cause
+      }
       if (!View.canGoogleAnswered(try view.get(), ticket)) return { type: "googleAnswered", ticket, ok: false, rows: 0, limited: false } as Event
       if (Option.isNone(read)) {
         shown.drop("Google")
@@ -131,7 +144,13 @@ effect function readDay(source: Source, ticket: number, day: number): Event!!(Ph
       }
       if (!read.value.exact) return { type: "googleAnswered", ticket, ok: false, rows: 0, limited: false } as Event
       return { type: "googleAnswered", ticket, ok: true, rows: shown.keep("Google", day, read.value.rows, read.value.partial).length, limited: read.value.partial } as Event
-    } catch () => ({ type: "googleAnswered", ticket, ok: false, rows: 0, limited: false })
+    } catch effect (cause) => {
+      if (isGoogleDisconnected(cause) && View.canGoogleAnswered(try view.get(), ticket)) {
+        shown.drop("Google")
+        return { type: "sourceUnavailable", source, ticket } as Event
+      }
+      return { type: "googleAnswered", ticket, ok: false, rows: 0, limited: false } as Event
+    }
   }
   const phone = try PhoneCalendar
   return effect {

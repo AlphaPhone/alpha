@@ -321,15 +321,10 @@ describe("Reminders full journeys", () => {
 
   it("organizes smart lists, custom lists (rename + reassign/cascade delete), search and editor creation", async () => {
     const { alpha, world, recorder, runtime, storeView, writeId, waitConfirmedAfter, bulkReview } = await launchReminders(baseNow);
-    expect(document.body.textContent).toContain("Today");
-    expect(document.body.textContent).toContain("Scheduled");
-    expect(document.body.textContent).toContain("Reminders");
-
-    // spec/app/reminders/index.md, "Back from an open list returns to the overview before leaving Reminders, and leaving the app resets the overview"
-    await press(/Today$/);
-    expect({ backs: offered("Back").length, overview: document.querySelector('section[aria-label="Smart lists"]') }).toEqual({ backs: 1, overview: null });
-    await press("Back");
-    expect(document.querySelector('section[aria-label="Smart lists"]')).toBeTruthy();
+    // spec/app/reminders/index.md, "Story: Organize reminders across smart views and custom lists": empty overview omits zero-count smart cards and empty list chrome
+    expect(document.querySelector('section[aria-label="Smart lists"]')).toBeNull();
+    expect(document.body.textContent).not.toContain("My Lists");
+    expect(document.body.textContent).toContain("No reminders");
 
     const today = formatCivilDate(civilDateAt(world.now));
     let prev = await writeId();
@@ -345,10 +340,11 @@ describe("Reminders full journeys", () => {
     await runtime.runPromise(updateReminderList(work!.id, "Deep Work", "violet", "bolt"));
     await waitConfirmedAfter(prev);
 
+    // spec/app/reminders/index.md, "Back from an open list returns to the overview before leaving Reminders, and leaving the app resets the overview"
     await press(/^Deep Work/);
-    expect({ backs: offered("Back").length, overview: document.querySelector('section[aria-label="Smart lists"]') }).toEqual({ backs: 1, overview: null });
+    expect({ backs: offered("Back").length, overview: document.querySelector("[data-reminders-overview]") }).toEqual({ backs: 1, overview: null });
     await drawn(() => alpha.back());
-    expect(document.querySelector('section[aria-label="Smart lists"]')).toBeTruthy();
+    expect(document.querySelector("[data-reminders-overview]")).toBeTruthy();
 
     prev = await writeId();
     const dueItem = await runtime.runPromise(createReminderItem({
@@ -384,11 +380,16 @@ describe("Reminders full journeys", () => {
     prev = await writeId();
     await runtime.runPromise(createReminderItem({ listId: errands!.id, title: "Call the bank", dueDate: today, dueMinute: Math.max(0, at.getHours() * 60 + at.getMinutes() - 30) }));
     await waitConfirmedAfter(prev);
-    const tiles = Object.fromEntries([...document.querySelectorAll('section[aria-label="Smart lists"] button')].map((tile) => [tile.textContent?.replace(/^\d+/, ""), Number(/^\d+/.exec(tile.textContent ?? "")?.[0])]));
-    expect(tiles).toMatchObject({ Overdue: 2, Today: 3, Scheduled: 3, All: 3 });
-    await press(/^\d+Overdue$/);
+    const tiles = Object.fromEntries([...document.querySelectorAll('section[aria-label="Smart lists"] button')].map((tile) => {
+      const match = /^(.+?)(\d+)$/.exec(tile.textContent?.trim() ?? "");
+      return [match?.[1]?.trim() ?? "", Number(match?.[2])];
+    }));
+    expect(tiles).toEqual({ Overdue: 2, Today: 3, Scheduled: 3, All: 3 });
+    await press(/^Overdue\d+$/);
+    expect({ backs: offered("Back").length, overview: document.querySelector("[data-reminders-overview]") }).toEqual({ backs: 1, overview: null });
     expect(document.body.textContent).toContain("Call the bank");
     await press("Back");
+    expect(document.querySelector("[data-reminders-overview]")).toBeTruthy();
 
     // spec/app/reminders/index.md, "Switching smart views, custom lists, sort, filter, search and item selection keeps every reference valid": live search across notes
     await fill("Search reminders", "proofs");
@@ -536,7 +537,7 @@ describe("Reminders full journeys", () => {
     await until(alpha, runtime, RemindersMachine.Machine, (s) => s.write.outcome === "Confirmed");
     const bin = await runtime.runPromise(createReminderItem({ listId: DEFAULT_LIST_ID, title: "Empty the bin" }));
     await until(alpha, runtime, RemindersMachine.Machine, (s) => s.write.outcome === "Confirmed");
-    await press(/^\d+All$/);
+    await press(/^All\d+$/);
     await press("Complete Feed the cat");
     await until(alpha, runtime, RemindersMachine.Machine, (s) => s.undo.holding === "Held" && s.write.outcome === "Confirmed");
     expect(button("Complete Post the letter")?.disabled).toBe(false);
@@ -905,7 +906,7 @@ describe("Reminders full journeys", () => {
       rec.snapshot = { ...rec.snapshot, version: 2, lists: [...rec.snapshot.lists, list], items: [item] };
     });
 
-    await press(/^\d+Overdue$/);
+    await press(/^Overdue\d+$/);
     await press(/^Medium priorityBuy milk/);
     await until(alpha, runtime, Editor, (s) => s.open);
     await press("Delete");
@@ -1185,7 +1186,7 @@ describe("Reminders full journeys", () => {
     expect({ name: labelled("Name")?.value, create: offered("Create list").length }).toEqual({ name: "Keep list name", create: 0 });
     await pressOnTop("Cancel");
 
-    await press(/All$/);
+    await press(/^All\d+$/);
     await fill("Quick add reminder", "Keep my typed draft");
     await drawn(async () => {
       const filler = runtime.runPromise(createReminderItem({ listId: DEFAULT_LIST_ID, title: "Item 199" }));
@@ -1223,7 +1224,6 @@ describe("Reminders full journeys", () => {
     await waitConfirmedAfter(prevListWrite);
     expect(storeView().snapshot.lists.filter((list) => list.name === "Groceries")).toHaveLength(1);
 
-    await press(/All$/);
     await fill("Quick add reminder", "Buy milk");
     const prevItemWrite = await writeId();
     await drawn(() => {

@@ -61,15 +61,17 @@ html:not([data-alpha-keyboard]) [tabindex="-1"]:focus-visible {
   padding-bottom: calc(84px + var(--alpha-safe-bottom, env(safe-area-inset-bottom, 0px)));
 }
 
-:is(html[data-alpha-native-keyboard="true"], html[data-alpha-covered]) [data-alpha-surface="app"] {
+:is(html[data-alpha-native-keyboard="true"], html[data-alpha-covered], html[data-alpha-field-keyboard]) [data-alpha-surface="app"],
+html:has([data-alpha-slack-conversation] [data-alpha-unified-composer]:focus-within) [data-alpha-surface="app"] {
   --alpha-dock-overlap: 0px !important;
   --alpha-dock-clearance: 0px !important;
   --alpha-dock-bar-clearance: 0px !important;
 }
 
-:is(html[data-alpha-native-keyboard="true"], html[data-alpha-covered]) [data-alpha-surface="app"]:not([data-alpha-view="Camera"], [data-alpha-view="Maps"]) [data-alpha-shell-page],
-:is(html[data-alpha-native-keyboard="true"], html[data-alpha-covered]) [data-alpha-surface="app"] [role="dialog"] {
-  padding-bottom: revert-layer;
+:is(html[data-alpha-native-keyboard="true"], html[data-alpha-covered], html[data-alpha-field-keyboard]) [data-alpha-surface="app"]:not([data-alpha-view="Camera"], [data-alpha-view="Maps"]) [data-alpha-shell-page],
+:is(html[data-alpha-native-keyboard="true"], html[data-alpha-covered], html[data-alpha-field-keyboard]) [data-alpha-surface="app"] [role="dialog"],
+html:has([data-alpha-slack-conversation] [data-alpha-unified-composer]:focus-within) [data-alpha-surface="app"]:not([data-alpha-view="Camera"], [data-alpha-view="Maps"]) [data-alpha-shell-page] {
+  padding-bottom: 0;
 }
 
 :root[data-alpha-previewed] body {
