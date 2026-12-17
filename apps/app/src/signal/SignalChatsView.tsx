@@ -9,7 +9,6 @@ import {
   EmptyState,
   ListGroup,
   ListRow,
-  Mark,
   Menu,
   MenuContent,
   MenuItem,
@@ -19,6 +18,7 @@ import {
   TabsList,
   TabsTrigger,
   cn,
+  dockClearance,
   focusRing,
   formatListTime,
 } from "@repo/ui";
@@ -33,7 +33,7 @@ import {
   MessageCircle,
   Pencil,
   Pin,
-  Search,
+  RefreshCw,
   Settings,
   ShieldAlert,
   SquarePen,
@@ -41,7 +41,14 @@ import {
   Users,
 } from "lucide-react";
 import { useMemo, useState } from "react";
-import { formatDisappearingShort, proposalOutcomeMessage } from "./helpers.ts";
+import {
+  formatDisappearingShort,
+  groupSenderLabel,
+  proposalOutcomeMessage,
+  safeLabel,
+  signalAvatarSrc,
+  signalPersonLabel,
+} from "./helpers.ts";
 import type { SignalDesk, SignalShown } from "./desk.vibe";
 import { SignalProposalCard } from "./Sheets.tsx";
 import { SignalReceiptTicks, SignalUndoSendBanner } from "./SignalWidgets.tsx";
@@ -70,30 +77,56 @@ function previewOfChat(chat: SignalChat): string | undefined {
   return attachment.fileName ?? "Attachment";
 }
 
-function previewSenderOfChat(chat: SignalChat): string | undefined {
+function previewSenderOfChat(
+  chat: SignalChat,
+  allChats: readonly SignalChat[],
+  uniqueDirectNames: Readonly<Record<string, boolean>>,
+): string | undefined {
   const last = chat.lastMessage;
   if (last === undefined || chat.kind === "NoteToSelf") return undefined;
   if (last.out) return "You";
-  if (chat.kind === "GroupV2" && last.senderName) return last.senderName;
+  if (chat.kind === "GroupV2") return groupSenderLabel(last, allChats, uniqueDirectNames);
   return undefined;
 }
 
+function emptyChatsCopy(tab: SignalTabFilter, searchQuery: string): { readonly title: string; readonly detail?: string; readonly offerSync?: boolean } {
+  if (searchQuery !== "") {
+    return { title: "No matching chats", detail: `No Signal conversations match "${searchQuery}".` };
+  }
+  switch (tab) {
+    case "UnreadChats":
+      return { title: "No unread chats", detail: "You're all caught up." };
+    case "GroupChats":
+      return { title: "No groups yet", detail: "Create a group or sync from your primary phone." };
+    case "RequestsChats":
+      return { title: "No message requests" };
+    case "ArchivedChats":
+      return { title: "No archived chats" };
+    case "DirectChats":
+    case "NoteToSelf":
+    case "AllChats":
+      return {
+        title: "No conversations yet",
+        detail: "Sync your contacts and chats from your primary Signal phone, or start a new chat.",
+        offerSync: true,
+      };
+  }
+}
+
 function SignalChatsHeader({
-  ownerName,
-  ownerAvatar,
+  reconnecting,
+  syncing,
   onBack,
-  onToggleSearch,
-  onOpenAlpha,
+  onSyncFromPhone,
   onOpenNewGroup,
   onOpenLinkedDevices,
   onMarkListedRead,
   onOpenSettings,
 }: {
-  readonly ownerName: string;
-  readonly ownerAvatar?: string | undefined;
+  readonly reconnecting: boolean;
+  readonly syncing: boolean;
   readonly onBack?: (() => void) | undefined;
-  readonly onToggleSearch: () => void;
-  readonly onOpenAlpha: () => void;
+  readonly onSyncFromPhone: () => void;
   readonly onOpenNewGroup: () => void;
   readonly onOpenLinkedDevices: () => void;
   readonly onMarkListedRead: () => void;
@@ -102,33 +135,18 @@ function SignalChatsHeader({
   return (
     <AppHeader
       title="Signal"
-      leading={(
-        <div className="flex items-center gap-0.5">
-          {onBack ? (
-            <Button variant="ghost" size="icon" aria-label="Back" onClick={onBack}>
-              <ChevronLeft aria-hidden />
-            </Button>
-          ) : null}
-          <button
-            type="button"
-            aria-label="Signal settings"
-            onClick={onOpenSettings}
-            className={cn(focusRing, "flex size-11 shrink-0 items-center justify-center rounded-full")}
-          >
-            <Avatar name={ownerName} src={ownerAvatar} size="sm" />
-          </button>
-        </div>
-      )}
+      leading={onBack ? (
+        <Button variant="ghost" size="icon" aria-label="Back" onClick={onBack}>
+          <ChevronLeft aria-hidden />
+        </Button>
+      ) : undefined}
       className="mx-auto w-full max-w-(--breakpoint-md) shrink-0"
     >
-      <Button variant="ghost" size="icon" aria-label="Search Signal" onClick={onToggleSearch}>
-        <Search aria-hidden />
-      </Button>
-      <Button variant="ghost" size="icon" aria-label="Ask Alpha in Signal" onClick={onOpenAlpha}>
-        <span className="flex size-8 items-center justify-center rounded-full bg-alpha text-alpha-foreground">
-          <Mark aria-hidden className="size-6" />
+      {reconnecting ? (
+        <span role="status" className="rounded-chip bg-secondary px-2.5 py-1 text-xs font-medium text-muted-foreground">
+          Reconnecting…
         </span>
-      </Button>
+      ) : null}
       <Menu>
         <MenuTrigger asChild>
           <Button variant="ghost" size="icon" aria-label="Signal options">
@@ -136,6 +154,10 @@ function SignalChatsHeader({
           </Button>
         </MenuTrigger>
         <MenuContent align="end">
+          <MenuItem disabled={syncing} onSelect={onSyncFromPhone}>
+            <RefreshCw aria-hidden className={cn("size-4", syncing && "animate-spin")} />
+            Sync from phone
+          </MenuItem>
           <MenuItem onSelect={onOpenNewGroup}>
             <Users aria-hidden className="size-4" />
             New group
@@ -160,6 +182,9 @@ function SignalChatsHeader({
 
 function SignalChatListRow({
   chat,
+  avatarSrc,
+  allChats,
+  uniqueDirectNames,
   typing,
   now,
   onSelect,
@@ -168,6 +193,9 @@ function SignalChatListRow({
   onArchive,
 }: {
   readonly chat: SignalChat;
+  readonly avatarSrc: string | undefined;
+  readonly allChats: readonly SignalChat[];
+  readonly uniqueDirectNames: Readonly<Record<string, boolean>>;
   readonly typing: boolean;
   readonly now: number;
   readonly onSelect: () => void;
@@ -175,8 +203,9 @@ function SignalChatListRow({
   readonly onMute: () => void;
   readonly onArchive: () => void;
 }) {
+  const displayTitle = safeLabel(chat);
   const preview = previewOfChat(chat);
-  const previewSender = previewSenderOfChat(chat);
+  const previewSender = previewSenderOfChat(chat, allChats, uniqueDirectNames);
   const time = chat.lastMessage ? formatListTime(chat.lastMessage.timestamp, now) || undefined : undefined;
   const hasUnread = chat.unread > 0;
   const showOutgoingTick = !typing && chat.lastMessage?.out === true && chat.lastMessage.deletedForEveryone !== true;
@@ -198,7 +227,7 @@ function SignalChatListRow({
               <Pencil aria-hidden className="size-4" />
             </span>
           ) : (
-            <Avatar size="md" name={chat.title} aria-hidden />
+            <Avatar size="md" name={displayTitle} src={signalAvatarSrc(avatarSrc)} aria-hidden />
           )}
         </span>
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -209,7 +238,7 @@ function SignalChatListRow({
                 hasUnread ? "font-semibold text-foreground" : "font-medium text-foreground",
               )}
             >
-              {chat.title}
+              {displayTitle}
             </span>
             {chat.disappearingSeconds > 0 ? (
               <Timer
@@ -277,7 +306,7 @@ function SignalChatListRow({
       <div className="pr-1">
         <Menu>
           <MenuTrigger asChild>
-            <Button variant="ghost" size="icon" aria-label={`Actions for ${chat.title}`} className="size-10 text-muted-foreground">
+            <Button variant="ghost" size="icon" aria-label={`Actions for ${displayTitle}`} className="size-10 text-muted-foreground">
               <Ellipsis aria-hidden className="size-4" />
             </Button>
           </MenuTrigger>
@@ -301,13 +330,12 @@ function SignalChatListRow({
   );
 }
 
-/** Signal-faithful Chats List view with owner avatar, search, Ask Alpha trigger, filter tabs, quick chat actions, and compose FAB. */
+/** Telegram-aligned Signal Chats List view with always-accessible search, dynamic filter rail, sync action, and dock-aware layout. */
 export function SignalChatsView({
   shown,
   canLoadMore,
   onBack,
   onOpenChat,
-  onOpenAlpha,
   onOpenNewChat,
   onOpenNewGroup,
   onOpenLinkedDevices,
@@ -319,7 +347,6 @@ export function SignalChatsView({
   readonly canLoadMore: boolean;
   readonly onBack?: (() => void) | undefined;
   readonly onOpenChat: (chat: SignalChat) => void;
-  readonly onOpenAlpha: () => void;
   readonly onOpenNewChat: () => void;
   readonly onOpenNewGroup: () => void;
   readonly onOpenLinkedDevices: () => void;
@@ -329,21 +356,24 @@ export function SignalChatsView({
 }) {
   const machineQuery = shown.list.state.selected.query;
   const [prevMachineQuery, setPrevMachineQuery] = useState(machineQuery);
-  const [searchOpen, setSearchOpen] = useState(machineQuery !== "");
   const [searchText, setSearchText] = useState(machineQuery);
 
   if (machineQuery !== prevMachineQuery) {
     setPrevMachineQuery(machineQuery);
     setSearchText(machineQuery);
-    if (machineQuery === "") setSearchOpen(false);
   }
 
   const activeTab = shown.list.state.selected.tab;
-  const ownerName = shown.status?.profile?.displayName ?? "Signal";
   const unreadTotal = shown.list.attention.unread;
   const requestCount = shown.list.attention.requests;
   const searchQuery = searchText.trim();
   const outcomeBanner = proposalOutcomeMessage(shown.decidedOpKind, shown.decided);
+  const reconnecting = !shown.unreachable && !shown.websocketConnected;
+
+  const visibleTabs = useMemo(
+    () => FILTER_TABS.filter((tab) => tab.value !== "RequestsChats" || requestCount > 0 || activeTab === "RequestsChats"),
+    [activeTab, requestCount],
+  );
 
   const visibleChats = useMemo(
     () => [...shown.list.chats].sort((a, b) => Number(b.pinned) - Number(a.pinned)),
@@ -362,6 +392,8 @@ export function SignalChatsView({
     runDesk((desk) => desk.search(next));
   };
 
+  const empty = emptyChatsCopy(activeTab, searchQuery);
+
   return (
     <div
       data-signal-surface="chats"
@@ -369,14 +401,10 @@ export function SignalChatsView({
       className="relative flex h-full min-h-0 flex-col bg-background pt-[var(--alpha-safe-top)] text-foreground"
     >
       <SignalChatsHeader
-        ownerName={ownerName}
-        ownerAvatar={shown.status?.profile?.avatar}
+        reconnecting={reconnecting}
+        syncing={shown.syncing}
         onBack={onBack}
-        onToggleSearch={() => {
-          if (searchOpen && searchText !== "") handleSearchChange("");
-          setSearchOpen((prev) => !prev);
-        }}
-        onOpenAlpha={onOpenAlpha}
+        onSyncFromPhone={() => runDesk((desk) => desk.syncFromPhone())}
         onOpenNewGroup={onOpenNewGroup}
         onOpenLinkedDevices={onOpenLinkedDevices}
         onMarkListedRead={() => runDesk((desk) => desk.markListedRead())}
@@ -384,22 +412,20 @@ export function SignalChatsView({
       />
 
       <div className="mx-auto flex w-full max-w-(--breakpoint-md) shrink-0 flex-col gap-2 px-3 pb-2">
-        {searchOpen ? (
-          <SearchField
-            aria-label="Search Signal"
-            placeholder="Search Signal chats & messages"
-            clearLabel="Clear Signal search"
-            value={searchText}
-            onValueChange={handleSearchChange}
-          />
-        ) : null}
+        <SearchField
+          aria-label="Search Signal"
+          placeholder="Search Signal chats & messages"
+          clearLabel="Clear Signal search"
+          value={searchText}
+          onValueChange={handleSearchChange}
+        />
 
         <Tabs
           value={activeTab}
           onValueChange={(next) => runDesk((desk) => desk.list({ type: "chooseFilter", tab: next as SignalTabFilter }))}
         >
           <TabsList aria-label="Filter Signal chats" className="gap-1 overflow-x-auto">
-            {FILTER_TABS.map((tab) => {
+            {visibleTabs.map((tab) => {
               const count = tab.value === "UnreadChats" ? unreadTotal : tab.value === "RequestsChats" ? requestCount : 0;
               return (
                 <TabsTrigger key={tab.value} value={tab.value} className="shrink-0 gap-1.5 px-3 text-xs whitespace-nowrap">
@@ -415,6 +441,17 @@ export function SignalChatsView({
           </TabsList>
         </Tabs>
       </div>
+
+      {shown.syncNotice ? (
+        <div className="mx-auto w-full max-w-(--breakpoint-md) shrink-0 px-3 pb-2">
+          <Banner
+            variant="info"
+            action={<Button variant="ghost" size="sm" onClick={() => runDesk((desk) => desk.dismissSyncNotice())}>Dismiss</Button>}
+          >
+            {shown.syncNotice}
+          </Banner>
+        </div>
+      ) : null}
 
       {shown.actionError ? (
         <div className="mx-auto w-full max-w-(--breakpoint-md) shrink-0 px-3 pb-2">
@@ -453,16 +490,23 @@ export function SignalChatsView({
       />
 
       <div className="relative mx-auto flex min-h-0 w-full max-w-(--breakpoint-md) flex-1 flex-col">
-        <main aria-label="Signal chats" className="min-h-0 w-full flex-1 overflow-y-auto px-1 pb-24">
+        <main
+          aria-label="Signal chats"
+          className={cn(
+            "min-h-0 w-full flex-1 overflow-y-auto px-1 pb-[calc(var(--alpha-dock-bar-clearance,0px)+var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px))+5.5rem)]",
+            dockClearance,
+          )}
+        >
           {searchQuery !== "" && shown.found !== undefined && shown.found.messages.length > 0 ? (
             <section aria-label="Messages" className="mb-3 px-2">
               <ListGroup aria-label="Matching Signal messages">
                 {shown.found.messages.map((message) => {
                   const target = shown.found?.chats.find((c) => c.chat === message.chat) ?? chatById.get(message.chat);
+                  const rowTitle = target !== undefined ? safeLabel(target) : signalPersonLabel(message.senderName);
                   return (
                     <ListRow
                       key={`${message.chat}:${message.id}`}
-                      title={target?.title ?? message.senderName ?? message.chat}
+                      title={rowTitle}
                       detail={message.text}
                       trailing={formatListTime(message.timestamp, shown.now)}
                       onClick={() => {
@@ -476,13 +520,32 @@ export function SignalChatsView({
           ) : null}
 
           {visibleChats.length === 0 ? (
-            <EmptyState title="No conversations" icon={<MessageCircle />} />
+            <EmptyState title={empty.title} icon={<MessageCircle />}>
+              {empty.detail ? (
+                <p className="text-sm text-muted-foreground">{empty.detail}</p>
+              ) : null}
+              {empty.offerSync ? (
+                <Button
+                  variant="secondary"
+                  className="mt-2 min-h-11 gap-2"
+                  loading={shown.syncing}
+                  disabled={shown.syncing}
+                  onClick={() => runDesk((desk) => desk.syncFromPhone())}
+                >
+                  <RefreshCw aria-hidden className="size-4" />
+                  Sync from phone
+                </Button>
+              ) : null}
+            </EmptyState>
           ) : (
             <ul className="flex flex-col divide-y divide-border/50">
               {visibleChats.map((chat) => (
                 <li key={chat.chat}>
                   <SignalChatListRow
                     chat={chat}
+                    avatarSrc={shown.chatThumbnails[chat.chat]}
+                    allChats={shown.allChats}
+                    uniqueDirectNames={shown.uniqueDirectNames}
                     typing={shown.typingChats[chat.chat] === true || chat.typing === true}
                     now={shown.now}
                     onSelect={() => onOpenChat(chat)}
@@ -513,7 +576,7 @@ export function SignalChatsView({
           variant="primary"
           size="icon"
           aria-label="New chat"
-          className="absolute right-4 bottom-4 z-20 size-14 rounded-full shadow-float dark:shadow-float-dark"
+          className="absolute right-4 bottom-[calc(var(--alpha-dock-bar-clearance,0px)+var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px))+1rem)] z-20 size-14 rounded-full shadow-float dark:shadow-float-dark"
           onClick={onOpenNewChat}
         >
           <SquarePen aria-hidden className="size-5" />

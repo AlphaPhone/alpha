@@ -829,10 +829,10 @@ describe("Browser hit-test", () => {
     };
     await pressFrom(mainDock, "launcher-world-city-options", "Tokyo options");
     await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ outcome: "applied", operationId: "launcher-world-city-options" }));
-    const options = page.getByRole("dialog", { name: "Tokyo options", exact: true });
+    const options = page.getByRole("menu", { name: "Tokyo options", exact: true });
     await expect.element(options.getByRole("menuitem", { name: "Move up", exact: true })).toBeVisible();
-    await pressFrom(options.getByRole("region", { name: "Ask Alpha", exact: true }), "launcher-world-move-city", "Move up");
-    await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ outcome: "applied", operationId: "launcher-world-move-city" }));
+    expect(options.element().querySelector("[data-alpha-menu-dock], [data-alpha-assistant-in-layer]")).toBeNull();
+    await options.getByRole("menuitem", { name: "Move up", exact: true }).click();
     await expect.element(options).not.toBeInTheDocument();
     expect(cards()).toEqual([tokyo, osaka]);
   });
