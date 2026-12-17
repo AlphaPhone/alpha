@@ -37,11 +37,13 @@ import {
   Trash2,
   Undo2,
 } from "lucide-react";
-import { useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import type { SignalUndoableSend } from "./desk.vibe";
 import {
+  SIGNAL_INLINE_IMAGE_AUTO_LOAD_BYTES,
   formatAttachmentSize,
   formatDisappearingLabel,
+  signalPersonLabel,
   signalReceiptTick,
 } from "./helpers.ts";
 
@@ -159,6 +161,21 @@ export function SignalAttachmentCard({
   const dataUrl = loaded !== undefined && loaded.base64 !== ""
     ? `data:${loaded.mime};base64,${loaded.base64}`
     : undefined;
+  const autoRequestedRef = useRef<string | undefined>(undefined);
+  const bindAutoLoad = useCallback((node: HTMLDivElement | null) => {
+    if (
+      node !== null
+      && isImage
+      && attachment.size <= SIGNAL_INLINE_IMAGE_AUTO_LOAD_BYTES
+      && loaded === undefined
+      && !loading
+      && error === undefined
+      && autoRequestedRef.current !== attachment.id
+    ) {
+      autoRequestedRef.current = attachment.id;
+      onLoad();
+    }
+  }, [attachment.id, attachment.size, error, isImage, loaded, loading, onLoad]);
 
   if (isImage && dataUrl !== undefined) {
     return (
@@ -219,6 +236,7 @@ export function SignalAttachmentCard({
 
   return (
     <div
+      ref={bindAutoLoad}
       data-signal-attachment-id={attachment.id}
       className={cn(
         "flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs",
@@ -490,7 +508,7 @@ export function SignalMessageInfoSheet({
           <ListGroup aria-label="Message details">
             <ListRow
               title="From"
-              trailing={<span className="text-sm text-muted-foreground">{message.out ? "You" : (message.senderName ?? chatTitle)}</span>}
+              trailing={<span className="text-sm text-muted-foreground">{message.out ? "You" : signalPersonLabel(message.senderName, chatTitle)}</span>}
             />
             <ListRow
               title="Sent"

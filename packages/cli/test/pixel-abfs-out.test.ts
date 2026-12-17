@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, readlink, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Effect } from "effect";
@@ -8,6 +8,7 @@ import {
   ABFS_OUT_MIN_FREE_BYTES,
   PIXEL_BUILD_DIST_DIR,
   abfsOutCacheKey,
+  importAbfsTree,
   parseAbfsOutManifest,
   pixelBuildProcessEnvironment,
   restoreAbfsOutCache,
@@ -62,7 +63,7 @@ describe('Pixel ABFS persistent out/ cache, env hygiene, and parallel signing (s
       BUILD_USERNAME: "abfs-builder",
       SKIP_ABFS_COERCE: "1",
     });
-    expect(PIXEL_BUILD_DIST_DIR).toBe("/srv/alpha-release/dist");
+    expect(PIXEL_BUILD_DIST_DIR).toBe("out/dist");
   });
 
   it("isolates ABFS out/ cache keys by sourceKey, purpose, and nativeUi and validates manifests strictly", () => {
@@ -127,11 +128,13 @@ describe('Pixel ABFS persistent out/ cache, env hygiene, and parallel signing (s
         setHash: (givenHash, targetDir) => {
           expect(givenHash).toBe(hash);
           expect(targetDir).toBe(outDir);
+          mkdirSync(path.join(targetDir, "dist"), { recursive: true });
           mkdirSync(path.join(targetDir, "soong/.temp"), { recursive: true });
           mkdirSync(path.join(targetDir, "soong/.intermediates/keep"), { recursive: true });
           mkdirSync(path.join(targetDir, "target/product/stallion/obj/PACKAGING/target_files_intermediates"), { recursive: true });
           mkdirSync(path.join(targetDir, "target/product/stallion/product/priv-app/AlphaPhone"), { recursive: true });
           mkdirSync(path.join(targetDir, "target/product/stallion/product/priv-app/ElizaSystemUpdater"), { recursive: true });
+          writeFileSync(path.join(targetDir, "dist/old-target-files.zip"), "old-dist");
           writeFileSync(path.join(targetDir, ".lock"), "locked");
           writeFileSync(path.join(targetDir, "error.log.1"), "old error");
           writeFileSync(path.join(targetDir, "soong/build_number.txt"), "alpha.50.1");
@@ -143,6 +146,7 @@ describe('Pixel ABFS persistent out/ cache, env hygiene, and parallel signing (s
       });
       expect(restored).toBe(true);
       expect(existsSync(path.join(outDir, ".lock"))).toBe(false);
+      expect(existsSync(path.join(outDir, "dist"))).toBe(false);
       expect(existsSync(path.join(outDir, "error.log.1"))).toBe(false);
       expect(existsSync(path.join(outDir, "soong/.temp"))).toBe(false);
       expect(existsSync(path.join(outDir, "soong/build_number.txt"))).toBe(false);
@@ -272,8 +276,10 @@ describe('Pixel ABFS persistent out/ cache, env hygiene, and parallel signing (s
       const stateDir = path.join(dir, "state");
       const outDir = path.join(dir, "out");
       await mkdir(stateDir, { recursive: true });
+      await mkdir(path.join(outDir, "dist"), { recursive: true });
       await mkdir(path.join(outDir, "soong/.temp"), { recursive: true });
       await mkdir(path.join(outDir, "target/product/stallion/obj/PACKAGING/target_files_intermediates"), { recursive: true });
+      await writeFile(path.join(outDir, "dist/target-files.zip"), "zip");
       await writeFile(path.join(outDir, ".lock"), "lock");
       await writeFile(path.join(outDir, "error.log"), "err");
       await writeFile(path.join(outDir, "keep.txt"), "ok");
@@ -316,6 +322,7 @@ describe('Pixel ABFS persistent out/ cache, env hygiene, and parallel signing (s
       });
       expect(saved).toBe(true);
       expect(existsSync(path.join(outDir, ".lock"))).toBe(false);
+      expect(existsSync(path.join(outDir, "dist"))).toBe(false);
       expect(existsSync(path.join(outDir, "error.log"))).toBe(false);
       expect(existsSync(path.join(outDir, "soong/.temp"))).toBe(false);
       expect(existsSync(path.join(outDir, "target/product/stallion/obj/PACKAGING/target_files_intermediates"))).toBe(false);
@@ -349,5 +356,36 @@ describe('Pixel ABFS persistent out/ cache, env hygiene, and parallel signing (s
     )).rejects.toThrow("post-sign verification refused");
     expect(siblingAborted).toBe(true);
     expect(siblingSettled).toBe(true);
+  });
+
+  it("imports a pristine AOSP tree in parallel, preserving symlinks and skipping out/ and vendor/alphaphone", async () => {
+    await withTempDir(async (dir) => {
+      const src = path.join(dir, "aosp");
+      const dst = path.join(dir, "aosp-abfs");
+      await mkdir(path.join(src, ".repo/manifests"), { recursive: true });
+      await mkdir(path.join(src, "frameworks/base"), { recursive: true });
+      await mkdir(path.join(src, "vendor/google_devices"), { recursive: true });
+      await mkdir(path.join(src, "vendor/alphaphone"), { recursive: true });
+      await mkdir(path.join(src, "out"), { recursive: true });
+      await mkdir(dst, { recursive: true });
+
+      await writeFile(path.join(src, ".repo/manifests/default.xml"), "<manifest/>", "utf8");
+      await symlink("manifests/default.xml", path.join(src, ".repo/manifest.xml"));
+      await writeFile(path.join(src, "frameworks/base/hello.txt"), "hello", "utf8");
+      await writeFile(path.join(src, "vendor/google_devices/blob.bin"), "blob", "utf8");
+      await writeFile(path.join(src, "vendor/alphaphone/skip.txt"), "skip", "utf8");
+      await writeFile(path.join(src, "out/skip.txt"), "skip", "utf8");
+      await writeFile(path.join(src, "Android.bp"), "// root", "utf8");
+
+      await importAbfsTree(src, dst, 4);
+
+      expect(await readFile(path.join(dst, "Android.bp"), "utf8")).toBe("// root");
+      expect(await readFile(path.join(dst, "frameworks/base/hello.txt"), "utf8")).toBe("hello");
+      expect(await readFile(path.join(dst, "vendor/google_devices/blob.bin"), "utf8")).toBe("blob");
+      expect((await lstat(path.join(dst, ".repo/manifest.xml"))).isSymbolicLink()).toBe(true);
+      expect(await readlink(path.join(dst, ".repo/manifest.xml"))).toBe("manifests/default.xml");
+      expect(existsSync(path.join(dst, "vendor/alphaphone"))).toBe(false);
+      expect(existsSync(path.join(dst, "out"))).toBe(false);
+    });
   });
 });

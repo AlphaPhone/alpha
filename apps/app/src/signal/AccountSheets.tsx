@@ -20,7 +20,7 @@ import {
 } from "@repo/ui";
 import { Pencil, Upload } from "lucide-react";
 import { useRef, useState } from "react";
-import { SIGNAL_MAX_ATTACHMENT_BYTES } from "./helpers.ts";
+import { SIGNAL_MAX_ATTACHMENT_BYTES, safeLabel, signalAvatarSrc } from "./helpers.ts";
 import type { SignalDesk } from "./desk.vibe";
 
 type RunDeskResult = <A>(work: (desk: SignalDesk.Shape) => Effect.Effect<A, never, never>) => Promise<A>;
@@ -44,6 +44,7 @@ export function ForwardMessageSheet({
   message,
   fromChat,
   chats,
+  chatThumbnails = {},
   onOpenChange,
   onForward,
 }: {
@@ -51,6 +52,7 @@ export function ForwardMessageSheet({
   readonly message: SignalMessage | undefined;
   readonly fromChat: string;
   readonly chats: readonly SignalChat[];
+  readonly chatThumbnails?: Readonly<Record<string, string>>;
   readonly onOpenChange: (open: boolean) => void;
   readonly onForward: (toChat: string) => void;
 }) {
@@ -92,25 +94,28 @@ export function ForwardMessageSheet({
             <p className="px-2 py-4 text-center text-sm text-muted-foreground">No matching chats</p>
           ) : (
             <ListGroup aria-label="Forward destinations">
-              {targets.map((chat) => (
-                <ListRow
-                  key={chat.chat}
-                  title={chat.chat === fromChat ? `${chat.title} (Current)` : chat.title}
-                  detail={chat.phone}
-                  leading={chat.kind === "NoteToSelf" ? (
-                    <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-alpha text-alpha-foreground">
-                      <Pencil aria-hidden className="size-3.5" />
-                    </span>
-                  ) : (
-                    <Avatar name={chat.title} size="sm" />
-                  )}
-                  onClick={() => {
-                    setQuery("");
-                    onOpenChange(false);
-                    onForward(chat.chat);
-                  }}
-                />
-              ))}
+              {targets.map((chat) => {
+                const chatLabel = safeLabel(chat);
+                return (
+                  <ListRow
+                    key={chat.chat}
+                    title={chat.chat === fromChat ? `${chatLabel} (Current)` : chatLabel}
+                    detail={chat.phone}
+                    leading={chat.kind === "NoteToSelf" ? (
+                      <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-alpha text-alpha-foreground">
+                        <Pencil aria-hidden className="size-3.5" />
+                      </span>
+                    ) : (
+                      <Avatar name={chatLabel} src={signalAvatarSrc(chatThumbnails[chat.chat])} size="sm" />
+                    )}
+                    onClick={() => {
+                      setQuery("");
+                      onOpenChange(false);
+                      onForward(chat.chat);
+                    }}
+                  />
+                );
+              })}
             </ListGroup>
           )}
         </div>

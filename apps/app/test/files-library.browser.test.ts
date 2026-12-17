@@ -919,7 +919,7 @@ it.each(["Launcher", "standalone Files"] as const)('Reviews scan order in %s (sp
       if (!(button instanceof HTMLButtonElement)) throw new Error("Files tools is not a button");
       button.focus();
       await userEvent.keyboard("{ArrowDown}");
-      const menu = page.getByRole("dialog", { name: "Files tools", exact: true });
+      const menu = page.getByRole("menu", { name: "Files tools", exact: true });
       await menu.getByRole("menuitem", { name: "Scan document", exact: true }).click({ timeout: 4_000 });
     };
     await openScanner();
@@ -1093,11 +1093,13 @@ it.each(["Launcher", "standalone Files", "standalone Files with a saved draft"] 
       await press("Scan document");
     } else {
       await tools.click();
-      await ask(page.getByRole("dialog", { name: "Files tools", exact: true }), start, "Scan document");
-      await deviceReceipts(alpha, start).toEqual([expect.objectContaining({ outcome: "applied", operationId: "open-files-scanner" })]);
-      expect(metadata.at(-1)).toMatchObject({ screen: { view: "files", layer: "Files tools", controls: expect.arrayContaining([
-        expect.objectContaining({ label: "Scan document", role: "button" }),
-      ]) as unknown } });
+      const menu = page.getByRole("menu", { name: "Files tools", exact: true });
+      await expect.element(menu.getByRole("menuitem", { name: "Scan document", exact: true })).toBeVisible();
+      expect(menu.element().querySelector("[data-alpha-menu-dock], [data-alpha-assistant-in-layer]")).toBeNull();
+      expect(seeScreen(document)).toMatchObject({ layer: "Files tools", controls: expect.arrayContaining([
+        expect.objectContaining({ control: expect.objectContaining({ label: "Scan document", role: "button" }) as unknown }) as unknown,
+      ]) as unknown });
+      await menu.getByRole("menuitem", { name: "Scan document", exact: true }).click();
     }
     const scanner = page.getByRole("dialog", { name: "Scan document", exact: true });
     await expect.element(scanner).toBeVisible();

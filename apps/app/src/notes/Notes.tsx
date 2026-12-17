@@ -889,7 +889,7 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation, opened, cap
           if (event.button !== 0 || event.ctrlKey) return;
           const trigger = event.currentTarget;
           const shown = editorScreen().captureMore(trigger);
-          reportScreenPress(trigger, Promise.resolve(shown ? () => shown()?.querySelector("[data-alpha-assistant-in-layer]") != null : false));
+          reportScreenPress(trigger, Promise.resolve(shown ? () => shown() !== undefined : false));
         }}
         className={cn(focusRing, "flex h-13 w-11 shrink-0 items-center justify-center rounded-full active:bg-accent")}><Ellipsis aria-hidden className="size-5.5" /></MenuTrigger>
       <MenuContent ref={actionsRef} data-alpha-suite-layer={actionsLayer}
@@ -941,7 +941,7 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation, opened, cap
             layer: shareLayer, returnLayer: editorActionsLayer, bind: (button) => editorScreen().bindCloseShare(button),
             press: (button) => {
               const restored = editorScreen().captureCloseShare(button);
-              reportScreenPress(button, Promise.resolve(restored ? () => restored()?.querySelector("[data-alpha-assistant-in-layer]") != null : false));
+              reportScreenPress(button, Promise.resolve(restored ? () => restored() !== undefined : false));
             },
           } : undefined}
           restore={() => (shareRef.current ?? moreRef.current)?.focus({ preventScroll: true })} />
@@ -1028,7 +1028,7 @@ function noteDetailScreen({ props, layer, state, read, close }: {
     },
     pressMore: (trigger: HTMLButtonElement) => {
       const shown = captureMore(trigger);
-      reportScreenPress(trigger, Promise.resolve(() => shown?.()?.querySelector("[data-alpha-assistant-in-layer]") != null));
+      reportScreenPress(trigger, Promise.resolve(() => shown?.() !== undefined));
     },
     bindMore: (trigger: HTMLButtonElement | null, focus?: { current: HTMLButtonElement | null }) => {
       if (focus) focus.current = trigger;

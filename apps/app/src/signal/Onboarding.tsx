@@ -93,12 +93,14 @@ export function SignalOnboardingView({
   onChooseRegister,
   onChooseLink,
   onChooseMigrate,
+  linkedDeviceOnly = false,
   trouble,
 }: {
   readonly onBack?: (() => void) | undefined;
   readonly onChooseRegister: () => void;
   readonly onChooseLink: () => void;
   readonly onChooseMigrate: () => void;
+  readonly linkedDeviceOnly?: boolean;
   readonly trouble?: string | undefined;
 }) {
   return (
@@ -122,18 +124,37 @@ export function SignalOnboardingView({
             <MessageCircle aria-hidden className="size-7" />
           </div>
           <h2 className="font-display text-3xl font-light text-foreground">Signal</h2>
+          {linkedDeviceOnly ? (
+            <p className="text-sm text-muted-foreground">
+              Link this phone to your existing Signal account. Create or restore on your primary Signal phone first.
+            </p>
+          ) : null}
           {trouble ? <Banner variant="destructive">{trouble}</Banner> : null}
         </div>
         <div className="mt-auto flex flex-col gap-2.5 pt-2">
-          <Button variant="primary" className="min-h-12 w-full gap-2" onClick={onChooseRegister}>
+          <Button
+            variant={linkedDeviceOnly ? "secondary" : "primary"}
+            className="min-h-12 w-full gap-2"
+            disabled={linkedDeviceOnly}
+            onClick={onChooseRegister}
+          >
             <Smartphone aria-hidden className="size-4" />
             Create new account
           </Button>
-          <Button variant="secondary" className="min-h-12 w-full gap-2" onClick={onChooseLink}>
+          <Button
+            variant={linkedDeviceOnly ? "primary" : "secondary"}
+            className="min-h-12 w-full gap-2"
+            onClick={onChooseLink}
+          >
             <QrCode aria-hidden className="size-4" />
             Link existing account
           </Button>
-          <Button variant="outline" className="min-h-12 w-full gap-2" onClick={onChooseMigrate}>
+          <Button
+            variant="outline"
+            className="min-h-12 w-full gap-2"
+            disabled={linkedDeviceOnly}
+            onClick={onChooseMigrate}
+          >
             <ArrowLeftRight aria-hidden className="size-4" />
             Transfer or restore account
           </Button>
@@ -514,7 +535,8 @@ export function LinkSecondaryFlow({
   const hasExpiry = auth !== undefined && auth.qrExpiresAt > 0;
   const remainingMs = hasExpiry ? Math.max(0, auth.qrExpiresAt - shown.now) : 0;
   const expired = auth?.trouble === "QrExpired" || (hasExpiry && remainingMs <= 0);
-  const error = shown.actionError ?? (auth ? signalTroubleMessage(auth.trouble) : undefined);
+  const error = shown.linkError ?? shown.actionError ?? (auth ? signalTroubleMessage(auth.trouble) : undefined);
+  const hasLinkError = !naming && (shown.linkError !== undefined || (qrUri === "" && !shown.asking && error !== undefined));
 
   return (
     <div
@@ -556,6 +578,33 @@ export function LinkSecondaryFlow({
               onClick={() => runDesk((desk) => desk.confirmLink(deviceName.trim()))}
             >
               Finish linking
+            </Button>
+          </Card>
+        ) : hasLinkError ? (
+          <Card data-signal-link-error="" className="flex flex-col gap-4 p-5">
+            <h2 className="font-display text-2xl font-light text-foreground">Linking failed</h2>
+            <p className="text-sm text-muted-foreground">
+              Device linking did not finish. Generate a new QR code to try again.
+            </p>
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="signal-link-retry-device-name">Device name</Label>
+              <Input
+                id="signal-link-retry-device-name"
+                aria-label="Device name"
+                value={deviceName}
+                disabled={shown.asking}
+                onChange={(event) => setDeviceName(event.target.value)}
+              />
+            </div>
+            <Button
+              variant="primary"
+              className="min-h-12 w-full gap-2"
+              loading={shown.asking}
+              disabled={shown.asking}
+              onClick={() => runDesk((desk) => desk.startLinkQr(deviceName.trim() || "Alpha Phone"))}
+            >
+              <QrCode aria-hidden className="size-4" />
+              New QR
             </Button>
           </Card>
         ) : (
@@ -989,9 +1038,11 @@ export function SignalOnboardingScreen({ shown, onBack, onCopy, runDesk }: Signa
       />
     );
   }
+  const linkedDeviceOnly = shown.backend === "android-loopback";
   return (
     <SignalOnboardingView
       onBack={onBack}
+      linkedDeviceOnly={linkedDeviceOnly}
       trouble={trouble}
       onChooseRegister={() => {
         runDesk((desk) => desk.clearError());

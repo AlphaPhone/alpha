@@ -2,8 +2,10 @@
 package ai.alphacompute.alphaphone;
 
 import ai.alphacompute.alphaphone.AlphaAgentService.LauncherLifecycle;
+import ai.alphacompute.alphaphone.AlphaAgentService.Session;
 import ai.alphacompute.alphaphone.overlay.AlphaControlUpgrade;
 import ai.alphacompute.alphaphone.overlay.AlphaLauncherDriveReview;
+import ai.alphacompute.alphaphone.signal.SignalDeviceSync;
 import ai.eliza.os.agent.AgentChannel;
 import ai.eliza.os.agent.AgentPlugin;
 import ai.eliza.os.agent.AgentService;
@@ -21,9 +23,15 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -38,6 +46,15 @@ public final class AlphaAgentPlugin extends AgentPlugin {
   private final AlphaLauncherDriveReview driveReviews = new AlphaLauncherDriveReview();
   private final ConcurrentHashMap<String, ActiveDriveTurn> activeDriveTurns = new ConcurrentHashMap<>();
   private final AtomicBoolean destroyed = new AtomicBoolean(false);
+  private final ExecutorService signalSyncWorkers = Executors.newSingleThreadExecutor(task -> {
+    Thread thread = new Thread(task, "alpha-signal-sync");
+    thread.setDaemon(true);
+    return thread;
+  });
+  volatile Function<Session, UnaryOperator<byte[]>> signalChatListHook = AlphaAgentService::prepareSignalChatList;
+  volatile Function<Session, SignalDeviceSync.Request> signalSyncHook = AlphaAgentService::prepareSignalSync;
+  volatile Function<Session, BooleanSupplier> signalWipeHook = AlphaAgentService::signalWipeReceipt;
+  volatile Supplier<Session> signalSessionHook;
   private final Supplier<Context> contextOverride;
   private final Supplier<Activity> activityOverride;
   private final BiConsumer<String, JSObject> eventOverride;
@@ -128,6 +145,31 @@ public final class AlphaAgentPlugin extends AgentPlugin {
     String method = call.getString("method", "");
     String path = call.getString("path", "");
     if (!AlphaAgentService.isInferenceTurn(method, path)) {
+      if (AlphaAgentService.isSignalSyncRoute(method, path)) {
+        if (streamed) {
+          call.reject("RouteRefused", "RouteRefused");
+          return;
+        }
+        if (submitSignalSync(call)) return;
+        send.run();
+        return;
+      }
+      if (AlphaAgentService.isSignalSignOutRoute(method, path)) {
+        if (streamed) {
+          call.reject("RouteRefused", "RouteRefused");
+          return;
+        }
+        Session serving = currentSignalSession();
+        BooleanSupplier receipt = serving != null ? signalWipeHook.apply(serving) : null;
+        super.request(receipt != null ? guardSignalSignOut(call, receipt) : call);
+        return;
+      }
+      if (!streamed && AlphaAgentService.isSignalChatsRoute(method, path)) {
+        Session serving = currentSignalSession();
+        UnaryOperator<byte[]> decorator = serving != null ? signalChatListHook.apply(serving) : null;
+        super.request(decorator != null ? decorateSignalChatList(call, decorator) : call);
+        return;
+      }
       if (!streamed && AlphaLauncherDriveReview.isConversationsCollectionRoute(method, path)) {
         long epoch = AgentService.channel().policy().servingEpoch();
         super.request(observeConversationRooms(call, epoch));
@@ -208,17 +250,98 @@ public final class AlphaAgentPlugin extends AgentPlugin {
     call.resolve(new JSObject().put("id", id));
   }
 
-  private PluginCall observeConversationRooms(PluginCall call, long epoch) {
-    return new PluginCall(null, call.getPluginId(), call.getCallbackId(), call.getMethodName(), call.getData()) {
-      @Override public void resolve(JSObject ret) {
-        if (ret != null) {
-          int status = ret.optInt("status", 0);
-          if (status >= 200 && status < 300 && epoch > 0L
-              && AgentService.channel().policy().servingEpoch() == epoch) {
-            driveReviews.recordConversationRooms(epoch, ret.opt("data"));
+  private Session currentSignalSession() {
+    Supplier<Session> override = signalSessionHook;
+    return override != null ? override.get() : AlphaAgentService.servingSession(pluginContext());
+  }
+
+  private boolean submitSignalSync(PluginCall call) {
+    Session serving = currentSignalSession();
+    if (serving == null) {
+      call.reject("NotReady", "NotReady");
+      return true;
+    }
+    SignalDeviceSync.Request request = signalSyncHook.apply(serving);
+    if (request == null) return false;
+    long started = System.nanoTime();
+    try {
+      signalSyncWorkers.execute(() -> {
+        BooleanSupplier active = () -> !destroyed.get() && !Thread.currentThread().isInterrupted()
+            && System.nanoTime() - started < SignalDeviceSync.TIMEOUT_NS
+            && serving.equals(currentSignalSession());
+        if (!active.getAsBoolean()) {
+          call.reject("NotReady", "NotReady");
+          return;
+        }
+        SignalDeviceSync.Result result = request.dispatch(active);
+        if (result == SignalDeviceSync.Result.STALE || !active.getAsBoolean()) {
+          call.reject("NotReady", "NotReady");
+          return;
+        }
+        JSObject response = new JSObject();
+        response.put("status", result.status);
+        response.put("data", answer(result.body()));
+        call.resolve(response);
+      });
+    } catch (RejectedExecutionException shuttingDown) {
+      call.reject("Broken", "Broken");
+    }
+    return true;
+  }
+
+  private PluginCall decorateSignalChatList(PluginCall call, UnaryOperator<byte[]> decorator) {
+    return wrapCall(call, ret -> {
+      if (ret != null && ret.optInt("status", 0) == 200) {
+        Object data = ret.opt("data");
+        if (data instanceof JSONObject json) {
+          byte[] original = json.toString().getBytes(StandardCharsets.UTF_8);
+          byte[] decorated = decorator.apply(original);
+          if (decorated != null && decorated != original) {
+            try {
+              ret.put("data", answer(new JSONObject(new String(decorated, StandardCharsets.UTF_8))));
+            } catch (JSONException ignored) {
+            }
           }
         }
-        call.resolve(ret);
+      }
+      call.resolve(ret);
+    });
+  }
+
+  private PluginCall guardSignalSignOut(PluginCall call, BooleanSupplier receipt) {
+    return wrapCall(call, ret -> {
+      if (ret != null && AlphaAgentService.isUnconfirmedSignalWipe(ret.optInt("status", 0), receipt)) {
+        try {
+          JSObject blocked = new JSObject();
+          blocked.put("status", 409);
+          blocked.put("data", answer(new JSONObject(AlphaAgentService.SIGNAL_UNLINK_UNCONFIRMED_JSON)));
+          call.resolve(blocked);
+          return;
+        } catch (JSONException impossible) {
+          throw new IllegalStateException(impossible);
+        }
+      }
+      call.resolve(ret);
+    });
+  }
+
+  private PluginCall observeConversationRooms(PluginCall call, long epoch) {
+    return wrapCall(call, ret -> {
+      if (ret != null) {
+        int status = ret.optInt("status", 0);
+        if (status >= 200 && status < 300 && epoch > 0L
+            && AgentService.channel().policy().servingEpoch() == epoch) {
+          driveReviews.recordConversationRooms(epoch, ret.opt("data"));
+        }
+      }
+      call.resolve(ret);
+    });
+  }
+
+  private static PluginCall wrapCall(PluginCall call, java.util.function.Consumer<JSObject> onResolve) {
+    return new PluginCall(null, call.getPluginId(), call.getCallbackId(), call.getMethodName(), call.getData()) {
+      @Override public void resolve(JSObject ret) {
+        onResolve.accept(ret);
       }
 
       @Override public void resolve() {
@@ -290,6 +413,7 @@ public final class AlphaAgentPlugin extends AgentPlugin {
 
   @Override protected void handleOnDestroy() {
     destroyed.set(true);
+    signalSyncWorkers.shutdownNow();
     for (ActiveDriveTurn turn : activeDriveTurns.values()) turn.close();
     activeDriveTurns.clear();
     AgentService.channel().abandon(driveStreamOwner);

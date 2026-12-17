@@ -303,11 +303,11 @@ it('Works Launcher Notes Share (spec/app/notes/actions.md, "Story: Share a note"
   const revision = world.notes.revision;
   await expect.element(page.getByRole("button", { name: "More", exact: true })).toBeEnabled();
   await askToPress("More", review.proposal.id);
-  const menu = page.getByRole("dialog", { name: "Note actions", exact: true });
+  const menu = page.getByRole("menu", { name: "Note actions", exact: true });
   await expect.element(menu.getByRole("menuitem", { name: "Share note", exact: true })).toBeEnabled();
+  expect(menu.element().querySelector("[data-alpha-menu-dock], [data-alpha-assistant-in-layer]")).toBeNull();
   const retained = menu.element();
-  const menuAsk = menu.getByRole("region", { name: "Ask Alpha", exact: true });
-  await askToPress("Share note", "show-launcher-share", menuAsk);
+  await menu.getByRole("menuitem", { name: "Share note", exact: true }).click();
   const share = page.getByRole("dialog", { name: "Share", exact: true });
   await expect.element(share.getByRole("button", { name: "Close share", exact: true })).toBeEnabled();
   const shareAsk = share.getByRole("region", { name: "Ask Alpha", exact: true });
@@ -431,12 +431,12 @@ it('Launcher Notes details (spec/app/notes/linkNote.md, "Story: Leave a link not
     const originalPane = pane.element();
     const trigger = more.element();
     await reply("More", `open-${kind}-actions`);
-    const menu = page.getByRole("dialog", { name: "Note actions", exact: true });
+    const menu = page.getByRole("menu", { name: "Note actions", exact: true });
     await expect.element(menu).toBeVisible();
     const shown = menu.element();
     expect(shown.id).toBe(trigger.getAttribute("aria-controls"));
-    await reply(undefined, undefined, menu.getByRole("region", { name: "Ask Alpha", exact: true }));
-    expect(world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "notes", layer: "Note actions", controls: [] } });
+    expect(shown.querySelector("[data-alpha-menu-dock], [data-alpha-assistant-in-layer]")).toBeNull();
+    expect(seeScreen(document)).toMatchObject({ layer: "Note actions", controls: [] });
     expect(menu.element()).toBe(shown);
     if (kind === "link") {
       await menu.getByRole("menuitem", { name: "Remove source", exact: true }).click();
@@ -607,11 +607,9 @@ it('Launcher Notes selection (spec/app/notes/index.md, "Story: Select and delete
     sendScreenPress(session, dock, label, id, "Checking the Notes selection.", false);
   await options.click();
   const select = page.getByRole("menuitem", { name: "Select", exact: true });
-  const menuAsk = page.getByRole("dialog").filter({ has: select }).getByRole("region", { name: "Ask Alpha", exact: true });
-  await expect.element(menuAsk).toBeInTheDocument();
-  await send(menuAsk, "Select", review.proposal.id);
-  await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: review.proposal.id, outcome: "applied" }));
-  if (minimize.query() !== null) await minimize.click();
+  await expect.element(select).toBeVisible();
+  expect(page.getByRole("menu", { name: "Notes options", exact: true }).element().querySelector("[data-alpha-menu-dock], [data-alpha-assistant-in-layer]")).toBeNull();
+  await select.click();
   const groceries = shelf.getByRole("button", { name: "Select Groceries", exact: true });
   const article = shelf.getByRole("button", { name: "Select The case for on-device agents", exact: true });
   await groceries.click();
@@ -632,7 +630,7 @@ it('Launcher Notes selection (spec/app/notes/index.md, "Story: Select and delete
   await until(alpha, asking, Conversation, (state) => state.turn.reply === "Complete");
   await later(alpha, 150);
   expect(review.claims).not.toContain("stale-launcher-selection");
-  expect(review.receipts).toEqual([expect.objectContaining({ operationId: review.proposal.id, outcome: "applied" })]);
+  expect(review.receipts).toEqual([]);
   await expect.element(article).toHaveAttribute("aria-pressed", "true");
   expect(world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "notes", controls: [{ role: "button", label: "Done" }] } });
   expect(JSON.stringify(world.ask.metadata?.at(-1))).not.toMatch(/Groceries|on-device agents|Delete selected/u);
@@ -911,19 +909,18 @@ it('Launcher saved imported notes (spec/app/notes/savedImport.md, "Story: Leave 
   const original = options.element();
   await options.click();
   const option = page.getByRole("menuitem", { name: "Previous notes", exact: true });
-  const menuAsk = page.getByRole("dialog").filter({ has: option }).getByRole("region", { name: "Ask Alpha", exact: true });
+  await expect.element(option).toBeVisible();
+  expect(page.getByRole("menu", { name: "Notes options", exact: true }).element().querySelector("[data-alpha-menu-dock], [data-alpha-assistant-in-layer]")).toBeNull();
   const ask = page.getByRole("region", { name: "Ask Alpha", exact: true });
-  const askToPress = async (label: "Previous notes" | "Back to previous notes" | "Return to Notes" | "Try again", id: string) => {
-    await sendScreenPress(session, label === "Previous notes" ? menuAsk : ask, label, id, "Checking Previous notes.");
+  const askToPress = async (label: "Back to previous notes" | "Return to Notes" | "Try again", id: string) => {
+    await sendScreenPress(session, ask, label, id, "Checking Previous notes.");
     const observed = (label === "Try again" ? ["Return to Notes", label] : [label]).map((name) => ({ role: "button", label: name }));
-    expect(world.ask.metadata?.at(-1)).toHaveProperty("screen.controls", label === "Previous notes" ? expect.arrayContaining(observed) : observed);
+    expect(world.ask.metadata?.at(-1)).toHaveProperty("screen.controls", observed);
     expect(JSON.stringify(world.ask.metadata?.at(-1))).not.toMatch(/Private/u);
   };
   const previous = page.getByRole("region", { name: "Previous notes", exact: true });
-  await expect.element(menuAsk).toBeInTheDocument();
-  await askToPress("Previous notes", review.proposal.id);
+  await option.click();
   await expect.element(previous.getByRole("button", { name: "Try again", exact: true })).toBeEnabled();
-  await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: review.proposal.id, outcome: "unknown" }));
   const earlierList = previous.element();
   await askToPress("Try again", "failed-earlier-retry");
   await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "failed-earlier-retry", outcome: "unknown" }));
@@ -964,9 +961,8 @@ it('Launcher saved imported notes (spec/app/notes/savedImport.md, "Story: Leave 
   expect(earlierList.isConnected).toBe(false);
   if (minimize.query() !== null) await minimize.click();
   await options.click();
-  await expect.element(menuAsk).toBeInTheDocument();
-  await askToPress("Previous notes", "loaded-earlier-open");
-  await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "loaded-earlier-open", outcome: "applied" }));
+  await expect.element(option).toBeVisible();
+  await option.click();
   await expect.element(earlier).toBeVisible();
   expect(previous.element()).not.toBe(earlierList);
   await close();
@@ -1530,19 +1526,17 @@ it('Launcher Recently deleted (spec/app/notes/trash.md, "Story: Leave Recently d
   await expect.element(options).toBeEnabled();
   const original = options.element();
   const item = page.getByRole("menuitem", { name: "Recently deleted", exact: true });
-  const menuAsk = page.getByRole("dialog").filter({ has: item }).getByRole("region", { name: "Ask Alpha", exact: true });
   const ask = page.getByRole("region", { name: "Ask Alpha", exact: true });
-  const askToPress = (label: "Recently deleted" | "Back to notes" | "Cancel", id: string, dock: typeof ask) =>
+  const askToPress = (label: "Back to notes" | "Cancel", id: string, dock: typeof ask) =>
     sendScreenPress(session, dock, label, id, "Checking the Recently deleted view.");
   const trash = page.getByRole("region", { name: "Recently deleted", exact: true });
   const back = trash.getByRole("button", { name: "Back to notes", exact: true });
   await options.click();
   await expect.element(item).toBeEnabled();
-  await expect.element(menuAsk, { timeout: 3_000 }).toBeInTheDocument();
+  expect(page.getByRole("menu", { name: "Notes options", exact: true }).element().querySelector("[data-alpha-menu-dock], [data-alpha-assistant-in-layer]")).toBeNull();
   world.notes.failing = true;
-  await askToPress("Recently deleted", review.proposal.id, menuAsk);
+  await item.click();
   await expect.element(trash.getByText("Trash unavailable", { exact: true })).toBeVisible();
-  await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: review.proposal.id, outcome: "unknown" }));
   await expect.element(back).toBeEnabled();
   await askToPress("Back to notes", "leave-failed-launcher-trash", ask);
   await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "leave-failed-launcher-trash", outcome: "applied" }));
@@ -1551,9 +1545,8 @@ it('Launcher Recently deleted (spec/app/notes/trash.md, "Story: Leave Recently d
   expect(options.element()).toBe(original);
   world.notes.failing = false;
   await options.click();
-  await expect.element(menuAsk, { timeout: 3_000 }).toBeInTheDocument();
-  await askToPress("Recently deleted", "loaded-launcher-trash", menuAsk);
-  await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "loaded-launcher-trash", outcome: "applied" }));
+  await expect.element(item).toBeEnabled();
+  await item.click();
   const row = trash.getByRole("button", { name: title, exact: true });
   await expect.element(row).toBeVisible();
   const retained = trash.element();
