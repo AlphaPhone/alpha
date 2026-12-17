@@ -1396,9 +1396,14 @@ async function stopCacheman(child: ChildProcess | undefined) {
   }
 }
 
+/** Builds the `abfs unmount` argument list without `-k` so `abfs` never `fuser -M -m` SIGKILLs the parent release CLI process. */
+export function abfsUnmountArgs(mountRoot: string): readonly string[] {
+  return ["unmount", mountRoot];
+}
+
 function unmountCasfsQuietly(mountRoot: string) {
   try {
-    runAbfs(["unmount", "-k", mountRoot]);
+    runAbfs(abfsUnmountArgs(mountRoot));
     return;
   } catch {
     try {
@@ -1520,40 +1525,45 @@ async function withAbfsWorkspace<T>(
     const outDir = path.join(abfsMountRoot, "out");
     const outExpected = { outKey, sourceKey, purpose: guest.purpose, nativeUi: options.nativeUi };
 
-    return await perform({
-      enabled: true,
-      buildRoot: abfsMountRoot,
-      prepareForBuild: async (stagedDir: string) => {
-        const targetStaged = path.join(abfsMountRoot, "vendor/alphaphone");
-        await rm(targetStaged, { recursive: true, force: true });
-        await mkdir(path.dirname(targetStaged), { recursive: true, mode: 0o755 });
-        await cp(stagedDir, targetStaged, { recursive: true, verbatimSymlinks: true });
-        runAbfs(["setup", "--compiled", abfsBinDir, "--no-ares=true", abfsMountRoot], abfsMountRoot);
-        const repoMountDetails = path.join(abfsMountRoot, ".repo/mount-details");
-        await mkdir(path.dirname(repoMountDetails), { recursive: true, mode: 0o755 });
-        await rm(repoMountDetails, { force: true });
-        await symlink("../.abfs.mount-details", repoMountDetails);
-      },
-      restoreOut: () => restoreAbfsOutCache({
-        manifestPath: outManifestPath,
-        outDir,
-        expected: outExpected,
-        setHash: (hash, dir) => runAbfs(["hash", "--set", hash, dir], abfsMountRoot),
-      }),
-      resetOut: async () => {
-        await rm(outManifestPath, { force: true });
-        await rm(outDir, { recursive: true, force: true });
-      },
-      saveOut: (currentBuildNumber: string) => saveAbfsOutCache({
-        stateDir,
-        manifestPath: outManifestPath,
-        outDir,
-        cacheRoot: abfsCacheRoot,
-        expected: outExpected,
-        buildNumber: currentBuildNumber,
-        captureHash: (dir) => captureAbfs(["hash", dir], abfsMountRoot),
-      }),
-    });
+    try {
+      return await perform({
+        enabled: true,
+        buildRoot: abfsMountRoot,
+        prepareForBuild: async (stagedDir: string) => {
+          const targetStaged = path.join(abfsMountRoot, "vendor/alphaphone");
+          await rm(targetStaged, { recursive: true, force: true });
+          await mkdir(path.dirname(targetStaged), { recursive: true, mode: 0o755 });
+          await cp(stagedDir, targetStaged, { recursive: true, verbatimSymlinks: true });
+          runAbfs(["setup", "--compiled", abfsBinDir, "--no-ares=true", abfsMountRoot], abfsMountRoot);
+          const repoMountDetails = path.join(abfsMountRoot, ".repo/mount-details");
+          await mkdir(path.dirname(repoMountDetails), { recursive: true, mode: 0o755 });
+          await rm(repoMountDetails, { force: true });
+          await symlink("../.abfs.mount-details", repoMountDetails);
+        },
+        restoreOut: () => restoreAbfsOutCache({
+          manifestPath: outManifestPath,
+          outDir,
+          expected: outExpected,
+          setHash: (hash, dir) => runAbfs(["hash", "--set", hash, dir], abfsMountRoot),
+        }),
+        resetOut: async () => {
+          await rm(outManifestPath, { force: true });
+          await rm(outDir, { recursive: true, force: true });
+        },
+        saveOut: (currentBuildNumber: string) => saveAbfsOutCache({
+          stateDir,
+          manifestPath: outManifestPath,
+          outDir,
+          cacheRoot: abfsCacheRoot,
+          expected: outExpected,
+          buildNumber: currentBuildNumber,
+          captureHash: (dir) => captureAbfs(["hash", dir], abfsMountRoot),
+        }),
+      });
+    } catch (err) {
+      logAbfs(`Build step failed before ABFS cleanup: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}`);
+      throw err;
+    }
   } finally {
     if (casfsMounted) unmountCasfsQuietly(abfsMountRoot);
     await stopCacheman(cacheman);

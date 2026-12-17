@@ -8,6 +8,7 @@ import {
   ABFS_OUT_MIN_FREE_BYTES,
   PIXEL_BUILD_DIST_DIR,
   abfsOutCacheKey,
+  abfsUnmountArgs,
   importAbfsTree,
   parseAbfsOutManifest,
   pixelBuildProcessEnvironment,
@@ -387,5 +388,11 @@ describe('Pixel ABFS persistent out/ cache, env hygiene, and parallel signing (s
       expect(existsSync(path.join(dst, "vendor/alphaphone"))).toBe(false);
       expect(existsSync(path.join(dst, "out"))).toBe(false);
     });
+  });
+
+  it("unmounts CASFS without -k so abfs unmount cannot SIGKILL the parent release CLI process", () => {
+    const args = abfsUnmountArgs("/srv/aosp-abfs");
+    expect(args).toEqual(["unmount", "/srv/aosp-abfs"]);
+    expect(args).not.toContain("-k");
   });
 });
