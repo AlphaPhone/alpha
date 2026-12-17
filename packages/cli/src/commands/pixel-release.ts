@@ -339,20 +339,97 @@ async function digest(file: string): Promise<string> {
   return hash.digest("hex");
 }
 
+function formatFetchError(context: string, err: unknown): Error {
+  const base = err instanceof Error ? err.message : String(err);
+  const cause = err instanceof Error && "cause" in err ? (err as { readonly cause?: unknown }).cause : undefined;
+  if (cause === undefined) return new Error(`${context}: ${base}`);
+  const detail = cause instanceof Error
+    ? [
+      "code" in cause && typeof (cause as { readonly code?: unknown }).code === "string" ? (cause as { readonly code: string }).code : "",
+      cause.message,
+    ].filter(Boolean).join(": ")
+    : typeof cause === "string" ? cause : JSON.stringify(cause);
+  return new Error(`${context}: ${base}${detail ? ` (${detail})` : ""}`, { cause: err });
+}
+
+function isRetryableStatus(status: number): boolean {
+  return status === 408 || status === 429 || (status >= 500 && status < 600);
+}
+
+async function fetchWithRetry(
+  context: string,
+  url: string | URL,
+  init: RequestInit | (() => Promise<RequestInit>),
+  fetchImpl: typeof fetch = fetch,
+  maxAttempts = 4,
+): Promise<Response> {
+  let lastErr: unknown;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const requestInit = typeof init === "function" ? await init() : init;
+      const response = await fetchImpl(url, requestInit);
+      if (!isRetryableStatus(response.status) || attempt === maxAttempts) return response;
+      await response.body?.cancel();
+    } catch (err) {
+      lastErr = err;
+      if (attempt === maxAttempts) throw formatFetchError(context, err);
+    }
+    await sleepMs(1_000 * 2 ** (attempt - 1));
+  }
+  throw formatFetchError(context, lastErr);
+}
+
+async function allSettledOrThrow<T extends readonly unknown[]>(
+  promises: { readonly [K in keyof T]: Promise<T[K]> },
+): Promise<T> {
+  const results = await Promise.allSettled(promises);
+  const values: unknown[] = [];
+  for (const result of results) {
+    if (result.status === "rejected") {
+      throw result.reason instanceof Error ? result.reason : new Error(String(result.reason));
+    }
+    values.push(result.value);
+  }
+  return values as unknown as T;
+}
+
+let cachedStorageAuth: { readonly expiresAt: number; readonly promise: Promise<Record<string, string>> } | undefined;
+
 async function storageAuthorization() {
-  const metadata = await fetch("http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token", {
-    headers: { "Metadata-Flavor": "Google" }, redirect: "error", signal: AbortSignal.timeout(10_000),
-  });
-  if (!metadata.ok || metadata.headers.get("metadata-flavor") !== "Google") throw new Error("Release VM identity unavailable");
-  const token = objectFrom(await metadata.json(), "VM identity").access_token;
-  if (typeof token !== "string" || !token) throw new Error("Release VM access token unavailable");
-  return { Authorization: `Bearer ${token}` };
+  const now = Date.now();
+  if (cachedStorageAuth && now < cachedStorageAuth.expiresAt) return cachedStorageAuth.promise;
+  const promise = (async () => {
+    const metadata = await fetchWithRetry(
+      "Release VM metadata token fetch failed",
+      "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token",
+      () => Promise.resolve({
+        headers: { "Metadata-Flavor": "Google" },
+        redirect: "error" as const,
+        signal: AbortSignal.timeout(10_000),
+      }),
+    );
+    if (!metadata.ok || metadata.headers.get("metadata-flavor") !== "Google") throw new Error("Release VM identity unavailable");
+    const token = objectFrom(await metadata.json(), "VM identity").access_token;
+    if (typeof token !== "string" || !token) throw new Error("Release VM access token unavailable");
+    return { Authorization: `Bearer ${token}` };
+  })();
+  cachedStorageAuth = { expiresAt: now + 60_000, promise };
+  try {
+    return await promise;
+  } catch (err) {
+    cachedStorageAuth = undefined;
+    throw err;
+  }
 }
 
 async function download(input: StoredArtifact, dest: string) {
   const url = new URL(`https://storage.googleapis.com/storage/v1/b/${input.bucket}/o/${encodeURIComponent(input.object)}`);
   url.search = new URLSearchParams({ alt: "media", generation: input.generation }).toString();
-  const response = await fetch(url, { headers: await storageAuthorization(), redirect: "error" });
+  const response = await fetchWithRetry(
+    `Private object read failed (${input.object})`,
+    url,
+    async () => ({ headers: await storageAuthorization(), redirect: "error" as const }),
+  );
   if (!response.ok || !response.body) throw new Error(`Private object read failed (${response.status}): ${input.object}`);
   await pipeline(response.body, createWriteStream(dest, { flags: "wx", mode: 0o600 }));
   if ((await stat(dest)).size !== input.bytes || await digest(dest) !== input.sha256) {
@@ -411,15 +488,20 @@ export async function uploadResumableFile(options: {
   const local = { bytes: total, sha256: options.verifiedSha256 ?? await digest(options.file) };
   const url = new URL(`https://storage.googleapis.com/upload/storage/v1/b/${options.bucket}/o`);
   url.search = new URLSearchParams({ name: options.object, uploadType: "resumable", ifGenerationMatch: "0" }).toString();
-  const start = await fetchImpl(url, {
-    method: "POST",
-    redirect: "error",
-    headers: {
-      ...await options.authorization(),
-      "X-Upload-Content-Length": String(total),
-      "Content-Length": "0",
-    },
-  });
+  const start = await fetchWithRetry(
+    `Private create-only upload start failed (${options.object})`,
+    url,
+    async () => ({
+      method: "POST",
+      redirect: "error" as const,
+      headers: {
+        ...await options.authorization(),
+        "X-Upload-Content-Length": String(total),
+        "Content-Length": "0",
+      },
+    }),
+    fetchImpl,
+  );
   const location = start.headers.get("location");
   if (!start.ok || !location || new URL(location).origin !== url.origin) {
     const detail = await responseSnippet(start);
@@ -428,12 +510,17 @@ export async function uploadResumableFile(options: {
   await start.body?.cancel();
   let uploaded: Response;
   if (total === 0) {
-    uploaded = await fetchImpl(location, {
-      method: "PUT",
-      redirect: "error",
-      headers: { "Content-Length": "0", "Content-Range": "bytes */0" },
-      body: new Uint8Array(0),
-    });
+    uploaded = await fetchWithRetry(
+      `Private object upload failed (${options.object})`,
+      location,
+      {
+        method: "PUT",
+        redirect: "error",
+        headers: { "Content-Length": "0", "Content-Range": "bytes */0" },
+        body: new Uint8Array(0),
+      },
+      fetchImpl,
+    );
     if (!uploaded.ok) {
       const detail = await responseSnippet(uploaded);
       throw new Error(`Private object upload failed (${uploaded.status}): ${options.object}${detail}`);
@@ -445,18 +532,61 @@ export async function uploadResumableFile(options: {
       let offset = 0;
       let completed: Response | undefined;
       let retriedOffset = -1;
+      let networkRetries = 0;
       while (offset < total) {
         const end = Math.min(offset + chunkBytes, total);
         const chunk = await readChunk(handle, scratch, offset, end - offset);
-        const response = await fetchImpl(location, {
-          method: "PUT",
-          redirect: "manual",
-          headers: {
-            "Content-Length": String(chunk.byteLength),
-            "Content-Range": `bytes ${offset}-${end - 1}/${total}`,
-          },
-          body: chunk,
-        });
+        let response: Response;
+        try {
+          response = await fetchImpl(location, {
+            method: "PUT",
+            redirect: "manual",
+            headers: {
+              "Content-Length": String(chunk.byteLength),
+              "Content-Range": `bytes ${offset}-${end - 1}/${total}`,
+            },
+            body: chunk,
+          });
+          if (isRetryableStatus(response.status)) {
+            await response.body?.cancel();
+            throw new Error(`retryable HTTP ${response.status}`);
+          }
+        } catch (err) {
+          networkRetries += 1;
+          if (networkRetries > 4) {
+            throw formatFetchError(`Private object upload chunk failed (${options.object}, offset ${offset}/${total})`, err);
+          }
+          await sleepMs(1_000 * 2 ** (networkRetries - 1));
+          const probe = await fetchWithRetry(
+            `Private object upload status probe failed (${options.object})`,
+            location,
+            {
+              method: "PUT",
+              redirect: "manual",
+              headers: { "Content-Length": "0", "Content-Range": `bytes */${total}` },
+            },
+            fetchImpl,
+          );
+          if (probe.status === 200 || probe.status === 201) {
+            completed = probe;
+            offset = total;
+            break;
+          }
+          if (probe.status !== 308) {
+            const detail = await responseSnippet(probe);
+            throw new Error(`Private object upload resume refused (${probe.status}): ${options.object}${detail}`, { cause: err });
+          }
+          await probe.body?.cancel();
+          const probeRange = probe.headers.get("range");
+          const probeLast = probeRange?.trim().match(/^bytes=0-([0-9]+)$/)?.[1];
+          const probeNext = probeRange === null ? 0 : Number(probeLast) + 1;
+          if (!Number.isSafeInteger(probeNext) || probeNext < 0 || probeNext >= total) {
+            throw new Error(`Private object upload resume returned an invalid range: ${options.object}`, { cause: err });
+          }
+          offset = probeNext;
+          continue;
+        }
+        networkRetries = 0;
         if (response.status >= 300 && response.status < 400 && (response.status !== 308 || response.headers.has("location"))) {
           await response.body?.cancel();
           throw new Error(`Private object upload refused redirect (${response.status}): ${options.object}`);
@@ -1684,13 +1814,13 @@ async function build(
         },
       });
       const { targetFiles, mapping, symbols, postinstallSource } = verified;
-      const [storedTargets, productArtifact, enrollmentArtifact, recoveryEvidence] = await Promise.all([
+      const [storedTargets, productArtifact, enrollmentArtifact, recoveryEvidence] = await allSettledOrThrow([
         upload(targetFiles, run.bucket, `${run.prefix}/build/target-files.zip`),
         upload(productFile, run.bucket, `${run.prefix}/build/physical-product.json`),
         upload(applied, run.bucket, `${run.prefix}/build/enrollment.json`),
         symbols === undefined
           ? Promise.resolve(undefined)
-          : Promise.all([
+          : allSettledOrThrow([
             upload(symbols, run.bucket, `${run.prefix}/build/recovery/update_engine_sideload.symbols`),
             upload(postinstallSource, run.bucket, `${run.prefix}/build/recovery/postinstall_runner_action.cc`),
           ]).then(([storedSymbols, storedPostinstallSource]) => ({
