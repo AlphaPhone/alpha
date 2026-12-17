@@ -308,8 +308,9 @@ describe("Clock journeys", () => {
     remote.offline = false;
     await drawn(() => runtime.runPromise(syncClockNow()));
     await expect.poll(() => host.projection().ready).toBe(true);
-    await press("Allow notifications");
-    await expect.poll(() => button("Allow notifications")).toBeUndefined();
+    // spec/app/clock/index.md, "Story: Hear and prioritize ringing alerts": Clock has notifications enabled by default without asking for notification permission.
+    expect(button("Allow notifications")).toBeUndefined();
+    expect(document.body.textContent).not.toContain("Notifications off");
     await waitFor(Timers.Machine, (s) => s.items.length === 2 && s.items.every((t) => t.status === "Running"));
 
     // spec/app/clock/timers.md, "Starting, pausing, and resuming preserve remaining time accurately"
