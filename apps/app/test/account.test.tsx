@@ -2250,12 +2250,33 @@ describe("Account", () => {
     await vi.waitFor(() => expect(runtime.runSync(AccountShelf.use((s) => Effect.sync(() => s.snapshot().forgottenMailAccounts)))).toEqual([2]));
   });
 
-  it("opens Google consent at once, with no confirmation of the owner asked first, when Connect Google is tapped (spec/app/account/google.md, \"Story: Connect a Google account\")", async () => {
-    const { scene, runtime } = await bootAccount({
+  const bootDisconnectedGoogle = async () => {
+    const booted = await bootAccount({
       signedIn: true,
       googleAccounts: [],
     });
-    await waitFor(runtime, Google.Machine, (g) => g.list.status === "Loaded" && g.links.length === 0);
+    await waitFor(booted.runtime, Google.Machine, (g) => g.list.status === "Loaded" && g.links.length === 0);
+    return booted;
+  };
+
+  const completeGoogleConsentReturn = async (
+    scene: Awaited<ReturnType<typeof bootAccount>>["scene"],
+    runtime: Awaited<ReturnType<typeof bootAccount>>["runtime"],
+  ) => {
+    scene.googleAccounts = [{
+      connected: true,
+      identity: { email: "owner@gmail.com" },
+      grantedCapabilities: ["google.basic_identity", "google.gmail.triage", "google.gmail.mailbox", "google.gmail.manage", "google.gmail.send", "google.calendar.read", "google.calendar.write"],
+      connectionId: "conn-new",
+      linkedAt: "2026-11-28T00:00:00Z",
+    }];
+    await seen(false);
+    await seen(true);
+    await waitFor(runtime, Google.Machine, (g) => g.list.status === "Loaded" && g.links.length === 1 && !g.tab.open);
+  };
+
+  it("opens Google consent at once, with no confirmation of the owner asked first, when Connect Google is tapped (spec/app/account/google.md, \"Story: Connect a Google account\")", async () => {
+    const { scene, runtime } = await bootDisconnectedGoogle();
     const signIn = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));
 
     await runtime.runPromise(Google.Machine.use((m) => m.send({ type: "connect", read: true, modify: true, send: true, driveRead: true, driveWrite: true, signIn, origin: "ByOwner", now: untimed })));
@@ -2268,27 +2289,14 @@ describe("Account", () => {
     ]);
     expect((await runtime.runPromise(Google.Machine.use((m) => m.get()))).tab.open).toBe(true);
 
-    scene.googleAccounts = [{
-      connected: true,
-      identity: { email: "owner@gmail.com" },
-      grantedCapabilities: ["google.basic_identity", "google.gmail.triage", "google.gmail.mailbox", "google.gmail.manage", "google.gmail.send", "google.calendar.read", "google.calendar.write"],
-      connectionId: "conn-new",
-      linkedAt: "2026-11-28T00:00:00Z",
-    }];
-    await seen(false);
-    await seen(true);
-    await waitFor(runtime, Google.Machine, (g) => g.list.status === "Loaded" && g.links.length === 1 && !g.tab.open);
+    await completeGoogleConsentReturn(scene, runtime);
   });
 
   it("closes the waiting banner and re-enables Google and Drive buttons automatically once the connected account is read back on return (spec/app/account/google.md, \"A readback that shows a new or broader Google grant closes an open consent visit\")", async () => {
     onTestFinished(() => {
       shownSection.set(undefined);
     });
-    const { alpha, scene, runtime } = await bootAccount({
-      signedIn: true,
-      googleAccounts: [],
-    });
-    await waitFor(runtime, Google.Machine, (g) => g.list.status === "Loaded" && g.links.length === 0);
+    const { alpha, scene, runtime } = await bootDisconnectedGoogle();
     await openAccountSheet(alpha);
     await drawn(() => { shownSection.set("google"); });
 
@@ -2310,16 +2318,7 @@ describe("Account", () => {
     await seen(true);
     await waitFor(runtime, Google.Machine, (g) => g.list.status === "Loaded" && g.resumedFor === g.tab.number && g.tab.open);
 
-    scene.googleAccounts = [{
-      connected: true,
-      identity: { email: "owner@gmail.com" },
-      grantedCapabilities: ["google.basic_identity", "google.gmail.triage", "google.gmail.mailbox", "google.gmail.manage", "google.gmail.send", "google.calendar.read", "google.calendar.write"],
-      connectionId: "conn-new",
-      linkedAt: "2026-11-28T00:00:00Z",
-    }];
-    await seen(false);
-    await seen(true);
-    await waitFor(runtime, Google.Machine, (g) => g.list.status === "Loaded" && g.links.length === 1 && !g.tab.open);
+    await completeGoogleConsentReturn(scene, runtime);
 
     await vi.waitFor(() => {
       const dialog = document.querySelector('[role="dialog"]')?.textContent ?? "";

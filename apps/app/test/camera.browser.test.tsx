@@ -13,8 +13,8 @@ afterEach(() => {
   return closeAll();
 });
 
-async function openCameraInPortrait(launcher = false) {
-  await page.viewport(412, 915);
+async function openCameraInPortrait(launcher = false, width = 412, height = 915) {
+  await page.viewport(width, height);
   const world = { ...scene(), phone: true };
   if (launcher) holdHomeRole(world);
   const { alpha } = await open(world, only("home", "view:Camera", "notice"));
@@ -68,13 +68,7 @@ describe('Camera portrait header layout (spec/app/camera/index.md, "Story: Frame
   });
 
   it("Keeps near-limit recording timer on one line beside flash", async () => {
-    await page.viewport(360, 800);
-    const world = { ...scene(), phone: true };
-    const { alpha } = await open(world, only("home", "view:Camera", "notice"));
-    const runtime = camera.runtime(alpha);
-    await coverLifted(alpha);
-    await alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Camera" })));
-    await until(alpha, runtime, Camera, (state) => state.phase === "Ready");
+    const { alpha, runtime } = await openCameraInPortrait(false, 360, 800);
 
     await page.getByRole("radio", { name: "Video mode", exact: true }).click();
     await until(alpha, runtime, Camera, (state) => state.mode === "Video");

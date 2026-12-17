@@ -211,10 +211,10 @@ describe('Signal (spec/app/signal/index.md, "Story: Link and use my Signal accou
       adminOnly: false,
     };
     const ordered = [
-      { ...baseChat, chat: "aci:old-unpinned", title: "Old", pinned: false, archived: false, lastMessage: { id: 1, chat: "aci:old-unpinned", senderId: "aci:old-unpinned", timestamp: 100, text: "hi", out: false } },
-      { ...baseChat, chat: "aci:old-pinned", title: "Old Pin", pinned: true, archived: false, lastMessage: { id: 2, chat: "aci:old-pinned", senderId: "aci:old-pinned", timestamp: 200, text: "pin1", out: false } },
-      { ...baseChat, chat: "aci:new-unpinned", title: "New", pinned: false, archived: false, lastMessage: { id: 3, chat: "aci:new-unpinned", senderId: "aci:new-unpinned", timestamp: 500, text: "latest", out: true } },
-      { ...baseChat, chat: "aci:new-pinned", title: "New Pin", pinned: true, archived: false, lastMessage: { id: 4, chat: "aci:new-pinned", senderId: "aci:new-pinned", timestamp: 400, text: "pin2", out: true } },
+      { ...baseChat, chat: "aci:old-unpinned", title: "Old", pinned: false, archived: false, lastMessage: { id: 1, chat: "aci:old-unpinned", senderId: "aci:old-unpinned", timestamp: 100, text: "hi", out: false, reactions: [] } },
+      { ...baseChat, chat: "aci:old-pinned", title: "Old Pin", pinned: true, archived: false, lastMessage: { id: 2, chat: "aci:old-pinned", senderId: "aci:old-pinned", timestamp: 200, text: "pin1", out: false, reactions: [] } },
+      { ...baseChat, chat: "aci:new-unpinned", title: "New", pinned: false, archived: false, lastMessage: { id: 3, chat: "aci:new-unpinned", senderId: "aci:new-unpinned", timestamp: 500, text: "latest", out: true, reactions: [] } },
+      { ...baseChat, chat: "aci:new-pinned", title: "New Pin", pinned: true, archived: false, lastMessage: { id: 4, chat: "aci:new-pinned", senderId: "aci:new-pinned", timestamp: 400, text: "pin2", out: true, reactions: [] } },
     ].sort(compareSignalChats);
     expect(ordered.map((c) => c.chat)).toEqual(["aci:new-pinned", "aci:old-pinned", "aci:new-unpinned", "aci:old-unpinned"]);
   });

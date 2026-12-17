@@ -117,6 +117,18 @@ interface ViewerActions {
   readonly openWithExternal: () => void;
 }
 
+function flushPendingDraft(shouldSave: (cur: ViewerState) => boolean) {
+  return Effect.gen(function* () {
+    const vm = yield* ViewerMachine;
+    const cur = yield* vm.get();
+    if (shouldSave(cur) && canSaveDraft(cur, "Owner")) {
+      yield* vm.send({ type: "saveDraft" }, From.owner);
+      yield* Stream.runHead(Stream.filter(vm.changes, (st) => !inFlight(st.saveAttempt)));
+    }
+    return yield* vm.get();
+  });
+}
+
 function useViewerComments(runtime: DriveRuntime, activeAccountNum: number, file: DriveFile) {
   const [commentDraft, setCommentDraft] = useState("");
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
@@ -330,12 +342,7 @@ function DocsViewerSurface({ runtime, v, content, file, activeAccountNum, action
   const doneEdit = () => {
     void runtime.runPromise(Effect.gen(function* () {
       const vm = yield* ViewerMachine;
-      const cur = yield* vm.get();
-      if (canSaveDraft(cur, "Owner")) {
-        yield* vm.send({ type: "saveDraft" }, From.owner);
-        yield* Stream.runHead(Stream.filter(vm.changes, (st) => !inFlight(st.saveAttempt)));
-      }
-      const after = yield* vm.get();
+      const after = yield* flushPendingDraft(() => true);
       if (canExitEdit(after, "Owner")) {
         yield* vm.send({ type: "exitEdit" }, From.owner);
       }
@@ -927,12 +934,7 @@ export function DriveViewerHost({ runtime, onOpenOverlay, onDownloadFile }: Driv
         const dm = yield* DriveMachine;
         const vm = yield* ViewerMachine;
         const dCur = yield* dm.get();
-        const cur = yield* vm.get();
-        if (dCur.online && cur.draft.sync === "Edited" && canSaveDraft(cur, "Owner")) {
-          yield* vm.send({ type: "saveDraft" }, From.owner);
-          yield* Stream.runHead(Stream.filter(vm.changes, (st) => !inFlight(st.saveAttempt)));
-        }
-        const after = yield* vm.get();
+        const after = yield* flushPendingDraft((cur) => dCur.online && cur.draft.sync === "Edited");
         if (canCloseViewer(after, "Owner")) yield* vm.send({ type: "closeViewer" }, From.owner);
       }).pipe(Effect.ignore));
     },

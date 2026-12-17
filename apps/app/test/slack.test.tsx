@@ -1097,8 +1097,9 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
 
     const mainCss = readFileSync(resolve(import.meta.dirname, "../src/main.css"), "utf8");
     expect(mainCss).not.toContain("[data-alpha-unified-composer]");
-    expect(mainCss).toContain('html:has([data-alpha-slack-conversation] [data-alpha-composer]:focus-within) [data-alpha-surface="app"]');
-    expect(mainCss).toContain('html:has([data-alpha-slack-conversation] [data-alpha-composer]:focus-within) [data-alpha-surface="app"]:not([data-alpha-view="Camera"], [data-alpha-view="Maps"]) [data-alpha-shell-page]');
+    expect(mainCss).not.toContain("[data-alpha-composer]:focus-within");
+    expect(mainCss).toContain('html:has([data-alpha-slack-conversation] [data-alpha-composer]) [data-alpha-surface="app"]');
+    expect(mainCss).toContain('html:has([data-alpha-slack-conversation] [data-alpha-composer]) [data-alpha-surface="app"]:not([data-alpha-view="Camera"], [data-alpha-view="Maps"]) [data-alpha-shell-page]');
 
     const scroller = document.querySelector<HTMLDivElement>("[data-alpha-chat-scroller]");
     expect(scroller).not.toBeNull();

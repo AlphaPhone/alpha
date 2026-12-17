@@ -774,7 +774,7 @@ export function DriveDocsEditor({
           type="button"
           onClick={onRequestWriteAccess}
           aria-label="Allow editing"
-          className={cn(focusRing, "absolute right-4 bottom-[max(--spacing(5),var(--alpha-safe-bottom))] z-10 inline-flex h-12 items-center gap-2 rounded-xl bg-drive-doc px-4 text-sm font-semibold text-drive-icon-fg shadow-md dark:shadow-md-dark")}
+          className={cn(focusRing, "absolute right-4 bottom-[max(--spacing(5),var(--alpha-safe-bottom))] z-10 inline-flex h-12 items-center gap-2 rounded-xl bg-drive-accent px-4 text-sm font-semibold text-drive-on-accent shadow-md dark:shadow-md-dark")}
         >
           <Pencil aria-hidden className="size-4.5" />
           <span>Allow editing</span>
