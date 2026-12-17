@@ -877,7 +877,7 @@ export function pixelBuildMakeCommand(): string {
   return `source build/envsetup.sh; lunch alpha_stallion_phone-cp2a-user; m ${PIXEL_BUILD_MAKE_TARGETS.join(" ")}`;
 }
 
-export const PIXEL_BUILD_DIST_DIR = path.join(workRoot, "dist");
+export const PIXEL_BUILD_DIST_DIR = "out/dist";
 
 /** Returns the build environment for `m`, activating ABFS ninjago and deterministic host/user metadata when ABFS is mounted. */
 export function pixelBuildEnvironment(options: {
@@ -957,6 +957,7 @@ const abfsSkippedTopLevel = new Set([".ctrl", ".abfs.sock", ".abfs.socket", ".ab
 const abfsSkippedVendor = new Set(["alphaphone", "abfs"]);
 const abfsOutSaveScrubPaths = [
   ".lock",
+  "dist",
   "soong/.temp",
   "target/product/stallion/obj/PACKAGING/target_files_intermediates",
 ] as const;
@@ -1615,13 +1616,14 @@ async function build(
       stageNativeDependencies(guest.root, buildRoot, runCommand);
     }
     const restoredOut = await restoreOut();
-    const dist = abfsActive ? PIXEL_BUILD_DIST_DIR : path.join(work, "dist");
+    const distEnv = abfsActive ? PIXEL_BUILD_DIST_DIR : path.join(work, "dist");
+    const dist = path.resolve(buildRoot, distEnv);
     const number = buildNumber(run);
     const makeEnv = pixelBuildProcessEnvironment({
       baseEnv: environment(),
       buildNumber: number,
       buildDateUtc,
-      distDir: dist,
+      distDir: distEnv,
       abfs: abfsActive,
     });
     try {
@@ -1629,7 +1631,8 @@ async function build(
         restoredOut,
         prepareDist: async () => {
           await rm(dist, { recursive: true, force: true });
-          await mkdir(dist, { recursive: true, mode: 0o700 });
+          await mkdir(path.dirname(dist), { recursive: true, mode: 0o755 });
+          await mkdir(dist, { recursive: true, mode: 0o755 });
         },
         resetOut,
         runMake: () => runCommand("bash", ["-e", "-c", pixelBuildMakeCommand()], buildRoot, { env: makeEnv, exactEnv: true }),

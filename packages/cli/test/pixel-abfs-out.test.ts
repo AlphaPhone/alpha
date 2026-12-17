@@ -63,7 +63,7 @@ describe('Pixel ABFS persistent out/ cache, env hygiene, and parallel signing (s
       BUILD_USERNAME: "abfs-builder",
       SKIP_ABFS_COERCE: "1",
     });
-    expect(PIXEL_BUILD_DIST_DIR).toBe("/srv/alpha-release/dist");
+    expect(PIXEL_BUILD_DIST_DIR).toBe("out/dist");
   });
 
   it("isolates ABFS out/ cache keys by sourceKey, purpose, and nativeUi and validates manifests strictly", () => {
@@ -128,11 +128,13 @@ describe('Pixel ABFS persistent out/ cache, env hygiene, and parallel signing (s
         setHash: (givenHash, targetDir) => {
           expect(givenHash).toBe(hash);
           expect(targetDir).toBe(outDir);
+          mkdirSync(path.join(targetDir, "dist"), { recursive: true });
           mkdirSync(path.join(targetDir, "soong/.temp"), { recursive: true });
           mkdirSync(path.join(targetDir, "soong/.intermediates/keep"), { recursive: true });
           mkdirSync(path.join(targetDir, "target/product/stallion/obj/PACKAGING/target_files_intermediates"), { recursive: true });
           mkdirSync(path.join(targetDir, "target/product/stallion/product/priv-app/AlphaPhone"), { recursive: true });
           mkdirSync(path.join(targetDir, "target/product/stallion/product/priv-app/ElizaSystemUpdater"), { recursive: true });
+          writeFileSync(path.join(targetDir, "dist/old-target-files.zip"), "old-dist");
           writeFileSync(path.join(targetDir, ".lock"), "locked");
           writeFileSync(path.join(targetDir, "error.log.1"), "old error");
           writeFileSync(path.join(targetDir, "soong/build_number.txt"), "alpha.50.1");
@@ -144,6 +146,7 @@ describe('Pixel ABFS persistent out/ cache, env hygiene, and parallel signing (s
       });
       expect(restored).toBe(true);
       expect(existsSync(path.join(outDir, ".lock"))).toBe(false);
+      expect(existsSync(path.join(outDir, "dist"))).toBe(false);
       expect(existsSync(path.join(outDir, "error.log.1"))).toBe(false);
       expect(existsSync(path.join(outDir, "soong/.temp"))).toBe(false);
       expect(existsSync(path.join(outDir, "soong/build_number.txt"))).toBe(false);
@@ -273,8 +276,10 @@ describe('Pixel ABFS persistent out/ cache, env hygiene, and parallel signing (s
       const stateDir = path.join(dir, "state");
       const outDir = path.join(dir, "out");
       await mkdir(stateDir, { recursive: true });
+      await mkdir(path.join(outDir, "dist"), { recursive: true });
       await mkdir(path.join(outDir, "soong/.temp"), { recursive: true });
       await mkdir(path.join(outDir, "target/product/stallion/obj/PACKAGING/target_files_intermediates"), { recursive: true });
+      await writeFile(path.join(outDir, "dist/target-files.zip"), "zip");
       await writeFile(path.join(outDir, ".lock"), "lock");
       await writeFile(path.join(outDir, "error.log"), "err");
       await writeFile(path.join(outDir, "keep.txt"), "ok");
@@ -317,6 +322,7 @@ describe('Pixel ABFS persistent out/ cache, env hygiene, and parallel signing (s
       });
       expect(saved).toBe(true);
       expect(existsSync(path.join(outDir, ".lock"))).toBe(false);
+      expect(existsSync(path.join(outDir, "dist"))).toBe(false);
       expect(existsSync(path.join(outDir, "error.log"))).toBe(false);
       expect(existsSync(path.join(outDir, "soong/.temp"))).toBe(false);
       expect(existsSync(path.join(outDir, "target/product/stallion/obj/PACKAGING/target_files_intermediates"))).toBe(false);
