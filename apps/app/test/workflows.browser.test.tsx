@@ -7,7 +7,7 @@ import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { Machine as Clock } from "../gen/app__workflows__clock.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
 import { fillElement, seeScreen } from "../src/assistant/screen-dom.ts";
-import type { ThinWebScreenBridge } from "../src/assistant/thin-web-screen.ts";
+import type { SuiteWebScreenBridge } from "../src/assistant/suite-web-screen.ts";
 import workflows from "../src/workflows/index.tsx";
 import { closeAll, coverLifted, later, only, open, openOver, until } from "./alpha.tsx";
 import { readJsonBody } from "./fakes/routes.ts";
@@ -294,26 +294,20 @@ it('Cancels and discards in the Launcher prompt (spec/app/workflows/generate.md,
 it('Ask to rename a workflow (spec/app/workflows/index.md, "Story: Change a workflow")', async () => {
   onTestFinished(closeAll);
   await page.viewport(390, 844);
-  const { alpha, world, review } = await openWorkflowControl("press-workflow-change", { type: "screen_press", label: "Change" });
+  const { alpha, world } = await openWorkflowControl("press-workflow-change", { type: "screen_press", label: "Change" });
 
   const workflow = page.getByRole("list", { name: "Workflows", exact: true }).getByText("Monthly statement", { exact: true });
   await workflow.click();
   await page.getByRole("button", { name: "Workflow actions", exact: true }).click();
-  const menu = page.getByRole("dialog", { name: "Workflow actions", exact: true });
-  await menu.getByRole("button", { name: "Open conversation" }).click();
-  await menu.getByRole("textbox", { name: "Message Alpha" }).fill("Press Change");
-
-  world.ask.metadata = [];
-  world.ask.nextReplyChunks = ["Opening the workflow name."];
-  world.ask.nextActions = () => bindDirect(world, review);
-  await menu.getByRole("button", { name: "Send", exact: true }).click();
-  await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "press-workflow-change" }) as unknown]);
-  const metadata = world.ask.metadata.at(-1);
-  expect(metadata).toMatchObject({ screen: { view: "workflows", layer: "Workflow actions" } });
-  expect(metadata).toHaveProperty("screen.controls", expect.arrayContaining([
+  const menu = page.getByRole("menu", { name: "Workflow actions", exact: true });
+  expect(menu.element().querySelector("[data-alpha-menu-dock], [data-alpha-assistant-in-layer]")).toBeNull();
+  const menuScreen = seeScreen(document);
+  expect(menuScreen).toMatchObject({ layer: "Workflow actions" });
+  expect(menuScreen?.controls.map(({ control }) => control)).toEqual(expect.arrayContaining([
     expect.objectContaining({ label: "Change", role: "button" }) as unknown,
     expect.objectContaining({ label: "Remove workflow", consequence: "destructive" }) as unknown,
-  ]) as unknown);
+  ]));
+  await menu.getByRole("menuitem", { name: "Change", exact: true }).click();
   await expect.element(menu).not.toBeInTheDocument();
   const field = page.getByRole("textbox", { name: "Workflow name" });
   await expect.element(field).toHaveValue("Monthly statement");
@@ -484,7 +478,7 @@ it('Ask Alpha drafts a Workflows Clock alarm (spec/app/workflows/clock.md, "Stor
 });
 
 function workflowScreen() {
-  const bridge = (window as Window & { alphaThinScreen?: ThinWebScreenBridge }).alphaThinScreen;
+  const bridge = (window as Window & { alphaSuiteScreen?: SuiteWebScreenBridge }).alphaSuiteScreen;
   const fields = () => bridge?.read()?.offer;
   const handle = (name: string) => {
     const id = fields()?.controls.find(({ label }) => label === name)?.id;

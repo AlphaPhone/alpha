@@ -90,7 +90,7 @@ export function layerVisit(root: Element): number | undefined {
   if (Observer === undefined) return undefined;
   let visit = 0;
   const observer = new Observer((changes) => { visit += changes.length; });
-  const attributeFilter = ["data-state", "hidden", "data-alpha-thin-layer", "data-screen-observe-only"];
+  const attributeFilter = ["data-state", "hidden", "data-alpha-suite-layer", "data-screen-observe-only"];
   if (root.hasAttribute("data-alpha-subview")) attributeFilter.push("data-alpha-subview", "inert", "aria-hidden");
   observer.observe(root, { attributes: true, attributeFilter });
   const current = () => { visit += observer.takeRecords().length; return visit; };
@@ -466,7 +466,7 @@ function menuTriggerLabel(layer: Element): string {
   const id = layer.getAttribute("aria-labelledby")?.trim();
   if (!id || layer.id === "") return "";
   const trigger = layer.ownerDocument.getElementById(id);
-  if (!(trigger instanceof HTMLButtonElement) || !trigger.matches("[aria-haspopup='dialog'][aria-expanded='true']")
+  if (!(trigger instanceof HTMLButtonElement) || !trigger.matches(":is([aria-haspopup='menu'],[aria-haspopup='dialog'])[aria-expanded='true']")
     || trigger.getAttribute("aria-controls") !== layer.id || trigger.closest(`${outside},[data-secret],[hidden],[inert]`) !== null
     || !rendered(trigger)) return "";
   return plain(trigger.getAttribute("aria-label") ?? "");
@@ -475,8 +475,8 @@ function menuTriggerLabel(layer: Element): string {
 function layerName(surface: VisibleSurface): string {
   const layer = surface.root;
   const stated = surface.referenced(layer) || plain(layer.getAttribute("aria-label") ?? "");
-  if (layer.hasAttribute("data-alpha-menu-dialog")) return cut(stated || menuTriggerLabel(layer) || "Menu", labelUnits);
-  return cut(stated || Array.from(layer.querySelectorAll("h1,h2,h3,[role='heading']"), (heading) => plain(surface.words(heading))).find(Boolean) || (layer.getAttribute("role") === "menu" ? "Menu" : "Dialog"), labelUnits);
+  if (layer.getAttribute("role") === "menu" || layer.hasAttribute("data-alpha-menu-dialog")) return cut(stated || menuTriggerLabel(layer) || "Menu", labelUnits);
+  return cut(stated || Array.from(layer.querySelectorAll("h1,h2,h3,[role='heading']"), (heading) => plain(surface.words(heading))).find(Boolean) || "Dialog", labelUnits);
 }
 
 export function walletSections(page: ParentNode): Element | null {
@@ -517,7 +517,7 @@ function walletScreen(page: Element, front: Element | undefined): SeenScreen {
   const unavailable = { controls: [], text: "" };
   if (front !== undefined) {
     if (!front.matches('[data-state="open"]') || front.closest(withheld) !== null) return unavailable;
-    const layer = front.getAttribute("data-alpha-thin-layer") ?? "";
+    const layer = front.getAttribute("data-alpha-suite-layer") ?? "";
     const sheet = walletCloseSheets.get(layer);
     if (sheet !== undefined) {
       const { label, text } = sheet;
@@ -528,7 +528,7 @@ function walletScreen(page: Element, front: Element | undefined): SeenScreen {
     const fields = [
       ['button[aria-label="Close add pass"][data-screen-press-receipt]', "button", "Close add pass"],
       ...walletPassDraftFields.map((label) =>
-        [`input[data-alpha-wallet-pass-field="${label}"][data-alpha-thin-control][data-screen-value-withheld]`, "field", label] as const),
+        [`input[data-alpha-wallet-pass-field="${label}"][data-alpha-suite-control][data-screen-value-withheld]`, "field", label] as const),
     ] as const;
     const controls = fields.flatMap(([selector, role, label]) => {
       const [element, duplicate] = front.querySelectorAll(selector);
@@ -539,7 +539,7 @@ function walletScreen(page: Element, front: Element | undefined): SeenScreen {
     });
     if (front.hasAttribute("data-alpha-wallet-empty-pass-kind-draft")) {
       for (const [kind, label] of walletManualPassKinds) {
-        const [element, duplicate] = front.querySelectorAll(`button[data-alpha-wallet-pass-kind="${kind}"][data-alpha-thin-control][data-screen-press-receipt]`);
+        const [element, duplicate] = front.querySelectorAll(`button[data-alpha-wallet-pass-kind="${kind}"][data-alpha-suite-control][data-screen-press-receipt]`);
         const seen = element !== undefined && duplicate === undefined ? controlOf(element, surface) : undefined;
         if (seen?.near && !seen.control.disabled && seen.control.role === "toggle" && seen.control.label === label
           && seen.control.value === "off" && seen.control.consequence === undefined && !isScreenTargetProtected(seen.element)) controls.push(seen);
@@ -596,7 +596,7 @@ export function seeScreen(doc: Document): SeenScreen | undefined {
       && layer.closest(beside) === null && layer.closest(away) === null && rendered(layer));
   const overlay = floating.findLast((layer) => !page.contains(layer))
     ?? floating.findLast((layer) => layer.matches(`[data-state],[aria-modal='true'],[data-screen-asks],${driveCover}`));
-  const filePreview = page.querySelector('[data-alpha-subview="files-preview"]:is([data-alpha-files-local-preview],[data-alpha-thin-layer="files-preview-audio"],[data-alpha-thin-layer="files-preview-video"])');
+  const filePreview = page.querySelector('[data-alpha-subview="files-preview"]:is([data-alpha-files-local-preview],[data-alpha-suite-layer="files-preview-audio"],[data-alpha-suite-layer="files-preview-video"])');
   const front = overlay ?? (filePreview !== null && filePreview.closest(away) === null && rendered(filePreview) ? filePreview : undefined);
   if (front !== undefined && secret(front)) return { controls: [], text: "" };
   const drive = page.querySelector("[data-alpha-drive]");
@@ -605,7 +605,7 @@ export function seeScreen(doc: Document): SeenScreen | undefined {
   if (front === undefined ? page.closest(away) !== null : front.closest(withheld) !== null) return { controls: [], text: "" };
   const contact = front === undefined ? page.querySelector("[data-alpha-contacts-card-screen]") : null;
   if (contact !== null) return contactsCardScreen(contact);
-  const credits = front === undefined ? page.querySelector(`[data-alpha-thin-layer="${mapsCreditsLayer}"]`) : null;
+  const credits = front === undefined ? page.querySelector(`[data-alpha-suite-layer="${mapsCreditsLayer}"]`) : null;
   if (credits !== null) return mapsCreditsScreen(credits);
   const root = front ?? page;
   const asks = front !== undefined && front.hasAttribute("data-screen-asks");

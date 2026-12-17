@@ -28,9 +28,9 @@ const message = (ts: string, text: string, patch: Partial<SlackMessageView> = {}
 });
 const saying = (words: string) => [...document.querySelectorAll("article p")].map(heard).find((line) => line.includes(words));
 
-describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from my phone"; spec/app/slack/index.md, "Story: See what changed in Slack while it is open"; spec/app/slack/index.md, "Story: Know who a message mentions"; spec/app/slack/index.md, "Story: Sign in to Slack again now that my agent holds it"; spec/app/slack/index.md, "Story: Open Slack from its notice"; spec/app/platform/index.md, "Story: Hear what my agent tells me on my phone")', () => {
+describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from my phone"; spec/app/slack/index.md, "Story: See what changed in Slack while it is open"; spec/app/slack/index.md, "Story: Know who a message mentions"; spec/app/slack/index.md, "Story: Sign in to Slack through my agent"; spec/app/slack/index.md, "Story: Open Slack from its notice"; spec/app/platform/index.md, "Story: Hear what my agent tells me on my phone")', () => {
   it("erases the phone's own sign-in, connects through the phone's browser, reads, writes, approves the agent's draft, opens what a notice is about and signs out", async () => {
-    vi.stubEnv("VITE_ALPHA_SURFACE", "monolith");
+    vi.stubEnv("VITE_ALPHA_SURFACE", "integrated");
     vi.stubEnv("VITE_ALPHA_VIEW", "");
     const world = { ...scene(), phone: true };
     const firstActivity = Promise.withResolvers<void>();
@@ -42,7 +42,7 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     const composerSend = '[data-alpha-slack-conversation] button[aria-label="Send"]';
     world.slack.holdActivity = firstActivity.promise;
     onTestFinished(() => firstActivity.resolve());
-    world.secrets.set("messaging-sessions:slack:v2", JSON.stringify("an old grant"));
+    world.secrets.set("messaging-sessions:slack:v2", JSON.stringify("a stored grant"));
     world.slack.conversations.set("T1", [
       conversation("C1", { name: "design", title: "design", unread: 2, mentions: 1 }),
       conversation("D1", { kind: "direct", name: "ana", title: "Ana Lima" }),
@@ -65,7 +65,7 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     ]);
     world.slack.users.set("T1", [{ id: "U3", name: "ben", realName: "Ben Ito" }, { id: "U2", name: "ana", realName: "Ana Lima" }]);
     const { alpha } = await open(world, only("home", "view:Slack"));
-    // spec/app/slack/index.md, "The phone erases the Slack sign-ins it kept itself, and Slack asks the owner to connect a workspace through the agent"
+    // spec/app/slack/index.md, "The phone clears device-stored Slack sign-in slots, and Slack asks the owner to connect a workspace through the agent"
     await vi.waitFor(() => expect(world.secrets.has("messaging-sessions:slack:v2")).toBe(false));
 
     await until(alpha, home.runtime(alpha), Home, (state) => state.tiles.load.status === "Loaded");
@@ -242,7 +242,7 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
 
   // spec/app/slack/index.md, "A Slack notice opens its conversation in its workspace, and its thread for a reply in one, while the agent holds that workspace; any other opens the list where the drafts wait"
   it("opens the thread or direct message a tapped notice names when the tap started Alpha", async () => {
-    vi.stubEnv("VITE_ALPHA_SURFACE", "monolith");
+    vi.stubEnv("VITE_ALPHA_SURFACE", "integrated");
     vi.stubEnv("VITE_ALPHA_VIEW", "");
     const world = { ...scene(), phone: true };
     world.slack.accounts = [{ accountId: "T1", teamId: "T1", teamName: "Acme", userId: "U1", userName: "owner" }];
@@ -264,7 +264,7 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
 
   // spec/app/slack/index.md, "A Slack notice opens its conversation in its workspace, and its thread for a reply in one, while the agent holds that workspace; any other opens the list where the drafts wait"
   it("opens a second workspace's thread from a cold-start notice while the first workspace's list is still loading", async () => {
-    vi.stubEnv("VITE_ALPHA_SURFACE", "monolith");
+    vi.stubEnv("VITE_ALPHA_SURFACE", "integrated");
     vi.stubEnv("VITE_ALPHA_VIEW", "");
     const world = { ...scene(), phone: true };
     const firstList = Promise.withResolvers<void>();
@@ -307,7 +307,7 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
   }
 
   async function openSlackOnPhone(world: ReturnType<typeof scene>, ready: () => void) {
-    vi.stubEnv("VITE_ALPHA_SURFACE", "monolith");
+    vi.stubEnv("VITE_ALPHA_SURFACE", "integrated");
     vi.stubEnv("VITE_ALPHA_VIEW", "");
     const opened = await open(world, only("home", "view:Slack"));
     await until(opened.alpha, home.runtime(opened.alpha), Home, (state) => state.tiles.load.status === "Loaded");
@@ -586,7 +586,7 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
   });
 
   // spec/app/slack/index.md, "Story: See what changed in Slack while it is open"; spec/app/slack/index.md, "Story: Know who a message mentions"
-  it("groups All into Channels and Direct messages, opens Workspaces and New message directly from the header, renders safe mrkdwn with cached avatars, and uses a unified bottom bar", async () => {
+  it("groups All into Channels and Direct messages, opens Workspaces and New message directly from the header, renders safe mrkdwn with cached avatars, and uses the shared bottom bar", async () => {
     const sampleImg = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkmP+/HgAEtAI1xQ0x2QAAAABJRU5ErkJggg==";
     const world = { ...scene(), phone: true };
     world.slack.accounts = [
@@ -654,11 +654,11 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     await vi.waitFor(() => expect(button("Back to channel")).toBeDefined());
     expect(shownText()).not.toContain("Also send to");
     expect(document.querySelector('[role="checkbox"]')).toBeNull();
-    expect(document.querySelector('[data-alpha-unified-composer]')).not.toBeNull();
+    expect(document.querySelector('[data-alpha-composer]')).not.toBeNull();
   });
 
   // spec/app/slack/index.md, "Story: Connect a Slack workspace from my phone"; spec/app/slack/index.md, "Story: See what changed in Slack while it is open"
-  it("opens the unified attach sheet from the Slack composer, rejects files over 4 MB, and uploads photos and thread files", async () => {
+  it("opens the attach sheet from the Slack composer, rejects files over 4 MB, and uploads photos and thread files", async () => {
     const world = { ...scene(), phone: true };
     world.slack.accounts = [{ accountId: "T1", teamId: "T1", teamName: "Acme", userId: "U1", userName: "owner" }];
     world.slack.conversations.set("T1", [conversation("C1", { name: "design", title: "design" })]);
@@ -746,7 +746,7 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
 
   // spec/app/slack/index.md, "A Slack notice opens its conversation in its workspace, and its thread for a reply in one, while the agent holds that workspace; any other opens the list where the drafts wait"
   it("preserves thread replies when history finishes after replies on a cold-start thread deep-link", async () => {
-    vi.stubEnv("VITE_ALPHA_SURFACE", "monolith");
+    vi.stubEnv("VITE_ALPHA_SURFACE", "integrated");
     vi.stubEnv("VITE_ALPHA_VIEW", "");
     const world = { ...scene(), phone: true };
     const slowHistory = Promise.withResolvers<void>();

@@ -8,7 +8,7 @@ import { useMachine } from "../../gen/app__workflows__clock.react.ts";
 import { type Clock, type Event, type Handoff, type Receipt, busy, canPick, canSetLabel, canSetSnooze, canSetTime, canToggleDay, maxLabel, maxSnooze, toggleDay } from "../../gen/app__workflows__clock.ts";
 import { Machine } from "../../gen/app__workflows__clock.effect.vibe";
 import { bindScreenControlVisit, bindScreenFill, seeScreen, workflowsClockLayer } from "../assistant/screen-dom.ts";
-import { thinScreenConfirmation, thinScreenDestination } from "../assistant/thin-web-screen.ts";
+import { suiteScreenConfirmation, suiteScreenDestination } from "../assistant/suite-web-screen.ts";
 import type { Resident, Shown } from "../runtime/ui.tsx";
 import { StandaloneView } from "../surface.ts";
 import { AlarmLabel, reviewAlarm, setAlarmLabel } from "./clock.vibe";
@@ -81,7 +81,7 @@ function useClockDraft({ runtime, thinClose }: Pick<ClockProps, "runtime" | "thi
   const send = (event: Event, current?: (state: Clock) => boolean) =>
     runtime.runPromiseExit(Effect.flatMap(Machine, (machine) => machine.send(event, current)));
   const currentPanel = (control: HTMLElement) => {
-    const panel = control.closest(`[data-alpha-thin-layer='${workflowsClockLayer}'][data-state='open']`);
+    const panel = control.closest(`[data-alpha-suite-layer='${workflowsClockLayer}'][data-state='open']`);
     return panel && seeScreen(control.ownerDocument)?.root === panel
       && control.ownerDocument.visibilityState === "visible" ? panel : undefined;
   };
@@ -115,7 +115,7 @@ function useClockDraft({ runtime, thinClose }: Pick<ClockProps, "runtime" | "thi
     } };
   };
   const bindKind = (button: HTMLButtonElement | null, wanted: Handoff) => button === null ? undefined
-    : thinScreenDestination(button, () => captureKind(button, wanted)?.arrived, visit, "local-draft");
+    : suiteScreenDestination(button, () => captureKind(button, wanted)?.arrived, visit, "local-draft");
   const pressKind = (button: HTMLButtonElement, wanted: Handoff, trusted: boolean) => {
     const offered = offersKind(wanted);
     const capture = offered ? captureKind(button, wanted) : undefined;
@@ -126,7 +126,7 @@ function useClockDraft({ runtime, thinClose }: Pick<ClockProps, "runtime" | "thi
   };
   const bindRepeat = (button: HTMLButtonElement | null, day: RepeatDay) => {
     if (button === null || !canRepeat || revision === undefined) return;
-    return thinScreenConfirmation(button, `${ticket}/${revision}/${day}`, async (press, live) => {
+    return suiteScreenConfirmation(button, `${ticket}/${revision}/${day}`, async (press, live) => {
       const panel = currentPanel(button);
       const group = button.closest("[data-alpha-clock-repeat]");
       const localLabel = runtime.runSync(AlarmLabel);
@@ -213,7 +213,7 @@ export function ClockPage({ runtime, panelRef, restoreFocus, thinClose }: ClockP
   return <Dialog open modal={false} onOpenChange={(open) => { if (!open) tell(close); }}>
     <DialogContent withAskAlpha ref={panelRef}
       aria-label="Clock alarms" aria-labelledby={undefined} aria-describedby={undefined}
-      data-alpha-thin-layer={thinClose === undefined ? undefined : workflowsClockLayer}
+      data-alpha-suite-layer={thinClose === undefined ? undefined : workflowsClockLayer}
       className="absolute inset-0 mx-0 max-h-none max-w-none translate-y-0 gap-0 overflow-hidden rounded-none bg-background px-6 pt-[max(var(--alpha-native-inset-top,0px),env(safe-area-inset-top))] pb-[max(--spacing(4),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px)))] text-foreground shadow-none"
       onInteractOutside={(event) => event.preventDefault()}
       onCloseAutoFocus={(event) => {
@@ -225,7 +225,7 @@ export function ClockPage({ runtime, panelRef, restoreFocus, thinClose }: ClockP
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
         <header className="mb-6 flex items-center gap-3">
           <Button variant="ghost" size="icon" aria-label="Close Clock" disabled={!machine.can(close)} onClick={() => tell(close)}
-            ref={thinClose?.bind} data-alpha-thin-control={thinClose?.destination}>
+            ref={thinClose?.bind} data-alpha-suite-control={thinClose?.destination}>
             <ChevronLeft />
           </Button>
           <DialogTitle className="font-display text-home-display leading-normal font-light">Alarms</DialogTitle>
@@ -237,7 +237,7 @@ export function ClockPage({ runtime, panelRef, restoreFocus, thinClose }: ClockP
               const offered = offersKind(kind) && machine.can(pick);
               return <Button key={kind} variant="secondary" aria-pressed={kind === state.kind}
                 ref={offered ? (button) => bindKind(button, kind) : undefined}
-                data-alpha-thin-control={offered ? workflowsClockLayer : undefined}
+                data-alpha-suite-control={offered ? workflowsClockLayer : undefined}
                 data-screen-withheld={offered ? undefined : ownerOnly}
                 className={cn("h-auto justify-start rounded-action p-3.5 leading-normal", picked)}
                 disabled={kind !== state.kind && !machine.can(pick)} onClick={(event) => {
@@ -248,7 +248,7 @@ export function ClockPage({ runtime, panelRef, restoreFocus, thinClose }: ClockP
           {state.kind === "SetAlarm" && <>
             <label className="mb-4.5 grid gap-2 text-sm leading-normal">Alarm time
               <Input type="time" aria-label="Alarm time" value={time} className={cn(field, "text-title")} disabled={!canSetTime}
-                data-alpha-thin-control={canFill ? "" : undefined} data-screen-value-withheld={ownerOnly}
+                data-alpha-suite-control={canFill ? "" : undefined} data-screen-value-withheld={ownerOnly}
                 ref={canFill ? (input) => bind(input, "Alarm time") : undefined} onChange={(event) => {
                   const edit = workflowTimeEdit(event.currentTarget.value);
                   if (edit) tell(edit);
@@ -256,7 +256,7 @@ export function ClockPage({ runtime, panelRef, restoreFocus, thinClose }: ClockP
             </label>
             <label className="mb-3.5 grid gap-2 text-sm leading-normal">Label
               <Input aria-label="Alarm label" value={label} className={field} maxLength={maxLabel} disabled={!canSetLabel}
-                data-alpha-thin-control={canFill ? "" : undefined} data-screen-value-withheld={ownerOnly}
+                data-alpha-suite-control={canFill ? "" : undefined} data-screen-value-withheld={ownerOnly}
                 ref={canFill ? (input) => bind(input, "Alarm label") : undefined}
                 onChange={(event) => void runtime.runPromiseExit(setAlarmLabel(event.currentTarget.value))} />
             </label>
@@ -269,7 +269,7 @@ export function ClockPage({ runtime, panelRef, restoreFocus, thinClose }: ClockP
                   const toggleDay = { type: "toggleDay", day } as const;
                   return <Button key={day} variant="secondary" aria-label={`Repeat on ${name}`}
                     ref={canRepeat ? (button) => bindRepeat(button, day) : undefined} data-alpha-repeat-day={day}
-                    data-alpha-thin-control={canRepeat && machine.can(toggleDay) ? "" : undefined}
+                    data-alpha-suite-control={canRepeat && machine.can(toggleDay) ? "" : undefined}
                     className={cn("h-11 min-w-11 px-2.5 leading-normal font-normal", picked)}
                     aria-pressed={state.days.includes(day)} disabled={!machine.can(toggleDay)}
                     onClick={() => { if (machine.can(toggleDay)) void pressRepeat(day); }}>{name}</Button>;
@@ -282,7 +282,7 @@ export function ClockPage({ runtime, panelRef, restoreFocus, thinClose }: ClockP
             <Input aria-label="Snooze minutes" type="number" className={field} min={1} max={maxSnooze}
               value={snoozeInput ?? String(state.snooze)} disabled={!canSetSnooze}
               ref={canSnooze ? (input) => bind(input, "Snooze minutes") : undefined}
-              data-alpha-thin-control={canSnooze ? "" : undefined} data-screen-value-withheld={ownerOnly}
+              data-alpha-suite-control={canSnooze ? "" : undefined} data-screen-value-withheld={ownerOnly}
               onChange={(event) => {
                 const raw = event.currentTarget.value;
                 setSnoozeInput(raw);

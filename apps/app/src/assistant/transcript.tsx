@@ -277,10 +277,14 @@ const sameForRows = (before: Writing | undefined, after: Writing | undefined) =>
 const whole = (writing: Writing | undefined) => writing;
 /** Whether the turn's reply is still being written: neither settled nor ended. */
 const writingLive = (reply: Parameters<typeof replyLive>[0] | undefined) => reply !== undefined && replyLive(reply);
-/** The board's words the transcript draws: never what is typed, so a keystroke leaves it alone. */
-const shownSeen = (seen: Seen) => ({
-  empty: seen.typed === "", waitingToSend: seen.waitingToSend, pages: seen.pages, reply: seen.reply, replyUntold: seen.replyUntold, label: seen.label, steps: seen.steps, failure: seen.failure,
+/** The board's static conversation fields: excludes live streaming reply text, label, steps, and pending reads so token deltas never re-render the historical transcript rows. */
+const historySeen = (seen: Seen) => ({
+  empty: seen.typed === "", waitingToSend: seen.waitingToSend, pages: seen.pages,
   media: seen.media, mediaNotes: seen.mediaNotes, recordingSummary: seen.recordingSummary, emailDrafts: seen.emailDrafts,
+});
+/** The board's live streaming fields, subscribed only by `StreamingTranscriptView`. */
+const streamingSeen = (seen: Seen) => ({
+  reply: seen.reply, replyUntold: seen.replyUntold, label: seen.label, steps: seen.steps, failure: seen.failure, pendingReads: seen.pendingReads,
 });
 
 // spec/app/assistant/cards.md, "A pending phone-step review card stays anchored to the turn that offered it"
@@ -313,10 +317,101 @@ interface LiveTranscriptProps extends Pick<AssistantProps, "runtime" | "messageA
   draftCard: boolean;
 }
 
+interface StreamingTranscriptViewProps {
+  runtime: AssistantProps["runtime"];
+  board: Board;
+  chosen: number;
+  talking: Talking;
+  writing: Writing;
+  lines: readonly Line[];
+  messages: Parameters<typeof AssistantTranscript>[0]["messages"];
+  messagesAfterLater: Parameters<typeof AssistantTranscript>[0]["messagesAfterLater"];
+  staticLiveMessages: NonNullable<Parameters<typeof AssistantTranscript>[0]["liveMessages"]>;
+  following: Parameters<typeof AssistantTranscript>[0]["send"];
+  holdMessage: Parameters<typeof AssistantTranscript>[0]["holdMessage"];
+  briefing: ReactNode;
+  standing: ReactNode;
+  interim: ReactNode;
+  position: Parameters<typeof AssistantTranscript>[0]["position"];
+  visible: boolean;
+  status: Parameters<typeof AssistantTranscript>[0]["status"];
+  openingText: string;
+  preparing: boolean;
+  shellViews: readonly string[] | undefined;
+  checkable: boolean;
+  onCheck: () => void;
+  onRetry: Parameters<typeof AssistantTranscript>[0]["onRetry"];
+  onEarlier: Parameters<typeof AssistantTranscript>[0]["onEarlier"];
+  onLater: Parameters<typeof AssistantTranscript>[0]["onLater"];
+  onReturnToOriginal: Parameters<typeof AssistantTranscript>[0]["onReturnToOriginal"];
+  onOpenLink: ((href: string) => void) | undefined;
+  retry: () => void;
+  onSettings: ((action: "funding" | "signIn") => void) | undefined;
+}
+
+/** Subscribes solely to live reply streaming state so token deltas never re-run message row or review-card calculations in `LiveTranscript`. */
+const StreamingTranscriptView = memo(function StreamingTranscriptView({
+  runtime, board, chosen, talking, writing, lines, messages, messagesAfterLater, staticLiveMessages,
+  following, holdMessage, briefing, standing, interim, position, visible, status: pageStatus,
+  openingText, preparing, shellViews, checkable, onCheck, onRetry, onEarlier, onLater, onReturnToOriginal,
+  onOpenLink, retry, onSettings,
+}: StreamingTranscriptViewProps) {
+  const writingNow = useReply(runtime, writingLive).state;
+  const live = useSeen(board, streamingSeen);
+  const streamed = useDeferredValue(live.reply);
+  const reply = live.reply.startsWith(streamed) ? streamed : live.reply;
+  const replyWords = useMemo(() => replyBlocks(reply, true).words, [reply]);
+  // spec/app/assistant/reply.md, "Each step the agent marked untold draws Alpha's step notice under its reply, live and read again, and a reply with no text that marks one is answered, never declined"
+  const writingReply = useMemo(() => replyWords !== "" || live.replyUntold.length > 0 ? [{
+    id: "reply", author: "alpha", text: replyWords, streaming: true, onOpenLink,
+    ...(live.replyUntold.length === 0 ? {} : { children: <UntoldSteps untold={live.replyUntold} /> }),
+  } as const] : [], [onOpenLink, replyWords, live.replyUntold]);
+  // spec/app/assistant/reply.md, "Each step the agent takes shows in the order it started, running until the agent says it was done, proposed or not done"
+  const stepsShown = useMemo(() => !writingNow || live.steps.length < 2 ? [] : [{
+    id: "steps", author: "alpha", text: "", children: <AssistantSteps steps={live.steps} />,
+  } as const], [live.steps, writingNow]);
+  const opening = preparing && shellViews !== undefined && !talking.context.sensitive && openingText !== "" && replyWords === ""
+    ? openingReceipt(openingText, shellViews) : undefined;
+  const pendingRead = talking.context.sensitive ? undefined : live.pendingReads.find((item) => item.conversation === chosen);
+  const label = live.label || opening || pendingRead?.label;
+  const told = turnOf(talking, label ?? "", replyWords !== "", writingNow) ?? (opening !== undefined ? "sending" : pendingRead !== undefined ? "replying" : undefined);
+  const status = writing.unsettled && (told === "checking" || told === "lookLater") ? undefined : told;
+  // spec/app/assistant/reply.md, "A failed reply offers the fix the agent named, and a limit reached shows its live wait, never sending the message again"; spec/app/assistant/reply.md, "Out of funds is refused before any output, is never spoken, and offers only Manage plan"
+  const liveMessages = useMemo(() => {
+    const failure = live.failure;
+    // spec/app/account/plan.md, "Story: Manage my plan when Cloud refuses for billing"
+    const liveFix = failure?.fix ?? "NoFix";
+    const readAgain = failure?.messageId !== undefined && lines.some((line) => line.id === failure.messageId && line.failure === failure.kind);
+    const failed = failure === undefined || (readAgain && !liveAddsToHistory(failure.kind, liveFix, failure.waitMs)) ? [] : [{ id: "failure", author: "alpha", text: "", children: <ReplyFailure kind={failure.kind} fix={liveFix} waitMs={failure.waitMs} cutOff={failure.cutOff} live runtime={runtime} onRetry={retry} onSettings={onSettings} /> } as const];
+    return [...writingReply, ...stepsShown, ...failed, ...staticLiveMessages];
+  }, [live.failure, lines, runtime, retry, onSettings, writingReply, stepsShown, staticLiveMessages]);
+  return (
+    <AssistantTranscript
+      className="flex-1"
+      messages={messages}
+      send={following}
+      messagesAfterLater={messagesAfterLater}
+      holdMessage={holdMessage}
+      briefing={briefing}
+      liveMessages={liveMessages}
+      standing={standing}
+      interim={interim}
+      position={position}
+      visible={visible}
+      status={pageStatus}
+      turn={status === undefined ? undefined : { status, label: label || undefined, onCheck: checkable ? onCheck : undefined }}
+      onRetry={onRetry}
+      onEarlier={onEarlier}
+      onLater={onLater}
+      onReturnToOriginal={onReturnToOriginal}
+    />
+  );
+});
+
 /**
  * The conversation showing, with the reply being written and what stands under it. It reads only what it draws, so a
- * keystroke in the composer, which changes none of it, never draws it again. The reply grows at a lower priority than
- * typing, so a streamed token never holds up a keystroke; a reply put away, or written again from its start, shows at once.
+ * keystroke in the composer, which changes none of it, never draws it again. Streaming tokens are isolated in
+ * `StreamingTranscriptView` so historical message rows and anchors never recompute per delta.
  */
 export const LiveTranscript = memo(function LiveTranscript({ runtime, messageActions, calendarReview, contactReview, availabilityReview, messagingDrafts, canReadAloud, onPreview, open, visible, interim, retry, briefing, draftCard }: LiveTranscriptProps) {
   const conversation = useConversation(runtime);
@@ -324,12 +419,8 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
   const writing = useComposer(runtime, whole, sameForRows).state;
   const shell = useShell(runtime);
   const voiceFree = useVoice(runtime, voiceLeavesChoicesFree).state;
-  const writingNow = useReply(runtime, writingLive).state;
   const board = useMemo(() => runtime.runSync(Effect.map(Talk, (talk) => talk.board)), [runtime]);
-  const seen = useSeen(board, shownSeen);
-  const streamed = useDeferredValue(seen.reply);
-  const reply = seen.reply.startsWith(streamed) ? streamed : seen.reply;
-  const replyWords = useMemo(() => replyBlocks(reply, true).words, [reply]);
+  const seen = useSeen(board, historySeen);
   const [talking, shown] = [conversation.state, chats.state];
   const replying = talking === undefined || inFlight(talking.turn);
   const filings = useMemo(() => runtime.runSync(CalendarReviews).asked, [runtime]);
@@ -384,15 +475,6 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
     && writing.binding.owner === board.draftSeat?.number && writing.binding.conversation === shown.chosen
     && reviewsLeaveChoicesFree(board, shown.chosen, talking.context.revision, calendar);
   const onOpenLink = messageActions?.openLink;
-  // spec/app/assistant/reply.md, "Each step the agent marked untold draws Alpha's step notice under its reply, live and read again, and a reply with no text that marks one is answered, never declined"
-  const writingReply = useMemo(() => replyWords !== "" || seen.replyUntold.length > 0 ? [{
-    id: "reply", author: "alpha", text: replyWords, streaming: true, onOpenLink,
-    ...(seen.replyUntold.length === 0 ? {} : { children: <UntoldSteps untold={seen.replyUntold} /> }),
-  } as const] : [], [onOpenLink, replyWords, seen.replyUntold]);
-  // spec/app/assistant/reply.md, "Each step the agent takes shows in the order it started, running until the agent says it was done, proposed or not done"
-  const stepsShown = useMemo(() => !writingNow || seen.steps.length < 2 ? [] : [{
-    id: "steps", author: "alpha", text: "", children: <AssistantSteps steps={seen.steps} />,
-  } as const], [seen.steps, writingNow]);
   const sensitive = talking?.context.sensitive === true;
   const standing = useMemo(() => {
     const inlineSlots = !sensitive && (contactReview !== undefined || availabilityReview !== undefined || messagingDrafts !== undefined);
@@ -418,6 +500,12 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
     onOpenMaps: shell.can(maps) || mapsShowing ? onOpenMaps : undefined,
     onChoose, canChoose,
   });
+  const shellViews = useMemo(
+    () => shell.state === undefined ? undefined : screenViewIds(shell.state.image, shell.state.contacts),
+    [shell.state],
+  );
+  const { send: sendConversation } = conversation;
+  const onCheck = useCallback(() => { void sendConversation(check); }, [sendConversation]);
   if (!talking || !shown || !writing) return null;
   const checkable = conversation.can(check) && !writing.unsettled && (talking.turn.send.outcome === "Unknown" || talking.turn.reply === "Stopped" || talking.check === "LookLater");
   // spec/app/assistant/chats.md, "Older or newer messages are read around a message of the conversation showing"
@@ -428,12 +516,6 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
     ? seen.waitingToSend.text : undefined;
   const preparing = waiting !== undefined || board.sendWhenMade > 0 || writing.away === "Marking" || writing.away === "Asked";
   const openingText = waiting ?? (board.sendWhenMade > 0 ? board.snapshot().typed : board.outgoing);
-  const opening = preparing && shell.state !== undefined && !talking.context.sensitive && openingText !== "" && replyWords === ""
-    ? openingReceipt(openingText, screenViewIds(shell.state.image, shell.state.contacts)) : undefined;
-  const label = seen.label || opening;
-  const told = turnOf(talking, label ?? "", replyWords !== "", writingNow) ?? (opening === undefined ? undefined : "sending");
-  const status = writing.unsettled && (told === "checking" || told === "lookLater") ? undefined : told;
-  // spec/app/assistant/reply.md, "A failed reply offers the fix the agent named, and a limit reached shows its live wait, never sending the message again"; spec/app/assistant/reply.md, "Out of funds is refused before any output, is never spoken, and offers only Manage plan"
   // spec/app/assistant/cards.md, "A phone step's review is live only on the screen its reply was asked from, and once that screen changes an undecided one says it was withdrawn"; spec/app/assistant/cards.md, "A pending phone-step review card stays anchored to the turn that offered it"
   const activeMedia = seen.media.flatMap((card) => {
     const newerSent = card.spoken === undefined && card.spokenSms === undefined && card.reviewRequest !== undefined && card.reviewRequest !== board.lastSentId;
@@ -449,7 +531,7 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
   const calendarCard = calendarReview !== undefined && !talking.context.sensitive && shownInAskAlpha(calendar.shown, bound !== undefined, latestFiled)
     ? [{ id: `calendar review ${bound ?? ""}`, author: "alpha" as const, text: "",
       children: <AskedRequest.Provider value={bound}>{calendarReview}</AskedRequest.Provider> }] : [];
-  // spec/app/calendar/agent.md, "The card shows in Ask Alpha too, under the reply that filed its request, typed or spoken": how a change ended draws under the reply that filed it, as v119 kept each reply's own card, so it never reads as a later reply's; a filing reply that draws no row here keeps the outcome at the foot so it is never lost.
+  // spec/app/calendar/agent.md, "The card shows in Ask Alpha too, under the reply that filed its request, typed or spoken": how a change ended draws under the reply that filed it, so it never reads as a later reply's; a filing reply that draws no row here keeps the outcome at the foot so it is never lost.
   const filer = calendar.shown === "ChangeEnded" ? filedBy(calendar, shown.chosen) : undefined;
   const drawn = [...rows.messages, ...(rows.messagesAfterLater ?? [])];
   const endedUnder = filer !== undefined && drawn.some((row) => row.id === filer) ? filer : undefined;
@@ -473,7 +555,7 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
     const chips = notes.filter((note) => offerDrawn(note) && note.offer?.reply === row.id);
     const emailCards = emailOffers.filter((item) => emailAnchors.get(item.id) === row.id).map(emailRow);
     const offer = chips.every((note) => note.offer === undefined || offerShown(note.offer.only, seen.media.some((card) => card.id === note.offer?.card), true));
-    return [...(offer ? [row] : []), ...anchoredMedia, ...chips.map(receipt), ...emailCards, ...(row.id === endedUnder ? calendarCard : [])];
+    return [...(offer ? [row] : []), ...anchoredMedia, ...chips.filter((note) => note.text.trim() !== "").map(receipt), ...emailCards, ...(row.id === endedUnder ? calendarCard : [])];
   });
   const unplacedMediaCards = activeMedia.filter(({ card }) => mediaAnchors.get(card.id) === undefined).map(mediaRow);
   const unplacedEmailDrafts = emailOffers.filter((item) => draftDrawnAtFoot(item.status === "pending", emailAnchors.get(item.id) !== undefined)).map(emailRow);
@@ -482,33 +564,43 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
     && lines.some((line) => !line.mine && line.id === offer.message)
     ? [{ id: `recording summary ${offer.message}`, author: "alpha" as const, text: "",
       children: <RecordingSummaryReview runtime={runtime} offer={offer} /> }] : [];
-  const mediaNote = notes.filter((note, at) => note.offer === undefined || (at === notes.length - 1 && !offerDrawn(note))).map(receipt);
-  const failure = seen.failure;
-  // spec/app/account/plan.md, "Story: Manage my plan when Cloud refuses for billing"
-  const liveFix = failure?.fix ?? "NoFix";
-  const readAgain = failure?.messageId !== undefined && lines.some((line) => line.id === failure.messageId && line.failure === failure.kind);
-  const failed = failure === undefined || (readAgain && !liveAddsToHistory(failure.kind, liveFix, failure.waitMs)) ? [] : [{ id: "failure", author: "alpha", text: "", children: <ReplyFailure kind={failure.kind} fix={liveFix} waitMs={failure.waitMs} cutOff={failure.cutOff} live runtime={runtime} onRetry={retry} onSettings={settingsAction ? onSettings : undefined} /> } as const];
+  const mediaNote = notes.filter((note, at) => note.text.trim() !== "" && (note.offer === undefined || (at === notes.length - 1 && !offerDrawn(note)))).map(receipt);
+  const renderedMessages = under(rows.messages);
+  const renderedAfterLater = rows.messagesAfterLater && under(rows.messagesAfterLater);
+  const staticLiveMessages = [...unplacedMediaCards, ...unplacedEmailDrafts, ...(endedUnder === undefined ? calendarCard : []), ...mediaNote, ...recordingSummary];
   return (
     <HeldConversation runtime={runtime}>
-      <AssistantTranscript
-        className="flex-1"
-        messages={under(rows.messages)}
-        send={following}
-        messagesAfterLater={rows.messagesAfterLater && under(rows.messagesAfterLater)}
+      <StreamingTranscriptView
+        runtime={runtime}
+        board={board}
+        chosen={shown.chosen}
+        talking={talking}
+        writing={writing}
+        lines={lines}
+        messages={renderedMessages}
+        messagesAfterLater={renderedAfterLater}
+        staticLiveMessages={staticLiveMessages}
+        following={following}
         holdMessage={open ? holdMessage : undefined}
         briefing={briefing}
-        liveMessages={[...writingReply, ...stepsShown, ...failed, ...unplacedMediaCards, ...unplacedEmailDrafts, ...(endedUnder === undefined ? calendarCard : []), ...mediaNote, ...recordingSummary]}
         standing={standing}
         interim={open && shown.around === 0 && !talking.context.sensitive ? interim : undefined}
         position={{ page: `${shown.chosen}/${shown.page.ticket}`, around: board.messageId(shown.around), earlier, later }}
         visible={visible ?? open}
         // spec/app/assistant/chats.md, "A conversation made new here shows what it holds while its page is read"
         status={pageLoading(shown) ? "loading" : shown.page.status === "Failed" ? "failed" : "loaded"}
-        turn={status === undefined ? undefined : { status, label: label || undefined, onCheck: checkable ? () => void conversation.send(check) : undefined }}
+        openingText={openingText}
+        preparing={preparing}
+        shellViews={shellViews}
+        checkable={checkable}
+        onCheck={onCheck}
         onRetry={chats.can({ type: "reread" }) ? () => void chats.send({ type: "reread" }) : undefined}
         onEarlier={earlier !== undefined && chats.can(readEarlier) ? () => void chats.send(readEarlier) : undefined}
         onLater={later !== undefined && chats.can(readLater) ? () => void chats.send(readLater) : undefined}
         onReturnToOriginal={chats.can({ type: "returnToOriginal", replying, holding: false }) ? returnToOriginal : undefined}
+        onOpenLink={onOpenLink}
+        retry={retry}
+        onSettings={settingsAction ? onSettings : undefined}
       />
     </HeldConversation>
   );

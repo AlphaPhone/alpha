@@ -321,7 +321,7 @@ describe("Messages on an Alpha image", () => {
     expect([document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Text Maya"]')?.value, world.telephony.sent, world.ask.opened, world.ask.said, world.voice.startLiveCaptureCalls])
       .toEqual([dictated, [], openedChats, [], 0]);
 
-    // spec/app/voice/index.md, "Using the transcript fills the field dictation started in, and dictation never sends": a transcript past the longest text goes into the draft whole, as v119 did, with no words
+    // spec/app/voice/index.md, "Using the transcript fills the field dictation started in, and dictation never sends"
     const full = "x".repeat(MMS_MAX_BODY - 4);
     await fill("Text Maya", full);
     await ready(alpha.runtime, Composer, "A draft at the length limit is saved", (state) => state.slot.author === "OwnerWrote" && state.slot.draft.sync === "Kept");
@@ -986,7 +986,7 @@ describe("Messages on an Alpha image", () => {
     expect(document.body.textContent).toContain(sms.body);
     // spec/app/contacts/agent.md, "A text's review shows the recipient and body with separate Send and Decline controls"
     const card = button("Send this text")?.closest("[data-alpha-sms-review]")?.textContent ?? "";
-    expect([card.startsWith(`Review SMSTo: ${displayNumber(sms.recipients[0])}${sms.body}`), card.includes("SIM 1"), card.includes("Keep things as they are.")]).toEqual([true, false, false]);
+    expect([card.startsWith(`Send textTo: ${displayNumber(sms.recipients[0])}${sms.body}`), card.includes("SIM 1"), card.includes("Keep things as they are.")]).toEqual([true, false, false]);
     expect(button("Decline")?.parentElement?.textContent).toBe("DeclineSend");
     expect([review.decisions, review.confirmations, world.telephony.sent]).toEqual([[], [], []]);
     await press("Send this text");
@@ -1216,8 +1216,8 @@ describe("Messages on an Alpha image", () => {
     const review = textReview(world.notes.owner, draft ? "draft-to-number" : "text-to-number", compose);
     await proposeText(world, review, draft ? "Draft a text to 202-555-0142 saying, can you bring ice tomorrow?" : "text 202-555-0142 can you bring ice tomorrow?", "The proposal is read");
     await vi.waitFor(() => expect(button(draft ? "Open draft" : "Send this text")).toBeDefined());
-    expect(document.body.textContent).toContain(draft ? "Open an editable text draft" : `To: ${displayNumber("+12025550142")}`);
-    expect(document.body.textContent).not.toContain(draft ? "Review this text on your phone" : "Open an editable text draft");
+    expect(document.body.textContent).toContain(draft ? "Draft a text" : `To: ${displayNumber("+12025550142")}`);
+    expect(document.body.textContent).not.toContain(draft ? "Send text" : "Draft a text");
     expect(button(draft ? "Send this text" : "Open draft")).toBeUndefined();
     expect([review.decisions, review.claims, review.confirmations, world.telephony.sent]).toEqual([[], [], [], []]);
   });
@@ -1312,15 +1312,15 @@ describe("Messages on an Alpha image", () => {
     expect([review.senderReads, review.receipts, review.completions]).toEqual([[], [], []]);
     if (!selected) {
       const card = document.body.textContent ?? "";
-      expect([card.includes("Read latest text sender"), card.includes(scope === "whole number"
-        ? "Read the phone number of your latest incoming text." : "Share the last four digits of the newest incoming SMS sender."), card.includes("thread ID")]).toEqual([true, true, false]);
+      expect([card.includes("Check latest text sender"), card.includes(scope === "whole number"
+        ? "Let Alpha see the phone number of your latest text." : "Let Alpha see the last four digits of your latest text sender."), card.includes("thread ID")]).toEqual([true, true, false]);
     }
     // spec/app/assistant/cards.md, "A phone step's result chip stands under the reply that offered it, and a reply that only offered the review gives way to it": compact card shows title and what it does with Decline + Approve in its footer and no icon, and the reply that offered the card stays while it shows
     const offers = () => (document.body.textContent ?? "").split("Review this read on your phone.").length - 1;
     const offered = offers();
     const actionRow = button("Approve")?.parentElement;
     const decisionCard = actionRow?.parentElement;
-    expect([decisionCard?.textContent?.includes(selected ? "Share open messages" : "Read latest text sender"), decisionCard?.textContent?.includes("Keep things as they are."), decisionCard?.querySelectorAll("svg").length, offered > 0])
+    expect([decisionCard?.textContent?.includes(selected ? "Read open messages" : "Check latest text sender"), decisionCard?.textContent?.includes("Keep things as they are."), decisionCard?.querySelectorAll("svg").length, offered > 0])
       .toEqual([true, false, 0, true]);
     if (!selected) {
       world.telephony.texts.push({ id: 2, thread: 12, address: "+14155550122", box: "inbox", date: 1_700_000_060_000, body: "Keep this out of the receipt", read: false });
@@ -1334,15 +1334,20 @@ describe("Messages on an Alpha image", () => {
     expect(review.senderReads).toEqual(selected ? [] : [scope === "whole number"]);
     expect(world.telephony.sent).toEqual([]);
     await vi.waitFor(() => expect(document.body.textContent).toContain("The reviewed read answered the original request."));
-    // spec/app/assistant/cards.md, "A phone step's result chip stands under the reply that offered it, and a reply that only offered the review gives way to it": v119's chip says what the phone read, in that reply's place, before the answer
-    const chip = await vi.waitFor(() => {
-      const shown = document.querySelector("[data-alpha-device-receipt]")?.textContent;
-      if (!shown) throw new Error("No result chip after Approve");
-      return shown;
-    });
-    const page = document.body.textContent ?? "";
-    expect([chip, offers(), page.lastIndexOf(prompt) < page.indexOf(chip), page.indexOf(chip) < page.indexOf("The reviewed read answered the original request.")])
-      .toEqual([selected ? "Shared the open thread." : scope === "whole number" ? "+14155550122" : "Latest incoming SMS sender ends in 0122.", offered - 1, true, true]);
+    // spec/app/assistant/cards.md, "A phone step's result chip stands under the reply that offered it, and a reply that only offered the review gives way to it": the chip says what the phone read, in that reply's place, before the answer
+    if (selected) {
+      await vi.waitFor(() => expect(offers()).toBe(offered - 1));
+      expect(document.querySelector("[data-alpha-device-receipt]")).toBeNull();
+    } else {
+      const chip = await vi.waitFor(() => {
+        const shown = document.querySelector("[data-alpha-device-receipt]")?.textContent;
+        if (!shown) throw new Error("No result chip after Approve");
+        return shown;
+      });
+      const page = document.body.textContent ?? "";
+      expect([chip, offers(), page.lastIndexOf(prompt) < page.indexOf(chip), page.indexOf(chip) < page.indexOf("The reviewed read answered the original request.")])
+        .toEqual([scope === "whole number" ? "+14155550122" : "Latest incoming SMS sender ends in 0122.", offered - 1, true, true]);
+    }
   });
 
   it(`Omits messages.read.v1 from turns without an open conversation and shows a declinable notice if messages_read_selected is proposed anyway (spec/app/contacts/agent.md, "The agent reads only the conversation, voicemail or contact open on screen, as the phone last read it")`, async () => {
@@ -1479,7 +1484,7 @@ describe("Messages on an Alpha image", () => {
     expect([await toastsIssued(alpha) - before, world.telephony.sent]).toEqual([0, []]);
   });
 
-  it(`Dictation starts while the phone has not told its call state, as the Sunday demo build did (spec/app/voice/index.md, "Using the transcript fills the field dictation started in, and dictation never sends")`, async () => {
+  it(`Dictation starts while the phone has not told its call state (spec/app/voice/index.md, "Using the transcript fills the field dictation started in, and dictation never sends")`, async () => {
     const world = image();
     world.telephony.callStateKnown = false;
     const { alpha } = await openImage(world);

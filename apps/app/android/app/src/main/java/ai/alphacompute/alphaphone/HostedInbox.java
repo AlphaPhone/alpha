@@ -23,7 +23,7 @@ final class HostedInbox {
  private static final int MAX_PAGES = 2;
  private static final int MAX_PAGE = 50;
  private static final int RETAINED = 100;
- private static final int LEGACY_INDEX_LIMIT = 200;
+ private static final int SAVED_INDEX_LIMIT = 200;
  private static final int RESULT_CHARACTERS = 200_000;
  private static final long MAX_CURSOR = 9_007_199_254_740_991L;
  private static final List<String> IDS = List.of("runId", "workflowId", "workflowVersionId", "templateVersion");
@@ -389,7 +389,7 @@ final class HostedInbox {
  private static List<String> list(JSONObject value, String field, boolean required) throws Exception {
   if (!required && !value.has(field)) return List.of();
   JSONArray array = value.getJSONArray(field);
-  if (array.length() > LEGACY_INDEX_LIMIT) throw new IllegalStateException("Saved inbox exceeds its limit");
+  if (array.length() > SAVED_INDEX_LIMIT) throw new IllegalStateException("Saved inbox exceeds its limit");
   List<String> result = new ArrayList<>();
   Set<String> seen = new HashSet<>();
   for (int at = 0; at < array.length(); at++) {

@@ -22,7 +22,7 @@ export function SettingsPageLinks({ links, first = 0, onOpen, place, onPlace }: 
   return (
     <>
       {links.map(({ page, title, icon, thinLayer, thinRef }, index) => (
-        <SettingsNavRow key={page} title={title} icon={icon} ref={thinRef} data-alpha-thin-control={thinLayer} onOpen={onOpen && (() => onOpen(page))} {...placed({ place, onPlace }, first + index)} />
+        <SettingsNavRow key={page} title={title} icon={icon} ref={thinRef} data-alpha-suite-control={thinLayer} onOpen={onOpen && (() => onOpen(page))} {...placed({ place, onPlace }, first + index)} />
       ))}
     </>
   );

@@ -349,21 +349,19 @@ pure def lawSlackNoticeOpensAConversationOnlyInAHeldWorkspace(held: bool, conver
   slackNoticeOpens(held, conversation, thread) != SlackOpensList implies (held and conversation)
 ```
 
-## Story: Sign in to Slack again now that my agent holds it
+## Story: Sign in to Slack through my agent
 
-> As the owner, I want my phone to keep no Slack sign-in of its own now
-> that my agent holds my workspaces, and to sign in once more through it.
+> As the owner, I want my phone to keep no Slack sign-in of its own while
+> my agent holds my workspaces, and to sign in through it.
 
-### The phone erases the Slack sign-ins it kept itself, and Slack asks the owner to connect a workspace through the agent
+### The phone clears device-stored Slack sign-in slots, and Slack asks the owner to connect a workspace through the agent
 
-The phone once kept each workspace's Slack grant in its own secure store.
-The agent holds them now, so the phone erases that slot whenever Alpha
-starts, which erases nothing once it is gone, and Slack shows the owner
-how to connect a workspace again. Android erases the slot an earlier
-phone shared between Slack and Telegram (`retiredSharedSignIn`) the
-same way, for both apps, rather than moving its grants on.
+The agent holds each workspace's Slack grant. On startup, the phone clears
+any device-stored Slack sign-in slot (`clearedSlackSignIn`) and any shared
+messaging sign-in slot (`clearedSharedSignIn`), which is a no-op once absent,
+and Slack shows the owner how to connect a workspace through the agent.
 
 ```quint
-pure val retiredSlackSignIn: str = "messaging-sessions:slack:v2"
-pure val retiredSharedSignIn: str = "messaging-sessions:v1"
+pure val clearedSlackSignIn: str = "messaging-sessions:slack:v2"
+pure val clearedSharedSignIn: str = "messaging-sessions:v1"
 ```

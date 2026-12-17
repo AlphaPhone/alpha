@@ -5,6 +5,7 @@ import {
   type SignalAttachmentMime,
   type SignalChat,
   type SignalDisappearingTimer,
+  type SignalMessage,
   type SignalReceiptStatus,
   type SignalSafetyNumber,
   type Told,
@@ -48,6 +49,23 @@ export function normalizeSignalRoutePath(path: string): string {
   return queryAt === -1 ? normalized : `${normalized}${path.slice(queryAt)}`;
 }
 
+const SERVICE_ID_RE = /^(?:(?:aci|pni|uuid):\s*)?[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/iu;
+const E164_RE = /^\+[1-9][0-9]{6,14}$/u;
+const ZERO_UUID = "00000000-0000-0000-0000-000000000000";
+const RASTER_DATA_URL_RE = /^data:image\/(?:jpeg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/u;
+const RAW_JPEG_BASE64_RE = /^\/9j\/[A-Za-z0-9+/=]+$/u;
+
+function hasIsoControl(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) return true;
+  }
+  return false;
+}
+
+/** Maximum inline image size auto-loaded without requiring a manual Preview tap (`1 MiB`). */
+export const SIGNAL_INLINE_IMAGE_AUTO_LOAD_BYTES = 1024 * 1024;
+
 /** Maximum byte size for a Signal attachment (`4 MiB`). */
 export const SIGNAL_MAX_ATTACHMENT_BYTES = signalMaxAttachmentBytes;
 
@@ -69,13 +87,6 @@ export const SIGNAL_MUTE_OPTIONS: ReadonlyArray<{ readonly label: string; readon
   { label: "1 day", durationMs: 86_400_000 },
   { label: "7 days", durationMs: 604_800_000 },
   { label: "Always", durationMs: undefined },
-];
-
-/** Undo window presets in milliseconds for Signal Auto-reply mode. */
-export const SIGNAL_UNDO_WINDOWS_MS: ReadonlyArray<{ readonly ms: number; readonly label: string }> = [
-  { ms: 5000, label: "5s" },
-  { ms: 10000, label: "10s" },
-  { ms: 30000, label: "30s" },
 ];
 
 /** Allowed Signal attachment MIME types matching `SignalAttachmentMimeWire`. */
@@ -114,7 +125,7 @@ export function formatDisappearingShort(seconds: number): string {
   return `${Math.round(seconds / 604800)}w`;
 }
 
-/** Human-readable disappearing timer label from the canonical options list. */
+/** Human-readable disappearing timer label from the options list. */
 export function formatDisappearingLabel(seconds: number): string {
   return SIGNAL_TIMER_OPTIONS.find((item) => item.seconds === seconds)?.label ?? "Off";
 }
@@ -226,7 +237,94 @@ export function signalReceiptTick(status: SignalReceiptStatus | undefined): Sign
   }
 }
 
-/** Maps Signal wire receipt status to `@repo/ui` `MessageDeliveryStatus`. */
+/** Sanitizes a person display name so raw `aci:`/`pni:`/`uuid:` identifiers never leak into UI. */
+export function signalPersonLabel(text: string | undefined, fallback = "Signal contact"): string {
+  const trimmed = text?.trim() ?? "";
+  if (trimmed === "" || SERVICE_ID_RE.test(trimmed)) return fallback;
+  return trimmed;
+}
+
+/** Sanitizes a group or chat title so raw `group:`/`grp:` IDs never leak into UI. */
+function signalTitle(id: string, title: string | undefined): string {
+  const text = title?.trim() ?? "";
+  if (id.startsWith("group:") || id.startsWith("grp:")) {
+    const suffix = id.slice(id.indexOf(":") + 1);
+    if (text === "" || text === id || text === suffix) return "Signal Group";
+  }
+  return text === "" ? id : text;
+}
+
+function directAci(raw: string | undefined): string | undefined {
+  if (raw === undefined) return undefined;
+  const trimmed = raw.trim().toLowerCase();
+  const stripped = trimmed.startsWith("aci:") ? trimmed.slice(4) : trimmed;
+  if (stripped.length !== 36 || !SERVICE_ID_RE.test(stripped) || stripped === ZERO_UUID) return undefined;
+  return stripped;
+}
+
+function contactNumber(chat: Pick<SignalChat, "chat" | "kind" | "phone">): string | undefined {
+  if (chat.kind !== "DirectChat") return undefined;
+  const trimmedPhone = chat.phone?.trim();
+  const value = trimmedPhone && trimmedPhone !== "" ? trimmedPhone : chat.chat;
+  return E164_RE.test(value) && (!E164_RE.test(chat.chat) || value === chat.chat) ? value : undefined;
+}
+
+/** Safe display title for any Signal chat (direct, group, or Note to Self). */
+export function safeLabel(chat: Pick<SignalChat, "chat" | "kind" | "title" | "phone">): string {
+  if (chat.kind === "GroupV2") return signalTitle(chat.chat, chat.title);
+  if (chat.kind === "NoteToSelf") return "Note to Self";
+  return signalPersonLabel(chat.title, contactNumber(chat) ?? "Signal contact");
+}
+
+/** Resolves a group message sender name using uniquely named direct chats when the message only carried a raw ACI/phone. */
+export function groupSenderLabel(
+  message: Pick<SignalMessage, "chat" | "out" | "senderId" | "senderName" | "deletedForEveryone">,
+  chats: readonly SignalChat[],
+  uniqueDirectNames: Readonly<Record<string, boolean>> = {},
+): string {
+  if (message.out) return "You";
+  const fallback = signalPersonLabel(message.senderName);
+  if (message.deletedForEveryone === true) return fallback;
+  const group = chats.find((c) => c.chat === message.chat && c.kind === "GroupV2" && c.isMember && c.requestState === "Accepted");
+  if (group === undefined) return fallback;
+  const sender = directAci(message.senderId);
+  if (sender === undefined) return fallback;
+  const matchingPeers = chats.filter((c) => directAci(c.chat) === sender || directAci(c.aci) === sender);
+  if (matchingPeers.length !== 1) return fallback;
+  const peer = matchingPeers[0];
+  if (
+    peer === undefined
+    || uniqueDirectNames[peer.chat] !== true
+    || peer.requestState !== "Accepted"
+    || peer.archived
+    || peer.kind !== "DirectChat"
+    || peer.safetyState === "Changed"
+    || directAci(peer.chat) !== sender
+    || (peer.aci !== undefined && directAci(peer.aci) !== sender)
+  ) {
+    return fallback;
+  }
+  const label = message.senderName?.trim() ?? "";
+  if (label !== "" && directAci(label) !== sender && !(E164_RE.test(label) && label === peer.phone)) {
+    return fallback;
+  }
+  if (peer.title.length > 128 || hasIsoControl(peer.title) || E164_RE.test(peer.title)) {
+    return fallback;
+  }
+  return signalPersonLabel(peer.title, fallback);
+}
+
+/** Converts a raw `nativeContactThumbnail` JPEG base64 or raster `data:image/...;base64,...` URI into an `<Avatar src>` value. */
+export function signalAvatarSrc(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  if (RASTER_DATA_URL_RE.test(raw)) return raw;
+  if (raw.length >= 8 && raw.length <= 4096 && RAW_JPEG_BASE64_RE.test(raw)) {
+    return `data:image/jpeg;base64,${raw}`;
+  }
+  return undefined;
+}
+
+/** Maps Signal wire receipt status to `@repo/ui` `MessageDeliveryStatus`, preserving distinct delivered vs read ticks. */
 export function signalDeliveryStatus(status: SignalReceiptStatus | undefined): MessageDeliveryStatus | undefined {
   switch (status) {
     case "sending":
@@ -234,6 +332,7 @@ export function signalDeliveryStatus(status: SignalReceiptStatus | undefined): M
     case "sent":
       return "sent";
     case "delivered":
+      return "delivered";
     case "read":
       return "read";
     case "failed":

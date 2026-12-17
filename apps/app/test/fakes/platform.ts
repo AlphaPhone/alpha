@@ -10,9 +10,9 @@ export interface PlatformScene {
   unavailableListener?: UnavailableListener;
   /** The open feeds of the agent's events, each with the topic and screen it was opened for. */
   readonly listening: Set<{ readonly topic: string; readonly clientId: string | null; readonly send: (data: unknown) => void }>;
-  /** What the earlier Alpha kept in its connection plugin's encrypted slots, by slot. */
-  readonly earlier: Map<string, string>;
-  /** The earlier slots whose file the phone's key no longer opens, or that exceed the earlier Alpha's limit for them. */
+  /** Encrypted slots stored in the connection plugin, by slot. */
+  readonly storedSlots: Map<string, string>;
+  /** Stored slots whose file the phone's key no longer opens, or that exceed the slot size limit. */
   readonly unreadable: Set<string>;
   /** The streams the agent is still writing for `/api/platform/drip`, which says one thing and then waits. */
   readonly dripping: Set<object>;
@@ -34,11 +34,11 @@ export interface PlatformScene {
 }
 
 export function platformScene(): PlatformScene {
-  return { listening: new Set(), earlier: new Map(), unreadable: new Set(), dripping: new Set(), hanging: new Set(), unlisted: new Set(), network: { seen: "cafe", lat: 51.5, lng: -0.12, accuracy: 40, failing: false, asked: [] }, messagesReview: { answer: "unavailable", asked: [] } };
+  return { listening: new Set(), storedSlots: new Map(), unreadable: new Set(), dripping: new Set(), hanging: new Set(), unlisted: new Set(), network: { seen: "cafe", lat: 51.5, lng: -0.12, accuracy: 40, failing: false, asked: [] }, messagesReview: { answer: "unavailable", asked: [] } };
 }
 
 const digest = "[a-f0-9]{64}";
-/** The earlier page's own drafts and pending records, the only slots `AlphaConnectionPlugin.java` answers for (`AlphaEarlier.PAGE_SLOTS`). */
+/** The page's stored drafts and pending records, the only slots `AlphaConnectionPlugin.java` answers for (`AlphaStoredState.PAGE_SLOTS`). */
 const pageSlots = new RegExp(`^(?:${[
   "inbox-drafts:v1:[\\s\\S]*", `inbox-operation:v1:${digest}`, "sms-draft:v1:(new|thread:[1-9][0-9]{0,18})",
   `assistant-draft:v1:${digest}`, "alpha-proposal:v1", "stage-session:v1", `workflow-draft:v1:${digest}`, "clock-handoff:v1:device",
@@ -47,20 +47,20 @@ const pageSlots = new RegExp(`^(?:${[
 ].join("|")})$`);
 
 /**
- * `AlphaConnectionPlugin.java`, which reads the earlier Alpha's encrypted slots where they are: `secureRead` answers
+ * `AlphaConnectionPlugin.java`, which reads stored encrypted slots where they are: `secureRead` answers
  * `{ value }`, null for an empty slot, and `secureCompareExchange` only clears a slot while it holds `expectedValue`.
- * Each refuses a slot the earlier page did not keep, and a read refuses a slot that cannot be opened.
+ * Each refuses an unknown slot, and a read refuses a slot that cannot be opened.
  */
 export function alphaConnection(scene: PlatformScene): Faked {
   return () => ({
     secureRead({ slot }: { slot: string }) {
       if (!pageSlots.test(slot) || scene.unreadable.has(slot)) return Promise.reject(rejection("Secure storage read failed"));
-      return Promise.resolve({ value: scene.earlier.get(slot) ?? null });
+      return Promise.resolve({ value: scene.storedSlots.get(slot) ?? null });
     },
     secureCompareExchange({ slot, expectedValue, value }: { slot: string; expectedValue: string; value: string | null }) {
       if (!pageSlots.test(slot) || typeof expectedValue !== "string" || value !== null) return Promise.reject(rejection("Secure draft update failed"));
-      if (scene.earlier.get(slot) !== expectedValue) return Promise.resolve({ status: "conflict" });
-      scene.earlier.delete(slot);
+      if (scene.storedSlots.get(slot) !== expectedValue) return Promise.resolve({ status: "conflict" });
+      scene.storedSlots.delete(slot);
       return Promise.resolve({ status: "saved" });
     },
   });

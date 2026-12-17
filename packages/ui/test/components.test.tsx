@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const mapState = vi.hoisted(() => ({
   markers: [] as { element: HTMLElement; removed: boolean }[],
+  easeTo: [] as unknown[],
   fitBounds: [] as unknown[],
   maps: [] as { style: unknown; center?: unknown; zoom?: unknown; bearing?: unknown; pitch?: unknown }[],
   paint: [] as { layer: string; prop: string; value: unknown }[],
@@ -56,7 +57,7 @@ vi.mock("maplibre-gl", () => {
     getLayer(id: string) { return this.layers.has(id) ? { id } : undefined; }
     setPaintProperty(layer: string, prop: string, value: unknown) { mapState.paint.push({ layer, prop, value }); }
     getSource() { return { setData() {} }; }
-    easeTo() {}
+    easeTo(options?: unknown) { mapState.easeTo.push(options); }
     fitBounds(_bounds: unknown, options?: unknown) { mapState.fitBounds.push(options); }
     getCenter() {
       const point = { lng: mapState.center.lng, lat: mapState.center.lat, wrap() { return point; } };
@@ -101,7 +102,7 @@ import { HomeTileGrid } from "../src/components/home/HomeTileGrid.tsx";
 import { InboxAccountList } from "../src/components/inbox/InboxAccountList.tsx";
 import { InboxListScreen } from "../src/components/inbox/InboxListScreen.tsx";
 import { InboxMessageRow } from "../src/components/inbox/InboxMessageRow.tsx";
-import { MapView } from "../src/components/MapView.tsx";
+import { invertHexColor, MapView } from "../src/components/MapView.tsx";
 import { Avatar } from "../src/components/Avatar.tsx";
 import { AttachMediaSheet } from "../src/components/messaging/AttachMediaSheet.tsx";
 import { AuthStepFrame } from "../src/components/messaging/AuthStepFrame.tsx";
@@ -113,6 +114,8 @@ import { formatDateDivider, formatListTime } from "../src/components/messaging/f
 import { MessageItem } from "../src/components/messaging/MessageItem.tsx";
 import { PhotosMenu } from "../src/components/photos/PhotosMenu.tsx";
 import { Progress } from "../src/components/Progress.tsx";
+import { Menu, MenuContent, MenuItem, MenuTrigger } from "../src/components/Menu.tsx";
+import { LayerCompanionContext } from "../src/lib/layers.tsx";
 import { Sheet, SheetContent } from "../src/components/Sheet.tsx";
 import { SettingsNetworkPage } from "../src/components/settings/SettingsNetworkPage.tsx";
 import { StartupMark } from "../src/components/startup/StartupMark.tsx";
@@ -476,7 +479,7 @@ describe("UI component contracts", () => {
     const menu = container.querySelector<HTMLElement>("[role=menu]");
     expect(menu).not.toBeNull();
     const readAloud = [...(menu?.querySelectorAll<HTMLButtonElement>("[role=menuitem]") ?? [])]
-      .find((item) => item.textContent === "Read aloud");
+      .find((item) => item.getAttribute("aria-label") === "Read aloud");
     expect(readAloud).toBeDefined();
 
     act(() => {
@@ -638,6 +641,10 @@ describe("UI component contracts", () => {
     };
     render(<MapView {...baseProps} surface={2} style={rasterStyle} />);
     expect(mapState.maps.length).toBe(beforeRaster + 1);
+    const rasterCanvasHost = screen.getByRole("application", { name: "Map" });
+    expect(rasterCanvasHost.getAttribute("data-map-theme")).toBe("light");
+    expect(rasterCanvasHost.getAttribute("data-map-raster-dark")).toBeNull();
+    expect(rasterCanvasHost.className).not.toContain("invert(1)");
     const paintBefore = mapState.paint.length;
     act(() => {
       document.documentElement.classList.remove("light");
@@ -646,8 +653,77 @@ describe("UI component contracts", () => {
       window.dispatchEvent(new CustomEvent("alpha-theme-change", { detail: { themeId: "gruvbox", isDark: true } }));
     });
     expect(mapState.maps.length).toBe(beforeRaster + 1);
+    expect(rasterCanvasHost.getAttribute("data-map-theme")).toBe("dark");
+    expect(rasterCanvasHost.getAttribute("data-map-raster-dark")).toBe("true");
+    expect(rasterCanvasHost.className).toContain("[&_.maplibregl-canvas]:[filter:invert(1)_hue-rotate(180deg)_brightness(0.95)_contrast(0.9)]");
     expect(mapState.paint.slice(paintBefore).map((entry) => entry.layer)).toContain("land");
     expect(mapState.paint.slice(paintBefore).map((entry) => entry.layer)).toContain("route-line");
+    const hexOf = (r: number, g: number, b: number) =>
+      `#${[r, g, b].map((c) => c.toString(16).padStart(2, "0")).join("")}`;
+    expect(invertHexColor(hexOf(24, 24, 27))).toBe(hexOf(228, 228, 231));
+    expect(invertHexColor(hexOf(250, 250, 250))).toBe(hexOf(5, 5, 5));
+    expect(invertHexColor(hexOf(59, 130, 246))).toBe(hexOf(9, 80, 196));
+    expect(invertHexColor("transparent")).toBe("transparent");
+  });
+
+  // spec/app/maps/credits.md, "The camera goes to what the owner picked, on every map"
+  it("mounts directly at a known centre camera without an opening world jump and reacts to colorScheme style mutations", async () => {
+    const bright = "https://tiles.openfreemap.org/styles/bright";
+    const dark = "https://tiles.openfreemap.org/styles/dark";
+    document.documentElement.classList.remove("dark", "light");
+    document.documentElement.style.colorScheme = "";
+    const easeBefore = mapState.easeTo.length;
+    render(
+      <MapView
+        label="Map"
+        surface={3}
+        style={{ kind: "vector", url: bright, darkUrl: dark }}
+        opening={{ at: { lat: 45, lng: -98 }, zoom: 2 }}
+        pins={[]}
+        camera={{ kind: "centre", key: "here:1", at: { lat: 37.908, lng: -121.601 }, zoom: 14 }}
+        compass={() => false}
+        onReady={noop}
+        onTrouble={noop}
+        onPin={noop}
+        onPress={noop}
+        onPressMove={noop}
+        onPressEnd={noop}
+        onSettled={noop}
+      />,
+    );
+    expect(mapState.maps.at(-1)).toMatchObject({ style: bright, center: [-121.601, 37.908], zoom: 14 });
+    expect(mapState.easeTo.length).toBe(easeBefore);
+
+    await act(async () => {
+      document.documentElement.style.colorScheme = "dark";
+      await Promise.resolve();
+    });
+    expect(mapState.maps.at(-1)?.style).toBe(dark);
+    await act(async () => {
+      document.documentElement.style.colorScheme = "";
+      await Promise.resolve();
+    });
+  });
+
+  // spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone"
+  it("keeps dropdown MenuContent clean without embedding LayerCompanionContext", () => {
+    const attach = vi.fn();
+    render(
+      <LayerCompanionContext value={{ attach, escape: vi.fn() }}>
+        <Menu open>
+          <MenuTrigger asChild><button type="button" aria-label="Options">Options</button></MenuTrigger>
+          <MenuContent>
+            <MenuItem>Select</MenuItem>
+            <MenuItem>New folder</MenuItem>
+          </MenuContent>
+        </Menu>
+      </LayerCompanionContext>,
+    );
+    const menu = document.querySelector<HTMLElement>('[role="menu"]');
+    expect(menu).not.toBeNull();
+    expect(document.querySelector("[data-alpha-menu-dialog]")).toBeNull();
+    expect(document.querySelector("[data-alpha-menu-dock]")).toBeNull();
+    expect(attach).not.toHaveBeenCalled();
   });
 
   // spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone"
@@ -957,7 +1033,7 @@ describe("UI component contracts", () => {
   });
 
   // spec/app/slack/index.md, "Story: See what changed in Slack while it is open"; spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"
-  it("renders compact channel rows without visual double hash, date divider pills, zero avatar gutter when showAvatar is false, and unified ChatComposer dock mark", () => {
+  it("renders compact channel rows without visual double hash, date divider pills, zero avatar gutter when showAvatar is false, and floating-dock ChatComposer mark", () => {
     const onReact = vi.fn();
     const onReply = vi.fn();
     const onCopy = vi.fn();
@@ -1052,7 +1128,7 @@ describe("UI component contracts", () => {
     expect(ownBubble.className).toContain("text-primary-foreground");
 
     const composerHost = render(
-      <ChatComposer unified value="" placeholder="Message" onValueChange={noop} onSwapTarget={noop} onAttach={onAttach} attachLabel="Attach media" />,
+      <ChatComposer floatingDock value="" placeholder="Message" onValueChange={noop} onSwapTarget={noop} onAttach={onAttach} attachLabel="Attach media" />,
     );
     expect(document.documentElement.hasAttribute("data-alpha-covers-dock")).toBe(true);
     const attachBtn = composerHost.querySelector<HTMLButtonElement>('button[aria-label="Attach media"]');
@@ -1064,7 +1140,7 @@ describe("UI component contracts", () => {
   });
 
   // spec/app/assistant/chats.md, "The list of conversations is read whenever it is shown"; spec/app/messages/composer.md, "Story: Let Alpha suggest a draft"
-  it("renders unified bottom AttachMediaSheet for Messages, Ask Alpha, and Slack inline composer attach triggers", () => {
+  it("renders compact Chat actions popover for Ask Alpha and AttachMediaSheet for Messages and Slack", () => {
     const onAttach = vi.fn();
     const onSearch = vi.fn();
     const askHost = render(<AssistantChatActions placement="sheet" onAttach={onAttach} onSearch={onSearch} />);
@@ -1072,12 +1148,13 @@ describe("UI component contracts", () => {
     act(() => {
       askTrigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     });
-    expect(document.querySelector('[data-alpha-attach-sheet="assistant"]')).not.toBeNull();
+    expect(document.querySelector('[data-alpha-attach-sheet="assistant"]')).toBeNull();
+    expect(document.querySelector('[role="menu"][aria-label="Chat actions"]')).not.toBeNull();
     const askItems = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
     expect(askItems.map((el) => el.textContent)).toEqual(["Attach media", "Search chat"]);
     act(() => { askItems[0].click(); });
     expect(onAttach).toHaveBeenCalledTimes(1);
-    expect(document.querySelector('[data-alpha-attach-sheet="assistant"]')).toBeNull();
+    expect(document.querySelector('[role="menu"][aria-label="Chat actions"]')).toBeNull();
 
     const onCamera = vi.fn();
     const onFiles = vi.fn();
@@ -1094,7 +1171,7 @@ describe("UI component contracts", () => {
 
     const onComposerAttach = vi.fn();
     const composerHost = render(
-      <ChatComposer unified value="" placeholder="Message" onValueChange={noop} onSwapTarget={noop} onAttach={onComposerAttach} attachLabel="Attach media" />,
+      <ChatComposer floatingDock value="" placeholder="Message" onValueChange={noop} onSwapTarget={noop} onAttach={onComposerAttach} attachLabel="Attach media" />,
     );
     const attachButton = composerHost.querySelector<HTMLButtonElement>('button[aria-label="Attach media"]')!;
     expect(attachButton).not.toBeNull();

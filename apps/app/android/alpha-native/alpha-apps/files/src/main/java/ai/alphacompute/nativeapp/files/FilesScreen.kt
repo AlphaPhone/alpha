@@ -216,7 +216,7 @@ private data class SortFieldSpec(
     val icon: ImageVector,
 )
 
-private val OgSortFields = listOf(
+private val SortFields = listOf(
     SortFieldSpec(FileSortField.NAME, Icons.Rounded.Title),
     SortFieldSpec(FileSortField.DATE, Icons.Rounded.CalendarToday),
     SortFieldSpec(FileSortField.SIZE, Icons.Outlined.Storage),
@@ -227,7 +227,7 @@ private data class CategorySpec(
     val icon: ImageVector,
 )
 
-private val OgCategories = listOf(
+private val FileCategories = listOf(
     CategorySpec(FilesSection.DOWNLOADS, Icons.Outlined.Download),
     CategorySpec(FilesSection.IMAGES, Icons.Outlined.Image),
     CategorySpec(FilesSection.VIDEOS, Icons.Outlined.VideoFile),
@@ -975,7 +975,7 @@ private fun FilesOptionsMenu(
                 color = palette.border,
                 modifier = Modifier.padding(vertical = 4.dp),
             )
-            OgSortFields.forEach { spec ->
+            SortFields.forEach { spec ->
                 val selected = uiState.sortField == spec.field
                 DropdownMenuItem(
                     onClick = { onSelectSort(spec.field) },
@@ -1215,7 +1215,7 @@ private fun FilesHomeContent(
             )
         }
 
-        items(OgCategories, key = { "cat:${it.section.wireId}" }) { category ->
+        items(FileCategories, key = { "cat:${it.section.wireId}" }) { category ->
             val count = uiState.categoryCounts[category.section]
             FilesPlaceRow(
                 palette = palette,

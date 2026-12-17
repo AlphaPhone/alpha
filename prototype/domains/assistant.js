@@ -132,7 +132,7 @@ function defaultConversations() {
         {
           id: "m-202",
           role: "assistant",
-          text: "Top 3 items from **Design_Review_Notes.md**:\n- Token parity across all 6 theme packs\n- Inline voice controls with zero status labels\n- Single-source Home card order (`TimerCard` supersedes `AlarmCard`)\n\nWhich topic should we cover first?",
+          text: "Top 3 items from **Design_Review_Notes.md**:\n- Consistent tokens across all 6 theme packs\n- Inline voice controls with zero status labels\n- Single-source Home card order (`TimerCard` supersedes `AlarmCard`)\n\nWhich topic should we cover first?",
           question: {
             name: "review-topic",
             options: [
@@ -236,6 +236,7 @@ function defaultVoiceState() {
     waveTick: 0,
     phaseTicks: 0,
     replyChat: null,
+    preparedView: null,
     draftOnly: false,
     conversation: null,
   };
@@ -575,7 +576,7 @@ function renderReplyFailureAndDraftCard(A) {
 }
 
 /**
- * Voice TalkControls (100% parity with apps/app/src/voice/TalkControls.tsx):
+ * Voice TalkControls (Matches apps/app/src/voice/TalkControls.tsx):
  * - ZERO visible status words (screen-reader only!)
  * - 18px spinner while phase === "starting", otherwise VoiceWaveform bars
  * - Speaker mute/unmute, Mic mute/unmute, outline Stop (pure cancel), primary Send (arrowUp while Starting/Listening/Transcribing)
@@ -681,12 +682,14 @@ function sendVoiceTurn(S) {
   const conv = activeConv(S);
   conv.messages.push({ id: `m-v-${Date.now()}`, role: "user", text: V.interimUser.trim(), time: "Now" });
   V.replyChat = conv.id;
+  V.preparedView = S.scenario === "voice-open" && V.interimUser === "Open Messages" ? "Messages" : null;
   V.interimUser = "";
-  V.phase = "processing";
-  V.phaseTicks = 0;
+  V.phase = V.preparedView ? "speaking" : "processing";
+  V.interimAlpha = V.preparedView ? "Sure." : "";
+  V.phaseTicks = V.preparedView ? 1 : 0;
 }
 
-function advanceVoiceReply(S) {
+function advanceVoiceReply(S, ctx) {
   if (!talkCurrent(S)) return;
   const V = S.voice;
   const conv = activeConv(S);
@@ -696,12 +699,16 @@ function advanceVoiceReply(S) {
     V.interimAlpha = "Your **Design review with Maya** starts at 10:30 AM. Want me to join 5 minutes early?";
     return;
   }
+  const view = V.replyChat === conv.id && S.view === "Home" ? V.preparedView : null;
   if (V.replyChat === conv.id && V.interimAlpha) {
-    conv.messages.push({ id: `m-va-${Date.now()}`, role: "assistant", text: V.interimAlpha, time: "Now" });
+    const text = V.preparedView ? `Opening ${V.preparedView}.` : V.interimAlpha;
+    conv.messages.push({ id: `m-va-${Date.now()}`, role: "assistant", text, time: "Now" });
   }
   V.interimAlpha = "";
+  V.preparedView = null;
   V.replyChat = null;
   V.phase = "listening";
+  if (view) ctx.navTo(view);
 }
 
 function renderTalkControls(S, compact = false) {
@@ -728,7 +735,7 @@ function renderTalkControls(S, compact = false) {
       ? "Unmute microphone"
       : "Mute microphone";
 
-  const speakerBtn = (id) => `<button type="button" class="icon-btn${compact ? "" : " secondary"}" data-act="voice-toggle-speaker" aria-label="${V.speakerMuted ? "Unmute speaker" : "Mute speaker"}" aria-pressed="${V.speakerMuted}"${connecting ? " disabled" : ""} data-proto-id="${id}">
+  const speakerBtn = (id) => `<button type="button" class="icon-btn${compact ? "" : " secondary"}" data-act="voice-toggle-speaker" data-story='spec/app/voice/index.md, "Story: Mute, interrupt and stop"' data-quint="setSpeakerMuted" aria-label="${V.speakerMuted ? "Unmute speaker" : "Mute speaker"}" aria-pressed="${V.speakerMuted}"${connecting ? " disabled" : ""} data-proto-id="${id}">
         ${ui.icon(V.speakerMuted ? "volumeX" : "volume")}
       </button>`;
 
@@ -736,7 +743,7 @@ function renderTalkControls(S, compact = false) {
         ${ui.icon(V.micMuted ? "micOff" : "mic")}
       </button>`;
 
-  const stopBtn = (id) => `<button type="button" class="icon-btn outline voice-stop-btn" data-act="voice-stop" aria-label="Stop voice conversation" data-proto-id="${id}">
+  const stopBtn = (id) => `<button type="button" class="icon-btn outline voice-stop-btn" data-act="voice-stop" data-story='spec/app/voice/index.md, "Story: Mute, interrupt and stop"' data-quint="stop" aria-label="Stop voice conversation" data-proto-id="${id}">
         ${P.voiceStopIcon("ico")}
       </button>`;
 
@@ -776,7 +783,7 @@ function renderTalkControls(S, compact = false) {
   </div>`;
 }
 
-/** Inline DictationControls (100% parity with apps/app/src/voice/DictationControls.tsx) */
+/** Inline DictationControls (Matches apps/app/src/voice/DictationControls.tsx) */
 function renderDictationControls(S) {
   const D = S.dictation;
   if (D.stage === "review") {
@@ -2025,10 +2032,10 @@ P.registerDomain("assistant", {
     "voice-toggle-speaker": (S) => {
       S.voice.speakerMuted = !S.voice.speakerMuted;
     },
-    "voice-simulate-turn": (S) => {
+    "voice-simulate-turn": (S, _el, ctx) => {
       const V = S.voice;
       if (!talkCurrent(S)) return false;
-      if (V.phase === "processing" || V.phase === "speaking") return advanceVoiceReply(S);
+      if (V.phase === "processing" || V.phase === "speaking") return advanceVoiceReply(S, ctx);
       if (V.micMuted) return false;
       if (V.interimUser) return sendVoiceTurn(S);
       V.phase = "listening";
@@ -2156,7 +2163,7 @@ P.registerDomain("assistant", {
     },
   },
 
-  tick: (S) => {
+  tick: (S, ctx) => {
     let dirty = false;
     if (S.voice.active && !talkCurrent(S)) return true;
     if (S.voice.active) {
@@ -2166,7 +2173,7 @@ P.registerDomain("assistant", {
         S.voice.phase = "listening";
         if (!S.voice.micMuted) S.voice.interimUser = "What's next on my calendar today?";
       } else if ((S.voice.phase === "processing" || S.voice.phase === "speaking") && ++S.voice.phaseTicks >= 2) {
-        advanceVoiceReply(S);
+        advanceVoiceReply(S, ctx);
       }
       dirty = true;
     }
@@ -2179,6 +2186,10 @@ P.registerDomain("assistant", {
 
   scenarios: {
     "split-sheet": (S) => { S.assistantDetent = "Sheet"; },
+    "voice-open": (S) => {
+      S.voice = { ...defaultVoiceState(), active: true, conversation: activeConv(S), phase: "listening", interimUser: "Open Messages" };
+      S.assistantDetent = "Sheet";
+    },
     "voice-handoff": (S) => {
       Object.assign(S.voice, {
         active: true, conversation: activeConv(S), phase: "listening", draftOnly: true,
@@ -2272,6 +2283,12 @@ P.registerDomain("assistant", {
   },
 
   onNavigate: (S, nextView) => {
+    if (S.voice.preparedView) {
+      S.voice.preparedView = null;
+      S.voice.interimAlpha = "";
+      S.voice.replyChat = null;
+      S.voice.phase = "listening";
+    }
     S.assistant.invocation = null;
     S.assistant.mailShareDialog = null;
     if (nextView !== "Inbox") S.assistant.attachments = S.assistant.attachments.filter((a) => a.kind !== "mail");

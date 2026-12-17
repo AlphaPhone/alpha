@@ -11,7 +11,7 @@ import {
   attestDeliveryAudienceFromCanonicalRoom, beginTrustedDeliveryAudienceTurn, buildPlannerToolsFromActions, ChannelType, OWNER_EXCLUSIVE_DISCLOSURE_GATE,
   runWithTrajectoryContext, SecretSwapSession, stringToUuid, validateToolArgs, type AgentRuntime, type Memory,
 } from "@elizaos/core";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { pageQueries } from "../gen/agent.ts";
 import {
@@ -607,7 +607,7 @@ function makeClockHarness(startMs = Date.UTC(2026, 10, 24, 14, 0, 0)) {
 }
 
 describe("Alpha product plugin: Clock actions, provider, and routes", () => {
-  // spec/agent/index.md, "The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions, the wallet's action and the owner's Slack and Telegram actions, and every other action the bundle registers is listed as refused"
+  // spec/agent/index.md, "The agent may run Alpha's allowed actions, and every other action the bundle registers is listed as refused"
   it("runs CLOCK_ALARM, CLOCK_TIMER, CLOCK_WORLD actions and injects CLOCK_CONTEXT", async () => {
     const { store, runtime, plugin, advance } = makeClockHarness();
     expect(plugin.name).toBe(alphaAppsPluginName);
@@ -796,16 +796,16 @@ describe("Alpha product plugin: Clock actions, provider, and routes", () => {
     const store = open();
     const routes = createAlphaAppsPlugin({ store, timeZone: "UTC" }).plugin.routes!;
     const put = (body: Record<string, unknown>) => callRoute(routes, "PUT", "/api/alpha/clock", { body });
-    const legacy = { id: "legacy", hour: 6, minute: 0, revision: 1, updatedAtMs: 1000 };
+    const minimal = { id: "minimal", hour: 6, minute: 0, revision: 1, updatedAtMs: 1000 };
     const alarms = [
-      legacy,
-      { ...legacy, id: "off", enabled: false, snoozeMinutes: 9 },
-      { ...legacy, id: "later", phase: "snoozed", fireAtMs: 9000, snoozeUntilMs: 12_345 },
+      minimal,
+      { ...minimal, id: "off", enabled: false, snoozeMinutes: 9 },
+      { ...minimal, id: "later", phase: "snoozed", fireAtMs: 9000, snoozeUntilMs: 12_345 },
     ];
     expect((await put({ alarms })).status).toBe(200);
     const before = store.getClock();
     expect(before.alarms).toMatchObject([
-      { ...legacy, enabled: true, vibrate: true, missed: false, daysMask: 0, phase: "idle", snoozeMinutes: 10 },
+      { ...minimal, enabled: true, vibrate: true, missed: false, daysMask: 0, phase: "idle", snoozeMinutes: 10 },
       { id: "off", enabled: false, snoozeMinutes: 9 },
       { id: "later", phase: "snoozed", fireAtMs: 9000, snoozeUntilMs: 12_345 },
     ]);
@@ -814,14 +814,14 @@ describe("Alpha product plugin: Clock actions, provider, and routes", () => {
       { enabled: false, phase: "ringing" }, { phase: "snoozed" }, { phase: "snoozed", snoozeUntilMs: 0 },
       { fireAtMs: -1 }, { snoozeUntilMs: 1.5 }, { updatedAtMs: Number.MAX_SAFE_INTEGER + 1 },
     ]) {
-      expect((await put({ alarms: [{ ...legacy, revision: 2, ...invalid }], deletedAlarmIds: ["off"] })).status).toBe(400);
+      expect((await put({ alarms: [{ ...minimal, revision: 2, ...invalid }], deletedAlarmIds: ["off"] })).status).toBe(400);
     }
     const timer = { id: "bad", status: "running", durationMs: 1000, remainingMs: 1, revision: 1, updatedAtMs: 1000, startedAtMs: 1000 };
     for (const value of [timer, { ...timer, endAtMs: null }, { ...timer, endAtMs: 1000 }]) {
       expect((await put({ timers: [value] })).status).toBe(400);
     }
     expect(store.getClock()).toEqual(before);
-    const damaged = { ...before, alarms: [...alarms, { ...legacy, id: "bad", enabled: "false" }] };
+    const damaged = { ...before, alarms: [...alarms, { ...minimal, id: "bad", enabled: "false" }] };
     fs.writeFileSync(path.join(dir, "alpha-apps", "clock.json"), JSON.stringify(damaged));
     expect(open().getClock()).toEqual(before);
   });
@@ -942,7 +942,7 @@ describe("Alpha product plugin: Clock actions, provider, and routes", () => {
 const reminderAttempt = "e2dc83a0-8008-5ca8-9ec7-547afb635780";
 
 describe("Alpha product plugin: Reminders actions, provider, recurrence, and routes", () => {
-  // spec/agent/index.md, "The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions, the wallet's action and the owner's Slack and Telegram actions, and every other action the bundle registers is listed as refused"
+  // spec/agent/index.md, "The agent may run Alpha's allowed actions, and every other action the bundle registers is listed as refused"
   it("handles recurrence edge cases accurately", () => {
     expect(advanceDueDate("2026-01-31", "monthly")).toBe("2026-02-28");
     expect(advanceDueDate("2024-01-31", "monthly")).toBe("2024-02-29");
@@ -1467,7 +1467,7 @@ function createRemindersTestHarness(nowMs: number | (() => number), initialTasks
   });
 
   // spec/agent/index.md, "Standalone Reminders can undo only its exact confirmed completion within five seconds"
-  it("accepts the classic prior row once, retaining the real snooze, history and task across repeat Undo", async () => {
+  it("accepts the unversioned prior row once, retaining the real snooze, history and task across repeat Undo", async () => {
     let now = Date.UTC(2026, 10, 24, 8);
     const { store, tasks, routes, params } = await dailyReminder(() => now, 570);
     const until = now + 2 * 60 * 60_000;
@@ -1499,7 +1499,7 @@ function createRemindersTestHarness(nowMs: number | (() => number), initialTasks
   });
 
   // spec/agent/index.md, "Standalone Reminders can undo only its exact confirmed completion within five seconds"
-  it("never replaces a live reminder from a stale classic completion or deletion stash", async () => {
+  it("never replaces a live reminder from a stale unversioned completion or deletion stash", async () => {
     for (const change of ["edited", "during scheduling", "recreated", "expired", "rollback"]) {
       let now = Date.UTC(2026, 10, 24, 8);
       const { store, tasks, replies, routes, item, params } = await dailyReminder(() => now, 570);
@@ -1770,16 +1770,16 @@ function createRemindersTestHarness(nowMs: number | (() => number), initialTasks
       { method: "DELETE" as const, target: "/api/alpha/reminders/lists/list-1?mode=cascade" },
       { method: "DELETE" as const, target: `/api/alpha/reminders/items/rem-1?idempotencyKey=${reminderAttempt}` },
       { method: "DELETE" as const, target: `/api/alpha/reminders/lists/list-1?mode=cascade&idempotencyKey=${reminderAttempt}` },
-      { method: "DELETE" as const, target: "/api/lifeops/calendar/events/ev-1?expectedProviderVersion=v1&idempotencyKey=key-1&cancellationMode=organizer_cancel&notifyAttendees=false&recurrenceScope=instance" },
+      { method: "DELETE" as const, target: "/api/calendar/events/ev-1?expectedProviderVersion=v1&idempotencyKey=key-1&cancellationMode=organizer_cancel&notifyAttendees=false&recurrenceScope=instance" },
       { method: "POST" as const, target: "/api/views/interact-claim" },
       { method: "POST" as const, target: "/api/views/interact-result" },
       { method: "POST" as const, target: "/api/messages/reply-draft" },
       { method: "POST" as const, target: "/api/client-devices/revoke" },
       { method: "POST" as const, target: "/api/cloud/warm" },
-      { method: "GET" as const, target: "/api/lifeops/calendar/sync-control" },
-      { method: "POST" as const, target: "/api/lifeops/calendar/sync-control" },
-      { method: "GET" as const, target: "/api/lifeops/calendar/sync-control/destinations" },
-      { method: "GET" as const, target: "/api/lifeops/calendar/links" },
+      { method: "GET" as const, target: "/api/calendar/sync-control" },
+      { method: "POST" as const, target: "/api/calendar/sync-control" },
+      { method: "GET" as const, target: "/api/calendar/sync-control/destinations" },
+      { method: "GET" as const, target: "/api/calendar/links" },
       { method: "GET" as const, target: "/api/telegram/account/photo?chat=channel%3A9&revision=-911" },
       { method: "GET" as const, target: "/api/telegram/account/media?chat=channel%3A9&message=101&id=-911" },
       { method: "GET" as const, target: "/api/telegram/account/profile?chat=chat%3A20&offset=0&limit=50" },
@@ -2354,7 +2354,7 @@ describe("Bounded external app control in the Alpha product plugin", () => {
     }
     expect((await callRoute(routes, "GET", "/api/alpha-control/next")).body.op).toMatchObject({ opId: op2.opId });
     const receipt2 = await callRoute(routes, "POST", "/api/alpha-control/receipt", {
-      body: { ...postPress, pressAccepted: true, result: { label: "Private legacy press result" } },
+      body: { ...postPress, pressAccepted: true, result: { label: "Private press result" } },
     });
     expect(receipt2).toMatchObject({ status: 200, body: { receipt: { ...postPress, pressAccepted: true } } });
     expect(receipt2.body.receipt).not.toHaveProperty("result");
@@ -2626,10 +2626,10 @@ describe("Bounded external app control in the Alpha product plugin", () => {
   });
 });
 
-describe("Unified Safari Co-Pilot and Photo Graph memory in the Alpha product plugin", () => {
-  // spec/agent/index.md, "The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions, the wallet's action and the owner's Slack and Telegram actions, and every other action the bundle registers is listed as refused"
+describe("Safari Co-Pilot and Photo Graph memory in the Alpha product plugin", () => {
+  // spec/agent/index.md, "The agent may run Alpha's allowed actions, and every other action the bundle registers is listed as refused"
   // spec/app/browser/safariCopilot.md, "Sensitive domains are never passively captured or acted upon, and every executed Safari action requires owner approval"
-  it("serves unified memory routes, blocks sensitive Safari domains, injects MEMORY_GRAPH_CONTEXT, and requires owner approval for Safari actions", async () => {
+  it("serves memory routes, blocks sensitive Safari domains, injects MEMORY_GRAPH_CONTEXT, and requires owner approval for Safari actions", async () => {
     const memory = new AlphaMemoryGraphCoordinator();
     const { plugin } = createAlphaAppsPlugin({ memoryGraph: memory });
     const routes = plugin.routes!;
@@ -2740,6 +2740,23 @@ it('routes named Files places without substituting a category press (spec/agent/
     { pendingReviews: [{}] }, { viewClientId: "other" }, { voiceUi: { ...voiceUi, uiViews: ["files"] } }]) {
     expect((await ask("Show me downloads", "Downloads", changes)).note).toBe("Device note");
   }
+  const filesFilterResult = await (async () => {
+    const id = stringToUuid("list-my-files-no-files-cap");
+    const metadata = { observation, screen, viewDelivery: "completed-action", viewClientId: "phone", voiceUi };
+    const message = { id, roomId, agentId, entityId: owner, content: { source: "device", text: "List my files", metadata } };
+    const session = await port.begin({ headers, conversationId: roomId, requestId: id, message, signal: new AbortController().signal });
+    if (!session) throw new Error("Expected a live device turn");
+    try {
+      return await session.run(() => proposed.handler(runtime, message, undefined, { parameters: { operation: { type: "files_filter", text: "" } } }));
+    } finally {
+      await session.end();
+    }
+  })();
+  expect(filesFilterResult).toMatchObject({
+    success: false,
+    transcriptVisibility: "internal",
+    data: { code: "FILES_STORAGE_UNAVAILABLE", coachingFailure: true, proposalCreated: false, executed: false },
+  });
 });
 
 describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
@@ -3940,9 +3957,11 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask("Open Clock", linked)).toMatchObject({
           text: "", finishReason: "tool_calls", toolCalls: [{ name: "VIEWS", arguments: { cue: "", view: "clock" } }],
         });
-        expect(await ask("Open Clock", { ...linked, hosted: true })).toMatchObject({
+        const hostedClock = await ask("Open Clock", { ...linked, hosted: true });
+        expect(hostedClock).toMatchObject({
           toolChoice: "required", tools: [{ name: "VIEWS", parameters: { properties: { view: { enum: ["clock"] } } } }],
         });
+        expect((hostedClock as { messages?: unknown[] }).messages).toHaveLength(1);
         expect(await ask("Open Clock", {
           view: "home", renderer: true, tools: linked.tools, displayed: [{ role: "button", label: "Clock" }],
         })).toMatchObject({ toolCalls: [{ name: "VIEWS", arguments: { view: "clock" } }] });
@@ -5063,6 +5082,24 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
   it("redacts known vault secrets via the loopback passwords bridge with bearer auth and fails safe when unreachable", async () => {
     const token = "a".repeat(64);
     const seenAuth: string[] = [];
+    const batchSizes: number[] = [];
+    let batchReply: unknown;
+    const readRequest = Schema.decodeUnknownSync(Schema.Union([
+      Schema.Struct({ text: Schema.String }),
+      Schema.Struct({ texts: Schema.Array(Schema.String) }),
+    ]));
+    const redact = (text: string) => {
+      const secret = "s3cr3t-vau1t-pw";
+      const start = text.indexOf(secret);
+      if (start < 0) return { ok: true, redacted: text, replacementCount: 0, matches: [] };
+      const end = start + secret.length;
+      return {
+        ok: true,
+        redacted: `${text.slice(0, start)}__ELIZA_SECRET_1__${text.slice(end)}`,
+        replacementCount: 1,
+        matches: [{ start, end, kind: "password", key: "entry-1" }],
+      };
+    };
     const server = http.createServer((req, res) => {
       seenAuth.push(req.headers.authorization ?? "");
       if (req.headers.authorization !== `Bearer ${token}`) {
@@ -5074,22 +5111,18 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
       req.setEncoding("utf8");
       req.on("data", (chunk) => { body += chunk; });
       req.on("end", () => {
-        const { text } = JSON.parse(body) as { text: string };
-        const secret = "s3cr3t-vau1t-pw";
-        const start = text.indexOf(secret);
-        if (start < 0) {
-          res.writeHead(200, { "content-type": "application/json" });
-          res.end(JSON.stringify({ ok: true, redacted: text, replacementCount: 0, matches: [] }));
+        if (req.method !== "POST" || req.url !== "/redact" || Buffer.byteLength(body) > 262_144) {
+          res.writeHead(400).end();
           return;
         }
-        const end = start + secret.length;
+        const request = readRequest(JSON.parse(body));
         res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({
-          ok: true,
-          redacted: `${text.slice(0, start)}__ELIZA_SECRET_1__${text.slice(end)}`,
-          replacementCount: 1,
-          matches: [{ start, end, kind: "password", key: "entry-1" }],
-        }));
+        if ("texts" in request) {
+          batchSizes.push(request.texts.length);
+          res.end(JSON.stringify(batchReply ?? { ok: true, results: request.texts.map(redact) }));
+        } else {
+          res.end(JSON.stringify(redact(request.text)));
+        }
       });
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -5125,7 +5158,80 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
     expect(swapped).toMatch(/__ELIZA_SECRET_/);
     expect(seenAuth).toEqual([`Bearer ${token}`, `Bearer ${token}`, `Bearer ${token}`, `Bearer ${token}`]);
 
+    const batchStart = batchSizes.length;
+    const batch = redactor.redactKnownSecretsBatchAsync;
+    if (!batch) throw new Error("Loopback redactor lacks batch support");
+    expect(await batch([])).toEqual([]);
+    const texts = Array.from({ length: 1177 }, (_, i) => `field ${i}`);
+    texts[0] = "";
+    texts[255] = "🔑 s3cr3t-vau1t-pw";
+    texts[256] = "repeat s3cr3t-vau1t-pw";
+    const protectedTexts = await batch(texts, (span) => `<${span.kind}:${span.rawMatch.length}>`);
+    expect(protectedTexts.map((item) => item.redacted)).toEqual(texts.map((text) => text.replace("s3cr3t-vau1t-pw", "<password:15>")));
+    expect(protectedTexts[255].spans).toMatchObject([{ start: 3, end: 18, placeholder: "<password:15>" }]);
+    expect(batchSizes.slice(batchStart)).toEqual([256, 256, 256, 256, 153]);
+
+    let occurrence = 0;
+    const repeated = await batch([texts[255], "middle", texts[255]], () => `<${++occurrence}>`);
+    expect(repeated.map((item) => item.redacted)).toEqual(["🔑 <1>", "middle", "🔑 <2>"]);
+    expect(batchSizes.at(-1)).toBe(2);
+
+    const edgeStart = batchSizes.length;
+    const prefix = '💬"\n'.repeat(100);
+    const edge = prefix + "x".repeat(262_144 - Buffer.byteLength(JSON.stringify({ texts: [prefix] })));
+    expect((await batch([edge, "tail"])).map((item) => item.redacted)).toEqual([edge, "tail"]);
+    await expect(batch([edge + "x"])).rejects.toThrow();
+    expect(batchSizes.slice(edgeStart)).toEqual([1, 1]);
+
+    const native = { ok: true, redacted: "[REDACTED_SECRET]", replacementCount: 1 };
+    batchReply = { ok: true, results: [native] };
+    expect(await batch(["s3cr3t-vau1t-pw"])).toEqual([{ redacted: native.redacted, replacementCount: 1, spans: [] }]);
+    for (const invalid of [
+      { ok: false, results: [native] },
+      { ok: true, results: [] },
+      { ok: true, results: [native, native] },
+      { ok: true, results: [{ ...native, ok: false }] },
+      { ok: true, results: [{ ...native, replacementCount: 0 }] },
+      { ok: true, results: [{ ...native, matches: [{ start: 0, end: 16, kind: "password", key: "entry" }] }] },
+    ]) {
+      batchReply = invalid;
+      await expect(batch(["s3cr3t-vau1t-pw"])).rejects.toThrow();
+    }
+
     const badAuthSvc = await createAlphaKnownSecretRedactorService(createLoopbackPasswordsRedactorBackend(baseUrl, "wrong")!).start({} as never);
     expect(await badAuthSvc.redactKnownSecrets("keep s3cr3t-vau1t-pw")).toEqual({ redacted: "keep s3cr3t-vau1t-pw", replacementCount: 0 });
+    await expect(badAuthSvc.getRedactor().redactKnownSecretsBatchAsync?.(["s3cr3t-vau1t-pw"])).rejects.toThrow();
+  });
+
+  it("uses HTTP keep-alive on loopback passwords bridge without caching newly added vault secrets", async () => {
+    const token = "f".repeat(64);
+    let secret = "";
+    let calls = 0;
+    const seenConn: string[] = [];
+    const server = http.createServer((req, res) => {
+      seenConn.push(String(req.headers.connection ?? ""));
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        calls += 1;
+        const { text } = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { text: string };
+        res.writeHead(200, { "content-type": "application/json", connection: "keep-alive" });
+        const idx = secret !== "" ? text.indexOf(secret) : -1;
+        const payload = idx < 0
+          ? { ok: true, redacted: text, replacementCount: 0, matches: [] }
+          : { ok: true, redacted: text.replace(secret, "__ELIZA_SECRET_1__"), replacementCount: 1, matches: [{ start: idx, end: idx + secret.length, kind: "password", key: "k1" }] };
+        res.end(JSON.stringify(payload));
+      });
+    });
+    const addr = await new Promise<net.AddressInfo>((resolve) => server.listen(0, "127.0.0.1", () => resolve(server.address() as net.AddressInfo)));
+    onTestFinished(() => new Promise<void>((resolve) => server.close(() => resolve())));
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    const svc = await createAlphaKnownSecretRedactorService(createLoopbackPasswordsRedactorBackend(baseUrl, token)!).start({} as never);
+    expect(await svc.redactKnownSecrets("fresh-vault-pw-777")).toEqual({ redacted: "fresh-vault-pw-777", replacementCount: 0 });
+    secret = "fresh-vault-pw-777";
+    expect(await svc.redactKnownSecrets("fresh-vault-pw-777")).toEqual({ redacted: "__ELIZA_SECRET_1__", replacementCount: 1 });
+    expect(calls).toBe(2);
+    expect(seenConn).toEqual(["keep-alive", "keep-alive"]);
   });
 });

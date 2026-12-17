@@ -25,7 +25,7 @@ public final class AlphaControlUpgradeTest implements AlphaControlUpgrade.Visit 
     private final List<String> paths = new ArrayList<>();
     private String key = "a".repeat(64);
     private List<String> held = List.of(CAP_CALENDAR_DRAFT_V1);
-    private List<String> offered = List.of(NOTES, SYSTEM, CAP_SCREEN_CONTROL_V1);
+    private List<String> offered = List.of(NOTES, SYSTEM, CAP_SCREEN_CONTROL);
     private String revision = BEFORE;
     private String subject = "fixture";
     private String scope = "e".repeat(64);
@@ -201,7 +201,7 @@ public final class AlphaControlUpgradeTest implements AlphaControlUpgrade.Visit 
         installed = supported = false;
         assertNull(review.prepare(binder));
         installed = supported = true;
-        offered = List.of(CAP_SCREEN_CONTROL_V1);
+        offered = List.of(CAP_SCREEN_CONTROL);
         assertNull(review.prepare(binder));
         assertNull(posted);
     }

@@ -1,6 +1,6 @@
 import { dateFormat } from "@repo/ui";
 
-/** Days within this many days of today have a heading of their own, as in v121; older items are grouped by month. */
+/** Days within this many days of today have a heading of their own; older items are grouped by month. */
 const dayHeadings = 30;
 const startOfDay = (at: number) => new Date(at).setHours(0, 0, 0, 0);
 

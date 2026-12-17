@@ -23,7 +23,7 @@ class VaultClipboardTest {
     }
 
     @Test
-    fun deniedOrUnconfirmedWritesCannotReportSuccessOrDisplaceAnEarlierExpiry() {
+    fun deniedOrUnconfirmedWritesCannotReportSuccessOrDisplaceAShorterExpiry() {
         val clipboard = VaultClipboard()
         var clears = 0
         assertTrue(clipboard.copied("first", 0L) { "first" })

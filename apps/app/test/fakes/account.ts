@@ -17,6 +17,7 @@ export type FakeGoogleEntry = Pick<GoogleStatus, "connected" | "identity" | "gra
 export interface AccountScene {
   now: number;
   online: boolean;
+  connectivityGate?: Promise<void>;
   signedIn: boolean;
   userId: string;
   organizationId: string;
@@ -86,7 +87,7 @@ export interface AccountScene {
   agentStartFailuresLeft: number;
   requireCredentialForAgent?: boolean;
   agentStartCalls: number;
-  /** The owner's Stop survives a new Classic runtime and temporary holds. */
+  /** The owner's Stop survives a new launcher runtime and temporary holds. */
   agentOwnerStopped: boolean;
   /** Explicit flag actually received on each resident start, excluding transport starts. */
   agentResidentStarts: (boolean | undefined)[];
@@ -814,7 +815,10 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
   });
 
   const elizaWiFiFake: Faked = () => ({
-    getConnectivity: () => Promise.resolve({ online: scene.online, validated: scene.online, captivePortal: false }),
+    getConnectivity: async () => {
+      await scene.connectivityGate;
+      return { online: scene.online, validated: scene.online, captivePortal: false };
+    },
     connectivity: () => Promise.resolve({ online: scene.online, transport: scene.online ? "wifi" : "none" }),
   });
 

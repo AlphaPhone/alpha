@@ -108,7 +108,7 @@ export effect function shareVoice(fx: VoiceShare): Voice.Event!!VoiceSharePorts 
   const shown = (try (try NoteContent).collection()).noteByNumber.get(fx.note)
   if (shown === undefined) return unavailable
   const saved = try savedVoiceRecord({ owner: fx.owner, number: fx.note, opened: fx.opened,
-    record: { kind: "canonical-note", id: shown.id, revision: String(fx.revision - 1) } })
+    record: { kind: "saved-note", id: shown.id, revision: String(fx.revision - 1) } })
   if (saved === undefined || !Voice.canTextShared(try voice.get(), fx.ticket, "ShareUnavailable", phone)) return unavailable
   const { title, text } = noteShareText(saved)
   const notice = try handText(fx.destination, fx.note, fx.revision, title, text)

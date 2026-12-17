@@ -163,7 +163,7 @@ class ProvisionOobePatchTest(unittest.TestCase):
             ["data/etc/com.android.provision.xml"],
         )
 
-    def test_manifest_privapp_parity_and_invariants(self):
+    def test_manifest_privapp_alignment_and_invariants(self):
         oobe_patch_text = (OOBE_DIR / "alpha-provision-oobe.patch").read_text()
         privapp_patch_text = (PRIVAPP_DIR / "alpha-provision-privapp.patch").read_text()
 

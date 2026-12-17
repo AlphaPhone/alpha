@@ -136,7 +136,7 @@ resource "google_iam_workload_identity_pool_provider" "github" {
     "assertion.ref == 'refs/heads/main'",
     "assertion.environment == 'pixel-build'",
     "assertion.workflow_ref == '${local.workflow_ref}'",
-    "int(assertion.run_number) > ${local.last_legacy_run.pixel}",
+    "int(assertion.run_number) > ${local.last_ota_run.pixel}",
     "assertion.event_name == 'workflow_dispatch'",
   ])
 
@@ -169,7 +169,7 @@ resource "google_iam_workload_identity_pool_provider" "signer" {
     "assertion.event_name == 'workflow_dispatch'",
     "assertion.environment == 'release'",
     "assertion.workflow_ref == '${local.workflow_ref}'",
-    "int(assertion.run_number) > ${local.last_legacy_run.pixel}",
+    "int(assertion.run_number) > ${local.last_ota_run.pixel}",
     "assertion.job_workflow_ref == 'AlphaPhone/alpha/.github/workflows/pixel-sign.yml@${local.signer_commit}'",
     "assertion.job_workflow_sha == '${local.signer_commit}'",
   ])
@@ -232,6 +232,29 @@ resource "google_project_iam_member" "dispatch_compute" {
       (resource.type == 'compute.googleapis.com/Disk' && resource.name.startsWith('${local.disk_path}-${each.key}-')) ||
       (resource.type != 'compute.googleapis.com/Instance' && resource.type != 'compute.googleapis.com/Disk')
     CEL
+  }
+}
+
+resource "google_project_iam_custom_role" "dispatch_abfs_cache" {
+  project     = local.project
+  role_id     = "alphaPixelAbfsCacheDisk"
+  title       = "Alpha Pixel ABFS cache disk"
+  description = "Attach the dedicated persistent ABFS cache disk to compiler VMs only."
+  permissions = [
+    "compute.disks.get",
+    "compute.disks.use",
+  ]
+}
+
+resource "google_project_iam_member" "dispatch_abfs_cache" {
+  project = local.project
+  role    = google_project_iam_custom_role.dispatch_abfs_cache.name
+  member  = google_service_account.dispatch.member
+
+  condition {
+    title       = "alpha_pixel_build_abfs_cache_disk"
+    description = "Allow only the compiler dispatcher to attach the single persistent ABFS cache disk."
+    expression  = "resource.type == 'compute.googleapis.com/Disk' && resource.name == 'projects/${local.project}/zones/${local.zone}/disks/${google_compute_disk.abfs_cache.name}'"
   }
 }
 
@@ -298,7 +321,7 @@ resource "google_iam_workload_identity_pool_provider" "host" {
     "assertion.repository_owner_id == '${local.owner_id}'",
     "assertion.ref == 'refs/heads/main'",
     "assertion.environment == 'pixel-build'",
-    "((assertion.workflow_ref == '${local.host_workflow}' && int(assertion.run_number) > ${local.last_legacy_run.host}) || (assertion.workflow_ref == '${local.workflow_ref}' && int(assertion.run_number) > ${local.last_legacy_run.pixel} && 'job_workflow_ref' in assertion && assertion.job_workflow_ref == '${local.host_workflow}'))",
+    "((assertion.workflow_ref == '${local.host_workflow}' && int(assertion.run_number) > ${local.last_ota_run.host}) || (assertion.workflow_ref == '${local.workflow_ref}' && int(assertion.run_number) > ${local.last_ota_run.pixel} && 'job_workflow_ref' in assertion && assertion.job_workflow_ref == '${local.host_workflow}'))",
     "assertion.event_name in ['push', 'workflow_dispatch']",
   ])
 
@@ -317,7 +340,7 @@ resource "google_project_iam_custom_role" "bake_compute" {
   project     = local.project
   role_id     = "alphaPixelHostBake"
   title       = "Alpha Pixel host bake"
-  description = "Bake Pixel host images from the reviewed input snapshot on credential-free VMs, and prune old ones."
+  description = "Bake Pixel host images from the reviewed input snapshot on credential-free VMs, and prune expired ones."
   permissions = [
     "compute.disks.create",
     "compute.disks.delete",
@@ -330,10 +353,13 @@ resource "google_project_iam_custom_role" "bake_compute" {
     "compute.images.get",
     "compute.images.getFromFamily",
     "compute.images.list",
+    "compute.images.setLabels",
+    "compute.images.useReadOnly",
     "compute.instances.create",
     "compute.instances.delete",
     "compute.instances.get",
     "compute.instances.getGuestAttributes",
+    "compute.instances.getSerialPortOutput",
     "compute.instances.setLabels",
     "compute.instances.setMetadata",
     "compute.instances.stop",
@@ -590,7 +616,7 @@ resource "google_iam_workload_identity_pool_provider" "publisher" {
     "assertion.environment == 'release'",
     "assertion.event_name == 'workflow_dispatch'",
     "assertion.workflow_ref == 'AlphaPhone/alpha/.github/workflows/release-os-ota-publish.yml@refs/heads/main'",
-    "int(assertion.run_number) > ${local.last_legacy_run.publish}",
+    "int(assertion.run_number) > ${local.last_ota_run.publish}",
   ])
 
   oidc {

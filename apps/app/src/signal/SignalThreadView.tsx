@@ -55,7 +55,11 @@ import {
   asSignalAttachmentMime,
   formatAttachmentSize,
   formatDisappearingShort,
+  groupSenderLabel,
+  safeLabel,
+  signalAvatarSrc,
   signalDeliveryStatus,
+  signalPersonLabel,
 } from "./helpers.ts";
 import { SignalDesk, type SignalShown, signalCanPost } from "./desk.vibe";
 import { SignalProposalCard } from "./Sheets.tsx";
@@ -122,6 +126,7 @@ function highlightMatches(text: string, query: string): ReactNode {
 
 function SignalThreadHeader({
   chat,
+  avatarSrc,
   verified,
   safetyChanged,
   disappearingSec,
@@ -131,6 +136,7 @@ function SignalThreadHeader({
   onToggleSearch,
 }: {
   readonly chat: SignalChat;
+  readonly avatarSrc: string | undefined;
   readonly verified: boolean;
   readonly safetyChanged: boolean;
   readonly disappearingSec: number;
@@ -139,10 +145,11 @@ function SignalThreadHeader({
   readonly onOpenInfo: () => void;
   readonly onToggleSearch: () => void;
 }) {
+  const displayTitle = safeLabel(chat);
   const showMetaRow = subtitle !== "" || verified || safetyChanged || disappearingSec > 0;
   return (
     <AppHeader
-      title={chat.title}
+      title={displayTitle}
       detail
       leading={(
         <Button variant="ghost" size="icon" aria-label="Back to chats" onClick={onCloseChat}>
@@ -153,7 +160,7 @@ function SignalThreadHeader({
         <button
           type="button"
           onClick={onOpenInfo}
-          aria-label={`${chat.title} info`}
+          aria-label={`${displayTitle} info`}
           className={cn(focusRing, "flex min-h-11 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-1.5 text-left")}
         >
           {chat.kind === "NoteToSelf" ? (
@@ -161,10 +168,10 @@ function SignalThreadHeader({
               <Pencil aria-hidden className="size-4" />
             </span>
           ) : (
-            <Avatar name={chat.title} size="sm" />
+            <Avatar name={displayTitle} src={signalAvatarSrc(avatarSrc)} size="sm" />
           )}
           <span className="flex min-w-0 flex-1 flex-col">
-            <span className="truncate text-base font-semibold text-foreground">{chat.title}</span>
+            <span className="truncate text-base font-semibold text-foreground">{displayTitle}</span>
             {showMetaRow ? (
               <span className="flex items-center gap-1 truncate text-xs text-muted-foreground">
                 {verified ? <ShieldCheck role="img" aria-label="Verified" className="size-3.5 shrink-0 text-ok" /> : null}
@@ -214,7 +221,7 @@ function SignalInChatSearchBar({
         <div className="min-w-0 flex-1">
           <SearchField
             aria-label="Search in chat"
-            placeholder={`Search in ${chat.title}`}
+            placeholder={`Search in ${safeLabel(chat)}`}
             clearLabel="Clear chat search"
             value={query}
             onValueChange={onQueryChange}
@@ -245,15 +252,18 @@ function SignalInChatSearchBar({
         ) : (
           <div className="max-h-44 overflow-y-auto">
             <ListGroup aria-label="Chat search results">
-              {matches.map((hit) => (
-                <ListRow
-                  key={hit.id}
-                  title={hit.out ? "You" : hit.senderName ?? chat.title}
-                  detail={hit.text}
-                  trailing={formatListTime(hit.timestamp, now)}
-                  onClick={() => onJump(hit.id, hit.out ? "You" : (hit.senderName ?? chat.title))}
-                />
-              ))}
+              {matches.map((hit) => {
+                const hitSender = hit.out ? "You" : signalPersonLabel(hit.senderName, safeLabel(chat));
+                return (
+                  <ListRow
+                    key={hit.id}
+                    title={hitSender}
+                    detail={hit.text}
+                    trailing={formatListTime(hit.timestamp, now)}
+                    onClick={() => onJump(hit.id, hitSender)}
+                  />
+                );
+              })}
             </ListGroup>
           </div>
         )
@@ -364,11 +374,10 @@ function SignalThreadFooter({
   isSafetyChanged,
   voicePhase,
   sending,
-  composerTarget,
   composerDraft,
   editTarget,
   replyTarget,
-  onSwapTarget,
+  replySender,
   onDraftChange,
   onCancelContext,
   onAttach,
@@ -386,11 +395,10 @@ function SignalThreadFooter({
   readonly isSafetyChanged: boolean;
   readonly voicePhase: VoicePhase | undefined;
   readonly sending: boolean;
-  readonly composerTarget: "chat" | "alpha";
   readonly composerDraft: string;
   readonly editTarget: SignalMessage | undefined;
   readonly replyTarget: SignalMessage | undefined;
-  readonly onSwapTarget: () => void;
+  readonly replySender: string | undefined;
   readonly onDraftChange: (value: string) => void;
   readonly onCancelContext: () => void;
   readonly onAttach: () => void;
@@ -455,27 +463,23 @@ function SignalThreadFooter({
   }
   return (
     <ChatComposer
-      unified
-      target={composerTarget}
-      targetAvatar={{ name: chat.title }}
-      onSwapTarget={onSwapTarget}
       value={composerDraft}
       onValueChange={onDraftChange}
-      placeholder={composerTarget === "alpha" ? `Ask Alpha about ${chat.title}…` : "Signal message"}
-      label={composerTarget === "alpha" ? "Ask Alpha" : "Signal message"}
+      placeholder="Signal message"
+      label="Signal message"
       context={
         editTarget !== undefined
           ? { kind: "edit", excerpt: editTarget.text }
           : replyTarget !== undefined
-            ? { kind: "reply", sender: replyTarget.out ? "You" : (replyTarget.senderName ?? chat.title), excerpt: replyTarget.text }
+            ? { kind: "reply", sender: replySender ?? safeLabel(chat), excerpt: replyTarget.text }
             : undefined
       }
       onCancelContext={onCancelContext}
-      onAttach={composerTarget === "chat" ? onAttach : undefined}
-      onTalk={composerTarget === "chat" && !editTarget ? onStartVoice : undefined}
+      onAttach={onAttach}
+      onTalk={!editTarget ? onStartVoice : undefined}
       sending={sending}
       attachLabel="Attach media"
-      sendLabel={composerTarget === "alpha" ? "Ask Alpha" : "Send"}
+      sendLabel="Send"
       onSend={onSend}
     />
   );
@@ -647,8 +651,9 @@ function SignalMessageTimeline({
   readonly onDownloadAttachment: (id: string, name: string) => void;
   readonly runDesk: RunDesk;
 }) {
+  const displayTitle = safeLabel(chat);
   return (
-    <div role="log" aria-label={`Messages with ${chat.title}`} data-screen-withheld="" className="flex flex-col gap-1">
+    <div role="log" aria-label={`Messages with ${displayTitle}`} data-screen-withheld="" className="flex flex-col gap-1">
       {canLoadOlder ? (
         <div className="mb-2 flex justify-center">
           <Button
@@ -671,13 +676,23 @@ function SignalMessageTimeline({
         const grouped = canGroupSignal(prev, msg, prevDate ?? "", dateLabel);
         const groupedAfter = canGroupSignal(msg, next, dateLabel, dates[index + 1] ?? "");
         const deleted = msg.deletedForEveryone === true;
-        const sender = msg.out ? "You" : (msg.senderName ?? chat.title);
-        const quoted = msg.quote ?? (msg.replyTo !== undefined ? (() => {
-          const refMsg = messageById.get(msg.replyTo);
-          return refMsg === undefined
-            ? undefined
-            : { id: refMsg.id, author: refMsg.out ? "You" : (refMsg.senderName ?? chat.title), text: refMsg.text };
-        })() : undefined);
+        const sender = msg.out
+          ? "You"
+          : chat.kind === "GroupV2"
+            ? groupSenderLabel(msg, shown.allChats, shown.uniqueDirectNames)
+            : signalPersonLabel(msg.senderName, displayTitle);
+        const quoted = msg.quote !== undefined
+          ? { ...msg.quote, author: signalPersonLabel(msg.quote.author, displayTitle) }
+          : (msg.replyTo !== undefined ? (() => {
+            const refMsg = messageById.get(msg.replyTo);
+            if (refMsg === undefined) return undefined;
+            const refSender = refMsg.out
+              ? "You"
+              : chat.kind === "GroupV2"
+                ? groupSenderLabel(refMsg, shown.allChats, shown.uniqueDirectNames)
+                : signalPersonLabel(refMsg.senderName, displayTitle);
+            return { id: refMsg.id, author: refSender, text: refMsg.text };
+          })() : undefined);
         const bodyText = messageBodyText(msg);
         const richBody = !deleted && inChatSearchOpen && inChatQuery.trim() !== ""
           ? highlightMatches(bodyText, inChatQuery)
@@ -781,7 +796,7 @@ function SignalMessageTimeline({
         );
       })}
 
-      {typing && !isRequestPending ? <SignalTypingBubble label={`${chat.title} is typing`} /> : null}
+      {typing && !isRequestPending ? <SignalTypingBubble label={`${displayTitle} is typing`} /> : null}
       <div data-alpha-scroll-sentinel="" className="h-px w-full" />
     </div>
   );
@@ -802,7 +817,7 @@ function SignalPinnedMessageBanner({
 }) {
   const pinnedId = chat.pinnedMessageId;
   if (pinnedId === undefined) return null;
-  const sender = pinnedMessage?.out ? "You" : (pinnedMessage?.senderName ?? chat.title);
+  const sender = pinnedMessage?.out ? "You" : signalPersonLabel(pinnedMessage?.senderName, safeLabel(chat));
   const preview = pinnedMessage?.text && pinnedMessage.text !== "" ? pinnedMessage.text : "Pinned message";
 
   return (
@@ -834,6 +849,7 @@ function SignalThreadOverlays({
   desk,
   chat,
   allChats,
+  chatThumbnails,
   composerLocked,
   attachOpen,
   actionTarget,
@@ -859,6 +875,7 @@ function SignalThreadOverlays({
   readonly desk: SignalDesk.Shape;
   readonly chat: SignalChat;
   readonly allChats: readonly SignalChat[];
+  readonly chatThumbnails: Readonly<Record<string, string>>;
   readonly composerLocked: boolean;
   readonly attachOpen: boolean;
   readonly actionTarget: SignalMessage | undefined;
@@ -891,7 +908,7 @@ function SignalThreadOverlays({
 
       <SignalMessageActionSheet
         message={actionTarget}
-        senderName={actionTarget?.out ? "You" : (actionTarget?.senderName ?? chat.title)}
+        senderName={actionTarget?.out ? "You" : signalPersonLabel(actionTarget?.senderName, safeLabel(chat))}
         composerLocked={composerLocked}
         isPinned={actionTarget !== undefined && chat.pinnedMessageId === actionTarget.id}
         onClose={onCloseActions}
@@ -936,6 +953,7 @@ function SignalThreadOverlays({
         message={forwardTarget}
         fromChat={chat.chat}
         chats={allChats}
+        chatThumbnails={chatThumbnails}
         onOpenChange={(open) => { if (!open) onCloseForward(); }}
         onForward={(toChat) => {
           if (forwardTarget !== undefined) {
@@ -946,7 +964,7 @@ function SignalThreadOverlays({
 
       <SignalMessageInfoSheet
         message={infoTarget}
-        chatTitle={chat.title}
+        chatTitle={safeLabel(chat)}
         onClose={onCloseInfo}
       />
 
@@ -1093,7 +1111,7 @@ function useSignalInChatSearch(
     setMatchIndex(nextIdx);
     const hit = matches[nextIdx];
     if (hit !== undefined) {
-      jumpTo(hit.id, hit.out ? "You" : (hit.senderName ?? chat.title));
+      jumpTo(hit.id, hit.out ? "You" : signalPersonLabel(hit.senderName, safeLabel(chat)));
     }
   };
 
@@ -1104,33 +1122,27 @@ function useSignalThreadActions({
   runtime,
   desk,
   composerDraft,
-  composerTarget,
   composerLocked,
   editTarget,
   onComposerDraftChange,
   onClearEditing,
   onCancelVoice,
-  onOpenAlpha,
-  runDesk,
 }: {
   readonly runtime: ThreadRuntime;
   readonly desk: SignalDesk.Shape;
   readonly composerDraft: string;
-  readonly composerTarget: "chat" | "alpha";
   readonly composerLocked: boolean;
   readonly editTarget: SignalMessage | undefined;
   readonly onComposerDraftChange: (value: string) => void;
   readonly onClearEditing: () => void;
   readonly onCancelVoice: () => void;
-  readonly onOpenAlpha: () => void;
-  readonly runDesk: RunDesk;
 }) {
   const [sending, setSending] = useState(false);
   const inFlightRef = useRef(false);
   const editId = editTarget?.id;
   const draft = useMemo(
-    () => ({ text: composerDraft, target: composerTarget, locked: composerLocked, editId }),
-    [composerDraft, composerTarget, composerLocked, editId],
+    () => ({ text: composerDraft, locked: composerLocked, editId }),
+    [composerDraft, composerLocked, editId],
   );
   const draftRef = useRef<typeof draft | undefined>(undefined);
   const bindThread = useCallback((node: HTMLElement | null) => {
@@ -1155,12 +1167,6 @@ function useSignalThreadActions({
   const handleSend = () => {
     const trimmed = draft.text.trim();
     if (!trimmed || draft.locked || inFlightRef.current || draftRef.current !== draft) return;
-    if (draft.target === "alpha") {
-      onComposerDraftChange("");
-      onOpenAlpha();
-      runDesk((target) => target.askAlpha(trimmed));
-      return;
-    }
     const action = draft.editId !== undefined
       ? desk.chat({ type: "edit", msg: draft.editId, text: trimmed, editCount: editTarget?.editCount ?? 0 })
       : desk.chat({ type: "send", text: trimmed, attachmentIds: [] });
@@ -1190,12 +1196,11 @@ interface SignalThreadProps {
   readonly onCloseChat: () => void;
   readonly onOpenInfo: () => void;
   readonly onOpenSafety: () => void;
-  readonly onOpenAlpha: () => void;
   readonly onCopy: (text: string, label?: string) => void;
   readonly runDesk: RunDesk;
 }
 
-/** Signal-faithful Conversation Thread view with inline media, voice notes, custom reactions, message info, delete options, and unified Chat/Alpha composer. */
+/** Signal-faithful Conversation Thread view with inline media, voice notes, custom reactions, message info, and delete options. */
 export function SignalThreadView({
   runtime,
   shown,
@@ -1206,12 +1211,10 @@ export function SignalThreadView({
   onCloseChat,
   onOpenInfo,
   onOpenSafety,
-  onOpenAlpha,
   onCopy,
   runDesk,
 }: SignalThreadProps) {
   const desk = useMemo(() => runtime.runSync(SignalDesk), [runtime]);
-  const [composerTarget, setComposerTarget] = useState<"chat" | "alpha">("chat");
   const [editingMsgId, setEditingMsgId] = useState<number | undefined>(undefined);
   const [attachOpen, setAttachOpen] = useState(false);
   const [actionMsgId, setActionMsgId] = useState<number | undefined>(undefined);
@@ -1265,14 +1268,11 @@ export function SignalThreadView({
     runtime,
     desk,
     composerDraft,
-    composerTarget,
     composerLocked,
     editTarget,
     onComposerDraftChange,
     onClearEditing: () => setEditingMsgId(undefined),
     onCancelVoice: voice.handleCancelVoice,
-    onOpenAlpha,
-    runDesk,
   });
 
   const bindCombinedScroll = useCallback((element: HTMLElement | null) => {
@@ -1298,6 +1298,7 @@ export function SignalThreadView({
     >
       <SignalThreadHeader
         chat={chat}
+        avatarSrc={shown.chatThumbnails[chat.chat]}
         verified={isVerified}
         safetyChanged={isSafetyChanged}
         disappearingSec={disappearingSec}
@@ -1359,7 +1360,7 @@ export function SignalThreadView({
       <div
         ref={bindCombinedScroll}
         role="region"
-        aria-label={chat.title}
+        aria-label={safeLabel(chat)}
         tabIndex={0}
         data-away-from-bottom={awayFromBottom ? "true" : undefined}
         className="relative mx-auto min-h-0 w-full max-w-(--breakpoint-md) flex-1 overflow-y-auto px-3 py-3"
@@ -1395,16 +1396,19 @@ export function SignalThreadView({
         isSafetyChanged={isSafetyChanged}
         voicePhase={voice.voicePhase}
         sending={sending}
-        composerTarget={composerTarget}
         composerDraft={composerDraft}
         editTarget={editTarget}
         replyTarget={replyTarget}
-        onSwapTarget={() => setComposerTarget((prev) => (prev === "chat" ? "alpha" : "chat"))}
+        replySender={replyTarget === undefined
+          ? undefined
+          : replyTarget.out
+            ? "You"
+            : chat.kind === "GroupV2"
+              ? groupSenderLabel(replyTarget, shown.allChats, shown.uniqueDirectNames)
+              : signalPersonLabel(replyTarget.senderName, safeLabel(chat))}
         onDraftChange={(next) => {
           onComposerDraftChange(next);
-          if (composerTarget === "chat") {
-            runDesk((target) => target.sendTyping(chat.chat, next.trim() !== ""));
-          }
+          runDesk((target) => target.sendTyping(chat.chat, next.trim() !== ""));
         }}
         onCancelContext={() => {
           setEditingMsgId(undefined);
@@ -1424,6 +1428,7 @@ export function SignalThreadView({
         desk={desk}
         chat={chat}
         allChats={shown.allChats}
+        chatThumbnails={shown.chatThumbnails}
         composerLocked={composerLocked}
         attachOpen={attachOpen}
         actionTarget={actionTarget}

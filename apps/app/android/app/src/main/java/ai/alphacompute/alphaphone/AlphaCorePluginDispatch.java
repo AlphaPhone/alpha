@@ -60,7 +60,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -192,7 +191,7 @@ public final class AlphaCorePluginDispatch {
         return true;
     }
 
-    /** Launches an allowlisted sibling thin or pure-native Alpha app with verified AlphaCore signing certificate. */
+    /** Launches an allowlisted sibling suite or pure-native Alpha app with verified AlphaCore signing certificate. */
     public static boolean launchSiblingApp(
         Context context,
         AlphaSuitePolicy policy,
@@ -317,7 +316,7 @@ public final class AlphaCorePluginDispatch {
         }
     }
 
-    /** Opens the system-wide Ask Alpha overlay from any AlphaCore or thin-app caller. */
+    /** Opens the system-wide Ask Alpha overlay from any AlphaCore or suite-app caller. */
     public static boolean openAlphaOverlay(Context context, String entrySource, String initialQuery, boolean startVoice) {
         return AlphaVoiceInteractionService.showOverlay(context, entrySource, initialQuery, startVoice);
     }
@@ -336,16 +335,16 @@ public final class AlphaCorePluginDispatch {
         return watch::stop;
     }
 
-    /** Reports only whether Core's earlier encrypted Messages slot is present. */
-    public static String legacyMessagesDraftPresence(Context context, String raw) throws JSONException {
+    /** Reports only whether Core's stored encrypted Messages slot is present. */
+    public static String importedMessagesDraftPresence(Context context, String raw) throws JSONException {
         if (raw == null || raw.length() > 128) throw new IllegalArgumentException();
         JSONObject options = new JSONObject(raw);
         if (options.length() != 1 || !options.has("threadId")) throw new IllegalArgumentException();
         Object thread = options.get("threadId");
-        AlphaLegacySms.draftSlot(thread);
+        AlphaImportedSms.draftSlot(thread);
         if (!AlphaAssistActivity.unlocked(context)) return jsonPair("status", "unavailable").toString();
         try {
-            boolean present = AlphaLegacySms.readDraft(context, thread) != null;
+            boolean present = AlphaImportedSms.readDraft(context, thread) != null;
             return jsonPair("status", !AlphaAssistActivity.unlocked(context) ? "unavailable" : present ? "present" : "absent").toString();
         } catch (Exception unreadable) {
             return jsonPair("status", "unavailable").toString();
@@ -569,7 +568,7 @@ public final class AlphaCorePluginDispatch {
                 return true;
             }
             case "AlphaConnection" -> {
-                handleEarlierConnection(appContext, method, args, resolve, reject);
+                handleStoredConnection(appContext, method, args, resolve, reject);
                 return true;
             }
             case "AlphaHostedDigestDelivery" -> {
@@ -896,8 +895,7 @@ public final class AlphaCorePluginDispatch {
                 }
             }
             case "diagnosticsFacts" -> resolve.accept(buildDiagnosticsFacts(context));
-            case "settingsFacts" -> resolve.accept(buildSettingsFacts(context));
-            case "snapshot" -> resolve.accept(buildDeviceSnapshot(context));
+            case "settingsFacts", "snapshot" -> AlphaDevicePlugin.readFacts(context, method, resolve, (message, code) -> reject.accept(code, message));
             case "passwordProviderStatus" -> resolve.accept(PasswordProviderSupport.status(context));
             case "openAlphaOverlay" -> {
                 String entrySource = options.optString("entrySource", "app");
@@ -1339,13 +1337,14 @@ public final class AlphaCorePluginDispatch {
     ) {
         try {
             switch (method) {
-                case "getSystemFacts" -> {
-                    JSONObject out = new JSONObject();
-                    for (Map.Entry<String, Object> entry : SystemFacts.read(context).entrySet()) {
-                        out.put(entry.getKey(), entry.getValue());
-                    }
-                    resolve.accept(out);
-                }
+                case "getBatteryStatus" -> AlphaHeadlessPhoneStatus.battery(context.getApplicationContext()).thenAccept(battery -> {
+                    if (battery == null) reject.accept("UNAVAILABLE", "Battery status is unavailable");
+                    else resolve.accept(battery);
+                });
+                case "getSystemFacts" -> SystemFacts.request(context, options.opt("field"), facts -> {
+                    if (facts == null) reject.accept("UNAVAILABLE", "System information is unavailable");
+                    else resolve.accept(new JSONObject(facts));
+                });
                 case "getStatus" -> {
                     JSONArray roles = new JSONArray();
                     RoleManager roleManager = context.getSystemService(RoleManager.class);
@@ -1400,7 +1399,7 @@ public final class AlphaCorePluginDispatch {
         }
     }
 
-    private static void handleEarlierConnection(
+    private static void handleStoredConnection(
         Context context,
         String method,
         JSONObject options,
@@ -1408,13 +1407,13 @@ public final class AlphaCorePluginDispatch {
         BiConsumer<String, String> reject
     ) {
         String slot = options.has("slot") && !options.isNull("slot") ? options.optString("slot", null) : null;
-        if (slot == null || !AlphaEarlier.PAGE_SLOTS.matcher(slot).matches()) {
+        if (slot == null || !AlphaStoredState.PAGE_SLOTS.matcher(slot).matches()) {
             reject.accept("INVALID", "Secure storage slot is invalid");
             return;
         }
         try {
             if ("secureRead".equals(method)) {
-                String value = AlphaEarlier.read(context, slot);
+                String value = AlphaStoredState.read(context, slot);
                 resolve.accept(new JSONObject().put("value", value == null ? JSONObject.NULL : value));
                 return;
             }
@@ -1424,7 +1423,7 @@ public final class AlphaCorePluginDispatch {
                     reject.accept("INVALID", "Secure draft update failed");
                     return;
                 }
-                resolve.accept(jsonPair("status", AlphaEarlier.clear(context, slot, held) ? "saved" : "conflict"));
+                resolve.accept(jsonPair("status", AlphaStoredState.clear(context, slot, held) ? "saved" : "conflict"));
                 return;
             }
             reject.accept("UNIMPLEMENTED", "Unsupported AlphaConnection method: " + method);
@@ -1850,43 +1849,6 @@ public final class AlphaCorePluginDispatch {
         return out;
     }
 
-    private static JSObject buildSettingsFacts(Context context) {
-        JSObject out = new JSObject();
-        out.put("androidRelease", Build.VERSION.RELEASE);
-        out.put("systemUpdaterAvailable", AlphaDevicePlugin.systemUpdaterAvailable(context));
-        out.put("fieldUpdaterEligible", FieldSystemUpdate.eligible(context));
-        try {
-            int boot = Settings.Global.getInt(context.getContentResolver(), Settings.Global.BOOT_COUNT, -1);
-            if (boot >= 0) out.put("bootCount", boot);
-        } catch (RuntimeException ignored) {
-        }
-        AlphaDevicePlugin.putSettingsGrants(context, out);
-        return out;
-    }
-
-    private static JSObject buildDeviceSnapshot(Context context) {
-        JSObject out = new JSObject();
-        for (Map.Entry<String, Object> fact : SystemFacts.read(context).entrySet()) {
-            out.put(fact.getKey(), fact.getValue());
-        }
-        out.put("model", Build.MODEL);
-        out.put("manufacturer", Build.MANUFACTURER);
-        out.put("androidRelease", Build.VERSION.RELEASE);
-        out.put("securityPatch", Build.VERSION.SECURITY_PATCH);
-        out.put("build", Build.DISPLAY);
-        out.put("appVersion", BuildConfig.VERSION_NAME);
-        out.put("readAt", System.currentTimeMillis());
-        int scale = AlphaDevicePlugin.textScalePercent(context);
-        out.put("textScalePercent", scale);
-        out.put("effectiveTextZoom", AlphaDevicePlugin.effectiveTextZoom(context, scale));
-        NotificationManager notifications = context.getSystemService(NotificationManager.class);
-        out.put("notificationsEnabled", notifications != null && notifications.areNotificationsEnabled());
-        AlphaDevicePlugin.putSettingsGrants(context, out);
-        out.put("passwordProvider", PasswordProviderSupport.status(context));
-        AlphaDevicePlugin.appFacts(context, out);
-        return out;
-    }
-
     private static String assetSha256(Context context, String asset) {
         try (InputStream in = context.getAssets().open(asset)) {
             return AlphaUtil.sha256Hex(in);
@@ -1929,7 +1891,7 @@ public final class AlphaCorePluginDispatch {
     /**
      * Resolves ordered candidate suite rules for {@code key}: explicit package IDs return an exact
      * single match, while logical views/IDs prefer an installed pure-native flagship APK before
-     * falling back to the matching thin app.
+     * falling back to the matching suite app.
      */
     public static List<AlphaSuitePolicy.AppRule> resolveLaunchCandidates(AlphaSuitePolicy policy, String key) {
         if (policy == null || key == null || key.isBlank()) return List.of();

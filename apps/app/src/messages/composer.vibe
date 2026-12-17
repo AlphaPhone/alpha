@@ -26,7 +26,7 @@ import { grantOf } from "../comms/index.vibe"
 import { Callers, type MessageSource } from "../comms/index.vibe"
 import { makeConversationDrafts, type ConversationDrafts, type DraftContent } from "./conversation-drafts.vibe"
 import { AndroidDraftToken, androidInboundOf, canonicalDraftRecipients, sameDraftSource, type AndroidInboundDraft, type DraftReference } from "./draft-record.vibe"
-import { openDraftRecord, readLegacySmsDraft, recoverLegacySmsDraft, settleDraftRecord, writeDraftRecord, type HeldDraft } from "./draft-store.vibe"
+import { openDraftRecord, readImportedSmsDraft, recoverImportedSmsDraft, settleDraftRecord, writeDraftRecord, type HeldDraft } from "./draft-store.vibe"
 import { Conversations, Inbox, elsewhere, noticeTransport } from "./messages.vibe"
 
 /** A picture the owner attached: what the phone says it is, and its bytes. */
@@ -340,17 +340,17 @@ const drafts = Layer.effect(Drafts, effect {
       const raw = store.get(newDraftKey) catch () => undefined
       const plain = keptNewDraft(raw)
       if (found.record === null || found.record.revision <= 2) {
-        const legacy = readLegacySmsDraft(newSource) catch () => undefined
-        if (!(try current) || legacy === "present" || (legacy === undefined && found.record === null)) return false
-        if (legacy !== null && legacy !== undefined) {
-          const recovered = Effect.provideService(recoverLegacySmsDraft(found, legacy, current), Vault, vault) catch () => undefined
+        const imported = readImportedSmsDraft(newSource) catch () => undefined
+        if (!(try current) || imported === "present" || (imported === undefined && found.record === null)) return false
+        if (imported !== null && imported !== undefined) {
+          const recovered = Effect.provideService(recoverImportedSmsDraft(found, imported, current), Vault, vault) catch () => undefined
           if (recovered?.kind === "ready") found = recovered.draft
           else if (recovered?.kind === "pending" || found.record === null) return false
         } else if (found.record === null && raw !== undefined) {
           if (plain.revision <= 0) return false
-          const migrated = Effect.provideService(writeDraftRecord(found, { ...plain, source: newSource, author: plain.body === "" ? "Nobody" : "OwnerWrote" }), Vault, vault) catch () => undefined
-          if (migrated === undefined) return false
-          found = migrated
+          const saved = Effect.provideService(writeDraftRecord(found, { ...plain, source: newSource, author: plain.body === "" ? "Nobody" : "OwnerWrote" }), Vault, vault) catch () => undefined
+          if (saved === undefined) return false
+          found = saved
         }
       }
       if (!(try current)) return false

@@ -21,7 +21,7 @@ effect function selected(account: number, selection: number, target: Target, rou
     (try (try Device).showing()) && !pageInert(try (try Layers).get())
 }
 
-/** Open the still-selected item's exact canonical note. A missing note never selects another. */
+/** Open the still-selected item's exact linked note. A missing note never selects another. */
 export effect function followSourceNote(account: number, selection: number, target: Target, record: string) {
   const shell = try Shell
   const route = (try shell.get()).route

@@ -40,7 +40,7 @@ import org.w3c.dom.NodeList;
 
 /**
  * JVM tests for {@link AlphaQuickSettingsTile}: passive non-toggle presentation, unlock gating,
- * Android 14+ immutable PendingIntent launch, legacy pre-14 fallback fail-closed on 14+, and
+ * Android 14+ immutable PendingIntent launch, pre-14 fallback fail-closed on 14+, and
  * launcher-only manifest registration.
  */
 @RunWith(RobolectricTestRunner.class)
@@ -91,7 +91,7 @@ public final class AlphaQuickSettingsTileTest {
         RecordingTileServiceShadow.pendingUnlock.run();
         assertEquals(1, RecordingTileServiceShadow.launches);
         assertNotNull(RecordingTileServiceShadow.lastPending);
-        assertNull(RecordingTileServiceShadow.lastLegacyIntent);
+        assertNull(RecordingTileServiceShadow.lastPre14Intent);
 
         ShadowPendingIntent shadowPending = Shadows.shadowOf(RecordingTileServiceShadow.lastPending);
         assertTrue((shadowPending.getFlags() & PendingIntent.FLAG_IMMUTABLE) != 0);
@@ -126,7 +126,7 @@ public final class AlphaQuickSettingsTileTest {
     }
 
     @Test
-    public void legacyIntentOverloadWorksBeforeAndroid14AndFailsClosedOn14Plus() throws Exception {
+    public void pre14IntentOverloadWorksBeforeAndroid14AndFailsClosedOn14Plus() throws Exception {
         AlphaQuickSettingsTile service = Robolectric.buildService(AlphaQuickSettingsTile.class).create().get();
         RecordingTileServiceShadow.locked = false;
 
@@ -134,15 +134,15 @@ public final class AlphaQuickSettingsTileTest {
         service.onClick();
         assertEquals(1, RecordingTileServiceShadow.launches);
         assertNull(RecordingTileServiceShadow.lastPending);
-        assertNotNull(RecordingTileServiceShadow.lastLegacyIntent);
-        assertEquals(Intent.ACTION_ASSIST, RecordingTileServiceShadow.lastLegacyIntent.getAction());
+        assertNotNull(RecordingTileServiceShadow.lastPre14Intent);
+        assertEquals(Intent.ACTION_ASSIST, RecordingTileServiceShadow.lastPre14Intent.getAction());
 
         ReflectionHelpers.setStaticField(Build.VERSION.class, "SDK_INT", 35);
-        Method openLegacy = AlphaQuickSettingsTile.class.getDeclaredMethod("openLegacy", Intent.class);
-        openLegacy.setAccessible(true);
+        Method openPreAndroid14 = AlphaQuickSettingsTile.class.getDeclaredMethod("openPreAndroid14", Intent.class);
+        openPreAndroid14.setAccessible(true);
         InvocationTargetException failure = assertThrows(
                 InvocationTargetException.class,
-                () -> openLegacy.invoke(service, RecordingTileServiceShadow.lastLegacyIntent)
+                () -> openPreAndroid14.invoke(service, RecordingTileServiceShadow.lastPre14Intent)
         );
         assertTrue(failure.getCause() instanceof IllegalStateException);
         assertEquals(1, RecordingTileServiceShadow.launches);
@@ -287,7 +287,7 @@ public final class AlphaQuickSettingsTileTest {
         static int launches;
         static Runnable pendingUnlock;
         static PendingIntent lastPending;
-        static Intent lastLegacyIntent;
+        static Intent lastPre14Intent;
 
         private Tile tile;
 
@@ -297,7 +297,7 @@ public final class AlphaQuickSettingsTileTest {
             launches = 0;
             pendingUnlock = null;
             lastPending = null;
-            lastLegacyIntent = null;
+            lastPre14Intent = null;
         }
 
         @Implementation
@@ -330,7 +330,7 @@ public final class AlphaQuickSettingsTileTest {
         @Implementation
         protected void startActivityAndCollapse(Intent intent) {
             launches++;
-            lastLegacyIntent = intent;
+            lastPre14Intent = intent;
         }
     }
 }

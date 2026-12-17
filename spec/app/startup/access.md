@@ -148,11 +148,11 @@ pure def begin(s: Access, phone: bool, pregrants: bool, now: int): Moved =
   { state: ready, out: List(AccessStarted) }
 ```
 
-### A walkthrough an earlier version of Alpha finished counts the accesses it covered as passed, as continued
+### A completed stored walkthrough counts the accesses it covered as passed, as continued
 
-It is carried over when Alpha first starts after the update, before the
-owner is set up. Only the accesses it never covered are shown, and the
-progress is saved in this version's form.
+It is carried over at first start before the owner is set up. Only the
+accesses it never covered are shown, and the progress is saved in Alpha's
+store.
 
 ```quint
 pure def carry(choices: int -> Choice, upTo: int, key: S::Key, choice: Choice): int -> Choice =
@@ -232,14 +232,13 @@ pure def proceed(s: Access, by: A::Actor, now: int): Moved =
   else { state: { ...s, notice: AllowFirst }, out: List() }
 ```
 
-### Skip passes a step whose state is known and that is not waiting on Android, or one stalled for twenty seconds
+### Skip is available during a background location check, on an idle known step or after a twenty second stall
 
-A step stalls when a reading or a request is unanswered twenty seconds
-after the step was shown or the owner acted, by the shell's clock, whether
-or not the step is
-showing; otherwise one Android never answers would hold the walkthrough,
-or a review, for ever. A step that would pass by itself but is still being
-read stalls too, and then shows.
+The owner can skip Location while Alpha checks access in the background.
+An answer after Skip updates that access alone. Android's own prompt still
+belongs to the owner. Other steps and explicit requests stall twenty seconds
+after the step was shown or the owner acted, even when a step that would
+pass by itself is still hidden.
 
 ```quint
 pure def canTick(s: Access, clock: int): bool =
@@ -250,7 +249,8 @@ pure def canTick(s: Access, clock: int): bool =
 pure def tick(s: Access, clock: int): Access = { ...s, stalled: true }
 
 pure def canSkip(s: Access, by: A::Actor): bool =
-  A::answers(by, panel(s) == Walkthrough and (s.stalled or (flow(s, nextKey(s)) != S::Checking and not(busy(s)))))
+  A::answers(by, panel(s) == Walkthrough and (s.stalled or
+    ((nextKey(s) == S::Location or flow(s, nextKey(s)) != S::Checking) and not(busy(s)))))
 
 pure def skip(s: Access, by: A::Actor, now: int): Moved = advanced(Skipped, true, s, now)
 ```
@@ -281,7 +281,7 @@ pure def alwaysWhatIsSavedWasChosen(s: Access): bool =
 ### The walkthrough never goes back but to its saved progress at a restart, passes at most the step it showed, and keeps the choices made
 
 A restart goes back only to accesses whose choice had not been saved.
-Carrying over an earlier version's walkthrough passes the accesses it
+Carrying over a stored walkthrough passes the accesses it
 covered at once.
 
 ```quint
@@ -293,7 +293,7 @@ pure def stepTheWalkthroughNeverGoesBack(before: Access, via: str, after: Access
         (via == "carriedOver" or (key == nextKey(before) and unpassed(before, key)))))
 ```
 
-### Only the owner, an access Android already allows, or an earlier version's walkthrough moves the walkthrough; Android's answers never do
+### Only the owner, an access Android already allows, or a stored walkthrough moves the walkthrough; Android's answers never do
 
 A reading at start or on coming back, an answer to the owner's own tap and
 a late answer to an earlier one only say what Android allows; they never
@@ -372,10 +372,10 @@ pure def sometimesAStepWhoseSaveFailedIsNotKept(s: Access): bool =
   s.notice == NotSaved and S::everyKey.exists(key => passed(s, key) and not(s.kept.keys().contains(S::position(key))))
 ```
 
-### An earlier version's walkthrough can be carried over
+### A stored walkthrough can be carried over
 
 ```quint
-pure def sometimesAnEarlierWalkthroughIsCarriedOver(s: Access): bool =
+pure def sometimesAStoredWalkthroughIsCarriedOver(s: Access): bool =
   not(setUp(s)) and passed(s, S::Location) and not(passed(s, S::Calendar)) and offered(s, S::Calendar)
 ```
 
@@ -637,15 +637,15 @@ pure def context(s: Access, covered: bool, now: int): Access =
 
 On a phone, an access Android already allows passes without showing, so
 our own image, which grants them all at first boot, shows none; the
-walkthrough shows at the first access Android does not allow, at one that
-has stalled, or once a review or the end is reached.
+walkthrough shows at the first access Android does not allow, while it
+checks Location, at a stall, on review or at the end.
 
 ```quint
 type Panel = Hidden | Walkthrough | Review | AllSet
 
 pure def automatic(s: Access): bool =
   s.pregrants and not(s.stalled) and not(s.prompting) and not(s.acted.contains(nextKey(s)))
-    and (flow(s, nextKey(s)) == S::Ready or flow(s, nextKey(s)) == S::Checking)
+    and (flow(s, nextKey(s)) == S::Ready or (nextKey(s) != S::Location and flow(s, nextKey(s)) == S::Checking))
 
 pure def panel(s: Access): Panel =
   if (not(setUp(s)) or s.covered) Hidden

@@ -1120,10 +1120,10 @@ function eventForm(ev) {
 function renderFormPage(cal) {
   const f = cal.form;
   const dates = P.nativeSuite ? calendarStrip(f.day < TODAY ? f.day : TODAY, 14) : DAYS_21;
-  function step(icon, which, delta, label, legacy, id) {
+  function step(icon, which, delta, label, launcherLabel, id) {
     const enabled = !P.nativeSuite || Boolean(nativeStep(f, which, delta));
     return ui.iconBtn({
-      icon, ariaLabel: P.nativeSuite ? label : legacy, act: "cal-form-nudge", id, disabled: !enabled,
+      icon, ariaLabel: P.nativeSuite ? label : launcherLabel, act: "cal-form-nudge", id, disabled: !enabled,
       attrs: { "data-which": which, "data-delta": String(delta), ...(enabled && ui.native(label)) },
     });
   }

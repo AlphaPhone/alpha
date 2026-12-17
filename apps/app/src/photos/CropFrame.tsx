@@ -3,7 +3,7 @@ import { X } from "lucide-react";
 import { useCallback, useRef, useState, type KeyboardEvent, type PointerEvent, type RefCallback } from "react";
 import { Button, cn, focusRing } from "@repo/ui";
 import { cropUnits, wholePhoto, type CropBounds } from "../../gen/app__photos__viewer.ts";
-import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
+import { suiteScreenDestination } from "../assistant/suite-web-screen.ts";
 
 export const editHeader = "flex h-13 shrink-0 items-center gap-2 pr-4 pl-3";
 export const editTool = "bg-accent hover:bg-accent/90 active:bg-accent/80";
@@ -19,7 +19,7 @@ interface CropHeaderProps {
 export function CropHeader({ onCancel, onApply, thinCancel }: CropHeaderProps) {
   return <header data-host-chrome="" className={editHeader}>
     <Button ref={thinCancel?.ref} variant="ghost" size="icon" aria-label="Cancel crop" onClick={onCancel}
-      data-alpha-thin-control={thinCancel ? "photos-still-editor" : undefined} data-alpha-thin-ready={thinCancel?.ready}><X /></Button>
+      data-alpha-suite-control={thinCancel ? "photos-still-editor" : undefined} data-alpha-suite-ready={thinCancel?.ready}><X /></Button>
     <h1 className="sr-only">Crop photo</h1>
     <Button className="ml-auto px-4.5" size="sm" aria-label="Apply crop" disabled={onApply === undefined} onClick={onApply}>Done</Button>
   </header>;
@@ -167,13 +167,13 @@ export function CropFrame({ source, bounds, onCancel, onApply, onDecode, thinCan
   }
   const bindThinAction = useCallback((button: HTMLButtonElement | null, next: Draft) => {
     if (!button || thinReady === undefined) return undefined;
-    return thinScreenDestination(button, () => {
-      const anchor = button.closest("[data-alpha-thin-layer='photos-crop']");
+    return suiteScreenDestination(button, () => {
+      const anchor = button.closest("[data-alpha-suite-layer='photos-crop']");
       const outline = outlineRef.current;
       const image = imageRef.current?.querySelector("img");
       if (!anchor || !outline || !image || liveRef.current !== interaction || liveRef.current.gesture !== undefined) return undefined;
       const matches = (expected: Draft) =>
-        anchor.getAttribute("data-alpha-thin-ready") === thinReady && anchor.contains(outline) && anchor.contains(image)
+        anchor.getAttribute("data-alpha-suite-ready") === thinReady && anchor.contains(outline) && anchor.contains(image)
         && image.complete && image.naturalWidth > 0 && image.getAttribute("src") === source.image
         && Object.entries(rectangle(expected.bounds)).every(([key, value]) => outline.style.getPropertyValue(key) === value)
         && anchor.querySelector("[aria-label='Crop aspect'] [aria-pressed='true']")?.getAttribute("aria-label") === `${expected.aspect.key} crop`;
@@ -184,7 +184,7 @@ export function CropFrame({ source, bounds, onCancel, onApply, onDecode, thinCan
   }, [draft, interaction, source.image, thinReady]);
   function thinAction(next: Draft) {
     return thinReady === undefined || interaction.gesture !== undefined || sameDraft(draft, next)
-      ? undefined : { "data-alpha-thin-control": "photos-crop", "data-alpha-thin-ready": thinReady, "data-consequence": "none" };
+      ? undefined : { "data-alpha-suite-control": "photos-crop", "data-alpha-suite-ready": thinReady, "data-consequence": "none" };
   }
   const thinReset = thinAction(resetDraft);
   return <>

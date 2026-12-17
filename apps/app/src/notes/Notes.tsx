@@ -11,7 +11,7 @@ import { Machine as EditorMachine } from "../../gen/app__notes__editor.effect.vi
 import { Machine as ActionsMachine, canOpenMenu, canReviewShare } from "../../gen/app__notes__actions.effect.vibe";
 import * as Trash from "../../gen/app__notes__trash.ts";
 import { Machine as TrashMachine } from "../../gen/app__notes__trash.effect.vibe";
-import { Machine as PreviousMachine, canShow as canReadPrevious } from "../../gen/app__notes__previous.effect.vibe";
+import { Machine as PreviousMachine, canShow as canReadPrevious } from "../../gen/app__notes__savedImport.effect.vibe";
 import { Machine as LinkMachine } from "../../gen/app__notes__linkNote.effect.vibe";
 import { Machine as VoiceMachine } from "../../gen/app__notes__voice.effect.vibe";
 import type { Destination, VoiceNote as VoiceNoteState } from "../../gen/app__notes__voice.ts";
@@ -22,7 +22,7 @@ import { useMachine as useTrash } from "../../gen/app__notes__trash.react.ts";
 import { useMachine as useLink } from "../../gen/app__notes__linkNote.react.ts";
 import { useMachine as useMic } from "../../gen/app__notes__microphone.react.ts";
 import { useMachine as useRecorder } from "../../gen/app__notes__recording.react.ts";
-import { useMachine as usePrevious } from "../../gen/app__notes__previous.react.ts";
+import { useMachine as usePrevious } from "../../gen/app__notes__savedImport.react.ts";
 import { useMachine as useTransfer } from "../../gen/app__notes__transfer.react.ts";
 import { useMachine as useVoice } from "../../gen/app__notes__voice.react.ts";
 import { NoteDocuments } from "../platform/index.vibe";
@@ -32,7 +32,7 @@ import { unfinished } from "../../gen/app__notes__recording.ts";
 import { type Alpha, type Readable, shallow, useStore } from "../runtime/ui.tsx";
 import { bindScreenControlVisit, bindScreenFill, pressElement, reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
 import { bindNoteDiscard } from "../assistant/screen-control.vibe";
-import { thinScreenDestination, thinScreenReview, thinScreenRowAt } from "../assistant/thin-web-screen.ts";
+import { suiteScreenDestination, suiteScreenReview, suiteScreenRowAt } from "../assistant/suite-web-screen.ts";
 import { StandaloneView } from "../surface.ts";
 import { externalStore, fresh } from "../runtime/index.vibe";
 import { untimed } from "../runtime/index.vibe";
@@ -45,7 +45,7 @@ import { NoteEditor } from "./editor.vibe";
 import { deleteSelection, discardNote, enter } from "./notes.vibe";
 import { record } from "./recording.vibe";
 import { Previous } from "./Previous.tsx";
-import { earlierReadLoaded } from "./previous.vibe";
+import { savedImportReadLoaded } from "./previous.vibe";
 import { clock, dated, preview, showsNotesLayer, titleOf } from "./present.ts";
 import { MicrophoneUnavailable, Recording } from "./Recording.tsx";
 import { RecentlyDeleted } from "./RecentlyDeleted.tsx";
@@ -91,8 +91,8 @@ function bindSavedNoteRow({ runtime, state, collection, entry, index, button, pr
   readonly button: HTMLButtonElement;
   readonly prepare: (open: () => void) => void;
 }) {
-  return thinScreenDestination(button, () => {
-    const shelf = button.closest('[data-alpha-subview="notes-list"][data-alpha-thin-layer="notes-list"]');
+  return suiteScreenDestination(button, () => {
+    const shelf = button.closest('[data-alpha-subview="notes-list"][data-alpha-suite-layer="notes-list"]');
     const shell = shelf?.closest("main");
     if (!shelf || !shell) return undefined;
     const content = runtime.runSync(NoteContent);
@@ -102,8 +102,8 @@ function bindSavedNoteRow({ runtime, state, collection, entry, index, button, pr
       && Notes.readyForNew(current) && !Notes.writing(current) && !current.review.showing
       && content.snapshot().collection === collection && Notes.shown(current)[index]?.id === entry.id;
     const current = (live: Notes.Notes) => same(live) && !button.closest("[inert],[aria-hidden=true]")
-      && shelf.matches('[data-alpha-thin-layer="notes-list"]') && noteRowNumbers.get(button) === entry.id
-      && thinScreenRowAt(shelf, button, index);
+      && shelf.matches('[data-alpha-suite-layer="notes-list"]') && noteRowNumbers.get(button) === entry.id
+      && suiteScreenRowAt(shelf, button, index);
     if (!current(read())) return undefined;
     let accepted = false;
     prepare(() => {
@@ -113,7 +113,7 @@ function bindSavedNoteRow({ runtime, state, collection, entry, index, button, pr
     });
     return (anchor) => {
       if (!accepted || !same(read()) || !shell.contains(anchor) || !shell.contains(shelf)
-        || !anchor.querySelector('button[data-alpha-thin-control="notes-list"]')) return false;
+        || !anchor.querySelector('button[data-alpha-suite-control="notes-list"]')) return false;
       if (entry.kind === "Voice") {
         const voice = runtime.runSync(Effect.flatMap(VoiceMachine, (machine) => machine.get()));
         return voice.showing && voice.owner === state.owner && voice.note === entry.id && voice.revision === entry.revision
@@ -249,7 +249,7 @@ const TitleField = memo(function TitleField({ drafts, edit, locked, offered, che
   const bindTitle = (field: HTMLInputElement | null) => {
     if (!field || !checklist?.bind) return;
     return checklist.bind(field, (value) => {
-      const editor = field.closest(`[data-alpha-thin-layer="${checklistDraftLayer}"]`);
+      const editor = field.closest(`[data-alpha-suite-layer="${checklistDraftLayer}"]`);
       const before = drafts.snapshot().draft;
       if (!editor || before?.kind !== "Checklist" || field.readOnly
         || field.dataset.alphaDraftRevision !== checklist.revision || field.value !== before.title || value.length > field.maxLength) return undefined;
@@ -265,14 +265,14 @@ const TitleField = memo(function TitleField({ drafts, edit, locked, offered, che
       };
     });
   };
-  return <NoteTitle ref={checklist?.bind ? bindTitle : undefined} data-alpha-thin-control={offered || checklist?.bind ? "" : undefined}
+  return <NoteTitle ref={checklist?.bind ? bindTitle : undefined} data-alpha-suite-control={offered || checklist?.bind ? "" : undefined}
     data-alpha-draft-revision={checklist?.revision} data-screen-value-withheld="" maxLength={240}
     value={useDraft(drafts, titleOfDraft)} readOnly={locked} onChange={(event) => changeTitle(event.currentTarget.value)} />;
 });
 
 /** A text note's words as they are typed: what a key typed in them draws again. */
 const BodyField = memo(function BodyField({ drafts, edit, locked }: FieldProps) {
-  return <NoteBody data-alpha-thin-control="" data-screen-value-withheld="" maxLength={20_000} value={useDraft(drafts, bodyOfDraft)} readOnly={locked} onChange={(event) => {
+  return <NoteBody data-alpha-suite-control="" data-screen-value-withheld="" maxLength={20_000} value={useDraft(drafts, bodyOfDraft)} readOnly={locked} onChange={(event) => {
     const body = event.currentTarget.value.slice(0, 20_000);
     edit((draft) => ({ ...draft, body }));
   }} />;
@@ -297,7 +297,7 @@ const ChecklistField = memo(function ChecklistField({ drafts, edit, locked, crea
   const bindItem = useCallback((field: HTMLInputElement | null, index: number, item: NoteEditorItem) => {
     if (!field || !bindField) return;
     return bindField(field, (value) => {
-      const editor = field.closest(`[data-alpha-thin-layer="${checklistDraftLayer}"]`);
+      const editor = field.closest(`[data-alpha-suite-layer="${checklistDraftLayer}"]`);
       const before = drafts.snapshot().draft;
       const row = before?.items[index];
       const pendingBefore = pending.snapshot();
@@ -323,8 +323,8 @@ const ChecklistField = memo(function ChecklistField({ drafts, edit, locked, crea
   }, [bindField, creation, drafts, onItem, pending]);
   const bindTick = useCallback((button: HTMLButtonElement | null, index: number, item: NoteEditorItem) => {
     if (!button || !currentEditor) return;
-    return thinScreenDestination(button, () => {
-      const editor = button.closest(`[data-alpha-thin-layer="${checklistDraftLayer}"]`);
+    return suiteScreenDestination(button, () => {
+      const editor = button.closest(`[data-alpha-suite-layer="${checklistDraftLayer}"]`);
       const before = drafts.snapshot().draft;
       const row = before?.items[index];
       const pendingBefore = pending.snapshot();
@@ -349,7 +349,7 @@ const ChecklistField = memo(function ChecklistField({ drafts, edit, locked, crea
   const bindNext = (field: HTMLInputElement | null) => {
     if (!field || !bindPending) return;
     return bindPending(field, (value) => {
-      const editor = field.closest('[data-alpha-thin-layer="notes-checklist-draft"]');
+      const editor = field.closest('[data-alpha-suite-layer="notes-checklist-draft"]');
       const here = () => editor?.isConnected && editor.contains(field) && !field.readOnly && (!currentEditor || currentEditor());
       if (!here() || value.length > 500 || pending.snapshot() !== next || field.value !== next.text) return undefined;
       return {
@@ -363,8 +363,8 @@ const ChecklistField = memo(function ChecklistField({ drafts, edit, locked, crea
   const offerAdd = currentEditor !== undefined && text !== "";
   const bindAdd = (button: HTMLButtonElement | null) => {
     if (!button || !currentEditor || !offerAdd) return;
-    return thinScreenReview(button, next, () => {
-      const editor = button.closest(`[data-alpha-thin-layer="${checklistDraftLayer}"]`);
+    return suiteScreenReview(button, next, () => {
+      const editor = button.closest(`[data-alpha-suite-layer="${checklistDraftLayer}"]`);
       const before = drafts.snapshot().draft;
       if (!editor || before?.kind !== "Checklist") return Promise.resolve(undefined);
       const field = pendingItemAt(editor, next);
@@ -405,15 +405,15 @@ const ChecklistField = memo(function ChecklistField({ drafts, edit, locked, crea
   };
   return <NoteChecklist items={shown} next={next.text} locked={locked} onItem={onItem} onRemoveItem={onRemoveItem}
     itemFieldRef={bindField ? bindItem : undefined} itemToggle={itemToggle} onNext={pending.set}
-    nextInputProps={{ ref: bindPending ? bindNext : undefined, "data-alpha-thin-control": bindPending ? "" : undefined,
+    nextInputProps={{ ref: bindPending ? bindNext : undefined, "data-alpha-suite-control": bindPending ? "" : undefined,
       "data-screen-value-withheld": "", "data-alpha-draft-revision": next.revision,
-    }} onAddItem={onAddItem} addButtonProps={{ ref: offerAdd ? bindAdd : undefined, "data-alpha-thin-control": offerAdd ? "" : undefined,
+    }} onAddItem={onAddItem} addButtonProps={{ ref: offerAdd ? bindAdd : undefined, "data-alpha-suite-control": offerAdd ? "" : undefined,
       "data-screen-observe-only": "", "data-consequence": "outward",
     }} />;
 });
 
 /**
- * Pin or Unpin for the open note, as v121's note menus held it, and Move to each other folder (Shaw's folders, which v121 did not have).
+ * Pin or Unpin for the open note, and Move to each other folder.
  * Each is sent covered while the editor still holds an unsaved draft, so the list refuses it as it refuses opening a row then.
  */
 function useOrganise(runtime: Runtime, note: number) {
@@ -462,8 +462,8 @@ function createEditorScreenBindings({
 }) {
   const bindFormat = (button: HTMLButtonElement | null) => {
     if (!button || !currentChecklist || heldDraft?.kind !== "Checklist") return;
-    return thinScreenDestination(button, () => {
-      const editor = button.closest(`[data-alpha-thin-layer="${checklistDraftLayer}"]`);
+    return suiteScreenDestination(button, () => {
+      const editor = button.closest(`[data-alpha-suite-layer="${checklistDraftLayer}"]`);
       const next = pending.snapshot();
       if (!editor || !pendingItemAt(editor, next) || !currentChecklist()) return undefined;
       const trailing = pendingItemText(next);
@@ -485,8 +485,8 @@ function createEditorScreenBindings({
   const formatChecklist = thinDraft && editable && heldDraft?.kind === "Text" ? reviewChecklistFormat(heldDraft.body) : undefined;
   const bindChecklistFormat = (button: HTMLButtonElement | null) => {
     if (!button || heldDraft?.kind !== "Text" || !formatChecklist) return;
-    return thinScreenReview(button, heldDraft, () => {
-      const editor = button.closest('[data-alpha-thin-layer="notes-editor"]');
+    return suiteScreenReview(button, heldDraft, () => {
+      const editor = button.closest('[data-alpha-suite-layer="notes-editor"]');
       const body = editor?.querySelector<HTMLTextAreaElement>('textarea[aria-label="Note"]');
       const next = pending.snapshot();
       if (!editor || !body) return Promise.resolve(undefined);
@@ -546,7 +546,7 @@ function createEditorScreenBindings({
   const bindMore = (trigger: HTMLButtonElement | null) => {
     moreRef.current = trigger;
     if (!trigger || !offerMore || !heldDraft) return;
-    const cleanup = thinScreenDestination(trigger, () => {
+    const cleanup = suiteScreenDestination(trigger, () => {
       const shown = captureMore(trigger);
       return shown && ((anchor) => anchor === shown());
     }, heldDraft);
@@ -576,7 +576,7 @@ function createEditorScreenBindings({
     const source = captureShareMenu(false);
     if (!source?.menu.contains(item) || shareCloseRef.current !== null || !canReviewShare(readActions(), "Owner")) return undefined;
     return () => {
-      const dialog = shareCloseRef.current?.closest(`[role="dialog"][data-alpha-thin-layer="${shareLayer}"]`);
+      const dialog = shareCloseRef.current?.closest(`[role="dialog"][data-alpha-suite-layer="${shareLayer}"]`);
       return dialog?.getAttribute("data-state") === "open" && source.retained(true)
         && shareRef.current === item && source.menu.contains(item) ? dialog : undefined;
     };
@@ -584,7 +584,7 @@ function createEditorScreenBindings({
   const bindOpenShare = (item: HTMLDivElement | null) => {
     shareRef.current = item;
     if (!item || !previewOffer || !heldDraft) return;
-    const retire = thinScreenDestination(item, () => {
+    const retire = suiteScreenDestination(item, () => {
       const shown = captureOpenShare(item);
       return shown && ((anchor) => anchor === shown());
     }, heldDraft);
@@ -594,7 +594,7 @@ function createEditorScreenBindings({
     };
   };
   const captureCloseShare = (button: HTMLButtonElement) => {
-    const dialog = button.closest(`[role="dialog"][data-alpha-thin-layer="${shareLayer}"]`);
+    const dialog = button.closest(`[role="dialog"][data-alpha-suite-layer="${shareLayer}"]`);
     const source = captureShareMenu(true);
     if (!dialog || dialog.getAttribute("data-state") !== "open" || !source || shareCloseRef.current !== button) return undefined;
     return () => !dialog.isConnected && source.retained(false) ? source.menu : undefined;
@@ -602,7 +602,7 @@ function createEditorScreenBindings({
   const bindCloseShare = (button: HTMLButtonElement | null) => {
     shareCloseRef.current = button;
     if (!button || !shareOpen || !heldDraft) return;
-    const retire = thinScreenDestination(button, () => {
+    const retire = suiteScreenDestination(button, () => {
       const restored = captureCloseShare(button);
       return restored && ((anchor) => anchor === restored());
     }, heldDraft);
@@ -701,7 +701,7 @@ function bindNewNoteMenu(
     return !latest.failed && latest.kind === "Text" && latest.made === pristine.made && latest.draft.edits === 0
       && pristine.id === "" && read(latest) === pristine;
   };
-  const release = thinScreenDestination(trigger, () => {
+  const release = suiteScreenDestination(trigger, () => {
     const editor = trigger.closest('[data-alpha-subview="notes-editor"]');
     if (!editor || !sameDraft() || trigger.getAttribute("aria-expanded") !== "false") return undefined;
     return (menu) => editor.contains(trigger) && showsNoteActions(trigger, menu) && sameDraft();
@@ -756,7 +756,7 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation, opened, cap
   const ready = bin !== undefined && Trash.ready(bin);
   const deletion: Editor.Event = { type: "deleteNote", ready };
   const deletable = owner(deletion);
-  // spec/app/notes/editor.md, "More over a saved note stays offered while an edit waits to be saved or a save is on its way, and its Share and Delete wait for the save to land, as v119's did"
+  // spec/app/notes/editor.md, "More over a saved note stays offered while an edit waits to be saved or a save is on its way, and its Share and Delete wait for the save to land"
   const deleteWhenSaved = !deletable && owner({ type: "deleteWhenSaved", ready });
   const shareWhenSaved = owner({ type: "shareWhenSaved" });
   const exporting = { type: "exportNote", note: current.note, revision: current.draft.base } as const;
@@ -794,7 +794,7 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation, opened, cap
   const offerChecklistBack = offerExit && canChecklist;
   const bindEditorExit = (button: HTMLButtonElement | null) => {
     if (!button || !offerExit || !heldDraft) return;
-    return thinScreenDestination(button, () => {
+    return suiteScreenDestination(button, () => {
       const editor = button.closest('[data-alpha-subview="notes-editor"]');
       if (!editor || !exactEditor() || !noMenu() || !Editor.canClose(readEditor())) return undefined;
       const next = pending.snapshot();
@@ -843,7 +843,7 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation, opened, cap
   const sharingNew = owner({ type: "shareNew", now: untimed });
   const staying = (act: () => void) => (event: Event) => { event.preventDefault(); act(); };
   const run = (act: Parameters<Runtime["runPromise"]>[0]) => () => void runtime.runPromise(act);
-  // spec/app/notes/editor.md, "Pin over a saved note stays offered while an edit waits to be saved or a save is on its way, and waits for the save to land, as v119's did"
+  // spec/app/notes/editor.md, "Pin over a saved note stays offered while an edit waits to be saved or a save is on its way, and waits for the save to land"
   const pinAsked = current.pinning !== "Unasked";
   const pinned = isFresh ? pinnedNew : pinAsked ? current.pinning === "ToPin" : organised.pinned;
   const pinWhenSaved = !isFresh && owner({ type: "pinWhenSaved", pinned: !organised.pinned });
@@ -883,20 +883,20 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation, opened, cap
       } else setUnboundMenu(open);
       if (!open && actions.can({ type: "closeMenu" }, "Owner")) void actions.send({ type: "closeMenu" }, From.owner);
     }}>
-      <MenuTrigger ref={bindMore} aria-label="More" data-alpha-thin-control={offerMore || pristine ? editorActionsLayer : undefined}
+      <MenuTrigger ref={bindMore} aria-label="More" data-alpha-suite-control={offerMore || pristine ? editorActionsLayer : undefined}
         data-screen-press-receipt={offerMore ? "" : undefined}
         onPointerDown={(event) => {
           if (event.button !== 0 || event.ctrlKey) return;
           const trigger = event.currentTarget;
           const shown = editorScreen().captureMore(trigger);
-          reportScreenPress(trigger, Promise.resolve(shown ? () => shown()?.querySelector("[data-alpha-assistant-in-layer]") != null : false));
+          reportScreenPress(trigger, Promise.resolve(shown ? () => shown() !== undefined : false));
         }}
         className={cn(focusRing, "flex h-13 w-11 shrink-0 items-center justify-center rounded-full active:bg-accent")}><Ellipsis aria-hidden className="size-5.5" /></MenuTrigger>
-      <MenuContent ref={actionsRef} data-alpha-thin-layer={actionsLayer}
-        data-alpha-thin-describe={actionsLayer ? "" : undefined} aria-label={noteActionsTitle} aria-labelledby={undefined}
+      <MenuContent ref={actionsRef} data-alpha-suite-layer={actionsLayer}
+        data-alpha-suite-describe={actionsLayer ? "" : undefined} aria-label={noteActionsTitle} aria-labelledby={undefined}
         align="end" alignOffset={-61} sideOffset={4} className={noteMenuPanel}>
         {current.link.tie === "NoLink" && <MenuItem ref={(item) => editorScreen().bindOpenShare(item)} aria-label="Share note"
-          data-alpha-thin-control={previewOffer ? shareLayer : undefined} data-screen-press-receipt={previewOffer ? "" : undefined}
+          data-alpha-suite-control={previewOffer ? shareLayer : undefined} data-screen-press-receipt={previewOffer ? "" : undefined}
           data-consequence={previewOffer ? "none" : undefined}
           className={noteMenuItem} disabled={!canShare} onSelect={shareChoice}><Share2 /> Share</MenuItem>}
         <MenuItem className={noteMenuItem} disabled={pinChoice === undefined} onSelect={pinChoice}><Pin /> {pinned ? "Unpin" : "Pin"}</MenuItem>
@@ -912,8 +912,8 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation, opened, cap
       className="relative inset-auto min-h-0 flex-1"
       data-alpha-subview="notes-editor"
       data-note-revision={deleteRevision}
-      data-alpha-thin-layer={thinDraft ? "notes-editor" : visibleChecklist ? checklistDraftLayer : undefined}
-      data-alpha-thin-describe={visibleChecklist ? "" : undefined}
+      data-alpha-suite-layer={thinDraft ? "notes-editor" : visibleChecklist ? checklistDraftLayer : undefined}
+      data-alpha-suite-describe={visibleChecklist ? "" : undefined}
       backLayer={(thinDraft && close) || offerChecklistBack ? "notes-list" : undefined}
       backRef={offerChecklistBack ? bindEditorExit : undefined}
       title={<TitleField drafts={content} edit={edit} locked={!editable} offered={thinDraft} checklist={checklist ? {
@@ -925,13 +925,13 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation, opened, cap
       status={status}
       menu={menu}
       onFormat={editable ? changeFormat : undefined}
-      formatButtonProps={canChecklist ? { ref: (button) => editorScreen().bindFormat(button), "data-alpha-thin-control": "notes-editor" } : !checklist ? {
-        ref: formatChecklist ? (button) => editorScreen().bindChecklistFormat(button) : undefined, "data-alpha-thin-control": formatChecklist ? "" : undefined,
+      formatButtonProps={canChecklist ? { ref: (button) => editorScreen().bindFormat(button), "data-alpha-suite-control": "notes-editor" } : !checklist ? {
+        ref: formatChecklist ? (button) => editorScreen().bindChecklistFormat(button) : undefined, "data-alpha-suite-control": formatChecklist ? "" : undefined,
         "data-consequence": "outward", "data-screen-observe-only": "",
       } : undefined}
       onBack={close}
       onDone={close}
-      doneButtonProps={offerExit ? { ref: bindEditorExit, "data-alpha-thin-control": "notes-list" } : undefined}
+      doneButtonProps={offerExit ? { ref: bindEditorExit, "data-alpha-suite-control": "notes-list" } : undefined}
       feedback={<>
         <TransferNotice runtime={runtime} />
         <NoteSharePanel open={reviewed}
@@ -941,7 +941,7 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation, opened, cap
             layer: shareLayer, returnLayer: editorActionsLayer, bind: (button) => editorScreen().bindCloseShare(button),
             press: (button) => {
               const restored = editorScreen().captureCloseShare(button);
-              reportScreenPress(button, Promise.resolve(restored ? () => restored()?.querySelector("[data-alpha-assistant-in-layer]") != null : false));
+              reportScreenPress(button, Promise.resolve(restored ? () => restored() !== undefined : false));
             },
           } : undefined}
           restore={() => (shareRef.current ?? moreRef.current)?.focus({ preventScroll: true })} />
@@ -980,7 +980,7 @@ function noteDetailScreen({ props, layer, state, read, close }: {
   const { runtime, collection, captureNotesReturn } = props;
   if (captureNotesReturn === undefined) return undefined;
   const sameCollection = () => runtime.runSync(NoteContent).snapshot().collection === collection;
-  const paneOf = (button: HTMLButtonElement) => button.closest(`[data-alpha-thin-layer="${layer}"]`);
+  const paneOf = (button: HTMLButtonElement) => button.closest(`[data-alpha-suite-layer="${layer}"]`);
   const current = () => sameCollection() && read() === state;
   const captureBack = (button: HTMLButtonElement) => {
     const detail = paneOf(button);
@@ -1007,13 +1007,13 @@ function noteDetailScreen({ props, layer, state, read, close }: {
   };
   return {
     frame: {
-      "data-alpha-thin-layer": layer,
+      "data-alpha-suite-layer": layer,
       backButtonProps: {
-        "data-alpha-thin-control": "notes-list",
+        "data-alpha-suite-control": "notes-list",
         "data-screen-press-receipt": "",
         ref: (button: HTMLButtonElement | null) => {
           if (!button) return;
-          return thinScreenDestination(button, () => captureBack(button), state);
+          return suiteScreenDestination(button, () => captureBack(button), state);
         },
       },
     },
@@ -1028,12 +1028,12 @@ function noteDetailScreen({ props, layer, state, read, close }: {
     },
     pressMore: (trigger: HTMLButtonElement) => {
       const shown = captureMore(trigger);
-      reportScreenPress(trigger, Promise.resolve(() => shown?.()?.querySelector("[data-alpha-assistant-in-layer]") != null));
+      reportScreenPress(trigger, Promise.resolve(() => shown?.() !== undefined));
     },
     bindMore: (trigger: HTMLButtonElement | null, focus?: { current: HTMLButtonElement | null }) => {
       if (focus) focus.current = trigger;
       if (!trigger) return;
-      const cleanup = thinScreenDestination(trigger, () => {
+      const cleanup = suiteScreenDestination(trigger, () => {
         const shown = captureMore(trigger);
         return shown && ((anchor) => anchor === shown());
       }, state);
@@ -1070,7 +1070,7 @@ function LinkedNote(props: NoteDetailProps) {
   const captureCancel = (button: HTMLButtonElement) => {
     const heldCollection = () => runtime.runSync(NoteContent).snapshot().collection === collection;
     const warning = button.closest("[data-alpha-link-remove-warning]");
-    const pane = warning?.closest(`[data-alpha-thin-layer="${linkRemoveReviewLayer}"]`);
+    const pane = warning?.closest(`[data-alpha-suite-layer="${linkRemoveReviewLayer}"]`);
     const before = readLink();
     if (!offersCancel || !warning || !pane || before !== state || !heldCollection()) return undefined;
     return (anchor: Element) => {
@@ -1082,7 +1082,7 @@ function LinkedNote(props: NoteDetailProps) {
   };
   const bindCancel = (button: HTMLButtonElement | null) => {
     if (!button || !offersCancel) return;
-    return thinScreenDestination(button, () => captureCancel(button), state);
+    return suiteScreenDestination(button, () => captureCancel(button), state);
   };
   const cancelRemoval = (button: HTMLButtonElement) => {
     const returned = captureCancel(button);
@@ -1103,18 +1103,18 @@ function LinkedNote(props: NoteDetailProps) {
     clips={clips}
     withholdSource={state.review.showing}
     backButtonProps={state.review.showing ? { "data-screen-withheld": "" } : thin?.frame.backButtonProps}
-    data-alpha-thin-layer={offersCancel ? linkRemoveReviewLayer : thin?.frame["data-alpha-thin-layer"]}
-    data-alpha-thin-describe={offersCancel ? "" : undefined}
+    data-alpha-suite-layer={offersCancel ? linkRemoveReviewLayer : thin?.frame["data-alpha-suite-layer"]}
+    data-alpha-suite-describe={offersCancel ? "" : undefined}
     onBack={thin?.onBack ?? close}
     onVisit={page !== "" && link.can(visitEvent, "Owner") ? () => void link.send(visitEvent, From.owner) : undefined}
     menu={(canAskRemove || canDelete || organised.pin !== undefined) && <Menu>
-      <MenuTrigger ref={thin?.bindMore} aria-label="More" data-alpha-thin-control={thin ? detailActionsLayer : undefined}
+      <MenuTrigger ref={thin?.bindMore} aria-label="More" data-alpha-suite-control={thin ? detailActionsLayer : undefined}
         data-screen-press-receipt={thin ? "" : undefined}
         data-screen-withheld={state.review.showing ? "" : undefined}
         onPointerDown={(event) => { if (event.button === 0 && !event.ctrlKey) thin?.pressMore(event.currentTarget); }}
         className={cn(focusRing, "flex size-13 shrink-0 items-center justify-center rounded-full active:bg-accent")}><Ellipsis aria-hidden className="size-5.5" /></MenuTrigger>
       <MenuContent aria-label={noteActionsTitle} aria-labelledby={undefined} sideOffset={4} alignOffset={2} className={noteMenuPanel}
-        data-alpha-thin-layer={thin ? detailActionsLayer : undefined} data-alpha-thin-describe={thin ? "" : undefined}
+        data-alpha-suite-layer={thin ? detailActionsLayer : undefined} data-alpha-suite-describe={thin ? "" : undefined}
         data-screen-withheld={state.review.showing ? "" : undefined}>
         {organised.pin && <MenuItem className={noteMenuItem} data-screen-withheld={thin ? "" : undefined} onSelect={organised.pin}><Pin /> {organised.pinned ? "Unpin" : "Pin"}</MenuItem>}
         {organised.pin && (canAskRemove || canDelete) && <div role="separator" className="my-1 border-t border-border" />}
@@ -1131,7 +1131,7 @@ function LinkedNote(props: NoteDetailProps) {
       {state.review.showing && <Alert variant="warn" className="mt-4" data-alpha-link-remove-warning=""><h2>Remove web source?</h2>
         <div className="mt-2 flex gap-2">
           {close && <Button variant="secondary" ref={offersCancel ? bindCancel : undefined}
-            data-alpha-thin-control={offersCancel ? "notes-linked-note" : undefined} data-screen-press-receipt={offersCancel ? "" : undefined}
+            data-alpha-suite-control={offersCancel ? "notes-linked-note" : undefined} data-screen-press-receipt={offersCancel ? "" : undefined}
             data-screen-observe-only={offersCancel ? undefined : ""} onClick={(event) => cancelRemoval(event.currentTarget)}>Cancel</Button>}
           {link.can(confirmRemove, "Owner") && <Button variant="destructive" data-screen-withheld="" onClick={() => void link.send(confirmRemove, From.owner)}>Remove</Button>}
         </div>
@@ -1226,7 +1226,7 @@ function createVoiceNoteBindings(args: {
   const { readVoice, sameClip, naturallyFinished, quietVoice, cancel, showTranscript, back } = args;
   const { moreRef, retryRef, transcriptionPressRef, transcriptRef, reviewButtonRef } = args;
   const retainRecognitionPane = (button: HTMLButtonElement, layer: string) => {
-    const pane = button.closest(`[data-alpha-thin-layer="${layer}"]`);
+    const pane = button.closest(`[data-alpha-suite-layer="${layer}"]`);
     const before = readVoice();
     return pane && before === state && sameClip(before) && review.snapshot() === staged ? pane : undefined;
   };
@@ -1255,7 +1255,7 @@ function createVoiceNoteBindings(args: {
   };
   const bindStartTranscription = (button: HTMLButtonElement | null) => {
     if (!button || !offersTranscription) return;
-    return thinScreenDestination(button, () => {
+    return suiteScreenDestination(button, () => {
       const pane = retainRecognitionPane(button, voiceNoteLayer);
       const previous = transcriptionPressRef.current;
       if (!pane) return undefined;
@@ -1272,7 +1272,7 @@ function createVoiceNoteBindings(args: {
     const retryButton = retryRef.current;
     const finished = naturallyFinished(after);
     return pane.isConnected && !button.isConnected && retryButton !== null && pane.contains(retryButton) && !retryButton.disabled
-      && pane.getAttribute("data-alpha-thin-layer") === (finished ? voiceNoteLayer : transcriptReturnLayer)
+      && pane.getAttribute("data-alpha-suite-layer") === (finished ? voiceNoteLayer : transcriptReturnLayer)
       && sameClip(after) && after.listen.ticket === state.listen.ticket && after.listen.status === "Idle" && after.quiet
       && after.asked === state.asked && after.heard === state.heard && after.added === state.added
       && (after.play === state.play || finished) && after.review === state.review && review.snapshot() === staged
@@ -1285,7 +1285,7 @@ function createVoiceNoteBindings(args: {
   };
   const bindCancelTranscription = (button: HTMLButtonElement | null) => {
     if (!button || !transcribing) return;
-    return thinScreenDestination(button, () => {
+    return suiteScreenDestination(button, () => {
       const pane = retainRecognitionPane(button, voiceTranscribingLayer);
       return pane && ((anchor) => anchor === pane && showsCancelled(pane, button));
     }, state, undefined, transcriptPlaying ? voiceNoteLayer : undefined);
@@ -1297,7 +1297,7 @@ function createVoiceNoteBindings(args: {
     && !live.sharing && !live.halting && !live.unconfirmed;
   const captureOpenTranscript = (button: HTMLButtonElement) => {
     if (!openReview || !transcriptReturnLayer) return undefined;
-    const pane = button.closest(`[data-alpha-thin-layer="${transcriptReturnLayer}"]`);
+    const pane = button.closest(`[data-alpha-suite-layer="${transcriptReturnLayer}"]`);
     const before = readVoice();
     if (!pane || transcriptRef.current !== null || before !== state || !samePending(before)
       || before.review.showing || !transcriptPlaybackReady()) return undefined;
@@ -1306,7 +1306,7 @@ function createVoiceNoteBindings(args: {
       const after = readVoice();
       const returnLayer = naturallyFinished(after) ? voiceNoteLayer : transcriptReturnLayer;
       return pane.isConnected && dialog?.getAttribute("data-state") === "open"
-        && dialog.querySelector(`button[data-alpha-thin-control="${returnLayer}"]`) !== null
+        && dialog.querySelector(`button[data-alpha-suite-control="${returnLayer}"]`) !== null
         && after.review.showing && after.review.revision === before.review.revision
         && after.review.shown === before.review.revision && samePending(after) ? dialog : undefined;
     };
@@ -1320,7 +1320,7 @@ function createVoiceNoteBindings(args: {
   const bindTranscriptReview = (button: HTMLButtonElement | null) => {
     reviewButtonRef.current = button;
     if (!button || !openReview) return;
-    const cleanup = thinScreenDestination(button, () => {
+    const cleanup = suiteScreenDestination(button, () => {
       const shown = captureOpenTranscript(button);
       return shown && ((anchor) => anchor === shown());
     }, state);
@@ -1352,7 +1352,7 @@ function createVoiceNoteBindings(args: {
   };
   const bindDismissTranscript = (button: HTMLButtonElement | null) => {
     if (!button || !shownReview) return;
-    return thinScreenDestination(button, () => {
+    return suiteScreenDestination(button, () => {
       const restored = captureDismissTranscript(button);
       return restored && ((anchor) => anchor === restored());
     }, state, undefined, transcriptPlaying ? voiceNoteLayer : undefined);
@@ -1360,7 +1360,7 @@ function createVoiceNoteBindings(args: {
   const captureCloseVoiceShare = (button: HTMLButtonElement) => {
     if (!shareReturnLayer) return undefined;
     const playing = shareReturnLayer === voicePlaybackLayer;
-    const dialog = button.closest(`[role="dialog"][data-alpha-thin-layer="${shareLayer}"]`);
+    const dialog = button.closest(`[role="dialog"][data-alpha-suite-layer="${shareLayer}"]`);
     const trigger = moreRef.current;
     const pane = trigger?.closest("section");
     const before = readVoice();
@@ -1370,7 +1370,7 @@ function createVoiceNoteBindings(args: {
       const after = readVoice();
       const finished = playing && after.play.ticket === before.play.ticket && after.play.status === "Loaded";
       return !dialog.isConnected && pane.isConnected && moreRef.current === trigger && pane.contains(trigger)
-        && pane.getAttribute("data-alpha-thin-layer") === (finished ? voiceNoteLayer : shareReturnLayer)
+        && pane.getAttribute("data-alpha-suite-layer") === (finished ? voiceNoteLayer : shareReturnLayer)
         && !trigger.disabled && trigger.getAttribute("aria-expanded") === "false"
         && sameClip(after) && !after.sharing && !after.halting && !after.unconfirmed && quietVoice(after)
         && (after.play === before.play || finished) ? pane : undefined;
@@ -1378,21 +1378,21 @@ function createVoiceNoteBindings(args: {
   };
   const bindCloseVoiceShare = (button: HTMLButtonElement | null) => {
     if (!button || !shareReturnLayer) return;
-    return thinScreenDestination(button, () => {
+    return suiteScreenDestination(button, () => {
       const restored = captureCloseVoiceShare(button);
       return restored && ((anchor) => anchor === restored());
     }, state, undefined, shareReturnLayer === voicePlaybackLayer ? voiceNoteLayer : undefined);
   };
   const capturePlay = (button: HTMLButtonElement) => {
     if (!starting) return undefined;
-    const pane = button.closest(`[data-alpha-thin-layer="${voiceNoteLayer}"]`);
+    const pane = button.closest(`[data-alpha-suite-layer="${voiceNoteLayer}"]`);
     const before = readVoice();
     if (!pane || before !== state || !sameClip(before)) return undefined;
     const ticket = before.play.ticket + 1;
     const request = voicePlaybackRequest(before, ticket);
     return () => {
       const after = readVoice();
-      return pane.isConnected && pane.getAttribute("data-alpha-thin-layer") === voicePlaybackLayer && pane.contains(button)
+      return pane.isConnected && pane.getAttribute("data-alpha-suite-layer") === voicePlaybackLayer && pane.contains(button)
         && button.getAttribute("aria-label") === "Stop recording playback" && !button.disabled
         && sameClip(after) && after.play.ticket === ticket && after.play.status === "Loading" && after.from === 0
         && !after.halting && !after.unconfirmed && runtime.runSync(device.playbackStarted(request)) ? pane : undefined;
@@ -1400,14 +1400,14 @@ function createVoiceNoteBindings(args: {
   };
   const bindPlay = (button: HTMLButtonElement | null) => {
     if (!button || !starting) return;
-    return thinScreenDestination(button, () => {
+    return suiteScreenDestination(button, () => {
       const shown = capturePlay(button);
       return shown && ((anchor) => anchor === shown());
     }, state, "read");
   };
   const captureStop = (button: HTMLButtonElement) => {
     if (!stopping) return undefined;
-    const pane = button.closest(`[data-alpha-thin-layer="${voicePlaybackLayer}"]`);
+    const pane = button.closest(`[data-alpha-suite-layer="${voicePlaybackLayer}"]`);
     const before = readVoice();
     if (!pane || !sameClip(before) || before.play.ticket !== state.play.ticket || before.play.status !== "Loading" || before.halting
       || before.listen.status === "Loading" || before.writing.outcome === "Sent" || before.handoff.status === "Loading"
@@ -1421,7 +1421,7 @@ function createVoiceNoteBindings(args: {
   };
   const bindStop = (button: HTMLButtonElement | null) => {
     if (!button || !stopping) return;
-    return thinScreenDestination(button, () => {
+    return suiteScreenDestination(button, () => {
       const shown = captureStop(button);
       return shown && ((anchor) => anchor === shown());
     }, JSON.stringify([state.owner, state.note, state.opened, state.revision, state.play.ticket]), "read");
@@ -1497,7 +1497,7 @@ function VoiceNote(props: NoteDetailProps) {
   const canUseTranscript = current && note !== undefined && lines.length > 0 && voice.can(ask, "Owner");
   const copy = canUseTranscript ? () => void runtime.runPromise(copyTranscript({
     owner: state.owner, number: state.note, opened: state.opened,
-    record: { kind: "canonical-note", id: note.id, revision: String(state.revision - 1) },
+    record: { kind: "saved-note", id: note.id, revision: String(state.revision - 1) },
   })) : undefined;
   const player = device.canPlay && audio;
   const canPlay = player && current && voice.can(play, "Owner");
@@ -1563,7 +1563,7 @@ function VoiceNote(props: NoteDetailProps) {
     playback={player ? { time: length, playing: state.play.status === "Loading", toggle, seek,
       toggleProps: stopping || starting ? {
         ref: stopping ? (button) => voiceScreen().bindStop(button) : (button) => voiceScreen().bindPlay(button),
-        "data-alpha-thin-control": stopping ? voiceNoteLayer : voicePlaybackLayer,
+        "data-alpha-suite-control": stopping ? voiceNoteLayer : voicePlaybackLayer,
         "data-screen-press-receipt": "",
       } : undefined,
     } : undefined}
@@ -1579,7 +1579,7 @@ function VoiceNote(props: NoteDetailProps) {
     onAskTranscript={canUseTranscript ? () => void voice.send(ask, From.owner) : undefined}
     onCopyTranscript={copy}
     {...thin?.frame}
-    data-alpha-thin-layer={transcribing ? voiceTranscribingLayer : stopping ? voicePlaybackLayer : starting ? voiceNoteLayer : thin?.frame["data-alpha-thin-layer"]}
+    data-alpha-suite-layer={transcribing ? voiceTranscribingLayer : stopping ? voicePlaybackLayer : starting ? voiceNoteLayer : thin?.frame["data-alpha-suite-layer"]}
     onBack={thin?.onBack ?? close}
     feedback={<>
       <TransferNotice runtime={runtime} />
@@ -1600,14 +1600,14 @@ function VoiceNote(props: NoteDetailProps) {
         } : undefined}
         restore={() => moreRef.current?.focus({ preventScroll: true })} />
       {canTranscribe && <Button ref={offersTranscription ? (button) => voiceScreen().bindStartTranscription(button) : undefined}
-        data-alpha-thin-control={offersTranscription ? voiceTranscribingLayer : undefined}
+        data-alpha-suite-control={offersTranscription ? voiceTranscribingLayer : undefined}
         data-screen-press-receipt={offersTranscription ? "" : undefined} data-screen-observe-only={offersTranscription ? undefined : ""}
         className="mt-4" variant="secondary" onClick={(event) => voiceScreen().generate(event.currentTarget, false)}>Generate transcript</Button>}
       {state.listen.status === "Loading" && <div className="mt-4 flex items-center gap-2">
         <Spinner label={native() ? "Transcribing on this phone" : "Transcribing on this computer"} />
         <span className="text-sm text-muted-foreground">Transcribing…</span>
         {canCancelTranscription && <Button ref={transcribing ? (button) => voiceScreen().bindCancelTranscription(button) : undefined}
-          data-alpha-thin-control={transcribing ? transcriptReturnLayer : undefined}
+          data-alpha-suite-control={transcribing ? transcriptReturnLayer : undefined}
           data-screen-press-receipt={transcribing ? "" : undefined} data-screen-observe-only={transcribing ? undefined : ""}
           variant="ghost" size="sm" aria-label="Cancel transcription" onClick={(event) => voiceScreen().cancelTranscription(event.currentTarget)}>Cancel</Button>}
       </div>}
@@ -1619,10 +1619,10 @@ function VoiceNote(props: NoteDetailProps) {
           cleanup?.();
           if (retryRef.current === button) retryRef.current = null;
         };
-      }} data-alpha-thin-control={offersTranscription ? voiceTranscribingLayer : undefined}
+      }} data-alpha-suite-control={offersTranscription ? voiceTranscribingLayer : undefined}
         data-screen-press-receipt={offersTranscription ? "" : undefined} data-screen-observe-only={offersTranscription ? undefined : ""}
         className="mt-4" variant="secondary" onClick={(event) => voiceScreen().generate(event.currentTarget, true)}>Try again</Button>}
-      {canShowReview && <Button ref={(button) => voiceScreen().bindTranscriptReview(button)} data-alpha-thin-control={openReview ? voiceTranscriptLayer : undefined}
+      {canShowReview && <Button ref={(button) => voiceScreen().bindTranscriptReview(button)} data-alpha-suite-control={openReview ? voiceTranscriptLayer : undefined}
         data-screen-press-receipt={openReview ? "" : undefined} data-screen-observe-only={openReview ? undefined : ""}
         className="mt-4" variant="secondary" onClick={(event) => voiceScreen().showTranscriptReview(event.currentTarget)}>Review transcript</Button>}
       {applies && state.writing.outcome === "Refused" && <Alert variant="warn" className="mt-4">{pinWrite ? "Couldn't update pin" : "Couldn't add transcript"}</Alert>}
@@ -1634,13 +1634,13 @@ function VoiceNote(props: NoteDetailProps) {
           ref={transcriptRef}
           withAskAlpha={shownReview}
           data-screen-withheld={shownReview ? undefined : ""}
-          data-alpha-thin-layer={shownReview ? voiceTranscriptLayer : undefined}
-          data-alpha-thin-describe={shownReview ? "" : undefined}
+          data-alpha-suite-layer={shownReview ? voiceTranscriptLayer : undefined}
+          data-alpha-suite-describe={shownReview ? "" : undefined}
           title="Review transcript"
           description={<span data-screen-withheld="">Check the generated transcript before adding it to this note.</span>}
           actions={<>
             {voice.can(back, "Owner") && <Button ref={shownReview ? (button) => voiceScreen().bindDismissTranscript(button) : undefined}
-              data-alpha-thin-control={shownReview ? transcriptReturnLayer : undefined} variant="secondary" size="lg"
+              data-alpha-suite-control={shownReview ? transcriptReturnLayer : undefined} variant="secondary" size="lg"
               data-screen-press-receipt={shownReview ? "" : undefined}
               onClick={(event) => voiceScreen().dismissTranscriptReview(event.currentTarget)}>Cancel</Button>}
             {voice.can(addTranscript, "Owner") && <Button data-screen-withheld="" size="lg" onClick={() => void voice.send(addTranscript, From.owner)}>Add to note</Button>}
@@ -1685,8 +1685,8 @@ const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hi
   const offersClear = exposeClear && !covered && available && canClear && !Notes.writing(state) && !state.review.showing;
   const bindClear = (button: HTMLButtonElement | null) => {
     if (!button) return;
-    return thinScreenDestination(button, () => {
-      const shelf = button.closest('[data-alpha-subview="notes-list"][data-alpha-thin-layer="notes-list"]');
+    return suiteScreenDestination(button, () => {
+      const shelf = button.closest('[data-alpha-subview="notes-list"][data-alpha-suite-layer="notes-list"]');
       if (!shelf) return undefined;
       const read = () => runtime.runSync(Effect.flatMap(NotesMachine, (machine) => machine.get()));
       const ready = (current: Notes.Notes) => Notes.readyForNew(current) && current.owner === state.owner && current.shelf === state.shelf
@@ -1695,7 +1695,7 @@ const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hi
         const visible = Notes.shown(current);
         const ordered = [...visible.filter((row) => row.pinned), ...visible.filter((row) => !row.pinned)];
         const nodes = shelf.querySelectorAll<HTMLButtonElement>("button[data-alpha-notes-row]");
-        return shelf.getAttribute("data-alpha-thin-ready") === `${current.owner}:${current.filter}:${current.shelf}`
+        return shelf.getAttribute("data-alpha-suite-ready") === `${current.owner}:${current.filter}:${current.shelf}`
           && nodes.length === ordered.length && Array.from(nodes).every((row, index) => noteRowNumbers.get(row) === ordered[index]?.id);
       };
       const before = read();
@@ -1734,7 +1734,7 @@ const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hi
       else listEvent(open);
     };
     return <NoteRow key={entry.id} data-alpha-notes-row="" data-consequence="none" ref={bind}
-      data-alpha-thin-row={offerRows ? "" : undefined} data-alpha-thin-control={layer}
+      data-alpha-suite-row={offerRows ? "" : undefined} data-alpha-suite-control={layer}
       data-screen-label={layer ? `Open note in position ${index + 1}` : undefined}
       data-screen-fully-visible={layer ? "" : undefined}
       className="[contain-intrinsic-size:auto_4rem] [content-visibility:auto]" title={titleOf(note)}
@@ -1748,7 +1748,7 @@ const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hi
   const emptyActions = !selecting && state.filter === 0 && (canNewNote || canStartRecord || refreshingEmpty) ? (
     <div key={`${state.owner}/${state.version}/${state.shelf}`} data-alpha-notes-empty-actions="" className="flex flex-wrap items-center justify-center gap-2.5">
       {(canNewNote || refreshingEmpty) && (
-        <Button disabled={!canNewNote} data-alpha-thin-control={canNewNote ? "notes-editor" : undefined}
+        <Button disabled={!canNewNote} data-alpha-suite-control={canNewNote ? "notes-editor" : undefined}
           onClick={canNewNote ? () => void runtime.runPromise(writer.newNote("Text", available, state.filter, covered)) : undefined}>
           <Plus aria-hidden className="size-5" />New note
         </Button>
@@ -1768,7 +1768,7 @@ const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hi
     others={shown.filter((item) => !item.pinned).map((item, index) => row(item, pinned.length + index))}
     filter={sameOwner ? state.folders.find((item) => item.id === state.filter)?.name : undefined}
     onClearFilter={canClear ? () => listEvent(clear) : undefined}
-    clearFilterButtonProps={offersClear ? { ref: bindClear, "data-alpha-thin-control": "notes-list", "data-consequence": "none" } : undefined}
+    clearFilterButtonProps={offersClear ? { ref: bindClear, "data-alpha-suite-control": "notes-list", "data-consequence": "none" } : undefined}
     onRetry={() => void runtime.runPromise(enter())}
     emptyActions={emptyActions}
   />;
@@ -1787,7 +1787,7 @@ function bindNotesRename({ item, listRef, optionsRef, formRef, read, rename }: {
   readonly rename: RenameFolder | undefined;
 }) {
   if (!item || !rename) return;
-  return thinScreenDestination(item, () => {
+  return suiteScreenDestination(item, () => {
     const listElement = listRef.current;
     const menu = item.closest('[role="menu"]');
     const options = optionsRef.current;
@@ -1827,7 +1827,7 @@ function bindNotesRenameCancel({ button, listRef, optionsRef, formRef, read, ren
   readonly renameRevision: number;
 }) {
   if (!button || !renameDraft) return;
-  return thinScreenDestination(button, () => {
+  return suiteScreenDestination(button, () => {
     const listElement = listRef.current;
     const mounted = formRef.current;
     const options = optionsRef.current;
@@ -1846,7 +1846,7 @@ type PendingTrashCapture = {
 };
 
 type PendingPreviousCapture = {
-  readonly attempt: { request?: Parameters<typeof earlierReadLoaded>[0] };
+  readonly attempt: { request?: Parameters<typeof savedImportReadLoaded>[0] };
   readonly owner: number;
   readonly source: number;
   readonly confirmed: (anchor: Element) => boolean;
@@ -1879,7 +1879,7 @@ function createNotesListScreenBindings({
   const captureNotesMenuRead = (item: HTMLDivElement) => {
     const shelf = listRef.current;
     const trigger = optionsRef.current;
-    const menu = item.closest('[data-alpha-thin-layer="notes-options"]:is([role="menu"],[data-alpha-menu-dialog])');
+    const menu = item.closest('[data-alpha-suite-layer="notes-options"]:is([role="menu"],[data-alpha-menu-dialog])');
     const current = read();
     const { owner } = current;
     const held = captureNotesReturn(owner);
@@ -1924,7 +1924,7 @@ function createNotesListScreenBindings({
     const before = read();
     if (!shelf || !sameShelf || before.shelf !== state.shelf || before.filter !== state.filter || before.read.ticket !== state.read.ticket
       || before.read.status !== "Loaded" || !before.storage || before.review.showing || Notes.writing(before)
-      || formRef.current !== null || shelf.getAttribute("data-alpha-thin-layer") !== (opens ? "notes-list" : selectionLayer)) return undefined;
+      || formRef.current !== null || shelf.getAttribute("data-alpha-suite-layer") !== (opens ? "notes-list" : selectionLayer)) return undefined;
     if (opens ? !origin || !Notes.canBeginSelection(before, false, "Owner")
       : !shelf.contains(element) || before.selection !== "Picking" || !Notes.canBack(before)
         || before.selected.length !== state.selected.length || before.selected.some((id, index) => id !== state.selected[index])) return undefined;
@@ -1946,7 +1946,7 @@ function createNotesListScreenBindings({
       const after = read();
       return sameShelf(anchor) && !element.isConnected && after.selected.length === 0
         && after.selection === (opens ? "Picking" : "NoSelection") && sameRows(opens ? new Set(after.selected) : undefined)
-        && (opens ? origin?.returned() === true && shelf.querySelector('button[data-alpha-thin-control="notes-list"]') !== null
+        && (opens ? origin?.returned() === true && shelf.querySelector('button[data-alpha-suite-control="notes-list"]') !== null
           : optionsRef.current !== null && shelf.contains(optionsRef.current));
     };
   };
@@ -1955,7 +1955,7 @@ function createNotesListScreenBindings({
     const releaseVisit = move === "done" && element instanceof HTMLButtonElement
       ? bindScreenControlVisit(element, selectionLayer === undefined ? false : state) : undefined;
     const releaseThin = selectionVisit === undefined ? undefined
-      : thinScreenDestination(element, () => captureSelection(element, move), move === "select" ? selectionVisit : state);
+      : suiteScreenDestination(element, () => captureSelection(element, move), move === "select" ? selectionVisit : state);
     return () => { releaseVisit?.(); releaseThin?.(); };
   };
   const beginSelection = (event: Event) => {
@@ -1980,7 +1980,7 @@ function createNotesListScreenBindings({
     return { attempt, owner: origin.owner, source: before.read.ticket, confirmed: (anchor: Element) => {
       const request = attempt.request;
       const after = trashNow();
-      return request !== undefined && origin.returned() && anchor.matches('[data-alpha-thin-layer="notes-trash"]')
+      return request !== undefined && origin.returned() && anchor.matches('[data-alpha-suite-layer="notes-trash"]')
         && anchor.getAttribute("data-alpha-trash-read") === String(request.ticket)
         && after.owner === origin.owner && after.showing && after.read.ticket === request.ticket
         && after.read.status === "Loaded" && after.opened === 0 && Trash.ready(after);
@@ -1988,7 +1988,7 @@ function createNotesListScreenBindings({
   };
   const bindTrash = (item: HTMLDivElement | null) => {
     if (item === null) return;
-    return thinScreenDestination(item, () => {
+    return suiteScreenDestination(item, () => {
       proposedTrashRef.current = captureTrash(item);
       return proposedTrashRef.current?.confirmed;
     }, openReadSource, "read");
@@ -2007,19 +2007,19 @@ function createNotesListScreenBindings({
     const previousNow = () => runtime.runSync(Effect.flatMap(PreviousMachine, (machine) => machine.get()));
     const before = previousNow();
     if (!origin || before.owner !== origin.owner || !canReadPrevious(before, false, "Owner")) return undefined;
-    const attempt: { request?: Parameters<typeof earlierReadLoaded>[0] } = {};
+    const attempt: { request?: Parameters<typeof savedImportReadLoaded>[0] } = {};
     return { attempt, owner: origin.owner, source: before.read.ticket, confirmed: (anchor: Element) => {
       const request = attempt.request;
       const after = previousNow();
-      return request !== undefined && origin.returned() && anchor.matches('[data-alpha-thin-layer="notes-previous-list"]')
+      return request !== undefined && origin.returned() && anchor.matches('[data-alpha-suite-layer="notes-previous-list"]')
         && anchor.getAttribute("data-alpha-previous-read") === String(request.ticket)
-        && after.owner === origin.owner && after.asked === origin.owner && after.showing && after.old === 0
+        && after.owner === origin.owner && after.asked === origin.owner && after.showing && after.selected === 0
         && after.read.ticket === request.ticket && after.read.status === "Loaded";
     } };
   };
   const bindPrevious = (item: HTMLDivElement | null) => {
     if (item === null) return;
-    return thinScreenDestination(item, () => {
+    return suiteScreenDestination(item, () => {
       proposedPreviousRef.current = capturePrevious(item);
       return proposedPreviousRef.current?.confirmed;
     }, openReadSource, "read");
@@ -2029,8 +2029,8 @@ function createNotesListScreenBindings({
     proposedPreviousRef,
     capturePrevious,
     () => previous.send(showPrevious, From.owner),
-    (out) => (out?.tag === "ListsPrevious" ? out : undefined),
-    (request) => runtime.runPromise(earlierReadLoaded(request)),
+    (out) => (out?.tag === "ListsSavedNotes" ? out : undefined),
+    (request) => runtime.runPromise(savedImportReadLoaded(request)),
     "notes-previous-list",
   );
   return { bindSelection, beginSelection, finishSelection, bindTrash, showTrash, bindPrevious, openPrevious };
@@ -2187,36 +2187,36 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
   const hasOptionsMenu = canImport || canSelect || canOpenTrash || canShowPrevious || canAddFolder || rename !== undefined || canRemoveFolder;
   return <Layers>
     <Under covered={over !== undefined}>
-    <section ref={listRef} aria-label="Notes" data-alpha-subview="notes-list" data-alpha-thin-layer={selectionLayer ?? (!selecting && !form ? "notes-list" : undefined)}
-      data-alpha-thin-ready={`${state.owner}:${state.filter}:${state.shelf}`} className="flex min-h-0 flex-1 flex-col">
+    <section ref={listRef} aria-label="Notes" data-alpha-subview="notes-list" data-alpha-suite-layer={selectionLayer ?? (!selecting && !form ? "notes-list" : undefined)}
+      data-alpha-suite-ready={`${state.owner}:${state.filter}:${state.shelf}`} className="flex min-h-0 flex-1 flex-col">
       {selecting ? <AppHeader detail className={launcherInnerHeader} title={selected === 0 ? "Select notes" : `${selected} selected`}>
         <Button size="icon" variant="ghost" aria-label="Delete selected notes" data-screen-withheld=""
           disabled={!can(reviewSelection)} onClick={() => listEvent(reviewSelection)}><Trash2 /></Button>
         <Button variant="ghost" className="h-11 px-3 font-semibold" disabled={busy} onClick={(event) => listScreen().finishSelection(event.currentTarget)}
-          data-alpha-thin-control={selectionLayer ? "notes-list" : undefined} data-screen-press-receipt={selectionLayer ? "" : undefined}
+          data-alpha-suite-control={selectionLayer ? "notes-list" : undefined} data-screen-press-receipt={selectionLayer ? "" : undefined}
           ref={(button) => listScreen().bindSelection(button, "done")}>Done</Button>
       </AppHeader> : <AppHeader title="Notes" className={launcherFirstHeader} leading={<AppBack alpha={alpha} firstPage />}>
         {!shownEmptyActions && (canStartRecord || canNewNote) && (
           <div className="flex shrink-0 items-center gap-2">
             {canStartRecord && <Button size="icon" variant="secondary" aria-label="Record voice note" onClick={() => void runtime.runPromise(record)}><Mic aria-hidden className="size-5" /></Button>}
-            {canNewNote && <Button size="icon" variant="primary" aria-label="New note" data-alpha-thin-control="notes-editor" onClick={() => void runtime.runPromise(writer.newNote("Text", available, state.filter, draftWaiting))}><Plus aria-hidden className="size-5" /></Button>}
+            {canNewNote && <Button size="icon" variant="primary" aria-label="New note" data-alpha-suite-control="notes-editor" onClick={() => void runtime.runPromise(writer.newNote("Text", available, state.filter, draftWaiting))}><Plus aria-hidden className="size-5" /></Button>}
           </div>
         )}
         {hasOptionsMenu && <Menu>
-          <MenuTrigger asChild><Button ref={optionsRef} size="icon" variant="ghost" aria-label="Notes options" data-alpha-thin-control="notes-options"><Ellipsis /></Button></MenuTrigger>
-          <MenuContent align="end" sideOffset={4} alignOffset={2} className={noteMenuPanel} data-alpha-thin-layer="notes-options">
+          <MenuTrigger asChild><Button ref={optionsRef} size="icon" variant="ghost" aria-label="Notes options" data-alpha-suite-control="notes-options"><Ellipsis /></Button></MenuTrigger>
+          <MenuContent align="end" sideOffset={4} alignOffset={2} className={noteMenuPanel} data-alpha-suite-layer="notes-options">
             {canSelect && <MenuItem className={notesOption} onSelect={(event) => listScreen().beginSelection(event)}
-              data-alpha-thin-control={offerSelect ? emptySelectionLayer : undefined} data-screen-press-receipt={offerSelect ? "" : undefined}
+              data-alpha-suite-control={offerSelect ? emptySelectionLayer : undefined} data-screen-press-receipt={offerSelect ? "" : undefined}
               ref={offerSelect ? (item) => listScreen().bindSelection(item, "select") : undefined}><ListChecks /> Select</MenuItem>}
-            {canOpenTrash && <MenuItem className={notesOption} data-alpha-thin-control="notes-trash" data-screen-press-receipt=""
+            {canOpenTrash && <MenuItem className={notesOption} data-alpha-suite-control="notes-trash" data-screen-press-receipt=""
               ref={(item) => listScreen().bindTrash(item)} onSelect={(event) => listScreen().showTrash(event)}><Trash2 /> Recently deleted</MenuItem>}
-            {canShowPrevious && <MenuItem className={notesOption} data-alpha-thin-control="notes-previous-list" data-screen-press-receipt=""
+            {canShowPrevious && <MenuItem className={notesOption} data-alpha-suite-control="notes-previous-list" data-screen-press-receipt=""
               ref={(item) => listScreen().bindPrevious(item)} onSelect={(event) => listScreen().openPrevious(event)}><Folder /> Previous notes</MenuItem>}
             {canImport && <MenuItem className={notesOption} data-screen-observe-only=""
               data-story='spec/app/notes/transfer.md, "Story: Import and export a text file"' data-quint="importText"
               onSelect={() => void transfer.send(importing, From.owner)}><FileUp /> Import text note</MenuItem>}
-            {canAddFolder && <MenuItem className={notesOption} data-alpha-thin-control="notes-folder-draft" onSelect={() => { setEdit({ target: { op: "AddFolder", owner: state.owner }, name: "", revision: 0 }); }}><Folder /> New folder</MenuItem>}
-            {rename && <MenuItem className={notesOption} data-alpha-thin-control={canOfferRename ? renameFolderLayer : undefined}
+            {canAddFolder && <MenuItem className={notesOption} data-alpha-suite-control="notes-folder-draft" onSelect={() => { setEdit({ target: { op: "AddFolder", owner: state.owner }, name: "", revision: 0 }); }}><Folder /> New folder</MenuItem>}
+            {rename && <MenuItem className={notesOption} data-alpha-suite-control={canOfferRename ? renameFolderLayer : undefined}
               ref={canOfferRename ? bindRename : undefined} onSelect={() => { setEdit({ target: rename, name: rename.folder.name, revision: 0 }); }}>Rename folder</MenuItem>}
             {canRemoveFolder && folder && <MenuItem className={notesOption} onSelect={() => listEvent(folderChange("RemoveFolder", folder.id, ""))}>Delete folder</MenuItem>}
           </MenuContent>
@@ -2234,14 +2234,14 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
           })}
         </nav>}
         {!selecting && form && <form ref={formRef} key={form.op === "RenameFolder" ? form.folder.id : 0}
-          data-alpha-thin-layer={form.op === "AddFolder" ? "notes-folder-draft" : renameDraft ? renameFolderLayer : undefined}
-          data-alpha-thin-describe={renameDraft ? "" : undefined} data-alpha-draft-revision={renameDraft ? renameRevision : undefined}
+          data-alpha-suite-layer={form.op === "AddFolder" ? "notes-folder-draft" : renameDraft ? renameFolderLayer : undefined}
+          data-alpha-suite-describe={renameDraft ? "" : undefined} data-alpha-draft-revision={renameDraft ? renameRevision : undefined}
           onSubmit={submit} className="flex flex-wrap items-center gap-2 pb-2">
-          <Input aria-label="Folder name" placeholder="Folder name" data-alpha-thin-control={form.op === "AddFolder" || renameDraft ? "" : undefined}
+          <Input aria-label="Folder name" placeholder="Folder name" data-alpha-suite-control={form.op === "AddFolder" || renameDraft ? "" : undefined}
             data-screen-value-withheld={form.op === "RenameFolder" ? "" : undefined} ref={renameDraft ? bindRenameName : undefined}
             className="min-w-32 flex-1" value={folderName} maxLength={40} onChange={(event) => editFolderName(event.currentTarget.value)} autoFocus />
           <Button type="submit" disabled={!canSubmitFolder}>Save</Button>
-          <Button type="button" variant="ghost" data-alpha-thin-control={form.op === "AddFolder" || renameDraft ? "notes-list" : undefined}
+          <Button type="button" variant="ghost" data-alpha-suite-control={form.op === "AddFolder" || renameDraft ? "notes-list" : undefined}
             ref={renameDraft ? bindRenameCancel : undefined} onClick={cancelFolder}>Cancel</Button>
         </form>}
         {draftWaiting && !writing.showing && <div className="mb-2 flex flex-wrap items-center gap-2 rounded-md bg-muted p-2">

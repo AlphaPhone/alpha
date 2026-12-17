@@ -9,7 +9,7 @@ import android.view.View;
 import android.view.animation.LinearInterpolator;
 
 /**
- * Pure native 120Hz OG Alpha VoiceWaveform view matching apps/app/src/voice/VoiceWaveform.tsx.
+ * Pure native 120Hz Alpha VoiceWaveform view matching apps/app/src/voice/VoiceWaveform.tsx.
  * Renders the 5-bar motif [8, 13, 18, 13, 8] repeated across available width with exact per-phase
  * cadence, live audio RMS modulation, and strict ANIMATOR_DURATION_SCALE reduced-motion support.
  */

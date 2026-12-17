@@ -15,7 +15,7 @@ import { Cloud } from "../platform/index.vibe"
 import { Device, native } from "../platform/index.vibe"
 import { SystemSettings } from "../platform/index.vibe"
 import { type Job, affirmed, answer, contained, due, reacting, receipted, run, started, together, untimed, type SentBy } from "../runtime/index.vibe"
-import { accessVersion, legacyAccessAsked, legacyAccessSteps, savedAccess } from "./accessProgress.vibe"
+import { accessVersion, storedAccessAsked, storedAccessSteps, savedAccess } from "./accessProgress.vibe"
 import { StartupSignIn } from "./signIn.vibe"
 import { From } from "../runtime/index.vibe"
 
@@ -85,7 +85,7 @@ effect function canHandoff(key: Steps.Key, ticket: number): boolean!!(Device | A
 effect function check(key: Steps.Key, ticket: number, work: "Check" | "OpenSettings" | "Ask"): Access.Event!!AccessWorld {
   const system = try SystemSettings
   const { access, target } = reviewed[key]
-  const asked = native() && (try legacyAccessAsked(key))
+  const asked = native() && (try storedAccessAsked(key))
   const inFront = work !== "Check" && (try canHandoff(key, ticket))
   if (work === "OpenSettings" && inFront) try system.open(target, "")
   const grant = work === "Ask" && inFront && !asked
@@ -152,7 +152,7 @@ export const startupAccessLifecycle = (enabled: boolean) => Layer.effectDiscard(
       }
       if (!inFront() || Access.completed(state)) return
       if (!Access.setUp(state)) {
-        const upTo = try legacyAccessSteps()
+        const upTo = try storedAccessSteps()
         if (upTo > 0) try ignore(access.send({ type: "carriedOver", upTo }, alpha, inFront))
         if (!(try contained(access.send({ type: "welcome", created: false, now: untimed }, alpha, inFront), "opening startup access"))) return
       }

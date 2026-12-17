@@ -54,24 +54,14 @@ it('Ask Alpha to edit and save an event (spec/app/calendar/editor.md, "Story: Wr
   await page.getByRole("button", { name: /^Design review,/ }).click();
   await page.getByRole("button", { name: "Event actions", exact: true }).click();
   await expect.poll(() => seeScreen(document)?.layer).toBe("Event actions");
-  const menu = page.getByRole("dialog", { name: "Event actions", exact: true });
-  await menu.getByRole("button", { name: "Open conversation" }).click();
-  const composer = menu.getByRole("textbox", { name: "Message Alpha" });
-  await composer.click();
-  await userEvent.keyboard("Press Edit event");
-  await expect.element(composer).toHaveValue("Press Edit event");
-
-  world.ask.metadata = [];
-  world.ask.nextReplyChunks = ["Opening the event editor."];
-  world.ask.nextActions = () => bindDirect(world, review);
-  await menu.getByRole("button", { name: "Send", exact: true }).click();
-  await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "edit-calendar-event" })]);
-  const metadata = world.ask.metadata.at(-1);
-  expect(metadata).toMatchObject({ screen: { view: "calendar", layer: "Event actions" } });
-  expect(metadata).toHaveProperty("screen.controls", expect.arrayContaining([
+  const menu = page.getByRole("menu", { name: "Event actions", exact: true });
+  expect(menu.element().querySelector("[data-alpha-menu-dock], [data-alpha-assistant-in-layer]")).toBeNull();
+  const menuScreen = seeScreen(document);
+  expect(menuScreen?.controls.map(({ control }) => control)).toEqual(expect.arrayContaining([
     expect.objectContaining({ label: "Edit event", role: "button" }),
     expect.objectContaining({ label: "Delete", role: "button", consequence: "destructive" }),
   ]));
+  await menu.getByRole("menuitem", { name: "Edit event", exact: true }).click();
   await expect.element(menu).not.toBeInTheDocument();
   const titleField = page.getByRole("textbox", { name: "Title", exact: true });
   await expect.element(titleField).toHaveValue(title);
@@ -79,8 +69,9 @@ it('Ask Alpha to edit and save an event (spec/app/calendar/editor.md, "Story: Wr
   const formSend = page.getByRole("button", { name: "Send", exact: true });
   const openFormConversation = page.getByRole("button", { name: "Open conversation", exact: true });
   const sendFromForm = async (prompt: string, id: string, operation: Parameters<typeof alsoPending>[2]) => {
-    await until(alpha, assistantRuntime, Conversation, (state) => state.turn.reply === "Complete");
+    await until(alpha, assistantRuntime, Conversation, (state) => state.ready && (state.turn.send.id === 0 || state.turn.reply === "Complete"));
     if (openFormConversation.query() !== null) await openFormConversation.click();
+    world.ask.metadata = [];
     world.ask.nextReplyChunks = ["Continuing in the calendar editor."];
     world.ask.nextActions = proposeDirect(world, review, id, operation);
     await formComposer.fill(prompt);
@@ -89,7 +80,6 @@ it('Ask Alpha to edit and save an event (spec/app/calendar/editor.md, "Story: Wr
   const draftTitle = "Updated design review";
   await sendFromForm(`Fill Title with ${draftTitle}`, "fill-event-title", { type: "screen_fill", label: "Title", value: draftTitle });
   await deviceReceipts(alpha, review).toEqual([
-    expect.objectContaining({ outcome: "applied", operationId: "edit-calendar-event" }),
     expect.objectContaining({ outcome: "applied", operationId: "fill-event-title" }),
   ]);
   await expect.element(titleField).toHaveValue(draftTitle);
@@ -98,7 +88,7 @@ it('Ask Alpha to edit and save an event (spec/app/calendar/editor.md, "Story: Wr
   const approve = page.getByRole("button", { name: "Approve", exact: true });
   await expect.element(approve).toBeVisible();
   await expect.element(page.getByText(`Title: ${draftTitle}`, { exact: false })).toBeVisible();
-  expect(world.ask.metadata.at(-1)).toHaveProperty("screen.controls", expect.arrayContaining([
+  expect(world.ask.metadata?.at(-1)).toHaveProperty("screen.controls", expect.arrayContaining([
     expect.objectContaining({ label: "Save event", role: "button", consequence: "outward" }),
   ]));
   expect(world.calendar.phoneEvents.map(({ id, title }) => [id, title])).toEqual([["1", title]]);

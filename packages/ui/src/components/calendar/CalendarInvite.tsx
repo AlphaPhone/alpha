@@ -23,11 +23,11 @@ export type CalendarInviteProps = Omit<ComponentProps<"div">, "title"> & {
 /** An invitation waiting for the owner's answer, over the day: who sent it, the event, and decline or accept. */
 export function CalendarInvite({ initials, title, when, onOpen, screen, onDecline, onAccept, className, ...props }: CalendarInviteProps) {
   return (
-    <div data-alpha-thin-row="" data-screen-fully-visible={screen ? "" : undefined}
+    <div data-alpha-suite-row="" data-screen-fully-visible={screen ? "" : undefined}
       className={cn("flex items-center gap-1 rounded-chip border border-dashed border-border py-1.5 pr-1.5 pl-2", className)} {...props}>
       <button type="button" aria-label={`Invite: ${initials}, ${title}, ${when}`} disabled={!onOpen}
         data-story='spec/app/calendar/index.md, "Story: Look at an event"' data-quint="openInvitation"
-        ref={screen?.bind} onClick={screen?.press ?? onOpen} data-screen-label={screen?.label} data-alpha-thin-control={screen?.destination}
+        ref={screen?.bind} onClick={screen?.press ?? onOpen} data-screen-label={screen?.label} data-alpha-suite-control={screen?.destination}
         data-screen-press-receipt={screen ? "" : undefined} data-screen-fully-visible={screen ? "" : undefined}
         data-screen-withheld={screen ? undefined : ""} className={cn(focusRing, "flex min-h-11 min-w-0 grow items-center gap-3 rounded-lg text-left")}>
         <span data-screen-withheld="" className="flex size-9 shrink-0 items-center justify-center rounded-full bg-secondary text-xs leading-plain font-bold whitespace-nowrap">{initials}</span>{" "}

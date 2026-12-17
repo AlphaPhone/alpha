@@ -2,7 +2,7 @@
 import { projectAuthoredNoteContent } from "@elizaos/plugin-notes-client";
 import type { StickyNote } from "@elizaos/plugin-notes-client";
 import { seeScreen } from "../assistant/screen-dom.ts";
-import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
+import { suiteScreenDestination } from "../assistant/suite-web-screen.ts";
 import { audioIdOf, moment } from "./content.vibe";
 
 /** The title shown when listing or opening a note. */
@@ -83,7 +83,7 @@ export function showsNotesLayer(
 ): boolean {
   if (!confirmed) return false;
   const root = seeScreen(element.ownerDocument)?.root;
-  const selector = `[data-alpha-thin-layer="${layer}"]`;
+  const selector = `[data-alpha-suite-layer="${layer}"]`;
   const anchor = root?.matches(selector) ? root : root?.querySelector(selector);
   return anchor != null && anchor.getClientRects().length > 0 && confirmed(anchor);
 }
@@ -96,5 +96,5 @@ export function bindNotesDestination(
   visit: string,
 ): (() => void) | undefined {
   if (!button || !enabled) return;
-  return thinScreenDestination(button, () => capture(button), visit);
+  return suiteScreenDestination(button, () => capture(button), visit);
 }

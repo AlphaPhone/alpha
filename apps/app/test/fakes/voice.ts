@@ -65,18 +65,19 @@ export interface VoiceScene {
   cloudStartGate?: () => Promise<void>;
   /** Whether the relay's capture has the phone's echo canceller on, so it hears the owner while a reply plays. */
   relayEchoCancelled: boolean;
-  /** Opt-in to expose Android's unified streaming methods (`startUnifiedVoice`, `commitUnifiedVoice`, etc.) on `ElizaCloudSpeech`. */
-  unifiedCloud?: boolean;
-  unifiedStartGate?: () => Promise<void>;
-  readonly unifiedStarts: { readonly sessionId?: string; readonly environment?: string; readonly credentialId?: string }[];
-  readonly unifiedContexts: Record<string, unknown>[];
-  readonly unifiedCommits: { readonly sessionId?: string; readonly turnId?: string; readonly text?: string; readonly tts?: boolean }[];
-  readonly unifiedCancels: { readonly sessionId?: string; readonly turnId?: string; readonly discardAudio?: boolean }[];
-  readonly unifiedMutes: { readonly sessionId?: string; readonly muted: boolean }[];
-  readonly unifiedStops: (string | undefined)[];
-  readonly unifiedTextTurns: { readonly sessionId?: string; readonly turnId: string; readonly text?: string; readonly credentialId?: string }[];
-  readonly unifiedTextCancels: (string | undefined)[];
-  emitUnified?: (event: Record<string, unknown>) => void;
+  /** Opt-in to expose Android's streaming voice methods (`startVoice`, `commitVoice`, etc.) on `ElizaCloudSpeech`. */
+  voiceStream?: boolean;
+  voiceStartGate?: () => Promise<void>;
+  voiceMuteGate?: () => Promise<{ readonly hasBufferedAudio?: boolean }>;
+  readonly voiceStarts: { readonly sessionId?: string; readonly environment?: string; readonly credentialId?: string }[];
+  readonly voiceContexts: Record<string, unknown>[];
+  readonly voiceCommits: { readonly sessionId?: string; readonly turnId?: string; readonly text?: string; readonly tts?: boolean }[];
+  readonly voiceCancels: { readonly sessionId?: string; readonly turnId?: string; readonly discardAudio?: boolean }[];
+  readonly voiceMutes: { readonly sessionId?: string; readonly muted: boolean }[];
+  readonly voiceStops: (string | undefined)[];
+  readonly voiceTextTurns: { readonly sessionId?: string; readonly turnId: string; readonly text?: string; readonly credentialId?: string }[];
+  readonly voiceTextCancels: (string | undefined)[];
+  emitVoice?: (event: Record<string, unknown>) => void;
   /** While set, a relay reply is reported ended only once this settles, as a long reply plays out. */
   cloudAudioHold?: () => Promise<void>;
   /** Held while the relay is asked to unmute its microphone, as a slow phone answers it. */
@@ -157,14 +158,14 @@ export function voiceScene(): VoiceScene {
     liveCaptureReleaseFails: false,
     startCloudSpeechCalls: 0,
     relayEchoCancelled: true,
-    unifiedStarts: [],
-    unifiedContexts: [],
-    unifiedCommits: [],
-    unifiedCancels: [],
-    unifiedMutes: [],
-    unifiedStops: [],
-    unifiedTextTurns: [],
-    unifiedTextCancels: [],
+    voiceStarts: [],
+    voiceContexts: [],
+    voiceCommits: [],
+    voiceCancels: [],
+    voiceMutes: [],
+    voiceStops: [],
+    voiceTextTurns: [],
+    voiceTextCancels: [],
     cloudStarts: [],
     relayWarmups: [],
     relayWarmupHangs: false,
@@ -367,20 +368,20 @@ type RelayExtras = {
   cloudStreamTiming(input: Record<string, never>): Promise<unknown>;
 };
 
-/** Additional native unified voice methods exposed by `AlphaCloudSpeechPlugin.java` when `voice.unifiedCloud` is enabled. */
-type UnifiedRelayExtras = {
-  startUnifiedVoice(input: { sessionId?: string; environment?: string; credentialId?: string; muted?: boolean; tts?: boolean }): Promise<unknown>;
-  updateUnifiedContext(input: Record<string, unknown>): Promise<unknown>;
-  commitUnifiedVoice(input: { sessionId?: string; turnId?: string; text?: string; tts?: boolean }): Promise<unknown>;
-  cancelUnifiedVoice(input: { sessionId?: string; turnId?: string; discardAudio?: boolean }): Promise<unknown>;
-  stopUnifiedVoice(input: { sessionId?: string }): Promise<unknown>;
-  setUnifiedVoiceMuted(input: { sessionId?: string; muted: boolean }): Promise<unknown>;
-  setUnifiedVoiceOutputMuted(input: { sessionId?: string; muted: boolean }): Promise<unknown>;
-  streamUnifiedTextTurn(input: { sessionId?: string; turnId: string; environment?: string; credentialId?: string; text?: string }): Promise<{ sessionId: string; turnId: string }>;
-  cancelUnifiedTextTurn(input: { turnId?: string }): Promise<unknown>;
+/** Additional native streaming voice methods exposed by `AlphaCloudSpeechPlugin.java` when `voice.voiceStream` is enabled. */
+type VoiceStreamExtras = {
+  startVoice(input: { sessionId?: string; environment?: string; credentialId?: string; muted?: boolean; tts?: boolean }): Promise<unknown>;
+  updateVoiceContext(input: Record<string, unknown>): Promise<unknown>;
+  commitVoice(input: { sessionId?: string; turnId?: string; text?: string; tts?: boolean }): Promise<unknown>;
+  cancelVoice(input: { sessionId?: string; turnId?: string; discardAudio?: boolean }): Promise<unknown>;
+  stopVoice(input: { sessionId?: string }): Promise<unknown>;
+  setVoiceMuted(input: { sessionId?: string; muted: boolean }): Promise<unknown>;
+  setVoiceOutputMuted(input: { sessionId?: string; muted: boolean }): Promise<unknown>;
+  streamTextTurn(input: { sessionId?: string; turnId: string; environment?: string; credentialId?: string; text?: string }): Promise<{ sessionId: string; turnId: string }>;
+  cancelTextTurn(input: { turnId?: string }): Promise<unknown>;
 };
 
-function makeLegacyCloudMethods(voice: VoiceScene, emit: (event: "cloudSpeechEvent", data: CloudStreamEvent) => void) {
+function makeCloudRelayMethods(voice: VoiceScene, emit: (event: "cloudSpeechEvent", data: CloudStreamEvent) => void) {
   const cancelled = new Set<string>();
   return {
     prewarmCloudSpeech: ({ environment }: { environment: string }) => {
@@ -442,65 +443,65 @@ function makeLegacyCloudMethods(voice: VoiceScene, emit: (event: "cloudSpeechEve
 }
 
 export function elizaCloudSpeech(voice: VoiceScene): Faked {
-  if (voice.unifiedCloud !== true) {
+  if (voice.voiceStream !== true) {
     return plugin<ElizaCloudSpeechPlugin & RelayExtras, { cloudSpeechEvent: CloudStreamEvent }>((emit) => {
       voice.emitCloud = (event) => emit("cloudSpeechEvent", event);
-      return makeLegacyCloudMethods(voice, emit);
+      return makeCloudRelayMethods(voice, emit);
     });
   }
-  return plugin<ElizaCloudSpeechPlugin & RelayExtras & UnifiedRelayExtras, { cloudSpeechEvent: CloudStreamEvent; unifiedVoiceEvent: Record<string, unknown> }>((emit) => {
+  return plugin<ElizaCloudSpeechPlugin & RelayExtras & VoiceStreamExtras, { cloudSpeechEvent: CloudStreamEvent; voiceEvent: Record<string, unknown> }>((emit) => {
     voice.emitCloud = (event) => emit("cloudSpeechEvent", event);
-    voice.emitUnified = (event) => emit("unifiedVoiceEvent", event);
+    voice.emitVoice = (event) => emit("voiceEvent", event);
     return {
-      ...makeLegacyCloudMethods(voice, emit),
-      startUnifiedVoice: async ({ sessionId, environment, credentialId, muted }) => {
-        voice.unifiedStarts.push({ sessionId, environment, credentialId });
+      ...makeCloudRelayMethods(voice, emit),
+      startVoice: async ({ sessionId, environment, credentialId, muted }) => {
+        voice.voiceStarts.push({ sessionId, environment, credentialId });
         if (credentialId !== undefined && credentialId !== voice.credentialId) throw rejection("Voice is already active or unavailable");
-        const id = sessionId ?? "unified-1";
+        const id = sessionId ?? "voice-1";
         voice.activeMicSession = id;
         try {
-          await voice.unifiedStartGate?.();
+          await voice.voiceStartGate?.();
         } catch (refused) {
           if (voice.activeMicSession === id) voice.activeMicSession = undefined;
           throw refused;
         }
-        return { sessionId: id, sampleRate: 16000, echoCancelled: voice.relayEchoCancelled, muted: muted === true, transport: "unified" };
+        return { sessionId: id, sampleRate: 16000, echoCancelled: voice.relayEchoCancelled, muted: muted === true, transport: "stream" };
       },
-      updateUnifiedContext: (input) => {
-        voice.unifiedContexts.push(input);
+      updateVoiceContext: (input) => {
+        voice.voiceContexts.push(input);
         return Promise.resolve({});
       },
-      commitUnifiedVoice: ({ sessionId, turnId, text, tts }) => {
-        voice.unifiedCommits.push({ sessionId, turnId, text, tts });
+      commitVoice: ({ sessionId, turnId, text, tts }) => {
+        voice.voiceCommits.push({ sessionId, turnId, text, tts });
         return Promise.resolve({});
       },
-      cancelUnifiedVoice: ({ sessionId, turnId, discardAudio }) => {
+      cancelVoice: ({ sessionId, turnId, discardAudio }) => {
         voice.hushCalls += 1;
-        voice.unifiedCancels.push({ sessionId, turnId, discardAudio });
+        voice.voiceCancels.push({ sessionId, turnId, discardAudio });
         return Promise.resolve({});
       },
-      stopUnifiedVoice: ({ sessionId }) => {
-        voice.unifiedStops.push(sessionId);
-        if (voice.cloudStopFails) return Promise.reject(rejection("Unified cloud speech could not be stopped"));
+      stopVoice: ({ sessionId }) => {
+        voice.voiceStops.push(sessionId);
+        if (voice.cloudStopFails) return Promise.reject(rejection("Voice stream could not be stopped"));
         if (voice.activeMicSession === sessionId) voice.activeMicSession = undefined;
         return Promise.resolve({});
       },
-      setUnifiedVoiceMuted: ({ sessionId, muted }) => {
-        voice.unifiedMutes.push({ sessionId, muted });
-        return Promise.resolve({});
+      setVoiceMuted: ({ sessionId, muted }) => {
+        voice.voiceMutes.push({ sessionId, muted });
+        return muted && voice.voiceMuteGate ? voice.voiceMuteGate() : Promise.resolve({});
       },
-      setUnifiedVoiceOutputMuted: ({ muted }) => {
+      setVoiceOutputMuted: ({ muted }) => {
         voice.speakerMuted = muted;
         return Promise.resolve({});
       },
-      streamUnifiedTextTurn: ({ sessionId, turnId, text, credentialId }) => {
+      streamTextTurn: ({ sessionId, turnId, text, credentialId }) => {
         const resolvedSessionId = sessionId ?? `text:${turnId}`;
-        voice.unifiedTextTurns.push({ sessionId: resolvedSessionId, turnId, text, credentialId });
+        voice.voiceTextTurns.push({ sessionId: resolvedSessionId, turnId, text, credentialId });
         return Promise.resolve({ sessionId: resolvedSessionId, turnId });
       },
-      cancelUnifiedTextTurn: ({ turnId }) => {
+      cancelTextTurn: ({ turnId }) => {
         voice.hushCalls += 1;
-        voice.unifiedTextCancels.push(turnId);
+        voice.voiceTextCancels.push(turnId);
         return Promise.resolve({});
       },
     };

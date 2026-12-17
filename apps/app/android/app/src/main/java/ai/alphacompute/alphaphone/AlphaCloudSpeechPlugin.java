@@ -29,15 +29,15 @@ import org.json.JSONObject;
 /**
  * eliza's Cloud speech relay under Alpha's identity: the reviewed origin and the signed-in key of each cloud
  * the sign-in registration names, read from the phone's own custody, and a session that ends as soon as a
- * password surface opens. Also hosts Alpha's immediate-capture unified streaming voice bridge.
+ * password surface opens. Also hosts Alpha's immediate-capture streaming voice bridge.
  */
 @CapacitorPlugin(name = "ElizaCloudSpeech", permissions = { @Permission(alias = "microphone", strings = { Manifest.permission.RECORD_AUDIO }) })
 public class AlphaCloudSpeechPlugin extends SpeechStreamBridgePlugin {
  private static final String SIGN_IN = "ElizaSignIn";
  private AlphaCloudSpeechAuthority authority;
- private AlphaUnifiedVoiceBridge unifiedBridge;
- private volatile boolean unifiedForeground = true;
- private static final class UnifiedStart {
+ private AlphaVoiceBridge voiceBridge;
+ private volatile boolean voiceForeground = true;
+ private static final class VoiceStart {
   final PluginCall call;
   final String sessionId;
   final long epoch;
@@ -45,7 +45,7 @@ public class AlphaCloudSpeechPlugin extends SpeechStreamBridgePlugin {
   final AtomicBoolean opening = new AtomicBoolean();
   volatile boolean ready;
 
-  UnifiedStart(PluginCall call, long epoch) {
+  VoiceStart(PluginCall call, long epoch) {
    this.call = call;
    this.epoch = epoch;
    String session = call.getString("sessionId");
@@ -54,10 +54,10 @@ public class AlphaCloudSpeechPlugin extends SpeechStreamBridgePlugin {
   }
  }
 
- private final AtomicReference<UnifiedStart> pendingUnifiedStart = new AtomicReference<>();
+ private final AtomicReference<VoiceStart> pendingVoiceStart = new AtomicReference<>();
  private final PasswordSurfaces.Listener secretSurface = visible -> {
   if (visible) {
-   retireUnified("authority-changed", true);
+   retireVoice("authority-changed", true);
    retireSpeechAuthority();
   }
  };
@@ -65,19 +65,19 @@ public class AlphaCloudSpeechPlugin extends SpeechStreamBridgePlugin {
  @Override public void load() {
   super.load();
   authority = new AlphaCloudSpeechAuthority(origins(), origin -> DeviceCustody.reader(getContext(), origin), PasswordSurfaces::visible);
-  unifiedBridge = new AlphaUnifiedVoiceBridge(new AlphaUnifiedVoiceBridge.Host() {
+  voiceBridge = new AlphaVoiceBridge(new AlphaVoiceBridge.Host() {
    @Override public Context context() { return getContext(); }
    @Override public String cloudOrigin(String environment) throws Exception { return AlphaCloudSpeechPlugin.this.cloudOrigin(environment); }
-   @Override public AlphaUnifiedVoiceBridge.CredentialInfo readCredentialInfo(String environment, String credentialId, long epoch) throws Exception {
+   @Override public AlphaVoiceBridge.CredentialInfo readCredentialInfo(String environment, String credentialId, long epoch) throws Exception {
     Credential credential = readCredential(environment, credentialId, epoch);
-    return credential == null ? null : new AlphaUnifiedVoiceBridge.CredentialInfo(credential.token, credential.expiresAt);
+    return credential == null ? null : new AlphaVoiceBridge.CredentialInfo(credential.token, credential.expiresAt);
    }
    @Override public void reportCredentialRefused(String environment, String credentialId, String reason) {
     credentialRefused(environment, credentialId, reason);
    }
    @Override public long authorityEpoch() { return AlphaCloudSpeechPlugin.this.authorityEpoch(); }
    @Override public boolean sensitiveSurfaceActive() { return AlphaCloudSpeechPlugin.this.sensitiveSurfaceActive(); }
-   @Override public boolean foreground() { return unifiedForeground; }
+   @Override public boolean foreground() { return voiceForeground; }
    @Override public void emit(String eventName, JSONObject data) {
     try {
      notifyListeners(eventName, data == null ? new JSObject() : JSObject.fromJSONObject(data));
@@ -89,22 +89,22 @@ public class AlphaCloudSpeechPlugin extends SpeechStreamBridgePlugin {
  }
 
  @Override protected void handleOnResume() {
-  unifiedForeground = true;
+  voiceForeground = true;
   super.handleOnResume();
-  beginUnifiedVoice(pendingUnifiedStart.get());
+  beginVoice(pendingVoiceStart.get());
  }
 
  @Override protected void handleOnPause() {
-  unifiedForeground = false;
-  retireUnified("paused", false);
+  voiceForeground = false;
+  retireVoice("paused", false);
   super.handleOnPause();
  }
 
  @Override protected void handleOnDestroy() {
-  unifiedForeground = false;
+  voiceForeground = false;
   PasswordSurfaces.removeListener(secretSurface);
-  rejectPendingUnified("cancelled");
-  if (unifiedBridge != null) unifiedBridge.destroy();
+  rejectPendingVoice("cancelled");
+  if (voiceBridge != null) voiceBridge.destroy();
   super.handleOnDestroy();
   if (authority != null) authority.close();
  }
@@ -112,7 +112,7 @@ public class AlphaCloudSpeechPlugin extends SpeechStreamBridgePlugin {
  @Override @PluginMethod public void prewarmCloudSpeech(PluginCall call) {
   String environment = call.getString("environment");
   String credentialId = call.getString("credentialId");
-  AlphaUnifiedVoiceBridge bridge = unifiedBridge;
+  AlphaVoiceBridge bridge = voiceBridge;
   if (bridge != null && environment != null && !environment.isBlank()) {
    bridge.prewarm(environment, credentialId);
   }
@@ -137,85 +137,85 @@ public class AlphaCloudSpeechPlugin extends SpeechStreamBridgePlugin {
   super.startCloudSpeech(wrapped);
  }
 
- @PluginMethod public void startUnifiedVoice(PluginCall call) {
-  if (!unifiedForeground || sensitiveSurfaceActive()) {
+ @PluginMethod public void startVoice(PluginCall call) {
+  if (!voiceForeground || sensitiveSurfaceActive()) {
    call.reject("Voice is not in the foreground", "paused");
    return;
   }
-  UnifiedStart request;
+  VoiceStart request;
   try {
-   request = new UnifiedStart(call, authorityEpoch());
+   request = new VoiceStart(call, authorityEpoch());
   } catch (RuntimeException unavailable) {
    call.reject("Voice authority unavailable", "authority-changed");
    return;
   }
-  UnifiedStart prior = pendingUnifiedStart.getAndSet(request);
-  if (prior != null) prior.call.reject("Unified voice replaced", "cancelled");
+  VoiceStart prior = pendingVoiceStart.getAndSet(request);
+  if (prior != null) prior.call.reject("Voice session replaced", "cancelled");
   if (!request.muted && getPermissionState("microphone") != PermissionState.GRANTED) {
-   if (!launch(call, () -> requestPermissionForAlias("microphone", call, "unifiedMicrophoneReady"))) {
-    pendingUnifiedStart.compareAndSet(request, null);
+   if (!launch(call, () -> requestPermissionForAlias("microphone", call, "voiceMicrophoneReady"))) {
+    pendingVoiceStart.compareAndSet(request, null);
    }
    return;
   }
   request.ready = true;
-  beginUnifiedVoice(request);
+  beginVoice(request);
  }
 
- @PermissionCallback void unifiedMicrophoneReady(PluginCall call) {
-  UnifiedStart request = pendingUnifiedStart.get();
+ @PermissionCallback void voiceMicrophoneReady(PluginCall call) {
+  VoiceStart request = pendingVoiceStart.get();
   if (request == null || request.call != call || request.ready) return;
   if (getPermissionState("microphone") != PermissionState.GRANTED) {
-   rejectUnified(request, "Microphone permission denied", "permission-denied");
+   rejectVoice(request, "Microphone permission denied", "permission-denied");
    return;
   }
   request.ready = true;
-  beginUnifiedVoice(request);
+  beginVoice(request);
  }
 
- private void beginUnifiedVoice(UnifiedStart request) {
-  if (request == null || !request.ready || !unifiedForeground || pendingUnifiedStart.get() != request
+ private void beginVoice(VoiceStart request) {
+  if (request == null || !request.ready || !voiceForeground || pendingVoiceStart.get() != request
     || !request.opening.compareAndSet(false, true)) return;
-  AlphaUnifiedVoiceBridge bridge = unifiedBridge;
+  AlphaVoiceBridge bridge = voiceBridge;
   if (bridge == null) {
-   rejectUnified(request, "Unified voice unavailable", "unavailable");
+   rejectVoice(request, "Voice unavailable", "unavailable");
    return;
   }
   PluginCall call = request.call;
   try {
    if (sensitiveSurfaceActive() || request.epoch != authorityEpoch()) {
-    rejectUnified(request, "Voice authority changed", "authority-changed");
+    rejectVoice(request, "Voice authority changed", "authority-changed");
     return;
    }
    if (!request.muted && getPermissionState("microphone") != PermissionState.GRANTED) {
-    rejectUnified(request, "Microphone permission denied", "permission-denied");
+    rejectVoice(request, "Microphone permission denied", "permission-denied");
     return;
    }
-   AlphaUnifiedVoiceBridge.StartResult result = bridge.start(
-    new AlphaUnifiedVoiceBridge.StartConfig(request.sessionId, call.getString("environment", "production"),
+   AlphaVoiceBridge.StartResult result = bridge.start(
+    new AlphaVoiceBridge.StartConfig(request.sessionId, call.getString("environment", "production"),
      call.getString("credentialId", ""), call.getString("voiceId"), request.muted,
      !Boolean.FALSE.equals(call.getBoolean("tts", true)), Boolean.TRUE.equals(call.getBoolean("outputMuted", false))),
-    request.epoch, () -> pendingUnifiedStart.get() == request
+    request.epoch, () -> pendingVoiceStart.get() == request
    );
-   if (!pendingUnifiedStart.compareAndSet(request, null)) return;
+   if (!pendingVoiceStart.compareAndSet(request, null)) return;
    call.resolve(new JSObject()
     .put("sessionId", result.sessionId)
     .put("sampleRate", result.sampleRate)
     .put("echoCancelled", result.echoCancelled)
     .put("muted", result.muted)
-    .put("transport", "unified"));
+    .put("transport", "stream"));
   } catch (Exception failure) {
-   String message = failure.getMessage() == null ? "Unified voice could not start" : failure.getMessage();
+   String message = failure.getMessage() == null ? "Voice could not start" : failure.getMessage();
    String code = "call-active".equals(message) ? "call-active" : "capture";
-   rejectUnified(request, message, code);
+   rejectVoice(request, message, code);
   }
  }
 
- private void rejectUnified(UnifiedStart request, String message, String code) {
-  if (pendingUnifiedStart.compareAndSet(request, null)) request.call.reject(message, code);
+ private void rejectVoice(VoiceStart request, String message, String code) {
+  if (pendingVoiceStart.compareAndSet(request, null)) request.call.reject(message, code);
  }
 
- @PluginMethod public void updateUnifiedContext(PluginCall call) {
-  AlphaUnifiedVoiceBridge bridge = unifiedBridge;
+ @PluginMethod public void updateVoiceContext(PluginCall call) {
+  AlphaVoiceBridge bridge = voiceBridge;
   if (bridge != null) {
    JSArray rawMessages = call.getArray("messages");
    JSONArray messages = rawMessages;
@@ -231,10 +231,10 @@ public class AlphaCloudSpeechPlugin extends SpeechStreamBridgePlugin {
   call.resolve();
  }
 
- @PluginMethod public void commitUnifiedVoice(PluginCall call) {
-  AlphaUnifiedVoiceBridge bridge = unifiedBridge;
+ @PluginMethod public void commitVoice(PluginCall call) {
+  AlphaVoiceBridge bridge = voiceBridge;
   if (bridge == null) {
-   call.reject("Unified voice unavailable", "unavailable");
+   call.reject("Voice unavailable", "unavailable");
    return;
   }
   JSArray rawMessages = call.getArray("messages");
@@ -251,52 +251,50 @@ public class AlphaCloudSpeechPlugin extends SpeechStreamBridgePlugin {
   call.resolve();
  }
 
- @PluginMethod public void cancelUnifiedVoice(PluginCall call) {
-  AlphaUnifiedVoiceBridge bridge = unifiedBridge;
+ @PluginMethod public void cancelVoice(PluginCall call) {
+  AlphaVoiceBridge bridge = voiceBridge;
   if (bridge != null) {
-   boolean discardAudio = Boolean.TRUE.equals(call.getBoolean("discardAudio", false));
+   boolean discardAudio = Boolean.TRUE.equals(call.getBoolean("discardAudio", true));
    bridge.cancel(call.getString("sessionId"), call.getString("turnId"), discardAudio);
   }
   call.resolve();
  }
 
- @PluginMethod public void stopUnifiedVoice(PluginCall call) {
+ @PluginMethod public void stopVoice(PluginCall call) {
   String session = call.getString("sessionId");
-  UnifiedStart request = pendingUnifiedStart.get();
+  VoiceStart request = pendingVoiceStart.get();
   if (request != null && (session == null || session.isBlank() || request.sessionId.equals(session))) {
-   rejectUnified(request, "Unified voice stopped", "cancelled");
+   rejectVoice(request, "Voice stopped", "cancelled");
   }
-  AlphaUnifiedVoiceBridge bridge = unifiedBridge;
+  AlphaVoiceBridge bridge = voiceBridge;
   if (bridge != null) bridge.stop(session);
   call.resolve();
  }
 
- @PluginMethod public void setUnifiedVoiceMuted(PluginCall call) {
-  AlphaUnifiedVoiceBridge bridge = unifiedBridge;
-  if (bridge != null) {
-   boolean muted = Boolean.TRUE.equals(call.getBoolean("muted", false));
-   boolean discardAudio = Boolean.TRUE.equals(call.getBoolean("discardAudio", false));
-   bridge.setMuted(call.getString("sessionId"), muted, discardAudio);
-  }
-  call.resolve();
+ @PluginMethod public void setVoiceMuted(PluginCall call) {
+  AlphaVoiceBridge bridge = voiceBridge;
+  boolean muted = Boolean.TRUE.equals(call.getBoolean("muted", false));
+  boolean discardAudio = Boolean.TRUE.equals(call.getBoolean("discardAudio", false));
+  boolean buffered = bridge != null && bridge.setMuted(call.getString("sessionId"), muted, discardAudio);
+  call.resolve(new JSObject().put("hasBufferedAudio", buffered));
  }
 
- @PluginMethod public void setUnifiedVoiceOutputMuted(PluginCall call) {
-  AlphaUnifiedVoiceBridge bridge = unifiedBridge;
+ @PluginMethod public void setVoiceOutputMuted(PluginCall call) {
+  AlphaVoiceBridge bridge = voiceBridge;
   if (bridge != null) {
    bridge.setOutputMuted(call.getString("sessionId"), Boolean.TRUE.equals(call.getBoolean("muted", false)));
   }
   call.resolve();
  }
 
- @PluginMethod public void streamUnifiedTextTurn(PluginCall call) {
-  if (!unifiedForeground || sensitiveSurfaceActive()) {
+ @PluginMethod public void streamTextTurn(PluginCall call) {
+  if (!voiceForeground || sensitiveSurfaceActive()) {
    call.reject("Voice is not in the foreground", "paused");
    return;
   }
-  AlphaUnifiedVoiceBridge bridge = unifiedBridge;
+  AlphaVoiceBridge bridge = voiceBridge;
   if (bridge == null) {
-   call.reject("Unified voice unavailable", "unavailable");
+   call.reject("Voice unavailable", "unavailable");
    return;
   }
   String turnId = call.getString("turnId");
@@ -314,29 +312,29 @@ public class AlphaCloudSpeechPlugin extends SpeechStreamBridgePlugin {
    bridge.streamTextTurn(sessionId, environment, credentialId, turnId, text, messages, voiceId, maxTokens);
    call.resolve(new JSObject().put("sessionId", sessionId).put("turnId", turnId.trim()));
   } catch (Exception failure) {
-   String message = failure.getMessage() == null ? "Unified text turn unavailable" : failure.getMessage();
+   String message = failure.getMessage() == null ? "Text turn unavailable" : failure.getMessage();
    call.reject(message, "unavailable");
   }
  }
 
- @PluginMethod public void cancelUnifiedTextTurn(PluginCall call) {
-  AlphaUnifiedVoiceBridge bridge = unifiedBridge;
+ @PluginMethod public void cancelTextTurn(PluginCall call) {
+  AlphaVoiceBridge bridge = voiceBridge;
   if (bridge != null) {
    bridge.cancelTextTurn(call.getString("turnId"));
   }
   call.resolve();
  }
 
- private void rejectPendingUnified(String reason) {
-  UnifiedStart request = pendingUnifiedStart.getAndSet(null);
-  if (request != null) request.call.reject("Unified voice stopped", reason);
+ private void rejectPendingVoice(String reason) {
+  VoiceStart request = pendingVoiceStart.getAndSet(null);
+  if (request != null) request.call.reject("Voice stopped", reason);
  }
 
- private void retireUnified(String reason, boolean rejectPending) {
+ private void retireVoice(String reason, boolean rejectPending) {
   if (rejectPending) {
-   rejectPendingUnified(reason);
+   rejectPendingVoice(reason);
   }
-  AlphaUnifiedVoiceBridge bridge = unifiedBridge;
+  AlphaVoiceBridge bridge = voiceBridge;
   if (bridge != null) bridge.retireAllAsync(reason);
  }
 
@@ -361,7 +359,7 @@ public class AlphaCloudSpeechPlugin extends SpeechStreamBridgePlugin {
  // spec/app/voice/index.md, "Cloud's plan and rate limits are recorded on the route"
  @Override protected JSObject limitData(int status, String retryAfter, String body) {
   if (status != 429) return null;
-  long wait = AlphaUnifiedVoiceBridge.parseRetryAfterMs(retryAfter);
+  long wait = AlphaVoiceBridge.parseRetryAfterMs(retryAfter);
   return wait > 0 ? new JSObject().put("retryAfterMs", (int) wait) : null;
  }
 

@@ -32,7 +32,7 @@ import org.json.JSONObject;
 
 /**
  * Shared headless host running the genuine {@link ElizaSignInPlugin} state machine inside AlphaCore
- * so standalone thin apps (such as {@code ai.alphacompute.settings}) and the Ask Alpha overlay
+ * so standalone suite apps (such as {@code ai.alphacompute.settings}) and the Ask Alpha overlay
  * execute full Email/Phone OTP, Google OAuth, 2FA, mail lease upgrade, and sign-out flows directly
  * over {@code DeviceCustody} without duplicating sign-in policy.
  */

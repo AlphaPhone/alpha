@@ -47,6 +47,18 @@ public final class AlphaControlPolicy {
     public static final Map<String, List<String>> BLOCKED_ACTIVITY_SUBSTRINGS;
     public static final String FILES_PACKAGE = "ai.alphacompute.native.files";
     static final String FILES_ACTIVITY = "ai.alphacompute.nativeapp.files.FilesActivity";
+    public static final String NATIVE_BROWSER_PACKAGE = "ai.alphacompute.native.browser";
+    public static final String STANDALONE_BROWSER_PACKAGE = "ai.alphacompute.browser";
+
+    private static final Set<String> BROWSER_DOM_OPS = Set.of(
+        "browser_snapshot",
+        "browser_click",
+        "browser_fill",
+        "browser_select",
+        "browser_scroll",
+        "browser_follow",
+        "browser_guide"
+    );
 
     /** Allowlisted keycode names mapped to Android KeyEvent constants. */
     public static final Map<String, Integer> ALLOWLISTED_KEY_CODES;
@@ -137,6 +149,8 @@ public final class AlphaControlPolicy {
         FIREFOX_PACKAGES = Collections.unmodifiableSet(firefox);
 
         Set<String> browsers = new HashSet<>(firefox);
+        browsers.add(NATIVE_BROWSER_PACKAGE);
+        browsers.add(STANDALONE_BROWSER_PACKAGE);
         browsers.add("com.android.chrome");
         browsers.add("com.chrome.beta");
         browsers.add("com.chrome.dev");
@@ -312,6 +326,16 @@ public final class AlphaControlPolicy {
     /** Whether {@code packageName} is a supported browser that may expose private or incognito tabs. */
     public static boolean isBrowserPackage(String packageName) {
         return packageName != null && BROWSER_PACKAGES.contains(packageName.trim());
+    }
+
+    /** Whether {@code packageName} is Alpha's standalone native Android Browser. */
+    public static boolean isNativeBrowserPackage(String packageName) {
+        return packageName != null && NATIVE_BROWSER_PACKAGE.equals(packageName.trim());
+    }
+
+    /** Whether {@code opType} is an isolated-world native Browser DOM control operation. */
+    public static boolean isBrowserDomOp(String opType) {
+        return opType != null && BROWSER_DOM_OPS.contains(opType);
     }
 
     /** Whether {@code packageName} is an OS security overlay window (permissions, installer, credentials, VPN, certs). */

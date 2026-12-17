@@ -1,7 +1,7 @@
 /* Alpha Prototype — Communications, Inbox & Messaging Domain Styles
-   Strict token parity with prototype/tokens.css & packages/ui */
+   Uses tokens from prototype/tokens.css & packages/ui */
 
-/* Home cards now use the unified canonical .home-card primitive in shell-domains.css */
+/* Home cards use the .home-card primitive in shell-domains.css */
 
 /* ============================================================================
    Shared PhoneTabs, CommsBar & CallStrip (Phone / Messages / Contacts)

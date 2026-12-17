@@ -19,7 +19,7 @@ interface SavedRename {
   readonly id: number
   readonly bytes: string
   readonly ownerKey: string
-  readonly legacy: boolean
+  readonly unscoped: boolean
   readonly release: void!!
 }
 
@@ -161,7 +161,7 @@ function savedRename(store: KeyValueStore.KeyValueStore, key: string, ownerKey: 
   const release = effect {
     if ((try orDie(store.get(key))) === bytes) try orDie(store.remove(key))
   }
-  return { id, bytes, ownerKey, legacy: key !== ownerKey, release }
+  return { id, bytes, ownerKey, unscoped: key !== ownerKey, release }
 }
 
 effect function pendingRename(scope: string, workflowId: string, owner: number, ticket: number): (RecoveredRename | "unavailable" | undefined)!!(KeyValueStore.KeyValueStore | Agent | Rows) {
@@ -177,11 +177,11 @@ effect function pendingRename(scope: string, workflowId: string, owner: number, 
   if (key !== ownerKey && kept && kept.change !== "Rename") return undefined
   if (!kept || kept.workflowId !== workflowId || kept.change !== "Rename" || !kept.mutation || !Number.isSafeInteger(kept.id) || kept.id <= 0) return "unavailable"
   const record = savedRename(store, key, ownerKey, raw, kept.id)
-  if (record.legacy && kept.rename === undefined) {
+  if (record.unscoped && kept.rename === undefined) {
     const request = restartRequest(sentRequest(file(numbered(kept.id - 1))))
     return { owner, ticket, name: "", version: kept.version, record, request }
   }
-  if (record.legacy || !kept.rename) return "unavailable"
+  if (record.unscoped || !kept.rename) return "unavailable"
   const { name, request } = kept.rename
   if (!name.trim() || name.trim() !== name || name.length > Model.maxName || request.attempt.id !== kept.id
     || !sound(request) || !unsettled(request)) return "unavailable"
@@ -223,13 +223,13 @@ effect function changed(id: number, change: Change, version: number, name: numbe
   const exact = try definition.read(state.target)
   if (exact?.version !== version || !(try rows.sameOwner(scope, state.owner))) return { type: "changeAnswered", id, applied: false }
   const current = exact.workflow
-  const legacy = changeKey(scope, current.id)
+  const unscopedKey = changeKey(scope, current.id)
   const nameKey = try renameKey(scope, state.owner, current.id)
   if (!nameKey || (change !== "Rename" && (store.get(nameKey) catch () => "unavailable") !== undefined)) {
     return { type: "changeAnswered", id, applied: false }
   }
-  const key = change === "Rename" ? nameKey : legacy
-  if (key !== legacy && (store.get(legacy) catch () => "unavailable") !== undefined) return { type: "changeUnanswered" }
+  const key = change === "Rename" ? nameKey : unscopedKey
+  if (key !== unscopedKey && (store.get(unscopedKey) catch () => "unavailable") !== undefined) return { type: "changeUnanswered" }
   const previous = store.get(key) catch () => "unreachable"
   const kept = previous === undefined || previous === "unreachable" ? undefined : (Schema.decodeUnknownEffect(HeldChange)(previous) catch () => undefined)
   if (previous === "unreachable") return { type: "changeUnanswered" }
@@ -315,11 +315,11 @@ effect function checked(ticket: number, id: number): Event!!Needs {
   const edit = definition.snapshot().edit
   const record = renaming && edit?.row === state.target ? edit.record : undefined
   if (renaming && (!record || record.ownerKey !== (try renameKey(scope, state.owner, exact.workflow.id)))) return failed
-  const key = record && !record.legacy ? record.ownerKey : changeKey(scope, exact.workflow.id)
+  const key = record && !record.unscoped ? record.ownerKey : changeKey(scope, exact.workflow.id)
   const raw = store.get(key) catch () => undefined
   const kept = raw === undefined ? undefined : (Schema.decodeUnknownEffect(HeldChange)(raw) catch () => undefined)
   if (!kept || kept.id !== id || kept.workflowId !== exact.workflow.id || kept.change !== state.changing) return failed
-  if (record && (record.bytes !== raw || (record.legacy ? kept.rename !== undefined : kept.rename?.name !== edit?.name))) return failed
+  if (record && (record.bytes !== raw || (record.unscoped ? kept.rename !== undefined : kept.rename?.name !== edit?.name))) return failed
   const answer = effect {
     if (kept.change === "TurnOn" || kept.change === "TurnOff") {
       const current = try workflow.detail(kept.workflowId)
@@ -329,7 +329,7 @@ effect function checked(ticket: number, id: number): Event!!Needs {
     if (kept.mutation === "") return undefined
     const expected = kept.change === "Rename" ? try workflow.reconcileMetadata(kept.workflowId, kept.version, kept.mutation)
       : try workflow.reconcileLifecycle(kept.workflowId, kept.version, kept.mutation, kept.change === "Remove" ? "remove" : "restore")
-    if (record && !record.legacy && expected !== null && (!("name" in expected) || expected.name !== kept.rename?.name)) return undefined
+    if (record && !record.unscoped && expected !== null && (!("name" in expected) || expected.name !== kept.rename?.name)) return undefined
     const current = try workflow.detail(kept.workflowId)
     return { found: expected !== null, current }
   } catch () => undefined

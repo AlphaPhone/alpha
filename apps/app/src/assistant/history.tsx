@@ -21,7 +21,7 @@ import { replyBlocks, wordsOf } from "./words.ts";
 import { ReplyFailure, UntoldSteps } from "./ReplyFailure.tsx";
 import type { Attached, Board, Line, Seen, StoredNotice } from "./talk.vibe";
 
-/** A stored system notice as v119 showed it, in one line of Alpha's words: a runtime error asks to send again only when it answered the owner's message. */
+/** A stored system notice in one line of Alpha's words: a runtime error asks to send again only when it answered the owner's message. */
 function noticeText(kind: StoredNotice, answeredOwner: boolean): string {
   const noProvider = "No AI provider · Open Settings";
   const degraded = "Agent degraded";
@@ -258,7 +258,7 @@ export const HistorySheets = memo(function HistorySheets({ runtime, board, retur
       onReturnFocus={returnSearchFocus}
       onOpenChange={(open) => { if (!open && search.can({ type: "closeSearch" })) void search.send({ type: "closeSearch" }); }}
       search={{
-        hits: seen.hits.slice(0, finding.shown).map((hit, at) => ({ id: String(at + 1), chat: seen.titles.get(hit.conversation) ?? "Ask Alpha", snippet: hit.text })),
+        hits: seen.hits.slice(0, finding.hits.status === "Loading" && finding.shown === 0 ? seen.hits.length : finding.shown).map((hit, at) => ({ id: String(at + 1), chat: seen.titles.get(hit.conversation) ?? "Ask Alpha", snippet: hit.text })),
         status: finding.hits.status === "Idle" ? "idle" : finding.hits.status === "Loading" ? "loading" : finding.hits.status === "Failed" ? "failed" : "loaded",
         blocked: free.replying || free.holding,
         onWordsChange: (words) => {

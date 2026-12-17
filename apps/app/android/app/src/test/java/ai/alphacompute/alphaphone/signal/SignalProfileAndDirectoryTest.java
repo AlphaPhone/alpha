@@ -350,7 +350,7 @@ public class SignalProfileAndDirectoryTest {
     }
 
     @Test
-    public void storageServiceKeyDerivationManifestAndItemDecryptionWorkForModernAndLegacy() throws Exception {
+    public void storageServiceKeyDerivationManifestAndItemDecryptionWorkForBothKeyVersions() throws Exception {
         // Verify pure-Java HKDF-SHA256 matches libsignal-client's native HKDF byte-for-byte.
         byte[] ikm = fixedBytes(32, 41);
         byte[] info = "20240801_SIGNAL_STORAGE_SERVICE_ITEM_test".getBytes(StandardCharsets.UTF_8);
@@ -680,17 +680,17 @@ public class SignalProfileAndDirectoryTest {
     }
 
     @Test
-    public void aLegacyDirectoryNameIsProtectedUntilStorageIdentifiesItsSource() throws Exception {
-        var file = temp.getRoot().toPath().resolve("legacy-name.enc");
+    public void anUnsourcedDirectoryNameIsProtectedUntilStorageIdentifiesItsSource() throws Exception {
+        var file = temp.getRoot().toPath().resolve("unsourced-name.enc");
         var cipher = SignalEncryptedStore.aesGcmCipher(new byte[32]);
         var store = new SignalEncryptedStore(file, cipher);
         var acct = testAccount(UUID.randomUUID().toString(), null, null);
         store.saveAccount(acct);
         String peer = UUID.randomUUID().toString();
         store.upsertStorageContactsAndGroups(acct, List.of(storedContact(peer, "Saved name", null)), List.of(), 1L);
-        JSONObject legacy = new JSONObject(new String(cipher.decrypt(Files.readAllBytes(file)), StandardCharsets.UTF_8));
-        legacy.getJSONArray("contactDirectory").getJSONObject(0).remove("nameSource");
-        Files.write(file, cipher.encrypt(legacy.toString().getBytes(StandardCharsets.UTF_8)));
+        JSONObject stored = new JSONObject(new String(cipher.decrypt(Files.readAllBytes(file)), StandardCharsets.UTF_8));
+        stored.getJSONArray("contactDirectory").getJSONObject(0).remove("nameSource");
+        Files.write(file, cipher.encrypt(stored.toString().getBytes(StandardCharsets.UTF_8)));
 
         var restored = new SignalEncryptedStore(file, cipher);
         restored.applyPeerProfile(acct, peer, "Peer update", null, 3000L);
@@ -955,7 +955,7 @@ public class SignalProfileAndDirectoryTest {
             assertEquals("Buy oat milk", store.findMessage(selfUuid.toString(), 4000L).text());
             assertEquals("Buy oat milk", store.findChat(selfUuid.toString()).lastMessage());
 
-            // Verify nativeChatList budget exceeds legacy 32 KiB cap (supports 30+ avatars comfortably).
+            // Verify nativeChatList budget exceeds the 32 KiB cap (supports 30+ avatars comfortably).
             Bitmap pattern = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888);
             for (int y = 0; y < 64; y++) {
                 for (int x = 0; x < 64; x++) {

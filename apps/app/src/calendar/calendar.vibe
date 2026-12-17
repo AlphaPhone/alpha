@@ -105,7 +105,7 @@ export effect function readFeed(day: number): Option.Option<ReadonlyArray<Read>>
 /** The agent's calendar for the window around `day`, whether Google gave only part of it, and whether the feed is for the window asked; none where no Google account is connected to the agent. */
 export effect function readWhole(day: number): Option.Option<{ readonly rows: ReadonlyArray<Read>; readonly partial: boolean; readonly exact: boolean }>!Failure!Agent {
   const urlParams = feedParams(day)
-  const feed = try ask(Agent, HttpClientRequest.get("/api/lifeops/calendar/feed", { urlParams }), Feed)
+  const feed = try ask(Agent, HttpClientRequest.get("/api/calendar/feed", { urlParams }), Feed)
   if (feed.state === "unavailable") return Option.none()
   const exact = Date.parse(feed.timeMin) === Date.parse(urlParams.timeMin) && Date.parse(feed.timeMax) === Date.parse(urlParams.timeMax)
   return Option.some({ rows: feed.events.map(googleRow).filter((row) => Number.isFinite(row.begin) && Number.isFinite(row.end)), partial: feed.state === "partial", exact })

@@ -7,17 +7,16 @@ saved after every change. The launcher decides when a change is allowed
 phone has) and which tiles are shown; this machine keeps the list, the read
 of what was saved and the save on its way.
 
-Old saved names, such as the Workflows tile saved under its earlier name,
-or Wallet saved as `alpha:inventory` by a development build of that time
-(Alpha 45f6bed30, `alpha-product-registration.ts:308`, `:326`), are turned into today's tiles by the storage service as it parses the
-record; a record it cannot parse is unreadable. An earlier Alpha's record
-(`alpha.launcher.favorites.v1`, its versions 1 and 2) is read only while
-Home has no record of its own, so it is taken up once: the first save
-writes today's record, and the earlier one is never read again. An earlier
-Alpha's record that still holds exactly its own default apps, in its default
-order, is taken as today's defaults. A version 1 record, which kept only the
-owner's additions, gets today's defaults after them. A Wallet the owner kept
-stays on Home; Contacts never does.
+Saved tile aliases, such as the Workflows alias or Wallet saved as
+`alpha:inventory`, are normalized into current tiles by the storage service
+as it parses the record; a record it cannot parse is unreadable. A stored
+favorites import record (`alpha.launcher.favorites.v1`, versions 1 and 2)
+is read only while Home has no record of its own, so it is taken up once:
+the first save writes the current record, and the import record is never
+read again. An import record that holds only its default apps, in default
+order, is taken as the current defaults. A version 1 record, which kept
+only the owner's additions, gets the current defaults after them. A Wallet
+the owner kept stays on Home; Contacts never does.
 
 ## Story: Keep my apps on Home
 
@@ -346,9 +345,7 @@ pure def sometimesARearrangedHomeIsReadBack(t: Tiles): bool =
 
 ### Only Phone, Messages, Inbox, Telegram, Slack and Signal show badges for waiting items, and editing hides all badges
 
-As the Sunday demo build drew them (Alpha 45f6bed30,
-`apps/app/src/prototype/model.js:342`, `:828`, `:1150`;
-`home-shell.ts:186`), Phone's dot is an unheard voicemail (missed
+Phone's dot is an unheard voicemail (missed
 calls wait on the Phone card), Messages' an unread conversation and Inbox's
 an unread message.
 

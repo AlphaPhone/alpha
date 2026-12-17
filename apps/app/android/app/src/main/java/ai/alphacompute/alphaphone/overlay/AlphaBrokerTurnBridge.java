@@ -143,18 +143,15 @@ public final class AlphaBrokerTurnBridge {
 
     /** Caches conversation-to-room mappings from {@code GET}/{@code POST /api/conversations} replies bound to owner and session. */
     public void recordConversationRooms(TurnScope scope, byte[] responseBody) {
+        recordConversationRooms(scope, responseBody, null);
+    }
+
+    /** Caches conversation-to-room mappings, pinning {@code priorityConversationId} at the MRU end when present. */
+    public void recordConversationRooms(TurnScope scope, byte[] responseBody, String priorityConversationId) {
         if (scope == null || !scope.isValid() || responseBody == null || responseBody.length == 0) return;
         try {
             JSONObject root = new JSONObject(new String(responseBody, StandardCharsets.UTF_8));
-            Map<String, String> parsed = new LinkedHashMap<>();
-            collectRoomObject(parsed, root);
-            collectRoomObject(parsed, root.optJSONObject("conversation"));
-            JSONArray list = root.optJSONArray("conversations");
-            if (list != null) {
-                for (int i = 0; i < list.length(); i++) {
-                    collectRoomObject(parsed, list.optJSONObject(i));
-                }
-            }
+            Map<String, String> parsed = parseConversationRooms(root, priorityConversationId);
             if (parsed.isEmpty()) return;
             synchronized (roomLock) {
                 syncSessionLocked(scope.session());
@@ -164,6 +161,29 @@ public final class AlphaBrokerTurnBridge {
             }
         } catch (JSONException ignored) {
         }
+    }
+
+    static Map<String, String> parseConversationRooms(JSONObject root, String priorityConversationId) {
+        Map<String, String> parsed = new LinkedHashMap<>();
+        if (root == null) return parsed;
+        JSONArray list = root.optJSONArray("conversations");
+        if (list != null) {
+            // GET /api/conversations returns most-recently-updated first; insert oldest-to-newest
+            // so bounded LRU caches retain the newest conversations instead of evicting them.
+            for (int i = list.length() - 1; i >= 0; i--) {
+                collectRoomObject(parsed, list.optJSONObject(i));
+            }
+        }
+        collectRoomObject(parsed, root.optJSONObject("conversation"));
+        collectRoomObject(parsed, root);
+        if (priorityConversationId != null && !priorityConversationId.isBlank()) {
+            String key = priorityConversationId.trim();
+            String room = parsed.remove(key);
+            if (room != null) {
+                parsed.put(key, room);
+            }
+        }
+        return parsed;
     }
 
     static void collectRoomObject(Map<String, String> out, JSONObject record) {
@@ -723,7 +743,7 @@ public final class AlphaBrokerTurnBridge {
                 || event.has("cutOffEffect");
         }
 
-        /** Runs post-turn device-action proposal polling and unified review coordination for a completed turn. */
+        /** Runs post-turn device-action proposal polling and review coordination for a completed turn. */
         public void onTurnComplete(AgentChannel channel, long status, byte[] unaryReplyBody, BooleanSupplier current) {
             if (owner == null || completed) return;
             completed = true;

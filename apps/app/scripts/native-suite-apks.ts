@@ -8,7 +8,7 @@ export interface NativeSuiteApkSpec {
   readonly gradleAliases: readonly string[];
   readonly isolatedAliases: readonly string[];
   readonly launcherActivity: string | null;
-  readonly replacesThinPackage: string | null;
+  readonly replacesSuitePackage: string | null;
 }
 
 export const NATIVE_SUITE_APKS: readonly NativeSuiteApkSpec[] = [
@@ -22,7 +22,7 @@ export const NATIVE_SUITE_APKS: readonly NativeSuiteApkSpec[] = [
     gradleAliases: ["alpha-os-settings-release.apk", "alpha-os-settings-debug.apk"],
     isolatedAliases: [],
     launcherActivity: "ai.alphacompute.os.settings.AlphaSettingsHubActivity",
-    replacesThinPackage: "ai.alphacompute.settings",
+    replacesSuitePackage: "ai.alphacompute.settings",
   },
   {
     moduleName: "AlphaOverlay",
@@ -34,7 +34,7 @@ export const NATIVE_SUITE_APKS: readonly NativeSuiteApkSpec[] = [
     gradleAliases: ["alpha-overlay-release.apk", "alpha-overlay-debug.apk"],
     isolatedAliases: [],
     launcherActivity: null,
-    replacesThinPackage: null,
+    replacesSuitePackage: null,
   },
   {
     moduleName: "AlphaAssistant",
@@ -46,7 +46,7 @@ export const NATIVE_SUITE_APKS: readonly NativeSuiteApkSpec[] = [
     gradleAliases: ["alpha-native-assistant-release.apk", "alpha-native-assistant-debug.apk", "alpha-assistant-release.apk", "alpha-assistant-debug.apk", "assistant-release.apk", "assistant-debug.apk"],
     isolatedAliases: [],
     launcherActivity: "ai.alphacompute.nativeapp.assistant.AssistantActivity",
-    replacesThinPackage: null,
+    replacesSuitePackage: null,
   },
   {
     moduleName: "AlphaNativePhone",
@@ -58,7 +58,7 @@ export const NATIVE_SUITE_APKS: readonly NativeSuiteApkSpec[] = [
     gradleAliases: ["alpha-native-phone-release.apk", "alpha-native-phone-debug.apk"],
     isolatedAliases: ["phone-release.apk", "phone-debug.apk"],
     launcherActivity: "ai.alphacompute.nativeapp.phone.PhoneActivity",
-    replacesThinPackage: "ai.alphacompute.phone",
+    replacesSuitePackage: "ai.alphacompute.phone",
   },
   {
     moduleName: "AlphaMessages",
@@ -70,7 +70,7 @@ export const NATIVE_SUITE_APKS: readonly NativeSuiteApkSpec[] = [
     gradleAliases: ["alpha-native-messages-release.apk", "alpha-native-messages-debug.apk", "alpha-messages-release.apk", "alpha-messages-debug.apk"],
     isolatedAliases: ["messages-release.apk", "messages-debug.apk"],
     launcherActivity: "ai.alphacompute.nativeapp.messages.MessagesActivity",
-    replacesThinPackage: "ai.alphacompute.messages",
+    replacesSuitePackage: "ai.alphacompute.messages",
   },
   {
     moduleName: "AlphaNotes",
@@ -82,7 +82,7 @@ export const NATIVE_SUITE_APKS: readonly NativeSuiteApkSpec[] = [
     gradleAliases: ["alpha-native-notes-release.apk", "alpha-native-notes-debug.apk", "alpha-notes-release.apk", "alpha-notes-debug.apk"],
     isolatedAliases: ["notes-release.apk", "notes-debug.apk"],
     launcherActivity: "ai.alphacompute.nativeapp.notes.NotesActivity",
-    replacesThinPackage: "ai.alphacompute.notes",
+    replacesSuitePackage: "ai.alphacompute.notes",
   },
   {
     moduleName: "AlphaContacts",
@@ -94,7 +94,7 @@ export const NATIVE_SUITE_APKS: readonly NativeSuiteApkSpec[] = [
     gradleAliases: ["alpha-native-contacts-release.apk", "alpha-native-contacts-debug.apk"],
     isolatedAliases: ["contacts-release.apk", "contacts-debug.apk"],
     launcherActivity: "ai.alphacompute.nativeapp.contacts.ContactsActivity",
-    replacesThinPackage: "ai.alphacompute.contacts",
+    replacesSuitePackage: "ai.alphacompute.contacts",
   },
   {
     moduleName: "AlphaBrowser",
@@ -106,7 +106,7 @@ export const NATIVE_SUITE_APKS: readonly NativeSuiteApkSpec[] = [
     gradleAliases: ["alpha-native-browser-release.apk", "alpha-native-browser-debug.apk"],
     isolatedAliases: ["browser-release.apk", "browser-debug.apk"],
     launcherActivity: "ai.alphacompute.nativeapp.browser.BrowserActivity",
-    replacesThinPackage: "ai.alphacompute.browser",
+    replacesSuitePackage: "ai.alphacompute.browser",
   },
   {
     moduleName: "AlphaInbox",
@@ -118,7 +118,7 @@ export const NATIVE_SUITE_APKS: readonly NativeSuiteApkSpec[] = [
     gradleAliases: ["alpha-native-inbox-release.apk", "alpha-native-inbox-debug.apk"],
     isolatedAliases: ["inbox-release.apk", "inbox-debug.apk"],
     launcherActivity: "ai.alphacompute.nativeapp.inbox.InboxActivity",
-    replacesThinPackage: "ai.alphacompute.inbox",
+    replacesSuitePackage: "ai.alphacompute.inbox",
   },
   {
     moduleName: "AlphaTelegram",
@@ -130,7 +130,7 @@ export const NATIVE_SUITE_APKS: readonly NativeSuiteApkSpec[] = [
     gradleAliases: ["alpha-native-telegram-release.apk", "alpha-native-telegram-debug.apk"],
     isolatedAliases: ["telegram-release.apk", "telegram-debug.apk"],
     launcherActivity: "ai.alphacompute.nativeapp.telegram.TelegramActivity",
-    replacesThinPackage: "ai.alphacompute.telegram",
+    replacesSuitePackage: "ai.alphacompute.telegram",
   },
   {
     moduleName: "AlphaSlack",
@@ -142,7 +142,7 @@ export const NATIVE_SUITE_APKS: readonly NativeSuiteApkSpec[] = [
     gradleAliases: ["alpha-native-slack-release.apk", "alpha-native-slack-debug.apk"],
     isolatedAliases: ["slack-release.apk", "slack-debug.apk"],
     launcherActivity: "ai.alphacompute.nativeapp.slack.SlackActivity",
-    replacesThinPackage: "ai.alphacompute.slack",
+    replacesSuitePackage: "ai.alphacompute.slack",
   },
   {
     moduleName: "AlphaSignal",
@@ -154,7 +154,7 @@ export const NATIVE_SUITE_APKS: readonly NativeSuiteApkSpec[] = [
     gradleAliases: ["alpha-native-signal-release.apk", "alpha-native-signal-debug.apk"],
     isolatedAliases: ["signal-release.apk", "signal-debug.apk"],
     launcherActivity: "ai.alphacompute.nativeapp.signal.SignalActivity",
-    replacesThinPackage: null,
+    replacesSuitePackage: null,
   },
   {
     moduleName: "AlphaCalendar",
@@ -166,7 +166,7 @@ export const NATIVE_SUITE_APKS: readonly NativeSuiteApkSpec[] = [
     gradleAliases: ["alpha-native-calendar-release.apk", "alpha-native-calendar-debug.apk"],
     isolatedAliases: ["calendar-release.apk", "calendar-debug.apk"],
     launcherActivity: "ai.alphacompute.nativeapp.calendar.CalendarActivity",
-    replacesThinPackage: "ai.alphacompute.calendar",
+    replacesSuitePackage: "ai.alphacompute.calendar",
   },
   {
     moduleName: "AlphaClock",
@@ -178,7 +178,7 @@ export const NATIVE_SUITE_APKS: readonly NativeSuiteApkSpec[] = [
     gradleAliases: ["alpha-native-clock-release.apk", "alpha-native-clock-debug.apk"],
     isolatedAliases: ["clock-release.apk", "clock-debug.apk"],
     launcherActivity: "ai.alphacompute.nativeapp.clock.ClockActivity",
-    replacesThinPackage: "ai.alphacompute.clock",
+    replacesSuitePackage: "ai.alphacompute.clock",
   },
   {
     moduleName: "AlphaReminders",
@@ -190,7 +190,7 @@ export const NATIVE_SUITE_APKS: readonly NativeSuiteApkSpec[] = [
     gradleAliases: ["alpha-native-reminders-release.apk", "alpha-native-reminders-debug.apk"],
     isolatedAliases: ["reminders-release.apk", "reminders-debug.apk"],
     launcherActivity: "ai.alphacompute.nativeapp.reminders.RemindersActivity",
-    replacesThinPackage: "ai.alphacompute.reminders",
+    replacesSuitePackage: "ai.alphacompute.reminders",
   },
   {
     moduleName: "AlphaCamera",
@@ -202,7 +202,7 @@ export const NATIVE_SUITE_APKS: readonly NativeSuiteApkSpec[] = [
     gradleAliases: ["alpha-native-camera-release.apk", "alpha-native-camera-debug.apk"],
     isolatedAliases: ["camera-release.apk", "camera-debug.apk"],
     launcherActivity: "ai.alphacompute.nativeapp.camera.CameraActivity",
-    replacesThinPackage: "ai.alphacompute.camera",
+    replacesSuitePackage: "ai.alphacompute.camera",
   },
   {
     moduleName: "AlphaPhotos",
@@ -214,7 +214,7 @@ export const NATIVE_SUITE_APKS: readonly NativeSuiteApkSpec[] = [
     gradleAliases: ["alpha-native-photos-release.apk", "alpha-native-photos-debug.apk"],
     isolatedAliases: ["photos-release.apk", "photos-debug.apk"],
     launcherActivity: "ai.alphacompute.nativeapp.photos.PhotosActivity",
-    replacesThinPackage: "ai.alphacompute.photos",
+    replacesSuitePackage: "ai.alphacompute.photos",
   },
   {
     moduleName: "AlphaMaps",
@@ -226,7 +226,7 @@ export const NATIVE_SUITE_APKS: readonly NativeSuiteApkSpec[] = [
     gradleAliases: ["alpha-native-maps-release.apk", "alpha-native-maps-debug.apk"],
     isolatedAliases: ["maps-release.apk", "maps-debug.apk"],
     launcherActivity: "ai.alphacompute.nativeapp.maps.MapsActivity",
-    replacesThinPackage: "ai.alphacompute.maps",
+    replacesSuitePackage: "ai.alphacompute.maps",
   },
   {
     moduleName: "AlphaFiles",
@@ -238,7 +238,7 @@ export const NATIVE_SUITE_APKS: readonly NativeSuiteApkSpec[] = [
     gradleAliases: ["alpha-native-files-release.apk", "alpha-native-files-debug.apk"],
     isolatedAliases: ["files-release.apk", "files-debug.apk"],
     launcherActivity: "ai.alphacompute.nativeapp.files.FilesActivity",
-    replacesThinPackage: "ai.alphacompute.files",
+    replacesSuitePackage: "ai.alphacompute.files",
   },
   {
     moduleName: "AlphaWorkflows",
@@ -250,7 +250,7 @@ export const NATIVE_SUITE_APKS: readonly NativeSuiteApkSpec[] = [
     gradleAliases: ["alpha-native-workflows-release.apk", "alpha-native-workflows-debug.apk"],
     isolatedAliases: ["workflows-release.apk", "workflows-debug.apk"],
     launcherActivity: "ai.alphacompute.nativeapp.workflows.WorkflowsActivity",
-    replacesThinPackage: "ai.alphacompute.workflows",
+    replacesSuitePackage: "ai.alphacompute.workflows",
   },
   {
     moduleName: "AlphaWallet",
@@ -262,6 +262,6 @@ export const NATIVE_SUITE_APKS: readonly NativeSuiteApkSpec[] = [
     gradleAliases: ["alpha-native-wallet-release.apk", "alpha-native-wallet-debug.apk"],
     isolatedAliases: ["wallet-release.apk", "wallet-debug.apk"],
     launcherActivity: "ai.alphacompute.nativeapp.wallet.WalletActivity",
-    replacesThinPackage: "ai.alphacompute.wallet",
+    replacesSuitePackage: "ai.alphacompute.wallet",
   },
 ];

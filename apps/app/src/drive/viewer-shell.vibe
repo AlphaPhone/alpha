@@ -1,12 +1,15 @@
 // spec/app/drive/viewer.md, "Story: Open, view and edit Drive files safely"; spec/app/drive/viewer.md, "Story: Edit Docs, Sheets, Slides and Plain Text with conflict safety"; spec/app/drive/viewer.md, "Story: View PDF, media, images, text and sandboxed HTML safely"
 import {
+  DRIVE_MIME_TYPES,
   DriveProtocolFailed,
+  DriveUnreachable,
   type DriveScopeContext,
   type DriveSheetValueRange,
   buildDocDeleteRange,
   buildDocInsertText,
   classifyDriveError,
   driveCacheKey,
+  isDriveExportTooLarge,
   isDriveRateLimited,
   isDriveRevisionConflict,
 } from "@elizaos/plugin-drive-client"
@@ -41,6 +44,7 @@ import {
   a1Column,
   extractDocTabs,
   fileKindOfMime,
+  parseCsvToDisplayCells,
   toUiSheets,
   toUiSlides,
 } from "./mapping.ts"
@@ -60,10 +64,20 @@ function viewerErrorOf(error: unknown): ViewerError {
   if (error instanceof DriveProtocolFailed && (error.status === 413 || error.errorCode === "media_too_large")) {
     return "ViewerTooLarge"
   }
+  if (isDriveExportTooLarge(error)) {
+    return "ViewerTooLarge"
+  }
   const kind = classifyDriveError(error)
-  if (kind === "offline") return "ViewerOffline"
+  if (kind === "offline") return error instanceof DriveUnreachable ? "ViewerOffline" : "ViewerFailed"
   if (kind === "rate-limited") return "ViewerRateLimited"
   return "ViewerFailed"
+}
+
+function canFallbackToExport(error: unknown): boolean {
+  const err = viewerErrorOf(error)
+  if (err === "ViewerOffline" || err === "ViewerRateLimited" || err === "ViewerTooLarge") return false
+  const kind = classifyDriveError(error)
+  return kind !== "reauth-required" && kind !== "account-changed"
 }
 
 effect function viewerContentCurrent(viewerId: number, ticket: number): boolean!!ViewerPorts {
@@ -212,6 +226,47 @@ effect function loadOfflineViewer(
   }
 }
 
+effect function exportWorkspaceText(
+  client: ReturnType<typeof cloudDriveClient>,
+  ticket: number,
+  viewerId: number,
+  file: DriveFile,
+  mimeType: string,
+  scope: DriveScopeContext,
+  originalError: unknown,
+): ({ readonly ok: true; readonly text: string } | { readonly ok: false; readonly event: Event })!!ViewerPorts {
+  if (!canFallbackToExport(originalError)) return { ok: false, event: loadFailed(ticket, viewerErrorOf(originalError)) }
+  const exported = try Effect.result(client.exportFile(file.id, mimeType, { sourceMimeType: file.mimeType }, scope))
+  if (Result.isFailure(exported)) return { ok: false, event: loadFailed(ticket, viewerErrorOf(exported.failure)) }
+  if (!(try viewerContentCurrent(viewerId, ticket))) return { ok: false, event: loadFailed(ticket, "ViewerFailed") }
+  return { ok: true, text: decodeUtf8Base64(exported.success.dataBase64) }
+}
+
+effect function commitDocViewer(
+  ticket: number,
+  viewerId: number,
+  file: DriveFile,
+  comments: readonly ClientComment[],
+  revisionId: string,
+  tabs: ViewerPayload["docTabs"],
+  bodies: ViewerPayload["docBodies"],
+  doc?: ViewerPayload["doc"],
+): Event!!ViewerPorts {
+  const store = try DriveStore
+  try store.update((now) => ({
+    ...now,
+    viewer: {
+      ...baseViewer(viewerId, file, "GoogleDoc", comments),
+      revisionId,
+      ...(doc === undefined ? {} : { doc }),
+      docTabs: tabs,
+      docBodies: bodies,
+      docSavedBodies: { ...bodies },
+    },
+  }))
+  return { type: "contentLoaded", ticket, ok: true, err: "ViewerOk", pages: 0, duration: 0, tabCount: Math.max(1, tabs.length), sheetCount: 0, slideCount: 0 }
+}
+
 effect function loadWorkspaceViewer(
   ticket: number,
   viewerId: number,
@@ -226,28 +281,31 @@ effect function loadWorkspaceViewer(
 
   if (kind === "GoogleDoc") {
     const res = try Effect.result(client.getDoc(file.id, scope))
-    if (Result.isFailure(res)) return loadFailed(ticket, viewerErrorOf(res.failure))
+    if (Result.isFailure(res)) {
+      const fallback = try exportWorkspaceText(client, ticket, viewerId, file, DRIVE_MIME_TYPES.plainText, scope, res.failure)
+      if (!fallback.ok) return fallback.event
+      const tabs = [{ id: "main", title: file.name || "Document" }]
+      return try commitDocViewer(ticket, viewerId, file, comments, "", tabs, { main: fallback.text })
+    }
     if (!(try viewerContentCurrent(viewerId, ticket))) return loadFailed(ticket, "ViewerFailed")
     const doc = res.success
     const { tabs, bodies } = extractDocTabs(doc)
     store.revisionNumber(file.id, doc.revisionId)
-    try store.update((now) => ({
-      ...now,
-      viewer: {
-        ...baseViewer(viewerId, file, kind, comments),
-        revisionId: doc.revisionId,
-        doc,
-        docTabs: tabs,
-        docBodies: bodies,
-        docSavedBodies: { ...bodies },
-      },
-    }))
-    return { type: "contentLoaded", ticket, ok: true, err: "ViewerOk", pages: 0, duration: 0, tabCount: Math.max(1, tabs.length), sheetCount: 0, slideCount: 0 }
+    return try commitDocViewer(ticket, viewerId, file, comments, doc.revisionId, tabs, bodies, doc)
   }
 
   if (kind === "GoogleSheet") {
     const res = try Effect.result(client.getSheet(file.id, {}, scope))
-    if (Result.isFailure(res)) return loadFailed(ticket, viewerErrorOf(res.failure))
+    if (Result.isFailure(res)) {
+      const fallback = try exportWorkspaceText(client, ticket, viewerId, file, DRIVE_MIME_TYPES.csv, scope, res.failure)
+      if (!fallback.ok) return fallback.event
+      const sheets = [{ id: "0", name: file.name || "Sheet1", displayCells: parseCsvToDisplayCells(fallback.text) }]
+      try store.update((now) => ({
+        ...now,
+        viewer: { ...baseViewer(viewerId, file, kind, comments), revisionId: "", sheets, freezeHeader: true },
+      }))
+      return { type: "contentLoaded", ticket, ok: true, err: "ViewerOk", pages: 0, duration: 0, tabCount: 0, sheetCount: 1, slideCount: 0 }
+    }
     const spreadsheet = res.success
     const valuesBySheet = new Map<string, DriveSheetValueRange>()
     const endRow = Math.min(2000, Math.max(200, windowEndRow))
@@ -269,7 +327,16 @@ effect function loadWorkspaceViewer(
   }
 
   const res = try Effect.result(client.getSlide(file.id, scope))
-  if (Result.isFailure(res)) return loadFailed(ticket, viewerErrorOf(res.failure))
+  if (Result.isFailure(res)) {
+    const fallback = try exportWorkspaceText(client, ticket, viewerId, file, DRIVE_MIME_TYPES.plainText, scope, res.failure)
+    if (!fallback.ok) return fallback.event
+    const slides = [{ id: "slide-1", theme: "paper" as const, title: file.name || "Presentation", body: fallback.text.trim(), notes: "" }]
+    try store.update((now) => ({
+      ...now,
+      viewer: { ...baseViewer(viewerId, file, kind, comments), revisionId: "", slides, slideLayouts: [] },
+    }))
+    return { type: "contentLoaded", ticket, ok: true, err: "ViewerOk", pages: 0, duration: 0, tabCount: 0, sheetCount: 0, slideCount: 1 }
+  }
   if (!(try viewerContentCurrent(viewerId, ticket))) return loadFailed(ticket, "ViewerFailed")
   const presentation = res.success
   const { slides, layouts } = toUiSlides(presentation)

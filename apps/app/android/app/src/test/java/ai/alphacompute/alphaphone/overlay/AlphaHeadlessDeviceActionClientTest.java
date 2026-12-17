@@ -589,7 +589,7 @@ public final class AlphaHeadlessDeviceActionClientTest {
         }
     }
 
-    @Test public void legacyEightyFiveTextSizeRecoversOnExplicitAllowlistedPercentWhileRejectingRelativeSteps() {
+    @Test public void eightyFiveTextSizeRecoversOnExplicitAllowlistedPercentWhileRejectingRelativeSteps() {
         var larger = new AlphaHeadlessDeviceActionClient.SystemTextSizeOperation("larger", null);
         var smaller = new AlphaHeadlessDeviceActionClient.SystemTextSizeOperation("smaller", null);
         assertEquals(0, AlphaHeadlessDeviceActionClient.nextTextSize(0, larger));
@@ -1658,7 +1658,7 @@ public final class AlphaHeadlessDeviceActionClientTest {
         String key = "00000000-1234-4abc-9000-000000000001";
         var call = new AlphaHeadlessDeviceActionClient.CalendarRequest(
             key, "chat-a", 7L, TEST_AGENT_ID, TEST_IDENTITY_ID, TEST_ENROLLMENT_ID, null, null, Set.of("calendar.edit-draft.v1"));
-        assertEquals(call, call.confirmedBy(200, new JSONObject().put("text", "Legacy reply")));
+        assertEquals(call, call.confirmedBy(200, new JSONObject().put("text", "Plain reply")));
         for (String client : List.of("ai.alphacompute.native.assistant", "ai.alphacompute.os.overlay")) {
             var routed = call.addressedTo(session, client, true, () -> true);
             assertNotNull(routed.destination());

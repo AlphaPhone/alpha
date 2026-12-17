@@ -34,8 +34,7 @@ const longest = "2500 millis"
 /**
  * Home under `main` has drawn its first complete frame: Home has said it is whole, its tiles read and its day cards'
  * first answer in, and the page under the cover is complete, or `longest` has passed. It is asked at each change under
- * `main` and as Home says so, so the cover goes in the frame Home is whole. v119 kept Home under its startup cover until
- * it was whole and then showed it in one frame (45f6bed30 apps/app/src/main.tsx:262-275, 357). The assistant-only
+ * `main` and as Home says so, so the cover goes in the frame Home is whole. The assistant-only
  * surface draws nothing of Home, so there it waits only until Home has said so by drawing nothing and chat has drawn.
  */
 export effect function firstFrame(main: HTMLElement): void!!Launcher {

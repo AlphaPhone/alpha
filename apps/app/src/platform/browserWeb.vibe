@@ -184,8 +184,8 @@ module documents {
     readonly before: readonly string[]
     readonly limit: number
   }
-  type Envelope = { readonly version: 1; readonly legacy: string | null; readonly value: string | null }
-  const blank: Envelope = { version: 1, legacy: null, value: null }
+  type Envelope = { readonly version: 1; readonly value: string | null }
+  const blank: Envelope = { version: 1, value: null }
 
   function readEnvelope(record: unknown): Envelope {
     if (record === undefined) return blank
@@ -193,9 +193,8 @@ module documents {
     if (typeof record.raw !== "string") throw new Error("Browser storage needs recovery")
     const parsed: unknown = JSON.parse(record.raw)
     if (typeof parsed !== "object" || parsed === null || !("version" in parsed) || parsed.version !== 1
-      || !("legacy" in parsed) || (parsed.legacy !== null && typeof parsed.legacy !== "string")
       || !("value" in parsed) || (parsed.value !== null && typeof parsed.value !== "string")) throw new Error("Browser storage needs recovery")
-    return { version: 1, legacy: parsed.legacy, value: parsed.value }
+    return { version: 1, value: parsed.value }
   }
 
   function content(envelope: Envelope): unknown {

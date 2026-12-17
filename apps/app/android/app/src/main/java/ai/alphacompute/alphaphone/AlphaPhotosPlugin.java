@@ -42,9 +42,8 @@ import java.util.concurrent.RejectedExecutionException;
 /**
  * Alpha's Photos bridge (plugin name AlphaPhotos): permission-filtered library reads and explicitly
  * reviewed media management. The Capacitor binding, Alpha's native review dialog
- * ({@link AlphaMediaReview}) and its share sheet ({@link AlphaShareSheet}) are Alpha's own, forked
- * from the shared PhotosPlugin (elizaOS plugin-native-media) with the same checks in the same
- * order. The engines stay shared: the permitted catalog and read bridge
+ * ({@link AlphaMediaReview}) and its share sheet ({@link AlphaShareSheet}) are Alpha's own.
+ * The engines stay shared: the permitted catalog and read bridge
  * ({@link PermittedPhotosPlugin}), the owned library and custom albums, still-photo and video edit
  * copies, explicit capture keeps and same-origin video playback. Alpha's installed names are
  * {@link AlphaMediaConfig} (preference files alpha-owned-media-versions and alpha-owned-albums
@@ -60,7 +59,7 @@ import java.util.concurrent.RejectedExecutionException;
  * bridge contract the renderer words ({@code apps/app/src/ui/photos/photos-messages.ts}).
  */
 @CapacitorPlugin(name="AlphaPhotos",permissions={
- @Permission(alias="libraryLegacy",strings={"android.permission.READ_EXTERNAL_STORAGE"}),
+ @Permission(alias="libraryExternal",strings={"android.permission.READ_EXTERNAL_STORAGE"}),
  @Permission(alias="libraryImages",strings={"android.permission.READ_MEDIA_IMAGES"}),
  @Permission(alias="libraryVideos",strings={"android.permission.READ_MEDIA_VIDEO"}),
  @Permission(alias="librarySelected",strings={"android.permission.READ_MEDIA_VISUAL_USER_SELECTED"})

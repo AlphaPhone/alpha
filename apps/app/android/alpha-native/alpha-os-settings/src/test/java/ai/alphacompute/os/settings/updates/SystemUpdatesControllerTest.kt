@@ -82,7 +82,7 @@ class SystemUpdatesControllerTest {
             androidRelease = "16",
             sdkInt = 36,
             securityPatch = "2026-12-05",
-            buildDisplay = "ALPHA_NEXT_16",
+            buildDisplay = "ALPHA_OS_16",
             deviceModel = "Pixel 10a",
         )
 

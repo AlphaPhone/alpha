@@ -128,7 +128,7 @@ export function ChoiceSelect({ id, label, value, choices, onValueChange, classNa
     };
   }, [ownerRef, value, choices, choose]);
   const returnControl = (choice: Choice | undefined) => thin && choice ? {
-    "data-alpha-thin-control": thin.returnLayer,
+    "data-alpha-suite-control": thin.returnLayer,
     "data-screen-fully-visible": "",
     ref: (node: HTMLButtonElement | null) => {
       if (node === null) return;
@@ -174,14 +174,14 @@ export function ChoiceSelect({ id, label, value, choices, onValueChange, classNa
     <Dialog onOpenChange={() => { typedRef.current = { text: "", at: 0 }; }}>
       <DialogTrigger asChild>
         <button ref={register} id={id} type="button" role="combobox" aria-label={label} onKeyDown={triggerKeys}
-          data-alpha-thin-control={thin === undefined ? undefined : ""}
+          data-alpha-suite-control={thin === undefined ? undefined : ""}
           className={cn(choiceField, "flex h-12 items-center justify-between gap-2 text-left", className)}>
           <span className="truncate">{selected?.label}</span>
           <ChevronDown aria-hidden className="size-5 shrink-0 text-muted-foreground" />
         </button>
       </DialogTrigger>
       <DialogContent withAskAlpha aria-describedby={undefined} closeLabel={`Close ${label}`} data-alpha-choice-dialog=""
-        data-alpha-thin-layer={thin?.layer}
+        data-alpha-suite-layer={thin?.layer}
         closeButtonProps={returnControl(selected)}
         className="overflow-hidden"
         onOpenAutoFocus={(event) => {

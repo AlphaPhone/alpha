@@ -44,7 +44,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 /**
- * Headless Core review coordinator handling {@code INBOX_COMPOSE_EMAIL} drafts, unified
+ * Headless Core review coordinator handling {@code INBOX_COMPOSE_EMAIL} drafts,
  * {@code /api/approvals} and Slack/Telegram/Signal proposal cards, and pre-turn
  * {@code metadata.pendingReviews} / {@code DECIDE_PENDING_REVIEW} resolution.
  *

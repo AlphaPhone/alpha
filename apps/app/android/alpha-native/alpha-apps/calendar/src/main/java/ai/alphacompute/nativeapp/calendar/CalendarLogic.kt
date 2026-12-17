@@ -222,7 +222,7 @@ data class CalendarEvent(
     val providerVersion: String? = null,
     val grantId: String? = null,
     val cancellationMode: String = DEFAULT_CANCELLATION_MODE,
-    val backedByLifeOps: Boolean = source == CalendarSource.AGENT,
+    val backedByAgent: Boolean = source == CalendarSource.AGENT,
     val conferenceUrl: String? = null,
     val repeating: Boolean = !recurrenceRule.isNullOrBlank(),
     val providerTitle: String? = null,
@@ -237,13 +237,13 @@ data class CalendarEvent(
         get() = source == CalendarSource.DEVICE && !id.startsWith("local-ev-")
 
     internal val canWriteRemote: Boolean
-        get() = backedByLifeOps && editable && origin != null && !grantId.isNullOrBlank() && !repeating
+        get() = backedByAgent && editable && origin != null && !grantId.isNullOrBlank() && !repeating
 
     internal val deletion: CalendarMutation
         get() = if (cancellationMode == DECLINE_CANCELLATION_MODE) CalendarMutation.DECLINE else CalendarMutation.DELETE
 
     val supportsEditing: Boolean
-        get() = editable && !repeating && (!backedByLifeOps || cancellationMode != DECLINE_CANCELLATION_MODE)
+        get() = editable && !repeating && (!backedByAgent || cancellationMode != DECLINE_CANCELLATION_MODE)
 
     // spec/app/calendar/writing.md, "An existing event whose timing cannot be shown as a wall-clock span keeps its original time"
     internal fun wallTimes(zone: ZoneId): Pair<LocalDateTime, LocalDateTime>? {
@@ -1904,7 +1904,7 @@ class CalendarStore(
         val calId = current.targetCalendarId ?: selectedAccount?.id ?: "local-primary"
         val calName = selectedAccount?.displayName ?: editing?.calendarName ?: "Device Calendar"
 
-        val isRemoteBacked = editing?.backedByLifeOps
+        val isRemoteBacked = editing?.backedByAgent
             ?: (current.targetSource == CalendarSource.AGENT || current.targetSource == CalendarSource.GOOGLE_CLOUD)
         if (isRemoteBacked) {
             val wireId = CalendarSyncJsonParser.wireCalendarId(calId, current.targetOrigin) ?: "primary"
@@ -1936,7 +1936,7 @@ class CalendarStore(
             providerVersion = editing?.providerVersion,
             grantId = current.targetGrantId,
             cancellationMode = editing?.cancellationMode ?: CalendarEvent.DEFAULT_CANCELLATION_MODE,
-            backedByLifeOps = isRemoteBacked,
+            backedByAgent = isRemoteBacked,
             conferenceUrl = editing?.conferenceUrl,
             iCalUid = editing?.iCalUid,
             origin = current.targetOrigin,
@@ -2114,7 +2114,7 @@ class CalendarStore(
         val target = review.event
         val eventId = target.id
         when {
-            target.backedByLifeOps || target.source == CalendarSource.AGENT || target.source == CalendarSource.GOOGLE_CLOUD -> {
+            target.backedByAgent || target.source == CalendarSource.AGENT || target.source == CalendarSource.GOOGLE_CLOUD -> {
                 val client = remoteSyncClient
                 val deleted = try {
                     client.deleteAgentEvent(target)
@@ -2236,7 +2236,7 @@ object CalendarContextBuilder {
                     selected.eventId.isNotBlank() && state.pendingDeletion == null
                 ) {
                     SelectedObjectContext(
-                        kind = if (selected.backedByLifeOps) "canonical-calendar-event" else "calendar-event",
+                        kind = "calendar-event",
                         id = selected.eventId,
                         revision = selected.providerVersion,
                         accountId = selected.grantId,

@@ -203,21 +203,20 @@ pure def lawTelegramNoticeOpensOnlyAListedChat(signedIn: bool, chat: bool, liste
   telegramNoticeOpens(signedIn, chat, listed) == TelegramOpensChat implies (signedIn and chat and listed)
 ```
 
-## Story: Sign in to Telegram again now that my agent holds it
+## Story: Sign in to Telegram through my agent
 
-> As the owner, I want my phone to keep no Telegram session of its own now
-> that my agent holds my account, and to sign in once more through it.
+> As the owner, I want my phone to keep no Telegram session of its own while
+> my agent holds my account, and to sign in through it.
 
-### The phone erases the Telegram session it kept itself, and Telegram asks the owner to sign in through the agent
+### The phone clears device-stored Telegram sign-in slots, and Telegram asks the owner to sign in through the agent
 
-The phone once kept the exported Telegram session in its own secure store.
-The agent holds the session now, so the phone erases that slot whenever
-Alpha starts, which erases nothing once it is gone, and Telegram shows the
-owner the agent's sign-in. The slot an earlier phone shared between Slack
-and Telegram is erased as Slack's spec says
-([Slack](../slack/index.md), "The phone erases the Slack sign-ins it kept
-itself…").
+The agent holds the exported Telegram session. On startup, the phone clears
+any device-stored Telegram sign-in slot (`clearedTelegramSignIn`), which is a
+no-op once absent, and Telegram shows the owner the agent's sign-in. Any
+shared messaging sign-in slot is cleared as Slack's spec says
+([Slack](../slack/index.md), "The phone clears device-stored Slack sign-in
+slots, and Slack asks the owner to connect a workspace through the agent").
 
 ```quint
-pure val retiredTelegramSignIn: str = "messaging-sessions:telegram:v2"
+pure val clearedTelegramSignIn: str = "messaging-sessions:telegram:v2"
 ```

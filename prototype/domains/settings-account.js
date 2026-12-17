@@ -1109,7 +1109,7 @@ function renderActivitySlot(S) {
 }
 
 /* ============================================================================
-   Settings Pages Renderer (canonical hierarchy, depth <= 2)
+   Settings Pages Renderer (hierarchy, depth <= 2)
    ============================================================================ */
 const carrierStory = 'spec/app/settings/carrier.md, "Story: Read what my carrier needs to activate a SIM"';
 

@@ -734,11 +734,11 @@ describe(`A deployed environment is ready when every public gate passes (spec/cl
     const changeFixture = (sql: string) => Effect.provide(effect {
       try (try Store).transaction((tx: Tx) => tx.script(sql))
     }, storeLayer({ kind: "pglite", file }))
-    try changeFixture("ALTER INDEX alpha_slack_owners RENAME TO legacy_owners; ALTER TABLE alpha_slack_grants RENAME COLUMN team TO legacy_team")
+    try changeFixture("ALTER INDEX alpha_slack_owners RENAME TO broken_owners; ALTER TABLE alpha_slack_grants RENAME COLUMN team TO broken_team")
     const rejected = operate("migrate", flags) catch (failure) => failure._tag === "OperatorFailed" ? [failure.problem, failure.message] : failure._tag
     const diagnostic = "the Slack mailbox migration failed while applying the schema"
     try holds(() => assert.deepStrictEqual(rejected, [diagnostic, diagnostic]))
-    try changeFixture("ALTER TABLE alpha_slack_grants RENAME COLUMN legacy_team TO team; ALTER INDEX legacy_owners RENAME TO alpha_slack_owners")
+    try changeFixture("ALTER TABLE alpha_slack_grants RENAME COLUMN broken_team TO team; ALTER INDEX broken_owners RENAME TO alpha_slack_owners")
     try operate("migrate", flags)
     const secrets = try readSecrets(secretsFile)
     for (const model of settings.inference!.models) {

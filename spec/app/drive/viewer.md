@@ -51,7 +51,7 @@ Security and API boundaries enforced by this spec and its shell:
 > account within safe memory bounds, close immediately on sign-out, account
 > switch or revoked read access, preserve my edits across save failures or
 > revision conflicts, and close cleanly without leaking resources.
-> In the classic launcher, when I am offline, a pinned Workspace file opens
+> In the launcher, when I am offline, a pinned Workspace file opens
 > as a read-only PDF. I can page through the saved copy without a network
 > request or an editable document.
 

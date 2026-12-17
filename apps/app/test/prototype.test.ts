@@ -1394,7 +1394,7 @@ it(`Retires a pending local Calendar review on sign-in and permits a fresh reque
   expect(await phone.locator('.cal-event-block[data-id="ev-sync"]').getAttribute("aria-label")).toContain("1:00 PM");
 });
 
-it('Offers a Calendar review only for the active request in the classic prototype (spec/app/calendar/agent.md, "The owner can decline")', async () => {
+it('Offers a Calendar review only for the active request in the launcher prototype (spec/app/calendar/agent.md, "The owner can decline")', async () => {
   const { phone, submit, page } = await preview("index");
   const approval = phone.locator('[data-proto-id="asst-cal-proposal"]');
   await submit("Move Design Review to 1pm");
@@ -2261,7 +2261,7 @@ it.each([
   ["stop-held", "Recovering", true],
   ["stop-cancelled", "Recovering", true],
   ["stop-erased", "Stopped", false],
-] as const)('Recovers %s with the original stop purpose in Classic (spec/app/account/index.md, "Story: Reopen Alpha")', async (state, result, ownerStart) => {
+] as const)('Recovers %s with the original stop purpose in the launcher prototype (spec/app/account/index.md, "Story: Reopen Alpha")', async (state, result, ownerStart) => {
   const { action, submit, phone, scenario } = await preview("account");
   await scenario(state);
   const card = phone.locator('[data-proto-id="account-records-card"]');
@@ -2341,7 +2341,7 @@ it.each([
   expect(await card.getByRole("button", { name: "Start agent" }).count()).toBe(0);
 });
 
-// spec/app/assistant/dock.md, "In Classic, apps without their own bar use the compact pill except for the Browser, and Type or a swipe up raises Ask Alpha"
+// spec/app/assistant/dock.md, "In the launcher, apps without their own bar use the compact pill except for the Browser, and Type or a swipe up raises Ask Alpha"
 it('Reviews an Inbox row from the focused Ask Alpha field (spec/app/inbox/message.md, "Story: Read a message")', async () => {
   const { ask, phone, page } = await preview("inbox");
   await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Inbox");

@@ -8,8 +8,8 @@ import os from "node:os";
 import path from "node:path";
 import { sleepMs as waitMs } from "../../lib/sleep.ts";
 import { promisify } from "node:util";
-import { resolveAndroidAvdHome } from "../alpha-next-emulator.ts";
-import { resolveAndroidSdkRoot } from "../alpha-next-validate.ts";
+import { resolveAndroidAvdHome } from "../suite-emulator.ts";
+import { resolveAndroidSdkRoot } from "../suite-validate.ts";
 
 export type E2eMode = "silent" | "background" | "prompt" | "negative" | "all";
 

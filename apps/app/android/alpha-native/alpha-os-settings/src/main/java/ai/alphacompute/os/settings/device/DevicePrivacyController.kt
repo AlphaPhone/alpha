@@ -269,6 +269,8 @@ object CellularSecurityPolicy {
     }
 }
 
+data class BatteryReading(val percent: Int, val charging: Boolean)
+
 data class DevicePrivacySnapshot(
     val canWriteSystemSettings: Boolean = false,
     val maxRefreshRateHz: Float = 60f,
@@ -277,8 +279,6 @@ data class DevicePrivacySnapshot(
     val isDeviceSecure: Boolean = false,
     val usbProtectionCapability: HardwareControlCapability = HardwareControlCapability.SYSTEM_MANAGED,
     val usbProtectionEnabled: Boolean = false,
-    val batteryLevelPercent: Int = -1,
-    val isCharging: Boolean = false,
     val batteryLimitCapability: HardwareControlCapability = HardwareControlCapability.SYSTEM_MANAGED,
     val batteryLimitEnabled: Boolean = false,
     val hasTelephonyHardware: Boolean = false,
@@ -362,6 +362,7 @@ data class DevicePrivacyUiState(
 }
 
 interface DevicePrivacyAdapter {
+    fun readBattery(): BatteryReading
     fun readSnapshot(): DevicePrivacySnapshot
     fun setPeakRefreshRate(hz: Float): Boolean
     fun setAdaptiveBrightness(enabled: Boolean): Boolean
@@ -384,8 +385,26 @@ class AndroidDevicePrivacyAdapter(
     context: Context,
 ) : DevicePrivacyAdapter {
     private val appContext = context.applicationContext
-    private val prefs: SharedPreferences =
+    private val prefs: SharedPreferences by lazy {
         appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    }
+
+    override fun readBattery(): BatteryReading {
+        val batteryIntent = runCatching {
+            appContext.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        }.getOrNull()
+        val rawLevel = batteryIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val rawScale = batteryIntent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+        val batteryPct = if (rawLevel >= 0 && rawScale > 0) {
+            ((rawLevel * 100f) / rawScale).roundToInt().coerceIn(0, 100)
+        } else {
+            -1
+        }
+        val chargeStatus = batteryIntent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+        val isCharging = chargeStatus == BatteryManager.BATTERY_STATUS_CHARGING ||
+            chargeStatus == BatteryManager.BATTERY_STATUS_FULL
+        return BatteryReading(batteryPct, isCharging)
+    }
 
     override fun readSnapshot(): DevicePrivacySnapshot {
         val resolver = appContext.contentResolver
@@ -415,20 +434,6 @@ class AndroidDevicePrivacyAdapter(
         } else {
             false
         }
-
-        val batteryIntent = runCatching {
-            appContext.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        }.getOrNull()
-        val rawLevel = batteryIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
-        val rawScale = batteryIntent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
-        val batteryPct = if (rawLevel >= 0 && rawScale > 0) {
-            ((rawLevel * 100f) / rawScale).roundToInt().coerceIn(0, 100)
-        } else {
-            -1
-        }
-        val chargeStatus = batteryIntent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
-        val isCharging = chargeStatus == BatteryManager.BATTERY_STATUS_CHARGING ||
-            chargeStatus == BatteryManager.BATTERY_STATUS_FULL
 
         val writableSysfsNode = findWritableChargeStopNode()
         val batteryLimitEnforceable = writableSysfsNode != null || hasSecureWrite
@@ -489,8 +494,6 @@ class AndroidDevicePrivacyAdapter(
                 HardwareControlCapability.SYSTEM_MANAGED
             },
             usbProtectionEnabled = usbEnabled,
-            batteryLevelPercent = batteryPct,
-            isCharging = isCharging,
             batteryLimitCapability = if (batteryLimitEnforceable) {
                 HardwareControlCapability.ENFORCED
             } else {
@@ -797,15 +800,21 @@ class DevicePrivacyController(
     private val _state = MutableStateFlow(DevicePrivacyUiState())
     val state: StateFlow<DevicePrivacyUiState> = _state.asStateFlow()
 
-    fun refresh() {
-        val snap = adapter.readSnapshot()
-        _state.update { current ->
-            applySnapshot(snap, statusNote = current.statusNote)
-        }
+    private val settings = Dispatchers.IO.limitedParallelism(1)
+    private val power = Dispatchers.IO.limitedParallelism(1)
+
+    suspend fun refreshBattery() {
+        val battery = withContext(power) { adapter.readBattery() }
+        _state.update { it.copy(batteryLevelPercent = battery.percent, isCharging = battery.charging) }
+    }
+
+    suspend fun refresh() {
+        val snap = withContext(settings) { adapter.readSnapshot() }
+        _state.update { it.withSnapshot(snap) }
     }
 
     // spec/app/settings/preferences.md, "Story: Check which device settings took effect"
-    fun setSmoothDisplay(enabled: Boolean): Boolean {
+    suspend fun setSmoothDisplay(enabled: Boolean): Boolean {
         val current = _state.value
         if (!current.supportsHighRefreshRate) return false
         if (!current.canWriteSystemSettings) {
@@ -816,17 +825,13 @@ class DevicePrivacyController(
             return false
         }
         val targetHz = if (enabled) current.maxRefreshRateHz else 60f
-        val written = adapter.setPeakRefreshRate(targetHz)
-        val snap = adapter.readSnapshot()
+        val (written, snap) = withContext(settings) { adapter.setPeakRefreshRate(targetHz) to adapter.readSnapshot() }
         val confirmed = written && snap.peakRefreshRateHz == targetHz && snap.maxRefreshRateHz >= targetHz
-        _state.value = applySnapshot(
-            snap = snap,
-            statusNote = if (confirmed) null else "Could not confirm the display refresh rate.",
-        )
+        _state.update { it.withSnapshot(snap, statusNote = if (confirmed) null else "Could not confirm the display refresh rate.") }
         return confirmed
     }
 
-    fun setAdaptiveBrightness(enabled: Boolean): Boolean {
+    suspend fun setAdaptiveBrightness(enabled: Boolean): Boolean {
         val current = _state.value
         if (!current.canWriteSystemSettings) {
             adapter.openWriteSettingsPermission()
@@ -835,74 +840,57 @@ class DevicePrivacyController(
             }
             return false
         }
-        val ok = adapter.setAdaptiveBrightness(enabled)
-        val snap = adapter.readSnapshot()
-        _state.value = applySnapshot(
-            snap = snap,
-            statusNote = if (ok) null else "Could not update adaptive brightness.",
-        )
+        val (ok, snap) = withContext(settings) { adapter.setAdaptiveBrightness(enabled) to adapter.readSnapshot() }
+        _state.update { it.withSnapshot(snap, statusNote = if (ok) null else "Could not update adaptive brightness.") }
         return ok
     }
 
-    fun setLockedUsbProtection(enabled: Boolean): Boolean {
+    suspend fun setLockedUsbProtection(enabled: Boolean): Boolean {
         val current = _state.value
         if (current.usbProtectionCapability != HardwareControlCapability.ENFORCED) {
             adapter.openUsbSettings()
             return false
         }
-        val ok = adapter.setLockedUsbProtection(enabled)
-        val snap = adapter.readSnapshot()
-        _state.value = applySnapshot(
-            snap = snap,
-            statusNote = if (ok) null else "Could not update USB-C lockscreen protection.",
-        )
+        val (ok, snap) = withContext(settings) { adapter.setLockedUsbProtection(enabled) to adapter.readSnapshot() }
+        _state.update { it.withSnapshot(snap, statusNote = if (ok) null else "Could not update USB-C lockscreen protection.") }
         return ok
     }
 
-    fun setBatteryLimit80(enabled: Boolean): Boolean {
+    suspend fun setBatteryLimit80(enabled: Boolean): Boolean {
         val current = _state.value
         if (current.batteryLimitCapability != HardwareControlCapability.ENFORCED) {
             adapter.openBatterySettings()
             return false
         }
-        val ok = adapter.setBatteryLimit80(enabled)
-        val snap = adapter.readSnapshot()
-        _state.value = applySnapshot(
-            snap = snap,
-            statusNote = if (ok) null else "Could not update charging limit.",
-        )
+        val (ok, snap) = withContext(settings) { adapter.setBatteryLimit80(enabled) to adapter.readSnapshot() }
+        _state.update { it.withSnapshot(snap, statusNote = if (ok) null else "Could not update charging limit.") }
         return ok
     }
 
-    fun setDisable2g(disabled: Boolean): Boolean {
+    suspend fun setDisable2g(disabled: Boolean): Boolean {
         val current = _state.value
         if (current.disable2gCapability != HardwareControlCapability.ENFORCED) {
             adapter.openMobileNetworkSettings()
             return false
         }
-        val written = adapter.setDisable2g(disabled)
-        val snap = adapter.readSnapshot()
+        val (written, snap) = withContext(settings) { adapter.setDisable2g(disabled) to adapter.readSnapshot() }
         val confirmed = written && snap.disable2gCapability == HardwareControlCapability.ENFORCED &&
             snap.disable2gEnabled == disabled
-        _state.value = applySnapshot(
-            snap = snap,
-            statusNote = if (confirmed) null else "Could not confirm the change to 2G connectivity protection.",
-        )
+        _state.update { it.withSnapshot(snap, statusNote = if (confirmed) null else "Could not confirm the change to 2G connectivity protection.") }
         return confirmed
     }
 
     // spec/app/settings/preferences.md, "Story: Check which device settings took effect"
-    fun selectAutoRebootInterval(interval: AutoRebootInterval) {
-        adapter.setAutoRebootInterval(interval)
-        val snap = adapter.readSnapshot()
-        _state.value = applySnapshot(
-            snap = snap,
-            statusNote = if (snap.autoRebootInterval == interval) null else "Could not confirm the saved reboot preference.",
-        )
+    suspend fun selectAutoRebootInterval(interval: AutoRebootInterval) {
+        val snap = withContext(settings) {
+            adapter.setAutoRebootInterval(interval)
+            adapter.readSnapshot()
+        }
+        _state.update { it.withSnapshot(snap, statusNote = if (snap.autoRebootInterval == interval) null else "Could not confirm the saved reboot preference.") }
     }
 
-    fun onScreenLockChanged(locked: Boolean) {
-        adapter.recordLockState(locked, clockMs())
+    suspend fun onScreenLockChanged(locked: Boolean) {
+        withContext(settings) { adapter.recordLockState(locked, clockMs()) }
         refresh()
     }
 
@@ -942,11 +930,11 @@ class DevicePrivacyController(
         _state.update { it.copy(statusNote = null) }
     }
 
-    private fun applySnapshot(
+    private fun DevicePrivacyUiState.withSnapshot(
         snap: DevicePrivacySnapshot,
-        statusNote: String?,
+        statusNote: String? = this.statusNote,
     ): DevicePrivacyUiState {
-        return DevicePrivacyUiState(
+        return copy(
             loaded = true,
             canWriteSystemSettings = snap.canWriteSystemSettings,
             maxRefreshRateHz = snap.maxRefreshRateHz,
@@ -955,8 +943,6 @@ class DevicePrivacyController(
             isDeviceSecure = snap.isDeviceSecure,
             usbProtectionCapability = snap.usbProtectionCapability,
             usbProtectionEnabled = snap.usbProtectionEnabled,
-            batteryLevelPercent = snap.batteryLevelPercent,
-            isCharging = snap.isCharging,
             batteryLimitCapability = snap.batteryLimitCapability,
             batteryLimitEnabled = snap.batteryLimitEnabled,
             hasTelephonyHardware = snap.hasTelephonyHardware,

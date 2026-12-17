@@ -19,7 +19,7 @@ import { type Status, unfinished as runPending } from "../../gen/app__workflows_
 import type { Resident, Shown } from "../runtime/ui.tsx";
 import { StandaloneView } from "../surface.ts";
 import { bindScreenControlVisit, claimScreenPress, seeScreen } from "../assistant/screen-dom.ts";
-import { thinScreenDestination, thinScreenRowAt } from "../assistant/thin-web-screen.ts";
+import { suiteScreenDestination, suiteScreenRowAt } from "../assistant/suite-web-screen.ts";
 import { HistoryWordsPort, canSpeak, finishedRunLoaded, statusOf } from "./history.vibe";
 import type { WorkflowRow } from "./list.vibe";
 import type { DefinitionWords } from "./lifecycle.vibe";
@@ -145,7 +145,7 @@ function captureRunOpen(source: RunOpenSource, button: HTMLButtonElement, open: 
   const { runtime, history, state, sameWorkflow, reviewsRun } = source;
   const pane = button.closest("[data-alpha-workflows-run-pane]");
   const list = button.closest("ul");
-  const drawnRow = button.closest("[data-alpha-thin-row]");
+  const drawnRow = button.closest("[data-alpha-suite-row]");
   if (!pane || !list || !drawnRow || !pane.contains(list)) return undefined;
   const words = runtime.runSync(HistoryWordsPort);
   const read = () => runtime.runSync(Effect.flatMap(Machine, (machine) => machine.get()));
@@ -155,7 +155,7 @@ function captureRunOpen(source: RunOpenSource, button: HTMLButtonElement, open: 
     && sameWorkflow() && !reviewsRun(open.runId);
   const guard = (live: Sheet) => live.runId === 0 && live.output.ticket === state.output.ticket
     && sameHistory(live, words.snapshot()) && history.all[position]?.raw === raw && pane.contains(list)
-    && drawnRow.contains(button) && thinScreenRowAt(list, drawnRow, position);
+    && drawnRow.contains(button) && suiteScreenRowAt(list, drawnRow, position);
   const before = read();
   if (!guard(before)) return undefined;
   const ticket = openRun(before, open.runId, open.status, open.version, open.newest).state.output.ticket;
@@ -274,8 +274,8 @@ export function History({ runtime, row, owner, editing, detailRef, editSteps }: 
   };
   const bindRetry = (button: HTMLButtonElement | null) => {
     if (!button || !offersRetry || listedRun === undefined || runRevision === undefined) return undefined;
-    return thinScreenDestination(button, () => {
-      const pane = button.closest("[data-alpha-thin-layer='workflows-run-details']");
+    return suiteScreenDestination(button, () => {
+      const pane = button.closest("[data-alpha-suite-layer='workflows-run-details']");
       const failure = button.closest("[role='status']");
       if (!pane || !failure || pane.getAttribute("data-alpha-draft-revision") !== runRevision) return undefined;
       const words = runtime.runSync(HistoryWordsPort);
@@ -320,7 +320,7 @@ export function History({ runtime, row, owner, editing, detailRef, editSteps }: 
   const openSource = { runtime, history, state, sameWorkflow: sameWorkflowNow, reviewsRun: reviewsRunNow };
   const bindOpen = (button: HTMLButtonElement, open: OpenRun, raw: WorkflowRun, position: number) => {
     if (!standalone) return bindScreenControlVisit(button, openVisit);
-    return thinScreenDestination(button, () => {
+    return suiteScreenDestination(button, () => {
       const captured = captureRunOpen(openSource, button, open, raw, position);
       if (captured === undefined) return undefined;
       openGuardsRef.current.set(button, captured.guard);
@@ -352,10 +352,10 @@ export function History({ runtime, row, owner, editing, detailRef, editSteps }: 
     ? historyMark(readMore(state).state.history.ticket, nextShown) : undefined;
   const thin = {
     "data-screen-withheld-view": standalone && (definition?.review.showing || runs?.review.showing) ? "" : undefined,
-    "data-alpha-thin-layer": visit === undefined ? undefined : state.runId > 0 ? "workflows-run-details"
+    "data-alpha-suite-layer": visit === undefined ? undefined : state.runId > 0 ? "workflows-run-details"
       : describesHistory ? "workflows-run-history" : "workflows-detail",
-    "data-alpha-thin-ready": visit,
-    "data-alpha-thin-describe": visit === undefined ? undefined : "",
+    "data-alpha-suite-ready": visit,
+    "data-alpha-suite-describe": visit === undefined ? undefined : "",
     "data-alpha-draft-revision": runRevision,
     "data-alpha-workflows-run-pane": "",
   };
@@ -378,7 +378,7 @@ export function History({ runtime, row, owner, editing, detailRef, editSteps }: 
         {state.output.status === "Failed" && <Alert variant="warn" role="status" className="mt-4">
           {opened ? "Couldn’t refresh run" : "Couldn’t load run"}
           {sheet.can(retry) && <Button variant="secondary" ref={offersRetry ? bindRetry : undefined}
-            data-alpha-thin-control={offersRetry ? "workflows-run-details" : undefined} onClick={pressRetry}>Retry</Button>}
+            data-alpha-suite-control={offersRetry ? "workflows-run-details" : undefined} onClick={pressRetry}>Retry</Button>}
         </Alert>}
         {opened?.raw.reconciliation?.state === "outcome-unknown"
           ? <p role="status" className="mt-4 text-sm leading-chat">Outcome unknown</p>
@@ -400,7 +400,7 @@ export function History({ runtime, row, owner, editing, detailRef, editSteps }: 
             className={cn(focusRing, "flex min-h-12 items-center gap-2 rounded-chip bg-secondary pr-4.5 pl-3.5 text-sm font-semibold")}><VolumeX aria-hidden className="size-4.5" />Stop reading</button>}
           <span className="grow" />
           {sheet.can({ type: "closeRun" }) && <button type="button" onClick={() => send({ type: "closeRun" })}
-            data-alpha-thin-control={offersDone ? "workflows-run-history" : undefined} data-alpha-thin-ready={offersDone ? visit : undefined}
+            data-alpha-suite-control={offersDone ? "workflows-run-history" : undefined} data-alpha-suite-ready={offersDone ? visit : undefined}
             className={cn(focusRing, "flex min-h-11 items-center gap-2 rounded-full bg-primary px-4.5 text-sm font-semibold text-primary-foreground")}>Done</button>}
         </div>
       </section>
@@ -428,13 +428,13 @@ export function History({ runtime, row, owner, editing, detailRef, editSteps }: 
           ? run.raw : undefined;
         const detail = waits ? waiting : run.raw ? labels[run.status] : run.error ?? labels[run.status];
         const content = <RunHistoryWords run={run} detail={detail} canOpen={details} />;
-        return <li key={run.number} data-alpha-thin-row="">
+        return <li key={run.number} data-alpha-suite-row="">
           {details
             ? <button type="button" aria-label={`${detail} execution`}
               data-screen-label={finished ? `Open finished run in position ${position + 1}` : undefined}
               data-screen-fully-visible={finished ? "" : undefined} data-screen-observe-only={!standalone && !finished ? "" : undefined}
               data-screen-press-receipt={!standalone && finished ? "" : undefined}
-              data-alpha-thin-control={standalone && finished ? "workflows-run-details" : undefined} data-alpha-thin-ready={finished ? visit : undefined}
+              data-alpha-suite-control={standalone && finished ? "workflows-run-details" : undefined} data-alpha-suite-ready={finished ? visit : undefined}
               ref={(button) => finished && button ? bindOpen(button, open, finished, position) : undefined}
               onClick={({ currentTarget }) => pressOpen(currentTarget, open, finished, position)}
               className={cn(focusRing, "flex min-h-15 w-full items-center gap-3.5 text-left")}>{content}</button>
@@ -443,8 +443,8 @@ export function History({ runtime, row, owner, editing, detailRef, editSteps }: 
       })}
     </ul>
     {sheet.can(more) && (
-      <Button variant="ghost" data-alpha-thin-control={moreReady === undefined ? undefined : "workflows-run-history"}
-        data-alpha-thin-ready={moreReady} onClick={() => send(more)}>More history</Button>
+      <Button variant="ghost" data-alpha-suite-control={moreReady === undefined ? undefined : "workflows-run-history"}
+        data-alpha-suite-ready={moreReady} onClick={() => send(more)}>More history</Button>
     )}
   </section>;
   if (!routine) return runList || null;

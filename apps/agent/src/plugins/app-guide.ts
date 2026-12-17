@@ -52,6 +52,12 @@ export function homeTileInstructions(request = "", launcher?: "launcher-home-men
   return "To edit Home, long press an empty spot on Home. Tap Add to Home to " + add + ", drag " + move + ", or tap " + remove + ". Tap Done to finish.";
 }
 
+/** Cache-locked minimal Layer-0 domain tool set for fast pre-turn tool retrieval. */
+export const ALPHA_FAST_CORE_TOOLS = [
+  "DEVICE_CONTROL",
+  "VIEWS",
+] as const;
+
 export const ALPHA_LAYER0_DOMAIN_TOOLS = [
   "CLOCK_ALARM",
   "CLOCK_STOPWATCH",
@@ -70,6 +76,7 @@ export const ALPHA_LAYER0_DOMAIN_TOOLS = [
   "NOTES_LIST",
   "NOTES_MOVE",
   "NOTES_RESTORE",
+  "NOTES_UPDATE",
   "OWNER_GOALS",
   "OWNER_ROUTINES",
   "PROPOSE_DEVICE_ACTION",
@@ -82,6 +89,7 @@ export const ALPHA_LAYER0_DOMAIN_TOOLS = [
   "SIGNAL_STATUS",
   "SIGNAL_SUMMARIZE_THREAD",
   "VIEWS",
+  "WEATHER_LOOKUP",
   "WEB_SEARCH",
   "WORKFLOW",
 ] as const;
@@ -145,7 +153,7 @@ export const ALPHA_DIRECT_DEVICE_OPS = [
   "browser_find"
 ] as const;
 
-const driveAccountHelp = "In the separate Android Drive app, tap Connect Google or Allow Drive access to open Account settings. Under Google Drive, choose Read only or Read and manage. In Classic Alpha, tap Open Settings under Connect Google Drive. Under Google, choose Connect Drive for reading or Connect Drive for reading and writing. To let Alpha change files, grant write access and turn on Drive changes. Each agent read or change needs your approval on the phone.";
+const driveAccountHelp = "In the separate Android Drive app, tap Connect Google or Allow Drive access to open Account settings. Under Google Drive, choose Read only or Read and manage. In the Alpha launcher, tap Open Settings under Connect Google Drive. Under Google, choose Connect Drive for reading or Connect Drive for reading and writing. To let Alpha change files, grant write access and turn on Drive changes. Each agent read or change needs your approval on the phone.";
 
 export const ALPHA_APP_GUIDE_SECTIONS: readonly AlphaAppGuideSection[] = [
   {
@@ -359,7 +367,7 @@ export const ALPHA_APP_GUIDE_SECTIONS: readonly AlphaAppGuideSection[] = [
       "storage",
       "drive changes"
     ],
-    "content": `${driveAccountHelp} In the separate Android app, swipe the row below Search Drive to find Home, Starred, Shared, My Drive, Shared drives, Recent, Trash and Storage. Use New folder in My Drive or a writable folder. Open a file or tap a folder’s Details for available actions such as Preview, Rename, Star, Unstar, Move to trash and Restore. In Classic Alpha, the Files tab includes My Drive and Shared drives. The drawer includes Offline. New offers Folder, Upload, Google Docs, Google Sheets and Google Slides. More offers Share, Manage access, Add to Starred, Rename, Move, Make a copy, Download and Remove. Trash offers Restore, Delete forever and Empty trash. Permanent deletion requires confirmation.`
+    "content": `${driveAccountHelp} In the separate Android app, swipe the row below Search Drive to find Home, Starred, Shared, My Drive, Shared drives, Recent, Trash and Storage. Use New folder in My Drive or a writable folder. Open a file or tap a folder’s Details for available actions such as Preview, Rename, Star, Unstar, Move to trash and Restore. In the Alpha launcher, the Files tab includes My Drive and Shared drives. The drawer includes Offline. New offers Folder, Upload, Google Docs, Google Sheets and Google Slides. More offers Share, Manage access, Add to Starred, Rename, Move, Make a copy, Download and Remove. Trash offers Restore, Delete forever and Empty trash. Permanent deletion requires confirmation.`
   },
   {
     "id": "guide.photos",
@@ -426,7 +434,7 @@ export const ALPHA_APP_GUIDE_SECTIONS: readonly AlphaAppGuideSection[] = [
       "fill password",
       "passwords"
     ],
-    "content": "Browser: Menu > Bookmark; Menu > Share; Menu > Library > History > Clear history with a Time range, or Reset browser data for everything; the tabs' Private opens a New private tab; on a site's sign-in field, Fill password fills a password saved for that exact site."
+    "content": "Browser: Menu > Bookmark; Menu > Share; Menu > Library > History > Clear history with a Time range, or Reset browser data for everything; the tabs' Private opens a New private tab; on a site's sign-in field, Fill password fills a password saved for that exact site. To open or search a website use browser_navigate or browser_search; to inspect links and interact step by step inside Alpha Browser (ai.alphacompute.native.browser) under an owner-approved lease, use DEVICE_CONTROL browser DOM operations (browser_snapshot, browser_click, browser_fill, browser_select, browser_scroll, browser_follow) and pause whenever a handoff asks the owner to sign in, complete MFA or CAPTCHA, upload a file, or approve a payment or submission."
   },
   {
     "id": "guide.inbox",
@@ -602,7 +610,7 @@ export const ALPHA_APP_GUIDE_SECTIONS: readonly AlphaAppGuideSection[] = [
       "permissions",
       "contacts access"
     ],
-    "content": `Email (Gmail via Google only): open Inbox (shows Connect Gmail) or Settings > Account > Google > Connect Google (also Settings > Privacy > Inbox > Google & email). Calendar: open Calendar > Link Google Calendar, or Settings > Account > Google > Connect Google (also Settings > Privacy > Calendar > Google Calendar); Android calendar permission is Settings > Privacy > Permissions > Calendar. ${driveAccountHelp} In Android Account settings, Alpha permissions includes Gmail changes, Calendar edits and Drive changes. In Classic Alpha, use Settings > Account > Google or Settings > Privacy. Slack: open Slack > Connect workspace (or menu > Add workspace), then approve in browser. Telegram: open Telegram > Sign in to Telegram with Phone number or Sign in with QR. Voice: tap the microphone in Ask Alpha; Settings > Privacy > Voice shows speech processing (on this phone, Alpha Cloud, or your own key); first-time cloud speech asks Use cloud speech?; hands-free Listener (wake word) is Alpha phone system image only under Settings > Privacy > Listener. Contacts access: open Contacts (lists people if granted; otherwise Allow or Open Settings). Permissions: Settings > Privacy > Permissions (Camera, Microphone, Location, Calendar, Photos, Files, Notifications) or Settings > Privacy (Access setup, Ask before Alpha acts, Location for Alpha, Browser page for Alpha, Telegram screen, Slack screen).`
+    "content": `Email (Gmail via Google only): open Inbox (shows Connect Gmail) or Settings > Account > Google > Connect Google (also Settings > Privacy > Inbox > Google & email). Calendar: open Calendar > Link Google Calendar, or Settings > Account > Google > Connect Google (also Settings > Privacy > Calendar > Google Calendar); Android calendar permission is Settings > Privacy > Permissions > Calendar. ${driveAccountHelp} In Android Account settings, Alpha permissions includes Gmail changes, Calendar edits and Drive changes. In the Alpha launcher, use Settings > Account > Google or Settings > Privacy. Slack: open Slack > Connect workspace (or menu > Add workspace), then approve in browser. Telegram: open Telegram > Sign in to Telegram with Phone number or Sign in with QR. Voice: tap the microphone in Ask Alpha; Settings > Privacy > Voice shows speech processing (on this phone, Alpha Cloud, or your own key); first-time cloud speech asks Use cloud speech?; hands-free Listener (wake word) is Alpha phone system image only under Settings > Privacy > Listener. Contacts access: open Contacts (lists people if granted; otherwise Allow or Open Settings). Permissions: Settings > Privacy > Permissions (Camera, Microphone, Location, Calendar, Photos, Files, Notifications) or Settings > Privacy (Access setup, Ask before Alpha acts, Location for Alpha, Browser page for Alpha, Telegram screen, Slack screen).`
   },
   {
     "id": "guide.home_tiles",
@@ -619,7 +627,7 @@ export const ALPHA_APP_GUIDE_SECTIONS: readonly AlphaAppGuideSection[] = [
       "long press",
       "add to home"
     ],
-    "content": `Alpha cannot add, move or remove Home tiles. Explain without opening any app or view. On Android Launcher3 the owner uses the Apps list. ${homeTileInstructions("", "launcher")} Classic Alpha Home has an Add to Home button. ${homeTileInstructions()} In Apps, long press an app for Add to Home.`
+    "content": `Alpha cannot add, move or remove Home tiles. Explain without opening any app or view. On Android Launcher3 the owner uses the Apps list. ${homeTileInstructions("", "launcher")} Alpha Home has an Add to Home button. ${homeTileInstructions()} In Apps, long press an app for Add to Home.`
   }
 ];
 
@@ -676,13 +684,15 @@ export interface AlphaPlannerProfile {
   readonly directDeviceOps?: readonly string[];
   readonly appGuideSections?: readonly AlphaAppGuideSection[];
   readonly liveContextScopes?: readonly AlphaLiveContextScope[];
+  readonly useHostCues?: boolean;
+  readonly streamCleanRepliesImmediately?: boolean;
 }
 
-interface AgentHostHybridApi {
+interface AgentHostPlannerApi {
   readonly configurePlannerProfile?: (runtime: AgentRuntimeLike, profile: AlphaPlannerProfile) => void;
 }
 
-interface HybridRuntimeLike {
+interface PlannerRuntimeLike {
   readonly actions?: readonly { readonly name?: string }[];
   readonly initPromise?: Promise<void>;
 }
@@ -690,19 +700,19 @@ interface HybridRuntimeLike {
 const MACOS_ACTION_SET: ReadonlySet<string> = new Set(ALPHA_MACOS_LAYER0_DOMAIN_TOOLS);
 
 export function selectAlphaCoreTools(runtime: AgentRuntimeLike | undefined): readonly string[] {
-  const registered = (runtime as unknown as HybridRuntimeLike | undefined)?.actions ?? [];
+  const registered = (runtime as unknown as PlannerRuntimeLike | undefined)?.actions ?? [];
   const isMacOs = registered.some((action) => typeof action.name === "string" && MACOS_ACTION_SET.has(action.name));
   const combined = isMacOs
-    ? [...ALPHA_LAYER0_DOMAIN_TOOLS, ...ALPHA_MACOS_LAYER0_DOMAIN_TOOLS]
-    : [...ALPHA_LAYER0_DOMAIN_TOOLS];
+    ? [...ALPHA_FAST_CORE_TOOLS, ...ALPHA_MACOS_LAYER0_DOMAIN_TOOLS]
+    : [...ALPHA_FAST_CORE_TOOLS];
   return combined.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
-export function registerAlphaHybridConfig(
+export function configureAlphaPlanner(
   runtime: AgentRuntimeLike | undefined,
   options: {
     readonly liveContextScopes?: readonly AlphaLiveContextScope[];
-    readonly hostApi?: AgentHostHybridApi;
+    readonly hostApi?: AgentHostPlannerApi;
   } = {},
 ): void {
   if (runtime === undefined) return;
@@ -713,8 +723,10 @@ export function registerAlphaHybridConfig(
     directDeviceOps: ALPHA_DIRECT_DEVICE_OPS,
     appGuideSections: ALPHA_APP_GUIDE_SECTIONS,
     liveContextScopes: options.liveContextScopes,
+    useHostCues: true,
+    streamCleanRepliesImmediately: true,
   });
-  void (runtime as unknown as HybridRuntimeLike).initPromise?.then(() => {
+  void (runtime as unknown as PlannerRuntimeLike).initPromise?.then(() => {
     configure(runtime, { coreTools: selectAlphaCoreTools(runtime) });
   }).catch(() => undefined);
 }

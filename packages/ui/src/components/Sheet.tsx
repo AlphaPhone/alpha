@@ -29,7 +29,7 @@ export type SheetContentProps = Omit<ComponentProps<typeof DialogPrimitive.Conte
   closeLabel?: string;
   /** Attaches a reference or a screen-action marker to the close button beside the title. */
   closeButtonProps?: Pick<ComponentProps<typeof Button>, "ref" | "onClick"> & {
-    "data-alpha-thin-control"?: string;
+    "data-alpha-suite-control"?: string;
     "data-screen-press-receipt"?: string;
     "data-consequence"?: "none";
   };

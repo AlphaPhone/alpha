@@ -16,8 +16,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 /**
- * ACTION_DIAL for the dialer role on the Alpha AOSP image (forked from the shared
- * TelecomDialPadActivity, plugin-native-phone at elizaOS pin 1803ea88; enabled only on the verified
+ * ACTION_DIAL for the dialer role on the Alpha AOSP image (enabled only on the verified
  * image). It answers ACTION_DIAL (with or without a tel: number) and fills the number; a number from
  * another app is shown for review, and only the owner's Call press places it. The call goes to Telecom
  * through the shared {@link TelecomDial#originate}, which also owns emergency routing. Nothing is

@@ -8,7 +8,7 @@ import { useMachine } from "../../gen/app__workflows__automations.react.ts";
 import { Machine } from "../../gen/app__workflows__automations.effect.vibe";
 import type { Preset, When } from "../../gen/app__workflows__schedule.ts";
 import { bindScreenFill } from "../assistant/screen-dom.ts";
-import { automationDraftLayer, thinScreenDestination } from "../assistant/thin-web-screen.ts";
+import { automationDraftLayer, suiteScreenDestination } from "../assistant/suite-web-screen.ts";
 import type { Resident, Shown } from "../runtime/ui.tsx";
 import { AutomationWords, type TaskFailureReason, editAutomation, promptEditEvent, reviewAutomation, reviewPromptPower, rowOffers } from "./automations.vibe";
 import type { Prompt } from "./api.vibe";
@@ -25,7 +25,7 @@ const actions = [
   ["Fire", "Run now"], ["Snooze", "Snooze 10 minutes"], ["Complete", "Mark done"], ["Dismiss", "Dismiss"],
   ["Skip", "Skip"], ["Reopen", "Reopen"], ["Remove", "Remove"],
 ] as const satisfies readonly (readonly [Change, string])[];
-/** What a row's menu calls each action, as develop words it for each kind. */
+/** What a row's menu calls each action for each workflow kind. */
 function menuLabel(row: WorkflowRow, wanted: Change): string {
   switch (wanted) {
     case "Snooze": return "10 min";
@@ -69,11 +69,11 @@ function EditFields({ initial, thin, canReview, onReview }: {
     if (canReview) onReview(title, instructions);
   }}>
     <label className="grid gap-1 text-sm">Name
-      <Input aria-label="Name" data-alpha-thin-control={marker} data-screen-value-withheld={marker}
+      <Input aria-label="Name" data-alpha-suite-control={marker} data-screen-value-withheld={marker}
         value={title} maxLength={80} required onChange={(event) => setTitle(event.currentTarget.value)} />
     </label>
     <label className="grid gap-1 text-sm">Instructions
-      <Textarea aria-label="Instructions" data-alpha-thin-control={marker} data-screen-value-withheld={marker}
+      <Textarea aria-label="Instructions" data-alpha-suite-control={marker} data-screen-value-withheld={marker}
         value={instructions} maxLength={maxText} required onChange={(event) => setInstructions(event.currentTarget.value)} />
     </label>
     <Button type="submit" disabled={!canReview || title.trim() === "" || instructions.trim() === ""}>Review</Button>
@@ -160,7 +160,7 @@ export function Automation({ runtime, row, owner, addLayer }: AutomationProps) {
   const thinEditor = standalone && newDraft(state, draft);
   const bindEditor = (button: HTMLButtonElement | null) => {
     if (!button) return;
-    return thinScreenDestination(button, () => {
+    return suiteScreenDestination(button, () => {
       const panel = panelRef.current;
       if (!panel?.contains(button) || read() !== state || wordsService.snapshot().editor !== draft) return undefined;
       return (anchor) => {
@@ -201,12 +201,12 @@ export function Automation({ runtime, row, owner, addLayer }: AutomationProps) {
     : undefined;
   return (
     <section ref={panelRef} aria-label={row === undefined ? "Automation" : "Automation controls"} className="flex flex-col gap-3"
-      data-alpha-thin-layer={thinEditor ? automationDraftLayer : undefined}
+      data-alpha-suite-layer={thinEditor ? automationDraftLayer : undefined}
       data-alpha-draft-revision={thinEditor ? `${owner}/${state.list.ticket}/${state.review.revision}/${inputRevision}` : undefined}
       onInputCapture={thinEditor ? () => setInputRevision((previous) => previous + 1) : undefined}>
       {row === undefined && !editing && model.can({ type: "openEditor", kind: "PromptTask", zone: 0 }) && (
         <WorkflowChoice label="Automation" icon={<Repeat />} onClick={editor}
-          data-alpha-thin-control={standalone ? automationDraftLayer : undefined} ref={standalone ? bindEditor : undefined} />
+          data-alpha-suite-control={standalone ? automationDraftLayer : undefined} ref={standalone ? bindEditor : undefined} />
       )}
       {row !== undefined && !editing && !state.review.showing && (() => {
         const reopen = eventFor("Reopen");
@@ -253,7 +253,7 @@ export function Automation({ runtime, row, owner, addLayer }: AutomationProps) {
           <label className="grid gap-1 text-sm">
             <span data-screen-withheld="">Time in {draft.zone}</span>
             <Input type="time" aria-label="Time" aria-description={draft.zone} data-screen-value-withheld=""
-              data-alpha-thin-control={thinEditor && canSetCurrentTime ? "" : undefined} ref={thinEditor && canSetCurrentTime ? bindTime : undefined}
+              data-alpha-suite-control={thinEditor && canSetCurrentTime ? "" : undefined} ref={thinEditor && canSetCurrentTime ? bindTime : undefined}
               value={time} disabled={!canSetCurrentTime} onChange={(event) => {
               const edit = workflowTimeEdit(event.currentTarget.value);
               if (edit) send(edit);
@@ -263,7 +263,7 @@ export function Automation({ runtime, row, owner, addLayer }: AutomationProps) {
         <EditFields key={number} initial={draft} thin={thinEditor} canReview={reviewPreparationReady(state) && model.can({ type: "setText", chars: 1 })}
           onReview={(title, instructions) => void runtime.runPromiseExit(reviewAutomation(title, instructions))} />
         <Button variant="ghost" disabled={!model.can({ type: "closeEditor" })} onClick={() => send({ type: "closeEditor" })}
-          data-alpha-thin-control={thinEditor ? addLayer : undefined} ref={thinEditor ? bindEditor : undefined}>Cancel</Button>
+          data-alpha-suite-control={thinEditor ? addLayer : undefined} ref={thinEditor ? bindEditor : undefined}>Cancel</Button>
       </>}
       {state.fired === "Dispatched" && <p role="status">The agent ran it.</p>}
       {state.fired === "Deferred" && <p role="status">Retry scheduled</p>}

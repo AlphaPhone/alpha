@@ -222,7 +222,7 @@ class OverlayVoiceController(
         return currentState
     }
 
-    /** Pauses active capture cleanly into the OG voice-paused state. */
+    /** Pauses active capture cleanly into the voice-paused state. */
     fun pause(): VoiceCaptureState {
         noiseFloorGuard.reset()
         stopSystemRecognition()
@@ -231,7 +231,7 @@ class OverlayVoiceController(
         return currentState
     }
 
-    /** Resumes capture directly from the OG voice-paused state. */
+    /** Resumes capture directly from the voice-paused state. */
     fun resume(): VoiceCaptureState {
         val next = VoiceCaptureReducer.onResume(
             state = currentState,

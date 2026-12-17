@@ -69,7 +69,7 @@ function savedBrowserRecords(records: readonly { id: string; url: string; title:
       const store = write.objectStore("documents");
       const set = (key: string, value: unknown) => {
         if (value === undefined) store.delete(key);
-        else store.put({ revision: "develop-fixture", raw: JSON.stringify({ version: 1, legacy: null, value: JSON.stringify(value) }) }, key);
+        else store.put({ revision: "browser-fixture", raw: JSON.stringify({ version: 1, value: JSON.stringify(value) }) }, key);
       };
       set("alpha.browser.session.v1", records.length === 0 ? undefined : { tabs: records, cur: records.at(-1)?.id, history: records.map(({ url }) => url) });
       const addresses = marks.map(({ url }) => url);

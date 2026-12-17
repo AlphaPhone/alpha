@@ -3,12 +3,12 @@ import { Effect, Queue, Stream } from "effect";
 
 /**
  * What Calendar names to the agent as selected: an event of the agent's own calendar by its id and the version the
- * feed gave (eliza's `canonical-calendar-event`), an event of the phone's calendars by the revisions the phone
+ * feed gave (eliza's `calendar-event`), an event of the phone's calendars by the revisions the phone
  * inspected (eliza's `calendar-event`), or the phone's own calendar a new event's form saves to, as the phone named it
  * (eliza's `calendar-source`). Only identifiers cross; the agent reads the record itself.
  */
 export type CalendarObject =
-  | { readonly kind: "canonical-calendar-event"; readonly id: string; readonly revision: string }
+  | { readonly kind: "calendar-event"; readonly id: string; readonly revision: string }
   | { readonly kind: "calendar-event" | "calendar-source"; readonly id: string; readonly revision: string; readonly accountId: string; readonly sourceRevision: string };
 
 /** The phone's own calendar as the phone named it, whose events on the day shown the agent may ask to read (eliza's `calendarAgendaSource`). */
@@ -33,7 +33,7 @@ const revision = /^(?:[A-Za-z0-9][A-Za-z0-9._:@=+-]{0,255}|(?:W\/)?"[!#-~]+")$/;
 /** Whether the agent's turn context admits `event` as a selected record (eliza's `SelectedObject` of `@elizaos/agent`). @throws {never} */
 export function admitted(event: CalendarObject): boolean {
   if (!identifier.test(event.id) || event.revision.length > 256 || !revision.test(event.revision)) return false;
-  return event.kind === "canonical-calendar-event" || (token.test(event.accountId) && token.test(event.sourceRevision));
+  return !("accountId" in event) || (token.test(event.accountId) && token.test(event.sourceRevision));
 }
 
 /** The civil day `day` as the agent's `calendarDay` names it: `YYYY-MM-DD`. @throws {never} */

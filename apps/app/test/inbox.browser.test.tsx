@@ -214,18 +214,22 @@ it("Keep a message and its list on a wide phone canvas", async () => {
   await page.getByRole("button", { name: "Archive", exact: true }).click();
   const options = page.getByRole("button", { name: "Mail options", exact: true });
   await options.click();
-  const mail = page.getByRole("dialog", { name: "Mail options", exact: true });
-  await mail.getByRole("button", { name: "Open conversation" }).click();
-  const actions = mail.getByRole("button", { name: "Chat actions" });
+  const mail = page.getByRole("menu", { name: "Mail options", exact: true });
+  await expect.element(mail.getByRole("menuitem", { name: "Refresh" })).toBeVisible();
+  expect(mail.element().querySelector("[data-alpha-menu-dock], [data-alpha-assistant-in-layer]")).toBeNull();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(mail).not.toBeInTheDocument();
+  await expect.element(options).toHaveFocus();
+  await page.getByRole("button", { name: "Open conversation" }).click();
+  const actions = page.getByRole("button", { name: "Chat actions" });
   await actions.click();
-  const chat = page.getByRole("dialog", { name: "Ask Alpha", exact: true });
+  const chat = page.getByRole("menu", { name: "Chat actions", exact: true });
   await expect.element(chat.getByRole("menuitem", { name: "Attach media" })).toBeVisible();
   expect(document.querySelector('[data-alpha-home-layer][inert] [role="img"][aria-label="Clock"]')).toBeInTheDocument();
   expect(countClockSheets({ document })).toBe(0);
   await userEvent.keyboard("{Escape}");
   await expect.element(chat).not.toBeInTheDocument();
   await expect.element(actions).toHaveFocus();
-  await expect.element(mail.getByRole("menuitem", { name: "Refresh" })).toBeVisible();
   expect(world.inbox.changes).toEqual([]);
 });
 

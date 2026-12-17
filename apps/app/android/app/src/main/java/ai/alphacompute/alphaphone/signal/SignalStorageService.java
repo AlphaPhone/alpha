@@ -42,7 +42,7 @@ import org.signal.libsignal.zkgroup.profiles.ProfileKey;
  * Signal Storage Service ({@code https://storage.signal.org/v1/storage/*}) and Groups V2
  * ({@code https://storage.signal.org/v2/groups/}) cryptographic decoder and strict HTTPS client.
  *
- * <p>Modern Signal linked devices obtain peer display names, {@code profileKey}s, and Group V2
+ * <p>Signal linked devices obtain peer display names, {@code profileKey}s, and Group V2
  * master keys from encrypted Storage Service records, and obtain Group V2 titles, descriptions,
  * avatars, and member lists (including member {@code profileKey}s) from Groups V2 decrypted with
  * {@link ClientZkGroupCipher}.

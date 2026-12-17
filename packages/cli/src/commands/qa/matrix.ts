@@ -150,13 +150,13 @@ export function matrixDirectory(rootDir: string, cwd: string, flag: string | und
 
 /** Only the named launcher inputs of these forms can be compared to an empty draft or a literal word of the prompt. */
 const drafts = new Map<string, readonly [string, string]>([
-  ["Browser", ['header[data-alpha-thin-layer="browser-address"] form[role="search"]', "Address"]],
-  ["Calendar", ['[data-alpha-thin-layer="calendar-search"] [role="search"]', "Search events"]],
-  ["Contacts", ['form[data-alpha-thin-layer="contacts-new"]', "First name"]],
-  ["Notes", ['[data-alpha-thin-layer="notes-editor"]', "Title"]],
+  ["Browser", ['header[data-alpha-suite-layer="browser-address"] form[role="search"]', "Address"]],
+  ["Calendar", ['[data-alpha-suite-layer="calendar-search"] [role="search"]', "Search events"]],
+  ["Contacts", ['form[data-alpha-suite-layer="contacts-new"]', "First name"]],
+  ["Notes", ['[data-alpha-suite-layer="notes-editor"]', "Title"]],
   ["Messages", ['[role="group"][aria-label="Recipients"]:not(:has(button))', "To"]],
   ["Inbox", ['form[role="search"][aria-label="Search Gmail"]', "Search mail"]],
-  ["Maps", ['[data-alpha-thin-layer="maps-search"]', "Search Maps"]],
+  ["Maps", ['[data-alpha-suite-layer="maps-search"]', "Search Maps"]],
   ["Workflows", ['section[aria-label="Automation"] form', "Name"]],
   ["Slack", ['[data-alpha-slack-new-message][data-state="open"]', "Find a person"]],
   ["Telegram", ['[data-alpha-telegram-new-chat][data-state="open"]', "Username or phone number"]],

@@ -211,7 +211,7 @@ const Tile = memo(function Tile({ number, row, image, selected, trashed, daysLef
   return (
     <button ref={screen ? (button) => { focus(button); return screen.bind(button); } : focus} type="button"
       data-alpha-media-key={number} data-alpha-media-position={screen ? position : undefined} aria-label={name} aria-pressed={selected}
-      data-screen-label={screen?.label} data-alpha-thin-control={screen?.destination}
+      data-screen-label={screen?.label} data-alpha-suite-control={screen?.destination}
       data-screen-press-receipt={screen ? "" : undefined} data-screen-fully-visible={screen ? "" : undefined}
       data-screen-withheld={privateLabels && !screen ? "" : undefined}
       aria-description={daysLeft === undefined ? undefined : trashDaysLabel(daysLeft)}
@@ -225,10 +225,10 @@ const Tile = memo(function Tile({ number, row, image, selected, trashed, daysLef
         // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- design.md, "Dark": the expiry badge stays readable on a photo in either theme
         className="dark absolute bottom-1 left-1.5 rounded-sm bg-background/60 px-0.5 text-caption font-bold text-foreground">{daysLeft}d</span>}
       {video && <span data-screen-withheld={privateLabels ? "" : undefined}
-        // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- design.md, "Dark": v121's video length is white on a dark plate over any frame
+        // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- design.md, "Dark": video length stays white on a dark plate over any frame
         className="dark absolute right-1.5 bottom-1.25 flex items-center gap-0.75 rounded-lg bg-background/70 px-1 py-0.5 text-badge font-semibold text-foreground tabular-nums"><Play aria-hidden className="size-2.75 fill-current" />{timing(row.item.duration ?? 0)}</span>}
       {selected !== undefined && <span aria-hidden
-        // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- design.md, "Dark": v121's selection mark has a white ring over any frame
+        // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- design.md, "Dark": selection mark keeps a white ring over any frame
         className={cn("dark absolute top-1.5 right-1.5 grid size-5.5 place-items-center rounded-full text-foreground", selected ? "bg-alpha ring-2 ring-foreground" : "bg-background/35 inset-ring-2 inset-ring-foreground")}>{selected && <Check className="size-3.5" />}</span>}
     </button>
   );

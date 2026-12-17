@@ -48,7 +48,7 @@ type Mode = Browse | Search | Place | Directions | Navigating
 type Sheet = Peek | Half | Full
 type Question = NoQuestion | ReadPlace | StartTrip
 type HandOff = SharePlace | EmailPlace | CopyLink | EtaShare | Website | MapsApp | Call | CopyNumber
-type Change = Added | Renamed | Removed | Adopted
+type Change = Added | Renamed | Removed | Imported
 type SavedNotice = NoNotice | PlaceSaved | PlaceRenamed | PlaceRemoved | NotKept | PinNamed
 type GuideNotice = Quiet | StoppedFromNotification | PausedAway | AccountChanged | RerouteKept
 type CopyNotice = Uncopied | NumberCopied | CopyFailed
@@ -65,7 +65,7 @@ type Maps = {
   following: bool, guideNotice: GuideNotice, copyNotice: CopyNotice,
   typingChars: int, copying: bool, renaming: bool, quiet: bool, quietDone: bool, missedFix: bool,
   owedLocate: bool, waitingProvider: bool, imprecise: bool, dialer: bool, pin: int, pinName: str, explaining: bool,
-  handedOver: bool, restricted: bool,
+  handedOver: bool, restricted: bool, locationChecked: bool,
 }
 
 pure val initial: Maps = {
@@ -81,7 +81,7 @@ pure val initial: Maps = {
   following: false, guideNotice: Quiet, copyNotice: Uncopied,
   typingChars: 0, copying: false, renaming: false, quiet: false, quietDone: false, missedFix: false,
   owedLocate: false, waitingProvider: false, imprecise: false, dialer: false, pin: 0, pinName: "", explaining: false,
-  handedOver: false, restricted: false,
+  handedOver: false, restricted: false, locationChecked: false,
 }
 
 pure def onScreen(m: Maps): bool = not(m.trip.away)
@@ -359,7 +359,9 @@ pending "Use my location", even Clear or a repeat of the same query.
 With no provider working the search is kept, the
 coverage is read where it may be, and the search is sent once a provider
 is installed; Back or another search drops it. A hidden screen takes no
-input.
+input. Maps sends each search as soon as its provider is ready. It may
+use an already fresh position allowed on this visit, and never waits for
+a permission check, GPS or a network position to rank the results.
 
 In standalone Maps, Ask Alpha confirms opening Search once the same
 map shows the empty field and the half-height sheet has settled. That
@@ -663,8 +665,7 @@ pure def sometimesSearchFailed(m: Maps): bool = mode(m) == Search and m.search.s
 The [saved places](./places.md) keep one entry per place, at most 200. A
 place Google served is never saved or renamed; one already saved can be
 forgotten. The pin dropped last is the owner's own coordinates, not
-Google's, so it is saved, renamed and shared on any map, as v119's live
-Maps treated a pin as a local place (prototype/maps-adapter.ts:378, 489).
+Google's, so it is saved, renamed and shared on any map as a local place.
 
 ```quint
 pure def googleShown(m: Maps): bool = m.link.google and m.place > 0 and not(S::isSaved(m.saved, m.place)) and m.place != m.pin
@@ -687,14 +688,12 @@ pure def forgetPlace(m: Maps): Stepped =
 ### A saved place is renamed in a name field the owner opens on its card
 
 The pin dropped last offers the same field while it is the place on the
-card, as v119 did, while there is room, on Google's map as on any other; any
+card, while there is room, on Google's map as on any other; any
 other place not saved, such as a place found by search, offers none. Its
 name only names the pin, and the owner reads "Name updated. Tap Save to
 keep this place." on the pin's card only: choosing another place, Back,
-another search, Directions or another account clear it, as v119 cleared its
-message there (ui/maps/maps-screen.ts:600, 649, 727, 823, 838, 995). Save
-then keeps the pin under that name, as v119's applyName did
-(ui/maps/maps-screen.ts:880-893).
+another search, Directions or another account clear it. Save
+then keeps the pin under that name.
 
 On a native card that offers Rename, Ask Alpha can open the dialog
 and, after review, fill Place name or cancel. The name must have
@@ -763,8 +762,8 @@ pure def stepASavedPlaceOpensOnlyWhenSaved(before: Maps, via: str, after: Maps):
 
 Each change is written to the phone at once. After a restart the shell
 gives back what it kept, before anything is saved; nothing else of the
-screen is restored. A phone that kept the list under the previous Alpha's
-name has it read from there. A provider's place is kept under the
+screen is restored. A phone that holds a saved-places import slot
+reads it from there. A provider's place is kept under the
 provider's id, and is used only with the open-data provider that served
 it.
 
@@ -781,23 +780,23 @@ pure def stepSavedPlacesAreKeptOnThePhone(before: Maps, via: str, after: Maps, o
   after.saved != before.saved implies (via == "restoreSaved" or kept(out, after.saved))
 ```
 
-### A list this version never wrote takes the previous Alpha's places once, and keeps them
+### An empty saved list imports stored places once, and keeps them
 
-When the shell finds no list of this version's own, it gives back the
-previous Alpha's places as [saved places](./places.md) adopt them, and
-the list they make is written at once, so the previous list is never taken
-again. A previous list that cannot be read gives back nothing.
+When the shell finds no saved list of its own, it imports stored places
+as [saved places](./places.md) normalize them, and the list they make is
+written at once, so the import source is never taken again. An unreadable
+import source gives back nothing.
 
 ```quint
-pure def canAdoptPrevious(m: Maps, saved: List[S::Saved]): bool =
-  m.saved == List() and m.keepable and S::adopted(saved).length() > 0
+pure def canImportSavedPlaces(m: Maps, saved: List[S::Saved]): bool =
+  m.saved == List() and m.keepable and S::imported(saved).length() > 0
 
-pure def adoptPrevious(m: Maps, saved: List[S::Saved]): Stepped =
-  val taken = S::adopted(saved)
-  { state: { ...m, saved: taken, notice: NoNotice }, out: List(KeepSaved({ saved: taken, change: Adopted })) }
+pure def importSavedPlaces(m: Maps, saved: List[S::Saved]): Stepped =
+  val taken = S::imported(saved)
+  { state: { ...m, saved: taken, notice: NoNotice }, out: List(KeepSaved({ saved: taken, change: Imported })) }
 
-pure def stepThePreviousListIsTakenOnlyByAnUnusedList(before: Maps, via: str, after: Maps): bool =
-  via == "adoptPrevious" implies (before.saved == List() and before.keepable and S::distinctAndNamed(after.saved))
+pure def stepImportedPlacesFillOnlyAnUnusedList(before: Maps, via: str, after: Maps): bool =
+  via == "importSavedPlaces" implies (before.saved == List() and before.keepable and S::distinctAndNamed(after.saved))
 ```
 
 ### A saved list that cannot be read is never written over, and a change is told only once it reads back
@@ -816,7 +815,7 @@ pure def savedUnreadable(m: Maps): Maps = { ...m, keepable: false }
 
 pure def noticeOf(change: Change, ok: bool): SavedNotice =
   if (not(ok)) NotKept
-  else match change { | Added => PlaceSaved | Renamed => PlaceRenamed | Removed => PlaceRemoved | Adopted => NoNotice }
+  else match change { | Added => PlaceSaved | Renamed => PlaceRenamed | Removed => PlaceRemoved | Imported => NoNotice }
 
 pure def canSavedKept(m: Maps, change: Change, ok: bool): bool = m.keepable
 
@@ -855,10 +854,10 @@ only that line. Ambiguous numbers, post-dial instructions, control
 characters and fields over 96 characters offer no call. Copy keeps the
 listed number including its extension, only for places that are not
 Google's. A place Google served is never shared.
-The card's row holds Directions, Save, Share and Website, as v119's did
-(prototype/template.html:2459-2466): Share opens Alpha's share panel, which
+The card's row holds Directions, Save, Share and Website:
+Share opens Alpha's share panel, which
 offers Email, the phone's share sheet (which, where the phone has none,
-copies the text) and Copy link, as v119's did (maps/share.ts:6), and closes
+copies the text) and Copy link, and closes
 once one is chosen.
 
 Ask Alpha offers controls on an ordinary standalone place card only
@@ -1065,7 +1064,7 @@ pure def chooseTravel(m: Maps, travel: N::Travel): Stepped =
 ### The route's answer is the trip's, and a new route is put to the owner when the agent proposed it
 
 The provider answers one to three routes in its order, the first shown;
-`turns` are the first route's. In classic Maps, each alternative must
+`turns` are the first route's. In Launcher Maps, each alternative must
 match the start, destination and travel mode sent to Cloud. Each needs a
 line between distinct points, positive distance and duration, and at
 least one real instruction. If any alternative fails, the whole answer
@@ -1455,7 +1454,7 @@ pure def leaveMaps(m: Maps): Stepped =
   { state: { ...m, trip: kept, link: link,
       fromEvent: 0, sheet: if (ended) Half else m.sheet, guideNotice: if (ended) PausedAway else m.guideNotice,
       search: N::withdrawn(m.search), details: cleared(m.details), origins: N::withdrawn(m.origins),
-      pausing: false, quiet: false, quietDone: false, imprecise: false, explaining: false },
+      pausing: false, quiet: false, quietDone: false, locationChecked: false, imprecise: false, explaining: false },
     out: (if (ended) List(StopGuidance) else finderStops(m.link)).concat(drawn(m.link, link)) }
 
 pure def canComeBack(m: Maps): bool = N::canComeBack(m.trip)
@@ -1748,8 +1747,7 @@ Recenter or "Use my location", tapped while Android has not allowed
 location and the disclosure is unread, shows the disclosure and nothing
 else. A search needs no location, so the disclosure never holds one back,
 nor a query another app hands to Maps. Recenter stays on the map whenever
-Maps is neither guiding nor showing directions, where v119 left "Use my
-location" on the directions card instead; while Maps is locating or
+Maps is neither guiding nor showing directions; while Maps is locating or
 Android's prompt is open, tapping it does nothing. The disclosure belongs
 to the tap that showed it: it closes unread when the owner leaves Maps or
 presses Back, and once Android allows location, so Maps never opens on it.
@@ -1868,11 +1866,13 @@ pure def stepYourLocationIsReused(before: Maps, via: str, after: Maps, out: List
 
 ### Opening Maps with location already allowed and nothing chosen takes one fix quietly, once a visit
 
-It never replaces a location session in use.
+Every visit checks permission in the background. It never replaces a location
+session in use. Leaving retires the check immediately, even while Android is
+still registering or releasing a watch. A late answer belongs to that visit alone.
 
 ```quint
 pure def canQuietFix(m: Maps): bool =
-  not(m.quietDone) and mode(m) == Browse and onScreen(m) and P::allows(m.link.location)
+  m.locationChecked and not(m.quietDone) and mode(m) == Browse and onScreen(m) and P::allows(m.link.location)
     and m.link.locator == C::Nobody and C::canLocate(m.link, C::Finder)
 
 pure def quietFix(m: Maps): Stepped =
@@ -1902,7 +1902,7 @@ pure def observeLocation(m: Maps, grant: P::Grant): Stepped =
   val allowed = m.owedLocate and P::allows(link.location)
   val now = allowed and onScreen(m) and m.trip.guidance == N::Stopped and not(lost) and C::canLocate(link, C::Finder)
   val found = C::locate(link, C::Finder)
-  { state: { ...m, link: if (now) found else link, trip: if (lost) N::endGuidance(m.trip) else m.trip,
+  { state: { ...m, locationChecked: onScreen(m), link: if (now) found else link, trip: if (lost) N::endGuidance(m.trip) else m.trip,
       sheet: if (lost) Half else m.sheet, owedLocate: allowed and not(now), quiet: if (now) false else m.quiet and link.locator == C::Finder,
       imprecise: if (lost) false else m.imprecise, explaining: m.explaining and not(P::allows(link.location)) },
     out: (if (lost) List(StopGuidance) else if (finderLost) List(StopLocation) else List())
@@ -2050,9 +2050,11 @@ same route when tapped. The Android WebView overlay sends the selected
 place and travel mode to standalone Maps in a signed app intent. Maps
 reports whether it accepted the request for a route preview or is waiting
 for the phone's location. The phone waits up to fifteen seconds for a
-provider to work. With location not allowed, it shows the destination and
-lets the owner choose Directions to set a starting point. Only the owner's
-Start begins guidance.
+provider to work. A pending permission check or fix never holds the handoff
+open. Standalone Maps can preview the route when a usable fix arrives if
+the same request is still on screen. With location unavailable, Maps shows
+the destination and lets the owner choose Directions to set a starting
+point. Only the owner's Start begins guidance.
 
 ```quint
 pure def canProposeRoute(m: Maps, place: int, origin: N::Origin, lat: int, lng: int): bool =

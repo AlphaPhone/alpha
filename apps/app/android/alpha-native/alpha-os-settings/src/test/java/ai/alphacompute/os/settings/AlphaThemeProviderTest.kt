@@ -234,7 +234,7 @@ class AlphaThemeProviderTest {
         val controller = AlphaThemeOverlayController(
             backend = backend,
             prefs = prefs,
-            phase1Bridge = null,
+            themeBridge = null,
             onThemeChanged = { mode -> notified.add(mode) },
         )
 
@@ -284,7 +284,7 @@ class AlphaThemeProviderTest {
         val controller = AlphaThemeOverlayController(
             backend = backend,
             prefs = prefs,
-            phase1Bridge = null,
+            themeBridge = null,
             onThemeChanged = { mode -> notified.add(mode) },
         )
 

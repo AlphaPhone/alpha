@@ -12,8 +12,8 @@ export type ChipProps = ComponentProps<typeof TogglePrimitive.Root> & {
   clearConsequence?: "none";
   /** Attaches a reference and screen-action markers to the clear button. */
   clearButtonProps?: Pick<ComponentProps<"button">, "ref"> & {
-    "data-alpha-thin-control"?: string;
-    "data-alpha-thin-ready"?: string;
+    "data-alpha-suite-control"?: string;
+    "data-alpha-suite-ready"?: string;
     "data-screen-label"?: string;
     "data-consequence"?: "none";
   };

@@ -42,7 +42,7 @@ public final class PendingScreenshotHandoff {
         "ai.alphacompute.native.assistant"
     );
 
-    /** Validated image attachment matching Ask Alpha's unified Photos -> Chat payload shape. */
+    /** Validated image attachment matching Ask Alpha's Photos -> Chat payload shape. */
     public record StagedScreenshot(
         String id,
         String name,

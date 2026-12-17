@@ -2553,18 +2553,18 @@ export const assistant: AreaFlows = {
       },
     },
     {
-      id: "draft-earlier",
-      title: "A draft the earlier Alpha kept, taken over once",
+      id: "draft-imported",
+      title: "A stored draft imported into an empty composer once",
       stories: ['spec/app/assistant/composer.md, "Story: Keep what I am writing"'],
       phone: (world) => {
         const binding = JSON.stringify(["https://device.alpha.invalid", "agent-owner", "agent-owner", null]);
-        world.platform.earlier.set("assistant-draft:v1:039dd221f50d21fa406e39f3ab8c7de4be43a629d408fda760076a237af670b4", JSON.stringify({ version: 1, binding, revision: "r1", text: "Half a thought from before the update" }));
+        world.platform.storedSlots.set("assistant-draft:v1:039dd221f50d21fa406e39f3ab8c7de4be43a629d408fda760076a237af670b4", JSON.stringify({ version: 1, binding, revision: "r1", text: "Half a thought from a stored draft" }));
       },
       async run(capture) {
         const { page } = capture;
         await openChat(page);
         await page.waitForTimeout(1500);
-        await capture.shot("the earlier Alpha's draft, taken into the composer");
+        await capture.shot("the stored draft imported into the composer");
       },
     },
     {

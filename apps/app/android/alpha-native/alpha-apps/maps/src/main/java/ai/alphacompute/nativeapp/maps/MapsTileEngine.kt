@@ -360,7 +360,7 @@ class AndroidMapsTileLoader(
     private val diskDir = File(context.applicationContext.cacheDir, "alpha_maps_tiles_osm").apply {
         mkdirs()
     }
-    private val legacyDiskDir = File(context.applicationContext.cacheDir, "alpha_maps_tiles")
+    private val unscopedDiskDir = File(context.applicationContext.cacheDir, "alpha_maps_tiles")
     private val memoryCache = object : LruCache<TileCoord, Bitmap>(memoryCacheBytes) {
         override fun sizeOf(key: TileCoord, value: Bitmap): Int = value.allocationByteCount
     }
@@ -382,7 +382,7 @@ class AndroidMapsTileLoader(
     init {
         scope.launch(workers) {
             runCatching {
-                if (legacyDiskDir.exists()) legacyDiskDir.deleteRecursively()
+                if (unscopedDiskDir.exists()) unscopedDiskDir.deleteRecursively()
                 val stale = System.currentTimeMillis() - 24L * 60 * 60 * 1000
                 diskDir.listFiles()?.forEach {
                     if (it.extension == "tmp" && it.lastModified() < stale) it.delete()

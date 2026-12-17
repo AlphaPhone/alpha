@@ -52,9 +52,9 @@ class SignalAppTest {
         assertEquals(phone, numbered.safeLabel())
         assertEquals(phone, numbered.nameLookupNumber())
         assertEquals(phone, numbered.copy(title = "ACI:$id").safeLabel())
-        val legacy = numbered.copy(title = "ACI: $id")
-        assertEquals(phone, legacy.safeLabel())
-        assertEquals(phone, legacy.nameLookupNumber())
+        val prefixed = numbered.copy(title = "ACI: $id")
+        assertEquals(phone, prefixed.safeLabel())
+        assertEquals(phone, prefixed.nameLookupNumber())
         assertEquals("Signal contact", unknown.copy(title = "PNI: $id").safeLabel())
         assertEquals("aci:$id", numbered.id)
         assertEquals(id, numbered.title)
@@ -128,9 +128,9 @@ class SignalAppTest {
     }
 
     @Test
-    fun listChatsSupportsRaisedThumbnailBudgetAboveLegacy32KiB() = runTest {
+    fun listChatsSupportsThumbnailBudgetAbove32KiB() = runTest {
         val image = "/9j/" + "A".repeat(2396) // 2400 chars valid base64 JPEG prefix (< 5464 cap)
-        val count = 18 // 18 * 2400 = 43,200 chars (> 32 KiB legacy cap, well under 192 KiB cap)
+        val count = 18 // 18 * 2400 = 43,200 chars (> 32 KiB cap, well under 192 KiB cap)
         val rows = (0 until count).joinToString(",") { idx ->
             """{"chat":"11111111-1111-4111-8111-${idx.toString().padStart(12, '0')}","title":"Contact $idx","kind":"DirectChat","nativeContactThumbnail":"$image"}"""
         }
@@ -194,8 +194,8 @@ class SignalAppTest {
         var sendGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
         var state = "disconnected"
         var provisioningUri: String? = null
-        var useLegacyLinkStartRoute = false
-        var legacyRouteHit = false
+        var useFallbackLinkStartRoute = false
+        var fallbackRouteHit = false
         var beforeResponse: suspend (String) -> Unit = {}
         var replyDraft: String? = "Confirmed, see you shortly!"
         val sentMessages = mutableListOf<String>()
@@ -261,7 +261,7 @@ class SignalAppTest {
             return when (path) {
                 "/api/signal/account/status" -> BrokerResponseFrame(frame.callId, 200, statusJson())
                 "/api/signal/account/sign-in/qr" -> {
-                    if (useLegacyLinkStartRoute) {
+                    if (useFallbackLinkStartRoute) {
                         return BrokerResponseFrame(frame.callId, 404, """{"error":{"code":"NOT_FOUND","message":"Not found"}}""")
                     }
                     state = "linking"
@@ -273,13 +273,13 @@ class SignalAppTest {
                     )
                 }
                 "/api/signal/account/link/start" -> {
-                    legacyRouteHit = true
+                    fallbackRouteHit = true
                     state = "linking"
-                    provisioningUri = "sgnl://linkdevice?uuid=legacy-uuid&pub_key=QUFBQUFBQUFBQUFB"
+                    provisioningUri = "sgnl://linkdevice?uuid=fallback-uuid&pub_key=QUFBQUFBQUFBQUFB"
                     BrokerResponseFrame(
                         frame.callId,
                         200,
-                        """{"state":"linking","provisioningUuid":"legacy-uuid","provisioningUri":"$provisioningUri","deviceName":"Alpha Phone","expiresAt":1764750300000}""",
+                        """{"state":"linking","provisioningUuid":"fallback-uuid","provisioningUri":"$provisioningUri","deviceName":"Alpha Phone","expiresAt":1764750300000}""",
                     )
                 }
                 "/api/signal/account/sign-out" -> {
@@ -1457,14 +1457,14 @@ class SignalAppTest {
     }
 
     @Test
-    fun legacyLinkStartFallbackWorksWhenSignInQrReturns404() = runTest {
-        val probe = FakeSignalProbe().apply { useLegacyLinkStartRoute = true }
+    fun linkStartFallbackWorksWhenSignInQrReturns404() = runTest {
+        val probe = FakeSignalProbe().apply { useFallbackLinkStartRoute = true }
         val client = BinderResidentAgentClient(probe, "signal-test")
         client.connect()
         val store = SignalStore(SignalApiClient(client))
 
         assertTrue(store.startDeviceLinking())
-        assertTrue(probe.legacyRouteHit)
+        assertTrue(probe.fallbackRouteHit)
         assertTrue(store.uiState.value.activeProvisioningUri!!.startsWith("sgnl://linkdevice?"))
     }
 
@@ -2061,7 +2061,7 @@ class SignalAppTest {
     }
 
     @Test
-    fun startQrLinkUsesExtendedTimeoutForPrimaryAndLegacyRoutes() = runTest {
+    fun startQrLinkUsesExtendedTimeoutForPrimaryAndFallbackRoutes() = runTest {
         val primaryProbe = FakeSignalProbe()
         val primaryClient = BinderResidentAgentClient(primaryProbe, "signal-timeout-primary")
         primaryClient.connect()
@@ -2077,7 +2077,7 @@ class SignalAppTest {
             primaryProbe.recordedTimeouts.single { it.first == "/api/signal/account/status" }.second < SignalApiClient.LINK_START_TIMEOUT_MS,
         )
 
-        val fallbackProbe = FakeSignalProbe().apply { useLegacyLinkStartRoute = true }
+        val fallbackProbe = FakeSignalProbe().apply { useFallbackLinkStartRoute = true }
         val fallbackClient = BinderResidentAgentClient(fallbackProbe, "signal-timeout-fallback")
         fallbackClient.connect()
         val fallbackApi = SignalApiClient(fallbackClient)

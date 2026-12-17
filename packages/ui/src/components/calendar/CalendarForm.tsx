@@ -23,15 +23,15 @@ export type CalendarFormPageProps = ComponentProps<"div"> & {
   saving?: boolean;
 };
 
-/** A new or changed event, rising over the days as Alpha's earlier build drew it (v119 45f6bed30 template.html:1362 `class="enter"`): Back and Save, then its fields. */
+/** A new or changed event rising over the days: Back and Save, then its fields. */
 export function CalendarFormPage({ onBack, backLayer, backLabel = "Back to calendar", thinSave = false, onSave, actions, saving = false, className, children, ...props }: CalendarFormPageProps) {
   return (
     <div role="group" aria-label="Calendar draft" data-alpha-subview="calendar-form" className={cn("absolute inset-0 z-50 flex flex-col bg-background motion-safe:animate-rise", className)} {...props}>
       <div data-host-chrome="" className="flex h-13 shrink-0 items-center gap-0.5 pr-4 pl-2">
-        <CalendarHeaderAction aria-label={backLabel} data-alpha-thin-control={backLayer} onClick={onBack}><ChevronLeft aria-hidden /></CalendarHeaderAction>
+        <CalendarHeaderAction aria-label={backLabel} data-alpha-suite-control={backLayer} onClick={onBack}><ChevronLeft aria-hidden /></CalendarHeaderAction>
         <span className="grow" />
         {actions ?? (
-          <button type="button" aria-label="Save event" aria-disabled={!onSave || saving} aria-busy={saving || undefined} data-consequence="outward" data-alpha-thin-control={thinSave ? "" : undefined} onClick={saving ? undefined : onSave}
+          <button type="button" aria-label="Save event" aria-disabled={!onSave || saving} aria-busy={saving || undefined} data-consequence="outward" data-alpha-suite-control={thinSave ? "" : undefined} onClick={saving ? undefined : onSave}
             className={cn(focusRing, "h-13 min-w-13 rounded-action px-4.5 text-base leading-plain font-semibold transition-colors duration-base motion-reduce:transition-none",
               onSave ? "bg-alpha text-alpha-foreground" : "bg-secondary text-muted-foreground")}>Save</button>
         )}
@@ -103,7 +103,7 @@ export function CalendarDayChips({ days, className, ...props }: Omit<ComponentPr
     <div data-screen-scrollport="" className={cn("flex touch-pan-x scroll-px-5 gap-2 overflow-x-auto px-5 pt-2.5 pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden", className)} {...props}>
       {days.map((day) => (
         <button key={day.key} ref={day.thin?.ref} type="button" aria-label={`${day.top} ${day.date}`} aria-description={day.label} aria-pressed={day.chosen}
-          data-alpha-thin-control={day.thin?.layer} data-screen-fully-visible={day.thin ? "" : undefined} disabled={!day.onPick} onClick={day.onPick}
+          data-alpha-suite-control={day.thin?.layer} data-screen-fully-visible={day.thin ? "" : undefined} disabled={!day.onPick} onClick={day.onPick}
           className={cn(focusRing, "box-border flex min-h-13 min-w-14 shrink-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1.5",
             day.chosen ? "bg-alpha text-alpha-foreground" : "bg-secondary")}>
           <span className="text-2xs leading-plain font-medium opacity-75">{day.top}</span>{" "}
@@ -150,11 +150,11 @@ export function CalendarTimeRow({ icon, caption, label, value, disabled = false,
     <div className="box-border flex min-h-14 items-center gap-3.5 py-1">
       <span aria-hidden className={cn("flex shrink-0 text-muted-foreground [&_svg]:size-5.5", icon === null && "w-6")}>{icon === undefined ? <Clock /> : icon}</span>
       <label htmlFor={inputId} className="min-w-0 flex-[1_1_0] text-sm leading-plain">{caption}
-        <input id={inputId} aria-label={label} type="time" step={60} value={value} disabled={disabled} data-alpha-thin-control={thinField && !disabled ? "" : undefined} onChange={(event) => onChange(event.target.value)}
+        <input id={inputId} aria-label={label} type="time" step={60} value={value} disabled={disabled} data-alpha-suite-control={thinField && !disabled ? "" : undefined} onChange={(event) => onChange(event.target.value)}
           className={cn(focusRing, "block min-h-11 w-full min-w-0 rounded-sm border-0 bg-transparent pl-px text-date text-foreground scheme-normal")} />
       </label>
-      <button ref={thinEarlier?.ref} type="button" aria-label={earlierLabel} data-alpha-thin-control={thinEarlier?.layer} disabled={disabled || !onEarlier} onClick={onEarlier} className={step}><Minus aria-hidden className="size-4.5" /></button>
-      <button ref={thinLater?.ref} type="button" aria-label={laterLabel} data-alpha-thin-control={thinLater?.layer} disabled={disabled || !onLater} onClick={onLater} className={step}><Plus aria-hidden className="size-4.5" /></button>
+      <button ref={thinEarlier?.ref} type="button" aria-label={earlierLabel} data-alpha-suite-control={thinEarlier?.layer} disabled={disabled || !onEarlier} onClick={onEarlier} className={step}><Minus aria-hidden className="size-4.5" /></button>
+      <button ref={thinLater?.ref} type="button" aria-label={laterLabel} data-alpha-suite-control={thinLater?.layer} disabled={disabled || !onLater} onClick={onLater} className={step}><Plus aria-hidden className="size-4.5" /></button>
     </div>
   );
 }
@@ -271,7 +271,7 @@ export function CalendarPickerField({ onDone, doneLabel, thinDone, id, "aria-lab
       <Search aria-hidden className="size-4.5 shrink-0 text-muted-foreground" />
       <label htmlFor={inputId} className="sr-only">{ariaLabel}</label>
       <input id={inputId} aria-label={ariaLabel} className={cn(bare, "h-11.5")} {...props} />
-      <button type="button" aria-label={doneLabel} data-alpha-thin-control={thinDone?.layer} data-alpha-thin-ready={thinDone?.ready}
+      <button type="button" aria-label={doneLabel} data-alpha-suite-control={thinDone?.layer} data-alpha-suite-ready={thinDone?.ready}
         onClick={onDone} className={cn(focusRing, "inline-flex size-13 shrink-0 items-center justify-center rounded-tile active:bg-accent")}><X aria-hidden className="size-4.5" /></button>
     </div>
   );
@@ -290,7 +290,7 @@ export function CalendarSearchBar({ onClose, closeLayer, className, ...props }: 
     <div role="search" className={cn(fieldFocus, "mx-4 mb-2 flex shrink-0 items-center gap-1 rounded-tile bg-secondary pr-1 pl-3.5", className)}>
       <Search aria-hidden className="size-4.5 shrink-0 text-muted-foreground" />
       <input type="search" aria-label="Search events" enterKeyHint="search" autoComplete="off" className={cn(bare, "h-11 p-0 [&::-webkit-search-cancel-button]:appearance-none")} {...props} />
-      <button type="button" aria-label="Close search" data-alpha-thin-control={closeLayer} onClick={onClose} className={cn(focusRing, "inline-flex size-11 shrink-0 items-center justify-center rounded-tile active:bg-accent [&_svg]:size-5.5")}><X aria-hidden /></button>
+      <button type="button" aria-label="Close search" data-alpha-suite-control={closeLayer} onClick={onClose} className={cn(focusRing, "inline-flex size-11 shrink-0 items-center justify-center rounded-tile active:bg-accent [&_svg]:size-5.5")}><X aria-hidden /></button>
     </div>
   );
 }

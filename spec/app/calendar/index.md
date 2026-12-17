@@ -758,7 +758,7 @@ pure def openEvent(s: Calendar, id: int, place: bool, video: bool, local: bool, 
 
 The selected day can be empty even when the list shows an event on
 another day. Opening a row keeps the day, visible month and layout.
-Classic dismisses Search in the same step. Native Calendar keeps the
+Launcher Calendar dismisses Search in the same step. Native Calendar keeps the
 query behind the detail so Back returns to the same results. Neither
 build shows Search over the detail. Changing owner clears the retained
 query. A direct link to an event can take the owner to its date.

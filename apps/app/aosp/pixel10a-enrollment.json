@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "ledger": {
+    "file": "aosp/release-evidence/fleet-ledger.json",
+    "sha256": "2a3a7e329554249a6ca2fbca51f5e017fb7d5cf4cd106f25fc1dcbd48a83a1a5"
+  },
+  "knownGood": {
+    "file": "aosp/release-evidence/release-v1508.json",
+    "sha256": "0194e29e493c6412122fc8354deeda27b4e424076065d725c36b51f8a8d335ec"
+  },
+  "manifest": {
+    "file": "aosp/release-evidence/os-stable-v1532.json",
+    "sha256": "780da344e2d6ac82c1f3f30e427f71c92cc7fab938ab00c077cff213ae77bd1c"
+  },
+  "historicalApply": {
+    "file": "aosp/release-evidence/approved-historical.json",
+    "sha256": "1e5d0e79fcc6e157f0706a6ed52d672f52af455526fcd4742f7502524b0ea8e9"
+  },
+  "sourceLockSha256": "b7041cce4faf186f5c6e410694b52d8ee4ef2edab8edbef58119e943089d2ce3",
+  "productMakefileSha256": "77c381f0f5a02440e4cb851b93afc9cccca64264a916c30c822b062365df08a8",
+  "publication": {
+    "run": "48788653797",
+    "attempt": "1",
+    "commit": "ec4b6ef2ebd4099dd1add969220b5e7264d752f3"
+  },
+  "evidence": {
+    "stock-recovery": {
+      "file": "aosp/release-evidence/stock-recovery.json",
+      "sha256": "403acdf10efc696e6893885054cbd81d1672efd1c3a601aad56e4ad7ff84e8ad"
+    },
+    "signed-update": {
+      "file": "aosp/release-evidence/signed-update.json",
+      "sha256": "fe7b8b590e8fb6fd336d44b55c3382975ae21df166cf2b586bc220e6d287875a"
+    },
+    "interrupted-update": {
+      "file": "aosp/release-evidence/interrupted-update.json",
+      "sha256": "d92253fb75e527e93a78c59134455965958e58a40b30b818695faea8692bd0e1"
+    },
+    "compatible-rollback": {
+      "file": "aosp/release-evidence/compatible-rollback.json",
+      "sha256": "b762da5adce4bc3fa3de6807ba635bd22cd008d6e6d89aee44e25859f2079d7c"
+    },
+    "signed-image": {
+      "file": "aosp/release-evidence/gate-signed-image.json",
+      "sha256": "46653d07f8558462b8d63d069060826ad782d918d091eadfbbad7d1fbe6a26e2"
+    },
+    "channel": {
+      "file": "aosp/release-evidence/gate-channel.json",
+      "sha256": "4885f692da8b25d640a70047d117995784a32061851f720fa759c199ff2dccc1"
+    },
+    "trust": {
+      "file": "aosp/release-evidence/gate-trust.json",
+      "sha256": "e4a2d7ccc6c553b0db7f603d4652cb4d7d6205cefc5f835e712fce48c17bbc6b"
+    },
+    "selinux": {
+      "file": "aosp/release-evidence/gate-selinux.json",
+      "sha256": "81dfa15a55573b230076e6ffc48ba8200bc9471a1fe23c4dba366aaf3145cd62"
+    },
+    "engine": {
+      "file": "aosp/release-evidence/gate-engine.json",
+      "sha256": "5313c188dc69fc48008d18876d0e60739662f867ecd9485725567ffdbe024f10"
+    },
+    "physical-recovery": {
+      "file": "aosp/release-evidence/gate-physical-recovery.json",
+      "sha256": "a34ed4c946931fe4e62c4ac30a80a253eacb9207739d4802e90fd95f2a3e14eb"
+    },
+    "cache-retention": {
+      "file": "aosp/release-evidence/gate-cache-retention.json",
+      "sha256": "43e2dbdc23d9c7d82d9ef9fc7d2c46c369fae45c057bd45568ea11a02f4cd567"
+    },
+    "candidate-recovery": {
+      "file": "aosp/release-evidence/gate-candidate-recovery.json",
+      "sha256": "efedf6919b577e0e3eb66c694412d93095b4951b684bd2d6f9c41f1a6121faab"
+    }
+  }
+}

@@ -5,13 +5,12 @@ import path from "node:path";
 import {
   Service,
   type IAgentRuntime,
-  type KnownSecretRedactor,
   type KnownSecretRedactionResult,
   type KnownSecretRedactorService,
   type KnownSecretSpan,
   type ServiceClass,
 } from "@elizaos/core";
-import { Effect } from "effect";
+import { Effect, Option, Schema } from "effect";
 import { asRecord, readNumber, readString } from "./types.ts";
 
 export const ALPHA_PASSWORDS_BRIDGE_URL_ENV = "ALPHA_PASSWORDS_BRIDGE_URL";
@@ -21,6 +20,8 @@ export const KNOWN_SECRET_REDACTOR_SERVICE_NAME = "known_secret_redactor";
 const MAX_FRAME_BYTES = 4 * 1024 * 1024;
 const PII_REQUEST_TIMEOUT_MS = 30_000;
 const BRIDGE_TIMEOUT_MS = 2_000;
+const BRIDGE_MAX_TEXTS = 256;
+const BRIDGE_MAX_BYTES = 262_144;
 
 interface InstalledModelLike {
   readonly model: { readonly name: string };
@@ -378,24 +379,67 @@ export function localInferenceEngineFor(
   };
 }
 
-export interface KnownSecretMatch {
-  readonly start: number;
-  readonly end: number;
-  readonly kind: string;
-  readonly key: string;
-}
+const secretMatch = Schema.Struct({
+  start: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  end: Schema.Int,
+  kind: Schema.Trimmed.check(Schema.isNonEmpty()),
+  key: Schema.Trimmed.check(Schema.isNonEmpty()),
+});
+export type KnownSecretMatch = typeof secretMatch.Type;
+
+const decodeSecretBatch = Schema.decodeUnknownOption(Schema.Struct({
+  ok: Schema.Literal(true),
+  results: Schema.Array(Schema.Struct({
+    ok: Schema.Literal(true),
+    redacted: Schema.String,
+    replacementCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+    matches: Schema.optionalKey(Schema.Array(secretMatch)),
+  })),
+}));
 
 export interface KnownSecretRedactionOutcome {
   readonly redacted: string;
   readonly replacementCount: number;
 }
 
+type SecretReply = KnownSecretRedactionOutcome & { readonly matches?: readonly KnownSecretMatch[] };
+
 export interface KnownSecretRedactorBackend {
-  redact(text: string): Promise<{
-    readonly redacted?: string;
-    readonly replacementCount?: number;
-    readonly matches?: readonly KnownSecretMatch[];
-  } | undefined>;
+  redact(text: string): Promise<Partial<SecretReply> | undefined>;
+  redactBatch?(texts: readonly string[]): Promise<readonly SecretReply[]>;
+}
+
+function secretBatches(texts: readonly string[]): string[][] {
+  const envelopeBytes = Buffer.byteLength(JSON.stringify({ texts: [] }));
+  const batches: string[][] = [];
+  let batch: string[] = [];
+  let bytes = envelopeBytes;
+  for (const text of texts) {
+    const size = Buffer.byteLength(JSON.stringify(text));
+    if (size + envelopeBytes > BRIDGE_MAX_BYTES) throw new Error("Vault redaction input too large");
+    if (batch.length === BRIDGE_MAX_TEXTS || (batch.length > 0 && bytes + size + 1 > BRIDGE_MAX_BYTES)) {
+      batches.push(batch);
+      batch = [];
+      bytes = envelopeBytes;
+    }
+    bytes += size + (batch.length === 0 ? 0 : 1);
+    batch.push(text);
+  }
+  if (batch.length > 0) batches.push(batch);
+  return batches;
+}
+
+function validRedaction(text: string, reply: SecretReply): boolean {
+  const { matches, replacementCount, redacted } = reply;
+  if ((replacementCount === 0) !== (redacted === text) || replacementCount > text.length) return false;
+  if (!matches?.length) return true;
+  if (matches.length !== replacementCount) return false;
+  let end = 0;
+  for (const match of matches.toSorted((a, b) => a.start - b.start)) {
+    if (match.start < end || match.end <= match.start || match.end > text.length) return false;
+    end = match.end;
+  }
+  return true;
 }
 
 function isLoopbackBridgeUrl(raw: string): boolean {
@@ -414,20 +458,41 @@ export function createLoopbackPasswordsRedactorBackend(
   const url = baseUrl?.trim().replace(/\/+$/, "");
   const token = bearerToken?.trim();
   if (!url || !token || !isLoopbackBridgeUrl(url)) return undefined;
+  const post = async (body: { text: string } | { texts: readonly string[] }): Promise<unknown> => {
+    const res = await fetch(`${url}/redact`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${token}`,
+        connection: "keep-alive",
+      },
+      body: JSON.stringify(body),
+      redirect: "error",
+      signal: AbortSignal.timeout(BRIDGE_TIMEOUT_MS),
+    });
+    if (!res.ok) throw new Error("Vault redaction unavailable");
+    return res.json();
+  };
   return {
+    async redactBatch(texts) {
+      const results = new Map<string, SecretReply>();
+      for (const batch of secretBatches([...new Set(texts)])) {
+        const reply = decodeSecretBatch(await post({ texts: batch }));
+        if (Option.isNone(reply) || reply.value.results.length !== batch.length ||
+          !reply.value.results.every((item, i) => validRedaction(batch[i], item))) {
+          throw new Error("Invalid vault redaction batch");
+        }
+        for (const [i, result] of reply.value.results.entries()) results.set(batch[i], result);
+      }
+      return texts.map((text) => {
+        const result = results.get(text);
+        if (!result) throw new Error("Incomplete vault redaction batch");
+        return result;
+      });
+    },
     async redact(text: string) {
       try {
-        const res = await fetch(`${url}/redact`, {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({ text }),
-          signal: AbortSignal.timeout(BRIDGE_TIMEOUT_MS),
-        });
-        if (!res.ok) return undefined;
-        const parsed = asRecord(await res.json());
+        const parsed = asRecord(await post({ text }));
         if (parsed.ok !== true) return undefined;
         const matches: KnownSecretMatch[] = [];
         if (Array.isArray(parsed.matches)) {
@@ -486,8 +551,51 @@ function applySecretMatches(
   return { redacted: out, spans, replacementCount: spans.length };
 }
 
+function applySecretReply(
+  text: string,
+  reply: Partial<SecretReply> | undefined,
+  replace?: (span: KnownSecretSpan) => string,
+): KnownSecretRedactionResult {
+  if (reply?.matches?.length && replace) return applySecretMatches(text, reply.matches, replace);
+  if (reply?.redacted !== undefined) {
+    return {
+      redacted: reply.redacted,
+      spans: [],
+      replacementCount: reply.replacementCount ?? reply.matches?.length ?? 0,
+    };
+  }
+  if (!reply?.matches?.length) return { redacted: text, spans: [], replacementCount: 0 };
+  const assigned = new Map<string, string>();
+  return applySecretMatches(text, reply.matches, (span, key) => {
+    const id = `${span.kind}:${key}`;
+    let token = assigned.get(id);
+    if (token === undefined) {
+      token = `__ELIZA_SECRET_${assigned.size + 1}__`;
+      assigned.set(id, token);
+    }
+    return token;
+  });
+}
+
+function makeRedactor(backend: KnownSecretRedactorBackend) {
+  const redactBatch = backend.redactBatch?.bind(backend);
+  return {
+    name: "alpha-native-vault-redactor",
+    redactKnownSecrets: (text: string) => ({ redacted: text, spans: [], replacementCount: 0 }),
+    redactKnownSecretsAsync: async (text: string, replace?: (span: KnownSecretSpan) => string) =>
+      applySecretReply(text, text === "" ? undefined : await backend.redact(text), replace),
+    ...(redactBatch && {
+      async redactKnownSecretsBatchAsync(texts: readonly string[], replace?: (span: KnownSecretSpan) => string) {
+        const replies = await redactBatch(texts);
+        if (replies.length !== texts.length) throw new Error("Incomplete vault redaction batch");
+        return replies.map((reply, i) => applySecretReply(texts[i], reply, replace));
+      },
+    }),
+  };
+}
+
 interface AlphaRedactor extends Service, KnownSecretRedactorService {
-  getRedactor(): KnownSecretRedactor;
+  getRedactor(): ReturnType<typeof makeRedactor>;
   redactKnownSecrets(text: string, mintPlaceholder?: (value: string, kind?: string) => string): Promise<KnownSecretRedactionOutcome>;
 }
 
@@ -497,6 +605,7 @@ interface AlphaRedactorClass extends ServiceClass {
 }
 
 export function createAlphaKnownSecretRedactorService(backend: KnownSecretRedactorBackend): AlphaRedactorClass {
+  const redactor = makeRedactor(backend);
   return class AlphaKnownSecretRedactorService extends Service implements KnownSecretRedactorService {
     static serviceType = KNOWN_SECRET_REDACTOR_SERVICE_NAME;
     capabilityDescription = "Redacts known Alpha vault passwords and payment cards via native Android bridge";
@@ -505,54 +614,15 @@ export function createAlphaKnownSecretRedactorService(backend: KnownSecretRedact
       return Promise.resolve(new AlphaKnownSecretRedactorService(runtime));
     }
 
-    private async redactWithBackend(
-      text: string,
-      replace?: (span: KnownSecretSpan) => string,
-    ): Promise<KnownSecretRedactionResult> {
-      if (text === "") return { redacted: text, spans: [], replacementCount: 0 };
-      const reply = await backend.redact(text);
-      if (reply === undefined) return { redacted: text, spans: [], replacementCount: 0 };
-      if (reply.matches !== undefined && reply.matches.length > 0 && replace !== undefined) {
-        return applySecretMatches(text, reply.matches, (span) => replace(span));
-      }
-      if (reply.redacted !== undefined) {
-        return {
-          redacted: reply.redacted,
-          spans: [],
-          replacementCount: reply.replacementCount ?? reply.matches?.length ?? 0,
-        };
-      }
-      if (reply.matches !== undefined && reply.matches.length > 0) {
-        let index = 0;
-        const assigned = new Map<string, string>();
-        return applySecretMatches(text, reply.matches, (span, key) => {
-          const id = `${span.kind}:${key}`;
-          let token = assigned.get(id);
-          if (token === undefined) {
-            index += 1;
-            token = `__ELIZA_SECRET_${index}__`;
-            assigned.set(id, token);
-          }
-          return token;
-        });
-      }
-      return { redacted: text, spans: [], replacementCount: 0 };
-    }
-
-    getRedactor(): KnownSecretRedactor {
-      return {
-        name: "alpha-native-vault-redactor",
-        redactKnownSecrets: (text: string) => ({ redacted: text, spans: [], replacementCount: 0 }),
-        redactKnownSecretsAsync: (text: string, replace?: (span: KnownSecretSpan) => string) =>
-          this.redactWithBackend(text, replace),
-      };
+    getRedactor() {
+      return redactor;
     }
 
     async redactKnownSecrets(
       text: string,
       mintPlaceholder?: (value: string, kind?: string) => string,
     ): Promise<KnownSecretRedactionOutcome> {
-      const result = await this.redactWithBackend(
+      const result = await redactor.redactKnownSecretsAsync(
         text,
         mintPlaceholder === undefined ? undefined : (span) => mintPlaceholder(span.rawMatch, span.kind),
       );

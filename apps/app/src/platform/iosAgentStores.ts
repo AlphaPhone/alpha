@@ -884,7 +884,7 @@ export class IosElizaDatabaseAdapter {
     return Promise.resolve();
   }
 
-  /** Ensure embedding dimension compatibility (no-op for local adapter). */
+  /** Ensure embedding dimension matches active vector size (no-op for local adapter). */
   ensureEmbeddingDimension(): Promise<void> {
     return Promise.resolve();
   }
@@ -1073,7 +1073,7 @@ export class IosNotesStore {
     return { hydrated: outcome.hydrated, migrated: outcome.migrated };
   }
 
-  /** Return the current canonical `NotesSnapshot`. */
+  /** Return the current `NotesSnapshot`. */
   snapshot(): NotesSnapshot {
     return {
       notes: this.notes.map((n) => ({ ...n })),
@@ -1196,7 +1196,7 @@ abstract class IosSnapshotStore<S> {
     return { hydrated: outcome.hydrated, migrated: outcome.migrated };
   }
 
-  /** Return the current canonical snapshot. */
+  /** Return the current snapshot. */
   snapshot(): S {
     return this.state;
   }
@@ -1677,7 +1677,7 @@ export class IosConversationStore {
     return this.append(created.id, sliced, source.title);
   }
 
-  /** Search stored conversation messages by query text in Alpha's canonical search hit shape. */
+  /** Search stored conversation messages by query text in Alpha's search hit shape. */
   search(query: string, offset = 0, limit = 20): ReadonlyArray<{
     readonly conversationId: string;
     readonly roomId: string;

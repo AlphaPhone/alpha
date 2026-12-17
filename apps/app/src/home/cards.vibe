@@ -218,7 +218,7 @@ schema Feed { readonly state: "complete" | "partial" | "unavailable"; readonly e
 // spec/app/home/cards.md, "An answer replaces what the calendar had; one whose access is off or has no account leaves nothing behind, and one that failed, could not reach it or ran out keeps what was read before, as not up to date"
 effect function readAgent(ticket: number, day: number): Event!!(Agent | Cards.Machine) {
   const { begin, end } = span(day)
-  const request = HttpClientRequest.get("/api/lifeops/calendar/feed", { urlParams: { timeMin: new Date(begin).toISOString(), timeMax: new Date(end).toISOString() } })
+  const request = HttpClientRequest.get("/api/calendar/feed", { urlParams: { timeMin: new Date(begin).toISOString(), timeMax: new Date(end).toISOString() } })
   const feed = ask(Agent, request, Feed) catch () => undefined
   if (feed === undefined) return { type: "agentRead", ticket, source: "Broken", events: [] }
   if (feed.state === "unavailable") return { type: "agentRead", ticket, source: "NotConnected", events: [] }
@@ -341,7 +341,7 @@ const advancing = started(Effect.scoped(effect {
   })))
 }), "advancing the agenda card as events end")
 
-// spec/app/platform/index.md, "A state kept in a shape an earlier build wrote is read in today's shape, with what the owner kept in it"
+// spec/app/platform/index.md, "A state kept in a partial shape is read in the current shape, with what the owner kept in it"
 /** Cards kept before each remembered when it was asked: read as a fresh card is. */
 function storedCards(key: string, start = Cards.initial) {
   const asked = { calendar: { asked: Cards.initial.calendar.asked }, agent: { asked: Cards.initial.agent.asked } }

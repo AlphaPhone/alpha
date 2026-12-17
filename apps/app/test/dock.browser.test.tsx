@@ -9,12 +9,10 @@ import { Machine as Chats } from "../gen/app__assistant__chats.effect.vibe";
 import type { Shell as ShellState } from "../gen/app__shell.ts";
 import type { Canvas as CanvasState } from "../gen/app__shell__keyboard.ts";
 import { seeScreen } from "../src/assistant/screen-dom.ts";
-import { closeAll, coverLifted, only, open, until } from "./alpha.tsx";
+import { closeAll, coverLifted, only, open } from "./alpha.tsx";
 import { closeAllDocks, mountDock } from "./dock-support.tsx";
 import { untoldStep } from "./fakes/ask.ts";
 import { alphaImage, holdHomeRole, scene } from "./fakes/scene.ts";
-import { bindDirect, deviceReceipts } from "./review-support.tsx";
-import { textReview } from "./fakes/text-review.ts";
 import "../src/main.css";
 
 afterEach(async () => {
@@ -86,12 +84,12 @@ async function minimizedInPlace(width: number, height: number) {
 }
 
 describe("Ask Alpha dock", () => {
-  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/notes/previous.md, "Story: Leave the notes from before"
-  it('Ask about the Notes menu (spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone")', async () => {
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/notes/savedImport.md, "Story: Leave saved imported notes"
+  it('Notes menu stays clean (spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true, image: true };
     holdHomeRole(world);
-    const title = "Private earlier memo";
+    const title = "Private archived memo";
     const body = "Private words kept from before";
     const deleted = "Private old deleted note";
     world.notes.previous = {
@@ -99,97 +97,37 @@ describe("Ask Alpha dock", () => {
       trash: [{ id: "launcher-earlier-trash", kind: "text", title: deleted, body: "Other private words" }],
       failing: false,
     };
-    const review = textReview(world.notes.owner, "press-notes-new-folder", { type: "screen_press", label: "New folder" });
-    world.telephony.textReview = review;
     const { alpha } = await open(world, only("home", "assistant", "notice", "view:Notes"));
     await coverLifted(alpha);
     await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Notes" })));
 
     const opener = page.getByRole("button", { name: "Notes options", exact: true });
-    const menu = page.getByRole("dialog", { name: "Notes options", exact: true });
-    const actions = menu.getByRole("menu", { name: "Actions", exact: true });
-    const dock = menu.getByRole("region", { name: "Ask Alpha", exact: true });
-    const composer = dock.getByRole("textbox", { name: "Message Alpha" });
-    const draft = page.getByRole("textbox", { name: "Folder name", exact: true });
+    const menu = page.getByRole("menu", { name: "Notes options", exact: true });
     await expect.element(opener).toBeVisible();
     const button = opener.element();
     if (!(button instanceof HTMLButtonElement)) throw new Error("Notes did not mount its options button");
     button.focus();
     await userEvent.keyboard("{ArrowDown}");
-    await expect.element(actions.getByRole("menuitem", { name: "New folder", exact: true })).toBeVisible();
-    await expect.poll(() => actions.element().contains(document.activeElement)).toBe(true);
-    const openChat = dock.getByRole("button", { name: "Open conversation" });
-    await expect.element(openChat).toBeVisible();
-    await userEvent.keyboard("{Tab}");
-    await expect.element(openChat).toHaveFocus();
-    actions.getByRole("menuitem", { name: "New folder", exact: true }).element().dispatchEvent(
-      new PointerEvent("pointerout", { bubbles: true, pointerType: "mouse", relatedTarget: openChat.element() }),
-    );
-    await expect.element(openChat).toHaveFocus();
+    await expect.element(menu.getByRole("menuitem", { name: "New folder", exact: true })).toBeVisible();
+    await expect.poll(() => menu.element().contains(document.activeElement)).toBe(true);
+    expect(menu.element().querySelector("[data-alpha-menu-dock], [data-alpha-assistant-in-layer]")).toBeNull();
+    const dock = document.querySelector('section[aria-label="Ask Alpha"]');
+    expect(dock).not.toBeNull();
+    expect(menu.element().contains(dock)).toBe(false);
 
-    const openConversation = async () => {
-      await openChat.click();
-      await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Sheet");
-      await composer.click();
-    };
-    await openConversation();
-    await userEvent.keyboard("New folder name");
-    await expect.element(composer).toHaveValue("New folder name");
-    await page.viewport(390, 360);
-    const send = dock.getByRole("button", { name: "Send", exact: true });
-    await expect.poll(() => {
-      const control = send.element();
-      const bounds = control.getBoundingClientRect();
-      return control.contains(document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2));
-    }).toBe(true);
-    await expect.element(composer).toHaveFocus();
-    await page.viewport(390, 844);
-    await expect.element(draft).not.toBeInTheDocument();
     const screen = seeScreen(document);
     expect(screen?.layer).toBe("Notes options");
     const names = screen?.controls.map(({ control }) => control.label) ?? [];
     expect(names).toContain("New folder");
     expect(names).not.toContain("Message Alpha");
-    await composer.fill("");
-    await userEvent.keyboard("{Escape}");
-    await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
-    await expect.element(menu).toBeVisible();
+
     await userEvent.keyboard("{Escape}");
     await expect.element(menu).not.toBeInTheDocument();
     await expect.element(opener).toHaveFocus();
 
     await opener.click();
-    await openConversation();
-    await userEvent.keyboard("Press New folder");
-    world.ask.metadata = [];
-    world.ask.nextReplyChunks = ["Opening a new folder draft."];
-    world.ask.nextActions = () => bindDirect(world, review);
-    await dock.getByRole("button", { name: "Send", exact: true }).click();
-    await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "press-notes-new-folder" })]);
-    const metadata = world.ask.metadata.at(-1);
-    expect(metadata).toMatchObject({ screen: { view: "notes", layer: "Notes options" } });
-    expect(metadata).toHaveProperty("screen.controls", expect.arrayContaining([expect.objectContaining({ label: "New folder", role: "button" })]));
-    await expect.element(menu).not.toBeInTheDocument();
-    await expect.element(draft).toBeVisible();
-
-    const minimize = async () => {
-      await page.getByRole("button", { name: "Minimize chat", exact: true }).click();
-      await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
-    };
-    await minimize();
-    await page.getByRole("button", { name: "Cancel", exact: true }).click();
-    await expect.element(draft).not.toBeInTheDocument();
-    await opener.click();
-    await expect.element(actions.getByRole("menuitem", { name: "Previous notes", exact: true })).toBeVisible();
-    await openConversation();
-    const earlier = textReview(world.notes.owner, "press-previous-notes", { type: "screen_press", label: "Previous notes" });
-    world.telephony.textReview = earlier;
-    world.ask.nextReplyChunks = ["Opening Previous notes."];
-    world.ask.nextActions = () => bindDirect(world, earlier);
-    await composer.fill("Press Previous notes");
-    await dock.getByRole("button", { name: "Send", exact: true }).click();
-    await deviceReceipts(alpha, earlier).toEqual([expect.objectContaining({ outcome: "applied", operationId: "press-previous-notes" })]);
-    expect(world.ask.metadata.at(-1)).toHaveProperty("screen.controls", expect.arrayContaining([expect.objectContaining({ label: "Previous notes", role: "button" })]));
+    await expect.element(menu.getByRole("menuitem", { name: "Previous notes", exact: true })).toBeVisible();
+    await menu.getByRole("menuitem", { name: "Previous notes", exact: true }).click();
 
     const row = page.getByRole("button", { name: new RegExp(title, "u") });
     await expect.element(row).toBeVisible();
@@ -200,7 +138,6 @@ describe("Ask Alpha dock", () => {
     };
     expect(observed().controls).toContain("Return to Notes");
     expect(JSON.stringify(observed())).not.toMatch(/Private/u);
-    await minimize();
     await row.click();
     await expect.element(page.getByRole("heading", { name: title, exact: true })).toBeVisible();
     await expect.element(page.getByRole("article").getByText(body, { exact: true })).toBeVisible();
@@ -208,7 +145,7 @@ describe("Ask Alpha dock", () => {
     expect(JSON.stringify(observed())).not.toMatch(/Private/u);
   });
 
-  // spec/app/assistant/dock.md, "Focusing the composer on the bar raises Ask Alpha to typing"; spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it"
+  // spec/app/assistant/dock.md, "Focusing the composer on the bar raises Ask Alpha to typing"; spec/app/shell/index.md, "Agent navigation shows an admitted app or Home without minimizing Ask Alpha"
   it("Drag the Browser composer (spec/app/assistant/dock.md, \"An empty Browser composer can start a drag without taking focus\")", async () => {
     await page.viewport(390, 844);
     const { runtime } = await mountDock({ view: "Browser" });
@@ -265,7 +202,7 @@ describe("Ask Alpha dock", () => {
 
     await openSheetByMark(runtime);
 
-    // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it"
+    // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home without minimizing Ask Alpha"
     await runtime.runPromise(Effect.flatMap(Shell, (m) => m.send({ type: "agentOpenView", view: "Calendar" })));
     const afterAgentNav = await runtime.runPromise(Effect.flatMap(Shell, (m) => m.get()));
     expect([afterAgentNav.trail.at(-1), afterAgentNav.assistant]).toEqual(["Calendar", "Sheet"]);
@@ -323,7 +260,7 @@ describe("Ask Alpha dock", () => {
     expect(still.assistant).toBe("Bar");
   });
   // spec/app/assistant/dock.md, "Story: Drag Ask Alpha where I want it"; spec/app/assistant/dock.md, "A released drag lands on the bar, a sheet at a height, or the full screen"; spec/app/assistant/dock.md, "A sheet keeps the share of the screen it was left at"; spec/app/assistant/dock.md, "A drag released asks the shell once for where it landed, and keeps a sheet's height"
-  it("Drag and flick through v119 dock heights (spec/app/assistant/dock.md, \"Story: Drag Ask Alpha where I want it\")", async () => {
+  it("Drag and flick through dock heights (spec/app/assistant/dock.md, \"Story: Drag Ask Alpha where I want it\")", async () => {
     await page.viewport(390, 844);
     const { runtime } = await mountDock({ view: "Home" });
     const section = () => document.querySelector<HTMLElement>("section[aria-label='Ask Alpha']");
@@ -572,7 +509,7 @@ describe("Ask Alpha dock", () => {
     expect(draftFrames.at(-1)?.words).toEqual(["Hello"]);
   });
 
-  // spec/app/assistant/dock.md, "Story: Drag Ask Alpha where I want it": as v119's (45f6bed30 chat-overlay-motion-adapter.ts:261-272, 1037-1039), an open sheet pulled down fades by how far it is into the zone above a floor of 62 and 28 points, where no bar is drawn at the press, and a flick down lets its header slide down onto the bar as it fades
+  // spec/app/assistant/dock.md, "Story: Drag Ask Alpha where I want it"
   it.each(["settled", "opening"] as const)("Flick an open sheet down while %s (spec/app/assistant/dock.md, \"Story: Drag Ask Alpha where I want it\")", async (when) => {
     const { runtime, section } = await openHomeSheet(when);
     const handle = section()?.querySelector("[aria-label='Resize chat']");
@@ -586,9 +523,9 @@ describe("Ask Alpha dock", () => {
     };
     const opened = visibleHeight();
     const floor = 62 + 28;
-    const v119Opacity = (height: number) => 1 - Math.min(1, Math.max(0, (floor + 120 - height) / 120));
+    const expectedOpacity = (height: number) => 1 - Math.min(1, Math.max(0, (floor + 120 - height) / 120));
 
-    const drawn: { height: number; opacity: number; v119: number }[] = [];
+    const drawn: { height: number; opacity: number; expected: number }[] = [];
     finger("pointerdown", y);
     let by = 0;
     while (opened - by > 170) {
@@ -597,11 +534,11 @@ describe("Ask Alpha dock", () => {
       finger("pointermove", y + by);
       const height = visibleHeight();
       expect(Math.abs(height - (opened - by))).toBeLessThanOrEqual(2);
-      drawn.push({ height: Math.round(height), opacity: Number(getComputedStyle(section() as HTMLElement).opacity), v119: v119Opacity(height) });
+      drawn.push({ height: Math.round(height), opacity: Number(getComputedStyle(section() as HTMLElement).opacity), expected: expectedOpacity(height) });
     }
     const inZone = drawn.filter(({ height }) => height < floor + 120);
     expect(inZone.length).toBeGreaterThan(0);
-    expect(drawn.filter(({ opacity, v119 }) => Math.abs(opacity - v119) > 0.02)).toEqual([]);
+    expect(drawn.filter(({ opacity, expected }) => Math.abs(opacity - expected) > 0.02)).toEqual([]);
 
     const released = header();
     const falling: { top: number; seen: number }[] = [];
@@ -674,7 +611,7 @@ describe("Ask Alpha dock", () => {
     }
   });
 
-  // spec/app/assistant/dock.md, "Story: Drag Ask Alpha where I want it": as v119's Browser bar (45f6bed30 chat-overlay-motion-adapter.ts:637-646), a bar dragged down and let go is the pill where it is, with no entrance that drops it and lifts it again; spec/app/assistant/dock.md, "Stowing leaves a small white pill wherever Ask Alpha draws its own dock"
+  // spec/app/assistant/dock.md, "Story: Drag Ask Alpha where I want it"; spec/app/assistant/dock.md, "Stowing leaves a small white pill wherever Ask Alpha draws its own dock"
   it("a swipe down on the Browser's bar stows it as the white pill in place, with no entrance, giving the page back the bar's room", async () => {
     await page.viewport(390, 844);
     const { runtime } = await mountDock({ view: "Browser" });
@@ -734,7 +671,7 @@ describe("Ask Alpha dock", () => {
     expect(await placed()).toEqual(clear);
   });
 
-  // spec/app/assistant/dock.md, "In Classic, apps without their own bar use the compact pill except for the Browser, and Type or a swipe up raises Ask Alpha": as v119's pill, a swipe up that starts on Type carries the sheet with the finger and opens it without typing; once it is a drag the sheet holds the pointer, so later moves reach the sheet as a captured touch's do
+  // spec/app/assistant/dock.md, "In the launcher, apps without their own bar use the compact pill except for the Browser, and Type or a swipe up raises Ask Alpha"
   it("a swipe up from Type on the pill follows the finger and opens Sheet without typing", async () => {
     await page.viewport(390, 844);
     const { runtime } = await mountDock({ view: "Calendar" });

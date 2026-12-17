@@ -1020,8 +1020,23 @@ places, Photos' tabs and the account's sections (`spec/agent/views.md` in
 eliza); this model covers neither those ids nor which apps they come with.
 The agent refuses any other view before it replies, so on a
 browser preview "open my messages" is answered that Messages can't open
-here, instead of a promise that it is opening. Which view a request means
-stays the model's choice; nothing matches the owner's words.
+here, instead of a promise that it is opening.
+
+The owner can also name a built-in app directly. A plain command such as
+“Open Notes” or “Switch to Clock” names one available app in full. On the
+phone's own screen it gets a brief acknowledgment and uses the same move
+as opening that app from Home, without waiting for a model. The command and
+its acknowledgment stay together in this conversation on this phone.
+A typed command finishes under its own composer ticket before the move.
+Only the latest request can move the unchanged, nonsensitive screen.
+The local Android launcher also handles “Open Messages” and “Open Phone”
+when it can show only the access screen. Ask Alpha stays available there.
+The access screen gives the agent no new views or phone data.
+
+This shortcut needs a current owner, an observed screen and no pending
+review, quote, attachment or card prompt. Installed app labels, a tab,
+another instruction, or a request that needs interpretation stay with
+the agent. Recognizing a name for a receipt alone never opens anything.
 
 ```quint
 pure val everyView: List[S::View] = List(S::Phone, S::Messages, S::Inbox, S::Telegram, S::Slack, S::Signal, S::Calendar, S::Clock, S::Reminders,

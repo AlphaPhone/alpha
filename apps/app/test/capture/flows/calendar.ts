@@ -1,5 +1,5 @@
 import type { Page } from "playwright";
-import type { ThinWebScreenBridge } from "../../../src/assistant/thin-web-screen.ts";
+import type { SuiteWebScreenBridge } from "../../../src/assistant/suite-web-screen.ts";
 import { agentEvent, agentRequest } from "../../fakes/calendar.ts";
 import { account } from "../../fakes/cloud.ts";
 import type { Scene } from "../../fakes/scene.ts";
@@ -17,8 +17,8 @@ const wide = { width: 1024, height: 768 };
 async function expectCalendarStatus(page: Page, layer: "calendar-reminder-draft" | "calendar-event-changed" | null) {
   if (!standalone(page, "Calendar")) return;
   const response = await page.evaluate(() => {
-    const host: Window & { alphaThinScreen?: ThinWebScreenBridge } = window;
-    return host.alphaThinScreen?.read();
+    const host: Window & { alphaSuiteScreen?: SuiteWebScreenBridge } = window;
+    return host.alphaSuiteScreen?.read();
   });
   if (layer === null) {
     if (response !== null) throw new Error("The Calendar reschedule review must withhold the entire screen");
@@ -321,8 +321,8 @@ const utc = (ms: number) => new Date(ms).toISOString();
 const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 /** The agent's calendar feed, and one event of the agent's calendar, at the network. */
-const feed = "**/api/lifeops/calendar/feed**";
-const oneEvent = "**/api/lifeops/calendar/events/**";
+const feed = "**/api/calendar/feed**";
+const oneEvent = "**/api/calendar/events/**";
 
 /** Every read of the agent's calendar unanswered until the returned release is called. */
 async function unread(page: Page) {
@@ -370,12 +370,12 @@ async function samSignsIn({ page, world }: Capture) {
 interface Given {
   readonly view?: string;
   readonly calendarDay?: { readonly date: string };
-  readonly selectedObject?: { readonly kind: string; readonly id: string; readonly revision: string };
+  readonly selectedObject?: { readonly kind: string; readonly id: string; readonly revision: string; readonly accountId?: string };
 }
 
 /** The agent's answer that says what it was given with the turn. */
 function givenWords(world: Scene, { view, calendarDay, selectedObject }: Given): string {
-  if (selectedObject?.kind === "canonical-calendar-event") return `the event ${world.calendar.events.find((event) => event.id === selectedObject.id)?.title ?? selectedObject.id}, at version ${selectedObject.revision}`;
+  if (selectedObject?.kind === "calendar-event" && selectedObject.accountId === undefined) return `the event ${world.calendar.events.find((event) => event.id === selectedObject.id)?.title ?? selectedObject.id}, at version ${selectedObject.revision}`;
   if (selectedObject?.kind === "calendar-event") return `the phone's event ${selectedObject.id === "p1" ? "Piano lesson" : selectedObject.id}, at revision ${selectedObject.revision.slice(0, 6)}`;
   if (selectedObject?.kind === "calendar-source") return "this phone's own calendar, which the form saves to";
   if (selectedObject !== undefined) return `no event, only what ${view ?? "the screen"} shows`;
@@ -1025,11 +1025,11 @@ export const calendar: AreaFlows = {
       async run(capture) {
         const { page, shot, world } = capture;
         await calendarOpen(capture);
-        await page.route("**/api/lifeops/calendar/feed**", (route) => route.abort());
+        await page.route("**/api/calendar/feed**", (route) => route.abort());
         await day(page, 1);
         await page.getByText("Couldn't load day").waitFor();
         await shot("the day couldn't be read, Retry offered");
-        await page.unroute("**/api/lifeops/calendar/feed**");
+        await page.unroute("**/api/calendar/feed**");
         world.calendar.feedState = "partial";
         await button(page, "Retry").click();
         await page.waitForTimeout(2500);
@@ -1150,12 +1150,12 @@ export const calendar: AreaFlows = {
           await page.mouse.wheel(0, 900);
           await shot("the rest of the form");
         }
-        await page.route("**/api/lifeops/calendar/events", (route) => route.fulfill({ status: 400, json: { code: "CALENDAR_REQUEST_INVALID", error: "The event needs a title, a start, an end and an idempotency key." } }));
+        await page.route("**/api/calendar/events", (route) => route.fulfill({ status: 400, json: { code: "CALENDAR_REQUEST_INVALID", error: "The event needs a title, a start, an end and an idempotency key." } }));
         await button(page, "Save event").click();
         await page.waitForTimeout(2500);
         await scroll(page, "Event details", -3000);
         await shot("the agent refused the save: the edits kept to save again, nothing says so");
-        await page.unroute("**/api/lifeops/calendar/events");
+        await page.unroute("**/api/calendar/events");
         await button(page, "Save event").click();
         await page.waitForTimeout(2500);
         await shot("saved again, to the agent's calendar, and read back");
@@ -1374,14 +1374,14 @@ export const calendar: AreaFlows = {
         await shot("Lunch deleted, with Undo");
         await away(capture);
         await shot("left Calendar and back: the deletion was sent, its Undo still shown");
-        await page.route("**/api/lifeops/calendar/events/**", (route) => (route.request().method() === "DELETE" ? route.fulfill({ status: 409, json: { code: "CALENDAR_TARGET_CHANGED" } }) : route.fallback()));
+        await page.route("**/api/calendar/events/**", (route) => (route.request().method() === "DELETE" ? route.fulfill({ status: 409, json: { code: "CALENDAR_TARGET_CHANGED" } }) : route.fallback()));
         await openEvent(page, "Jordan · term sheet");
         await act(page, "Delete");
         await confirmDelete(page);
         await page.waitForTimeout(13_000);
         await scroll(page, "Calendar timeline", 300);
         await shot("the agent refused the deletion: the event shown again");
-        await page.unroute("**/api/lifeops/calendar/events/**");
+        await page.unroute("**/api/calendar/events/**");
         await openEvent(page, "Gym");
         await act(page, "Delete");
         await button(page, "Yes").click();
@@ -1657,12 +1657,12 @@ export const calendar: AreaFlows = {
           const request = proposed(`approval-${ending.id}`, `Planning block ${String(index + 1)}`, { timeZone: zone });
           await card(capture, request);
           await resolveWith(page, request, ending.answer);
-          if (!ending.feed) await page.route("**/api/lifeops/calendar/feed**", (route) => route.abort());
+          if (!ending.feed) await page.route("**/api/calendar/feed**", (route) => route.abort());
           await button(page, "Approve").click();
           await page.waitForTimeout(3500);
           await shot(ending.label);
           await page.unroute("**/api/approvals/*/resolve");
-          await page.unroute("**/api/lifeops/calendar/feed**");
+          await page.unroute("**/api/calendar/feed**");
         }
       },
     },
@@ -1777,7 +1777,7 @@ export const calendar: AreaFlows = {
         await button(page, "Pause sync").click();
         await page.waitForTimeout(2500);
         await shot("sync paused");
-        const control = "**/api/lifeops/calendar/sync-control";
+        const control = "**/api/calendar/sync-control";
         await page.route(control, async (route) => {
           await page.waitForTimeout(6000);
           return route.fallback();
@@ -2518,7 +2518,7 @@ export const calendar: AreaFlows = {
         await calendarOpen(capture);
         await newEvent(page);
         await page.getByRole("textbox", { name: "Title" }).fill("Dinner with Sam");
-        const release = await hold(page, "**/api/lifeops/calendar/events", "POST");
+        const release = await hold(page, "**/api/calendar/events", "POST");
         await save(page);
         await scroll(page, "Event details", -3000);
         await shot("the save on its way");
@@ -3216,14 +3216,14 @@ export const calendar: AreaFlows = {
         await button(page, "Link Google Calendar").click();
         await page.waitForTimeout(4000);
         await shot("linked and synced: the pause to be asked");
-        await answers(page, "**/api/lifeops/calendar/sync-control", "POST", { error: "busy" }, 503);
+        await answers(page, "**/api/calendar/sync-control", "POST", { error: "busy" }, 503);
         await button(page, "Pause sync").click();
         await page.waitForTimeout(2500);
         await shot("the pause went unanswered: Alpha couldn't confirm it");
-        await page.unroute("**/api/lifeops/calendar/sync-control");
+        await page.unroute("**/api/calendar/sync-control");
         await button(page, "Check again").click();
         await page.waitForTimeout(4000);
-        const release = await hold(page, "**/api/lifeops/calendar/sync-control", "POST");
+        const release = await hold(page, "**/api/calendar/sync-control", "POST");
         await button(page, "Pause sync").click();
         await page.waitForTimeout(800);
         await shot("pausing at the revision just reviewed");

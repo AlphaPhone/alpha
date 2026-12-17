@@ -101,7 +101,7 @@ public final class AlphaSiblingAppResolutionTest {
         AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
         AlphaSuitePolicy.AppRule nativeNotes = policy.ruleForPackage("ai.alphacompute.native.notes");
         AlphaSuitePolicy.AppRule nativeMessages = policy.ruleForPackage("ai.alphacompute.native.messages");
-        AlphaSuitePolicy.AppRule thinNotes = policy.ruleForPackage("ai.alphacompute.notes");
+        AlphaSuitePolicy.AppRule suiteNotes = policy.ruleForPackage("ai.alphacompute.notes");
         AlphaSuitePolicy.AppRule core = policy.ruleForPackage("ai.alphacompute.alphaphone");
 
         var files = policy.ruleForId("native_files");
@@ -114,8 +114,8 @@ public final class AlphaSiblingAppResolutionTest {
         assertTrue(AlphaContextRegistryService.isViewAuthorizedForRule(nativeNotes, "native_notes"));
         assertFalse(AlphaContextRegistryService.isViewAuthorizedForRule(nativeNotes, "messages"));
         assertFalse(AlphaContextRegistryService.isViewAuthorizedForRule(nativeMessages, "notes"));
-        assertTrue(AlphaContextRegistryService.isViewAuthorizedForRule(thinNotes, "Notes"));
-        assertFalse(AlphaContextRegistryService.isViewAuthorizedForRule(thinNotes, "Messages"));
+        assertTrue(AlphaContextRegistryService.isViewAuthorizedForRule(suiteNotes, "Notes"));
+        assertFalse(AlphaContextRegistryService.isViewAuthorizedForRule(suiteNotes, "Messages"));
         assertTrue(AlphaContextRegistryService.isViewAuthorizedForRule(core, "notes"));
         assertFalse(AlphaContextRegistryService.isViewAuthorizedForRule(nativeNotes, ""));
     }

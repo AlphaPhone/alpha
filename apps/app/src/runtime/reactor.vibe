@@ -96,10 +96,12 @@ export interface Spec<I, S, Ev, M, Refused, Undecoded, By extends ReadonlyArray<
  * It ends with its stream, at the first answer the rules refuse, or when it dies; ended in one of the last two ways it
  * sends `lost`, so that no state waits for ever on a job that is gone. A later `Run` or a `Stop` under the same key
  * interrupts it, and then nothing more is sent; a `Stop` then files what `filed` files, the receipt of the item it
- * carried out.
+ * carried out. Start begins a background effect in the sending turn up to its first suspension. Its result
+ * never holds up that turn. It shares the same cancellation keys as Run.
  */
 export data Job<Ev, R, By> {
   Run { key: string; answers: Stream.Stream<Ev, never, R>; lost: Option.Option<Ev>; by: By; allowEmpty: boolean }
+  Start { key: string; work: void!!R }
   Stop { key: string; filed: () => unknown }
 }
 
@@ -255,7 +257,7 @@ export function migratedStore(key: string, migrate: (raw: string | undefined) =>
 }
 
 /**
- * The store for a state kept in a shape an earlier build wrote: `filled` brings what is kept under `key` to today's
+ * The store for a state kept in a partial shape: `filled` brings what is kept under `key` to the current
  * shape, giving each field it lacks the value a fresh machine starts with and dropping each it no longer has, and
  * `parse` says whether that is a state. A state in today's shape, and what is still not a state after it is filled, are
  * read as they were, so that the one is never changed and the other is set aside.
@@ -369,9 +371,9 @@ function reactor<I, S, Ev, M, Fx, Refused, Undecoded, By extends ReadonlyArray<u
       halt(key)
       filed()
     }
-    effect function launch(key: string, work: void!!R): void!! {
+    effect function launch(key: string, work: void!!R, startImmediately = false): void!! {
       const provided = flatMap(whole.context, (context) => Effect.provideContext(Effect.provideService(work, Attempts, attempts), context as Context.Context<R>))
-      try FiberMap.run(running, key, provided, { startImmediately: false })
+      try FiberMap.run(running, key, provided, { startImmediately })
     }
     effect function taken(event: Ev, by: By): boolean!! {
       return effect { try send(event, ...by); return true } catch () => false
@@ -402,6 +404,7 @@ function reactor<I, S, Ev, M, Fx, Refused, Undecoded, By extends ReadonlyArray<u
       for (const fx of outOf(moved)) {
         match (carry(fx, moved)) {
           when { _tag: "Run", let key, let answers, let lost, let by, let allowEmpty }: try launch(key, job(key, answers, lost, by, allowEmpty));
+          when { _tag: "Start", let key, let work }: try launch(key, Effect.asVoid(contained(work, key)), true);
           when { _tag: "Stop", let key, let filed }: stopped(key, filed);
         }
       }

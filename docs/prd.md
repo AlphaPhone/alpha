@@ -35,7 +35,7 @@ Keep prototype styling and identity separate from real data/capability claims.
 | AP-07 | Daily overview, agenda, attention and resident briefs | P1; actual sources, freshness/empty/error states; phone-powered-on schedules only |
 | AP-08 | Phone, SMS/MMS and Contacts only on Alpha AOSP | P0 AOSP; real native providers/roles with Alpha preassigned as default dialer and SMS app (P-75), owned carrier endpoints, emergency system access; hidden and capability-gated elsewhere |
 | AP-09 | Gmail, Calendar and reviewed cross-app mail attachments | P1; incremental Gmail scopes, real delivery, optional Google Calendar connection and explicit local-first sync, availability semantics, durable deletion Undo and source/account isolation; Cloud Calendar remains separate from native Calendar access |
-| AP-10 | Browser, camera, full permitted Photos, Cloud Maps on Google Maps Platform (P-64), Notes and Files | P1; normal third-party cookies allowed, ephemeral private tabs, eligible autofill, native secure camera, agent Maps controls with Google attribution and caching terms (P-64), local speech always available (P-60), canonical Notes records (P-59) with three-day Trash; no app-data import/export |
+| AP-10 | Browser, camera, full permitted Photos, Cloud Maps on Google Maps Platform (P-64), Notes and Files | P1; normal third-party cookies allowed, ephemeral private tabs, eligible autofill, native secure camera, agent Maps controls with Google attribution and caching terms (P-64), local speech always available (P-60), agent Notes records (P-59) with three-day Trash; no app-data import/export |
 | AP-11 | Resident workflows, approvals and run history | P1; bounded permissions, durable receipts, missed recovery, owner-return notices and no powered-off execution |
 | AP-12 | Settings, subscriptions, permissions, runtime speech route and availability (P-60), system shade, on-demand carrier/SIM activation details and reset | P0; truthful state, responsive controls, no backup/import/export, confirmed private-data reset |
 | AP-13 | Wallet | Deferred: removed from MVP; views, native adapters and agent actions remain disabled on stock Android and the Alpha image |
@@ -46,11 +46,11 @@ Keep prototype styling and identity separate from real data/capability claims.
 ## Explicit limits and decisions
 
 All 32 choices are resolved as policy; implementation and acceptance remain
-separate. P-01 and P-07 are superseded:
+separate. Under current voice policy (P-60):
 manual send applies to dictation and conversation voice submits automatically. Local
 speech models always ship. Cloud speech is the default when signed in to Eliza Cloud or
 a Cartesia key is installed; local speech is used otherwise and as the fallback when
-Cloud speech fails (owner decision 2026-11-10, replacing "never an automatic fallback").
+Cloud speech fails (owner decision 2026-11-10).
 Clef end-of-turn runs in Eliza Cloud (P-60). Production Maps uses Google Maps Platform through Eliza Cloud (P-64).
 Local speech does not imply an offline language model. Hosted inference receives disclosed selected context.
 Location for Alpha is on by default. When Android allows access, ordinary chats
@@ -65,11 +65,11 @@ Settings → Privacy.
 Full photo access is local permission scope, not bulk Cloud upload authorization.
 
 Passkeys, Telegram, Discord and Wallet are outside MVP. The Alpha Compute
-package starts with its own private data on devices with the former
-Alpha Phone package. No app-data migration, backup or import/export
+package starts with its own private data on devices with another
+Alpha package. No app-data migration, backup or import/export
 workflow between packages is planned. Updates to the current package must keep
-existing notes accessible, including notes saved on the phone before canonical
-Notes became the default. Keep the existing recovery path for unreadable notes.
+existing notes accessible, including archived device notes stored on the phone.
+Keep the recovery path for unreadable notes.
 Retire an older source reader only after verifying that the affected records can
 be recovered through an upgrade or export. Ordinary Files and attachment operations
 remain. Secure camera, Clock, shade and emergency facilities remain native/system
@@ -79,7 +79,7 @@ surfaces. Always-on listening is an AOSP MVP gate and never implicitly enabled.
 
 The source still contains behavior that differs from remaining policy, including
 credit-oriented onboarding and deferred Phone/SMS/Contacts. P-60's November 10
-routing amendment supersedes its earlier Settings switches; qualification of the
+routing decision sets the Settings speech switches; qualification of the
 packaged models and device audio remains separate. The approval itself changes no
 runtime or qualification record. Track implementation gaps and execution results
 against the current source.

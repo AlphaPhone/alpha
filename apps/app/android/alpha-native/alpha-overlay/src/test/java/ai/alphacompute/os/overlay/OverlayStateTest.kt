@@ -994,10 +994,10 @@ class OverlayStateTest {
         )
         val streams = listOf("content://media/external/images/media/99")
         for (action in actions) {
-            for ((source, legacy, assist) in aliases) {
+            for ((source, alternate, assist) in aliases) {
                 val blocked = requireNotNull(ScreenshotAttachmentCodec.parseIncomingIntent(
                     action, "image/png", "Private title", "Private caption", streams,
-                    sourcePackage = source, legacySourcePackage = legacy, assistPackage = assist,
+                    sourcePackage = source, alternateSourcePackage = alternate, assistPackage = assist,
                     trustedPrompt = "Private prompt",
                 ))
                 assertTrue(blocked.blockedSelfCapture)
@@ -2069,60 +2069,60 @@ class OverlayStateTest {
     fun assistSheetLaunchRequest_parsesPromptAliasesAndStartVoiceFlags() {
         val primaryPrompt = AlphaAssistSheetActivity.parseLaunchRequest(
             promptExtra = "  Check my meetings  ",
-            legacyPromptExtra = "ignored legacy",
-            legacyQueryExtra = "ignored query",
+            shortPromptExtra = "ignored prompt",
+            overlayQueryExtra = "ignored query",
             startVoiceExtra = true,
-            legacyStartVoiceExtra = true,
+            overlayStartVoiceExtra = true,
         )
         assertEquals("Check my meetings", primaryPrompt.initialPrompt)
         assertFalse(primaryPrompt.startVoice)
 
-        val legacyPrompt = AlphaAssistSheetActivity.parseLaunchRequest(
+        val shortPrompt = AlphaAssistSheetActivity.parseLaunchRequest(
             promptExtra = "   ",
-            legacyPromptExtra = "Draft reply to Maya",
-            legacyQueryExtra = "fallback query",
+            shortPromptExtra = "Draft reply to Maya",
+            overlayQueryExtra = "fallback query",
             startVoiceExtra = true,
-            legacyStartVoiceExtra = false,
+            overlayStartVoiceExtra = false,
         )
-        assertEquals("Draft reply to Maya", legacyPrompt.initialPrompt)
-        assertFalse(legacyPrompt.startVoice)
+        assertEquals("Draft reply to Maya", shortPrompt.initialPrompt)
+        assertFalse(shortPrompt.startVoice)
 
-        val legacyQuery = AlphaAssistSheetActivity.parseLaunchRequest(
+        val overlayQuery = AlphaAssistSheetActivity.parseLaunchRequest(
             promptExtra = null,
-            legacyPromptExtra = "",
-            legacyQueryExtra = "Set alarm for 7am",
+            shortPromptExtra = "",
+            overlayQueryExtra = "Set alarm for 7am",
             startVoiceExtra = false,
-            legacyStartVoiceExtra = true,
+            overlayStartVoiceExtra = true,
         )
-        assertEquals("Set alarm for 7am", legacyQuery.initialPrompt)
-        assertFalse(legacyQuery.startVoice)
+        assertEquals("Set alarm for 7am", overlayQuery.initialPrompt)
+        assertFalse(overlayQuery.startVoice)
 
         val voiceDirect = AlphaAssistSheetActivity.parseLaunchRequest(
             promptExtra = null,
-            legacyPromptExtra = null,
-            legacyQueryExtra = null,
+            shortPromptExtra = null,
+            overlayQueryExtra = null,
             startVoiceExtra = true,
-            legacyStartVoiceExtra = false,
+            overlayStartVoiceExtra = false,
         )
         assertNull(voiceDirect.initialPrompt)
         assertTrue(voiceDirect.startVoice)
 
-        val voiceLegacy = AlphaAssistSheetActivity.parseLaunchRequest(
+        val voiceOverlay = AlphaAssistSheetActivity.parseLaunchRequest(
             promptExtra = null,
-            legacyPromptExtra = null,
-            legacyQueryExtra = null,
+            shortPromptExtra = null,
+            overlayQueryExtra = null,
             startVoiceExtra = false,
-            legacyStartVoiceExtra = true,
+            overlayStartVoiceExtra = true,
         )
-        assertNull(voiceLegacy.initialPrompt)
-        assertTrue(voiceLegacy.startVoice)
+        assertNull(voiceOverlay.initialPrompt)
+        assertTrue(voiceOverlay.startVoice)
 
         val emptyLaunch = AlphaAssistSheetActivity.parseLaunchRequest(
             promptExtra = null,
-            legacyPromptExtra = null,
-            legacyQueryExtra = null,
+            shortPromptExtra = null,
+            overlayQueryExtra = null,
             startVoiceExtra = false,
-            legacyStartVoiceExtra = false,
+            overlayStartVoiceExtra = false,
         )
         assertNull(emptyLaunch.initialPrompt)
         assertFalse(emptyLaunch.startVoice)

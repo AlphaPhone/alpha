@@ -110,7 +110,7 @@ import java.net.URI
 
 internal val BROWSER_ASK_ALPHA_DOCK_CLEARANCE = 104.dp
 
-private data class BrowserOgPalette(
+private data class BrowserPalette(
     val isDark: Boolean,
     val background: Color,
     val foreground: Color,
@@ -124,11 +124,11 @@ private data class BrowserOgPalette(
 )
 
 @Composable
-private fun rememberBrowserOgPalette(): BrowserOgPalette {
+private fun rememberBrowserPalette(): BrowserPalette {
     val isDark = LocalAlphaDarkTheme.current ?: isSystemInDarkTheme()
     return remember(isDark) {
         if (isDark) {
-            BrowserOgPalette(
+            BrowserPalette(
                 isDark = true,
                 background = Color(0xFF000000),
                 foreground = Color(0xFFFFFFFF),
@@ -141,7 +141,7 @@ private fun rememberBrowserOgPalette(): BrowserOgPalette {
                 destructive = Color(0xFFFF6B60),
             )
         } else {
-            BrowserOgPalette(
+            BrowserPalette(
                 isDark = false,
                 background = Color(0xFFFFFFFF),
                 foreground = Color(0xFF000000),
@@ -228,6 +228,8 @@ fun BrowserScreen(
     onLibrarySearchChange: (String) -> Unit,
     onToggleDesktopMode: () -> Unit,
     onSetSearchEngine: (BrowserSearchEngine) -> Unit,
+    onOpenExternalBrowser: (BrowserTab?) -> Unit = {},
+    onClearSiteData: (BrowserTab?) -> Unit = {},
     onOpenFindInPage: () -> Unit,
     onUpdateFindQuery: (String) -> Unit,
     onFindNext: (Boolean) -> Unit,
@@ -235,7 +237,7 @@ fun BrowserScreen(
     onDismissBanner: () -> Unit,
     onCoverChanged: (Any, Boolean) -> Unit,
 ) {
-    val palette = rememberBrowserOgPalette()
+    val palette = rememberBrowserPalette()
     val activeTab = uiState.activeTab
     val density = LocalDensity.current
     val ime = rememberOwnerIme(tabCards)
@@ -415,6 +417,21 @@ fun BrowserScreen(
                     onDismissSheet()
                     onAskAlphaPage(reviewedPage)
                 },
+                onToggleDesktopMode = onToggleDesktopMode,
+                onCycleSearchEngine = {
+                    val engines = BrowserSearchEngine.entries
+                    val next = engines[(engines.indexOf(uiState.searchEngine) + 1) % engines.size]
+                    onSetSearchEngine(next)
+                    onDismissSheet()
+                },
+                onOpenExternalBrowser = {
+                    onDismissSheet()
+                    onOpenExternalBrowser(reviewedPage)
+                },
+                onClearSiteData = {
+                    onDismissSheet()
+                    onClearSiteData(reviewedPage)
+                },
             )
         }
 
@@ -461,7 +478,7 @@ fun BrowserScreen(
 
 @Composable
 private fun BrowserTopBar(
-    palette: BrowserOgPalette,
+    palette: BrowserPalette,
     activeTab: BrowserTab?,
     tabCount: Int,
     onEditAddress: () -> Unit,
@@ -498,7 +515,7 @@ private fun BrowserTopBar(
         ) {
             if (isPrivate) {
                 Icon(
-                    imageVector = BrowserOgIcons.PrivateMask,
+                    imageVector = BrowserIcons.PrivateMask,
                     contentDescription = "Private tab",
                     tint = palette.foreground,
                     modifier = Modifier.size(16.dp),
@@ -506,7 +523,7 @@ private fun BrowserTopBar(
                 Spacer(modifier = Modifier.width(8.dp))
             } else if (activeTab?.shareable == true) {
                 Icon(
-                    imageVector = if (activeTab.isSecure) BrowserOgIcons.Lock else BrowserOgIcons.LockOpen,
+                    imageVector = if (activeTab.isSecure) BrowserIcons.Lock else BrowserIcons.LockOpen,
                     contentDescription = if (activeTab.isSecure) "Secure connection" else "Not secure",
                     tint = palette.mutedForeground,
                     modifier = Modifier.size(14.dp),
@@ -554,7 +571,7 @@ private fun BrowserTopBar(
                 modifier = Modifier.size(width = 38.dp, height = 44.dp),
             ) {
                 Icon(
-                    imageVector = BrowserOgIcons.Close,
+                    imageVector = BrowserIcons.Close,
                     contentDescription = "Stop loading",
                     tint = palette.foreground,
                     modifier = Modifier.size(19.dp),
@@ -568,7 +585,7 @@ private fun BrowserTopBar(
             modifier = Modifier.size(width = 40.dp, height = 44.dp),
         ) {
             Icon(
-                imageVector = BrowserOgIcons.ChevronLeft,
+                imageVector = BrowserIcons.ChevronLeft,
                 contentDescription = "Previous page",
                 tint = if (canGoBack) palette.foreground else palette.foreground.copy(alpha = 0.28f),
                 modifier = Modifier.size(20.dp),
@@ -581,7 +598,7 @@ private fun BrowserTopBar(
             modifier = Modifier.size(width = 40.dp, height = 44.dp),
         ) {
             Icon(
-                imageVector = BrowserOgIcons.ChevronRight,
+                imageVector = BrowserIcons.ChevronRight,
                 contentDescription = "Next page",
                 tint = if (canGoForward) palette.foreground else palette.foreground.copy(alpha = 0.28f),
                 modifier = Modifier.size(20.dp),
@@ -621,7 +638,7 @@ private fun BrowserTopBar(
             modifier = Modifier.size(width = 42.dp, height = 44.dp),
         ) {
             Icon(
-                imageVector = BrowserOgIcons.Ellipsis,
+                imageVector = BrowserIcons.Ellipsis,
                 contentDescription = BROWSER_MENU,
                 tint = palette.foreground,
                 modifier = Modifier.size(21.dp),
@@ -632,7 +649,7 @@ private fun BrowserTopBar(
 
 @Composable
 private fun BrowserAddressEditBar(
-    palette: BrowserOgPalette,
+    palette: BrowserPalette,
     value: String,
     onValueChange: (String) -> Unit,
     onSubmit: () -> Unit,
@@ -664,7 +681,7 @@ private fun BrowserAddressEditBar(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
-                imageVector = BrowserOgIcons.Search,
+                imageVector = BrowserIcons.Search,
                 contentDescription = null,
                 tint = palette.mutedForeground,
                 modifier = Modifier.size(16.dp),
@@ -715,7 +732,7 @@ private fun BrowserAddressEditBar(
                     modifier = Modifier.size(36.dp),
                 ) {
                     Icon(
-                        imageVector = BrowserOgIcons.Close,
+                        imageVector = BrowserIcons.Close,
                         contentDescription = BROWSER_CLEAR_ADDRESS,
                         tint = palette.mutedForeground,
                         modifier = Modifier.size(17.dp),
@@ -732,7 +749,7 @@ private fun BrowserAddressEditBar(
             modifier = Modifier.size(44.dp),
         ) {
             Icon(
-                imageVector = BrowserOgIcons.Close,
+                imageVector = BrowserIcons.Close,
                 contentDescription = BROWSER_CANCEL_EDITING,
                 tint = palette.foreground,
                 modifier = Modifier.size(20.dp),
@@ -743,7 +760,7 @@ private fun BrowserAddressEditBar(
 
 @Composable
 private fun BrowserAddressSuggestions(
-    palette: BrowserOgPalette,
+    palette: BrowserPalette,
     query: String,
     isPrivate: Boolean,
     bookmarks: List<BookmarkEntry>,
@@ -788,7 +805,7 @@ private fun BrowserAddressSuggestions(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Icon(
-                        imageVector = BrowserOgIcons.PrivateMask,
+                        imageVector = BrowserIcons.PrivateMask,
                         contentDescription = null,
                         tint = palette.mutedForeground,
                         modifier = Modifier.size(18.dp),
@@ -812,7 +829,7 @@ private fun BrowserAddressSuggestions(
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 Icon(
-                    imageVector = if (isBookmark) BrowserOgIcons.StarOutline else BrowserOgIcons.Clock,
+                    imageVector = if (isBookmark) BrowserIcons.StarOutline else BrowserIcons.Clock,
                     contentDescription = null,
                     tint = palette.mutedForeground,
                     modifier = Modifier.size(18.dp),
@@ -847,7 +864,7 @@ private data class BrowserOverflowItem(
 
 @Composable
 private fun BrowserOverflowMenuOverlay(
-    palette: BrowserOgPalette,
+    palette: BrowserPalette,
     uiState: BrowserUiState,
     activeTab: BrowserTab?,
     onDismiss: () -> Unit,
@@ -860,48 +877,86 @@ private fun BrowserOverflowMenuOverlay(
     onSharePage: () -> Unit,
     onOpenPasswords: () -> Unit,
     onAskPage: () -> Unit,
+    onToggleDesktopMode: () -> Unit,
+    onCycleSearchEngine: () -> Unit,
+    onOpenExternalBrowser: () -> Unit,
+    onClearSiteData: () -> Unit,
 ) {
     val hasPage = activeTab != null && !activeTab.isBlank
     val isPrivate = activeTab?.isPrivate == true
     val isLoading = activeTab?.isLoading == true
     val isBookmarked = uiState.isCurrentPageBookmarked
+    val isDesktop = activeTab?.isDesktopMode == true
 
     val items = buildList {
         add(
             BrowserOverflowItem(
                 label = if (isLoading) "Stop" else "Reload",
-                icon = if (isLoading) BrowserOgIcons.Close else BrowserOgIcons.RotateCw,
+                icon = if (isLoading) BrowserIcons.Close else BrowserIcons.RotateCw,
                 enabled = hasPage,
                 onClick = onReloadOrStop,
             ),
         )
-        add(BrowserOverflowItem(label = BROWSER_NEW_TAB, icon = BrowserOgIcons.Plus, onClick = onNewTab))
-        add(BrowserOverflowItem(label = "Private tab", icon = BrowserOgIcons.PrivateMask, onClick = onPrivateTab))
+        add(BrowserOverflowItem(label = BROWSER_NEW_TAB, icon = BrowserIcons.Plus, onClick = onNewTab))
+        add(BrowserOverflowItem(label = "Private tab", icon = BrowserIcons.PrivateMask, onClick = onPrivateTab))
         add(
             BrowserOverflowItem(
                 label = if (isBookmarked) "Bookmarked" else "Bookmark",
-                icon = if (isBookmarked) BrowserOgIcons.StarFilled else BrowserOgIcons.StarOutline,
+                icon = if (isBookmarked) BrowserIcons.StarFilled else BrowserIcons.StarOutline,
                 enabled = activeTab?.shareable == true && !isPrivate,
                 onClick = onToggleBookmark,
             ),
         )
-        add(BrowserOverflowItem(label = BROWSER_LIBRARY, icon = BrowserOgIcons.Clock, onClick = onOpenLibrary))
+        add(BrowserOverflowItem(label = BROWSER_LIBRARY, icon = BrowserIcons.Clock, onClick = onOpenLibrary))
         if (hasPage) {
-            add(BrowserOverflowItem(label = BROWSER_FIND, icon = BrowserOgIcons.Search, onClick = onOpenFindInPage))
+            add(BrowserOverflowItem(label = BROWSER_FIND, icon = BrowserIcons.Search, onClick = onOpenFindInPage))
         }
         add(
             BrowserOverflowItem(
+                label = if (isDesktop) "Mobile site" else "Desktop site",
+                icon = BrowserIcons.Globe,
+                enabled = hasPage,
+                onClick = onToggleDesktopMode,
+            ),
+        )
+        add(
+            BrowserOverflowItem(
+                label = "Search: ${uiState.searchEngine.label}",
+                icon = BrowserIcons.Search,
+                onClick = onCycleSearchEngine,
+            ),
+        )
+        add(
+            BrowserOverflowItem(
                 label = "Share",
-                icon = BrowserOgIcons.Share2,
+                icon = BrowserIcons.Share2,
                 enabled = activeTab?.shareable == true,
                 onClick = onSharePage,
             ),
         )
-        add(BrowserOverflowItem(label = "Passwords", icon = BrowserOgIcons.Lock, onClick = onOpenPasswords))
+        if (activeTab?.shareable == true && activeTab.isSecure) {
+            add(
+                BrowserOverflowItem(
+                    label = "Open in another browser",
+                    icon = BrowserIcons.ExternalLink,
+                    onClick = onOpenExternalBrowser,
+                ),
+            )
+        }
+        if (activeTab?.shareable == true && !isPrivate) {
+            add(
+                BrowserOverflowItem(
+                    label = "Clear site data",
+                    icon = BrowserIcons.Trash2,
+                    onClick = onClearSiteData,
+                ),
+            )
+        }
+        add(BrowserOverflowItem(label = "Passwords", icon = BrowserIcons.Lock, onClick = onOpenPasswords))
         add(
             BrowserOverflowItem(
                 label = if (isPrivate) "Review excerpt" else "Ask",
-                icon = BrowserOgIcons.AlphaStarburst,
+                icon = BrowserIcons.AlphaStarburst,
                 enabled = activeTab?.canReviewForChat == true,
                 onClick = onAskPage,
             ),
@@ -1011,7 +1066,7 @@ internal fun siteInitial(label: String): String {
 }
 
 @Composable
-private fun SiteInitial(label: String, palette: BrowserOgPalette) {
+private fun SiteInitial(label: String, palette: BrowserPalette) {
     Text(
         text = siteInitial(label),
         color = palette.foreground,
@@ -1045,7 +1100,7 @@ private class HomeSearchPlacement {
 
 @Composable
 private fun BrowserNewTabContent(
-    palette: BrowserOgPalette,
+    palette: BrowserPalette,
     isPrivate: Boolean,
     query: String,
     onQueryChange: (String) -> Unit,
@@ -1098,7 +1153,7 @@ private fun BrowserNewTabContent(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Icon(
-                    imageVector = BrowserOgIcons.Search,
+                    imageVector = BrowserIcons.Search,
                     contentDescription = null,
                     tint = palette.mutedForeground,
                     modifier = Modifier.size(18.dp),
@@ -1162,7 +1217,7 @@ private fun BrowserNewTabContent(
                         }.size(38.dp),
                     ) {
                         Icon(
-                            imageVector = BrowserOgIcons.Close,
+                            imageVector = BrowserIcons.Close,
                             contentDescription = CLEAR_SEARCH_LABEL,
                             tint = palette.mutedForeground,
                             modifier = Modifier.size(16.dp),
@@ -1182,7 +1237,7 @@ private fun BrowserNewTabContent(
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            imageVector = BrowserOgIcons.ArrowRight,
+                            imageVector = BrowserIcons.ArrowRight,
                             contentDescription = "Search",
                             tint = palette.alphaForeground,
                             modifier = Modifier.size(18.dp),
@@ -1199,7 +1254,7 @@ private fun BrowserNewTabContent(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Icon(
-                    imageVector = BrowserOgIcons.PrivateMask,
+                    imageVector = BrowserIcons.PrivateMask,
                     contentDescription = null,
                     tint = palette.mutedForeground,
                     modifier = Modifier.size(16.dp),
@@ -1315,7 +1370,7 @@ private fun GoogleWordmark(
 
 @Composable
 private fun BrowserTabsOverlay(
-    palette: BrowserOgPalette,
+    palette: BrowserPalette,
     uiState: BrowserUiState,
     tabCards: ScreenPlacements<Unit>,
     dockClearance: androidx.compose.ui.unit.Dp,
@@ -1349,7 +1404,7 @@ private fun BrowserTabsOverlay(
                 modifier = Modifier.size(44.dp),
             ) {
                 Icon(
-                    imageVector = BrowserOgIcons.ChevronLeft,
+                    imageVector = BrowserIcons.ChevronLeft,
                     contentDescription = BROWSER_BACK_TO_PAGE,
                     tint = palette.foreground,
                     modifier = Modifier.size(22.dp),
@@ -1390,7 +1445,7 @@ private fun BrowserTabsOverlay(
                 modifier = Modifier.size(44.dp),
             ) {
                 Icon(
-                    imageVector = BrowserOgIcons.Plus,
+                    imageVector = BrowserIcons.Plus,
                     contentDescription = BROWSER_NEW_TAB,
                     tint = palette.foreground,
                     modifier = Modifier.size(22.dp),
@@ -1461,9 +1516,9 @@ private fun BrowserTabsOverlay(
                     ) {
                         Icon(
                             imageVector = when {
-                                tab.isPrivate -> BrowserOgIcons.PrivateMask
-                                tab.isBlank -> BrowserOgIcons.Search
-                                else -> BrowserOgIcons.Globe
+                                tab.isPrivate -> BrowserIcons.PrivateMask
+                                tab.isBlank -> BrowserIcons.Search
+                                else -> BrowserIcons.Globe
                             },
                             contentDescription = null,
                             tint = palette.mutedForeground,
@@ -1472,7 +1527,7 @@ private fun BrowserTabsOverlay(
                         Spacer(Modifier.weight(1f))
                         IconButton(onClick = { onCloseTab(tab.id) }) {
                             Icon(
-                                imageVector = BrowserOgIcons.Close,
+                                imageVector = BrowserIcons.Close,
                                 contentDescription = closeTabLabel(index + 1, title, isCurrent, tab.isPrivate),
                                 tint = palette.foreground,
                                 modifier = Modifier.size(17.dp),
@@ -1505,7 +1560,7 @@ private fun BrowserTabsOverlay(
 
 @Composable
 private fun BrowserLibraryOverlay(
-    palette: BrowserOgPalette,
+    palette: BrowserPalette,
     section: BrowserSheet,
     status: BrowserLibraryStatus,
     notice: String?,
@@ -1559,7 +1614,7 @@ private fun BrowserLibraryOverlay(
                 modifier = Modifier.size(44.dp),
             ) {
                 Icon(
-                    imageVector = BrowserOgIcons.ChevronLeft,
+                    imageVector = BrowserIcons.ChevronLeft,
                     contentDescription = BROWSER_BACK_TO_PAGE,
                     tint = palette.foreground,
                     modifier = Modifier.size(22.dp),
@@ -1596,7 +1651,7 @@ private fun BrowserLibraryOverlay(
                     modifier = Modifier.size(44.dp),
                 ) {
                     Icon(
-                        imageVector = BrowserOgIcons.Trash2,
+                        imageVector = BrowserIcons.Trash2,
                         contentDescription = "Clear history",
                         tint = palette.foreground,
                         modifier = Modifier.size(20.dp),
@@ -1617,7 +1672,7 @@ private fun BrowserLibraryOverlay(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Icon(
-                imageVector = BrowserOgIcons.Download,
+                imageVector = BrowserIcons.Download,
                 contentDescription = null,
                 tint = palette.foreground,
                 modifier = Modifier.size(18.dp),
@@ -1748,7 +1803,7 @@ private fun BrowserLibraryOverlay(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Icon(
-                        imageVector = if (isHistory) BrowserOgIcons.Clock else BrowserOgIcons.StarOutline,
+                        imageVector = if (isHistory) BrowserIcons.Clock else BrowserIcons.StarOutline,
                         contentDescription = null,
                         tint = palette.mutedForeground,
                         modifier = Modifier.size(28.dp),
@@ -1811,7 +1866,7 @@ private fun BrowserLibraryOverlay(
                             modifier = Modifier.size(40.dp),
                         ) {
                             Icon(
-                                imageVector = BrowserOgIcons.Close,
+                                imageVector = BrowserIcons.Close,
                                 contentDescription = if (isHistory) "Remove from history" else "Remove bookmark",
                                 tint = palette.mutedForeground,
                                 modifier = Modifier.size(18.dp),
@@ -1828,7 +1883,7 @@ private fun BrowserLibraryOverlay(
 private fun LibrarySegmentTab(
     label: String,
     selected: Boolean,
-    palette: BrowserOgPalette,
+    palette: BrowserPalette,
     onClick: () -> Unit,
 ) {
     Box(
@@ -1851,7 +1906,7 @@ private fun LibrarySegmentTab(
 
 @Composable
 private fun FindInPageOverlayBar(
-    palette: BrowserOgPalette,
+    palette: BrowserPalette,
     findState: FindInPageState,
     canStep: Boolean,
     onQueryChange: (String) -> Unit,
@@ -1909,7 +1964,7 @@ private fun FindInPageOverlayBar(
             }
             IconButton(onClick = onPrev, enabled = canStep, modifier = Modifier.size(40.dp)) {
                 Icon(
-                    imageVector = BrowserOgIcons.ChevronUp,
+                    imageVector = BrowserIcons.ChevronUp,
                     contentDescription = BROWSER_PREVIOUS_MATCH,
                     tint = if (canStep) palette.foreground else palette.mutedForeground,
                     modifier = Modifier.size(18.dp),
@@ -1917,7 +1972,7 @@ private fun FindInPageOverlayBar(
             }
             IconButton(onClick = onNext, enabled = canStep, modifier = Modifier.size(40.dp)) {
                 Icon(
-                    imageVector = BrowserOgIcons.ChevronDown,
+                    imageVector = BrowserIcons.ChevronDown,
                     contentDescription = BROWSER_NEXT_MATCH,
                     tint = if (canStep) palette.foreground else palette.mutedForeground,
                     modifier = Modifier.size(18.dp),
@@ -1925,7 +1980,7 @@ private fun FindInPageOverlayBar(
             }
             IconButton(onClick = onClose, modifier = Modifier.size(48.dp)) {
                 Icon(
-                    imageVector = BrowserOgIcons.Close,
+                    imageVector = BrowserIcons.Close,
                     contentDescription = BROWSER_CLOSE_FIND,
                     tint = palette.foreground,
                     modifier = Modifier.size(18.dp),
@@ -1937,7 +1992,7 @@ private fun FindInPageOverlayBar(
 
 @Composable
 private fun StatusNoticePill(
-    palette: BrowserOgPalette,
+    palette: BrowserPalette,
     message: String,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
@@ -1963,7 +2018,7 @@ private fun StatusNoticePill(
 
 @Composable
 private fun PageErrorOverlay(
-    palette: BrowserOgPalette,
+    palette: BrowserPalette,
     url: String,
     message: String,
     onRetry: () -> Unit,

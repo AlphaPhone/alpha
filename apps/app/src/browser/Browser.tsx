@@ -30,7 +30,7 @@ import type { Alpha, Resident } from "../runtime/ui.tsx";
 import { Time } from "../runtime/index.vibe";
 import { AppBack } from "../shell/ui.tsx";
 import { bindScreenControlVisit, bindScreenFill, claimScreenPress, isScreenTargetProtected, screenFullyVisible, seeScreen } from "../assistant/screen-dom.ts";
-import { thinScreenConfirmation, thinScreenDestination, thinScreenRowAt } from "../assistant/thin-web-screen.ts";
+import { suiteScreenConfirmation, suiteScreenDestination, suiteScreenRowAt } from "../assistant/suite-web-screen.ts";
 import { desktopPreview } from "../shell/index.vibe";
 import { StandaloneView } from "../surface.ts";
 import type { ManagedRuntime } from "effect";
@@ -233,7 +233,7 @@ function matchesRetainedTab(source: RetainedTabSource, state: State, expected: R
 
 function captureRetainedTab(source: RetainedTabSource, button: HTMLButtonElement, target: RetainedBrowserTab, position: number) {
   const { runtime, review, tabs, current } = source;
-  const origin = button.closest('[data-alpha-thin-layer="browser-switcher"]');
+  const origin = button.closest('[data-alpha-suite-layer="browser-switcher"]');
   const cards = button.closest("[data-alpha-browser-tab-cards]");
   const shell = origin?.closest("[data-alpha-shell-page]");
   if (!origin || !cards || !shell) return undefined;
@@ -246,9 +246,9 @@ function captureRetainedTab(source: RetainedTabSource, button: HTMLButtonElement
     && !runtime.runSync(Effect.flatMap(ShareMachine, (share) => share.get())).handoff.showing;
   const guard = (live: State) => ordinary(live) && live.layer === "Switcher" && live.selected === current.number
     && live.open[position] === target.number && canPick(live, target.number)
-    && origin.getAttribute("data-alpha-thin-ready") === retainedTabMark(current)
+    && origin.getAttribute("data-alpha-suite-ready") === retainedTabMark(current)
     && origin.contains(cards) && !button.disabled && !isScreenTargetProtected(button)
-    && thinScreenRowAt(cards, button, position)
+    && suiteScreenRowAt(cards, button, position)
     && matchesRetainedTab(source, live, current) && matchesRetainedTab(source, live, target);
   if (!guard(read())) return undefined;
   const ticket = browserPresentationTicket();
@@ -268,11 +268,11 @@ function captureRetainedTab(source: RetainedTabSource, button: HTMLButtonElement
     awaitPresentation: () => runtime.runPromise(waitForBrowserPresentation(session, id, ticket, remainsSelected)),
     arrived(anchor: Element) {
       if (!accepted || origin.isConnected || cards.isConnected || anchor.closest("[data-alpha-shell-page]") !== shell
-        || anchor.getAttribute("data-alpha-thin-layer") !== target.layer
-        || anchor.getAttribute("data-alpha-thin-ready") !== retainedTabMark(target)
+        || anchor.getAttribute("data-alpha-suite-layer") !== target.layer
+        || anchor.getAttribute("data-alpha-suite-ready") !== retainedTabMark(target)
         || !browserPresentedAfter(session, id, ticket) || !remainsSelected()) return false;
       if (target.layer === "browser-blank") {
-        const search = anchor.querySelector<HTMLInputElement>('input[type="search"][data-alpha-thin-control]');
+        const search = anchor.querySelector<HTMLInputElement>('input[type="search"][data-alpha-suite-control]');
         return search !== null && !search.disabled && !isScreenTargetProtected(search) && screenFullyVisible(search);
       }
       const bounds = anchor.querySelector("[data-alpha-browser-page]")?.getBoundingClientRect();
@@ -305,7 +305,7 @@ function retainedTabControl(
         retainedTabVisits.set(button, visit);
         return bindScreenControlVisit(button, visit);
       }
-      return thinScreenDestination(button, () => {
+      return suiteScreenDestination(button, () => {
         const capture = captureRetainedTab(source, button, target, position);
         if (capture === undefined) return undefined;
         retainedTabPresses.set(button, () => capture.open());
@@ -324,7 +324,7 @@ function retainedTabControl(
         if (capture === undefined || !await capture.open() || !await capture.awaitPresentation()) return false;
         return () => {
           const front = seeScreen(button.ownerDocument)?.root;
-          const selector = `[data-alpha-thin-layer="${target.layer}"]`;
+          const selector = `[data-alpha-suite-layer="${target.layer}"]`;
           const anchor = front?.matches(selector) ? front : front?.querySelector(selector);
           return anchor !== undefined && anchor !== null && capture.arrived(anchor);
         };
@@ -409,20 +409,20 @@ function useBrowserThinBindings({
     return ready ? { tabs: current, page: shown, sharing } : undefined;
   };
   const currentLoadedVisit = (root: HTMLElement, captured: BrowserPageBinding, layer: State["layer"], finding = false) => {
-    if (root.dataset.alphaThinReady !== loadedVisit) return undefined;
+    if (root.dataset.alphaSuiteReady !== loadedVisit) return undefined;
     const current = currentTabVisit(root, layer);
     return current?.page.phase === "Shown" && current.page.secure && current.page.finding === finding
       && tabHost.session.current(captured, tabId) ? current : undefined;
   };
   const currentSurface = (root: HTMLElement, layer: State["layer"]) => {
-    if (surface === undefined || root.dataset.alphaThinReady !== surface.visit || !runtime.runSync(browserInFront())) return undefined;
+    if (surface === undefined || root.dataset.alphaSuiteReady !== surface.visit || !runtime.runSync(browserInFront())) return undefined;
     if (surface.returnTo === "browser-page") return currentLoadedVisit(root, surface.page, layer);
     const current = currentTabVisit(root, layer);
     return current?.page.phase === "Blank" && sameBlank(current.tabs) ? current : undefined;
   };
   const bindMenuDestination = (to: "Menu" | "Uncovered" | "Library" | "Find") => (button: HTMLButtonElement | null) => {
     if (button === null || surface === undefined) return;
-    return thinScreenDestination(button, () => {
+    return suiteScreenDestination(button, () => {
       const root = browserRootRef.current;
       if (root === null || !root.contains(button) || !currentSurface(root, tabs.layer)) return undefined;
       if (tabs.layer === "Menu" && to === "Uncovered") {
@@ -431,30 +431,30 @@ function useBrowserThinBindings({
       }
       if (to === "Find") return surface.returnTo === "browser-page" ? (anchor) =>
         anchor === root && currentLoadedVisit(root, surface.page, "Uncovered", true) !== undefined
-          && anchor.querySelector('input[type="search"][data-alpha-thin-control]') !== null : undefined;
+          && anchor.querySelector('input[type="search"][data-alpha-suite-control]') !== null : undefined;
       return (anchor) => (to === "Menu" ? root.contains(anchor) : anchor === root) && currentSurface(root, to) !== undefined;
     }, surfaceSource, to === "Find" ? "layout" : undefined);
   };
   const bindBlankEdit = (button: HTMLButtonElement | null) => {
     if (button === null || !blankEdit) return undefined;
-    return thinScreenDestination(button, () => {
+    return suiteScreenDestination(button, () => {
       const root = browserRootRef.current;
       if (root === null || !root.contains(button) || !currentSurface(root, "Uncovered")) return undefined;
       return (anchor) => root.contains(anchor) && !button.isConnected && currentSurface(root, "Address") !== undefined
         && anchor.getAttribute("data-alpha-browser-address-tab") === String(tab)
         && anchor.getAttribute("data-alpha-draft-revision") === String(draft.revision + 1)
-        && anchor.querySelector<HTMLInputElement>("input[data-alpha-thin-control]")?.value === "";
+        && anchor.querySelector<HTMLInputElement>("input[data-alpha-suite-control]")?.value === "";
     }, JSON.stringify([surfaceSource, draft.revision]));
   };
   const currentAddress = (root: HTMLElement, captured: AddressPage, layer: "Uncovered" | "Address") => {
     if (!("failure" in captured)) return currentLoadedVisit(root, captured, layer) !== undefined;
     const current = currentTabVisit(root, layer);
-    return current !== undefined && root.dataset.alphaThinReady === captured.failure
+    return current !== undefined && root.dataset.alphaSuiteReady === captured.failure
       && sameFailure(captured, failureAt(current.tabs, current.page, current.sharing));
   };
   const bindAddressDestination = (element: HTMLButtonElement | null, captured: AddressPage, from: "Uncovered" | "Address") => {
     if (element === null) return;
-    return thinScreenDestination(element, () => {
+    return suiteScreenDestination(element, () => {
       const root = browserRootRef.current;
       if (root === null || !currentAddress(root, captured, from)) return undefined;
       const to = from === "Uncovered" ? "Address" : "Uncovered";
@@ -474,7 +474,7 @@ function useBrowserThinBindings({
   };
   const bindAddressClear = (button: HTMLButtonElement | null) => {
     if (button === null || (addressPage === undefined && !thinBlank) || draft.text === "") return;
-    return thinScreenDestination(button, () => {
+    return suiteScreenDestination(button, () => {
       const root = browserRootRef.current;
       const input = button.form?.querySelector<HTMLInputElement>("input[data-screen-value-withheld]");
       const editor = button.closest<HTMLElement>("[data-alpha-draft-revision]");
@@ -496,14 +496,14 @@ function useBrowserThinBindings({
   const bindNewTab = (button: HTMLButtonElement | null) => {
     const source = tabs.layer;
     if (button === null || surface === undefined || (source !== "Switcher" && source !== "Menu")) return;
-    return thinScreenDestination(button, () => {
+    return suiteScreenDestination(button, () => {
       const root = browserRootRef.current;
       const before = root === null ? undefined : currentSurface(root, source)?.tabs;
       if (before === undefined || !canOpenTab(before, "Normal")) return undefined;
       const started = openTab(before, "Normal");
       return (anchor) => {
         if (anchor.getAttribute("data-alpha-browser-address-tab") !== String(started.selected)
-          || anchor.querySelector<HTMLInputElement>("input[data-alpha-thin-control]")?.value !== "") return false;
+          || anchor.querySelector<HTMLInputElement>("input[data-alpha-suite-control]")?.value !== "") return false;
         const current = runtime.runSync(Effect.flatMap(Machine, (tabs) => tabs.get()));
         const keepsOpen = current.open.length === started.open.length && started.open.every((tab) => current.open.includes(tab));
         const keepsPrivate = current.privates.length === started.privates.length && started.privates.every((tab) => current.privates.includes(tab));
@@ -535,7 +535,7 @@ function useBrowserThinBindings({
   };
   const bindFindClose = (button: HTMLButtonElement | null) => {
     if (button === null || findPage === undefined) return;
-    return thinScreenDestination(button, () => {
+    return suiteScreenDestination(button, () => {
       const root = browserRootRef.current;
       if (root === null || currentLoadedVisit(root, findPage, "Uncovered", true) === undefined) return undefined;
       return (anchor) => anchor === root && currentLoadedVisit(root, findPage, "Uncovered") !== undefined
@@ -560,7 +560,7 @@ function useBrowserThinBindings({
         && live.position === position && status.textContent === `${position} of ${count}`;
     };
     const move = { id: tabId, navigation: findPage.navigation, ticket, index, count, forward };
-    return thinScreenConfirmation(button, JSON.stringify([loadedVisit, pagesRevision, ticket, index, count, forward]), async (press) => {
+    return suiteScreenConfirmation(button, JSON.stringify([loadedVisit, pagesRevision, ticket, index, count, forward]), async (press) => {
       if (!rendered(index)) return false;
       let movement: Promise<boolean> | undefined;
       if (!press(() => { movement = runtime.runPromise(stepFind(move)); }) || !await movement) return false;
@@ -746,9 +746,9 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: OpenTabProps)
   if (!privateTab && (native || binding !== undefined)) offered.push({ label: "Ask", name: "Ask about page", icon: <Mark aria-hidden className="size-5" />, onSelect: () => void runtime.runPromise(askAboutPage(tab)) });
   return (
     <div ref={browserRootRef} data-screen-withheld-view={screenWithheld ? "" : undefined}
-      data-alpha-thin-layer={thinSearch ? "browser-blank" : loadedLayer ?? retainedLayer}
-      data-alpha-thin-describe={loadedLayer === "browser-loading" ? "" : undefined}
-      data-alpha-thin-ready={surface?.visit ?? loadedVisit ?? retainedVisit} className="flex min-h-0 flex-1 flex-col pt-[var(--alpha-safe-top)] in-data-[alpha-launcher]:pt-[max(0px,calc(var(--alpha-safe-top)-2.75rem))]">
+      data-alpha-suite-layer={thinSearch ? "browser-blank" : loadedLayer ?? retainedLayer}
+      data-alpha-suite-describe={loadedLayer === "browser-loading" ? "" : undefined}
+      data-alpha-suite-ready={surface?.visit ?? loadedVisit ?? retainedVisit} className="flex min-h-0 flex-1 flex-col pt-[var(--alpha-safe-top)] in-data-[alpha-launcher]:pt-[max(0px,calc(var(--alpha-safe-top)-2.75rem))]">
     <div className="relative flex min-h-0 flex-1 flex-col">
       <div inert={fullOverlay} aria-hidden={fullOverlay || undefined} className="shrink-0">
         {editing
@@ -832,8 +832,8 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: OpenTabProps)
       {tabs.layer === "Switcher" && (
         <BrowserTabs
           leading={<Button variant="ghost" size="icon" aria-label="Back to page"
-            data-alpha-thin-control={thinBlank ? "browser-blank" : loadedLayer === "browser-switcher" ? "browser-page" : undefined}
-            data-alpha-thin-ready={loadedVisit} disabled={!browser.can({ type: "uncover" })} onClick={uncover}><ChevronLeft /></Button>}
+            data-alpha-suite-control={thinBlank ? "browser-blank" : loadedLayer === "browser-switcher" ? "browser-page" : undefined}
+            data-alpha-suite-ready={loadedVisit} disabled={!browser.can({ type: "uncover" })} onClick={uncover}><ChevronLeft /></Button>}
           tabs={cards}
           thinTabs={thinBlank && retainedSource === undefined}
           thinNew={surface === undefined ? undefined : bindNewTab}
@@ -977,8 +977,8 @@ function Library({ runtime, onBack, onOpen, onResetData, thin }: Pick<BrowserPro
     const before = failedRead.read;
     const nextTicket = askRead(failedRead).state.read.ticket;
     const current = () => runtime.runSync(Effect.flatMap(LibraryMachine, (machine) => machine.get()));
-    return thinScreenDestination(button, () => {
-      const root = button.closest<HTMLElement>("[data-alpha-thin-layer='browser-library']");
+    return suiteScreenDestination(button, () => {
+      const root = button.closest<HTMLElement>("[data-alpha-suite-layer='browser-library']");
       const pane = button.closest<HTMLElement>("[data-browser-library-read]");
       if (root === null || pane === null) return undefined;
       const shown = (read: LibraryState["read"]) => root.contains(pane) && pane.getClientRects().length > 0

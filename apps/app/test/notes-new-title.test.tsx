@@ -41,7 +41,7 @@ const collectionOf = (titles: readonly string[], deleted: readonly string[] = []
 });
 
 describe(`A new note starts with a blank title (spec/app/notes/editor.md, "The owner opens a note, or starts a new one, and the agent opens the one note the owner just named, only when no unsaved draft waits and nothing else of Notes is open; the agent's note may take the place of a saved one")`, () => {
-  it("a new note pinned or shared with nothing typed is titled past every note and deleted note titled New note, as v119's nextDefaultNoteTitle, and other titles are left alone", () => {
+  it("a new note pinned or shared with nothing typed is titled past every note and deleted note titled New note, and other titles are left alone", () => {
     expect(startingTitle(collectionOf([]))).toBe("New note");
     expect(startingTitle(collectionOf(["Groceries", "New notes", "New note 0", "New note x", "Newnote 4"]))).toBe("New note");
     expect(startingTitle(collectionOf(["New note"]))).toBe("New note 2");

@@ -426,8 +426,8 @@ pure def stepAnAttachmentIsUsedOnlyFromItsReview(before: MessageView, after: Mes
 
 ### An attachment Alpha can neither show nor save still answers a tap: it is to be opened in Gmail
 
-Live v119 drew such an attachment with its size and "Unsupported type or
-size", and kept it tappable; a tap toasted "Open in Gmail" and nothing was
+Such an attachment is drawn with its size and "Unsupported type or
+size", and stays tappable; a tap shows "Open in Gmail" and nothing is
 fetched. The shell decides which attachment that is, as it decides which
 one opens a review for opening or for saving: one it cannot preview and
 cannot save, or one it could save with nowhere on the phone to save it.
@@ -450,8 +450,8 @@ pure def sometimesAnUnsupportedAttachmentIsTapped(s: MessageView): bool = s.unsu
 
 ### A review opened for opening also saves the same attachment, once, under the same rules
 
-Live v119 saved from inside the attachment review, beside Back and Open.
-Save is offered there while the account may be read, nothing of the review
+Save is offered inside the attachment review, beside Back and Open,
+while the account may be read, nothing of the review
 is in flight, and the attachment is not one whose saving may already have
 happened. The save goes out under its own attempt number, the preview
 stays, and a save confirmed or unknown is not offered again in that review.
@@ -478,7 +478,7 @@ Android saves to a destination the owner picks. A browser with Files saves
 a copy there. Both confirm success only after reading back the same bytes.
 A browser download cannot confirm what was saved.
 
-As in live v119, an owner who backs out of the Android picker has
+An owner who backs out of the Android picker has
 cancelled the save: nothing was written, the save is refused under its own
 attempt number, the review says the save was cancelled, and Save is offered
 again. `cancelled` names the save attempt whose last answer was that.
@@ -653,7 +653,7 @@ structured turn context (`metadata.reviewedEmail`) rather than concatenating
 it into the owner's typed request text, and refuses one too long to send in
 full or one that changed since.
 
-Classic reviews the message in the local composer. Native Android Mail
+Launcher Mail reviews the message in the local composer. Native Android Mail
 reviews it in Mail and sends a structured turn through the system overlay.
 The standalone web Inbox has only the system chat opener. It explains
 that it cannot attach this email and offers to open chat without it.

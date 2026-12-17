@@ -1,7 +1,7 @@
 /* Domain styles: Home, Apps Drawer, Ask Alpha, Voice, Dictation & System Overlays */
 
 /* ============================================================================
-   Home View — 1:1 parity with packages/ui/src/components/home/{HomeScreen,
+   Home View — Matches packages/ui/src/components/home/{HomeScreen,
    HomeCardRow, HomeCard, HomeAgendaCard, HomeBriefCard, HomeClockCard,
    HomeTileGrid, HomeTile, HomeEditBar, AddToHomeSheet}.tsx & AppTile.tsx
    ============================================================================ */
@@ -680,7 +680,7 @@
 }
 
 /* ============================================================================
-   Apps Drawer — 1:1 parity with packages/ui/src/components/home/AppsDrawer.tsx
+   Apps Drawer — Matches packages/ui/src/components/home/AppsDrawer.tsx
    ============================================================================ */
 .apps-drawer-layer {
   position: absolute;

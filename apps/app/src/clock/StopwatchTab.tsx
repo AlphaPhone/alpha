@@ -6,7 +6,7 @@ import { memo, use } from "react";
 import { Machine as StopwatchMachine } from "../../gen/app__clock__stopwatch.effect.vibe";
 import { useMachine as useStopwatch } from "../../gen/app__clock__stopwatch.react.ts";
 import { type Event, type Stopwatch, bestLapIndex, elapsedAt, lastLapTotal, worstLapIndex } from "../../gen/app__clock__stopwatch.ts";
-import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
+import { suiteScreenDestination } from "../assistant/suite-web-screen.ts";
 import { useTimed } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
 import type { Time } from "../runtime/index.vibe";
@@ -47,12 +47,12 @@ export function StopwatchTab({ runtime }: StopwatchTabProps) {
     let receipt: StopwatchReceipt | undefined;
     return {
       disabled,
-      "data-alpha-thin-control": witness !== undefined && !disabled ? "clock-stopwatch" : undefined,
+      "data-alpha-suite-control": witness !== undefined && !disabled ? "clock-stopwatch" : undefined,
       ref: (element: HTMLButtonElement | null) => {
         if (!element || witness === undefined || disabled) return undefined;
-        return thinScreenDestination(element, () => {
+        return suiteScreenDestination(element, () => {
           const mounted = element.closest<HTMLElement>("[data-alpha-stopwatch]");
-          const anchor = element.closest("[data-alpha-thin-layer='clock-stopwatch']");
+          const anchor = element.closest("[data-alpha-suite-layer='clock-stopwatch']");
           if (!mounted || !anchor || !anchor.contains(mounted) || stopwatchDraws.get(mounted) !== witness) return undefined;
           const pending: StopwatchReceipt = { before: witness };
           const lap = event.type === "lap" ? state.laps.length + 1 : undefined;

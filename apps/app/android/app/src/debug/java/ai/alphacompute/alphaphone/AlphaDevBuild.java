@@ -12,7 +12,7 @@ import java.io.File;
  * What a debug build takes from {@code pnpm cli device}: the page pushed to {@code files/alpha-dev-web}, the bridge
  * configuration pushed to {@code files/alpha-dev-server} that loads the page from a development server, and the agent
  * bundle pushed to {@code files/alpha-dev-agent}, each only while it is newer than the installed APK, so an install
- * always wins over an earlier push. The release build's twin of this class takes none of them.
+ * always wins over a previous push. The release build's twin of this class takes none of them.
  */
 final class AlphaDevBuild {
  private static final String TAG = "AlphaDevBuild";

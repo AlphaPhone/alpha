@@ -43,7 +43,7 @@ import { Machine as RemindersMachine } from "../../gen/app__reminders.effect.vib
 import { useMachine as useRemindersMachine } from "../../gen/app__reminders.react.ts";
 import { useMachine as useEditorMachine } from "../../gen/app__reminders__editor.react.ts";
 import { bindScreenControlVisit, bindScreenFill, claimScreenPress, isScreenTargetProtected, screenFullyVisible } from "../assistant/screen-dom.ts";
-import { thinScreenDestination, thinScreenRowAt } from "../assistant/thin-web-screen.ts";
+import { suiteScreenDestination, suiteScreenRowAt } from "../assistant/suite-web-screen.ts";
 import type { Alpha, Resident, Shown } from "../runtime/ui.tsx";
 import { useStore, useTimed } from "../runtime/ui.tsx";
 import { AppBack, launcherFirstHeader, launcherInnerHeader, launcherTop } from "../shell/ui.tsx";
@@ -140,14 +140,14 @@ type ReminderRowPosition = { readonly index: number; readonly group: string; rea
 const remindersLists = "reminders-lists";
 const remindersItems = "reminders-items";
 const remindersSearch = "reminders-search";
-const savedReminderEditor = `[data-alpha-thin-layer='${reminderDraftLayer}'][data-alpha-saved-reminder]`;
+const savedReminderEditor = `[data-alpha-suite-layer='${reminderDraftLayer}'][data-alpha-saved-reminder]`;
 const openingReminderRows = new WeakMap<HTMLButtonElement, () => Promise<boolean>>();
 
 function captureReminderRow(button: HTMLButtonElement, item: ReminderItemRecord, { index, group, visit }: ReminderRowPosition, open: OpenReminderRow) {
   const { source } = visit;
   const layer = source.kind === "search" ? remindersSearch : remindersItems;
-  const row = button.closest("[data-alpha-thin-row]");
-  const list = row?.closest<HTMLElement>(`[data-alpha-thin-layer='${layer}']`);
+  const row = button.closest("[data-alpha-suite-row]");
+  const list = row?.closest<HTMLElement>(`[data-alpha-suite-layer='${layer}']`);
   const app = list?.closest("[data-alpha-view='Reminders']");
   if (!row || !list || !app) return undefined;
   const quickAdd = list.querySelector<HTMLElement>("[data-alpha-reminders-quick-add]");
@@ -159,7 +159,7 @@ function captureReminderRow(button: HTMLButtonElement, item: ReminderItemRecord,
   };
   const current = () => list.dataset.alphaRemindersRowVisit === visit.mark && row.contains(button) && !button.disabled
     && sourceReady() && visit.current(item, index, group, false)
-    && thinScreenRowAt(list, row, index) && screenFullyVisible(button) && !isScreenTargetProtected(button);
+    && suiteScreenRowAt(list, row, index) && screenFullyVisible(button) && !isScreenTargetProtected(button);
   if (!current()) return undefined;
   let accepted = false;
   return {
@@ -212,7 +212,7 @@ const ReminderRow = memo(function ReminderRow({
   const bind: RefCallback<HTMLButtonElement> = (button) => {
     if (!button || !action) return undefined;
     if (!action.visit.standalone) return bindScreenControlVisit(button, ownerVisit);
-    return thinScreenDestination(button, () => {
+    return suiteScreenDestination(button, () => {
       const capture = captureReminderRow(button, item, action, onEdit);
       if (!capture) return undefined;
       openingReminderRows.set(button, () => capture.open());
@@ -221,7 +221,7 @@ const ReminderRow = memo(function ReminderRow({
   };
 
   return (
-    <div className="flex items-start gap-2 px-2 py-2" data-alpha-thin-row={screen === undefined ? undefined : ""}>
+    <div className="flex items-start gap-2 px-2 py-2" data-alpha-suite-row={screen === undefined ? undefined : ""}>
       <button
         type="button"
         data-screen-withheld={withheld}
@@ -249,7 +249,7 @@ const ReminderRow = memo(function ReminderRow({
         type="button"
         ref={action === undefined ? undefined : bind}
         data-screen-label={action === undefined ? undefined : `Open reminder in position ${action.index + 1}`}
-        data-alpha-thin-control={action === undefined ? undefined : reminderDraftLayer}
+        data-alpha-suite-control={action === undefined ? undefined : reminderDraftLayer}
         data-screen-press-receipt={action === undefined ? undefined : ""}
         data-screen-fully-visible={action === undefined ? undefined : ""}
         onClick={({ currentTarget: button }) => {
@@ -334,10 +334,10 @@ function QuickAddBar({
   const bindTitle = (input: HTMLInputElement | null) => {
     if (input === null || thin === undefined) return;
     return bindScreenFill(input, (title) => {
-      const list = input.closest<HTMLElement>("[data-alpha-thin-layer='reminders-items']");
+      const list = input.closest<HTMLElement>("[data-alpha-suite-layer='reminders-items']");
       if (list === null) return undefined;
       const rendered = (expectedTitle: string, revision: number) => list.isConnected && list.contains(input)
-        && list.dataset.alphaThinReady === thin && !submittingRef.current
+        && list.dataset.alphaSuiteReady === thin && !submittingRef.current
         && input.value === expectedTitle && input.dataset.alphaDraftRevision === String(revision);
       return rendered(draft.title, draft.revision) ? {
         apply: () => changeTitle(title),
@@ -369,7 +369,7 @@ function QuickAddBar({
         <Input
           ref={thin === undefined ? undefined : bindTitle}
           aria-label="Quick add reminder"
-          data-alpha-thin-control={thin === undefined ? undefined : ""}
+          data-alpha-suite-control={thin === undefined ? undefined : ""}
           data-alpha-draft-revision={thin === undefined ? undefined : draft.revision}
           data-screen-value-withheld=""
           disabled={!canCreate}
@@ -383,9 +383,9 @@ function QuickAddBar({
         </Button>
       </div>
       <div className="flex flex-wrap items-center gap-1.5">
-        <Chip data-alpha-thin-control={thin === undefined ? undefined : ""} disabled={!canCreate}
+        <Chip data-alpha-suite-control={thin === undefined ? undefined : ""} disabled={!canCreate}
           pressed={preset === "today"} onPressedChange={(on) => setPreset(on ? "today" : "default")}>Today</Chip>
-        <Chip data-alpha-thin-control={thin === undefined ? undefined : ""} disabled={!canCreate}
+        <Chip data-alpha-suite-control={thin === undefined ? undefined : ""} disabled={!canCreate}
           pressed={preset === "tomorrow"} onPressedChange={(on) => setPreset(on ? "tomorrow" : "default")}>Tomorrow</Chip>
       </div>
     </div>
@@ -494,7 +494,7 @@ function RemindersOverview({
   readonly canCreateList: boolean;
   readonly canRenameList: (list: ReminderListRecord) => boolean;
   readonly canDeleteList: (list: ReminderListRecord) => boolean;
-  readonly thinSmartList: (view: SmartView) => { readonly "data-alpha-thin-control": "reminders-items"; readonly "data-alpha-thin-ready": string } | undefined;
+  readonly thinSmartList: (view: SmartView) => { readonly "data-alpha-suite-control": "reminders-items"; readonly "data-alpha-suite-ready": string } | undefined;
   readonly thinCustomList?: ReturnType<typeof overviewListBindings>;
   readonly onQuickAdd: (title: string, dueDate: string | null) => Promise<boolean>;
   readonly onToggleComplete: (id: string) => void;
@@ -559,7 +559,7 @@ function RemindersOverview({
         <>
           <div className="flex items-center justify-between pt-1">
             <h2 className="text-sm font-semibold tracking-caps text-muted-foreground uppercase">Lists</h2>
-            <Button type="button" variant="ghost" size="sm" className="min-h-11" data-alpha-thin-control="reminders-list-draft" disabled={!canCreateList} onClick={onNewList}>
+            <Button type="button" variant="ghost" size="sm" className="min-h-11" data-alpha-suite-control="reminders-list-draft" disabled={!canCreateList} onClick={onNewList}>
               <Plus aria-hidden className="size-4.5" />
               New list
             </Button>
@@ -570,7 +570,7 @@ function RemindersOverview({
               const count = listActiveCount(snapshot, hiddenIds, list.id);
               const open = thinCustomList?.(list, index);
               return (
-                <div key={list.id} data-alpha-reminders-list={list.id} data-alpha-thin-row={thinCustomList ? "" : undefined} className="flex items-center">
+                <div key={list.id} data-alpha-reminders-list={list.id} data-alpha-suite-row={thinCustomList ? "" : undefined} className="flex items-center">
                   <div className="min-w-0 flex-1">
                     <ListRow
                       title={list.name}
@@ -608,7 +608,7 @@ function RemindersOverview({
         </>
       ) : (
         <div className="flex justify-end">
-          <Button type="button" variant="ghost" size="sm" className="min-h-11 text-muted-foreground" data-alpha-thin-control="reminders-list-draft" disabled={!canCreateList} onClick={onNewList}>
+          <Button type="button" variant="ghost" size="sm" className="min-h-11 text-muted-foreground" data-alpha-suite-control="reminders-list-draft" disabled={!canCreateList} onClick={onNewList}>
             <Plus aria-hidden className="size-4.5" />
             New list
           </Button>
@@ -734,19 +734,19 @@ function sortFilterOffer(mark: string, choices: {
   readonly completed: string;
   readonly priority: (key: Priority) => string | undefined;
 }): ThinSortFilter {
-  const isMenu = (node: Element | null) => node?.getAttribute("data-alpha-thin-layer") === sortFilterLayer
-    && node.getAttribute("data-alpha-thin-ready") === mark;
+  const isMenu = (node: Element | null) => node?.getAttribute("data-alpha-suite-layer") === sortFilterLayer
+    && node.getAttribute("data-alpha-suite-ready") === mark;
   const bind = (destination: "menu" | "list", expected: string): RefCallback<HTMLElement> => (element) => {
     if (!element) return undefined;
-    return thinScreenDestination(element, () => {
+    return suiteScreenDestination(element, () => {
       const app = element.closest("[data-alpha-surface='app'][data-alpha-view='Reminders']");
-      const listInFront = () => app?.querySelector<HTMLElement>("[data-alpha-thin-layer='reminders-items']");
+      const listInFront = () => app?.querySelector<HTMLElement>("[data-alpha-suite-layer='reminders-items']");
       const list = listInFront();
-      if (!list || list.dataset.alphaThinReady !== mark
+      if (!list || list.dataset.alphaSuiteReady !== mark
         || (destination === "menu" ? !list.contains(element) : !isMenu(element.closest("[role='menu']")))) return undefined;
       return (anchor) => listInFront() === list && (destination === "menu"
-        ? list.dataset.alphaThinReady === mark && isMenu(anchor)
-        : anchor === list && list.dataset.alphaThinReady === expected);
+        ? list.dataset.alphaSuiteReady === mark && isMenu(anchor)
+        : anchor === list && list.dataset.alphaSuiteReady === expected);
     }, JSON.stringify([destination, mark, expected]));
   };
   const choice = (expected: string | undefined) => expected === undefined ? undefined : bind("list", expected);
@@ -784,18 +784,18 @@ function SortFilterMenu({
     ref,
     role: "menuitemradio" as const,
     "aria-checked": selected,
-    "data-alpha-thin-control": ref !== undefined ? "reminders-items" : selected && thinSortFilter !== undefined ? "" : undefined,
+    "data-alpha-suite-control": ref !== undefined ? "reminders-items" : selected && thinSortFilter !== undefined ? "" : undefined,
     "data-screen-observe-only": selected ? "" : undefined,
   });
   return (
     <Menu>
       <MenuTrigger asChild>
         <Button ref={thinSortFilter?.trigger} type="button" variant="ghost" size="icon" aria-label={sortFilterTitle}
-          data-alpha-thin-control={thinSortFilter === undefined ? undefined : sortFilterLayer}>
+          data-alpha-suite-control={thinSortFilter === undefined ? undefined : sortFilterLayer}>
           <SlidersHorizontal />
         </Button>
       </MenuTrigger>
-      <MenuContent aria-label={sortFilterTitle} data-alpha-thin-layer={thinSortFilter === undefined ? undefined : sortFilterLayer} data-alpha-thin-ready={thinSortFilter?.mark}>
+      <MenuContent aria-label={sortFilterTitle} data-alpha-suite-layer={thinSortFilter === undefined ? undefined : sortFilterLayer} data-alpha-suite-ready={thinSortFilter?.mark}>
         {SORT_KEYS.map((key) => {
           const selected = sort === key;
           return (
@@ -805,7 +805,7 @@ function SortFilterMenu({
             </MenuItem>
           );
         })}
-        <MenuItem ref={thinSortFilter?.completed} data-alpha-thin-control={thinSortFilter === undefined ? undefined : "reminders-items"} onSelect={onToggleCompleted}>
+        <MenuItem ref={thinSortFilter?.completed} data-alpha-suite-control={thinSortFilter === undefined ? undefined : "reminders-items"} onSelect={onToggleCompleted}>
           <span className="flex-1">{showCompleted ? "Hide completed" : "Show completed"}</span>
         </MenuItem>
         {PRIORITY_FILTERS.map(({ value, label }) => {
@@ -868,7 +868,7 @@ function RemindersHeader({
   readonly onNewReminder: () => void;
 }) {
   const newReminder = (
-    <Button type="button" variant="ghost" size="icon" aria-label="New reminder" data-alpha-thin-control={canCreateItem ? reminderDraftLayer : undefined} disabled={!canCreateItem} onClick={onNewReminder}>
+    <Button type="button" variant="ghost" size="icon" aria-label="New reminder" data-alpha-suite-control={canCreateItem ? reminderDraftLayer : undefined} disabled={!canCreateItem} onClick={onNewReminder}>
       <Plus />
     </Button>
   );
@@ -884,8 +884,8 @@ function RemindersHeader({
             variant="ghost"
             size="icon"
             aria-label="Back"
-            data-alpha-thin-control={thinBack === undefined ? undefined : "reminders-lists"}
-            data-alpha-thin-ready={thinBack}
+            data-alpha-suite-control={thinBack === undefined ? undefined : "reminders-lists"}
+            data-alpha-suite-ready={thinBack}
             className="rounded-lg"
             disabled={!canLeave}
             onClick={onLeave}
@@ -996,7 +996,7 @@ function buildRemindersThinOffers(
       },
     }) : undefined;
   const thinSmartList = (view: SmartView) => readiness !== undefined && !drilledIn && can({ type: "selectSmartView", view })
-    ? { "data-alpha-thin-control": "reminders-items" as const, "data-alpha-thin-ready": listMark({ ...state, view: { tag: "Smart", view } }) } : undefined;
+    ? { "data-alpha-suite-control": "reminders-items" as const, "data-alpha-suite-ready": listMark({ ...state, view: { tag: "Smart", view } }) } : undefined;
   return { thinSortFilter, thinSmartList };
 }
 
@@ -1004,7 +1004,7 @@ type SearchDraft = { readonly query: string; readonly revision: number };
 
 function drawnReminderSearch(root: Element, { query, revision }: SearchDraft) {
   const searching = query.trim() !== "";
-  if (root.getAttribute("data-alpha-thin-layer") !== (searching ? remindersSearch : remindersLists)) return undefined;
+  if (root.getAttribute("data-alpha-suite-layer") !== (searching ? remindersSearch : remindersLists)) return undefined;
   const panel = root.querySelector<HTMLElement>("[data-reminders-search-ready]");
   const input = panel?.querySelector<HTMLInputElement>('input[type="search"]');
   if (!panel || !input || input.value !== query || input.dataset.alphaDraftRevision !== String(revision)
@@ -1026,23 +1026,23 @@ function overviewListBindings(source: {
     const expected = listMark(selectCustomList(state, listId));
     const ref: RefCallback<HTMLButtonElement> = (button) => {
       if (!button) return undefined;
-      return thinScreenDestination(button, () => {
+      return suiteScreenDestination(button, () => {
         const row = button.closest<HTMLElement>("[data-alpha-reminders-list]");
         const group = row?.closest("[data-alpha-reminders-lists]");
-        const root = group?.closest<HTMLElement>(`[data-alpha-thin-layer='${remindersLists}']`);
-        if (!row || !group || !root || root.dataset.alphaThinReady !== overview || row.dataset.alphaRemindersList !== list.id
-          || !drawnReminderSearch(root, draft)?.panel.contains(group) || !thinScreenRowAt(group, row, index)
+        const root = group?.closest<HTMLElement>(`[data-alpha-suite-layer='${remindersLists}']`);
+        if (!row || !group || !root || root.dataset.alphaSuiteReady !== overview || row.dataset.alphaRemindersList !== list.id
+          || !drawnReminderSearch(root, draft)?.panel.contains(group) || !suiteScreenRowAt(group, row, index)
           || storeView.snapshot.lists[index] !== list || !current(overview)) return undefined;
         return (anchor) => anchor === root && !row.isConnected && root.hasAttribute("data-alpha-reminders-row-visit") && current(expected);
       }, JSON.stringify([overview, storeView.snapshot.version, draft.revision, list.id, listId, index]));
     };
-    return { ref, "data-alpha-thin-control": remindersItems, "data-alpha-thin-ready": expected };
+    return { ref, "data-alpha-suite-control": remindersItems, "data-alpha-suite-ready": expected };
   };
 }
 
 function overviewSearchBindings(source: SearchDraft, current: (searching: boolean) => boolean, change: (query: string) => void, visit: string) {
   const capture = (input: HTMLInputElement) => {
-    const root = input.closest(`[data-alpha-thin-layer='${remindersLists}'],[data-alpha-thin-layer='${remindersSearch}']`);
+    const root = input.closest(`[data-alpha-suite-layer='${remindersLists}'],[data-alpha-suite-layer='${remindersSearch}']`);
     const panel = input.closest<HTMLElement>("[data-reminders-search-ready]");
     if (!root || !panel) return undefined;
     const drawn = (draft: SearchDraft) => {
@@ -1067,7 +1067,7 @@ function overviewSearchBindings(source: SearchDraft, current: (searching: boolea
     },
     clear: (button: HTMLButtonElement | null) => {
       if (button === null || source.query === "") return undefined;
-      return thinScreenDestination(button, () => {
+      return suiteScreenDestination(button, () => {
         const input = button.parentElement?.querySelector<HTMLInputElement>("input[type='search']");
         const live = input ? capture(input) : undefined;
         return live === undefined ? undefined : (anchor) => anchor === live.root && !button.isConnected && live.after("");
@@ -1350,9 +1350,9 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
 
   return (
     <>
-      <section aria-label="Reminders" data-alpha-thin-layer={retainedSearch === undefined ? listLayer : remindersSearch}
+      <section aria-label="Reminders" data-alpha-suite-layer={retainedSearch === undefined ? listLayer : remindersSearch}
         aria-busy={refreshingOverview || undefined}
-        data-alpha-thin-ready={retainedSearch?.mark ?? readiness} data-alpha-reminders-row-visit={rowVisit?.mark}
+        data-alpha-suite-ready={retainedSearch?.mark ?? readiness} data-alpha-reminders-row-visit={rowVisit?.mark}
         className={cn("flex min-h-0 flex-1 flex-col", launcherTop)}>
         <RemindersHeader
           alpha={alpha}
@@ -1384,14 +1384,14 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
             <SearchField
               ref={searchBindings?.field}
               aria-label="Search reminders"
-              data-alpha-thin-control={standalone && searchBindings !== undefined ? "" : undefined}
-              data-alpha-thin-ready={standalone && searchBindings !== undefined ? searchVisit : undefined}
+              data-alpha-suite-control={standalone && searchBindings !== undefined ? "" : undefined}
+              data-alpha-suite-ready={standalone && searchBindings !== undefined ? searchVisit : undefined}
               data-alpha-draft-revision={searchScoped ? searchDraft.revision : undefined}
               data-screen-value-withheld=""
               placeholder="Search reminders"
               value={searchDraft.query}
               clearButtonProps={standalone && searchBindings !== undefined && searchDraft.query !== ""
-                ? { ref: searchBindings.clear, "data-alpha-thin-control": remindersLists, "data-consequence": "none" } : undefined}
+                ? { ref: searchBindings.clear, "data-alpha-suite-control": remindersLists, "data-consequence": "none" } : undefined}
               onValueChange={changeSearch}
             />
           ) : null}

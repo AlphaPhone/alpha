@@ -36,6 +36,7 @@ internal class MapsJourney(
     val taskId: Int,
     private val window: MapsGuidanceWindow,
     private val current: () -> Boolean,
+    private val refreshLocation: () -> Unit = {},
     private val stopped: (fromNotice: Boolean) -> Unit,
 ) {
     private val app = context.applicationContext
@@ -69,7 +70,8 @@ internal class MapsJourney(
     private fun visible() = notices.areNotificationsEnabled() &&
         (notices.getNotificationChannel(CHANNEL)?.importance ?: 0) > NotificationManager.IMPORTANCE_NONE
 
-    fun check(): Boolean {
+    fun check(locationChanged: Boolean = false): Boolean {
+        if (locationChanged) refreshLocation()
         if (active !== this) return false
         if (current() && permitted(app) && runCatching { visible() }.getOrDefault(false)) return true
         end(false)
@@ -166,7 +168,7 @@ class MapsNavigationService : Service() {
     private var owned: MapsJourney? = null
     private val permissions = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            owned?.check()
+            owned?.check(locationChanged = intent?.action == LocationManager.MODE_CHANGED_ACTION)
         }
     }
 

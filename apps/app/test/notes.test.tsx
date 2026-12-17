@@ -12,7 +12,7 @@ import { Machine as Actions } from "../gen/app__notes__actions.effect.vibe";
 import { Machine as Editor, waiting } from "../gen/app__notes__editor.effect.vibe";
 import { Machine as LinkNote } from "../gen/app__notes__linkNote.effect.vibe";
 import { Machine as Microphone } from "../gen/app__notes__microphone.effect.vibe";
-import { Machine as PreviousNotes } from "../gen/app__notes__previous.effect.vibe";
+import { Machine as SavedNotes } from "../gen/app__notes__savedImport.effect.vibe";
 import { Machine as Recorder } from "../gen/app__notes__recording.effect.vibe";
 import { Machine as Transfer } from "../gen/app__notes__transfer.effect.vibe";
 import { Machine as Trash } from "../gen/app__notes__trash.effect.vibe";
@@ -527,7 +527,7 @@ describe("Notes", () => {
     await until(alpha, runtime, Editor, (state) => state.showing && !state.fresh && state.note > 0);
     expect(title?.isConnected).toBe(true);
 
-    // spec/app/notes/editor.md, "More over a saved note stays offered while an edit waits to be saved or a save is on its way, and its Share and Delete wait for the save to land, as v119's did"; spec/app/notes/actions.md, "Back and leaving Notes close the menu, and so do a restart and another owner taking the phone"
+    // spec/app/notes/editor.md, "More over a saved note stays offered while an edit waits to be saved or a save is on its way, and its Share and Delete wait for the save to land"; spec/app/notes/actions.md, "Back and leaving Notes close the menu, and so do a restart and another owner taking the phone"
     await fill("Note", "Send by Monday");
     await until(alpha, runtime, Editor, (state) => waiting(state));
     await drawn(() => button("More")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
@@ -770,10 +770,10 @@ describe("Notes", () => {
     expect(saved()).toEqual(previouslyShown);
   });
 
-  it("Pins the open note from its own menu, as v121's note menu held Pin (spec/app/notes/index.md, \"Story: Organise my notes\")", async () => {
+  it("Pins the open note from its own menu (spec/app/notes/index.md, \"Story: Organise my notes\")", async () => {
     const world = scene();
     const { alpha, runtime } = await openLoadedNotes(world);
-    // spec/app/notes/index.md, "Story: Organise my notes": rows carry no menu of their own, as v121's had none.
+    // spec/app/notes/index.md, "Story: Organise my notes"
     expect(button("Gift ideas · Priya options")).toBeUndefined();
     await press("Open Gift ideas · Priya");
     await until(alpha, runtime, Editor, (state) => state.showing && state.draft.sync === "Kept");
@@ -996,7 +996,7 @@ describe("Notes", () => {
     await press("Send");
     await drawn(() => vi.waitFor(() => expect(world.ask.said).toEqual(["Summarize this for me"])));
     expect(world.ask.metadata[0]).toMatchObject({
-      observation: { selectedObject: { kind: "canonical-note", id: "sync", revision: String(world.notes.revision) } },
+      observation: { selectedObject: { kind: "saved-note", id: "sync", revision: String(world.notes.revision) } },
       useSelectedVoiceNoteTranscript: true,
     });
   });
@@ -1035,7 +1035,7 @@ describe("Notes", () => {
     };
     /** The `turn`th question went with the selected Design sync note and its transcript flag. */
     const expectTranscriptTurn = (turn: number) => expect(world.ask.metadata?.[turn]).toMatchObject({
-      observation: { view: "notes", selectedObject: { kind: "canonical-note", id: "sync", revision: String(world.notes.revision) } },
+      observation: { view: "notes", selectedObject: { kind: "saved-note", id: "sync", revision: String(world.notes.revision) } },
       useSelectedVoiceNoteTranscript: true,
     });
     await fill("Message Alpha", question);
@@ -1276,7 +1276,7 @@ describe("Notes", () => {
 
     // spec/app/assistant/index.md, "A complete reply may open one view, once, while the screen it was asked from still shows": a reply that prepared another of Alpha's apps opens it in front, and the agent is told it switched.
     const shell = () => alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.get()));
-    await ask("open Calendar", true, "calendar");
+    await ask("Could you open Calendar?", true, "calendar");
     await drawn(() => vi.waitFor(() => expect(results()).toHaveLength(4)));
     expect(world.notes.views.at(-2)).toMatchObject({ path: "claim", body: { viewId: "calendar" } });
     expect(world.notes.views.at(-2)?.body).not.toHaveProperty("targetProtocol");
@@ -1287,15 +1287,15 @@ describe("Notes", () => {
     await drawn(() => vi.waitFor(() => expect(results()).toHaveLength(5)));
     expect(world.notes.views.at(-2)).toMatchObject({ path: "claim", body: { viewId: "home" } });
     expect([results()[4], (await shell()).trail, (await shell()).assistant]).toEqual([{ switched: true }, [], panel]);
-    // spec/app/assistant/index.md, "A complete reply may open one view, once, while the screen it was asked from still shows": "Open the browser." from Home, which VIEWS answers with the browser view, brings Browser forward.
-    await ask("Open the browser.", true, "browser");
+    // spec/app/assistant/index.md, "A complete reply may open one view, once, while the screen it was asked from still shows": "Could you open the browser?" from Home, which VIEWS answers with the browser view, brings Browser forward.
+    await ask("Could you open the browser?", true, "browser");
     await drawn(() => vi.waitFor(() => expect(results()).toHaveLength(6)));
     expect(world.notes.views.at(-2)).toMatchObject({ path: "claim", body: { viewId: "browser" } });
     expect([results()[5], showing(await shell(), "Browser")]).toEqual([{ switched: true }, true]);
   });
 
-  // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it"; spec/app/assistant/index.md, "A complete reply may open one view, once, while the screen it was asked from still shows"
-  it("A note the agent opens keeps Ask Alpha's sheet, also over Notes, and lowers the full screen, while asking for Notes itself under its sheet lowers it", async () => {
+  // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home without minimizing Ask Alpha"; spec/app/assistant/index.md, "A complete reply may open one view, once, while the screen it was asked from still shows"
+  it("A note or Notes view the agent opens keeps Ask Alpha at its current height without minimizing", async () => {
     const { world, alpha, runtime } = await openShoppingChat();
     const shell = () => alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.get()));
     const raise = (detent: "Sheet" | "Full") => drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.send({ type: "raise", detent }))));
@@ -1311,25 +1311,25 @@ describe("Notes", () => {
       return shell();
     };
 
-    // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it": from Home under the sheet, Notes opens on the named note and the sheet stays.
+    // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home without minimizing Ask Alpha": from Home under the sheet, Notes opens on the named note and the sheet stays.
     await raise("Sheet");
     expect(await ask("open the note titled shopping list", "notes", true)).toMatchObject({ trail: ["Notes"], assistant: "Sheet" });
     await rendered(() => expect(editorTitle()).toBe("shopping list"));
 
-    // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it": Notes already showing under the sheet keeps the sheet for a named note, as in v119.
+    // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home without minimizing Ask Alpha": Notes already showing under the sheet keeps the sheet for a named note.
     world.notes.target = "enclave";
     expect(await ask("open my enclave launch note", "notes", true)).toMatchObject({ trail: ["Notes"], assistant: "Sheet" });
     await rendered(() => expect(editorTitle()).toBe("Enclave launch"));
 
-    // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it": Full over Notes lowers when opening a named note.
+    // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home without minimizing Ask Alpha": Full over Notes stays Full when opening a named note.
     await raise("Full");
     world.notes.target = "groceries";
-    expect(await ask("open my groceries note", "notes", true)).toMatchObject({ trail: ["Notes"], assistant: "Bar" });
+    expect(await ask("open my groceries note", "notes", true)).toMatchObject({ trail: ["Notes"], assistant: "Full" });
     await rendered(() => expect(editorTitle()).toBe("Groceries"));
 
-    // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it": asked for Notes itself under the sheet, Ask Alpha lowers so Notes shows.
-    await raise("Sheet");
-    expect(await ask("show me notes", "notes", false)).toMatchObject({ trail: ["Notes"], assistant: "Bar" });
+    // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home without minimizing Ask Alpha": asked for Notes itself under the sheet, Ask Alpha stays at Sheet.
+    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.send({ type: "goBack" }))));
+    expect(await ask("show me notes", "notes", false)).toMatchObject({ trail: ["Notes"], assistant: "Sheet" });
   });
 
   async function startSpokenShoppingNote() {
@@ -1344,8 +1344,8 @@ describe("Notes", () => {
     return { world, alpha, runtime };
   }
 
-  // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it"; spec/app/shell/index.md, "Only a spoken move from its exact source route is marked as Talk's navigation"
-  it("A note the agent opens aloud keeps Ask Alpha's sheet, also over Notes, and lowers the full screen, while Talk keeps listening", async () => {
+  // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home without minimizing Ask Alpha"; spec/app/shell/index.md, "Only a spoken move from its exact source route is marked as Talk's navigation"
+  it("A note the agent opens aloud keeps Ask Alpha at its current height while Talk keeps listening", async () => {
     const { world, alpha, runtime } = await startSpokenShoppingNote();
     const shell = () => alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.get()));
     const raise = (detent: "Sheet" | "Full") => drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.send({ type: "raise", detent }))));
@@ -1359,10 +1359,10 @@ describe("Notes", () => {
       return shell();
     };
 
-    const checks: ReadonlyArray<readonly [string | undefined, "Sheet" | "Full" | undefined, string, "Sheet" | "Bar", string]> = [
+    const checks: ReadonlyArray<readonly [string | undefined, "Sheet" | "Full" | undefined, string, "Sheet" | "Full", string]> = [
       [undefined, "Sheet", "open my shopping list note", "Sheet", "shopping list"],
       ["enclave", undefined, "open my enclave launch note", "Sheet", "Enclave launch"],
-      ["groceries", "Full", "open my groceries note", "Bar", "Groceries"],
+      ["groceries", "Full", "open my groceries note", "Full", "Groceries"],
     ];
     for (const [index, [target, lift, phrase, expectedAssistant, expectedTitle]] of checks.entries()) {
       if (lift !== undefined) await raise(lift);
@@ -1448,7 +1448,7 @@ describe("Notes", () => {
     await until(alpha, runtime, Voice, (state) => !state.showing);
   });
 
-  it(`Records voice notes through an error, a call and a restart with no word but the v119 status, keeps the paused one once, and records the next (spec/app/notes/recording.md, "Story: Record a voice note"; spec/app/notes/recording.md, "Story: Discard a recording"; spec/app/notes/recording.md, "The owner pauses and goes on, from Notes or from the notification, and a call pauses the recording"; spec/app/notes/recording.md, "Story: Pick up a recording a crash cut off"; spec/app/notes/recording.md, "What an error or a refused or missing keeping left is kept as a voice note when the owner says so, unless the recording is damaged")`, async () => {
+  it(`Records voice notes through an error, a call and a restart with only the recording status, keeps the paused one once, and records the next (spec/app/notes/recording.md, "Story: Record a voice note"; spec/app/notes/recording.md, "Story: Discard a recording"; spec/app/notes/recording.md, "The owner pauses and goes on, from Notes or from the notification, and a call pauses the recording"; spec/app/notes/recording.md, "Story: Pick up a recording a crash cut off"; spec/app/notes/recording.md, "What an error or a refused or missing keeping left is kept as a voice note when the owner says so, unless the recording is damaged")`, async () => {
     const world = alphaImage();
     const recorder = () => document.querySelector("[data-alpha-subview=notes-recording]");
     const without = (hidden: string, node = recorder()) => {
@@ -1936,15 +1936,15 @@ describe("Notes", () => {
     });
   });
 
-  it('Unwinds a link note remove confirmation before closing on Back and browses read-only previous notes cleanly (spec/app/notes/linkNote.md, "Story: Leave a link note"; spec/app/notes/previous.md, "Story: Look at the notes from before"; spec/app/notes/previous.md, "Story: Leave the notes from before")', async () => {
+  it('Unwinds a link note remove confirmation before closing on Back and browses read-only saved imported notes cleanly (spec/app/notes/linkNote.md, "Story: Leave a link note"; spec/app/notes/savedImport.md, "Story: Look at saved imported notes"; spec/app/notes/savedImport.md, "Story: Leave saved imported notes")', async () => {
     const world: Scene = { ...scene(), phone: true };
     world.notes.previous = {
-      records: [{ id: "old-1", kind: "text", title: "Earlier memo", body: "Kept from before" }],
-      trash: [{ id: "old-trash-1", kind: "list", title: "Old list", items: [{ t: "milk", done: false }] }],
+      records: [{ id: "saved-1", kind: "text", title: "Archived memo", body: "Kept in archive" }],
+      trash: [{ id: "saved-trash-1", kind: "list", title: "Archived list", items: [{ t: "milk", done: false }] }],
       failing: false,
     };
     const { alpha, runtime } = await openLoadedNotes(world);
-    await until(alpha, runtime, PreviousNotes, (state) => state.earlier);
+    await until(alpha, runtime, SavedNotes, (state) => state.available);
 
     await press("Open The case for on-device agents");
     // spec/app/notes/linkNote.md, "Story: Open a link note"
@@ -1961,31 +1961,31 @@ describe("Notes", () => {
     await control("Open Enclave launch");
 
     await chooseNotesOption("Notes options", "Previous notes");
-    await until(alpha, runtime, PreviousNotes, (state) => state.showing && state.read.status === "Loaded");
+    await until(alpha, runtime, SavedNotes, (state) => state.showing && state.read.status === "Loaded");
     await rendered(() => {
       const section = document.querySelector('section[aria-label="Previous notes"]');
-      expect(section?.textContent).toContain("Earlier memo");
-      expect(section?.textContent).toContain("Old list");
+      expect(section?.textContent).toContain("Archived memo");
+      expect(section?.textContent).toContain("Archived list");
     });
 
-    const earlierRow = [...document.querySelectorAll<HTMLButtonElement>('section[aria-label="Previous notes"] button')]
-      .find((item) => item.textContent?.includes("Earlier memo"));
-    if (earlierRow === undefined) throw new Error("Earlier memo row missing");
-    await drawn(() => earlierRow.click());
-    await until(alpha, runtime, PreviousNotes, (state) => state.old > 0);
-    await rendered(() => expect(document.querySelector('section[aria-label="Previous notes"] article')?.textContent).toContain("Kept from before"));
+    const savedRow = [...document.querySelectorAll<HTMLButtonElement>('section[aria-label="Previous notes"] button')]
+      .find((item) => item.textContent?.includes("Archived memo"));
+    if (savedRow === undefined) throw new Error("Archived memo row missing");
+    await drawn(() => savedRow.click());
+    await until(alpha, runtime, SavedNotes, (state) => state.selected > 0);
+    await rendered(() => expect(document.querySelector('section[aria-label="Previous notes"] article')?.textContent).toContain("Kept in archive"));
 
     await hardware("back");
-    await until(alpha, runtime, PreviousNotes, (state) => state.old === 0 && state.showing);
+    await until(alpha, runtime, SavedNotes, (state) => state.selected === 0 && state.showing);
     expect(document.querySelector('section[aria-label="Previous notes"] article')).toBeNull();
     await hardware("back");
-    await until(alpha, runtime, PreviousNotes, (state) => !state.showing);
+    await until(alpha, runtime, SavedNotes, (state) => !state.showing);
     expect(document.querySelector('section[aria-label="Previous notes"]')).toBeNull();
 
     await chooseNotesOption("Notes options", "Previous notes");
-    await until(alpha, runtime, PreviousNotes, (state) => state.showing);
+    await until(alpha, runtime, SavedNotes, (state) => state.showing);
     world.notes.previous = undefined;
-    await switchNotesOwner(world, alpha, runtime, "previous-owner-two");
+    await switchNotesOwner(world, alpha, runtime, "saved-owner-two");
     expect(document.querySelector('section[aria-label="Previous notes"]')).toBeNull();
     await drawn(() => button("Notes options")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
     const options = [...document.querySelectorAll<HTMLElement>("[role=menuitem]")].map((entry) => entry.textContent?.trim());

@@ -11,7 +11,7 @@ import type { Page } from "../../gen/app__files__scanDraft.ts";
 import { canAdd, canClose, canRecognize, canReviewLinks, canStartSearch, canSwapPages, currentSearch, swappedPages, type Event, type Scan as Scanner } from "../../gen/app__files__scan.ts";
 import { Machine } from "../../gen/app__files__scan.effect.vibe";
 import { bindScreenControlVisit, claimScreenPress, reportScreenPress, screenFullyVisible, seeScreen } from "../assistant/screen-dom.ts";
-import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
+import { suiteScreenDestination } from "../assistant/suite-web-screen.ts";
 import type { Resident, Shown } from "../runtime/ui.tsx";
 import { scanNoteLimit } from "./entries.vibe";
 import { ScanCorrection } from "./ScanCorrection.tsx";
@@ -179,7 +179,7 @@ function createScanMoveAction(input: {
     const bind = (button: HTMLButtonElement | null) => {
       if (!button || !offered) return;
       const release = bindScreenControlVisit(button, moveVisit);
-      const settlement = thinScreenDestination(button, () => {
+      const settlement = suiteScreenDestination(button, () => {
         const receipt = captureMove(button, event);
         if (!receipt) return undefined;
         let confirmed: false | (() => boolean) = false;
@@ -189,8 +189,8 @@ function createScanMoveAction(input: {
       return () => { release(); settlement(); };
     };
     return <Button ref={bind} variant="secondary" size="icon" className={pageAction} aria-label={`Move page ${number} ${direction}`}
-      disabled={!enabled} data-screen-withheld={offered ? undefined : ""} data-alpha-thin-control={offered ? scanDocumentLayer : undefined}
-      data-alpha-thin-row="" data-screen-fully-visible="" data-consequence={offered ? "destructive" : undefined}
+      disabled={!enabled} data-screen-withheld={offered ? undefined : ""} data-alpha-suite-control={offered ? scanDocumentLayer : undefined}
+      data-alpha-suite-row="" data-screen-fully-visible="" data-consequence={offered ? "destructive" : undefined}
       data-screen-press-receipt={offered ? "" : undefined}
       onClick={(press) => {
         const button = press.currentTarget;
@@ -294,7 +294,7 @@ function createScanOverlayActions(input: {
     const arrived = (anchor: Element) => {
       const latest = readScan();
       return sameScan(latest) && currentSearch(latest, ticket) && latest.search.stage !== "SearchClosed"
-        && anchor.getAttribute("data-alpha-thin-layer") === reviewLayer
+        && anchor.getAttribute("data-alpha-suite-layer") === reviewLayer
         && anchor.getAttribute("data-alpha-search-ticket") === String(ticket);
     };
     return { current, arrived };
@@ -317,7 +317,7 @@ function createScanOverlayActions(input: {
     const arrived = (anchor: Element) => {
       const latest = readCorrection();
       return currentScan() && latest.image === image && latest.edges.revision === origin.revision
-        && anchor.matches(`[role="dialog"][data-alpha-thin-layer="${scanCorrectionLayer}"][data-alpha-scan-outline="${origin.revision}"]`);
+        && anchor.matches(`[role="dialog"][data-alpha-suite-layer="${scanCorrectionLayer}"][data-alpha-scan-outline="${origin.revision}"]`);
     };
     return { current, arrived, origin };
   };
@@ -409,7 +409,7 @@ function createScanOverlayActions(input: {
     return { current, arrived: (anchor) => {
       const latest = readScan();
       return !parent.isConnected && !latest.open && latest.pages.length === 0 && samePhoto(latest)
-        && anchor === returnToPhotos.grid && anchor.getAttribute("data-alpha-thin-layer") === returnToPhotos.layer;
+        && anchor === returnToPhotos.grid && anchor.getAttribute("data-alpha-suite-layer") === returnToPhotos.layer;
     } };
   };
   const readPage = (button: HTMLButtonElement, image: number, trusted: boolean) => {
@@ -484,15 +484,15 @@ export function Scan({ runtime, returnToFiles, returnToPhotos }: Shown<Runtime> 
   return (
     <>
     <Dialog open onOpenChange={(open) => { if (!open) fire(closeScanner); }}>
-      <DialogContent ref={scannerRef} data-alpha-thin-layer={visibleToAgent ? scannerLayer : undefined} data-alpha-scan-ticket={state.keeping.loading.ticket}
-        data-alpha-thin-describe="" data-screen-withheld={visibleToAgent ? undefined : ""} aria-describedby={undefined}
+      <DialogContent ref={scannerRef} data-alpha-suite-layer={visibleToAgent ? scannerLayer : undefined} data-alpha-scan-ticket={state.keeping.loading.ticket}
+        data-alpha-suite-describe="" data-screen-withheld={visibleToAgent ? undefined : ""} aria-describedby={undefined}
         withAskAlpha={photoScan || offersSearch || libraryReturn !== undefined || offersMoves || (offersCorrection && state.pages.length > 0)
           || (documentScan && state.pages.some(({ image }) => allowed({ type: "reviewLinks", image }) || allowed({ type: "recognize", image })))}
         closeLabel={selectedImage ? "Cancel scan" : "Close document"} closeButtonProps={offersPhotoClose ? {
-          ref: (button) => bindPress(button, photoVisit, capturePhotoClose), "data-alpha-thin-control": returnToPhotos.layer, "data-screen-press-receipt": "",
+          ref: (button) => bindPress(button, photoVisit, capturePhotoClose), "data-alpha-suite-control": returnToPhotos.layer, "data-screen-press-receipt": "",
           onClick: (event) => { event.preventDefault(); press(event.currentTarget, closeScanner, capturePhotoClose(event.currentTarget), event.isTrusted, returnToPhotos.grid); },
         } : libraryReturn === undefined ? { "data-screen-withheld": "" } : {
-          ref: bindClose, "data-alpha-thin-control": "files-library", "data-screen-press-receipt": "",
+          ref: bindClose, "data-alpha-suite-control": "files-library", "data-screen-press-receipt": "",
           onClick: (event) => { event.preventDefault(); closeDocument(event.currentTarget, event.isTrusted); },
         }}
         className={cn(scanPanel, "shrink-0 overflow-hidden bg-background text-foreground")}>
@@ -560,7 +560,7 @@ export function Scan({ runtime, returnToFiles, returnToPhotos }: Shown<Runtime> 
                         {moveButton(later, number, "later")}
                       </>}
                       {!busy && replace && correction.can(begin, "Owner") && <Button variant="secondary" size="icon" className={pageAction}
-                        aria-label={`Correct page ${number}`} data-alpha-thin-control={offersCorrection ? scanCorrectionLayer : undefined}
+                        aria-label={`Correct page ${number}`} data-alpha-suite-control={offersCorrection ? scanCorrectionLayer : undefined}
                         data-screen-viewport-only="" data-screen-withheld={offersCorrection ? undefined : ""} data-screen-press-receipt={offersCorrection ? "" : undefined}
                         ref={(button) => bindCorrection(button, image)} onClick={(event) => openCorrection(event.currentTarget, image, event.isTrusted)}><Crop /></Button>}
                       {replace && <div data-screen-withheld="" className="contents">
@@ -576,12 +576,12 @@ export function Scan({ runtime, returnToFiles, returnToPhotos }: Shown<Runtime> 
                       {reading && selectedImage ? <p data-screen-withheld="" role="status" className="text-sm text-muted-foreground">Reading text…</p> : allowed(read) && <Button
                         ref={offerReading ? (button) => bindPress(button, readingVisit, (target) => captureReading(target, image)) : undefined}
                         aria-label={documentScan ? `Read text on page ${number}` : undefined} data-screen-viewport-only=""
-                        data-alpha-thin-control={offerReading ? (photoScan ? "" : scanDocumentLayer) : undefined} data-screen-press-receipt={offerReading ? "" : undefined}
+                        data-alpha-suite-control={offerReading ? (photoScan ? "" : scanDocumentLayer) : undefined} data-screen-press-receipt={offerReading ? "" : undefined}
                         data-screen-withheld={offerReading ? undefined : ""} variant="secondary" className={scanButton} loading={reading}
                         onClick={(event) => (documentScan || photoScan) ? readPage(event.currentTarget, image, event.isTrusted) : fire(read)}>Read text</Button>}
                       {allowed({ type: "copyText", image }) && <Button data-screen-withheld="" variant="secondary" className={scanButton} onClick={() => fire({ type: "copyText", image })}>Copy text</Button>}
                       {allowed(reviewLinks) && <Button aria-label={documentScan ? `Review links on page ${number}` : undefined}
-                        data-alpha-thin-control={documentScan ? scanLinksLayer : undefined}
+                        data-alpha-suite-control={documentScan ? scanLinksLayer : undefined}
                         data-screen-withheld={documentScan ? undefined : ""} data-screen-viewport-only=""
                         data-screen-press-receipt={documentScan ? "" : undefined}
                         ref={documentScan ? (button) => bindPress(button, linksVisit, (target) => captureOpenLinks(target, image)) : undefined}
@@ -641,7 +641,7 @@ export function Scan({ runtime, returnToFiles, returnToPhotos }: Shown<Runtime> 
           <div className={scanActions}>
             <Button data-screen-withheld="" className={scanPrimary} loading={busy} onClick={() => fire({ type: "exportPdf" })}>{selectedImage ? "Save photo PDF" : "Save PDF"}</Button>
             {searchable && <Button ref={offersSearch ? (button) => bindPress(button, searchVisit, captureSearch) : undefined}
-              data-alpha-thin-control={offersSearch ? reviewLayer : undefined} data-screen-withheld={offersSearch ? undefined : ""}
+              data-alpha-suite-control={offersSearch ? reviewLayer : undefined} data-screen-withheld={offersSearch ? undefined : ""}
               data-screen-press-receipt={offersSearch ? "" : undefined} variant="ghost" className={scanQuiet}
               onClick={(event) => press(event.currentTarget, { type: "startSearch" }, offersSearch ? captureSearch(event.currentTarget) : undefined, event.isTrusted)}>Searchable PDF</Button>}
           </div>
@@ -653,9 +653,9 @@ export function Scan({ runtime, returnToFiles, returnToPhotos }: Shown<Runtime> 
       layer={scannerLayer} reviewLayer={reviewLayer} ownerCurrent={scopeCurrent} />}
     <Dialog open={state.text.links.showing} onOpenChange={(open) => { if (!open) fire(closeLinks); }}>
       <DialogContent ref={linksDialogRef} aria-describedby={undefined} closeLabel="Close links" withAskAlpha={offerCloseLinks}
-        data-alpha-thin-layer={offerCloseLinks ? scanLinksLayer : undefined} data-screen-withheld={offerCloseLinks ? undefined : ""}
+        data-alpha-suite-layer={offerCloseLinks ? scanLinksLayer : undefined} data-screen-withheld={offerCloseLinks ? undefined : ""}
         closeButtonProps={offerCloseLinks ? {
-          ref: (button) => bindPress(button, linksVisit, captureCloseLinks), "data-alpha-thin-control": scannerLayer, "data-screen-press-receipt": "",
+          ref: (button) => bindPress(button, linksVisit, captureCloseLinks), "data-alpha-suite-control": scannerLayer, "data-screen-press-receipt": "",
           onClick: (event) => { event.preventDefault(); pressLinks(event.currentTarget, event.isTrusted, closeLinks); },
         } : undefined}>
         <DialogTitle>Scanned links</DialogTitle>

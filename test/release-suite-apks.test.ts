@@ -44,7 +44,7 @@ describe('Suite version codes (spec/app/image/index.md, "The native Pixel build 
   });
 
   it("uses one resolved version for all three builds and records the original request separately", () => {
-    for (const name of ["Build unsigned pure-native release APKs", "Build and verify unsigned Headless Core release APK", "Build unsigned thin-suite release APKs"]) {
+    for (const name of ["Build unsigned pure-native release APKs", "Build and verify unsigned Headless Core release APK", "Build unsigned Capacitor suite release APKs"]) {
       for (const key of ["ALPHA_VERSION_CODE", "ELIZAOS_VERSION_CODE"]) expect(step(name).getIn(["env", key])).toBe(resolved);
     }
     const stage = step("Stage unsigned APKs and write checksums");
@@ -114,12 +114,12 @@ describe('Suite version codes (spec/app/image/index.md, "The native Pixel build 
       const verify = () => runStep("Verify unsigned suite APK versions", cwd, { ANDROID_HOME: cwd, RUNNER_TEMP: cwd, RESOLVED_VERSION: expected });
       const badge = (name: string, code: string) => writeFileSync(join(apks, name), `package: name='example.app' versionCode='${code}' versionName='1.0'\n`);
       badge("native.apk", expected);
-      badge("thin.apk", expected);
+      badge("suite.apk", expected);
       badge("core.apk", expected);
       expect(verify().status).toBe(0);
-      badge("thin.apk", "707");
+      badge("suite.apk", "707");
       expect(verify().status).toBe(1);
-      badge("thin.apk", "");
+      badge("suite.apk", "");
       expect(verify().status).toBe(1);
       expect(dispatch("18446744073709551617", "314").status).toBe(1);
       expect(dispatch("", "2100000001").status).toBe(1);

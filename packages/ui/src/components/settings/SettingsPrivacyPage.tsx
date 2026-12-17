@@ -58,7 +58,7 @@ export function SettingsPrivacyPage({ onPhone = true, showAccessSetup = true, re
   const at = (row: number) => placed({ place, onPlace }, row);
   const child = (name: PrivacyChild, row: number) => {
     const target = privacyChild?.(name, row);
-    return { ...at(row), onOpen: onOpen && (() => onOpen(name)), ref: target?.ref, "data-alpha-thin-control": target?.layer };
+    return { ...at(row), onOpen: onOpen && (() => onOpen(name)), ref: target?.ref, "data-alpha-suite-control": target?.layer };
   };
   const permissionSwitch = (share: SettingsShare) => (
     <SettingsDeviceSwitch key={share} setting={share} read={read} checked={read === "loaded" && shares[share] === true} saving={saving} onChange={onShareChange && ((on) => onShareChange(share, on))} />

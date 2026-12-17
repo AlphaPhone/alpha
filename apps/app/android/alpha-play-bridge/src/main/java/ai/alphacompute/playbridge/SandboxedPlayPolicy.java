@@ -15,7 +15,7 @@ import java.util.regex.Pattern;
  * {@code apps/app/aosp/sandboxed-play/gmscompat-pin.json} and {@code PlayPackageVerifier}.
  */
 public final class SandboxedPlayPolicy {
-    /** Legacy official Google LLC APK signing certificate SHA-256 for GMS and Play Store. */
+    /** Official Google LLC APK signing certificate SHA-256 for GMS and Play Store. */
     public static final String OFFICIAL_GOOGLE_SIGNER_SHA256 =
         "f0fd6c5b410f25cb25c3b53346c8972fae30f8ee7411df910480ad6b2d60db83";
 

@@ -15,6 +15,7 @@ import android.content.Context;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Log;
 import android.view.MotionEvent;
 import android.view.Window;
 import android.view.WindowManager;
@@ -32,16 +33,16 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
-import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
 /**
- * Phone-verified Drive review bridge for monolithic WebView launcher chat ({@code AlphaAgentPlugin}).
+ * Phone-verified Drive review bridge for integrated WebView launcher chat ({@code AlphaAgentPlugin}).
  * Reuses {@link AlphaDriveReview} over {@link CallerKind#NATIVE} and presents an explicit native Android
  * {@link AlertDialog} so page scripts, metadata, and spoken text can never forge or approve a Drive card.
  */
 public final class AlphaLauncherDriveReview {
+    private static final String TAG = "AlphaLauncherDriveReview";
     private static final int MAX_CACHED_ROOMS = 64;
     private static final int MAX_SSE_LINE_BYTES = 256 * 1024;
     private static final long ROOM_LOOKUP_TIMEOUT_SECONDS = 3L;
@@ -75,26 +76,54 @@ public final class AlphaLauncherDriveReview {
         }
     }
 
+    /** True when {@code method} and {@code path} return conversation-to-room records ({@code GET}/{@code POST /api/conversations} or {@code POST /api/conversations/{id}/fork}). */
+    public static boolean isConversationsCollectionRoute(String method, String path) {
+        if (method == null || path == null) return false;
+        String m = method.trim();
+        String clean = path.trim();
+        int query = clean.indexOf('?');
+        if (query >= 0) clean = clean.substring(0, query);
+        if ("/api/conversations".equals(clean) || "/api/conversations/".equals(clean)) {
+            return "GET".equalsIgnoreCase(m) || "POST".equalsIgnoreCase(m);
+        }
+        return "POST".equalsIgnoreCase(m)
+            && clean.startsWith("/api/conversations/")
+            && clean.endsWith("/fork")
+            && clean.indexOf('/', "/api/conversations/".length()) == clean.length() - "/fork".length();
+    }
+
     /** Records conversation-to-room mappings from a {@code /api/conversations} response for {@code epoch}. */
     public void recordConversationRooms(long epoch, byte[] responseBody) {
+        recordConversationRooms(epoch, responseBody, null);
+    }
+
+    private void recordConversationRooms(long epoch, byte[] responseBody, String priorityConversationId) {
         if (epoch <= 0L || responseBody == null || responseBody.length == 0) return;
         try {
-            JSONObject root = new JSONObject(new String(responseBody, StandardCharsets.UTF_8));
-            Map<String, String> parsed = new LinkedHashMap<>();
-            AlphaBrokerTurnBridge.collectRoomObject(parsed, root);
-            AlphaBrokerTurnBridge.collectRoomObject(parsed, root.optJSONObject("conversation"));
-            JSONArray list = root.optJSONArray("conversations");
-            if (list != null) {
-                for (int i = 0; i < list.length(); i++) {
-                    AlphaBrokerTurnBridge.collectRoomObject(parsed, list.optJSONObject(i));
-                }
-            }
-            if (parsed.isEmpty()) return;
-            synchronized (roomLock) {
-                syncEpochLocked(epoch);
-                conversationRooms.putAll(parsed);
-            }
+            recordConversationRoomsJson(epoch, new JSONObject(new String(responseBody, StandardCharsets.UTF_8)), priorityConversationId);
         } catch (JSONException ignored) {
+        }
+    }
+
+    /** Records conversation-to-room mappings from a Capacitor {@code request()} {@code data} payload for {@code epoch}. */
+    public void recordConversationRooms(long epoch, Object data) {
+        if (epoch <= 0L || data == null || data == JSONObject.NULL) return;
+        if (data instanceof JSONObject root) {
+            recordConversationRoomsJson(epoch, root, null);
+        } else if (data instanceof String text && !text.isBlank()) {
+            recordConversationRooms(epoch, text.getBytes(StandardCharsets.UTF_8), null);
+        } else if (data instanceof byte[] bytes) {
+            recordConversationRooms(epoch, bytes, null);
+        }
+    }
+
+    private void recordConversationRoomsJson(long epoch, JSONObject root, String priorityConversationId) {
+        if (epoch <= 0L || root == null) return;
+        Map<String, String> parsed = AlphaBrokerTurnBridge.parseConversationRooms(root, priorityConversationId);
+        if (parsed.isEmpty()) return;
+        synchronized (roomLock) {
+            syncEpochLocked(epoch);
+            conversationRooms.putAll(parsed);
         }
     }
 
@@ -120,6 +149,7 @@ public final class AlphaLauncherDriveReview {
         if (channel == null || epoch <= 0L || !active.getAsBoolean()) return "";
         RouteGate gate = channel.policy().gate(CallerKind.RENDERER);
         if (gate.admit(gate.request("GET", "/api/conversations", false, null)).verdict() != RouteGate.Verdict.ADMITTED) {
+            warnSkip("room_lookup_not_admitted");
             return "";
         }
         CompletableFuture<AgentChannel.Response> listing = AlphaAgentService.requestChecked(
@@ -128,9 +158,14 @@ public final class AlphaLauncherDriveReview {
         try {
             AgentChannel.Response resp = listing.get(ROOM_LOOKUP_TIMEOUT_SECONDS, TimeUnit.SECONDS);
             if (resp != null && resp.status() >= 200 && resp.status() < 300 && active.getAsBoolean()) {
-                recordConversationRooms(epoch, resp.body());
+                recordConversationRooms(epoch, resp.body(), conversationId);
+            } else if (resp != null) {
+                warnSkip("room_lookup_http status=" + resp.status());
+            } else {
+                warnSkip("room_lookup_null_response");
             }
-        } catch (Exception ignored) {
+        } catch (Exception failed) {
+            warnSkip("room_lookup_failed err=" + failed.getClass().getSimpleName());
         } finally {
             listing.cancel(false);
         }
@@ -146,7 +181,7 @@ public final class AlphaLauncherDriveReview {
         return true;
     }
 
-    /** Prepares a streaming monolithic chat turn with a phone-owned {@code driveReviewTurn} when eligible. */
+    /** Prepares a streaming integrated chat turn with a phone-owned {@code driveReviewTurn} when eligible. */
     public PreparedStreamTurn prepareStreamingTurn(
         Context context,
         Supplier<Activity> activitySupplier,
@@ -172,12 +207,14 @@ public final class AlphaLauncherDriveReview {
         AlphaHeadlessReviewCoordinator.ReviewPresenter customPresenter
     ) {
         if (rawBody == null || rawBody.length == 0 || !AlphaHeadlessViewOpenHandler.isConversationTurnRequest(method, path)) {
+            warnSkip("invalid_body_or_route");
             return new PreparedStreamTurn(rawBody, null);
         }
         JSONObject payload;
         try {
             payload = new JSONObject(new String(rawBody, StandardCharsets.UTF_8));
         } catch (JSONException ignored) {
+            warnSkip("json_parse_failed");
             return new PreparedStreamTurn(rawBody, null);
         }
         JSONObject metadata = payload.optJSONObject("metadata");
@@ -187,15 +224,28 @@ public final class AlphaLauncherDriveReview {
         String convId = AlphaMapsNavigationRelay.extractTurnConversationId(method, path);
         if (convId == null || convId.isBlank() || context == null || activitySupplier == null
             || channel == null || epoch <= 0L || active == null || !active.getAsBoolean()) {
+            warnSkip("missing_conv_or_host_state");
             return new PreparedStreamTurn(sanitizedBody, null);
         }
-        if (AlphaBrokerTurnBridge.isMetadataSensitive(metadata)
-            || AlphaHeadlessViewOpenHandler.isTurnSensitive(context, metadata)
-            || !isActivityLiveAndUnlocked(context, activitySupplier.get())) {
+        if (AlphaBrokerTurnBridge.isMetadataSensitive(metadata)) {
+            warnSkip("metadata_sensitive");
+            return new PreparedStreamTurn(sanitizedBody, null);
+        }
+        if (!isActivityLiveAndUnlocked(context, activitySupplier.get())) {
+            warnSkip("activity_not_live_or_unlocked");
             return new PreparedStreamTurn(sanitizedBody, null);
         }
         String roomId = resolveRoomId(channel, epoch, convId, active);
-        if (roomId.isEmpty() || channel.policy().servingEpoch() != epoch || !active.getAsBoolean()) {
+        if (roomId.isEmpty()) {
+            warnSkip("room_not_found");
+            return new PreparedStreamTurn(sanitizedBody, null);
+        }
+        if (channel.policy().servingEpoch() != epoch) {
+            warnSkip("epoch_changed");
+            return new PreparedStreamTurn(sanitizedBody, null);
+        }
+        if (!active.getAsBoolean()) {
+            warnSkip("turn_inactive");
             return new PreparedStreamTurn(sanitizedBody, null);
         }
         String turnScope = UUID.randomUUID().toString();
@@ -206,12 +256,12 @@ public final class AlphaLauncherDriveReview {
             }
             metadata.put("driveReviewTurn", turnScope);
         } catch (JSONException failed) {
+            warnSkip("metadata_put_failed");
             return new PreparedStreamTurn(sanitizedBody, null);
         }
         BooleanSupplier live = () -> active.getAsBoolean()
             && channel.policy().servingEpoch() == epoch
-            && isActivityLiveAndUnlocked(context, activitySupplier.get())
-            && !AlphaHeadlessViewOpenHandler.isTurnSensitive(context, null);
+            && isActivityLiveAndUnlocked(context, activitySupplier.get());
         AlphaHeadlessReviewCoordinator.Rpc nativeRpc = (rpcMethod, rpcPath, rpcBody) ->
             AlphaAgentService.requestChecked(channel, epoch, CallerKind.NATIVE, rpcMethod, rpcPath, rpcBody, Map.of());
         AlphaHeadlessReviewCoordinator.ReviewPresenter presenter = customPresenter != null
@@ -219,6 +269,13 @@ public final class AlphaLauncherDriveReview {
             : new NativeDriveReviewPresenter(context, activitySupplier, live);
         AlphaDriveReview review = new AlphaDriveReview(turnScope, roomId, live, nativeRpc, presenter);
         return new PreparedStreamTurn(payload.toString().getBytes(StandardCharsets.UTF_8), review);
+    }
+
+    private static void warnSkip(String reason) {
+        try {
+            Log.w(TAG, "skip reason=" + reason);
+        } catch (RuntimeException ignored) {
+        }
     }
 
     /** Stream turn state holding the sanitized/enriched request body and active Drive reviewer. */
@@ -285,7 +342,7 @@ public final class AlphaLauncherDriveReview {
         }
     }
 
-    /** Phone-only native {@link AlertDialog} presenter for monolithic launcher Drive approval cards. */
+    /** Phone-only native {@link AlertDialog} presenter for integrated launcher Drive approval cards. */
     private static final class NativeDriveReviewPresenter implements AlphaHeadlessReviewCoordinator.ReviewPresenter {
         private final Context context;
         private final Supplier<Activity> activitySupplier;

@@ -298,13 +298,13 @@ export effect function readDraft(): (ScanSaved | "damaged" | undefined)!! {
   if (current !== undefined) return current
   const client = tryPromise(loadFilesClient) catch () => undefined
   if (client === undefined) return undefined
-  const legacy = client.createScanDraftStore("alpha.browser.scan-draft.v1").readScanDraft() catch () => "damaged" as const
-  if (legacy === undefined || legacy === "damaged") return legacy
+  const stored = client.createScanDraftStore("alpha.browser.scan-draft.v1").readScanDraft() catch () => "damaged" as const
+  if (stored === undefined || stored === "damaged") return stored
   const pages: StoredPage[] = []
-  for (const [index, file] of legacy.pages.entries()) {
+  for (const [index, file] of stored.pages.entries()) {
     const image = tryPromise(() => scanImage(file)) catch () => undefined
     if (image === undefined) return "damaged"
-    const lines = legacy.textLayers?.[index]
+    const lines = stored.textLayers?.[index]
     const text = lines?.map((line) => line.text).join("\n").trim()
     const words = lines === undefined || lines === null || text === undefined ? undefined : { text, lines, links: client.scannedLinks(text) }
     const id = index + 1

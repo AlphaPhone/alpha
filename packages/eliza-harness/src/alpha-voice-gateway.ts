@@ -45,10 +45,8 @@ const LIMITS = {
   authCacheHardTtlMs: 120_000,
   maxSttBufferBytes: 2 * 1024 * 1024,
   maxSessionSttBytes: 16 * 1024 * 1024,
-  firstClauseMinChars: 22,
-  firstClauseMaxChars: 48,
   maxClauseChars: 240,
-  sttFinalizeTimeoutMs: 2_500,
+  sttFinalizeTimeoutMs: 1_000,
   sttHttpTimeoutMs: 15_000,
   llmTimeoutMs: 30_000,
   ttsTimeoutMs: 20_000,
@@ -85,7 +83,7 @@ export interface AlphaVoiceGatewayOptions {
   readonly owners: ReadonlyMap<string, AlphaVoiceGatewayOwner>;
 }
 
-/** Running loopback gateway handle fronting `elizaos-cloud serve` with Alpha's unified voice routes. */
+/** Running loopback gateway handle fronting `elizaos-cloud serve` with Alpha's voice routes. */
 export interface RunningAlphaVoiceGateway {
   readonly origin: string;
   stop(): Promise<void>;
@@ -170,8 +168,15 @@ const wsClientFrameSchema = Schema.Union([
     maxTokens: Schema.optional(Schema.Number),
   }),
   Schema.Struct({
+    t: Schema.Literal("speak"),
+    turnId: Schema.optional(turnIdField),
+    text: Schema.String,
+    voiceId: Schema.optional(voiceIdField),
+  }),
+  Schema.Struct({
     t: Schema.Literal("cancel"),
     turnId: Schema.optional(turnIdField),
+    discardAudio: Schema.optional(Schema.Boolean),
   }),
 ]);
 
@@ -228,21 +233,43 @@ class ReasoningTagFilter {
         continue;
       }
       const startPos = normalized.indexOf("<think>");
+      const strayEndPos = normalized.indexOf("</think>");
+      if (strayEndPos !== -1 && (startPos === -1 || strayEndPos < startPos)) {
+        const leading = this.carry.slice(0, strayEndPos);
+        if (this.sawOutput || leading.trim() !== "") {
+          if (leading !== "") {
+            emitted.push(leading);
+            this.sawOutput = true;
+            this.stripLeadingAfterClose = false;
+          }
+          this.carry = this.carry.slice(strayEndPos + 8);
+        } else {
+          this.stripLeadingAfterClose = true;
+          this.carry = this.carry.slice(strayEndPos + 8).trimStart();
+        }
+        continue;
+      }
       if (startPos !== -1) {
         const prefix = this.carry.slice(0, startPos);
-        if (prefix.length > 0) {
-          emitted.push(prefix);
-          this.sawOutput = true;
-          this.stripLeadingAfterClose = false;
+        if (this.sawOutput || prefix.trim() !== "") {
+          if (prefix.length > 0) {
+            emitted.push(prefix);
+            this.sawOutput = true;
+            this.stripLeadingAfterClose = false;
+          }
+        } else {
+          this.stripLeadingAfterClose = true;
         }
         this.carry = this.carry.slice(startPos + 7);
         this.inside = true;
         continue;
       }
-      const tailKeep = suffixOverlap(normalized, "<think>");
+      const tailKeep = Math.max(suffixOverlap(normalized, "<think>"), suffixOverlap(normalized, "</think>"));
       const readyLen = this.carry.length - tailKeep;
       if (readyLen > 0) {
-        emitted.push(this.carry.slice(0, readyLen));
+        const segment = this.carry.slice(0, readyLen);
+        if (!this.sawOutput && segment.trim() === "") break;
+        emitted.push(segment);
         this.sawOutput = true;
         this.stripLeadingAfterClose = false;
         this.carry = this.carry.slice(readyLen);
@@ -280,8 +307,8 @@ class ClauseSplitter {
       if (cut < 0) break;
       const piece = this.takePiece(cut);
       if (piece.length > 0) {
-        clauses.push(piece);
         this.hasFlushedFirst = true;
+        clauses.push(piece);
       }
       if (this.emittedChars >= LIMITS.maxTtsChars) {
         this.buffer = "";
@@ -292,7 +319,7 @@ class ClauseSplitter {
   }
 
   flush(): string {
-    const trimmed = this.buffer.trim();
+    const trimmed = this.buffer.replace(/\s+/g, " ").trim();
     this.buffer = "";
     if (trimmed.length === 0 || this.emittedChars >= LIMITS.maxTtsChars) return "";
     const piece = trimmed.slice(0, LIMITS.maxTtsChars - this.emittedChars);
@@ -301,7 +328,7 @@ class ClauseSplitter {
   }
 
   private takePiece(endIndex: number): string {
-    const raw = this.buffer.slice(0, endIndex).trim();
+    const raw = this.buffer.slice(0, endIndex).replace(/\s+/g, " ").trim();
     this.buffer = this.buffer.slice(endIndex).trimStart();
     if (raw.length === 0) return "";
     const piece = raw.slice(0, LIMITS.maxTtsChars - this.emittedChars);
@@ -311,22 +338,15 @@ class ClauseSplitter {
 
   private nextSplitIndex(): number {
     const masked = maskNonBoundaryPunctuation(this.buffer);
-    const sentence = /[.!?]\s|\n/.exec(masked);
+    const sentence = /[.!?]\s/.exec(masked);
     if (sentence !== null && sentence.index > 0) return sentence.index + 1;
-    if (!this.hasFlushedFirst && masked.length >= LIMITS.firstClauseMinChars) {
-      const clause = /[,;:—]\s/.exec(masked.slice(LIMITS.firstClauseMinChars - 1));
-      if (clause !== null) return LIMITS.firstClauseMinChars - 1 + clause.index + 1;
-      if (this.buffer.length >= LIMITS.firstClauseMaxChars) {
-        let wordEnd = this.buffer.lastIndexOf(" ", LIMITS.firstClauseMaxChars);
-        while (wordEnd >= LIMITS.firstClauseMinChars && masked[wordEnd - 1] === " ") {
-          wordEnd = this.buffer.lastIndexOf(" ", wordEnd - 1);
-        }
-        if (wordEnd >= LIMITS.firstClauseMinChars) return wordEnd + 1;
-      }
+    if (!this.hasFlushedFirst && masked.length >= 8 && /(?:[!?]|(?<!\d|\.)\.)$/.test(masked)) {
+      return masked.length;
     }
     if (this.buffer.length >= LIMITS.maxClauseChars) {
-      const space = this.buffer.lastIndexOf(" ", LIMITS.maxClauseChars);
-      return space > 0 ? space + 1 : LIMITS.maxClauseChars;
+      const window = this.buffer.slice(0, LIMITS.maxClauseChars + 1);
+      const lastWhitespace = Math.max(window.lastIndexOf(" "), window.lastIndexOf("\n"), window.lastIndexOf("\t"));
+      return lastWhitespace > 0 ? lastWhitespace + 1 : LIMITS.maxClauseChars;
     }
     return -1;
   }
@@ -433,6 +453,15 @@ function buildConversationMessages(messages: ReadonlyArray<ChatMessage>, transcr
   const last = messages[messages.length - 1];
   if (last?.role === "user" && last.content.trim() === clean) return messages;
   return [...messages, { role: "user", content: clean }];
+}
+
+function lastNonSystemIsUserMessage(messages: ReadonlyArray<ChatMessage>): boolean {
+  for (let idx = messages.length - 1; idx >= 0; idx -= 1) {
+    const entry = messages[idx];
+    if (entry.role === "system") continue;
+    return entry.role === "user" && entry.content.trim().length > 0;
+  }
+  return false;
 }
 
 async function readIncomingBounded(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
@@ -680,7 +709,7 @@ function createCartesiaTtsSession(
   };
 
   const queueHttpFallback = (spokenText: string) => {
-    const clean = spokenText.trim();
+    const clean = spokenText.replace(/\s+/g, " ").trim();
     if (clean.length === 0 || signal.aborted || sessionClosed) return;
     fallbackMode = true;
     fallbackChain = fallbackChain
@@ -693,6 +722,7 @@ function createCartesiaTtsSession(
       settleDone();
       return;
     }
+    detach();
     if (ws && !ownedSocket) sharedSocket?.onBroken?.(ws);
     if (!gotAudio && queuedClauses.length > 0 && !fallbackMode) {
       queueHttpFallback(queuedClauses.join(" "));
@@ -704,7 +734,7 @@ function createCartesiaTtsSession(
   const onClosedOrError = () => onSocketFailed(socket);
 
   const onMessage = (event: { readonly data: unknown }) => {
-    if (typeof event.data !== "string" || signal.aborted || sessionClosed) return;
+    if (typeof event.data !== "string" || fallbackMode || signal.aborted || sessionClosed) return;
     try {
       const msg = JSON.parse(event.data) as { type?: unknown; context_id?: unknown; data?: unknown };
       if (msg.context_id !== undefined && msg.context_id !== contextId) return;
@@ -805,9 +835,10 @@ function createCartesiaTtsSession(
       if (signal.aborted || sessionClosed) return;
       const ws = await ensureSocket();
       if (ws && ws.readyState === 1 && !fallbackMode && !signal.aborted && !sessionClosed) {
-        const spoken = !isFinal && clause.length > 0 && !/\s$/.test(clause) ? `${clause} ` : clause;
+        const clean = clause.replace(/\s+/g, " ").trim();
+        const spoken = clean.length === 0 ? "" : isFinal ? clean : `${clean} `;
         try {
-          if (clause.trim().length > 0) queuedClauses.push(clause.trim());
+          if (clean.length > 0) queuedClauses.push(clean);
           sharedSocket?.onActivity?.();
           ws.send(JSON.stringify({
             model_id: speech.ttsModelId,
@@ -817,7 +848,6 @@ function createCartesiaTtsSession(
             context_id: contextId,
             output_format: { container: "raw", encoding: "pcm_s16le", sample_rate: sampleRate },
             continue: !isFinal,
-            flush: !isFinal,
           }));
           return;
         } catch {
@@ -1328,7 +1358,7 @@ async function handleGatewayTurnHttp(state: GatewayState, req: IncomingMessage, 
     const maxTokens = clampMaxTokens(body.maxTokens);
     const ttsEnabled = body.tts !== false;
     const textInput = body.text?.trim() ?? "";
-    if (!audioPcm && textInput.length === 0 && messages.length === 0) throw new GatewayRefusal(400, "empty_turn");
+    if (!audioPcm && textInput.length === 0 && !lastNonSystemIsUserMessage(messages)) throw new GatewayRefusal(400, "empty_turn");
     if ((audioPcm || ttsEnabled) && !state.options.speech) throw new GatewayRefusal(503, "speech_unconfigured", 15);
 
     const turnId = body.turnId ?? randomUUID();
@@ -1371,7 +1401,7 @@ async function handleGatewayTurnHttp(state: GatewayState, req: IncomingMessage, 
         if (controller.signal.aborted) return;
         emit({ t: "transcript", turnId, text: transcript, ms: sttMs });
       }
-      if (transcript.length === 0 && messages.length === 0) {
+      if (transcript.trim().length === 0 && (audioPcm !== undefined || !lastNonSystemIsUserMessage(messages))) {
         emit({
           t: "done",
           turnId,
@@ -1483,6 +1513,7 @@ interface WsSession {
     readonly controller: AbortController;
     readonly releaseSlot: () => void;
   } | undefined;
+  awaitingTurnResetTurnId: string | undefined;
   closed: boolean;
   clientWs: EmulatorWebSocket | undefined;
 }
@@ -1556,18 +1587,13 @@ function dropSessionTts(session: WsSession, target: OutboundSocket | undefined, 
 }
 
 function cancelSessionTurn(session: WsSession, emitCancelled: boolean, requestedTurnId?: string): void {
-  abortSessionSpeculative(session);
+  if (!requestedTurnId || session.speculative?.turnId === requestedTurnId) {
+    abortSessionSpeculative(session);
+  }
   const current = session.activeTurn;
-  session.activeTurn = undefined;
-  if (current) {
+  if (current && (!requestedTurnId || current.turnId === requestedTurnId)) {
+    session.activeTurn = undefined;
     current.controller.abort();
-    if (session.ttsSocket && session.ttsSocket.readyState === 1) {
-      try {
-        session.ttsSocket.send(JSON.stringify({ context_id: current.ttsContextId, cancel: true }));
-      } catch {
-        dropSessionTts(session, session.ttsSocket, "broken");
-      }
-    }
     current.releaseSlot();
     if (emitCancelled) sendSessionJson(session, { t: "cancelled", turnId: current.turnId });
     return;
@@ -1684,6 +1710,21 @@ function replayPromotedSpec(spec: SpeculativeGatewayTurn): (onVisible: (delta: s
   };
 }
 
+function acquireSessionSlotOrNotify(session: WsSession, keyHash: string, turnId: string): (() => void) | undefined {
+  try {
+    return acquireGatewaySlot(session.state, keyHash);
+  } catch (error) {
+    sendSessionJson(session, { t: "error", turnId, code: error instanceof GatewayRefusal ? error.code : "rate_limited" });
+    return undefined;
+  }
+}
+
+function reportSessionTurnFailure(session: WsSession, controller: AbortController, turnId: string, error: unknown): void {
+  if (!controller.signal.aborted && !session.closed) {
+    sendSessionJson(session, { t: "error", turnId, code: error instanceof GatewayRefusal ? error.code : "turn_failed" });
+  }
+}
+
 async function runSessionTurn(
   session: WsSession,
   turnId: string,
@@ -1693,6 +1734,7 @@ async function runSessionTurn(
   turnVoiceId: string,
   turnTtsEnabled: boolean,
   maxTokens: number,
+  fromAudio = false,
 ): Promise<void> {
   if (!session.auth || session.closed) return;
   if (turnTtsEnabled && !session.state.options.speech) {
@@ -1700,8 +1742,9 @@ async function runSessionTurn(
     sendSessionJson(session, { t: "error", turnId, code: "speech_unconfigured" });
     return;
   }
-  if (transcript.trim().length === 0 && messages.length === 0) {
+  if (transcript.trim().length === 0 && (fromAudio || !lastNonSystemIsUserMessage(messages))) {
     abortSessionSpeculative(session);
+    session.sttStreamedBytes = 0;
     sendSessionJson(session, {
       t: "turn_done",
       turnId,
@@ -1737,18 +1780,16 @@ async function runSessionTurn(
     ttsContextId = promoted.ttsContextId;
     startedAt = promoted.startedAt;
   } else {
-    try {
-      releaseSlot = acquireGatewaySlot(session.state, session.auth.keyHash);
-    } catch (error) {
-      sendSessionJson(session, { t: "error", turnId, code: error instanceof GatewayRefusal ? error.code : "rate_limited" });
-      return;
-    }
+    const slot = acquireSessionSlotOrNotify(session, session.auth.keyHash, turnId);
+    if (!slot) return;
+    releaseSlot = slot;
     controller = new AbortController();
     ttsContextId = randomUUID();
     startedAt = Date.now();
   }
   const current = { turnId, ttsContextId, controller, releaseSlot };
   session.activeTurn = current;
+  session.awaitingTurnResetTurnId = turnId;
   session.sttStreamedBytes = 0;
   const turnIdBytes = encoder.encode(turnId);
   try {
@@ -1775,11 +1816,78 @@ async function runSessionTurn(
       sendSessionJson(session, buildDonePayload("turn_done", turnId, transcript, sttMs, result));
     }
   } catch (error) {
-    if (!controller.signal.aborted && !session.closed) {
-      sendSessionJson(session, { t: "error", turnId, code: error instanceof GatewayRefusal ? error.code : "turn_failed" });
-    }
+    reportSessionTurnFailure(session, controller, turnId, error);
   } finally {
     if (session.activeTurn === current) session.activeTurn = undefined;
+    releaseSlot();
+  }
+}
+
+async function runSessionSpeak(
+  session: WsSession,
+  turnId: string,
+  rawText: string,
+  turnVoiceId: string,
+): Promise<void> {
+  const speech = session.state.options.speech;
+  if (!session.auth || session.closed) return;
+  const spoken = rawText.trim().slice(0, LIMITS.maxTtsChars);
+  if (spoken.length === 0 || !session.ttsEnabled || !speech) {
+    sendSessionJson(session, buildDonePayload("turn_done", turnId, "", 0, {
+      text: spoken,
+      audioChunks: 0,
+      llmFirstTokenMs: 0,
+      ttsFirstAudioMs: 0,
+      totalMs: 0,
+    }));
+    return;
+  }
+  abortSessionSpeculative(session);
+  cancelSessionTurn(session, false);
+  const releaseSlot = acquireSessionSlotOrNotify(session, session.auth.keyHash, turnId);
+  if (!releaseSlot) return;
+  const controller = new AbortController();
+  const ttsContextId = randomUUID();
+  const startedAt = Date.now();
+  const active = { turnId, ttsContextId, controller, releaseSlot };
+  session.activeTurn = active;
+  const idBytes = encoder.encode(turnId);
+  let chunks = 0;
+  let firstAudioMs = -1;
+  const tts = createCartesiaTtsSession(
+    speech,
+    ttsContextId,
+    turnVoiceId,
+    session.sampleRate,
+    controller.signal,
+    (base64) => {
+      if (controller.signal.aborted || session.closed || !session.clientWs?.isOpen) return;
+      if (firstAudioMs < 0) firstAudioMs = Math.max(0, Date.now() - startedAt);
+      chunks += 1;
+      session.clientWs.sendBinary(packBinaryAudioFrame(idBytes, Buffer.from(base64, "base64")));
+    },
+    gatewaySharedTts(session),
+  );
+  const stopTts = () => tts.cancel();
+  controller.signal.addEventListener("abort", stopTts, { once: true });
+  try {
+    await tts.sendClause(spoken, true);
+    if (!controller.signal.aborted && !session.closed) await tts.finish();
+    if (!controller.signal.aborted && !session.closed) {
+      sendSessionJson(session, buildDonePayload("turn_done", turnId, "", 0, {
+        text: spoken,
+        audioChunks: chunks,
+        llmFirstTokenMs: 0,
+        ttsFirstAudioMs: firstAudioMs < 0 ? 0 : firstAudioMs,
+        totalMs: Math.max(0, Date.now() - startedAt),
+      }));
+    }
+  } catch (error) {
+    reportSessionTurnFailure(session, controller, turnId, error);
+  } finally {
+    controller.signal.removeEventListener("abort", stopTts);
+    tts.close();
+    if (session.activeTurn === active) session.activeTurn = undefined;
     releaseSlot();
   }
 }
@@ -1805,13 +1913,14 @@ function handleSessionSttMessage(session: WsSession, source: OutboundSocket, raw
   if (parsed.type === "turn.update" || parsed.type === "turn.eager_end") {
     if (!activeSocket) return;
     if (text.length > 0) {
-      session.sttInterim = text;
+      const suppressAuto = session.activeTurn !== undefined || session.awaitingTurnResetTurnId !== undefined;
+      if (!suppressAuto) session.sttInterim = text;
       sendSessionJson(session, {
         t: "stt_interim",
         text,
-        ...(parsed.type === "turn.eager_end" ? { eagerEndOfTurn: true } : {}),
+        ...(parsed.type === "turn.eager_end" && !suppressAuto ? { eagerEndOfTurn: true } : {}),
       });
-      if (parsed.type === "turn.eager_end" && session.armed) {
+      if (parsed.type === "turn.eager_end" && !suppressAuto && session.armed) {
         startSessionSpeculative(session, session.armed, text);
       }
     }
@@ -1825,6 +1934,10 @@ function handleSessionSttMessage(session: WsSession, source: OutboundSocket, raw
       return;
     }
     if (!activeSocket) return;
+    if (session.activeTurn !== undefined || session.awaitingTurnResetTurnId !== undefined) {
+      sendSessionJson(session, { t: "stt_final", text, endOfTurn: true });
+      return;
+    }
     if (session.armed && text.trim().length > 0) {
       const snapshot = session.armed;
       session.armed = undefined;
@@ -1850,7 +1963,6 @@ function ensureSessionStt(session: WsSession): Promise<OutboundSocket | undefine
     model: CARTESIA_VERSIONS.realtimeSttModel,
     encoding: "pcm_s16le",
     sample_rate: String(session.inputSampleRate),
-    language: speech.sttLanguage,
     cartesia_version: CARTESIA_VERSIONS.sttWs,
     turn_start_threshold: "0.5",
     turn_eager_end_threshold: "0.3",
@@ -1981,7 +2093,14 @@ async function handleSessionControlFrame(session: WsSession, frame: WsClientFram
     }
     session.ttsEnabled = nextTts;
     if (session.ttsEnabled && speech) void ensureSessionWarmTts(session);
-    sendSessionJson(session, { t: "ready", sampleRate: session.sampleRate, voiceId: session.voiceId, tts: session.ttsEnabled });
+    sendSessionJson(session, {
+      t: "ready",
+      pcm16Input: true,
+      sampleRate: session.sampleRate,
+      voiceId: session.voiceId,
+      tts: session.ttsEnabled,
+      speak: session.ttsEnabled && speech !== undefined,
+    });
     return;
   }
   if (!session.auth) {
@@ -1990,13 +2109,38 @@ async function handleSessionControlFrame(session: WsSession, frame: WsClientFram
     return;
   }
   if (frame.t === "cancel") {
-    session.armed = undefined;
-    session.lastAutoTurnId = undefined;
-    clearSessionSttState(session, true);
-    cancelSessionTurn(session, true, frame.turnId);
+    const requestedTurnId = frame.turnId;
+    const matchesArmed = !requestedTurnId || session.armed?.turnId === requestedTurnId;
+    const otherTurnArmed = requestedTurnId !== undefined && session.armed !== undefined && session.armed.turnId !== requestedTurnId;
+    const otherTurnActive = requestedTurnId !== undefined && session.activeTurn !== undefined && session.activeTurn.turnId !== requestedTurnId;
+    const wasAwaitingReset = session.awaitingTurnResetTurnId !== undefined && (!requestedTurnId || session.awaitingTurnResetTurnId === requestedTurnId);
+    if (matchesArmed) session.armed = undefined;
+    if (!requestedTurnId || session.lastAutoTurnId === requestedTurnId) {
+      session.lastAutoTurnId = undefined;
+    }
+    if (wasAwaitingReset) {
+      session.awaitingTurnResetTurnId = undefined;
+      if (frame.discardAudio === false) session.sttStreamedBytes = 0;
+    }
+    if (frame.discardAudio !== false && !otherTurnArmed && !otherTurnActive) {
+      clearSessionSttState(session, true);
+    }
+    cancelSessionTurn(session, true, requestedTurnId);
+    return;
+  }
+  if (frame.t === "speak") {
+    const turnId = frame.turnId ?? randomUUID();
+    const turnVoiceId = validateVoiceId(frame.voiceId ?? session.voiceId, speech);
+    await runSessionSpeak(session, turnId, frame.text, turnVoiceId);
     return;
   }
   if (frame.t === "context") {
+    if (session.awaitingTurnResetTurnId !== undefined && !session.activeTurn) {
+      session.awaitingTurnResetTurnId = undefined;
+      session.sttStreamedBytes = 0;
+      session.sttFinal = "";
+      session.sttInterim = "";
+    }
     const armed: ArmedGatewayTurn = {
       turnId: frame.turnId ?? randomUUID(),
       messages: validateMessages(frame.messages ?? session.armed?.messages),
@@ -2005,29 +2149,27 @@ async function handleSessionControlFrame(session: WsSession, frame: WsClientFram
       maxTokens: clampMaxTokens(frame.maxTokens),
     };
     session.armed = armed;
+    session.sttFinal = "";
     if (armed.ttsEnabled && speech) {
       void ensureSessionWarmTts(session);
       if (session.ttsEnabled) void ensureSessionStt(session);
-    }
-    if (session.sttFinal.trim().length > 0 && !session.activeTurn) {
-      const pendingText = session.sttFinal;
-      session.armed = undefined;
-      session.sttFinal = "";
-      session.sttInterim = "";
-      session.lastAutoTurnId = armed.turnId;
-      sendSessionJson(session, { t: "stt_final", text: pendingText, endOfTurn: true, turnId: armed.turnId, autoCommitted: true });
-      void runSessionTurn(session, armed.turnId, pendingText, 0, armed.messages, armed.voiceId, armed.ttsEnabled, armed.maxTokens);
     }
     return;
   }
   if (
     (frame.turnId !== undefined && frame.turnId === session.lastAutoTurnId) ||
-    (frame.turnId === undefined && session.lastAutoTurnId !== undefined && session.activeTurn?.turnId === session.lastAutoTurnId)
+    (frame.turnId === undefined && session.lastAutoTurnId !== undefined && (
+      session.activeTurn?.turnId === session.lastAutoTurnId ||
+      (session.sttStreamedBytes === 0 && session.sttBufferBytes === 0 && !(frame.text?.trim()))
+    ))
   ) {
     session.lastAutoTurnId = undefined;
     return;
   }
   session.lastAutoTurnId = undefined;
+  if (session.awaitingTurnResetTurnId !== undefined && !session.activeTurn) {
+    session.awaitingTurnResetTurnId = undefined;
+  }
   const turnId = frame.turnId ?? session.armed?.turnId ?? randomUUID();
   const messages = frame.messages !== undefined ? validateMessages(frame.messages) : (session.armed?.messages ?? []);
   const turnVoiceId = validateVoiceId(frame.voiceId ?? session.armed?.voiceId ?? session.voiceId, speech);
@@ -2041,6 +2183,7 @@ async function handleSessionControlFrame(session: WsSession, frame: WsClientFram
     await runSessionTurn(session, turnId, explicitText, 0, messages, turnVoiceId, turnTts, maxTokens);
     return;
   }
+  const hadAudio = session.sttStreamedBytes > 0 || session.sttBufferBytes > 0;
   const epoch = ++session.finalizeEpoch;
   const finalized = await finalizeSessionStt(session, epoch);
   if (session.closed || session.finalizeEpoch !== epoch) return;
@@ -2049,7 +2192,7 @@ async function handleSessionControlFrame(session: WsSession, frame: WsClientFram
   if (finalized.closedSocket && speech && session.sessionSttBytes > 0 && session.sessionSttBytes < LIMITS.maxSessionSttBytes) {
     void ensureSessionStt(session);
   }
-  await runSessionTurn(session, turnId, finalized.text, finalized.sttMs, messages, turnVoiceId, turnTts, maxTokens);
+  await runSessionTurn(session, turnId, finalized.text, finalized.sttMs, messages, turnVoiceId, turnTts, maxTokens, hadAudio);
 }
 
 async function handleGatewayStreamUpgrade(state: GatewayState, req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
@@ -2104,6 +2247,7 @@ async function handleGatewayStreamUpgrade(state: GatewayState, req: IncomingMess
     lastAutoTurnId: undefined,
     speculative: undefined,
     activeTurn: undefined,
+    awaitingTurnResetTurnId: undefined,
     closed: false,
     clientWs: undefined,
   };
@@ -2124,15 +2268,27 @@ async function handleGatewayStreamUpgrade(state: GatewayState, req: IncomingMess
         sendSessionJson(session, { t: "error", code: "invalid_pcm16" });
         return;
       }
-      if (
-        session.sttStreamedBytes + session.sttBufferBytes + data.byteLength > LIMITS.maxSttBufferBytes ||
-        session.sessionSttBytes + data.byteLength > LIMITS.maxSessionSttBytes
-      ) {
+      const duringActiveOrDrain = session.activeTurn !== undefined || session.awaitingTurnResetTurnId !== undefined;
+      if (session.sessionSttBytes + data.byteLength > LIMITS.maxSessionSttBytes) {
         sendSessionJson(session, { t: "error", code: "audio_too_large" });
         session.clientWs?.close(1009, "audio_too_large");
         return;
       }
-      if (session.sttStreamedBytes === 0 && session.sttBufferBytes === 0 && session.ttsEnabled) {
+      if (duringActiveOrDrain) {
+        if (session.sttBufferBytes + data.byteLength > LIMITS.maxSttBufferBytes) {
+          sendSessionJson(session, { t: "error", code: "audio_too_large" });
+          session.clientWs?.close(1009, "audio_too_large");
+          return;
+        }
+        if (session.sttStreamedBytes + session.sttBufferBytes + data.byteLength > LIMITS.maxSttBufferBytes) {
+          session.sttStreamedBytes = 0;
+        }
+      } else if (session.sttStreamedBytes + session.sttBufferBytes + data.byteLength > LIMITS.maxSttBufferBytes) {
+        sendSessionJson(session, { t: "error", code: "audio_too_large" });
+        session.clientWs?.close(1009, "audio_too_large");
+        return;
+      }
+      if (!duringActiveOrDrain && session.sttStreamedBytes === 0 && session.sttBufferBytes === 0 && session.ttsEnabled) {
         void ensureSessionWarmTts(session);
       }
       session.sessionSttBytes += data.byteLength;
@@ -2193,7 +2349,7 @@ async function handleGatewayStreamUpgrade(state: GatewayState, req: IncomingMess
 }
 
 /**
- * Start a loopback HTTP + WebSocket gateway in front of `elizaos-cloud serve` that intercepts Alpha's unified streaming
+ * Start a loopback HTTP + WebSocket gateway in front of `elizaos-cloud serve` that intercepts Alpha's streaming
  * voice endpoints (`/api/v1/alpha/voice/turn` and `/api/v1/alpha/voice/stream`) and forwards all other traffic upstream.
  */
 export async function startAlphaVoiceGateway(options: AlphaVoiceGatewayOptions): Promise<RunningAlphaVoiceGateway> {

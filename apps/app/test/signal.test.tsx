@@ -21,6 +21,7 @@ import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
 import { MessagingBridge, boundedMessagingContext } from "../src/messaging/bridge.vibe";
 import { From } from "../src/runtime/index.vibe";
+import { signalAvatarSrc } from "../src/signal/helpers.ts";
 import { SignalDesk } from "../src/signal/desk.vibe";
 import { SIGNAL_MAX_ATTACHMENT_BYTES } from "../src/signal/helpers.ts";
 import { button, choose, closeAll, drawn, fill, goHome, later, only, openOver, press, pressOnTop, shownText, underAct, until } from "./alpha.tsx";
@@ -89,6 +90,13 @@ interface FakeSignalState {
   activeSse: FakeSseChannel | undefined;
   alphaNextReply: string;
   alphaStageProposal?: SignalProposal;
+  backend?: string;
+  websocketConnected?: boolean;
+  statusState?: string;
+  chatThumbnails?: Record<string, string>;
+  uniqueDirectNames?: Record<string, boolean>;
+  syncCalls: number;
+  syncStatus?: number;
 }
 
 function emptyAuth(patch: Partial<Account> = {}): Account {
@@ -303,6 +311,7 @@ function createFakeSignalState(now: number, authenticated = false, mode: "Primar
     sseConnections: 0,
     activeSse: undefined,
     alphaNextReply: "I drafted a Signal reply for Maya Chen. Review and approve below.",
+    syncCalls: 0,
   };
 }
 
@@ -412,7 +421,24 @@ function signalFakeRoutes(state: FakeSignalState, now: () => number, enableSse =
     return (async () => {
       const body = request.method === "GET" || request.method === "DELETE" ? {} : await readJsonBody(request);
       if (request.method === "GET" && sub === "status") {
-        return Response.json({ ...state.status, now: now() });
+        return Response.json({
+          ...state.status,
+          ...(state.backend !== undefined ? { backend: state.backend } : {}),
+          ...(state.websocketConnected !== undefined ? { websocketConnected: state.websocketConnected } : {}),
+          ...(state.statusState !== undefined ? { state: state.statusState } : {}),
+          now: now(),
+        });
+      }
+      if (request.method === "POST" && sub === "sync") {
+        state.syncCalls += 1;
+        const code = state.syncStatus ?? 200;
+        if (code === 429) {
+          return Response.json(
+            { ok: false, requested: false, code: "RATE_LIMITED", error: "Wait 15 seconds before requesting another sync.", retryAfterSeconds: 15 },
+            { status: 429 },
+          );
+        }
+        return Response.json({ ok: true, requested: true }, { status: code });
       }
       if (request.method === "POST" && sub === "register/start") {
         state.status = {
@@ -673,7 +699,12 @@ function signalFakeRoutes(state: FakeSignalState, now: () => number, enableSse =
         const unread = state.chats.filter((c) => !c.archived && c.requestState === "Accepted").reduce((s, c) => s + c.unread, 0);
         const requests = state.chats.filter((c) => c.requestState === "PendingRequest").length;
         const nextCursor = cursor === "" && filter === "all" && q === "" && state.chatsPage2.length > 0 ? "page-2" : "";
-        return Response.json({ chats: list, cursor: nextCursor, found: list.length, unread, requests, now: now() });
+        const decorated = list.map((c) => ({
+          ...c,
+          ...(state.chatThumbnails?.[c.chat] !== undefined ? { nativeContactThumbnail: state.chatThumbnails[c.chat] } : {}),
+          ...(state.uniqueDirectNames?.[c.chat] === true ? { nativeUniqueDirectName: true } : {}),
+        }));
+        return Response.json({ chats: decorated, cursor: nextCursor, found: list.length, unread, requests, now: now() });
       }
       if (request.method === "GET" && sub === "history") {
         const chat = url.searchParams.get("chat") ?? "";
@@ -1265,7 +1296,6 @@ describe('Signal full UI & shell journeys (spec/app/signal/index.md, "Story: Lin
     expect(shownText()).not.toMatch(SLOP_PATTERN);
 
     // spec/app/signal/index.md, "A search goes to the agent once typing pauses, and clearing it shows the chats at once"
-    await press("Search Signal", "signalShowsChats");
     await fill("Search Signal", "thermal");
     await later(alpha, 150);
     expect(state.searched).toEqual([]);
@@ -1485,19 +1515,15 @@ describe('Signal full UI & shell journeys (spec/app/signal/index.md, "Story: Lin
     await pressOnTop("Close linked devices");
 
     expect(button("Ask Alpha in Signal")).toBeUndefined();
-    await press(/Maya Chen/);
-    await vi.waitFor(() => expect(document.querySelector('[data-alpha-signal-conversation="aci:maya"]')).not.toBeNull());
-    expect(button("Ask Alpha about this chat")).toBeUndefined();
-    await press("Ask Alpha");
-    await fill("Ask Alpha", "Draft a reply to Maya Chen");
-    await press("Ask Alpha");
-    await vi.waitFor(() => expect(document.querySelector("[data-signal-alpha-panel]")).not.toBeNull());
-    expect(document.querySelector("[data-signal-alpha-context]")?.textContent).toContain("Signal · Maya Chen");
+    expect(document.querySelector("[data-signal-alpha-panel]")).toBeNull();
+    const desk = alpha.runtime.runSync(SignalDesk);
+    await drawn(() => alpha.runtime.runPromise(desk.askAlpha("Draft a reply to Maya Chen")));
     await vi.waitFor(() => expect(shownText()).toContain("Sounds good — see you at 2pm with the thermal logs."));
     expect(state.alphaMetadata.at(-1)?.messagingContext).toBeDefined();
 
-    await pressOnTop("Edit");
+    await press("Edit");
     await vi.waitFor(() => expect(document.querySelector('[data-alpha-signal-conversation="aci:maya"]')).not.toBeNull());
+    expect(button("Ask Alpha about this chat")).toBeUndefined();
     expect(state.declinedProposals).toEqual([]);
     await press("Back to chats");
 
@@ -1524,7 +1550,7 @@ describe('Signal full UI & shell journeys (spec/app/signal/index.md, "Story: Lin
       revision: 1,
       createdAt: 1_700_000_500_000,
     };
-    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(SignalDesk, (desk) => desk.look())));
+    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(SignalDesk, (d) => d.look())));
     await vi.waitFor(() => expect(document.querySelector('[data-alpha-review="assistant-signal-proposal-43"]')).not.toBeNull());
     const timerBtn = document.querySelector<HTMLButtonElement>('[data-alpha-review="assistant-signal-proposal-43"] [data-alpha-review-send]');
     expect(timerBtn?.disabled).toBe(false);
@@ -1537,33 +1563,14 @@ describe('Signal full UI & shell journeys (spec/app/signal/index.md, "Story: Lin
     await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Prefs, (prefs) => prefs.send({ type: "setShare", share: "SignalContext", on: false, at: 1_700_000_500_000 }, From.owner))));
     await vi.waitFor(() => expect(boundedMessagingContext(bridge().contextOf("Signal"))).toBeUndefined());
     expect(bridge().contextOf("Signal")?.recentMessages).toEqual([]);
-    await press(/Maya Chen/);
-    await vi.waitFor(() => expect(document.querySelector('[data-alpha-signal-conversation="aci:maya"]')).not.toBeNull());
-    await press("Ask Alpha");
-    await fill("Ask Alpha", "Summarize unread");
-    await press("Ask Alpha");
-    await vi.waitFor(() => expect(document.querySelector("[data-signal-alpha-context]")?.textContent).toBe("Private"));
+    await drawn(() => alpha.runtime.runPromise(desk.askAlpha("Summarize unread")));
     await vi.waitFor(() => expect(state.alphaMetadata.length).toBe(2));
     expect(state.alphaMetadata.at(-1)?.messagingContext).toBeUndefined();
-    await pressOnTop("Close Ask Alpha");
-    await press("Back to chats");
 
-    await press("Signal settings");
-    await vi.waitFor(() => expect(document.querySelector("[data-signal-agent-controls]")).not.toBeNull());
+    await choose("Signal options", "Settings");
+    await vi.waitFor(() => expect(shownText()).toContain("Read receipts"));
+    expect(document.querySelector("[data-signal-agent-controls]")).toBeNull();
     expect(shownText()).not.toMatch(SLOP_PATTERN);
-    expect(shownText()).not.toContain("Undo window");
-    const settings = screenShown("signal", 1, false, true, false);
-    const visit = screenVisit(settings, "Press Auto-reply");
-    expect(screenRunNow({ type: "screen_press", label: "Close Signal settings" }, false, visit)).toBe("ControlRunsNow");
-    expect(screenRunNow({ type: "screen_press", label: "Auto-reply" }, true, visit)).toBe("ControlNotRun");
-    expect(JSON.stringify(settings?.description)).not.toContain("Auto-reply");
-    await selectTab("Auto-reply");
-    await vi.waitFor(() => expect(state.policy.mode).toBe("AutoReplyAllowlist"));
-    await vi.waitFor(() => expect(shownText()).toContain("Undo window"));
-    const undo30 = button("30s");
-    expect(undo30).not.toBeUndefined();
-    await drawn(() => undo30?.click());
-    await vi.waitFor(() => expect(state.policy.undoWindowMs).toBe(30000));
 
     await press("Sign out");
     await pressOnTop("Sign out");
@@ -1571,7 +1578,7 @@ describe('Signal full UI & shell journeys (spec/app/signal/index.md, "Story: Lin
     expect(state.status.auth.stage).toBe("SignedOut");
   });
 
-  it("supports Phase 2 message actions (pin/unpin, forward), chat info (mute duration, block/unblock, clear, delete), and group description/invite-link/join", async () => {
+  it("supports message actions (pin/unpin, forward), chat info (mute duration, block/unblock, clear, delete), and group description/invite-link/join", async () => {
     const state = createFakeSignalState(1_700_000_600_000, true, "PrimaryDevice");
     await openSignalApp(state, 1_700_000_600_000);
     await vi.waitFor(() => expect(shownText()).toContain("Maya Chen"));
@@ -1644,7 +1651,7 @@ describe('Signal full UI & shell journeys (spec/app/signal/index.md, "Story: Lin
     await vi.waitFor(() => expect(shownText()).toContain("EVT Thermal Sync"));
   });
 
-  it("supports Phase 2 onboarding resend/cancel, profile editing, privacy toggles, Signal PIN & Registration Lock, and auto-send undo", async () => {
+  it("supports onboarding resend/cancel, profile editing, privacy toggles, Signal PIN & Registration Lock, and auto-send undo", async () => {
     const onboardingState = createFakeSignalState(1_700_000_700_000, false);
     const { alpha: onboardingAlpha } = await openSignalApp(onboardingState, 1_700_000_700_000);
     await vi.waitFor(() => expect(shownText()).toContain("Create new account"));
@@ -1667,7 +1674,7 @@ describe('Signal full UI & shell journeys (spec/app/signal/index.md, "Story: Lin
     await vi.waitFor(() => expect(state.sseConnections).toBeGreaterThanOrEqual(1));
     await vi.waitFor(() => expect(shownText()).toContain("Maya Chen"));
 
-    await press("Signal settings");
+    await choose("Signal options", "Settings");
     await vi.waitFor(() => expect(shownText()).toContain("Read receipts"));
     expect(shownText()).not.toMatch(SLOP_PATTERN);
 
@@ -1710,7 +1717,7 @@ describe('Signal full UI & shell journeys (spec/app/signal/index.md, "Story: Lin
     await vi.waitFor(() => expect(document.querySelector("[data-signal-profile-sheet]")).toBeNull());
 
     state.failNextPin = "Current PIN didn't match.";
-    await press("Signal settings");
+    await choose("Signal options", "Settings");
     await vi.waitFor(() => expect(shownText()).toContain("@alex.01"));
     await press(/Signal PIN & Registration Lock/);
     await vi.waitFor(() => expect(document.querySelector('[data-signal-pin-sheet]')?.getAttribute("data-alpha-sensitive")).toBe("true"));
@@ -1809,5 +1816,88 @@ describe('Signal full UI & shell journeys (spec/app/signal/index.md, "Story: Lin
     };
     await openSignalApp(unlinked, now);
     await vi.waitFor(() => expect(shownText()).toContain("Earlier chat history stays on your primary phone."));
+  });
+
+  it("renders native peer thumbnails, sanitizes raw identifiers, supports Sync from phone, auto-loads inline images, distinguishes delivered vs read, and gates android-loopback onboarding", async () => {
+    const loopbackState = createFakeSignalState(1_700_000_900_000, false);
+    loopbackState.backend = "android-loopback";
+    await openSignalApp(loopbackState, 1_700_000_900_000);
+    await vi.waitFor(() => expect(shownText()).toContain("Link existing account"));
+    expect(button("Create new account")?.disabled).toBe(true);
+    expect(button("Transfer or restore account")?.disabled).toBe(true);
+    expect(button("Link existing account")?.disabled).toBe(false);
+
+    loopbackState.statusState = "error";
+    loopbackState.status = { ...loopbackState.status, error: "Primary device cancelled linking." };
+    await press("Link existing account");
+    await vi.waitFor(() => expect(document.querySelector("[data-signal-link-error]")).not.toBeNull());
+    expect(shownText()).toContain("Linking failed");
+    expect(button("New QR")).not.toBeUndefined();
+    await closeAll();
+
+    const state = createFakeSignalState(1_700_001_000_000, true, "LinkedDevice");
+    state.websocketConnected = false;
+    state.chats = [];
+    await openSignalApp(state, 1_700_001_000_000);
+    await vi.waitFor(() => expect(shownText()).toContain("No conversations yet"));
+    expect(shownText()).toContain("Reconnecting…");
+    expect(document.querySelector('[role="tab"][aria-label*="Requests"]')).toBeNull();
+
+    state.syncStatus = 429;
+    await press("Sync from phone");
+    await vi.waitFor(() => expect(state.syncCalls).toBe(1));
+    await vi.waitFor(() => expect(shownText()).toContain("Wait 15 seconds"));
+
+    const rawUuid = "11111111-2222-4333-8444-555555555555";
+    const unnamedChat = makeChat(`aci:${rawUuid}`, `aci:${rawUuid}`, { kind: "DirectChat" });
+    const rawGroup = makeChat("group:deadbeef", "group:deadbeef", { kind: "GroupV2" });
+    const namedPeer = makeChat("aci:22222222-3333-4444-8555-666666666666", "Maya Chen", {
+      kind: "DirectChat",
+      aci: "22222222-3333-4444-8555-666666666666",
+    });
+    state.chats = [namedPeer, unnamedChat, rawGroup];
+    state.chatThumbnails = { [namedPeer.chat]: "/9j/4AAQSkZJRgABAQAAAQABAAD/" };
+    state.uniqueDirectNames = { [namedPeer.chat]: true };
+    state.messages.set(namedPeer.chat, [
+      makeMsg(501, namedPeer.chat, "Delivered msg", { out: true, receiptStatus: "delivered" }),
+      makeMsg(502, namedPeer.chat, "Read msg", { out: true, receiptStatus: "read" }),
+      makeMsg(503, namedPeer.chat, "", {
+        out: false,
+        senderName: "Maya Chen",
+        attachments: [{ id: "img-auto", mime: "image/png", size: 2048, fileName: "board.png" }],
+      }),
+    ]);
+    state.attachments.set("img-auto", { id: "img-auto", mime: "image/png", base64: "iVBORw0KGgo=", fileName: "board.png" });
+    state.messages.set(rawGroup.chat, [
+      makeMsg(601, rawGroup.chat, "Group hello", {
+        out: false,
+        senderId: "aci:22222222-3333-4444-8555-666666666666",
+        senderName: "aci:22222222-3333-4444-8555-666666666666",
+      }),
+    ]);
+    await closeAll();
+
+    const { alpha: parityAlpha } = await openSignalApp(state, 1_700_001_000_000);
+    await vi.waitFor(() => expect(shownText()).toContain("Maya Chen"));
+    expect(shownText()).toContain("Signal contact");
+    expect(shownText()).toContain("Signal Group");
+    expect(shownText()).not.toContain(rawUuid);
+    expect(shownText()).not.toContain("group:deadbeef");
+    const parityDesk = parityAlpha.runtime.runSync(SignalDesk);
+    expect(signalAvatarSrc(parityDesk.shown.get().chatThumbnails[namedPeer.chat])).toBe("data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/");
+    expect(signalAvatarSrc("data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=")).toBeUndefined();
+    expect(signalAvatarSrc("/9j/bad!chars")).toBeUndefined();
+
+    await press(/Maya Chen/);
+    await vi.waitFor(() => expect(shownText()).toContain("Delivered msg"));
+    expect(document.querySelector('[aria-label="Delivered"]')).not.toBeNull();
+    expect(document.querySelector('[aria-label="Read"]')).not.toBeNull();
+    await vi.waitFor(() => expect(document.querySelector('img[alt="board.png"]')).not.toBeNull());
+    await press("Back to chats");
+
+    await press(/Signal Group/);
+    await vi.waitFor(() => expect(shownText()).toContain("Group hello"));
+    expect(shownText()).toContain("Maya Chen");
+    expect(shownText()).not.toContain("22222222-3333-4444-8555-666666666666");
   });
 });

@@ -4,7 +4,7 @@ import { Machine as Notes, type Notes as List } from "../../gen/app__notes.effec
 import { Machine as Editor, type Editor as Writing } from "../../gen/app__notes__editor.effect.vibe"
 import { Machine as Link, type Dialog } from "../../gen/app__notes__linkNote.effect.vibe"
 import { Machine as Voice, type VoiceNote } from "../../gen/app__notes__voice.effect.vibe"
-import { Machine as Previous } from "../../gen/app__notes__previous.effect.vibe"
+import { Machine as SavedImport } from "../../gen/app__notes__savedImport.effect.vibe"
 import { Machine as Trash } from "../../gen/app__notes__trash.effect.vibe"
 import { Machine as Recorder, unfinished } from "../../gen/app__notes__recording.effect.vibe"
 import { Machine as Layers, pageInert } from "../../gen/app__shell__layers.effect.vibe"
@@ -12,13 +12,13 @@ import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import { type Agent, Device, NoteStore, ownerAt } from "../platform/index.vibe"
 import { NoteContent, numberOf, savedVoice } from "./content.vibe"
 
-export type RendererNote = { readonly kind: "canonical-note" | "canonical-note-source"; readonly id: string; readonly revision: string }
-export type NotesSelection = Notes | Editor | Link | Voice | Previous | Trash | Recorder | Layers | Shell | Device | Agent | NoteContent
+export type RendererNote = { readonly kind: "saved-note" | "saved-note-source"; readonly id: string; readonly revision: string }
+export type NotesSelection = Notes | Editor | Link | Voice | SavedImport | Trash | Recorder | Layers | Shell | Device | Agent | NoteContent
 export type TranscriptSource = {
   readonly owner: number
   readonly number: number
   readonly opened: number
-  readonly record: RendererNote & { readonly kind: "canonical-note" }
+  readonly record: RendererNote & { readonly kind: "saved-note" }
 }
 export type NoteTranscript = TranscriptSource & { readonly title: string }
 
@@ -50,7 +50,7 @@ export effect function notesSelection(): (RendererNote | undefined)!!NotesSelect
   if (!showing(shell, "Notes")) return undefined
   const identity = ownerAt() catch () => ""
   if (identity === "" || !(try (try Device).showing()) || pageInert(try (try Layers).get())) return undefined
-  if ((try (try Previous).get()).showing || (try (try Trash).get()).showing || unfinished(try (try Recorder).get())) return undefined
+  if ((try (try SavedImport).get()).showing || (try (try Trash).get()).showing || unfinished(try (try Recorder).get())) return undefined
   const list = try (try Notes).get()
   const editor = try (try Editor).get()
   const link = try (try Link).get()
@@ -59,9 +59,9 @@ export effect function notesSelection(): (RendererNote | undefined)!!NotesSelect
   const snapshot = try (try NoteContent).collection()
   if (list.read.status !== "Loaded" || list.version !== snapshot.version || snapshot.owner !== identity || numberOf("owner", identity) !== list.owner) return undefined
   const note = snapshot.noteByNumber.get(id)
-  if (note !== undefined) return { kind: "canonical-note", id: note.id, revision: String(snapshot.version - 1) }
+  if (note !== undefined) return { kind: "saved-note", id: note.id, revision: String(snapshot.version - 1) }
   if (editor.showing || link.showing || voice.showing) return undefined
-  return { kind: "canonical-note-source", id: "notes", revision: String(snapshot.version - 1) }
+  return { kind: "saved-note-source", id: "notes", revision: String(snapshot.version - 1) }
 }
 
 /** Read the exact saved voice note while the same owner and opening remain in front. */
@@ -74,7 +74,7 @@ export effect function savedVoiceRecord(transcript: TranscriptSource): (StickyNo
   if (note === undefined || note.format?.kind !== "voice") return undefined
   const selected = try notesSelection()
   const voice = try (try Voice).get()
-  const matches = selected?.kind === "canonical-note" && selected.id === transcript.record.id && selected.revision === transcript.record.revision &&
+  const matches = selected?.kind === "saved-note" && selected.id === transcript.record.id && selected.revision === transcript.record.revision &&
     voice.showing && voice.owner === transcript.owner && voice.note === transcript.number && voice.opened === transcript.opened &&
     String(voice.revision - 1) === transcript.record.revision
   return matches ? note : undefined

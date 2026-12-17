@@ -129,8 +129,8 @@ export function PassDetailSheet({ passing, record, selectedForScreen }: PassDeta
       <Sheet open onOpenChange={(open) => { if (!open) onClose(); }}>
         <SheetContent ref={sheetRef} title={<span data-screen-withheld="">{record.title}</span>}
           description={<span data-screen-withheld="">{KIND_LABELS[record.kind]}</span>} closeLabel="Close pass" withAskAlpha={offered}
-          data-alpha-thin-layer={offered ? walletPassDetailLayer : undefined}
-          closeButtonProps={offered ? { ref: bindClose, "data-alpha-thin-control": walletSectionsLayer, "data-screen-press-receipt": "" } : undefined}>
+          data-alpha-suite-layer={offered ? walletPassDetailLayer : undefined}
+          closeButtonProps={offered ? { ref: bindClose, "data-alpha-suite-control": walletSectionsLayer, "data-screen-press-receipt": "" } : undefined}>
           <div className="flex flex-col gap-4 pb-2" data-screen-withheld="">
             <div className="overflow-hidden rounded-xl border border-border/60 bg-card p-4" style={cardStyle}>
               <div className="flex items-center justify-between gap-2">

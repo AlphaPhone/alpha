@@ -370,7 +370,7 @@ const rescheduleRecurring = started(effect {
   })
 }, "rescheduling recurring reminder alerts after banner completion")
 
-// spec/app/platform/index.md, "A state kept in a shape an earlier build wrote is read in today's shape, with what the owner kept in it"
+// spec/app/platform/index.md, "A state kept in a partial shape is read in the current shape, with what the owner kept in it"
 // spec/app/reminders/alerts.md, "Reopening after a restart re-arms every scheduled or snoozed alert and marks any in-flight sync unknown"
 function stored(key: string, start = Alerts.initial) {
   const upgraded = (value: unknown): unknown => {

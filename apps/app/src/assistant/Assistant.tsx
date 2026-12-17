@@ -1,4 +1,4 @@
-// spec/app/assistant/index.md, "Story: Ask Alpha something"; spec/app/assistant/index.md, "Story: Stop a reply"; spec/app/assistant/chats.md, "Story: Find my conversations"; spec/app/assistant/composer.md, "Story: Send what I wrote"; spec/app/assistant/dock.md, "Focusing the composer on the bar raises Ask Alpha to typing"; spec/app/assistant/dock.md, "Sending from the bar opens the sheet, where the reply shows"; spec/app/assistant/dock.md, "Story: Drag Ask Alpha where I want it"; spec/app/assistant/dock.md, "In Classic, apps without their own bar use the compact pill except for the Browser, and Type or a swipe up raises Ask Alpha"; spec/app/assistant/search.md, "Story: Search my conversations"; spec/app/assistant/reply.md, "Story: Hear a brief acknowledgment and still get the whole answer"; spec/app/assistant/reply.md, "A recognized tool block outside a fence becomes its card; inside a fence every line stays code"; spec/app/assistant/dock.md, "Stowing leaves a small white pill wherever Ask Alpha draws its own dock"; spec/app/assistant/dock.md, "A tap of the stowed pill brings back Ask Alpha's resting form, and never opens the sheet"
+// spec/app/assistant/index.md, "Story: Ask Alpha something"; spec/app/assistant/index.md, "Story: Stop a reply"; spec/app/assistant/chats.md, "Story: Find my conversations"; spec/app/assistant/composer.md, "Story: Send what I wrote"; spec/app/assistant/dock.md, "Focusing the composer on the bar raises Ask Alpha to typing"; spec/app/assistant/dock.md, "Sending from the bar opens the sheet, where the reply shows"; spec/app/assistant/dock.md, "Story: Drag Ask Alpha where I want it"; spec/app/assistant/dock.md, "In the launcher, apps without their own bar use the compact pill except for the Browser, and Type or a swipe up raises Ask Alpha"; spec/app/assistant/search.md, "Story: Search my conversations"; spec/app/assistant/reply.md, "Story: Hear a brief acknowledgment and still get the whole answer"; spec/app/assistant/reply.md, "A recognized tool block outside a fence becomes its card; inside a fence every line stays code"; spec/app/assistant/dock.md, "Stowing leaves a small white pill wherever Ask Alpha draws its own dock"; spec/app/assistant/dock.md, "A tap of the stowed pill brings back Ask Alpha's resting form, and never opens the sheet"
 import {
   Alert, Button, AssistantConversation, AssistantGrabber, AssistantNoticeCard, AssistantPhotoPreview, ConfirmDialog, cn,
   type AssistantAttachment, type AssistantComposerProps, type AssistantPull, type AssistantDraftNoticeProps, type AssistantText,
@@ -361,7 +361,7 @@ function keyboardScope(runtime: AssistantProps["runtime"]): string | undefined {
     const route = yield* ShellMachine.use((machine) => machine.get());
     const draft = yield* ComposerMachine.use((machine) => machine.get());
     const { context } = yield* ConversationMachine.use((machine) => machine.get());
-    const subject = isCommsView(route.trail.at(-1)) ? (yield* CommsMachine.use((machine) => machine.get())).key : undefined;
+    const subject = route.image && isCommsView(route.trail.at(-1)) ? (yield* CommsMachine.use((machine) => machine.get())).key : undefined;
     return JSON.stringify([route.trail, route.assistant, subject, context.revision, draft.binding.owner, draft.binding.conversation, draft.read.ticket]);
   }));
   return held._tag === "Success" ? held.value : undefined;
@@ -425,7 +425,7 @@ const searchable = (finding: ReturnType<typeof useSearch>["state"]) => finding =
 function dockForView(shell: Parameters<typeof dockForm>[0] | undefined, stow: Parameters<typeof dockForm>[1], inLayer: boolean) {
   const currentView = shell === undefined ? undefined : drawnView(currentSurface(), shell);
   const form = inLayer || !shell ? undefined : dockForm({ ...shell, trail: currentView === undefined ? [] : [currentView] }, stow);
-  return { currentView, onComms: isCommsView(currentView), compact: form === "CompactPill", stowed: form === "StowedPill", hidden: form === "HiddenDock" };
+  return { currentView, onComms: shell?.image === true && isCommsView(currentView), compact: form === "CompactPill", stowed: form === "StowedPill", hidden: form === "HiddenDock" };
 }
 /** Active voice controls sit above the communications bar, leaving its input reachable. */
 const voiceOverCommsBar = "mb-[calc(max(clamp(1.5rem,6.8vw,1.75rem),calc(var(--alpha-safe-bottom,env(safe-area-inset-bottom))_+_0.75rem))_+_clamp(4rem,18vw,4.625rem)_+_0.5rem)]";

@@ -11,7 +11,7 @@ import { useMachine as useVoice } from "../../gen/app__notes__voice.react.ts";
 import { NoteDevice } from "../platform/index.vibe";
 import type { Alpha } from "../runtime/ui.tsx";
 import { reportScreenPress } from "../assistant/screen-dom.ts";
-import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
+import { suiteScreenDestination } from "../assistant/suite-web-screen.ts";
 import { showsNotesLayer } from "./present.ts";
 import { RecordingDisplay, control, levelCount, sameTake, type RecorderVisit } from "./recording.vibe";
 import { From } from "../runtime/index.vibe";
@@ -36,7 +36,7 @@ function readRecorder(runtime: Alpha["runtime"]) {
 
 function captureKeep(runtime: Alpha["runtime"], button: HTMLButtonElement) {
   const warning = button.closest("[data-alpha-recorder-discard]");
-  const pane = warning?.closest(`[data-alpha-thin-layer="${discardReviewLayer}"]`);
+  const pane = warning?.closest(`[data-alpha-suite-layer="${discardReviewLayer}"]`);
   const before = readRecorder(runtime);
   if (!warning || !pane || before.ask !== "AskDiscard" || before.owner <= 0 || before.take <= 0 || before.capture <= 0
     || before.calling || before.recovered || (before.phase !== "Recording" && before.phase !== "Paused")) return undefined;
@@ -85,7 +85,7 @@ function TakeLevels({ runtime, owner, take, measuring }: { readonly runtime: Alp
 type RecorderFrameProps = {
   readonly seconds: number;
   readonly levels: ReactNode;
-  /** The status word drawn under the levels: only the words the v119 demo build showed. */
+  /** The status word drawn under the levels. */
   readonly status: string;
   /** What a screen reader hears for the status, where it says more than the drawn word. */
   readonly spoken?: string | undefined;
@@ -101,7 +101,7 @@ function RecorderFrame({ seconds, levels, status, spoken = status, onDiscard, di
   const withheld = screenLayer === discardReviewLayer ? "" : undefined;
   return (
     <section aria-label="Voice recording" className="@container flex min-h-0 flex-1 flex-col px-6" data-alpha-subview="notes-recording"
-      data-alpha-thin-layer={screenLayer} data-alpha-thin-describe={screenLayer ? "" : undefined}>
+      data-alpha-suite-layer={screenLayer} data-alpha-suite-describe={screenLayer ? "" : undefined}>
       <header className="flex min-h-14 shrink-0 items-center gap-4" data-screen-withheld={withheld}>
         <h2 className="flex-1 font-display text-title leading-serif font-light">Voice note</h2>
         <Button ref={discardRef} variant="ghost" className="min-w-0 px-1 font-normal text-muted-foreground" aria-label="Discard recording"
@@ -153,7 +153,7 @@ export function Recording({ runtime }: { readonly runtime: Alpha["runtime"] }) {
     if (button === null) return;
     button.focus({ preventScroll: true });
     const warning = button.closest("[data-alpha-recorder-discard]") ?? undefined;
-    const retire = thinScreenDestination(button, () => captureKeep(runtime, button), warning);
+    const retire = suiteScreenDestination(button, () => captureKeep(runtime, button), warning);
     return () => {
       retire();
       restoreDiscardRef.current = true;
@@ -196,7 +196,7 @@ export function Recording({ runtime }: { readonly runtime: Alpha["runtime"] }) {
   const phaseFor = (kind: Motion) => kind === "pause" ? "Paused" : "Recording";
   const sameVisit = (current: ReturnType<typeof read>) => sameTake(current, visit) && current.ask === "NoAsk" && !current.calling;
   const captureMotion = (button: HTMLButtonElement, kind: Motion) => {
-    const pane = button.closest(`[data-alpha-thin-layer="${motionLayer}"]`);
+    const pane = button.closest(`[data-alpha-suite-layer="${motionLayer}"]`);
     const current = read();
     if (!offersMotion || !pane || !sameVisit(current) || current.phase !== (kind === "pause" ? "Recording" : "Paused")) return undefined;
     const attempt = { applied: false };
@@ -208,7 +208,7 @@ export function Recording({ runtime }: { readonly runtime: Alpha["runtime"] }) {
   };
   const bindMotion = (button: HTMLButtonElement | null, kind: Motion) => {
     if (!button) return;
-    return thinScreenDestination(button, () => {
+    return suiteScreenDestination(button, () => {
       proposedMotionRef.current = captureMotion(button, kind);
       return proposedMotionRef.current?.confirmed;
     }, `${visit.owner}/${visit.take}/${visit.capture}/${kind}`, "read");
@@ -227,7 +227,7 @@ export function Recording({ runtime }: { readonly runtime: Alpha["runtime"] }) {
     }));
   };
   const motionAttrs = {
-    "data-alpha-thin-control": offersMotion ? motionLayer : undefined,
+    "data-alpha-suite-control": offersMotion ? motionLayer : undefined,
     "data-screen-press-receipt": offersMotion ? "" : undefined,
     "data-screen-observe-only": offersMotion ? undefined : "",
   };
@@ -254,7 +254,7 @@ export function Recording({ runtime }: { readonly runtime: Alpha["runtime"] }) {
       }}>
       <span className="flex-1">Discard?</span>
       {canCancel && <Button ref={keepRef} variant="secondary" className="rounded-dictation-type px-4"
-        data-alpha-thin-control={keepScope ? motionLayer : undefined} data-screen-press-receipt={keepScope ? "" : undefined}
+        data-alpha-suite-control={keepScope ? motionLayer : undefined} data-screen-press-receipt={keepScope ? "" : undefined}
         data-screen-observe-only={keepScope ? undefined : ""} onClick={(event) => keepRecording(event.currentTarget)}>Keep</Button>}
       {can(confirmDiscard) && <Button className="rounded-dictation-type bg-foreground px-4 text-background hover:bg-foreground/90"
         data-screen-withheld={keepScope ? "" : undefined} onClick={() => send(confirmDiscard)}>Discard</Button>}

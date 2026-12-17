@@ -14,11 +14,11 @@ import { bandOf, judged, maxFixAgeMs, maxFixAheadMs } from "../../gen/app__maps_
 import type { Offer, Origin, Travel } from "../../gen/app__maps__navigation.effect.vibe"
 import { type Saved, maxSaved, servedHere } from "../../gen/app__maps__places.effect.vibe"
 import { stands } from "../../gen/app__platform.effect.vibe"
-import type { Grant as Allowed } from "../../gen/kit__permission.effect.vibe"
+import { allows } from "../../gen/kit__permission.effect.vibe"
 import { Machine as Shell, homeShowing, showing } from "../../gen/app__shell.effect.vibe"
 import { readSignInStatus, signInBridge } from "../account/bridge.vibe"
-import { type CloudClient, Cloud, Device, type LocationGrant as Grant, Location, Navigation, NetworkLocation, type Sighting, networkSighting, roughPosition } from "../platform/index.vibe"
-import { type Job, Time, answer, due, following, reacting, run, started, stream, together, untimed } from "../runtime/index.vibe"
+import { type CloudClient, Cloud, Device, Location, Navigation, NetworkLocation, type Sighting, allowedOf, roughPosition } from "../platform/index.vibe"
+import { type Job, Time, answer, due, following, reacting, run, started, stop, stream, together, untimed } from "../runtime/index.vibe"
 import { Atlas, type AtlasStore, type Coverage, type Spot, type FirstAnswer, type TileAnswer, type View, type Way, atlasLayer, withoutDetails } from "./atlas.vibe"
 import { type Point, coordinateOf, measured, meters, normalizeLng, openingOf, pointOf, tileUnder } from "./geometry.ts"
 import { dropHandedQuery, handedQuery, offerHandedQuery, placeNumber, watchHandoff } from "./handoff.ts"
@@ -222,77 +222,25 @@ function spotOf(raw: CloudPlace): Spot {
   }
 }
 
-/** How long a search waits for a first indoor/cached position before searching without one. */
-const searchLocationWaitMs = 1_500
-/** Short head start so an instant OS last-known fix wins before invoking network geolocation. */
-const gpsHeadStartMs = 150
-
-/**
- * Where the screen ranks a search around: the phone's last position, or, when Maps has none yet and Android already
- * allows location, one fast non-prompting read (cached OS fix, shared network cache, or one bounded network lookup)
- * that never prompts Android and never blocks longer than `searchLocationWaitMs`.
- */
-effect function nearPhone(fallback?: Point): { near?: { latitude: number; longitude: number } }!!(Location | NetworkLocation | Time | Atlas) {
-  const store = try Atlas
-  const known = store.snapshot().here
-  if (known !== undefined) return { near: coordinateOf(known.at) }
-  const location = try Location
-  const grant = try location.permission()
-  if (grant !== "precise" && grant !== "approximate") {
-    return fallback === undefined ? {} : { near: coordinateOf(fallback) }
+/** A search can use only a position already available and allowed on this visit. */
+effect function nearPhone(fallback?: Point): { near?: { latitude: number; longitude: number } }!!(NetworkLocation | Time | Screen.Machine | Atlas) {
+  const state = try (try Screen.Machine).get()
+  if (!state.trip.away && state.locationChecked && allows(state.link.location)) {
+    const store = try Atlas
+    const here = store.snapshot().here
+    const taken = store.seenAt()
+    if (here !== undefined && taken !== undefined && (here.approximate || state.link.location.grant === "Granted")) {
+      const age = (try (try Time).now()) - taken
+      if (age >= -maxFixAheadMs && age <= maxFixAgeMs) return { near: coordinateOf(here.at) }
+    }
+    const cached = try (try NetworkLocation).peek()
+    if (Option.isSome(cached)) return { near: coordinateOf(cached.value) }
   }
-  const time = try Time
-  const network = try NetworkLocation
-  const began = try time.now()
-  const keep = (fix: Sighting, precise: boolean): Point => {
-    const at: Point = { lat: fix.lat, lng: fix.lng }
-    store.located({ at, accuracy: fix.accuracy, approximate: !precise }, fix.taken)
-    return at
-  }
-  const gpsFiber = try fork.detached location.fix()
-  const found = try Effect.ensuring(effect {
-    const first = try Effect.raceFirst(
-      Effect.map(Fiber.join(gpsFiber), (reading) => ({ kind: "gps" as const, reading })),
-      Effect.as(time.until(began + gpsHeadStartMs), { kind: "timeout" as const }),
-    )
-    if (first.kind === "gps" && Option.isSome(first.reading)) {
-      return keep(first.reading.value, first.reading.value.precise && grant === "precise")
-    }
-    const cached = try network.peek()
-    if (Option.isSome(cached)) return keep(networkSighting(cached.value), false)
-    const done = try Deferred.make<{ readonly fix: Sighting; readonly precise: boolean } | undefined>()
-    let remaining = first.kind === "gps" ? 1 : 2
-    const settle = (reading: Option.Option<Sighting>, allowPrecise: boolean) => effect {
-      if (Option.isSome(reading)) {
-        try ignore(Deferred.succeed(done, { fix: reading.value, precise: allowPrecise && reading.value.precise }))
-        return
-      }
-      remaining -= 1
-      if (remaining === 0) try ignore(Deferred.succeed(done, undefined))
-    }
-    const roughFiber = try fork.detached effect {
-      try settle(try roughPosition(), false)
-    }
-    const gpsWatcher = first.kind === "gps"
-      ? undefined
-      : try fork.detached effect {
-        try settle(try Fiber.join(gpsFiber), grant === "precise")
-      }
-    const winner = try Effect.ensuring(
-      Effect.raceFirst(Deferred.await(done), Effect.as(time.until(began + searchLocationWaitMs), undefined)),
-      effect {
-        try Fiber.interrupt(roughFiber)
-        if (gpsWatcher !== undefined) try Fiber.interrupt(gpsWatcher)
-      },
-    )
-    return winner === undefined ? undefined : keep(winner.fix, winner.precise)
-  }, Fiber.interrupt(gpsFiber))
-  const at = found ?? fallback
-  return at === undefined ? {} : { near: coordinateOf(at) }
+  return fallback === undefined ? {} : { near: coordinateOf(fallback) }
 }
 
 // spec/app/maps/index.md, "Only the newest search's answer is shown: results, none, or a failure"
-effect function searched(ticket: number, query: string): Ev!!(Cloud | Time | Location | NetworkLocation | Screen.Machine | Atlas) {
+effect function searched(ticket: number, query: string): Ev!!(Cloud | Time | NetworkLocation | Screen.Machine | Atlas) {
   const store = try Atlas
   const screen = try Screen.Machine
   return effect {
@@ -312,7 +260,7 @@ effect function searched(ticket: number, query: string): Ev!!(Cloud | Time | Loc
 }
 
 // spec/app/maps/index.md, "A starting point can be a place found by its name, around the phone or the last start"
-effect function foundOrigins(ticket: number, query: string): Ev!!(Cloud | Time | Location | NetworkLocation | Screen.Machine | Atlas) {
+effect function foundOrigins(ticket: number, query: string): Ev!!(Cloud | Time | NetworkLocation | Screen.Machine | Atlas) {
   const store = try Atlas
   const { startLat, startLng } = try (try Screen.Machine).get()
   const fallback = startLat === 0 && startLng === 0 ? undefined : { lat: startLat, lng: startLng }
@@ -329,7 +277,7 @@ effect function foundOrigins(ticket: number, query: string): Ev!!(Cloud | Time |
 }
 
 // spec/app/maps/index.md, "The agent's search shows its cards in the conversation and leaves the screen alone"
-effect function foundForAgent(query: string): void!!(Cloud | Time | Location | NetworkLocation | Screen.Machine | Atlas) {
+effect function foundForAgent(query: string): void!!(Cloud | Time | NetworkLocation | Screen.Machine | Atlas) {
   const store = try Atlas
   const around = try nearPhone()
   try ignore(asked((client, signal) => client.mapsPlacesSearch({ query, limit: 5, ...around }, { signal }))
@@ -396,10 +344,6 @@ effect function planned(ticket: number, origin: Origin, travel: Travel, place: n
   } catch () => ({ type: "answerRoute", ticket, ok: false, turns: 0, routes: 0 })
 }
 
-export function allowedOf(grant: Grant): Allowed {
-  return grant === "precise" ? "Granted" : grant === "approximate" ? "Limited" : grant === "denied" ? "Denied" : "Unasked"
-}
-
 // spec/app/maps/index.md, "Story: Use my location"
 /** Keep the permission check inside the action's four seconds and start only the same authorized one-shot finder. */
 export effect function recenterShown(current: (state: State) => boolean): (number | undefined)!!(Location | Screen.Machine | Credits.Machine) {
@@ -427,64 +371,57 @@ function located(session: number, once: boolean): Stream.Stream<Ev, never, Locat
     const store = try Atlas
     const currentSession = (state: Screen.Maps) => state.link.session === session && state.link.locator !== "Nobody"
     if (!currentSession(try screen.get())) return Stream.fromEffect(Effect.interrupt)
-    try ignore(location.clear())
     const began = try time.now()
-    const grant = allowedOf(try location.permission())
-    if (grant !== "Granted" && grant !== "Limited") {
-      try ignore(screen.send({ type: "observeLocation", grant }, currentSession))
-      return Stream.fromEffect(Effect.interrupt)
-    }
-    if (!currentSession(try screen.get())) return Stream.fromEffect(Effect.interrupt)
-    const exact = grant === "Granted"
-    let gps = false
-    const fixes = location.watch()
-      |> Stream.map(%, (heard): { readonly fix: Sighting; readonly fromGps: boolean } | undefined => {
-        if (heard.kind !== "fix") return undefined
-        return { fix: { ...heard, precise: heard.precise && exact }, fromGps: true }
-      })
-    const standIn = Stream.fromEffect(time.until(began + networkGraceMs) |> Effect.andThen(%, roughPosition()))
-      |> Stream.map(%, (rough): { readonly fix: Sighting; readonly fromGps: boolean } | undefined => (gps || Option.isNone(rough) ? undefined : { fix: rough.value, fromGps: false }))
-    const heard = Stream.merge(fixes, standIn)
-      |> Stream.mapEffect(%, (entry) => effect {
-        if (entry === undefined) return undefined
-        const now = try time.now()
-        const ageMs = now - entry.fix.taken
-        const fresh = ageMs <= maxFixAgeMs && ageMs >= -maxFixAheadMs
-        if (entry.fromGps && fresh) gps = true
-        const usableOnce = entry.fromGps ? fresh : (ageMs >= -maxFixAheadMs && stands(true, now, Math.min(now, entry.fix.taken)))
-        if (once && !usableOnce) return undefined
-        return { fix: entry.fix, ageMs, fresh }
-      })
-      |> Stream.filter(%, (seen): seen is { readonly fix: Sighting; readonly ageMs: number; readonly fresh: boolean } => seen !== undefined)
-      |> Stream.mapEffect(%, ({ fix, ageMs, fresh }) => effect {
-        const at: Point = { lat: fix.lat, lng: fix.lng }
-        if (once || (fresh && (fix.accuracy <= 250 || store.snapshot().here === undefined))) {
-          store.located({ at, accuracy: fix.accuracy, approximate: !fix.precise }, fix.taken)
-        }
-        if (once) return { type: "locationFix", session, fix: "Along" } satisfies Ev
-        const { trip, chosen } = try screen.get()
-        const way = store.way(trip.route, chosen)
-        if (way === undefined) return { type: "locationFix", session, fix: "Along" } satisfies Ev
-        const along = measured(at, { line: way.line, turns: way.turns.map((turn) => turn.at) }, trip.turn)
-        return { type: "locationFix", session, fix: judged(fix.precise, ageMs, fix.accuracy, along.toEnd, along.toRoute, along.toStep, along.beyond) } satisfies Ev
-      })
-      |> Stream.catch(%, () => Stream.succeed<Ev>({ type: "locationLost", session }))
+    const heard = Stream.unwrap(effect {
+      const grant = allowedOf(try location.permission())
+      if (grant !== "Granted" && grant !== "Limited") {
+        try ignore(screen.send({ type: "observeLocation", grant }, currentSession))
+        return Stream.fromEffect(Effect.interrupt)
+      }
+      if (!currentSession(try screen.get())) return Stream.fromEffect(Effect.interrupt)
+      const exact = grant === "Granted"
+      let gps = false
+      const fixes = location.watch()
+        |> Stream.map(%, (heard): { readonly fix: Sighting; readonly fromGps: boolean } | undefined => {
+          if (heard.kind !== "fix") return undefined
+          return { fix: { ...heard, precise: heard.precise && exact }, fromGps: true }
+        })
+      const standIn = Stream.fromEffect(time.until(began + networkGraceMs) |> Effect.andThen(%, roughPosition()))
+        |> Stream.map(%, (rough): { readonly fix: Sighting; readonly fromGps: boolean } | undefined => (gps || Option.isNone(rough) ? undefined : { fix: rough.value, fromGps: false }))
+      return Stream.merge(fixes, standIn)
+        |> Stream.mapEffect(%, (entry) => effect {
+          if (entry === undefined) return undefined
+          const now = try time.now()
+          const ageMs = now - entry.fix.taken
+          const fresh = ageMs <= maxFixAgeMs && ageMs >= -maxFixAheadMs
+          if (entry.fromGps && fresh) gps = true
+          const usableOnce = entry.fromGps ? fresh : (ageMs >= -maxFixAheadMs && stands(true, now, Math.min(now, entry.fix.taken)))
+          if (once && !usableOnce) return undefined
+          return { fix: entry.fix, ageMs, fresh }
+        })
+        |> Stream.filter(%, (seen): seen is { readonly fix: Sighting; readonly ageMs: number; readonly fresh: boolean } => seen !== undefined)
+        |> Stream.mapEffect(%, ({ fix, ageMs, fresh }) => effect {
+          const current = try screen.get()
+          if (!currentSession(current)) return try Effect.interrupt
+          const at: Point = { lat: fix.lat, lng: fix.lng }
+          if (once || (fresh && (fix.accuracy <= 250 || store.snapshot().here === undefined))) {
+            store.located({ at, accuracy: fix.accuracy, approximate: !fix.precise }, fix.taken)
+          }
+          if (once) return { type: "locationFix", session, fix: "Along" } satisfies Ev
+          const { trip, chosen } = current
+          const way = store.way(trip.route, chosen)
+          if (way === undefined) return { type: "locationFix", session, fix: "Along" } satisfies Ev
+          const along = measured(at, { line: way.line, turns: way.turns.map((turn) => turn.at) }, trip.turn)
+          return { type: "locationFix", session, fix: judged(fix.precise, ageMs, fix.accuracy, along.toEnd, along.toRoute, along.toStep, along.beyond) } satisfies Ev
+        })
+        |> Stream.catch(%, () => Stream.succeed<Ev>({ type: "locationLost", session }))
+    })
     const active = once
       ? (Stream.merge(Stream.take(heard, 1), Stream.fromEffect(time.until(began + findTimeoutMs) |> Effect.as(%, { type: "findTimedOut", session } satisfies Ev))) |> Stream.take(%, 1))
       : heard
     const retired = Stream.runHead(Stream.filter(Stream.concat(Stream.fromEffect(screen.get()), screen.changes), (state) => !currentSession(state)))
-    return Stream.ensuring(
-      Stream.merge(active, Stream.fromEffect(Effect.andThen(retired, Effect.interrupt)), { haltStrategy: "either" }),
-      effect {
-        const now = try screen.get()
-        if (now.link.locator === "Nobody" || now.link.session === session) try ignore(location.clear())
-      },
-    )
+    return Stream.merge(active, Stream.fromEffect(Effect.andThen(retired, Effect.interrupt)), { haltStrategy: "either" })
   })
-}
-
-effect function stopped(): void!!(Location | Screen.Machine) {
-  if ((try (try Screen.Machine).get()).link.locator === "Nobody") try ignore((try Location).clear())
 }
 
 /** The words of the notification of guidance: where it goes and the next turn. */
@@ -502,8 +439,8 @@ effect function guided(journey: number): Ev!!(Navigation | Screen.Machine | Atla
 }
 
 // spec/app/maps/index.md, "End stops guidance and its location and goes back to the directions"
-effect function unguided(journey: number): void!!(Location | Navigation | Screen.Machine) {
-  try Effect.ensuring(stopped(), (try Navigation).stop(journey))
+effect function unguided(journey: number): void!!Navigation {
+  try (try Navigation).stop(journey)
 }
 
 // spec/app/maps/index.md, "Arriving with Maps away is told once on the phone"
@@ -557,8 +494,8 @@ function keptIn(text: string): ReadonlyArray<KeptPlace> | undefined {
   return kept.length === list.length ? kept : undefined
 }
 
-/** One place the previous Alpha kept: the place, `"skipped"` for one this version does not take (a Google place, or one without a name or valid coordinates), or `undefined` where its row cannot be read. */
-function previouslyKept(item: unknown): KeptPlace | "skipped" | undefined {
+/** One imported saved place: the place, `"skipped"` for a Google place or one without a name or valid coordinates, or `undefined` where its row cannot be read. */
+function importedPlace(item: unknown): KeptPlace | "skipped" | undefined {
   if (!isRecord(item) || typeof item.label !== "string" || !isRecord(item.coordinate)) return undefined
   const { latitude, longitude } = item.coordinate
   if (typeof latitude !== "number" || typeof longitude !== "number") return undefined
@@ -570,12 +507,12 @@ function previouslyKept(item: unknown): KeptPlace | "skipped" | undefined {
   return { name, spot: { name, category: "", at, providerId, id, google: false } }
 }
 
-// spec/app/maps/places.md, "A phone updated from the previous Alpha keeps its saved places"
-/** The places the previous Alpha kept under `previousKey` that this version takes, in its order; none where its list cannot be read. */
-function previouslyKeptIn(text: string): ReadonlyArray<KeptPlace> {
+// spec/app/maps/places.md, "Imported saved places are normalized once per place under a name"
+/** Imported saved places stored under `previousKey`, in order; none where the list cannot be read. */
+function importedPlacesIn(text: string): ReadonlyArray<KeptPlace> {
   const data = parsed(text)
   if (!isRecord(data) || data.version !== 1 || !Array.isArray(data.items)) return []
-  const read: ReadonlyArray<KeptPlace | "skipped" | undefined> = data.items.map(previouslyKept)
+  const read: ReadonlyArray<KeptPlace | "skipped" | undefined> = data.items.map(importedPlace)
   if (read.includes(undefined)) return []
   return read.filter((entry): entry is KeptPlace => entry !== undefined && entry !== "skipped")
 }
@@ -594,7 +531,7 @@ function savedOf(store: AtlasStore, kept: ReadonlyArray<KeptPlace>): Saved[] {
   return saved
 }
 
-// spec/app/maps/index.md, "Saved places are kept on the phone, and are what survives a restart"; spec/app/maps/index.md, "A list this version never wrote takes the previous Alpha's places once, and keeps them"; spec/app/maps/index.md, "A saved list that cannot be read is never written over, and a change is told only once it reads back"; spec/app/maps/places.md, "A saved place keeps its name, its coordinates and the provider's identity of it, and nothing else"
+// spec/app/maps/index.md, "Saved places are kept on the phone, and are what survives a restart"; spec/app/maps/index.md, "An empty saved list imports stored places once, and keeps them"; spec/app/maps/index.md, "A saved list that cannot be read is never written over, and a change is told only once it reads back"; spec/app/maps/places.md, "A saved place keeps its name, its coordinates and the provider's identity of it, and nothing else"
 effect function keep(saved: ReadonlyArray<Saved>, change: Change): Ev!!(KeyValueStore.KeyValueStore | Atlas) {
   const kv = try KeyValueStore.KeyValueStore
   const store = try Atlas
@@ -615,8 +552,8 @@ effect function restored(): readonly [Ev]!!(KeyValueStore.KeyValueStore | Atlas)
   const primary = try read(savedKey)
   if (!primary.ok) return [{ type: "savedUnreadable" }]
   if (primary.value === undefined) {
-    const previous = try read(previousKey)
-    return [{ type: "adoptPrevious", saved: !previous.ok || previous.value === undefined ? [] : savedOf(store, previouslyKeptIn(previous.value)).slice(0, maxSaved) }]
+    const stored = try read(previousKey)
+    return [{ type: "importSavedPlaces", saved: !stored.ok || stored.value === undefined ? [] : savedOf(store, importedPlacesIn(stored.value)).slice(0, maxSaved) }]
   }
   const kept = keptIn(primary.value)
   if (kept === undefined) return [{ type: "savedUnreadable" }]
@@ -679,7 +616,7 @@ function carry(fx: Out, proof: Proven<Screen.Stepped, "app__maps", Ev>): Job<Ev,
     // spec/app/maps/navigation.md, "Story: Plan a route"
     when { tag: "PlanRoute", let ticket, let origin, let travel, let place, let lat, let lng }: answer("route", planned(ticket, origin, travel, place, { lat, lng }), { type: "answerRoute", ticket, ok: false, turns: 0, routes: 0 });
     when { tag: "StartLocation", let session, let once }: stream("location", located(session, once), { type: "locationLost", session });
-    when { tag: "StopLocation" }: run("location", stopped());
+    when { tag: "StopLocation" }: stop("location");
     when { tag: "AskLocation" }: answer("permission", permitted(), { type: "observeLocation", grant: "Denied" });
     when { tag: "OpenLocationSettings" }: run("settings", settingsOpened());
     when { tag: "ShowMyLocation" }: run("show", Effect.flatMap(Atlas, (store) => sync(() => store.showMe())));
@@ -962,14 +899,11 @@ const retried = started(effect {
 const opening = started(effect {
   const shell = try Shell
   const screen = try Screen.Machine
-  const location = try Location
   const device = try Device
   try Stream.runForEach(shell.changes |> Stream.map(%, (s) => showing(s, "Maps")) |> Stream.changes(%), effect (shown) => {
     if (!shown) return
     const pending = (try Atlas).openingReadAhead()
     const early = try readOnOpening(pending)
-    const grant = allowedOf(try location.permission())
-    try ignore(screen.send({ type: "observeLocation", grant }))
     const caps = try device.capabilities()
     try ignore(screen.send({ type: "admitDialer", on: caps.image }))
     if (pending !== undefined) try Deferred.await(pending)
@@ -985,7 +919,9 @@ const opening = started(effect {
 }, "opening Maps")
 
 // spec/app/maps/index.md, "Leaving Maps keeps guidance with its service and ends it without; a pending "Use my location" and the Calendar return end"; spec/app/maps/index.md, "A query another app hands to Maps opens as a search, never over navigation"; spec/app/maps/index.md, "The notification of this journey opens Maps on its guidance, or stops it"; spec/app/maps/index.md, "A place's details are read from its provider once it is on the card, and shown only while it still is"
-const presence = started(effect {
+const presence = started(Effect.scoped(effect {
+  const lifetime = try Effect.scope
+  let checking: Fiber.Fiber<void> | undefined
   const shell = try Shell
   const device = try Device
   const screen = try Screen.Machine
@@ -1019,22 +955,27 @@ const presence = started(effect {
     const shown = mapsShown && visible
     if (shown === wasFront) return
     wasFront = shown
+    checking?.interruptUnsafe()
     if (shown) {
       try ignore(screen.send({ type: "comeBack" }))
-      if (returnedToForeground) {
+      checking = try Effect.forkIn(effect {
+        if ((try screen.get()).link.prompting) return
         const grant = allowedOf(try location.permission())
-        try ignore(screen.send({ type: "observeLocation", grant }))
+        if (!showing(try shell.get(), "Maps")) return
+        try ignore(screen.send({ type: "observeLocation", grant }, (state) => !state.trip.away && !state.link.prompting && !state.locationChecked))
+        if ((try screen.get()).link.known) try ignore(screen.send({ type: "quietFix" }))
+      }, lifetime, { startImmediately: true })
+      if (returnedToForeground) {
         try accountRead()
         try ignore(screen.send({ type: "connect" }))
       }
-      if ((try screen.get()).link.known) try ignore(screen.send({ type: "quietFix" }))
       return
     }
     dropHandedQuery()
     try ignore(screen.send({ type: "leaveMaps" }))
     store.forgetDetails()
   })
-}, "following whether Maps shows")
+}), "following whether Maps shows")
 
 // spec/app/maps/index.md, "Android confirms or loses the service of this journey"
 const serviceEnds = started(effect {

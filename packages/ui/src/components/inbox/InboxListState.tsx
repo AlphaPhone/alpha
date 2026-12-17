@@ -47,7 +47,7 @@ export function InboxListState({ kind, onAction, thinRetry }: InboxListStateProp
       <p className="text-base">{title}</p>
       {rest.body ? <p className="max-w-60 text-sm">{rest.body}</p> : null}
       {onAction && rest.action ? (
-        <button type="button" ref={retry} data-alpha-thin-control={retry === undefined ? undefined : "inbox-list"}
+        <button type="button" ref={retry} data-alpha-suite-control={retry === undefined ? undefined : "inbox-list"}
           data-focus-key={`inbox-${kind}`} onClick={onAction} className={cn(focusRing, "mt-1 min-h-11 rounded-full bg-secondary px-4 text-sm font-semibold text-secondary-foreground")}>{rest.action}</button>
       ) : null}
     </div>

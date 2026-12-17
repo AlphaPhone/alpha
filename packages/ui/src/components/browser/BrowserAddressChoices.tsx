@@ -23,8 +23,7 @@ export interface BrowserAddressChoicesProps {
 
 /**
  * Local bookmark and history suggestions beneath the Browser's address field, from the bar's foot down: 100px on the
- * launcher (its 44px status room and 56px bar) as v119 (Alpha 45f6bed30 apps/app/src/prototype/template.html:1691), and
- * 52px off it, where the bar is 52px at the top.
+ * launcher (its 44px status room and 56px bar), and 52px off it, where the bar is 52px at the top.
  */
 export function BrowserAddressChoices({ choices, onOpen, refusal, privateTab, privateNotice }: BrowserAddressChoicesProps) {
   return (

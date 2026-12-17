@@ -1,6 +1,7 @@
 import { Camera, Image, Paperclip, Plus, Search } from "lucide-react";
 import { type ReactNode, type RefCallback, memo, useRef, useState } from "react";
 import { Button } from "../Button.tsx";
+import { Menu, MenuContent, MenuItem, MenuTrigger } from "../Menu.tsx";
 import { AttachMediaSheet, type AttachMediaSheetProps, type AttachSheetTile } from "../messaging/AttachMediaSheet.tsx";
 
 type ChatActionsPlacement = "bar" | "sheet" | "comms";
@@ -27,13 +28,30 @@ interface ChatActionsSheetProps {
   footerHint?: ReactNode;
 }
 
+function useReturnFocus() {
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const pointerRef = useRef(false);
+  return {
+    triggerRef,
+    markPointer: () => { pointerRef.current = true; },
+    markKeyboard: () => { pointerRef.current = false; },
+    closeProps: {
+      onEscapeKeyDown: () => { pointerRef.current = false; },
+      onCloseAutoFocus: (event: Event) => {
+        event.preventDefault();
+        triggerRef.current?.focus(pointerRef.current ? { preventScroll: true, focusVisible: false } : { preventScroll: true });
+      },
+    },
+  };
+}
+
 function LocalChatActionsSheet(props: ChatActionsSheetProps) {
   const [open, setOpen] = useState(false);
   return <ChatActionsSheet {...props} open={open} setOpen={setOpen} />;
 }
 
 /**
- * The + trigger and its unified Alpha bottom sheet. Opened by a touch or click, it returns focus to + without a
+ * The + trigger and its Alpha bottom sheet. Opened by a touch or click, it returns focus to + without a
  * visible ring when closed by selection; opened from the keyboard, or closed by Escape, the focus ring stays visible.
  */
 function ChatActionsSheet({
@@ -54,8 +72,7 @@ function ChatActionsSheet({
   setOpen: (next: boolean) => void;
   thin?: MessageAttachmentsMenuProps["thin"];
 }) {
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const pointerRef = useRef(false);
+  const { triggerRef, markPointer, markKeyboard, closeProps } = useReturnFocus();
 
   const wrap = (items: readonly AttachSheetTile[]): readonly AttachSheetTile[] =>
     items.map((item) => ({
@@ -73,7 +90,7 @@ function ChatActionsSheet({
           triggerRef.current = element;
           return thin.trigger?.ref(element);
         } : triggerRef}
-        data-alpha-thin-control={thin?.trigger?.["data-alpha-thin-control"]}
+        data-alpha-suite-control={thin?.trigger?.["data-alpha-suite-control"]}
         id={triggerId}
         variant="ghost"
         size="icon"
@@ -82,9 +99,9 @@ function ChatActionsSheet({
         aria-expanded={open}
         disabled={disabled}
         className="hover:bg-transparent disabled:opacity-40"
-        onPointerDown={() => { pointerRef.current = true; }}
+        onPointerDown={markPointer}
         onKeyDown={(event) => {
-          pointerRef.current = false;
+          markKeyboard();
           if (event.key === "Enter" || event.key === " ") {
             event.preventDefault();
             setOpen(true);
@@ -106,33 +123,66 @@ function ChatActionsSheet({
         menuLabel={label}
         tiles={wrap(tiles)}
         footerHint={footerHint}
-        onEscapeKeyDown={() => { pointerRef.current = false; }}
-        onCloseAutoFocus={(event) => {
-          event.preventDefault();
-          triggerRef.current?.focus(pointerRef.current ? { preventScroll: true, focusVisible: false } : { preventScroll: true });
-        }}
+        {...closeProps}
       />
     </>
   );
 }
 
-/** The available Ask Alpha actions beside a composer, as v119 offered them (45f6bed30 template.html:59-67): Attach media and Search chat. */
-export function AssistantChatActions({ triggerId, disabled, onAttach, onSearch }: AssistantChatActionsProps) {
-  const tiles: AttachSheetTile[] = [
-    ...(onAttach ? [{ id: "attach", label: "Attach media", icon: <Paperclip aria-hidden className="size-5 text-primary" />, onSelect: onAttach }] : []),
-    ...(onSearch ? [{ id: "search", label: "Search chat", icon: <Search aria-hidden className="size-5 text-primary" />, onSelect: onSearch }] : []),
-  ];
+/** The available Ask Alpha actions beside a composer: Attach media and Search chat. */
+export function AssistantChatActions({ placement, triggerId, disabled, onAttach, onSearch }: AssistantChatActionsProps) {
+  const [open, setOpen] = useState(false);
+  const { triggerRef, markPointer, markKeyboard, closeProps } = useReturnFocus();
+  const hasActions = Boolean(onAttach || onSearch);
   return (
-    <LocalChatActionsSheet
-      label="Chat actions"
-      title="Ask Alpha"
-      closeLabel="Close chat actions"
-      sheetDataAttr="assistant"
-      screen="withheld"
-      triggerId={triggerId}
-      disabled={disabled || tiles.length === 0}
-      tiles={tiles}
-    />
+    <Menu open={open} onOpenChange={setOpen} withheld>
+      <MenuTrigger asChild>
+        <Button
+          ref={triggerRef}
+          id={triggerId}
+          variant="ghost"
+          size="icon"
+          aria-label="Chat actions"
+          disabled={disabled || !hasActions}
+          className="hover:bg-transparent disabled:opacity-40"
+          onPointerDown={(event) => {
+            if (event.button === 0 && !event.ctrlKey) {
+              markPointer();
+              event.preventDefault();
+            }
+          }}
+          onKeyDown={markKeyboard}
+          onClick={(event) => {
+            if (event.button !== 0 || event.ctrlKey) return;
+            setOpen((shown) => !shown);
+          }}
+        >
+          <Plus aria-hidden />
+        </Button>
+      </MenuTrigger>
+      <MenuContent
+        side="top"
+        align="start"
+        sideOffset={placement === "bar" ? 14 : 10}
+        aria-label="Chat actions"
+        aria-labelledby={undefined}
+        className="min-w-55 rounded-tile p-1.5"
+        {...closeProps}
+      >
+        {onAttach ? (
+          <MenuItem onSelect={onAttach} className="rounded-lg">
+            <Paperclip aria-hidden className="size-4.5" />
+            Attach media
+          </MenuItem>
+        ) : null}
+        {onSearch ? (
+          <MenuItem onSelect={onSearch} className="rounded-lg">
+            <Search aria-hidden className="size-4.5" />
+            Search chat
+          </MenuItem>
+        ) : null}
+      </MenuContent>
+    </Menu>
   );
 }
 
@@ -143,7 +193,7 @@ export interface MessageAttachmentsMenuProps {
     readonly open: boolean;
     readonly onOpen: () => void;
     readonly onClose: () => void;
-    readonly trigger: { readonly ref: RefCallback<HTMLButtonElement>; readonly "data-alpha-thin-control": string } | undefined;
+    readonly trigger: { readonly ref: RefCallback<HTMLButtonElement>; readonly "data-alpha-suite-control": string } | undefined;
     readonly close: AttachMediaSheetProps["thinClose"];
   } | undefined;
 }

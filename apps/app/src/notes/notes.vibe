@@ -8,7 +8,7 @@ import * as Link from "../../gen/app__notes__linkNote.effect.vibe"
 import * as Mic from "../../gen/app__notes__microphone.effect.vibe"
 import * as Voice from "../../gen/app__notes__voice.effect.vibe"
 import * as Recorder from "../../gen/app__notes__recording.effect.vibe"
-import * as Previous from "../../gen/app__notes__previous.effect.vibe"
+import * as SavedImport from "../../gen/app__notes__savedImport.effect.vibe"
 import * as Transfer from "../../gen/app__notes__transfer.effect.vibe"
 import * as Trash from "../../gen/app__notes__trash.effect.vibe"
 import type { Actor, Request } from "../../gen/app__notes__note.effect.vibe"
@@ -25,7 +25,7 @@ import { NoteContent, audioIdOf, formatChanged, fromSaved, noteContent, numberOf
 import { NoteEditor, editing } from "./editor.vibe"
 import { Opens, opens } from "./opens.vibe"
 import { ownerRecords, recording } from "./recording.vibe"
-import { ownerEarlier, previous } from "./previous.vibe"
+import { ownerSavedImport, previous } from "./previous.vibe"
 import { transfers } from "./transfer.vibe"
 import { VoiceReview, sides } from "./sides.vibe"
 import { trashing } from "./trash.vibe"
@@ -306,7 +306,7 @@ export effect function enter<R = never>(sameVisit?: () => boolean!!R) {
   }
   try ignore((try Actions.Machine).send({ type: "ownerChanged", owner }, phone))
   try ownerRecords(owner)
-  try ownerEarlier(owner)
+  try ownerSavedImport(owner)
   try ignore((try Transfer.Machine).send({ type: "ownerChanged", owner }, phone))
   if (owner === 0) return
   const recovered = try exit(content.readDraft(identity))
@@ -355,8 +355,8 @@ effect function leaveNotes() {
   try ignore((try Link.Machine).send({ type: "left" }, phone))
   // spec/app/notes/actions.md, "Story: Leave the menu"
   try ignore((try Actions.Machine).send({ type: "left" }, phone))
-  // spec/app/notes/previous.md, "Story: Leave the notes from before"
-  try ignore((try Previous.Machine).send({ type: "left" }, phone))
+  // spec/app/notes/savedImport.md, "Story: Leave saved imported notes"
+  try ignore((try SavedImport.Machine).send({ type: "left" }, phone))
   // spec/app/notes/microphone.md, "Story: Leave Notes while Android asks"
   try ignore((try Mic.Machine).send({ type: "left" }, phone))
   // spec/app/notes/recording.md, "Story: Leave Notes while recording"
@@ -483,7 +483,7 @@ const listing = reacting({ ...Notes, stored: storedList }, { keep: 1, open: [{ t
 export const notes = Layer.provideMerge(together(listing, editing, trashing, voiceDeletion, sides, recording, previous, transfers, actions, opening, liveRefresh), Layer.mergeAll(noteStore, noteContent, opens))
 
 effect function took() {
-  const prior = try Previous.Machine
+  const savedImport = try SavedImport.Machine
   const recorder = try Recorder.Machine
   const link = try Link.Machine
   const voice = try Voice.Machine
@@ -491,8 +491,8 @@ effect function took() {
   const editor = try Editor.Machine
   const trash = try Trash.Machine
   const list = try Notes.Machine
-  if (Previous.canBack(try prior.get())) {
-    try ignore(prior.send({ type: "back" }, From.owner))
+  if (SavedImport.canBack(try savedImport.get())) {
+    try ignore(savedImport.send({ type: "back" }, From.owner))
     return true
   }
   if (Recorder.canBack(try recorder.get())) {

@@ -642,7 +642,7 @@ export const startup: AreaFlows = {
     },
     {
       id: "carried-over",
-      title: "An earlier version's walkthrough carried over",
+      title: "A stored walkthrough progress record carried over",
       from: "launch",
       stories: [walk],
       async run(capture) {
@@ -656,7 +656,7 @@ export const startup: AreaFlows = {
         });
         await page.reload();
         await place(page).waitFor({ timeout: 180_000 });
-        await shot("the earlier walkthrough's three steps passed: on from step 4");
+        await shot("the stored walkthrough's three steps passed: on from step 4");
         await throughToHome(page, shot);
       },
     },

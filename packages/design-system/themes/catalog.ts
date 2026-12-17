@@ -1,6 +1,6 @@
 import { contrastRatio, oklchToHex, type OklchColor, type ThemeHexColor } from "./color.ts";
 
-/** Canonical identifier for each curated Alpha full-OS theme pack. */
+/** Identifier for each curated Alpha full-OS theme pack. */
 export const THEME_PACK_IDS = [
   "ink-dark",
   "crisp-light",
@@ -30,7 +30,7 @@ export const THEME_RRO_TARGETS = [
 /** One AOSP RRO target key inside a full-OS theme pack. */
 export type ThemeRroTarget = (typeof THEME_RRO_TARGETS)[number];
 
-/** Canonical navigation policy modes toggled via mutable Launcher3 RROs. */
+/** Navigation policy modes toggled via mutable Launcher3 RROs. */
 export const NAV_MODE_IDS = ["stock-recents", "focused-home-back"] as const;
 
 /** Union of supported AOSP navigation policy modes. */
@@ -412,7 +412,7 @@ export const THEME_PACKS: readonly ThemePack[] = [
   },
 ];
 
-/** Canonical toggleable AOSP navigation policy specifications. */
+/** Toggleable AOSP navigation policy specifications. */
 export const NAV_MODES: readonly NavModeSpec[] = [
   {
     id: "stock-recents",

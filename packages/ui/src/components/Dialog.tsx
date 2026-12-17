@@ -15,7 +15,7 @@ export type DialogContentProps = ComponentProps<typeof DialogPrimitive.Content> 
   closeLabel?: string;
   /** Attaches a reference or an action marker to the existing close button. */
   closeButtonProps?: Pick<ComponentProps<typeof Button>, "ref" | "onClick"> & {
-    "data-alpha-thin-control"?: string; "data-screen-press-receipt"?: string; "data-screen-withheld"?: string;
+    "data-alpha-suite-control"?: string; "data-screen-press-receipt"?: string; "data-screen-withheld"?: string;
   };
   /** An enclosing screen when the dialog covers that screen instead of the viewport. */
   container?: HTMLElement;

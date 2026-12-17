@@ -455,7 +455,7 @@ class AlphaOverlayAgentClient internal constructor(
         return AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Accepted(snapshot)
     }
 
-    /** Dispatches a live Ask Alpha turn over `IAlphaAgentBroker`, unified with Photos-to-Chat `/api/conversations/{id}/messages`. */
+    /** Dispatches a live Ask Alpha turn over `IAlphaAgentBroker`, matching Photos-to-Chat `/api/conversations/{id}/messages`. */
     override suspend fun sendChat(
         prompt: String,
         activeContext: ActiveAppContext?,

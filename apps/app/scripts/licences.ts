@@ -31,7 +31,7 @@ const MAVEN_FAMILIES = [
   { prefix: "com.google.guava", name: "Guava and ListenableFuture", license: "Apache-2.0", source: "https://github.com/google/guava" },
   { prefix: "com.google.auto.value", name: "AutoValue annotations", license: "Apache-2.0", source: "https://github.com/google/auto" },
   { prefix: "org.jspecify", name: "JSpecify annotations", license: "Apache-2.0", source: "https://github.com/jspecify/jspecify" },
-  { prefix: "org.apache.cordova", name: "Apache Cordova Android framework (Capacitor compatibility layer)", license: "Apache-2.0", source: "https://github.com/apache/cordova-android" },
+  { prefix: "org.apache.cordova", name: "Apache Cordova Android framework (Capacitor plugin layer)", license: "Apache-2.0", source: "https://github.com/apache/cordova-android" },
   { prefix: "com.google.code.findbugs", exact: true, name: "JSR-305 annotations", license: "Apache-2.0", source: "https://repo.maven.apache.org/maven2/com/google/code/findbugs/jsr305/" },
   { prefix: "com.google.errorprone", exact: true, name: "Error Prone annotations", license: "Apache-2.0", source: "https://github.com/google/error-prone" },
   { prefix: "com.google.j2objc", exact: true, name: "J2ObjC annotations", license: "Apache-2.0", source: "https://github.com/google/j2objc" },

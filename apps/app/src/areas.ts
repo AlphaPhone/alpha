@@ -86,5 +86,5 @@ export function mountsFor(surface: AlphaSurface): readonly Mount[] {
   return filterMounts(surface, allMounts);
 }
 
-/** The active screen mounts for the current surface; identical to `allMounts` in default monolith mode. */
+/** The active screen mounts for the current surface; identical to `allMounts` in default integrated mode. */
 export const mounts: readonly Mount[] = mountsFor(currentSurface());

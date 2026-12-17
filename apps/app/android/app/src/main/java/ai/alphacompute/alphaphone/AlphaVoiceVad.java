@@ -10,16 +10,17 @@ package ai.alphacompute.alphaphone;
  */
 final class AlphaVoiceVad {
  static final int DEFAULT_BARGE_IN_FRAMES = 5;
- static final float MIN_BARGE_IN_RMS = 0.085f;
- static final float BARGE_IN_SNR_MULTIPLIER = 3.2f;
- static final float ECHO_LEAKAGE_RATIO = 0.45f;
+ static final float MIN_BARGE_IN_RMS = 0.030f;
+ static final float BARGE_IN_SNR_MULTIPLIER = 3.0f;
+ static final float ECHO_LEAKAGE_RATIO = 0.15f;
  static final float ECHO_SNR_MULTIPLIER = 2.0f;
  static final long AEC_WARMUP_MS = 160L;
  static final float WARMUP_BARGE_IN_RMS = 0.18f;
- static final float MIN_SPEECH_RMS = 0.028f;
- static final float SPEECH_SNR_MULTIPLIER = 2.5f;
+ static final float MIN_SPEECH_RMS = 0.042f;
+ static final float SPEECH_SNR_MULTIPLIER = 3.0f;
  static final int SPEECH_ONSET_FRAMES = 3;
- static final int SILENCE_ENDPOINT_FRAMES = 35;
+ static final int SILENCE_ENDPOINT_FRAMES = 22;
+ static final int SOFT_DUCK_FRAMES = 2;
  static final float MIN_SPEECH_BAND_RATIO = 0.38f;
  static final float MIN_ZCR = 0.015f;
  static final float MAX_ZCR = 0.45f;
@@ -47,6 +48,7 @@ final class AlphaVoiceVad {
   final boolean speechFrame;
   final boolean bargeInTriggered;
   final boolean endOfSpeechTriggered;
+  final boolean softDuck;
 
   Decision(
    float peak,
@@ -59,6 +61,21 @@ final class AlphaVoiceVad {
    boolean bargeInTriggered,
    boolean endOfSpeechTriggered
   ) {
+   this(peak, fullRms, speechBandRms, zeroCrossingRate, noiseFloorRms, echoFloorRms, speechFrame, bargeInTriggered, endOfSpeechTriggered, false);
+  }
+
+  Decision(
+   float peak,
+   float fullRms,
+   float speechBandRms,
+   float zeroCrossingRate,
+   float noiseFloorRms,
+   float echoFloorRms,
+   boolean speechFrame,
+   boolean bargeInTriggered,
+   boolean endOfSpeechTriggered,
+   boolean softDuck
+  ) {
    this.peak = peak;
    this.fullRms = fullRms;
    this.speechBandRms = speechBandRms;
@@ -68,6 +85,7 @@ final class AlphaVoiceVad {
    this.speechFrame = speechFrame;
    this.bargeInTriggered = bargeInTriggered;
    this.endOfSpeechTriggered = endOfSpeechTriggered;
+   this.softDuck = softDuck;
   }
  }
 
@@ -197,8 +215,10 @@ final class AlphaVoiceVad {
   long playbackElapsedMs
  ) {
   if (!initialized) {
-   noiseFloorRms = Math.max(INITIAL_NOISE_FLOOR, Math.min(bandRms, MAX_INITIAL_FLOOR));
-   initialized = true;
+   if (!alphaSpeaking || playbackOutputRms <= OUTPUT_ACTIVE_RMS) {
+    noiseFloorRms = Math.max(INITIAL_NOISE_FLOOR, Math.min(bandRms, MAX_INITIAL_FLOOR));
+    initialized = true;
+   }
   }
   float bandRatio = fullRms > 1e-5f ? bandRms / fullRms : 0f;
   boolean speechBand = bandRatio >= MIN_SPEECH_BAND_RATIO && zcr >= MIN_ZCR && zcr <= MAX_ZCR;
@@ -264,7 +284,18 @@ final class AlphaVoiceVad {
     float alpha = bandRms < noiseFloorRms ? FLOOR_EMA_DOWNWARD : FLOOR_EMA_UPWARD;
     noiseFloorRms = Math.max(MIN_NOISE_FLOOR, noiseFloorRms + alpha * (bandRms - noiseFloorRms));
    }
-   return new Decision(peak, fullRms, bandRms, zcr, noiseFloorRms, echoFloorRms, false, false, false);
+   return new Decision(
+    peak,
+    fullRms,
+    bandRms,
+    zcr,
+    noiseFloorRms,
+    echoFloorRms,
+    false,
+    false,
+    false,
+    !bargeInLatched && softDip && consecutiveSpeechFrames >= SOFT_DUCK_FRAMES
+   );
   }
 
   consecutiveSoftDips = 0;
@@ -274,6 +305,7 @@ final class AlphaVoiceVad {
    bargeInLatched = true;
    triggered = true;
   }
-  return new Decision(peak, fullRms, bandRms, zcr, noiseFloorRms, echoFloorRms, true, triggered, false);
+  boolean duck = !bargeInLatched && !triggered && consecutiveSpeechFrames >= SOFT_DUCK_FRAMES;
+  return new Decision(peak, fullRms, bandRms, zcr, noiseFloorRms, echoFloorRms, true, triggered, false, duck);
  }
 }

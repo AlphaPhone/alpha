@@ -233,15 +233,15 @@ pure def stepAskingAlphaLeavesNoSearch(before: Messages, via: str, after: Messag
 
 ### The search field opens over the list, and Back closes it with what it typed
 
-As in Sunday's v119, Search opens a search field in place of the list's
+Search opens a search field in place of the list's
 title, and Back, Android's or the field's own where one is drawn, closes
 the field first. While SMS can be read, it also drops what it typed and
 reads the list again at once, under the filter chip still picked. If SMS
 access went while the field was open, Back only closes it: nothing is read,
 and the search stays, to narrow the list when access returns. Only the next
 Back leaves Messages. While Alpha is the phone's launcher the field
-draws no Back of its own and runs the full width. As on the live v119
-phone, the field opens empty, dropping a search the list still held, and a
+draws no Back of its own and runs the full width. The field opens empty,
+dropping a search the list still held, and a
 conversation opened from its results leaves the field open under it, so
 Back from the conversation returns to the same results and the next Back
 closes the field.

@@ -18,14 +18,14 @@ export const SHARED_PREFERENCE_KEYS = [
   "alpha.localModel",
 ] as const
 
-/** Earlier read-only migration keys resolved through `AlphaPreferences` when present. */
-export const SHARED_MIGRATION_KEYS = [
+/** Read-only fallback preference keys resolved through `AlphaPreferences` when present. */
+export const SHARED_IMPORT_KEYS = [
   "alpha.appearance.v1",
   "alpha.browser.device.v1",
 ] as const
 
 const writeKeys: ReadonlySet<string> = new Set<string>(SHARED_PREFERENCE_KEYS)
-const readKeys: ReadonlySet<string> = new Set<string>([...SHARED_PREFERENCE_KEYS, ...SHARED_MIGRATION_KEYS])
+const readKeys: ReadonlySet<string> = new Set<string>([...SHARED_PREFERENCE_KEYS, ...SHARED_IMPORT_KEYS])
 
 /** Whether `key` is read from `AlphaPreferences` when that plugin is registered. */
 export function isSharedPreferenceReadKey(key: string): boolean {
@@ -91,7 +91,7 @@ const pluginName = "AlphaPreferences"
 const inProcessListeners = new Set<(change: SharedPreferenceChange) => void>()
 const inProcessValues = new Map<string, string | null>()
 
-/** Publishes an in-process shared preference update so monolith and browser/test runtimes react live. */
+/** Publishes an in-process shared preference update so integrated and browser/test runtimes react live. */
 export function notifyLocalSharedPreference(key: string | null, value: string | null): void {
   if (key === null) {
     inProcessValues.clear()
@@ -129,17 +129,17 @@ export function sharedStore(
         const localStore = try KeyValueStore.KeyValueStore
         const unresolved = new Set<string>()
         for (const key of [preferenceKeys.choices, preferenceKeys.appearance, "alpha.textScale", "alpha.install", "alpha.localModel", "alpha.aiMode"]) {
-          const formerKey = key === preferenceKeys.choices ? preferenceKeys.previousChoices : key === preferenceKeys.appearance ? preferenceKeys.previousAppearance : undefined
+          const fallbackKey = key === preferenceKeys.choices ? preferenceKeys.previousChoices : key === preferenceKeys.appearance ? preferenceKeys.previousAppearance : undefined
           const current = localStore.get(key) catch () => null
-          const earlier = current === undefined && formerKey !== undefined ? (localStore.get(formerKey) catch () => null) : undefined
-          if (current === null || earlier === null) { unresolved.add(key); continue }
-          if (current === undefined && earlier === undefined) continue
-          const launcherValue = current ?? JSON.stringify((key === preferenceKeys.choices ? choicesDocument(undefined, earlier) : appearanceDocument(undefined, earlier)) ?? null)
+          const fallback = current === undefined && fallbackKey !== undefined ? (localStore.get(fallbackKey) catch () => null) : undefined
+          if (current === null || fallback === null) { unresolved.add(key); continue }
+          if (current === undefined && fallback === undefined) continue
+          const launcherValue = current ?? JSON.stringify((key === preferenceKeys.choices ? choicesDocument(undefined, fallback) : appearanceDocument(undefined, fallback)) ?? null)
           const receipt = tryPromise(() => remote.get({ key, launcherValue })) catch () => undefined
           if (receipt?.launcherValueSettled !== true) { unresolved.add(key); continue }
           if (key === "alpha.install" && receipt.found && receipt.value !== launcherValue) continue
-          const source = current === undefined ? formerKey : key
-          if (source !== undefined && (localStore.get(source) catch () => undefined) === (current ?? earlier)) try ignore(localStore.remove(source))
+          const source = current === undefined ? fallbackKey : key
+          if (source !== undefined && (localStore.get(source) catch () => undefined) === (current ?? fallback)) try ignore(localStore.remove(source))
         }
         const remoteGet = effect (key: string) => {
           const reply = try tryPromise({
@@ -186,7 +186,7 @@ export function sharedStore(
   }))
 }
 
-/** Subscribe to cross-app and in-process shared preference updates across monolith, multi-app, and browser builds. */
+/** Subscribe to cross-app and in-process shared preference updates across integrated, multi-app, and browser builds. */
 export function subscribeSharedPreferences(onChange: (change: SharedPreferenceChange) => void): () => void {
   inProcessListeners.add(onChange)
   const stopNative = registered(pluginName)

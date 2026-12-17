@@ -32,9 +32,8 @@ function reviewCopy(selection: PolicySelection, label?: string): { title: string
 }
 
 /**
- * Local settings for Android’s notification mirror, drawn as the Sunday v119 demo build drew them (Alpha 45f6bed30,
- * prototype/settings-adapter.ts:1146-1176): one card of Other apps with its status, Android access, the chosen apps,
- * Choose apps, History, View and Clear, with no headings.
+ * Local settings for Android’s notification mirror: one card of Other apps with its status, Android access,
+ * the chosen apps, Choose apps, History, View and Clear, with no headings.
  * @model spec/app/notices/collection.md
  */
 function SettingsCollection({ runtime }: Shown<Machine | Resident>) {

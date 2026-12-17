@@ -76,7 +76,7 @@ module bridge {
     readonly activeContextJson?: string
   }
 
-  /** Parsed active foreground context snapshot from either a thin Alpha app or Android Assist. */
+  /** Parsed active foreground context snapshot from either a suite Alpha app or Android Assist. */
   export interface ActiveForegroundContext {
     readonly packageName?: string
     readonly view?: string
@@ -321,19 +321,47 @@ module bridge {
     "[role='alertdialog']",
   ].join(", ")
 
+  function mutationAffectsOverlay(record: MutationRecord): boolean {
+    if (record.type === "attributes") {
+      const attr = record.attributeName
+      if (attr === "hidden" || attr === "data-alpha-detent" || attr === "data-alpha-typing") return true
+      if (attr === "style" || attr === "class") {
+        const target = record.target
+        return target instanceof Element && (target.matches(INTERACTIVE_SELECTOR) || target.querySelector(INTERACTIVE_SELECTOR) !== null)
+      }
+      return false
+    }
+    if (record.type === "childList") {
+      for (const node of record.addedNodes) {
+        if (node.nodeType === 1) return true
+      }
+      for (const node of record.removedNodes) {
+        if (node.nodeType === 1) return true
+      }
+      return false
+    }
+    return false
+  }
+
   /** Measure interactive regions and focusability for the system-wide overlay surface. @throws {never} */
   export function attachOverlayObservers(
     root: HTMLElement,
     onRegions: (rects: ReadonlyArray<TouchableRect>, density: number) => void,
     onFocusable: (focusable: boolean) => void,
+    schedule: (flush: () => void) => () => void,
   ): () => void {
     const win = root.ownerDocument.defaultView
     let lastRegionsKey = ""
     let lastFocusable: boolean | undefined
+    let cancelPending: (() => void) | undefined
+    const observedSizeNodes = new Set<Element>()
+    let sizes: ResizeObserver | undefined
     const measure = () => {
       const nodes = root.querySelectorAll<HTMLElement>(INTERACTIVE_SELECTOR)
       const rects: TouchableRect[] = []
+      const currentNodes = new Set<Element>([root])
       for (const node of nodes) {
+        currentNodes.add(node)
         if (node.hidden) continue
         const style = win?.getComputedStyle(node)
         if (style?.display === "none" || style?.visibility === "hidden") continue
@@ -345,6 +373,20 @@ module bridge {
           right: Math.ceil(box.right),
           bottom: Math.ceil(box.bottom),
         })
+      }
+      if (sizes !== undefined) {
+        for (const previous of observedSizeNodes) {
+          if (!currentNodes.has(previous)) {
+            sizes.unobserve(previous)
+            observedSizeNodes.delete(previous)
+          }
+        }
+        for (const next of currentNodes) {
+          if (!observedSizeNodes.has(next)) {
+            sizes.observe(next)
+            observedSizeNodes.add(next)
+          }
+        }
       }
       const density = win?.devicePixelRatio && Number.isFinite(win.devicePixelRatio) ? win.devicePixelRatio : 1
       const regionsKey = `${density}|${rects.map((r) => `${r.left},${r.top},${r.right},${r.bottom}`).join(";")}`
@@ -362,16 +404,38 @@ module bridge {
         onFocusable(focusable)
       }
     }
-    const sizes = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(measure)
-    const mutations = typeof MutationObserver === "undefined" ? undefined : new MutationObserver(measure)
-    sizes?.observe(root)
+    const scheduleMeasure = () => {
+      if (cancelPending !== undefined) return
+      cancelPending = schedule(() => {
+        cancelPending = undefined
+        measure()
+      })
+    }
+    const cancelScheduled = () => {
+      if (cancelPending === undefined) return
+      const stop = cancelPending
+      cancelPending = undefined
+      stop()
+    }
+    const onResize = () => {
+      cancelScheduled()
+      measure()
+    }
+    sizes = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(scheduleMeasure)
+    const mutations = typeof MutationObserver === "undefined"
+      ? undefined
+      : new MutationObserver((records) => {
+        if (records.some(mutationAffectsOverlay)) scheduleMeasure()
+      })
     mutations?.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden", "data-alpha-detent", "data-alpha-typing", "style", "class"] })
-    win?.addEventListener("resize", measure)
+    win?.addEventListener("resize", onResize)
     measure()
     return () => {
+      cancelScheduled()
       sizes?.disconnect()
+      observedSizeNodes.clear()
       mutations?.disconnect()
-      win?.removeEventListener("resize", measure)
+      win?.removeEventListener("resize", onResize)
     }
   }
 
@@ -412,7 +476,7 @@ module bridge {
     return candidate !== undefined && typeof candidate.setTouchableRegions === "function" ? candidate : undefined
   }
 
-  /** Parse a JSON object string for thin-app `RemoteDevicePlugin.launchSiblingApp`'s `extras` parameter. @throws {never} */
+  /** Parse a JSON object string for suite-app `RemoteDevicePlugin.launchSiblingApp`'s `extras` parameter. @throws {never} */
   export function parseSiblingExtrasObject(raw: string | undefined): Record<string, unknown> | undefined {
     if (raw === undefined || raw.length === 0) return undefined
     try {
@@ -615,7 +679,7 @@ export effect function openAlphaOverlay(entrySource: string, initialQuery?: stri
   return reply?.opened === true
 }
 
-/** Launch an allowlisted sibling thin Alpha app by view name or package name. */
+/** Launch an allowlisted sibling suite Alpha app by view name or package name. */
 export effect function launchSiblingApp(target: string, uri?: string, extrasJson?: string): boolean!! {
   if (!registered(deviceName) || target.length === 0) return false
   const launch = deviceBridgePlugin().launchSiblingApp
@@ -699,6 +763,13 @@ export function watchOverlaySurface(root: HTMLElement): () => void {
     (focusable) => {
       if (hostPresent) void overlayPlugin().setFocusable({ focusable }).catch(() => undefined)
       else if (nativeBridge !== undefined) nativeBridge.setFocusable(focusable)
+    },
+    (flush) => {
+      const fiber = runFork(effect {
+        try sleep("16 millis")
+        flush()
+      })
+      return () => { fiber.interruptUnsafe() }
     },
   )
   let active = true

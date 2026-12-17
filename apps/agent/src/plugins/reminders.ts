@@ -531,7 +531,7 @@ async function handleListOp(
     if (name === undefined) return { success: false, text: "Please provide the new list name." };
     const updated = store.updateList(targetId, { name, color: parseListColor(params.color), icon: parseListIcon(params.icon) });
     if (updated === undefined) return { success: false, text: "Reminder list not found." };
-    return { success: true, text: `Renamed list to "${updated.name}".`, data: { op, list: updated } };
+    return { success: true, turnComplete: true, text: `Renamed list to "${updated.name}".`, data: { op, list: updated } };
   }
   const mode = readString(params, "mode") === "cascade" ? "cascade" : "reassign";
   if (targetId !== DEFAULT_LIST_ID) {
@@ -551,7 +551,7 @@ async function handleListOp(
   const { removed, followed } = await deleteListFollowingTasks(store, runtime, targetId, mode, timeZone);
   if (!followed) return { success: false, text: "A reminder in that list kept its scheduled task, so the list was not deleted." };
   if (removed === undefined) return { success: false, text: "Cannot delete that reminder list." };
-  return { success: true, text: `Deleted list "${removed.name}".`, data: { op, list: removed } };
+  return { success: true, turnComplete: true, text: `Deleted list "${removed.name}".`, data: { op, list: removed } };
 }
 
 const readOps = new Set(["list", "query"]);
@@ -706,14 +706,14 @@ async function handleRemindersManage(
       return { success: false, text: "I couldn’t confirm the deletion. Check Reminders before trying again." };
     }
     const removed = store.deleteItem(target.id);
-    return { success: true, text: `Deleted reminder "${target.title}".`, data: { op, item: removed } };
+    return { success: true, turnComplete: true, text: `Deleted reminder "${target.title}".`, data: { op, item: removed } };
   }
   if (op === "add_subtask") {
     const subTitle = readString(params, "subtaskTitle") ?? readString(params, "subtask");
     if (subTitle === undefined) return { success: false, text: "Please specify a subtask title." };
     const subtasks = [...target.subtasks, { id: `sub-${randomUUID().slice(0, 8)}`, title: subTitle, done: false }];
     const updated = store.updateItem(target.id, { subtasks });
-    return { success: true, text: `Added subtask "${subTitle}" to "${target.title}".`, data: { op, item: updated } };
+    return { success: true, turnComplete: true, text: `Added subtask "${subTitle}" to "${target.title}".`, data: { op, item: updated } };
   }
   if (op === "toggle_subtask") {
     const subId = readString(params, "subtaskId");
@@ -734,7 +734,7 @@ async function handleRemindersManage(
     const chosen = matches[0];
     const subtasks = target.subtasks.map((sub) => (sub.id === chosen.id ? { ...sub, done: !sub.done } : sub));
     const updated = store.updateItem(target.id, { subtasks });
-    return { success: true, text: `Updated subtask "${chosen.title}" on "${target.title}".`, data: { op, item: updated } };
+    return { success: true, turnComplete: true, text: `Updated subtask "${chosen.title}" on "${target.title}".`, data: { op, item: updated } };
   }
   const hasListParam = params.listId !== undefined || params.listName !== undefined || params.list !== undefined;
   const targetListId = hasListParam ? findListId(store, params) : undefined;
@@ -774,7 +774,7 @@ async function handleRemindersManage(
   if (updated === undefined) return { success: false, text: "Reminder not found." };
   const { item: mirrored, followed } = await followTask(store, runtime, target, updated, timeZone);
   if (!followed || mirrored === undefined || itemNamed(store, target.id) !== mirrored) return { success: false, text: "I couldn’t confirm the change. Check Reminders before trying again." };
-  return { success: true, text: `Updated reminder "${mirrored?.title ?? target.title}".`, data: { op, item: mirrored } };
+  return { success: true, turnComplete: true, text: `Updated reminder "${mirrored?.title ?? target.title}".`, data: { op, item: mirrored } };
 }
 
 /** Alpha Reminders umbrella action (`REMINDERS_MANAGE`) bound to the shared store and runtime services. */
@@ -798,7 +798,7 @@ export function remindersAction(
       { name: "notes", description: "Notes.", required: false, schema: { type: "string" } },
       { name: "dueDate", description: "Due day, owner zone: YYYY-MM-DD, today, tomorrow, a weekday name (thursday), or month and day (december 10). Omit if no day was named so a dueTime uses the next occurrence.", required: false, schema: { type: "string" } },
       { name: "dueTime", description: "Owner's exact local clock time in 24-hour HH:MM (e.g. 17:00 for 5pm). Preferred over dueMinute. Without dueDate, uses the next occurrence.", required: false, schema: { type: "string" } },
-      { name: "dueMinute", description: "Legacy local clock time as minutes since midnight (0-1439); prefer dueTime (HH:MM).", required: false, schema: { type: "integer", minimum: 0, maximum: 1439 } },
+      { name: "dueMinute", description: "Local clock time as minutes since midnight (0-1439); prefer dueTime (HH:MM).", required: false, schema: { type: "integer", minimum: 0, maximum: 1439 } },
       { name: "alertMinutes", description: "Minutes before due to alert (0=at due, default 0 for dated; null=no alert).", required: false, schema: { anyOf: [{ type: "integer", minimum: 0, maximum: 1440 }, { type: "null" }] } },
       { name: "recurrence", description: "Repeat.", required: false, schema: { type: "string", enum: ["none", "daily", "weekdays", "weekends", "weekly", "biweekly", "monthly", "quarterly", "halfyearly", "yearly"] } },
       { name: "priority", description: "Priority.", required: false, schema: { type: "string", enum: ["none", "low", "medium", "high"] } },
@@ -911,9 +911,9 @@ function completeReminderRoute(store: AlphaAppsStore, runtime: AgentRuntimeLike 
       const version = store.getReminders().version;
       const followed = await followTask(store, runtime, before, result.item, timeZone);
       if (!followed.followed) return taskAnswer(store, followed);
-      const classic = expectedRevision === undefined;
-      const undoCompletion = (body.offerUndo === true || classic) && before !== undefined && followed.item !== undefined
-        ? store.offerCompletionUndo(before, result.item, followed.item, version, classic) : undefined;
+      const unversioned = expectedRevision === undefined;
+      const undoCompletion = (body.offerUndo === true || unversioned) && before !== undefined && followed.item !== undefined
+        ? store.offerCompletionUndo(before, result.item, followed.item, version, unversioned) : undefined;
       const offer = undoCompletion === undefined ? {} : { undoCompletion };
       return { status: 200, body: { item: followed.item, nextItem: result.nextItem === null ? null : followed.item, snapshot: store.getReminders(), ...offer } };
     },

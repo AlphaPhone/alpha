@@ -4,7 +4,7 @@ import { computeNextCronRunAtMs } from "@elizaos/core";
 import { afterEach, describe, expect, it } from "vitest";
 import { bundledPlugins, productPluginName } from "../gen/agent.ts";
 import { entrySource } from "../src/main.vibe";
-import { withWorkflowScheduleCompat } from "../src/plugins/index.ts";
+import { withWorkflowSchedulePolyfill } from "../src/plugins/index.ts";
 
 interface PlainDateLike {
   add(duration: { readonly days?: number }): PlainDateLike;
@@ -65,13 +65,13 @@ afterEach(() => {
   }
 });
 
-describe("withWorkflowScheduleCompat (Android Node --v8-disable-temporal-support)", () => {
+describe("withWorkflowSchedulePolyfill (Android Node --v8-disable-temporal-support)", () => {
   it("wraps @elizaos/plugin-workflow in entrySource while preserving startedLater and action identity", () => {
     const source = entrySource(bundledPlugins, [], { name: productPluginName, module: "alphaAppsModuleWith" });
     const workflowIndex = bundledPlugins.indexOf("@elizaos/plugin-workflow");
     expect(workflowIndex).toBeGreaterThanOrEqual(0);
-    expect(source).toContain("withWorkflowScheduleCompat");
-    expect(source).toContain(`withWorkflowScheduleCompat(startedLater(plugin${workflowIndex}.default ?? plugin${workflowIndex}.plugin))`);
+    expect(source).toContain("withWorkflowSchedulePolyfill");
+    expect(source).toContain(`withWorkflowSchedulePolyfill(startedLater(plugin${workflowIndex}.default ?? plugin${workflowIndex}.plugin))`);
 
     const marker = new WeakMap<object, string>();
     const action = {
@@ -82,8 +82,8 @@ describe("withWorkflowScheduleCompat (Android Node --v8-disable-temporal-support
     };
     marker.set(action, "workflows");
     const plugin = { name: "@elizaos/plugin-workflow", description: "Workflows", actions: [action] } as unknown as AgentPlugin;
-    const wrapped = withWorkflowScheduleCompat(plugin);
-    withWorkflowScheduleCompat(wrapped);
+    const wrapped = withWorkflowSchedulePolyfill(plugin);
+    withWorkflowSchedulePolyfill(wrapped);
     const wrappedAction = requireAction(wrapped);
     expect(wrappedAction).toBe(action);
     expect(marker.get(wrappedAction)).toBe("workflows");
@@ -113,7 +113,7 @@ describe("withWorkflowScheduleCompat (Android Node --v8-disable-temporal-support
       ],
     } as unknown as AgentPlugin;
 
-    const wrapped = withWorkflowScheduleCompat(plugin);
+    const wrapped = withWorkflowSchedulePolyfill(plugin);
     const result = await requireAction(wrapped).handler(undefined as never, undefined as never);
     expect(result.success).toBe(true);
     expect(result.data).toEqual({
@@ -156,7 +156,7 @@ describe("withWorkflowScheduleCompat (Android Node --v8-disable-temporal-support
           validate: () => Promise.resolve(true),
           handler: () => {
             const temporal = temporalHost.Temporal;
-            if (temporal === undefined) throw new Error("Expected compat Temporal");
+            if (temporal === undefined) throw new Error("Expected polyfill Temporal");
             for (const [day, tz] of cases) {
               const d = temporal.PlainDate.from(day);
               observed.push([d.toZonedDateTime(tz).epochMilliseconds, d.add({ days: 1 }).toZonedDateTime(tz).epochMilliseconds]);
@@ -170,7 +170,7 @@ describe("withWorkflowScheduleCompat (Android Node --v8-disable-temporal-support
       ],
     } as unknown as AgentPlugin;
 
-    const wrapped = withWorkflowScheduleCompat(plugin);
+    const wrapped = withWorkflowSchedulePolyfill(plugin);
     await requireAction(wrapped).handler(undefined as never, undefined as never);
     expect(observed).toEqual(expected);
     expect(temporalHost.Temporal).toBeUndefined();
@@ -205,7 +205,7 @@ describe("withWorkflowScheduleCompat (Android Node --v8-disable-temporal-support
       ],
     } as unknown as AgentPlugin;
 
-    const wrappedAction = requireAction(withWorkflowScheduleCompat(plugin));
+    const wrappedAction = requireAction(withWorkflowSchedulePolyfill(plugin));
     const first = wrappedAction.handler(undefined as never, undefined as never);
     await expect(wrappedAction.handler(undefined as never, undefined as never)).rejects.toThrow("boom");
     expect(temporalHost.Temporal).toBeDefined();
@@ -231,7 +231,7 @@ describe("withWorkflowScheduleCompat (Android Node --v8-disable-temporal-support
         },
       ],
     } as unknown as AgentPlugin;
-    await requireAction(withWorkflowScheduleCompat(nativePlugin)).handler(undefined as never, undefined as never);
+    await requireAction(withWorkflowSchedulePolyfill(nativePlugin)).handler(undefined as never, undefined as never);
     expect(seenNative).toBe(originalTemporal);
     expect(temporalHost.Temporal).toBe(originalTemporal);
   });

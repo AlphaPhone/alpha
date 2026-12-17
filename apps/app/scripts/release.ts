@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// spec/release/index.md, "Story: Build a candidate"; spec/release/index.md, "Story: Sign a release"; spec/release/index.md, "Story: Publish a release"; spec/release/index.md, "A build is a candidate only when its verification recorded it distributable: no test mocks, the production bundle audit passed, Alpha's one signer, the runtime packaged with its notices, an on-device voice slot, and for an image its platform certificate"; spec/release/index.md, "An APK is admitted to the channel only as Alpha's launcher, first signed by Alpha's one key, at the candidate's version, not debuggable, of at most 2 GiB, and with only the entries a release may hold"; spec/release/index.md, "Phones read the launcher channel from the stable release of Alpha's repository, AlphaPhone/alpha, known by its permanent id; APKs kept under the repository's earlier names stay valid"; spec/release/index.md, "The anonymous download must return the exact size and digest before anything else moves"; spec/release/index.md, "The manifest is moved only after the download was verified, with the APK still in the channel's final inventory, the channel unchanged since publishing began, and the version above the floor and the published version as they are then"; spec/release/pilot.md, "Story: Update a pilot phone by cable"; spec/release/index.md, "Story: Read back a phone that updated itself"; spec/release/index.md, "A candidate is built only from an eliza pin that the branch its lock names reaches, by a compare made for exactly that pin"; spec/release/index.md, "The protected keys are proven to be the enrolled ones: each of the 23 OS certificates, the two verified-boot keys and Alpha's app key pairs with its committed public identity, none is a test key, and no two are the same"; spec/release/os.md, "Story: Sign a preserving OS update"; spec/release/os.md, "Story: Publish a signed OS update"; spec/release/os.md, "Story: Recover an image"
+// spec/release/index.md, "Story: Build a candidate"; spec/release/index.md, "Story: Sign a release"; spec/release/index.md, "Story: Publish a release"; spec/release/index.md, "A build is a candidate only when its verification recorded it distributable: no test mocks, the production bundle audit passed, Alpha's one signer, the runtime packaged with its notices, an on-device voice slot, and for an image its platform certificate"; spec/release/index.md, "An APK is admitted to the channel only as Alpha's launcher, first signed by Alpha's one key, at the candidate's version, not debuggable, of at most 2 GiB, and with only the entries a release may hold"; spec/release/index.md, "Phones read the launcher channel from the stable release of Alpha's repository, AlphaPhone/alpha, known by its permanent id; APKs kept under alternate repository slugs stay valid"; spec/release/index.md, "The anonymous download must return the exact size and digest before anything else moves"; spec/release/index.md, "The manifest is moved only after the download was verified, with the APK still in the channel's final inventory, the channel unchanged since publishing began, and the version above the floor and the published version as they are then"; spec/release/pilot.md, "Story: Update a pilot phone by cable"; spec/release/index.md, "Story: Read back a phone that updated itself"; spec/release/index.md, "A candidate is built only from an eliza pin that the branch its lock names reaches, by a compare made for exactly that pin"; spec/release/index.md, "The protected keys are proven to be the enrolled ones: each of the 23 OS certificates, the two verified-boot keys and Alpha's app key pairs with its committed public identity, none is a test key, and no two are the same"; spec/release/os.md, "Story: Sign a preserving OS update"; spec/release/os.md, "Story: Publish a signed OS update"; spec/release/os.md, "Story: Recover an image"
 import pixelChannel from "../aosp/pixel10a-ota-channel.json" with { type: "json" };
 import reviewedBridgeSources from "../aosp/pixel10a-bridge-sources.json" with { type: "json" };
 import { admitPixelArchiveLayout, admittedPixelToolArguments } from "./pixel-archive.ts";
@@ -14,11 +14,8 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { fileURLToPath } from "node:url";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import {
-  aaptManifestTree, parseAaptAttributeValue, parseXmlTree, apkReleaseBlockers, apkUpdateAdmission, apkUpdateReceipt, integrityQuery, listAndroidArtifactEntries, manifestFacts,
-  packageRetainedIncremental, readApkBuildFlags, readApkSignerDigest, readbackInventory, releaseArchiveEntries, reviewAppliedCandidateChallenge, snapshotAndroidArtifact,
-  type AppliedCandidateChallenge,
-} from "@elizaos/os";
+import type * as ElizaOs from "@elizaos/os";
+import type { AppliedCandidateChallenge } from "@elizaos/os";
 import { alphaApkIdentity, resolveAapt2Path, verifyImageUpdater, type ImageUpdaterProfile } from "@repo/cli";
 import { Data, Effect, Schema } from "effect";
 import pilotUpdater from "../aosp/pilot-system-update-enrollment.json" with { type: "json" };
@@ -27,13 +24,13 @@ import type { verify } from "./android.ts";
 import * as Channel from "../gen/release.ts";
 import {
   type Apk, type Blockers, type Compare, type Custody, type Readback, admitted, channelHealthy, channelManifest, channelRepository, channelRepositoryId, channelTag, clear, distributable,
-  earlierRepositories, legacyFloor, manifestNamed, maxApkBytes, custodyProven, retainedFloor, retiredTag, updatedItself, upstreamBlocks,
+  alternateRepositories, minimumReleaseCode, manifestNamed, maxApkBytes, custodyProven, retainedFloor, fallbackChannelTag, updatedItself, upstreamBlocks,
 } from "../gen/release.ts";
 import * as Pilot from "../gen/release__pilot.ts";
 import * as Os from "../gen/release__os.ts";
 import {
   type OsBuild, type OsManifest, type OsPlan, type OsSigned, maxOsBytes, maxOsRedirects, osImageAdmitted,
-  osChannelHealthy, osChannelManifest, osChannelRepository, osChannelRepositoryId, osChannelTag, osEarlierRepositories,
+  osChannelHealthy, osChannelManifest, osChannelRepository, osChannelRepositoryId, osChannelTag, osAlternateRepositories,
   osManifestValid, osPlanAdmitted, osSignedKept,
 } from "../gen/release__os.ts";
 
@@ -93,9 +90,9 @@ export const manifestUrl = (tag: string = channelTag) => `https://github.com/${c
 /** Where the APK of `version` is kept on the channel. */
 export const apkUrl = (version: number, repository: string = channelRepository, tag: string = channelTag) =>
   `https://github.com/${repository}/releases/download/${tag}/alpha-phone-${version}.apk`;
-/** Whether `url` is an APK of `version` that the channel or an earlier name of its repository keeps. */
+/** Whether `url` is an APK of `version` that the channel or an alternate name of its repository keeps. */
 export const kept = (url: string, version: number) =>
-  [channelRepository, ...earlierRepositories].some((repository) => [channelTag, retiredTag].some((tag) => url === apkUrl(version, repository, tag)));
+  [channelRepository, ...alternateRepositories].some((repository) => [channelTag, fallbackChannelTag].some((tag) => url === apkUrl(version, repository, tag)));
 /** The OS manifest phones read, at the release of the OS channel's tag. */
 export const osManifestUrl = (tag: string = osChannelTag) => `https://github.com/${osChannelRepository}/releases/download/${tag}/${osChannelManifest}`;
 /** Where the OS archive `asset` is kept on a release tag. */
@@ -103,7 +100,7 @@ export const osArchiveUrl = (asset: string, repository: string = osChannelReposi
   `https://github.com/${repository}/releases/download/${tag}/${asset}`;
 /** The GitHub release tag holding `asset` for `tag` (`tag` itself, or a versioned Pixel release for `os-stable`). */
 export function osArchiveTagOf(url: string, asset: string, tag: string = osChannelTag): string | undefined {
-  if ([osChannelRepository, ...osEarlierRepositories].some((repository) => url === osArchiveUrl(asset, repository, tag))) {
+  if ([osChannelRepository, ...osAlternateRepositories].some((repository) => url === osArchiveUrl(asset, repository, tag))) {
     return tag;
   }
   if (tag !== Os.stableOsChannelTag) return undefined;
@@ -231,23 +228,61 @@ const whole = (text: string, name: string) => {
   return number;
 };
 
+let elizaOsModule: typeof ElizaOs | undefined;
+let elizaOsPromise: Promise<typeof ElizaOs> | undefined;
+
+async function loadElizaOs(): Promise<typeof ElizaOs> {
+  if (elizaOsModule !== undefined) return elizaOsModule;
+  elizaOsPromise ??= import("@elizaos/os").then(
+    (loaded) => {
+      elizaOsModule = loaded;
+      return loaded;
+    },
+    (cause: unknown) => {
+      elizaOsPromise = undefined;
+      throw cause;
+    },
+  );
+  return elizaOsPromise;
+}
+
+const elizaOs = () => Effect.tryPromise({ try: loadElizaOs, catch: refused });
+
+function requireLoadedElizaOs(): typeof ElizaOs {
+  if (elizaOsModule === undefined) {
+    throw new ReleaseRefused({ message: "@elizaos/os must be loaded before calling pilotUpdate" });
+  }
+  return elizaOsModule;
+}
+
+if (process.env.VITEST) {
+  await loadElizaOs().catch(() => undefined);
+}
+
 /**
  * What every release row of the verification's APK manifest (`pnpm android verify`) blocks, together; none at all is a
  * blocker of its own. The debug APK beside it is never distributed, so its debug signer blocks nothing here.
  */
-function recordedBlockers(file: string, platform: string | undefined, signed: boolean) {
-  const recorded = JSON.parse(readFileSync(file, "utf8")) as Partial<Pick<ReturnType<typeof verify>, "results">>;
-  const review = { reviewedSigner: reviewedSigner(), ...(platform === undefined ? {} : { image: { platformCertificateSha256: platform } }) };
-  const rows = (recorded.results ?? []).filter((row) => row.mode === "release").map((row) => blockersOf(apkReleaseBlockers(row, review), signed));
-  const all = rows.reduce<Blockers>((sum, row) => ({
-    mocks: sum.mocks || row.mocks, audit: sum.audit || row.audit, signer: sum.signer || row.signer, runtime: sum.runtime || row.runtime,
-    notices: sum.notices || row.notices, voice: sum.voice || row.voice, platform: sum.platform || row.platform, upstream: sum.upstream || row.upstream,
-  }), clear);
-  return { rows: rows.length, blockers: rows.length === 0 ? { ...clear, audit: true } : all };
-}
+const recordedBlockers = (file: string, platform: string | undefined, signed: boolean) => Effect.gen(function* () {
+  const { apkReleaseBlockers } = yield* elizaOs();
+  return yield* attempt(() => {
+    const recorded = JSON.parse(readFileSync(file, "utf8")) as Partial<Pick<ReturnType<typeof verify>, "results">>;
+    const review = { reviewedSigner: reviewedSigner(), ...(platform === undefined ? {} : { image: { platformCertificateSha256: platform } }) };
+    const rows = (recorded.results ?? []).filter((row) => row.mode === "release").map((row) => blockersOf(apkReleaseBlockers(row, review), signed));
+    const all = rows.reduce<Blockers>((sum, row) => ({
+      mocks: sum.mocks || row.mocks, audit: sum.audit || row.audit, signer: sum.signer || row.signer, runtime: sum.runtime || row.runtime,
+      notices: sum.notices || row.notices, voice: sum.voice || row.voice, platform: sum.platform || row.platform, upstream: sum.upstream || row.upstream,
+    }), clear);
+    return { rows: rows.length, blockers: rows.length === 0 ? { ...clear, audit: true } : all };
+  });
+});
 
 /** The facts the admission rule reads from the APK's own bytes, never from a record of it. */
 const apkFacts = (file: string) => Effect.gen(function* () {
+  const {
+    aaptManifestTree, listAndroidArtifactEntries, manifestFacts, parseAaptAttributeValue, parseXmlTree,
+    readApkBuildFlags, readApkSignerDigest, snapshotAndroidArtifact,
+  } = yield* elizaOs();
   const snapshot = yield* snapshotAndroidArtifact(file, { maxArtifactBytes: maxApkBytes });
   const tree = yield* aaptManifestTree(file);
   const facts = manifestFacts(tree);
@@ -766,7 +801,7 @@ export function isCompatibleOsBuildTransition(liveFingerprint: string, candidate
 /** Subset of `pilot-system-update-enrollment.json` checked before publishing onto an enrolled OS channel tag. */
 export interface OsPilotEnrollmentRecord {
   readonly manifestUrl?: string;
-  readonly legacyBuildFingerprint?: string;
+  readonly enrolledBuildFingerprint?: string;
   readonly rotatePlatformOrAVBKeys?: boolean;
 }
 
@@ -782,12 +817,12 @@ export function assertOsChannelEnrollmentCompatible(
 ): void {
   if (enrollment.rotatePlatformOrAVBKeys !== false) return;
   if (enrollment.manifestUrl !== osManifestUrl(tag)) return;
-  const legacy = typeof enrollment.legacyBuildFingerprint === "string" ? enrollment.legacyBuildFingerprint : "";
-  if (!isCompatibleOsBuildTransition(legacy, candidateFingerprint)) {
-    const legacyFlavor = osBuildVariant(legacy)?.flavor ?? "unknown";
+  const enrolled = typeof enrollment.enrolledBuildFingerprint === "string" ? enrollment.enrolledBuildFingerprint : "";
+  if (!isCompatibleOsBuildTransition(enrolled, candidateFingerprint)) {
+    const enrolledFlavor = osBuildVariant(enrolled)?.flavor ?? "unknown";
     const candidateFlavor = osBuildVariant(candidateFingerprint)?.flavor ?? "unknown";
     throw new ReleaseRefused({
-      message: `OS channel ${tag} is pinned by pilot enrollment to ${legacyFlavor} (${legacy}) with rotatePlatformOrAVBKeys=false and refuses cross-key ${candidateFlavor} (${candidateFingerprint})`,
+      message: `OS channel ${tag} is pinned by pilot enrollment to ${enrolledFlavor} (${enrolled}) with rotatePlatformOrAVBKeys=false and refuses cross-key ${candidateFlavor} (${candidateFingerprint})`,
     });
   }
 }
@@ -1081,7 +1116,7 @@ const commands = {
   blockers: (argv: readonly string[], _port: ChannelPort) => Effect.gen(function* () {
     const found = yield* attempt(() => flags(argv, ["apk-manifest", "platform-certificate"]));
     const [file = ""] = yield* attempt(() => found.need("apk-manifest"));
-    const { rows, blockers } = yield* attempt(() => recordedBlockers(file, found.values["platform-certificate"], true));
+    const { rows, blockers } = yield* recordedBlockers(file, found.values["platform-certificate"], true);
     if (!distributable(blockers)) return yield* new ReleaseRefused({ message: `not distributable: ${JSON.stringify(blockers)}` });
     return { distributable: true, rows, blockers };
   }),
@@ -1122,7 +1157,7 @@ const commands = {
     const [file = "", number = "", tried = "", recorded = "", upstream = ""] = yield* attempt(() => found.need("run", "number", "attempt", "apk-manifest", "upstream"));
     const reached = compared(yield* attempt(() => JSON.parse(readFileSync(upstream, "utf8")) as Partial<UpstreamRecord>), yield* attempt(() => elizaLock()));
     const event = { type: "build" as const, number: yield* attempt(() => whole(number, "number")), attempt: yield* attempt(() => whole(tried, "attempt")),
-      blockers: { ...(yield* attempt(() => recordedBlockers(recorded, found.values["platform-certificate"], false))).blockers, upstream: upstreamBlocks(reached) } };
+      blockers: { ...(yield* recordedBlockers(recorded, found.values["platform-certificate"], false)).blockers, upstream: upstreamBlocks(reached) } };
     const run = yield* attempt(() => launcherLedger(file));
     const lastRecorded = (yield* attempt(() => signerRecord(port.recordFile))).lastRelease?.versionCode ?? 0;
     for (const version of [lastRecorded, retainedFloor(retainedVersions([...(yield* port.assets).keys()]))])
@@ -1196,6 +1231,7 @@ const commands = {
       "--v4-signing-enabled", "false", "--out", partial, apk,
     ], { encoding: "utf8" });
     if (signed.status !== 0) return yield* new ReleaseRefused({ message: `apksigner could not sign ${apk}: ${(signed.stderr || signed.stdout).trim().split("\n").at(-1) ?? ""}` });
+    const { readApkSignerDigest } = yield* elizaOs();
     const signer = yield* Effect.option(readApkSignerDigest(partial));
     const signers = signer._tag === "Some" ? 1 : 0;
     if (signer._tag === "Some" && signer.value !== plan.signerSha256) {
@@ -1210,7 +1246,7 @@ const commands = {
     const [file = "", apk = "", recorded = "", to = ""] = yield* attempt(() => flags(argv, ["run", "apk", "apk-manifest", "to"]).need("run", "apk", "apk-manifest", "to"));
     const run = yield* attempt(() => launcherLedger(file));
     if (!run.can({ type: "deliver", now: hours() })) return yield* new ReleaseRefused({ message: "no signed release waits to be delivered" });
-    const verified = yield* attempt(() => recordedBlockers(recorded, undefined, true).blockers);
+    const verified = (yield* recordedBlockers(recorded, undefined, true)).blockers;
     if (!distributable(verified)) return yield* new ReleaseRefused({ message: `the signed build is not recorded distributable: ${JSON.stringify(verified)}` });
     const read = yield* admit(apk, run.state.number);
     return yield* attempt(() => {
@@ -1288,6 +1324,7 @@ const commands = {
     const scratch = yield* attempt(() => join(dirname(resolve(out)), `.installed-${randomBytes(8).toString("hex")}.apk`));
     const path = /^package:(\/\S+\.apk)$/m.exec(yield* attempt(() => adb(["shell", "pm", "path", PACKAGE])))?.[1];
     if (path === undefined) return yield* new ReleaseRefused({ message: "Alpha is not installed on this phone" });
+    const { apkUpdateAdmission, readApkSignerDigest } = yield* elizaOs();
     const installedSigner = yield* Effect.ensuring(
       Effect.flatMap(attempt(() => adb(["pull", path, scratch])), () => readApkSignerDigest(scratch)),
       Effect.sync(() => rmSync(scratch, { force: true })),
@@ -1380,6 +1417,7 @@ const commands = {
     if (found.on.has("signal-ready")) yield* attempt(() => writeFileSync("/srv/alpha-release/keys-ready", "ready\n", { flag: "wx", mode: 0o600 }));
     return yield* Effect.tryPromise({ try: () => withOsUpdateKey(
       pixelSigningSecrets(0, undefined, CUSTODY_SECRETS.slice(0, 3)), scratch, async ({ directory, certificateSha256 }) => {
+        const { packageRetainedIncremental } = await loadElizaOs();
         const packages = [];
         for (const { source, target, unsignedTarget } of reviewed) {
           const packaged = await Effect.runPromise(packageRetainedIncremental({
@@ -1526,8 +1564,8 @@ export function packageFacts(dump: string, user = "0") {
   const [global = "", ...users] = dump.split(/^[ \t]*User (\d+):[^\r\n]*/m);
   const stamp = /^[ \t]*firstInstallTime=(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?)[ \t]*\r?$/m;
   const profile = users.find((section, index) => index % 2 === 1 && users[index - 1] === user && /^[ \t]*firstInstallTime=/m.test(section));
-  const legacy = users.some((section) => /^[ \t]*firstInstallTime=/m.test(section)) ? "" : global;
-  const firstInstall = stamp.exec(profile ?? legacy)?.[1] ?? "";
+  const fallback = users.some((section) => /^[ \t]*firstInstallTime=/m.test(section)) ? "" : global;
+  const firstInstall = stamp.exec(profile ?? fallback)?.[1] ?? "";
   const appId = /^[ \t]*(?:appId|userId)=([1-9]\d{0,4})(?=\s|$)/m.exec(global)?.[1];
   const uid = appId && /^(0|[1-9]\d{0,4})$/.test(user) ? String(Number(user) * 100_000 + Number(appId)) : "";
   return { versionCode: Number(/^[ \t]*versionCode=(\d+)\b/m.exec(dump)?.[1] ?? Number.NaN), identity: { uid, firstInstall } };
@@ -1610,12 +1648,13 @@ export function pilotUpdate({ adb, serial, apk, stockHome, locks = PILOT_LOCKS }
     taken.push(event);
   };
   const failed = (failure: unknown) => failures.push(failure instanceof Error ? failure.message : String(failure));
+  const { apkUpdateReceipt, integrityQuery, readbackInventory } = requireLoadedElizaOs();
   const nonce = randomBytes(32).toString("hex");
   const inventory = () => readbackInventory(
     quiet(adb, ["shell", "run-as", PACKAGE, "sh", "-c", `'${WALK}'`]),
     quiet(adb, Effect.runSync(integrityQuery(`${PACKAGE}.integrity`, nonce))),
   );
-  let receipt: ReturnType<typeof apkUpdateReceipt> | undefined;
+  let receipt: ReturnType<typeof ElizaOs.apkUpdateReceipt> | undefined;
   try {
     const user = adb(["shell", "am", "get-current-user"]).trim();
     const original = homeOf(adb, user);
@@ -1701,7 +1740,7 @@ const exactOfferBytes = (offer: Offer, served: Served | undefined) => served?.si
 function healthyLauncher(observed: ReturnType<typeof parseLauncherOffer> & { readonly exact: boolean }, recorded: number) {
   const { offer, signer, kept, exact } = observed;
   const facts = { launcher: offer.variant === "launcher", signer, version: offer.versionCode, recorded, kept, exact };
-  if (!channelHealthy(facts)) throw new ReleaseRefused({ message: `the channel is not healthy: ${JSON.stringify({ ...facts, legacyFloor })}` });
+  if (!channelHealthy(facts)) throw new ReleaseRefused({ message: `the channel is not healthy: ${JSON.stringify({ ...facts, minimumReleaseCode })}` });
   return { versionCode: offer.versionCode, ...facts };
 }
 
@@ -2021,6 +2060,7 @@ function resolvePixelCandidate(argv: readonly string[]) {
     const bytes = yield* attempt(() => readResolutionChallenge(file));
     return yield* Effect.ensuring(Effect.gen(function* () {
       if (sha256(bytes) !== reviewedSha256) return yield* new ReleaseRefused({ message: "the owner resolution challenge differs from the reviewed digest" });
+      const { reviewAppliedCandidateChallenge } = yield* elizaOs();
       const reviewed = yield* reviewAppliedCandidateChallenge(bytes, nowInSeconds()).pipe(
         Effect.mapError(() => new ReleaseRefused({ message: "the SDK refused the owner resolution challenge" })),
       );
@@ -2307,7 +2347,7 @@ function signPixelRelease(request: ReturnType<typeof pixelSigningRequest>, scrat
     const workspace = mkdtempSync(join(dirname(out), ".alpha-signed-pixel-"));
     try {
       const pending = join(workspace, "release");
-      const threads = Math.min(32, Math.max(1, availableParallelism()));
+      const threads = Math.min(64, Math.max(1, availableParallelism()));
       writeFileSync(requestFile, JSON.stringify({ ...request, keysDir, out: pending, threads }), { mode: 0o600, flag: "wx" });
       const log = join(temporary, "signing.log");
       const diagnostics = openSync(log, "wx", 0o600);
@@ -2434,7 +2474,8 @@ const osArchiveNames = (zip: string) => execFileSync("unzip", ["-Z1", zip], {
 
 /** Admits target files for a full OTA. AOSP's fixed META/liblz4.so entry is reserved for incremental OTAs. */
 export function admitPixelTargetFiles(zip: string) {
-  return releaseArchiveEntries(zip).pipe(
+  return elizaOs().pipe(
+    Effect.flatMap(({ releaseArchiveEntries }) => releaseArchiveEntries(zip)),
     Effect.mapError((cause) => new ReleaseRefused({ message: cause._tag === "SigningRefused" ? cause.reason : cause.message })),
     Effect.flatMap((names) => attempt(() => ({ names, misc: pixelMiscInfo(zip) }))),
     Effect.tap(({ names, misc }) => Effect.tryPromise({ try: () => admitPixelArchiveLayout(zip, names, misc, "full"), catch: refused })),

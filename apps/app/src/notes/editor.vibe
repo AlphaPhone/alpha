@@ -17,7 +17,7 @@ export type Fields = Pick<DraftWords, "title" | "body" | "items" | "kind" | "pin
 
 const phone = From.phone
 
-/** The title a new note pinned or shared with nothing typed is saved under: New note, or the next number past every note and deleted note already titled New note or New note and a number, as v119's nextDefaultNoteTitle. */
+/** The title a new note pinned or shared with nothing typed is saved under: New note, or the next number past every note and deleted note already titled New note or New note and a number. */
 export function startingTitle(collection: Collection): string {
   const base = "new note"
   let highest = 0
@@ -223,7 +223,7 @@ const typing = Layer.effect(NoteEditor, effect {
       try ignore(editor.send({ type: "shareNew", now: untimed }, From.owner))
       try saveDraft(From.owner)
     }),
-    // spec/app/notes/editor.md, "More over a saved note stays offered while an edit waits to be saved or a save is on its way, and its Share and Delete wait for the save to land, as v119's did"
+    // spec/app/notes/editor.md, "More over a saved note stays offered while an edit waits to be saved or a save is on its way, and its Share and Delete wait for the save to land"
     shareWhenSaved: () => turn.withPermit(effect {
       if (!Editor.canShareWhenSaved(try editor.get(), "Owner")) return
       try ignore(editor.send({ type: "shareWhenSaved" }, From.owner))
@@ -234,7 +234,7 @@ const typing = Layer.effect(NoteEditor, effect {
       try ignore(editor.send({ type: "deleteWhenSaved", ready }, From.owner))
       try saveDraft(From.owner)
     }),
-    // spec/app/notes/editor.md, "Pin over a saved note stays offered while an edit waits to be saved or a save is on its way, and waits for the save to land, as v119's did"
+    // spec/app/notes/editor.md, "Pin over a saved note stays offered while an edit waits to be saved or a save is on its way, and waits for the save to land"
     pinWhenSaved: (pinned: boolean) => turn.withPermit(effect {
       if (!Editor.canPinWhenSaved(try editor.get(), pinned, "Owner")) return
       try ignore(editor.send({ type: "pinWhenSaved", pinned }, From.owner))
@@ -315,7 +315,7 @@ const saving = started(effect {
   })
 }, "save drafts while Notes is open")
 
-// spec/app/notes/editor.md, "More over a saved note stays offered while an edit waits to be saved or a save is on its way, and its Share and Delete wait for the save to land, as v119's did"
+// spec/app/notes/editor.md, "More over a saved note stays offered while an edit waits to be saved or a save is on its way, and its Share and Delete wait for the save to land"
 /**
  * A Delete the owner chose while the note was being saved goes to Recently deleted once the save lands, at the revision
  * saved: once the list has read the store at that revision, so Recently deleted checks the note the owner saw, and
@@ -334,7 +334,7 @@ const binning = started(effect {
   })
 }, "delete the note the owner asked to delete once its save lands")
 
-// spec/app/notes/editor.md, "Pin over a saved note stays offered while an edit waits to be saved or a save is on its way, and waits for the save to land, as v119's did"
+// spec/app/notes/editor.md, "Pin over a saved note stays offered while an edit waits to be saved or a save is on its way, and waits for the save to land"
 /**
  * A Pin or Unpin the owner chose while the note was being saved goes to the list once the save lands and the list has
  * read the store at the revision saved, as the owner's own Pin over the saved note would; a note already as asked needs none.
@@ -356,7 +356,7 @@ const pinning = started(effect {
   })
 }, "pin the note the owner asked to pin once its save lands")
 
-// spec/app/platform/index.md, "A state kept in a shape an earlier build wrote is read in today's shape, with what the owner kept in it"
+// spec/app/platform/index.md, "A state kept in a partial shape is read in the current shape, with what the owner kept in it"
 /**
  * An editor kept before a Share, a Delete or a Pin could wait on a save is read as waiting for none, so its draft is not
  * set aside; one kept before it held when to keep the draft next has no keep waiting.

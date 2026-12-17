@@ -40,7 +40,7 @@ export function NewContactReview({
   ];
   const actionBtn = cn(
     focusRing,
-    "inline-flex min-h-9 shrink-0 items-center rounded-action px-4 text-sm font-semibold disabled:cursor-default disabled:opacity-50",
+    "inline-flex min-h-9 shrink-0 items-center rounded-full px-4 text-sm font-semibold transition-colors duration-fast ease-standard disabled:cursor-default disabled:opacity-50",
   );
   return (
     <section
@@ -78,7 +78,7 @@ export function NewContactReview({
             <button
               type="button"
               disabled={disabled}
-              className={cn(actionBtn, "bg-accent text-foreground")}
+              className={cn(actionBtn, "bg-accent text-secondary-foreground hover:bg-accent/80 active:bg-accent/70")}
               onClick={onDecline}
             >
               Decline
@@ -88,7 +88,7 @@ export function NewContactReview({
             <button
               type="button"
               disabled={disabled}
-              className={cn(actionBtn, "bg-accent text-foreground")}
+              className={cn(actionBtn, "bg-accent text-secondary-foreground hover:bg-accent/80 active:bg-accent/70")}
               onClick={onEdit}
             >
               Edit
@@ -99,7 +99,7 @@ export function NewContactReview({
               type="button"
               data-alpha-review-send=""
               disabled={disabled}
-              className={cn(actionBtn, "bg-alpha text-alpha-foreground")}
+              className={cn(actionBtn, "bg-alpha text-alpha-foreground hover:bg-alpha/90 active:bg-alpha/80")}
               onClick={onSave}
             >
               Save

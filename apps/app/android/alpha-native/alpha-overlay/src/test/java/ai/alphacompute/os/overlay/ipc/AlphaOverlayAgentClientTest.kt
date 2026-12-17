@@ -449,9 +449,9 @@ class AlphaOverlayAgentClientTest {
     }
 
     @Test
-    fun lostForegroundStopsConversationAndLegacyPostsEvenAfterRefusal() = runBlocking {
+    fun lostForegroundStopsConversationAndFallbackPostsEvenAfterRefusal() = runBlocking {
         val page = requireNotNull(AlphaOverlayBrokerProtocol.extractAssistContext("https://page.example/", "browser"))
-        for (scenario in listOf("lookup", "retry", "legacy", "legacy retry", "sensitive")) {
+        for (scenario in listOf("lookup", "retry", "fallback", "fallback retry", "sensitive")) {
             val paths = CopyOnWriteArrayList<String>()
             val current = AtomicBoolean(true)
             val lookups = AtomicInteger(0)
@@ -460,8 +460,8 @@ class AlphaOverlayAgentClientTest {
                 onRequest = { _, frame, respond ->
                     if (frame.method == "GET") {
                         val id = lookups.incrementAndGet()
-                        if (scenario == "lookup" || scenario == "legacy") current.set(false)
-                        if (scenario.startsWith("legacy")) respond(AlphaOverlayAgentClient.BinderHttpResponse(405, ""))
+                        if (scenario == "lookup" || scenario == "fallback") current.set(false)
+                        if (scenario.startsWith("fallback")) respond(AlphaOverlayAgentClient.BinderHttpResponse(405, ""))
                         else respond(AlphaOverlayAgentClient.BinderHttpResponse(200, """{"conversations":[{"id":"chat-$id"}]}"""))
                     } else {
                         paths.add(frame.path)
@@ -478,7 +478,7 @@ class AlphaOverlayAgentClientTest {
                 null, "Explain", page.copy(isSensitive = scenario == "sensitive"), emptyList(), emptyList(), 1,
                 contextCurrent = { current.get() },
             )
-            if (scenario.startsWith("legacy")) {
+            if (scenario.startsWith("fallback")) {
                 assertTrue(result is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable)
                 assertTrue(paths.isEmpty())
                 assertEquals(1, lookups.get())
@@ -548,7 +548,7 @@ class AlphaOverlayAgentClientTest {
     }
 
     @Test
-    fun aDispatchedMessageCannotMoveToAnotherConversationOrLegacyChat() = runBlocking {
+    fun aDispatchedMessageCannotMoveToAnotherConversationOrFallbackChat() = runBlocking {
         for (failure in listOf(404, 405, 500, 0, -1)) {
             val frames = CopyOnWriteArrayList<AlphaOverlayBrokerProtocol.BrokerRequestFrame>()
             val transport = FakeTransport(
@@ -578,7 +578,7 @@ class AlphaOverlayAgentClientTest {
     }
 
     @Test
-    fun failedLookupsAndUnconfirmedCreatesDoNotSelectLegacyOrASecondRoom() = runBlocking {
+    fun failedLookupsAndUnconfirmedCreatesDoNotSelectFallbackOrASecondRoom() = runBlocking {
         for (result in listOf(
             AlphaOverlayAgentClient.BinderHttpResponse(404, ""),
             AlphaOverlayAgentClient.BinderHttpResponse(405, ""),
@@ -638,8 +638,8 @@ class AlphaOverlayAgentClientTest {
     }
 
     @Test
-    fun changingThePinRetiresLookupAndRefusedPostsIncludingLegacy() = runBlocking {
-        for (scenario in listOf("lookup", "post", "legacy")) {
+    fun changingThePinRetiresLookupAndRefusedPostsIncludingFallback() = runBlocking {
+        for (scenario in listOf("lookup", "post", "fallback")) {
             lateinit var client: AlphaOverlayAgentClient
             val posts = AtomicInteger()
             val transport = FakeTransport(
@@ -647,7 +647,7 @@ class AlphaOverlayAgentClientTest {
                 onRequest = { _, frame, respond ->
                     if (frame.method == "GET") {
                         if (scenario != "post") client.restoreConversation(null, "other", false)
-                        if (scenario == "legacy") respond(AlphaOverlayAgentClient.BinderHttpResponse(404, ""))
+                        if (scenario == "fallback") respond(AlphaOverlayAgentClient.BinderHttpResponse(404, ""))
                         else respond(AlphaOverlayAgentClient.BinderHttpResponse(200, """{"conversations":[{"id":"one"}]}"""))
                     } else {
                         posts.incrementAndGet()

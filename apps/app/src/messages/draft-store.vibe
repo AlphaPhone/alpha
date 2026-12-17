@@ -1,11 +1,11 @@
-// spec/app/messages/composer.md, "Story: Keep my draft"; spec/app/platform/adoption.md, "A value is moved by copying it only where the new place is still empty, and its earlier place is cleared only once the new place holds a value"
+// spec/app/messages/composer.md, "Story: Keep my draft"; spec/app/platform/adoption.md, "A value is moved by copying it only where the target place is still empty, and its source place is cleared only once the target place holds a value"
 import { MMS_ATTACHMENT_TYPES, MMS_MAX_ATTACHMENTS, MMS_MAX_BODY, MMS_MAX_RECIPIENTS, MMS_MAX_TOTAL_BYTES, normalizePhoneNumber, operationIdOf, type OperationId, type PhoneNumber, type SmsSendStatus, type ThreadId } from "@elizaos/os-bridges"
 import { telephony, type Telephony } from "../platform/index.vibe"
 import { Vault, type SmsDraftSlot, type VaultFailed } from "../platform/index.vibe"
 import { androidInboundOf, canonicalDraftRecipients, decodeDraftRecord, draftSlot, encodeDraftRecord, sameDraftSource, type DraftRecord, type DraftSource } from "./draft-record.vibe"
 
 type Secret = Redacted.Redacted<string>
-type Reason = "identity" | "malformed" | "conflict" | "storage" | "pending-legacy-send"
+type Reason = "identity" | "malformed" | "conflict" | "storage" | "pending-imported-send"
 
 export error DraftStoreRefused { reason: Reason; storageCode?: VaultFailed["code"] }
 
@@ -70,7 +70,7 @@ export effect function settleDraftRecord(held: HeldDraft, sent: SentDraft): { re
   return { kind: "settled", draft: try writeDraftRecord(held, next) }
 }
 
-module legacy {
+module imported {
   import { allowsTestOrigin, type InjectedPort, plugin, type PortMessage, registered, replyTo } from "../platform/index.vibe"
 
   type Request = { kind: "read"; threadId: string | null }
@@ -80,7 +80,7 @@ module legacy {
     presence(input: { threadId: string | null }): Promise<unknown>
   }
 
-  const presencePlugin = "AlphaLegacyMessagesDraft"
+  const presencePlugin = "AlphaImportedMessagesDraft"
 
   function packagedPage(): boolean {
     return typeof window !== "undefined" && (allowsTestOrigin() || (window.top === window && window.location.origin === "https://localhost"))
@@ -88,7 +88,7 @@ module legacy {
 
   function installedPort(): InjectedPort | undefined {
     if (!packagedPage()) return undefined
-    const candidate = (window as Window & { alphaLegacySmsDrafts?: InjectedPort }).alphaLegacySmsDrafts
+    const candidate = (window as Window & { alphaImportedSmsDrafts?: InjectedPort }).alphaImportedSmsDrafts
     return candidate && typeof candidate.postMessage === "function" ? candidate : undefined
   }
 
@@ -131,28 +131,28 @@ module legacy {
     })
   }
 }
-import { hasInstalledPort, probePresence, request } from legacy
+import { hasInstalledPort, probePresence, request } from imported
 
-type LegacySource = Extract<DraftSource, { readonly kind: "new" | "thread" }>
-interface LegacySmsSend {
+type ImportedSource = Extract<DraftSource, { readonly kind: "new" | "thread" }>
+interface ImportedSmsSend {
   readonly kind: "sms" | "mms"
   readonly id: OperationId
   readonly recipients: readonly PhoneNumber[]
   readonly subscriptionId: number
 }
 
-export interface LegacySmsDraft {
+export interface ImportedSmsDraft {
   readonly threadId: ThreadId | null
   readonly raw: Secret
   readonly record: DraftRecord
-  readonly pending: LegacySmsSend | null
+  readonly pending: ImportedSmsSend | null
 }
 
-const legacyReply = Schema.Struct({ value: Schema.NullOr(Schema.String) })
-const legacyPresence = Schema.Struct({ status: Schema.Literals(["absent", "present", "unavailable"]) })
+const importedReply = Schema.Struct({ value: Schema.NullOr(Schema.String) })
+const importedPresence = Schema.Struct({ status: Schema.Literals(["absent", "present", "unavailable"]) })
 const retirement = Schema.Struct({ status: Schema.Literals(["removed", "conflict"]) })
-const legacyLimit = 8 * 1024 * 1024
-const legacyRecord = Schema.fromJsonString(Schema.Struct({
+const importedLimit = 8 * 1024 * 1024
+const importedRecord = Schema.fromJsonString(Schema.Struct({
   binding: Schema.String.check(Schema.isMaxLength(40)),
   recipients: Schema.String.check(Schema.isMaxLength(512)),
   body: Schema.String.check(Schema.isMaxLength(MMS_MAX_BODY)),
@@ -175,7 +175,7 @@ function sameRecipients(left: readonly PhoneNumber[], right: readonly PhoneNumbe
   return left.length === right.length && left.every((number, at) => number === right[at])
 }
 
-function legacySend(operation: NonNullable<typeof legacyRecord.Type["operation"]>, addresses: readonly PhoneNumber[] | undefined, pictured: boolean): LegacySmsSend | undefined {
+function importedSend(operation: NonNullable<typeof importedRecord.Type["operation"]>, addresses: readonly PhoneNumber[] | undefined, pictured: boolean): ImportedSmsSend | undefined {
   const id = operationIdOf(operation.id)
   if (id === null || addresses === undefined || (operation.kind === "sms" && pictured)) return undefined
   const recipients: PhoneNumber[] = []
@@ -188,16 +188,16 @@ function legacySend(operation: NonNullable<typeof legacyRecord.Type["operation"]
   return { kind: operation.kind, id, recipients, subscriptionId: operation.subscriptionId }
 }
 
-function legacyDraft(raw: string, source: LegacySource): LegacySmsDraft | undefined {
-  if (raw.length > legacyLimit) return undefined
-  const found = Schema.decodeUnknownOption(legacyRecord, { onExcessProperty: "error" })(raw)
+function importedDraft(raw: string, source: ImportedSource): ImportedSmsDraft | undefined {
+  if (raw.length > importedLimit) return undefined
+  const found = Schema.decodeUnknownOption(importedRecord, { onExcessProperty: "error" })(raw)
   if (Option.isNone(found)) return undefined
   const threadId = source.kind === "thread" ? source.thread : null
   const held = found.value
   if (held.binding !== `sms-draft:v1:${threadId ?? "new"}`) return undefined
   const addresses = canonicalDraftRecipients(held.recipients.split(",").map((text) => text.trim()).filter(Boolean))
   if (source.kind === "thread" && (addresses === undefined || !sameRecipients(source.recipients, addresses))) return undefined
-  const pending = held.operation === null ? null : legacySend(held.operation, addresses, held.pictures.length > 0)
+  const pending = held.operation === null ? null : importedSend(held.operation, addresses, held.pictures.length > 0)
   if (pending === undefined) return undefined
   const author: DraftRecord["author"] = held.body === "" ? "Nobody" : held.origin === "asked" ? "AlphaWrote" : "OwnerWrote"
   const contents = { revision: 1, author, body: held.body, pictures: held.pictures }
@@ -206,8 +206,8 @@ function legacyDraft(raw: string, source: LegacySource): LegacySmsDraft | undefi
   return { threadId, raw: Redacted.make(raw), record, pending }
 }
 
-/** Read only the earlier New draft or the exact provider thread named by the current conversation. */
-export effect function readLegacySmsDraft(source: DraftSource): (LegacySmsDraft | null | "present")!DraftStoreRefused {
+/** Read only the stored New draft or the exact provider thread named by the current conversation. */
+export effect function readImportedSmsDraft(source: DraftSource): (ImportedSmsDraft | null | "present")!DraftStoreRefused {
   if (source.kind === "recipients") return null
   const threadId = source.kind === "thread" ? source.thread : null
   const installed = try Effect.try({ try: hasInstalledPort, catch: () => new DraftStoreRefused({ reason: "storage" }) })
@@ -215,7 +215,7 @@ export effect function readLegacySmsDraft(source: DraftSource): (LegacySmsDraft 
     const checked = timeout(tryPromise(() => probePresence(threadId)), "5 seconds") catch effect () => {
       throw new DraftStoreRefused({ reason: "storage" })
     }
-    const presence = Schema.decodeUnknownOption(legacyPresence, { onExcessProperty: "error" })(checked)
+    const presence = Schema.decodeUnknownOption(importedPresence, { onExcessProperty: "error" })(checked)
     if (Option.isNone(presence)) throw new DraftStoreRefused({ reason: "malformed" })
     if (presence.value.status === "present") return "present"
     if (presence.value.status === "unavailable") throw new DraftStoreRefused({ reason: "storage" })
@@ -224,15 +224,15 @@ export effect function readLegacySmsDraft(source: DraftSource): (LegacySmsDraft 
   const raw = tryPromise((signal) => request({ kind: "read", threadId }, signal)) catch effect () => {
     throw new DraftStoreRefused({ reason: "storage" })
   }
-  const answer = Schema.decodeUnknownOption(legacyReply, { onExcessProperty: "error" })(raw)
+  const answer = Schema.decodeUnknownOption(importedReply, { onExcessProperty: "error" })(raw)
   if (Option.isNone(answer)) throw new DraftStoreRefused({ reason: "malformed" })
   if (answer.value.value === null) return null
-  const record = legacyDraft(answer.value.value, source)
+  const record = importedDraft(answer.value.value, source)
   if (record === undefined) throw new DraftStoreRefused({ reason: "malformed" })
   return record
 }
 
-effect function retireLegacyValue(draft: LegacySmsDraft): ("removed" | "conflict")!DraftStoreRefused {
+effect function clearImportedValue(draft: ImportedSmsDraft): ("removed" | "conflict")!DraftStoreRefused {
   const threadId = draft.threadId
   const expected = Redacted.value(draft.raw)
   const raw = tryPromise((signal) => request({ kind: "retire", threadId, expected }, signal)) catch effect () => {
@@ -243,49 +243,49 @@ effect function retireLegacyValue(draft: LegacySmsDraft): ("removed" | "conflict
   return answer.value.status
 }
 
-/** A pending send can be retired only by the receipt resolver below. */
-export effect function retireLegacySmsDraft(draft: LegacySmsDraft): ("removed" | "conflict")!DraftStoreRefused {
-  if (draft.pending !== null) throw new DraftStoreRefused({ reason: "pending-legacy-send" })
-  return try retireLegacyValue(draft)
+/** A pending send can be cleared only by the receipt resolver below. */
+export effect function clearImportedSmsDraft(draft: ImportedSmsDraft): ("removed" | "conflict")!DraftStoreRefused {
+  if (draft.pending !== null) throw new DraftStoreRefused({ reason: "pending-imported-send" })
+  return try clearImportedValue(draft)
 }
 
-/** Copy into an empty native slot. An identical prior copy can finish retiring its earlier value. */
-export effect function importLegacySmsDraft(held: HeldDraft, draft: LegacySmsDraft): HeldDraft!DraftStoreRefused!Vault {
+/** Copy into an empty native slot. An identical copy can finish clearing its source value. */
+export effect function importStoredSmsDraft(held: HeldDraft, draft: ImportedSmsDraft): HeldDraft!DraftStoreRefused!Vault {
   if (!sameDraftSource(held.source, draft.record.source)) throw new DraftStoreRefused({ reason: "identity" })
-  if (draft.pending !== null) throw new DraftStoreRefused({ reason: "pending-legacy-send" })
+  if (draft.pending !== null) throw new DraftStoreRefused({ reason: "pending-imported-send" })
   if (held.raw !== null && Redacted.value(held.raw) !== encodeDraftRecord(draft.record)) {
     throw new DraftStoreRefused({ reason: "conflict" })
   }
   const saved = held.raw === null ? try writeDraftRecord(held, draft.record) : held
-  try ignore(retireLegacySmsDraft(draft))
+  try ignore(clearImportedSmsDraft(draft))
   return saved
 }
 
-export type LegacyDraftRecovery = { readonly kind: "ready"; readonly draft: HeldDraft } | { readonly kind: "pending" }
+export type ImportedDraftRecovery = { readonly kind: "ready"; readonly draft: HeldDraft } | { readonly kind: "pending" }
 
 /** The pinned client validates the receipt against the original operation and full ordered review. */
-export effect function recoverLegacySmsDraft(held: HeldDraft, legacy: LegacySmsDraft, current: Effect.Effect<boolean> = succeed(true)): LegacyDraftRecovery!DraftStoreRefused!(Vault | Telephony) {
-  if (!sameDraftSource(held.source, legacy.record.source)) throw new DraftStoreRefused({ reason: "identity" })
+export effect function recoverImportedSmsDraft(held: HeldDraft, imported: ImportedSmsDraft, current: Effect.Effect<boolean> = succeed(true)): ImportedDraftRecovery!DraftStoreRefused!(Vault | Telephony) {
+  if (!sameDraftSource(held.source, imported.record.source)) throw new DraftStoreRefused({ reason: "identity" })
   if (!(try current)) return { kind: "pending" }
-  const operation = legacy.pending
-  if (operation === null) return { kind: "ready", draft: try importLegacySmsDraft(held, legacy) }
-  const review = { recipients: [...operation.recipients], body: legacy.record.body, subscriptionId: operation.subscriptionId }
+  const operation = imported.pending
+  if (operation === null) return { kind: "ready", draft: try importStoredSmsDraft(held, imported) }
+  const review = { recipients: [...operation.recipients], body: imported.record.body, subscriptionId: operation.subscriptionId }
   const read = operation.kind === "sms"
     ? telephony<SmsSendStatus>("smsSendResult", async (client) => (await client.messages.smsSendResult(review, operation.id)).status)
-    : telephony<SmsSendStatus>("mmsSendResult", async (client) => (await client.messages.mmsSendResult({ ...review, attachments: legacy.record.pictures.map((one) => ({
+    : telephony<SmsSendStatus>("mmsSendResult", async (client) => (await client.messages.mmsSendResult({ ...review, attachments: imported.record.pictures.map((one) => ({
       name: one.wireName ?? one.name, contentType: one.contentType, bytes: one.bytes,
     })) }, operation.id)).status)
   const status = timeout(read, "2 seconds") catch () => undefined
   if (!(try current) || (status !== "sent" && status !== "delivered" && status !== "denied" && status !== "cancelled")) return { kind: "pending" }
 
-  const source = legacy.record.source
-  const blank = { revision: legacy.record.revision + 1, author: "Nobody" as const, body: "", pictures: [], completedOperation: operation.id }
-  const next: DraftRecord = status === "denied" || status === "cancelled" ? legacy.record
+  const source = imported.record.source
+  const blank = { revision: imported.record.revision + 1, author: "Nobody" as const, body: "", pictures: [], completedOperation: operation.id }
+  const next: DraftRecord = status === "denied" || status === "cancelled" ? imported.record
     : source.kind === "new" ? { source, recipients: "", ...blank } : { source, ...blank }
   if (held.raw !== null && Redacted.value(held.raw) !== encodeDraftRecord(next)) {
     return { kind: "ready", draft: held }
   }
   const saved = held.raw === null ? try writeDraftRecord(held, next) : held
-  if (try current) try ignore(retireLegacyValue(legacy))
+  if (try current) try ignore(clearImportedValue(imported))
   return { kind: "ready", draft: saved }
 }

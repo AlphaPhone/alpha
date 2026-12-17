@@ -47,7 +47,7 @@ const iosAgentLoaded = Layer.unwrap(effect {
   return loaded.iosAgent
 })
 
-/** The phone: each service through eliza's client of its Capacitor plugin, with iOS routing through the unified `@elizaos/core` runtime + remote host proxy. */
+/** The phone: each service through eliza's client of its Capacitor plugin, with iOS routing through the `@elizaos/core` runtime + remote host proxy. */
 export function phonePlatform(): Layer.Layer<Platform> {
   const activeAgent = isIOS() ? iosAgentLoaded : relayedAgent
   return Layer.provideMerge(phonePlugins, Layer.provideMerge(grounded, Layer.provideMerge(Layer.mergeAll(phoneDevice, relayedVault, activeAgent, relayedCloud), sharedStore(store))))

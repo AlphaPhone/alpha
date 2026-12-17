@@ -4,11 +4,11 @@ import type { Shell, View } from "../gen/app__shell.ts";
 import { viewOrder } from "./shell/order.ts";
 
 /**
- * Runtime surface mode: the full monolith launcher, the same launcher showing each app in a task of its own, the
+ * Runtime surface mode: the full integrated launcher, the same launcher showing each app in a task of its own, the
  * system-wide Ask Alpha overlay, or one standalone app view.
  */
 export type AlphaSurface =
-  | { readonly mode: "monolith" }
+  | { readonly mode: "integrated" }
   | { readonly mode: "launcher" }
   | { readonly mode: "overlay" }
   | { readonly mode: "app"; readonly view: View };
@@ -41,7 +41,7 @@ export interface SurfaceInputs {
   readonly search?: string;
 }
 
-/** Resolve the active `AlphaSurface`; defaults to `{ mode: "monolith" }`, or the build's launcher, when unset or invalid. @throws {never} */
+/** Resolve the active `AlphaSurface`; defaults to `{ mode: "integrated" }`, or the build's launcher, when unset or invalid. @throws {never} */
 export function parseSurface({ envSurface, envView, search }: SurfaceInputs): AlphaSurface {
   const normalizedEnv = envSurface?.trim().toLowerCase();
   if (normalizedEnv === "overlay") return { mode: "overlay" };
@@ -49,8 +49,8 @@ export function parseSurface({ envSurface, envView, search }: SurfaceInputs): Al
     const view = parseView(envView);
     if (view !== undefined) return { mode: "app", view };
   }
-  const home: AlphaSurface = normalizedEnv === "launcher" ? { mode: "launcher" } : { mode: "monolith" };
-  if ((normalizedEnv === undefined || normalizedEnv === "" || normalizedEnv === "monolith" || normalizedEnv === "launcher") && search) {
+  const home: AlphaSurface = normalizedEnv === "launcher" ? { mode: "launcher" } : { mode: "integrated" };
+  if ((normalizedEnv === undefined || normalizedEnv === "" || normalizedEnv === "integrated" || normalizedEnv === "launcher") && search) {
     const params = new URLSearchParams(search);
     const querySurface = params.get("surface")?.trim().toLowerCase();
     if (querySurface === "overlay") return { mode: "overlay" };
@@ -91,7 +91,7 @@ export function canWriteSharedAccountPreferences(surface: AlphaSurface = current
 /** Lock key scoped to `surface` so multi-surface tabs do not contend with one another. @throws {never} */
 export function lockNameFor(surface: AlphaSurface): string {
   switch (surface.mode) {
-    case "monolith":
+    case "integrated":
     case "launcher":
       return "alpha.page";
     case "overlay":
@@ -104,7 +104,7 @@ export function lockNameFor(surface: AlphaSurface): string {
 /** Whether `surface` requires offline OCR assets. @throws {never} */
 export function needsLocalOcr(surface: AlphaSurface): boolean {
   switch (surface.mode) {
-    case "monolith":
+    case "integrated":
     case "launcher":
       return true;
     case "overlay":
@@ -117,7 +117,7 @@ export function needsLocalOcr(surface: AlphaSurface): boolean {
 /** Whether a mount at `place` belongs to `surface`. @throws {never} */
 export function allowsPlace(surface: AlphaSurface, place: string): boolean {
   switch (surface.mode) {
-    case "monolith":
+    case "integrated":
     case "launcher":
       return true;
     case "overlay":
@@ -130,9 +130,9 @@ export function allowsPlace(surface: AlphaSurface, place: string): boolean {
   }
 }
 
-/** Filter `all` screen mounts to the subset belonging to `surface`, preserving order and reference identity in monolith mode. @throws {never} */
+/** Filter `all` screen mounts to the subset belonging to `surface`, preserving order and reference identity in integrated mode. @throws {never} */
 export function mountsFor<T extends { readonly at: string }>(surface: AlphaSurface, all: readonly T[]): readonly T[] {
-  if (surface.mode === "monolith" || surface.mode === "launcher") return all;
+  if (surface.mode === "integrated" || surface.mode === "launcher") return all;
   return all.filter((mount) => allowsPlace(surface, mount.at));
 }
 

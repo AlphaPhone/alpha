@@ -7,7 +7,7 @@ import { Machine as Reminders } from "../gen/app__reminders.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
 import { seeScreen } from "../src/assistant/screen-dom.ts";
-import type { ThinWebScreenBridge } from "../src/assistant/thin-web-screen.ts";
+import type { SuiteWebScreenBridge } from "../src/assistant/suite-web-screen.ts";
 import reminders from "../src/reminders/index.tsx";
 import { syncRemindersNow } from "../src/reminders/reminders.vibe";
 import { bindDirect, deviceReceipts, directProposal, proposeDirect, reviewProposal, setAskFirst } from "./review-support.tsx";
@@ -149,14 +149,14 @@ it('Works a packaged Reminders list draft (spec/app/reminders/index.md, "Story: 
     }
     return agent(request);
   } }), only("view:Reminders", "notice"), { world, surface: { mode: "app", view: "Reminders" } });
-  const view = () => document.querySelector('[data-alpha-thin-layer="reminders-lists"]');
+  const view = () => document.querySelector('[data-alpha-suite-layer="reminders-lists"]');
   const lists = page.getByRole("region", { name: "Reminders", exact: true });
   const openList = lists.getByRole("button", { name: "New list", exact: true });
   const editor = page.getByRole("dialog", { name: "New list", exact: true });
   const name = editor.getByRole("textbox", { name: "Name", exact: true });
   const close = editor.getByRole("button", { name: "Close list editor", exact: true });
-  const host: Window & { alphaThinScreen?: ThinWebScreenBridge } = window;
-  const bridge = () => host.alphaThinScreen;
+  const host: Window & { alphaSuiteScreen?: SuiteWebScreenBridge } = window;
+  const bridge = () => host.alphaSuiteScreen;
   const closeId = () => bridge()?.read()?.offer?.controls.find(({ label }) => label === "Close list editor")?.id;
   await expect.element(openList).toBeEnabled();
   const originalView = view();
@@ -232,7 +232,7 @@ it('Works a packaged Reminders list draft (spec/app/reminders/index.md, "Story: 
 
   await lists.getByRole("button", { name: /^Weekend errands/u }).click();
   await expect.element(lists.getByRole("heading", { name: "Weekend errands", exact: true })).toBeVisible();
-  const itemsView = document.querySelector('[data-alpha-thin-layer="reminders-items"]');
+  const itemsView = document.querySelector('[data-alpha-suite-layer="reminders-items"]');
   await lists.getByRole("button", { name: "List options", exact: true }).click();
   await page.getByRole("menuitem", { name: "Rename list", exact: true }).click();
   await editName.fill("Trip errands");
@@ -240,7 +240,7 @@ it('Works a packaged Reminders list draft (spec/app/reminders/index.md, "Story: 
   expect(insideList.currentBridge.commit(insideList.nonce)).toBe("pending");
   await expect.poll(() => insideList.currentBridge.status(insideList.nonce)).toBe("applied");
   await expect.element(lists.getByRole("heading", { name: "Trip errands", exact: true })).toBeVisible();
-  expect(document.querySelector('[data-alpha-thin-layer="reminders-items"]')).toBe(itemsView);
+  expect(document.querySelector('[data-alpha-suite-layer="reminders-items"]')).toBe(itemsView);
   expect(world.reminders.lists).toMatchObject([kept[0], { id: "archived", name: "Trip errands" }]);
 
   await lists.getByRole("button", { name: "Back", exact: true }).click();
@@ -495,8 +495,8 @@ it('Opens grouped and completed reminders (spec/app/reminders/editor.md, "Story:
   world.reminders.lists.push(list);
   world.reminders.items.push(future, completed, first);
   const { alpha, writes } = await openRemindersOnHome(world, "watch-app");
-  const host: Window & { alphaThinScreen?: ThinWebScreenBridge } = window;
-  const bridge = () => host.alphaThinScreen;
+  const host: Window & { alphaSuiteScreen?: SuiteWebScreenBridge } = window;
+  const bridge = () => host.alphaSuiteScreen;
   const offer = () => bridge()?.read()?.offer;
   const id = (label: string) => offer()?.controls.find((control) => control.label === label)?.id;
   const applyHandle = async (handle: string, value?: string) => {

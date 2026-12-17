@@ -39,7 +39,7 @@ export type AuditedTarget = { readonly element: HTMLElement; readonly kind: keyo
 export function withheldDialog(seen: SeenScreen | undefined, targets: readonly AuditedTarget[]): boolean {
   if (!seen || seen.root || seen.heading !== undefined || seen.layer !== undefined || seen.tab !== undefined
     || seen.text !== "" || seen.controls.length !== 0) return false;
-  const layer = targets[0]?.element.closest('[data-screen-withheld][data-state="open"]:is([role="dialog"],[role="alertdialog"])');
+  const layer = targets[0]?.element.closest('[data-screen-withheld][data-state="open"]:is([role="dialog"],[role="alertdialog"],[role="menu"])');
   return !!layer && targets.every(({ element, kind }) => kind === "protected" && layer.contains(element));
 }
 
@@ -57,7 +57,7 @@ type LauncherRoute = readonly [LauncherView, ...LauncherView[]];
 /** A cross-app story may be owned by one area but never show its view. Verify every shot against the declared journey. */
 export function verifiedLauncherRoute(route: LauncherRoute, steps: readonly { readonly controls: ControlAudit | null }[]): boolean {
   const surface = steps[0]?.controls?.surface;
-  if (surface !== "launcher" && surface !== "monolith") return false;
+  if (surface !== "launcher" && surface !== "integrated") return false;
   let at = -1;
   for (const { controls } of steps) {
     if (!controls || controls.surface !== surface || controls.status !== "ok" || !controls.view || controls.startupPrivacy) return false;

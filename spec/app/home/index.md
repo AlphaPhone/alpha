@@ -666,7 +666,7 @@ The phone says when Ask Alpha's sheet is alongside Home. A covering
 surface, voice or the keyboard can suspend editing input while Home is
 still underneath. The gesture has to belong to Home when it finishes.
 
-On Classic Home, when no tile is visible, the same conditions admit an
+On Launcher Home, when no tile is visible, the same conditions admit an
 Edit Home button. Pressing or holding it starts the same edit. This works
 after a restart and when the only saved apps are temporarily absent.
 Opening the editor keeps the saved order, including those absent apps.
@@ -858,13 +858,13 @@ gets [editing instructions](../../agent/). Launcher3 offers only the
 mounted Apps list button or Search apps field for an explicit command.
 It never offers an icon, widget, drop target or layout change to Alpha.
 
-Classic Alpha Home refuses these machine events from the agent. When the owner types
+Launcher Home refuses these machine events from the agent. When the owner types
 or says “Press Notes”, the [screen-control rule](../assistant/context.md)
 may press that exact visible control on the owner's behalf. The owner's
 request and Home visit must still be current. An unrequested action,
 a different control or a generic fill has no such authority.
 
-An exact press of Edit Home on an empty Classic Home is confirmed when the
+An exact press of Edit Home on an empty Launcher Home is confirmed when the
 edit bar replaces that button on the same mounted Home with no tiles shown.
 An exact press of the visible Add to Home or Done takes the same owner
 path as a tap on portrait Home or beside the quiet landscape Ask sheet.

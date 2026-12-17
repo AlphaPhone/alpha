@@ -98,7 +98,7 @@ def queue(publication):
         require(gh_json(f"repos/{REPOSITORY}/git/ref/heads/main")["object"]["sha"] == commit,
                 "main advanced before the native build. Wait for its own verified publication.")
         payload = {"ref": "main", "inputs": {"version_code": version, "include_headless_core": True,
-                   "include_thin_suite": False, "publish_release": True, "launcher_publication": f"{publication}.{attempt}"}}
+                   "include_capacitor_suite": False, "publish_release": True, "launcher_publication": f"{publication}.{attempt}"}}
         answer = subprocess.check_output(["gh", "api", "--method", "POST", "-H", "X-GitHub-Api-Version: 2026-03-10",
                                           f"repos/{REPOSITORY}/{workflow}/dispatches", "--input", "-"],
                                          input=json.dumps(payload).encode(), timeout=90)
@@ -154,7 +154,7 @@ def offer(directory, commit, version, signer):
     manifest = decode((directory / "build-manifest.json").read_bytes())
     require(manifest == {"sourceSha": commit, "runId": os.environ["GITHUB_RUN_ID"],
             "runAttempt": os.environ["GITHUB_RUN_ATTEMPT"], "requestedVersionCode": version,
-            "resolvedVersion": version, "includeHeadlessCore": True, "includeThinSuite": False,
+            "resolvedVersion": version, "includeHeadlessCore": True, "includeCapacitorSuite": False,
             "headlessCoreApk": APK, "apkCount": 22} and len(list(directory.glob("*.apk"))) == 22,
             "Expected one matching Core and the 21 native apps")
     core = directory / APK

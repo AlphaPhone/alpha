@@ -334,7 +334,7 @@ class NotesAgentSyncTest {
         assertEquals(1, probe.requests.count { it.bodyJson.orEmpty().contains("delete-note") })
     }
 
-    // spec/app/notes/editor.md, "More over a saved note stays offered while an edit waits to be saved or a save is on its way, and its Share and Delete wait for the save to land, as v119's did"
+    // spec/app/notes/editor.md, "More over a saved note stays offered while an edit waits to be saved or a save is on its way, and its Share and Delete wait for the save to land"
     @Test
     fun aFailedReplayedOrRetiredCreationDoesNotAuthorizeAnotherDelete() = runTest {
         for (mode in listOf("lost", "replayed", "retired", "changed")) {

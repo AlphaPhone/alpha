@@ -45,9 +45,9 @@ export function useFirstPageBack(alpha: Alpha): boolean {
 
 /**
  * The shell's Back control placed inside an area's own header; `className` sizes it to that header. Marked as an app's
- * `firstPage`, it is not drawn while Alpha is the launcher or in a standalone thin app (`surface=app`); Android's Back
+ * `firstPage`, it is not drawn while Alpha is the launcher or in a standalone suite app (`surface=app`); Android's Back
  * still leaves. `standaloneHide` hides a root Back control only in standalone `surface=app` mode without changing
- * unified launcher mode. `label` names it, "Back" unless the app's own header names it otherwise. `thinDestination`
+ * integrated launcher mode. `label` names it, "Back" unless the app's own header names it otherwise. `thinDestination`
  * names the next screen of an in-app Back.
  */
 export function AppBack({ alpha, className, firstPage = false, standaloneHide = false, label = "Back", thinDestination, ref }: {
@@ -62,5 +62,5 @@ export function AppBack({ alpha, className, firstPage = false, standaloneHide = 
   const standalone = useStandaloneAppSurface();
   const draws = useBack(alpha, firstPage ? "FirstPage" : "InnerPage");
   if (!draws || (standalone && (firstPage || standaloneHide))) return null;
-  return <Button variant="ghost" size="icon" aria-label={label} data-alpha-thin-control={thinDestination} ref={ref} className={cn("rounded-lg", className)} onClick={() => void alpha.back()}><ChevronLeft /></Button>;
+  return <Button variant="ghost" size="icon" aria-label={label} data-alpha-suite-control={thinDestination} ref={ref} className={cn("rounded-lg", className)} onClick={() => void alpha.back()}><ChevronLeft /></Button>;
 }

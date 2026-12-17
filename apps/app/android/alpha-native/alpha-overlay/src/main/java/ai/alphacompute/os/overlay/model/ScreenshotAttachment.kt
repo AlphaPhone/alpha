@@ -12,7 +12,7 @@ import java.io.ByteArrayOutputStream
 import java.util.Locale
 import java.util.UUID
 
-/** Bounded, vision-ready screenshot or image attachment unified with Alpha Photos-to-Chat. */
+/** Bounded, vision-ready screenshot or image attachment matching Alpha Photos-to-Chat. */
 data class ScreenshotAttachment(
     val id: String,
     val displayName: String,
@@ -56,7 +56,7 @@ data class ScreenshotIntentPayload(
 object ScreenshotAttachmentCodec {
     const val ACTION_ADD_SCREENSHOT_TO_CHAT: String = "ai.alphacompute.action.ADD_SCREENSHOT_TO_CHAT"
     const val EXTRA_SCREENSHOT_SOURCE_PACKAGE: String = "ai.alphacompute.extra.SCREENSHOT_SOURCE_PACKAGE"
-    const val EXTRA_LEGACY_SOURCE_PACKAGE: String = "alpha.screenshot.sourcePackage"
+    const val EXTRA_ALTERNATE_SOURCE_PACKAGE: String = "alpha.screenshot.sourcePackage"
     const val MAX_ATTACHMENTS: Int = 4
     const val MAX_LONG_EDGE_PX: Int = ChatAttachmentImages.MAX_EDGE
     const val MAX_SOURCE_FILE_BYTES: Long = ChatAttachmentImages.MAX_SOURCE_BYTES
@@ -168,7 +168,7 @@ object ScreenshotAttachmentCodec {
         streamUris: List<String>,
         sourcePackage: String? = null,
         trustedPrompt: String? = null,
-        legacySourcePackage: String? = null,
+        alternateSourcePackage: String? = null,
         assistPackage: String? = null,
     ): ScreenshotIntentPayload? {
         val isScreenshotAction = action == ACTION_ADD_SCREENSHOT_TO_CHAT
@@ -179,7 +179,7 @@ object ScreenshotAttachmentCodec {
                 action == "android.intent.action.ASSIST"
             ) && streamUris.isNotEmpty()
         if ((isScreenshotAction || isSendAction || streamUris.isNotEmpty()) &&
-            (isSelfScreenshotSource(sourcePackage) || isSelfScreenshotSource(legacySourcePackage) ||
+            (isSelfScreenshotSource(sourcePackage) || isSelfScreenshotSource(alternateSourcePackage) ||
                 isSelfScreenshotSource(assistPackage))
         ) {
             return ScreenshotIntentPayload(
@@ -393,7 +393,7 @@ object ScreenshotAttachmentCodec {
         )
     }
 
-    /** Reads and base64-encodes a bounded OG document (`pdf/txt/csv/md/json`, <= 15 MiB base64). */
+    /** Reads and base64-encodes a bounded document (`pdf/txt/csv/md/json`, <= 15 MiB base64). */
     fun decodeDocumentFromContentUri(
         context: Context,
         uri: Uri,

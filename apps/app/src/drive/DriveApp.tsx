@@ -22,6 +22,7 @@ import {
   DriveTopBar,
   DriveUndoToast,
   DriveUploadToast,
+  Spinner,
   cn,
 } from "@repo/ui";
 import { Effect, Stream } from "effect";
@@ -360,6 +361,13 @@ function DriveBodyContent({ runtime, d, listSummaries, selectedFileIds, onOpenFi
     );
   }
   if (listSummaries.length === 0) {
+    if (d.listing.status === "Loading") {
+      return (
+        <div role="status" aria-label="Loading files" className="flex flex-1 items-center justify-center py-16">
+          <Spinner className="size-6 text-drive-muted" />
+        </div>
+      );
+    }
     const emptyIcon = d.drawerView === "TrashView" ? <Trash2 className="size-7" />
       : d.tab === "StarredTab" ? <Star className="size-7" />
       : d.tab === "SharedTab" ? <Users className="size-7" />
@@ -776,7 +784,7 @@ function DriveAccountSurface({ runtime, alpha }: { readonly runtime: DriveRuntim
       className={cn(
         "relative flex min-h-0 flex-1 flex-col overflow-hidden bg-drive-bg text-drive-fg",
         publicPanel && "[&:not(:has([data-screen-withheld-view]))]:isolate",
-        publicPanel && clearDock && !fabOpen && "[&_[data-alpha-covers-assistant]]:pb-[var(--alpha-dock-overlap,0px)]",
+        publicPanel && clearDock && !fabOpen && !d.drawerOpen && "[&_[data-alpha-covers-assistant]]:pb-[var(--alpha-dock-overlap,0px)]",
       )}
     >
       <DriveTopChrome

@@ -297,8 +297,8 @@ public final class AlphaAgentServiceLocalHandoffTest {
         runner.stop();
         assertFalse(runner.isActive());
         assertEquals("stopped", runner.statusJson().optString("state"));
-        assertObsoletePayloadCannotPublish(false);
-        assertObsoletePayloadCannotPublish(true);
+        assertStalePayloadCannotPublish(false);
+        assertStalePayloadCannotPublish(true);
         assertRetryClaimsOnlyItsOriginalChannel(false);
         assertRetryClaimsOnlyItsOriginalChannel(true);
     }
@@ -708,7 +708,7 @@ public final class AlphaAgentServiceLocalHandoffTest {
 
     // spec/app/account/session.md, "Confirming waits for a turn in flight, holds the agent, then asks the phone to remove the sign-in, and only the phone's answer signs out"
     @Test
-    public void settingsDrainsALoneClassicRequestWhenItsChannelRetires() throws Exception {
+    public void settingsDrainsALoneLauncherRequestWhenItsChannelRetires() throws Exception {
         var store = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
         var channel = AgentService.channel();
         var policy = channel.policy();
@@ -732,7 +732,7 @@ public final class AlphaAgentServiceLocalHandoffTest {
                 }
                 throw new java.io.IOException("Closed before connecting");
             }, System::nanoTime));
-            assertTrue(channel.open(epoch, ai.eliza.os.agent.LaunchFrame.newToken(), app.getCacheDir().toPath().resolve("classic.sock")));
+            assertTrue(channel.open(epoch, ai.eliza.os.agent.LaunchFrame.newToken(), app.getCacheDir().toPath().resolve("launcher.sock")));
             var failure = new AtomicReference<String>();
             var data = new JSObject().put("id", "turn").put("method", "POST").put("path", path).put("body", new JSObject());
             new AlphaAgentPlugin().request(new PluginCall(null, "ElizaAgent", "test", "request", data) {
@@ -764,7 +764,7 @@ public final class AlphaAgentServiceLocalHandoffTest {
 
     // spec/app/account/session.md, "Confirming waits for a turn in flight, holds the agent, then asks the phone to remove the sign-in, and only the phone's answer signs out"
     @Test
-    public void aClassicTurnAllowsItsReadCompletionAndNativeCancellationSealsFurtherTurns() throws Exception {
+    public void aLauncherTurnAllowsItsReadCompletionAndNativeCancellationSealsFurtherTurns() throws Exception {
         var context = new CloudStarts(app);
         var store = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
         var policy = AgentService.channel().policy();
@@ -792,7 +792,7 @@ public final class AlphaAgentServiceLocalHandoffTest {
                 .put(new JSONObject().put("method", "POST").put("path", completion).put("stream", false)).toString()));
             assertTrue(channel.open(epoch, ai.eliza.os.agent.LaunchFrame.newToken(), app.getCacheDir().toPath().resolve("blocked.sock")));
             assertTrue(AlphaAgentService.dispatchChecked(policy, epoch, "POST", path, false,
-                () -> policy.ask(renderer, "classic", "turn", "POST", path, false,
+                () -> policy.ask(renderer, "launcher", "turn", "POST", path, false,
                     "{}".getBytes(StandardCharsets.UTF_8), java.util.List.of()).allowed()));
             var hold = AlphaAgentService.beginSettingsSignOut(context, credential);
             assertTrue(hold != null);
@@ -803,14 +803,14 @@ public final class AlphaAgentServiceLocalHandoffTest {
                 var read = AlphaAgentService.requestChecked(channel, epoch, renderer, "POST", completion,
                     "{}".getBytes(StandardCharsets.UTF_8), Map.of());
                 assertTrue(connecting.await(5, TimeUnit.SECONDS));
-                assertTrue(policy.abort("classic", "turn").allowed());
+                assertTrue(policy.abort("launcher", "turn").allowed());
                 assertFalse(hold.drained().isDone());
                 assertTrue(read.cancel(true));
                 assertTrue(policy.pending().isEmpty());
                 assertTrue(hold.drained().isDone());
                 assertFalse(AlphaAgentService.admitsInference(epoch, "POST", completion));
                 assertFalse(AlphaAgentService.dispatchChecked(policy, epoch, "POST", path, false,
-                    () -> { throw new AssertionError("Classic turn bypassed sign-out"); }));
+                    () -> { throw new AssertionError("Launcher turn bypassed sign-out"); }));
                 assertTrue(AlphaAgentService.dispatchChecked(policy, epoch, "GET", "/api/status", false, () -> true));
             } finally {
                 AlphaAgentService.finishSettingsSignOut(context, hold);
@@ -931,21 +931,21 @@ public final class AlphaAgentServiceLocalHandoffTest {
 
     // spec/app/account/index.md, "A start takes the next number and launches the agent, or joins the one the phone already runs"
     @Test
-    public void classicOnlyOwnerStartClearsStopAndOnlyTheHoldingPageEndsItsChange() {
+    public void launcherOnlyOwnerStartClearsStopAndOnlyTheHoldingPageEndsItsChange() {
         var context = new CloudStarts(app);
         var store = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
         signIn(store, "alice", "first");
-        var automatic = AlphaAgentService.ClassicLifecycle.request(true, false);
-        var explicit = AlphaAgentService.ClassicLifecycle.request(true, true);
-        var transport = AlphaAgentService.ClassicLifecycle.request(false, true);
-        try (var page = new AlphaAgentService.ClassicLifecycle();
-             var overlay = new AlphaAgentService.ClassicLifecycle()) {
+        var automatic = AlphaAgentService.LauncherLifecycle.request(true, false);
+        var explicit = AlphaAgentService.LauncherLifecycle.request(true, true);
+        var transport = AlphaAgentService.LauncherLifecycle.request(false, true);
+        try (var page = new AlphaAgentService.LauncherLifecycle();
+             var overlay = new AlphaAgentService.LauncherLifecycle()) {
             assertTrue(page.stop(context, false));
             AlphaAgentService.resetAutoStartStateForTest();
             assertFalse(page.start(context, automatic));
             assertFalse(overlay.start(context, transport));
-            assertFalse(overlay.start(context, AlphaAgentService.ClassicLifecycle.Start.RESTART));
-            assertEquals("unavailable", AlphaAgentService.ClassicLifecycle.refused().optString("state"));
+            assertFalse(overlay.start(context, AlphaAgentService.LauncherLifecycle.Start.RESTART));
+            assertEquals("unavailable", AlphaAgentService.LauncherLifecycle.refused().optString("state"));
             assertTrue(AlphaAgentService.isOwnerStopped(context));
             assertEquals(0, context.starts);
 
@@ -983,13 +983,13 @@ public final class AlphaAgentServiceLocalHandoffTest {
 
     // spec/app/account/index.md, "Only the owner can start the agent from Account when a retry needs their decision"
     @Test
-    public void classicOwnerReviewEndsAtReauthenticationOrANewerStop() {
+    public void launcherOwnerReviewEndsAtReauthenticationOrANewerStop() {
         var context = new CloudStarts(app);
         var store = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
         signIn(store, "alice", "first");
-        var automatic = AlphaAgentService.ClassicLifecycle.Start.AUTOMATIC;
-        var explicit = AlphaAgentService.ClassicLifecycle.Start.OWNER;
-        try (var page = new AlphaAgentService.ClassicLifecycle()) {
+        var automatic = AlphaAgentService.LauncherLifecycle.Start.AUTOMATIC;
+        var explicit = AlphaAgentService.LauncherLifecycle.Start.OWNER;
+        try (var page = new AlphaAgentService.LauncherLifecycle()) {
             AlphaAgentService.stopForOwner(context);
             assertFalse(page.start(context, automatic));
             store.signOut();
@@ -1018,11 +1018,11 @@ public final class AlphaAgentServiceLocalHandoffTest {
         signIn(store, "alice", "first");
         var ordinary = new JSONObject().put("resident", true).put("temporary", true);
         var joined = new JSONObject(ordinary.toString()).put("cancelledJoin", true);
-        var automatic = AlphaAgentService.ClassicLifecycle.Start.AUTOMATIC;
-        var owner = AlphaAgentService.ClassicLifecycle.Start.OWNER;
-        try (var restored = new AlphaAgentService.ClassicLifecycle();
-             var other = new AlphaAgentService.ClassicLifecycle()) {
-            try (var original = new AlphaAgentService.ClassicLifecycle()) {
+        var automatic = AlphaAgentService.LauncherLifecycle.Start.AUTOMATIC;
+        var owner = AlphaAgentService.LauncherLifecycle.Start.OWNER;
+        try (var restored = new AlphaAgentService.LauncherLifecycle();
+             var other = new AlphaAgentService.LauncherLifecycle()) {
+            try (var original = new AlphaAgentService.LauncherLifecycle()) {
                 assertFalse(original.stop(context, new JSONObject().put("resident", true).put("cancelledJoin", true)));
                 assertTrue(original.stop(context, joined));
             }
@@ -1054,15 +1054,15 @@ public final class AlphaAgentServiceLocalHandoffTest {
 
     // spec/app/account/index.md, "Story: Reopen Alpha"
     @Test
-    public void pendingClassicStopBlocksRecoveryUntilTheReviewingPageConfirmsItsOwnRetry() throws Exception {
+    public void pendingLauncherStopBlocksRecoveryUntilTheReviewingPageConfirmsItsOwnRetry() throws Exception {
         var context = new CloudStarts(app);
         android.provider.Settings.Global.putInt(app.getContentResolver(), android.provider.Settings.Global.BOOT_COUNT, 11);
         var store = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
         signIn(store, "alice", "first");
         var temporary = new JSONObject().put("resident", true).put("temporary", true);
-        try (var restored = new AlphaAgentService.ClassicLifecycle();
-             var other = new AlphaAgentService.ClassicLifecycle()) {
-            try (var original = new AlphaAgentService.ClassicLifecycle()) {
+        try (var restored = new AlphaAgentService.LauncherLifecycle();
+             var other = new AlphaAgentService.LauncherLifecycle()) {
+            try (var original = new AlphaAgentService.LauncherLifecycle()) {
                 assertTrue(original.stop(context, temporary));
             }
             AlphaAgentService.resetAutoStartStateForTest();
@@ -1071,7 +1071,7 @@ public final class AlphaAgentServiceLocalHandoffTest {
             assertFalse(AlphaAgentService.isOwnerStopped(context));
             assertEquals("ForChange", restored.checkStop(context, false));
             assertEquals("ForChange", other.checkStop(context, false));
-            assertFalse(other.start(context, AlphaAgentService.ClassicLifecycle.Start.OWNER));
+            assertFalse(other.start(context, AlphaAgentService.LauncherLifecycle.Start.OWNER));
             assertEquals("unavailable", other.checkStop(context, true));
             assertTrue(restored.stop(context, temporary));
             assertEquals("unavailable", other.checkStop(context, true));
@@ -1081,8 +1081,8 @@ public final class AlphaAgentServiceLocalHandoffTest {
             assertEquals("retired", other.checkStop(context, false, true));
             assertFalse(other.stop(context, temporary));
             assertEquals("", other.checkStop(context, false));
-            assertFalse(other.start(context, AlphaAgentService.ClassicLifecycle.Start.AUTOMATIC));
-            assertTrue(restored.start(context, AlphaAgentService.ClassicLifecycle.Start.AUTOMATIC));
+            assertFalse(other.start(context, AlphaAgentService.LauncherLifecycle.Start.AUTOMATIC));
+            assertTrue(restored.start(context, AlphaAgentService.LauncherLifecycle.Start.AUTOMATIC));
             assertEquals(1, context.starts);
         } finally {
             store.signOut();
@@ -1091,11 +1091,11 @@ public final class AlphaAgentServiceLocalHandoffTest {
 
     // spec/app/account/index.md, "Rechecking the phone keeps the current stop and retires a superseded retry"
     @Test
-    public void classicConfirmsBothSupervisorsEvenWhenTheProviderHidesTheirStatus() throws Exception {
+    public void launcherConfirmsBothSupervisorsEvenWhenTheProviderHidesTheirStatus() throws Exception {
         android.provider.Settings.Global.putInt(app.getContentResolver(), android.provider.Settings.Global.BOOT_COUNT, 11);
         var channel = AgentService.channel();
         var runner = AlphaLocalAgentRunner.shared(app);
-        try (var page = new AlphaAgentService.ClassicLifecycle()) {
+        try (var page = new AlphaAgentService.LauncherLifecycle()) {
             assertTrue(page.stop(app, new JSONObject().put("resident", true).put("temporary", true)));
             assertTrue(runner.settledForSignOut().get(5, TimeUnit.SECONDS));
             assertEquals("stopped", AlphaAgentService.status(app).getString("state"));
@@ -1122,8 +1122,8 @@ public final class AlphaAgentServiceLocalHandoffTest {
         android.provider.Settings.Global.putInt(app.getContentResolver(), boot, 11);
         var cancel = new JSONObject().put("resident", true);
         signIn(store, "alice", "first");
-        try (var original = new AlphaAgentService.ClassicLifecycle();
-             var reopened = new AlphaAgentService.ClassicLifecycle()) {
+        try (var original = new AlphaAgentService.LauncherLifecycle();
+             var reopened = new AlphaAgentService.LauncherLifecycle()) {
             assertTrue(original.stop(app, cancel));
             AlphaAgentService.resetAutoStartStateForTest();
             assertEquals("Cancelled", reopened.checkStop(app, false));
@@ -1550,9 +1550,9 @@ public final class AlphaAgentServiceLocalHandoffTest {
     }
 
     @Test
-    public void legacyLocalStateStaysWithAProvenDeviceOwnerButMixedStateIsNeverAutoAdopted() throws Exception {
-        Path legacy = Files.createDirectories(app.getFilesDir().toPath().resolve("local-state/device"));
-        Path history = Files.write(legacy.resolve("history"), new byte[] { 11, 22, 33 });
+    public void storedLocalStateStaysWithAProvenDeviceOwnerButMixedStateIsNeverAutoAdopted() throws Exception {
+        Path stored = Files.createDirectories(app.getFilesDir().toPath().resolve("local-state/device"));
+        Path history = Files.write(stored.resolve("history"), new byte[] { 11, 22, 33 });
         var local = AlphaAgentCredentials.deviceOwner(app, 0);
         assertEquals("device", local.localDirectory());
         assertEquals(local, AlphaAgentCredentials.deviceOwner(app, 3));
@@ -1709,25 +1709,25 @@ public final class AlphaAgentServiceLocalHandoffTest {
     }
 
     @Test
-    public void legacyGoogleConsentOnlyUpdatesAnUnlockedDeviceAndCannotOverwriteAnAccount() throws Exception {
-        var legacy = new JSONObject().put("gmailChanges", true).put("calendarEdits", false);
+    public void deviceGoogleConsentOnlyUpdatesAnUnlockedDeviceAndCannotOverwriteAnAccount() throws Exception {
+        var choices = new JSONObject().put("gmailChanges", true).put("calendarEdits", false);
         var previous = new AgentConfig.GoogleConsent(false, true);
         assertTrue(AlphaAgentService.keep(app, previous));
         var lock = Shadows.shadowOf(app.getSystemService(KeyguardManager.class));
         try {
             lock.setKeyguardLocked(true);
-            assertFalse(AlphaAgentService.keepGoogleChoices(app, legacy));
+            assertFalse(AlphaAgentService.keepGoogleChoices(app, choices));
             assertFalse(AlphaAgentService.keep(app, new AgentConfig.GoogleConsent(true, false)));
             lock.setKeyguardLocked(false);
             setUserForeground(false);
-            assertFalse(AlphaAgentService.keepGoogleChoices(app, legacy));
+            assertFalse(AlphaAgentService.keepGoogleChoices(app, choices));
         } finally {
             setUserForeground(true);
             lock.setKeyguardLocked(false);
         }
         assertEquals(previous, AlphaAgentService.kept(app));
         assertFalse(AlphaAgentService.keep(app, new AgentConfig.GoogleConsent(false, true, true)));
-        assertTrue(AlphaAgentService.keepGoogleChoices(app, legacy));
+        assertTrue(AlphaAgentService.keepGoogleChoices(app, choices));
         assertEquals(new AgentConfig.GoogleConsent(true, false), AlphaAgentService.kept(app));
 
         var store = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
@@ -1737,11 +1737,11 @@ public final class AlphaAgentServiceLocalHandoffTest {
         assertEquals(null, AlphaAgentService.kept(app));
         assertTrue(AlphaAgentService.keepForAccount(app, credential, account));
         var owner = AlphaAgentCredentials.owner(app);
-        assertFalse(AlphaAgentService.keepGoogleChoices(app, legacy));
+        assertFalse(AlphaAgentService.keepGoogleChoices(app, choices));
         assertFalse(AlphaAgentService.keep(app, new AgentConfig.GoogleConsent(false, false)));
         assertEquals(account, AlphaAgentService.kept(app));
         store.signOut();
-        assertFalse(AlphaAgentService.keepGoogleChoices(app, legacy));
+        assertFalse(AlphaAgentService.keepGoogleChoices(app, choices));
         assertEquals(account, AlphaAgentService.kept(app, owner));
         assertEquals(null, AlphaAgentService.kept(app));
     }
@@ -2027,7 +2027,7 @@ public final class AlphaAgentServiceLocalHandoffTest {
     // spec/agent/index.md, "Retired overlay bindings cannot reconnect or complete work for a later visit"
     @Test
     @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
-    public void aLegacyPreferenceNoticeCannotRetryARefusedPayloadForTheSameOwner() throws Exception {
+    public void aFallbackPreferenceNoticeCannotRetryARefusedPayloadForTheSameOwner() throws Exception {
         var runner = AlphaLocalAgentRunner.shared(app);
         long epoch = refuseLocalPayload(runner);
         try {
@@ -2105,16 +2105,16 @@ public final class AlphaAgentServiceLocalHandoffTest {
     // spec/app/account/index.md, "A start refused for a reason another start cannot fix asks the owner at once"
     @Test
     @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
-    public void classicRequiresOwnerStartAfterARejectedLocalPayload() throws Exception {
+    public void launcherRequiresOwnerStartAfterARejectedLocalPayload() throws Exception {
         var runner = AlphaLocalAgentRunner.shared(app);
         long epoch = refuseLocalPayload(runner);
-        try (var page = new AlphaAgentService.ClassicLifecycle()) {
-            assertFalse(page.start(app, AlphaAgentService.ClassicLifecycle.request(true, false)));
-            assertFalse(page.start(app, AlphaAgentService.ClassicLifecycle.request(false, true)));
-            assertFalse(page.start(app, AlphaAgentService.ClassicLifecycle.Start.RESTART));
+        try (var page = new AlphaAgentService.LauncherLifecycle()) {
+            assertFalse(page.start(app, AlphaAgentService.LauncherLifecycle.request(true, false)));
+            assertFalse(page.start(app, AlphaAgentService.LauncherLifecycle.request(false, true)));
+            assertFalse(page.start(app, AlphaAgentService.LauncherLifecycle.Start.RESTART));
             assertEquals(epoch, runner.statusJson().getLong("epoch"));
             assertEquals("payload", runner.statusJson().getString("failure"));
-            assertTrue(page.start(app, AlphaAgentService.ClassicLifecycle.request(true, true)));
+            assertTrue(page.start(app, AlphaAgentService.LauncherLifecycle.request(true, true)));
             assertTrue(runner.statusJson().getLong("epoch") > epoch);
         } finally {
             assertTrue(runner.stopAndAwait(5_000L));
@@ -2158,8 +2158,8 @@ public final class AlphaAgentServiceLocalHandoffTest {
         AlphaAgentService.ensureAgentStarted(app);
         assertTrue(runner.exhausted());
         assertEquals(epoch, runner.statusJson().getLong("epoch"));
-        try (var page = new AlphaAgentService.ClassicLifecycle()) {
-            assertFalse(page.start(app, AlphaAgentService.ClassicLifecycle.Start.AUTOMATIC));
+        try (var page = new AlphaAgentService.LauncherLifecycle()) {
+            assertFalse(page.start(app, AlphaAgentService.LauncherLifecycle.Start.AUTOMATIC));
             assertEquals(epoch, runner.statusJson().getLong("epoch"));
         }
         assertTrue(app.getSharedPreferences("alpha-agent", Context.MODE_PRIVATE).edit().remove("device-owner").commit());
@@ -3171,7 +3171,7 @@ public final class AlphaAgentServiceLocalHandoffTest {
         }
     }
 
-    private void assertObsoletePayloadCannotPublish(boolean startAgain) throws Exception {
+    private void assertStalePayloadCannotPublish(boolean startAgain) throws Exception {
         CountDownLatch reading = new CountDownLatch(1);
         CountDownLatch unavailable = new CountDownLatch(1);
         Path files = Files.createTempDirectory(app.getCacheDir().toPath(), "local-agent-race");

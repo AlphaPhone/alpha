@@ -162,7 +162,7 @@ public final class AlphaPlayBridgeTest {
         check(!bridge.installPackage(SandboxedPlayPolicy.PACKAGE_GMS, manifest).getBoolean("ok"), "no-op single update");
         check(!bridge.installSuite(manifest, null).getBoolean("ok"), "installed but stale version");
         check(device.installCalls.equals(List.of(SandboxedPlayPolicy.PACKAGE_GMS, SandboxedPlayPolicy.PACKAGE_GMS)),
-            "only the obsolete component is requested");
+            "only the unsupported component is requested");
         device.acknowledgeOnly = false;
         check(bridge.installPackage(SandboxedPlayPolicy.PACKAGE_GMS, manifest).getBoolean("ok"), "single upgrade");
         check(bridge.audit().gms().versionCode() == 2521L, "package manager confirmed the latest version");
@@ -262,10 +262,10 @@ public final class AlphaPlayBridgeTest {
         FakeDevice device = new FakeDevice();
         AlphaPlayBridge bridge = device.createBridge();
 
-        JSONObject legacy = validManifestJson();
-        legacy.getJSONArray("entries").getJSONObject(0).put("packageName", "com.google.android.gsf");
-        check(!bridge.installSuite(legacy, null).getBoolean("ok"), "unsupported framework package rejected");
-        check(device.installCalls.isEmpty(), "legacy package never sent to installer");
+        JSONObject unsupported = validManifestJson();
+        unsupported.getJSONArray("entries").getJSONObject(0).put("packageName", "com.google.android.gsf");
+        check(!bridge.installSuite(unsupported, null).getBoolean("ok"), "unsupported framework package rejected");
+        check(device.installCalls.isEmpty(), "unsupported package never sent to installer");
 
         JSONObject swapped = validManifestJson();
         JSONArray entries = swapped.getJSONArray("entries");

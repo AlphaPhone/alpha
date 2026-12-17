@@ -517,12 +517,12 @@ export const home: AreaFlows = {
         'spec/kit/read.md, "Story: Read from outside"',
       ],
       async run({ page, shot, home: toHome }) {
-        await page.route("**/api/lifeops/calendar/**", (route) => route.fulfill({ status: 503, body: "{}" }));
+        await page.route("**/api/calendar/**", (route) => route.fulfill({ status: 503, body: "{}" }));
         await page.reload({ waitUntil: "domcontentloaded" });
         await toHome();
         await page.waitForTimeout(3000);
         await shot("agent calendar unreadable after a restart: no agenda card");
-        await page.unroute("**/api/lifeops/calendar/**");
+        await page.unroute("**/api/calendar/**");
         await page.reload({ waitUntil: "domcontentloaded" });
         await toHome();
         await page.waitForTimeout(3000);
@@ -562,7 +562,7 @@ export const home: AreaFlows = {
       },
       async run(capture) {
         const { page, shot } = capture;
-        await page.route("**/api/lifeops/calendar/**", (route) => route.abort("connectionreset"));
+        await page.route("**/api/calendar/**", (route) => route.abort("connectionreset"));
         await page.reload({ waitUntil: "domcontentloaded" });
         await capture.home();
         await agendaCard(page, "Call the dentist", 1).getByText("Not up to date", { exact: true }).waitFor({ timeout: 30_000 });
@@ -583,7 +583,7 @@ export const home: AreaFlows = {
         const card = agendaCard(page, "Buy stamps");
         await card.waitFor({ timeout: 30_000 });
         await shot("a reminder not yet due leads: its day, Reminder beside it");
-        await page.route("**/api/lifeops/calendar/**", (route) => route.abort("connectionreset"));
+        await page.route("**/api/calendar/**", (route) => route.abort("connectionreset"));
         await page.reload({ waitUntil: "domcontentloaded" });
         await capture.home();
         await card.getByText("Not up to date", { exact: true }).waitFor({ timeout: 30_000 });

@@ -251,16 +251,16 @@ public final class AlphaHeadlessUpdateDispatchTest {
         packages.installPackage(variantPackage(app, LauncherApkVariant.CORE, BuildConfig.VERSION_CODE));
         String signer = LauncherUpdateCoordinator.appSigner(app);
         PackageInstaller installer = app.getPackageManager().getPackageInstaller();
-        int legacySessionId = installer.createSession(
+        int unsealedSessionId = installer.createSession(
             new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
         );
-        PackageInstaller.SessionInfo legacySession = installer.getSessionInfo(legacySessionId);
-        String legacyReferrer = "alpha-update://" + app.getPackageName() + "/" + nextCode + "/" + VALID_SHA
+        PackageInstaller.SessionInfo unsealedSession = installer.getSessionInfo(unsealedSessionId);
+        String unsealedReferrer = "alpha-update://" + app.getPackageName() + "/" + nextCode + "/" + VALID_SHA
             + "/" + signer + "/" + TEST_BOOT_COUNT + "/intent";
-        ReflectionHelpers.setField(legacySession, "installerPackageName", app.getPackageName());
-        ReflectionHelpers.setField(legacySession, "referrerUri", Uri.parse(legacyReferrer));
+        ReflectionHelpers.setField(unsealedSession, "installerPackageName", app.getPackageName());
+        ReflectionHelpers.setField(unsealedSession, "referrerUri", Uri.parse(unsealedReferrer));
         assertNull(coordinator.findPendingSession(installer));
-        assertNull(installer.getSessionInfo(legacySessionId));
+        assertNull(installer.getSessionInfo(unsealedSessionId));
     }
 
     @Test

@@ -24,12 +24,12 @@ export function WorkflowActions({ label, align = "start", className, children, t
   return (
     <Menu modal={false}>
       <MenuTrigger asChild>
-        <button type="button" aria-label={label} title={label} ref={thinTrigger} data-alpha-thin-control={thinTrigger ? thinLayer : undefined}
+        <button type="button" aria-label={label} title={label} ref={thinTrigger} data-alpha-suite-control={thinTrigger ? thinLayer : undefined}
           className={cn(focusRing, "grid size-11 place-items-center rounded-full bg-secondary")}>
           <Ellipsis aria-hidden className="size-5.5" />
         </button>
       </MenuTrigger>
-      <MenuContent align={align} aria-label={label} className={className} data-alpha-thin-layer={thinLayer}>
+      <MenuContent align={align} aria-label={label} className={className} data-alpha-suite-layer={thinLayer}>
         {children}
       </MenuContent>
     </Menu>

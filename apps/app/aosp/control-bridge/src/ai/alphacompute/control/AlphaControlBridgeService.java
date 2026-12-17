@@ -87,11 +87,11 @@ public final class AlphaControlBridgeService extends Service {
     public static final String ALPHA_ACCESSIBILITY_COMPONENT =
             "ai.alphacompute.alphaphone/ai.alphacompute.control.AlphaAccessibilityService";
 
-    /** Legacy shorthand form normalized away when toggling accessibility. */
+    /** Shorthand form normalized away when toggling accessibility. */
     private static final String ALPHA_ACCESSIBILITY_SHORTHAND =
             "ai.alphacompute.alphaphone/.control.AlphaAccessibilityService";
 
-    /** SHA-256 certificate digest of Alpha's canonical release signer. */
+    /** SHA-256 certificate digest of Alpha's release signer. */
     static final byte[] ALPHA_SIGNER_SHA256 = new byte[] {
         (byte) 0xed, (byte) 0xbf, (byte) 0xca, (byte) 0xcb,
         (byte) 0x1d, (byte) 0xa6, (byte) 0x89, (byte) 0x00,

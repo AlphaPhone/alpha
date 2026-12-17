@@ -17,7 +17,7 @@
     "aosp": "node scripts/aosp.ts",
     "licences": "(cd ../.. && node vibestack/spec.ts tasks @repo/eliza-harness#build) && node scripts/licences.ts",
     "release": "node scripts/release.ts",
-    "android": "(cd ../.. && node vibestack/spec.ts tasks @repo/cloud#build) && node scripts/android.ts"
+    "android": "sh -c 'if [ \"$1\" = \"verify\" ] && [ -f ../cloud/dist/src/index.js ] && [ -f ../../packages/deployment/dist/src/deployment.js ] && [ -f ../../packages/eliza-harness/dist/src/index.js ] && [ -f gen/app__image__licences.ts ] && [ -f gen/app__image.ts ] && [ -f gen/release.ts ] && [ -f gen/release__pilot.ts ] && [ -f gen/release__os.ts ]; then :; else (cd ../.. && node vibestack/spec.ts tasks @repo/cloud#build); fi && exec node scripts/android.ts \"$@\"' --"
   },
   "dependencies": {
     "@capacitor/android": "8.5.2",

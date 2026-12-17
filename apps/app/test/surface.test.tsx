@@ -103,12 +103,12 @@ describe("Multi-surface parser, mount filtering, OCR gating, and lock scoping", 
     expect(JSON.parse(value)).toEqual({ mode: "app", view: "Clock" });
   });
   // spec/app/shell/index.md, "Story: Move between Home and the apps"
-  it('resolves monolith, overlay, and app surfaces with scoped locks and lean mount filtering (spec/app/shell/index.md, "Story: Move between Home and the apps")', () => {
-    const monolith = parseSurface({});
-    expect(monolith).toEqual({ mode: "monolith" });
-    expect(lockNameFor(monolith)).toBe("alpha.page");
-    expect(needsLocalOcr(monolith)).toBe(true);
-    expect(mountsFor(monolith, mounts)).toBe(mounts);
+  it('resolves integrated, overlay, and app surfaces with scoped locks and lean mount filtering (spec/app/shell/index.md, "Story: Move between Home and the apps")', () => {
+    const integrated = parseSurface({});
+    expect(integrated).toEqual({ mode: "integrated" });
+    expect(lockNameFor(integrated)).toBe("alpha.page");
+    expect(needsLocalOcr(integrated)).toBe(true);
+    expect(mountsFor(integrated, mounts)).toBe(mounts);
 
     const overlay = parseSurface({ envSurface: "overlay" });
     expect(overlay).toEqual({ mode: "overlay" });
@@ -149,7 +149,7 @@ describe("Multi-surface parser, mount filtering, OCR gating, and lock scoping", 
 
     expect(parseSurface({ search: "?surface=overlay" })).toEqual({ mode: "overlay" });
     expect(parseSurface({ envSurface: "overlay", search: "?surface=app&view=Notes" })).toEqual({ mode: "overlay" });
-    expect(parseSurface({ search: "?surface=app&view=NotARealView" })).toEqual({ mode: "monolith" });
+    expect(parseSurface({ search: "?surface=app&view=NotARealView" })).toEqual({ mode: "integrated" });
     expect(parseView("  calendar ")).toBe("Calendar");
     expect(parseView("unknown")).toBeUndefined();
 
@@ -302,11 +302,11 @@ describe("Shared preference store split routing", () => {
   });
 
   it('skips Core-owned shared preference boot writes and hides dead root back controls in standalone app surfaces (spec/app/settings/preferences.md, "Story: Keep my preferences through a restart"; spec/app/shell/index.md, "Story: Move between Home and the apps")', async () => {
-    expect(isStandaloneAppSurface({ mode: "monolith" })).toBe(false);
+    expect(isStandaloneAppSurface({ mode: "integrated" })).toBe(false);
     expect(isStandaloneAppSurface({ mode: "launcher" })).toBe(false);
     expect(isStandaloneAppSurface({ mode: "overlay" })).toBe(false);
     expect(isStandaloneAppSurface({ mode: "app", view: "Calendar" })).toBe(true);
-    expect(canWriteSharedAccountPreferences({ mode: "monolith" })).toBe(true);
+    expect(canWriteSharedAccountPreferences({ mode: "integrated" })).toBe(true);
     expect(canWriteSharedAccountPreferences({ mode: "launcher" })).toBe(true);
     expect(canWriteSharedAccountPreferences({ mode: "overlay" })).toBe(true);
     expect(canWriteSharedAccountPreferences({ mode: "app", view: "Settings" })).toBe(true);
@@ -423,18 +423,18 @@ describe("Shared preference store split routing", () => {
         }
       }
 
-      vi.stubEnv("VITE_ALPHA_SURFACE", "monolith");
+      vi.stubEnv("VITE_ALPHA_SURFACE", "integrated");
       vi.stubEnv("VITE_ALPHA_VIEW", "");
-      const monolithWorld = { ...scene(), phone: true };
-      const monolith = await openOver(fakeWorld(monolithWorld), mounts, { surface: { mode: "monolith" }, world: monolithWorld });
+      const integratedWorld = { ...scene(), phone: true };
+      const integrated = await openOver(fakeWorld(integratedWorld), mounts, { surface: { mode: "integrated" }, world: integratedWorld });
       try {
-        await drawn(() => monolith.alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Calendar" }))));
+        await drawn(() => integrated.alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Calendar" }))));
         await expect.poll(async () => {
           await drawn(() => undefined);
           return button(/^Back/);
         }, { timeout: 20_000 }).toBeDefined();
       } finally {
-        await monolith.close();
+        await integrated.close();
       }
     } finally {
       vi.unstubAllEnvs();
@@ -646,54 +646,100 @@ describe("Context bridge and system overlay touch passthrough", () => {
       unplug();
     }
 
-    const regionUpdates: Array<{ readonly rectsJson: string; readonly density: number }> = [];
-    const focusUpdates: boolean[] = [];
-    const host = globalThis as {
-      AlphaOverlayNative?: {
-        setTouchableRegions(rectsJson: string, density: number): void;
-        setFocusable(focusable: boolean): void;
-        dismiss(): void;
-        openAppIntent(uri: string, claimId: string, payloadJson: string): boolean;
-      };
-    };
-    const previousBridge = host.AlphaOverlayNative;
-    host.AlphaOverlayNative = {
-      setTouchableRegions: (rectsJson, density) => { regionUpdates.push({ rectsJson, density }); },
-      setFocusable: (focusable) => { focusUpdates.push(focusable); },
-      dismiss: () => undefined,
-      openAppIntent: () => true,
-    };
-
-    const root = document.body.appendChild(document.createElement("main"));
-    const bar = root.appendChild(document.createElement("div"));
-    bar.dataset.alphaDetent = "bar";
-    bar.getBoundingClientRect = () => new DOMRect(0, 700, 412, 88);
+    const overlay = mountOverlayBar("bar");
+    overlay.bar.getBoundingClientRect = () => new DOMRect(0, 700, 412, 88);
 
     try {
-      const stopOverlay = watchOverlaySurface(root);
-      expect(regionUpdates.length).toBe(1);
-      expect(JSON.parse(regionUpdates[0]?.rectsJson ?? "[]")).toEqual([{ left: 0, top: 700, right: 412, bottom: 788 }]);
-      expect(focusUpdates).toEqual([false]);
+      const stopOverlay = watchOverlaySurface(overlay.root);
+      expect(overlay.regionUpdates.length).toBe(1);
+      expect(JSON.parse(overlay.regionUpdates[0]?.rectsJson ?? "[]")).toEqual([{ left: 0, top: 700, right: 412, bottom: 788 }]);
+      expect(overlay.focusUpdates).toEqual([false]);
 
-      bar.dataset.alphaTyping = "";
+      overlay.bar.dataset.alphaTyping = "";
       window.dispatchEvent(new Event("resize"));
-      expect(focusUpdates).toEqual([false, true]);
+      expect(overlay.focusUpdates).toEqual([false, true]);
 
-      delete bar.dataset.alphaTyping;
+      delete overlay.bar.dataset.alphaTyping;
       window.dispatchEvent(new Event("resize"));
-      expect(focusUpdates).toEqual([false, true, false]);
+      expect(overlay.focusUpdates).toEqual([false, true, false]);
 
-      bar.dataset.alphaDetent = "typing";
+      overlay.bar.dataset.alphaDetent = "typing";
       window.dispatchEvent(new Event("resize"));
-      expect(focusUpdates).toEqual([false, true, false, true]);
+      expect(overlay.focusUpdates).toEqual([false, true, false, true]);
       stopOverlay();
     } finally {
-      root.remove();
-      if (previousBridge === undefined) delete host.AlphaOverlayNative;
-      else host.AlphaOverlayNative = previousBridge;
+      overlay.cleanup();
+    }
+  });
+
+  // spec/app/platform/index.md, "Story: Reach the phone's native capabilities"
+  it("coalesces rapid overlay DOM mutations onto one animation frame and ignores inner waveform churn", async () => {
+    const overlay = mountOverlayBar("sheet");
+    const wave = overlay.bar.appendChild(document.createElement("span"));
+    let height = 200;
+    let layoutReads = 0;
+    overlay.bar.getBoundingClientRect = () => {
+      layoutReads += 1;
+      return new DOMRect(0, 800 - height, 412, height);
+    };
+
+    try {
+      const stopOverlay = watchOverlaySurface(overlay.root);
+      expect(overlay.regionUpdates.length).toBe(1);
+      overlay.regionUpdates.length = 0;
+      layoutReads = 0;
+
+      for (let i = 1; i <= 20; i += 1) {
+        wave.style.transform = `scaleY(${i / 20})`;
+        wave.className = `wave-${i}`;
+        await Promise.resolve();
+      }
+      await Effect.runPromise(Effect.sleep("40 millis"));
+      expect([layoutReads, overlay.regionUpdates.length]).toEqual([0, 0]);
+
+      for (let i = 1; i <= 20; i += 1) {
+        height = 200 + i;
+        overlay.bar.style.height = `${height}px`;
+        await Promise.resolve();
+      }
+      await Effect.runPromise(Effect.sleep("40 millis"));
+      expect([layoutReads, overlay.regionUpdates.length]).toEqual([1, 1]);
+      expect(JSON.parse(overlay.regionUpdates[0]?.rectsJson ?? "[]")).toEqual([{ left: 0, top: 580, right: 412, bottom: 800 }]);
+      stopOverlay();
+    } finally {
+      overlay.cleanup();
     }
   });
 });
+
+function mountOverlayBar(detent: string) {
+  const regionUpdates: Array<{ readonly rectsJson: string; readonly density: number }> = [];
+  const focusUpdates: boolean[] = [];
+  const host = globalThis as {
+    AlphaOverlayNative?: {
+      setTouchableRegions(rectsJson: string, density: number): void;
+      setFocusable(focusable: boolean): void;
+      dismiss(): void;
+      openAppIntent(uri: string, claimId: string, payloadJson: string): boolean;
+    };
+  };
+  const previousBridge = host.AlphaOverlayNative;
+  host.AlphaOverlayNative = {
+    setTouchableRegions: (rectsJson, density) => { regionUpdates.push({ rectsJson, density }); },
+    setFocusable: (focusable) => { focusUpdates.push(focusable); },
+    dismiss: () => undefined,
+    openAppIntent: () => true,
+  };
+  const root = document.body.appendChild(document.createElement("main"));
+  const bar = root.appendChild(document.createElement("div"));
+  bar.dataset.alphaDetent = detent;
+  const cleanup = () => {
+    root.remove();
+    if (previousBridge === undefined) delete host.AlphaOverlayNative;
+    else host.AlphaOverlayNative = previousBridge;
+  };
+  return { root, bar, regionUpdates, focusUpdates, cleanup };
+}
 
 describe('Overlay external control banner (spec/app/control/overlay.md, "Story: Approve and stop Alpha in another app")', () => {
   // spec/app/control/overlay.md, "Stop is offered while a lease is active or an operation is under way, and asks the agent to stop, once at a time"
@@ -812,8 +858,8 @@ describe('Overlay external control banner (spec/app/control/overlay.md, "Story: 
   });
 });
 
-describe("Thin-app sibling launch extras, theme pack polarity, and standalone Reminders/Files handoffs", () => {
-  it('forwards parsed extras alongside extrasJson when launching sibling thin apps (spec/app/platform/index.md, "Story: Reach the phone\'s native capabilities")', async () => {
+describe("Suite-app sibling launch extras, theme pack polarity, and standalone Reminders/Files handoffs", () => {
+  it('forwards parsed extras alongside extrasJson when launching sibling suite apps (spec/app/platform/index.md, "Story: Reach the phone\'s native capabilities")', async () => {
     const calls: Array<Record<string, unknown>> = [];
     const unplug = plugIn({
       AlphaDevice: () => ({

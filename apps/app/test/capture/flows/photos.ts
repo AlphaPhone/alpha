@@ -161,10 +161,9 @@ function answering(world: PhoneWorld) {
 }
 
 /**
- * Albums the earlier Alpha made on this phone, `argument` their names each with its photos' ids. It made an album with a photo in it
- * (`camera-adapter.ts` at `origin/develop-old`), and the phone keeps its albums in the file this Alpha reads (eliza's `OwnedAlbums`), so they are still here.
+ * Albums already stored on this phone, `argument` their names each with its photos' ids (eliza's `OwnedAlbums`).
  */
-function earlierAlbums(_world: PhoneWorld, argument: Json) {
+function storedAlbums(_world: PhoneWorld, argument: Json) {
   (globalThis as unknown as { photosAlbums?: Kept[] }).photosAlbums = (argument as [string, string[]][]).map(([name, memberIds], at) => ({ id: `album-${String(at + 1)}`, name, revision: "album-rev-1", memberIds: [...memberIds] }));
 }
 
@@ -1827,9 +1826,9 @@ export const photos: AreaFlows = {
       },
     },
     {
-      id: "previous-copy",
-      title: "The saved copy the earlier Alpha left pending, found in the phone's journal",
-      stories: ['spec/app/photos/index.md, "Story: Carry out what I confirmed for Alpha"', 'spec/app/platform/adoption.md, "Story: Keep what the earlier Alpha kept"'],
+      id: "pending-copy",
+      title: "A stored pending saved copy, found in the phone's journal",
+      stories: ['spec/app/photos/index.md, "Story: Carry out what I confirmed for Alpha"', 'spec/app/platform/adoption.md, "Story: Import stored device state"'],
       phone: (world) => {
         const rows = localStorage.getItem("capture-rows");
         world.settings.timeoutScalePercent = 500;
@@ -1844,7 +1843,7 @@ export const photos: AreaFlows = {
         await capture.open("Photos");
         await page.getByText("Saved copy found.").waitFor({ timeout: 60_000 });
         await page.waitForTimeout(800);
-        await shot("Photos opened: the earlier Alpha's copy looked up and found");
+        await shot("Photos opened: the pending saved copy looked up and found");
         await onPhone((world) => { localStorage.setItem("capture-rows", JSON.stringify(world.photos.rows)); });
         await page.waitForTimeout(12_000);
         await page.reload({ waitUntil: "domcontentloaded" });
@@ -2113,7 +2112,7 @@ export const photos: AreaFlows = {
     },
     {
       id: "albums-phone",
-      title: "Albums on the phone: a new one the phone refuses, and an album the earlier Alpha made, changed and deleted",
+      title: "Albums on the phone: a new one the phone refuses, and a stored album changed and deleted",
       stories: [
         'spec/app/photos/albums.md, "Story: Keep albums"',
         'spec/app/photos/index.md, "Story: Change albums from what I am looking at"',
@@ -2122,7 +2121,7 @@ export const photos: AreaFlows = {
       async run(capture) {
         const { page, shot, onPhone } = capture;
         page.setDefaultTimeout(60_000);
-        await onPhone(earlierAlbums, [["Harbour walks", []]]);
+        await onPhone(storedAlbums, [["Harbour walks", []]]);
         await answered(capture);
         await tap(page, "Albums");
         await menu(page, "Photos tools", "New album");
@@ -2208,16 +2207,16 @@ export const photos: AreaFlows = {
       },
     },
     ...([
-      [21, "21 albums the earlier Alpha made, beside the three standard ones", "a 22nd album: Save stays off, the standard albums counted against the 24"],
-      [24, "24 albums of my own kept, as the earlier Alpha made them", "24 albums of my own kept: a 25th cannot be saved"],
+      [21, "21 stored albums, beside the three standard ones", "a 22nd album: Save stays off, the standard albums counted against the 24"],
+      [24, "24 albums of my own kept on the phone", "24 albums of my own kept: a 25th cannot be saved"],
     ] as const).map(([count, listed, label]) => ({
       id: `albums-${String(count)}`,
-      title: `${String(count)} albums kept from the earlier Alpha, and one more`,
+      title: `${String(count)} stored albums, and one more`,
       stories: ['spec/app/photos/albums.md, "Story: Keep albums"'] as const,
       async run(capture: Capture) {
         const { page, shot, onPhone } = capture;
         page.setDefaultTimeout(60_000);
-        await onPhone(earlierAlbums, Array.from({ length: count }, (_, at) => [`Album ${String(at + 1)}`, [item([9, 8, 6][at % 3] ?? 9)]]));
+        await onPhone(storedAlbums, Array.from({ length: count }, (_, at) => [`Album ${String(at + 1)}`, [item([9, 8, 6][at % 3] ?? 9)]]));
         await answered(capture);
         await tap(page, "Albums");
         await button(page, `Album ${String(count)}`).scrollIntoViewIfNeeded();
@@ -2240,7 +2239,7 @@ export const photos: AreaFlows = {
       async run(capture) {
         const { page, shot, onPhone } = capture;
         page.setDefaultTimeout(60_000);
-        await onPhone(earlierAlbums, [["Harbour walks", [item(6), item(4)]]]);
+        await onPhone(storedAlbums, [["Harbour walks", [item(6), item(4)]]]);
         await answered(capture);
         await openAddToAlbum(page, "Harbour walks", "Harbour at dusk.webp", "Keys.webp");
         await shot("Add to album open over two selected photos");
@@ -2322,7 +2321,7 @@ export const photos: AreaFlows = {
           for (const row of world.photos.rows) row.owned = false;
           world.photos.rows.push({ id: "m:external_primary:i:1", name: "Camera 1.jpg", owned: true, kind: "image", image: image as string, date: Date.now() - 50 * 86_400_000, width: 1200, height: 800, size: 240_000, revision: "rev-image-1", mutationRevision: "rev-image-1" });
         }, pictures[2] ?? "");
-        await onPhone(earlierAlbums, [["Harbour walks", []]]);
+        await onPhone(storedAlbums, [["Harbour walks", []]]);
         await onPhone(answering);
         await capture.open("Camera");
         await page.getByRole("region", { name: "Camera" }).waitFor();

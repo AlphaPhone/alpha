@@ -88,7 +88,7 @@ class NotesFolderProvider : ContentProvider() {
          * Reads folders from an existing owner Notes DB strictly without creating, migrating,
          * writing, or deleting on corruption (via [NO_OP_ERROR_HANDLER]). Falls back from
          * [SQLiteDatabase.OPEN_READONLY] to [SQLiteDatabase.OPEN_READWRITE] + `PRAGMA query_only = ON`
-         * so Compatibility-WAL DBs remain readable when Notes is cold-stopped and `-shm` is absent.
+         * so WAL DBs remain readable when Notes is cold-stopped and `-shm` is absent.
          */
         internal fun readFoldersFromExistingFile(
             dbFile: File,

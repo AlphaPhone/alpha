@@ -159,20 +159,19 @@ pure def slotRead(c: Composer, ticket: int, found: Found, revision: int): Compos
   else { ...c, read: read, slot: Open }
 ```
 
-### A draft the earlier Alpha kept for the conversation is taken once into an unused slot, and one it was sending comes back for review
+### An imported conversation draft is taken once into an unused slot, and one that was sending comes back for review
 
-The earlier Alpha kept each conversation's draft in the phone's secure
-store, in a slot named from the session and the conversation
-([adoption](../platform/adoption.md)). When the slot of the conversation
-that opens holds nothing, the earlier text is copied into it once, as it
-was marked: a draft is read as a saved draft, and a text the earlier Alpha
-was sending as one that may already have been sent, so it waits for the
-owner's review and is never sent by itself. A slot already used here, an
-empty or unreadable earlier slot, and another conversation's slot take
-nothing; the earlier slot is cleared only once this one holds the text.
+The phone's secure store may hold a conversation's draft in a slot named
+from the session and the conversation ([storage import](../platform/adoption.md)).
+When the slot of the conversation that opens holds nothing, the stored text
+is copied into it once, as it was marked: a draft is read as a saved draft,
+and a text that was sending is read as one that may already have been sent,
+so it waits for the owner's review and is never sent by itself. A slot already
+used here, an empty or unreadable import slot, and another conversation's slot
+take nothing; the import slot is cleared only once this one holds the text.
 
 ```quint
-pure def lawADraftTheEarlierAlphaWasSendingIsNeverHeld(c: Composer, ticket: int, revision: int): bool =
+pure def lawAnImportedSendingDraftIsNeverHeld(c: Composer, ticket: int, revision: int): bool =
   canSlotRead(c, ticket, revision) implies
     (slotRead(c, ticket, Sending, revision).unsettled and slotRead(c, ticket, Sending, revision).away == c.away)
 ```
@@ -263,8 +262,8 @@ pure def retry(c: Composer): Moved = written(false, { ...c, failing: false })
 
 What was saved is read again when the composer opens; attachments, the
 editor and a send in hand are gone. Tickets carry on, so no answer to
-what was asked before is taken after. A composer an earlier build kept
-while its editor and what it held could carry a question is read without
+what was asked before is taken after. A persisted composer record
+that carried a question field is read without
 the question, and with the rest as it was.
 
 ```quint

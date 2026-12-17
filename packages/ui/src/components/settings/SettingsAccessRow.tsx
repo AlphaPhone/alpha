@@ -57,6 +57,6 @@ export function SettingsAccessRow({ access, grant, onOpen, thinOpen, disabled }:
   if (!onOpen) return <SettingsFactRow title={title} reading={reading} />;
   const value = reading.word === "unavailable" ? { ...reading, compact: true } : reading;
   return <SettingsNavRow title={title} icon={icons[access]} value={<SettingsReading reading={value} />} onOpen={onOpen} disabled={disabled}
-    ref={thinOpen?.ref} data-alpha-thin-control={thinOpen?.layer} data-screen-label={thinOpen ? title : undefined}
+    ref={thinOpen?.ref} data-alpha-suite-control={thinOpen?.layer} data-screen-label={thinOpen ? title : undefined}
     data-screen-value-withheld={thinOpen ? "" : undefined} className="[&>span:last-child]:gap-3.5" />;
 }

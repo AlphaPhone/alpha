@@ -528,7 +528,7 @@ describe("Google Drive agent providers, consent gating, and emulator execution",
         expect(direct.data?.refusal).toBe("operation-required")
       })
     }
-    const classicShow = try promise(async () => show?.handler(runtime, {
+    const unreviewedShow = try promise(async () => show?.handler(runtime, {
       ...ownerMsg, content: { ...ownerMsg.content, metadata: { askBeforeActing: true } },
     }, undefined, { parameters: {} }))
     const forged = try promise(async () => create?.handler(runtime, forgedMsg, forgedState, folder))
@@ -536,7 +536,7 @@ describe("Google Drive agent providers, consent gating, and emulator execution",
     const guest = try promise(async () => list?.handler(runtime, guestMsg, undefined, { parameters: {} }))
     try Effect.try(() => {
       expect(withheld).toEqual([{ text: "", values: {}, data: {} }, { text: "", values: {}, data: {} }])
-      for (const response of [classicShow, forged, denied]) {
+      for (const response of [unreviewedShow, forged, denied]) {
         expect(response?.success).toBe(false)
         expect(response?.data).toEqual({ refusal: "phone-required", safetyCopy: true })
         expect(response?.verifiedUserFacing).toBe(true)

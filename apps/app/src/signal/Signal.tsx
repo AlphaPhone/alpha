@@ -24,7 +24,6 @@ import {
   SafetyNumberSheet,
   SignalSettingsSheet,
 } from "./Sheets.tsx";
-import { SignalAlphaPanel } from "./SignalAlphaPanel.tsx";
 import { SignalChatsView } from "./SignalChatsView.tsx";
 import { SignalThreadView } from "./SignalThreadView.tsx";
 
@@ -50,29 +49,23 @@ type ActiveSheet =
 
 function SignalScreenSheets({
   sheet,
-  alphaOpen,
   shown,
   activeChat,
   directContacts,
   onOpenChat,
   onOpenSheet,
   onCloseSheet,
-  onAlphaOpenChange,
-  onEditProposal,
   onCopy,
   runDesk,
   runDeskResult,
 }: {
   readonly sheet: ActiveSheet;
-  readonly alphaOpen: boolean;
   readonly shown: SignalShown;
   readonly activeChat: SignalChat | undefined;
   readonly directContacts: readonly SignalChat[];
   readonly onOpenChat: (chat: SignalChat) => void;
   readonly onOpenSheet: (next: ActiveSheet) => void;
   readonly onCloseSheet: () => void;
-  readonly onAlphaOpenChange: (open: boolean) => void;
-  readonly onEditProposal: () => void;
   readonly onCopy: (text: string, label?: string) => void;
   readonly runDesk: (work: (target: SignalDesk.Shape) => Effect.Effect<unknown, never, never>) => void;
   readonly runDeskResult: <A>(work: (target: SignalDesk.Shape) => Effect.Effect<A, never, never>) => Promise<A>;
@@ -82,6 +75,7 @@ function SignalScreenSheets({
       <NewChatSheet
         open={sheet === "new-chat"}
         contacts={directContacts}
+        chatThumbnails={shown.chatThumbnails}
         onOpenChange={(open) => { if (!open) onCloseSheet(); }}
         onSelectContact={onOpenChat}
         onOpenGroup={() => onOpenSheet("new-group")}
@@ -96,6 +90,7 @@ function SignalScreenSheets({
       <NewGroupSheet
         open={sheet === "new-group"}
         contacts={directContacts}
+        chatThumbnails={shown.chatThumbnails}
         onOpenChange={(open) => { if (!open) onCloseSheet(); }}
         runDesk={runDesk}
       />
@@ -103,6 +98,7 @@ function SignalScreenSheets({
       <ChatInfoSheet
         open={sheet === "chat-info"}
         chat={activeChat}
+        avatarSrc={activeChat !== undefined ? shown.chatThumbnails[activeChat.chat] : undefined}
         ownerAci={shown.status?.profile?.aci}
         now={shown.now}
         actionError={shown.actionError}
@@ -163,15 +159,6 @@ function SignalScreenSheets({
         onOpenChange={(open) => { if (!open) onCloseSheet(); }}
         runDeskResult={runDeskResult}
       />
-
-      <SignalAlphaPanel
-        open={alphaOpen}
-        shown={shown}
-        activeChat={activeChat}
-        onOpenChange={onAlphaOpenChange}
-        onEditProposal={shown.proposal === undefined ? undefined : onEditProposal}
-        runDesk={runDesk}
-      />
     </>
   );
 }
@@ -190,7 +177,6 @@ function SignalSessionScreen({ runtime, onBack, desk, shown }: SignalScreenProps
   const { toast, copy } = useCopyToast(runtime);
 
   const [sheet, setSheet] = useState<ActiveSheet>("none");
-  const [alphaOpen, setAlphaOpen] = useState(false);
   const [draft, setDraft] = useState({ chat: "", text: "" });
 
   const runDesk = useCallback(
@@ -280,7 +266,6 @@ function SignalSessionScreen({ runtime, onBack, desk, shown }: SignalScreenProps
     if (pending === undefined) return;
     const targetChat = knownSignalChatOf(shown, pending.chat);
     if (targetChat === undefined) return;
-    setAlphaOpen(false);
     if (activeChat?.chat === targetChat.chat) {
       setDraft({ chat: targetChat.chat, text: pending.text });
     } else {
@@ -369,7 +354,6 @@ function SignalSessionScreen({ runtime, onBack, desk, shown }: SignalScreenProps
           onCloseChat={() => runDesk((target) => target.chat({ type: "closeChat" }))}
           onOpenInfo={() => openSheet("chat-info")}
           onOpenSafety={() => openSheet("safety-number")}
-          onOpenAlpha={() => setAlphaOpen(true)}
           onCopy={copy}
           runDesk={runDesk}
         />
@@ -390,15 +374,12 @@ function SignalSessionScreen({ runtime, onBack, desk, shown }: SignalScreenProps
 
       <SignalScreenSheets
         sheet={sheet}
-        alphaOpen={alphaOpen}
         shown={shown}
         activeChat={activeChat}
         directContacts={directContacts}
         onOpenChat={(chat) => openChat(chat)}
         onOpenSheet={openSheet}
         onCloseSheet={closeSheet}
-        onAlphaOpenChange={setAlphaOpen}
-        onEditProposal={editPendingProposal}
         onCopy={copy}
         runDesk={runDesk}
         runDeskResult={runDeskResult}

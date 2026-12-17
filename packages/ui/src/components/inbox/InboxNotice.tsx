@@ -56,7 +56,7 @@ export type InboxNoticeProps = {
   onAction?: () => void;
   /** Puts the notice away; its button is shown only with it. */
   onDismiss?: () => void;
-  /** Drawn as the list's quiet status line, its action a chip under it, as develop's list tells what it knows. */
+  /** Drawn as the list's quiet status line, with its action as a chip under it. */
   plain?: boolean;
   /** Binds Try again on an actual failed list notice. */
   thinRetry?: RefCallback<HTMLButtonElement> | undefined;
@@ -74,7 +74,7 @@ export function InboxNotice({ kind, onAction, onDismiss, plain = false, thinRetr
     return (
       <div data-inbox-list-error={thinRetry === undefined ? undefined : ""} className="flex flex-col items-start gap-2 px-1 pb-2">
         <p role="status" className="text-xs text-muted-foreground">{text}</p>
-        {onAction && rest.action ? <button type="button" ref={thinRetry} data-alpha-thin-control={thinRetry === undefined ? undefined : "inbox-list"}
+        {onAction && rest.action ? <button type="button" ref={thinRetry} data-alpha-suite-control={thinRetry === undefined ? undefined : "inbox-list"}
           onClick={onAction} className={cn(focusRing, "min-h-9 rounded-action bg-secondary px-3 text-caption whitespace-nowrap text-secondary-foreground")}>{rest.action}</button> : null}
       </div>
     );

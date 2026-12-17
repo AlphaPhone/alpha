@@ -1,4 +1,4 @@
-// spec/app/slack/index.md, "Story: Connect a Slack workspace from my phone"; spec/app/slack/index.md, "Story: Search my Slack workspace"; spec/app/slack/index.md, "Story: Know who a message mentions"; spec/app/slack/index.md, "Story: See what changed in Slack while it is open"; spec/app/slack/index.md, "Story: Sign in to Slack again now that my agent holds it"
+// spec/app/slack/index.md, "Story: Connect a Slack workspace from my phone"; spec/app/slack/index.md, "Story: Search my Slack workspace"; spec/app/slack/index.md, "Story: Know who a message mentions"; spec/app/slack/index.md, "Story: See what changed in Slack while it is open"; spec/app/slack/index.md, "Story: Sign in to Slack through my agent"
 import {
   AppHeader,
   AssistantMessageDraftCard,
@@ -48,7 +48,7 @@ import { Bell, BellOff, ChevronDown, Copy, Ellipsis, FileText, Hash, Image, Info
 import { type ChangeEvent, memo, use, useCallback, useMemo, useRef, useState } from "react";
 import { slackMentionOpensProfile, slackMentionReads, slackPinsToBottom } from "../../gen/app__slack.ts";
 import { bindScreenControlVisit, bindScreenFill, claimScreenPress, screenControlVisit } from "../assistant/screen-dom.ts";
-import { thinScreenDestination, thinScreenMenu, useChatSheet } from "../assistant/thin-web-screen.ts";
+import { suiteScreenDestination, suiteScreenMenu, useChatSheet } from "../assistant/suite-web-screen.ts";
 import { useAttachmentTask } from "../messaging/attachments.ts";
 import { BackButton, CopyToast, backButton, hasMessagingListVisit, messagingClockNow, openMessagingAlpha, useCopyToast, useMessagingListVisit } from "../messaging/back.tsx";
 import { JumpToLatestButton, useChatScroll } from "../messaging/timeline.tsx";
@@ -317,7 +317,7 @@ function ChannelInfoSheet({
   return (
     <Sheet open={open && conversation !== undefined} onOpenChange={(next) => { if (!next) onClose(); }}>
       <SheetContent title={displayTitle || "Channel info"} closeLabel="Close channel info" className="bottom-0"
-        data-alpha-thin-layer={thinClose?.layer} closeButtonProps={thinClose?.button}>
+        data-alpha-suite-layer={thinClose?.layer} closeButtonProps={thinClose?.button}>
         {conversation === undefined ? null : (
           <div className="flex flex-col gap-4 pb-2" onClickCapture={thinClose?.takeOver} data-screen-withheld={thinClose ? "" : undefined}>
             <div className="flex flex-col items-center gap-2 text-center">
@@ -536,7 +536,7 @@ function NewMessage({ runtime, shown, draft, currentList, onChange, onClose }: {
   };
   const bindClose = (button: HTMLButtonElement | null) => {
     if (!button || !draft) return undefined;
-    return thinScreenDestination(button, () => {
+    return suiteScreenDestination(button, () => {
       const held = currentFinder(button);
       if (!held) return undefined;
       return (anchor) => anchor === held.list && currentList?.() === anchor && !held.sheet.isConnected;
@@ -548,9 +548,9 @@ function NewMessage({ runtime, shown, draft, currentList, onChange, onClose }: {
         title="New message" closeLabel="Close new message" className={launcherDraft ? undefined : "bottom-0"}
         withAskAlpha={!!launcherDraft}
         data-alpha-slack-new-message=""
-        data-alpha-thin-layer={thin ? "slack-new-dm" : undefined}
+        data-alpha-suite-layer={thin ? "slack-new-dm" : undefined}
         data-alpha-draft-revision={currentList ? draft?.revision : undefined}
-        closeButtonProps={thin ? { ref: bindClose, "data-alpha-thin-control": "slack-sections" } : {
+        closeButtonProps={thin ? { ref: bindClose, "data-alpha-suite-control": "slack-sections" } : {
           ref: bindLauncher, "data-screen-press-receipt": "",
           onClick: (event) => {
             const button = event.currentTarget;
@@ -573,7 +573,7 @@ function NewMessage({ runtime, shown, draft, currentList, onChange, onClose }: {
           value={query}
           ref={thin || launcherDraft ? bindPerson : bindLauncher}
           clearButtonProps={{ ref: bindLauncher }}
-          data-alpha-thin-control={thin ? "" : undefined}
+          data-alpha-suite-control={thin ? "" : undefined}
           data-screen-value-withheld=""
           onValueChange={(next) => { if (draft) change(edit(draft, next)); }}
         />
@@ -771,14 +771,14 @@ function useSlackConversationControls({ runtime, desk, shown, closing, thinList,
   const visit = eligible ? conversationVisit : undefined;
   const attachments = useChatSheet("slack-attachments", visit, currentComposer);
   const info = useChatSheet("slack-info", visit, currentComposer);
-  const options = eligible && !attachments.open && !info.open ? thinScreenMenu({
+  const options = eligible && !attachments.open && !info.open ? suiteScreenMenu({
     layer: "slack-conversation-options",
     source: conversationVisit,
     current: (button) => currentConversation(button) !== undefined && !desk.shown.get().commandSending,
   }) : undefined;
   const bindBack = (button: HTMLButtonElement | null) => {
     if (button === null || thinList === undefined) return;
-    return thinScreenDestination(button, () => {
+    return suiteScreenDestination(button, () => {
       const source = currentConversation(button);
       const parent = source?.closest("[data-alpha-view='Slack']");
       if (!source || !parent) return undefined;
@@ -792,7 +792,7 @@ function useSlackConversationControls({ runtime, desk, shown, closing, thinList,
   };
   const bindThreadBack = (button: HTMLButtonElement | null) => {
     if (button === null || !offersThreadBack) return;
-    return thinScreenDestination(button, () => {
+    return suiteScreenDestination(button, () => {
       const source = button.closest("[data-alpha-slack-conversation]");
       const parent = source?.closest("[data-alpha-view='Slack']");
       const field = draftFieldRef.current;
@@ -801,7 +801,7 @@ function useSlackConversationControls({ runtime, desk, shown, closing, thinList,
       return (anchor) => {
         const restored = desk.shown.get();
         return anchor.closest("[data-alpha-view='Slack']") === parent && !source.isConnected
-          && anchor.querySelector("textarea[data-alpha-thin-control]") !== null
+          && anchor.querySelector("textarea[data-alpha-suite-control]") !== null
           && restored.screen.thread === 0 && sameConversation(restored);
       };
     }, JSON.stringify([thinList, screen.channel, screen.historyTicket, screen.thread, screen.repliesTicket]));
@@ -812,7 +812,7 @@ function useSlackConversationControls({ runtime, desk, shown, closing, thinList,
     const stillOpen = () => field === draftFieldRef.current && field?.value === text
       && (!offersThreadBack || sameThread(desk.shown.get()))
       && (!offersBack || (slackListVisit(desk.shown.get(), desk.accountShown()) === thinList
-        && field?.closest("[data-alpha-slack-conversation]")?.querySelector("[data-alpha-thin-control='slack-sections']") != null));
+        && field?.closest("[data-alpha-slack-conversation]")?.querySelector("[data-alpha-suite-control='slack-sections']") != null));
     onClearEdit();
     run(runtime, (d) => d.act(closing, stillOpen));
   };
@@ -974,7 +974,7 @@ function Conversation({ runtime, desk, shown, dismissed, onDismiss, thinList }: 
   return (
     <div
       data-alpha-slack-conversation
-      data-alpha-thin-layer={covered ? undefined : thinDraft ? "slack-composer" : offersThreadBack ? "slack-thread" : undefined}
+      data-alpha-suite-layer={covered ? undefined : thinDraft ? "slack-composer" : offersThreadBack ? "slack-thread" : undefined}
       className={`flex h-full min-h-0 flex-col bg-background text-foreground ${launcherTop}`}
     >
       <AppHeader
@@ -1100,8 +1100,8 @@ function Conversation({ runtime, desk, shown, dismissed, onDismiss, thinList }: 
         />
       ) : null}
       <ChatComposer
-        unified
-        className="in-data-[alpha-covered]:pb-1.5 in-data-[alpha-native-keyboard=true]:pb-1.5 in-data-[alpha-field-keyboard]:pb-1.5 in-data-[alpha-surface=app]:pb-1.5 focus-within:pb-1.5"
+        floatingDock
+        className="in-data-[alpha-field-keyboard]:pb-2 focus-within:pb-2"
         thinDraft={thinDraft && !covered}
         thinAttach={attachments.trigger}
         fieldRef={draftFieldRef}
@@ -1382,7 +1382,7 @@ function useSlackSearchBindings({
     }),
     bindClear: (button: HTMLButtonElement | null) => {
       if (button === null) return undefined;
-      return thinScreenDestination(button, () => {
+      return suiteScreenDestination(button, () => {
         const input = button.parentElement?.querySelector<HTMLInputElement>("input[type='search']");
         const pending = input && prepareSearch(input, "");
         if (!pending || !pending.workspace.contains(button)) return undefined;
@@ -1416,7 +1416,7 @@ function useSlackListControls({ desk, shown, listVisit, dismissed, ordinary, que
       && !latest.drafts.some((draft) => awaitingReview(draft, dismissed)) ? list : undefined;
   };
   const options = offersListControls
-    ? thinScreenMenu({
+    ? suiteScreenMenu({
       layer: "slack-options",
       source: listVisit,
       current: (button) => currentList()?.contains(button) === true,
@@ -1424,13 +1424,13 @@ function useSlackListControls({ desk, shown, listVisit, dismissed, ordinary, que
   const bindNewMessage = (button: HTMLButtonElement | null) => {
     if (!button) return undefined;
     if (!offersListControls) return bindScreenControlVisit(button, launcher);
-    return thinScreenDestination(button, () => {
+    return suiteScreenDestination(button, () => {
       const list = currentList();
       if (!list?.contains(button)) return undefined;
       return (sheet) => currentList() === list && sheet.getAttribute("data-state") === "open"
         && sheet.getAttribute("data-alpha-draft-revision") === "0"
-        && sheet.querySelector<HTMLInputElement>("input[data-alpha-thin-control]")?.value === ""
-        && sheet.querySelector("[data-alpha-thin-control='slack-sections']") !== null;
+        && sheet.querySelector<HTMLInputElement>("input[data-alpha-suite-control]")?.value === ""
+        && sheet.querySelector("[data-alpha-suite-control='slack-sections']") !== null;
     }, listVisit);
   };
   const openNewMessage = (open: (draft: PersonSearch) => void, button?: HTMLButtonElement) => {
@@ -1537,14 +1537,14 @@ function Workspace({ runtime, desk, shown, dismissed, onDismiss, onBack }: {
       )}
       className={launcherTop}
       data-alpha-slack-list
-      data-alpha-thin-layer={standalone ? "slack-sections" : undefined}
+      data-alpha-suite-layer={standalone ? "slack-sections" : undefined}
       data-alpha-slack-read={standalone && loaded ? screen.listTicket : undefined}
       actions={(
         <div className="flex shrink-0 items-center">
           <Button variant="ghost" size="icon" aria-label="New message" disabled={account === undefined}
             onClick={(event) => openNewMessage(setWriting, event.currentTarget)} ref={bindNewMessage}
             data-screen-press-receipt={standalone ? undefined : ""}
-            data-alpha-thin-control={offersListControls ? "slack-new-dm" : undefined}>
+            data-alpha-suite-control={offersListControls ? "slack-new-dm" : undefined}>
             <SquarePen aria-hidden />
           </Button>
           <Menu>
@@ -1571,10 +1571,10 @@ function Workspace({ runtime, desk, shown, dismissed, onDismiss, onBack }: {
         clearLabel="Clear search"
         value={query}
         ref={offersSearch ? bindSearch : undefined}
-        data-alpha-thin-control={offersSearch ? "" : undefined}
+        data-alpha-suite-control={offersSearch ? "" : undefined}
         data-alpha-draft-revision={offersSearch ? screen.listTicket : undefined}
         data-screen-value-withheld={standalone ? "" : undefined}
-        clearButtonProps={offersSearch && searching ? { ref: bindClear, "data-alpha-thin-control": "slack-sections", "data-consequence": "none" } : undefined}
+        clearButtonProps={offersSearch && searching ? { ref: bindClear, "data-alpha-suite-control": "slack-sections", "data-consequence": "none" } : undefined}
         onValueChange={changeSearch}
       />
       <Tabs
@@ -1595,7 +1595,7 @@ function Workspace({ runtime, desk, shown, dismissed, onDismiss, onBack }: {
                 key={tab.value}
                 value={tab.value}
                 data-screen-label={tab.label}
-                data-alpha-thin-control={!tab.counted || offersListControls ? "" : undefined}
+                data-alpha-suite-control={!tab.counted || offersListControls ? "" : undefined}
                 className="flex-none shrink-0 px-2.5 whitespace-nowrap"
                 onClick={(event) => {
                   event.currentTarget.scrollIntoView?.({ block: "nearest", inline: "nearest" });

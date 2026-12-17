@@ -12,7 +12,7 @@
       ],
       "status": "unverified",
       "contractHash": "866670a3b3123a4b027e54f2e88f56249c75faf2d425ba08be5fcd2797996fee",
-      "notes": "Loopback fake of the launcher's AlphaSignalBridge (GET /status, POST /link/start, GET /chats, GET /chats/:id/messages, GET /search, POST /send, POST /send-media, GET /attachments/:id, GET /events, POST /disconnect with a scripted wipe failure), enforcing its Bearer token and Origin refusal, for upstream createAndroidLoopbackSignalApi journeys. Unverified: the real bridge runs only inside the Android launcher, so parity is checked by its JVM tests rather than a live capture."
+      "notes": "Loopback fake of the launcher's AlphaSignalBridge (GET /status, POST /link/start, GET /chats, GET /chats/:id/messages, GET /search, POST /send, POST /send-media, GET /attachments/:id, GET /events, POST /disconnect with a scripted wipe failure), enforcing its Bearer token and Origin refusal, for upstream createAndroidLoopbackSignalApi journeys. Unverified: the real bridge runs only inside the Android launcher, so behavior is checked by its JVM tests rather than a live capture."
     },
     {
       "service": "anthropic",
@@ -25,7 +25,7 @@
       ],
       "status": "unverified",
       "contractHash": "f57335e903d8eb417bbdefa557368a7db629eb5a2f7cd924d7426a9b74fcd13a",
-      "notes": "Stateful loopback Anthropic Messages API emulator built on vibestack/emulate (/v1/messages JSON + SSE streaming, tool_use, /v1/messages/count_tokens, /v1/models, x-vibestack-namespace isolation, FaultArmory 429/529, /__control/script). Pending live Anthropic parity capture."
+      "notes": "Stateful loopback Anthropic Messages API emulator built on vibestack/emulate (/v1/messages JSON + SSE streaming, tool_use, /v1/messages/count_tokens, /v1/models, x-vibestack-namespace isolation, FaultArmory 429/529, /__control/script). Pending live Anthropic capture."
     },
     {
       "service": "cartesia",
@@ -37,8 +37,8 @@
         "packages/eliza-harness/src/providers/cartesia-voice.ts"
       ],
       "status": "verified",
-      "contractHash": "acbb5f4b608d64b55536b20320db423041f6398fb8e005c81d23f64c445d695c",
-      "verifiedAt": "2026-12-04T07:22:55.967Z",
+      "contractHash": "d27ab8eab676d764f581a3eb9a912c87c4335d8dab4276b2ecf6034148abcb30",
+      "verifiedAt": "2026-12-16T14:01:08.922Z",
       "verifiedEndpoints": [
         "GET /voices",
         "POST /tts/bytes"

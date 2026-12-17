@@ -13,7 +13,7 @@ import android.view.animation.LinearInterpolator;
 import android.widget.TextView;
 
 /**
- * Text label supporting OG Alpha animate-sweep shimmer (1800ms horizontal highlight band) and
+ * Text label supporting Alpha animate-sweep shimmer (1800ms horizontal highlight band) and
  * 3-dot animate-blink indicator (1200ms staggered 0/200/400ms) for Thinking and Processing states.
  * Respects ANIMATOR_DURATION_SCALE reduced motion cleanly.
  */
@@ -80,7 +80,7 @@ final class AlphaShimmerLabelView extends TextView {
         return 0.2f + 0.8f * pulse;
     }
 
-    /** Softens the resting shimmer veil (~46% blend toward baseColor, matching OG popover/46 over foreground). */
+    /** Softens the resting shimmer veil (~46% blend toward baseColor, matching popover/46 over foreground). */
     static int blendShimmerBaseColor(int base, int highlight) {
         float t = 0.46f;
         int a = Math.round(((highlight >>> 24) & 0xFF) * (1f - t) + ((base >>> 24) & 0xFF) * t);
@@ -90,7 +90,7 @@ final class AlphaShimmerLabelView extends TextView {
         return (a << 24) | (r << 16) | (g << 8) | b;
     }
 
-    /** OG 4x-width sweep period with calm dimmed rest between passes. */
+    /** 4x-width sweep period with calm dimmed rest between passes. */
     static float computeShimmerTranslateX(float measuredWidthPx, float progress) {
         float width = Math.max(measuredWidthPx, 120f);
         float bandHalf = width * 0.30f;

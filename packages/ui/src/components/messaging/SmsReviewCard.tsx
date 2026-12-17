@@ -35,14 +35,14 @@ export type SmsReviewCardProps = {
  * @model spec/app/contacts/agent.md
  */
 export function SmsReviewCard({ to, number, body, note, hint, review, onSend, onDecline, sendDisabled = false, declineDisabled = false, className }: SmsReviewCardProps) {
-  const actionBtn = cn(focusRing, "inline-flex min-h-9 shrink-0 items-center rounded-action px-4 text-sm font-semibold disabled:cursor-default disabled:opacity-50");
+  const actionBtn = cn(focusRing, "inline-flex min-h-9 shrink-0 items-center rounded-full px-4 text-sm font-semibold transition-colors duration-fast ease-standard disabled:cursor-default disabled:opacity-50");
   return (
     <section aria-label={`Text to ${to}`} data-screen-withheld="" data-alpha-sms-review="" data-alpha-review={review}
       className={cn("overflow-hidden rounded-tile bg-secondary text-foreground", className)}>
       <div className="px-4 pt-3.5 pb-3 text-left">
         <div className="flex items-center gap-2">
           <MessageSquare aria-hidden className="size-4 shrink-0 text-alpha" />
-          <div className="text-sm font-semibold">Review SMS</div>
+          <div className="text-sm font-semibold">Send text</div>
         </div>
         <small className="mt-1 block text-meta text-muted-foreground wrap-anywhere">To: {to}{number ? (number.startsWith("(") ? ` ${number}` : ` (${number})`) : ""}</small>
         <span data-alpha-telephony-review-body="" className="mt-2 block rounded-sm bg-background px-3 py-2.5 text-lg leading-details font-medium whitespace-pre-wrap text-foreground wrap-anywhere ring-1 ring-border ring-inset">{body}</span>
@@ -52,12 +52,12 @@ export function SmsReviewCard({ to, number, body, note, hint, review, onSend, on
       {onDecline || onSend ? (
         <div className="flex items-center justify-end gap-2 border-t border-border/60 px-4 py-2.5">
           {onDecline ? (
-            <button type="button" aria-label="Decline" disabled={declineDisabled} className={cn(actionBtn, "bg-accent text-foreground")} onClick={onDecline}>
+            <button type="button" aria-label="Decline" disabled={declineDisabled} className={cn(actionBtn, "bg-accent text-secondary-foreground hover:bg-accent/80 active:bg-accent/70")} onClick={onDecline}>
               Decline
             </button>
           ) : null}
           {onSend ? (
-            <button type="button" aria-label="Send this text" data-alpha-review-send="" disabled={sendDisabled} className={cn(actionBtn, "bg-alpha text-alpha-foreground")} onClick={onSend}>
+            <button type="button" aria-label="Send this text" data-alpha-review-send="" disabled={sendDisabled} className={cn(actionBtn, "bg-alpha text-alpha-foreground hover:bg-alpha/90 active:bg-alpha/80")} onClick={onSend}>
               Send
             </button>
           ) : null}

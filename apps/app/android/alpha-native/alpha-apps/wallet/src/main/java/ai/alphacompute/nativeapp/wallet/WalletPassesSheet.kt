@@ -96,7 +96,7 @@ private fun passKindIcon(kind: PassKind): ImageVector = when (kind) {
     PassKind.BANK_LINK -> Icons.Rounded.AccountBalance
 }
 
-private fun resolvePassCardColors(pass: WalletPassRecord, palette: WalletOgPalette): Pair<Color, Color> {
+private fun resolvePassCardColors(pass: WalletPassRecord, palette: WalletPalette): Pair<Color, Color> {
     val bgArgb = WalletPassSecurity.parseColorArgb(pass.backgroundColor)
     if (bgArgb == null) {
         return palette.secondary to palette.fg
@@ -117,7 +117,7 @@ private fun resolvePassCardColors(pass: WalletPassRecord, palette: WalletOgPalet
 internal fun WalletPassesDeck(
     placements: ScreenPlacements<WalletSheet>,
     uiState: WalletUiState,
-    palette: WalletOgPalette,
+    palette: WalletPalette,
     onImportPkpassClick: () -> Unit,
     onOpenAddPass: (AddPassMode) -> Unit,
     onSelectPass: (String) -> Unit,
@@ -377,7 +377,7 @@ internal fun WalletPassesDeck(
 
         if (bankLinks.isNotEmpty()) {
             item(key = "bank-links-group") {
-                WalletOgListGroup(heading = "Bank quick-links", palette = palette) {
+                WalletListGroup(heading = "Bank quick-links", palette = palette) {
                     bankLinks.forEachIndexed { idx, link ->
                         if (idx > 0) {
                             HorizontalDivider(
@@ -488,7 +488,7 @@ internal fun WalletPassesDeck(
 private fun PassSecondaryActionPill(
     icon: ImageVector,
     label: String,
-    palette: WalletOgPalette,
+    palette: WalletPalette,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
@@ -524,7 +524,7 @@ private fun PassSecondaryActionPill(
 private fun PassFilterChip(
     label: String,
     selected: Boolean,
-    palette: WalletOgPalette,
+    palette: WalletPalette,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
@@ -546,7 +546,7 @@ private fun PassFilterChip(
 }
 
 @Composable
-private fun PassSectionHeading(text: String, palette: WalletOgPalette) {
+private fun PassSectionHeading(text: String, palette: WalletPalette) {
     Text(
         text = text,
         color = palette.muted,
@@ -560,7 +560,7 @@ private fun PassSectionHeading(text: String, palette: WalletOgPalette) {
 @Composable
 private fun PassDeckCard(
     pass: WalletPassRecord,
-    palette: WalletOgPalette,
+    palette: WalletPalette,
     dimmed: Boolean = false,
     onClick: () -> Unit,
 ) {
@@ -703,7 +703,7 @@ internal fun AddPassSheetContent(
     onClose: () -> Unit,
     isImporting: Boolean,
     errorMessage: String?,
-    palette: WalletOgPalette,
+    palette: WalletPalette,
     onSelectMode: (AddPassMode) -> Unit,
     onChoosePkpassFile: () -> Unit,
     onSaveManualPass: (ManualPassDraft) -> Unit,
@@ -1040,7 +1040,7 @@ internal fun AddPassSheetContent(
                     Text("Save bank quick-link", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                 }
 
-                WalletOgListGroup(heading = "Popular banks", palette = palette) {
+                WalletListGroup(heading = "Popular banks", palette = palette) {
                     WALLET_BANK_PRESETS.forEachIndexed { idx, preset ->
                         if (idx > 0) {
                             HorizontalDivider(
@@ -1101,7 +1101,7 @@ internal fun PassDetailSheetContent(
     errorMessage: String?,
     onCoverChanged: (Any, Boolean) -> Unit,
     copyStatus: WalletCopy,
-    palette: WalletOgPalette,
+    palette: WalletPalette,
     onToggleBrightness: () -> Unit,
     onCopyCode: (String) -> Unit,
     onOpenBankLink: (String) -> Unit,
@@ -1386,7 +1386,7 @@ internal fun PassDetailSheetContent(
         }
 
         if (pass.notes.isNotBlank() || pass.backFields.isNotEmpty() || pass.serialNumber.isNotBlank()) {
-            WalletOgListGroup(heading = "Details", palette = palette) {
+            WalletListGroup(heading = "Details", palette = palette) {
                 var rowCount = 0
                 if (pass.notes.isNotBlank()) {
                     PassInfoRow(label = "Notes", value = pass.notes, palette = palette)
@@ -1502,7 +1502,7 @@ internal fun PassDetailSheetContent(
 private fun PassInfoRow(
     label: String,
     value: String,
-    palette: WalletOgPalette,
+    palette: WalletPalette,
 ) {
     Column(
         modifier = Modifier

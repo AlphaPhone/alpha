@@ -35,7 +35,7 @@ import { MessageActionMenu, type MessageActions } from "./MessageActionMenu.tsx"
 import { NewMessageDock } from "./NewMessageDock.tsx";
 import { useNewRecipientTitle } from "./new-recipient.ts";
 import { bindScreenFill } from "../assistant/screen-dom.ts";
-import { thinScreenDestination, useChatSheet } from "../assistant/thin-web-screen.ts";
+import { suiteScreenDestination, useChatSheet } from "../assistant/suite-web-screen.ts";
 import { StandaloneView } from "../surface.ts";
 
 export interface MessagesProps {
@@ -51,10 +51,8 @@ type HandoffProps = { handoff?: NewMessageHandoff | undefined; discardHandoff: (
 
 const header = "flex min-h-12 shrink-0 items-center gap-1 px-2";
 /**
- * The top of the Messages list as the Pixel drew it on Sunday's v119 (Alpha 45f6bed30): 8px under the status bar
- * (`prototype/phone.css:45`; the 8px is the list's own `pt-2`), then the serif "Messages" title with Search and the pencil New message at its end
- * (`prototype/template.html:566-571`, `phone.css:304,311-317`). The title row is at least 56px (`.alpha-stage-header`, `phone.css:304`), so
- * above 150% text it grows with its wrapped title; only Search keeps the same top at a fixed 56px (`template.html:581`).
+ * The top of the Messages list: 8px under the status bar, then the serif "Messages" title with Search and New message at its end.
+ * The title row is at least 56px so above 150% text it grows with its wrapped title; Search stays at a fixed 56px.
  */
 const messagesTop = "mt-[max(var(--alpha-native-inset-top,0px),env(safe-area-inset-top))] in-data-[alpha-call-strip-over]:mt-0";
 const messagesHeader = cn(messagesTop, "shrink-0 in-data-[alpha-launcher]:min-h-14 in-data-[alpha-launcher]:gap-1 in-data-[alpha-launcher]:[&>button[aria-label]:not([aria-label^=Back])]:size-11 in-data-[alpha-launcher]:[&>button[aria-label]:not([aria-label^=Back])]:min-w-11");
@@ -88,7 +86,7 @@ function Faces({ labels, large }: { labels: ReadonlyArray<string>; large: boolea
   );
 }
 
-/** A message's time as develop's bubbles say it: the time today, and the date before it on another day. `today` is the start of the local day. */
+/** A message's time for chat bubbles: the time today, and the date before it on another day. `today` is the start of the local day. */
 function stamp(at: number, today: number): string {
   const date = new Date(at);
   const day = new Date(today);
@@ -135,7 +133,7 @@ const conversationIsReady = (page: MessagesState, thread: number, ticket: number
   page.front && page.pane === "Conversation" && page.thread === thread && page.page.ticket === ticket
     && page.page.status === "Loaded" && !page.people && !page.confirming && !removing(page) && page.returning === 0;
 
-const toField = "input[aria-label='To'][data-alpha-thin-control]";
+const toField = "input[aria-label='To'][data-alpha-suite-control]";
 const readyThreads = (state: MessagesState) => state.front && state.pane === "Threads" && !state.searching && !smsNeeded(state) && state.list.status === "Loaded";
 const ordinaryThreads = (state: MessagesState) => readyThreads(state) && state.chip === "AllThreads" && !state.sought;
 const readySearch = (state: MessagesState) => state.front && state.pane === "Threads" && state.searching && !smsNeeded(state) && state.list.status === "Loaded";
@@ -204,8 +202,8 @@ export const Messages = memo(function Messages({ runtime, onBack, onOpenLink }: 
   const threadLayer = state.searching ? messagesSearchLayer : messagesListLayer;
   return (
     <section ref={setView} data-alpha-messages data-sheet={dock.open ? "open" : "closed"} aria-label="Messages"
-      data-alpha-thin-layer={layerAtRoot ? threadLayer : undefined}
-      data-alpha-thin-ready={listAnchor === undefined ? undefined : loadedThreads} data-alpha-messages-list-visit={listAnchor}
+      data-alpha-suite-layer={layerAtRoot ? threadLayer : undefined}
+      data-alpha-suite-ready={listAnchor === undefined ? undefined : loadedThreads} data-alpha-messages-list-visit={listAnchor}
       onPointerDownCapture={touch} onKeyDownCapture={touch} onFocusCapture={touch}
       onClickCapture={touch} onInputCapture={touch} onWheelCapture={touch}
       className="group/messages relative flex h-full min-h-0 flex-col overflow-hidden data-[sheet=closed]:pt-2">
@@ -305,7 +303,7 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
   const thinOlder = listAtRoot && can(olderThreads) && threads.length > 0 && handoff === undefined && draftOpening === undefined;
   const bindNew: RefCallback<HTMLButtonElement> = (button) => {
     if (!button || !thinNew) return;
-    return thinScreenDestination(button, () => {
+    return suiteScreenDestination(button, () => {
       const root = button.closest("[data-alpha-messages]");
       const before = currentMessages(runtime);
       if (!root || messagesListVisit(before) !== listVisit) return undefined;
@@ -320,7 +318,7 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
   };
   const bindOlder: RefCallback<HTMLButtonElement> = (button) => {
     if (!button || !thinOlder) return;
-    return thinScreenDestination(button, () => {
+    return suiteScreenDestination(button, () => {
       const root = button.closest("[data-alpha-messages]");
       const header = root?.querySelector("[data-alpha-messages-header]");
       const viewport = button.closest("[data-alpha-messages-threads]");
@@ -348,7 +346,7 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
   };
   const bindClearSearch: RefCallback<HTMLButtonElement> = (button) => {
     if (!button || !thinClearSearch) return;
-    return thinScreenDestination(button, () => {
+    return suiteScreenDestination(button, () => {
       const root = button.closest("[data-alpha-messages]");
       const header = button.closest("[data-alpha-messages-search-header]");
       const input = header?.querySelector<HTMLInputElement>("input[type=search]");
@@ -369,7 +367,7 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
   };
   const bindRetry: RefCallback<HTMLButtonElement> = (button) => {
     if (!button || !failedAtRoot) return;
-    return thinScreenDestination(button, () => {
+    return suiteScreenDestination(button, () => {
       const root = button.closest("[data-alpha-messages]");
       const header = root?.querySelector("[data-alpha-messages-search-header],[data-alpha-messages-header]");
       const input = header?.querySelector<HTMLInputElement>("input[type=search]") ?? null;
@@ -405,24 +403,24 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
     <>
       {searching ? (
         <header className={cn("flex h-13 shrink-0 items-center gap-0.5 px-2 in-data-[alpha-launcher]:h-14", messagesTop)} data-alpha-messages-search-header
-          data-alpha-thin-layer={thinSearch && !failedAtRoot ? messagesSearchLayer : undefined}
-          data-alpha-thin-ready={standalone && readySearch(state) && !state.sought && query === "" ? clearedSearch : undefined}>
-          {!launcher && <Button variant="ghost" size="icon" className="size-13 rounded-lg" aria-label="Back to messages" data-alpha-thin-control="messages-list" onClick={closeSearch}><ChevronLeft /></Button>}
+          data-alpha-suite-layer={thinSearch && !failedAtRoot ? messagesSearchLayer : undefined}
+          data-alpha-suite-ready={standalone && readySearch(state) && !state.sought && query === "" ? clearedSearch : undefined}>
+          {!launcher && <Button variant="ghost" size="icon" className="size-13 rounded-lg" aria-label="Back to messages" data-alpha-suite-control="messages-list" onClick={closeSearch}><ChevronLeft /></Button>}
           <div role="search" aria-label="Search messages" className="min-w-0 flex-1">
-            <SearchField autoFocus keepClear aria-label="Search conversations" data-alpha-thin-control="" placeholder="Search conversations"
+            <SearchField autoFocus keepClear aria-label="Search conversations" data-alpha-suite-control="" placeholder="Search conversations"
               value={query} onValueChange={typeQuery} clearLabel="Clear search" className="[&_button]:size-13 [&_button]:min-w-13 [&_button]:rounded-tile [&_input:focus-visible]:outline-none"
-              clearButtonProps={thinClearSearch ? { ref: bindClearSearch, "data-alpha-thin-control": messagesSearchLayer,
-                "data-alpha-thin-ready": clearedSearch, "data-consequence": "none" } : undefined} />
+              clearButtonProps={thinClearSearch ? { ref: bindClearSearch, "data-alpha-suite-control": messagesSearchLayer,
+                "data-alpha-suite-ready": clearedSearch, "data-consequence": "none" } : undefined} />
           </div>
         </header>
       ) : (
         <AppHeader title="Messages" className={messagesHeader} data-alpha-messages-header="" data-alpha-stage-header=""
-          data-alpha-thin-layer={!listAtRoot && !failedAtRoot && (thinSearch || thinNew) ? messagesListLayer : undefined}
+          data-alpha-suite-layer={!listAtRoot && !failedAtRoot && (thinSearch || thinNew) ? messagesListLayer : undefined}
           data-alpha-messages-list-visit={listAtRoot ? undefined : listVisit}
           leading={onBack && <Button variant="ghost" size="icon" className="rounded-lg" aria-label="Back to apps" onClick={onBack}><ChevronLeft /></Button>}>
-          {can(openSearch) && <Button variant="ghost" size="icon" className="rounded-tile" aria-label="Search messages" data-alpha-messages-search data-alpha-thin-control={messagesSearchLayer} onClick={() => { runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.set({ sought: "" }))); void send(openSearch); }}><Search className="size-5" /></Button>}
+          {can(openSearch) && <Button variant="ghost" size="icon" className="rounded-tile" aria-label="Search messages" data-alpha-messages-search data-alpha-suite-control={messagesSearchLayer} onClick={() => { runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.set({ sought: "" }))); void send(openSearch); }}><Search className="size-5" /></Button>}
           {can(newMessage) && <Button variant="ghost" size="icon" className="rounded-tile" aria-label="New message" data-alpha-messages-new
-            ref={thinNew ? bindNew : undefined} data-alpha-thin-control={thinNew ? messagesDraftLayer : undefined}
+            ref={thinNew ? bindNew : undefined} data-alpha-suite-control={thinNew ? messagesDraftLayer : undefined}
             disabled={draftOpening === "Opening" || handoffOpening} onClick={() => void openNew()}><Pencil className="size-5" /></Button>}
         </AppHeader>
       )}
@@ -443,7 +441,7 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
             className="min-h-0 flex-1 touch-pan-y overflow-y-auto overscroll-contain py-1">
             {state.list.status === "Loading" && state.threads === 0 && <div className="flex justify-center py-8"><Spinner label="Reading conversations" /></div>}
             {threadsFailed(state) && <Banner variant="destructive" className="mx-4 my-2" action={can(retryThreads) && <Button size="sm" variant="outline"
-              ref={failedAtRoot ? bindRetry : undefined} data-alpha-thin-control={failedAtRoot ? searching ? messagesSearchLayer : messagesListLayer : undefined}
+              ref={failedAtRoot ? bindRetry : undefined} data-alpha-suite-control={failedAtRoot ? searching ? messagesSearchLayer : messagesListLayer : undefined}
               onClick={() => void send(retryThreads)}>Retry</Button>}>Couldn’t load conversations</Banner>}
             {(noThreads(state) || noMatches(state)) && <EmptyState icon={<MessageSquare />} title={noMatches(state) ? "No matches" : "No conversations"} />}
             {state.threads > 0 && (
@@ -452,8 +450,8 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
               </ul>
             )}
             {can(olderThreads) && <div className="grid place-items-center py-2"><Button size="icon" variant="secondary" aria-label="Older conversations"
-              ref={thinOlder ? bindOlder : undefined} data-alpha-thin-control={thinOlder ? messagesListLayer : undefined}
-              data-alpha-thin-ready={thinOlder ? loadedThreads : undefined} onClick={() => void send(olderThreads)}><ChevronDown className="size-5" /></Button></div>}
+              ref={thinOlder ? bindOlder : undefined} data-alpha-suite-control={thinOlder ? messagesListLayer : undefined}
+              data-alpha-suite-ready={thinOlder ? loadedThreads : undefined} onClick={() => void send(olderThreads)}><ChevronDown className="size-5" /></Button></div>}
           </div>
         </>
       )}
@@ -516,7 +514,7 @@ const MessageText = memo(function MessageText({ text, onOpenLink }: { text: stri
   return <>{parts}{text.slice(consumed)}</>;
 });
 
-/** Develop's picture mark beside a picture message's label: a frame with a hill line, stroked. */
+/** Picture mark beside a picture message's label: a frame with a hill line, stroked. */
 function PictureGlyph() {
   return (
     <svg aria-hidden viewBox="0 0 24 24" className="size-4 shrink-0" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
@@ -720,7 +718,7 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
   };
   const bindBack: RefCallback<HTMLButtonElement> = (button) => {
     if (!button || !thinBack || !reply) return;
-    return thinScreenDestination(button, () => {
+    return suiteScreenDestination(button, () => {
       const root = button.closest("[data-alpha-messages]");
       const field = button.closest("[data-alpha-messages-conversation]")?.querySelector<HTMLTextAreaElement>(replyField);
       const live = currentConversation();
@@ -784,10 +782,10 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
     <div data-alpha-messages-conversation="" className="flex min-h-0 flex-1 flex-col"
       data-screen-withheld={standalone && removing(state) ? "pending-message-deletion"
         : standalone && (privateConversation || several || actions?.copy || actions?.remove || state.page.status === "Failed") ? "" : undefined}
-      data-alpha-thin-layer={showsOrdinary ? messagesConversationLayer : undefined} data-alpha-thin-describe={showsOrdinary ? "" : undefined}>
+      data-alpha-suite-layer={showsOrdinary ? messagesConversationLayer : undefined} data-alpha-suite-describe={showsOrdinary ? "" : undefined}>
       <header className={cn(header, "pb-2", messagesTop)} data-alpha-navigation-header data-alpha-stage-header>
         {(can({ type: "back" }) || state.confirming) && <Button variant="ghost" size="icon" aria-label="Back"
-          ref={thinBack ? bindBack : undefined} data-alpha-thin-control={thinBack ? messagesListLayer : undefined}
+          ref={thinBack ? bindBack : undefined} data-alpha-suite-control={thinBack ? messagesListLayer : undefined}
           onClick={() => { clearChoice(runtime); void send({ type: "back" }); }}><ChevronLeft /></Button>}
         <h1 data-screen-withheld={standalone ? "" : undefined} className="flex min-w-0 flex-1 text-lg font-bold">
           <button type="button" disabled={!openTitle} onClick={openTitle || undefined}
@@ -978,7 +976,7 @@ function Compose({ runtime, title, labels, addresses, thread, currentReply }: Me
       const conversation = element.closest("[data-alpha-messages-conversation]");
       const here = () => conversation?.contains(element) === true && element.isConnected
         && fieldRef.current === element;
-      const ready = () => here() && element.hasAttribute("data-alpha-thin-control")
+      const ready = () => here() && element.hasAttribute("data-alpha-suite-control")
         && !element.readOnly && element.value === "" && currentEmptyReply();
       if (value.trim() === "" || value.length > element.maxLength || !ready()) return undefined;
       let staged = false;
@@ -1012,7 +1010,7 @@ function Compose({ runtime, title, labels, addresses, thread, currentReply }: Me
         : <MessageAttachmentsMenu media={media} />)}
       <Textarea className="max-h-[min(10.5rem,28dvh)] min-h-11 min-w-0 flex-1 overflow-y-auto rounded-none border-0 bg-transparent py-2.75 pr-0.5 pl-2 leading-field shadow-none focus-visible:outline-none" aria-label={writingTo(labels)} placeholder={writingTo(labels)} rows={1} value={text} maxLength={MMS_MAX_BODY} readOnly={!editable}
         data-screen-label={standalone ? "Message" : undefined} data-screen-value-withheld={standalone ? "" : undefined}
-        data-alpha-thin-control={thinReply ? "" : undefined}
+        data-alpha-suite-control={thinReply ? "" : undefined}
         data-alpha-draft-revision={thinReply ? `${state.slot.draft.base}:${state.slot.draft.edits}` : undefined} ref={bindReply}
         onChange={(event) => type(event.target.value)} />
       {([["Attach a picture", picturesInputRef, false], ["Take a picture", cameraInputRef, true]] as const).map(([label, input, camera]) => (
@@ -1193,7 +1191,7 @@ function bindNewMessageMore({
   readonly readyPicker: (page: MessagesState) => boolean;
 }) {
   if (!button || !thinMore || draftWitness === undefined) return;
-  return thinScreenDestination(button, () => {
+  return suiteScreenDestination(button, () => {
     const panel = button.closest("[data-alpha-messages-draft-visit]");
     const viewport = button.closest("[data-alpha-messages-picks]");
     const list = viewport?.querySelector("[data-alpha-messages-contact-picker]");
@@ -1236,7 +1234,7 @@ function bindNewMessageBack({ button, runtime, saves, fresh, draftWitness, sameD
   readonly sameDraft: (page: MessagesState) => boolean;
 }) {
   if (!button || draftWitness === undefined) return;
-  return thinScreenDestination(button, () => {
+  return suiteScreenDestination(button, () => {
     const root = button.closest("[data-alpha-messages]");
     const source = button.closest("[data-alpha-messages-draft-visit]");
     const before = currentMessages(runtime);
@@ -1438,15 +1436,15 @@ function NewMessage({ runtime, messages: { state, can, send }, handoff, discardH
   const allow = { type: "allow", need: "ContactsAccess" } as const;
   const settings = { type: "goToSettings", need: "ContactsAccess" } as const;
   return (
-    <div className="flex min-h-0 flex-1 flex-col" data-alpha-thin-layer={thinDraft ? messagesDraftLayer : undefined}
+    <div className="flex min-h-0 flex-1 flex-col" data-alpha-suite-layer={thinDraft ? messagesDraftLayer : undefined}
       data-messages-return={state.front && editable && handoff === undefined && textSave === undefined
         ? `${fresh.visit}:${fresh.revision}:${queryRevision}` : undefined}
       data-recipient-picker={fresh.picking ? "open" : "closed"}
       data-alpha-draft-revision={draftWitness} data-alpha-messages-draft-visit={thinDraft ? fresh.visit : undefined}
-      data-alpha-thin-ready={thinPicker ? loadedContacts : undefined}>
+      data-alpha-suite-ready={thinPicker ? loadedContacts : undefined}>
       <header data-alpha-navigation-header className={cn(header, "items-start pr-3 pb-2", messagesTop)}>
         {can({ type: "back" }) && <Button variant="ghost" size="icon" aria-label="Back" disabled={textSave?.status === "Saving"}
-          ref={thinDraft ? bindBack : undefined} data-alpha-thin-control={thinDraft ? fresh.picking ? messagesDraftLayer : messagesListLayer : undefined}
+          ref={thinDraft ? bindBack : undefined} data-alpha-suite-control={thinDraft ? fresh.picking ? messagesDraftLayer : messagesListLayer : undefined}
           onClick={() => void send({ type: "back" })}><ChevronLeft /></Button>}
         <RecipientField tags={tags} selected={selected} query={query} placeholder="Name or number" readOnly={!editable}
           inputRef={thinDraft ? bindTo : inputRef} screenControl={thinDraft}
@@ -1483,8 +1481,8 @@ function NewMessage({ runtime, messages: { state, can, send }, handoff, discardH
             </ul>
           )}
           {can(loadMore) && <button type="button" className={`${textLink} mx-4`} data-alpha-messages-more-contacts=""
-            ref={thinMore ? bindMore : undefined} data-alpha-thin-control={thinMore ? messagesDraftLayer : undefined}
-            data-alpha-thin-ready={thinMore ? loadedContacts : undefined} onClick={() => void send(loadMore)}>More contacts</button>}
+            ref={thinMore ? bindMore : undefined} data-alpha-suite-control={thinMore ? messagesDraftLayer : undefined}
+            data-alpha-suite-ready={thinMore ? loadedContacts : undefined} onClick={() => void send(loadMore)}>More contacts</button>}
         </>}
       </div>
       <NewMessageDock runtime={runtime} scope={fresh} contactsAllowed={contactsAllowed} draft={kept} textarea={messageRef}

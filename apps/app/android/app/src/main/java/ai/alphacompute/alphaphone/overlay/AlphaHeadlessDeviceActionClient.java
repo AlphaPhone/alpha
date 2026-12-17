@@ -129,7 +129,7 @@ public final class AlphaHeadlessDeviceActionClient {
     static final String CAP_PHOTOS_VIEW_NEWEST_V1 = "photos.view-newest.v1";
     static final String CAP_NOTES_ORGANIZE_V1 = "notes.organize.v1";
     static final String CAP_SYSTEM_CONTROLS_V1 = "system.controls.v1";
-    static final String CAP_SCREEN_CONTROL_V1 = "screen.control.v1";
+    static final String CAP_SCREEN_CONTROL = "screen.control.v1";
     static final String CAP_REMINDERS_LOCAL_RECORD_V1 = "reminders.local-record.v1";
     static final String CAP_REMINDERS_LOCAL_RECORD_V2 = "reminders.local-record.v2";
     static final Set<String> OWNER_CONTROL_CAPABILITIES = Set.of(CAP_NOTES_ORGANIZE_V1, CAP_SYSTEM_CONTROLS_V1);
@@ -1845,8 +1845,8 @@ public final class AlphaHeadlessDeviceActionClient {
                             regOrdinary.add(cap);
                         }
                     }
-                    if (offered.contains(CAP_SCREEN_CONTROL_V1)) {
-                        regCaps.put(CAP_SCREEN_CONTROL_V1);
+                    if (offered.contains(CAP_SCREEN_CONTROL)) {
+                        regCaps.put(CAP_SCREEN_CONTROL);
                     }
                     Map<String, Object> regHeaders = preservedOwner == null
                         ? immutableHeaders
@@ -6476,7 +6476,7 @@ public final class AlphaHeadlessDeviceActionClient {
         // spec/app/calendar/sharing.md, "The days the owner asked about are read from the calendars Calendar shows, with titles and times alone"
         private boolean appendFeed(List<Entry> rows, long start, long end, ZoneId zone) {
             String from = formatIsoMillisUtc(start), until = formatIsoMillisUtc(end);
-            String path = "/api/lifeops/calendar/feed?timeMin=" + urlEncode(from) + "&timeMax=" + urlEncode(until)
+            String path = "/api/calendar/feed?timeMin=" + urlEncode(from) + "&timeMax=" + urlEncode(until)
                 + "&timeZone=" + urlEncode(zone.getId());
             CompletableFuture<AgentChannel.Response> call = null;
             try {

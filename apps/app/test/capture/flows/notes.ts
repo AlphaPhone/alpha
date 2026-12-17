@@ -1714,8 +1714,8 @@ export const notes: AreaFlows = {
         };
       },
       stories: [
-        'spec/app/notes/previous.md, "Story: Look at the notes from before"',
-        'spec/app/notes/previous.md, "Story: Leave the notes from before"',
+        'spec/app/notes/savedImport.md, "Story: Look at saved imported notes"',
+        'spec/app/notes/savedImport.md, "Story: Leave saved imported notes"',
       ],
       async run(capture) {
         const { page, shot } = capture;

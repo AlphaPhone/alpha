@@ -31,8 +31,8 @@ every other page it covers the pages under it and leaves Ask Alpha in reach:
 the owner asks Ask Alpha about the account section in front, and touching
 Ask Alpha never closes it.
 
-Each page rises over the one it was opened from, as Alpha's earlier build
-drew it, and the pages on the way to it stay under it; Back takes the page
+Each page rises over the one it was opened from,
+and the pages on the way to it stay under it; Back takes the page
 away at once and shows its parent at the row the owner left. Before Settings
 knows its page, it shows the first page's header, never a blank screen.
 
@@ -113,7 +113,7 @@ an Alpha image, which is a phone. What the build
 and the phone are never changes while Alpha runs. A development build is
 the development server or a build that allows test mocks
 ([platform](../platform/index.md)), opened with the explicit `?tools=1`
-query, as Alpha's earlier build gated its Developer page; that query alone
+query; that query alone
 admits nothing, and a development build opened without it shows Settings
 as a production build does. A production build, a release or a debug one,
 never shows the developer pages or their controls.

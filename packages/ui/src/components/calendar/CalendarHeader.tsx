@@ -19,7 +19,7 @@ export type CalendarHeaderProps = Omit<ComponentProps<"header">, "title"> & {
   children?: ReactNode;
 };
 
-/** v119 45f6bed30 prototype/template.html:1136 and prototype.css:13: on the launcher the header is 56px tall, 20px in from the left with no Back, and its actions are 44px. */
+/** On the launcher the header is 56px tall, 20px in from the left with no Back, and its actions are 44px. */
 const launcherHeader = "in-data-[alpha-launcher]:min-h-14 in-data-[alpha-launcher]:pl-5 in-data-[alpha-launcher]:has-[>button[aria-label=Back]]:pl-2 in-data-[alpha-launcher]:[&>div>button]:size-11";
 
 /**
@@ -33,7 +33,7 @@ export function CalendarHeader({ title, expanded = false, onTitle, titleRef, tit
     <header data-host-chrome="" className={cn("flex min-h-13 shrink-0 flex-wrap items-center gap-x-0.5 gap-y-1 px-2 in-data-[alpha-title-row]:in-data-[alpha-launcher]:@container", launcherHeader, className)} {...props}>
       {leading}
       <h1 className="m-0 flex min-w-0 max-w-full grow items-center text-xl leading-plain font-semibold wrap-anywhere in-data-[alpha-launcher]:font-display in-data-[alpha-launcher]:text-3xl in-data-[alpha-launcher]:font-light in-data-[alpha-title-row]:order-last in-data-[alpha-title-row]:basis-full in-data-[alpha-title-row]:in-data-[alpha-launcher]:[font-size:min(var(--text-3xl),calc((100cqi_-_30px)/4.4*var(--alpha-own-text-scale,1)/var(--alpha-text-scale,1)))]">
-        <button ref={titleRef} type="button" aria-label={`Choose date: ${title}`} aria-expanded={expanded} disabled={!onTitle} onClick={onTitle} data-alpha-thin-control={titleLayer}
+        <button ref={titleRef} type="button" aria-label={`Choose date: ${title}`} aria-expanded={expanded} disabled={!onTitle} onClick={onTitle} data-alpha-suite-control={titleLayer}
           className={cn(focusRing, "flex min-h-12 min-w-0 max-w-full grow items-center gap-1.5 rounded-lg text-left disabled:cursor-default")}>
           <span className="min-w-0">{title}</span>
           <Chevron aria-hidden className="mt-1 size-4.5 shrink-0 text-muted-foreground" />

@@ -32,7 +32,7 @@ const sheetRow = cn(
   "flex min-h-12 w-full items-center gap-4 px-5 text-left text-base text-drive-fg hover:bg-drive-surface",
 );
 
-/** Active bottom-sheet role or general-access menu on the unified Share screen. */
+/** Active bottom-sheet role or general-access menu on the Share screen. */
 export type DriveShareMenuState =
   | { kind: "newRole" }
   | { kind: "collabRole"; collaboratorId: string }
@@ -199,7 +199,7 @@ function DriveShareMenuSheet({
 }
 
 /**
- * Unified single-screen Google Drive Share & Manage Access screen with M3 role menus, M3 Notify switch,
+ * Single-screen Google Drive Share & Manage Access screen with M3 role menus, M3 Notify switch,
  * pending access requests, collaborators, general access, and Copy link (zero native selects or checkboxes).
  */
 export function DriveShareScreen({

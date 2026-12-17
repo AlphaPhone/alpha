@@ -47,8 +47,8 @@ export function Send({ ledger, sending, offerClose }: { ledger: Ledger; sending:
     <Sheet open onOpenChange={(open) => { if (!open) closeWalletSheet(can(close), closeButtonRef, returnedToCrypto, () => send(close)); }}>
       <SheetContent
         ref={sheetRef} title="Send" closeLabel="Close transfer draft" withAskAlpha={offered}
-        data-alpha-thin-layer={offered ? walletTransferDraftLayer : undefined}
-        closeButtonProps={offered ? { ref: bindClose, "data-alpha-thin-control": walletSectionsLayer, "data-screen-press-receipt": "", "data-consequence": "none" } : undefined}
+        data-alpha-suite-layer={offered ? walletTransferDraftLayer : undefined}
+        closeButtonProps={offered ? { ref: bindClose, "data-alpha-suite-control": walletSectionsLayer, "data-screen-press-receipt": "", "data-consequence": "none" } : undefined}
         actions={<Button data-screen-withheld="" loading={state.stage === "Asking"} disabled={state.stage !== "Asking" && !can(ask)} onClick={() => void send(ask)}>Review</Button>}
       >
         <div className="flex flex-col gap-3 pb-2" data-screen-withheld="">

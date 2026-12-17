@@ -775,7 +775,7 @@ function createDriveItems() {
 
     // Trashed items
     {
-      id: "tr-doc-1", name: "Old-Q3-Draft", kind: "gdoc", parentId: "root",
+      id: "tr-doc-1", name: "Q3-Draft", kind: "gdoc", parentId: "root",
       starred: false, shared: false, offline: false, trashed: true, trashedDaysLeft: 24,
       bytes: 64512, modifiedTs: REF_NOW - 30 * day, modifiedByMeTs: REF_NOW - 30 * day, openedByMeTs: REF_NOW - 30 * day,
       modifiedLabel: "Nov 11", openedLabel: "Nov 11", reason: "Deleted 6 days ago",
@@ -786,7 +786,7 @@ function createDriveItems() {
       doc: { body: "Archived Q3 planning notes.", undoStack: [], redoStack: [], format: { bold: false, italic: false, underline: false, strike: false, align: "left", style: "Normal", fontSize: 15, color: "", highlight: "", list: "none", lineSpacing: 1.65 }, comments: [] },
     },
     {
-      id: "tr-pdf-1", name: "Legacy-Spec-v1.pdf", kind: "gpdf", parentId: "fld-projects",
+      id: "tr-pdf-1", name: "Q3-Spec-Draft.pdf", kind: "gpdf", parentId: "fld-projects",
       starred: false, shared: false, offline: false, trashed: true, trashedDaysLeft: 12,
       bytes: 1887436, modifiedTs: REF_NOW - 45 * day, modifiedByMeTs: REF_NOW - 45 * day, openedByMeTs: REF_NOW - 45 * day,
       modifiedLabel: "Oct 26", openedLabel: "Oct 26", reason: "Deleted 18 days ago",
@@ -794,7 +794,7 @@ function createDriveItems() {
       generalAccess: "restricted", linkRole: "viewer", accessProposals: [],
       collaborators: [{ name: "Alex Rivera", email: "alex@alphacompute.ai", role: "owner", hue: 264 }],
       activity: [],
-      pdfPages: [{ title: "Legacy Spec v1", body: "Superseded by Q4 Product Launch Plan." }],
+      pdfPages: [{ title: "Q3 Spec Draft", body: "Replaced by Q4 Product Launch Plan." }],
     },
   ];
 }
@@ -1998,7 +1998,7 @@ function renderSearchView(S) {
 }
 
 /* ============================================================================
-   Unified Share & Manage Access Screen (M3 Menus + Switch + Access Proposals)
+   Share & Manage Access Screen (M3 Menus + Switch + Access Proposals)
    ============================================================================ */
 function renderShareScreen(S) {
   const sh = S.drive.shareScreen;
@@ -3474,7 +3474,7 @@ P.registerDomain("drive", P.nativeSuite ? nativeDriveDomain() : {
       });
     },
 
-    // Unified Share & Manage Access + Access Proposals
+    // Share & Manage Access + Access Proposals
     "drive-open-share": (S, el) => {
       S.drive.actionFileId = null;
       S.drive.sheetEditor.moreOpen = false;

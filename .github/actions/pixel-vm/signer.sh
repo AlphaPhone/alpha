@@ -5,7 +5,7 @@ umask 077
 test "$(git rev-parse HEAD)" = "$TOOL_COMMIT"
 test "$PIXEL_RELEASE_IMAGE" = "https://www.googleapis.com/compute/v1/projects/alpha-aosp-lab-20261024/global/images/alpha-pixel-signer-$TOOL_COMMIT"
 [[ "$PIXEL_RELEASE_IMAGE_ID" =~ ^[1-9][0-9]*$ ]]
-if [[ "${PIXEL_LEGACY_OTA:-none}" != none ]]; then
+if [[ "${PIXEL_OTA:-none}" != none ]]; then
   [[ "$PIXEL_SOURCE" == "$GITHUB_SHA" && -z "$BUILDER_IMAGE_ID" && -z "$RESOLVED_IMAGE_ID" ]]
   gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" -f branch=main -f event=push -f status=success -f head_sha="$GITHUB_SHA" |
     jq -e --arg sha "$GITHUB_SHA" 'any(.workflow_runs[]; .head_sha == $sha and .head_repository.id == 1396333361 and .head_branch == "main" and .event == "push" and .conclusion == "success")' >/dev/null
@@ -18,25 +18,110 @@ for commit in "$PIXEL_SOURCE" "$GITHUB_SHA"; do
   fi
   test "$(git rev-parse --verify "$commit^{commit}")" = "$commit"
 done
-policy=(apps/app/aosp/pixel10a.json apps/app/aosp/pixel10a-release.json apps/app/aosp/pixel10a-ota-channel.json
-  apps/app/aosp/pixel10a-enrollment.json apps/app/aosp/pilot-system-update-enrollment.json apps/app/aosp/signing)
-selection=${PIXEL_LEGACY_OTA:-none}
+controller_policy=(apps/app/aosp/pixel10a.json apps/app/aosp/pixel10a-release.json apps/app/aosp/pixel10a-ota-channel.json
+  apps/app/aosp/pixel10a-enrollment.json apps/app/aosp/signing)
+pinned_policy=(apps/app/aosp/signing)
+selection=${PIXEL_OTA:-none}
 case "$selection" in
   none) ;;
   field|original-v1508-v1532)
     [[ "$PIXEL_PURPOSE" == release && "${PIXEL_NATIVE_UI:-false}" == false ]]
-    policy+=(apps/app/aosp/pixel10a-bridge-sources.json) ;;
+    controller_policy+=(apps/app/aosp/pixel10a-bridge-sources.json)
+    pinned_policy+=(apps/app/aosp/pixel10a-bridge-sources.json) ;;
   *) exit 1 ;;
 esac
 if [[ "$PIXEL_PURPOSE" == qualification ]]; then
-  policy+=(apps/app/aosp/pixel10a-qualification.json)
+  controller_policy+=(apps/app/aosp/pixel10a-qualification.json)
+  pinned_policy+=(apps/app/aosp/pixel10a-qualification.json)
   test "$PIXEL_SOURCE" = "$GITHUB_SHA"
   git cat-file -e "$PIXEL_SOURCE:apps/app/aosp/pixel10a-qualification.json"
 else
   test "$PIXEL_PURPOSE" = release
 fi
-git diff --exit-code --name-only "$PIXEL_SOURCE" "$GITHUB_SHA" -- eliza.lock.json "${policy[@]}"
-git diff --exit-code --name-only "$PIXEL_SOURCE" "$TOOL_COMMIT" -- "${policy[@]}" ':(exclude)apps/app/aosp/signing/release-signer.json'
+git diff --exit-code --name-only "$PIXEL_SOURCE" "$GITHUB_SHA" -- eliza.lock.json "${controller_policy[@]}"
+git diff --exit-code --name-only "$PIXEL_SOURCE" "$TOOL_COMMIT" -- "${pinned_policy[@]}" ':(exclude)apps/app/aosp/signing/release-signer.json'
+trust_match() {
+  local file=$1 filter=$2 source_val tool_val
+  source_val=$(git show "$PIXEL_SOURCE:$file" | jq -eSc "$filter")
+  tool_val=$(git show "$TOOL_COMMIT:$file" | jq -eSc "$filter")
+  test "$source_val" = "$tool_val"
+}
+trust_match apps/app/aosp/pixel10a.json '{
+  target: (.target | strings),
+  sourceProfile: (.sourceProfile | strings),
+  vendorDirectory: (.vendorDirectory | strings),
+  productName: (.productName | strings),
+  releaseConfig: (.releaseConfig | strings),
+  launcher: {
+    moduleName: (.launcher.moduleName | strings),
+    packageName: (.launcher.packageName | strings)
+  },
+  listener: {
+    moduleName: (.listener.moduleName | strings),
+    packageName: (.listener.packageName | strings)
+  },
+  systemUpdater: (.systemUpdater | booleans)
+}'
+trust_match apps/app/aosp/pixel10a-release.json '{
+  product: (.product | strings),
+  target: (.target | strings),
+  device: {
+    codename: (.device.codename | strings),
+    androidRelease: (.device.androidRelease | strings)
+  },
+  lunch: {
+    development: (.lunch.development | strings),
+    production: (.lunch.production | strings)
+  },
+  sourceLock: {
+    catalogSha256: (.sourceLock.catalogSha256 | strings | select(test("^[0-9a-f]{64}$"))),
+    file: (.sourceLock.file | strings),
+    sha256: (.sourceLock.sha256 | strings | select(test("^[0-9a-f]{64}$")))
+  },
+  signer: {
+    apkDescriptor: (.signer.apkDescriptor | strings),
+    applicationCertificateSha256: (.signer.applicationCertificateSha256 | strings | select(test("^[0-9a-f]{64}$"))),
+    platformCertificateSha256: (.signer.platformCertificateSha256 | strings | select(test("^[0-9a-f]{64}$"))),
+    releaseCertificates: (.signer.releaseCertificates | objects | select(length > 0)),
+    apexPayloadAvbPublicKeySha256: (.signer.apexPayloadAvbPublicKeySha256 | strings | select(test("^[0-9a-f]{64}$")))
+  },
+  avb: {
+    algorithm: (.avb.algorithm | strings),
+    vbmetaKey: (.avb.vbmetaKey | strings),
+    chainedPartitions: (.avb.chainedPartitions | arrays | select(length > 0)),
+    publicKeyMetadata: (.avb.publicKeyMetadata | strings),
+    publicKeySha256: (.avb.publicKeySha256 | strings | select(test("^[0-9a-f]{64}$")))
+  },
+  ota: {
+    channel: (.ota.channel | strings)
+  }
+}'
+trust_match apps/app/aosp/pixel10a-ota-channel.json '{
+  channel: (.channel | strings),
+  product: (.product | strings),
+  device: (.device | strings),
+  otaCertificateSha256: (.otaCertificateSha256 | strings | select(test("^[0-9a-f]{64}$"))),
+  avbPublicKeySha256: (.avbPublicKeySha256 | strings | select(test("^[0-9a-f]{64}$"))),
+  downgradeAllowed: (.downgradeAllowed | booleans),
+  stockFactoryImage: {
+    filename: (.recovery.stockFactoryImage.filename | strings),
+    sha256: (.recovery.stockFactoryImage.sha256 | strings | select(test("^[0-9a-f]{64}$")))
+  }
+}'
+has_source_enrollment=false
+has_tool_enrollment=false
+if git cat-file -e "$PIXEL_SOURCE:apps/app/aosp/pixel10a-enrollment.json" 2>/dev/null; then has_source_enrollment=true; fi
+if git cat-file -e "$TOOL_COMMIT:apps/app/aosp/pixel10a-enrollment.json" 2>/dev/null; then has_tool_enrollment=true; fi
+test "$has_source_enrollment" = "$has_tool_enrollment"
+if [[ "$has_source_enrollment" == true ]]; then
+  trust_match apps/app/aosp/pixel10a-enrollment.json '
+    select(has("manifestUrl") | not) |
+    {
+      schema: (.schema | select(. == 1)),
+      sourceLockSha256: (.sourceLockSha256 | strings | select(test("^[0-9a-f]{64}$"))),
+      productMakefileSha256: (.productMakefileSha256 | strings | select(test("^[0-9a-f]{64}$")))
+    }'
+fi
 if [[ "$selection" != none ]]; then
   bridge_policy=apps/app/aosp/pixel10a-bridge-sources.json
   jq -e '.schema == "alpha-pixel-bridge-sources/v1" and ([.sources[].version] | sort == [1508,1532])' "$bridge_policy" >/dev/null

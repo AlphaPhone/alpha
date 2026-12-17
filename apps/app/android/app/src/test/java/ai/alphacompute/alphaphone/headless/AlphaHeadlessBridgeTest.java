@@ -32,6 +32,8 @@ import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONObject;
@@ -53,6 +55,43 @@ public final class AlphaHeadlessBridgeTest {
     public void setUp() {
         app = RuntimeEnvironment.getApplication();
         app.getSharedPreferences(AlphaWidgetTheme.CACHE_PREFS, Context.MODE_PRIVATE).edit().clear().commit();
+    }
+
+    // spec/app/assistant/context.md, "A turn uses an authorized position already in hand or goes without it, even during a permission check or a read"
+    @Test
+    public void locationDoesNotQueueBehindAStalledProviderOrCrossTurns() throws Exception {
+        long now = System.currentTimeMillis();
+        var fix = new AlphaHeadlessLocationProvider.LocationFix(37.7749, -122.4194, 12.4f, now, "gps", true);
+        var started = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var fine = new AtomicBoolean(true);
+        var pending = new StubLocationEnv(true, true, false, now, List.of(fix)) {
+            @Override public boolean hasFineLocationPermission() { return fine.get(); }
+            @Override public List<AlphaHeadlessLocationProvider.LocationFix> readKnownFixes() {
+                started.countDown();
+                try {
+                    if (!release.await(5, TimeUnit.SECONDS)) throw new AssertionError("Turn stalled on location");
+                } catch (InterruptedException stop) {
+                    throw new AssertionError(stop);
+                }
+                return super.readKnownFixes();
+            }
+        };
+        var ready = new StubLocationEnv(true, true, false, now, List.of(fix));
+        var first = AlphaHeadlessLocationProvider.request(pending);
+        try {
+            assertTrue(started.await(5, TimeUnit.SECONDS));
+            assertFalse(first.isDone());
+            assertNull(first.getNow(null));
+            var next = AlphaHeadlessLocationProvider.request(ready);
+            assertTrue(next.isDone());
+            assertNull(next.getNow(fix));
+            fine.set(false);
+        } finally {
+            release.countDown();
+        }
+        assertNull(first.get(5, TimeUnit.SECONDS));
+        assertEquals(fix, AlphaHeadlessLocationProvider.request(ready).get(5, TimeUnit.SECONDS));
     }
 
     @Test
@@ -294,7 +333,7 @@ public final class AlphaHeadlessBridgeTest {
     public void localTimeChangeRetiresBothOldReadsWithoutClearingOtherSummaries() {
         var duringRead = new AtomicReference<Runnable>();
         var sync = new AlphaHeadlessWidgetSync(app, (method, path, body, headers) -> {
-            if (path.startsWith("/api/lifeops/calendar/feed?timeMin=") && path.contains("&timeMax=")
+            if (path.startsWith("/api/calendar/feed?timeMin=") && path.contains("&timeMax=")
                 && path.contains("&timeZone=")) return ok("{\"state\":\"complete\",\"events\":[]}");
             if (path.equals("/api/alpha/reminders")) return ok("{\"items\":[]}");
             if (!path.equals("/api/alpha/clock")) throw new AssertionError(path);
@@ -357,7 +396,7 @@ public final class AlphaHeadlessBridgeTest {
         AlphaHeadlessWidgetSync sync = new AlphaHeadlessWidgetSync(
             app,
             (method, path, body, headers) -> {
-                if (path.startsWith("/api/lifeops/calendar/feed?timeMin=")) return ok(calBody);
+                if (path.startsWith("/api/calendar/feed?timeMin=")) return ok(calBody);
                 if (path.equals("/api/alpha/reminders")) return ok(remBody);
                 if (path.equals("/api/notes/state")) return ok(notesBody);
                 if (path.equals("/api/alpha/clock")) return ok(clockBody);
@@ -431,7 +470,7 @@ public final class AlphaHeadlessBridgeTest {
     @Test
     public void dayRequestsTwoLocalDatesAcrossDstAndSelectsAnOngoingOccurrence() {
         var zone = ZoneId.of("America/Los_Angeles");
-        assertEquals("/api/lifeops/calendar/feed?timeMin=2026-03-08T08%3A00%3A00Z"
+        assertEquals("/api/calendar/feed?timeMin=2026-03-08T08%3A00%3A00Z"
             + "&timeMax=2026-03-10T07%3A00%3A00Z&timeZone=America%2FLos_Angeles",
             AlphaHeadlessWidgetSync.calendarFeed(LocalDate.of(2026, 3, 8), zone));
         long now = Instant.parse("2026-03-08T19:30:00Z").toEpochMilli();
@@ -1133,7 +1172,7 @@ public final class AlphaHeadlessBridgeTest {
         return CompletableFuture.completedFuture(new AlphaHeadlessWidgetSync.HttpReply(200, body));
     }
 
-    private static final class StubLocationEnv implements AlphaHeadlessLocationProvider.Environment {
+    private static class StubLocationEnv implements AlphaHeadlessLocationProvider.Environment {
         private final boolean fine;
         private final boolean coarse;
         private final boolean locked;

@@ -6,7 +6,7 @@ import android.content.pm.ApplicationInfo
 
 /**
  * Fail-closed Sandboxed Google Play (`GmsCompat`) state machine delegating policy validation
- * directly to Phase 1's [SandboxedPlayPolicy] and [AlphaPlayBridge].
+ * directly to [SandboxedPlayPolicy] and [AlphaPlayBridge].
  */
 class SandboxedPlayStateMachine(
     private var gmsCompatPresent: Boolean = true,
@@ -21,7 +21,7 @@ class SandboxedPlayStateMachine(
         val REQUIRED_INSTALL_ORDER: List<String> = SandboxedPlayPolicy.REQUIRED_INSTALL_ORDER
         val REQUIRED_UNINSTALL_ORDER: List<String> = SandboxedPlayPolicy.REQUIRED_UNINSTALL_ORDER
 
-        /** Delegate strict `/data/app/` partition verification directly to Phase 1's [SandboxedPlayPolicy]. */
+        /** Delegate strict `/data/app/` partition verification directly to [SandboxedPlayPolicy]. */
         fun isSandboxedPath(path: String?): Boolean = SandboxedPlayPolicy.isSandboxedLocation(path)
 
         /**
@@ -34,7 +34,7 @@ class SandboxedPlayStateMachine(
             return !isSystem && !isUpdatedSystem && SandboxedPlayPolicy.isSandboxedLocation(sourceDir)
         }
 
-        /** Delegate strict `GMS -> Play Store` prerequisite check to Phase 1's [SandboxedPlayPolicy]. */
+        /** Delegate strict `GMS -> Play Store` prerequisite check to [SandboxedPlayPolicy]. */
         fun isValidNextInstallPackage(targetPackage: String, installedPackages: Set<String>): Boolean =
             SandboxedPlayPolicy.validateStepOrder(targetPackage, installedPackages).ok()
     }
@@ -57,7 +57,7 @@ class SandboxedPlayStateMachine(
     }
 
     /**
-     * Ingest a live [SandboxedPlayPolicy.SandboxAudit] produced by Phase 1's [AlphaPlayBridge.audit].
+     * Ingest a live [SandboxedPlayPolicy.SandboxAudit] produced by [AlphaPlayBridge.audit].
      *
      * On an Alpha ROM (`gmsCompatPresent == true`), enforces fail-closed audit state directly.
      * On a stock Android / non-GmsCompat image (`gmsCompatPresent == false`), reports the real

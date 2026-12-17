@@ -10,7 +10,7 @@ html {
 }
 
 [data-alpha-launcher-home] {
-  background-image: url("../aosp/wallpaper/alpha-next-wallpaper-light.svg");
+  background-image: url("../aosp/wallpaper/alpha-wallpaper-light.svg");
   background-size: cover;
   background-repeat: no-repeat;
   background-position: center;
@@ -21,7 +21,7 @@ html {
 }
 
 :root.dark [data-alpha-launcher-home] {
-  background-image: url("../aosp/wallpaper/alpha-next-wallpaper.png");
+  background-image: url("../aosp/wallpaper/alpha-wallpaper.png");
 }
 
 :root.dark [data-alpha-launcher-home] [data-home-tile] {
@@ -53,6 +53,7 @@ html:not([data-alpha-keyboard]) [tabindex="-1"]:focus-visible {
 [data-alpha-surface="app"] {
   --alpha-dock-overlap: 84px !important;
   --alpha-dock-clearance: 84px !important;
+  --alpha-dock-bar-clearance: 84px !important;
 }
 
 [data-alpha-surface="app"]:not([data-alpha-view="Camera"], [data-alpha-view="Maps"]) [data-alpha-shell-page],
@@ -64,6 +65,7 @@ html:not([data-alpha-keyboard]) [tabindex="-1"]:focus-visible {
 html:has([data-alpha-slack-conversation] [data-alpha-unified-composer]:focus-within) [data-alpha-surface="app"] {
   --alpha-dock-overlap: 0px !important;
   --alpha-dock-clearance: 0px !important;
+  --alpha-dock-bar-clearance: 0px !important;
 }
 
 :is(html[data-alpha-native-keyboard="true"], html[data-alpha-covered], html[data-alpha-field-keyboard]) [data-alpha-surface="app"]:not([data-alpha-view="Camera"], [data-alpha-view="Maps"]) [data-alpha-shell-page],

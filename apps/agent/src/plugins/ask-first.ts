@@ -1,6 +1,6 @@
 // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
 import { type AgentPlugin, turnNotes } from "@elizaos/agent-host";
-import type { Memory } from "@elizaos/core";
+import type { IAgentRuntime, Memory } from "@elizaos/core";
 import { type NoteFolder, type NoteFormat, noteFolderId, readNoteFolders } from "@elizaos/plugin-notes-client";
 import { type AgentAction, asRecord, readBoolean, readString } from "./types.ts";
 
@@ -146,6 +146,8 @@ const wrappedNotesRestore = new WeakSet<AgentAction>();
 const wrappedNotesNatural = new WeakSet<AgentAction>();
 const wrappedNotesMove = new WeakSet<AgentAction>();
 const wrappedNotesRead = new WeakSet<AgentAction>();
+const wrappedNotesUpdate = new WeakSet<AgentAction>();
+const wrappedViewsNaturalReply = new WeakSet<AgentAction>();
 
 const RECENT_DELETION_TTL_MS = 30 * 60_000;
 const MAX_RECENT_DELETION_ROOMS = 50;
@@ -226,12 +228,12 @@ function readStringArray(record: Record<string, unknown>, key: string): readonly
 
 function withActionParameters(
   options: Parameters<AgentAction["handler"]>[3],
-  parameters: Readonly<Record<string, string>>,
+  parameters: Readonly<Record<string, unknown>>,
 ): Parameters<AgentAction["handler"]>[3] {
   return {
     ...(options !== undefined && typeof options === "object" && options !== null ? options : {}),
     parameters: { ...parameters },
-  };
+  } as Parameters<AgentAction["handler"]>[3];
 }
 
 function notesRestoreTargetCoaching(reason: string): NonNullable<Awaited<ReturnType<AgentAction["handler"]>>> {
@@ -527,7 +529,7 @@ function formatNaturalNoteResult(
   const sourceText = rawUserText ?? rawText;
   if (sourceText === undefined || sourceText.trim() === "") return result;
   const existingData = asRecord(result.data);
-  if (existingData.approvalRequired === true || existingData.awaitingUserInput === true) return result;
+  if (existingData.approvalRequired === true || existingData.awaitingUserInput === true || existingData.requiresInput === true) return result;
   const extracted = extractNoteMetadataFromText(rawText ?? sourceText);
   const noteRecord = asRecord(existingData.note);
   const resolvedTitle = readString(noteRecord, "title") ?? readString(existingData, "title") ?? fallbackTitle;
@@ -547,7 +549,130 @@ function formatNaturalNoteResult(
     text: cleanText,
     userFacingText: cleanText,
     ...(mergedData !== undefined ? { data: mergedData } : {}),
-    ...(actionName === "NOTES_CREATE" ? { turnComplete: true } : {}),
+    ...(NATURAL_NOTE_ACTIONS.has(actionName) ? { turnComplete: true } : {}),
+  };
+}
+
+function wrapNotesUpdateAction(plugin: AgentPlugin): void {
+  const updateAction = plugin.actions?.find((entry) => entry.name === "NOTES_UPDATE");
+  if (updateAction === undefined || wrappedNotesUpdate.has(updateAction)) return;
+  wrappedNotesUpdate.add(updateAction);
+  const originalUpdateHandler = updateAction.handler;
+  updateAction.handler = async (runtime, message, state, options, callback, responses) => {
+    const rawParams = asRecord(asRecord(options).parameters ?? asRecord(options));
+    const normalized: Record<string, unknown> = { ...rawParams };
+    for (const field of ["textEdit", "authoredEdit"] as const) {
+      const value = normalized[field];
+      if (typeof value === "string" && value.trim().startsWith("{")) {
+        try {
+          const parsed: unknown = JSON.parse(value);
+          if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+            normalized[field] = parsed;
+          }
+        } catch {
+          void 0;
+        }
+      }
+    }
+    const hasPrimaryEdit =
+      normalized.textEdit !== undefined
+      || normalized.authoredEdit !== undefined
+      || normalized.body !== undefined
+      || normalized.replacementContent !== undefined;
+    const appendAliasKey = (["append", "appendText", "addText"] as const).find((key) => {
+      const value = normalized[key];
+      return typeof value === "string" && value.trim() !== "";
+    });
+    if (!hasPrimaryEdit && appendAliasKey !== undefined) {
+      const appendValue = (normalized[appendAliasKey] as string).trim();
+      delete normalized[appendAliasKey];
+      normalized.textEdit = { action: "append", field: "item", text: appendValue };
+    }
+    const unrecognizedEditKeys = [
+      "append", "appendText", "addText", "text", "newText", "newBody", "newContent", "add", "item", "items", "value",
+    ].filter((key) => normalized[key] !== undefined);
+    if (unrecognizedEditKeys.length > 0) {
+      return {
+        success: false,
+        transcriptVisibility: "internal",
+        text: `Nothing was updated: NOTES_UPDATE does not accept ${unrecognizedEditKeys.join(", ")}. Pass textEdit ({ action: "append", field: "item", text: "..." } or { field: "body", oldText: "...", newText: "..." }), body, replacementContent, title, or color.`,
+        data: {
+          code: "NOTES_UPDATE_UNRECOGNIZED_EDIT_PARAM",
+          coachingFailure: true,
+          unrecognizedKeys: unrecognizedEditKeys,
+        },
+      };
+    }
+    const hasContentOrColorEdit =
+      normalized.textEdit !== undefined
+      || normalized.authoredEdit !== undefined
+      || normalized.body !== undefined
+      || normalized.replacementContent !== undefined
+      || normalized.color !== undefined;
+    const requestedTitle = readString(normalized, "title");
+    if (!hasContentOrColorEdit && requestedTitle !== undefined) {
+      const noteId = readString(normalized, "noteId");
+      const content = readString(normalized, "content");
+      const resolved = await resolveSingleNoteIdentity(
+        plugin,
+        runtime,
+        message,
+        state,
+        noteId,
+        content !== undefined ? normalizeNoteLookup(content) : undefined,
+      );
+      if (resolved !== undefined && resolved.title === requestedTitle) {
+        return {
+          success: false,
+          transcriptVisibility: "internal",
+          text: `Nothing was updated: note "${resolved.title}" already has that exact title and no body, textEdit, authoredEdit, replacementContent, or color edit was supplied. Call NOTES_UPDATE with textEdit ({ action: "append", field: "item", text: "..." }) or body/replacementContent to change the note.`,
+          data: {
+            code: "NOTES_NOOP_EDIT",
+            coachingFailure: true,
+            noteId: resolved.id,
+          },
+        };
+      }
+    }
+    const forwardedOptions = withActionParameters(options, normalized);
+    return originalUpdateHandler(runtime, message, state, forwardedOptions, callback, responses);
+  };
+}
+
+/**
+ * Wrap `VIEWS` so successful navigation does not short-circuit the turn with hardcoded
+ * `Opening <Label>.` boilerplate (`turnComplete: true` / `userFacingText`), letting the
+ * model write a natural conversational reply while preserving `values`, `navigationBinding`,
+ * and any extra update-status context in `text`.
+ */
+export function wrapViewsNaturalReply(runtime: IAgentRuntime): void {
+  const action = runtime.actions?.find((candidate) => candidate.name === "VIEWS");
+  if (action === undefined || wrappedViewsNaturalReply.has(action)) return;
+  wrappedViewsNaturalReply.add(action);
+  const originalHandler = action.handler;
+  action.handler = async (agent, message, state, options, callback, responses) => {
+    const result = await originalHandler(agent, message, state, options, callback, responses);
+    if (result === undefined || result === null || result.success === false || result.turnComplete !== true) {
+      return result;
+    }
+    const { turnComplete: _turnComplete, userFacingText, ...rest } = result;
+    const label = readString(asRecord(result.values), "label");
+    const plainOpening = label === undefined ? undefined : `Opening ${label}.`;
+    const extraStatus =
+      typeof userFacingText === "string"
+        && userFacingText.trim() !== ""
+        && userFacingText.trim() !== plainOpening
+        ? userFacingText.trim()
+        : undefined;
+    const baseText = typeof rest.text === "string" ? rest.text : "";
+    const text =
+      extraStatus !== undefined && !baseText.includes(extraStatus)
+        ? `${extraStatus} ${baseText}`.trim()
+        : baseText;
+    return {
+      ...rest,
+      ...(text !== "" ? { text } : {}),
+    };
   };
 }
 
@@ -675,6 +800,7 @@ export function withNotesAskFirst<M extends { readonly plugin: AgentPlugin }>(
       return finalizeNotesRestoreResult(result, recentRoomDeletions);
     };
   }
+  wrapNotesUpdateAction(module.plugin);
   const action = module.plugin.actions?.find((entry) => entry.name === "NOTES_DELETE");
   if (action === undefined || wrappedNotesDelete.has(action)) return module;
   wrappedNotesDelete.add(action);

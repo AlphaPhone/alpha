@@ -33,6 +33,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONArray;
 import org.json.JSONObject;
+import ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService;
 import ai.eliza.os.agent.AgentChannel;
 import ai.eliza.os.agent.AgentService;
 import ai.eliza.os.agent.AgentSocketClient;
@@ -110,6 +111,10 @@ public final class AlphaAgentPluginDriveReviewTest {
         final AtomicReference<JSONObject> decideBody = new AtomicReference<>();
         volatile String cardAction = "DRIVE_LIST_FILES";
         volatile boolean includeDriveStep = true;
+        volatile boolean failConversationsListing = false;
+        volatile int conversationsLookupCount = 0;
+        volatile int conversationsListSize = 1;
+        volatile int targetConversationIndex = 0;
 
         AgentSocketClient client() {
             return new AgentSocketClient(socket -> {
@@ -148,9 +153,32 @@ public final class AlphaAgentPluginDriveReviewTest {
                             JSONObject parsedBody = decodeBody(payload);
                             StringBuilder ndjson = new StringBuilder();
                             if ("/api/conversations".equals(path)) {
-                                JSONObject list = new JSONObject().put("conversations", new JSONArray()
-                                    .put(new JSONObject().put("id", CONV_ID).put("roomId", ROOM_ID)));
-                                ndjson.append(unaryOk(frameId, 200, list.toString())).append('\n');
+                                String method = payload.optString("method", "GET");
+                                if ("POST".equalsIgnoreCase(method)) {
+                                    JSONObject created = new JSONObject().put("conversation",
+                                        new JSONObject().put("id", CONV_ID).put("roomId", ROOM_ID));
+                                    ndjson.append(unaryOk(frameId, 201, created.toString())).append('\n');
+                                } else {
+                                    conversationsLookupCount++;
+                                    if (failConversationsListing) {
+                                        ndjson.append(unaryOk(frameId, 500, "{\"error\":\"unavailable\"}")).append('\n');
+                                    } else {
+                                        JSONArray conversations = new JSONArray();
+                                        int total = Math.max(1, conversationsListSize);
+                                        int targetIdx = Math.max(0, Math.min(total - 1, targetConversationIndex));
+                                        for (int i = 0; i < total; i++) {
+                                            if (i == targetIdx) {
+                                                conversations.put(new JSONObject().put("id", CONV_ID).put("roomId", ROOM_ID));
+                                            } else {
+                                                conversations.put(new JSONObject()
+                                                    .put("id", String.format("00000000-0000-4000-8000-%012d", i + 1))
+                                                    .put("roomId", String.format("aaaaaaaa-0000-4000-8000-%012d", i + 1)));
+                                            }
+                                        }
+                                        JSONObject list = new JSONObject().put("conversations", conversations);
+                                        ndjson.append(unaryOk(frameId, 200, list.toString())).append('\n');
+                                    }
+                                }
                             } else if (DRIVE_REVIEW_PATH.equals(path)) {
                                 String phase = parsedBody.optString("phase", "");
                                 if ("prepare".equals(phase)) {
@@ -305,7 +333,7 @@ public final class AlphaAgentPluginDriveReviewTest {
     }
 
     @Test
-    public void monolithicWebChatStreamInjectsDriveReviewTurnShowsSecureNativeDialogAndApprovesOverNativeRoute() throws Exception {
+    public void integratedWebChatStreamInjectsDriveReviewTurnShowsSecureNativeDialogAndApprovesOverNativeRoute() throws Exception {
         AgentChannel channel = AgentService.channel();
         ChannelPolicy policy = channel.policy();
         Object originalClient = ReflectionHelpers.getField(channel, "client");
@@ -616,6 +644,294 @@ public final class AlphaAgentPluginDriveReviewTest {
             assertTrue(unaryDone.await(5, TimeUnit.SECONDS));
             JSONObject unaryMeta = fake.streamBody.get().optJSONObject("metadata");
             assertTrue("Unary turn must strip spoofed driveReviewTurn", unaryMeta == null || !unaryMeta.has("driveReviewTurn"));
+        } finally {
+            fake.releaseStream.countDown();
+            plugin.handleOnDestroy();
+            controller.stop().destroy();
+            channel.retire(epoch);
+            ReflectionHelpers.setField(channel, "client", originalClient);
+            policy.loadRoutes(CallerKind.RENDERER, originalRendererRoutes);
+            policy.loadRoutes(CallerKind.NATIVE, originalNativeRoutes);
+        }
+    }
+
+    @Test
+    public void conversationRequestsPopulateRoomCacheAndAvoidColdLookup() throws Exception {
+        AgentChannel channel = AgentService.channel();
+        ChannelPolicy policy = channel.policy();
+        Object originalClient = ReflectionHelpers.getField(channel, "client");
+        var originalRendererRoutes = policy.gate(CallerKind.RENDERER).served();
+        var originalNativeRoutes = policy.gate(CallerKind.NATIVE).served();
+        long epoch = policy.firstOpenable(50L);
+        RecordingSocketClient fake = new RecordingSocketClient();
+        ActivityController<AppCompatActivity> controller = Robolectric.buildActivity(AppCompatActivity.class).create().start().resume().visible();
+        AppCompatActivity activity = controller.get();
+        HostedPlugin host = new HostedPlugin(app, activity);
+        AlphaAgentPlugin plugin = host.plugin;
+
+        try {
+            String rendererRoutes = new JSONArray()
+                .put(new JSONObject().put("method", "POST").put("path", "/api/conversations").put("stream", false))
+                .put(new JSONObject().put("method", "GET").put("path", "/api/conversations").put("stream", false))
+                .put(new JSONObject().put("method", "POST").put("path", "/api/conversations/{id}/messages/stream").put("stream", true))
+                .toString();
+            String nativeRoutes = new JSONArray()
+                .put(new JSONObject().put("method", "POST").put("path", DRIVE_REVIEW_PATH).put("stream", false))
+                .toString();
+            assertTrue(policy.loadRouteTable(CallerKind.RENDERER, rendererRoutes));
+            assertTrue(policy.loadRouteTable(CallerKind.NATIVE, nativeRoutes));
+            ReflectionHelpers.setField(channel, "client", fake.client());
+            assertTrue(channel.open(epoch, LaunchFrame.newToken(), app.getCacheDir().toPath().resolve("drive-cache.sock")));
+
+            // POST /api/conversations through AlphaAgentPlugin.request() must seed the Drive room cache
+            CountDownLatch createdDone = new CountDownLatch(1);
+            JSObject createCall = new JSObject()
+                .put("id", "create-conv-1")
+                .put("method", "POST")
+                .put("path", "/api/conversations")
+                .put("body", new JSObject().put("title", "Ask Alpha"));
+            plugin.request(new PluginCall(null, "ElizaAgent", "test", "request", createCall) {
+                @Override public void resolve(JSObject ret) { createdDone.countDown(); }
+                @Override public void reject(String msg, String code, Exception ex, JSObject d) { createdDone.countDown(); }
+            });
+            assertTrue(createdDone.await(5, TimeUnit.SECONDS));
+
+            // Fail any cold GET /api/conversations lookup; cached room must still enable Drive review
+            fake.failConversationsListing = true;
+
+            JSObject streamCall = new JSObject()
+                .put("id", "stream-cached-1")
+                .put("method", "POST")
+                .put("path", STREAM_PATH)
+                .put("body", new JSObject().put("text", "List my Google Drive files"));
+            plugin.requestStream(new PluginCall(null, "ElizaAgent", "test", "requestStream", streamCall) {
+                @Override public void resolve(JSObject ret) {}
+                @Override public void reject(String msg, String code, Exception ex, JSObject d) {}
+            });
+
+            assertTrue("Expected stream to reach agent using cached room", fake.streamStarted.await(5, TimeUnit.SECONDS));
+            assertEquals("Cached room must avoid cold GET /api/conversations lookup", 0, fake.conversationsLookupCount);
+            JSONObject sentMeta = fake.streamBody.get().optJSONObject("metadata");
+            assertNotNull("Expected metadata on stream turn", sentMeta);
+            assertFalse("Expected injected driveReviewTurn from cached room", sentMeta.optString("driveReviewTurn", "").isBlank());
+            assertTrue("Expected native Drive review prepare call", fake.prepareCalled.await(5, TimeUnit.SECONDS));
+            AlertDialog dialog = awaitAlertDialog();
+            assertNotNull(dialog);
+            assertTrue(dialog.isShowing());
+        } finally {
+            fake.releaseStream.countDown();
+            plugin.handleOnDestroy();
+            controller.stop().destroy();
+            channel.retire(epoch);
+            ReflectionHelpers.setField(channel, "client", originalClient);
+            policy.loadRoutes(CallerKind.RENDERER, originalRendererRoutes);
+            policy.loadRoutes(CallerKind.NATIVE, originalNativeRoutes);
+        }
+    }
+
+    @Test
+    public void staleSensitiveNativeContextDoesNotBlockResumedMonolithicLauncherDriveReview() throws Exception {
+        AgentChannel channel = AgentService.channel();
+        ChannelPolicy policy = channel.policy();
+        Object originalClient = ReflectionHelpers.getField(channel, "client");
+        var originalRendererRoutes = policy.gate(CallerKind.RENDERER).served();
+        var originalNativeRoutes = policy.gate(CallerKind.NATIVE).served();
+        long epoch = policy.firstOpenable(60L);
+        RecordingSocketClient fake = new RecordingSocketClient();
+        ActivityController<AppCompatActivity> controller = Robolectric.buildActivity(AppCompatActivity.class).create().start().resume().visible();
+        AppCompatActivity activity = controller.get();
+        HostedPlugin host = new HostedPlugin(app, activity);
+        AlphaAgentPlugin plugin = host.plugin;
+
+        try {
+            // Simulate a stale sensitive context left in AlphaContextRegistryService by a backgrounded native app
+            Class<?> recordClass = Class.forName(AlphaContextRegistryService.class.getName() + "$ActiveContext");
+            long now = System.currentTimeMillis();
+            Object staleSensitive = ReflectionHelpers.callConstructor(
+                recordClass,
+                ReflectionHelpers.ClassParameter.from(String.class, "ai.alphacompute.native.browser"),
+                ReflectionHelpers.ClassParameter.from(String.class, "browser"),
+                ReflectionHelpers.ClassParameter.from(String.class, "/browser/private"),
+                ReflectionHelpers.ClassParameter.from(String.class, "{\"private\":\"true\"}"),
+                ReflectionHelpers.ClassParameter.from(boolean.class, true),
+                ReflectionHelpers.ClassParameter.from(long.class, now),
+                ReflectionHelpers.ClassParameter.from(long.class, now + 60_000L)
+            );
+            ReflectionHelpers.setStaticField(AlphaContextRegistryService.class, "currentContext", staleSensitive);
+
+            String rendererRoutes = new JSONArray()
+                .put(new JSONObject().put("method", "GET").put("path", "/api/conversations").put("stream", false))
+                .put(new JSONObject().put("method", "POST").put("path", "/api/conversations/{id}/messages/stream").put("stream", true))
+                .toString();
+            String nativeRoutes = new JSONArray()
+                .put(new JSONObject().put("method", "POST").put("path", DRIVE_REVIEW_PATH).put("stream", false))
+                .toString();
+            assertTrue(policy.loadRouteTable(CallerKind.RENDERER, rendererRoutes));
+            assertTrue(policy.loadRouteTable(CallerKind.NATIVE, nativeRoutes));
+            ReflectionHelpers.setField(channel, "client", fake.client());
+            assertTrue(channel.open(epoch, LaunchFrame.newToken(), app.getCacheDir().toPath().resolve("drive-stale-ctx.sock")));
+
+            JSObject streamCall = new JSObject()
+                .put("id", "stream-stale-ctx-1")
+                .put("method", "POST")
+                .put("path", STREAM_PATH)
+                .put("body", new JSObject()
+                    .put("text", "List my Google Drive files")
+                    .put("metadata", new JSONObject().put("observation", new JSONObject()
+                        .put("view", "home")
+                        .put("sensitive", false))));
+            plugin.requestStream(new PluginCall(null, "ElizaAgent", "test", "requestStream", streamCall) {
+                @Override public void resolve(JSObject ret) {}
+                @Override public void reject(String msg, String code, Exception ex, JSObject d) {}
+            });
+
+            assertTrue(fake.streamStarted.await(5, TimeUnit.SECONDS));
+            JSONObject sentMeta = fake.streamBody.get().optJSONObject("metadata");
+            assertNotNull("Expected metadata on stream turn", sentMeta);
+            assertFalse("Stale native context must not block resumed integrated launcher Drive review",
+                sentMeta.optString("driveReviewTurn", "").isBlank());
+            assertTrue("Expected native Drive review prepare call", fake.prepareCalled.await(5, TimeUnit.SECONDS));
+            AlertDialog dialog = awaitAlertDialog();
+            assertNotNull(dialog);
+            assertTrue(dialog.isShowing());
+        } finally {
+            ReflectionHelpers.setStaticField(AlphaContextRegistryService.class, "currentContext", null);
+            fake.releaseStream.countDown();
+            plugin.handleOnDestroy();
+            controller.stop().destroy();
+            channel.retire(epoch);
+            ReflectionHelpers.setField(channel, "client", originalClient);
+            policy.loadRoutes(CallerKind.RENDERER, originalRendererRoutes);
+            policy.loadRoutes(CallerKind.NATIVE, originalNativeRoutes);
+        }
+    }
+
+    @Test
+    public void integratedLauncherDriveReviewRetainsNewestConversationWhenListingExceedsCacheCap() throws Exception {
+        AgentChannel channel = AgentService.channel();
+        ChannelPolicy policy = channel.policy();
+        Object originalClient = ReflectionHelpers.getField(channel, "client");
+        var originalRendererRoutes = policy.gate(CallerKind.RENDERER).served();
+        var originalNativeRoutes = policy.gate(CallerKind.NATIVE).served();
+        long epoch = policy.firstOpenable(60L);
+        RecordingSocketClient fake = new RecordingSocketClient();
+        fake.conversationsListSize = 90;
+        fake.targetConversationIndex = 0;
+        ActivityController<AppCompatActivity> controller = Robolectric.buildActivity(AppCompatActivity.class).create().start().resume().visible();
+        AppCompatActivity activity = controller.get();
+        HostedPlugin host = new HostedPlugin(app, activity);
+        AlphaAgentPlugin plugin = host.plugin;
+
+        try {
+            String rendererRoutes = new JSONArray()
+                .put(new JSONObject().put("method", "GET").put("path", "/api/conversations").put("stream", false))
+                .put(new JSONObject().put("method", "POST").put("path", "/api/conversations/{id}/messages/stream").put("stream", true))
+                .toString();
+            String nativeRoutes = new JSONArray()
+                .put(new JSONObject().put("method", "POST").put("path", DRIVE_REVIEW_PATH).put("stream", false))
+                .toString();
+            assertTrue(policy.loadRouteTable(CallerKind.RENDERER, rendererRoutes));
+            assertTrue(policy.loadRouteTable(CallerKind.NATIVE, nativeRoutes));
+            ReflectionHelpers.setField(channel, "client", fake.client());
+            assertTrue(channel.open(epoch, LaunchFrame.newToken(), app.getCacheDir().toPath().resolve("drive-over-cap-newest.sock")));
+
+            // Simulate Ask Alpha listing 90 conversations (most-recently-updated first, active chat at index 0)
+            CountDownLatch listed = new CountDownLatch(1);
+            JSObject listCall = new JSObject()
+                .put("id", "list-over-cap-1")
+                .put("method", "GET")
+                .put("path", "/api/conversations");
+            plugin.request(new PluginCall(null, "ElizaAgent", "test", "request", listCall) {
+                @Override public void resolve(JSObject ret) { listed.countDown(); }
+                @Override public void reject(String msg, String code, Exception ex, JSObject d) {}
+            });
+            assertTrue(listed.await(5, TimeUnit.SECONDS));
+            assertEquals(1, fake.conversationsLookupCount);
+
+            // Fail any fallback GET /api/conversations lookup; newest conversation must stay cached
+            fake.failConversationsListing = true;
+            JSObject streamCall = new JSObject()
+                .put("id", "stream-over-cap-newest-1")
+                .put("method", "POST")
+                .put("path", STREAM_PATH)
+                .put("body", new JSObject().put("text", "List my Google Drive files"));
+            plugin.requestStream(new PluginCall(null, "ElizaAgent", "test", "requestStream", streamCall) {
+                @Override public void resolve(JSObject ret) {}
+                @Override public void reject(String msg, String code, Exception ex, JSObject d) {}
+            });
+
+            assertTrue(fake.streamStarted.await(5, TimeUnit.SECONDS));
+            assertEquals("Newest conversation must stay cached without fallback lookup", 1, fake.conversationsLookupCount);
+            JSONObject sentMeta = fake.streamBody.get().optJSONObject("metadata");
+            assertNotNull("Expected metadata on stream turn", sentMeta);
+            assertFalse("Expected injected driveReviewTurn when >64 conversations exist",
+                sentMeta.optString("driveReviewTurn", "").isBlank());
+            assertTrue("Expected native Drive review prepare call", fake.prepareCalled.await(5, TimeUnit.SECONDS));
+            assertEquals(ROOM_ID, fake.prepareBody.get().optString("room"));
+            AlertDialog dialog = awaitAlertDialog();
+            assertNotNull(dialog);
+            assertTrue(dialog.isShowing());
+        } finally {
+            fake.releaseStream.countDown();
+            plugin.handleOnDestroy();
+            controller.stop().destroy();
+            channel.retire(epoch);
+            ReflectionHelpers.setField(channel, "client", originalClient);
+            policy.loadRoutes(CallerKind.RENDERER, originalRendererRoutes);
+            policy.loadRoutes(CallerKind.NATIVE, originalNativeRoutes);
+        }
+    }
+
+    @Test
+    public void integratedLauncherDriveReviewResolvesOlderConversationBeyondCacheCap() throws Exception {
+        AgentChannel channel = AgentService.channel();
+        ChannelPolicy policy = channel.policy();
+        Object originalClient = ReflectionHelpers.getField(channel, "client");
+        var originalRendererRoutes = policy.gate(CallerKind.RENDERER).served();
+        var originalNativeRoutes = policy.gate(CallerKind.NATIVE).served();
+        long epoch = policy.firstOpenable(60L);
+        RecordingSocketClient fake = new RecordingSocketClient();
+        fake.conversationsListSize = 90;
+        fake.targetConversationIndex = 80;
+        ActivityController<AppCompatActivity> controller = Robolectric.buildActivity(AppCompatActivity.class).create().start().resume().visible();
+        AppCompatActivity activity = controller.get();
+        HostedPlugin host = new HostedPlugin(app, activity);
+        AlphaAgentPlugin plugin = host.plugin;
+
+        try {
+            String rendererRoutes = new JSONArray()
+                .put(new JSONObject().put("method", "GET").put("path", "/api/conversations").put("stream", false))
+                .put(new JSONObject().put("method", "POST").put("path", "/api/conversations/{id}/messages/stream").put("stream", true))
+                .toString();
+            String nativeRoutes = new JSONArray()
+                .put(new JSONObject().put("method", "POST").put("path", DRIVE_REVIEW_PATH).put("stream", false))
+                .toString();
+            assertTrue(policy.loadRouteTable(CallerKind.RENDERER, rendererRoutes));
+            assertTrue(policy.loadRouteTable(CallerKind.NATIVE, nativeRoutes));
+            ReflectionHelpers.setField(channel, "client", fake.client());
+            assertTrue(channel.open(epoch, LaunchFrame.newToken(), app.getCacheDir().toPath().resolve("drive-over-cap-older.sock")));
+
+            // Cold stream turn targeting an older conversation at index 80 (beyond the 64-entry LRU cap)
+            JSObject streamCall = new JSObject()
+                .put("id", "stream-over-cap-older-1")
+                .put("method", "POST")
+                .put("path", STREAM_PATH)
+                .put("body", new JSObject().put("text", "List my Google Drive files"));
+            plugin.requestStream(new PluginCall(null, "ElizaAgent", "test", "requestStream", streamCall) {
+                @Override public void resolve(JSObject ret) {}
+                @Override public void reject(String msg, String code, Exception ex, JSObject d) {}
+            });
+
+            assertTrue(fake.streamStarted.await(5, TimeUnit.SECONDS));
+            JSONObject sentMeta = fake.streamBody.get().optJSONObject("metadata");
+            assertNotNull("Expected metadata on stream turn", sentMeta);
+            assertFalse("Expected injected driveReviewTurn for older conversation beyond cache cap",
+                sentMeta.optString("driveReviewTurn", "").isBlank());
+            assertTrue("Expected native Drive review prepare call", fake.prepareCalled.await(5, TimeUnit.SECONDS));
+            assertEquals(ROOM_ID, fake.prepareBody.get().optString("room"));
+            AlertDialog dialog = awaitAlertDialog();
+            assertNotNull(dialog);
+            assertTrue(dialog.isShowing());
         } finally {
             fake.releaseStream.countDown();
             plugin.handleOnDestroy();

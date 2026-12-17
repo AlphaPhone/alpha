@@ -503,7 +503,7 @@ const updates = started(effect {
    * The tape as the phone last reported it while the recorder agreed with it. A pause or resume is followed only when the
    * phone made it, never from a report older than Alpha's own command, and one the rules refused, such as a Resume made over
    * Home, is followed once Notes is in front again. A recording cut off holds no capture of Alpha's, so it follows the phone
-   * as it is, as v119's adopt did.
+   * as it is.
    */
   let agreed: Tape | undefined
   const report = effect (tape: Tape) => {

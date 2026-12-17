@@ -496,7 +496,7 @@ function storedAccess(key: string, start = Access.initial) {
   }), Access.parseState))
 }
 
-/** Per-sign-in agent Google write toggles (mail changes, calendar edits, and Drive changes), unified with Settings Privacy and enforced via Device.agentConsent. */
+/** Per-sign-in agent Google write toggles (mail changes, calendar edits, and Drive changes), aligned with Settings Privacy and enforced via Device.agentConsent. */
 export const accessMachine = together(
   reacting({ ...Access, stored: storedAccess }, { keep: 1, open: [{ type: "restart" }, From.phone], carry: carryAccess }),
   syncAccessFromPrefs,

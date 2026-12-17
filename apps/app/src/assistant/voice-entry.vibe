@@ -23,23 +23,36 @@ import { From } from "../runtime/index.vibe"
 // spec/app/voice/index.md, "Talk started from the bar or the pill stays there with speech on the phone; with Cloud speech or while typing it brings up the sheet"
 /**
  * Start only if the microphone and speaker are free at the time of the owner's request. Talk is drawn in Ask Alpha's
- * sheet, as in the Sunday demo build (v119 45f6bed30, apps/app/src/prototype/voice-adapter.ts:1092-1094): while typing it
- * opens the sheet; from the resting bar or pill it opens the sheet for Cloud speech and stays in the pill for on-device
+ * sheet: while typing it opens the sheet; from the resting bar or pill it opens the sheet for Cloud speech and stays in the pill for on-device
  * speech; an open sheet or full view stays as it is.
  */
 export effect function beginTalk() {
   const voice = try Voice.Machine
   const shell = try Shell.Machine
   const bridge = try VoiceBridge
+  const speakerMachine = try Speaker
   const call = liveCall(try (try Phone).get())
-  const speaker = try (try Speaker).get()
+  const speaker = try speakerMachine.get()
   const before = try voice.get()
-  if (call || speaker.stage !== "Silent" || speaker.retiring
-    || !(try (try Device).showing()) || !(try bridge.available()) || !Voice.canStartTalking(before, untimed)) return
+  if (call || !(try (try Device).showing()) || !(try bridge.available()) || !Voice.canStartTalking(before, untimed)) return
+  const busyReading = speaker.stage !== "Silent" || speaker.retiring
+  if (busyReading && (speaker.text !== "Message" || speaker.latched)) return
   bridge.unlockAudio?.()
+  if (busyReading) {
+    if (speaker.stage !== "Silent") try contained(speakerMachine.send({ type: "stop" }), "stopping Read aloud before Talk")
+    const settled = try Effect.timeoutOption(
+      Stream.runHead(Stream.filter(Stream.concat(Stream.fromEffect(speakerMachine.get()), speakerMachine.changes), (s) => s.stage === "Silent" && !s.retiring)),
+      "2 seconds",
+    )
+    if (Option.isNone(settled)) return
+    const afterStop = try speakerMachine.get()
+    if (afterStop.stage !== "Silent" || afterStop.retiring || afterStop.latched) return
+  }
+  const liveVoice = try voice.get()
+  if (liveCall(try (try Phone).get()) || !(try (try Device).showing()) || !Voice.canStartTalking(liveVoice, untimed)) return
   bridge.warmSocket?.()
   const page = try shell.get()
-  if (Voice.talkRaisesTheSheet(page.assistant === "Typing", page.assistant === "Bar", Voice.onNetwork(before.route, untimed)) && Shell.canRaise(page, "Sheet")) {
+  if (Voice.talkRaisesTheSheet(page.assistant === "Typing", page.assistant === "Bar", Voice.onNetwork(liveVoice.route, untimed)) && Shell.canRaise(page, "Sheet")) {
     try contained(shell.send({ type: "raise", detent: "Sheet" }), "opening Ask Alpha for Talk")
   }
   try keyboardVoice(true)

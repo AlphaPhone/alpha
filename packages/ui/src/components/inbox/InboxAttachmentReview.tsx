@@ -67,7 +67,7 @@ function PdfPreview({ page, pages, drawing, onPrevious, onNext }: Extract<InboxA
 /**
  * An attachment shown before it is opened or saved: its name and size, then how the use ended, honestly, including
  * when a save may have happened and could not be confirmed. A review for opening also saves the file, before or after
- * it opens, as live v119 did beside Back and Open.
+ * it opens.
  *
  * @model spec/app/inbox/message.md
  */
@@ -89,13 +89,13 @@ export function InboxAttachmentReview({ open, name, size, handling, outcome = "r
     <Sheet open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
       <SheetContent
         data-screen-withheld={opened ? undefined : ""}
-        data-alpha-thin-layer={close === undefined ? undefined : "inbox-attachment"}
+        data-alpha-suite-layer={close === undefined ? undefined : "inbox-attachment"}
         aria-label={privatePreview ? "Attachment" : undefined}
         title={title}
         actions={
           <>
             <SheetClose asChild><Button variant="secondary" ref={close}
-              data-alpha-thin-control={close === undefined ? undefined : "inbox-message"}>{ended ? "Close" : "Cancel"}</Button></SheetClose>
+              data-alpha-suite-control={close === undefined ? undefined : "inbox-message"}>{ended ? "Close" : "Cancel"}</Button></SheetClose>
             {saving ? <Button variant={ended ? "primary" : "secondary"} data-screen-withheld={withheld}
               loading={saveOutcome === "working"} disabled={!onSave} onClick={onSave}>{save.ask}</Button> : null}
             {!ended || offeredAgain ? <Button loading={outcome === "working"} disabled={!onConfirm} onClick={onConfirm}>{words.ask}</Button> : null}

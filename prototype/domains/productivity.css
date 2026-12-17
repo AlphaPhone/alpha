@@ -96,7 +96,7 @@
   background: var(--secondary);
 }
 
-/* Home cards now use the unified canonical .home-card primitive in shell-domains.css */
+/* Home cards use the .home-card primitive in shell-domains.css */
 
 /* ============================================================================
    1. Calendar (Timeline, Agenda, Month Dialog, EventPage, Form, Availability)

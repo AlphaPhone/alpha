@@ -182,7 +182,7 @@ class ScreenshotAttachmentPromptTest {
     }
 
     @Test
-    fun brokerProtocolMatchesUnifiedPhotosToChatConversationContract() {
+    fun brokerProtocolMatchesPhotosToChatConversationContract() {
         val listFrame = AlphaOverlayBrokerProtocol.buildConversationListRequest("c-list")
         assertEquals("GET", listFrame.method)
         assertEquals("/api/conversations", listFrame.path)

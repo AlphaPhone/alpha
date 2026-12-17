@@ -125,11 +125,11 @@ import ai.alphacompute.os.overlay.ui.theme.LocalAlphaOverlayStatusColors
 import kotlinx.coroutines.launch
 
 /**
- * Pure native 1:1 OG-faithful Ask Alpha System Bottom Sheet.
+ * Native Ask Alpha System Bottom Sheet.
  *
- * Implements continuous finger-tracked drag detents (Half/Full/Dismiss with 420ms OG settle curve
+ * Implements continuous finger-tracked drag detents (Half/Full/Dismiss with 420ms settle curve
  * and 30dp -> 0dp radius morph), clean starburst-only header, leading `+` AttachMediaSheet,
- * single dynamic right composer slot, inline 28dp 35-bar OG Voice Strip with live VoiceInterim
+ * single dynamic right composer slot, inline 28dp 35-bar Voice Strip with live VoiceInterim
  * transcript bubble, and tap/long-press inline pill ActionsRow on user and assistant messages.
  */
 @Composable
@@ -434,7 +434,7 @@ fun AssistSheetScreen(
                         .navigationBarsPadding()
                         .padding(horizontal = 16.dp),
                 ) {
-                    OgChatHeader(
+                    ChatHeader(
                         isExpanded = position.expanded,
                         compact = compact,
                         notice = if (compact || reconnect != null) connectNotice else null,
@@ -543,8 +543,8 @@ fun AssistSheetScreen(
                                         }
                                     }
                                     if (showVoiceInterim) {
-                                        item(key = "og-voice-interim") {
-                                            OgVoiceInterimBubble(transcript = state.voicePartialTranscript)
+                                        item(key = "voice-interim") {
+                                            VoiceInterimBubble(transcript = state.voicePartialTranscript)
                                         }
                                     }
                                 }
@@ -595,14 +595,14 @@ fun AssistSheetScreen(
                             val activeQuote = state.replyQuoteText
                             val isEditing = state.editingTurnId != null
                             if (!activeQuote.isNullOrBlank()) {
-                                OgComposerContextBar(
+                                ComposerContextBar(
                                     label = "Replying",
                                     excerpt = activeQuote,
                                     onClear = onClearReplyQuote,
                                     modifier = Modifier.padding(bottom = 8.dp),
                                 )
                             } else if (isEditing) {
-                                OgComposerContextBar(
+                                ComposerContextBar(
                                     label = "Editing",
                                     excerpt = state.turns.firstOrNull { it.id == state.editingTurnId }?.userPrompt.orEmpty(),
                                     onClear = onCancelEditing,
@@ -627,7 +627,7 @@ fun AssistSheetScreen(
                             ),
                     ) {
                         if (showVoiceStrip) {
-                            OgVoiceDockRow(
+                            VoiceDockRow(
                                 phase = state.voicePhase,
                                 voiceLevel = state.voiceLevel,
                                 isSpeakerMuted = state.isSpeakerMuted,
@@ -639,7 +639,7 @@ fun AssistSheetScreen(
                                 onToggleMute = onToggleSpeakerMuted,
                             )
                         } else {
-                            OgComposerRow(
+                            ComposerRow(
                                 input = input,
                                 compact = compact,
                                 hasAttachments = state.attachedScreenshots.isNotEmpty(),
@@ -700,7 +700,7 @@ fun AssistSheetScreen(
 }
 
 @Composable
-private fun OgChatHeader(
+private fun ChatHeader(
     isExpanded: Boolean,
     compact: Boolean,
     notice: String?,
@@ -868,7 +868,7 @@ private fun AttachedPageChip(
 }
 
 @Composable
-private fun OgVoiceInterimBubble(
+private fun VoiceInterimBubble(
     transcript: String,
     modifier: Modifier = Modifier,
 ) {
@@ -900,7 +900,7 @@ private fun OgVoiceInterimBubble(
 }
 
 @Composable
-private fun OgComposerContextBar(
+private fun ComposerContextBar(
     label: String,
     excerpt: String,
     onClear: () -> Unit,
@@ -1911,7 +1911,7 @@ private fun ReceiptRow(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun OgVoiceDockRow(
+internal fun VoiceDockRow(
     phase: OverlayVoiceUiPhase,
     voiceLevel: Float,
     isSpeakerMuted: Boolean,
@@ -2031,7 +2031,7 @@ internal fun OgVoiceDockRow(
 }
 
 @Composable
-private fun OgComposerRow(
+private fun ComposerRow(
     input: ComposerInput,
     compact: Boolean,
     hasAttachments: Boolean,

@@ -50,7 +50,7 @@ import { AppBack, SurfaceProvider } from "./shell/AppBack.tsx";
 import { measureChrome, watchChrome } from "./shell/chrome.vibe";
 import { launcherHeaderTop } from "./shell/launcherFrame.ts";
 import { cameraCaptureDrawn } from "./assistant/screen-dom.ts";
-import { exposeThinWebScreen } from "./assistant/thin-web-screen.ts";
+import { exposeSuiteWebScreen } from "./assistant/suite-web-screen.ts";
 import { AssistantHost, ShellLayerHost } from "./shell/ShellLayerHost.tsx";
 import { home, taking } from "./shell/shell.vibe";
 import { followFront } from "./shell/tasks.vibe";
@@ -108,7 +108,7 @@ type StageSide = "left" | "right";
 /** The app layer as the apps share it: the view on top, its trail's length, and whether it is still rising over Home. */
 type Risen = { view: View | undefined; depth: number; overHome: boolean; slide?: { side: StageSide; from: View | undefined; to: View | undefined } };
 
-/** v119's stage slide (45f6bed30 prototype/phone.css:413-417): 18% in from the side at 0.4 opacity, 0.42 s on the sheet's curve. */
+/** Stage slide animation: 18% in from the side at 0.4 opacity, 0.42 s on the sheet's curve. */
 function slideStage(layer: HTMLElement, side: StageSide) {
   if (typeof layer.animate !== "function" || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true) return;
   layer.animate(
@@ -125,13 +125,13 @@ function slideStage(layer: HTMLElement, side: StageSide) {
  */
 function useAppLayer(shell: Shell | undefined, showing: View | undefined, landscape: boolean, emergency: boolean) {
   const [risen, setRisen] = useState<Risen>({ view: undefined, depth: 0, overHome: false });
-  // spec/app/shell/index.md, "Opening another communications app from the stage keeps Ask Alpha open": only a tab other than Contacts, chosen on Contacts, returns to Phone (45f6bed30 prototype/phone-adapter.ts:263-270), and the mark lasts until the view next changes.
+  // spec/app/shell/index.md, "Opening another communications app from the stage keeps Ask Alpha open": only a tab other than Contacts, chosen on Contacts, returns to Phone, and the mark lasts until the view next changes.
   const tabReturnRef = useRef(false);
   const markedLayerRef = useRef<HTMLDivElement | null>(null);
   const slidRef = useRef<Risen["slide"]>(undefined);
   const slide = risen.slide;
   const risenOver = useCallback(() => setRisen((was) => ({ ...was, overHome: false })), []);
-  // spec/app/shell/index.md, "Opening another communications app from the stage keeps Ask Alpha open": Phone's own tabs on its Contacts tab swap at once (45f6bed30 prototype/phone-adapter.ts:256-270).
+  // spec/app/shell/index.md, "Opening another communications app from the stage keeps Ask Alpha open": Phone's own tabs on its Contacts tab swap at once.
   const holdLayer = useCallback((node: HTMLDivElement | null) => {
     if (!node) return;
     // spec/app/shell/index.md, "Opening another communications app from the stage keeps Ask Alpha open": going Home takes the layer away, so a layer drawn again after Home holds no mark from before it.
@@ -151,7 +151,7 @@ function useAppLayer(shell: Shell | undefined, showing: View | undefined, landsc
     return () => node.removeEventListener("animationcancel", stopped);
   }, [showing, slide, risenOver]);
   if (shell !== undefined && risen.view !== showing) {
-    // spec/app/shell/index.md, "Opening another communications app from the stage keeps Ask Alpha open": an emergency call is never staged (45f6bed30 prototype/model.js:6286).
+    // spec/app/shell/index.md, "Opening another communications app from the stage keeps Ask Alpha open": an emergency call is never staged.
     const staged = shell.assistant === "Sheet" && !landscape && !emergency && isCommsView(risen.view) && isCommsView(showing);
     const depth = shell.trail.length;
     setRisen({ view: showing, depth, overHome: risen.view === undefined || risen.overHome, slide: staged ? { side: depth < risen.depth ? "right" : "left", from: risen.view, to: showing } : undefined });
@@ -576,7 +576,7 @@ async function handleAppViewIntent(
 
 // spec/app/shell/index.md, "Phone and Messages exist only on an Alpha image, and Contacts only where that image admits it"
 // spec/app/shell/index.md, "A standalone task keeps only its own app in its trail"
-/** Standalone single-view surface packaged inside a thin Alpha app APK. */
+/** Standalone single-view surface packaged inside a suite Alpha app APK. */
 function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: View }) {
   const { state, cause, send, layers, canvas, phone, portalNode, setPortalNode } = useSurfaceHost(alpha);
   const unavailable = !available(state ?? initialShell, view);
@@ -587,7 +587,7 @@ function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: Vie
   const appRef = useCallback((node: HTMLElement | null) => {
     if (!node) return;
     const entered = unavailable ? undefined : send({ type: "standaloneInFront", view });
-    const stopThinScreen = exposeThinWebScreen(node, view);
+    const stopSuiteScreen = exposeSuiteWebScreen(node, view);
     const stopChrome = watchChrome(node, (event) => { void alpha.runtime.runPromise(measureChrome(event)); });
     const stopApp = watchAppSurface(view, async (detail) => {
       if (unavailable) return { switched: false, errorCode: "ViewUnavailable" };
@@ -650,7 +650,7 @@ function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: Vie
     }));
     return () => {
       appFiber.interruptUnsafe();
-      stopThinScreen?.();
+      stopSuiteScreen?.();
       stopApp();
       stopChrome();
     };
@@ -684,7 +684,7 @@ function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: Vie
             className={launcherHeaderTop}
           />}
           {unavailable ? <EmptyState role="status" title={`${views[view].label} unavailable on this device`}
-            data-alpha-thin-layer={`${view.toLowerCase()}-image-unavailable`} data-alpha-thin-describe="notice"
+            data-alpha-suite-layer={`${view.toLowerCase()}-image-unavailable`} data-alpha-suite-describe="notice"
             className="my-auto text-center">
             <p className="text-sm text-muted-foreground">This app requires the Alpha Phone system image.</p>
           </EmptyState> : <StandaloneView value={view}>{alpha.slot(`view:${view}`)}</StandaloneView>}
@@ -699,11 +699,10 @@ function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: Vie
  * Alpha: Home, or the app on top of the trail under its title, with Back offered exactly when the rules allow it, and
  * over them Ask Alpha, whatever covers the screen, and the notices. Each screen is its area's, drawn at its place.
  * One startup cover, the white page with the Alpha mark, stays over it until what shows under it is ready, kept at one
- * place so its fade never starts over: v119 drew one cover for the whole start (45f6bed30 apps/app/src/main.tsx:357).
- * The apps share one layer, as v119's did (45f6bed30 prototype/template.html:130): it rises over Home when an app opens
+ * place so its fade never starts over.
+ * The apps share one layer: it rises over Home when an app opens
  * from Home, with Home showing under it until the rise ends or is cancelled; an app opened from another, and Back, swap
- * in it at once, except that while Ask Alpha rests at its sheet a switch of communications apps slides in, as v119's
- * stage did (45f6bed30 prototype/model.js:5759-5785).
+ * in it at once, except that while Ask Alpha rests at its sheet a switch of communications apps slides in.
  * @model spec/app/shell/index.md
  */
 export function App({ alpha }: AppProps) {
@@ -716,15 +715,15 @@ export function App({ alpha }: AppProps) {
     case "app":
       content = <AppSurface alpha={alpha} view={resolved.view} />;
       break;
-    case "monolith":
+    case "integrated":
     case "launcher":
-      content = <MonolithApp alpha={alpha} surface={resolved} />;
+      content = <IntegratedApp alpha={alpha} surface={resolved} />;
       break;
   }
   return <SurfaceProvider surface={resolved}>{content}</SurfaceProvider>;
 }
 
-function MonolithApp({ alpha, surface: given }: { readonly alpha: Alpha; readonly surface: AlphaSurface }) {
+function IntegratedApp({ alpha, surface: given }: { readonly alpha: Alpha; readonly surface: AlphaSurface }) {
   const [surface] = useState(given);
   const { state, cause, can } = useMachine(alpha.runtime);
   const layers = useLayers(alpha.runtime, layersOf, shallow);
@@ -796,7 +795,8 @@ function MonolithApp({ alpha, surface: given }: { readonly alpha: Alpha; readonl
       : <ShellLayerHost alpha={alpha} portalContainer={portalNode}>{null}{cover}</ShellLayerHost>;
   }
   const inert = shellFailed || (layers !== undefined && layers.pageInert);
-  const comms = isCommsView(showing);
+  const accessOnly = showing !== undefined && !available(state, showing);
+  const comms = !accessOnly && isCommsView(showing);
   const side = state.textAsk.tag === "NoTextAsk" && showing === undefined && canvas?.landscape === true && (phone || coarse);
   const nativeHomeSide = phone && side;
   const inboxLandscapeBar = !phone && showing === "Inbox" && state.assistant === "Bar" && state.textAsk.tag === "NoTextAsk"
@@ -868,12 +868,17 @@ function MonolithApp({ alpha, surface: given }: { readonly alpha: Alpha; readonl
                   onAnimationEnd={(event) => { if (event.target === event.currentTarget) risenOver(); }}
                   className={cn("relative flex min-h-0 flex-1 flex-col in-data-[alpha-camera-native]:bg-transparent in-data-[alpha-browser-under]:bg-transparent", !windowed && "motion-safe:animate-rise", showing === "Camera" ? "bg-camera-panel" : "bg-background")}
                 >
-                  {!viewHasHeader(showing) && <AppHeader
+                  {(accessOnly || !viewHasHeader(showing)) && <AppHeader
                     title={views[showing].label}
                     leading={back && <AppBack alpha={alpha} />}
                     className={launcherHeaderTop}
                   />}
-                  {alpha.slot(`view:${showing}`)}
+                  {accessOnly ? <EmptyState role="status" title={showing === "Messages" ? "Text messages are private" : "Call history is private"}
+                    className="my-auto text-center">
+                    <p className="text-sm text-muted-foreground">{showing === "Messages"
+                      ? "Open Messages in the system launcher to read and send texts."
+                      : "Open Phone in the system launcher to see recent calls and dial."}</p>
+                  </EmptyState> : alpha.slot(`view:${showing}`)}
                 </div>
               )}
             </>

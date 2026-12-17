@@ -40,7 +40,7 @@ import { useMachine as useDigestSchedules } from "../../gen/app__digests__schedu
 import { Digests, digestDraftLayer, digestListLayer, readyDigest } from "./Digests.tsx";
 import type { DigestWords } from "./digests.vibe";
 import { ApprovalWords } from "./approvals.vibe";
-import { thinScreenDestination, thinScreenRowAt } from "../assistant/thin-web-screen.ts";
+import { suiteScreenDestination, suiteScreenRowAt } from "../assistant/suite-web-screen.ts";
 import { type Resident, type Shown, shallow, useStore } from "../runtime/ui.tsx";
 import { AppBack } from "../shell/ui.tsx";
 import { StandaloneView } from "../surface.ts";
@@ -79,7 +79,7 @@ const launcherHeader = {
   page: cn(launcherFrame, launcherBack, "in-data-[alpha-launcher]:[&>header]:gap-1 in-data-[alpha-launcher]:[&>header]:px-3"),
   routine: cn(launcherFrame, launcherBack),
 };
-/** The body of a page inside Workflows, at develop's 24px sides. */
+/** The body of a page inside Workflows, with 24px horizontal padding. */
 const inset = "-mx-4 -mt-1 flex flex-col px-6 pt-2";
 const fullDate = new Intl.DateTimeFormat(undefined, { dateStyle: "full", timeStyle: "short" });
 
@@ -143,7 +143,7 @@ const WorkflowListRow = memo(function WorkflowListRow({ runtime, owner, row, wai
   const listed = visit !== undefined && row.kind === "Routine" && !row.removed && !waiting;
   const bind = (button: HTMLButtonElement | null) => {
     if (!button || !listed) return;
-    const release = thinScreenDestination(button, () => {
+    const release = suiteScreenDestination(button, () => {
       const list = button.closest("ul");
       const frame = list?.closest("[data-alpha-workflows-read]");
       if (!frame || !list) return undefined;
@@ -154,7 +154,7 @@ const WorkflowListRow = memo(function WorkflowListRow({ runtime, owner, row, wai
         && runtime.runSync(Rows).snapshot() === visit.source && !runtime.runSync(DefinitionWords).snapshot().toggling.has(row.number);
       const current = (live: Listing) => same(live) && canOpenRow(live, row.number) && listReadVisit(live) === visit.stamp
         && frame.getAttribute("data-alpha-workflows-read") === visit.stamp && visit.rows[position] === row
-        && frame.contains(list) && thinScreenRowAt(list, button, position);
+        && frame.contains(list) && suiteScreenRowAt(list, button, position);
       if (!current(before)) return undefined;
       let accepted = false;
       preparedRef.current = () => {
@@ -183,8 +183,8 @@ const WorkflowListRow = memo(function WorkflowListRow({ runtime, owner, row, wai
   return (
     <WorkflowRowView
       ref={listed ? bind : undefined}
-      data-alpha-thin-row={visit ? "" : undefined}
-      data-alpha-thin-control={listed ? "workflows-run-history" : undefined}
+      data-alpha-suite-row={visit ? "" : undefined}
+      data-alpha-suite-control={listed ? "workflows-run-history" : undefined}
       data-screen-fully-visible={listed ? "" : undefined}
       data-screen-label={listed ? `Open routine in position ${position + 1}` : undefined}
       title={row.title}
@@ -216,11 +216,11 @@ function bindWorkflowsListRead({ button, source, readVisit, readListing, screenR
   readonly proposedReadRef: RefObject<PendingListRead | undefined>;
 }) {
   if (!button || readVisit === undefined) return;
-  return thinScreenDestination(button, () => {
+  return suiteScreenDestination(button, () => {
     const before = readListing();
     const frame = screenRef.current;
     const origin = source === "Filters"
-      ? button.closest("[role='dialog'][data-alpha-thin-layer='workflows-filters'][data-state='open']")
+      ? button.closest("[role='dialog'][data-alpha-suite-layer='workflows-filters'][data-state='open']")
       : button.closest("[data-alpha-workflows-read-failed]");
     if (!frame || !origin || before.place.tag !== "ListingRows" || listReadVisit(before) !== readVisit
       || (source === "Filters" ? !before.sheet : before.sheet || before.list.status !== "Failed" || !frame.contains(origin))) return undefined;
@@ -250,7 +250,7 @@ function SignedOutAddOptions({ addRef, hasClock, bindClockOpen, showClock, onPho
       {signedOutChoices.map(({ name, Icon }) => <ListRow key={name} className={addRow + " min-h-16.25"} title={name} leading={<Icon />} trailing={<ChevronRight aria-hidden className="size-4" />} asChild disabled><button type="button" disabled /></ListRow>)}
       <ListRow className={addRow} title="Scheduled digest" leading={<Sun />} trailing={<ChevronRight aria-hidden className="size-4" />} asChild disabled><button type="button" disabled /></ListRow>
       <ListRow className={addRow} title="Alarm" aria-label="Clock alarms" leading={<ClockIcon />} trailing={<ChevronRight aria-hidden className="size-4" />}
-        disabled={!hasClock} aria-haspopup="dialog" onClick={showClock} ref={bindClockOpen} data-alpha-thin-control={bindClockOpen ? workflowsClockLayer : undefined} />
+        disabled={!hasClock} aria-haspopup="dialog" onClick={showClock} ref={bindClockOpen} data-alpha-suite-control={bindClockOpen ? workflowsClockLayer : undefined} />
       <details className="group rounded-lg">
         <summary className="flex min-h-11 cursor-pointer list-none items-center text-sm text-muted-foreground">
           <span className="group-open:hidden">More options</span>
@@ -271,10 +271,10 @@ function bindWorkflowFilterClose(
   filterOpenerRef: RefObject<HTMLButtonElement | null>,
 ) {
   if (!button || filterVisit === undefined) return undefined;
-  return thinScreenDestination(button, () => {
+  return suiteScreenDestination(button, () => {
     const frame = screenRef.current;
     const opener = filterOpenerRef.current;
-    const panel = button.closest("[role='dialog'][data-alpha-thin-layer='workflows-filters'][data-state='open']");
+    const panel = button.closest("[role='dialog'][data-alpha-suite-layer='workflows-filters'][data-state='open']");
     const before = readListing();
     if (!frame || !opener || !frame.contains(opener) || !panel?.isConnected || listReadVisit(before) !== filterVisit) return undefined;
     const expected = dismissFilters(before);
@@ -308,14 +308,14 @@ function bindWorkflowClockOpen(input: WorkflowClockBinding & {
 }) {
   const { button, mayOpenClock, owner, listTicket, addLayer, clockState, readClock, readListing, screenRef, addRef, clockPanelRef, clockOpenerRef } = input;
   if (!button || !mayOpenClock || clockState === undefined) return undefined;
-  return thinScreenDestination(button, () => {
+  return suiteScreenDestination(button, () => {
     const frame = screenRef.current;
     const add = addRef.current;
     const before = readClock();
     const source = readListing();
     if (!frame || !add || !frame.contains(add) || !add.contains(button) || clockPanelRef.current !== null
       || source.owner !== owner || source.place.tag !== "ListingAdd" || source.list.ticket !== listTicket
-      || frame.getAttribute("data-alpha-thin-layer") !== addLayer || before.open
+      || frame.getAttribute("data-alpha-suite-layer") !== addLayer || before.open
       || before.history.ticket !== clockState.history.ticket || clockBusy(before) || !clockAvailable()) return undefined;
     return (anchor) => {
       const after = readClock();
@@ -335,11 +335,11 @@ function bindWorkflowClockClose(input: WorkflowClockBinding & {
 }) {
   const { button, mayCloseClock, runtime, owner, listTicket, addLayer, clockState, readClock, readListing, screenRef, addRef, clockOpenerRef } = input;
   if (!button || !mayCloseClock) return undefined;
-  return thinScreenDestination(button, () => {
+  return suiteScreenDestination(button, () => {
     const frame = screenRef.current;
     const add = addRef.current;
     const opener = clockOpenerRef.current;
-    const panel = button.closest(`[data-alpha-thin-layer='${workflowsClockLayer}'][data-state='open']`);
+    const panel = button.closest(`[data-alpha-suite-layer='${workflowsClockLayer}'][data-state='open']`);
     const listing = readListing();
     const before = readClock();
     if (!frame || !add || !opener || !panel || !frame.contains(add) || !add.contains(opener) || listing.owner !== owner
@@ -378,7 +378,7 @@ function useDigestNavigation({ runtime, state, readListing, screenRef, addRef }:
   const readDigest = () => runtime.runSync(Effect.flatMap(DigestMachine, (machine) => machine.get()));
   const bindDigestOpen = (button: HTMLButtonElement | null) => {
     if (!button || !mayOpenDigest) return;
-    return thinScreenDestination(button, () => {
+    return suiteScreenDestination(button, () => {
       const source = readListing();
       const before = readDigest();
       const frame = screenRef.current;
@@ -396,7 +396,7 @@ function useDigestNavigation({ runtime, state, readListing, screenRef, addRef }:
   };
   const bindDigestBack = (button: HTMLButtonElement | null) => {
     if (!button || !digest || digestLayer !== digestListLayer) return;
-    return thinScreenDestination(button, () => {
+    return suiteScreenDestination(button, () => {
       const source = readListing();
       const before = readDigest();
       const frame = screenRef.current;
@@ -547,7 +547,7 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
   const detail = detailRef !== undefined && detailPane !== null;
   const bindDetailBack = (button: HTMLButtonElement | null) => {
     if (!button || !state || !detailPane || !detail) return;
-    return thinScreenDestination(button, () => {
+    return suiteScreenDestination(button, () => {
       const frame = screenRef.current;
       if (!frame?.contains(button) || !frame.contains(detailPane) || detailPane.querySelector("form")
         || readListing() !== state || runtime.runSync(Rows).snapshot() !== rowsSnapshot
@@ -562,17 +562,17 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
     ? editingWorkflow ? "workflows-step-draft" : addLayer : digest.layer;
   const backLayer = layer === "workflows-step-draft" || layer === digestListLayer ? addLayer : layer === addLayer || detail ? "workflows-list" : undefined;
   const screen = (
-    <Screen ref={screenRef} title={title} detail={!listing} inert={clock.state?.open === true} data-alpha-thin-layer={layer}
+    <Screen ref={screenRef} title={title} detail={!listing} inert={clock.state?.open === true} data-alpha-suite-layer={layer}
       screenScrollport={selected?.kind === "Routine"}
       data-alpha-workflows-read={listPainted}
       data-alpha-workflows-run-pane={detail ? "" : undefined}
-      data-alpha-thin-ready={digest.ticket}
-      data-alpha-thin-describe={digest.layer !== undefined || detail ? "" : undefined}
+      data-alpha-suite-ready={digest.ticket}
+      data-alpha-suite-describe={digest.layer !== undefined || detail ? "" : undefined}
       leading={<AppBack alpha={alpha} firstPage={listing} label={detail ? "Back to workflows" : undefined} thinDestination={backLayer}
         ref={detail ? bindDetailBack : digest.backRef} />}
       className={listing ? launcherHeader.list : selected?.kind === "Routine" ? launcherHeader.routine : launcherHeader.page}
       actions={<>
-      {place?.tag === "ListingRows" && <Button variant="ghost" size="icon" aria-label="Add to Workflows" data-alpha-thin-control={addLayer} disabled={!can(add)} className="in-data-[alpha-launcher]:size-11! in-data-[alpha-launcher]:min-w-11!" onClick={() => dispatch(add)}><Plus aria-hidden /></Button>}
+      {place?.tag === "ListingRows" && <Button variant="ghost" size="icon" aria-label="Add to Workflows" data-alpha-suite-control={addLayer} disabled={!can(add)} className="in-data-[alpha-launcher]:size-11! in-data-[alpha-launcher]:min-w-11!" onClick={() => dispatch(add)}><Plus aria-hidden /></Button>}
       {selected?.kind === "Prompt" && state && <AutomationPower runtime={runtime} row={selected} owner={state.owner} />}
       {selected?.kind === "Routine" && state && !editingWorkflow && <WorkflowPower runtime={runtime} row={selected} owner={state.owner} />}
     </>} {...(selected?.kind === "Routine" ? { titleControl: <span className="grow" /> } : {})}>
@@ -580,7 +580,7 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
       {state !== undefined && place?.tag === "ListingRows" && <>
         <div className="mx-2 flex min-h-12 items-center justify-between gap-3">
           <Button ref={filterOpenerRef} variant="ghost" className="h-12 min-w-0 gap-1.5 rounded-lg px-0 text-sm font-normal" aria-label="Filter workflows"
-            aria-haspopup="dialog" data-alpha-thin-control="workflows-filters" disabled={!can(filter)} onClick={() => dispatch(filter)}>
+            aria-haspopup="dialog" data-alpha-suite-control="workflows-filters" disabled={!can(filter)} onClick={() => dispatch(filter)}>
             {listLabel(state.kind, state.status)}<ChevronDown aria-hidden className="size-4" />
           </Button>
           {(state.list.status === "Loaded" || state.owner === 0) && <span aria-label={`${rows.length} ${rows.length === 1 ? "item" : "items"}`} className="shrink-0 text-label text-muted-foreground tabular-nums">{rows.length}</span>}
@@ -594,7 +594,7 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
         {state.list.status === "Failed" && state.owner > 0 && (
           <div className="mx-2 flex items-center gap-2 px-1 text-sm text-muted-foreground" role="status" data-alpha-workflows-read-failed="">
             <Info aria-hidden className="size-4" /><span>Couldn’t load</span>
-            <Button variant="ghost" size="icon" aria-label="Retry workflows" data-alpha-thin-control={readVisit ? "workflows-list" : undefined}
+            <Button variant="ghost" size="icon" aria-label="Retry workflows" data-alpha-suite-control={readVisit ? "workflows-list" : undefined}
               ref={readVisit ? (button) => bindListRead(button, "Retry") : undefined} onClick={() => read("Retry")}><Repeat aria-hidden /></Button>
           </div>
         )}
@@ -633,11 +633,11 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
         {!editingWorkflow && <Automation runtime={runtime} owner={state.owner} addLayer={standalone ? addLayer : undefined} />}
         {!editingAutomation && !editingWorkflow && <>
           {can(openDigests) && <WorkflowChoice label="Scheduled digest" icon={<Sun />} ref={digest.open?.ref}
-            data-alpha-thin-control={digest.open ? digestListLayer : undefined}
-            data-alpha-thin-ready={digest.open?.ticket} onClick={() => dispatch(openDigests)} />}
+            data-alpha-suite-control={digest.open ? digestListLayer : undefined}
+            data-alpha-suite-ready={digest.open?.ticket} onClick={() => dispatch(openDigests)} />}
           {hasClock && <WorkflowChoice label="Alarm" icon={<ClockIcon />} aria-label="Clock alarms" aria-haspopup="dialog" onClick={showClock}
-            ref={mayOpenClock ? bindClockOpen : undefined} data-alpha-thin-control={mayOpenClock ? workflowsClockLayer : undefined} />}
-          <button type="button" aria-expanded={more} data-alpha-thin-control={more ? "workflows-add" : "workflows-add-more"} onClick={() => setMore(!more)}
+            ref={mayOpenClock ? bindClockOpen : undefined} data-alpha-suite-control={mayOpenClock ? workflowsClockLayer : undefined} />}
+          <button type="button" aria-expanded={more} data-alpha-suite-control={more ? "workflows-add" : "workflows-add-more"} onClick={() => setMore(!more)}
             className={cn(focusRing, "min-h-11 py-2.5 text-left text-lg text-muted-foreground")}>{more ? "Fewer options" : "More options"}</button>
         </>}
         {!editingAutomation && <Authoring runtime={runtime} owner={state.owner} offered={more} standalone={standalone} />}

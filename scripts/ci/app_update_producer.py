@@ -31,7 +31,7 @@ CANDIDATE = "github-main-candidate"
 PRIVATE_RUNNER = "root-reviewed-private-runner"
 HOSTED_DISPATCH = "github-dispatch"
 MAX_ARCHIVE_BYTES = 1_500_000_000
-LEGACY_APK_MEMBER_BYTES = 400_000_000
+STANDARD_APK_MEMBER_BYTES = 400_000_000
 PRIVATE_APK_BUCKET = "alpha-aosp-lab-20261024-private-apks"
 RELEASE_DELIVERY_ARTIFACT = r"release-delivery-([1-9]\d*)-([1-9]\d*)"
 RELEASE_LEDGER_ARTIFACT = "release-ledger"
@@ -185,7 +185,7 @@ def validate_private_storage(plan):
 def apk_member_limit(kind, contract=None):
     private_native = kind == PRIVATE_RUNNER and contract is not None and \
         contract.get("runtimeProfile") == "native" and contract.get("packageName") == CANDIDATE_PACKAGE
-    return MAX_ARCHIVE_BYTES if kind == CANDIDATE or private_native else LEGACY_APK_MEMBER_BYTES
+    return MAX_ARCHIVE_BYTES if kind == CANDIDATE or private_native else STANDARD_APK_MEMBER_BYTES
 
 
 def copy_verified(source, size, expected_digest, failure, destination=None):
@@ -345,10 +345,10 @@ def github_rows(path, field=None):
     rows = []
     for page in range(1, 1001):
         joiner = "&" if "?" in path else "?"
-        response = gh_json(f"repos/{REPOSITORY}/{path}{joiner}per_page=25&page={page}")
+        response = gh_json(f"repos/{REPOSITORY}/{path}{joiner}per_page=100&page={page}")
         batch = response if field is None else response[field]
         rows.extend(batch)
-        if len(batch) < 25:
+        if len(batch) < 100:
             require(field is None or response["total_count"] == len(rows), "Incomplete GitHub release history")
             return rows
     raise ValueError("Incomplete GitHub release history")
@@ -360,7 +360,7 @@ def versioned_release(tag):
       repository(owner: $owner, name: $name) {
         databaseId
         release(tagName: $tag) { databaseId tagName }
-        releases(first: 25, after: $endCursor, orderBy: {field: CREATED_AT, direction: DESC}) {
+        releases(first: 100, after: $endCursor, orderBy: {field: CREATED_AT, direction: DESC}) {
           totalCount
           pageInfo { hasNextPage endCursor }
           nodes { databaseId tagName }
@@ -803,7 +803,7 @@ def pixel_product(delivery, purpose, ci_run, ci_attempt, *, signer=False):
     require(push["version"] == delivery["number"], "Delivery and reserved launcher versions differ")
     kind = reservation_job(push)
     require((kind == "candidate") == ("unsignedCandidate" not in delivery), "Unexpected launcher receipt for its producer")
-    era = "versioned" if kind == "reserve-version" else "legacy"
+    era = "versioned" if kind == "reserve-version" else "unversioned"
     launcher = push["sourceSha"]
     controller = os.environ["GITHUB_SHA"]
     if era == "versioned" and purpose == "release":

@@ -2,8 +2,9 @@
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import * as Shell from "../../gen/app__shell.effect.vibe"
 import * as Layers from "../../gen/app__shell__layers.effect.vibe"
-import { AgentNoticeTaps, Device, type NoticeLink, type NoticeLinkFor } from "../platform/index.vibe"
-import { contained, following, reacting } from "../runtime/index.vibe"
+import { AgentNoticeTaps, Device, isAndroidNative, type NoticeLink, type NoticeLinkFor } from "../platform/index.vibe"
+import { currentSurface } from "../surface.ts"
+import { contained, filledStore, following, reacting } from "../runtime/index.vibe"
 import { answerImageCheck } from "./image-check.ts"
 
 /** The screens that take Back before the shell does: a screen with a step of its own, such as a thread over its list. */
@@ -31,7 +32,7 @@ module previous {
     try {
       const parsed: unknown = JSON.parse(raw)
       return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
-        ? { ...parsed, ...(needsDrawer ? { drawer: false } : {}), ...(needsRoute ? { route: 0 } : {}), ...(needsSpokenRoute ? { spokenRoute: 0 } : {}), textAsk: { tag: "NoTextAsk" }, textAskThrough: 0, front: { tag: "HomeFront" } }
+        ? { localComms: false, ...parsed, ...(needsDrawer ? { drawer: false } : {}), ...(needsRoute ? { route: 0 } : {}), ...(needsSpokenRoute ? { spokenRoute: 0 } : {}), textAsk: { tag: "NoTextAsk" }, textAskThrough: 0, front: { tag: "HomeFront" } }
         : undefined
     } catch {
       return undefined
@@ -45,7 +46,7 @@ function stored(key: string, start?: Shell.Shell) {
   return Layer.unwrap(effect {
     const store = try KeyValueStore.KeyValueStore
     const current = store.get(key) catch () => undefined
-    if (current !== undefined) return Shell.stored(key, start)
+    if (current !== undefined) return Layer.provide(Shell.stored(key, start), filledStore(key, (kept) => ({ localComms: Shell.initial.localComms, ...kept }), Shell.parseState))
     const withFront = store.get("alpha/app/shell/index@5") catch () => undefined
     const withSpokenRoute = withFront ?? (store.get("alpha/app/shell/index@4") catch () => undefined)
     const withRoute = withSpokenRoute ?? (store.get("alpha/app/shell/index@3") catch () => undefined)
@@ -132,11 +133,16 @@ export effect function followAgentNotices<App extends Exclude<NoticeLink["app"],
   })
 }
 
+/** Only the Android launcher containing its own apps can show a Phone or Messages access screen. */
+export function localComms(): boolean {
+  return isAndroidNative() && currentSurface().mode === "integrated"
+}
+
 // spec/app/shell/index.md, "The phone says what it admits, and an app it no longer admits leaves the trail"
 effect function admitted(change?: unknown): void!!(Shell.Machine | Device) {
   const shell = try Shell.Machine
   const facts = try (try Device).capabilities()
-  try contained(shell.send({ type: "admit", image: facts.image, contacts: facts.contacts }), "admitting")
+  try contained(shell.send({ type: "admit", image: facts.image, contacts: facts.contacts, localComms: localComms() }), "admitting")
   if (change !== undefined) {
     const current = try shell.get()
     try sync(() => answerImageCheck(change, facts.image && current.image, facts.contacts && current.contacts))
@@ -156,7 +162,7 @@ const told = Layer.effectDiscard(effect {
   const decisions = Stream.switchMap(device.imageChanges, (change) => Stream.fromEffect(provided(admitted(change))))
   try fork.scoped Stream.runForEach(decisions, () => Effect.asVoid(Deferred.succeed(decided, undefined)))
   const first = try Effect.timeoutOption(Deferred.await(decided), "5 seconds")
-  if (Option.isNone(first)) try contained(shell.send({ type: "admit", image: false, contacts: false }), "admitting")
+  if (Option.isNone(first)) try contained(shell.send({ type: "admit", image: false, contacts: false, localComms: localComms() }), "admitting")
   const uncovered = Stream.filter(Stream.changes(Stream.map(layers.changes, (state) => !Layers.assistantInert(state))), (open) => open)
   const ready = Stream.filter(Stream.changes(Stream.map(shell.changes, (state) => state.image && state.textAsk.tag === "NoTextAsk")), (ready) => ready)
   const fromAndroid = Stream.merge(device.textAskVisits, Stream.merge(uncovered, ready))

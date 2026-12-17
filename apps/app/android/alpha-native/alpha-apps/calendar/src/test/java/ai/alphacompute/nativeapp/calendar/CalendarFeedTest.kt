@@ -120,7 +120,7 @@ class CalendarFeedTest {
         override suspend fun request(frame: CloudRequestFrame, timeoutMs: Long): CloudResponseFrame {
             val (code, body) = when (frame.path) {
                 CalendarRemoteRoutes.CLOUD_GOOGLE_ACCOUNTS -> accountStatus to accounts
-                CalendarRemoteRoutes.CLOUD_GOOGLE_STATUS -> 200 to """{"connected":true,"grantId":"legacy"}"""
+                CalendarRemoteRoutes.CLOUD_GOOGLE_STATUS -> 200 to """{"connected":true,"grantId":"stored"}"""
                 CalendarRemoteRoutes.CLOUD_GOOGLE_CALENDAR_FEED -> reply(JSONObject(frame.queryJson).getString("grantId"))
                 else -> error("unexpected route")
             }
@@ -249,7 +249,7 @@ class CalendarFeedTest {
         assertTrue(client.fetchRemoteSnapshot(0L, 1L, ZoneOffset.UTC).cloudConnected)
         cloud.accountStatus = 404
         assertTrue(client.fetchRemoteSnapshot(0L, 1L, ZoneOffset.UTC).cloudConnected)
-        assertEquals(listOf("one", "legacy"), queried)
+        assertEquals(listOf("one", "stored"), queried)
     }
 
     @Test

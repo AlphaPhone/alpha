@@ -458,7 +458,7 @@ describe("The Browser on a phone", () => {
     expect(world.browser.shown).toEqual(full);
     expect(await runtime.runPromise(openFindFromMenu(tab))).toBe(true);
     await until(alpha, page, Page, (p) => p.finding);
-    // spec/app/browser/address.md, "The find bar opens over a shown page": as on v119, the page is drawn below Alpha, whose surface clears over it, so the bar's ring and shadow fall on the page
+    // spec/app/browser/address.md, "The find bar opens over a shown page"
     await drawn(() => vi.waitFor(() => expect([world.browser.layer, world.browser.hostRects]).toEqual(["below-host", [{ x: 10, y: 106, width: 370, height: 52, cornerRadius: 0 }]])));
     expect(world.browser.shown).toEqual(full);
     expect(document.documentElement.dataset.alphaBrowserUnder).toBe("");
@@ -859,7 +859,7 @@ describe("The Browser on a phone", () => {
     expect(button("Open in browser")).toBeUndefined();
   });
 
-  it("Email the page, as v121 did (spec/app/browser/share.md, \"Choosing where to send the page sends it once, if it is still the page the panel opened on, and closes the panel\"; spec/app/inbox/suggestion.md, \"Alpha suggests text only for a draft; the owner hands text over from elsewhere in Alpha into a draft, a new reply or a new email; either replaces an offer not yet used\")", async () => {
+  it("Email the page (spec/app/browser/share.md, \"Choosing where to send the page sends it once, if it is still the page the panel opened on, and closes the panel\"; spec/app/inbox/suggestion.md, \"Alpha suggests text only for a draft; the owner hands text over from elsewhere in Alpha into a draft, a new reply or a new email; either replaces an offer not yet used\")", async () => {
     const world = { ...scene(), phone: true, image: true };
     const { alpha } = await open(world, only("home", "notice", "view:Browser", "view:Inbox"));
     await until(alpha, home.runtime(alpha), Home, (h) => h.tiles.load.status === "Loaded");
@@ -1195,7 +1195,7 @@ describe("The Browser on a phone", () => {
     world.ask.nextActions = (metadata) => (typeof metadata === "object" && metadata !== null && "viewClientId" in metadata && typeof metadata.viewClientId === "string"
       ? [prepared(metadata.viewClientId, "browser", false)]
       : []);
-    await sendFromComposer(alpha, asking, "Open the browser");
+    await sendFromComposer(alpha, asking, "Could you open the browser?");
     await until(alpha, alpha.runtime, Shell, (s) => showing(s, "Browser"));
     await until(alpha, runtime, Tabs, (s) => s.hydrated);
 

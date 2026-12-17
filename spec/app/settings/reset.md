@@ -8,8 +8,8 @@ the owner confirms, the phone erases and stops Alpha; the page receives an
 answer only when nothing was reset (`NativeCancelled`, `NativeUnavailable`,
 or `ShellUnavailable`). The row sits at the foot of General, on the phone
 only ([Settings](./index.md)). The phone's erase removes every
-file Alpha keeps, the earlier agent's store moved aside to
-`files/agent-legacy` among them ([adoption](../platform/adoption.md)).
+file Alpha keeps, including any archived agent store at
+`files/agent-legacy` ([storage import](../platform/adoption.md)).
 Settings offers no backup, import or export of the owner's data. A complete erase
 includes provider keys stored by the separate Alpha Settings app. Until
 that app can confirm their removal, the native review says that its copies
@@ -25,7 +25,7 @@ second app.
 
 ### A reset holds the phone's review in flight and what Alpha said when nothing was reset
 
-A state an earlier build kept while it also held a recording, tries,
+A persisted state that carried a recording, tries,
 revocations and a clearing is read with only its review and what was said,
 and a word it said that Alpha no longer says reads as Quiet, as a fresh
 machine starts.

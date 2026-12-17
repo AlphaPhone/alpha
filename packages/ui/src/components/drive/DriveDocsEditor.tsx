@@ -56,7 +56,7 @@ const HIGHLIGHT_SWATCHES: readonly { key: DriveDocFormat["highlight"]; label: st
   { key: "red", label: "Red", bgClass: "bg-drive-swatch-red" },
 ];
 
-/** Supported Docs insert options (Horizontal line intentionally omitted per official mobile API parity). */
+/** Supported Docs insert options (Horizontal line omitted per mobile API). */
 export type DriveDocInsertKind = "link" | "comment" | "image" | "table" | "pagebreak" | "bullet" | "number" | "indent";
 
 /** Active sheet or dialog inside the Docs editor. */

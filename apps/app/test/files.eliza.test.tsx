@@ -92,8 +92,7 @@ it('Show Files destinations, filter from Home and open the named file with the r
   expect({ stored: world.files.stored, trash: world.files.trash }).toEqual(before);
 
   await hardware("home");
-  await until(alpha, alpha.runtime, Shell, (state) => state.trail.length === 0 && state.assistant === "Bar");
-  await raiseConversation(alpha, runtime, (state) => state.trail.length === 0 && state.assistant === "Sheet");
+  await until(alpha, alpha.runtime, Shell, (state) => state.trail.length === 0 && state.assistant === "Sheet");
 
   const filter = { type: "files_filter", kind: "pdf", folder: "Download" } as const;
   const filterTurn = await send("Show PDFs in Download", filter);

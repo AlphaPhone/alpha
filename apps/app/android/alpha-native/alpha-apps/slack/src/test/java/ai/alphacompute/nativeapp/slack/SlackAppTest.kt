@@ -1064,7 +1064,7 @@ class SlackAppTest {
     @Test
     fun channelGroupingWorkspaceMonogramAndThreadPresentationWorkCorrectly() = runTest {
         assertEquals("AC", SlackTextFormatter.workspaceMonogram("Acme"))
-        assertEquals("AN", SlackTextFormatter.workspaceMonogram("Alpha NEXT"))
+        assertEquals("AO", SlackTextFormatter.workspaceMonogram("Alpha OS"))
         assertEquals("SL", SlackTextFormatter.workspaceMonogram("   "))
 
         val conversations = listOf(

@@ -211,22 +211,22 @@ public class SignalThumbnailTest {
         assertFalse(nativeRow(store, account, row).has(flag));
     }
 
-    @Test public void legacyDirectPictureRequiresOneUnambiguousThreadAndNeverChangesItsRoute() throws Exception {
-        var file = temp.getRoot().toPath().resolve("legacy.enc");
+    @Test public void uppercaseDirectPictureRequiresOneUnambiguousThreadAndNeverChangesItsRoute() throws Exception {
+        var file = temp.getRoot().toPath().resolve("direct.enc");
         var cipher = SignalEncryptedStore.aesGcmCipher(new byte[32]);
         var store = new SignalEncryptedStore(file, cipher);
         var account = new SignalEncryptedStore.AccountState(
             UUID.randomUUID().toString(), null, null, 2, "Fixture", "test", null, 123, 123, "YWJj", null, 1L);
         store.saveAccount(account);
         String id = new UUID(42L, 7L).toString();
-        String legacy = id.toUpperCase(java.util.Locale.ROOT);
-        assertNotEquals(id, legacy);
-        store.updateChatSettings(legacy, true, null, null, null, null);
+        String uppercaseId = id.toUpperCase(java.util.Locale.ROOT);
+        assertNotEquals(id, uppercaseId);
+        store.updateChatSettings(uppercaseId, true, null, null, null, null);
         var contacts = SignalProtoWire.decodeContactDetailsStream(record(false, picture(96)), 1);
         assertEquals(1, store.upsertSyncedContacts(account, contacts, 1));
         store = new SignalEncryptedStore(file, cipher);
-        assertEquals(legacy, store.listChats(1).get(0).id());
-        for (String route : List.of(legacy, id, "aci:" + id, "ACI:" + legacy)) {
+        assertEquals(uppercaseId, store.listChats(1).get(0).id());
+        for (String route : List.of(uppercaseId, id, "aci:" + id, "ACI:" + uppercaseId)) {
             var row = nativeRow(store, account, new JSONObject().put("chat", route).put("aci", "aci:" + id));
             assertEquals(route, row.getString("chat"));
             assertEquals(contacts.get(0).thumbnail().encoded, row.getString("nativeContactThumbnail"));
@@ -249,7 +249,7 @@ public class SignalThumbnailTest {
         // A second thread has the same ACI and no image. Even an exact lookup must withhold it.
         store.updateChatSettings(id, true, null, null, null, null);
         assertEquals(2, store.listChats(2).size());
-        for (String route : List.of(legacy, id, "aci:" + id)) {
+        for (String route : List.of(uppercaseId, id, "aci:" + id)) {
             assertFalse(nativeRow(store, account, new JSONObject().put("chat", route)).has("nativeContactThumbnail"));
         }
     }

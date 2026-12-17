@@ -118,7 +118,7 @@ public final class AlphaCalendarPhoneReadsTest {
             ,{"title":"Ended","startAt":"2026-03-08T06:00:00Z","endAt":"2026-03-08T08:00:00Z","isAllDay":false}
             """));
         var day = calendar.day("2026-03-08", 1, PACIFIC);
-        assertEquals("/api/lifeops/calendar/feed", requested.getPath());
+        assertEquals("/api/calendar/feed", requested.getPath());
         assertEquals("America/Los_Angeles", requested.getQueryParameter("timeZone"));
         assertEquals("2026-03-08T08:00:00.000Z", requested.getQueryParameter("timeMin"));
         assertEquals("2026-03-09T07:00:00.000Z", requested.getQueryParameter("timeMax"));

@@ -117,7 +117,7 @@ import java.util.function.Supplier;
 import java.util.function.Consumer;
 
 /**
- * Pure native always-floating OG Alpha dock bar and assistant sheet controller for Alpha NEXT.
+ * Pure native always-floating Alpha dock bar and assistant sheet controller.
  * Attaches as {@code TYPE_ACCESSIBILITY_OVERLAY} while {@link AlphaAccessibilityService} is connected, so Android
  * neither hides it over apps that hide app overlays (Settings, Files) nor hides the app under the open sheet from
  * accessibility, and as {@code TYPE_APPLICATION_OVERLAY} through {@link AlphaFloatingOverlayService} otherwise.
@@ -4889,7 +4889,7 @@ public final class AlphaFloatingOverlayController implements
             if (!forceAttach) {
                 applyVisibilityState();
             }
-            Log.i(TAG, "Attached OG Ask Alpha overlay (windowType=" + windowType + ", navBottomPx=" + navBottomInsetPx + ")");
+            Log.i(TAG, "Attached Ask Alpha overlay (windowType=" + windowType + ", navBottomPx=" + navBottomInsetPx + ")");
         } catch (RuntimeException failed) {
             pendingTransientSurface = false;
             Log.w(TAG, "Failed to attach floating overlay (windowType=" + windowType + "): " + failed.getMessage());

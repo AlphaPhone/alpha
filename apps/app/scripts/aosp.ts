@@ -10,11 +10,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { crc32 } from "node:zlib";
-import {
-  aaptManifestTree, appliedResources, builtLauncher, composeProduct, createDevelopmentLauncherDescriptor, decrypt, enrollUpdater, generate, launcherHoldings, loadCandidate, loadUpdate, manifestFacts, otaMain, parseAaptAttributeValue, parseArgs, parseXmlTree,
-  prepareProductContribution, readNativeLibraries, renderOverlay, requireClockProduct, signRelease, signReleaseRequest, stageLauncher, stageListener, systemUpdaterVersionCode, validateDescriptor, verifyDeviceSource, verifyImage, verifySecureCameraSource,
-  verifySource, writeImageCapability, writeImageProvisioningOverlay, writeLauncherAccess, writeReleaseRecord, writeSecureCameraOverlay,
-} from "@elizaos/os";
+import type * as ElizaOs from "@elizaos/os";
 import { NATIVE_CAMERA_PACKAGE, checkPlatformModule, renderNativeSecureCameraOverlay, resolveAapt2Path, type CheckedPlatformModule } from "@repo/cli";
 import { Data, Effect, Schema } from "effect";
 import headlessRuntime from "../aosp/headless-runtime.json" with { type: "json" };
@@ -26,7 +22,7 @@ import {
 import * as Os from "../gen/release__os.ts";
 import { passedPixelInput } from "./cuttlefish-e2e.ts";
 import { NATIVE_SUITE_APKS, type NativeSuiteApkSpec } from "./native-suite-apks.ts";
-import { pixelCameraOverrides, pixelImagePatches, pixelSourceRequest, sdkSourcePatch } from "./pixel-source.ts";
+import type * as PixelSource from "./pixel-source.ts";
 import { ReleaseRefused, checkImageUpdater, checkPilotUpdater, dispatch, ledger, osKept, parseLauncherOffer, runCli, sha256File } from "./release.ts";
 
 export { NATIVE_SUITE_APKS, type NativeSuiteApkSpec };
@@ -47,6 +43,24 @@ const attempt = <A>(read: () => A) => Effect.try({
   catch: (cause) => cause instanceof UsageError || cause instanceof StageRefused || cause instanceof ReleaseRefused ? cause : new InputUnreadable({ message: cause instanceof Error ? cause.message : String(cause) }),
 });
 
+let elizaOsPromise: Promise<typeof ElizaOs> | undefined;
+const elizaOs = () => Effect.tryPromise({
+  try: () => (elizaOsPromise ??= import("@elizaos/os").catch((cause: unknown) => {
+    elizaOsPromise = undefined;
+    throw cause;
+  })),
+  catch: (cause) => new InputUnreadable({ message: cause instanceof Error ? cause.message : String(cause) }),
+});
+
+let pixelSourcePromise: Promise<typeof PixelSource> | undefined;
+const pixelSourceModule = () => Effect.tryPromise({
+  try: () => (pixelSourcePromise ??= import("./pixel-source.ts").catch((cause: unknown) => {
+    pixelSourcePromise = undefined;
+    throw cause;
+  })),
+  catch: (cause) => new InputUnreadable({ message: cause instanceof Error ? cause.message : String(cause) }),
+});
+
 const PRODUCTS: Readonly<Record<Target, string>> = { Cuttlefish: "aosp/cuttlefish.json", Pixel10a: "aosp/pixel10a.json" };
 const RELEASE = "aosp/pixel10a-release.json";
 const CHANNEL = "aosp/pixel10a-ota-channel.json";
@@ -65,28 +79,28 @@ const SUITE_BRANDING_MAKEFILE = "aosp/branding/branding.mk";
 const SUITE_BRANDING_LAUNCHER_POLICY_DIR = "aosp/branding/launcher-policy";
 const SUITE_LAUNCHER_DIR = "launcher";
 const SUITE_LAUNCHER_POLICY_DIR = "launcher-features";
-const ALPHA_NEXT_ROLES_OVERLAY_MODULE = "AlphaNextRolesOverlay";
+const ALPHA_ROLES_OVERLAY_MODULE = "AlphaRolesOverlay";
 const ALPHA_SUITE_PRIVAPP_PERMISSIONS_MODULE = "AlphaSuitePrivappPermissions";
 const ALPHA_NATIVE_PHONE_PACKAGE = "ai.alphacompute.native.phone";
 const ALPHA_NATIVE_MESSAGES_PACKAGE = "ai.alphacompute.native.messages";
 const NATIVE_SUITE_MARKERS = [
   "native-suite/native-suite.mk",
-  "alpha-next-suite/native-suite/native-suite.mk",
+  "alpha-suite/native-suite/native-suite.mk",
 ] as const;
 const NATIVE_TELEPHONY_DEFAULTS = [
   { key: "config_defaultDialer", resource: "string/config_defaultDialer", expected: ALPHA_NATIVE_PHONE_PACKAGE },
   { key: "config_defaultSms", resource: "string/config_defaultSms", expected: ALPHA_NATIVE_MESSAGES_PACKAGE },
 ] as const;
-const ALPHA_NEXT_DEFAULT_ROLES: Readonly<Record<string, string>> = {
+const ALPHA_DEFAULT_ROLES: Readonly<Record<string, string>> = {
   BROWSER: "ai.alphacompute.browser",
   NOTES: "ai.alphacompute.notes",
 };
-const ALPHA_NEXT_NATIVE_DEFAULT_ROLES: Readonly<Record<string, string>> = {
+const ALPHA_NATIVE_DEFAULT_ROLES: Readonly<Record<string, string>> = {
   BROWSER: "ai.alphacompute.native.browser",
   NOTES: "ai.alphacompute.native.notes",
   SYSTEM_GALLERY: "ai.alphacompute.native.photos",
 };
-const NATIVE_SUITE_REPLACED_THIN_IDS = new Set([
+const NATIVE_SUITE_REPLACED_SUITE_IDS = new Set([
   "phone",
   "messages",
   "contacts",
@@ -292,6 +306,7 @@ const alphaPermissions = { defaultPermissions: firstBootGrants, privilegedPermis
 
 /** The descriptor a stage installs: the reviewed one, or one described from a development APK, held to Alpha's first-boot grants and privileges. */
 const launcherDescriptor = (found: Flags, stage: Stage, apk: string, apksigner: string) => Effect.gen(function* () {
+  const { createDevelopmentLauncherDescriptor, validateDescriptor } = yield* elizaOs();
   const launcher = yield* launcherOf(stage.target);
   const supplied = found.values.descriptor;
   const descriptor = supplied === undefined
@@ -307,6 +322,7 @@ const launcherDescriptor = (found: Flags, stage: Stage, apk: string, apksigner: 
 
 /** Writes Alpha's Pixel production launcher descriptor for a reviewed APK and its release certificate, with Alpha's first-boot grants and privileges. */
 const productionDescriptor = (argv: readonly string[]) => Effect.gen(function* () {
+  const { validateDescriptor } = yield* elizaOs();
   const found = yield* attempt(() => flags(argv, { valued: ["apk-sha256", "certificate-sha256", "output"] }));
   const [apkSha256 = "", certificateSha256 = "", output = ""] = yield* attempt(() => required(found, "apk-sha256", "certificate-sha256", "output"));
   const reviewed = yield* validateDescriptor({ schemaVersion: 1, brand: "alpha", ...(yield* launcherOf("Pixel10a")), apkSha256, certificateSha256, ...alphaPermissions });
@@ -314,23 +330,30 @@ const productionDescriptor = (argv: readonly string[]) => Effect.gen(function* (
   return { descriptor: output, packageName: reviewed.packageName };
 });
 
-const pixelSource = (argv: readonly string[]) => attempt(() => {
-  const found = flags(argv, { valued: ["aosp-source", "factory-image"] });
-  const [sourceRoot = "", factory = ""] = required(found, "aosp-source", "factory-image");
-  return pixelSourceRequest({ sourceRoot, factory });
+const pixelSource = (argv: readonly string[]) => Effect.gen(function* () {
+  const { pixelSourceRequest } = yield* pixelSourceModule();
+  return yield* attempt(() => {
+    const found = flags(argv, { valued: ["aosp-source", "factory-image"] });
+    const [sourceRoot = "", factory = ""] = required(found, "aosp-source", "factory-image");
+    return pixelSourceRequest({ sourceRoot, factory });
+  });
 });
 
 /** Verifies the complete source before admitting the secure camera overlay against that same inventory. */
 export const stageCameraSource = (
-  options: Parameters<typeof verifySource>[0],
+  options: Parameters<typeof ElizaOs.verifySource>[0],
   files: { readonly inventory?: string; readonly contract?: string } = {},
 ) => Effect.gen(function* () {
+  const { verifyDeviceSource, verifySecureCameraSource, verifySource } = yield* elizaOs();
   const checked = yield* (options.factory === undefined ? verifySource(options) : verifyDeviceSource(options));
   if (checked.state.verdict !== "Match" || checked.problems.length > 0) {
     return yield* new StageRefused({ problems: checked.problems, message: `The image source differs from its pinned inventory: ${checked.problems.join(", ")}` });
   }
   const reviewedOverrides = checked.state.lock.device.tag === "PhysicalDevice"
-    ? yield* attempt(() => pixelCameraOverrides({ state: checked.state, sourceRoot: options.sourceRoot }, files.inventory))
+    ? yield* Effect.gen(function* () {
+      const { pixelCameraOverrides } = yield* pixelSourceModule();
+      return yield* attempt(() => pixelCameraOverrides({ state: checked.state, sourceRoot: options.sourceRoot }, files.inventory));
+    })
     : [];
   return yield* verifySecureCameraSource(options.sourceRoot, { ...(files.contract === undefined ? {} : { contract: files.contract }), reviewedOverrides });
 });
@@ -356,6 +379,11 @@ function singlePixelOtaKey(root: string, files: Readonly<Record<string, string>>
 }
 
 const stage = (argv: readonly string[]) => Effect.gen(function* () {
+  const {
+    aaptManifestTree, composeProduct, prepareProductContribution, requireClockProduct, stageLauncher, stageListener,
+    systemUpdaterVersionCode, writeSecureCameraOverlay,
+  } = yield* elizaOs();
+  const { pixelImagePatches, pixelSourceRequest, sdkSourcePatch } = yield* pixelSourceModule();
   const { found, stage, apk, source, output: requestedOutput, speech } = yield* attempt(() => stageRequest(argv));
   const aapt = found.values.aapt ?? "aapt";
   const apksigner = found.values.apksigner ?? "apksigner";
@@ -485,6 +513,7 @@ const productionImageFeatureXml = (target: string) => `<?xml version="1.0" encod
 
 /** Installs the image provisioning feature beside the package overlay after the SDK admits the release host. */
 export const writeProductionImageProvisioning = (features: string, target: string, hostValues: string) => Effect.gen(function* () {
+  const { writeImageProvisioningOverlay } = yield* elizaOs();
   yield* writeImageProvisioningOverlay(features, target, { mode: "StageProduction", hostValues, ...IMAGE_PROVISIONING });
   yield* attempt(() => {
     const name = `${productionImageFeature(target)}.xml`;
@@ -496,7 +525,7 @@ export const writeProductionImageProvisioning = (features: string, target: strin
 
 const GESTURE_NAV_OVERLAY = "com.android.internal.systemui.navbar.gestural";
 const THREE_BUTTON_NAV_OVERLAY = "com.android.internal.systemui.navbar.threebutton";
-/** Android's optional default (`?=`), which `post_process_props.py` renders as `=` on monolith images and deduplicates against `branding.mk`'s explicit `=` on `native_ui=true` suite images. */
+/** Android's optional default (`?=`), which `post_process_props.py` renders as `=` on integrated images and deduplicates against `branding.mk`'s explicit `=` on `native_ui=true` suite images. */
 const GESTURE_NAV_OVERLAY_PROP = `ro.boot.vendor.overlay.theme?=${GESTURE_NAV_OVERLAY}`;
 const KEYBOARD_OVERLAY_DIR = "aosp/branding/keyboard-overlay";
 const LATIN_IME = { name: "LatinIME", packageName: "com.android.inputmethod.latin", apk: "app/LatinIME/LatinIME.apk", key: "alpha_keyboard_theme_v1" } as const;
@@ -514,7 +543,7 @@ const KEYBOARD_CONTACTS_NOTICE_ENABLED = "bool/config_show_suggest_contacts_noti
 const KEYBOARD_DARK_THEME_ID = "4";
 const KEYBOARD_DARK_BG_COLOR = "#ff101010";
 
-/** Stages Alpha's minimalist dark LatinIME overlay and modern gesture-navigation boot default (keeping 3-button available in Settings). */
+/** Stages Alpha's minimalist dark LatinIME overlay and gesture-navigation boot default (keeping 3-button available in Settings). */
 export function stageKeyboardAndNavigationDefaults(features: string): void {
   copyDirectoryTreeClean(place(KEYBOARD_OVERLAY_DIR), join(features, "keyboard-overlay"));
   appendFileSync(
@@ -565,7 +594,9 @@ function writeHeadlessCoreProvisioning(output: string, packageName: string, auto
     "\nalpha_core_provisioning_dir := $(patsubst %/,%,$(dir $(lastword $(filter %/product.mk,$(MAKEFILE_LIST)))))/core-provisioning\nPRODUCT_PACKAGE_OVERLAYS += $(alpha_core_provisioning_dir)/overlay\n");
 }
 
-const coreShapeOf = (manifestTree: string): CoreShape => {
+type XmlTreeParser = Pick<typeof ElizaOs, "parseXmlTree" | "parseAaptAttributeValue">;
+
+const coreShapeOf = (manifestTree: string, { parseXmlTree, parseAaptAttributeValue }: XmlTreeParser): CoreShape => {
   const manifest = parseXmlTree(manifestTree, { decodeAttribute: parseAaptAttributeValue }).children.find((node) => node.name === "manifest");
   const app = manifest?.children.find((node) => node.name === "application");
   const declaresHome = app?.children.some((node) => (node.name === "activity" || node.name === "activity-alias")
@@ -588,6 +619,7 @@ const writeLauncherPolicy = (
   tree: string,
   options: { readonly telephonyDefaults?: boolean } = {},
 ) => Effect.gen(function* () {
+  const { writeImageCapability, writeLauncherAccess } = yield* elizaOs();
   yield* writeImageCapability(features, packageName);
   yield* writeLauncherAccess(features, packageName, tree, { listener: `${packageName}.AlphaNotificationListener`, dndAccess: true, powerSaveExempt: true });
   if (options.telephonyDefaults ?? true) yield* attempt(() => writeTelephonyDefaults(features, packageName));
@@ -617,6 +649,7 @@ function stagedNativeTelephonyProblems(staged: string): string[] {
 
 /** Eliza's check of a staged launcher with Alpha's policy, every access an Alpha image gives and installing other apps left to the owner, and Alpha's own allow-list and first-boot grants (spec/app/image/index.md). */
 const alphaLauncherHoldings = (options: { readonly staged: string; readonly apk: string; readonly aospSource: string; readonly aapt: string; readonly packageName: string; readonly core: CoreShape; readonly nativeSuite?: boolean }) => Effect.gen(function* () {
+  const { launcherHoldings } = yield* elizaOs();
   const { core, nativeSuite = false, ...launcher } = options;
   const holdings = yield* launcherHoldings({ ...launcher, imageSdk: IMAGE_SDK, policy: { ownersChoices: [...ownersChoices], required: [...coreAccess(core, nativeSuite)] } });
   const alphas = launcherProblems({ held: holdings.problems.length === 0, allowList: [...holdings.allowList], grants: [...holdings.grants] }).filter((problem) => problem !== "HoldingRefused");
@@ -626,6 +659,7 @@ const alphaLauncherHoldings = (options: { readonly staged: string; readonly apk:
 
 /** What the built product gives Alpha: eliza's check of the launcher's install and framework defaults after every overlay, native telephony role defaults where staged, and location on by default. */
 const builtLauncherProblems = (options: { readonly staged: string; readonly out: string; readonly apk: string; readonly aospSource: string; readonly aapt2: string; readonly launcher: Launcher; readonly core: CoreShape; readonly nativeSuite?: boolean }) => Effect.gen(function* () {
+  const { appliedResources, builtLauncher } = yield* elizaOs();
   const { staged, out, apk, aospSource, aapt2, launcher, core, nativeSuite = false } = options;
   const built = yield* builtLauncher({ out, apk, aapt2, moduleName: launcher.moduleName, packageName: launcher.packageName, required: [...coreAccess(core, nativeSuite)] });
   const nativeTelephonyProblems: string[] = [];
@@ -675,6 +709,7 @@ const readsDefaultKeyboardTheme = (aospSource: string) => {
 
 /** Checks the packaged keyboard resources and the Android overlay selected by the boot property. */
 const builtKeyboardAndNavigationProblems = (out: string, aapt2: string, defaultThemeRead: boolean) => Effect.gen(function* () {
+  const os = yield* elizaOs();
   const problems: string[] = [];
   const propFile = ["product/etc/build.prop", "product/build.prop"].map((rel) => join(out, rel)).find((file) => existsSync(file));
   if (propFile === undefined) {
@@ -694,7 +729,7 @@ const builtKeyboardAndNavigationProblems = (out: string, aapt2: string, defaultT
   if (!existsSync(gestureApk)) {
     problems.push("the gestural navigation overlay APK is missing from the product image");
   } else {
-    const manifest = yield* attempt(() => compiledManifest(aapt2, gestureApk));
+    const manifest = yield* attempt(() => compiledManifest(aapt2, gestureApk, os));
     const overlay = manifest?.children.find((node) => node.name === "overlay");
     const table = yield* attempt(() => execFileSync(aapt2, ["dump", "resources", gestureApk], { encoding: "utf8" }));
     if (manifest?.attrs.package !== GESTURE_NAV_OVERLAY || overlay?.attrs.targetPackage !== "android"
@@ -707,7 +742,7 @@ const builtKeyboardAndNavigationProblems = (out: string, aapt2: string, defaultT
   if (latinIme === undefined) {
     problems.push(`the built product has no LatinIME.apk at ${LATIN_IME_APKS.join(" or ")}`);
   } else {
-    const keyboard = yield* appliedResources({
+    const keyboard = yield* os.appliedResources({
       out, aapt2, target: LATIN_IME.packageName, base: latinIme,
       resources: [KEYBOARD_DEFAULT_THEME_RES, KEYBOARD_DARK_BG_RES, KEYBOARD_CONTACTS_NOTICE_RES, KEYBOARD_CONTACTS_NOTICE_ENABLED],
     });
@@ -748,6 +783,7 @@ function hasMigrationKey(apk: string, key: string) {
 }
 
 const pixelInputProblems = (out: string, aapt2: string) => Effect.gen(function* () {
+  const os = yield* elizaOs();
   const problems = yield* builtKeyboardAndNavigationProblems(out, aapt2, true);
   return yield* attempt(() => {
     for (const migration of PIXEL_INPUT_MIGRATIONS) {
@@ -757,7 +793,7 @@ const pixelInputProblems = (out: string, aapt2: string) => Effect.gen(function* 
         problems.push(`Pixel image must have exactly one ${migration.name}`);
         continue;
       }
-      const manifest = compiledManifest(aapt2, apk);
+      const manifest = compiledManifest(aapt2, apk, os);
       const app = manifest?.children.find(node => node.name === "application");
       if (manifest?.attrs.package !== migration.packageName || manifest.attrs.split || !app || app.attrs.enabled === "false" || app.attrs.hasCode === "false") {
         problems.push(`Pixel ${migration.name} must be the enabled ${migration.packageName} package`);
@@ -777,9 +813,9 @@ const HOME = "android.intent.category.HOME";
 const DEFAULT = "android.intent.category.DEFAULT";
 const SETUP = "android.intent.category.SETUP_WIZARD";
 const SETTINGS = "android.settings.SETTINGS";
-type ManifestElement = ReturnType<typeof parseXmlTree>;
+type ManifestElement = ReturnType<typeof ElizaOs.parseXmlTree>;
 
-function compiledManifest(aapt2: string, apk: string) {
+function compiledManifest(aapt2: string, apk: string, { parseXmlTree, parseAaptAttributeValue }: XmlTreeParser) {
   const tree = execFileSync(aapt2, ["dump", "xmltree", "--file", "AndroidManifest.xml", apk], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   return parseXmlTree(tree, { decodeAttribute: parseAaptAttributeValue }).children.find((node) => node.name === "manifest");
 }
@@ -833,12 +869,14 @@ function* productApps(out: string, aapt2: string) {
 }
 
 /** Reads the two empty-data intents used by Android's Home role from the installed manifests. */
-const builtHomeProblems = (out: string, aapt2: string, packageName: string, core: CoreShape) => attempt(() => {
-  const homes = new Map<string, { pkg: string; candidate: HomeCandidate }>();
-  const settings = new Map<string, { pkg: string; exported: boolean }>();
-  const problems: string[] = [];
-  for (const { apk, privileged } of productApps(out, aapt2)) {
-    const manifest = compiledManifest(aapt2, apk);
+const builtHomeProblems = (out: string, aapt2: string, packageName: string, core: CoreShape) => Effect.gen(function* () {
+  const os = yield* elizaOs();
+  return yield* attempt(() => {
+    const homes = new Map<string, { pkg: string; candidate: HomeCandidate }>();
+    const settings = new Map<string, { pkg: string; exported: boolean }>();
+    const problems: string[] = [];
+    for (const { apk, privileged } of productApps(out, aapt2)) {
+      const manifest = compiledManifest(aapt2, apk, os);
     const pkg = manifest?.attrs.package;
     const app = manifest?.children.find((node) => node.name === "application");
     if (!pkg) {
@@ -898,6 +936,7 @@ const builtHomeProblems = (out: string, aapt2: string, packageName: string, core
   if (!homeFallsTo(candidates, "ProvisionHome")) problems.push(`before setup the built product's Home would not fall to Provision alone: ${observed}`);
   if (!homeFallsTo(homeAfterSetup(candidates), expectedHome(core))) problems.push(`after setup the built product's Home would not fall to ${expectedHome(core)} alone: ${observed}`);
   return problems;
+  });
 });
 
 /** Refuses a stage whose launcher would not be a privileged product app holding everything it asks for. */
@@ -912,7 +951,12 @@ const launcherCheck = (argv: readonly string[]) => Effect.gen(function* () {
   const [staged = "", apk = "", aospSource = ""] = yield* attempt(() => required(found, "staged", "apk", "aosp-source"));
   const launcher = yield* launcherOf("Pixel10a");
   const aapt = found.values.aapt ?? "aapt";
-  const core = existsSync(join(staged, SUITE_LAUNCHER_POLICY_DIR, CORE_PROVISIONING_CONFIG)) ? coreShapeOf(yield* aaptManifestTree(apk, { aapt })) : "HomeCore";
+  const core = existsSync(join(staged, SUITE_LAUNCHER_POLICY_DIR, CORE_PROVISIONING_CONFIG))
+    ? yield* Effect.gen(function* () {
+      const os = yield* elizaOs();
+      return coreShapeOf(yield* os.aaptManifestTree(apk, { aapt }), os);
+    })
+    : "HomeCore";
   const nativeSuite = hasStagedNativeSuite(staged);
   const report = yield* alphaLauncherHoldings({ staged, apk, aospSource, aapt, packageName: launcher.packageName, core, nativeSuite });
   const out = found.values.out;
@@ -939,6 +983,7 @@ const ota = (argv: readonly string[]) => Effect.gen(function* () {
   const channel = (yield* attempt(() => json(CHANNEL))) as { readonly channel: string; readonly product: string; readonly device: string; readonly downgradeAllowed: boolean };
   if (!channelIsAlphas({ name: channel.channel, product: channel.product, device: channel.device, downgradeAllowed: channel.downgradeAllowed }))
     return yield* new UsageError({ message: `${CHANNEL} is not Alpha's channel ${JSON.stringify(alphaChannel)}` });
+  const { otaMain } = yield* elizaOs();
   return yield* otaMain(otaArguments(argv));
 });
 
@@ -947,6 +992,7 @@ const verify = (argv: readonly string[]) => Effect.gen(function* () {
   const [target = "", serial = "", user = "", expectedFile = ""] = yield* attempt(() => required(found, "target", "serial", "user", "expected"));
   if (target !== "pixel10a" && target !== "cuttlefish") return yield* new UsageError({ message: "--target must be pixel10a or cuttlefish" });
   const expected = yield* attempt((): unknown => JSON.parse(readFileSync(expectedFile, "utf8")));
+  const { verifyImage } = yield* elizaOs();
   const report = yield* verifyImage({ target, serial, user, expected, ...(found.values.adb === undefined ? {} : { adb: found.values.adb }) });
   const out = found.values.out;
   if (out !== undefined) yield* attempt(() => writeFileSync(out, `${JSON.stringify(report, null, 2)}\n`, { flag: "wx", mode: 0o600 }));
@@ -995,6 +1041,7 @@ const sign = (argv: readonly string[]) => Effect.gen(function* () {
   const apkSourceCertificateSha256 = Object.fromEntries(sources.map((entry) => [entry.source, entry.certificateSha256]));
   const alpha = { descriptor: place(RELEASE), product: place(PRODUCTS.Pixel10a), channel: place(CHANNEL), keyManifest: place(KEY_MANIFEST), apkSourceCertificateSha256 };
   const { request, switches } = yield* attempt(() => requestOf(argv, ["dry-run"], Object.keys(alpha)));
+  const { signRelease, signReleaseRequest } = yield* elizaOs();
   const options = yield* signReleaseRequest({ ...request, ...alpha }, switches.has("dry-run"));
   const remapped = sources.find(({ source, role }) => Object.hasOwn(options.keyMap, source) && options.keyMap[source] !== role);
   if (remapped) return yield* new UsageError({ message: `Pixel APK source ${remapped.source} must use its enrolled ${remapped.role} identity` });
@@ -1004,6 +1051,7 @@ const sign = (argv: readonly string[]) => Effect.gen(function* () {
 
 const record = (argv: readonly string[]) => Effect.gen(function* () {
   const { request } = yield* attempt(() => requestOf(argv, [], ["channel"]));
+  const { writeReleaseRecord } = yield* elizaOs();
   return yield* writeReleaseRecord({ ...request, channel: place(CHANNEL) });
 });
 
@@ -1011,12 +1059,14 @@ const keys = (argv: readonly string[]) => Effect.gen(function* () {
   const [command, ...rest] = argv;
   switch (command) {
     case "generate": {
+      const { generate, parseArgs } = yield* elizaOs();
       const options = yield* Effect.mapError(parseArgs(rest.includes("--manifest") ? rest : [...rest, "--manifest", place(KEY_MANIFEST)]), (failure) => new UsageError({ message: failure.reason }));
       return yield* generate(options);
     }
     case "decrypt": {
       const found = yield* attempt(() => flags(rest, { valued: ["input", "output", "passphrase-file", "only"] }));
       const [input = "", output = "", passphraseFile = ""] = yield* attempt(() => required(found, "input", "output", "passphrase-file"));
+      const { decrypt } = yield* elizaOs();
       return yield* decrypt({ input, output, passphraseFile, ...(found.values.only === undefined ? {} : { only: found.values.only }) });
     }
     default:
@@ -1035,12 +1085,13 @@ const enroll = (argv: readonly string[]) => Effect.gen(function* () {
   return yield* applyReviewedPixelEnrollment(checkout, certificate, reviewed, receipt, found.switches.has("execute"));
 });
 
-function applyReviewedPixelEnrollment(checkout: string, certificate: string, reviewed: ReturnType<typeof reviewedPixelEnrollment>, receipt: string, execute: boolean) {
+const applyReviewedPixelEnrollment = (checkout: string, certificate: string, reviewed: ReturnType<typeof reviewedPixelEnrollment>, receipt: string, execute: boolean) => Effect.gen(function* () {
+  const { enrollUpdater } = yield* elizaOs();
   const channel = { manifestUrl: reviewed.manifestUrl, hosts: reviewed.hosts, product: Os.pinned.product,
     device: Os.pinned.device, otaCertificateSha256: reviewed.certificateSha256 };
-  return enrollUpdater({ checkout, descriptor: place(PRODUCTS.Pixel10a), channel, certificate,
+  return yield* enrollUpdater({ checkout, descriptor: place(PRODUCTS.Pixel10a), channel, certificate,
     productMakefileSha256: reviewed.productMakefileSha256, receipt, execute });
-}
+});
 
 const GATES: Readonly<Record<string, Os.Gate>> = {
   "signed-image": "SignedImage", "channel": "ChannelGate", "trust": "Trust", "selinux": "Selinux", "engine": "Engine",
@@ -1785,7 +1836,7 @@ export interface SuiteAppEntry {
   readonly allowedAgentRoutePrefixes: readonly string[];
   readonly allowedCloudRoutePrefixes: readonly string[];
   readonly allowedSecureStoreSlots: readonly string[];
-  readonly assetsProfile: "core" | "thin" | "ocr";
+  readonly assetsProfile: "core" | "suite" | "ocr";
   readonly imageOnly: boolean;
   readonly taskAffinity: string;
 }
@@ -1860,7 +1911,7 @@ export function parseSuiteRegistry(raw: unknown): { readonly registry?: SuiteReg
     const applicationId = typeof candidate.applicationId === "string" ? candidate.applicationId : "";
     const taskAffinity = typeof candidate.taskAffinity === "string" ? candidate.taskAffinity : "";
     const surface = candidate.surface === "overlay" || candidate.surface === "app" ? candidate.surface : undefined;
-    const assetsProfile = candidate.assetsProfile === "core" || candidate.assetsProfile === "thin" || candidate.assetsProfile === "ocr" ? candidate.assetsProfile : undefined;
+    const assetsProfile = candidate.assetsProfile === "core" || candidate.assetsProfile === "suite" || candidate.assetsProfile === "ocr" ? candidate.assetsProfile : undefined;
     const view = candidate.view === null || typeof candidate.view === "string" ? candidate.view : undefined;
     const imageOnly = typeof candidate.imageOnly === "boolean" ? candidate.imageOnly : undefined;
     if (!/^[a-z][a-z0-9-]*$/.test(id)) problems.push(`apps[${index}].id is invalid: ${JSON.stringify(candidate.id)}`);
@@ -1871,7 +1922,7 @@ export function parseSuiteRegistry(raw: unknown): { readonly registry?: SuiteReg
     else seenPackages.add(applicationId);
     if (label.trim() === "") problems.push(`apps[${index}].label must be non-empty`);
     if (surface === undefined) problems.push(`apps[${index}].surface must be overlay or app`);
-    if (assetsProfile === undefined) problems.push(`apps[${index}].assetsProfile must be core, thin, or ocr`);
+    if (assetsProfile === undefined) problems.push(`apps[${index}].assetsProfile must be core, suite, or ocr`);
     if (view === undefined) problems.push(`apps[${index}].view must be a string or null`);
     else if (surface === "overlay" && view !== null) problems.push(`apps[${index}] overlay surface must have view: null`);
     else if (surface === "app" && (view === null || view.trim() === "")) problems.push(`apps[${index}] app surface must name a view`);
@@ -2231,7 +2282,7 @@ function writeCuttlefishProductFiles(outputDir: string): { readonly androidProdu
     "",
   ].join("\n");
   const productMakefileContent = [
-    "# Alpha NEXT Cuttlefish x86_64 phone product definition.",
+    "# Alpha Cuttlefish x86_64 phone product definition.",
     `$(error ${CUTTLEFISH_UPDATER_UNAVAILABLE})`,
     "alpha_product_dir := $(patsubst %/,%,$(dir $(lastword $(MAKEFILE_LIST))))",
     "",
@@ -2313,12 +2364,12 @@ function renderSuiteMakefile(
   const own = suiteOwnApps(apps);
   const packages = [
     ...own.map((entry) => suiteModuleName(entry)),
-    ALPHA_NEXT_ROLES_OVERLAY_MODULE,
+    ALPHA_ROLES_OVERLAY_MODULE,
     ...(own.some((entry) => suiteAppIsPrivileged(entry)) ? [ALPHA_SUITE_PRIVAPP_PERMISSIONS_MODULE] : []),
     ...(modules.launcher3.enabled ? ["Launcher3QuickStep"] : []),
   ];
   const lines: string[] = [
-    `# Alpha NEXT multi-APK suite product configuration (${target}).`,
+    `# Alpha multi-APK suite product configuration (${target}).`,
     "alpha_suite_dir := $(patsubst %/,%,$(dir $(lastword $(MAKEFILE_LIST))))",
     target === "Pixel10a" ? PIXEL_UPDATER_REQUIRED : `$(error ${CUTTLEFISH_UPDATER_UNAVAILABLE})`,
     `$(call inherit-product, $(alpha_suite_dir)/${SUITE_LAUNCHER_DIR}/product.mk)`,
@@ -2443,7 +2494,7 @@ function renderSuiteBlueprint(
   return `${blocks.join("\n\n")}\n`;
 }
 
-function writeAlphaNextRolesOverlay(
+function writeAlphaRolesOverlay(
   outputDir: string,
   effectiveRoles: Readonly<Record<string, string>>,
 ): void {
@@ -2456,7 +2507,7 @@ function writeAlphaNextRolesOverlay(
     '}',
     "",
     "runtime_resource_overlay {",
-    `    name: "${ALPHA_NEXT_ROLES_OVERLAY_MODULE}",`,
+    `    name: "${ALPHA_ROLES_OVERLAY_MODULE}",`,
     '    manifest: "AndroidManifest.xml",',
     "    product_specific: true,",
     '    certificate: "platform",',
@@ -2499,14 +2550,14 @@ function writeAlphaNextRolesOverlay(
   writeFileSync(jsonPath, `${JSON.stringify({ schemaVersion: 1, roles: effectiveRoles }, null, 2)}\n`, { flag: "wx" });
 }
 
-/** Rewrites Launcher3 partner_default_layout.xml in place for native-suite images, replacing skipped thin icons and ensuring AlphaAssistant is placed on page 0. */
+/** Rewrites Launcher3 partner_default_layout.xml in place for native-suite images, replacing skipped suite icons and ensuring AlphaAssistant is placed on page 0. */
 export function renderNativePartnerDefaultLayout(baseXml: string): string {
   let updated = baseXml;
   for (const spec of NATIVE_SUITE_APKS) {
-    if (spec.replacesThinPackage === null || spec.launcherActivity === null) continue;
-    const escapedThinPkg = spec.replacesThinPackage.replaceAll(".", "\\.");
+    if (spec.replacesSuitePackage === null || spec.launcherActivity === null) continue;
+    const escapedSuitePkg = spec.replacesSuitePackage.replaceAll(".", "\\.");
     const pattern = new RegExp(
-      `(<favorite\\s+className=")ai\\.alphacompute\\.thinapp\\.ThinAppActivity("\\s+packageName=")${escapedThinPkg}(")`,
+      `(<favorite\\s+className=")ai\\.alphacompute\\.suiteapp\\.SuiteAppActivity("\\s+packageName=")${escapedSuitePkg}(")`,
       "g",
     );
     updated = updated.replace(pattern, `$1${spec.launcherActivity}$2${spec.applicationId}$3`);
@@ -2619,7 +2670,7 @@ function resolveStagedApkSource(apksDir: string, appId: string): string | undefi
       "alpha-core-debug.apk",
       "ai.alphacompute.alphaphone.apk",
     ]
-    : [`${appId}.apk`, `${appId}-debug.apk`, `${appId}-release.apk`, `alpha-thin-${appId}-release.apk`, `alpha-thin-${appId}-debug.apk`, `ai.alphacompute.${appId}.apk`];
+    : [`${appId}.apk`, `${appId}-debug.apk`, `${appId}-release.apk`, `alpha-suite-${appId}-release.apk`, `alpha-suite-${appId}-debug.apk`, `ai.alphacompute.${appId}.apk`];
   for (const name of candidates) {
     const candidate = join(apksDir, name);
     if (existsSync(candidate)) return candidate;
@@ -2693,6 +2744,7 @@ const stageHeadlessCore = (options: {
   readonly output: string; readonly apk: string; readonly target: Target;
   readonly descriptor: Readonly<Record<string, unknown>>; readonly tree: string;
 }) => Effect.gen(function* () {
+  const { manifestFacts, readNativeLibraries, renderOverlay, validateDescriptor } = yield* elizaOs();
   const valid = yield* validateDescriptor(options.descriptor);
   const facts = manifestFacts(options.tree);
   if (!facts.application.declared || facts.packageName !== valid.packageName) {
@@ -2786,26 +2838,27 @@ const stageSuiteLauncher = (options: {
   readonly output: string; readonly apk: string; readonly aospSource: string; readonly aapt: string; readonly apksigner: string;
   readonly target: Target; readonly moduleName: string; readonly packageName: string; readonly withLauncher3: boolean; readonly withNativeUi: boolean;
 }) => Effect.gen(function* () {
-  const sourceTree = yield* aaptManifestTree(options.apk, { aapt: options.aapt });
-  const core = coreShapeOf(sourceTree);
+  const os = yield* elizaOs();
+  const sourceTree = yield* os.aaptManifestTree(options.apk, { aapt: options.aapt });
+  const core = coreShapeOf(sourceTree, os);
   if (!coreAdmitted(core, options.withLauncher3)) {
     return yield* new StageRefused({
       problems: ["headless core APK requires --with-launcher3"],
       message: "Refusing suite stage: a headless core APK declares no CATEGORY_HOME activity and requires --with-launcher3",
     });
   }
-  const descriptor = { ...(yield* createDevelopmentLauncherDescriptor({ identity: { brand: "alpha", moduleName: options.moduleName, packageName: options.packageName }, apk: options.apk, apksigner: options.apksigner, development: true })), ...alphaPermissions };
+  const descriptor = { ...(yield* os.createDevelopmentLauncherDescriptor({ identity: { brand: "alpha", moduleName: options.moduleName, packageName: options.packageName }, apk: options.apk, apksigner: options.apksigner, development: true })), ...alphaPermissions };
   const scratch = yield* attempt(() => mkdtempSync(join(tmpdir(), "alpha-suite-launcher-")));
   return yield* Effect.ensuring(Effect.gen(function* () {
     const launcherDir = join(options.output, SUITE_LAUNCHER_DIR);
     const policyDir = join(options.output, SUITE_LAUNCHER_POLICY_DIR);
     const nativeTelephony = core === "HeadlessCore" && options.withNativeUi;
-    const uiRoles = options.withNativeUi ? ALPHA_NEXT_NATIVE_DEFAULT_ROLES : ALPHA_NEXT_DEFAULT_ROLES;
+    const uiRoles = options.withNativeUi ? ALPHA_NATIVE_DEFAULT_ROLES : ALPHA_DEFAULT_ROLES;
     const roleOverrides = nativeTelephony ? { ...uiRoles, DIALER: ALPHA_NATIVE_PHONE_PACKAGE, SMS: ALPHA_NATIVE_MESSAGES_PACKAGE } : uiRoles;
-    yield* attempt(() => writeAlphaNextRolesOverlay(options.output, roleOverrides));
+    yield* attempt(() => writeAlphaRolesOverlay(options.output, roleOverrides));
     const writePolicy = Effect.gen(function* () {
       yield* attempt(() => { mkdirSync(policyDir); writeFileSync(join(policyDir, "product.mk"), "", { flag: "wx" }); });
-      yield* writeLauncherPolicy(policyDir, options.packageName, yield* aaptManifestTree(join(launcherDir, "Launcher.apk"), { aapt: options.aapt }), { telephonyDefaults: !nativeTelephony });
+      yield* writeLauncherPolicy(policyDir, options.packageName, yield* os.aaptManifestTree(join(launcherDir, "Launcher.apk"), { aapt: options.aapt }), { telephonyDefaults: !nativeTelephony });
     });
     const evidence = core === "HeadlessCore"
       ? yield* Effect.gen(function* () {
@@ -2817,7 +2870,7 @@ const stageSuiteLauncher = (options: {
       : yield* Effect.gen(function* () {
         const descriptorFile = join(scratch, "launcher.json");
         yield* attempt(() => writeFileSync(descriptorFile, `${JSON.stringify(descriptor, null, 2)}\n`, { flag: "wx", mode: 0o600 }));
-        const staged = yield* stageLauncher({
+        const staged = yield* os.stageLauncher({
           descriptor: descriptorFile, apk: options.apk, output: launcherDir, aapt: options.aapt, apksigner: options.apksigner, development: true,
           nativeAbi: NATIVE_ABI[options.target], nativeInstall: "soong", provisioning: launcherProvisioning(false),
         });
@@ -2923,7 +2976,7 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
       const checked = yield* attempt(() => validateSuiteFor(found.switches, found.values.registry));
       const withNativeUi = checked.modules.nativeSuite.enabled;
       const activeApps = withNativeUi
-        ? checked.registry.apps.filter((entry) => !NATIVE_SUITE_REPLACED_THIN_IDS.has(entry.id))
+        ? checked.registry.apps.filter((entry) => !NATIVE_SUITE_REPLACED_SUITE_IDS.has(entry.id))
         : checked.registry.apps;
       return {
         valid: true,
@@ -2933,10 +2986,10 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
         corePackage: checked.registry.corePackage,
         ipcPermission: checked.registry.ipcPermission,
         appCount: activeApps.length,
-        thinAppCount: activeApps.filter((entry) => entry.surface === "app").length,
+        suiteAppCount: activeApps.filter((entry) => entry.surface === "app").length,
         nativeAppCount: withNativeUi ? NATIVE_SUITE_APKS.length : 0,
-        skippedThinAppIds: withNativeUi
-          ? checked.registry.apps.filter((entry) => NATIVE_SUITE_REPLACED_THIN_IDS.has(entry.id)).map((entry) => entry.id)
+        skippedSuiteAppIds: withNativeUi
+          ? checked.registry.apps.filter((entry) => NATIVE_SUITE_REPLACED_SUITE_IDS.has(entry.id)).map((entry) => entry.id)
           : [],
         imageOnlyIds: activeApps.filter((entry) => entry.imageOnly).map((entry) => entry.id),
         modules: checked.modules,
@@ -2963,10 +3016,10 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
         return yield* new UsageError({ message: `--output ${output} already exists; provide a new directory` });
       }
       const activeRegistryApps = withNativeUi
-        ? checked.registry.apps.filter((entry) => !NATIVE_SUITE_REPLACED_THIN_IDS.has(entry.id))
+        ? checked.registry.apps.filter((entry) => !NATIVE_SUITE_REPLACED_SUITE_IDS.has(entry.id))
         : checked.registry.apps;
-      const skippedThinAppIds = withNativeUi
-        ? checked.registry.apps.filter((entry) => NATIVE_SUITE_REPLACED_THIN_IDS.has(entry.id)).map((entry) => entry.id)
+      const skippedSuiteAppIds = withNativeUi
+        ? checked.registry.apps.filter((entry) => NATIVE_SUITE_REPLACED_SUITE_IDS.has(entry.id)).map((entry) => entry.id)
         : [];
       const resolvedApks = yield* attempt(() => {
         const missing: string[] = [];
@@ -3129,7 +3182,7 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
         roleOverrides,
         launcher,
         nativeLibraries: stagedNativeLibraries,
-        skippedThinAppIds,
+        skippedSuiteAppIds,
         nativeApps: stagedNativeApps,
         apps: effectiveStagedApps,
         ...(target === "Cuttlefish" && { buildRefused: CUTTLEFISH_UPDATER_UNAVAILABLE }),
@@ -3198,6 +3251,7 @@ const publicationCheck = (argv: readonly string[]) => Effect.gen(function* () {
   const candidate = found.values.candidate;
   if (!candidate) return yield* new UsageError({ message: "publication-check needs --candidate FILE" });
   const channelFile = place(CHANNEL);
+  const { loadCandidate, loadUpdate } = yield* elizaOs();
   if (found.values.prior) yield* loadUpdate(channelFile, found.values.prior, candidate);
   else yield* loadCandidate(channelFile, candidate);
   return { compatible: true };

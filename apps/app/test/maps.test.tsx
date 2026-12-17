@@ -163,11 +163,18 @@ describe("Maps on a phone", () => {
     await until(alpha, runtime, Screen, (s) => s.trip.rerouting);
     await vi.waitFor(() => expect(world.maps.asked.filter((r) => r.path.endsWith("/routes"))).toHaveLength(3));
     const stale = (await snapshot()).trip.plan.ticket;
+    const cleanup = Promise.withResolvers<void>();
+    onTestFinished(() => cleanup.resolve());
+    world.maps.clearAnswer = cleanup.promise;
     await press("End navigation");
     await until(alpha, runtime, Screen, (s) => s.trip.guidance === "Stopped");
+    await vi.waitFor(() => expect(world.maps.guidance.session).toBeUndefined());
     world.maps.here = { ...from, accuracy: 8 };
     await press("Start");
     await until(alpha, runtime, Screen, (s) => s.trip.guidance === "Going" && s.trip.journey > previous.journey);
+    await vi.waitFor(() => expect(world.maps.watches.size).toBe(2));
+    cleanup.resolve();
+    await vi.waitFor(() => expect(world.maps.watches.size).toBe(1));
     late.resolve();
     await drawn(() => undefined);
     const restarted = await snapshot();
@@ -456,7 +463,7 @@ describe("Maps on a phone", () => {
     // spec/app/maps/index.md, "A result opens its place"
     await press("Harbour Cafe");
     await until(alpha, runtime, Screen, (s) => s.place !== 0 && s.sheet === "Half");
-    // spec/app/maps/index.md, "Story: Look at a place": the field keeps the query, as v119 live did, not the place's name
+    // spec/app/maps/index.md, "Story: Look at a place"
     expect(document.querySelector<HTMLInputElement>("input[aria-label='Search Maps']")?.value).toBe("harbour");
 
     // spec/app/assistant/context.md, "A turn names the place, route or search Maps shows as its selected object only while Maps is in front and nothing else is selected"
@@ -476,7 +483,7 @@ describe("Maps on a phone", () => {
     const toldPlace = fromThePhone && await runtime.runPromise(readSelected({ type: "maps_read_selected", target: { kind: fromThePhone.kind, id: fromThePhone.id, revision: fromThePhone.revision } }, () => Promise.resolve(true)));
     expect(toldPlace).toMatchObject({ kind: "applied", result: { fields: { kind: "map-place", coordinate: harbour.coordinate } } });
     expect(JSON.stringify(toldPlace)).not.toContain("\"from\"");
-    // spec/app/maps/index.md, "Maps opens without the disclosure, and the owner's tap for their location shows it": no Recenter floats over directions, as v119 live hid it; "Use my location" on the card stays
+    // spec/app/maps/index.md, "Maps opens without the disclosure, and the owner's tap for their location shows it"
     expect([button("Recenter"), Boolean(button("Use my location"))]).toEqual([undefined, true]);
 
     // spec/app/maps/index.md, "Directions are asked for a way of travelling the provider offers, and another way asks again from the same start"
@@ -639,7 +646,7 @@ describe("Maps on a phone", () => {
     const now = (runtime: Awaited<ReturnType<typeof onMaps>>["runtime"]) => runtime.runPromise(Effect.flatMap(Screen, (machine) => machine.get()));
     const { alpha, runtime } = await onMaps(world);
     await until(alpha, runtime, Screen, (s) => s.link.known && s.link.provider !== 0);
-    // spec/app/maps/index.md, "A query another app hands to Maps opens as a search, never over navigation": a places card's Map button, with the disclosure unread, searches at once, as v119 did
+    // spec/app/maps/index.md, "A query another app hands to Maps opens as a search, never over navigation"
     await drawn(() => { handToMaps("harbour"); });
     await until(alpha, runtime, Screen, (s) => s.search.status === "Loaded" && s.results === 2);
     return { world, alpha, runtime, why, now };
@@ -656,7 +663,7 @@ describe("Maps on a phone", () => {
     const shown = await now(runtime);
     expect([shown.link.location.asked, document.body.textContent?.includes(why)]).toEqual([false, true]);
 
-    // spec/app/maps/index.md, "Continuing past the disclosure asks Android, once, and then locates": Recenter stays while Android's prompt is open, as on v119
+    // spec/app/maps/index.md, "Continuing past the disclosure asks Android, once, and then locates"
     let answer = () => {};
     world.maps.answer = new Promise((settle) => { answer = settle; });
     await press("Continue");
@@ -834,18 +841,18 @@ describe("Maps in a browser", () => {
     const first = await openMaps(world);
     const { runtime } = first;
 
-    // spec/app/maps/index.md, "Saved places are kept on the phone, and are what survives a restart": the previous Alpha's list is read
+    // spec/app/maps/index.md, "Saved places are kept on the phone, and are what survives a restart"
     await until(first.alpha, runtime, Screen, (s) => s.saved.length === 1 && s.saved[0]?.name === "Office");
-    // spec/app/maps/connection.md, "The owner reads Alpha's location disclosure before Android asks": Maps opens on the bare map with Recenter, as v119 did, and no location card
+    // spec/app/maps/connection.md, "The owner reads Alpha's location disclosure before Android asks"
     expect([Boolean(button("Recenter")), document.querySelector("[role=dialog][aria-label=Location]")]).toEqual([true, null]);
 
-    // spec/app/maps/index.md, "Coordinates typed into Search drop a pin"; spec/app/maps/index.md, "A saved place is renamed in a name field the owner opens on its card": the card is v119's "Dropped pin" with Rename, and the field keeps what was typed
+    // spec/app/maps/index.md, "Coordinates typed into Search drop a pin"; spec/app/maps/index.md, "A saved place is renamed in a name field the owner opens on its card"
     await typeMapSearch("43.73, 7.42");
     await enter("Search Maps");
     await until(first.alpha, runtime, Screen, (s) => s.place !== 0 && !s.pinning);
     expect(world.maps.asked).toEqual([]);
     expect([document.querySelector("h2")?.textContent, document.querySelector<HTMLInputElement>("input[aria-label='Search Maps']")?.value, Boolean(button("Rename place"))]).toEqual(["Dropped pin", "43.73, 7.42", true]);
-    // spec/app/maps/index.md, "The card shares the place or the arrival time, opens its website, or opens it in the phone's maps app": a dropped pin is a selected location, its row is v119's Directions, Save and Share, and Share opens the panel that offers Email, the sheet and its link
+    // spec/app/maps/index.md, "The card shares the place or the arrival time, opens its website, or opens it in the phone's maps app"
     const sharePanel = () => [...document.querySelectorAll("[role=dialog]")].find((one) => one.querySelector("h2")?.textContent === "Share");
     const panelRows = () => [...sharePanel()?.querySelectorAll("button") ?? []].map((one) => one.getAttribute("aria-label") ?? one.textContent);
     expect([document.body.textContent?.includes("Selected location"), Boolean(button("Share")), Boolean(button("Email")), Boolean(button("Copy link")), sharePanel()]).toEqual([true, true, false, false, undefined]);
@@ -879,7 +886,7 @@ describe("Maps in a browser", () => {
     const again = second.runtime;
     expect([Boolean(button("Quay")), Boolean(button("Office"))]).toEqual([true, true]);
 
-    // spec/app/maps/index.md, "Saved places open from the map or the search"; spec/app/maps/index.md, "Story: Look at a place": a saved place opens with its name on the card and the field empty under "Search", as v119 live
+    // spec/app/maps/index.md, "Saved places open from the map or the search"; spec/app/maps/index.md, "Story: Look at a place"
     await press("Quay");
     await until(second.alpha, again, Screen, (s) => s.place !== 0);
     const field = document.querySelector<HTMLInputElement>("input[aria-label='Search Maps']");
@@ -887,7 +894,7 @@ describe("Maps in a browser", () => {
     await hardware("back");
     await until(second.alpha, again, Screen, (s) => s.place === 0);
 
-    // spec/app/maps/index.md, "The place on the card is saved under a name, renamed under another, or forgotten": a dropped pin is the owner's, not Google's, so Google's map offers Rename, Save and Share on it, as v119 live (prototype/maps-adapter.ts:378, 489)
+    // spec/app/maps/index.md, "The place on the card is saved under a name, renamed under another, or forgotten"
     await typeMapSearch("43.75, 7.43");
     await enter("Search Maps");
     await until(second.alpha, again, Screen, (s) => s.place !== 0 && !s.pinning);
@@ -908,6 +915,15 @@ describe("Maps in a browser", () => {
     const { plane } = (await again.runPromise(Effect.flatMap(Screen, (screen) => screen.get()))).link;
     await drawn(() => again.runPromise(Effect.flatMap(Screen, (screen) => screen.send({ type: "reportMap", plane, ok: true }))));
     await until(second.alpha, again, Credits, (s) => s.plane === plane && s.drawn);
+    await press("Google Maps");
+    await until(second.alpha, again, Credits, (s) => s.infoOpen);
+    expect(button("Google Maps")?.getAttribute("aria-expanded")).toBe("true");
+    await press("Close map credits");
+    await until(second.alpha, again, Credits, (s) => !s.infoOpen);
+    await press("Google Maps");
+    await until(second.alpha, again, Credits, (s) => s.infoOpen);
+    await press("Google Maps");
+    await until(second.alpha, again, Credits, (s) => !s.infoOpen);
     await press("Google Maps");
     await until(second.alpha, again, Credits, (s) => s.infoOpen);
     await hardware("back");
@@ -957,7 +973,7 @@ describe("Maps in a browser", () => {
     await until(alpha, runtime, Screen, (s) => s.place !== 0 && !s.pinning);
     const pin = (await now()).place;
 
-    // spec/app/maps/index.md, "A saved place is renamed in a name field the owner opens on its card": a start found by search, swapped onto the card, offers no Rename, as v119 offered none on an unsaved place it found
+    // spec/app/maps/index.md, "A saved place is renamed in a name field the owner opens on its card"
     await pickDirectionsOrigin(alpha, runtime, "cafe", "From Harbour Cafe");
     await until(alpha, runtime, Screen, (s) => s.trip.route !== 0 && s.startPlace !== 0);
     // spec/app/maps/index.md, "While Maps is in front the agent is told what it shows, a place, a route or a search, by a handle that names it on this phone only": a route from another place is told as a route
@@ -977,7 +993,7 @@ describe("Maps in a browser", () => {
     await until(alpha, runtime, Screen, (s) => !s.directions && s.place !== 0 && s.place !== pin);
     expect([document.querySelector("h2")?.textContent, button("Rename place")]).toEqual(["Harbour Cafe", undefined]);
 
-    // spec/app/maps/index.md, "A saved place is renamed in a name field the owner opens on its card": the pin's name only names it until Save keeps it under that name, as v119's applyName did
+    // spec/app/maps/index.md, "A saved place is renamed in a name field the owner opens on its card"
     await hardware("back");
     await until(alpha, runtime, Screen, (s) => s.place === 0);
     await typeMapSearch("43.73, 7.42");
@@ -990,7 +1006,7 @@ describe("Maps in a browser", () => {
     await until(alpha, runtime, Screen, (s) => s.notice === "PinNamed" && !s.renaming);
     expect([document.querySelector("h2")?.textContent, (await now()).saved, document.body.textContent?.includes("Name updated"), Boolean(button("Save"))])
       .toEqual(["Quay", [], true, true]);
-    // spec/app/maps/index.md, "A saved place is renamed in a name field the owner opens on its card": the pin's name is told on its card only, and Directions clears it, as v119's openDirections replaced its message
+    // spec/app/maps/index.md, "A saved place is renamed in a name field the owner opens on its card"
     await press("Directions");
     await until(alpha, runtime, Screen, (s) => s.directions);
     expect([(await now()).notice, document.body.textContent?.includes("Name updated")]).toEqual(["NoNotice", false]);
@@ -1226,6 +1242,22 @@ describe("Maps in a browser", () => {
     await until(first.alpha, first.runtime, Screen, (s) => s.link.locator === "Nobody");
     const timedOut = await first.runtime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()));
     expect([timedOut.missedFix, world.maps.watches.size]).toEqual([false, 0]);
+
+    const registering = Promise.withResolvers<void>();
+    const registered = Promise.withResolvers<void>();
+    onTestFinished(() => registered.resolve());
+    world.maps.watchAnswer = () => {
+      registering.resolve();
+      return registered.promise;
+    };
+    await press("Recenter");
+    await registering.promise;
+    await hardware("home");
+    await until(first.alpha, first.runtime, Screen, (s) => s.trip.away && s.link.locator === "Nobody");
+    world.maps.here = { latitude: 37.778, longitude: -122.42, accuracy: 5 };
+    await drawn(() => registered.resolve());
+    expect(world.maps.watches.size).toBe(0);
+    expect((await first.runtime.runPromise(Atlas)).snapshot().here).toBeUndefined();
     await first.close();
 
     const secondWorld = { ...scene(), phone: true };
@@ -1516,7 +1548,7 @@ describe("Maps in a browser", () => {
     expect(button("Directions")).toBeDefined();
   });
 
-  it(`Strips provider details from saved storage, enforces legacy 200-place limit, forgets details on leave, and blocks cross-provider saved origins (spec/app/maps/places.md, "A saved place keeps its name, its coordinates and the provider's identity of it, and nothing else"; spec/app/maps/places.md, "A saved provider place is used only with the open-data provider that served it"; spec/app/maps/index.md, "A place's details are read from its provider once it is on the card, and shown only while it still is")`, async () => {
+  it(`Strips provider details from saved storage, enforces the 200-place limit on imported places, forgets details on leave, and blocks cross-provider saved origins (spec/app/maps/places.md, "A saved place keeps its name, its coordinates and the provider's identity of it, and nothing else"; spec/app/maps/places.md, "A saved provider place is used only with the open-data provider that served it"; spec/app/maps/index.md, "A place's details are read from its provider once it is on the card, and shown only while it still is")`, async () => {
     const world = { ...scene(), phone: true };
     const first = await openMaps(world);
     await searchFor(first.alpha, first.runtime, "harbour");
@@ -1641,7 +1673,7 @@ describe("Maps in a browser", () => {
     expect([after.place, after.directions]).toEqual([before.place, true]);
   });
 
-  it("A phone updated from the previous Alpha keeps its saved places (spec/app/maps/places.md, \"Story: Keep my saved places\")", async () => {
+  it("An empty saved list imports stored places once and keeps them (spec/app/maps/places.md, \"Story: Keep my saved places\")", async () => {
     const world = scene();
     const row = (label: string, latitude: number, longitude: number, providerId?: string, providerPlaceId?: string) => ({ label, coordinate: { latitude, longitude }, ...(providerId === undefined ? {} : { providerId, providerPlaceId }) });
     const items = [
@@ -1654,7 +1686,7 @@ describe("Maps in a browser", () => {
     ];
     localStorage.setItem("alpha.maps.saved-places.v1", JSON.stringify({ version: 1, items }));
     const { alpha, runtime } = await onMaps(world);
-    // spec/app/maps/places.md, "A phone updated from the previous Alpha keeps its saved places"; spec/app/maps/index.md, "A list this version never wrote takes the previous Alpha's places once, and keeps them"
+    // spec/app/maps/places.md, "Imported saved places are normalized once per place under a name"; spec/app/maps/index.md, "An empty saved list imports stored places once, and keeps them"
     await until(alpha, runtime, Screen, (s) => s.saved.length === 200 && s.keepable);
     const state = await runtime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()));
     expect(state.saved.slice(0, 3).map((saved) => saved.name)).toEqual(["Home", "Cafe", "Place 1"]);
@@ -1663,11 +1695,11 @@ describe("Maps in a browser", () => {
     expect([written.length, written[0]?.name, localStorage.getItem("alpha.maps.saved-places.v1") === JSON.stringify({ version: 1, items })]).toEqual([200, "Home", true]);
   });
 
-  it("A previous list Alpha cannot read leaves this version's list empty and usable (spec/app/maps/places.md, \"Story: Keep my saved places\")", async () => {
+  it("An unreadable imported list leaves the saved list empty and usable (spec/app/maps/places.md, \"Story: Keep my saved places\")", async () => {
     const world = scene();
     localStorage.setItem("alpha.maps.saved-places.v1", JSON.stringify({ version: 1, items: [{ label: "Home", coordinate: { latitude: "north" } }] }));
     const { alpha, runtime } = await onMaps(world);
-    // spec/app/maps/places.md, "A phone updated from the previous Alpha keeps its saved places": a previous list that cannot be read leaves this version's list empty and usable
+    // spec/app/maps/places.md, "Imported saved places are normalized once per place under a name"
     await until(alpha, runtime, Screen, (s) => s.link.provider !== 0);
     await typeMapSearch("48.85, 2.35");
     await enter("Search Maps");
@@ -1846,17 +1878,21 @@ describe("Maps in a browser", () => {
       reading.resolve();
       return permission.promise;
     };
-    const late = unaskedRuntime.runPromise(navigated({ kind: "start", request: { destination: other, travelMode: "drive" } }, true));
+    await seen(false);
+    await until(unasked.alpha, unaskedRuntime, Screen, (s) => s.trip.away);
+    await seen(true);
     await reading.promise;
+    const late = await askFrom(unaskedRuntime, { kind: "start", request: { destination: other, travelMode: "drive" } });
+    expect(late).toEqual({ status: { state: "awaiting-location", placeName: other.name } });
+    await hardware("home");
+    await until(unasked.alpha, unaskedRuntime, Screen, (s) => s.trip.away);
     delete promptWorld.maps.permissionRead;
     promptWorld.maps.allowed = "prompt";
     promptWorld.signedIn = false;
-    await hardware("home");
     await until(unasked.alpha, unasked.alpha.runtime, Shell, (s) => s.trail.length === 0);
     await showMaps(unasked.alpha);
     await until(unasked.alpha, unaskedRuntime, Screen, (s) => s.link.account === 0 && !s.trip.away);
-    permission.resolve();
-    expect(await late).toMatchObject({ failed: { code: "MAPS_DEVICE_UNAVAILABLE" } });
+    await drawn(() => permission.resolve());
     expect(await unaskedRuntime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()))).toMatchObject({
       place: 0, question: "NoQuestion", link: { location: { grant: "Unasked" } },
     });
@@ -2184,7 +2220,7 @@ describe("Maps in a browser", () => {
     await until(alpha, alpha.runtime, Layers, (state) => layerListed(state, "account"));
   });
 
-  it(`Seeds a handed-over indoor search with AlphaNetworkLocation, bounds slow lookups, and accepts standing cached fixes past 30s (spec/app/maps/index.md, "A query another app hands to Maps opens as a search, never over navigation"; spec/app/maps/connection.md, "Story: Use my location")`, async () => {
+  it(`Uses available indoor positions without delaying handed-over searches or app switches (spec/app/maps/index.md, "A query another app hands to Maps opens as a search, never over navigation"; spec/app/maps/connection.md, "Story: Use my location")`, async () => {
     const world = { ...scene(), phone: true };
     world.maps.allowed = "granted";
     world.maps.precision = "precise";
@@ -2194,15 +2230,14 @@ describe("Maps in a browser", () => {
     world.platform.network.accuracy = 45;
     const { alpha } = await open(world, withMaps);
     const runtime = maps.runtime(alpha);
+    const { NetworkLocation } = await import("../src/platform/networkLocation.vibe");
+    expect((await alpha.runtime.runPromise(Effect.flatMap(NetworkLocation, (net) => net.locate())))._tag).toBe("Some");
     act(() => { handToMaps("harbour"); });
     await showMaps(alpha);
     await until(alpha, runtime, Screen, (s) => s.searching && s.search.status === "Loaded" && s.results === 2);
     const search = world.maps.asked.find((entry) => entry.path === "/api/v1/maps/places/search");
     expect(search?.body).toEqual({ query: "harbour", limit: 10, near: { latitude: 37.329, longitude: -121.889 } });
-    expect([world.platform.network.asked.length, (await runtime.runPromise(Atlas)).snapshot().here]).toEqual([
-      1,
-      { at: { lat: 37_329_000, lng: -121_889_000 }, accuracy: 45, approximate: true },
-    ]);
+    expect(world.platform.network.asked).toHaveLength(1);
     await closeAll();
 
     const slowWorld = { ...scene(), phone: true };
@@ -2213,17 +2248,27 @@ describe("Maps in a browser", () => {
     slowWorld.platform.network.answer = pending.promise;
     const slow = await open(slowWorld, withMaps);
     const slowRuntime = maps.runtime(slow.alpha);
+    const lookup = slow.alpha.runtime.runPromise(Effect.flatMap(NetworkLocation, (net) => net.locate()));
     try {
+      await vi.waitFor(() => expect(slowWorld.platform.network.asked).toHaveLength(1));
       act(() => { handToMaps("harbour"); });
       await showMaps(slow.alpha);
-      await until(slow.alpha, slowRuntime, Screen, (s) => s.searching && s.search.status === "Loading");
-      await later(slow.alpha, 1_500);
       await until(slow.alpha, slowRuntime, Screen, (s) => s.search.status === "Loaded" && s.results === 2);
       const fallbackSearch = slowWorld.maps.asked.find((entry) => entry.path === "/api/v1/maps/places/search");
       expect(fallbackSearch?.body).toEqual({ query: "harbour", limit: 10 });
+      await hardware("home");
+      await until(slow.alpha, slowRuntime, Screen, (s) => s.trip.away);
+      slowWorld.maps.permissionRead = () => pending.promise;
+      await showMaps(slow.alpha);
+      await until(slow.alpha, slowRuntime, Screen, (s) => !s.trip.away);
+      await hardware("home");
+      await until(slow.alpha, slowRuntime, Screen, (s) => s.trip.away);
     } finally {
       pending.resolve();
     }
+    await lookup;
+    expect(slowWorld.maps.asked.filter((entry) => entry.path === "/api/v1/maps/places/search")).toHaveLength(1);
+    expect((await slowRuntime.runPromise(Atlas)).snapshot().here).toBeUndefined();
     await closeAll();
 
     const cachedWorld = { ...scene(), phone: true };
@@ -2232,7 +2277,6 @@ describe("Maps in a browser", () => {
     cachedWorld.maps.here = undefined;
     const cached = await open(cachedWorld, withMaps);
     const cachedRuntime = maps.runtime(cached.alpha);
-    const { NetworkLocation } = await import("../src/platform/networkLocation.vibe");
     expect((await cached.alpha.runtime.runPromise(Effect.flatMap(NetworkLocation, (net) => net.locate())))._tag).toBe("Some");
     await later(cached.alpha, 60_000);
     await showMaps(cached.alpha);

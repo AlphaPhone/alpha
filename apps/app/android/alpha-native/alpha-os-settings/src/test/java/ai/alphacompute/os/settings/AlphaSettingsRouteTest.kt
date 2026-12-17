@@ -671,14 +671,14 @@ class AlphaSettingsRouteTest {
 
     @Test
     fun accountUpdatesAndPasswordsParticipateInHubAndDetailScreenActions() = runTest {
-        val paritySections = listOf(
+        val routeSections = listOf(
             SettingsHubLink.ACCOUNT to "settings-os-account",
             SettingsHubLink.PASSWORDS to "settings-os-passwords",
             SettingsHubLink.UPDATES to "settings-os-updates",
             SettingsHubLink.PROVIDER_KEYS to "settings-os-provider-keys",
             SettingsHubLink.DEVICE_PRIVACY to "settings-os-device-privacy",
         )
-        for ((link, expectedLayer) in paritySections) {
+        for ((link, expectedLayer) in routeSections) {
             val section = link.destination
             var route = AlphaSettingsRoute.HUB
             val hubVisit = SettingsHubVisit(

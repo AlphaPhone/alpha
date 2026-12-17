@@ -9,7 +9,7 @@ import android.content.Context;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 
-/** Monolith {@code ElizaReminders} plugin scheduling and tracking durable reminder alarms. */
+/** Launcher {@code ElizaReminders} plugin scheduling and tracking durable reminder alarms. */
 @CapacitorPlugin(name = "ElizaReminders", permissions = {
  @Permission(alias = "notifications", strings = { Manifest.permission.POST_NOTIFICATIONS })
 })
