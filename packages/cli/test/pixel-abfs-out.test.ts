@@ -15,6 +15,7 @@ import {
   runFailClosedPair,
   runPixelMakeWithAbfsFallback,
   saveAbfsOutCache,
+  uploadResumableFile,
   withRestoredOutVerificationGuard,
 } from "../src/commands/pixel-release.ts";
 
@@ -388,4 +389,61 @@ describe('Pixel ABFS persistent out/ cache, env hygiene, and parallel signing (s
       expect(existsSync(path.join(dst, "out"))).toBe(false);
     });
   });
+
+  it("retries transient resumable upload network errors and surfaces fetch error causes", async () => {
+    await withTempDir(async (dir) => {
+      const file = path.join(dir, "payload.bin");
+      const content = Buffer.alloc(300 * 1024, 0x61);
+      await writeFile(file, content);
+
+      let postAttempts = 0;
+      let putAttempts = 0;
+      const fakeFetch: typeof fetch = (_input, init) => {
+        if (init?.method === "POST") {
+          postAttempts += 1;
+          if (postAttempts === 1) {
+            return Promise.reject(Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }) }));
+          }
+          return Promise.resolve(new Response(null, { status: 200, headers: { location: "https://storage.googleapis.com/upload/session/1" } }));
+        }
+        putAttempts += 1;
+        const headers = new Headers(init?.headers);
+        const range = headers.get("Content-Range") ?? "";
+        if (putAttempts === 1) {
+          return Promise.reject(Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("reset"), { code: "ECONNRESET" }) }));
+        }
+        if (range.startsWith("bytes */")) {
+          return Promise.resolve(new Response(null, { status: 308 }));
+        }
+        if (range === `bytes 0-${256 * 1024 - 1}/${content.length}`) {
+          return Promise.resolve(new Response(null, { status: 308, headers: { range: `bytes=0-${256 * 1024 - 1}` } }));
+        }
+        return Promise.resolve(new Response(JSON.stringify({ bucket: "b", name: "o", generation: "42", size: String(content.length) }), { status: 200 }));
+      };
+
+      const stored = await uploadResumableFile({
+        file,
+        bucket: "b",
+        object: "o",
+        authorization: () => Promise.resolve({ Authorization: "Bearer tok" }),
+        fetchImpl: fakeFetch,
+        chunkBytes: 256 * 1024,
+      });
+      expect(stored.generation).toBe("42");
+      expect(stored.bytes).toBe(content.length);
+      expect(postAttempts).toBe(2);
+      expect(putAttempts).toBe(4);
+
+      const alwaysFail: typeof fetch = () =>
+        Promise.reject(Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("closed"), { code: "ECONNRESET" }) }));
+      await expect(uploadResumableFile({
+        file,
+        bucket: "b",
+        object: "o",
+        authorization: () => Promise.resolve({ Authorization: "Bearer tok" }),
+        fetchImpl: alwaysFail,
+        chunkBytes: 256 * 1024,
+      })).rejects.toThrow("ECONNRESET");
+    });
+  }, 30_000);
 });
