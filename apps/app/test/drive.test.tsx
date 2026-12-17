@@ -1446,4 +1446,165 @@ describe("Alpha Phone Google Drive app", () => {
     releaseList();
     await until(alpha, rt, Drive, (d) => d.listing.status === "Loaded");
   });
+
+  it(`Keeps loaded Drive editors and offline-pinned viewers mounted with non-destructive notices on save failure or offline transition (spec/app/drive/viewer.md, "Story: Edit Docs, Sheets, Slides and Plain Text with conflict safety")`, async () => {
+    const { world, alpha, rt } = await openDriveWorld();
+    const store = rt.runSync(DriveStore);
+
+    const docNum = store.fileNumber("doc-q4");
+    await openTestViewer(rt, docNum, "GoogleDoc", 12_000);
+    await until(alpha, rt, Viewer, (v) => isOpen(v) && v.content.status === "Loaded" && v.kind === "GoogleDoc");
+
+    await clickByText("Edit document");
+    await until(alpha, rt, Viewer, (v) => v.mode === "Editing");
+    await drawn(() => {
+      const textarea = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Document body"]');
+      if (!textarea) throw new Error("Missing document textarea");
+      const desc = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value");
+      desc?.set?.call(textarea, "Unsaved draft before failure");
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await until(alpha, rt, Viewer, (v) => v.draft.sync === "Edited");
+
+    const savedDoc = world.drive.docs.get("doc-q4");
+    world.drive.docs.delete("doc-q4");
+    await clickByText("Done editing");
+    await until(alpha, rt, Viewer, (v) => v.loadError === "ViewerFailed" && !inFlight(v.saveAttempt));
+    await afterDraw(() => {
+      const textarea = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Document body"]');
+      expect(textarea).not.toBeNull();
+      expect(textarea?.value).toBe("Unsaved draft before failure");
+      expect(document.body.textContent).toContain("Could not save changes");
+      expect(document.body.textContent).not.toContain("Unable to load preview right now");
+    });
+
+    if (savedDoc) world.drive.docs.set("doc-q4", savedDoc);
+    await clickByText("Done editing");
+    await until(alpha, rt, Viewer, (v) => v.mode === "Viewing" && v.loadError === "ViewerOk" && !inFlight(v.saveAttempt));
+    await clickByText("Back");
+    await until(alpha, rt, Viewer, (v) => !isOpen(v));
+
+    const txtNum = store.fileNumber("txt-notes");
+    await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "toggleOfflinePin", itemId: txtNum, targetKind: "PlainTextFile" }, From.owner)));
+    await afterDraw(() => expect(store.snapshot().offlineFileIds).toContain("txt-notes"));
+    await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({
+      type: "openViewer",
+      account: store.snapshot().activeAccountNum,
+      itemId: txtNum,
+      kind: "PlainTextFile",
+      writable: true,
+      offlineAvailable: true,
+      sizeBytes: 512,
+      revision: 1,
+    }, From.owner)));
+    await until(alpha, rt, Viewer, (v) => isOpen(v) && v.content.status === "Loaded" && v.kind === "PlainTextFile");
+    await afterDraw(() => expect(document.body.textContent).toContain("Alpha Drive plain text readme"));
+
+    await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({
+      type: "accountUpdated",
+      signedIn: true,
+      account: store.snapshot().activeAccountNum,
+      grant: { read: true, write: true },
+      online: false,
+    }, From.owner)));
+    await until(alpha, rt, Viewer, (v) => v.loadError === "ViewerOffline");
+    await afterDraw(() => {
+      expect(document.body.textContent).toContain("Alpha Drive plain text readme");
+      expect(document.body.textContent).toContain("Viewing saved offline copy");
+      expect(document.body.textContent).not.toContain("not pinned for offline access");
+    });
+  });
+
+  it(`Prevents read-only Sheets and Slides from mutating DriveStore and hides Edit FAB when a writable Doc loads via export fallback (spec/app/drive/viewer.md, "Story: Edit Docs, Sheets, Slides and Plain Text with conflict safety")`, async () => {
+    const { world, alpha, rt } = await openDriveWorld((w) => {
+      w.drive.accounts = [readOnlyDriveAccount()];
+    });
+    const store = rt.runSync(DriveStore);
+
+    const sheetNum = store.fileNumber("sheet-budget");
+    await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({
+      type: "openViewer",
+      account: store.snapshot().activeAccountNum,
+      itemId: sheetNum,
+      kind: "GoogleSheet",
+      writable: false,
+      offlineAvailable: false,
+      sizeBytes: 8_400,
+      revision: 1,
+    }, From.owner)));
+    await until(alpha, rt, Viewer, (v) => isOpen(v) && v.content.status === "Loaded" && v.kind === "GoogleSheet");
+    const cellBefore = store.snapshot().viewer?.sheets[0]?.displayCells[0]?.[0];
+    const tabsBefore = store.snapshot().viewer?.sheets.length;
+
+    await drawn(() => {
+      const input = document.querySelector<HTMLInputElement>("input[aria-label='Formula bar']");
+      if (!input) throw new Error("Missing formula bar input");
+      const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+      desc?.set?.call(input, "MUTATED_RO");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await clickByText("Confirm formula");
+    await clickByText("Add sheet");
+    await afterDraw(() => {
+      expect(store.snapshot().viewer?.sheets[0]?.displayCells[0]?.[0]).toBe(cellBefore);
+      expect(store.snapshot().viewer?.sheets.length).toBe(tabsBefore);
+      expect(store.snapshot().viewer?.sheetPendingRequests).toEqual([]);
+    });
+    await clickByText("Back");
+    await until(alpha, rt, Viewer, (v) => !isOpen(v));
+
+    const slideNum = store.fileNumber("slide-pitch");
+    await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({
+      type: "openViewer",
+      account: store.snapshot().activeAccountNum,
+      itemId: slideNum,
+      kind: "GoogleSlide",
+      writable: false,
+      offlineAvailable: false,
+      sizeBytes: 18_500,
+      revision: 1,
+    }, From.owner)));
+    await until(alpha, rt, Viewer, (v) => isOpen(v) && v.content.status === "Loaded" && v.kind === "GoogleSlide");
+    const slideTitleBefore = store.snapshot().viewer?.slides[0]?.title;
+    const slidesBefore = store.snapshot().viewer?.slides.length;
+
+    await drawn(() => {
+      const input = document.querySelector<HTMLInputElement>("input[aria-label='Slide title']");
+      if (!input) throw new Error("Missing slide title input");
+      const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+      desc?.set?.call(input, "MUTATED_SLIDE_RO");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await afterDraw(() => {
+      expect(store.snapshot().viewer?.slides[0]?.title).toBe(slideTitleBefore);
+      expect(store.snapshot().viewer?.slides.length).toBe(slidesBefore);
+      expect(store.snapshot().viewer?.slidePendingRequests).toEqual([]);
+    });
+    await clickByText("Back");
+    await until(alpha, rt, Viewer, (v) => !isOpen(v));
+
+    world.drive.accounts = [fullDriveAccount()];
+    world.drive.docs.delete("doc-q4");
+    await rt.runPromise(syncDriveAccounts());
+    await until(alpha, rt, Drive, (d) => d.grant.read && d.grant.write && d.listing.status === "Loaded");
+
+    const docNum = store.fileNumber("doc-q4");
+    await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({
+      type: "openViewer",
+      account: store.snapshot().activeAccountNum,
+      itemId: docNum,
+      kind: "GoogleDoc",
+      writable: true,
+      offlineAvailable: false,
+      sizeBytes: 12_000,
+      revision: 1,
+    }, From.owner)));
+    await until(alpha, rt, Viewer, (v) => isOpen(v) && v.content.status === "Loaded" && v.kind === "GoogleDoc");
+    await afterDraw(() => {
+      expect(store.snapshot().viewer?.doc).toBeUndefined();
+      expect(document.body.textContent).toContain("exported:doc-q4:text/plain");
+      expect(document.querySelector('button[aria-label="Edit document"]')).toBeNull();
+      expect(document.querySelector('button[aria-label="Allow editing"]')).toBeNull();
+    });
+  });
 });

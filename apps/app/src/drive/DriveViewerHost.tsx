@@ -24,6 +24,7 @@ import {
 } from "@elizaos/plugin-drive-client";
 import {
   DriveAudioViewer,
+  DriveBanner,
   DriveDocsEditor,
   type DriveDocFormat,
   type DriveDocInsertKind,
@@ -183,10 +184,24 @@ interface WorkspaceSurfaceProps {
   readonly actions: ViewerActions;
 }
 
+function viewerErrorNotice(v: ViewerState): string | undefined {
+  if (v.content.status !== "Loaded") return undefined;
+  if (v.loadError === "ViewerOffline") {
+    return v.mode === "Editing" || v.draft.sync === "Edited"
+      ? "You are offline. Changes could not be saved."
+      : "You are offline. Viewing saved offline copy.";
+  }
+  if (v.loadError === "ViewerFailed") {
+    return "Could not save changes. Your edits are still here — try saving again.";
+  }
+  return undefined;
+}
+
 function runWorkspaceEdit(
   runtime: DriveRuntime,
+  canMutate: (state: ViewerState) => boolean,
   applyStore: (store: DriveStore.Shape) => Effect.Effect<void>,
-  dispatchMutation: (vm: ViewerMachine.Shape, state: ViewerState) => Effect.Effect<unknown, unknown, never>,
+  dispatchMutation: (vm: ViewerMachine.Shape) => Effect.Effect<unknown, unknown, never>,
 ): void {
   void runtime.runPromise(Effect.gen(function* () {
     const vm = yield* ViewerMachine;
@@ -195,8 +210,10 @@ function runWorkspaceEdit(
     if (s0.mode === "Viewing" && canEnterEdit(s0, "Owner")) {
       yield* vm.send({ type: "enterEdit" }, From.owner);
     }
+    const s1 = yield* vm.get();
+    if (!canMutate(s1)) return;
     yield* applyStore(store);
-    yield* dispatchMutation(vm, yield* vm.get());
+    yield* dispatchMutation(vm);
     const s2 = yield* vm.get();
     if (canSaveDraft(s2, "Owner")) yield* vm.send({ type: "saveDraft" }, From.owner);
   }).pipe(Effect.ignore));
@@ -245,7 +262,7 @@ function DocsViewerSurface({ runtime, v, content, file, activeAccountNum, action
     ? "Another edit updated this document. Refresh to load the latest revision before saving."
     : v.rateLimitBackoffMs > 0
       ? "Google Docs rate limit reached. Retrying shortly…"
-      : undefined;
+      : viewerErrorNotice(v);
 
   const applyDocMutation = (docAct: "DocEditText" | "DocFormat" | "DocInsert", nextBody: string, req?: Readonly<Record<string, unknown>>) => {
     if (!content.doc) return;
@@ -326,14 +343,15 @@ function DocsViewerSurface({ runtime, v, content, file, activeAccountNum, action
   };
 
   const canUpgradeWrite = !v.writable && drive.can({ type: "requestWriteUpgrade" }, "Owner");
+  const docEditable = v.writable && Boolean(content.doc);
 
   return (
     <DriveDocsEditor
       title={file.name}
       body={body}
       editing={v.mode === "Editing"}
-      writable={v.writable}
-      canEdit={viewer.can({ type: "enterEdit" }, "Owner")}
+      writable={docEditable}
+      canEdit={docEditable && viewer.can({ type: "enterEdit" }, "Owner")}
       onRequestWriteAccess={canUpgradeWrite ? () => void drive.send({ type: "requestWriteUpgrade" }, From.owner) : undefined}
       format={docFormat}
       formatTab={docFormatTab}
@@ -406,11 +424,14 @@ function SheetsViewerSurface({ runtime, v, content, file, activeAccountNum, acti
     applyStore: (store: DriveStore.Shape) => Effect.Effect<void>,
   ) => {
     if (!content.spreadsheet) return;
-    runWorkspaceEdit(runtime, applyStore, (vm, s1) => (
-      kind.type === "cell"
-        ? (canApplyGridOrTextEdit(s1, "Owner") ? vm.send({ type: "applyGridOrTextEdit" }, From.owner) : Effect.void)
-        : (canMutateSheetTabs(s1, kind.mut, "Owner") ? vm.send({ type: "mutateSheetTabs", mut: kind.mut }, From.owner) : Effect.void)
-    ));
+    runWorkspaceEdit(
+      runtime,
+      (s1) => (kind.type === "cell" ? canApplyGridOrTextEdit(s1, "Owner") : canMutateSheetTabs(s1, kind.mut, "Owner")),
+      applyStore,
+      (vm) => (kind.type === "cell"
+        ? vm.send({ type: "applyGridOrTextEdit" }, From.owner)
+        : vm.send({ type: "mutateSheetTabs", mut: kind.mut }, From.owner)),
+    );
   };
 
   const commitCell = () => {
@@ -473,7 +494,13 @@ function SheetsViewerSurface({ runtime, v, content, file, activeAccountNum, acti
       comments={toSheetComments(content.comments)}
       commentDraft={comments.commentDraft}
       renameTabDraft={renameTabDraft}
-      conflictMessage={v.rateLimitBackoffMs > 0 ? "Google Sheets rate limit reached. Waiting to retry…" : undefined}
+      conflictMessage={
+        v.mode === "ConflictRefresh"
+          ? "Spreadsheet changed elsewhere. Refresh to load the latest revision."
+          : v.rateLimitBackoffMs > 0
+            ? "Google Sheets rate limit reached. Waiting to retry…"
+            : viewerErrorNotice(v)
+      }
       saveStatus={inFlight(v.saveAttempt) ? "saving" : v.mode === "Editing" && v.draft.sync === "Kept" ? "saved" : undefined}
       onClose={actions.closeViewer}
       onRenameWorkbook={actions.openRename}
@@ -557,11 +584,14 @@ function SlidesViewerSurface({ runtime, v, content, file, activeAccountNum, acti
     applyStore: (store: DriveStore.Shape) => Effect.Effect<void>,
   ) => {
     if (!content.presentation) return;
-    runWorkspaceEdit(runtime, applyStore, (vm, s1) => (
-      kind.type === "text"
-        ? (canApplyGridOrTextEdit(s1, "Owner") ? vm.send({ type: "applyGridOrTextEdit" }, From.owner) : Effect.void)
-        : (canMutateSlideFilmstrip(s1, kind.mut, "Owner") ? vm.send({ type: "mutateSlideFilmstrip", mut: kind.mut }, From.owner) : Effect.void)
-    ));
+    runWorkspaceEdit(
+      runtime,
+      (s1) => (kind.type === "text" ? canApplyGridOrTextEdit(s1, "Owner") : canMutateSlideFilmstrip(s1, kind.mut, "Owner")),
+      applyStore,
+      (vm) => (kind.type === "text"
+        ? vm.send({ type: "applyGridOrTextEdit" }, From.owner)
+        : vm.send({ type: "mutateSlideFilmstrip", mut: kind.mut }, From.owner)),
+    );
   };
 
   const updateSlideList = (
@@ -614,7 +644,13 @@ function SlidesViewerSurface({ runtime, v, content, file, activeAccountNum, acti
       presentMode={v.presenting}
       presentHudVisible={presentHud}
       activeOverlay={slideOverlay}
-      conflictMessage={v.mode === "ConflictRefresh" ? "Presentation changed elsewhere. Refresh to load the latest revision." : undefined}
+      conflictMessage={
+        v.mode === "ConflictRefresh"
+          ? "Presentation changed elsewhere. Refresh to load the latest revision."
+          : v.rateLimitBackoffMs > 0
+            ? "Google Slides rate limit reached. Retrying shortly…"
+            : viewerErrorNotice(v)
+      }
       onClose={actions.closeViewer}
       onRenameTitle={actions.openRename}
       onSelectSlide={(idx) => { if (viewer.can({ type: "selectSlide", slideIdx: idx + 1 }, "Owner")) void viewer.send({ type: "selectSlide", slideIdx: idx + 1 }, From.owner); }}
@@ -920,8 +956,14 @@ export function DriveViewerHost({ runtime, onOpenOverlay, onDownloadFile }: Driv
     },
   };
 
+  const showFallback = v.loadError === "ViewerTooLarge"
+    || v.loadError === "ViewerUnsupported"
+    || (v.content.status !== "Loaded" && (v.loadError === "ViewerFailed" || v.loadError === "ViewerOffline"));
+  const isWorkspaceSurface = !showFallback && Boolean(content) && (v.kind === "GoogleDoc" || v.kind === "GoogleSheet" || v.kind === "GoogleSlide");
+  const nativeNotice = !showFallback && !isWorkspaceSurface ? viewerErrorNotice(v) : undefined;
+
   const surface = (() => {
-    if (v.loadError === "ViewerTooLarge" || v.loadError === "ViewerUnsupported" || v.loadError === "ViewerFailed" || v.loadError === "ViewerOffline") {
+    if (showFallback) {
       const reason = v.loadError === "ViewerTooLarge"
         ? "This file exceeds the mobile preview size limit. Download it to open locally."
         : v.loadError === "ViewerOffline"
@@ -958,6 +1000,11 @@ export function DriveViewerHost({ runtime, onOpenOverlay, onDownloadFile }: Driv
       data-screen-withheld-view={v.secret ? "" : undefined}
     >
       {surface}
+      {nativeNotice ? (
+        <div role="status" className="pointer-events-none absolute inset-x-0 top-[calc(max(--spacing(2.5),var(--alpha-safe-top))+--spacing(14))] z-toast">
+          <DriveBanner message={nativeNotice} />
+        </div>
+      ) : null}
     </div>
   );
 }
