@@ -796,7 +796,7 @@ class ClockLogicTest {
             actions.perform(caller, frames.current(store.uiState.value), actionId, input)
         }
 
-        val ownerControls = ClockNotificationControl.entries.map { it.button }
+        val ownerControls = listOf("Open settings", "Allow notifications", "Notification settings")
         rendered(tabs + NEW_ALARM_LABEL + ownerControls)
         assertTrue(offer().targets.none { it.label in ownerControls })
         assertEquals("clock-alarms", offer().layer)
@@ -1396,35 +1396,27 @@ class ClockLogicTest {
 
     // spec/app/clock/index.md, "Story: Hear and prioritize ringing alerts"
     @Test
-    fun notificationPermissionWaitsForTheOwnerAndDoesNotReopenOnReturn() {
-        val alarms = ClockUiState()
-        val timers = alarms.copy(selectedTab = ClockTab.TIMER)
-        val launch = ClockNotificationAccess().refreshed(granted = false, enabled = false, blockedChannel = false)
-        val allow = ClockNotificationControl.REQUEST
-        assertFalse(launch.requested)
-        assertEquals(allow, launch.controlFor(alarms))
-        assertEquals(allow, launch.controlFor(timers))
-        assertNull(launch.select(alarms.copy(selectedTab = ClockTab.WORLD), allow))
-        assertNull(launch.select(alarms.copy(selectedTab = ClockTab.STOPWATCH), allow))
-        assertNull(launch.select(alarms.copy(alarmDraft = AlarmDraft(visit = 1)), allow))
-        assertNull(launch.select(timers.copy(timerCreatorVisit = 1), allow))
-        val ringing = AlarmRecord("wake", 7, 0, isRinging = true)
-        assertNull(launch.select(alarms.copy(alarms = listOf(ringing)), allow))
+    fun exactAlarmAccessRefreshesOnOpenAndReloadWithoutRequeryingOnTick() {
+        var exactAllowed = false
+        var checks = 0
+        val scheduler = object : ClockAlertScheduler by NoOpClockAlertScheduler {
+            override fun canScheduleExactAlarms(): Boolean {
+                checks += 1
+                return exactAllowed
+            }
+        }
+        val store = ClockStore(InMemoryClockPersistence(), scheduler)
+        assertFalse(store.uiState.value.canScheduleExactAlarms)
+        assertEquals(1, checks)
 
-        val pending = requireNotNull(launch.select(timers, allow))
-        assertTrue(pending.requested)
-        assertNull(pending.select(timers, allow))
-        val restored = ClockNotificationAccess(requested = pending.requested)
-        val denied = restored.refreshed(granted = false, enabled = false, blockedChannel = false)
-        assertEquals(ClockNotificationControl.SETTINGS, denied.controlFor(alarms))
-        assertNull(denied.select(alarms, allow))
-        val allowed = denied.refreshed(granted = true, enabled = true, blockedChannel = false)
-        assertNull(allowed.controlFor(alarms))
-        assertNull(allowed.select(timers, ClockNotificationControl.SETTINGS))
-        val blocked = allowed.refreshed(granted = true, enabled = true, blockedChannel = true)
-        assertEquals(ClockNotificationControl.CHANNELS, blocked.controlFor(timers))
-        val disabled = allowed.refreshed(granted = true, enabled = false, blockedChannel = false)
-        assertEquals(ClockNotificationControl.SETTINGS, disabled.controlFor(alarms))
+        store.tick()
+        assertFalse(store.uiState.value.canScheduleExactAlarms)
+        assertEquals(1, checks)
+
+        exactAllowed = true
+        store.reloadFromPersistence()
+        assertTrue(store.uiState.value.canScheduleExactAlarms)
+        assertEquals(2, checks)
     }
 
     @Test

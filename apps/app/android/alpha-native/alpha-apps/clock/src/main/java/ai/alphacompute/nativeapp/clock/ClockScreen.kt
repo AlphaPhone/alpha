@@ -373,8 +373,6 @@ internal fun ClockScreen(
     onCitySearchChange: (String) -> Unit,
     onAddCity: (CityResult) -> Unit,
     onRemoveCity: (String) -> Unit,
-    notificationControl: ClockNotificationControl?,
-    onNotificationControl: (ClockNotificationControl) -> Unit,
     onOpenExactAlarmSettings: () -> Unit,
     onDismissStatusBanner: () -> Unit,
     onOpenAccount: (() -> Unit)? = null,
@@ -449,8 +447,6 @@ internal fun ClockScreen(
                 onResetStopwatch = onResetStopwatch,
                 onOpenAddCity = onOpenAddCity,
                 onRemoveCity = onRemoveCity,
-                notificationControl = notificationControl,
-                onNotificationControl = onNotificationControl,
                 onOpenExactAlarmSettings = onOpenExactAlarmSettings,
                 onOpenAccount = onOpenAccount,
                 onBackToClock = onBackToClock,
@@ -571,8 +567,6 @@ private fun ClockMainShell(
     onResetStopwatch: () -> Unit,
     onOpenAddCity: () -> Unit,
     onRemoveCity: (String) -> Unit,
-    notificationControl: ClockNotificationControl?,
-    onNotificationControl: (ClockNotificationControl) -> Unit,
     onOpenExactAlarmSettings: () -> Unit,
     onOpenAccount: (() -> Unit)?,
     onBackToClock: (() -> Unit)?,
@@ -589,9 +583,6 @@ private fun ClockMainShell(
                 .padding(innerPadding)
                 .statusBarsPadding(),
         ) {
-            notificationControl?.let { control ->
-                ClockAccessRow(palette, control.message, control.button) { onNotificationControl(control) }
-            }
             if (!uiState.canScheduleExactAlarms && (uiState.selectedTab == ClockTab.ALARMS || uiState.selectedTab == ClockTab.TIMER)) {
                 ClockAccessRow(palette, "Exact alarms off", "Open settings", onOpenExactAlarmSettings)
             }
