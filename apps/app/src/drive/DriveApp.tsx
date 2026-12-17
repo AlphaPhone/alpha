@@ -71,7 +71,7 @@ import {
   uiTabOf,
 } from "./mapping.ts";
 import { type DriveLocalOverlay, type DriveRuntime, buildSharePanelEvent, dispatchProposalDecision, driveStoreOf, driveUiAccounts, openSettingsView, runWithDriveClient, stageDeleteForeverForFile, updateDriveStore, useDriveStore } from "./runtime.ts";
-import { clearDriveCache } from "./shell.vibe";
+import { clearDriveCache, requestDriveReadConsent, syncDriveAccounts } from "./shell.vibe";
 import { DriveStore } from "./store.vibe";
 
 const assistantAtBar = (shell: ShellState | undefined) => shell?.assistant === "Bar";
@@ -243,6 +243,25 @@ function DriveBodyContent({ runtime, d, listSummaries, selectedFileIds, onOpenFi
   const offlineSet = new Set(snap.offlineFileIds);
 
   if (stateReadiness === "SignedOut") {
+    const hasLinkedGoogleAccount = (d.signedIn && d.account > 0) || snap.accounts.length > 0;
+    const refreshAccounts = () => {
+      void runtime.runPromise(syncDriveAccounts().pipe(Effect.ignore));
+    };
+    if (hasLinkedGoogleAccount) {
+      return (
+        <DriveEmptyView
+          icon={<HardDrive className="size-7" />}
+          title="Allow Google Drive access"
+          description="Your Google account is connected, but Drive reading is not enabled yet. Allow Drive access to browse and open your files."
+          actionLabel="Allow Drive access"
+          onAction={() => { void runtime.runPromise(requestDriveReadConsent(d.account > 0 ? d.account : undefined).pipe(Effect.ignore)); }}
+          secondaryActionLabel="Check accounts"
+          onSecondaryAction={refreshAccounts}
+          tertiaryActionLabel="Open Settings"
+          onTertiaryAction={() => openSettingsView(runtime)}
+        />
+      );
+    }
     return (
       <DriveEmptyView
         icon={<HardDrive className="size-7" />}
@@ -250,6 +269,8 @@ function DriveBodyContent({ runtime, d, listSummaries, selectedFileIds, onOpenFi
         description="Sign in to your Google account in Settings to view, edit, upload, and share Drive files."
         actionLabel="Open Settings"
         onAction={() => openSettingsView(runtime)}
+        secondaryActionLabel="Check accounts"
+        onSecondaryAction={refreshAccounts}
       />
     );
   }

@@ -1,4 +1,4 @@
-import { AlignCenter, AlignLeft, AlignRight, ArrowDown, ArrowUp, Bold, Check, ChevronDown, Copy, Italic, Layers, Menu as MenuIcon, MessageSquareText, Plus, Redo2, Table, Trash2, Type, Undo2, UserPlus, WrapText } from "lucide-react";
+import { AlignCenter, AlignLeft, AlignRight, ArrowDown, ArrowLeft, ArrowUp, Bold, Check, ChevronDown, Copy, Italic, Layers, Menu as MenuIcon, MessageSquareText, Plus, Redo2, Table, Trash2, Type, Undo2, UserPlus, WrapText } from "lucide-react";
 import { cn, focusRing } from "../../lib/cn.ts";
 import { DriveSubTabs } from "./DriveCollection.tsx";
 import { DriveFileTypeIcon } from "./DriveIcons.tsx";
@@ -113,6 +113,8 @@ export type DriveSheetsEditorProps = DriveSheetOverlayActions & Pick<DriveEditor
   renameTabDraft: string;
   /** Optional conflict notice when remote revision diverged. */
   conflictMessage?: string;
+  /** Optional unambiguous save state indicator shown separately from the top-left Back button. */
+  saveStatus?: "saving" | "saved";
   /** Closes the spreadsheet editor. */
   onClose: () => void;
   /** Opens rename dialog for the workbook title. */
@@ -397,6 +399,7 @@ export function DriveSheetsEditor({
   commentDraft,
   renameTabDraft,
   conflictMessage,
+  saveStatus,
   onClose,
   onRenameWorkbook,
   onUndo,
@@ -437,12 +440,22 @@ export function DriveSheetsEditor({
       onRefreshConflict={onRefreshConflict}
       header={(
         <>
-          <button type="button" onClick={onClose} aria-label="Done" className={cn(barBtn, "text-drive-sheet-fg")}>
-            <Check aria-hidden className="size-5.5" />
+          <button type="button" onClick={onClose} aria-label="Back" className={barBtn}>
+            <ArrowLeft aria-hidden className="size-5.5" />
           </button>
           <button type="button" onClick={onRenameWorkbook} className={cn(focusRing, "min-w-0 flex-1 truncate rounded-md px-1.5 py-1 text-left text-md font-medium hover:bg-drive-fg/6")}>
             {title}
           </button>
+          {saveStatus ? (
+            <span
+              role="status"
+              aria-live="polite"
+              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-drive-surface px-2 py-0.5 text-xs font-medium text-drive-sheet-fg"
+            >
+              {saveStatus === "saved" ? <Check aria-hidden className="size-3.5" /> : null}
+              <span>{saveStatus === "saving" ? "Saving…" : "Saved"}</span>
+            </span>
+          ) : null}
           <button type="button" onClick={onUndo} disabled={!canUndo} aria-label="Undo" className={barBtn}><Undo2 aria-hidden className="size-4.5" /></button>
           <button type="button" onClick={onRedo} disabled={!canRedo} aria-label="Redo" className={barBtn}><Redo2 aria-hidden className="size-4.5" /></button>
           <button type="button" onClick={() => onOverlayChange(activeOverlay === "format" ? null : "format")} aria-label="Format" className={cn(barBtn, activeOverlay === "format" && "bg-drive-active-pill text-drive-on-active-pill")}><Type aria-hidden className="size-4.5" /></button>

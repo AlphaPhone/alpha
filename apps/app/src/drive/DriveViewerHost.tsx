@@ -46,6 +46,7 @@ import {
 import { Effect, Stream } from "effect";
 import { useCallback, useRef, useState } from "react";
 import { Machine as DriveMachine } from "../../gen/app__drive.effect.vibe";
+import { useMachine as useDrive } from "../../gen/app__drive.react.ts";
 import { canSendCopyOrPrint } from "../../gen/app__drive.ts";
 import { Machine as ViewerMachine } from "../../gen/app__drive__viewer.effect.vibe";
 import { useMachine as useViewer } from "../../gen/app__drive__viewer.react.ts";
@@ -57,6 +58,7 @@ import {
   canApplyGridOrTextEdit,
   canCloseViewer,
   canEnterEdit,
+  canExitEdit,
   canMutateSheetTabs,
   canMutateSlideFilmstrip,
   canRedoEdit,
@@ -224,6 +226,7 @@ function sharedEditorFooterProps(
 }
 
 function DocsViewerSurface({ runtime, v, content, file, activeAccountNum, actions }: WorkspaceSurfaceProps) {
+  const drive = useDrive(runtime);
   const viewer = useViewer(runtime);
   const [docFormat, setDocFormat] = useState<DriveDocFormat>(defaultDocFormat);
   const [docFormatTab, setDocFormatTab] = useState<"text" | "para">("text");
@@ -307,15 +310,30 @@ function DocsViewerSurface({ runtime, v, content, file, activeAccountNum, action
   };
 
   const doneEdit = () => {
-    if (viewer.can({ type: "saveDraft" }, "Owner")) void viewer.send({ type: "saveDraft" }, From.owner);
-    else if (viewer.can({ type: "exitEdit" }, "Owner")) void viewer.send({ type: "exitEdit" }, From.owner);
+    void runtime.runPromise(Effect.gen(function* () {
+      const vm = yield* ViewerMachine;
+      const cur = yield* vm.get();
+      if (canSaveDraft(cur, "Owner")) {
+        yield* vm.send({ type: "saveDraft" }, From.owner);
+        yield* Stream.runHead(Stream.filter(vm.changes, (st) => !inFlight(st.saveAttempt)));
+      }
+      const after = yield* vm.get();
+      if (canExitEdit(after, "Owner")) {
+        yield* vm.send({ type: "exitEdit" }, From.owner);
+      }
+    }).pipe(Effect.ignore));
   };
+
+  const canUpgradeWrite = !v.writable && drive.can({ type: "requestWriteUpgrade" }, "Owner");
 
   return (
     <DriveDocsEditor
       title={file.name}
       body={body}
       editing={v.mode === "Editing"}
+      writable={v.writable}
+      canEdit={viewer.can({ type: "enterEdit" }, "Owner")}
+      onRequestWriteAccess={canUpgradeWrite ? () => void drive.send({ type: "requestWriteUpgrade" }, From.owner) : undefined}
       format={docFormat}
       formatTab={docFormatTab}
       printLayout={docPrintLayout}
@@ -452,6 +470,7 @@ function SheetsViewerSurface({ runtime, v, content, file, activeAccountNum, acti
       commentDraft={comments.commentDraft}
       renameTabDraft={renameTabDraft}
       conflictMessage={v.rateLimitBackoffMs > 0 ? "Google Sheets rate limit reached. Waiting to retry…" : undefined}
+      saveStatus={inFlight(v.saveAttempt) ? "saving" : v.mode === "Editing" && v.draft.sync === "Kept" ? "saved" : undefined}
       onClose={actions.closeViewer}
       onRenameWorkbook={actions.openRename}
       onUndo={() => runUndoOrRedo(runtime, "undo")}

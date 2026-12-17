@@ -1167,6 +1167,7 @@ function renderFilesCollection(S, items, opts = {}) {
 function renderDocsEditor(S, item) {
   const D = S.drive;
   const E = D.docEditor;
+  const writable = !activeAccount(S).readOnly;
   const doc = item.doc;
   const fmt = doc.format;
   const stMeta = DOC_STYLES.find((s) => s[0] === fmt.style) || DOC_STYLES[0];
@@ -1234,12 +1235,16 @@ function renderDocsEditor(S, item) {
     <div class="drv-doc-canvas-wrap" data-keep-scroll="1" data-proto-id="drive-doc-canvas">
       <div class="drv-doc-page" style="${E.printLayout ? "" : "border:0;box-shadow:none;border-radius:0"}">
         ${E.editing
-          ? `<textarea class="drv-doc-textarea" rows="${textareaRows}" style="${styleParts}" data-input="drive-doc-body" data-proto-id="drive-doc-textarea" aria-label="Document body">${esc(doc.body)}</textarea>`
+          ? `<textarea class="drv-doc-textarea" autofocus rows="${textareaRows}" style="${styleParts}" data-input="drive-doc-body" data-proto-id="drive-doc-textarea" aria-label="Document body">${esc(doc.body)}</textarea>`
           : `<div class="drv-doc-body" style="${styleParts}" data-proto-id="drive-doc-readonly">${highlightedBody}</div>`}
       </div>
     </div>
 
-    ${!E.editing ? `<button type="button" class="drv-doc-edit-fab" data-act="drive-doc-edit" aria-label="Edit document" data-proto-id="drive-doc-edit-fab">${icon("pencil")}</button>` : ""}
+    ${!E.editing && writable
+      ? `<button type="button" class="drv-doc-edit-fab" data-act="drive-doc-edit" aria-label="Edit document" data-proto-id="drive-doc-edit-fab">${icon("pencil")}</button>`
+      : !E.editing
+        ? `<button type="button" class="drv-doc-edit-fab" style="width:auto;padding:0 1rem;gap:0.5rem;font-size:0.875rem;font-weight:600" data-act="drive-doc-request-write" aria-label="Allow editing" data-proto-id="drive-doc-allow-edit-fab">${icon("pencil", "ico-sm")}<span>Allow editing</span></button>`
+        : ""}
 
     ${E.editing ? `<div class="drv-quick-strip" role="toolbar" aria-label="Formatting" data-proto-id="drive-doc-quick-strip">
       <button type="button" class="drv-fmt-btn${fmt.bold ? " active" : ""}" data-act="drive-doc-fmt" data-k="bold" aria-label="Bold" data-proto-id="drive-doc-bold">${icon("bold", "ico-sm")}</button>
@@ -1393,7 +1398,7 @@ function renderSheetsEditor(S, item) {
 
   return `<div class="drv-fs" data-proto-id="drive-sheets-editor">
     <header class="drv-editor-bar" data-proto-id="drive-sheets-topbar">
-      <button type="button" class="drv-icon-btn" style="color:var(--drv-sheet)" data-act="drive-close-viewer" aria-label="Done" data-proto-id="drive-sheets-back">${icon("check")}</button>
+      <button type="button" class="drv-icon-btn" data-act="drive-close-viewer" aria-label="Back" data-proto-id="drive-sheets-back">${icon("arrowLeft")}</button>
       <button type="button" class="drv-editor-title-btn" data-act="drive-open-rename" data-id="${esc(item.id)}" data-proto-id="drive-sheets-title">${esc(item.name)}</button>
       <button type="button" class="drv-icon-btn" data-act="drive-sheet-undo" aria-label="Undo"${!canUndo ? " disabled" : ""} data-proto-id="drive-sheets-undo">${icon("undo", "ico-sm")}</button>
       <button type="button" class="drv-icon-btn" data-act="drive-sheet-redo" aria-label="Redo"${!canRedo ? " disabled" : ""} data-proto-id="drive-sheets-redo">${icon("redo", "ico-sm")}</button>
@@ -2504,9 +2509,12 @@ function renderDriveView(S) {
         <h1 class="sr-only">Google Drive</h1>
         <div class="drv-empty" data-proto-id="drive-signed-out">
           ${icon("drive", "ico-xl")}
-          <strong>Sign in with Google</strong>
-          <span>Use your connected Google account to open and edit Drive files.</span>
-          <button type="button" class="drv-filled-btn" style="margin-top:0.5rem" data-act="drive-open-alpha-account" data-proto-id="drive-sign-in-btn">Sign in</button>
+          <strong>Connect Google Drive</strong>
+          <span>Use your connected Google account to browse, open, and edit Drive files.</span>
+          <div style="display:flex;gap:0.5rem;margin-top:0.5rem;flex-wrap:wrap;justify-content:center">
+            <button type="button" class="drv-filled-btn" data-act="drive-open-alpha-account" data-proto-id="drive-sign-in-btn">Open Settings</button>
+            <button type="button" class="drv-outlined-btn" data-act="drive-check-accounts" data-proto-id="drive-check-accounts-btn">Check accounts</button>
+          </div>
         </div>
       </div>
     </div>`;
@@ -3612,6 +3620,20 @@ P.registerDomain("drive", P.nativeSuite ? nativeDriveDomain() : {
 
     // Docs Editor
     "drive-doc-edit": (S) => { S.drive.docEditor.editing = true; S.drive.docEditor.dirty = false; },
+    "drive-doc-request-write": (S, _el, ctx) => {
+      const acc = activeAccount(S);
+      if (S.inbox && Array.isArray(S.inbox.accounts)) {
+        const found = S.inbox.accounts.find((a) => a.id === acc.id);
+        if (found) found.grant = { ...(found.grant || {}), read: true, send: true };
+      }
+      S.drive.docEditor.editing = true;
+      S.drive.docEditor.dirty = false;
+      ctx.showToast("Drive write access enabled");
+    },
+    "drive-check-accounts": (S, _el, ctx) => {
+      if (S.scenario === "signed-out") S.scenario = "normal";
+      ctx.showToast("Checked Google accounts");
+    },
     "drive-doc-done": (S, _el, ctx) => {
       const wasDirty = S.drive.docEditor.dirty;
       S.drive.docEditor.editing = false; S.drive.docEditor.dirty = false;

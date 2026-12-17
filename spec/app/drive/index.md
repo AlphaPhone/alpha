@@ -35,7 +35,10 @@ specs:
 ### Drive holds account readiness, navigation, pagination, sort, view mode, search, multi-select, offline pins, reads, mutations, resumable uploads, transfers and trash undo
 
 Readiness follows the connected Google account and connectivity: signed out
-when no account or Drive read grant is active, offline when disconnected
+when no account or Drive read grant is active (offering a direct Allow Drive
+access action when a Google account is already linked without Drive read
+consent, plus a Check accounts refresh control alongside Open Settings so the
+owner is never stranded on stale account state), offline when disconnected
 (where the Offline drawer view remains readable from local cache), read-only
 without write consent (with an explicit incremental consent upgrade trigger,
 and device-local offline pinning / link copying still usable), and full access

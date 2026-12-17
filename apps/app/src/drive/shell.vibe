@@ -420,6 +420,28 @@ function buildFilterFor(fx: Extract<Out, { tag: "FetchListing" }>, store: DriveS
   }
 }
 
+/** Start Google OAuth incremental consent for Drive read access from Drive's disconnected state. */
+export effect function requestDriveReadConsent(accountNum?: number): void!!(Cloud | DriveStore) {
+  const cloud = try Cloud
+  const store = try DriveStore
+  const resolvedNum = accountNum ?? store.snapshot().activeAccountNum
+  const account = resolvedNum > 0 ? store.accountByNumber(resolvedNum) : store.snapshot().accounts[0]
+  const caps = driveConsentCapabilitiesFor("read", account?.grantedCapabilities ?? [])
+  const client = cloudDriveClient(cloud)
+  const redirectUrl = native() ? try googleConnectReturn() : undefined
+  const reply = client.driveConnect(caps, redirectUrl) catch () => undefined
+  const parsed = reply === undefined ? undefined : parseGoogleAuthUrl(reply.authUrl)
+  if (parsed === undefined) {
+    try store.update((now) => ({ ...now, lastNotice: "Could not start Google Drive connection." }))
+    return
+  }
+  const opened = native() ? try openGoogleAuthorization(parsed) : openBrowserConsent(parsed.href)
+  try store.update((now) => ({
+    ...now,
+    lastNotice: opened ? "Finish allowing Drive access in your browser." : "Could not open Google consent.",
+  }))
+}
+
 effect function requestWriteConsentEffect(accountNum: number): void!!DrivePorts {
   const cloud = try Cloud
   const store = try DriveStore
