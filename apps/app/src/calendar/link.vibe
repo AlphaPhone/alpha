@@ -3,6 +3,7 @@ import type { GoogleStatus } from "@elizaos/cloud"
 import * as Link from "../../gen/app__calendar__link.effect.vibe"
 import type { Effect as Out, Event, Grant, LinksRead, Planned } from "../../gen/app__calendar__link.effect.vibe"
 import * as View from "../../gen/app__calendar.effect.vibe"
+import * as Settings from "../../gen/app__settings.effect.vibe"
 import { isolatedOwner } from "./stores.vibe"
 import * as Shell from "../../gen/app__shell.effect.vibe"
 import { accountShelfSnapshot, accountShelfUpdates } from "../account/bridge.vibe"
@@ -405,6 +406,18 @@ const accountShelfSync = started(effect {
   })
 }, "synchronizing Google Calendar link with AccountShelf")
 
+// spec/app/calendar/link.md, "The account area's read says what Google allows now; a grant that no longer writes stops a setup under way"
+/** Re-read what Google allows now, used when Settings > Privacy > Calendar opens or retries a failed check. */
+export effect function refreshAccount(): void!!(Cloud | Link.Machine | Time | LinkCache) {
+  const link = try Link.Machine
+  const current = try link.get()
+  if (current.owner === 0 || isolatedOwner(current.owner)) return
+  if (current.phase !== "Idle" && current.phase !== "Done") return
+  const cache = try LinkCache
+  cache.invalidate()
+  try accountRead()
+}
+
 // spec/app/calendar/link.md, "Setup starts only from a write grant, for the owner signed in; a read-only grant goes on to consent for more access, and a missing one sends nothing"
 /** Read what Google allows now and start the link setup. */
 export effect function setUp(owner: number, shown: LinkUiSnapshot, picked?: Candidate): void!!(Cloud | Link.Machine | Time | LinkCache) {
@@ -432,5 +445,18 @@ export effect function pauseShown(review: Pick<Link.Link, "owner" | "ticket" | "
     "pausing the reviewed Calendar sync")
 }
 
+// spec/app/calendar/link.md, "Story: See whether my agent's Calendar reaches Google"
+/** Re-read what Google allows whenever Settings > Privacy > Calendar becomes visible, so returning after granting write access updates the row. */
+const settingsAccount = started(effect {
+  const shell = try Shell.Machine
+  const pages = try Settings.Machine
+  const shown = Stream.changes(Stream.map(Stream.zipLatest(shell.changes, pages.changes), ([view, settings]) =>
+    Shell.showing(view, "Settings") && settings.page === "CalendarApp"))
+  try Stream.runForEach(shown, effect (visible) => {
+    if (!visible) return
+    try refreshAccount()
+  })
+}, "reading the Google account for Calendar settings")
+
 /** The link: in memory, a run at a time, its answers refused once another owner signs in. */
-export const linking = together(linkCache, reacting(Link, { carry }), calendar, account, accountShelfSync)
+export const linking = together(linkCache, reacting(Link, { carry }), calendar, account, accountShelfSync, settingsAccount)

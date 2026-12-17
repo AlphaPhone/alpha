@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { CalendarDays, Link, ShieldCheck } from "lucide-react";
 import { Spinner } from "../Spinner.tsx";
 import { StatusDot } from "../StatusDot.tsx";
@@ -21,6 +22,8 @@ export type SettingsAppPageProps = SettingsAndroidProps & Pick<SettingsPageProps
   showAndroidRows?: boolean;
   /** The actual Google grant reported for Calendar on this visit. */
   calendarStatus?: "checking" | "not-connected" | "read-only" | "connected" | "unchecked";
+  /** Interactive Google Calendar sync section mounted by the Calendar area when available. */
+  calendarSync?: ReactNode;
   /** What the phone said about each access the app uses; one it did not report is unavailable. */
   grants?: Partial<Record<Access, AccessWord>>;
   /** How the phone's read of the device preferences stands, for Inbox's Load images. */
@@ -60,7 +63,7 @@ const calendarDetails = {
  * the calendar access and the way into Android's permissions.
  * @model spec/app/settings/index.md
  */
-export function SettingsAppPage({ app, onPhone = true, showAndroidRows = true, calendarStatus, grants = {}, read = "loaded", images = false, inboxWatch, saving, recovering, onImagesChange, onRecover, told, onBack, backLayer, backRef, onHandOver, starting, onAndroid }: SettingsAppPageProps) {
+export function SettingsAppPage({ app, onPhone = true, showAndroidRows = true, calendarStatus, calendarSync, grants = {}, read = "loaded", images = false, inboxWatch, saving, recovering, onImagesChange, onRecover, told, onBack, backLayer, backRef, onHandOver, starting, onAndroid }: SettingsAppPageProps) {
   const android = { starting, onAndroid };
   const deviceSettings = showAndroidRows && onPhone;
   const detail = calendarStatus === undefined || calendarStatus === "checking" ? undefined : calendarDetails[calendarStatus];
@@ -75,12 +78,14 @@ export function SettingsAppPage({ app, onPhone = true, showAndroidRows = true, c
         </ListGroup>
       ) : null}
       {app === "calendar" ? (
-        <ListGroup>
-          <SettingsNavRow title="Google Calendar" icon={<CalendarDays />}
-            detail={detail && <StatusDot {...detail} showLabel className="gap-1.5 text-caption text-muted-foreground [&_svg]:size-2 [&_svg]:rounded-full [&_svg]:bg-current [&_svg>*]:hidden" />}
-            value={calendarStatus === "checking" ? <Spinner size="sm" label="Checking Google Calendar" /> : undefined}
-            onOpen={onHandOver && (() => onHandOver("calendar-account"))} />
-        </ListGroup>
+        calendarSync ?? (
+          <ListGroup>
+            <SettingsNavRow title="Google Calendar" icon={<CalendarDays />}
+              detail={detail && <StatusDot {...detail} showLabel className="gap-1.5 text-caption text-muted-foreground [&_svg]:size-2 [&_svg]:rounded-full [&_svg]:bg-current [&_svg>*]:hidden" />}
+              value={calendarStatus === "checking" ? <Spinner size="sm" label="Checking Google Calendar" /> : undefined}
+              onOpen={onHandOver && (() => onHandOver("calendar-account"))} />
+          </ListGroup>
+        )
       ) : null}
       {used.length ? (
         <ListGroup>

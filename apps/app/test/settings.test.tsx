@@ -2061,4 +2061,28 @@ describe("Settings", () => {
     await until(alpha, machines, PaymentCards.Machine, (s) => !s.unlocked && s.rows.length === 0);
     expect(titled("Updated Visa")).toBeUndefined();
   });
+
+  it(`Shows interactive Google Calendar sync in Settings > Privacy > Calendar without duplicating the static row or contradicting Connected status (spec/app/calendar/link.md, "Story: See whether my agent's Calendar reaches Google")`, async () => {
+    const world = scene();
+    world.inbox.google = {
+      email: "owner@alpha.test",
+      connection: "google-owner",
+      capabilities: ["google.basic_identity", "google.calendar.read", "google.calendar.write"],
+    };
+    const { alpha } = await open(world, "settings/calendar-sync");
+    await drawn(() => alpha.runtime.runPromise(Shell.use((s) => s.send({ type: "openView", view: "Settings" }))));
+    await until(alpha, alpha.runtime, Pages.Machine, (s) => s.page === "Top");
+    await press("Privacy");
+    await press("Calendar");
+    await until(alpha, alpha.runtime, Pages.Machine, (s) => s.page === "CalendarApp");
+
+    await vi.waitFor(() => expect(document.querySelector('[data-settings-page="Calendar"]')?.textContent).toContain("Connected"));
+    const calendarPage = document.querySelector('[data-settings-page="Calendar"]');
+    expect(calendarPage?.querySelectorAll("button").length).toBeGreaterThan(0);
+    expect([...(calendarPage?.querySelectorAll("button") ?? [])].some((btn) => btn.textContent?.startsWith("Google Calendar"))).toBe(false);
+    expect(button("Link Google Calendar")).toBeUndefined();
+    const checkSync = button("Check sync");
+    expect(checkSync).toBeDefined();
+    expect(checkSync?.className).toContain("bg-secondary");
+  });
 });

@@ -9,7 +9,7 @@ import {
 } from "@repo/ui";
 import { Effect, Exit, type ManagedRuntime, Option, SubscriptionRef } from "effect";
 import {
-  Bell, Calendar as CalendarIcon, CalendarDays, ChevronRight, Layers, MapPin, Plus, Repeat, Search, Settings, TextAlignStart, Trash2, Undo2, UserRound, Video, X,
+  Bell, Calendar as CalendarIcon, CalendarDays, ChevronRight, Layers, MapPin, Pencil, Plus, Repeat, Search, Settings, TextAlignStart, Trash2, Undo2, UserRound, Video, X,
 } from "lucide-react";
 import { type MouseEvent as ReactMouseEvent, type ReactNode, type RefCallback, type RefObject, memo, useCallback, useDeferredValue, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import * as View from "../../gen/app__calendar.ts";
@@ -23,7 +23,7 @@ import { useMachine as useChanges } from "../../gen/app__calendar__agent.react.t
 import * as Editor from "../../gen/app__calendar__editor.ts";
 import * as Link from "../../gen/app__calendar__link.ts";
 import { useMachine as useLink } from "../../gen/app__calendar__link.react.ts";
-import { LinkCache, pauseShown, setUp, writableDestination } from "./link.vibe";
+import { LinkCache, pauseShown, refreshAccount, setUp, writableDestination } from "./link.vibe";
 import { isIOS } from "../platform/index.vibe";
 import { shallow, useStore, useTimed } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
@@ -1114,7 +1114,7 @@ const Month = memo(function Month({ runtime, schedule, restoreFocus, dateButton 
 });
 
 // spec/app/calendar/index.md, "A switch of the Calendars sheet hides or shows one calendar"
-/** The Calendars sheet: each calendar with its switch, and the Google row. */
+/** The Calendars sheet: each calendar with its switch. */
 function Calendars({ runtime, dateButton }: CalendarProps & { dateButton: RefObject<HTMLButtonElement | null> }) {
   const view = useView(runtime);
   const assistant = useShell(runtime, assistantOf).state;
@@ -1156,7 +1156,6 @@ function Calendars({ runtime, dateButton }: CalendarProps & { dateButton: RefObj
         }}>
         <div className="contents" data-screen-withheld="">
           <CalendarSwitches runtime={runtime} />
-          <GoogleRow runtime={runtime} />
         </div>
       </SheetContent>
     </Sheet>
@@ -1503,7 +1502,7 @@ function ResumeEvent({ runtime, view, draft }: CalendarProps & { view: View.Cale
     void runtime.runPromise(resumeDraft(owner, draftId, revision));
   };
   return <CalendarNoticeAction aria-label="Resume event draft" ref={bind} data-alpha-suite-control={standalone && visit ? newEventLayer : undefined}
-    data-screen-press-receipt={!standalone && visit ? "" : undefined} onClick={press}>Resume</CalendarNoticeAction>;
+    data-screen-press-receipt={!standalone && visit ? "" : undefined} onClick={press}><Pencil aria-hidden className="size-3.5" />Resume</CalendarNoticeAction>;
 }
 
 // spec/app/calendar/editor.md, "Story: Keep my draft through a restart"; spec/app/calendar/editor.md, "A slot the phone cannot read is kept and explained; only a development build resets it, and only as it was when the owner confirmed"
@@ -1518,14 +1517,14 @@ function Drafts({ runtime, view }: CalendarProps & { view: View.Calendar }) {
   }
   if (!d || d.banner !== "Available") return null;
   return (
-    <CalendarNotice actions={<>
-      {d.restore ? <ResumeEvent runtime={runtime} view={view} draft={d} /> : null}
-      {d.askDiscard ? <CalendarNoticeAction aria-label="Discard event draft" onClick={() => void send({ type: "askDiscard" })}><X aria-hidden /></CalendarNoticeAction> : null}
-      {d.discard ? <CalendarNoticeAction onClick={() => void send({ type: "discard" })}>Discard it</CalendarNoticeAction> : null}
-      {d.callOff ? <CalendarNoticeAction onClick={() => void send({ type: "callOff" })}>Keep it</CalendarNoticeAction> : null}
-    </>}>
-      {`Unsaved ${d.form === "EditReminder" ? "reminder change" : d.form === "EditEvent" ? "event change" : "event"} from ${shortDate.format(dateOf(d.day || view.anchor))}`}
-    </CalendarNotice>
+    <div role="status" className="mx-4 mb-2 flex shrink-0 items-center">
+      <div className="inline-flex max-w-full flex-wrap items-center gap-0.5 rounded-full bg-secondary px-1.5 text-meta leading-plain">
+        {d.restore ? <ResumeEvent runtime={runtime} view={view} draft={d} /> : null}
+        {d.askDiscard ? <CalendarNoticeAction aria-label="Discard event draft" onClick={() => void send({ type: "askDiscard" })}><X aria-hidden /></CalendarNoticeAction> : null}
+        {d.discard ? <CalendarNoticeAction onClick={() => void send({ type: "discard" })}>Discard it</CalendarNoticeAction> : null}
+        {d.callOff ? <CalendarNoticeAction onClick={() => void send({ type: "callOff" })}>Keep it</CalendarNoticeAction> : null}
+      </div>
+    </div>
   );
 }
 
@@ -2420,7 +2419,7 @@ const endings: Readonly<Record<Link.Outcome, string>> = {
 };
 
 // spec/app/calendar/link.md, "Story: See whether my agent's Calendar reaches Google"; spec/app/calendar/link.md, "Story: Link a Google calendar I can write to, and be told it is synced only when it is"; spec/app/calendar/link.md, "Story: Disconnect Google from Calendar without leaving sync running"
-function GoogleRow({ runtime }: CalendarProps) {
+export function GoogleRow({ runtime }: CalendarProps) {
   const link = useLink(runtime);
   const view = useView(runtime);
   const cache = useLinkCache(runtime);
@@ -2436,15 +2435,28 @@ function GoogleRow({ runtime }: CalendarProps) {
   const canStart = link.can({ type: "start" });
   const canCancel = link.can({ type: "cancel" });
   const canPause = link.can({ type: "pauseAsked" }) && l.ending === "Synced";
-  const hasActions = canStart || canCancel || canPause;
-  const canRetry = row === "RowCouldNotCheck" && !running && !hasActions && view.can({ type: "refresh" });
+  const needsSetup = row !== "RowConnected";
+  const inlineCheckSync = !needsSetup && l.ending === "NoOutcome" && canStart && !canCancel && !canPause;
+  const hasActions = (canStart && !inlineCheckSync) || canCancel || canPause;
+  const canRetry = row === "RowCouldNotCheck" && !running && !canStart && !canCancel && !canPause;
+  const startLabel = l.ending !== "NoOutcome" ? "Check again" : needsSetup ? "Link Google Calendar" : "Check sync";
+  const startVariant = needsSetup && l.ending !== "Synced" ? "primary" : "secondary";
+  const retry = () => {
+    if (view.can({ type: "refresh" })) void view.send({ type: "refresh" });
+    else void runtime.runPromise(refreshAccount());
+  };
+  const trailing = canRetry
+    ? <Button size="sm" variant="secondary" onClick={retry}>Retry</Button>
+    : inlineCheckSync
+      ? <Button size="sm" variant="secondary" onClick={() => void runtime.runPromise(setUp(l.owner, cache))}>{startLabel}</Button>
+      : undefined;
   return (
     <ListGroup heading="Google Calendar">
       <ListRow
         leading={<StatusDot status={running ? "busy" : rowDot[row]} label={label} />}
         title={label}
         detail={said[l.said] || (l.ending === "NoOutcome" ? undefined : endings[l.ending])}
-        trailing={canRetry ? <Button size="sm" variant="secondary" onClick={() => void view.send({ type: "refresh" })}>Retry</Button> : undefined}
+        trailing={trailing}
       />
       {connectedEmails.length > 1 ? (
         <p className="px-4 text-sm text-muted-foreground">{`Connected accounts: ${connectedEmails.join(", ")}`}</p>
@@ -2465,7 +2477,7 @@ function GoogleRow({ runtime }: CalendarProps) {
       ) : null}
       {hasActions ? (
         <div className="flex flex-wrap gap-2 p-2">
-          {canStart ? <Button size="sm" variant={l.ending === "Synced" ? "secondary" : "primary"} onClick={() => void runtime.runPromise(setUp(l.owner, cache))}>{l.ending === "NoOutcome" ? "Link Google Calendar" : "Check again"}</Button> : null}
+          {canStart && !inlineCheckSync ? <Button size="sm" variant={startVariant} onClick={() => void runtime.runPromise(setUp(l.owner, cache))}>{startLabel}</Button> : null}
           {canCancel ? <Button size="sm" variant="secondary" onClick={() => void link.send({ type: "cancel" })}>Cancel</Button> : null}
           {canPause ? <Button size="sm" variant="secondary" onClick={() => void runtime.runPromise(pauseShown(l, cache))}>Pause sync</Button> : null}
         </div>

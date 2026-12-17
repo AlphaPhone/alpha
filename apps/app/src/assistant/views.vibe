@@ -87,7 +87,6 @@ type DirectionsHeld = { readonly asked: number; readonly directions: MapsShown }
 type HeldReply = Held | PageHeld | DirectionsHeld
 
 type TypedHeld = HeldReply
-  | { readonly asked: number; readonly root: View }
   | { readonly asked: number; readonly continueFiles: Effect.Effect<void> }
   | { readonly asked: number; readonly openAsked: boolean!!; readonly handoff?: Handoff; readonly handoffAfter?: boolean }
 
@@ -198,9 +197,6 @@ const viewAliases: ReadonlyArray<readonly [RegExp, string]> = [
   [/\bgeneral\s+settings\b/iu, "general"],
   [/\b(?:app\s+)?permissions(?:\s+settings)?\b/iu, "permissions"],
 ]
-const localCommandAliases: Readonly<Record<string, string>> = {
-  "google drive": "drive",
-}
 
 /** Normalizes natural view-opening phrasing (navigation verbs, trailing view/screen/page/tab nouns, and multi-word view aliases) into the canonical app-open shape. */
 function normalizeOpeningRequest(text: string): string {
@@ -233,23 +229,6 @@ export function openingReceipt(text: string, shown: readonly string[]): string |
   const normalized = normalizeOpeningRequest(text)
   if (normalized === text.trim()) return undefined
   return appOpenAcknowledgment(normalized, roots) ?? appOpenAcknowledgment(normalized, catalog.snapshot().unlockedLabels)
-}
-
-// spec/app/assistant/index.md, "A turn tells the agent the views this screen can show, so a reply never promises one it cannot open"
-/** An explicit command naming one built-in app offered here, on the phone's own screen. */
-export function appCommand(text: string, shown: readonly string[]) {
-  if (currentSurface().mode === "overlay") return undefined
-  const trimmed = text.trim()
-  const match = /^(?:please[, ]+)?(?:open(?: up)?|launch|bring up|pull up|switch to|go to|take me to|navigate to|head to|jump to|show)\s+(?:the\s+)?([a-z]+(?:\s+[a-z]+)??)(?:\s+(?:app|view|screen|page))?(?:,?\s+please)?[.!]?$/iu.exec(trimmed)
-  if (match === null) return undefined
-  const rawPhrase = match[1]?.toLowerCase().replace(/\s+/gu, " ")
-  if (rawPhrase === undefined) return undefined
-  const resolved = localCommandAliases[rawPhrase] ?? rawPhrase
-  const roots = localRoots(shown)
-  const root = voiceViews.find((view) => view.toLowerCase() === resolved)
-  if (root === undefined || !roots.includes(resolved)) return undefined
-  const receipt = appOpenAcknowledgment(trimmed, roots) ?? appOpenAcknowledgment(normalizeOpeningRequest(trimmed), roots)
-  return receipt === undefined ? undefined : { kind: "app", root, receipt } as const
 }
 
 export const handoffs = Layer.effect(Views, effect {
@@ -631,10 +610,6 @@ effect function openPrepared(ticket: number) {
   const views = try Views
   const held = try views.take(ticket)
   if (Option.isNone(held) || held.value.asked !== (try views.current())) return
-  if ("root" in held.value) {
-    try navigated(ticket, held.value.root)
-    return
-  }
   if ("continueFiles" in held.value) return try held.value.continueFiles
   if ("openAsked" in held.value) {
     const ran = try held.value.openAsked

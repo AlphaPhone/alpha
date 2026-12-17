@@ -28,7 +28,7 @@ import { savedKey, written } from "../src/home/saved.vibe";
 import { Machine as Home } from "../gen/app__home.effect.vibe";
 import { localModelReadinessCopy, localModelReadinessOf } from "../src/assistant/localModelReadiness.ts";
 import { answerChoice } from "../src/assistant/assistant.vibe";
-import { appCommand, openingReceipt, screenViewIds } from "../src/assistant/views.vibe";
+import { openingReceipt, screenViewIds } from "../src/assistant/views.vibe";
 import { Talk } from "../src/assistant/talk.vibe";
 import { CalendarReviews } from "../src/calendar/reviews.vibe";
 import { sameBrowserPage } from "../src/assistant/words.ts";
@@ -245,11 +245,13 @@ async function sendTurn({ alpha, runtime }: Opened, prompt: string) {
   await drawn(() => vi.waitFor(() => expect(lines()).toContain(`You said: ${prompt}`)));
 }
 
-it('opens the built-in Messages, then Phone, and keeps Ask Alpha usable while the provider stalls (spec/app/assistant/index.md, "Story: Let Alpha open what it is talking about")', async () => {
+it('opens the built-in Messages, then Phone, and keeps Ask Alpha usable through agent VIEWS handoffs (spec/app/assistant/index.md, "Story: Let Alpha open what it is talking about")', async () => {
   const world = { ...scene(), phone: true, image: true };
   const { alpha, runtime } = await openAssistant(world, true, true, [...mounts, ...only("home", "notice", "view:Messages", "view:Phone", "view:Notes")]);
   await until(alpha, alpha.runtime, Shell, (s) => s.image);
-  world.ask.stalled = true;
+  const prepareView = (viewId: string) => (metadata: unknown) => [prepared(String((metadata as { viewClientId?: unknown }).viewClientId), viewId, false)];
+  world.ask.nextActions = prepareView("messages");
+  world.ask.nextReplyChunks = ["Opening Messages."];
   write("Open Messages");
   await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept" && s.editor.text);
   await press("Send");
@@ -258,36 +260,67 @@ it('opens the built-in Messages, then Phone, and keeps Ask Alpha usable while th
   if (shell.assistant !== "Bar") await hardware("back");
   await until(alpha, alpha.runtime, Shell, (s) => showing(s, "Messages") && s.assistant === "Bar");
   await vi.waitFor(() => expect(button("Open Alpha")).toBeDefined());
+  world.ask.nextActions = prepareView("phone");
+  world.ask.nextReplyChunks = ["Opening Phone."];
   await fill("Search or ask", "Open Phone");
   await press("Ask Alpha");
   await until(alpha, alpha.runtime, Shell, (s) => showing(s, "Phone") && s.assistant === "Sheet");
   await until(alpha, runtime, Conversation, (s) => s.context.showing.tag === "App" && s.context.showing.view === "Phone");
+  world.ask.nextActions = prepareView("notes");
+  world.ask.nextReplyChunks = ["Opening Notes."];
   await fill("Ask Alpha", "Open Notes");
   await vi.waitFor(() => expect(button("Send")?.disabled).toBe(false));
   await press("Send");
   await until(alpha, alpha.runtime, Shell, (s) => showing(s, "Notes"));
-  expect(world.ask.said).toEqual([]);
+  expect(world.ask.said).toEqual(["Open Messages", "Open Phone", "Open Notes"]);
 });
 
-it('switches between Notes and Clock while resident replies are stalled (spec/app/assistant/index.md, "Story: Let Alpha open what it is talking about")', async () => {
-  const world = { ...scene(), phone: true };
+it('switches between Notes, Clock, Messages, and Phone through agent VIEWS handoffs (spec/app/assistant/index.md, "Story: Let Alpha open what it is talking about")', async () => {
+  const world = { ...scene(), phone: true, image: true };
   installSmsDefault(world);
-  const { alpha, runtime, close } = await openAssistant(world, true, true, [...mounts, ...only("view:Notes", "view:Clock")]);
-  world.ask.stalled = true;
-  for (const [prompt, view] of [["Open Notes", "Notes"], ["Open Clock", "Clock"], ["Open Messages", "Messages"], ["Open Phone", "Phone"], ["Switch to Notes.", "Notes"]] as const) {
-    await until(alpha, runtime, Composer, (s) => s.slot === "Open" && s.away === "Free");
-    write(prompt);
-    await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept" && s.editor.text);
+  const { alpha, runtime, close } = await openAssistant(world, true, true, [...mounts, ...only("view:Notes", "view:Clock", "view:Messages", "view:Phone")]);
+  await until(alpha, alpha.runtime, Shell, (s) => s.image);
+  const prepareView = (viewId: string) => (metadata: unknown) => [prepared(String((metadata as { viewClientId?: unknown }).viewClientId), viewId, false)];
+  const turns = [
+    ["Open Notes", "notes", "Notes"],
+    ["Open Clock", "clock", "Clock"],
+    ["Open Messages", "messages", "Messages"],
+    ["Open Phone", "phone", "Phone"],
+    ["Switch to Notes.", "notes", "Notes"],
+  ] as const;
+  let currentView: string | undefined;
+  for (const [prompt, viewId, view] of turns) {
+    world.ask.nextActions = prepareView(viewId);
+    world.ask.nextReplyChunks = [`Opening ${view}.`];
+    if (currentView === "Messages" || currentView === "Phone") {
+      await fill("Ask Alpha", prompt);
+      await vi.waitFor(() => expect(button("Send")?.disabled).toBe(false));
+    } else {
+      await until(alpha, runtime, Composer, (s) => s.slot === "Open" && s.away === "Free");
+      write(prompt);
+      await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept" && s.editor.text);
+    }
     await press("Send");
     await until(alpha, alpha.runtime, Shell, (s) => showing(s, view));
-    await until(alpha, runtime, Conversation, (s) => s.context.showing.tag === "App" && s.context.showing.view === view);
-    await drawn(() => vi.waitFor(() => expect(lines().slice(-2)).toEqual([prompt, "Sure."])));
+    await until(alpha, runtime, Conversation, (s) => s.turn.reply === "Complete" && s.context.showing.tag === "App" && s.context.showing.view === view);
+    await drawn(() => vi.waitFor(() => expect(lines().slice(-2)).toEqual([prompt, `Opening ${view}.`])));
+    currentView = view;
   }
-  expect([world.ask.said, world.notes.views, world.launcher.opened]).toEqual([[], [], []]);
-  world.ask.stalled = false;
+  expect(world.launcher.opened).toEqual([]);
+  expect(world.notes.views.map(({ path }) => path)).toEqual(turns.flatMap(() => ["claim", "result"]));
+  world.ask.nextActions = undefined;
+  world.ask.nextReplyChunks = undefined;
   await sendTurn({ alpha, runtime, close }, "Open Clock and set a timer");
   await sendTurn({ alpha, runtime, close }, "Open Messages and read the latest text");
-  expect(world.ask.said).toEqual(["Open Clock and set a timer", "Open Messages and read the latest text"]);
+  expect(world.ask.said).toEqual([
+    "Open Notes",
+    "Open Clock",
+    "Open Messages",
+    "Open Phone",
+    "Switch to Notes.",
+    "Open Clock and set a timer",
+    "Open Messages and read the latest text",
+  ]);
 });
 
 it('Keeps the draft and leaves the provider out of chat as the binding changes (spec/app/assistant/context.md, "Story: Know when my words leave the phone")', async () => {
@@ -3457,12 +3490,6 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
       openingReceipt("show the clock view quietly", shown),
       openingReceipt("what is the capital of France?", shown),
     ]).toEqual([undefined, undefined, undefined]);
-    expect([
-      appCommand("show the clock view", shown),
-      appCommand("show me notes", shown),
-      appCommand("go home", shown),
-      appCommand("show the clock view and set an alarm", shown),
-    ]).toEqual([{ kind: "app", root: "Clock", receipt: "Sure." }, undefined, undefined, undefined]);
   });
 
   // spec/app/assistant/index.md, "Story: Ask Alpha something"
@@ -3491,7 +3518,7 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
   });
 
   // spec/app/assistant/reply.md, "The planning label shows until the first settled text, and provisional text is neither shown nor spoken"
-  it("routes general text turns through the resident agent without shadow history, opens exact view commands locally, and forwards follow-ups directly", async () => {
+  it("routes general text turns and bare view-opening requests through the resident agent without shadow history or local shortcut", async () => {
     const world = { ...scene(), phone: true, signedIn: true };
     world.voice.voiceStream = true;
     world.ask.metadata = [];
@@ -3505,25 +3532,26 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
     expect([world.voice.voiceTextTurns, world.ask.said]).toEqual([[], ["What is the capital of France?"]]);
     expect(lines()).toEqual(["What is the capital of France?", "Paris is the capital of France."]);
 
-    world.ask.stalled = true;
-    write("Show the clock view");
+    world.ask.nextReplyChunks = ["Opening Notes."];
+    write("Open notes");
     await press("Send");
-    await until(alpha, alpha.runtime, Shell, (s) => showing(s, "Clock"));
     await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 2 && s.turn.reply === "Complete");
-    expect([world.voice.voiceTextTurns.length, world.ask.said]).toEqual([0, ["What is the capital of France?"]]);
+    await until(alpha, runtime, Reply, (s) => s.turn === 2 && s.status === "Settled");
+    expect([world.voice.voiceTextTurns.length, world.ask.said]).toEqual([0, ["What is the capital of France?", "Open notes"]]);
+    expect(lines()).toEqual(["What is the capital of France?", "Paris is the capital of France.", "Open notes", "Opening Notes."]);
 
-    world.ask.stalled = false;
     await until(alpha, runtime, Composer, (s) => s.slot === "Open" && s.away === "Free");
-    write("Show me the clock");
+    world.ask.nextReplyChunks = ["Opening Calendar."];
+    write("Go to calendar");
     await press("Send");
     await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 3 && s.turn.reply === "Complete");
     expect(world.voice.voiceTextTurns).toEqual([]);
-    expect(world.ask.said).toEqual(["What is the capital of France?", "Show me the clock"]);
+    expect(world.ask.said).toEqual(["What is the capital of France?", "Open notes", "Go to calendar"]);
     expect((world.ask.metadata.at(-1) as { recentVoiceTurns?: unknown } | undefined)?.recentVoiceTurns).toBeUndefined();
   });
 
   // spec/app/assistant/reply.md, "A turn accepts one brief acknowledgment before its first tool"
-  it("avoids bare subview false positives in openingReceipt and keeps tabs, my-requests, and overlay commands with the agent", () => {
+  it("avoids bare subview false positives in openingReceipt", () => {
     const shown = screenViewIds(true, true);
     expect([
       openingReceipt("show me the world", shown),
@@ -3532,25 +3560,5 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
       openingReceipt("pull up world clock view", shown),
       openingReceipt("show google drive page", shown),
     ]).toEqual([undefined, undefined, undefined, "Sure.", "Sure."]);
-    expect([
-      appCommand("take me to google drive", shown),
-      appCommand("navigate to notes", shown),
-      appCommand("open alarms", shown),
-      appCommand("open display settings", shown),
-      appCommand("open my calendar", shown),
-    ]).toEqual([
-      { kind: "app", root: "Drive", receipt: "Sure." },
-      { kind: "app", root: "Notes", receipt: "Sure." },
-      undefined,
-      undefined,
-      undefined,
-    ]);
-    const originalUrl = window.location.href;
-    window.history.replaceState(null, "", "?surface=overlay");
-    try {
-      expect(appCommand("open clock", shown)).toBeUndefined();
-    } finally {
-      window.history.replaceState(null, "", originalUrl);
-    }
   });
 });
