@@ -88,6 +88,26 @@ pure def signalOffered(status: int): bool = status != 404
 pure def lawSignalAbsentOnlyForNoRoute(status: int): bool = not(signalOffered(status)) implies status == 404
 ```
 
+### Listed chats order pinned chats first and then newest message sent first
+
+In the chat list (including **All**), active pinned chats appear above unpinned
+chats. Within each group, conversations are ordered by their newest message
+timestamp descending so the most recently sent or received message sits at the
+top. Chats without local messages keep their relative order below chats with
+messages.
+
+```quint
+pure def signalChatBefore(pinnedA: bool, archivedA: bool, lastAtA: int, pinnedB: bool, archivedB: bool, lastAtB: int): bool = {
+  val pinA = pinnedA and not(archivedA)
+  val pinB = pinnedB and not(archivedB)
+  if (pinA != pinB) pinA
+  else lastAtA > lastAtB
+}
+pure def lawSignalChatsOrderPinnedThenNewest(pinnedA: bool, archivedA: bool, lastAtA: int, pinnedB: bool, archivedB: bool, lastAtB: int): bool =
+  ((pinnedA and not(archivedA)) == (pinnedB and not(archivedB)) and lastAtA > lastAtB) implies
+    signalChatBefore(pinnedA, archivedA, lastAtA, pinnedB, archivedB, lastAtB)
+```
+
 ### The open chat is read again when its row in the list names a newer message than the chat shows
 
 While Signal is open, refreshing the chat list compares each row's newest
@@ -317,11 +337,12 @@ pure def lawSignalOnboardingHubNeedsOfferAndNotAuthenticated(status: int, stage:
 
 ### Ask Alpha receives Signal context only when authenticated, not on a sensitive surface, and Signal sharing is allowed
 
-The phone shares bounded Signal context with the integrated Ask Alpha panel and
-assistant bridge only when the account is authenticated, the active Signal
-surface is not sensitive, and the owner's privacy preferences allow
-`SignalContext`. With sharing off the bridge retains no Signal message
-excerpts. An account change clears the embedded conversation, preview,
+The phone shares bounded Signal context with Ask Alpha only when the account is
+authenticated, the active Signal surface is not sensitive, and the owner's
+privacy preferences allow `SignalContext`. Because Ask Alpha is already present
+in the bottom bar, Signal does not place a redundant Ask Alpha icon in its top
+bar or its `...` overflow menu. With sharing off the bridge retains no Signal
+message excerpts. An account change clears the embedded conversation, preview,
 drafts, pending reviews and attachments before loading the next account.
 
 ```quint

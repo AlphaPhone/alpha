@@ -934,4 +934,89 @@ describe('Pre-turn fast tool retriever security and turn-note formatting (spec/a
     expect(addUmbrellaCoref).toContain("NOTES_UPDATE");
     expect(addUmbrellaCoref).not.toContain("WEATHER_LOOKUP");
   });
+
+  it("includes all parameters of a 32-parameter multi-subaction CALENDAR tool without truncating late params or dropping sibling tools", () => {
+    const calendarParams = [
+      { name: "action", required: true, schema: { type: "string", enum: ["list", "get", "create", "update", "delete", "search", "free_time"] } },
+      { name: "calendarId", required: false, schema: { type: "string" } },
+      { name: "account", required: false, schema: { type: "string" } },
+      { name: "provider", required: false, schema: { type: "string" } },
+      { name: "rangeStart", required: false, schema: { type: "string" } },
+      { name: "rangeEnd", required: false, schema: { type: "string" } },
+      { name: "days", required: false, schema: { type: "integer" } },
+      { name: "limit", required: false, schema: { type: "integer" } },
+      { name: "includeDeclined", required: false, schema: { type: "boolean" } },
+      { name: "includeCancelled", required: false, schema: { type: "boolean" } },
+      { name: "singleEvents", required: false, schema: { type: "boolean" } },
+      { name: "eventId", required: false, schema: { type: "string" } },
+      { name: "title", required: false, schema: { type: "string" } },
+      { name: "startAt", required: false, schema: { type: "string" } },
+      { name: "endAt", required: false, schema: { type: "string" } },
+      { name: "timeZone", required: false, schema: { type: "string" } },
+      { name: "location", required: false, schema: { type: "string" } },
+      { name: "description", required: false, schema: { type: "string" } },
+      { name: "allDay", required: false, schema: { type: "boolean" } },
+      { name: "attendees", required: false, schema: { type: "array" } },
+      { name: "repeat", required: false, schema: { type: "string" } },
+      { name: "recurrence", required: false, schema: { type: "string" } },
+      { name: "reminderMinutes", required: false, schema: { type: "integer" } },
+      { name: "visibility", required: false, schema: { type: "string" } },
+      { name: "availability", required: false, schema: { type: "string" } },
+      { name: "conferenceLink", required: false, schema: { type: "boolean" } },
+      { name: "colorId", required: false, schema: { type: "string" } },
+      { name: "notifyAttendees", required: false, schema: { type: "boolean" } },
+      { name: "query", required: false, schema: { type: "string" } },
+      { name: "status", required: false, schema: { type: "string" } },
+      { name: "notes", required: false, schema: { type: "string" } },
+      { name: "source", required: false, schema: { type: "string" } },
+    ] as const;
+    expect(calendarParams.length).toBe(32);
+
+    const richRuntime = {
+      actions: [
+        {
+          name: "CALENDAR",
+          description: "Read, search, create, update, and delete calendar events and check availability.",
+          parameters: calendarParams,
+        },
+        {
+          name: "CLOCK_TIMER",
+          description: "Manage countdown timers. Use action='start' with durationSeconds.",
+          parameters: [
+            { name: "action", required: true, schema: { type: "string", enum: ["list", "start", "pause", "resume", "cancel"] } },
+            { name: "durationSeconds", required: false, schema: { type: "integer" } },
+            { name: "label", required: false, schema: { type: "string" } },
+          ],
+        },
+      ],
+    } as unknown as IAgentRuntime;
+
+    const calendarNote = buildRetrievedToolsTurnNote({
+      runtime: richRuntime,
+      message: dummyMessage,
+      ownerText: "schedule a 30 minute sync tomorrow at 10am",
+    });
+    expect(calendarNote).toBeDefined();
+    expect(calendarNote).toContain("CALENDAR(");
+    expect(calendarNote).toContain("eventId?");
+    expect(calendarNote).toContain("title?");
+    expect(calendarNote).toContain("startAt?");
+    expect(calendarNote).toContain("endAt?");
+    expect(calendarNote).toContain("timeZone?");
+    expect(calendarNote).toContain("location?");
+    expect(calendarNote).toContain("repeat?");
+    expect(calendarNote).toContain("query?");
+    expect(calendarNote).toContain("source?");
+
+    const multiNote = buildRetrievedToolsTurnNote({
+      runtime: richRuntime,
+      message: dummyMessage,
+      ownerText: "schedule a 30 minute sync tomorrow at 10am and set a 5 minute timer",
+    });
+    expect(multiNote).toBeDefined();
+    expect(multiNote).toContain("CALENDAR(");
+    expect(multiNote).toContain("startAt?");
+    expect(multiNote).toContain("endAt?");
+    expect(multiNote).toContain("CLOCK_TIMER(");
+  });
 });

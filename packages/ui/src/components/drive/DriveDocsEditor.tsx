@@ -76,6 +76,12 @@ export type DriveDocsEditorProps = DriveEditorCommentHandlers & DriveEditorFoote
   body: string;
   /** True while in active editing mode; false in clean paper reading mode. */
   editing: boolean;
+  /** Whether the document is writable under the active Drive grant (defaults to true). */
+  writable?: boolean;
+  /** Whether entering edit mode is currently allowed (defaults to true). */
+  canEdit?: boolean;
+  /** Called when the user taps Edit while read-only to request Drive write access. */
+  onRequestWriteAccess?: () => void;
   /** Active text and paragraph format state. */
   format: DriveDocFormat;
   /** Active tab inside the Format sheet. */
@@ -568,6 +574,9 @@ export function DriveDocsEditor({
   title,
   body,
   editing,
+  writable = true,
+  canEdit = true,
+  onRequestWriteAccess,
   format,
   formatTab,
   printLayout,
@@ -623,6 +632,10 @@ export function DriveDocsEditor({
     textAlign: format.align,
     lineHeight: format.lineSpacing,
   };
+
+  const focusEditor = useCallback((node: HTMLTextAreaElement | null) => {
+    node?.focus();
+  }, []);
 
   const openCommentsCount = comments.filter((comment) => !comment.resolved).length;
   const query = findOpen ? findQuery.trim() : "";
@@ -730,6 +743,7 @@ export function DriveDocsEditor({
         <div className={cn("flex min-h-full flex-col gap-3 bg-drive-paper px-4.5 pt-5 pb-20 text-drive-paper-fg", printLayout && "rounded-box border border-drive-border shadow-sm")}>
           {editing ? (
             <textarea
+              ref={focusEditor}
               aria-label="Document body"
               rows={Math.max(20, body.split("\n").length + 6)}
               value={body}
@@ -745,23 +759,34 @@ export function DriveDocsEditor({
         </div>
       </div>
 
-      {!editing ? (
+      {!editing && writable ? (
         <button
           type="button"
           onClick={onStartEdit}
+          disabled={!canEdit}
           aria-label="Edit document"
-          className={cn(focusRing, "absolute right-4 bottom-[max(--spacing(5),var(--alpha-safe-bottom))] z-10 inline-flex size-14 items-center justify-center rounded-xl bg-drive-doc text-drive-icon-fg shadow-md dark:shadow-md-dark")}
+          className={cn(focusRing, "absolute right-4 bottom-[max(--spacing(5),var(--alpha-safe-bottom))] z-10 inline-flex size-14 items-center justify-center rounded-xl bg-drive-doc text-drive-icon-fg shadow-md disabled:opacity-50 dark:shadow-md-dark")}
         >
           <Pencil aria-hidden className="size-6" />
         </button>
-      ) : (
+      ) : !editing && onRequestWriteAccess ? (
+        <button
+          type="button"
+          onClick={onRequestWriteAccess}
+          aria-label="Allow editing"
+          className={cn(focusRing, "absolute right-4 bottom-[max(--spacing(5),var(--alpha-safe-bottom))] z-10 inline-flex h-12 items-center gap-2 rounded-xl bg-drive-accent px-4 text-sm font-semibold text-drive-on-accent shadow-md dark:shadow-md-dark")}
+        >
+          <Pencil aria-hidden className="size-4.5" />
+          <span>Allow editing</span>
+        </button>
+      ) : editing ? (
         <DriveDocFormattingBar
           format={format}
           onFormatChange={onFormatChange}
           onOpenFormatSheet={() => onOverlayChange("format")}
           onInsert={onInsert}
         />
-      )}
+      ) : null}
 
       <DriveDocOverlays
         activeOverlay={activeOverlay}

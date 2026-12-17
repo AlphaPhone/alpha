@@ -12,6 +12,42 @@ import {
   type Trouble,
 } from "@elizaos/plugin-signal-client";
 import type { MessageDeliveryStatus } from "@repo/ui";
+import { signalChatBefore } from "../../gen/app__signal.ts";
+
+const SIGNAL_CHAT_ID_PATTERN = /^(?:aci:[A-Za-z0-9_-]{1,64}|group:[A-Za-z0-9_-]{1,64}|note:self|\+[1-9][0-9]{6,14})$/u;
+
+/** Orders Signal chats with active pinned chats first, then newest message timestamp descending. */
+export function compareSignalChats(a: SignalChat, b: SignalChat): number {
+  const aAt = a.lastMessage?.timestamp ?? 0;
+  const bAt = b.lastMessage?.timestamp ?? 0;
+  if (signalChatBefore(a.pinned, a.archived, aAt, b.pinned, b.archived, bAt)) return -1;
+  if (signalChatBefore(b.pinned, b.archived, bAt, a.pinned, a.archived, aAt)) return 1;
+  return 0;
+}
+
+/**
+ * Unescapes valid Signal chat IDs (`aci:...`, `group:...`, `note:self`, `+<e164>`) in route path segments so
+ * Android's `RouteGate` (which refuses `%` in path segments) admits Signal chat/group/safety-number routes.
+ * @throws {never}
+ */
+export function normalizeSignalRoutePath(path: string): string {
+  const queryAt = path.indexOf("?");
+  const pathname = queryAt === -1 ? path : path.slice(0, queryAt);
+  if (!pathname.includes("%")) return path;
+  const normalized = pathname
+    .split("/")
+    .map((segment) => {
+      if (!segment.includes("%")) return segment;
+      try {
+        const decoded = decodeURIComponent(segment);
+        return SIGNAL_CHAT_ID_PATTERN.test(decoded) ? decoded : segment;
+      } catch {
+        return segment;
+      }
+    })
+    .join("/");
+  return queryAt === -1 ? normalized : `${normalized}${path.slice(queryAt)}`;
+}
 
 const SERVICE_ID_RE = /^(?:(?:aci|pni|uuid):\s*)?[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/iu;
 const E164_RE = /^\+[1-9][0-9]{6,14}$/u;

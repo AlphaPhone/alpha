@@ -86,6 +86,9 @@ schema QueryRule {
 schema RouteLine {
   method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; path: string; stream?: boolean; query?: QueryRule[]; maxBodyBytes?: number
 }
+schema RouteGroup {
+  prefixes: string[]; id: string; routes: RouteLine[]
+}
 schema Character { name: string; system: string; bio: string[] }
 schema Policy { schema: 1; actions: { allowed: string[]; refused: Record<string, string> }; plugins: { load: string[]; product?: string } }
 schema Notice { channel: string; title: string; text: string }
@@ -94,10 +97,35 @@ schema View { id: string; label: string; path: string; aliases?: string[] }
 schema Model { backend: "cloud"; cloudBaseUrl: string; smallModel: string; largeModel: string; imageModel: string }
 schema Retention { days: number; maxRowsPerRoom: number; intervalMinutes: number }
 schema Host {
-  schema: 1; service: string; hostContextRevision: 1; notification: { channel: string; title: string; text: string; failure: Notice }; routes: RouteLine[]; nativeRoutes: RouteLine[]; model: Model
+  schema: 1; service: string; hostContextRevision: 1; notification: { channel: string; title: string; text: string; failure: Notice }; routes: RouteLine[] | RouteGroup[]; nativeRoutes: RouteLine[]; model: Model
   embeddings: "none" | "local"; persistMemory: boolean; callerRole: "owner" | "user"; views: View[]; privacy: { secretSwap: boolean; piiSwap: boolean }
   google: { gmailChanges: boolean; calendarEdits: boolean; driveChanges: boolean }
   retention: Retention
+}
+
+const flatRouteId = "[A-Za-z0-9_-]{1,128}"
+const signalRoutePrefix = "/api/signal/account"
+/** Signal chat IDs carry `:` or `+` (`aci:...`, `group:...`, `note:self`, `+15551234567`), which the flat `{id}` pattern refuses. */
+export const signalRouteId = "(?:aci:[A-Za-z0-9_-]{1,64}|group:[A-Za-z0-9_-]{1,64}|note:self|\\+[1-9][0-9]{6,14}|[A-Za-z0-9_-]{1,128})"
+
+/** Groups renderer routes so `/api/signal/account/*` admits Signal chat IDs while every other route keeps the flat `{id}` pattern. */
+export function groupRendererRoutes(routes: readonly RouteLine[]): RouteGroup[] {
+  const signal = routes.filter((route) => route.path.startsWith(`${signalRoutePrefix}/`))
+  const other = routes.filter((route) => !route.path.startsWith(`${signalRoutePrefix}/`))
+  if (signal.length === 0) return [{ prefixes: [""], id: flatRouteId, routes: [...other] }]
+  return [
+    { prefixes: [""], id: flatRouteId, routes: [...other] },
+    { prefixes: [signalRoutePrefix], id: signalRouteId, routes: [...signal] },
+  ]
+}
+
+function flattenRouteTable(table: readonly RouteLine[] | readonly RouteGroup[]): readonly RouteLine[] {
+  if (table.length === 0) return []
+  const first = table[0]
+  if (first !== undefined && "routes" in first) {
+    return (table as readonly RouteGroup[]).flatMap((group) => group.routes)
+  }
+  return table as readonly RouteLine[]
 }
 
 const logRetention: Retention = { days: 7, maxRowsPerRoom: 500, intervalMinutes: 60 }
@@ -484,22 +512,28 @@ function routeBodyLimit(route: RouteLine, native: boolean): number | undefined {
 }
 
 /** Refuse a route list unless it matches its channel's policy and eliza admits each route. */
-effect function admitRoutes(routes: readonly RouteLine[], native = false) {
+effect function admitRoutes(table: readonly RouteLine[] | readonly RouteGroup[], native = false) {
+  const routes = flattenRouteTable(table)
   const described = routes.map((route) => ({ method: spelled[route.method], path: route.path, stream: route.stream === true }))
   if (!(native ? nativeRoutesAdmitted(described) : routeListAdmitted(described))) {
     throw new Refused({ message: native ? "the phone's private native route list is not exact" : "the route list is not exactly the routes the page's platform services call (spec/agent/index.md)" })
   }
-  const gate = defineRoutes(routes)
+  const gate = defineRoutes(table)
   for (const route of routes) {
     const expected = queries(route, native)
     if (route.maxBodyBytes !== routeBodyLimit(route, native) || !sameRules(route.query ?? [], expected.map(({ rule }) => rule))) {
       throw new Refused({ message: `the request rules do not match ${route.method} ${route.path} (spec/agent/index.md)` })
     }
-    const path = route.path.replace(/\{[a-zA-Z]+\}/g, "x")
-    const parameters = expected.map(({ rule, example }) => `${rule.key}=${encodeURIComponent(example)}`).join("&")
-    const target = parameters === "" ? path : `${path}?${parameters}`
-    const admission = gate.admit({ method: route.method, target, streamed: route.stream === true, body: undefined })
-    if (admission.tag !== "Admitted") throw new Refused({ message: `eliza's route gate does not admit ${route.method} ${route.path}` })
+    const sampleIds = !native && (route.path.startsWith("/api/signal/account/chats/{id}") || route.path.startsWith("/api/signal/account/safety-number/{chatId}"))
+      ? ["x", "aci:alice", "group:team_1", "note:self", "+14155550199"]
+      : ["x"]
+    for (const sampleId of sampleIds) {
+      const path = route.path.replace(/\{[a-zA-Z]+\}/g, sampleId)
+      const parameters = expected.map(({ rule, example }) => `${rule.key}=${encodeURIComponent(example)}`).join("&")
+      const target = parameters === "" ? path : `${path}?${parameters}`
+      const admission = gate.admit({ method: route.method, target, streamed: route.stream === true, body: undefined })
+      if (admission.tag !== "Admitted") throw new Refused({ message: `eliza's route gate does not admit ${route.method} ${target}` })
+    }
   }
 }
 
@@ -619,7 +653,7 @@ effect function build(name: string) {
     }
   })
   const host: Host = {
-    schema: 1, service: service.service, hostContextRevision: service.hostContextRevision, notification: service.notification, routes, nativeRoutes: native,
+    schema: 1, service: service.service, hostContextRevision: service.hostContextRevision, notification: service.notification, routes: groupRendererRoutes(routes), nativeRoutes: native,
     model: { backend: "cloud", cloudBaseUrl: where.cloud, smallModel: cloudModel, largeModel: cloudModel, imageModel: cloudModel },
     embeddings: localEmbeddings ? "local" : "none", persistMemory, callerRole: "owner",
     views: launchViews.map(({ id, label, path, aliases }) => aliases.length === 0 ? { id, label, path } : { id, label, path, aliases: [...aliases] }),
@@ -650,7 +684,7 @@ effect function check() {
     `actions ${manifest.actions.map(({ name }) => name).join(", ")}`,
     `model ${JSON.stringify(host.model)}`,
     "routes admitted:",
-    ...host.routes.map((route) => `  ${route.method} ${route.path}${route.stream === true ? " (stream)" : ""}`),
+    ...flattenRouteTable(host.routes).map((route) => `  ${route.method} ${route.path}${route.stream === true ? " (stream)" : ""}`),
   ].join("\n"))
 }
 

@@ -346,43 +346,49 @@ function renderCamera(S, ctx) {
 
   return `<div class="view-layer" data-alpha-view="Camera" data-proto-id="view-camera"${live ? ` data-native-title="Camera ${isVideo ? "video" : "photo"} mode"` : ""}>
     <div class="mw-camera-root" data-proto-id="camera-root">
-      <header class="mw-camera-header" data-proto-id="camera-header">
-        <button type="button" class="mw-camera-hdr-btn" data-act="back" aria-label="Back" data-proto-id="camera-back">${icon("chevronLeft")}</button>
-        ${live ? `<button type="button" class="mw-camera-hdr-btn" data-act="cam-cycle-timer" data-proto-id="camera-timer"
-          data-story='spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"' data-quint="screenStepAllowed"
-          aria-label="${esc(timerLabel)}" data-native-control="${esc(timerLabel)}">
-          ${C.timer === "Off" ? icon("timer") : icon("timer", "ico-sm") + `<span style="font-size:var(--text-xs)">${esc(C.timer)}</span>`}
-        </button>` : ""}
+      <header class="mw-camera-header" data-proto-id="camera-header" style="display:grid;grid-template-columns:minmax(3rem,auto) 1fr minmax(3rem,auto);padding-bottom:0.5rem">
+        <div style="display:flex;align-items:center;justify-content:flex-start;gap:0.25rem">
+          <button type="button" class="mw-camera-hdr-btn" data-act="back" aria-label="Back" data-proto-id="camera-back">${icon("chevronLeft")}</button>
+          ${live ? `<button type="button" class="mw-camera-hdr-btn" data-act="cam-cycle-timer" data-proto-id="camera-timer"
+            data-story='spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"' data-quint="screenStepAllowed"
+            aria-label="${esc(timerLabel)}" data-native-control="${esc(timerLabel)}">
+            ${C.timer === "Off" ? icon("timer") : icon("timer", "ico-sm") + `<span style="font-size:var(--text-xs)">${esc(C.timer)}</span>`}
+          </button>` : ""}
+        </div>
 
-        ${C.recording
-          ? `<div class="mw-camera-rec-pill" role="status" data-proto-id="camera-rec-timer">
-              <span class="mw-camera-rec-dot" aria-hidden="true"></span>
-              <span>${esc(timerText)}</span>
-              ${C.recordingSilent ? `<span style="opacity:0.75">(No sound)</span>` : ""}
-            </div>`
-          : hasFlash && P.nativeSuite
-            ? ui.button({
-                label: flashLabel, size: "sm", variant: "secondary", act: "cam-set-flash", id: "camera-flash",
-                attrs: { "data-flash": nextFlash, ...(live && ui.native(flashLabel, flashLabel === "Light on")) },
-              })
-          : hasFlash
-            ? `<div class="mw-camera-lights" role="radiogroup" aria-label="${lightNoun}" data-proto-id="camera-lights">
-                ${[
-                  ["FlashOff", "off"],
-                  ["FlashAuto", "auto"],
-                  ["FlashOn", "on"],
-                ].map(([val, lbl]) => `<button type="button" role="radio" aria-checked="${C.flash === val}" aria-label="${lightNoun} ${lbl}" class="mw-camera-light-btn${C.flash === val ? " active" : ""}" data-act="cam-set-flash" data-flash="${val}" data-proto-id="camera-flash-${lbl}">
-                  ${val === "FlashOff" ? zapOffIcon("ico-sm") : icon("zap", "ico-sm")}
-                  ${val === "FlashAuto" ? `<span class="mw-camera-light-badge" aria-hidden="true">A</span>` : ""}
-                </button>`).join("")}
+        <div style="display:flex;align-items:center;justify-content:center;min-width:0">
+          ${C.recording
+            ? `<div class="mw-camera-rec-pill" role="status" data-proto-id="camera-rec-timer">
+                <span class="mw-camera-rec-dot" aria-hidden="true"></span>
+                <span>${esc(timerText)}</span>
+                ${C.recordingSilent ? `<span style="opacity:0.75">(No sound)</span>` : ""}
               </div>`
-            : `<div class="mw-inline-row" style="font-size:var(--text-xs);color:var(--mw-dark-muted)" data-proto-id="camera-no-flash">
-                ${zapOffIcon("ico-xs")} <span>Front camera has no flash</span>
-              </div>`}
+            : hasFlash && P.nativeSuite
+              ? ui.button({
+                  label: flashLabel, size: "sm", variant: "secondary", act: "cam-set-flash", id: "camera-flash",
+                  attrs: { "data-flash": nextFlash, ...(live && ui.native(flashLabel, flashLabel === "Light on")) },
+                })
+            : hasFlash
+              ? `<div class="mw-camera-lights" role="radiogroup" aria-label="${lightNoun}" data-proto-id="camera-lights">
+                  ${[
+                    ["FlashOff", "off"],
+                    ["FlashAuto", "auto"],
+                    ["FlashOn", "on"],
+                  ].map(([val, lbl]) => `<button type="button" role="radio" aria-checked="${C.flash === val}" aria-label="${lightNoun} ${lbl}" class="mw-camera-light-btn${C.flash === val ? " active" : ""}" data-act="cam-set-flash" data-flash="${val}" data-proto-id="camera-flash-${lbl}">
+                    ${val === "FlashOff" ? zapOffIcon("ico-sm") : icon("zap", "ico-sm")}
+                    ${val === "FlashAuto" ? `<span class="mw-camera-light-badge" aria-hidden="true">A</span>` : ""}
+                  </button>`).join("")}
+                </div>`
+              : `<div class="mw-inline-row" style="font-size:var(--text-xs);color:var(--mw-dark-muted)" data-proto-id="camera-no-flash">
+                  ${zapOffIcon("ico-xs")} <span>Front camera has no flash</span>
+                </div>`}
+        </div>
 
-        ${!C.recording
-          ? `<button type="button" class="mw-camera-hdr-btn" data-act="cam-flip"${live ? ` data-native-control="Switch camera"${isVideo ? ' data-native-review="true"' : ""}` : ""} aria-label="${C.lens === "Back" ? "Switch to front camera" : "Switch to back camera"}" data-proto-id="camera-flip">${icon("switchCam")}</button>`
-          : `<span style="width:3rem"></span>`}
+        <div style="display:flex;align-items:center;justify-content:flex-end">
+          ${!C.recording
+            ? `<button type="button" class="mw-camera-hdr-btn" data-act="cam-flip"${live ? ` data-native-control="Switch camera"${isVideo ? ' data-native-review="true"' : ""}` : ""} aria-label="${C.lens === "Back" ? "Switch to front camera" : "Switch to back camera"}" data-proto-id="camera-flip">${icon("switchCam")}</button>`
+            : `<span style="width:3rem"></span>`}
+        </div>
       </header>
 
       ${C.said ? `<button type="button" class="mw-camera-notice" data-act="cam-dismiss-said" data-proto-id="camera-said-notice">${esc(C.said)} · Tap to dismiss</button>` : ""}

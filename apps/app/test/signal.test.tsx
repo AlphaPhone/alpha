@@ -72,6 +72,7 @@ interface FakeSignalState {
   readonly inviteLinkUpdates: Array<{ readonly id: string; readonly body: Record<string, unknown> }>;
   readonly joinedLinks: string[];
   readonly blockedChats: Array<{ readonly chat: string; readonly blocked: boolean }>;
+  readonly archivePaths: string[];
   readonly clearedChats: string[];
   readonly deletedChats: string[];
   readonly pinnedMessages: Array<{ readonly chat: string; readonly message: number | null }>;
@@ -293,6 +294,7 @@ function createFakeSignalState(now: number, authenticated = false, mode: "Primar
     inviteLinkUpdates: [],
     joinedLinks: [],
     blockedChats: [],
+    archivePaths: [],
     clearedChats: [],
     deletedChats: [],
     pinnedMessages: [],
@@ -906,6 +908,7 @@ function signalFakeRoutes(state: FakeSignalState, now: () => number, enableSse =
           state.mutes.push({ chat: chatId, muted, ...(mutedUntil !== undefined ? { mutedUntil } : {}) });
           state.chats = state.chats.map((c) => (c.chat === chatId ? { ...c, muted, mutedUntil } : c));
         } else if (action === "archive") {
+          state.archivePaths.push(url.pathname);
           state.chats = state.chats.map((c) => (c.chat === chatId ? { ...c, archived: body.archived === true } : c));
         } else if (action === "block") {
           const blocked = body.blocked === true;
@@ -1744,6 +1747,77 @@ describe('Signal full UI & shell journeys (spec/app/signal/index.md, "Story: Lin
     await vi.waitFor(() => expect(document.querySelector("[data-signal-undo-banner]")).toBeNull());
   });
 
+  it("orders All chats by pinned then newest message, archives without percent-encoded paths, omits top-bar and overflow Ask Alpha, and explains linked-device history", async () => {
+    const now = 1_700_001_000_000;
+    const state = createFakeSignalState(now, true, "LinkedDevice");
+    state.chats = [
+      makeChat("aci:old-unpinned", "Older Direct", {
+        pinned: false,
+        lastMessage: makeMsg(1, "aci:old-unpinned", "Earlier message", { timestamp: now - 60_000 }),
+      }),
+      makeChat("aci:old-pinned", "Older Pinned", {
+        pinned: true,
+        lastMessage: makeMsg(2, "aci:old-pinned", "Older pinned", { timestamp: now - 40_000 }),
+      }),
+      makeChat("aci:empty", "No History Yet", {
+        pinned: false,
+        lastMessage: undefined,
+      }),
+      makeChat("aci:new-unpinned", "Newest Direct", {
+        pinned: false,
+        lastMessage: makeMsg(3, "aci:new-unpinned", "Just sent!", { timestamp: now - 5_000, out: true }),
+      }),
+      makeChat("aci:new-pinned", "Newest Pinned", {
+        pinned: true,
+        lastMessage: makeMsg(4, "aci:new-pinned", "Newest pinned", { timestamp: now - 10_000, out: true }),
+      }),
+    ];
+
+    await openSignalApp(state, now);
+    await vi.waitFor(() => expect(shownText()).toContain("Newest Direct"));
+
+    const rowLabels = Array.from(document.querySelectorAll('main[aria-label="Signal chats"] ul > li > div > button'))
+      .map((el) => el.textContent ?? "");
+    expect(rowLabels.map((text) => {
+      if (text.includes("Newest Pinned")) return "Newest Pinned";
+      if (text.includes("Older Pinned")) return "Older Pinned";
+      if (text.includes("Newest Direct")) return "Newest Direct";
+      if (text.includes("Older Direct")) return "Older Direct";
+      if (text.includes("No History Yet")) return "No History Yet";
+      return text;
+    })).toEqual(["Newest Pinned", "Older Pinned", "Newest Direct", "Older Direct", "No History Yet"]);
+
+    expect(button("Ask Alpha in Signal")).toBeUndefined();
+    await drawn(() => button("Signal options")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    const menuItems = Array.from(document.querySelectorAll('[role="menuitem"]')).map((el) => el.textContent?.trim() ?? "");
+    expect(menuItems.length).toBeGreaterThan(0);
+    expect(menuItems.some((label) => /ask alpha/i.test(label))).toBe(false);
+    await drawn(() => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+
+    await choose("Actions for Newest Direct", "Archive");
+    await vi.waitFor(() => expect(state.archivePaths).toEqual(["/api/signal/account/chats/aci:new-unpinned/archive"]));
+    expect(shownText()).not.toContain("does not carry that route");
+    await vi.waitFor(() => expect(shownText()).not.toContain("Newest Direct"));
+    await selectTab("Archived");
+    await vi.waitFor(() => expect(shownText()).toContain("Newest Direct"));
+
+    await press(/Newest Direct/);
+    await vi.waitFor(() => expect(document.querySelector('[data-alpha-signal-conversation="aci:new-unpinned"]')).not.toBeNull());
+    expect(button("Ask Alpha about this chat")).toBeUndefined();
+    await press("Back to chats");
+
+    await closeAll();
+    const unlinked = createFakeSignalState(now, false, "LinkedDevice");
+    unlinked.status = {
+      configured: true,
+      now,
+      qrUri: "sgnl://linkdevice?uuid=link-1&pub_key=pubKey1",
+      auth: emptyAuth({ stage: "LinkSecondaryQr", mode: "LinkedDevice", qrExpiresAt: now + 120_000 }),
+    };
+    await openSignalApp(unlinked, now);
+    await vi.waitFor(() => expect(shownText()).toContain("Earlier chat history stays on your primary phone."));
+  });
+
   it("renders native peer thumbnails, sanitizes raw identifiers, supports Sync from phone, auto-loads inline images, distinguishes delivered vs read, and gates android-loopback onboarding", async () => {
     const loopbackState = createFakeSignalState(1_700_000_900_000, false);
     loopbackState.backend = "android-loopback";
@@ -1766,7 +1840,7 @@ describe('Signal full UI & shell journeys (spec/app/signal/index.md, "Story: Lin
     state.chats = [];
     await openSignalApp(state, 1_700_001_000_000);
     await vi.waitFor(() => expect(shownText()).toContain("No conversations yet"));
-    expect(shownText()).toContain("Reconnecting…");
+    expect(shownText()).not.toContain("Reconnecting…");
     expect(document.querySelector('[role="tab"][aria-label*="Requests"]')).toBeNull();
 
     state.syncStatus = 429;
@@ -1825,5 +1899,84 @@ describe('Signal full UI & shell journeys (spec/app/signal/index.md, "Story: Lin
     await vi.waitFor(() => expect(shownText()).toContain("Group hello"));
     expect(shownText()).toContain("Maya Chen");
     expect(shownText()).not.toContain("22222222-3333-4444-8555-666666666666");
+  });
+
+  it("keeps FAB clearance on chat list, marks thread composer floatingDock, mounts JumpToLatest on scroller, clears removed wire metadata, and masks raw IDs in banners and Home card previews", async () => {
+    const now = 1_700_002_000_000;
+    const rawRequestUuid = "33333333-4444-4555-8666-777777777777";
+    const rawSafetyUuid = "44444444-5555-4666-8777-888888888888";
+    const rawUnreadUuid = "55555555-6666-4777-8888-999999999999";
+    const state = createFakeSignalState(now, true, "PrimaryDevice");
+    const maya = makeChat("aci:maya", "Maya Chen", {
+      kind: "DirectChat",
+      lastMessage: makeMsg(1, "aci:maya", "Hello there", { timestamp: now - 10_000 }),
+    });
+    const rawRequest = makeChat(`aci:${rawRequestUuid}`, `aci:${rawRequestUuid}`, {
+      kind: "DirectChat",
+      requestState: "PendingRequest",
+      lastMessage: makeMsg(2, `aci:${rawRequestUuid}`, "Can we talk?", { timestamp: now - 20_000 }),
+    });
+    const rawSafety = makeChat(`aci:${rawSafetyUuid}`, `aci:${rawSafetyUuid}`, {
+      kind: "DirectChat",
+      safetyState: "Changed",
+      lastMessage: makeMsg(3, `aci:${rawSafetyUuid}`, "New phone", { timestamp: now - 30_000 }),
+    });
+    const rawUnread = makeChat(`aci:${rawUnreadUuid}`, `aci:${rawUnreadUuid}`, {
+      kind: "DirectChat",
+      unread: 2,
+      lastMessage: makeMsg(4, `aci:${rawUnreadUuid}`, "Unread ping", { timestamp: now - 5_000 }),
+    });
+    state.chats = [maya, rawRequest, rawSafety, rawUnread];
+    state.chatThumbnails = { [maya.chat]: "/9j/4AAQSkZJRgABAQAAAQABAAD/" };
+    state.uniqueDirectNames = { [maya.chat]: true };
+    state.messages.set(maya.chat, [
+      makeMsg(1, maya.chat, "Hello there", { timestamp: now - 10_000 }),
+    ]);
+
+    const { alpha } = await openSignalApp(state, now);
+    await vi.waitFor(() => expect(shownText()).toContain("Maya Chen"));
+
+    const chatListMain = document.querySelector<HTMLElement>('main[aria-label="Signal chats"]');
+    expect(chatListMain?.className).toContain("+5.5rem)]");
+
+    const bridge = alpha.runtime.runSync(MessagingBridge);
+    await vi.waitFor(() => expect(bridge.snapshot().cards.Signal?.rows.length).toBe(1));
+    expect(bridge.snapshot().cards.Signal?.rows[0]?.title).toBe("Signal contact");
+    expect(bridge.snapshot().cards.Signal?.rows[0]?.title).not.toContain(rawUnreadUuid);
+
+    const desk = alpha.runtime.runSync(SignalDesk);
+    expect(desk.shown.get().chatThumbnails[maya.chat]).toBe("/9j/4AAQSkZJRgABAQAAAQABAAD/");
+    expect(desk.shown.get().uniqueDirectNames[maya.chat]).toBe(true);
+
+    delete state.chatThumbnails[maya.chat];
+    delete state.uniqueDirectNames[maya.chat];
+    await alpha.runtime.runPromise(desk.look());
+    await vi.waitFor(() => expect(desk.shown.get().chatThumbnails[maya.chat]).toBeUndefined());
+    expect(desk.shown.get().uniqueDirectNames[maya.chat]).toBeUndefined();
+
+    await press(/Maya Chen/);
+    await vi.waitFor(() => expect(shownText()).toContain("Hello there"));
+    const composer = document.querySelector<HTMLElement>("[data-alpha-composer]");
+    expect(composer).not.toBeNull();
+    expect(document.documentElement.hasAttribute("data-alpha-covers-dock")).toBe(true);
+    const scroller = document.querySelector<HTMLElement>("[data-alpha-chat-scroller]");
+    expect(scroller).not.toBeNull();
+    expect(scroller?.querySelector("[data-alpha-jump-latest]")).not.toBeNull();
+    await press("Back to chats");
+
+    await selectTab(/^Requests/);
+    await vi.waitFor(() => expect(shownText()).toContain("Can we talk?"));
+    await press(/Can we talk\?/);
+    await vi.waitFor(() => expect(document.querySelector("[data-signal-request-banner]")).not.toBeNull());
+    expect(shownText()).toContain("Signal contact wants to message you.");
+    expect(shownText()).not.toContain(rawRequestUuid);
+    await press("Back to chats");
+
+    await selectTab("All");
+    await vi.waitFor(() => expect(shownText()).toContain("New phone"));
+    await press(/New phone/);
+    await vi.waitFor(() => expect(document.querySelector("[data-signal-safety-banner]")).not.toBeNull());
+    expect(shownText()).toContain("Safety number changed with Signal contact.");
+    expect(shownText()).not.toContain(rawSafetyUuid);
   });
 });

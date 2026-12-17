@@ -37,6 +37,13 @@ export interface Listed {
   readonly stream?: boolean;
 }
 
+/** A grouped route table entry as `host.json` stores renderer routes. */
+export interface ListedGroup {
+  readonly prefixes: readonly string[];
+  readonly id: string;
+  readonly routes: readonly Listed[];
+}
+
 /** The policy the build wrote beside the bundle. */
 export const policy = () => read("policy.json") as { actions: { allowed: string[]; refused: Record<string, string> }; plugins: { load: string[]; product?: string } };
 
@@ -48,8 +55,23 @@ export const hostFile = () => read("host.json") as {
   views: { id: string; label: string; path: string; aliases?: string[] }[];
 };
 
+/** The raw route table from `host.json`, flat or grouped, as `defineRoutes` accepts it. */
+export const routeTable = (channel: "routes" | "nativeRoutes" = "routes") =>
+  read("host.json")[channel] as Listed[] | ListedGroup[];
+
+/** Flatten a flat or grouped route table into its individual routes. */
+export const flattenListed = (table: readonly Listed[] | readonly ListedGroup[]): Listed[] => {
+  if (table.length === 0) return [];
+  const first = table[0];
+  if (first !== undefined && "routes" in first) {
+    return (table as readonly ListedGroup[]).flatMap((group) => group.routes);
+  }
+  return [...(table as readonly Listed[])];
+};
+
 /** The routes the host file admits for the page. */
-export const listed = (channel: "routes" | "nativeRoutes" = "routes") => read("host.json")[channel] as Listed[];
+export const listed = (channel: "routes" | "nativeRoutes" = "routes"): Listed[] =>
+  flattenListed(routeTable(channel));
 
 /** The bundle's manifest as the build wrote it. */
 export const manifest = () => JSON.parse(fs.readFileSync(path.join(pack, "bundle/manifest.json"), "utf8")) as {

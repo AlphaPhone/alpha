@@ -434,7 +434,7 @@ it('Opens saved reminders by their visible position from Launcher (spec/app/remi
   await minimize.click();
   await savedRows.getByRole("button", { name: "Back", exact: true }).click();
   await expect.element(smartLists).toBeVisible();
-  await smartLists.getByRole("button", { name: /^\d+ All$/u }).click();
+  await smartLists.getByRole("button", { name: /^All \d+$/u }).click();
   const allHeading = resultsArea.getByRole("heading", { name: "All", exact: true });
   await expect.element(allHeading).toBeVisible();
   await expect.element(heading).toBeVisible();
@@ -514,6 +514,11 @@ it('Opens grouped and completed reminders (spec/app/reminders/editor.md, "Story:
   };
   const firstPosition = "Open reminder in position 1";
   const secondPosition = "Open reminder in position 2";
+  await expect.poll(() => offer()?.controls.find((control) => control.label === "Scheduled")).toBeDefined();
+  const smartOffer = seeScreen(document)?.controls
+    .filter(({ control }) => ["Today", "Scheduled", "All", "Completed"].includes(control.label))
+    .map(({ control }) => [control.label, control.value]);
+  expect(smartOffer).toEqual([["Today", undefined], ["Scheduled", undefined], ["All", undefined], ["Completed", undefined]]);
   await press("Scheduled");
   const today = page.getByRole("region", { name: "Today", exact: true });
   const tomorrow = page.getByRole("region", { name: "Tomorrow", exact: true });
@@ -623,3 +628,29 @@ it('Opens grouped and completed reminders (spec/app/reminders/editor.md, "Story:
   await expect.element(search).toHaveValue("");
   expect(atCapacity.writes).toEqual([]);
 }, 30_000);
+
+it('Opens a custom list from standalone Ask Alpha when there are no reminders yet (spec/app/reminders/index.md, "Story: Organize reminders across smart views and custom lists")', async () => {
+  onTestFinished(closeAll);
+  await page.viewport(390, 844);
+  const world = { ...scene(), phone: true, image: true };
+  world.reminders.lists.push({
+    id: "empty-errands",
+    name: "Private errands",
+    color: "accent",
+    icon: "list",
+    isDefault: false,
+    order: 1,
+    createdAtMs: world.now,
+    updatedAtMs: world.now,
+  });
+  await openRemindersOnHome(world, "watch-app");
+  const host: Window & { alphaSuiteScreen?: SuiteWebScreenBridge } = window;
+  const bridge = () => host.alphaSuiteScreen;
+  const openSecond = () => bridge()?.read()?.offer?.controls.find((control) => control.label === "Open list in position 2")?.id;
+  await expect.poll(openSecond, { timeout: 4_000 }).toBeDefined();
+  expect(document.querySelector('input[type="search"]')).toBeNull();
+  const handle = openSecond() ?? "";
+  const outcome = bridge()?.perform(handle);
+  await expect.poll(() => outcome === "pending" ? bridge()?.status(handle) : outcome, { timeout: 4_000 }).toBe("applied");
+  await expect.element(page.getByRole("heading", { name: "Private errands", exact: true })).toBeVisible();
+}, 20_000);

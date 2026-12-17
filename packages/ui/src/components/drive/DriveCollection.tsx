@@ -609,24 +609,54 @@ export type DriveEmptyViewProps = {
   actionLabel?: string;
   /** Called when the optional action button is pressed. */
   onAction?: () => void;
+  /** Optional secondary action button label. */
+  secondaryActionLabel?: string;
+  /** Called when the optional secondary action button is pressed. */
+  onSecondaryAction?: () => void;
+  /** Optional tertiary text action button label. */
+  tertiaryActionLabel?: string;
+  /** Called when the optional tertiary action button is pressed. */
+  onTertiaryAction?: () => void;
   /** Additional classes for the container. */
   className?: string;
 };
 
 /** Clean empty or signed-out state view for Drive tabs, folders, and search results. */
-export function DriveEmptyView({ icon, title, description, actionLabel, onAction, className }: DriveEmptyViewProps) {
+export function DriveEmptyView({ icon, title, description, actionLabel, onAction, secondaryActionLabel, onSecondaryAction, tertiaryActionLabel, onTertiaryAction, className }: DriveEmptyViewProps) {
   return (
     <div className={cn("flex flex-1 flex-col items-center justify-center gap-2.5 px-8 py-12 text-center text-drive-muted", className)}>
       {icon ? <span aria-hidden className="flex items-center justify-center [&_svg]:size-10">{icon}</span> : <DriveBrandIcon className="size-10" />}
       <strong className="text-md font-medium text-drive-fg">{title}</strong>
       {description ? <span className="text-snippet leading-normal">{description}</span> : null}
-      {actionLabel && onAction ? (
+      {(actionLabel && onAction) || (secondaryActionLabel && onSecondaryAction) ? (
+        <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
+          {actionLabel && onAction ? (
+            <button
+              type="button"
+              onClick={onAction}
+              className={cn(focusRing, "inline-flex min-h-10 items-center justify-center rounded-full bg-drive-accent px-5 text-sm font-semibold text-drive-on-accent")}
+            >
+              {actionLabel}
+            </button>
+          ) : null}
+          {secondaryActionLabel && onSecondaryAction ? (
+            <button
+              type="button"
+              onClick={onSecondaryAction}
+              className={cn(focusRing, "inline-flex min-h-10 items-center justify-center rounded-full border border-drive-border bg-drive-surface px-4 text-sm font-medium text-drive-fg hover:bg-drive-fg/6")}
+            >
+              {secondaryActionLabel}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      {tertiaryActionLabel && onTertiaryAction ? (
         <button
           type="button"
-          onClick={onAction}
-          className={cn(focusRing, "mt-2 inline-flex min-h-10 items-center justify-center rounded-full bg-drive-accent px-5 text-sm font-semibold text-drive-on-accent")}
+          onClick={onTertiaryAction}
+          className={cn(focusRing, "inline-flex min-h-9 items-center justify-center rounded-full px-3 text-sm font-medium text-drive-accent hover:bg-drive-accent/8")}
         >
-          {actionLabel}
+          {tertiaryActionLabel}
         </button>
       ) : null}
     </div>

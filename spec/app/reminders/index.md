@@ -13,9 +13,20 @@ synchronization with the resident agent.
 
 ## Story: Organize reminders across smart views and custom lists
 
-> As the owner, I want smart views for Today, Scheduled, All, Overdue and
-> Completed alongside my own custom lists, with accurate counts and safe list
-> deletion, so I can find and manage every task effortlessly.
+> As the owner, I want to see my active reminders and add new ones right away
+> without zero-count summary cards or empty list chrome, filter by non-empty
+> smart views (Overdue, Today, Scheduled, All, Completed) when items exist, and
+> optionally organize with custom lists with safe deletion.
+
+The overview opens content-first: it shows an inline quick-add bar and the
+owner's active reminders immediately, or a calm empty state when there are
+none. Smart-view filters appear as a compact strip of non-zero pills only when
+reminders exist — empty views with a count of zero are omitted rather than
+rendered as zero-count cards. The search field appears when reminders exist or
+a search is active. Custom lists are optional: when only the implicit default
+Reminders list exists, no list section is shown (only a quiet **New list**
+control); once the owner creates custom lists, a compact **Lists** section
+appears below the reminders.
 
 ### Reminders holds the owner, sync read, write attempt, lists, items, active view, sort, filter, search, selection and a five-second Undo hold
 

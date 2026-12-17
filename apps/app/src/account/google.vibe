@@ -255,9 +255,16 @@ const resumeGoogleConsent = started(effect {
   const consent = try GoogleConsent
   try Stream.runForEach(Stream.filter(device.visible, (shown) => shown), effect () => {
     const current = try google.get()
-    if (Google.canResumed(current) && (try consent.isOpened(current.tab.number))) {
-      try contained(google.send({ type: "resumed" }), "google consent resumed")
-      return
+    if (current.tab.open && (try consent.isOpened(current.tab.number))) {
+      if (Google.canResumed(current)) {
+        try contained(google.send({ type: "resumed" }), "google consent resumed")
+        return
+      }
+      const signIn = Session.currentSignIn(try session.get())
+      if (signIn > 0 && Google.canRefresh(current, signIn)) {
+        try contained(google.send({ type: "refresh", signIn }), "rechecking google accounts on return")
+        return
+      }
     }
     const signIn = Session.currentSignIn(try session.get())
     if (signIn > 0 && !current.tab.open && (current.list.status === "Failed" || current.note === "Unconfirmed") && Google.canRefresh(current, signIn)) {
@@ -265,6 +272,49 @@ const resumeGoogleConsent = started(effect {
     }
   })
 }, "google consent resume watcher")
+
+const pollGoogleConsentAfterReturn = started(effect {
+  const device = try Device
+  const google = try Google.Machine
+  const session = try Session.Machine
+  const consent = try GoogleConsent
+  let polledTab = 0
+  let attempts = 0
+  const triggers = Stream.changesWith(
+    Stream.map(google.changes, (state) => ({
+      open: state.tab.open,
+      tab: state.tab.number,
+      resumed: state.resumedFor === state.tab.number,
+      loading: state.list.status === "Loading",
+    })),
+    (a, b) => a.open === b.open && a.tab === b.tab && a.resumed === b.resumed && a.loading === b.loading,
+  )
+  try Stream.runDrain(Stream.switchMap(triggers, (snap) => {
+    if (!snap.open || !snap.resumed || snap.loading) {
+      if (!snap.open) {
+        polledTab = 0
+        attempts = 0
+      }
+      return Stream.empty
+    }
+    if (polledTab !== snap.tab) {
+      polledTab = snap.tab
+      attempts = 0
+    }
+    if (attempts >= 3) return Stream.empty
+    attempts += 1
+    return Stream.fromEffect(effect {
+      try sleep("2 seconds")
+      if (!(try device.showing())) return
+      const current = try google.get()
+      if (!current.tab.open || current.tab.number !== snap.tab || !(try consent.isOpened(snap.tab))) return
+      const signIn = Session.currentSignIn(try session.get())
+      if (signIn > 0 && Google.canRefresh(current, signIn)) {
+        try contained(google.send({ type: "refresh", signIn }), "polling google accounts after return")
+      }
+    })
+  }))
+}, "google consent post-return poll")
 
 const watchGoogleTabClosed = started(effect {
   const google = try Google.Machine
@@ -293,6 +343,7 @@ export const googleMachine = together(
     return [{ type: "restart", signIn: Session.currentSignIn(try (try Session.Machine).get()) }] as const
   }, carry: carryGoogle, timers: googleTimers }),
   resumeGoogleConsent,
+  pollGoogleConsentAfterReturn,
   watchGoogleTabClosed,
 )
 

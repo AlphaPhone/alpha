@@ -1471,7 +1471,17 @@ function renderCalendarView(S) {
     if (rem) return renderReminderDetail(cal, rem);
   }
 
-  const invites = cal.layout === "Agenda" ? [] : visibleEvents(cal).filter((e) => e.awaitingAnswer);
+  const invites = cal.layout === "Agenda" ? [] : (() => {
+    const upcoming = visibleEvents(cal).filter((e) => e.awaitingAnswer);
+    const ordered = [...upcoming].sort((a, b) => Number(b.day === cal.anchorDay) - Number(a.day === cal.anchorDay) || a.day.localeCompare(b.day) || a.startMin - b.startMin);
+    const seenSeries = new Set();
+    return ordered.filter((e) => {
+      if (!e.series) return true;
+      if (seenSeries.has(e.series)) return false;
+      seenSeries.add(e.series);
+      return true;
+    });
+  })();
   const evDays = new Set([...visibleEvents(cal), ...(P.nativeSuite ? cal.calReminders : [])].map(e => e.day));
   const weekday = new Date(cal.anchorDay + "T00:00:00Z").getUTCDay() || 7;
   const week = P.nativeSuite ? calendarStrip(calendarDay(cal.anchorDay, 1 - weekday), 7) : WEEK_DAYS;
@@ -1533,7 +1543,7 @@ function renderCalendarView(S) {
 
         ${S.scenario === "loading" ? ui.loadingSkeleton({ rows: 4, id: "cal-loading" }) : ""}
 
-        ${S.scenario !== "loading" && invites.length > 0 ? `<div class="prod-stack" style="padding:0" data-proto-id="cal-invites-strip">
+        ${S.scenario !== "loading" && invites.length > 0 ? `<div class="prod-stack" style="padding:0;max-height:9rem;overflow-y:auto;overscroll-behavior:contain" data-proto-id="cal-invites-strip">
           ${invites.map((inv, index) => `<div class="cal-invite-card" data-proto-id="cal-inv-${esc(inv.id)}">
             <button type="button" class="prod-row-between" data-act="cal-open-invitation" data-id="${esc(inv.id)}"
               data-story='spec/app/calendar/index.md, "Story: Look at an event"' data-quint="openInvitation"

@@ -81,7 +81,7 @@ export function ClockAlertOverlay({ runtime }: ClockAlertOverlayProps) {
   const timer = timers.state?.items.find((item) => item.id === active.id);
   if (!timer) return null;
   const record = timerMetaOf(meta, timer.id);
-  const title = record.label || `Timer ${timer.id}`;
+  const title = record.label || "Timer";
   const canAdd = timers.can({ type: "addTime", id: timer.id, deltaMs: 60_000, at: untimed });
   const canDismiss = timers.can({ type: "dismiss", id: timer.id });
 

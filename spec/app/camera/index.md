@@ -3,7 +3,8 @@
 The camera of the phone: a viewfinder that focuses where the owner taps,
 zooms by pinch or by its chips, flips between the lenses and lights the
 flash; it takes photos and records videos, and shows the last one taken. Its
-header holds back, flip and flash, as Alpha's approved build drew it. Camera is a first page: on the launcher it draws no Back,
+header sits above the viewfinder without overlapping it, with back on the left,
+the flash controls centered, and flip on the right. Camera is a first page: on the launcher it draws no Back,
 and Android's Back still leaves it, as the [shell](../shell/) says for
 Settings and Workflows. A video's
 timer, limits and ending are the [Recording](./recording.md); a photo taken
@@ -502,7 +503,9 @@ pure def flip(s: Camera, alternate: bool, by: Actor): Done =
 
 Each setting has a control of its own, named "Flash off", "Flash auto" and
 "Flash on" for a photo and "Light off" and "Light on" for a video, which has
-no auto; the one in use is marked chosen. One press reaches any setting, so
+no auto; the one in use is marked chosen. In portrait, these controls sit
+centered in the top header cleanly above the viewfinder, never overlapping the
+image preview. One press reaches any setting, so
 when the owner asks Alpha to turn the flash on, Alpha presses "Flash on" and
 the flash is on, never left on auto on the way there, and a name is never
 read as both the state and the act. A lens without a flash, as the front

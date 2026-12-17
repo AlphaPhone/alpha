@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import type { SlackConversationView, SlackMessageView } from "@elizaos/plugin-slack-client";
 import { Effect } from "effect";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -1069,5 +1071,57 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     await vi.waitFor(() => expect(saying("Welcome")).toBe("Welcome @Slack and @Helper"));
     await vi.waitFor(() => expect(world.slack.marked).toContain("D2@1700000002.000100"));
     expect(button("@Helper")).toBeUndefined();
+  });
+
+  // spec/app/slack/index.md, "Typing keeps the Slack composer flush at the bottom, and sending scrolls all the way to the newest message"
+  it("keeps the Slack composer flush at the bottom when typing and scrolls all the way to the bottom on send even when scrolled up", async () => {
+    const world = { ...scene(), phone: true };
+    world.slack.accounts = [{ accountId: "T1", teamId: "T1", teamName: "Acme", userId: "U1", userName: "owner" }];
+    world.slack.conversations.set("T1", [conversation("C1", { name: "design", title: "design" })]);
+    world.slack.messages.set("T1/C1", [
+      message("1700000001.000100", "First message"),
+      message("1700000002.000100", "Second message"),
+    ]);
+
+    await openSlackOnPhone(world, () => expect(shownText()).toContain("#design"));
+    await press(/^#design/);
+    await vi.waitFor(() => expect(shownText()).toContain("Second message"));
+
+    const composer = document.querySelector<HTMLElement>("[data-alpha-composer]");
+    expect(composer).not.toBeNull();
+    expect(composer?.className).toContain("focus-within:pb-2");
+    expect(composer?.className).toContain("in-data-[alpha-field-keyboard]:pb-2");
+    expect(composer?.className).toContain("in-data-[alpha-covered]:pb-2");
+    expect(composer?.className).toContain("in-data-[alpha-native-keyboard=true]:pb-2");
+    expect(composer?.className).toContain("in-data-[alpha-surface=app]:pb-2");
+
+    const mainCss = readFileSync(resolve(import.meta.dirname, "../src/main.css"), "utf8");
+    expect(mainCss).not.toContain("[data-alpha-unified-composer]");
+    expect(mainCss).not.toContain("[data-alpha-composer]:focus-within");
+    expect(mainCss).toContain('html:has([data-alpha-slack-conversation] [data-alpha-composer]) [data-alpha-surface="app"]');
+    expect(mainCss).toContain('html:has([data-alpha-slack-conversation] [data-alpha-composer]) [data-alpha-surface="app"]:not([data-alpha-view="Camera"], [data-alpha-view="Maps"]) [data-alpha-shell-page]');
+
+    const scroller = document.querySelector<HTMLDivElement>("[data-alpha-chat-scroller]");
+    expect(scroller).not.toBeNull();
+    let virtualHeight = 1200;
+    Object.defineProperty(scroller!, "clientHeight", { configurable: true, get: () => 400 });
+    Object.defineProperty(scroller!, "scrollHeight", {
+      configurable: true,
+      get: () => virtualHeight + document.querySelectorAll("article").length * 120,
+    });
+
+    scroller!.scrollTop = 100;
+    scroller!.dispatchEvent(new Event("scroll"));
+    expect(scroller!.scrollTop).toBe(100);
+
+    await fill("Message #design", "Newest sent message");
+    await press("Send");
+    await vi.waitFor(() => expect(shownText()).toContain("Newest sent message"));
+    await vi.waitFor(() => expect(scroller!.scrollTop).toBe(scroller!.scrollHeight));
+
+    virtualHeight = 1600;
+    const field = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message #design"]');
+    await drawn(() => field?.focus());
+    await vi.waitFor(() => expect(scroller!.scrollTop).toBe(scroller!.scrollHeight));
   });
 });
