@@ -115,7 +115,6 @@ function emptyChatsCopy(tab: SignalTabFilter, searchQuery: string): { readonly t
 }
 
 function SignalChatsHeader({
-  reconnecting,
   syncing,
   onBack,
   onSyncFromPhone,
@@ -124,7 +123,6 @@ function SignalChatsHeader({
   onMarkListedRead,
   onOpenSettings,
 }: {
-  readonly reconnecting: boolean;
   readonly syncing: boolean;
   readonly onBack?: (() => void) | undefined;
   readonly onSyncFromPhone: () => void;
@@ -143,11 +141,6 @@ function SignalChatsHeader({
       ) : undefined}
       className="mx-auto w-full max-w-(--breakpoint-md) shrink-0"
     >
-      {reconnecting ? (
-        <span role="status" className="rounded-chip bg-secondary px-2.5 py-1 text-xs font-medium text-muted-foreground">
-          Reconnecting…
-        </span>
-      ) : null}
       <Menu>
         <MenuTrigger asChild>
           <Button variant="ghost" size="icon" aria-label="Signal options">
@@ -369,7 +362,6 @@ export function SignalChatsView({
   const requestCount = shown.list.attention.requests;
   const searchQuery = searchText.trim();
   const outcomeBanner = proposalOutcomeMessage(shown.decidedOpKind, shown.decided);
-  const reconnecting = !shown.unreachable && !shown.websocketConnected;
 
   const visibleTabs = useMemo(
     () => FILTER_TABS.filter((tab) => tab.value !== "RequestsChats" || requestCount > 0 || activeTab === "RequestsChats"),
@@ -402,7 +394,6 @@ export function SignalChatsView({
       className="relative flex h-full min-h-0 flex-col bg-background pt-[var(--alpha-safe-top)] text-foreground"
     >
       <SignalChatsHeader
-        reconnecting={reconnecting}
         syncing={shown.syncing}
         onBack={onBack}
         onSyncFromPhone={() => runDesk((desk) => desk.syncFromPhone())}

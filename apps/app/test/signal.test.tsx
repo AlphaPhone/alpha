@@ -1840,7 +1840,7 @@ describe('Signal full UI & shell journeys (spec/app/signal/index.md, "Story: Lin
     state.chats = [];
     await openSignalApp(state, 1_700_001_000_000);
     await vi.waitFor(() => expect(shownText()).toContain("No conversations yet"));
-    expect(shownText()).toContain("Reconnecting…");
+    expect(shownText()).not.toContain("Reconnecting…");
     expect(document.querySelector('[role="tab"][aria-label*="Requests"]')).toBeNull();
 
     state.syncStatus = 429;
