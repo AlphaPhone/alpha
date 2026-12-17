@@ -5062,7 +5062,8 @@ describe("Browser hit-test", () => {
     expect(JSON.stringify(suiteOffer())).not.toContain(privateList);
 
     // spec/app/reminders/index.md, "Switching smart views, custom lists, sort, filter, search and item selection keeps every reference valid"
-    const smartViews = ["Today", "Scheduled", "All", "Overdue", "Completed"] as const;
+    const allSmartViews = ["Overdue", "Today", "Scheduled", "All", "Completed"] as const;
+    const smartViews = ["Scheduled", "All", "Completed"] as const;
     const overview = page.getByRole("region", { name: "Smart lists", exact: true });
     const search = page.getByRole("searchbox", { name: "Search reminders", exact: true });
     const home = search.element().closest("[data-alpha-suite-layer='reminders-lists']");
@@ -5128,7 +5129,7 @@ describe("Browser hit-test", () => {
     expect(search.element().closest("[data-alpha-suite-layer='reminders-lists']")).toBe(home);
     expect([writes, [...world.reminders.scheduled]]).toEqual([[], schedules]);
 
-    const viewHandles = () => suiteOffer()?.controls.filter(({ label }) => smartViews.some((view) => view === label));
+    const viewHandles = () => suiteOffer()?.controls.filter(({ label }) => allSmartViews.some((view) => view === label));
     await expect.poll(() => viewHandles()?.length).toBe(smartViews.length);
     expect(viewHandles()?.map(({ role, label, id }) => ({ role, label, actionable: id !== undefined })))
       .toEqual(smartViews.map((label) => ({ role: "button", label, actionable: true })));
@@ -5136,13 +5137,13 @@ describe("Browser hit-test", () => {
     const staleScheduled = overviewOffer?.controls.find(({ label }) => label === "Scheduled")?.id ?? "";
     const staleSearch = overviewOffer?.controls.find(({ label }) => label === "Search reminders")?.id ?? "";
     expect(staleSearch).not.toBe("");
-    await overview.getByRole("button", { name: /^\d+ Today$/u }).click();
-    await expect.element(page.getByRole("heading", { name: "Today", exact: true })).toBeVisible();
+    await overview.getByRole("button", { name: /^All \d+$/u }).click();
+    await expect.element(page.getByRole("heading", { name: "All", exact: true })).toBeVisible();
     expect(suiteBridge()?.perform(staleScheduled)).toBe("refused");
     await actThin("Back");
     expect(suiteBridge()?.perform(staleSearch, "Retired reminder query")).toBe("refused");
     await expect.element(search).toHaveValue("");
-    for (const view of ["Today", "Scheduled", "Overdue"]) {
+    for (const view of smartViews) {
       await actThin(view);
       await expect.element(page.getByRole("heading", { name: view, exact: true })).toBeVisible();
       await actThin("Back");
@@ -5440,7 +5441,7 @@ describe("Browser hit-test", () => {
 
     await actThin("Back");
     expect(suiteOffer()?.layer).toBe("reminders-lists");
-    await expect.element(page.getByRole("button", { name: /^\d+ All$/u })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: /^All \d+$/u })).toBeVisible();
     await actThin("All");
     await actThin("Sort and filter");
     await actThin("Show completed");
@@ -8203,7 +8204,7 @@ describe("Browser hit-test", () => {
     await expect.element(page.getByRole("button", { name: "Open last photo", exact: true })).toBeEnabled();
     const before = await runtime.runPromise(Camera.use((machine) => machine.get()));
     const focusLabel = "Focus at center";
-    expect(suiteOffer()?.controls.map(({ label }) => label)).toEqual([focusLabel, "Switch to front camera", "Flash off", "Flash auto", "Flash on", "Zoom 1x", "Zoom 2x", "Zoom 5x", "Video mode", "Photo mode", "Open last photo"]);
+    expect(suiteOffer()?.controls.map(({ label }) => label)).toEqual([focusLabel, "Flash off", "Flash auto", "Flash on", "Switch to front camera", "Zoom 1x", "Zoom 2x", "Zoom 5x", "Video mode", "Photo mode", "Open last photo"]);
     expect(id("Flash off")).toBeUndefined();
     const finder = page.getByRole("button", { name: "Viewfinder. Tap to focus or pinch to zoom", exact: true }).element();
     const box = finder.getBoundingClientRect();
@@ -8455,7 +8456,7 @@ describe("Browser hit-test", () => {
     const on = page.getByRole("radio", { name: "Flash on", exact: true });
     await expect.element(on).toBeEnabled();
     await expect.element(page.getByRole("button", { name: "Open last photo", exact: true })).toBeEnabled();
-    expect(suiteOffer()?.controls.map(({ label }) => label)).toEqual(["Focus at center", "Switch to front camera", "Flash off", "Flash auto", "Flash on", "Zoom 1x", "Zoom 2x", "Zoom 5x", "Open last photo"]);
+    expect(suiteOffer()?.controls.map(({ label }) => label)).toEqual(["Focus at center", "Flash off", "Flash auto", "Flash on", "Switch to front camera", "Zoom 1x", "Zoom 2x", "Zoom 5x", "Open last photo"]);
     const bridge = suiteBridge();
     const flash = suiteOffer()?.controls.find(({ label }) => label === "Flash on")?.id ?? "";
     const write = Promise.withResolvers<void>();
