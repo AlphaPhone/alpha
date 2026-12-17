@@ -466,7 +466,7 @@ function menuTriggerLabel(layer: Element): string {
   const id = layer.getAttribute("aria-labelledby")?.trim();
   if (!id || layer.id === "") return "";
   const trigger = layer.ownerDocument.getElementById(id);
-  if (!(trigger instanceof HTMLButtonElement) || !trigger.matches("[aria-haspopup='dialog'][aria-expanded='true']")
+  if (!(trigger instanceof HTMLButtonElement) || !trigger.matches(":is([aria-haspopup='menu'],[aria-haspopup='dialog'])[aria-expanded='true']")
     || trigger.getAttribute("aria-controls") !== layer.id || trigger.closest(`${outside},[data-secret],[hidden],[inert]`) !== null
     || !rendered(trigger)) return "";
   return plain(trigger.getAttribute("aria-label") ?? "");
@@ -475,8 +475,8 @@ function menuTriggerLabel(layer: Element): string {
 function layerName(surface: VisibleSurface): string {
   const layer = surface.root;
   const stated = surface.referenced(layer) || plain(layer.getAttribute("aria-label") ?? "");
-  if (layer.hasAttribute("data-alpha-menu-dialog")) return cut(stated || menuTriggerLabel(layer) || "Menu", labelUnits);
-  return cut(stated || Array.from(layer.querySelectorAll("h1,h2,h3,[role='heading']"), (heading) => plain(surface.words(heading))).find(Boolean) || (layer.getAttribute("role") === "menu" ? "Menu" : "Dialog"), labelUnits);
+  if (layer.getAttribute("role") === "menu" || layer.hasAttribute("data-alpha-menu-dialog")) return cut(stated || menuTriggerLabel(layer) || "Menu", labelUnits);
+  return cut(stated || Array.from(layer.querySelectorAll("h1,h2,h3,[role='heading']"), (heading) => plain(surface.words(heading))).find(Boolean) || "Dialog", labelUnits);
 }
 
 export function walletSections(page: ParentNode): Element | null {

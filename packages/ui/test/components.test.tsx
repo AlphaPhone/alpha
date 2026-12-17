@@ -114,6 +114,8 @@ import { formatDateDivider, formatListTime } from "../src/components/messaging/f
 import { MessageItem } from "../src/components/messaging/MessageItem.tsx";
 import { PhotosMenu } from "../src/components/photos/PhotosMenu.tsx";
 import { Progress } from "../src/components/Progress.tsx";
+import { Menu, MenuContent, MenuItem, MenuTrigger } from "../src/components/Menu.tsx";
+import { LayerCompanionContext } from "../src/lib/layers.tsx";
 import { Sheet, SheetContent } from "../src/components/Sheet.tsx";
 import { SettingsNetworkPage } from "../src/components/settings/SettingsNetworkPage.tsx";
 import { StartupMark } from "../src/components/startup/StartupMark.tsx";
@@ -701,6 +703,27 @@ describe("UI component contracts", () => {
       document.documentElement.style.colorScheme = "";
       await Promise.resolve();
     });
+  });
+
+  // spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone"
+  it("keeps dropdown MenuContent clean without embedding LayerCompanionContext", () => {
+    const attach = vi.fn();
+    render(
+      <LayerCompanionContext value={{ attach, escape: vi.fn() }}>
+        <Menu open>
+          <MenuTrigger asChild><button type="button" aria-label="Options">Options</button></MenuTrigger>
+          <MenuContent>
+            <MenuItem>Select</MenuItem>
+            <MenuItem>New folder</MenuItem>
+          </MenuContent>
+        </Menu>
+      </LayerCompanionContext>,
+    );
+    const menu = document.querySelector<HTMLElement>('[role="menu"]');
+    expect(menu).not.toBeNull();
+    expect(document.querySelector("[data-alpha-menu-dialog]")).toBeNull();
+    expect(document.querySelector("[data-alpha-menu-dock]")).toBeNull();
+    expect(attach).not.toHaveBeenCalled();
   });
 
   // spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone"
