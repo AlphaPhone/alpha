@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { buffer } from "node:stream/consumers";
 import { describe, expect, it } from "vitest";
-import { PIXEL_UPLOAD_CHUNK_BYTES, uploadResumableFile } from "../src/commands/pixel-release.ts";
+import { PIXEL_UPLOAD_CHUNK_BYTES, fetchWithRetry, uploadResumableFile } from "../src/commands/pixel-release.ts";
 
 const bucket = "alpha-aosp-lab-20261024-private-apks";
 const uploadSession = `https://storage.googleapis.com/upload/storage/v1/b/${bucket}/o?upload_id=session-1`;
@@ -245,5 +245,55 @@ describe('Chunked GCS resumable upload for Pixel release artifacts (spec/app/ima
         chunkBytes: 1024,
       })).rejects.toThrow("positive multiple of 262144 bytes");
     });
+  });
+
+  it("retries transient fetch socket failures on POST and PUT and surfaces cause details when exhausted", async () => {
+    const payload = Buffer.from("pixel-target-files-sample");
+    const socketClosed = () => new TypeError("fetch failed", {
+      cause: Object.assign(new Error("other side closed"), { code: "UND_ERR_SOCKET" }),
+    });
+    let postAttempts = 0;
+    let putAttempts = 0;
+    const sleeps: number[] = [];
+    const flakyFetch: typeof fetch = (_input, init) => {
+      if ((init?.method ?? "GET") === "POST") {
+        postAttempts += 1;
+        if (postAttempts === 1) return Promise.reject(socketClosed());
+        return Promise.resolve(new Response(null, { status: 200, headers: { location: uploadSession } }));
+      }
+      putAttempts += 1;
+      if (putAttempts === 1) return Promise.reject(socketClosed());
+      return Promise.resolve(new Response(JSON.stringify({
+        bucket,
+        name: "pixel-builds/1/1/build/target-files.zip",
+        size: String(payload.byteLength),
+        generation: "9010",
+      }), { status: 200 }));
+    };
+
+    await withTempFile(payload, async (file) => {
+      const stored = await uploadResumableFile({
+        file,
+        bucket,
+        object: "pixel-builds/1/1/build/target-files.zip",
+        authorization: () => Promise.resolve({ Authorization: "Bearer secret-token" }),
+        fetchImpl: flakyFetch,
+        retryBackoffMs: [10, 20],
+        retrySleep: (ms) => {
+          sleeps.push(ms);
+          return Promise.resolve();
+        },
+      });
+      expect(postAttempts).toBe(2);
+      expect(putAttempts).toBe(2);
+      expect(sleeps).toEqual([10, 10]);
+      expect(stored.generation).toBe("9010");
+    });
+
+    await expect(fetchWithRetry(
+      "GCE metadata token fetch",
+      () => Promise.reject(socketClosed()),
+      { maxAttempts: 2, backoffMs: [5], sleep: () => Promise.resolve() },
+    )).rejects.toThrow(/GCE metadata token fetch failed after 2 attempts: fetch failed -> UND_ERR_SOCKET: other side closed/);
   });
 });

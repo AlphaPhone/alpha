@@ -1,7 +1,7 @@
 // spec/app/image/index.md, "Story: Stage Alpha into an image"; spec/app/image/index.md, "Story: Sign Alpha's releases with one key"; spec/release/os.md, "Story: Enrol the image's updater"
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { createHash, X509Certificate } from "node:crypto";
-import { closeSync, createWriteStream, existsSync, globSync, openAsBlob, openSync } from "node:fs";
+import { closeSync, createWriteStream, existsSync, globSync, openSync } from "node:fs";
 import { pipeline } from "node:stream/promises";
 import { chmod, cp, link, lstat, mkdir, mkdtemp, open, readFile, readdir, readlink, realpath, rename, rm, stat, statfs, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -335,14 +335,69 @@ export async function runFailClosedPair<A, B>(
 
 async function digest(file: string): Promise<string> {
   const hash = createHash("sha256");
-  for await (const data of (await openAsBlob(file)).stream()) hash.update(data);
-  return hash.digest("hex");
+  const handle = await open(file, "r");
+  try {
+    const chunk = new Uint8Array(1024 * 1024);
+    for (let read = await handle.read(chunk, 0, chunk.byteLength); read.bytesRead > 0; read = await handle.read(chunk, 0, chunk.byteLength)) {
+      hash.update(chunk.subarray(0, read.bytesRead));
+    }
+    return hash.digest("hex");
+  } finally {
+    await handle.close();
+  }
+}
+
+function describeNetworkError(err: unknown): string {
+  if (!(err instanceof Error)) return String(err);
+  const parts = [err.message];
+  let current: unknown = err.cause;
+  for (let depth = 0; depth < 3 && current !== undefined; depth += 1) {
+    if (current instanceof Error) {
+      const code = "code" in current && typeof current.code === "string" ? `${current.code}: ` : "";
+      parts.push(`${code}${current.message}`);
+      current = current.cause;
+    } else if (typeof current === "object" && current !== null && "code" in current && typeof current.code === "string") {
+      parts.push(current.code);
+      break;
+    } else if (typeof current === "string") {
+      parts.push(current);
+      break;
+    } else {
+      break;
+    }
+  }
+  return parts.filter(Boolean).join(" -> ");
+}
+
+/** Retries thrown transport errors (such as stale keep-alive sockets after a long build) with bounded backoff and cause diagnostics. */
+export async function fetchWithRetry(
+  label: string,
+  send: () => Promise<Response>,
+  options: { readonly maxAttempts?: number; readonly backoffMs?: readonly number[]; readonly sleep?: (ms: number) => Promise<void> } = {},
+): Promise<Response> {
+  const maxAttempts = options.maxAttempts ?? 4;
+  const backoffMs = options.backoffMs ?? [250, 1_000, 2_500];
+  const sleep = options.sleep ?? sleepMs;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      return await send();
+    } catch (err) {
+      if (attempt >= maxAttempts) {
+        throw new Error(`${label} failed after ${maxAttempts} attempts: ${describeNetworkError(err)}`, { cause: err });
+      }
+      const waitMs = backoffMs[Math.min(attempt - 1, backoffMs.length - 1)] ?? 250;
+      logAbfs(`${label} attempt ${attempt}/${maxAttempts} failed (${describeNetworkError(err)}); retrying in ${waitMs}ms`);
+      await sleep(waitMs);
+    }
+  }
+  throw new Error(`${label} exhausted retry attempts`);
 }
 
 async function storageAuthorization() {
-  const metadata = await fetch("http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token", {
-    headers: { "Metadata-Flavor": "Google" }, redirect: "error", signal: AbortSignal.timeout(10_000),
-  });
+  const metadata = await fetchWithRetry("GCE metadata token fetch", () =>
+    fetch("http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token", {
+      headers: { "Metadata-Flavor": "Google" }, redirect: "error", signal: AbortSignal.timeout(10_000),
+    }));
   if (!metadata.ok || metadata.headers.get("metadata-flavor") !== "Google") throw new Error("Release VM identity unavailable");
   const token = objectFrom(await metadata.json(), "VM identity").access_token;
   if (typeof token !== "string" || !token) throw new Error("Release VM access token unavailable");
@@ -352,7 +407,9 @@ async function storageAuthorization() {
 async function download(input: StoredArtifact, dest: string) {
   const url = new URL(`https://storage.googleapis.com/storage/v1/b/${input.bucket}/o/${encodeURIComponent(input.object)}`);
   url.search = new URLSearchParams({ alt: "media", generation: input.generation }).toString();
-  const response = await fetch(url, { headers: await storageAuthorization(), redirect: "error" });
+  const headers = await storageAuthorization();
+  const response = await fetchWithRetry(`Private object download (${input.object})`, () =>
+    fetch(url, { headers, redirect: "error" }));
   if (!response.ok || !response.body) throw new Error(`Private object read failed (${response.status}): ${input.object}`);
   await pipeline(response.body, createWriteStream(dest, { flags: "wx", mode: 0o600 }));
   if ((await stat(dest)).size !== input.bytes || await digest(dest) !== input.sha256) {
@@ -395,6 +452,8 @@ export async function uploadResumableFile(options: {
   readonly authorization: () => Promise<Record<string, string>>;
   readonly fetchImpl?: typeof fetch;
   readonly chunkBytes?: number;
+  readonly retryBackoffMs?: readonly number[];
+  readonly retrySleep?: (ms: number) => Promise<void>;
 }): Promise<{
   readonly bucket: string;
   readonly object: string;
@@ -403,6 +462,10 @@ export async function uploadResumableFile(options: {
   readonly sha256: string;
 }> {
   const fetchImpl = options.fetchImpl ?? fetch;
+  const retryOptions = {
+    ...(options.retryBackoffMs === undefined ? {} : { backoffMs: options.retryBackoffMs }),
+    ...(options.retrySleep === undefined ? {} : { sleep: options.retrySleep }),
+  };
   const chunkBytes = options.chunkBytes ?? PIXEL_UPLOAD_CHUNK_BYTES;
   if (!Number.isSafeInteger(chunkBytes) || chunkBytes < uploadChunkGranularity || chunkBytes % uploadChunkGranularity !== 0) {
     throw new Error(`Resumable upload chunk size must be a positive multiple of ${uploadChunkGranularity} bytes`);
@@ -411,15 +474,16 @@ export async function uploadResumableFile(options: {
   const local = { bytes: total, sha256: options.verifiedSha256 ?? await digest(options.file) };
   const url = new URL(`https://storage.googleapis.com/upload/storage/v1/b/${options.bucket}/o`);
   url.search = new URLSearchParams({ name: options.object, uploadType: "resumable", ifGenerationMatch: "0" }).toString();
-  const start = await fetchImpl(url, {
+  const authHeaders = await options.authorization();
+  const start = await fetchWithRetry(`Private upload start (${options.object})`, () => fetchImpl(url, {
     method: "POST",
     redirect: "error",
     headers: {
-      ...await options.authorization(),
+      ...authHeaders,
       "X-Upload-Content-Length": String(total),
       "Content-Length": "0",
     },
-  });
+  }), retryOptions);
   const location = start.headers.get("location");
   if (!start.ok || !location || new URL(location).origin !== url.origin) {
     const detail = await responseSnippet(start);
@@ -428,12 +492,12 @@ export async function uploadResumableFile(options: {
   await start.body?.cancel();
   let uploaded: Response;
   if (total === 0) {
-    uploaded = await fetchImpl(location, {
+    uploaded = await fetchWithRetry(`Private empty upload (${options.object})`, () => fetchImpl(location, {
       method: "PUT",
       redirect: "error",
       headers: { "Content-Length": "0", "Content-Range": "bytes */0" },
       body: new Uint8Array(0),
-    });
+    }), retryOptions);
     if (!uploaded.ok) {
       const detail = await responseSnippet(uploaded);
       throw new Error(`Private object upload failed (${uploaded.status}): ${options.object}${detail}`);
@@ -448,7 +512,7 @@ export async function uploadResumableFile(options: {
       while (offset < total) {
         const end = Math.min(offset + chunkBytes, total);
         const chunk = await readChunk(handle, scratch, offset, end - offset);
-        const response = await fetchImpl(location, {
+        const response = await fetchWithRetry(`Private chunk upload (${options.object}, offset ${offset})`, () => fetchImpl(location, {
           method: "PUT",
           redirect: "manual",
           headers: {
@@ -456,7 +520,7 @@ export async function uploadResumableFile(options: {
             "Content-Range": `bytes ${offset}-${end - 1}/${total}`,
           },
           body: chunk,
-        });
+        }), retryOptions);
         if (response.status >= 300 && response.status < 400 && (response.status !== 308 || response.headers.has("location"))) {
           await response.body?.cancel();
           throw new Error(`Private object upload refused redirect (${response.status}): ${options.object}`);
@@ -1520,40 +1584,45 @@ async function withAbfsWorkspace<T>(
     const outDir = path.join(abfsMountRoot, "out");
     const outExpected = { outKey, sourceKey, purpose: guest.purpose, nativeUi: options.nativeUi };
 
-    return await perform({
-      enabled: true,
-      buildRoot: abfsMountRoot,
-      prepareForBuild: async (stagedDir: string) => {
-        const targetStaged = path.join(abfsMountRoot, "vendor/alphaphone");
-        await rm(targetStaged, { recursive: true, force: true });
-        await mkdir(path.dirname(targetStaged), { recursive: true, mode: 0o755 });
-        await cp(stagedDir, targetStaged, { recursive: true, verbatimSymlinks: true });
-        runAbfs(["setup", "--compiled", abfsBinDir, "--no-ares=true", abfsMountRoot], abfsMountRoot);
-        const repoMountDetails = path.join(abfsMountRoot, ".repo/mount-details");
-        await mkdir(path.dirname(repoMountDetails), { recursive: true, mode: 0o755 });
-        await rm(repoMountDetails, { force: true });
-        await symlink("../.abfs.mount-details", repoMountDetails);
-      },
-      restoreOut: () => restoreAbfsOutCache({
-        manifestPath: outManifestPath,
-        outDir,
-        expected: outExpected,
-        setHash: (hash, dir) => runAbfs(["hash", "--set", hash, dir], abfsMountRoot),
-      }),
-      resetOut: async () => {
-        await rm(outManifestPath, { force: true });
-        await rm(outDir, { recursive: true, force: true });
-      },
-      saveOut: (currentBuildNumber: string) => saveAbfsOutCache({
-        stateDir,
-        manifestPath: outManifestPath,
-        outDir,
-        cacheRoot: abfsCacheRoot,
-        expected: outExpected,
-        buildNumber: currentBuildNumber,
-        captureHash: (dir) => captureAbfs(["hash", dir], abfsMountRoot),
-      }),
-    });
+    try {
+      return await perform({
+        enabled: true,
+        buildRoot: abfsMountRoot,
+        prepareForBuild: async (stagedDir: string) => {
+          const targetStaged = path.join(abfsMountRoot, "vendor/alphaphone");
+          await rm(targetStaged, { recursive: true, force: true });
+          await mkdir(path.dirname(targetStaged), { recursive: true, mode: 0o755 });
+          await cp(stagedDir, targetStaged, { recursive: true, verbatimSymlinks: true });
+          runAbfs(["setup", "--compiled", abfsBinDir, "--no-ares=true", abfsMountRoot], abfsMountRoot);
+          const repoMountDetails = path.join(abfsMountRoot, ".repo/mount-details");
+          await mkdir(path.dirname(repoMountDetails), { recursive: true, mode: 0o755 });
+          await rm(repoMountDetails, { force: true });
+          await symlink("../.abfs.mount-details", repoMountDetails);
+        },
+        restoreOut: () => restoreAbfsOutCache({
+          manifestPath: outManifestPath,
+          outDir,
+          expected: outExpected,
+          setHash: (hash, dir) => runAbfs(["hash", "--set", hash, dir], abfsMountRoot),
+        }),
+        resetOut: async () => {
+          await rm(outManifestPath, { force: true });
+          await rm(outDir, { recursive: true, force: true });
+        },
+        saveOut: (currentBuildNumber: string) => saveAbfsOutCache({
+          stateDir,
+          manifestPath: outManifestPath,
+          outDir,
+          cacheRoot: abfsCacheRoot,
+          expected: outExpected,
+          buildNumber: currentBuildNumber,
+          captureHash: (dir) => captureAbfs(["hash", dir], abfsMountRoot),
+        }),
+      });
+    } catch (err) {
+      logAbfs(`Build step failed before ABFS cleanup: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}`);
+      throw err;
+    }
   } finally {
     if (casfsMounted) unmountCasfsQuietly(abfsMountRoot);
     await stopCacheman(cacheman);
@@ -1684,20 +1753,15 @@ async function build(
         },
       });
       const { targetFiles, mapping, symbols, postinstallSource } = verified;
-      const [storedTargets, productArtifact, enrollmentArtifact, recoveryEvidence] = await Promise.all([
-        upload(targetFiles, run.bucket, `${run.prefix}/build/target-files.zip`),
-        upload(productFile, run.bucket, `${run.prefix}/build/physical-product.json`),
-        upload(applied, run.bucket, `${run.prefix}/build/enrollment.json`),
-        symbols === undefined
-          ? Promise.resolve(undefined)
-          : Promise.all([
-            upload(symbols, run.bucket, `${run.prefix}/build/recovery/update_engine_sideload.symbols`),
-            upload(postinstallSource, run.bucket, `${run.prefix}/build/recovery/postinstall_runner_action.cc`),
-          ]).then(([storedSymbols, storedPostinstallSource]) => ({
-            symbols: storedSymbols,
-            postinstallSource: storedPostinstallSource,
-          })),
-      ]);
+      const storedTargets = await upload(targetFiles, run.bucket, `${run.prefix}/build/target-files.zip`);
+      const productArtifact = await upload(productFile, run.bucket, `${run.prefix}/build/physical-product.json`);
+      const enrollmentArtifact = await upload(applied, run.bucket, `${run.prefix}/build/enrollment.json`);
+      const recoveryEvidence = symbols === undefined
+        ? undefined
+        : {
+          symbols: await upload(symbols, run.bucket, `${run.prefix}/build/recovery/update_engine_sideload.symbols`),
+          postinstallSource: await upload(postinstallSource, run.bucket, `${run.prefix}/build/recovery/postinstall_runner_action.cc`),
+        };
       await saveOut(number);
       const body: BuildReceipt = {
         ...(recoveryEvidence === undefined ? {} : { recoveryEvidence }),
