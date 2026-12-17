@@ -162,8 +162,9 @@ const MAX_RETRIEVED_ACTIONS = 5;
 const MAX_RETRIEVED_PARAGRAPH_ACTIONS = 8;
 const MAX_RETRIEVED_DEVICE_OPS = 4;
 const MAX_RETRIEVED_PARAGRAPH_DEVICE_OPS = 6;
-const MAX_NOTE_CHARS = 1_800;
-const MAX_PARAGRAPH_NOTE_CHARS = 2_600;
+const MAX_COMPACT_ACTION_PARAMS = 48;
+const MAX_NOTE_CHARS = 2_800;
+const MAX_PARAGRAPH_NOTE_CHARS = 4_200;
 
 const INTERNAL_NON_TOOL_ACTIONS = new Set(["REPLY", "IGNORE", "NONE"]);
 
@@ -2585,7 +2586,7 @@ function formatCompactActionLine(action: RuntimeActionShape, includeConfirmed: b
       if (!includeConfirmed && p.name === "confirmed") return false;
       return true;
     })
-    .slice(0, 10)
+    .slice(0, MAX_COMPACT_ACTION_PARAMS)
     .map((p) => {
       const req = p.required === true ? "*" : "?";
       const enumVals = p.schema?.enum;
@@ -2638,7 +2639,8 @@ export function getDeviceOpDescriptorSignatures(): Readonly<Record<string, strin
  * Build a compact `[retrieved_tools]` turn note for the current owner turn using only
  * owner-authored text, trusted structured screen metadata, and optional host-trusted
  * recent executed action names. Adapts budget cleanly from single-clause turns
- * (<=3 actions, <=1,800 chars) up to multi-action paragraphs (<=8 actions, <=2,600 chars).
+ * (<=3 actions, <=2,800 chars) up to multi-action paragraphs (<=8 actions, <=4,200 chars),
+ * never slicing the primary tool mid-signature.
  */
 export function buildRetrievedToolsTurnNote(input: RetrievedToolsTurnInput): string | undefined {
   const ownerText = input.ownerText.trim();
@@ -2702,5 +2704,5 @@ export function buildRetrievedToolsTurnNote(input: RetrievedToolsTurnInput): str
     lines.pop();
     output = lines.join("\n");
   }
-  return output.length <= maxChars ? output : output.slice(0, maxChars);
+  return output;
 }
