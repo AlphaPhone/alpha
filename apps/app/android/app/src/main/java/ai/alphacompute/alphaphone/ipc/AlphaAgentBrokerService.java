@@ -1084,7 +1084,7 @@ public final class AlphaAgentBrokerService extends Service {
     // spec/agent/index.md, "Day, Brief and Comms show only current results and distinguish incomplete reads from an empty list"
     static Agenda changedAgenda(String method, String path) {
         if (!"POST".equals(method) && !"PATCH".equals(method) && !"DELETE".equals(method)) return null;
-        String route = decodedRoute(path);
+        String route = AlphaAgentService.decodedSignalRoute(path);
         if (route == null) return null;
         if ("POST".equals(method)) {
             if (route.equals("/api/notes/interact")) return Agenda.BRIEF;

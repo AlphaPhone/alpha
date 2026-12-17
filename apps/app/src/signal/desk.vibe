@@ -1525,16 +1525,14 @@ function makeConversationControls(deps: Omit<SignalCoreDeps, "client"> & {
   }
 }
 
-const made = effect {
-  const time = try Time
-  const agent = try Agent
-  let pendingThumbnails: Record<string, string> = {}
-  let pendingUniqueDirectNames: Record<string, boolean> = {}
-  let pendingBackend: string | undefined = undefined
-  let pendingWebsocketConnected = true
-  let pendingLinkError: string | undefined = undefined
+function createSignalWireObserver() {
+  let thumbnails: Record<string, string> = {}
+  let uniqueDirectNames: Record<string, boolean> = {}
+  let backend: string | undefined = undefined
+  let websocketConnected = true
+  let linkError: string | undefined = undefined
 
-  function observeRawSignalReply(path: string, status: number, body: unknown): void {
+  function observe(path: string, status: number, body: unknown): void {
     if (status < 200 || status >= 300 || typeof body !== "object" || body === null) return
     const record = body as Record<string, unknown>
     if (path.startsWith("/api/signal/account/chats")) {
@@ -1547,31 +1545,114 @@ const made = effect {
         const thumb = typeof row.nativeContactThumbnail === "string"
           ? row.nativeContactThumbnail
           : (typeof row.avatar === "string" ? row.avatar : undefined)
-        if (thumb !== undefined && thumb !== "") pendingThumbnails[id] = thumb
-        if (row.nativeUniqueDirectName === true) pendingUniqueDirectNames[id] = true
+        if (thumb !== undefined && thumb !== "") thumbnails[id] = thumb
+        if (row.nativeUniqueDirectName === true) uniqueDirectNames[id] = true
       }
       return
     }
     if (path.startsWith("/api/signal/account/status")) {
       if (typeof record.backend === "string" && record.backend.trim() !== "") {
-        pendingBackend = record.backend.trim()
+        backend = record.backend.trim()
       }
       if (typeof record.websocketConnected === "boolean") {
-        pendingWebsocketConnected = record.websocketConnected
+        websocketConnected = record.websocketConnected
       }
       const state = typeof record.state === "string" ? record.state.toLowerCase() : ""
       const errText = typeof record.error === "string" && record.error.trim() !== "" ? record.error.trim() : undefined
       const authObj = typeof record.auth === "object" && record.auth !== null ? record.auth as Record<string, unknown> : undefined
       const authStage = typeof authObj?.stage === "string" ? authObj.stage : ""
       if (state === "error") {
-        pendingLinkError = errText ?? "Device linking failed. Generate a new QR code to try again."
+        linkError = errText ?? "Device linking failed. Generate a new QR code to try again."
       } else if (authStage === "Authenticated" || (typeof record.qrUri === "string" && record.qrUri !== "" && errText === undefined)) {
-        pendingLinkError = undefined
+        linkError = undefined
       }
     }
   }
 
-  const client = clientOver(agent, observeRawSignalReply)
+  return {
+    observe,
+    getThumbnails: () => thumbnails,
+    getUniqueDirectNames: () => uniqueDirectNames,
+    getBackend: () => backend,
+    isWebsocketConnected: () => websocketConnected,
+    getLinkError: () => linkError,
+    resetSession: () => {
+      thumbnails = {}
+      uniqueDirectNames = {}
+      linkError = undefined
+    },
+  }
+}
+
+function makeSyncActions(deps: {
+  readonly agent: Reached
+  readonly time: Time.Shape
+  readonly shown: Shelf<SignalShown>
+  readonly getGeneration: () => number
+  readonly show: (patch: Partial<SignalShown>) => void!!
+  readonly look: () => void!!
+}): Pick<SignalDesk.Shape, "syncFromPhone" | "dismissSyncNotice"> {
+  const { agent, time, shown, getGeneration, show, look } = deps
+  return {
+    effect syncFromPhone() {
+      const cur = shown.get()
+      if (cur.syncing) return
+      const now = try time.latest()
+      const effectiveNow = now > 0 ? now : cur.now
+      if (cur.syncCooldownUntil > effectiveNow) {
+        const waitSec = Math.max(1, Math.ceil((cur.syncCooldownUntil - effectiveNow) / 1000))
+        try show({ syncNotice: `Wait ${waitSec}s before requesting another sync.` })
+        return
+      }
+      const gen = getGeneration()
+      try show({ syncing: true, actionError: undefined })
+      const reply = Effect.provideService(agentRoute("POST", "/api/signal/account/sync", {}), Agent, agent) catch () => undefined
+      if (gen !== getGeneration()) return
+      if (reply === undefined) {
+        try show({ syncing: false, syncNotice: "Can't reach Signal right now to sync." })
+        return
+      }
+      const body = typeof reply.body === "object" && reply.body !== null ? reply.body as Record<string, unknown> : {}
+      const errText = typeof body.error === "string" && body.error.trim() !== ""
+        ? body.error.trim()
+        : (typeof body.message === "string" && body.message.trim() !== "" ? body.message.trim() : undefined)
+      if (reply.status === 429) {
+        const retryAfterSec = typeof body.retryAfterSeconds === "number" && body.retryAfterSeconds > 0
+          ? body.retryAfterSeconds
+          : 15
+        try show({
+          syncing: false,
+          syncCooldownUntil: effectiveNow + retryAfterSec * 1000,
+          syncNotice: errText ?? "Wait 15 seconds before requesting another sync.",
+        })
+        return
+      }
+      if (reply.status >= 200 && reply.status < 300) {
+        const isPrimary = body.reason === "primary_device"
+        try show({
+          syncing: false,
+          syncCooldownUntil: effectiveNow + SYNC_COOLDOWN_MS,
+          syncNotice: isPrimary ? "This phone is your primary Signal device." : SYNC_REQUESTED_NOTICE,
+        })
+        try look()
+        return
+      }
+      try show({
+        syncing: false,
+        syncNotice: errText ?? "Could not sync from your primary phone right now.",
+      })
+    },
+    effect dismissSyncNotice() {
+      try show({ syncNotice: undefined })
+    },
+  }
+}
+
+const made = effect {
+  const time = try Time
+  const agent = try Agent
+  const wire = createSignalWireObserver()
+  const client = clientOver(agent, wire.observe)
   const lists: SignalChatListScreen = try signalChatListScreen(client)
   const chats: SignalConversationScreen = try signalConversationScreen(client)
   let controller = new TurnController(agent.runtime)
@@ -1593,8 +1674,8 @@ const made = effect {
     const mergedChats = patch.allChats !== undefined
       ? mergeKnownChats(patch.allChats, listView.chats)
       : mergeKnownChats(current.allChats, listView.chats)
-    const nextThumbnails = patch.chatThumbnails ?? { ...current.chatThumbnails, ...pendingThumbnails }
-    const nextUniqueDirectNames = patch.uniqueDirectNames ?? { ...current.uniqueDirectNames, ...pendingUniqueDirectNames }
+    const nextThumbnails = patch.chatThumbnails ?? { ...current.chatThumbnails, ...wire.getThumbnails() }
+    const nextUniqueDirectNames = patch.uniqueDirectNames ?? { ...current.uniqueDirectNames, ...wire.getUniqueDirectNames() }
     const retireSyncNotice = mergedChats.length > 0 && current.syncNotice === SYNC_REQUESTED_NOTICE && patch.syncNotice === undefined
     shown.set({
       ...current,
@@ -1604,9 +1685,9 @@ const made = effect {
       conversation: try chats.view(),
       chatThumbnails: nextThumbnails,
       uniqueDirectNames: nextUniqueDirectNames,
-      backend: patch.backend !== undefined ? patch.backend : (pendingBackend ?? current.backend),
-      websocketConnected: patch.websocketConnected ?? pendingWebsocketConnected,
-      linkError: "linkError" in patch ? patch.linkError : pendingLinkError,
+      backend: patch.backend !== undefined ? patch.backend : (wire.getBackend() ?? current.backend),
+      websocketConnected: patch.websocketConnected ?? wire.isWebsocketConnected(),
+      linkError: "linkError" in patch ? patch.linkError : wire.getLinkError(),
       ...(retireSyncNotice ? { syncNotice: undefined } : {}),
       now: patch.now ?? (now > 0 ? now : current.now),
     })
@@ -1618,14 +1699,12 @@ const made = effect {
     controller = new TurnController(agent.runtime)
     sessionKey = nextKey
     generation += 1
-    pendingThumbnails = {}
-    pendingUniqueDirectNames = {}
-    pendingLinkError = undefined
+    wire.resetSession()
     const current = shown.get()
     shown.set({
       ...initialSignalShown(current.list, current.conversation, current.now),
-      backend: pendingBackend ?? current.backend,
-      websocketConnected: pendingWebsocketConnected,
+      backend: wire.getBackend() ?? current.backend,
+      websocketConnected: wire.isWebsocketConnected(),
       alpha: { ...defaultAlpha, shareAllowed: current.alpha.shareAllowed },
     })
     void prior.interrupt().catch(() => undefined)
@@ -1793,58 +1872,14 @@ const made = effect {
     },
   })
 
-  effect function syncFromPhone(): void!! {
-    const cur = shown.get()
-    if (cur.syncing) return
-    const now = try time.latest()
-    const effectiveNow = now > 0 ? now : cur.now
-    if (cur.syncCooldownUntil > effectiveNow) {
-      const waitSec = Math.max(1, Math.ceil((cur.syncCooldownUntil - effectiveNow) / 1000))
-      try show({ syncNotice: `Wait ${waitSec}s before requesting another sync.` })
-      return
-    }
-    const gen = generation
-    try show({ syncing: true, actionError: undefined })
-    const reply = Effect.provideService(agentRoute("POST", "/api/signal/account/sync", {}), Agent, agent) catch () => undefined
-    if (gen !== generation) return
-    if (reply === undefined) {
-      try show({ syncing: false, syncNotice: "Can't reach Signal right now to sync." })
-      return
-    }
-    const body = typeof reply.body === "object" && reply.body !== null ? reply.body as Record<string, unknown> : {}
-    const errText = typeof body.error === "string" && body.error.trim() !== ""
-      ? body.error.trim()
-      : (typeof body.message === "string" && body.message.trim() !== "" ? body.message.trim() : undefined)
-    if (reply.status === 429) {
-      const retryAfterSec = typeof body.retryAfterSeconds === "number" && body.retryAfterSeconds > 0
-        ? body.retryAfterSeconds
-        : 15
-      try show({
-        syncing: false,
-        syncCooldownUntil: effectiveNow + retryAfterSec * 1000,
-        syncNotice: errText ?? "Wait 15 seconds before requesting another sync.",
-      })
-      return
-    }
-    if (reply.status >= 200 && reply.status < 300) {
-      const isPrimary = body.reason === "primary_device"
-      try show({
-        syncing: false,
-        syncCooldownUntil: effectiveNow + SYNC_COOLDOWN_MS,
-        syncNotice: isPrimary ? "This phone is your primary Signal device." : SYNC_REQUESTED_NOTICE,
-      })
-      try look()
-      return
-    }
-    try show({
-      syncing: false,
-      syncNotice: errText ?? "Could not sync from your primary phone right now.",
-    })
-  }
-
-  effect function dismissSyncNotice(): void!! {
-    try show({ syncNotice: undefined })
-  }
+  const syncActions = makeSyncActions({
+    agent,
+    time,
+    shown,
+    getGeneration: () => generation,
+    show,
+    look,
+  })
 
   return {
     shown,
@@ -1855,8 +1890,7 @@ const made = effect {
     ...mediaAndTyping,
     ...searchAndPolicy,
     ...alphaActions,
-    syncFromPhone,
-    dismissSyncNotice,
+    ...syncActions,
     look,
   } satisfies SignalDesk.Shape
 }
