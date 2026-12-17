@@ -15,10 +15,8 @@ import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.nativeui.theme.rememberAlphaThemeMode
-import android.Manifest
 import android.app.Activity
 import android.app.Application
-import android.app.NotificationManager
 import android.content.Intent
 import android.media.RingtoneManager
 import android.net.Uri
@@ -42,12 +40,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalWindowInfo
-import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewModelScope
-import android.content.pm.PackageManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -214,7 +210,6 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
     private lateinit var contextPublisher: AlphaContextPublisher
     private var openJob: Job? = null
     private var isActivityResumed by mutableStateOf(false)
-    private var notificationAccess by mutableStateOf(ClockNotificationAccess())
     private val screenMounts = ClockScreenMounts(::captureScreen)
     private val screenFrames = ClockScreenFrames { page ->
         screenMounts.visibleControls(page, rowViewportBottom())
@@ -222,12 +217,6 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
     private var renderedClock: ClockUiState? = null
     private var screenForeground by mutableStateOf(false)
     private var keepDeviceStopwatch = false
-
-    private val notificationPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) {
-        refreshNotificationAccess()
-    }
 
     private val ringtonePickerLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
@@ -272,7 +261,6 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
 
         if (savedInstanceState != null) {
             keepDeviceStopwatch = savedInstanceState.getBoolean(STATE_KEEP_DEVICE_STOPWATCH)
-            notificationAccess = ClockNotificationAccess(requested = savedInstanceState.getBoolean(STATE_PERMISSION_REQUESTED))
             if (lastNonConfigurationInstance == null && savedInstanceState.getBoolean(STATE_POSTED_ALERT) &&
                 intent.action == null
             ) handleIntent(intent)
@@ -470,8 +458,6 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
                     onCitySearchChange = store::updateCitySearch,
                     onAddCity = { store.selectCity(it) },
                     onRemoveCity = { store.removeWorldCity(it) },
-                    notificationControl = notificationAccess.controlFor(uiState),
-                    onNotificationControl = ::selectNotificationControl,
                     onOpenExactAlarmSettings = ::openExactAlarmSettings,
                     onDismissStatusBanner = store::clearStatusBanner,
                 )
@@ -489,7 +475,6 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean(STATE_KEEP_DEVICE_STOPWATCH, keepDeviceStopwatch)
-        outState.putBoolean(STATE_PERMISSION_REQUESTED, notificationAccess.requested)
         val address = AlertAddress.parse(intent.getStringExtra(ClockAlertContract.EXTRA_ALERT_ID)) ?: return
         if (address.ownerScope == activeSource?.ownerScope && intent.action == null) {
             val selected = store.uiState.value.isSelectedRing(
@@ -517,7 +502,6 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
     override fun onResume() {
         super.onResume()
         isActivityResumed = true
-        refreshNotificationAccess()
         val storage = task.storage.value
         if (!storage.isCurrent) return
         storage.store.reloadFromPersistence()
@@ -590,45 +574,6 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
             }
             runCatching { startActivity(intent) }
         }
-    }
-
-    private fun hasNotificationPermission(): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
-        return ContextCompat.checkSelfPermission(
-            this,
-            Manifest.permission.POST_NOTIFICATIONS,
-        ) == PackageManager.PERMISSION_GRANTED
-    }
-
-    private fun refreshNotificationAccess() {
-        val granted = hasNotificationPermission()
-        val manager = getSystemService(NotificationManager::class.java)
-        val enabled = granted && manager?.areNotificationsEnabled() == true
-        val blockedChannel = enabled && manager?.notificationChannels?.any { channel ->
-            channel.importance == NotificationManager.IMPORTANCE_NONE && (
-                channel.id == ClockAlertContract.CHANNEL_ALARM ||
-                    channel.id == ClockAlertContract.CHANNEL_ALARM_VIBRATE ||
-                    channel.id == ClockAlertContract.CHANNEL_ALARM_RINGING
-                )
-        } == true
-        notificationAccess = notificationAccess.refreshed(granted, enabled, blockedChannel)
-    }
-
-    private fun selectNotificationControl(shown: ClockNotificationControl) {
-        if (!isActivityResumed || !hasWindowFocus() || isFinishing) return
-        val state = store.uiState.value
-        if (notificationAccess.controlFor(state) != shown) return
-        refreshNotificationAccess()
-        notificationAccess = notificationAccess.select(state, shown) ?: return
-        runCatching {
-            if (shown == ClockNotificationControl.REQUEST && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            } else {
-                startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-                    putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
-                })
-            }
-        }.onFailure { refreshNotificationAccess() }
     }
 
     private fun extractPositiveIntExtra(intent: Intent, key: String): Int? {
@@ -722,6 +667,5 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
     companion object {
         private const val STATE_KEEP_DEVICE_STOPWATCH = "keep_device_stopwatch"
         private const val STATE_POSTED_ALERT = "clock_posted_alert"
-        private const val STATE_PERMISSION_REQUESTED = "clock_notification_permission_requested"
     }
 }

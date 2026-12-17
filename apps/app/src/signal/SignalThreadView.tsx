@@ -311,7 +311,7 @@ function SignalThreadBanners({
         >
           <div className="flex items-start gap-2.5 text-sm text-secondary-foreground">
             <Shield aria-hidden className="mt-0.5 size-4 shrink-0 text-primary" />
-            <span>{`${chat.title} wants to message you.`}</span>
+            <span>{`${safeLabel(chat)} wants to message you.`}</span>
           </div>
           <div className="flex gap-2">
             <Button variant="primary" size="sm" className="min-h-11 flex-1" onClick={() => runDesk((desk) => desk.respondRequest(chat.chat, "accept"))}>
@@ -334,7 +334,7 @@ function SignalThreadBanners({
         >
           <div className="flex items-start gap-2.5 text-sm text-foreground">
             <ShieldAlert aria-hidden className="mt-0.5 size-4 shrink-0 text-warn" />
-            <span>{`Safety number changed with ${chat.title}.`}</span>
+            <span>{`Safety number changed with ${safeLabel(chat)}.`}</span>
           </div>
           <Button variant="primary" size="sm" className="min-h-11 w-full" onClick={onOpenSafety}>
             Verify safety number
@@ -463,6 +463,7 @@ function SignalThreadFooter({
   }
   return (
     <ChatComposer
+      floatingDock
       value={composerDraft}
       onValueChange={onDraftChange}
       placeholder="Signal message"
@@ -1362,6 +1363,7 @@ export function SignalThreadView({
         role="region"
         aria-label={safeLabel(chat)}
         tabIndex={0}
+        data-alpha-chat-scroller=""
         data-away-from-bottom={awayFromBottom ? "true" : undefined}
         className="relative mx-auto min-h-0 w-full max-w-(--breakpoint-md) flex-1 overflow-y-auto px-3 py-3"
       >
@@ -1385,7 +1387,7 @@ export function SignalThreadView({
           onDownloadAttachment={handleDownloadAttachment}
           runDesk={runDesk}
         />
-        {awayFromBottom ? <JumpToLatestButton onClick={jumpToBottom} onBlur={handleJumpBlur} /> : null}
+        {orderedMessages.length > 0 ? <JumpToLatestButton onClick={jumpToBottom} onBlur={handleJumpBlur} /> : null}
       </div>
 
       <SignalThreadFooter

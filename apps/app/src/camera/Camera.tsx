@@ -510,13 +510,13 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
         focusAt={(point, center) => runtime.runPromise(focus(point, center))}
       />
 
-      <header data-alpha-app-header="main" className={cn("absolute inset-x-0 top-0 z-10 grid h-13 grid-cols-[--spacing(13)_minmax(0,1fr)_--spacing(13)] items-center px-2.5 portrait:top-(--camera-header-top)", railed)}>
+      <header data-alpha-app-header="main" className={cn("absolute inset-x-0 top-0 z-10 grid h-13 items-center px-2.5 portrait:top-(--camera-header-top)", inProgress ? "grid-cols-[auto_minmax(0,1fr)_auto]" : "grid-cols-[--spacing(13)_minmax(0,1fr)_--spacing(13)]", railed)}>
         <div className="flex items-center justify-start">
           {!standalone && shell && (launcher ? shell.backOnLauncher : shell.back) && <button type="button" className={cn(headerButton, "rounded-lg")} aria-label="Back to apps" onClick={() => void alpha.back()}><ChevronLeft className="size-5.5" aria-hidden /></button>}
         </div>
         <div className="flex min-w-0 items-center justify-center gap-1">
           {inProgress && (
-            <span role="timer" aria-label="Recording" className="flex h-7.5 items-center gap-2 rounded-segment bg-background/75 px-3 text-sm font-semibold text-foreground tabular-nums">
+            <span role="timer" aria-label="Recording" className="flex h-7.5 shrink-0 items-center gap-2 rounded-segment bg-background/75 px-3 text-sm font-semibold whitespace-nowrap text-foreground tabular-nums">
               <span aria-hidden className="size-1.75 rounded-full bg-record motion-safe:animate-blink" />{timed(state.film)}
             </span>
           )}

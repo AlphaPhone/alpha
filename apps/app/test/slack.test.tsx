@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import type { SlackConversationView, SlackMessageView } from "@elizaos/plugin-slack-client";
 import { Effect } from "effect";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -1092,6 +1094,11 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     expect(composer?.className).toContain("in-data-[alpha-covered]:pb-2");
     expect(composer?.className).toContain("in-data-[alpha-native-keyboard=true]:pb-2");
     expect(composer?.className).toContain("in-data-[alpha-surface=app]:pb-2");
+
+    const mainCss = readFileSync(resolve(import.meta.dirname, "../src/main.css"), "utf8");
+    expect(mainCss).not.toContain("[data-alpha-unified-composer]");
+    expect(mainCss).toContain('html:has([data-alpha-slack-conversation] [data-alpha-composer]:focus-within) [data-alpha-surface="app"]');
+    expect(mainCss).toContain('html:has([data-alpha-slack-conversation] [data-alpha-composer]:focus-within) [data-alpha-surface="app"]:not([data-alpha-view="Camera"], [data-alpha-view="Maps"]) [data-alpha-shell-page]');
 
     const scroller = document.querySelector<HTMLDivElement>("[data-alpha-chat-scroller]");
     expect(scroller).not.toBeNull();

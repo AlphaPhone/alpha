@@ -43,36 +43,6 @@ enum class ClockTab(val label: String) {
     WORLD("World"),
 }
 
-internal enum class ClockNotificationControl(val message: String, val button: String) {
-    REQUEST("Notifications off", "Allow notifications"),
-    SETTINGS("Notifications off", "Notification settings"),
-    CHANNELS("Some alerts blocked", "Notification settings"),
-}
-
-internal data class ClockNotificationAccess(
-    val requested: Boolean = false,
-    private val control: ClockNotificationControl? = null,
-) {
-    fun refreshed(granted: Boolean, enabled: Boolean, blockedChannel: Boolean): ClockNotificationAccess =
-        copy(control = when {
-            !granted && !requested -> ClockNotificationControl.REQUEST
-            !granted || !enabled -> ClockNotificationControl.SETTINGS
-            blockedChannel -> ClockNotificationControl.CHANNELS
-            else -> null
-        })
-
-    fun controlFor(state: ClockUiState): ClockNotificationControl? {
-        if (state.selectedTab != ClockTab.ALARMS && state.selectedTab != ClockTab.TIMER) return null
-        if (state.alarmDraft != null || state.timerCreatorVisit != null || state.ringingAlert != null) return null
-        return control
-    }
-
-    fun select(state: ClockUiState, shown: ClockNotificationControl): ClockNotificationAccess? {
-        if (controlFor(state) != shown) return null
-        return ClockNotificationAccess(requested = requested || shown == ClockNotificationControl.REQUEST)
-    }
-}
-
 enum class TimerStatus {
     IDLE,
     RUNNING,

@@ -528,7 +528,7 @@ function RemindersOverview({
                 )}
               >
                 <span>{tile.label}</span>
-                <span data-screen-value="" className={cn("text-xs font-semibold tabular-nums", overdue ? "text-destructive" : "text-muted-foreground")}>{count}</span>
+                <span className={cn("text-xs font-semibold tabular-nums", overdue ? "text-destructive" : "text-muted-foreground")}>{count}</span>
               </button>
             );
           })}
@@ -1006,10 +1006,14 @@ function drawnReminderSearch(root: Element, { query, revision }: SearchDraft) {
   const searching = query.trim() !== "";
   if (root.getAttribute("data-alpha-suite-layer") !== (searching ? remindersSearch : remindersLists)) return undefined;
   const panel = root.querySelector<HTMLElement>("[data-reminders-search-ready]");
-  const input = panel?.querySelector<HTMLInputElement>('input[type="search"]');
-  if (!panel || !input || input.value !== query || input.dataset.alphaDraftRevision !== String(revision)
-    || panel.dataset.remindersSearchReady !== String(revision)
+  const input = panel?.querySelector<HTMLInputElement>('input[type="search"]') ?? null;
+  if (!panel || panel.dataset.remindersSearchReady !== String(revision)
     || panel.querySelector(searching ? "[data-reminders-search-results]" : "[data-reminders-overview]") === null) return undefined;
+  if (input === null) {
+    if (searching || query !== "") return undefined;
+  } else if (input.value !== query || input.dataset.alphaDraftRevision !== String(revision)) {
+    return undefined;
+  }
   return { panel, input };
 }
 

@@ -1547,7 +1547,9 @@ function createSignalWireObserver() {
           ? row.nativeContactThumbnail
           : (typeof row.avatar === "string" ? row.avatar : undefined)
         if (thumb !== undefined && thumb !== "") thumbnails[id] = thumb
+        else delete thumbnails[id]
         if (row.nativeUniqueDirectName === true) uniqueDirectNames[id] = true
+        else delete uniqueDirectNames[id]
       }
       return
     }
@@ -1675,8 +1677,8 @@ const made = effect {
     const mergedChats = patch.allChats !== undefined
       ? mergeKnownChats(patch.allChats, listView.chats)
       : mergeKnownChats(current.allChats, listView.chats)
-    const nextThumbnails = patch.chatThumbnails ?? { ...current.chatThumbnails, ...wire.getThumbnails() }
-    const nextUniqueDirectNames = patch.uniqueDirectNames ?? { ...current.uniqueDirectNames, ...wire.getUniqueDirectNames() }
+    const nextThumbnails = patch.chatThumbnails ?? { ...wire.getThumbnails() }
+    const nextUniqueDirectNames = patch.uniqueDirectNames ?? { ...wire.getUniqueDirectNames() }
     const retireSyncNotice = mergedChats.length > 0 && current.syncNotice === SYNC_REQUESTED_NOTICE && patch.syncNotice === undefined
     shown.set({
       ...current,
@@ -2093,7 +2095,7 @@ function publishSignalBridgeState(
     .filter((entry) => entry.unread > 0 && !entry.archived && entry.requestState === "Accepted")
     .slice(0, 2)
     .map((entry) => ({
-      title: entry.title,
+      title: safeLabel(entry),
       detail: messagePreviewText(entry.lastMessage),
     }))
   const signedIn = attention.standing !== "SignedOut"

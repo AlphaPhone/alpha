@@ -62,7 +62,7 @@ html:not([data-alpha-keyboard]) [tabindex="-1"]:focus-visible {
 }
 
 :is(html[data-alpha-native-keyboard="true"], html[data-alpha-covered], html[data-alpha-field-keyboard]) [data-alpha-surface="app"],
-html:has([data-alpha-slack-conversation] [data-alpha-unified-composer]:focus-within) [data-alpha-surface="app"] {
+html:has([data-alpha-slack-conversation] [data-alpha-composer]:focus-within) [data-alpha-surface="app"] {
   --alpha-dock-overlap: 0px !important;
   --alpha-dock-clearance: 0px !important;
   --alpha-dock-bar-clearance: 0px !important;
@@ -70,7 +70,7 @@ html:has([data-alpha-slack-conversation] [data-alpha-unified-composer]:focus-wit
 
 :is(html[data-alpha-native-keyboard="true"], html[data-alpha-covered], html[data-alpha-field-keyboard]) [data-alpha-surface="app"]:not([data-alpha-view="Camera"], [data-alpha-view="Maps"]) [data-alpha-shell-page],
 :is(html[data-alpha-native-keyboard="true"], html[data-alpha-covered], html[data-alpha-field-keyboard]) [data-alpha-surface="app"] [role="dialog"],
-html:has([data-alpha-slack-conversation] [data-alpha-unified-composer]:focus-within) [data-alpha-surface="app"]:not([data-alpha-view="Camera"], [data-alpha-view="Maps"]) [data-alpha-shell-page] {
+html:has([data-alpha-slack-conversation] [data-alpha-composer]:focus-within) [data-alpha-surface="app"]:not([data-alpha-view="Camera"], [data-alpha-view="Maps"]) [data-alpha-shell-page] {
   padding-bottom: 0;
 }
 
