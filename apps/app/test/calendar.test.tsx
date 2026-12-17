@@ -754,14 +754,19 @@ describe("Calendar without a connected account", () => {
   });
 });
 
-it('Shows the newly verified Google grant when Calendar Settings reopens (spec/app/settings/index.md, "Each page links to what another area owns there")', async () => {
-  const world = morning(false);
-  world.inbox.google = { email: "owner@alpha.test", connection: "google-owner", capabilities: ["google.calendar.read"] };
-  const { alpha } = await open(world, only("view:Settings"));
+async function openCalendarSettings(alpha: Awaited<ReturnType<typeof open>>["alpha"]) {
   await drawn(() => alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Settings" }))));
   await until(alpha, alpha.runtime, Settings, (state) => state.page === "Top");
   await press("Privacy");
   await press("Calendar");
+  await until(alpha, alpha.runtime, Settings, (state) => state.page === "CalendarApp");
+}
+
+it('Shows the newly verified Google grant when Calendar Settings reopens (spec/app/settings/index.md, "Each page links to what another area owns there")', async () => {
+  const world = morning(false);
+  world.inbox.google = { email: "owner@alpha.test", connection: "google-owner", capabilities: ["google.calendar.read"] };
+  const { alpha } = await open(world, only("view:Settings"));
+  await openCalendarSettings(alpha);
   await vi.waitFor(() => expect(calendarSettings()?.textContent).toContain("Google CalendarFinish setup"));
 
   await press("Back to Privacy");
@@ -1576,11 +1581,7 @@ describe("on a phone", () => {
     await hardware("back");
     await until(alpha, runtime, View, (s) => s.overlay === "NoOverlay");
 
-    await drawn(() => alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Settings" }))));
-    await until(alpha, alpha.runtime, Settings, (state) => state.page === "Top");
-    await press("Privacy");
-    await press("Calendar");
-    await until(alpha, alpha.runtime, Settings, (state) => state.page === "CalendarApp");
+    await openCalendarSettings(alpha);
 
     // spec/app/platform/index.md, "A cloud request the phone holds back for want of a sign-in reads as the cloud's own 401": a phone signed in before mail leases existed cannot check Google yet.
     await until(alpha, runtime, Link, (l) => l.checked === "CheckFailed");
@@ -2022,11 +2023,7 @@ describe("on a phone", () => {
     const shown = cache.snapshot();
     await runtime.runPromise(setUp(owner, shown));
     expect(cache.snapshot()).toBe(shown);
-    await drawn(() => alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Settings" }))));
-    await until(alpha, alpha.runtime, Settings, (state) => state.page === "Top");
-    await press("Privacy");
-    await press("Calendar");
-    await until(alpha, alpha.runtime, Settings, (state) => state.page === "CalendarApp");
+    await openCalendarSettings(alpha);
     expect(Boolean(button("Pause sync"))).toBe(false);
     expect(Boolean(button("Link Google Calendar"))).toBe(false);
     expect(Boolean(button("Check sync"))).toBe(false);
@@ -3982,11 +3979,7 @@ describe("the agent on a phone", () => {
       visibleLabels.some((label) => label.includes("Board sync")),
     ]).toEqual([true, true, true, false]);
 
-    await drawn(() => alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Settings" }))));
-    await until(alpha, alpha.runtime, Settings, (state) => state.page === "Top");
-    await press("Privacy");
-    await press("Calendar");
-    await until(alpha, alpha.runtime, Settings, (state) => state.page === "CalendarApp");
+    await openCalendarSettings(alpha);
     expect(Boolean(button("Link Google Calendar"))).toBe(false);
     await press("Check sync");
     await until(alpha, runtime, Link, (l) => l.phase === "Done" && l.said === "ChoosePrimary");

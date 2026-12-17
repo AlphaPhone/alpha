@@ -182,27 +182,28 @@ function proposes(world: Scene, words: string, id: string, operation: Proposed) 
   world.ask.nextActions = () => [{ action: "PROPOSE_DEVICE_ACTION", data: { proposalId: id, state: "pending", executed: false, approvalRequired: true, awaitingUserInput: true } }];
 }
 
-/** Settings > Privacy > Calendar, where Google Calendar sync lives. */
-async function calendarSettings({ open, page, press }: Capture, pause = 2000) {
+async function openSettingsFromHome({ open, page, press }: Capture) {
   if (await button(page, "Minimize chat").isVisible()) await minimizeChat(page);
   await press("home");
   await page.locator("[data-alpha-home-layer]:not([inert])").first().waitFor();
   await open("Settings");
-  await button(page, "Privacy").click();
-  await button(page, "Calendar").click();
-  await page.getByRole("heading", { name: "Calendar", exact: true }).waitFor();
-  await page.waitForTimeout(pause);
+}
+
+/** Settings > Privacy > Calendar, where Google Calendar sync lives. */
+async function calendarSettings(capture: Capture, pause = 2000) {
+  await openSettingsFromHome(capture);
+  await button(capture.page, "Privacy").click();
+  await button(capture.page, "Calendar").click();
+  await capture.page.getByRole("heading", { name: "Calendar", exact: true }).waitFor();
+  await capture.page.waitForTimeout(pause);
 }
 
 /** Settings' list of what the agent did or waits for on this phone, under About. */
-async function activity({ open, page, press }: Capture) {
-  if (await button(page, "Minimize chat").isVisible()) await minimizeChat(page);
-  await press("home");
-  await page.locator("[data-alpha-home-layer]:not([inert])").first().waitFor();
-  await open("Settings");
-  await button(page, "About").click();
-  await button(page, /Agent activity/).click();
-  await page.waitForTimeout(3000);
+async function activity(capture: Capture) {
+  await openSettingsFromHome(capture);
+  await button(capture.page, "About").click();
+  await button(capture.page, /Agent activity/).click();
+  await capture.page.waitForTimeout(3000);
 }
 
 /** An event of mine on the Google calendar the agent is connected to, as eliza's managed calendar answers one (plugin-calendar-client feed/broker.vibe `cloudEventOf`). */
