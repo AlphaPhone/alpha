@@ -380,20 +380,6 @@ async function fetchWithRetry(
   throw formatFetchError(context, lastErr);
 }
 
-async function allSettledOrThrow<T extends readonly unknown[]>(
-  promises: { readonly [K in keyof T]: Promise<T[K]> },
-): Promise<T> {
-  const results = await Promise.allSettled(promises);
-  const values: unknown[] = [];
-  for (const result of results) {
-    if (result.status === "rejected") {
-      throw result.reason instanceof Error ? result.reason : new Error(String(result.reason));
-    }
-    values.push(result.value);
-  }
-  return values as unknown as T;
-}
-
 let cachedStorageAuth: { readonly expiresAt: number; readonly promise: Promise<Record<string, string>> } | undefined;
 
 async function storageAuthorization() {
@@ -1832,20 +1818,15 @@ async function build(
         },
       });
       const { targetFiles, mapping, symbols, postinstallSource } = verified;
-      const [storedTargets, productArtifact, enrollmentArtifact, recoveryEvidence] = await allSettledOrThrow([
-        upload(targetFiles, run.bucket, `${run.prefix}/build/target-files.zip`),
-        upload(productFile, run.bucket, `${run.prefix}/build/physical-product.json`),
-        upload(applied, run.bucket, `${run.prefix}/build/enrollment.json`),
-        symbols === undefined
-          ? Promise.resolve(undefined)
-          : allSettledOrThrow([
-            upload(symbols, run.bucket, `${run.prefix}/build/recovery/update_engine_sideload.symbols`),
-            upload(postinstallSource, run.bucket, `${run.prefix}/build/recovery/postinstall_runner_action.cc`),
-          ]).then(([storedSymbols, storedPostinstallSource]) => ({
-            symbols: storedSymbols,
-            postinstallSource: storedPostinstallSource,
-          })),
-      ]);
+      const storedTargets = await upload(targetFiles, run.bucket, `${run.prefix}/build/target-files.zip`);
+      const productArtifact = await upload(productFile, run.bucket, `${run.prefix}/build/physical-product.json`);
+      const enrollmentArtifact = await upload(applied, run.bucket, `${run.prefix}/build/enrollment.json`);
+      const recoveryEvidence = symbols === undefined
+        ? undefined
+        : {
+          symbols: await upload(symbols, run.bucket, `${run.prefix}/build/recovery/update_engine_sideload.symbols`),
+          postinstallSource: await upload(postinstallSource, run.bucket, `${run.prefix}/build/recovery/postinstall_runner_action.cc`),
+        };
       await saveOut(number);
       const body: BuildReceipt = {
         ...(recoveryEvidence === undefined ? {} : { recoveryEvidence }),
@@ -2091,11 +2072,9 @@ async function retainBridge({ source, target, stem }: { source: PreviousRelease;
   if (deltaTarget.sha256 !== target.targets.sha256 || base.sha256 !== source.targets.sha256 || deltaOta.type !== "incremental" ||
     deltaOta.sizeBytes !== (await stat(incremental)).size) throw new Error("SDK incremental OTA does not bind the reviewed source and canonical target");
   const prefix = `private/pixel-bridges/${source.targets.sha256}/${target.targets.sha256}/${attemptKey}`;
-  const [otaArtifact, recordArtifact, verificationArtifact] = await Promise.all([
-    upload(incremental, run.bucket, `${prefix}/incremental.zip`, digest),
-    upload(incrementalRecord, run.bucket, `${prefix}/incremental.json`),
-    upload(proof, run.bucket, `${prefix}/verification.json`),
-  ]);
+  const otaArtifact = await upload(incremental, run.bucket, `${prefix}/incremental.zip`, digest);
+  const recordArtifact = await upload(incrementalRecord, run.bucket, `${prefix}/incremental.json`);
+  const verificationArtifact = await upload(proof, run.bucket, `${prefix}/verification.json`);
   return {
     sourceVersion: source.version, sourceCommit: source.sourceCommit, sourceBundleSha256: source.publishedBundleSha256, sourceFingerprint: source.fingerprint,
     sourceTargets: source.targets, sourceRecord: source.record, sourceOta: source.ota,
@@ -2240,26 +2219,16 @@ async function sign(guest: Guest, run: Run, controllerCommit: string, built: Bui
     });
     await writeFile(qualificationManifestFile, `${JSON.stringify(manifest, null, 2)}\n`, { flag: "wx", mode: 0o600 });
   }
-  const [
-    targetArtifact,
-    recordArtifact,
-    otaArtifact,
-    updaterApkArtifact,
-    imageArtifact,
-    avbArtifact,
-    manifestArtifact,
-  ] = await Promise.all([
-    upload(signedFiles, run.bucket, `${run.prefix}/sign/signed-target-files.zip`, targetFilesSha256),
-    upload(signedRecordFile, run.bucket, `${run.prefix}/sign/release-record.json`, recordSha256),
-    upload(ota, run.bucket,
-      guest.purpose === "qualification" ? `${run.prefix}/sign/ota.zip` : `signed/os-ota/${otaSha256}/${attemptKey}/ota.zip`, otaSha256),
-    upload(updaterApk, run.bucket, `${run.prefix}/sign/system-updater.apk`),
-    upload(signedImage, run.bucket, `${run.prefix}/sign/fastboot-image.zip`, factorySha256),
-    upload(path.join(output, "avb_pkmd.bin"), run.bucket, `${run.prefix}/sign/avb_pkmd.bin`),
-    qualificationManifestFile === undefined
-      ? Promise.resolve(undefined)
-      : upload(qualificationManifestFile, run.bucket, `${run.prefix}/sign/qualification-manifest.json`),
-  ]);
+  const targetArtifact = await upload(signedFiles, run.bucket, `${run.prefix}/sign/signed-target-files.zip`, targetFilesSha256);
+  const recordArtifact = await upload(signedRecordFile, run.bucket, `${run.prefix}/sign/release-record.json`, recordSha256);
+  const otaArtifact = await upload(ota, run.bucket,
+    guest.purpose === "qualification" ? `${run.prefix}/sign/ota.zip` : `signed/os-ota/${otaSha256}/${attemptKey}/ota.zip`, otaSha256);
+  const updaterApkArtifact = await upload(updaterApk, run.bucket, `${run.prefix}/sign/system-updater.apk`);
+  const imageArtifact = await upload(signedImage, run.bucket, `${run.prefix}/sign/fastboot-image.zip`, factorySha256);
+  const avbArtifact = await upload(path.join(output, "avb_pkmd.bin"), run.bucket, `${run.prefix}/sign/avb_pkmd.bin`);
+  const manifestArtifact = qualificationManifestFile === undefined
+    ? undefined
+    : await upload(qualificationManifestFile, run.bucket, `${run.prefix}/sign/qualification-manifest.json`);
   const body = {
     schema: "alpha-pixel-signing/v1", commit: run.commit, controllerCommit, sdkCommit: built.sdkCommit,
     ...(signer && { signerCommit: signer.toolCommit, signerSdkCommit: guest.sdkCommit,
