@@ -1528,6 +1528,10 @@ async function withAbfsWorkspace<T>(
         await mkdir(path.dirname(targetStaged), { recursive: true, mode: 0o755 });
         await cp(stagedDir, targetStaged, { recursive: true, verbatimSymlinks: true });
         runAbfs(["setup", "--compiled", abfsBinDir, "--no-ares=true", abfsMountRoot], abfsMountRoot);
+        const repoMountDetails = path.join(abfsMountRoot, ".repo/mount-details");
+        await mkdir(path.dirname(repoMountDetails), { recursive: true, mode: 0o755 });
+        await rm(repoMountDetails, { force: true });
+        await symlink("../.abfs.mount-details", repoMountDetails);
       },
       restoreOut: () => restoreAbfsOutCache({
         manifestPath: outManifestPath,
