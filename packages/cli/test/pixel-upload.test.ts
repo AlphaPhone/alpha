@@ -227,14 +227,23 @@ describe('Chunked GCS resumable upload for Pixel release artifacts (spec/app/ima
         }
         return Promise.resolve(new Response("Backend unavailable", { status: 503 }));
       };
-      await expect(uploadResumableFile({
-        file,
-        bucket,
-        object: "pixel-builds/1/1/sign/signed-target-files.zip",
-        authorization: () => Promise.resolve({ Authorization: `Bearer ${secretToken}` }),
-        fetchImpl: finalFailure,
-        chunkBytes: chunkSize,
-      })).rejects.toThrow("Private object upload failed (503)");
+      let finalErrorText = "";
+      try {
+        await uploadResumableFile({
+          file,
+          bucket,
+          object: "pixel-builds/1/1/sign/signed-target-files.zip",
+          authorization: () => Promise.resolve({ Authorization: `Bearer ${secretToken}` }),
+          fetchImpl: finalFailure,
+          chunkBytes: chunkSize,
+          retryDelayMs: 0,
+        });
+      } catch (error) {
+        finalErrorText = error instanceof Error ? error.message : String(error);
+      }
+      expect(finalErrorText).toContain("Private object upload failed (503)");
+      expect(finalErrorText).toContain("Backend unavailable");
+      expect(finalErrorText).not.toContain(secretToken);
 
       await expect(uploadResumableFile({
         file,
@@ -244,6 +253,68 @@ describe('Chunked GCS resumable upload for Pixel release artifacts (spec/app/ima
         fetchImpl: intermediateFailure,
         chunkBytes: 1024,
       })).rejects.toThrow("positive multiple of 262144 bytes");
+    });
+  });
+
+  it("resumes after a transient 503 and fails closed if retryable 503s exhaust retries", async () => {
+    const chunkSize = 256 * 1024;
+    const payload = Buffer.alloc(chunkSize + 10, 0x42);
+    const secretToken = "ya29.retry-secret-do-not-leak";
+    const object = "pixel-builds/1/1/sign/retry-target-files.zip";
+
+    await withTempFile(payload, async (file) => {
+      const resumableFetch = (
+        probeHeaders: Record<string, string> | undefined,
+        onChunk: () => Response,
+      ): typeof fetch => (_input, init) => {
+        if ((init?.method ?? "GET") === "POST") {
+          return Promise.resolve(new Response(null, { status: 200, headers: { location: uploadSession } }));
+        }
+        const range = new Headers(init?.headers).get("content-range") ?? "";
+        if (range.startsWith("bytes */")) {
+          return Promise.resolve(new Response(null, { status: 308, headers: probeHeaders }));
+        }
+        return Promise.resolve(onChunk());
+      };
+
+      const upload = (fetchImpl: typeof fetch) => uploadResumableFile({
+        file,
+        bucket,
+        object,
+        authorization: () => Promise.resolve({ Authorization: `Bearer ${secretToken}` }),
+        fetchImpl,
+        chunkBytes: chunkSize,
+        retryDelayMs: 0,
+      });
+
+      let transientAttempts = 0;
+      const stored = await upload(resumableFetch({ range: `bytes=0-${chunkSize - 1}` }, () => {
+        transientAttempts += 1;
+        if (transientAttempts === 1) {
+          return new Response(null, { status: 308, headers: { range: `bytes=0-${chunkSize - 1}` } });
+        }
+        if (transientAttempts === 2) {
+          return new Response("Transient 503", { status: 503 });
+        }
+        return new Response(JSON.stringify({
+          bucket,
+          name: object,
+          size: String(payload.byteLength),
+          generation: "9004",
+        }), { status: 200 });
+      }));
+      expect(stored.generation).toBe("9004");
+      expect(transientAttempts).toBe(3);
+
+      let exhaustedError = "";
+      try {
+        await upload(resumableFetch(undefined, () => new Response("Persistent 503", { status: 503 })));
+      } catch (error) {
+        exhaustedError = error instanceof Error ? error.message : String(error);
+      }
+      expect(exhaustedError).toContain("Private object upload failed (503)");
+      expect(exhaustedError).toContain("Persistent 503");
+      expect(exhaustedError).not.toContain(secretToken);
     });
   });
 });

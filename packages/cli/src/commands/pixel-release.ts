@@ -362,6 +362,7 @@ async function fetchWithRetry(
   init: RequestInit | (() => Promise<RequestInit>),
   fetchImpl: typeof fetch = fetch,
   maxAttempts = 4,
+  retryDelayMs = 1_000,
 ): Promise<Response> {
   let lastErr: unknown;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -374,7 +375,7 @@ async function fetchWithRetry(
       lastErr = err;
       if (attempt === maxAttempts) throw formatFetchError(context, err);
     }
-    await sleepMs(1_000 * 2 ** (attempt - 1));
+    if (retryDelayMs > 0) await sleepMs(retryDelayMs * 2 ** (attempt - 1));
   }
   throw formatFetchError(context, lastErr);
 }
@@ -472,6 +473,7 @@ export async function uploadResumableFile(options: {
   readonly authorization: () => Promise<Record<string, string>>;
   readonly fetchImpl?: typeof fetch;
   readonly chunkBytes?: number;
+  readonly retryDelayMs?: number;
 }): Promise<{
   readonly bucket: string;
   readonly object: string;
@@ -481,6 +483,7 @@ export async function uploadResumableFile(options: {
 }> {
   const fetchImpl = options.fetchImpl ?? fetch;
   const chunkBytes = options.chunkBytes ?? PIXEL_UPLOAD_CHUNK_BYTES;
+  const retryDelayMs = options.retryDelayMs ?? 1_000;
   if (!Number.isSafeInteger(chunkBytes) || chunkBytes < uploadChunkGranularity || chunkBytes % uploadChunkGranularity !== 0) {
     throw new Error(`Resumable upload chunk size must be a positive multiple of ${uploadChunkGranularity} bytes`);
   }
@@ -501,6 +504,8 @@ export async function uploadResumableFile(options: {
       },
     }),
     fetchImpl,
+    4,
+    retryDelayMs,
   );
   const location = start.headers.get("location");
   if (!start.ok || !location || new URL(location).origin !== url.origin) {
@@ -520,6 +525,8 @@ export async function uploadResumableFile(options: {
         body: new Uint8Array(0),
       },
       fetchImpl,
+      4,
+      retryDelayMs,
     );
     if (!uploaded.ok) {
       const detail = await responseSnippet(uploaded);
@@ -537,6 +544,7 @@ export async function uploadResumableFile(options: {
         const end = Math.min(offset + chunkBytes, total);
         const chunk = await readChunk(handle, scratch, offset, end - offset);
         let response: Response;
+        let retryableFailure: { readonly status: number; readonly detail: string } | undefined;
         try {
           response = await fetchImpl(location, {
             method: "PUT",
@@ -548,15 +556,23 @@ export async function uploadResumableFile(options: {
             body: chunk,
           });
           if (isRetryableStatus(response.status)) {
-            await response.body?.cancel();
+            if (networkRetries >= 4) {
+              const detail = await responseSnippet(response);
+              retryableFailure = { status: response.status, detail };
+            } else {
+              await response.body?.cancel();
+            }
             throw new Error(`retryable HTTP ${response.status}`);
           }
         } catch (err) {
           networkRetries += 1;
           if (networkRetries > 4) {
+            if (retryableFailure) {
+              throw new Error(`Private object upload failed (${retryableFailure.status}): ${options.object}${retryableFailure.detail}`, { cause: err });
+            }
             throw formatFetchError(`Private object upload chunk failed (${options.object}, offset ${offset}/${total})`, err);
           }
-          await sleepMs(1_000 * 2 ** (networkRetries - 1));
+          if (retryDelayMs > 0) await sleepMs(retryDelayMs * 2 ** (networkRetries - 1));
           const probe = await fetchWithRetry(
             `Private object upload status probe failed (${options.object})`,
             location,
@@ -566,6 +582,8 @@ export async function uploadResumableFile(options: {
               headers: { "Content-Length": "0", "Content-Range": `bytes */${total}` },
             },
             fetchImpl,
+            4,
+            retryDelayMs,
           );
           if (probe.status === 200 || probe.status === 201) {
             completed = probe;
@@ -574,7 +592,7 @@ export async function uploadResumableFile(options: {
           }
           if (probe.status !== 308) {
             const detail = await responseSnippet(probe);
-            throw new Error(`Private object upload resume refused (${probe.status}): ${options.object}${detail}`, { cause: err });
+            throw new Error(`Private object upload failed (${probe.status}): ${options.object}${detail}`, { cause: err });
           }
           await probe.body?.cancel();
           const probeRange = probe.headers.get("range");
