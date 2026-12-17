@@ -39,10 +39,10 @@ import org.robolectric.util.ReflectionHelpers;
 @Config(sdk = 35)
 public final class AlphaAgentPluginSignalTest {
 
-    private static final Session TEST_SESSION = new Session(42L, 1L, "owner-test");
+    private static final Session TEST_SESSION = new Session(42L, "owner-test");
 
     private static AgentSocketClient singleReplyClient(int status, String replyJson) {
-        return new AgentSocketClient(socket -> new AgentSocketClient.Connection() {
+        return new AgentSocketClient(socket -> new AgentSocketClient.Link() {
             private volatile ByteArrayInputStream replyStream;
 
             @Override public OutputStream output() {
@@ -51,24 +51,37 @@ public final class AlphaAgentPluginSignalTest {
 
                     @Override public void write(int b) {
                         buf.write(b);
-                        if (b == '\n') handleLine(buf.toString(StandardCharsets.UTF_8));
+                        if (b == '\n') handleLine();
+                    }
+
+                    @Override public void write(byte[] b, int off, int len) {
+                        buf.write(b, off, len);
+                        for (int i = off; i < off + len; i++) {
+                            if (b[i] == '\n') {
+                                handleLine();
+                                break;
+                            }
+                        }
+                    }
+
+                    private void handleLine() {
+                        if (replyStream != null) return;
+                        try {
+                            JSONObject req = new JSONObject(buf.toString(StandardCharsets.UTF_8).trim());
+                            JSONObject result = new JSONObject()
+                                .put("status", status)
+                                .put("headers", new JSONObject())
+                                .put("body", replyJson);
+                            String ndjson = new JSONObject()
+                                .put("id", req.getString("id"))
+                                .put("ok", true)
+                                .put("result", result) + "\n";
+                            replyStream = new ByteArrayInputStream(ndjson.getBytes(StandardCharsets.UTF_8));
+                        } catch (Exception failed) {
+                            throw new RuntimeException(failed);
+                        }
                     }
                 };
-            }
-
-            private void handleLine(String line) {
-                try {
-                    JSONObject req = new JSONObject(line);
-                    String frameId = req.getString("id");
-                    JSONObject result = new JSONObject()
-                        .put("status", status)
-                        .put("headers", new JSONObject())
-                        .put("body", replyJson);
-                    String ndjson = new JSONObject().put("id", frameId).put("ok", true).put("result", result) + "\n";
-                    replyStream = new ByteArrayInputStream(ndjson.getBytes(StandardCharsets.UTF_8));
-                } catch (Exception failed) {
-                    throw new RuntimeException(failed);
-                }
             }
 
             @Override public InputStream input() {
@@ -193,7 +206,8 @@ public final class AlphaAgentPluginSignalTest {
             CountDownLatch chatsLatch = new CountDownLatch(1);
             AtomicReference<JSObject> chatsResolved = new AtomicReference<>();
             AtomicReference<String> chatsRejected = new AtomicReference<>();
-            JSObject chatsCall = new JSObject().put("id", "chats-1").put("method", "GET").put("path", "/api/signal/account/chats?filter=all");
+            assertTrue(AlphaAgentService.isSignalChatsRoute("GET", "/api/signal/account/chats?filter=all"));
+            JSObject chatsCall = new JSObject().put("id", "chats-1").put("method", "GET").put("path", "/api/signal/account/chats");
             plugin.request(new PluginCall(null, "ElizaAgent", "chats", "request", chatsCall) {
                 @Override public void resolve(JSObject ret) {
                     chatsResolved.set(ret);
@@ -258,9 +272,10 @@ public final class AlphaAgentPluginSignalTest {
             assertFalse(signOutOk.get().getJSObject("data").has("code"));
         } finally {
             plugin.handleOnDestroy();
+            channel.retire(epoch);
             ReflectionHelpers.setField(channel, "client", originalClient);
             if (originalRendererRoutes != null) {
-                policy.gate(CallerKind.RENDERER).restore(originalRendererRoutes);
+                policy.loadRoutes(CallerKind.RENDERER, originalRendererRoutes);
             }
         }
     }
