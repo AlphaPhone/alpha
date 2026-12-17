@@ -1,18 +1,26 @@
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:http";
+import { createServer, type Server } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { buffer } from "node:stream/consumers";
 import { describe, expect, it } from "vitest";
-import { PIXEL_UPLOAD_CHUNK_BYTES, uploadResumableFile } from "../src/commands/pixel-release.ts";
+import { http1Fetch, PIXEL_UPLOAD_CHUNK_BYTES, uploadResumableFile } from "../src/commands/pixel-release.ts";
 
 const bucket = "alpha-aosp-lab-20261024-private-apks";
 const uploadSession = `https://storage.googleapis.com/upload/storage/v1/b/${bucket}/o?upload_id=session-1`;
 
 function requestUrl(input: Parameters<typeof fetch>[0]): string {
   return typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+}
+
+async function listenLocal(server: Server): Promise<string> {
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Expected a TCP port");
+  return `http://127.0.0.1:${address.port}`;
 }
 
 async function withTempFile(data: Uint8Array, run: (file: string) => Promise<void>): Promise<void> {
@@ -120,14 +128,10 @@ describe('Chunked GCS resumable upload for Pixel release artifacts (spec/app/ima
         bucket, name: object, size: String(persisted), generation: "9002",
       }));
     });
-    server.listen(0, "127.0.0.1");
-    await once(server, "listening");
-    const address = server.address();
-    if (!address || typeof address === "string") throw new Error("Expected a TCP port");
-    const origin = `http://127.0.0.1:${address.port}`;
+    const origin = await listenLocal(server);
     const fetchImpl: typeof fetch = (input, init) => {
       const target = new URL(requestUrl(input));
-      return fetch(new URL(target.pathname + target.search, origin), init);
+      return http1Fetch(new URL(target.pathname + target.search, origin), init);
     };
 
     await withTempFile(payload, async (file) => {
@@ -316,5 +320,131 @@ describe('Chunked GCS resumable upload for Pixel release artifacts (spec/app/ima
       expect(exhaustedError).toContain("Persistent 503");
       expect(exhaustedError).not.toContain(secretToken);
     });
+  });
+
+  it("recovers from transient NGHTTP2_ENHANCE_YOUR_CALM errors across up to 6 attempts", async () => {
+    const chunkSize = 256 * 1024;
+    const payload = Buffer.alloc(chunkSize + 12, 0x43);
+    const object = "pixel-builds/50096170949/1/sign/avb_pkmd.bin";
+    const calmError = () => {
+      const cause = Object.assign(
+        new Error("Stream closed with error code NGHTTP2_ENHANCE_YOUR_CALM"),
+        { code: "ERR_HTTP2_STREAM_ERROR" },
+      );
+      return new TypeError("fetch failed", { cause });
+    };
+
+    await withTempFile(payload, async (file) => {
+      let postAttempts = 0;
+      let putAttempts = 0;
+      const fetchImpl: typeof fetch = (_input, init) => {
+        if ((init?.method ?? "GET") === "POST") {
+          postAttempts += 1;
+          if (postAttempts <= 4) return Promise.reject(calmError());
+          return Promise.resolve(new Response(null, { status: 200, headers: { location: uploadSession } }));
+        }
+        const range = new Headers(init?.headers).get("content-range") ?? "";
+        if (range.startsWith("bytes */")) {
+          return Promise.resolve(new Response(null, { status: 308 }));
+        }
+        putAttempts += 1;
+        if (putAttempts === 1) return Promise.reject(calmError());
+        if (putAttempts === 2) {
+          return Promise.resolve(new Response(null, { status: 308, headers: { range: `bytes=0-${chunkSize - 1}` } }));
+        }
+        return Promise.resolve(new Response(JSON.stringify({
+          bucket,
+          name: object,
+          size: String(payload.byteLength),
+          generation: "9005",
+        }), { status: 200 }));
+      };
+
+      const stored = await uploadResumableFile({
+        file,
+        bucket,
+        object,
+        authorization: () => Promise.resolve({ Authorization: "Bearer secret-token" }),
+        fetchImpl,
+        chunkBytes: chunkSize,
+        retryDelayMs: 0,
+      });
+      expect(postAttempts).toBe(5);
+      expect(putAttempts).toBe(3);
+      expect(stored.generation).toBe("9005");
+    });
+  });
+
+  it("uses strict HTTP/1.1 in http1Fetch for streaming, 308 manual, 302 error, bodies, and aborts", async () => {
+    const connections: string[] = [];
+    const controller = new AbortController();
+    await using server = createServer(async (req, res) => {
+      connections.push(`${req.httpVersion}:${String(req.headers.connection ?? "")}`);
+      if (req.url === "/stream") {
+        res.writeHead(200, { "Content-Type": "application/octet-stream" });
+        res.write(Buffer.from("part-1-"));
+        res.end(Buffer.from("part-2"));
+        return;
+      }
+      if (req.url === "/echo") {
+        const body = await buffer(req);
+        res.writeHead(200, { "X-Method": req.method ?? "" }).end(body);
+        return;
+      }
+      if (req.url === "/no-content") {
+        res.writeHead(204).end();
+        return;
+      }
+      if (req.url === "/resume") {
+        res.writeHead(308, { Range: "bytes=0-1023" }).end();
+        return;
+      }
+      if (req.url === "/redirect") {
+        res.writeHead(302, { Location: "/stream" }).end();
+        return;
+      }
+      if (req.url === "/hang") {
+        req.on("close", () => {
+          if (!res.writableEnded) res.destroy();
+        });
+        controller.abort(new Error("cancelled-by-test"));
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    const origin = await listenLocal(server);
+
+    const streamed = await http1Fetch(`${origin}/stream`);
+    expect(streamed.status).toBe(200);
+    expect(streamed.body).not.toBeNull();
+    expect(await streamed.text()).toBe("part-1-part-2");
+
+    const postEcho = await http1Fetch(`${origin}/echo`, { method: "POST", body: "hello-http1" });
+    expect(postEcho.headers.get("x-method")).toBe("POST");
+    expect(await postEcho.text()).toBe("hello-http1");
+
+    const putBytes = new Uint8Array([1, 2, 3, 4]);
+    const putEcho = await http1Fetch(new URL(`${origin}/echo`), { method: "PUT", body: putBytes.buffer });
+    expect(putEcho.headers.get("x-method")).toBe("PUT");
+    expect(Buffer.from(await putEcho.arrayBuffer()).equals(Buffer.from(putBytes))).toBe(true);
+
+    const noContent = await http1Fetch(`${origin}/no-content`);
+    expect(noContent.status).toBe(204);
+    expect(noContent.body).toBeNull();
+
+    const resume = await http1Fetch(`${origin}/resume`, { method: "PUT", redirect: "manual" });
+    expect(resume.status).toBe(308);
+    expect(resume.headers.get("range")).toBe("bytes=0-1023");
+    await resume.body?.cancel();
+
+    await expect(http1Fetch(`${origin}/redirect`, { redirect: "error" })).rejects.toThrow(/Unexpected redirect \(302\)/);
+
+    await expect(http1Fetch(`${origin}/hang`, { signal: controller.signal })).rejects.toThrow();
+
+    const aborted = new AbortController();
+    aborted.abort(new Error("already-aborted"));
+    await expect(http1Fetch(`${origin}/stream`, { signal: aborted.signal })).rejects.toThrow("already-aborted");
+
+    expect(connections.every((entry) => entry === "1.1:close")).toBe(true);
   });
 });
