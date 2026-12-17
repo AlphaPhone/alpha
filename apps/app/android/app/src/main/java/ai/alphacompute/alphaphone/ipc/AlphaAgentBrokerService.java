@@ -920,9 +920,7 @@ public final class AlphaAgentBrokerService extends Service {
     }
 
     static boolean nativeSignalList(String caller, String method, String path) {
-        String list = "/api/signal/account/chats";
-        return SIGNAL_PACKAGE.equals(caller) && "GET".equals(method) && path != null &&
-            (path.equals(list) || path.startsWith(list + "?"));
+        return SIGNAL_PACKAGE.equals(caller) && AlphaAgentService.isSignalChatsRoute(method, path);
     }
 
     private FailCode dispatch(
@@ -1033,24 +1031,17 @@ public final class AlphaAgentBrokerService extends Service {
     }
 
     static boolean isSignalSignOut(String method, String path) {
-        return "POST".equals(method) && signalRoute(path, "/api/signal/account/sign-out");
+        return AlphaAgentService.isSignalSignOutRoute(method, path);
     }
 
     private static boolean signalRoute(String path, String expected) {
-        return expected.equals(decodedRoute(path));
-    }
-
-    private static String decodedRoute(String path) {
-        String route = AlphaSuitePolicy.normalizePath(path);
-        if (route == null) return null;
-        for (int i = 0; i < 3 && route.indexOf('%') >= 0; i++) route = android.net.Uri.decode(route);
-        return route.endsWith("/") ? route.substring(0, route.length() - 1) : route;
+        return expected.equals(AlphaAgentService.decodedSignalRoute(path));
     }
 
     // spec/app/home/cards.md, "Story: Open my day from a card"
     static Source changedComms(String method, String path) {
         if (!"POST".equals(method) && !"DELETE".equals(method)) return null;
-        String route = decodedRoute(path);
+        String route = AlphaAgentService.decodedSignalRoute(path);
         if (route == null) return null;
         if ("DELETE".equals(method)) {
             return route.matches("/api/signal/account/chats/[^/]+") ? Source.SIGNAL : null;
@@ -1073,10 +1064,8 @@ public final class AlphaAgentBrokerService extends Service {
     // Suppress that body and expose no credentials, owner metadata or wipe marker.
     static boolean rejectUnconfirmedWipe(IAlphaRequestCallback cb, String id, long status, BooleanSupplier receipt)
         throws RemoteException {
-        if (receipt == null || status < 200 || status >= 300 || receipt.getAsBoolean()) return false;
-        String error = "{\"code\":\"SIGNAL_UNLINK_UNCONFIRMED\",\"message\":"
-            + "\"Signal could not confirm removing this device's link. Check linked devices on your primary phone.\"}";
-        cb.onResponse(id, 409, error.getBytes(StandardCharsets.UTF_8), null);
+        if (!AlphaAgentService.isUnconfirmedSignalWipe(status, receipt)) return false;
+        cb.onResponse(id, 409, AlphaAgentService.SIGNAL_UNLINK_UNCONFIRMED_JSON.getBytes(StandardCharsets.UTF_8), null);
         return true;
     }
 

@@ -63,7 +63,7 @@ import {
 } from "../../gen/app__signal.effect.vibe"
 import * as Prefs from "../../gen/app__settings__preferences.effect.vibe"
 import { messagingContextMessages } from "../../gen/app__assistant__context.effect.vibe"
-import { safetyQrBytes } from "./helpers.ts"
+import { safetyQrBytes, safeLabel } from "./helpers.ts"
 import { waiting } from "../home/waiting.vibe"
 import { MessagingBridge, type MessagingContextSnapshot, boundedMessagingContext, contextTeller } from "../messaging/bridge.vibe"
 import { Agent, Device, Garbled, type NoticeLinkFor, type Reached, Refused, Unreachable, Unsent, agentRoute, ask } from "../platform/index.vibe"
@@ -134,6 +134,14 @@ export interface SignalShown {
   readonly lastRegisterTransport: Transport
   readonly surface: SignalSurfaceFlags
   readonly alpha: SignalAlphaShown
+  readonly chatThumbnails: Readonly<Record<string, string>>
+  readonly uniqueDirectNames: Readonly<Record<string, boolean>>
+  readonly backend: string | undefined
+  readonly websocketConnected: boolean
+  readonly linkError: string | undefined
+  readonly syncing: boolean
+  readonly syncNotice: string | undefined
+  readonly syncCooldownUntil: number
   readonly now: number
 }
 
@@ -208,6 +216,8 @@ export service SignalDesk {
   askAlpha(prompt: string): void!!
   stopAlpha(): void!!
   clearAlphaError(): void!!
+  syncFromPhone(): void!!
+  dismissSyncNotice(): void!!
   look(): void!!
 }
 
@@ -242,14 +252,23 @@ function parseRefusalReason(reason: string | undefined): { readonly code: string
   return { code: "SIGNAL_REFUSED", message: trimmed }
 }
 
+const SYNC_COOLDOWN_MS = 15_000
+const SYNC_REQUESTED_NOTICE = "Sync requested from your primary phone. Chats will appear shortly."
+
 /** The client of `@elizaos/plugin-signal` routes carried through Alpha's `Agent` service. */
-function clientOver(agent: Reached): SignalAccountClient {
+function clientOver(
+  agent: Reached,
+  onRawResponse: (path: string, status: number, body: unknown) => void,
+): SignalAccountClient {
   return signalAccountClient({
     request: (method, path, body) => {
       if (method === "GET" || method === "POST") {
-        return Effect.mapError(
-          Effect.provideService(agentRoute(method, path, body), Agent, agent),
-          () => new SignalAccountUnreachable({ reason: "The agent could not be reached." }),
+        return Effect.tap(
+          Effect.mapError(
+            Effect.provideService(agentRoute(method, path, body), Agent, agent),
+            () => new SignalAccountUnreachable({ reason: "The agent could not be reached." }),
+          ),
+          (response) => Effect.sync(() => onRawResponse(path, response.status, response.body)),
         )
       }
       const req = method === "PATCH"
@@ -257,7 +276,9 @@ function clientOver(agent: Reached): SignalAccountClient {
         : HttpClientRequest.delete(path)
       return effect {
         return effect {
-          return { status: 200, body: try agent.call(req) }
+          const result = try agent.call(req)
+          onRawResponse(path, 200, result)
+          return { status: 200, body: result }
         } catch effect (failure) => match (failure) {
           when Refused: { status: failure.status, body: { error: parseRefusalReason(failure.reason) } };
           when Garbled: throw new SignalAccountUnreachable({ reason: "Invalid response from Signal." });
@@ -351,7 +372,7 @@ function contextOf(shown: SignalShown): MessagingContextSnapshot {
       : {
           conversation: {
             id: chat,
-            title: row?.title ?? chat,
+            title: row !== undefined ? safeLabel(row) : chat,
             kind: shown.conversation.state.kind,
             muted: row?.muted ?? false,
             unreadCount: row?.unread ?? 0,
@@ -1406,6 +1427,14 @@ function initialSignalShown(
     lastRegisterTransport: "Sms",
     surface: defaultSurface,
     alpha: defaultAlpha,
+    chatThumbnails: {},
+    uniqueDirectNames: {},
+    backend: undefined,
+    websocketConnected: true,
+    linkError: undefined,
+    syncing: false,
+    syncNotice: undefined,
+    syncCooldownUntil: 0,
     now,
   }
 }
@@ -1499,7 +1528,50 @@ function makeConversationControls(deps: Omit<SignalCoreDeps, "client"> & {
 const made = effect {
   const time = try Time
   const agent = try Agent
-  const client = clientOver(agent)
+  let pendingThumbnails: Record<string, string> = {}
+  let pendingUniqueDirectNames: Record<string, boolean> = {}
+  let pendingBackend: string | undefined = undefined
+  let pendingWebsocketConnected = true
+  let pendingLinkError: string | undefined = undefined
+
+  function observeRawSignalReply(path: string, status: number, body: unknown): void {
+    if (status < 200 || status >= 300 || typeof body !== "object" || body === null) return
+    const record = body as Record<string, unknown>
+    if (path.startsWith("/api/signal/account/chats")) {
+      const rows = Array.isArray(record.chats) ? record.chats : []
+      for (const item of rows) {
+        if (typeof item !== "object" || item === null) continue
+        const row = item as Record<string, unknown>
+        const id = typeof row.chat === "string" ? row.chat : (typeof row.id === "string" ? row.id : "")
+        if (id === "") continue
+        const thumb = typeof row.nativeContactThumbnail === "string"
+          ? row.nativeContactThumbnail
+          : (typeof row.avatar === "string" ? row.avatar : undefined)
+        if (thumb !== undefined && thumb !== "") pendingThumbnails[id] = thumb
+        if (row.nativeUniqueDirectName === true) pendingUniqueDirectNames[id] = true
+      }
+      return
+    }
+    if (path.startsWith("/api/signal/account/status")) {
+      if (typeof record.backend === "string" && record.backend.trim() !== "") {
+        pendingBackend = record.backend.trim()
+      }
+      if (typeof record.websocketConnected === "boolean") {
+        pendingWebsocketConnected = record.websocketConnected
+      }
+      const state = typeof record.state === "string" ? record.state.toLowerCase() : ""
+      const errText = typeof record.error === "string" && record.error.trim() !== "" ? record.error.trim() : undefined
+      const authObj = typeof record.auth === "object" && record.auth !== null ? record.auth as Record<string, unknown> : undefined
+      const authStage = typeof authObj?.stage === "string" ? authObj.stage : ""
+      if (state === "error") {
+        pendingLinkError = errText ?? "Device linking failed. Generate a new QR code to try again."
+      } else if (authStage === "Authenticated" || (typeof record.qrUri === "string" && record.qrUri !== "" && errText === undefined)) {
+        pendingLinkError = undefined
+      }
+    }
+  }
+
+  const client = clientOver(agent, observeRawSignalReply)
   const lists: SignalChatListScreen = try signalChatListScreen(client)
   const chats: SignalConversationScreen = try signalConversationScreen(client)
   let controller = new TurnController(agent.runtime)
@@ -1521,12 +1593,21 @@ const made = effect {
     const mergedChats = patch.allChats !== undefined
       ? mergeKnownChats(patch.allChats, listView.chats)
       : mergeKnownChats(current.allChats, listView.chats)
+    const nextThumbnails = patch.chatThumbnails ?? { ...current.chatThumbnails, ...pendingThumbnails }
+    const nextUniqueDirectNames = patch.uniqueDirectNames ?? { ...current.uniqueDirectNames, ...pendingUniqueDirectNames }
+    const retireSyncNotice = mergedChats.length > 0 && current.syncNotice === SYNC_REQUESTED_NOTICE && patch.syncNotice === undefined
     shown.set({
       ...current,
       ...patch,
       list: listView,
       allChats: mergedChats,
       conversation: try chats.view(),
+      chatThumbnails: nextThumbnails,
+      uniqueDirectNames: nextUniqueDirectNames,
+      backend: patch.backend !== undefined ? patch.backend : (pendingBackend ?? current.backend),
+      websocketConnected: patch.websocketConnected ?? pendingWebsocketConnected,
+      linkError: "linkError" in patch ? patch.linkError : pendingLinkError,
+      ...(retireSyncNotice ? { syncNotice: undefined } : {}),
       now: patch.now ?? (now > 0 ? now : current.now),
     })
   }
@@ -1537,9 +1618,14 @@ const made = effect {
     controller = new TurnController(agent.runtime)
     sessionKey = nextKey
     generation += 1
+    pendingThumbnails = {}
+    pendingUniqueDirectNames = {}
+    pendingLinkError = undefined
     const current = shown.get()
     shown.set({
       ...initialSignalShown(current.list, current.conversation, current.now),
+      backend: pendingBackend ?? current.backend,
+      websocketConnected: pendingWebsocketConnected,
       alpha: { ...defaultAlpha, shareAllowed: current.alpha.shareAllowed },
     })
     void prior.interrupt().catch(() => undefined)
@@ -1603,6 +1689,11 @@ const made = effect {
             decided: undefined,
             decidedOpKind: undefined,
             surface: defaultSurface,
+            chatThumbnails: {},
+            uniqueDirectNames: {},
+            syncing: false,
+            syncNotice: undefined,
+            syncCooldownUntil: 0,
           }
         : {}),
       devices: devices ?? (signedIn && !changed ? current.devices : []),
@@ -1702,6 +1793,59 @@ const made = effect {
     },
   })
 
+  effect function syncFromPhone(): void!! {
+    const cur = shown.get()
+    if (cur.syncing) return
+    const now = try time.latest()
+    const effectiveNow = now > 0 ? now : cur.now
+    if (cur.syncCooldownUntil > effectiveNow) {
+      const waitSec = Math.max(1, Math.ceil((cur.syncCooldownUntil - effectiveNow) / 1000))
+      try show({ syncNotice: `Wait ${waitSec}s before requesting another sync.` })
+      return
+    }
+    const gen = generation
+    try show({ syncing: true, actionError: undefined })
+    const reply = Effect.provideService(agentRoute("POST", "/api/signal/account/sync", {}), Agent, agent) catch () => undefined
+    if (gen !== generation) return
+    if (reply === undefined) {
+      try show({ syncing: false, syncNotice: "Can't reach Signal right now to sync." })
+      return
+    }
+    const body = typeof reply.body === "object" && reply.body !== null ? reply.body as Record<string, unknown> : {}
+    const errText = typeof body.error === "string" && body.error.trim() !== ""
+      ? body.error.trim()
+      : (typeof body.message === "string" && body.message.trim() !== "" ? body.message.trim() : undefined)
+    if (reply.status === 429) {
+      const retryAfterSec = typeof body.retryAfterSeconds === "number" && body.retryAfterSeconds > 0
+        ? body.retryAfterSeconds
+        : 15
+      try show({
+        syncing: false,
+        syncCooldownUntil: effectiveNow + retryAfterSec * 1000,
+        syncNotice: errText ?? "Wait 15 seconds before requesting another sync.",
+      })
+      return
+    }
+    if (reply.status >= 200 && reply.status < 300) {
+      const isPrimary = body.reason === "primary_device"
+      try show({
+        syncing: false,
+        syncCooldownUntil: effectiveNow + SYNC_COOLDOWN_MS,
+        syncNotice: isPrimary ? "This phone is your primary Signal device." : SYNC_REQUESTED_NOTICE,
+      })
+      try look()
+      return
+    }
+    try show({
+      syncing: false,
+      syncNotice: errText ?? "Could not sync from your primary phone right now.",
+    })
+  }
+
+  effect function dismissSyncNotice(): void!! {
+    try show({ syncNotice: undefined })
+  }
+
   return {
     shown,
     ...controls,
@@ -1711,6 +1855,8 @@ const made = effect {
     ...mediaAndTyping,
     ...searchAndPolicy,
     ...alphaActions,
+    syncFromPhone,
+    dismissSyncNotice,
     look,
   } satisfies SignalDesk.Shape
 }
@@ -1725,13 +1871,15 @@ const reading = started(effect {
 const worthReading = (shown: SignalShown) =>
   shown.status === undefined ? !shown.absent : signalShowsChats(shown.status.auth.stage)
 
-function signalWatchCadence(activeView: boolean, snapshot: SignalShown): "Foreground" | "Background" | "Paused" {
+function signalWatchCadence(activeView: boolean, snapshot: SignalShown): "Linking" | "Foreground" | "Background" | "Paused" {
+  const stage = snapshot.status?.auth.stage
+  if (activeView && (stage === "LinkSecondaryQr" || stage === "LinkSecondaryNaming")) return "Linking"
   if (activeView) return "Foreground"
   return worthReading(snapshot) ? "Background" : "Paused"
 }
 
 /**
- * While Signal is on top, polls status, chats, and open chat every few seconds;
+ * While Signal is on top, polls status, chats, and open chat every few seconds (2s during QR linking);
  * otherwise polls slowly for Home cards while authenticated.
  */
 const watching = started(effect {
@@ -1746,8 +1894,8 @@ const watching = started(effect {
   )
   const pollStream = Stream.switchMap(modeStream, (cadence) => {
     if (cadence === "Paused") return Stream.succeed(false)
-    const isFront = cadence === "Foreground"
-    const interval = isFront ? "5 seconds" : "3 minutes"
+    const isFront = cadence === "Foreground" || cadence === "Linking"
+    const interval = cadence === "Linking" ? "2 seconds" : cadence === "Foreground" ? "5 seconds" : "3 minutes"
     return Stream.concat(
       Stream.succeed(isFront),
       Stream.as(Stream.fromSchedule(Schedule.spaced(interval)), isFront),

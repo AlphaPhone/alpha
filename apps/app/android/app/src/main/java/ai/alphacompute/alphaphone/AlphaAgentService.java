@@ -12,6 +12,7 @@ import ai.alphacompute.alphaphone.signal.AlphaSignalBridge;
 import ai.alphacompute.alphaphone.signal.SignalDeviceSync;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaScheduledMessagesReader;
+import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.alphacompute.ipc.HostedInference;
 import ai.alphacompute.ipc.ScheduledMessagesWire;
 import ai.alphacompute.localllm.AlphaLocalInferenceHost;
@@ -406,6 +407,36 @@ public final class AlphaAgentService extends AgentService {
     AlphaAssistantDraftVisit.describe(result, context, serving, verifiedPackage);
     describeCalendarChange(result, serving, verifiedPackage);
     return result;
+  }
+
+  public static final String SIGNAL_CHATS_PATH = "/api/signal/account/chats";
+  public static final String SIGNAL_SYNC_PATH = "/api/signal/account/sync";
+  public static final String SIGNAL_SIGN_OUT_PATH = "/api/signal/account/sign-out";
+  public static final String SIGNAL_UNLINK_UNCONFIRMED_JSON = "{\"code\":\"SIGNAL_UNLINK_UNCONFIRMED\",\"message\":"
+      + "\"Signal could not confirm removing this device's link. Check linked devices on your primary phone.\"}";
+
+  public static String decodedSignalRoute(String path) {
+    String route = AlphaSuitePolicy.normalizePath(path);
+    if (route == null) return null;
+    for (int i = 0; i < 3 && route.indexOf('%') >= 0; i++) route = android.net.Uri.decode(route);
+    return route.endsWith("/") ? route.substring(0, route.length() - 1) : route;
+  }
+
+  public static boolean isSignalChatsRoute(String method, String path) {
+    return "GET".equals(method) && path != null
+        && (path.equals(SIGNAL_CHATS_PATH) || path.startsWith(SIGNAL_CHATS_PATH + "?"));
+  }
+
+  public static boolean isSignalSyncRoute(String method, String path) {
+    return "POST".equals(method) && SIGNAL_SYNC_PATH.equals(decodedSignalRoute(path));
+  }
+
+  public static boolean isSignalSignOutRoute(String method, String path) {
+    return "POST".equals(method) && SIGNAL_SIGN_OUT_PATH.equals(decodedSignalRoute(path));
+  }
+
+  public static boolean isUnconfirmedSignalWipe(long status, BooleanSupplier receipt) {
+    return receipt != null && status >= 200 && status < 300 && !receipt.getAsBoolean();
   }
 
   public static UnaryOperator<byte[]> prepareSignalChatList(Session serving) {
