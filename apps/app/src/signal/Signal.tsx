@@ -379,7 +379,6 @@ function SignalSessionScreen({ runtime, onBack, desk, shown }: SignalScreenProps
           canLoadMore={desk.listCan({ type: "loadMore" })}
           onBack={onBack}
           onOpenChat={(chat) => openChat(chat)}
-          onOpenAlpha={() => setAlphaOpen(true)}
           onOpenNewChat={() => openSheet("new-chat")}
           onOpenNewGroup={() => openSheet("new-group")}
           onOpenLinkedDevices={() => openSheet("linked-devices")}

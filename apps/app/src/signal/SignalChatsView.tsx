@@ -9,7 +9,6 @@ import {
   EmptyState,
   ListGroup,
   ListRow,
-  Mark,
   Menu,
   MenuContent,
   MenuItem,
@@ -41,7 +40,7 @@ import {
   Users,
 } from "lucide-react";
 import { useMemo, useState } from "react";
-import { formatDisappearingShort, proposalOutcomeMessage } from "./helpers.ts";
+import { compareSignalChats, formatDisappearingShort, proposalOutcomeMessage } from "./helpers.ts";
 import type { SignalDesk, SignalShown } from "./desk.vibe";
 import { SignalProposalCard } from "./Sheets.tsx";
 import { SignalReceiptTicks, SignalUndoSendBanner } from "./SignalWidgets.tsx";
@@ -83,7 +82,6 @@ function SignalChatsHeader({
   ownerAvatar,
   onBack,
   onToggleSearch,
-  onOpenAlpha,
   onOpenNewGroup,
   onOpenLinkedDevices,
   onMarkListedRead,
@@ -93,7 +91,6 @@ function SignalChatsHeader({
   readonly ownerAvatar?: string | undefined;
   readonly onBack?: (() => void) | undefined;
   readonly onToggleSearch: () => void;
-  readonly onOpenAlpha: () => void;
   readonly onOpenNewGroup: () => void;
   readonly onOpenLinkedDevices: () => void;
   readonly onMarkListedRead: () => void;
@@ -123,11 +120,6 @@ function SignalChatsHeader({
     >
       <Button variant="ghost" size="icon" aria-label="Search Signal" onClick={onToggleSearch}>
         <Search aria-hidden />
-      </Button>
-      <Button variant="ghost" size="icon" aria-label="Ask Alpha in Signal" onClick={onOpenAlpha}>
-        <span className="flex size-8 items-center justify-center rounded-full bg-alpha text-alpha-foreground">
-          <Mark aria-hidden className="size-6" />
-        </span>
       </Button>
       <Menu>
         <MenuTrigger asChild>
@@ -301,13 +293,12 @@ function SignalChatListRow({
   );
 }
 
-/** Signal-faithful Chats List view with owner avatar, search, Ask Alpha trigger, filter tabs, quick chat actions, and compose FAB. */
+/** Signal-faithful Chats List view with owner avatar, search, filter tabs, quick chat actions, and compose FAB. */
 export function SignalChatsView({
   shown,
   canLoadMore,
   onBack,
   onOpenChat,
-  onOpenAlpha,
   onOpenNewChat,
   onOpenNewGroup,
   onOpenLinkedDevices,
@@ -319,7 +310,6 @@ export function SignalChatsView({
   readonly canLoadMore: boolean;
   readonly onBack?: (() => void) | undefined;
   readonly onOpenChat: (chat: SignalChat) => void;
-  readonly onOpenAlpha: () => void;
   readonly onOpenNewChat: () => void;
   readonly onOpenNewGroup: () => void;
   readonly onOpenLinkedDevices: () => void;
@@ -346,7 +336,7 @@ export function SignalChatsView({
   const outcomeBanner = proposalOutcomeMessage(shown.decidedOpKind, shown.decided);
 
   const visibleChats = useMemo(
-    () => [...shown.list.chats].sort((a, b) => Number(b.pinned) - Number(a.pinned)),
+    () => [...shown.list.chats].sort(compareSignalChats),
     [shown.list.chats],
   );
 
@@ -376,7 +366,6 @@ export function SignalChatsView({
           if (searchOpen && searchText !== "") handleSearchChange("");
           setSearchOpen((prev) => !prev);
         }}
-        onOpenAlpha={onOpenAlpha}
         onOpenNewGroup={onOpenNewGroup}
         onOpenLinkedDevices={onOpenLinkedDevices}
         onMarkListedRead={() => runDesk((desk) => desk.markListedRead())}

@@ -18,7 +18,6 @@ import {
   Input,
   ListGroup,
   ListRow,
-  Mark,
   MessageItem,
   ReactionBar,
   SearchField,
@@ -130,7 +129,6 @@ function SignalThreadHeader({
   onCloseChat,
   onOpenInfo,
   onToggleSearch,
-  onOpenAlpha,
 }: {
   readonly chat: SignalChat;
   readonly verified: boolean;
@@ -140,7 +138,6 @@ function SignalThreadHeader({
   readonly onCloseChat: () => void;
   readonly onOpenInfo: () => void;
   readonly onToggleSearch: () => void;
-  readonly onOpenAlpha: () => void;
 }) {
   const showMetaRow = subtitle !== "" || verified || safetyChanged || disappearingSec > 0;
   return (
@@ -183,11 +180,6 @@ function SignalThreadHeader({
     >
       <Button variant="ghost" size="icon" aria-label="Search in chat" onClick={onToggleSearch}>
         <Search aria-hidden />
-      </Button>
-      <Button variant="ghost" size="icon" aria-label="Ask Alpha about this chat" onClick={onOpenAlpha}>
-        <span className="flex size-8 items-center justify-center rounded-full bg-alpha text-alpha-foreground">
-          <Mark aria-hidden className="size-6" />
-        </span>
       </Button>
     </AppHeader>
   );
@@ -1313,7 +1305,6 @@ export function SignalThreadView({
         onCloseChat={() => { voice.handleCancelVoice(); onCloseChat(); }}
         onOpenInfo={() => { voice.handleCancelVoice(); onOpenInfo(); }}
         onToggleSearch={search.toggle}
-        onOpenAlpha={() => { voice.handleCancelVoice(); onOpenAlpha(); }}
       />
 
       {search.open ? (

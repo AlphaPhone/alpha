@@ -582,6 +582,10 @@ export function LinkSecondaryFlow({
               </div>
             )}
 
+            <p className="text-center text-xs text-muted-foreground">
+              Linking syncs your contacts and new messages. Earlier chat history stays on your primary phone.
+            </p>
+
             <div className="flex w-full gap-2">
               <Button
                 variant="secondary"

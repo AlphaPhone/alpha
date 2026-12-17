@@ -187,6 +187,7 @@ function createInitialSignalState() {
         unreadBanner: 0,
         typing: false,
         lastTime: "8:05 AM",
+        lastMessageAt: 1765958700000,
         messages: [
           {
             id: "sn-1", from: "me", senderName: "You",
@@ -220,6 +221,7 @@ function createInitialSignalState() {
         unreadBanner: 2,
         typing: true,
         lastTime: "9:46 AM",
+        lastMessageAt: 1765964760000,
         messages: [
           {
             id: "sm-1", from: "them", senderName: "Maya Chen",
@@ -285,6 +287,7 @@ function createInitialSignalState() {
         unreadBanner: 1,
         typing: false,
         lastTime: "9:22 AM",
+        lastMessageAt: 1765963320000,
         messages: [
           {
             id: "sg-1", from: "them", senderName: "Marcus Vance",
@@ -323,6 +326,7 @@ function createInitialSignalState() {
         unreadBanner: 0,
         typing: false,
         lastTime: "8:54 AM",
+        lastMessageAt: 1765961640000,
         messages: [
           {
             id: "se-1", from: "them", senderName: "Elena Rostova",
@@ -355,6 +359,7 @@ function createInitialSignalState() {
         unreadBanner: 0,
         typing: false,
         lastTime: "Yesterday",
+        lastMessageAt: 1765890000000,
         messages: [
           {
             id: "sd-0", from: "them", senderName: "Daniel Park",
@@ -394,6 +399,7 @@ function createInitialSignalState() {
         unreadBanner: 1,
         typing: false,
         lastTime: "9:12 AM",
+        lastMessageAt: 1765962720000,
         messages: [
           {
             id: "sr-1", from: "them", senderName: "Samira Patel",
@@ -429,6 +435,7 @@ function createInitialSignalState() {
         unreadBanner: 0,
         typing: false,
         lastTime: "Nov 28",
+        lastMessageAt: 1764300000000,
         messages: [
           {
             id: "sa-arch-1", from: "them", senderName: "Priya Nair",
@@ -688,6 +695,7 @@ function renderLinkSecondary(S) {
               <span class="sig-badge-pill ${expired ? "warn" : "ok"} tabular" data-proto-id="signal-link-expiry">${expired ? "Expired" : fmtCountdown(ls.expiresSec)}</span>
             </div>
             <div style="opacity:${expired ? "0.28" : "1"};padding:6px">${signalQrSvg(ls.uri, 192)}</div>
+            <p style="margin:0;text-align:center;font-size:12px;color:var(--muted-foreground)">Linking syncs your contacts and new messages. Earlier chat history stays on your primary phone.</p>
             <div style="display:flex;gap:8px;width:100%">
               <button type="button" class="btn btn-secondary" style="flex:1" data-act="sig-link-refresh" data-proto-id="signal-link-refresh">${icon("refresh", "ico-sm")} Refresh QR</button>
               <button type="button" class="btn btn-secondary" style="flex:1" data-act="sig-link-copy" data-proto-id="signal-link-copy">${icon("copy", "ico-sm")} Copy link</button>
@@ -819,7 +827,11 @@ function listedSignalChats(S) {
       c.title.toLowerCase().includes(q) ||
       c.messages.some((m) => messageSnippet(m).toLowerCase().includes(q))
     );
-  }).sort((a, b) => Number(b.pinned) - Number(a.pinned));
+  }).sort((a, b) => {
+    const pinDiff = Number(b.pinned && !b.archived) - Number(a.pinned && !a.archived);
+    if (pinDiff !== 0) return pinDiff;
+    return (b.lastMessageAt || 0) - (a.lastMessageAt || 0);
+  });
 }
 
 function renderChatsList(S) {
@@ -880,9 +892,6 @@ function renderChatsList(S) {
       </button>
       <h1 class="sig-header-title">Signal</h1>
 ${P.nativeSuite ? "" : `      <button type="button" class="icon-btn" data-act="sig-toggle-search" aria-label="Search Signal" data-proto-id="signal-search-toggle">${icon("search")}</button>`}
-      <button type="button" class="sig-alpha-trigger" data-act="${P.nativeSuite ? "asst-open-typing" : "sig-alpha-open"}" aria-label="Ask Alpha in Signal" data-proto-id="signal-chats-alpha-btn">
-        <span class="sig-alpha-badge">${alphaMark()}</span>
-      </button>
       <button type="button" class="icon-btn" data-act="sig-toggle-overflow" aria-label="More options" data-proto-id="signal-overflow-btn">${icon("more")}</button>
       ${sig.overflowOpen ? `<div class="sig-overflow-menu" role="menu" data-proto-id="signal-overflow-menu">
         ${P.nativeSuite ? `
@@ -1071,9 +1080,6 @@ function renderThread(S, chat) {
         </span>
       </button>
       <button type="button" class="icon-btn" data-act="sig-thread-search-toggle" aria-label="Search in chat" data-proto-id="signal-thread-search-btn"${signalControl(sig, controls && "Search in chat")}>${icon("search", "ico-sm")}</button>
-      <button type="button" class="sig-alpha-trigger" data-act="${P.nativeSuite ? "asst-open-typing" : "sig-alpha-open"}" aria-label="Ask Alpha about this chat" data-proto-id="signal-thread-alpha-btn">
-        <span class="sig-alpha-badge">${alphaMark()}</span>
-      </button>
     </header>
 
     ${sig.inChatSearchOpen ? `<div class="sig-inchat-search" data-proto-id="signal-inchat-search-bar">
@@ -2083,6 +2089,7 @@ function runSignalAlphaPrompt(S, rawPrompt, ctx) {
     };
     target.messages.push(newMsg);
     target.lastTime = "Just now";
+    target.lastMessageAt = Date.now();
     sig.alphaMessages.push({
       id: `saa-${Date.now() + 1}`,
       role: "assistant",
@@ -2535,6 +2542,7 @@ P.registerDomain("signal", {
         });
         sig.pendingAttachment = null;
         chat.lastTime = "Just now";
+        chat.lastMessageAt = Date.now();
         chat.unreadBanner = 0;
         sig.replyToMsgId = null;
         sig.composerText = "";
@@ -2608,6 +2616,7 @@ P.registerDomain("signal", {
           status: "delivered",
         });
         destChat.lastTime = "Just now";
+        destChat.lastMessageAt = Date.now();
         S.signal.sheet = null;
         S.signal.forwardMsgId = null;
         S.signal.activeChatId = destChat.id;
@@ -2778,6 +2787,7 @@ P.registerDomain("signal", {
           };
           tc.messages.push(newMsg);
           tc.lastTime = "Just now";
+          tc.lastMessageAt = Date.now();
           ctx.showToast(`Sent to ${tc.title}`, "Undo", () => {
             tc.messages = tc.messages.filter((x) => x.id !== newMsg.id);
           });
@@ -2820,6 +2830,7 @@ P.registerDomain("signal", {
         time: "Just now", sentAt: "Just now", deliveredAt: "Just now", status: "delivered",
       });
       chat.lastTime = "Just now";
+      chat.lastMessageAt = Date.now();
       S.signal.stagedDraft = null;
       ctx.showToast(`Sent to ${chat.title}`);
     },
@@ -2907,6 +2918,7 @@ P.registerDomain("signal", {
           unreadBanner: 0,
           typing: false,
           lastTime: "Now",
+          lastMessageAt: Date.now(),
           messages: [],
         });
         sig.activeChatId = cid;
@@ -2950,6 +2962,7 @@ P.registerDomain("signal", {
         unreadBanner: 0,
         typing: false,
         lastTime: "Just now",
+        lastMessageAt: Date.now(),
         messages: [{
           id: `sm-${Date.now()}`, from: "me", senderName: "You",
           text: `Created group “${name}”.`, time: "Just now", sentAt: "Just now", deliveredAt: "Just now", status: "delivered",

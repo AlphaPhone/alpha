@@ -8,6 +8,7 @@ import {
   signalMayVerifyIdentity,
   signalTransferMayMatch,
   signalBridgeAdmits,
+  signalChatBefore,
   signalChatBehind,
   signalMayMarkListed,
   signalNoticeOpens,
@@ -26,6 +27,8 @@ import { choicesDocument, fresh } from "../src/platform/preferenceDocuments.vibe
 import { viewOrder } from "../src/shell/order.ts";
 import { viewHasHeader, views } from "../src/shell/views.tsx";
 import {
+  compareSignalChats,
+  normalizeSignalRoutePath,
   proposalActionLabel,
   proposalOutcomeMessage,
   signalLinkFingerprint,
@@ -99,6 +102,10 @@ describe('Signal (spec/app/signal/index.md, "Story: Link and use my Signal accou
     expect(signalOffered(404)).toBe(false);
     expect(signalChatBehind(200, 100)).toBe(true);
     expect(signalChatBehind(100, 100)).toBe(false);
+    expect(signalChatBefore(true, false, 100, false, false, 999)).toBe(true);
+    expect(signalChatBefore(true, true, 999, true, false, 100)).toBe(false);
+    expect(signalChatBefore(false, false, 500, false, false, 200)).toBe(true);
+    expect(signalChatBefore(false, false, 200, false, false, 500)).toBe(false);
     expect(signalMayMarkListed(true, 1_760_000_010_000)).toBe(true);
     expect(signalMayMarkListed(false, 1_760_000_010_000)).toBe(false);
     expect(signalMayMarkListed(true, 0)).toBe(false);
@@ -183,5 +190,32 @@ describe('Signal (spec/app/signal/index.md, "Story: Link and use my Signal accou
       const msg = signalTroubleMessage(trouble) ?? "";
       expect(msg).not.toMatch(/E\.164|signalcaptcha:\/\/|sgnl:\/\/|SAS/);
     }
+
+    expect(normalizeSignalRoutePath("/api/signal/account/chats/aci%3Aalice/archive")).toBe("/api/signal/account/chats/aci:alice/archive");
+    expect(normalizeSignalRoutePath("/api/signal/account/chats/group%3Ateam_1/mute")).toBe("/api/signal/account/chats/group:team_1/mute");
+    expect(normalizeSignalRoutePath("/api/signal/account/chats/note%3Aself/pin")).toBe("/api/signal/account/chats/note:self/pin");
+    expect(normalizeSignalRoutePath("/api/signal/account/chats/%2B14155550199/archive")).toBe("/api/signal/account/chats/+14155550199/archive");
+    expect(normalizeSignalRoutePath("/api/signal/account/history?chat=aci%3Aalice&limit=50")).toBe("/api/signal/account/history?chat=aci%3Aalice&limit=50");
+    expect(normalizeSignalRoutePath("/api/signal/account/chats/bad%2Fchat/archive")).toBe("/api/signal/account/chats/bad%2Fchat/archive");
+
+    const baseChat = {
+      kind: "DirectChat" as const,
+      unread: 0,
+      muted: false,
+      blocked: false,
+      requestState: "Accepted" as const,
+      safetyState: "Unverified" as const,
+      disappearingSeconds: 0,
+      isMember: true,
+      isAdmin: false,
+      adminOnly: false,
+    };
+    const ordered = [
+      { ...baseChat, chat: "aci:old-unpinned", title: "Old", pinned: false, archived: false, lastMessage: { id: 1, chat: "aci:old-unpinned", senderId: "aci:old-unpinned", timestamp: 100, text: "hi", out: false } },
+      { ...baseChat, chat: "aci:old-pinned", title: "Old Pin", pinned: true, archived: false, lastMessage: { id: 2, chat: "aci:old-pinned", senderId: "aci:old-pinned", timestamp: 200, text: "pin1", out: false } },
+      { ...baseChat, chat: "aci:new-unpinned", title: "New", pinned: false, archived: false, lastMessage: { id: 3, chat: "aci:new-unpinned", senderId: "aci:new-unpinned", timestamp: 500, text: "latest", out: true } },
+      { ...baseChat, chat: "aci:new-pinned", title: "New Pin", pinned: true, archived: false, lastMessage: { id: 4, chat: "aci:new-pinned", senderId: "aci:new-pinned", timestamp: 400, text: "pin2", out: true } },
+    ].sort(compareSignalChats);
+    expect(ordered.map((c) => c.chat)).toEqual(["aci:new-pinned", "aci:old-pinned", "aci:new-unpinned", "aci:old-unpinned"]);
   });
 });
