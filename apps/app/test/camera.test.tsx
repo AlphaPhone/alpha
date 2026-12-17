@@ -190,10 +190,17 @@ describe("Camera on a phone", () => {
     const cameraSession = await onCamera();
     const { alpha, runtime, world } = cameraSession;
 
-    // spec/app/camera/index.md, "Story: Frame the shot": v119's Camera header holds only back, flip and flash, and landscape controls clear the Ask Alpha dock.
+    // spec/app/camera/index.md, "Story: Frame the shot": Camera's portrait header holds back on the left, flash centered, and flip on the right, strictly above the viewfinder; landscape controls clear the Ask Alpha dock.
     expect(button("Framing grid")).toBeUndefined();
     expect(button("Aspect ratio 4:3")).toBeUndefined();
     expect(button("Timer off")).toBeUndefined();
+    const cameraHeader = document.querySelector<HTMLElement>('[data-alpha-app-header="main"]');
+    const cameraLights = document.querySelector<HTMLElement>('[data-alpha-camera="light"]');
+    const cameraViewfinder = document.querySelector<HTMLElement>('[data-alpha-camera="viewfinder"]');
+    expect(cameraHeader?.className).toContain("grid-cols-[--spacing(13)_minmax(0,1fr)_--spacing(13)]");
+    expect(cameraHeader?.className).toContain("portrait:top-(--camera-header-top)");
+    expect(cameraLights?.parentElement?.className).toContain("justify-center");
+    expect(cameraViewfinder?.className).toContain("top-(--camera-finder-top)");
     expect(document.querySelector('[data-alpha-camera="modes"]')?.className).toContain("landscape:bottom-[calc(var(--alpha-dock-clearance,0px)+--spacing(2))]");
     expect(document.querySelector('[data-alpha-camera="capture"]')?.className).toContain("landscape:bottom-(--alpha-dock-clearance,0px)");
     // spec/app/camera/index.md, "The owner chooses the photo flash off, auto or on, each by its own control; the back lens lights video with a torch": one press reaches on, never by way of auto.
