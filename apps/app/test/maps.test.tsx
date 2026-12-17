@@ -917,6 +917,15 @@ describe("Maps in a browser", () => {
     await until(second.alpha, again, Credits, (s) => s.plane === plane && s.drawn);
     await press("Google Maps");
     await until(second.alpha, again, Credits, (s) => s.infoOpen);
+    expect(button("Google Maps")?.getAttribute("aria-expanded")).toBe("true");
+    await press("Close map credits");
+    await until(second.alpha, again, Credits, (s) => !s.infoOpen);
+    await press("Google Maps");
+    await until(second.alpha, again, Credits, (s) => s.infoOpen);
+    await press("Google Maps");
+    await until(second.alpha, again, Credits, (s) => !s.infoOpen);
+    await press("Google Maps");
+    await until(second.alpha, again, Credits, (s) => s.infoOpen);
     await hardware("back");
     await until(second.alpha, again, Credits, (s) => !s.infoOpen);
     await until(second.alpha, again, Screen, (s) => s.place !== 0);

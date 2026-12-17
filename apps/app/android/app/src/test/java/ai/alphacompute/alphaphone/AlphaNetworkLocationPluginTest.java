@@ -3,12 +3,16 @@ package ai.alphacompute.alphaphone;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import android.Manifest;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.pm.PackageManager;
+import android.location.Location;
+import android.location.LocationManager;
 import android.net.wifi.ScanResult;
 import android.net.wifi.WifiManager;
 import android.os.SystemClock;
@@ -22,6 +26,7 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowLocationManager;
 import org.robolectric.shadows.ShadowSystemClock;
 import org.robolectric.shadows.ShadowWifiManager;
 
@@ -84,5 +89,64 @@ public final class AlphaNetworkLocationPluginTest {
   assertTrue(query.usable());
   assertEquals(2, query.wifi.size());
   assertEquals(0, registeredReceivers.get());
+ }
+
+ private static Location gpsFix(double lat, double lng, float accuracyMeters, long ageMs) {
+  Location loc = new Location(LocationManager.GPS_PROVIDER);
+  loc.setLatitude(lat);
+  loc.setLongitude(lng);
+  loc.setAccuracy(accuracyMeters);
+  loc.setTime(System.currentTimeMillis() - ageMs);
+  loc.setElapsedRealtimeNanos(Math.max(1L, SystemClock.elapsedRealtimeNanos() - ageMs * 1_000_000L));
+  return loc;
+ }
+
+ @Test public void readsRecentPreciseLastKnownGpsFixOnlyWithFinePermissionAndLocationEnabled() {
+  ShadowSystemClock.advanceBy(Duration.ofHours(20));
+  Context base = RuntimeEnvironment.getApplication();
+  LocationManager lm = base.getSystemService(LocationManager.class);
+  ShadowLocationManager shadowLm = Shadows.shadowOf(lm);
+  shadowLm.setLocationEnabled(true);
+  shadowLm.setLastKnownLocation(LocationManager.GPS_PROVIDER, gpsFix(37.907539, -121.603214, 65.8f, 60_000L));
+
+  double[] fineFix = AlphaNetworkLocationPlugin.lastKnownPreciseFix(withPermissions(Set.of(Manifest.permission.ACCESS_FINE_LOCATION)), lm);
+  assertNotNull(fineFix);
+  assertEquals(37.907539, fineFix[0], 1e-6);
+  assertEquals(-121.603214, fineFix[1], 1e-6);
+  assertEquals(100.0, fineFix[2], 1e-6);
+
+  assertNull(AlphaNetworkLocationPlugin.lastKnownPreciseFix(withPermissions(Set.of(Manifest.permission.ACCESS_COARSE_LOCATION)), lm));
+
+  shadowLm.setLocationEnabled(false);
+  assertNull(AlphaNetworkLocationPlugin.lastKnownPreciseFix(withPermissions(Set.of(Manifest.permission.ACCESS_FINE_LOCATION)), lm));
+ }
+
+ @Test public void ignoresStaleOrCoarseLastKnownGpsFixes() {
+  ShadowSystemClock.advanceBy(Duration.ofHours(100));
+  Context base = RuntimeEnvironment.getApplication();
+  LocationManager lm = base.getSystemService(LocationManager.class);
+  ShadowLocationManager shadowLm = Shadows.shadowOf(lm);
+  shadowLm.setLocationEnabled(true);
+  Context fine = withPermissions(Set.of(Manifest.permission.ACCESS_FINE_LOCATION));
+
+  shadowLm.setLastKnownLocation(LocationManager.GPS_PROVIDER, gpsFix(37.907539, -121.603214, 1200f, 60_000L));
+  assertNull(AlphaNetworkLocationPlugin.lastKnownPreciseFix(fine, lm));
+
+  shadowLm.setLastKnownLocation(LocationManager.GPS_PROVIDER, gpsFix(37.907539, -121.603214, 25f, AlphaNetworkLocationPlugin.LAST_KNOWN_MAX_AGE_MS + 60_000L));
+  assertNull(AlphaNetworkLocationPlugin.lastKnownPreciseFix(fine, lm));
+ }
+
+ @Test public void prefersLastKnownFixOverCoarseIpOrMissingNetworkAnswerButKeepsAccurateRadioFix() {
+  double[] discoveryBay = new double[]{37.907539, -121.603214, 100.0};
+  double[] richmondIp = new double[]{37.9358, -122.3477, 25_000.0};
+  double[] noRadioCity = new double[]{37.9358, -122.3477, 2_500.0};
+  double[] sfWifiFix = new double[]{37.7749, -122.4194, 120.0};
+
+  assertTrue(AlphaNetworkLocationPlugin.preferLastKnownOverNetwork(richmondIp, true, discoveryBay));
+  assertTrue(AlphaNetworkLocationPlugin.preferLastKnownOverNetwork(richmondIp, false, discoveryBay));
+  assertTrue(AlphaNetworkLocationPlugin.preferLastKnownOverNetwork(noRadioCity, false, discoveryBay));
+  assertTrue(AlphaNetworkLocationPlugin.preferLastKnownOverNetwork(null, true, discoveryBay));
+  assertFalse(AlphaNetworkLocationPlugin.preferLastKnownOverNetwork(sfWifiFix, true, discoveryBay));
+  assertFalse(AlphaNetworkLocationPlugin.preferLastKnownOverNetwork(richmondIp, false, null));
  }
 }
