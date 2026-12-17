@@ -1398,7 +1398,7 @@ async function stopCacheman(child: ChildProcess | undefined) {
 
 function unmountCasfsQuietly(mountRoot: string) {
   try {
-    runAbfs(["unmount", "-k", mountRoot]);
+    runAbfs(["unmount", mountRoot]);
     return;
   } catch {
     try {
