@@ -428,6 +428,7 @@ describe('Pixel ABFS persistent out/ cache, env hygiene, and parallel signing (s
         authorization: () => Promise.resolve({ Authorization: "Bearer tok" }),
         fetchImpl: fakeFetch,
         chunkBytes: 256 * 1024,
+        retryDelayMs: 0,
       });
       expect(stored.generation).toBe("42");
       expect(stored.bytes).toBe(content.length);
@@ -443,6 +444,7 @@ describe('Pixel ABFS persistent out/ cache, env hygiene, and parallel signing (s
         authorization: () => Promise.resolve({ Authorization: "Bearer tok" }),
         fetchImpl: alwaysFail,
         chunkBytes: 256 * 1024,
+        retryDelayMs: 0,
       })).rejects.toThrow("ECONNRESET");
     });
   }, 30_000);

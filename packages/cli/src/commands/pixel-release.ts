@@ -2,6 +2,9 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { createHash, X509Certificate } from "node:crypto";
 import { closeSync, createWriteStream, existsSync, globSync, openAsBlob, openSync } from "node:fs";
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
+import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { chmod, cp, link, lstat, mkdir, mkdtemp, open, readFile, readdir, readlink, realpath, rename, rm, stat, statfs, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -356,12 +359,84 @@ function isRetryableStatus(status: number): boolean {
   return status === 408 || status === 429 || (status >= 500 && status < 600);
 }
 
+export async function http1Fetch(input: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Response> {
+  const url = typeof input === "string" ? new URL(input) : input instanceof URL ? input : new URL(input.url);
+  const transport = url.protocol === "https:" ? httpsRequest : url.protocol === "http:" ? httpRequest : undefined;
+  if (!transport) throw new TypeError(`Unsupported protocol: ${url.protocol}`);
+  if (init?.signal?.aborted) {
+    throw init.signal.reason instanceof Error
+      ? init.signal.reason
+      : new DOMException("The operation was aborted.", "AbortError");
+  }
+  const method = (init?.method ?? "GET").toUpperCase();
+  const redirect = init?.redirect ?? "follow";
+  const headers: Record<string, string> = {};
+  for (const [key, value] of new Headers(init?.headers)) headers[key] = value;
+  let bodyChunk: Uint8Array | string | undefined;
+  if (init?.body !== undefined && init.body !== null) {
+    if (typeof init.body === "string") {
+      bodyChunk = init.body;
+    } else if (ArrayBuffer.isView(init.body)) {
+      bodyChunk = new Uint8Array(init.body.buffer, init.body.byteOffset, init.body.byteLength);
+    } else if (init.body instanceof ArrayBuffer) {
+      bodyChunk = new Uint8Array(init.body);
+    } else {
+      throw new TypeError("Unsupported http1Fetch request body");
+    }
+  }
+  return await new Promise<Response>((resolve, reject) => {
+    const req = transport(url, {
+      method,
+      headers,
+      agent: false,
+      signal: init?.signal ?? undefined,
+    }, (res) => {
+      const status = res.statusCode ?? 500;
+      if (redirect === "error" && status >= 300 && status < 400 && res.headers.location !== undefined) {
+        res.resume();
+        req.destroy();
+        reject(new TypeError(`Unexpected redirect (${status})`));
+        return;
+      }
+      const responseHeaders = new Headers();
+      for (const [key, value] of Object.entries(res.headers)) {
+        if (value === undefined) continue;
+        if (Array.isArray(value)) {
+          for (const item of value) responseHeaders.append(key, item);
+        } else {
+          responseHeaders.set(key, value);
+        }
+      }
+      const isNullBody = method === "HEAD" || status === 204 || status === 205 || status === 304;
+      if (isNullBody) {
+        res.resume();
+        resolve(new Response(null, { status, statusText: res.statusMessage ?? "", headers: responseHeaders }));
+        return;
+      }
+      resolve(new Response(Readable.toWeb(res) as ReadableStream<Uint8Array>, {
+        status,
+        statusText: res.statusMessage ?? "",
+        headers: responseHeaders,
+      }));
+    });
+    req.on("error", reject);
+    if (bodyChunk !== undefined) req.end(bodyChunk);
+    else req.end();
+  });
+}
+
+const builtinFetch = globalThis.fetch;
+
+function defaultFetch(): typeof fetch {
+  return globalThis.fetch === builtinFetch ? http1Fetch : globalThis.fetch;
+}
+
 async function fetchWithRetry(
   context: string,
   url: string | URL,
   init: RequestInit | (() => Promise<RequestInit>),
-  fetchImpl: typeof fetch = fetch,
-  maxAttempts = 4,
+  fetchImpl: typeof fetch = defaultFetch(),
+  maxAttempts = 6,
   retryDelayMs = 1_000,
 ): Promise<Response> {
   let lastErr: unknown;
@@ -378,20 +453,6 @@ async function fetchWithRetry(
     if (retryDelayMs > 0) await sleepMs(retryDelayMs * 2 ** (attempt - 1));
   }
   throw formatFetchError(context, lastErr);
-}
-
-async function allSettledOrThrow<T extends readonly unknown[]>(
-  promises: { readonly [K in keyof T]: Promise<T[K]> },
-): Promise<T> {
-  const results = await Promise.allSettled(promises);
-  const values: unknown[] = [];
-  for (const result of results) {
-    if (result.status === "rejected") {
-      throw result.reason instanceof Error ? result.reason : new Error(String(result.reason));
-    }
-    values.push(result.value);
-  }
-  return values as unknown as T;
 }
 
 let cachedStorageAuth: { readonly expiresAt: number; readonly promise: Promise<Record<string, string>> } | undefined;
@@ -481,7 +542,7 @@ export async function uploadResumableFile(options: {
   readonly bytes: number;
   readonly sha256: string;
 }> {
-  const fetchImpl = options.fetchImpl ?? fetch;
+  const fetchImpl = options.fetchImpl ?? defaultFetch();
   const chunkBytes = options.chunkBytes ?? PIXEL_UPLOAD_CHUNK_BYTES;
   const retryDelayMs = options.retryDelayMs ?? 1_000;
   if (!Number.isSafeInteger(chunkBytes) || chunkBytes < uploadChunkGranularity || chunkBytes % uploadChunkGranularity !== 0) {
@@ -504,7 +565,7 @@ export async function uploadResumableFile(options: {
       },
     }),
     fetchImpl,
-    4,
+    6,
     retryDelayMs,
   );
   const location = start.headers.get("location");
@@ -525,7 +586,7 @@ export async function uploadResumableFile(options: {
         body: new Uint8Array(0),
       },
       fetchImpl,
-      4,
+      6,
       retryDelayMs,
     );
     if (!uploaded.ok) {
@@ -556,7 +617,7 @@ export async function uploadResumableFile(options: {
             body: chunk,
           });
           if (isRetryableStatus(response.status)) {
-            if (networkRetries >= 4) {
+            if (networkRetries >= 6) {
               const detail = await responseSnippet(response);
               retryableFailure = { status: response.status, detail };
             } else {
@@ -566,7 +627,7 @@ export async function uploadResumableFile(options: {
           }
         } catch (err) {
           networkRetries += 1;
-          if (networkRetries > 4) {
+          if (networkRetries > 6) {
             if (retryableFailure) {
               throw new Error(`Private object upload failed (${retryableFailure.status}): ${options.object}${retryableFailure.detail}`, { cause: err });
             }
@@ -582,7 +643,7 @@ export async function uploadResumableFile(options: {
               headers: { "Content-Length": "0", "Content-Range": `bytes */${total}` },
             },
             fetchImpl,
-            4,
+            6,
             retryDelayMs,
           );
           if (probe.status === 200 || probe.status === 201) {
@@ -1832,20 +1893,15 @@ async function build(
         },
       });
       const { targetFiles, mapping, symbols, postinstallSource } = verified;
-      const [storedTargets, productArtifact, enrollmentArtifact, recoveryEvidence] = await allSettledOrThrow([
-        upload(targetFiles, run.bucket, `${run.prefix}/build/target-files.zip`),
-        upload(productFile, run.bucket, `${run.prefix}/build/physical-product.json`),
-        upload(applied, run.bucket, `${run.prefix}/build/enrollment.json`),
-        symbols === undefined
-          ? Promise.resolve(undefined)
-          : allSettledOrThrow([
-            upload(symbols, run.bucket, `${run.prefix}/build/recovery/update_engine_sideload.symbols`),
-            upload(postinstallSource, run.bucket, `${run.prefix}/build/recovery/postinstall_runner_action.cc`),
-          ]).then(([storedSymbols, storedPostinstallSource]) => ({
-            symbols: storedSymbols,
-            postinstallSource: storedPostinstallSource,
-          })),
-      ]);
+      const storedTargets = await upload(targetFiles, run.bucket, `${run.prefix}/build/target-files.zip`);
+      const productArtifact = await upload(productFile, run.bucket, `${run.prefix}/build/physical-product.json`);
+      const enrollmentArtifact = await upload(applied, run.bucket, `${run.prefix}/build/enrollment.json`);
+      const recoveryEvidence = symbols === undefined
+        ? undefined
+        : {
+          symbols: await upload(symbols, run.bucket, `${run.prefix}/build/recovery/update_engine_sideload.symbols`),
+          postinstallSource: await upload(postinstallSource, run.bucket, `${run.prefix}/build/recovery/postinstall_runner_action.cc`),
+        };
       await saveOut(number);
       const body: BuildReceipt = {
         ...(recoveryEvidence === undefined ? {} : { recoveryEvidence }),
@@ -2091,11 +2147,9 @@ async function retainBridge({ source, target, stem }: { source: PreviousRelease;
   if (deltaTarget.sha256 !== target.targets.sha256 || base.sha256 !== source.targets.sha256 || deltaOta.type !== "incremental" ||
     deltaOta.sizeBytes !== (await stat(incremental)).size) throw new Error("SDK incremental OTA does not bind the reviewed source and canonical target");
   const prefix = `private/pixel-bridges/${source.targets.sha256}/${target.targets.sha256}/${attemptKey}`;
-  const [otaArtifact, recordArtifact, verificationArtifact] = await Promise.all([
-    upload(incremental, run.bucket, `${prefix}/incremental.zip`, digest),
-    upload(incrementalRecord, run.bucket, `${prefix}/incremental.json`),
-    upload(proof, run.bucket, `${prefix}/verification.json`),
-  ]);
+  const otaArtifact = await upload(incremental, run.bucket, `${prefix}/incremental.zip`, digest);
+  const recordArtifact = await upload(incrementalRecord, run.bucket, `${prefix}/incremental.json`);
+  const verificationArtifact = await upload(proof, run.bucket, `${prefix}/verification.json`);
   return {
     sourceVersion: source.version, sourceCommit: source.sourceCommit, sourceBundleSha256: source.publishedBundleSha256, sourceFingerprint: source.fingerprint,
     sourceTargets: source.targets, sourceRecord: source.record, sourceOta: source.ota,
@@ -2240,26 +2294,16 @@ async function sign(guest: Guest, run: Run, controllerCommit: string, built: Bui
     });
     await writeFile(qualificationManifestFile, `${JSON.stringify(manifest, null, 2)}\n`, { flag: "wx", mode: 0o600 });
   }
-  const [
-    targetArtifact,
-    recordArtifact,
-    otaArtifact,
-    updaterApkArtifact,
-    imageArtifact,
-    avbArtifact,
-    manifestArtifact,
-  ] = await Promise.all([
-    upload(signedFiles, run.bucket, `${run.prefix}/sign/signed-target-files.zip`, targetFilesSha256),
-    upload(signedRecordFile, run.bucket, `${run.prefix}/sign/release-record.json`, recordSha256),
-    upload(ota, run.bucket,
-      guest.purpose === "qualification" ? `${run.prefix}/sign/ota.zip` : `signed/os-ota/${otaSha256}/${attemptKey}/ota.zip`, otaSha256),
-    upload(updaterApk, run.bucket, `${run.prefix}/sign/system-updater.apk`),
-    upload(signedImage, run.bucket, `${run.prefix}/sign/fastboot-image.zip`, factorySha256),
-    upload(path.join(output, "avb_pkmd.bin"), run.bucket, `${run.prefix}/sign/avb_pkmd.bin`),
-    qualificationManifestFile === undefined
-      ? Promise.resolve(undefined)
-      : upload(qualificationManifestFile, run.bucket, `${run.prefix}/sign/qualification-manifest.json`),
-  ]);
+  const targetArtifact = await upload(signedFiles, run.bucket, `${run.prefix}/sign/signed-target-files.zip`, targetFilesSha256);
+  const recordArtifact = await upload(signedRecordFile, run.bucket, `${run.prefix}/sign/release-record.json`, recordSha256);
+  const otaArtifact = await upload(ota, run.bucket,
+    guest.purpose === "qualification" ? `${run.prefix}/sign/ota.zip` : `signed/os-ota/${otaSha256}/${attemptKey}/ota.zip`, otaSha256);
+  const updaterApkArtifact = await upload(updaterApk, run.bucket, `${run.prefix}/sign/system-updater.apk`);
+  const imageArtifact = await upload(signedImage, run.bucket, `${run.prefix}/sign/fastboot-image.zip`, factorySha256);
+  const avbArtifact = await upload(path.join(output, "avb_pkmd.bin"), run.bucket, `${run.prefix}/sign/avb_pkmd.bin`);
+  const manifestArtifact = qualificationManifestFile === undefined
+    ? undefined
+    : await upload(qualificationManifestFile, run.bucket, `${run.prefix}/sign/qualification-manifest.json`);
   const body = {
     schema: "alpha-pixel-signing/v1", commit: run.commit, controllerCommit, sdkCommit: built.sdkCommit,
     ...(signer && { signerCommit: signer.toolCommit, signerSdkCommit: guest.sdkCommit,
