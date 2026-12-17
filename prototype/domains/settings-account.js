@@ -958,11 +958,16 @@ function renderAccountAi(S) {
 function renderAccountGoogle(S) {
   const G = S.account.google;
   const signedIn = S.account.signedIn && S.scenario !== "signed-out";
+  const canStart = signedIn && !G.waitingBrowser;
   return `<div style="display:flex;flex-direction:column;gap:0.875rem" data-proto-id="account-google">
-    ${!signedIn ? ui.alert({ id: "google-signed-out", variant: "info", text: "Sign in to your Alpha account to connect Gmail and Google Calendar." }) : ""}
+    ${!signedIn ? ui.alert({ id: "google-signed-out", variant: "info", text: "Sign in to your Alpha account to connect Gmail, Calendar, and Drive." }) : ""}
     ${G.waitingBrowser ? ui.banner({ id: "google-browser-wait", variant: "info", text: "Finish connecting Google in your browser…", action: ui.button({ label: "Check accounts", size: "sm", variant: "primary", act: "acct-google-check", id: "google-check-btn" }) }) : ""}
 
-    ${ui.button({ label: "Connect Google", icon: "plus", variant: "primary", disabled: !signedIn, act: "acct-google-connect", id: "google-connect-btn" })}
+    <div style="display:flex;flex-wrap:wrap;gap:0.5rem">
+      ${ui.button({ label: "Connect Google", icon: "plus", variant: "primary", disabled: !canStart, act: "acct-google-connect", id: "google-connect-btn" })}
+      ${signedIn ? ui.button({ label: "Connect Drive for reading", size: "sm", variant: "secondary", disabled: !canStart, act: "acct-google-connect-drive-read", id: "google-connect-drive-read-btn" }) : ""}
+      ${signedIn ? ui.button({ label: "Connect Drive for reading and writing", size: "sm", variant: "secondary", disabled: !canStart, act: "acct-google-connect-drive-write", id: "google-connect-drive-write-btn" }) : ""}
+    </div>
 
     ${G.accounts.length > 0 ? ui.listGroup({
       id: "google-connected-list",
@@ -2717,11 +2722,29 @@ P.registerDomain("settings-account", {
     "acct-key-save-only": (S) => S.confirmDialog?.onSaveOnly?.(),
 
     /* Account Google */
-    "acct-google-connect": (S) => { S.account.google.waitingBrowser = true; },
+    "acct-google-connect": (S) => {
+      S.account.google.waitingBrowser = true;
+      S.account.google.pendingScope = "mail";
+    },
+    "acct-google-connect-drive-read": (S) => {
+      S.account.google.waitingBrowser = true;
+      S.account.google.pendingScope = "drive-read";
+    },
+    "acct-google-connect-drive-write": (S) => {
+      S.account.google.waitingBrowser = true;
+      S.account.google.pendingScope = "drive-write";
+    },
     "acct-google-check": (S, _el, ctx) => {
+      const scope = S.account.google.pendingScope || "mail";
       S.account.google.waitingBrowser = false;
+      S.account.google.pendingScope = null;
       if (!S.account.google.accounts.length) {
-        S.account.google.accounts.push({ id: "g1", email: "alex@alphacompute.ai", rights: "Read · Modify · Send" });
+        const rights = scope === "drive-write" ? "Drive" : scope === "drive-read" ? "Drive (read-only)" : "Read · Modify · Send";
+        S.account.google.accounts.push({ id: "g1", email: "alex@alphacompute.ai", rights });
+      } else if (scope === "drive-write") {
+        S.account.google.accounts[0].rights = "Read · Modify · Send · Drive";
+      } else if (scope === "drive-read" && !S.account.google.accounts[0].rights.includes("Drive")) {
+        S.account.google.accounts[0].rights = `${S.account.google.accounts[0].rights} · Drive (read-only)`;
       }
       ctx.showToast("Google account connected");
     },

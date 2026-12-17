@@ -790,9 +790,12 @@ pure def stepAListPickKeepsTheSelectedDay(before: Calendar, via: str, after: Cal
 
 ### Opening an invitation over the days keeps the selected day and leaves the answer to the owner
 
-The invitation can fall on a different day, even when the selected day
-is empty. Opening its title shows the event without answering it or
-leaving Calendar. Back returns to the same day.
+Pending invitations appear in a compact scrollable strip above the
+timeline so the selected day's timeline stays visible, with invitations
+on the selected day first and at most one upcoming occurrence per
+repeating invitation series. The invitation can fall on a different day,
+even when the selected day is empty. Opening its title shows the event
+without answering it or leaving Calendar. Back returns to the same day.
 
 Ask Alpha can press **Open invitation in position N** on a fully visible
 unanswered invitation from the connected calendar. Positions count the

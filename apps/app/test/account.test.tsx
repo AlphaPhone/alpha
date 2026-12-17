@@ -2277,7 +2277,60 @@ describe("Account", () => {
     }];
     await seen(false);
     await seen(true);
-    await waitFor(runtime, Google.Machine, (g) => g.list.status === "Loaded" && g.links.length === 1);
+    await waitFor(runtime, Google.Machine, (g) => g.list.status === "Loaded" && g.links.length === 1 && !g.tab.open);
+  });
+
+  it("closes the waiting banner and re-enables Google and Drive buttons automatically once the connected account is read back on return (spec/app/account/google.md, \"A readback that shows a new or broader Google grant closes an open consent visit\")", async () => {
+    onTestFinished(() => {
+      shownSection.set(undefined);
+    });
+    const { alpha, scene, runtime } = await bootAccount({
+      signedIn: true,
+      googleAccounts: [],
+    });
+    await waitFor(runtime, Google.Machine, (g) => g.list.status === "Loaded" && g.links.length === 0);
+    await openAccountSheet(alpha);
+    await drawn(() => { shownSection.set("google"); });
+
+    await vi.waitFor(() => {
+      expect(button("Connect Google")?.disabled).toBe(false);
+      expect(button("Connect Drive for reading")?.disabled).toBe(false);
+    });
+
+    await drawn(() => { button("Connect Google")?.click(); });
+    await vi.waitFor(() => {
+      expect(scene.openedExternalUrls).toEqual(["https://accounts.google.com/o/oauth2/v2/auth?state=alpha-account-test"]);
+      const dialog = document.querySelector('[role="dialog"]')?.textContent ?? "";
+      expect(dialog).toContain("Finish connecting Google in your browser…");
+      expect(button("Connect Google")?.disabled).toBe(true);
+      expect(button("Connect Drive for reading")?.disabled).toBe(true);
+    });
+
+    // Returning before Cloud finishes persisting the grant keeps waiting without losing the ability to re-check on a subsequent return
+    await seen(false);
+    await seen(true);
+    await waitFor(runtime, Google.Machine, (g) => g.list.status === "Loaded" && g.resumedFor === g.tab.number && g.tab.open);
+
+    // Once Cloud lists the new grant, returning again refreshes and closes the open visit automatically
+    scene.googleAccounts = [{
+      connected: true,
+      identity: { email: "owner@gmail.com" },
+      grantedCapabilities: ["google.basic_identity", "google.gmail.triage", "google.gmail.mailbox", "google.gmail.manage", "google.gmail.send", "google.calendar.read", "google.calendar.write"],
+      connectionId: "conn-new",
+      linkedAt: "2026-11-28T00:00:00Z",
+    }];
+    await seen(false);
+    await seen(true);
+    await waitFor(runtime, Google.Machine, (g) => g.list.status === "Loaded" && g.links.length === 1 && !g.tab.open);
+
+    await vi.waitFor(() => {
+      const dialog = document.querySelector('[role="dialog"]')?.textContent ?? "";
+      expect(dialog).toContain("owner@gmail.com");
+      expect(dialog).not.toContain("Finish connecting Google in your browser…");
+      expect(button("Connect Google")?.disabled).toBe(false);
+      expect(button("Connect Drive for reading")?.disabled).toBe(false);
+      expect(button("Connect Drive for reading and writing")?.disabled).toBe(false);
+    });
   });
 
   it("closes the waiting banner and reports failure when Google connect cannot open (spec/app/account/google.md, \"Story: Connect a Google account\")", async () => {
