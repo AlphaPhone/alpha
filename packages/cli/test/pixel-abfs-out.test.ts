@@ -8,6 +8,7 @@ import {
   ABFS_OUT_MIN_FREE_BYTES,
   PIXEL_BUILD_DIST_DIR,
   abfsOutCacheKey,
+  ensureAbfsMountDetailsLink,
   importAbfsTree,
   parseAbfsOutManifest,
   pixelBuildProcessEnvironment,
@@ -380,6 +381,32 @@ describe('Pixel ABFS persistent out/ cache, env hygiene, and parallel signing (s
       expect(await readlink(path.join(dst, ".repo/manifest.xml"))).toBe("manifests/default.xml");
       expect(existsSync(path.join(dst, "vendor/alphaphone"))).toBe(false);
       expect(existsSync(path.join(dst, "out"))).toBe(false);
+    });
+  });
+
+  it("ensures .repo/mount-details points to ../.abfs.mount-details when absent or replacing stale entries", async () => {
+    await withTempDir(async (dir) => {
+      const mountRoot = path.join(dir, "aosp-abfs");
+      await mkdir(mountRoot, { recursive: true });
+      await writeFile(path.join(mountRoot, ".abfs.mount-details"), "mount-id=1\n", "utf8");
+
+      const linkPath = path.join(mountRoot, ".repo/mount-details");
+      await ensureAbfsMountDetailsLink(mountRoot);
+      expect((await lstat(linkPath)).isSymbolicLink()).toBe(true);
+      expect(await readlink(linkPath)).toBe("../.abfs.mount-details");
+      expect(await readFile(linkPath, "utf8")).toBe("mount-id=1\n");
+
+      await rm(linkPath, { force: true });
+      await writeFile(linkPath, "stale-file", "utf8");
+      await ensureAbfsMountDetailsLink(mountRoot);
+      expect((await lstat(linkPath)).isSymbolicLink()).toBe(true);
+      expect(await readlink(linkPath)).toBe("../.abfs.mount-details");
+
+      await rm(linkPath, { force: true });
+      await symlink("../stale-target", linkPath);
+      await ensureAbfsMountDetailsLink(mountRoot);
+      expect((await lstat(linkPath)).isSymbolicLink()).toBe(true);
+      expect(await readlink(linkPath)).toBe("../.abfs.mount-details");
     });
   });
 });

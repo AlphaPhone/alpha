@@ -1318,6 +1318,14 @@ async function runCommandAsync(program: string, args: readonly string[], cwd: st
   });
 }
 
+export async function ensureAbfsMountDetailsLink(mountRoot: string): Promise<void> {
+  const repoDir = path.join(mountRoot, ".repo");
+  await mkdir(repoDir, { recursive: true, mode: 0o755 });
+  const linkPath = path.join(repoDir, "mount-details");
+  await rm(linkPath, { force: true });
+  await symlink("../.abfs.mount-details", linkPath);
+}
+
 /** Copies a pristine AOSP tree into a mounted CASFS directory in parallel using POSIX `cp -RPp`, avoiding upstream `abfs importer`'s double-close bug. */
 export async function importAbfsTree(sourceRoot: string, mountRoot: string, workers = 32): Promise<void> {
   const tasks: { readonly src: string; readonly dst: string }[] = [];
@@ -1528,6 +1536,7 @@ async function withAbfsWorkspace<T>(
         await mkdir(path.dirname(targetStaged), { recursive: true, mode: 0o755 });
         await cp(stagedDir, targetStaged, { recursive: true, verbatimSymlinks: true });
         runAbfs(["setup", "--compiled", abfsBinDir, "--no-ares=true", abfsMountRoot], abfsMountRoot);
+        await ensureAbfsMountDetailsLink(abfsMountRoot);
       },
       restoreOut: () => restoreAbfsOutCache({
         manifestPath: outManifestPath,
