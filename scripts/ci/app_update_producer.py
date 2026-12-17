@@ -749,20 +749,104 @@ def pixel_inputs(commit):
             read(PIXEL_PATCH_LIST), *map(read, (*PIXEL_INPUTS, *files))]
 
 
-def pixel_source(launcher, launcher_ci, controller):
+PIXEL_CI_WAIT_SECONDS = 25 * 60
+PIXEL_CI_POLL_SECONDS = 20
+ACTIVE_CI_STATUSES = frozenset(("queued", "in_progress", "waiting", "requested", "pending"))
+
+
+def _matching_pixel_ci_runs(launcher, launcher_ci, controller, wanted, *, status=None):
+    params = {"event": "push", "branch": "main", "created": ">=" + launcher_ci["created_at"]}
+    if status is not None:
+        params["status"] = status
+    query = urlencode(params)
+    seen = set()
+    matches = []
+    for run in github_rows("actions/workflows/ci.yml/runs?" + query, "workflow_runs"):
+        if (run.get("path") not in (None, ".github/workflows/ci.yml")
+                or run.get("event") not in (None, "push")
+                or run.get("head_branch") not in (None, "main")):
+            continue
+        commit = run.get("head_sha")
+        if not matches_commit(commit):
+            continue
+        key = (run.get("id"), run.get("run_attempt"), commit)
+        if key in seen:
+            continue
+        seen.add(key)
+        if descends(launcher, commit) and descends(commit, controller) and pixel_inputs(commit) == wanted:
+            matches.append(run)
+    return matches
+
+
+def matches_commit(value):
+    return isinstance(value, str) and matches(COMMIT, value)
+
+
+def pixel_source(launcher, launcher_ci, controller, *, wait_seconds=PIXEL_CI_WAIT_SECONDS, poll_seconds=PIXEL_CI_POLL_SECONDS):
     wanted = pixel_inputs(controller)
     if pixel_inputs(launcher) == wanted:
         return launcher
-    query = urlencode({"event": "push", "branch": "main", "status": "success", "created": ">=" + launcher_ci["created_at"]})
-    seen = set()
-    for run in github_rows("actions/workflows/ci.yml/runs?" + query, "workflow_runs"):
-        commit = run["head_sha"]
-        if commit in seen:
+    for run in _matching_pixel_ci_runs(launcher, launcher_ci, controller, wanted, status="success"):
+        return green_ci(str(run["id"]), str(run["run_attempt"]))["head_sha"]
+
+    def active_runs():
+        runs = _matching_pixel_ci_runs(launcher, launcher_ci, controller, wanted)
+        for run in runs:
+            if run.get("status") == "completed" and run.get("conclusion") == "success":
+                return ("success", run)
+        active = [run for run in runs if run.get("status") in ACTIVE_CI_STATUSES]
+        return ("active", active)
+
+    kind, found = active_runs()
+    if kind == "success":
+        return green_ci(str(found["id"]), str(found["run_attempt"]))["head_sha"]
+    tracked = found
+    if not tracked:
+        raise ValueError("No successful main push CI after the launcher has the controller's Pixel inputs")
+
+    ids = ", ".join(f"{r['id']}.{r['run_attempt']}" for r in tracked)
+    print(f"Waiting up to {wait_seconds}s for active main push CI ({ids}) matching controller {controller}...",
+          file=sys.stderr, flush=True)
+    deadline = time.monotonic() + wait_seconds
+    failed = []
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        if poll_seconds > 0:
+            time.sleep(min(poll_seconds, remaining))
+        still_active = []
+        for run in tracked:
+            run_id, attempt = str(run["id"]), str(run["run_attempt"])
+            current = gh_json(f"repos/{REPOSITORY}/actions/runs/{run_id}/attempts/{attempt}")
+            if current.get("status") == "completed":
+                if current.get("conclusion") == "success":
+                    return green_ci(run_id, attempt)["head_sha"]
+                failed.append(f"{run_id}.{attempt}={current.get('conclusion')}")
+            elif current.get("status") in ACTIVE_CI_STATUSES:
+                still_active.append(current)
+            else:
+                failed.append(f"{run_id}.{attempt}={current.get('status')}")
+        if still_active:
+            tracked = still_active
             continue
-        seen.add(commit)
-        if descends(launcher, commit) and descends(commit, controller) and pixel_inputs(commit) == wanted:
-            return green_ci(str(run["id"]), str(run["run_attempt"]))["head_sha"]
-    raise ValueError("No successful main push CI after the launcher has the controller's Pixel inputs")
+        kind, found = active_runs()
+        if kind == "success":
+            return green_ci(str(found["id"]), str(found["run_attempt"]))["head_sha"]
+        if found:
+            tracked = found
+            continue
+        detail = f" ({', '.join(failed)})" if failed else ""
+        raise ValueError(
+            f"Main push CI did not succeed{detail}; no successful main push CI after the launcher has the controller's Pixel inputs"
+        )
+
+    for run in tracked:
+        run_id, attempt = str(run["id"]), str(run["run_attempt"])
+        current = gh_json(f"repos/{REPOSITORY}/actions/runs/{run_id}/attempts/{attempt}")
+        if current.get("status") == "completed" and current.get("conclusion") == "success":
+            return green_ci(run_id, attempt)["head_sha"]
+    raise ValueError("Timed out waiting for main push CI after the launcher with the controller's Pixel inputs")
 
 
 def private_launcher_source(receipt, build_run, build_attempt):
