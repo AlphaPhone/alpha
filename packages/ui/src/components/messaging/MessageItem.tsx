@@ -8,7 +8,7 @@ import { Sheet, SheetContent } from "../Sheet.tsx";
 import { Spinner } from "../Spinner.tsx";
 
 /** Delivery state of an outgoing message. */
-export type MessageDeliveryStatus = "sending" | "sent" | "read" | "failed";
+export type MessageDeliveryStatus = "sending" | "sent" | "delivered" | "read" | "failed";
 
 /** Inline reference to the message being replied to. */
 export type MessageReplyQuote = {
@@ -312,7 +312,19 @@ function DeliveryMark({ status, inverted }: { status?: MessageDeliveryStatus; in
   if (!status) return null;
   if (status === "sending") return <Spinner size="sm" role="status" aria-label="Sending" className={cn("size-3", inverted ? "text-primary-foreground/80" : "text-muted-foreground")} />;
   if (status === "sent") return <Check role="img" aria-label="Sent" className={cn("size-3.5 shrink-0", inverted ? "text-primary-foreground/85" : "text-muted-foreground")} />;
-  if (status === "read") return <CheckCheck role="img" aria-label="Read" className={cn("size-3.5 shrink-0", inverted ? "text-primary-foreground" : "text-primary")} />;
+  if (status === "delivered") return <CheckCheck role="img" aria-label="Delivered" className={cn("size-3.5 shrink-0", inverted ? "text-primary-foreground/85" : "text-muted-foreground")} />;
+  if (status === "read") {
+    return (
+      <span
+        role="img"
+        aria-label="Read"
+        className={cn("inline-flex shrink-0 items-center gap-0.5 text-2xs font-medium", inverted ? "text-primary-foreground" : "text-primary")}
+      >
+        <CheckCheck aria-hidden className="size-3.5 shrink-0" />
+        <span aria-hidden>Read</span>
+      </span>
+    );
+  }
   return <AlertCircle role="img" aria-label="Failed to send" className={cn("size-3.5 shrink-0", inverted ? "text-primary-foreground" : "text-destructive")} />;
 }
 

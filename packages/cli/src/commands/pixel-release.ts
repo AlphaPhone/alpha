@@ -877,7 +877,7 @@ export function pixelBuildMakeCommand(): string {
   return `source build/envsetup.sh; lunch alpha_stallion_phone-cp2a-user; m ${PIXEL_BUILD_MAKE_TARGETS.join(" ")}`;
 }
 
-export const PIXEL_BUILD_DIST_DIR = path.join(workRoot, "dist");
+export const PIXEL_BUILD_DIST_DIR = "out/dist";
 
 /** Returns the build environment for `m`, activating ABFS ninjago and deterministic host/user metadata when ABFS is mounted. */
 export function pixelBuildEnvironment(options: {
@@ -953,10 +953,11 @@ export type AbfsOutManifest = {
 const abfsBinary = path.join(abfsBinDir, "abfs");
 const abfsHashPattern = /^[0-9a-f]{40}$/;
 export const ABFS_OUT_MIN_FREE_BYTES = 150 * 1024 * 1024 * 1024;
-const abfsSkippedTopLevel = new Set([".ctrl", ".abfs.socket", ".abfs.mount-details", ".ninjago.conf", "out"]);
+const abfsSkippedTopLevel = new Set([".ctrl", ".abfs.sock", ".abfs.socket", ".abfs.mount-details", ".abfs_mismatches", ".ninjago.conf", "out"]);
 const abfsSkippedVendor = new Set(["alphaphone", "abfs"]);
 const abfsOutSaveScrubPaths = [
   ".lock",
+  "dist",
   "soong/.temp",
   "target/product/stallion/obj/PACKAGING/target_files_intermediates",
 ] as const;
@@ -1305,6 +1306,61 @@ async function restoreAbfsTreeManifest(mountRoot: string, manifest: AbfsTreeMani
   }
 }
 
+const abfsShardedDirs = new Set(["prebuilts", "frameworks", "packages", "system", "external", ".repo", "vendor"]);
+
+async function runCommandAsync(program: string, args: readonly string[], cwd: string): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    const child = spawnCommand(program, args, cwd);
+    child.once("error", reject);
+    child.once("exit", (code, signal) => {
+      if (code === 0) resolve();
+      else reject(new Error(`${program} exited with ${signal ? `signal ${signal}` : `code ${String(code)}`}`));
+    });
+  });
+}
+
+/** Copies a pristine AOSP tree into a mounted CASFS directory in parallel using POSIX `cp -RPp`, avoiding upstream `abfs importer`'s double-close bug. */
+export async function importAbfsTree(sourceRoot: string, mountRoot: string, workers = 32): Promise<void> {
+  const tasks: { readonly src: string; readonly dst: string }[] = [];
+  const topNames = (await readdir(sourceRoot)).sort();
+  for (const name of topNames) {
+    if (abfsSkippedTopLevel.has(name)) continue;
+    const src = path.join(sourceRoot, name);
+    const dst = path.join(mountRoot, name);
+    const info = await lstat(src);
+    if (info.isDirectory() && abfsShardedDirs.has(name)) {
+      await mkdir(dst, { recursive: true, mode: info.mode & 0o777 });
+      const children = (await readdir(src)).sort();
+      for (const child of children) {
+        if (name === "vendor" && abfsSkippedVendor.has(child)) continue;
+        tasks.push({ src: path.join(src, child), dst: path.join(dst, child) });
+      }
+    } else {
+      tasks.push({ src, dst });
+    }
+  }
+  let next = 0;
+  let failure: Error | undefined;
+  const concurrency = Math.max(1, Math.min(workers, tasks.length));
+  await Promise.all(
+    Array.from({ length: concurrency }, async () => {
+      while (failure === undefined) {
+        const index = next++;
+        if (index >= tasks.length) return;
+        const item = tasks[index];
+        if (!item) return;
+        try {
+          await runCommandAsync("cp", ["-RPp", "--", item.src, item.dst], "/");
+        } catch (err) {
+          failure = err instanceof Error ? err : new Error(String(err));
+          return;
+        }
+      }
+    }),
+  );
+  if (failure !== undefined) throw failure;
+}
+
 function sleepMs(ms: number): Promise<void> {
   return Effect.runPromise(Effect.sleep(`${ms} millis`));
 }
@@ -1389,10 +1445,20 @@ async function withAbfsWorkspace<T>(
     casfsMounted = true;
     const deadline = Date.now() + 30_000;
     while (Date.now() < deadline) {
-      if (existsSync(path.join(abfsMountRoot, ".ctrl/tap")) && existsSync(path.join(abfsMountRoot, ".abfs.socket"))) return;
+      if (
+        existsSync(path.join(abfsMountRoot, ".abfs.sock")) &&
+        existsSync(path.join(abfsMountRoot, ".abfs.mount-details"))
+      ) {
+        try {
+          stringFrom(captureAbfs(["hash", abfsMountRoot], abfsMountRoot), abfsHashPattern, "CASFS root hash");
+          return;
+        } catch {
+          void 0;
+        }
+      }
       await sleepMs(250);
     }
-    throw new Error("CASFS mount did not expose .ctrl/tap and .abfs.socket");
+    throw new Error("CASFS mount did not expose .abfs.sock, .abfs.mount-details, and root hash");
   };
 
   try {
@@ -1441,7 +1507,7 @@ async function withAbfsWorkspace<T>(
     }
     if (!restored) {
       logAbfs(`Cold CASFS import of pristine ${aospRoot} (${sourceKey.slice(0, 12)})`);
-      runAbfs(["importer", aospRoot, abfsMountRoot], "/");
+      await importAbfsTree(aospRoot, abfsMountRoot);
       const manifest = await captureAbfsTreeManifest(abfsMountRoot, sourceKey);
       const tmpManifest = `${manifestPath}.${process.pid}.tmp`;
       await writeFile(tmpManifest, `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 });
@@ -1463,6 +1529,10 @@ async function withAbfsWorkspace<T>(
         await mkdir(path.dirname(targetStaged), { recursive: true, mode: 0o755 });
         await cp(stagedDir, targetStaged, { recursive: true, verbatimSymlinks: true });
         runAbfs(["setup", "--compiled", abfsBinDir, "--no-ares=true", abfsMountRoot], abfsMountRoot);
+        const repoMountDetails = path.join(abfsMountRoot, ".repo/mount-details");
+        await mkdir(path.dirname(repoMountDetails), { recursive: true, mode: 0o755 });
+        await rm(repoMountDetails, { force: true });
+        await symlink("../.abfs.mount-details", repoMountDetails);
       },
       restoreOut: () => restoreAbfsOutCache({
         manifestPath: outManifestPath,
@@ -1546,13 +1616,14 @@ async function build(
       stageNativeDependencies(guest.root, buildRoot, runCommand);
     }
     const restoredOut = await restoreOut();
-    const dist = abfsActive ? PIXEL_BUILD_DIST_DIR : path.join(work, "dist");
+    const distEnv = abfsActive ? PIXEL_BUILD_DIST_DIR : path.join(work, "dist");
+    const dist = path.resolve(buildRoot, distEnv);
     const number = buildNumber(run);
     const makeEnv = pixelBuildProcessEnvironment({
       baseEnv: environment(),
       buildNumber: number,
       buildDateUtc,
-      distDir: dist,
+      distDir: distEnv,
       abfs: abfsActive,
     });
     try {
@@ -1560,7 +1631,8 @@ async function build(
         restoredOut,
         prepareDist: async () => {
           await rm(dist, { recursive: true, force: true });
-          await mkdir(dist, { recursive: true, mode: 0o700 });
+          await mkdir(path.dirname(dist), { recursive: true, mode: 0o755 });
+          await mkdir(dist, { recursive: true, mode: 0o755 });
         },
         resetOut,
         runMake: () => runCommand("bash", ["-e", "-c", pixelBuildMakeCommand()], buildRoot, { env: makeEnv, exactEnv: true }),

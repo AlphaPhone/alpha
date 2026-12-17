@@ -2257,7 +2257,7 @@ final class AlphaNativeScreen {
         }
         long timeout = SuiteScreenObservation.startsMediaPlayback(profile, offered.offer().layer(), control.role(), control.label())
             ? MEDIA_START_CALL_TIMEOUT_MS : CALL_TIMEOUT_MS;
-        dispatch(action.action(), action.arguments(operation.value(), thinReview), timeout, result -> {
+        dispatch(action.action(), action.arguments(operation.value(), suiteReview), timeout, result -> {
             restoreFocus.run();
             completeAction(result, outcome, unconfirmed);
         }, () -> {

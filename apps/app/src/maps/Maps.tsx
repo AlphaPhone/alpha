@@ -641,7 +641,18 @@ function MapCreditsBar({ runtime, state, credits, info, style, coverage, floatBo
   return (
     <Floating at={floatBottom} className="pointer-events-none absolute right-21 left-4 z-10 flex items-center gap-2 text-xs leading-tight text-muted-foreground" style={{ bottom: `min(${floatBottom}px, ${floatCeiling})` }}>
       {badgeOnly(state.link)
-        ? drawn && credits.can({ type: "openInfo" }) && <button type="button" aria-label="Google Maps" className={cn(focusRing, "pointer-events-auto inline-flex min-h-11 items-center rounded-full bg-background/90 px-3 shadow-sm")} onClick={() => void credits.send({ type: "openInfo" })}><img src={googleMaps} alt="Google Maps" width={98} height={18} className="dark:invert" /></button>
+        ? drawn && (credits.can({ type: "openInfo" }) || info.infoOpen) && (
+          <button
+            type="button"
+            aria-label="Google Maps"
+            aria-expanded={info.infoOpen}
+            aria-controls={info.infoOpen ? creditsPanelId : undefined}
+            className={cn(focusRing, "pointer-events-auto inline-flex min-h-11 items-center rounded-full bg-background/90 px-3 shadow-sm")}
+            onClick={() => void credits.send({ type: info.infoOpen ? "closeInfo" : "openInfo" })}
+          >
+            <img src={googleMaps} alt="Google Maps" width={98} height={18} className="dark:invert" />
+          </button>
+        )
         : (
           <span data-screen-withheld="" className="pointer-events-auto min-w-0 max-w-full rounded-xl bg-background/90 px-2.5 py-1.5 wrap-anywhere shadow-credit ring-1 ring-border/60 backdrop-blur-sm dark:shadow-credit-dark [&_a]:font-medium [&_a]:text-foreground/80 [&_a]:no-underline [&_a]:hover:underline [&_a]:focus-visible:underline">
             {style.kind === "raster"
@@ -672,9 +683,24 @@ function MapCreditsBar({ runtime, state, credits, info, style, coverage, floatBo
         </div>
       )}
       {drawn && badgeOnly(state.link) && info.infoOpen && (
-        <div role="dialog" aria-label="Map credits" className="absolute bottom-[calc(100%+10px)] left-0 z-dialog grid max-h-60 w-[min(300px,calc(100vw-32px))] gap-2.5 overflow-y-auto rounded-xl bg-background px-4 py-3.5 text-sm leading-snug wrap-anywhere text-foreground shadow-float ring-1 ring-border dark:shadow-float-dark">
-          <p>{info.copyrightShown ? info.copyright : coverage?.available ? coverage.attribution : ""}</p>
-          {coverage?.available && <p className="flex items-center gap-2"><Lock aria-hidden className="size-4 shrink-0" />Routes share selected points</p>}
+        <div
+          id={creditsPanelId}
+          role="dialog"
+          aria-label="Map credits"
+          className="pointer-events-auto absolute bottom-[calc(100%+8px)] left-0 z-dialog grid max-h-56 w-[min(272px,calc(100vw-32px))] gap-2 overflow-y-auto rounded-xl bg-background/95 px-3.5 py-3 text-xs leading-snug wrap-anywhere text-foreground shadow-float ring-1 ring-border backdrop-blur-sm dark:shadow-float-dark"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <p className="min-w-0 text-muted-foreground">{info.copyrightShown ? info.copyright : coverage?.available ? coverage.attribution : ""}</p>
+            <button
+              type="button"
+              aria-label="Close map credits"
+              onClick={() => void credits.send({ type: "closeInfo" })}
+              className={cn(focusRing, "-mt-1 -mr-1 inline-flex size-7 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-muted/70 hover:text-foreground")}
+            >
+              <X aria-hidden className="size-3.5" />
+            </button>
+          </div>
+          {coverage?.available && <p className="flex items-center gap-1.5 text-muted-foreground"><Lock aria-hidden className="size-3.5 shrink-0" />Routes share selected points</p>}
         </div>
       )}
     </Floating>

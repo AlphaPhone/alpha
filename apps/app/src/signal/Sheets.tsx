@@ -1,9 +1,7 @@
 // spec/app/signal/index.md, "Story: Shield sensitive Signal setup, companion linking and safety surfaces on the phone"; spec/app/signal/index.md, "Only a primary authenticated Signal device offers companion device linking on the phone"; spec/app/signal/index.md, "An agent-proposed Signal send dispatches only after the owner explicitly approves a pending proposal"
 import type {
-  PolicyMode,
   SignalChat,
   SignalDisappearingTimer,
-  SignalPolicy,
   SignalPrivacySettings,
   SignalProposal,
   SignalSafetyNumber,
@@ -46,7 +44,6 @@ import {
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
-  Sliders,
   Smartphone,
   Sparkles,
   Timer,
@@ -54,18 +51,20 @@ import {
   UserPlus,
   Users,
 } from "lucide-react";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { signalPrimaryCanLinkCompanion } from "../../gen/app__signal.ts";
 import {
   SIGNAL_MUTE_OPTIONS,
   SIGNAL_TIMER_OPTIONS,
-  SIGNAL_UNDO_WINDOWS_MS,
   formatDisappearingLabel,
   formatMuteLabel,
   isValidSignalLinkUri,
   proposalActionLabel,
-  signalLinkFingerprint,
+  safeLabel,
   safetyQrBytes,
+  signalAvatarSrc,
+  signalLinkFingerprint,
+  signalPersonLabel,
   splitSafetyDigits,
 } from "./helpers.ts";
 import type { SignalDesk, SignalShown } from "./desk.vibe";
@@ -145,10 +144,34 @@ export function SignalProposalCard({
   );
 }
 
+function SignalContactRow({
+  contact,
+  avatarSrc,
+  trailing,
+  onClick,
+}: {
+  readonly contact: SignalChat;
+  readonly avatarSrc: string | undefined;
+  readonly trailing?: ReactNode;
+  readonly onClick: () => void;
+}) {
+  const label = safeLabel(contact);
+  return (
+    <ListRow
+      title={label}
+      detail={contact.phone}
+      leading={<Avatar name={label} src={signalAvatarSrc(avatarSrc)} size="sm" />}
+      trailing={trailing}
+      onClick={onClick}
+    />
+  );
+}
+
 /** Sheet for starting a new direct Signal conversation, picking an existing contact, opening Note to Self, or creating a group. */
 export function NewChatSheet({
   open,
   contacts,
+  chatThumbnails = {},
   onOpenChange,
   onSelectContact,
   onOpenGroup,
@@ -157,6 +180,7 @@ export function NewChatSheet({
 }: {
   readonly open: boolean;
   readonly contacts: readonly SignalChat[];
+  readonly chatThumbnails?: Readonly<Record<string, string>>;
   readonly onOpenChange: (open: boolean) => void;
   readonly onSelectContact: (chat: SignalChat) => void;
   readonly onOpenGroup: () => void;
@@ -278,11 +302,10 @@ export function NewChatSheet({
           {matchingContacts.length > 0 ? (
             <ListGroup aria-label="Contacts">
               {matchingContacts.map((contact) => (
-                <ListRow
+                <SignalContactRow
                   key={contact.chat}
-                  title={contact.title}
-                  detail={contact.phone}
-                  leading={<Avatar name={contact.title} size="sm" />}
+                  contact={contact}
+                  avatarSrc={chatThumbnails[contact.chat]}
                   onClick={() => {
                     setRecipient("");
                     setTitle("");
@@ -303,11 +326,13 @@ export function NewChatSheet({
 export function NewGroupSheet({
   open,
   contacts,
+  chatThumbnails = {},
   onOpenChange,
   runDesk,
 }: {
   readonly open: boolean;
   readonly contacts: readonly SignalChat[];
+  readonly chatThumbnails?: Readonly<Record<string, string>>;
   readonly onOpenChange: (open: boolean) => void;
   readonly runDesk: RunDesk;
 }) {
@@ -380,13 +405,13 @@ export function NewGroupSheet({
               {contacts.map((contact) => {
                 const memberKey = contact.aci ?? contact.phone ?? contact.chat;
                 const picked = selectedIds.includes(memberKey);
+                const contactLabel = safeLabel(contact);
                 return (
-                  <ListRow
+                  <SignalContactRow
                     key={contact.chat}
-                    title={contact.title}
-                    detail={contact.phone}
-                    leading={<Avatar name={contact.title} size="sm" />}
-                    trailing={picked ? <Check aria-label={`Selected ${contact.title}`} className="size-4 text-primary" /> : undefined}
+                    contact={contact}
+                    avatarSrc={chatThumbnails[contact.chat]}
+                    trailing={picked ? <Check aria-label={`Selected ${contactLabel}`} className="size-4 text-primary" /> : undefined}
                     onClick={() => toggleContact(memberKey)}
                   />
                 );
@@ -613,10 +638,11 @@ function GroupAdminSection({
         <ListGroup aria-label="Group members">
           {chat.members.map((member) => {
             const isSelf = ownerAci !== undefined && member.aci === ownerAci;
+            const memberLabel = signalPersonLabel(member.name, member.phone ?? "Signal contact");
             return (
               <ListRow
                 key={member.aci}
-                title={isSelf ? `${member.name ?? member.phone ?? member.aci} (You)` : (member.name ?? member.phone ?? member.aci)}
+                title={isSelf ? `${memberLabel} (You)` : memberLabel}
                 detail={member.role === "admin" ? "Admin" : "Member"}
                 trailing={chat.isAdmin && !isSelf ? (
                   <div className="flex items-center gap-1">
@@ -705,6 +731,7 @@ function ChatInfoMutePicker({
 export function ChatInfoSheet({
   open,
   chat,
+  avatarSrc,
   ownerAci,
   now,
   actionError,
@@ -715,6 +742,7 @@ export function ChatInfoSheet({
 }: {
   readonly open: boolean;
   readonly chat: SignalChat | undefined;
+  readonly avatarSrc?: string | undefined;
   readonly ownerAci?: string | undefined;
   readonly now: number;
   readonly actionError?: string | undefined;
@@ -788,8 +816,8 @@ export function ChatInfoSheet({
             <div className="flex flex-col gap-4">
               <SignalErrorBanner error={actionError} runDesk={runDesk} />
               <div className="flex flex-col items-center gap-1.5 text-center">
-                <Avatar name={chat.title} size="lg" />
-                <div className="text-lg font-semibold text-foreground">{chat.title}</div>
+                <Avatar name={safeLabel(chat)} src={signalAvatarSrc(avatarSrc)} size="lg" />
+                <div className="text-lg font-semibold text-foreground">{safeLabel(chat)}</div>
                 {chat.phone ? <div className="font-mono text-xs text-muted-foreground">{chat.phone}</div> : null}
                 {chat.safetyState === "Verified" || chat.safetyState === "Changed" ? (
                   <span
@@ -1269,7 +1297,7 @@ function SignalPrivacySection({
   );
 }
 
-/** Signal Settings sheet: editable profile, Ask Alpha controls, privacy toggles, PIN & Registration Lock, devices, transfer, and sign-out. */
+/** Signal Settings sheet: editable profile, privacy toggles, PIN & Registration Lock, devices, transfer, and sign-out. */
 export function SignalSettingsSheet({
   open,
   shown,
@@ -1301,21 +1329,10 @@ export function SignalSettingsSheet({
     defaultDisappearingSeconds: 0,
     phoneNumberSharing: "contacts",
   };
-  const policy: SignalPolicy = shown.policy ?? {
-    mode: "ProposalOnly",
-    autoChats: [],
-    allowAutoReact: false,
-    undoWindowMs: 10000,
-  };
   const mode = shown.status?.auth.mode ?? "NoMode";
   const isLinkedDevice = mode === "LinkedDevice";
   const signOutLabel = isLinkedDevice ? "Unlink device" : "Sign out";
   const regLockOn = shown.pinStatus?.regLock ?? profile?.regLock ?? false;
-  const acceptedChats = shown.allChats.filter((chat) => chat.requestState === "Accepted" && !chat.archived);
-
-  const applyPolicy = (next: SignalPolicy) => {
-    runDesk((desk) => desk.updatePolicy(next));
-  };
 
   return (
     <>
@@ -1329,7 +1346,6 @@ export function SignalSettingsSheet({
         <SheetContent
           title={pickingDefaultTimer ? "Default disappearing timer" : "Signal settings"}
           closeLabel="Close Signal settings"
-          withAskAlpha
         >
           {pickingDefaultTimer ? (
             <div className="flex flex-col gap-3">
@@ -1385,68 +1401,6 @@ export function SignalSettingsSheet({
                 </span>
                 <ChevronRight aria-hidden className="size-4 shrink-0 text-muted-foreground" />
               </button>
-
-              <Card data-signal-agent-controls="" data-screen-withheld="" className="flex flex-col gap-3 p-4">
-                <div className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
-                  <Sliders aria-hidden className="size-4 text-primary" />
-                  Ask Alpha
-                </div>
-                <Tabs
-                  value={policy.mode}
-                  onValueChange={(next) => applyPolicy({ ...policy, mode: next as PolicyMode })}
-                >
-                  <TabsList aria-label="Ask Alpha mode">
-                    <TabsTrigger value="ProposalOnly">Ask before sending</TabsTrigger>
-                    <TabsTrigger value="AutoReplyAllowlist">Auto-reply</TabsTrigger>
-                  </TabsList>
-                </Tabs>
-                {policy.mode === "AutoReplyAllowlist" ? (
-                  <>
-                    {acceptedChats.length > 0 ? (
-                      <ListGroup aria-label="Allowlisted Signal chats">
-                        {acceptedChats.map((chat) => {
-                          const allowed = policy.autoChats.includes(chat.chat);
-                          return (
-                            <ListRow
-                              key={chat.chat}
-                              title={chat.title}
-                              detail={allowed ? "Auto-reply" : "Ask first"}
-                              trailing={(
-                                <Switch
-                                  aria-label={`Allow auto-reply in ${chat.title}`}
-                                  checked={allowed}
-                                  onCheckedChange={(checked) => {
-                                    const nextAutoChats = checked
-                                      ? [...new Set([...policy.autoChats, chat.chat])]
-                                      : policy.autoChats.filter((id) => id !== chat.chat);
-                                    applyPolicy({ ...policy, autoChats: nextAutoChats });
-                                  }}
-                                />
-                              )}
-                            />
-                          );
-                        })}
-                      </ListGroup>
-                    ) : null}
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-medium text-muted-foreground">Undo window</span>
-                      <div className="flex gap-1.5">
-                        {SIGNAL_UNDO_WINDOWS_MS.map((option) => (
-                          <Button
-                            key={option.ms}
-                            variant={policy.undoWindowMs === option.ms ? "primary" : "secondary"}
-                            size="sm"
-                            className="min-h-11 px-3"
-                            onClick={() => applyPolicy({ ...policy, undoWindowMs: option.ms })}
-                          >
-                            {option.label}
-                          </Button>
-                        ))}
-                      </div>
-                    </div>
-                  </>
-                ) : null}
-              </Card>
 
               <SignalPrivacySection
                 privacy={privacy}
