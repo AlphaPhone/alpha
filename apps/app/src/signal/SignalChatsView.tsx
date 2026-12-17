@@ -494,8 +494,8 @@ export function SignalChatsView({
         <main
           aria-label="Signal chats"
           className={cn(
-            "min-h-0 w-full flex-1 overflow-y-auto px-1 pb-[calc(var(--alpha-dock-bar-clearance,0px)+var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px))+5.5rem)]",
             dockClearance,
+            "min-h-0 w-full flex-1 overflow-y-auto px-1 pb-[calc(var(--alpha-dock-bar-clearance,0px)+var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px))+5.5rem)]",
           )}
         >
           {searchQuery !== "" && shown.found !== undefined && shown.found.messages.length > 0 ? (

@@ -11,7 +11,7 @@ import {
   calendarEdits, configurationExit, coreActions, driveChanges, entryCarried, gmailChanges, googleAdmitted, launchViews, loadList, packedPlugins, productPluginName, proposalsAdmitted, refusedActions,
   serviceAvailable, pageBodyLimits, viewsAdmitted, workerAdmitted,
 } from "../gen/agent.effect.vibe"
-import { type Running, call, hostFile, launchFor, listed, manifest, pinnedWorker, policy, readWorkerWithExtra, ready, socketBridge, startInboxBroker, startPhoneAgent, startRun, startVaultBridge, taskStorageKey } from "./phone.ts"
+import { type Running, call, hostFile, launchFor, listed, manifest, pinnedWorker, policy, readWorkerWithExtra, ready, routeTable, socketBridge, startInboxBroker, startPhoneAgent, startRun, startVaultBridge, taskStorageKey } from "./phone.ts"
 
 type Run = Awaited<ReturnType<typeof startRun>>
 
@@ -128,7 +128,7 @@ describe("Build the pack only from the pinned eliza", () => {
     expect({ plugins: [...built.plugins].sort(), productPlugin: built.productPlugin, localInference: built.localInference, worker: /^[a-f0-9]{64}$/.test(built.workflowWorkerSha256 ?? "") })
       .toEqual({ plugins: [...packedPlugins].sort(), productPlugin: productPluginName, localInference: true, worker: true })
     const listedRoutes = listed()
-    const gate = defineRoutes(listedRoutes)
+    const gate = defineRoutes(routeTable())
     const encoder = new TextEncoder()
     const emptyBody = encoder.encode(JSON.stringify({ padding: "" })).length
     for (const { path, bytes } of pageBodyLimits) {
@@ -166,7 +166,7 @@ describe("Build the pack only from the pinned eliza", () => {
     const namedControl = { method: "POST", target: "/api/alpha-control/named", streamed: false, body: encoder.encode(JSON.stringify({
       phase: "probe", packageName: "org.mozilla.firefox", kind: "press", label: "More information", snapshotId: 1,
     })) }
-    const nativeGate = defineRoutes(native)
+    const nativeGate = defineRoutes(routeTable("nativeRoutes"))
     const upgrade = { method: "POST", target: "/api/client-devices/upgrade", streamed: false,
       body: encoder.encode(JSON.stringify({ registrationRevision: "0".repeat(64), addedCapabilities: ["system.controls.v1"], ownerConfirmed: true })) }
     expect(listed().some(({ path }) => path === upgrade.target)).toBe(false)
@@ -325,7 +325,7 @@ describe("Run Alpha's agent on the phone", () => {
       const cursor = `${history}?before=${anchor.timestamp}&beforeId=${id}`
       const older = `${cursor}&limit=1`
       try Effect.try(() => {
-        const gate = defineRoutes(listed())
+        const gate = defineRoutes(routeTable())
         const admitted = (target: string) => gate.admit({ method: "GET", target, streamed: false, body: undefined }).tag === "Admitted"
         expect([history, centered, older, `${older}&beforeId=${id}`, `${cursor}&limit=2`, `${history}?before=01&beforeId=${id}&limit=1`].map(admitted))
           .toEqual([true, true, true, false, false, false])

@@ -12,6 +12,7 @@ import {
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import { groupRendererRoutes } from "../src/main.vibe";
+import { flattenListed } from "./phone.ts";
 import {
   allowedActions,
   bundledPlugins,
@@ -230,5 +231,12 @@ describe("agent Signal spec contract", () => {
       expect(gate.admit({ method: target.includes("send-media") || target.includes("archive") ? "POST" : "GET", target, streamed: false, body: undefined }).tag, target).not.toBe("Admitted");
     }
     expect(pageQueries.filter((q) => q.path.startsWith("/api/signal/account/")).length).toBe(11);
+
+    const grouped = groupRendererRoutes(rawRoutes);
+    const flattened = flattenListed(grouped);
+    expect(flattened.length).toBe(rawRoutes.length);
+    expect(flattened.some((entry) => entry.method === "PATCH" && entry.path === "/api/signal/account/profile")).toBe(true);
+    expect(flattened.some((entry) => entry.path === "/api/conversations")).toBe(true);
+    expect(flattenListed(rawRoutes).length).toBe(rawRoutes.length);
   });
 });

@@ -1900,4 +1900,83 @@ describe('Signal full UI & shell journeys (spec/app/signal/index.md, "Story: Lin
     expect(shownText()).toContain("Maya Chen");
     expect(shownText()).not.toContain("22222222-3333-4444-8555-666666666666");
   });
+
+  it("keeps FAB clearance on chat list, marks thread composer floatingDock, mounts JumpToLatest on scroller, clears removed wire metadata, and masks raw IDs in banners and Home card previews", async () => {
+    const now = 1_700_002_000_000;
+    const rawRequestUuid = "33333333-4444-4555-8666-777777777777";
+    const rawSafetyUuid = "44444444-5555-4666-8777-888888888888";
+    const rawUnreadUuid = "55555555-6666-4777-8888-999999999999";
+    const state = createFakeSignalState(now, true, "PrimaryDevice");
+    const maya = makeChat("aci:maya", "Maya Chen", {
+      kind: "DirectChat",
+      lastMessage: makeMsg(1, "aci:maya", "Hello there", { timestamp: now - 10_000 }),
+    });
+    const rawRequest = makeChat(`aci:${rawRequestUuid}`, `aci:${rawRequestUuid}`, {
+      kind: "DirectChat",
+      requestState: "PendingRequest",
+      lastMessage: makeMsg(2, `aci:${rawRequestUuid}`, "Can we talk?", { timestamp: now - 20_000 }),
+    });
+    const rawSafety = makeChat(`aci:${rawSafetyUuid}`, `aci:${rawSafetyUuid}`, {
+      kind: "DirectChat",
+      safetyState: "Changed",
+      lastMessage: makeMsg(3, `aci:${rawSafetyUuid}`, "New phone", { timestamp: now - 30_000 }),
+    });
+    const rawUnread = makeChat(`aci:${rawUnreadUuid}`, `aci:${rawUnreadUuid}`, {
+      kind: "DirectChat",
+      unread: 2,
+      lastMessage: makeMsg(4, `aci:${rawUnreadUuid}`, "Unread ping", { timestamp: now - 5_000 }),
+    });
+    state.chats = [maya, rawRequest, rawSafety, rawUnread];
+    state.chatThumbnails = { [maya.chat]: "/9j/4AAQSkZJRgABAQAAAQABAAD/" };
+    state.uniqueDirectNames = { [maya.chat]: true };
+    state.messages.set(maya.chat, [
+      makeMsg(1, maya.chat, "Hello there", { timestamp: now - 10_000 }),
+    ]);
+
+    const { alpha } = await openSignalApp(state, now);
+    await vi.waitFor(() => expect(shownText()).toContain("Maya Chen"));
+
+    const chatListMain = document.querySelector<HTMLElement>('main[aria-label="Signal chats"]');
+    expect(chatListMain?.className).toContain("+5.5rem)]");
+
+    const bridge = alpha.runtime.runSync(MessagingBridge);
+    await vi.waitFor(() => expect(bridge.snapshot().cards.Signal?.rows.length).toBe(1));
+    expect(bridge.snapshot().cards.Signal?.rows[0]?.title).toBe("Signal contact");
+    expect(bridge.snapshot().cards.Signal?.rows[0]?.title).not.toContain(rawUnreadUuid);
+
+    const desk = alpha.runtime.runSync(SignalDesk);
+    expect(desk.shown.get().chatThumbnails[maya.chat]).toBe("/9j/4AAQSkZJRgABAQAAAQABAAD/");
+    expect(desk.shown.get().uniqueDirectNames[maya.chat]).toBe(true);
+
+    delete state.chatThumbnails[maya.chat];
+    delete state.uniqueDirectNames[maya.chat];
+    await alpha.runtime.runPromise(desk.look());
+    await vi.waitFor(() => expect(desk.shown.get().chatThumbnails[maya.chat]).toBeUndefined());
+    expect(desk.shown.get().uniqueDirectNames[maya.chat]).toBeUndefined();
+
+    await press(/Maya Chen/);
+    await vi.waitFor(() => expect(shownText()).toContain("Hello there"));
+    const composer = document.querySelector<HTMLElement>("[data-alpha-composer]");
+    expect(composer).not.toBeNull();
+    expect(document.documentElement.hasAttribute("data-alpha-covers-dock")).toBe(true);
+    const scroller = document.querySelector<HTMLElement>("[data-alpha-chat-scroller]");
+    expect(scroller).not.toBeNull();
+    expect(scroller?.querySelector("[data-alpha-jump-latest]")).not.toBeNull();
+    await press("Back to chats");
+
+    await selectTab(/^Requests/);
+    await vi.waitFor(() => expect(shownText()).toContain("Can we talk?"));
+    await press(/Can we talk\?/);
+    await vi.waitFor(() => expect(document.querySelector("[data-signal-request-banner]")).not.toBeNull());
+    expect(shownText()).toContain("Signal contact wants to message you.");
+    expect(shownText()).not.toContain(rawRequestUuid);
+    await press("Back to chats");
+
+    await selectTab("All");
+    await vi.waitFor(() => expect(shownText()).toContain("New phone"));
+    await press(/New phone/);
+    await vi.waitFor(() => expect(document.querySelector("[data-signal-safety-banner]")).not.toBeNull());
+    expect(shownText()).toContain("Safety number changed with Signal contact.");
+    expect(shownText()).not.toContain(rawSafetyUuid);
+  });
 });
