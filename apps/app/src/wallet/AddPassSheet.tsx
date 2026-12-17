@@ -5,7 +5,7 @@ import { Building2, FileUp, ShieldAlert, Ticket } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import type { BarcodeFormat, Machine as PassesMachine } from "../../gen/app__wallet__passes.effect.vibe";
 import { bindScreenControlVisit, bindScreenFill, reportScreenPress, screenControlVisit, seeScreen, walletManualPassKinds, walletPassDraftFields, walletPassDraftLayer, walletSections, walletSectionsLayer } from "../assistant/screen-dom.ts";
-import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
+import { suiteScreenDestination } from "../assistant/suite-web-screen.ts";
 import { closeWalletSheet, type Passing, reportWalletScreenPress, walletReturnToTab } from "./machines.ts";
 import { type PassRecords, importPkpassBytes, saveBankQuickLink, saveManualPass } from "./passes.vibe";
 import { BANK_PRESETS, containsPaymentCardData, passTextLimits, type PassField } from "./pkpass.ts";
@@ -66,12 +66,12 @@ function captureManualPassKind(
 ) {
   if (!choosingKind || wanted === kind || button.disabled || button.getAttribute("aria-pressed") !== "false"
     || button.dataset.alphaWalletPassKind !== wanted || !panel?.contains(button)
-    || panel.dataset.alphaThinReady !== kind || seeScreen(button.ownerDocument)?.root !== panel) return undefined;
+    || panel.dataset.alphaSuiteReady !== kind || seeScreen(button.ownerDocument)?.root !== panel) return undefined;
   const fields = Array.from(panel.querySelectorAll<HTMLInputElement>("input[data-alpha-wallet-pass-field]"));
   const previous = panel.querySelector(`button[data-alpha-wallet-pass-kind="${kind}"][aria-pressed="true"]`);
   if (previous === null || fields.length !== walletPassDraftFields.length || fields.some((field) => field.value !== "")) return undefined;
   return (anchor: Element) => anchor === panel && panel.isConnected && panel.contains(button) && panel.contains(previous)
-    && panel.dataset.alphaThinReady === wanted && panel.hasAttribute("data-alpha-wallet-empty-pass-kind-draft")
+    && panel.dataset.alphaSuiteReady === wanted && panel.hasAttribute("data-alpha-wallet-empty-pass-kind-draft")
     && button.getAttribute("aria-pressed") === "true" && previous.getAttribute("aria-pressed") === "false"
     && fields.every((field) => panel.contains(field) && field.value === "");
 }
@@ -110,13 +110,13 @@ export function AddPassSheet({ passing, runtime, initialMode, publicPasses }: Ad
   const bindClose = (element: HTMLButtonElement | null) => {
     closeButtonRef.current = element;
     if (element === null) return;
-    const dispose = thinScreenDestination(element, () => closedToPasses(element), walletSections(element.ownerDocument) ?? undefined);
+    const dispose = suiteScreenDestination(element, () => closedToPasses(element), walletSections(element.ownerDocument) ?? undefined);
     return () => { dispose(); if (closeButtonRef.current === element) closeButtonRef.current = null; };
   };
   const onClose = () => closeWalletSheet(can(close), closeButtonRef, closedToPasses, () => send(close));
   const passFieldAttrs = (label: typeof walletPassDraftFields[number], text: string) => ({
     "data-alpha-wallet-pass-field": label,
-    "data-alpha-thin-control": safeDraft && text === "" ? "" : undefined,
+    "data-alpha-suite-control": safeDraft && text === "" ? "" : undefined,
     "data-screen-value-withheld": "",
   });
   const bindTitleField = (input: HTMLInputElement | null) => bindWalletPassField(input, () => sheetRef.current, kindVisit, passTextLimits.title, setTitle);
@@ -126,7 +126,7 @@ export function AddPassSheet({ passing, runtime, initialMode, publicPasses }: Ad
   const captureKind = (button: HTMLButtonElement, wanted: ManualPassKind) =>
     captureManualPassKind(sheetRef.current, button, choosingKind, kind, wanted);
   const bindKind = (button: HTMLButtonElement | null, wanted: ManualPassKind) => button === null ? undefined
-    : thinScreenDestination(button, () => captureKind(button, wanted), kindVisit);
+    : suiteScreenDestination(button, () => captureKind(button, wanted), kindVisit);
   const chooseKind = (button: HTMLButtonElement, wanted: ManualPassKind, trusted: boolean) => {
     const arrived = captureKind(button, wanted);
     if (arrived === undefined && !trusted && button.hasAttribute("data-screen-press-receipt")) {
@@ -177,10 +177,10 @@ export function AddPassSheet({ passing, runtime, initialMode, publicPasses }: Ad
   return (
     <Sheet open onOpenChange={(open) => { if (!open) onClose(); }}>
       <SheetContent ref={sheetRef} title="Add to Passes" closeLabel="Close add pass" withAskAlpha={manual}
-        data-alpha-thin-layer={manual ? walletPassDraftLayer : undefined} data-alpha-thin-describe={manual ? "" : undefined}
+        data-alpha-suite-layer={manual ? walletPassDraftLayer : undefined} data-alpha-suite-describe={manual ? "" : undefined}
         data-alpha-wallet-safe-pass-draft={safeDraft ? "" : undefined}
-        data-alpha-wallet-empty-pass-kind-draft={choosingKind ? "" : undefined} data-alpha-thin-ready={safeDraft ? kind : undefined}
-        closeButtonProps={pristine ? { ref: bindClose, "data-alpha-thin-control": walletSectionsLayer, "data-screen-press-receipt": "" } : undefined}>
+        data-alpha-wallet-empty-pass-kind-draft={choosingKind ? "" : undefined} data-alpha-suite-ready={safeDraft ? kind : undefined}
+        closeButtonProps={pristine ? { ref: bindClose, "data-alpha-suite-control": walletSectionsLayer, "data-screen-press-receipt": "" } : undefined}>
         <div className="flex flex-col gap-4 pb-2">
           <div className="flex gap-2" role="group" aria-label="Add pass mode" data-screen-withheld="">
             <Chip pressed={mode === "import"} onPressedChange={() => { setError(""); setMode("import"); }}>
@@ -232,7 +232,7 @@ export function AddPassSheet({ passing, runtime, initialMode, publicPasses }: Ad
                   return <Chip key={wanted} pressed={kind === wanted} data-alpha-wallet-pass-kind={wanted}
                     ref={offered ? (button) => bindKind(button, wanted) : undefined}
                     data-screen-withheld={offered ? undefined : ""} data-screen-press-receipt={offered ? "" : undefined}
-                    data-alpha-thin-control={offered ? walletPassDraftLayer : undefined}
+                    data-alpha-suite-control={offered ? walletPassDraftLayer : undefined}
                     onClick={(event) => chooseKind(event.currentTarget, wanted, event.isTrusted)}>{name}</Chip>;
                 })}
               </div>

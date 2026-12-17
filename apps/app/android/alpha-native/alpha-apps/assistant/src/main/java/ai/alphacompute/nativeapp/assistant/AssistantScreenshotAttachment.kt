@@ -87,7 +87,7 @@ data class AssistantSharePayload(
 object AssistantScreenshotCodec {
     const val ACTION_ADD_SCREENSHOT_TO_CHAT: String = AlphaBinderContract.ACTION_ADD_SCREENSHOT_TO_CHAT
     const val EXTRA_SCREENSHOT_SOURCE_PACKAGE: String = AlphaBinderContract.EXTRA_SCREENSHOT_SOURCE_PACKAGE
-    const val EXTRA_LEGACY_SOURCE_PACKAGE: String = "alpha.screenshot.sourcePackage"
+    const val EXTRA_ALTERNATE_SOURCE_PACKAGE: String = "alpha.screenshot.sourcePackage"
     const val MAX_ATTACHMENTS: Int = 4
     const val MAX_LONG_EDGE_PX: Int = ChatAttachmentImages.MAX_EDGE
     const val MAX_SOURCE_FILE_BYTES: Long = ChatAttachmentImages.MAX_SOURCE_BYTES

@@ -11,7 +11,7 @@ import * as Editor from "../../gen/app__reminders__editor.effect.vibe";
 import { useMachine as useEditorMachine } from "../../gen/app__reminders__editor.react.ts";
 import type { EditorPage } from "../../gen/app__reminders__editor.ts";
 import { bindScreenControlVisit, claimScreenPress, isScreenTargetProtected } from "../assistant/screen-dom.ts";
-import { thinScreenDestination, thinScreenRowAt } from "../assistant/thin-web-screen.ts";
+import { suiteScreenDestination, suiteScreenRowAt } from "../assistant/suite-web-screen.ts";
 import { backFromReminderEditor, keepMineReminderDraft, selectReminderDraftList, takeSavedReminderDraft, updateEditorDraft } from "./editor.vibe";
 import { formatMinuteOfDay, inputTimeToMinute, minuteToInputTime, quickDatePresets, reminderRecurrences } from "./recurrence.ts";
 import { EditorDraftShelf, type ReminderEditorFields, RemindersNowShelf, RemindersShelf } from "./shelf.vibe";
@@ -82,8 +82,8 @@ function ChoiceList({ choices, value, disabled, onChoose, expected }: {
           key={choice.value}
           title={choice.label}
           aria-pressed={choice.value === value}
-          data-alpha-thin-control={EDITOR_LAYERS.FormPage}
-          data-alpha-thin-ready={expected(choice.value)}
+          data-alpha-suite-control={EDITOR_LAYERS.FormPage}
+          data-alpha-suite-ready={expected(choice.value)}
           disabled={disabled}
           trailing={choice.value === value ? <Check aria-hidden className="text-primary" /> : undefined}
           onClick={() => onChoose(choice.value)}
@@ -103,7 +103,7 @@ function SwitchRow({ id, title, detail, checked, disabled, onCheckedChange }: {
 }) {
   return (
     <ListRow asChild title={title} detail={detail} disabled={disabled}
-      trailing={<Switch id={id} aria-label={title} aria-description={detail} data-alpha-thin-control="" checked={checked} disabled={disabled} onCheckedChange={onCheckedChange} />}>
+      trailing={<Switch id={id} aria-label={title} aria-description={detail} data-alpha-suite-control="" checked={checked} disabled={disabled} onCheckedChange={onCheckedChange} />}>
       <label htmlFor={id} />
     </ListRow>
   );
@@ -139,11 +139,11 @@ function ListChoices({ runtime, desk, storeView, standalone, state, fields }: Ed
         const offered = ready && index < 32 && listId !== undefined && hasList(desk.lists, listId);
         const selected = list.id === fields.listId;
         const capture = (button: HTMLButtonElement) => {
-          const panel = button.closest(`[data-alpha-thin-layer='${EDITOR_LAYERS.ListPage}']`);
+          const panel = button.closest(`[data-alpha-suite-layer='${EDITOR_LAYERS.ListPage}']`);
           const app = panel?.closest("[data-alpha-view='Reminders']");
           if (!offered || !panel || !app) return undefined;
           const current = () => sameLists() && draftShelf.snapshot() === fields && readEditor() === state
-            && !button.disabled && !isScreenTargetProtected(button) && thinScreenRowAt(panel, button, index);
+            && !button.disabled && !isScreenTargetProtected(button) && suiteScreenRowAt(panel, button, index);
           if (!current()) return undefined;
           let returned: Editor.Editor | undefined;
           return {
@@ -151,8 +151,8 @@ function ListChoices({ runtime, desk, storeView, standalone, state, fields }: Ed
               returned = await runtime.runPromise(selectReminderDraftList(list.id, current));
               return returned !== undefined;
             },
-            arrived(form = app.querySelector(`[data-alpha-thin-layer='${reminderDraftLayer}']`)) {
-              const value = form?.querySelector(`[data-alpha-thin-control='${EDITOR_LAYERS.ListPage}'] [data-screen-value]`);
+            arrived(form = app.querySelector(`[data-alpha-suite-layer='${reminderDraftLayer}']`)) {
+              const value = form?.querySelector(`[data-alpha-suite-control='${EDITOR_LAYERS.ListPage}'] [data-screen-value]`);
               return returned !== undefined && readEditor() === returned && returned.page === "FormPage" && returned.listId === listId
                 && sameLists() && draftShelf.snapshot().listId === list.id && !button.isConnected && form !== null && app.contains(form)
                 && value?.textContent === list.name;
@@ -163,7 +163,7 @@ function ListChoices({ runtime, desk, storeView, standalone, state, fields }: Ed
         const bind: RefCallback<HTMLButtonElement> = (button) => {
           if (!button || !offered) return;
           if (!standalone) return bindScreenControlVisit(button, picker);
-          return thinScreenDestination(button, () => {
+          return suiteScreenDestination(button, () => {
             const held = capture(button);
             if (!held) return undefined;
             runReviewed = held.select;
@@ -173,11 +173,11 @@ function ListChoices({ runtime, desk, storeView, standalone, state, fields }: Ed
         return (
           <ListRow key={list.id} title={<span data-screen-withheld="">{list.name}</span>} selected={selected} disabled={!canEdit}
             trailing={selected ? <Check aria-hidden className="text-primary" /> : undefined}
-            ref={bind} data-alpha-thin-row="" data-screen-fully-visible="" data-screen-value-withheld=""
+            ref={bind} data-alpha-suite-row="" data-screen-fully-visible="" data-screen-value-withheld=""
             data-screen-withheld={offered ? undefined : ""} data-consequence="destructive"
             data-screen-label={offered ? `Select list in position ${index + 1}` : undefined}
             data-screen-press-receipt={offered ? "" : undefined}
-            data-alpha-thin-control={offered ? reminderDraftLayer : undefined}
+            data-alpha-suite-control={offered ? reminderDraftLayer : undefined}
             onClick={({ currentTarget: button }) => {
               if (runReviewed) {
                 const perform = runReviewed;
@@ -243,13 +243,13 @@ export function ReminderEditorPage({
     if (!exactBack || button.disabled || isScreenTargetProtected(button)) return undefined;
     const editor = button.closest("[data-alpha-saved-reminder]");
     const app = editor?.closest("[data-alpha-view='Reminders']");
-    const selector = `[data-alpha-thin-layer='${returnLayer}']`;
+    const selector = `[data-alpha-suite-layer='${returnLayer}']`;
     if (!editor || !app || editor.getAttribute("data-alpha-saved-reminder") !== savedMark) return undefined;
     return (list = app.querySelector(selector)) => !editor.isConnected && list?.matches(selector) === true && app.contains(list)
-      && list.getAttribute("data-alpha-thin-ready") === returnMark && (returnDrawn?.(list) ?? true);
+      && list.getAttribute("data-alpha-suite-ready") === returnMark && (returnDrawn?.(list) ?? true);
   };
   const bindBack: RefCallback<HTMLButtonElement> = (button) => button === null
-    ? undefined : thinScreenDestination(button, () => captureBack(button), JSON.stringify([savedMark, returnLayer, returnMark]), "local-draft");
+    ? undefined : suiteScreenDestination(button, () => captureBack(button), JSON.stringify([savedMark, returnLayer, returnMark]), "local-draft");
   const open = (to: EditorPage) => {
     if (can({ type: "openPage", page: to })) void send({ type: "openPage", page: to });
   };
@@ -265,10 +265,10 @@ export function ReminderEditorPage({
     title,
     detail: true,
     className: innerPage,
-    "data-alpha-thin-layer": EDITOR_LAYERS[page],
-    "data-alpha-thin-ready": page === "FormPage" ? choiceWitness(publicChoices) : undefined,
+    "data-alpha-suite-layer": EDITOR_LAYERS[page],
+    "data-alpha-suite-ready": page === "FormPage" ? choiceWitness(publicChoices) : undefined,
     actions,
-    leading: <Button variant="ghost" size="icon" aria-label="Back" data-alpha-thin-control={page === "FormPage" ? returnLayer : EDITOR_LAYERS.FormPage}
+    leading: <Button variant="ghost" size="icon" aria-label="Back" data-alpha-suite-control={page === "FormPage" ? returnLayer : EDITOR_LAYERS.FormPage}
       data-screen-press-receipt={exactBack ? "" : undefined}
       ref={exactBack ? bindBack : undefined}
       className={backButton} disabled={!canBack} onClick={({ currentTarget: button }) => {
@@ -326,13 +326,13 @@ export function ReminderEditorPage({
     ? bindScreenControlVisit(input, fields) : undefined;
   const draftRevision = `${state.itemId}:${state.draft.base}:${state.draft.edits}`;
   const setting = (to: ChoicePage, value: string) => (
-    <ListRow title={PAGE_TITLES[to]} data-screen-label={PAGE_TITLES[to]} data-alpha-thin-control={EDITOR_LAYERS[to]}
+    <ListRow title={PAGE_TITLES[to]} data-screen-label={PAGE_TITLES[to]} data-alpha-suite-control={EDITOR_LAYERS[to]}
       data-screen-value-withheld={to === "ListPage" && (standalone || fields.itemId !== null || fields.listId !== DEFAULT_LIST_ID || value !== "Reminders") ? "" : undefined}
       disabled={!can({ type: "openPage", page: to })} trailing={<><span data-screen-value="">{value}</span><ChevronRight aria-hidden /></>} onClick={() => open(to)} />
   );
   return (
     <Screen role="group" aria-label={title} data-alpha-saved-reminder={savedMark} {...header(title, <Button key={draftRevision} size="sm"
-      data-alpha-thin-control="" data-consequence="outward" disabled={!canSaveDraft} onClick={onSave}>Save</Button>)}>
+      data-alpha-suite-control="" data-consequence="outward" disabled={!canSaveDraft} onClick={onSave}>Save</Button>)}>
       {conflicted ? (
         <Alert variant="warn" role="status">
           <div className="flex flex-col gap-2">
@@ -350,9 +350,9 @@ export function ReminderEditorPage({
       ) : null}
 
       <div className="flex flex-col gap-2.5 rounded-tile bg-card p-3">
-        <Input aria-label="Title" data-alpha-thin-control="" data-screen-value-withheld={savedValueWithheld}
+        <Input aria-label="Title" data-alpha-suite-control="" data-screen-value-withheld={savedValueWithheld}
           disabled={!canEdit} value={fields.title} placeholder="Title" onChange={(event) => patch({ title: event.target.value })} />
-        <Textarea aria-label="Notes" data-alpha-thin-control="" data-screen-value-withheld={savedValueWithheld}
+        <Textarea aria-label="Notes" data-alpha-suite-control="" data-screen-value-withheld={savedValueWithheld}
           rows={2} disabled={!canEdit} value={fields.notes} placeholder="Notes" onChange={(event) => patch({ notes: event.target.value })} />
       </div>
 
@@ -368,7 +368,7 @@ export function ReminderEditorPage({
         />
         {dated ? (
           <div className="px-4 pb-3">
-            <Input ref={bindSavedTiming} type="date" aria-label="Due date" data-alpha-thin-control="" data-screen-value-withheld={savedValueWithheld}
+            <Input ref={bindSavedTiming} type="date" aria-label="Due date" data-alpha-suite-control="" data-screen-value-withheld={savedValueWithheld}
               disabled={!canEdit} value={fields.dueDate ?? today} onChange={(event) => { if (event.target.value) patch({ dueDate: event.target.value }); }} />
           </div>
         ) : null}
@@ -382,7 +382,7 @@ export function ReminderEditorPage({
         />
         {timed ? (
           <div className="px-4 pb-3">
-            <Input ref={bindSavedTiming} type="time" aria-label="Due time" data-alpha-thin-control="" data-screen-value-withheld={savedValueWithheld}
+            <Input ref={bindSavedTiming} type="time" aria-label="Due time" data-alpha-suite-control="" data-screen-value-withheld={savedValueWithheld}
               disabled={!canEdit} value={minuteToInputTime(fields.dueMinute)} onChange={(event) => { const minute = inputTimeToMinute(event.target.value); if (minute !== null) patch({ dueMinute: minute }); }} />
           </div>
         ) : null}

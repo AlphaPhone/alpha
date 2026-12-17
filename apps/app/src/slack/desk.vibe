@@ -1,11 +1,11 @@
-// spec/app/slack/index.md, "Story: Connect a Slack workspace from my phone"; spec/app/slack/index.md, "Story: Know who a message mentions"; spec/app/slack/index.md, "Story: See what changed in Slack while it is open"; spec/app/slack/index.md, "Story: Sign in to Slack again now that my agent holds it"; spec/app/home/cards.md, "Telegram, Slack and Signal show unread counts and up to two previews only for connected accounts with unread rows, and label stale data"
+// spec/app/slack/index.md, "Story: Connect a Slack workspace from my phone"; spec/app/slack/index.md, "Story: Know who a message mentions"; spec/app/slack/index.md, "Story: See what changed in Slack while it is open"; spec/app/slack/index.md, "Story: Sign in to Slack through my agent"; spec/app/home/cards.md, "Telegram, Slack and Signal show unread counts and up to two previews only for connected accounts with unread rows, and label stale data"
 import {
   SlackScreenMachine, slackAgent, slackScreenEnabled, slackScreenInitial, slackScreenMachine,
   type SlackAccountView, type SlackAgent, type SlackCommandCatalogEntry, type SlackCommandResult, type SlackConversationView, type SlackDraftView, type SlackMessageView, type SlackScreen, type SlackScreenEffect,
   type SlackScreenEvent, type SlackSearchPage, type SlackSection, type SlackSectionName, type SlackSendOutcome, type SlackUserView,
 } from "@elizaos/plugin-slack-client"
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
-import { retiredSlackSignIn, slackAskedAfter, slackAsksDirectory, slackHandsBack, slackNoticeOpens, slackSearchGoesOut, slackSearchWait, slackSeenThrough } from "../../gen/app__slack.effect.vibe"
+import { clearedSlackSignIn, slackAskedAfter, slackAsksDirectory, slackHandsBack, slackNoticeOpens, slackSearchGoesOut, slackSearchWait, slackSeenThrough } from "../../gen/app__slack.effect.vibe"
 import { waiting } from "../home/waiting.vibe"
 import type { Messaging } from "../../gen/app__home__cards.effect.vibe"
 import { MessagingBridge, type MessagingContextSnapshot, contextTeller } from "../messaging/bridge.vibe"
@@ -812,8 +812,8 @@ const made = effect {
     try reread()
   }
 
-  const retired: MessagingSlot = "messaging-sessions:slack:v2"
-  if (retired === retiredSlackSignIn) (try Vault).remove(retired) catch () => undefined
+  const storedSlot: MessagingSlot = "messaging-sessions:slack:v2"
+  if (storedSlot === clearedSlackSignIn) (try Vault).remove(storedSlot) catch () => undefined
   effect function acted(event: SlackScreenEvent, stillOpen?: () => boolean): readonly SlackScreenEffect[]!! {
     if (shown.get().trouble !== undefined) try show({ trouble: undefined })
     if (event.type === "closeThread" && stillOpen?.() === false) return []

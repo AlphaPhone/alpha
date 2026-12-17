@@ -18,7 +18,7 @@ build together. [Pilot](./pilot.md) · [OS release and enrollment](./os.md)
 
 A candidate's version is the run number of the main push it is built from
 plus the fixed launcher version base. Rebuilding that push keeps that version. The floor is the last
-recorded release, which starts at the retired channel's version 75 and
+recorded release, which starts at the minimum release code 75 and
 rises with every APK any writer retains on the channel. `pointer` is the
 version the stable manifest was last read back to name, and `pointerRead`
 says it was read back naming this release. Time is in hours.
@@ -33,10 +33,10 @@ type Channel = {
   deliveredAt: int, uploadedAt: int, reused: bool, apkVerified: bool, pointerRead: bool,
 }
 
-pure val legacyFloor = 75
+pure val minimumReleaseCode = 75
 pure val receiptHours = 24
 pure val initial: Channel = {
-  stage: NoCandidate, number: 0, attempt: 0, lastNumber: 0, floor: legacyFloor, pointer: 0,
+  stage: NoCandidate, number: 0, attempt: 0, lastNumber: 0, floor: minimumReleaseCode, pointer: 0,
   plan: 0, reviewed: false, signers: 0, rotation: false,
   deliveredAt: 0, uploadedAt: 0, reused: false, apkVerified: false, pointerRead: false,
 }
@@ -202,7 +202,7 @@ pure def alwaysSignedFromTheReviewedPlan(s: Channel): bool =
 
 ### A signed release has one signer and no rotation
 
-Phones still on the retired signer are wiped and installed again, never
+Phones signed with a different signer are wiped and installed again, never
 upgraded in place.
 
 ```quint
@@ -417,9 +417,9 @@ pure def manifestNamed(name: int, control: bool, notes: int): bool = name >= 1 a
 pure def lawOverlongNotesAreRefused(name: int, notes: int): bool = notes > maxNotes implies not(manifestNamed(name, false, notes))
 ```
 
-### The channel is healthy only while its manifest names a launcher of Alpha's one key, above the retired channel and at least the last recorded release, at an address it keeps, served with exactly its size and digest
+### The channel is healthy only while its manifest names a launcher of Alpha's one key, above the minimum release code and at least the last recorded release, at an address it keeps, served with exactly its size and digest
 
-The manifest's version must be newer than the retired channel's version
+The manifest's version must be newer than the minimum release code
 75, and no older than the last recorded release: a manifest that still
 names that release itself is healthy. `pnpm release status` reads the
 channel anonymously, as a phone does.
@@ -428,29 +428,29 @@ channel anonymously, as a phone does.
 type Served = { launcher: bool, signer: bool, version: int, recorded: int, kept: bool, exact: bool }
 
 pure def channelHealthy(c: Served): bool =
-  c.launcher and c.signer and c.version > legacyFloor and c.version >= c.recorded and c.kept and c.exact
+  c.launcher and c.signer and c.version > minimumReleaseCode and c.version >= c.recorded and c.kept and c.exact
 
 pure def lawAnotherSignerIsUnhealthy(served: Served): bool = not(channelHealthy({ ...served, signer: false }))
 ```
 
-### Phones read the launcher channel from the stable release of Alpha's repository, AlphaPhone/alpha, known by its permanent id; APKs kept under the repository's earlier names stay valid
+### Phones read the launcher channel from the stable release of Alpha's repository, AlphaPhone/alpha, known by its permanent id; APKs kept under alternate repository slugs stay valid
 
 The manifest is `alpha-update-stable.json` under the release tagged
 `app-stable-alphacompute`, and each APK is `alpha-phone-<version>.apk`
-beside it. A manifest still names an APK by an address of
+beside it. A manifest may name an APK by an address under
 eliza-research/alpha, eliza-research/alphaphone, alphacompute/alpha or
-alphacompute/alphaphone where an earlier writer kept one, and the retired
-`app-stable` tag is read for those phones only.
+alphacompute/alphaphone, and the `app-stable` fallback tag is read for
+phones tracking that tag.
 
 ```quint
 pure val channelRepository = "AlphaPhone/alpha"
 pure val channelRepositoryId = 1396333361
 pure val channelTag = "app-stable-alphacompute"
-pure val retiredTag = "app-stable"
+pure val fallbackChannelTag = "app-stable"
 pure val channelManifest = "alpha-update-stable.json"
-pure val earlierRepositories = Set("eliza-research/alpha", "eliza-research/alphaphone", "alphacompute/alpha", "alphacompute/alphaphone")
+pure val alternateRepositories = Set("eliza-research/alpha", "eliza-research/alphaphone", "alphacompute/alpha", "alphacompute/alphaphone")
 
-pure def keptBy(repository: str): bool = repository == channelRepository or earlierRepositories.contains(repository)
+pure def keptBy(repository: str): bool = repository == channelRepository or alternateRepositories.contains(repository)
 ```
 
 ### A manifest read back as naming this release names exactly it

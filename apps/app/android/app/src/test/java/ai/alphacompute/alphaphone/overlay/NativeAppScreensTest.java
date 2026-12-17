@@ -602,7 +602,7 @@ public final class NativeAppScreensTest {
             .put("expiresAt", 10_000L)
             .put("snapshot", new JSONObject().put("source", "native").put("screen", "editor")
                 .put("focusedEntityId", "note-42").put("selectedObject", new JSONObject()
-                .put("kind", "canonical-note")
+                .put("kind", "saved-note")
                 .put("id", "note-42")
                 .put("revision", "1700000000")
                 .put("unexpectedField", "must-drop")))
@@ -611,7 +611,7 @@ public final class NativeAppScreensTest {
         JSONObject obs = enriched.getJSONObject("observation");
         assertTrue(obs.has("selectedObject"));
         JSONObject selected = obs.getJSONObject("selectedObject");
-        assertEquals("canonical-note", selected.getString("kind"));
+        assertEquals("saved-note", selected.getString("kind"));
         assertEquals("note-42", selected.getString("id"));
         assertEquals("1700000000", selected.getString("revision"));
         assertFalse(selected.has("unexpectedField"));
@@ -698,7 +698,7 @@ public final class NativeAppScreensTest {
     }
 
     @Test public void nativeSelectionsAreBoundToTheCurrentCalendarOrMapsLayer() throws Exception {
-        JSONObject selection = new JSONObject().put("kind", "canonical-calendar-event").put("id", "event-17")
+        JSONObject selection = new JSONObject().put("kind", "calendar-event").put("id", "event-17")
             .put("revision", "W/\"etag\"").put("accountId", "grant-1");
         JSONObject snapshot = new JSONObject().put("source", "native").put("screen", "event_detail").put("selectedObject", selection);
         JSONObject active = new JSONObject().put("view", "calendar").put("packageName", "ai.alphacompute.native.calendar")

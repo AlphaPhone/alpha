@@ -292,9 +292,9 @@ internal fun DevicePrivacyScreen(
                         SettingsSwitchRow(
                             title = "Block 2G connectivity",
                             summary = if (state.disable2gEnabled) {
-                                "Legacy 2G cellular networks are disabled to prevent downgrade attacks"
+                                "2G cellular networks are disabled to prevent downgrade attacks"
                             } else {
-                                "Allows fallback to legacy 2G cellular networks"
+                                "Allows fallback to 2G cellular networks"
                             },
                             checked = state.disable2gEnabled,
                             onCheckedChange = onDisable2gToggle,
@@ -304,7 +304,7 @@ internal fun DevicePrivacyScreen(
                 } else {
                     item {
                         val twoGSummary = if (state.hasTelephonyHardware) {
-                            "Disable legacy 2G radio in Android Mobile Network settings"
+                            "Disable 2G radio in Android Mobile Network settings"
                         } else {
                             "No cellular radio detected on this device"
                         }

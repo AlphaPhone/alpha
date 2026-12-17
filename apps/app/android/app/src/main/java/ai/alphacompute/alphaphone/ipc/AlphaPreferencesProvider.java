@@ -27,7 +27,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 
-/** Signature-protected ContentProvider synchronizing allowlisted non-secret preferences across AlphaCore and thin apps. */
+/** Signature-protected ContentProvider synchronizing allowlisted non-secret preferences across AlphaCore and suite apps. */
 public final class AlphaPreferencesProvider extends ContentProvider {
     private static final String TAG = "AlphaPreferencesProvider";
     private static final String PREFS_NAME = "alpha-shared-preferences";
@@ -194,7 +194,7 @@ public final class AlphaPreferencesProvider extends ContentProvider {
         return changePreference(context, store, key, value, false);
     }
 
-    /** Adopts a value kept by the original launcher only while its native preference is still unclaimed. */
+    /** Adopts a stored launcher value only while its native preference is still unclaimed. */
     static boolean importLauncherPreference(Context context, String key, String value) {
         if (value == null || value.length() > MAX_PREF_VALUE_BYTES || value.getBytes(StandardCharsets.UTF_8).length > MAX_PREF_VALUE_BYTES) return false;
         boolean known = switch (key) {
@@ -230,8 +230,8 @@ public final class AlphaPreferencesProvider extends ContentProvider {
     private static String otherNativeKey(String key) {
         return switch (key) {
             case AlphaIpcContract.KEY_AI_MODE -> AlphaIpcContract.KEY_LLM_MODE;
-            case AlphaIpcContract.KEY_PREFERENCES -> AlphaIpcContract.KEY_LEGACY_PREFERENCES;
-            case AlphaIpcContract.KEY_APPEARANCE -> AlphaIpcContract.KEY_LEGACY_APPEARANCE;
+            case AlphaIpcContract.KEY_PREFERENCES -> AlphaIpcContract.KEY_STORED_PREFERENCES;
+            case AlphaIpcContract.KEY_APPEARANCE -> AlphaIpcContract.KEY_STORED_APPEARANCE;
             default -> key;
         };
     }

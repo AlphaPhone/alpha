@@ -104,7 +104,7 @@ it('Ask and stop a reply from Home through the real resident and cloud (spec/app
   await raiseConversation(alpha, runtime);
   await until(alpha, runtime, Composer, (state) => state.binding.owner > 0 && state.slot === "Open");
 
-  // spec/app/assistant/chats.md, "The list of conversations is read whenever it is shown": as in v119 (45f6bed30, settings-adapter.ts:1038-1043), New conversation is on Agent activity in Settings.
+  // spec/app/assistant/chats.md, "The list of conversations is read whenever it is shown"
   await alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Settings" })));
   await alpha.runtime.runPromise(Effect.flatMap(Pages.Machine, (pages) => pages.send({ type: "openSection", page: "About" })));
   await alpha.runtime.runPromise(Effect.flatMap(Pages.Machine, (pages) => pages.send({ type: "open", page: "Activity" })));

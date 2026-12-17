@@ -29,7 +29,7 @@ const tags = (words: string[]) => (
   </span>
 );
 
-/** Each switch as Alpha's earlier build drew its toggles: a title and what it covers, with no icon. */
+/** Each switch: a title and what it covers, with no icon. */
 const settings: Record<SettingsDeviceSwitchProps["setting"], { title: string; detail: ReactNode }> = {
   "ask-first": { title: "Ask before Alpha acts", detail: tags(["Web", "Files", "Recent calls & texts", "Calendar"]) },
   images: { title: "Load images", detail: undefined },

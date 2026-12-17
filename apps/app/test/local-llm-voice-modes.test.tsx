@@ -148,11 +148,11 @@ it.each(["voice mode", "account"])("retires a delayed speech preference read aft
   }
 });
 
-describe('Independent LLM and Voice local/cloud mode matrix across monolith and multi-app modes (spec/app/voice/route.md, "Story: Choose where speech is processed"; spec/app/account/provider.md, "Story: See where my requests go")', () => {
+describe('Independent LLM and Voice local/cloud mode matrix across integrated and multi-app modes (spec/app/voice/route.md, "Story: Choose where speech is processed"; spec/app/account/provider.md, "Story: See where my requests go")', () => {
   // spec/app/voice/route.md, "Story: Choose where speech is processed"
   // spec/app/account/provider.md, "Story: See where my requests go"
   it.each([
-    { surface: "monolith", withNativePrefs: false },
+    { surface: "integrated", withNativePrefs: false },
     { surface: "multi-app", withNativePrefs: true },
   ])("evaluates all 4 (llmMode, voiceMode) combinations independently in $surface mode", async ({ withNativePrefs }) => {
     installPhonePlugins({ signedIn: true, withNativePrefs });
@@ -190,7 +190,7 @@ describe('Independent LLM and Voice local/cloud mode matrix across monolith and 
   });
 
   // spec/app/voice/route.md, "The owner's own key with a voice is used first, then Cloud when signed in and not limited, otherwise this phone"
-  it("falls back to on-device Paradee voice when voiceMode=cloud while signed out, and honors earlier alpha.aiMode migration", async () => {
+  it("falls back to on-device Paradee voice when voiceMode=cloud while signed out, and honors stored alpha.aiMode fallback", async () => {
     installPhonePlugins({
       signedIn: false,
       withNativePrefs: true,

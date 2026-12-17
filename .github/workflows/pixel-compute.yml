@@ -41,7 +41,7 @@ permissions: {}
 
 jobs:
   host:
-    if: github.event.inputs.legacy_ota == '' || github.event.inputs.legacy_ota == 'none'
+    if: github.event.inputs.ota == '' || github.event.inputs.ota == 'none'
     permissions:
       contents: read
       id-token: write
@@ -73,7 +73,7 @@ jobs:
       queue: max
     if: >-
       ${{ !cancelled() && ((needs.host.result == 'skipped' && needs.build.result == 'skipped' &&
-      (github.event.inputs.legacy_ota == 'original-v1508-v1532' || github.event.inputs.legacy_ota == 'field') && inputs.purpose == 'release' && !inputs.native_ui) ||
+      (github.event.inputs.ota == 'original-v1508-v1532' || github.event.inputs.ota == 'field') && inputs.purpose == 'release' && !inputs.native_ui) ||
       (needs.build.result == 'success' && needs.build.outputs.ready == 'true')) }}
     permissions:
       actions: read
@@ -93,7 +93,7 @@ jobs:
 
   release-downloads:
     needs: sign
-    if: ${{ !cancelled() && needs.sign.result == 'success' && inputs.purpose != 'qualification' && (github.event.inputs.legacy_ota == '' || github.event.inputs.legacy_ota == 'none') }}
+    if: ${{ !cancelled() && needs.sign.result == 'success' && inputs.purpose != 'qualification' && (github.event.inputs.ota == '' || github.event.inputs.ota == 'none') }}
     runs-on: ubuntu-24.04
     permissions:
       actions: write

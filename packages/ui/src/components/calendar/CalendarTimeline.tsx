@@ -60,7 +60,7 @@ export function CalendarEventBlock({ block, first, showTime = true, className, s
   return (
     <button type="button" aria-label={label} aria-description={description} disabled={!block.onOpen}
       ref={block.screen?.bind} onClick={block.screen?.press ?? block.onOpen} style={{ top, height, ...style }}
-      data-screen-label={block.screen?.label} data-alpha-thin-control={block.screen?.destination}
+      data-screen-label={block.screen?.label} data-alpha-suite-control={block.screen?.destination}
       data-screen-press-receipt={block.screen ? "" : undefined} data-screen-fully-visible={block.screen ? "" : undefined}
       data-screen-withheld={block.screen ? undefined : ""}
       className={cn(focusRing, "absolute box-border flex items-center gap-2 rounded-md pr-3 pl-4 text-left focus-visible:-outline-offset-focus disabled:cursor-default",
@@ -118,7 +118,7 @@ function TimelineDay({ hours, blocks, now, empty, columns }: Pick<CalendarTimeli
       {blocks.map((block) => {
         const lanes = Math.max(1, block.lanes);
         return (
-          <CalendarEventBlock key={block.key} block={block} first={first} showTime={lanes <= 2} data-alpha-thin-row=""
+          <CalendarEventBlock key={block.key} block={block} first={first} showTime={lanes <= 2} data-alpha-suite-row=""
             style={{ left: `calc(60px + ${block.lane} * (100% - 76px) / ${lanes})`, width: `calc((100% - 76px) / ${lanes} - 4px)` }} />
         );
       })}

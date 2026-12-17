@@ -24,7 +24,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 /**
- * OG-faithful attachment validation, normalization, serialization, and in-process picker handoff
+ * Attachment validation, normalization, serialization, and in-process picker handoff
  * matching apps/app/src/assistant/attachments.vibe and spec/app/assistant/attachments.md.
  */
 final class AlphaOverlayAttachments {

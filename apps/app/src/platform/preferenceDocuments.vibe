@@ -1,7 +1,7 @@
 // spec/app/settings/preferences.md, "Story: Keep my preferences through a restart"; spec/app/settings/preferences.md, "What the phone could not read is taken as asking first, loading no images and sharing nothing"
 import { Schemas, newPhone, type Chosen, type Share } from "../../gen/app__settings__preferences.effect.vibe"
 
-/** Where the phone keeps the appearance and the device preferences, and where the previous Alpha kept its own. */
+/** Where the phone keeps the appearance and the device preferences, along with stored fallback keys. */
 export const preferenceKeys = { appearance: "alpha.appearance", choices: "alpha.preferences", previousAppearance: "alpha.appearance.v1", previousChoices: "alpha.browser.device.v1" }
 
 export schema Appearance { theme: "System" | "Light" | "Dark"; legible: boolean }

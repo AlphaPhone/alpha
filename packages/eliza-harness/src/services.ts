@@ -138,17 +138,17 @@ function owned(directory: string) {
   return directory;
 }
 
-const legacyAccount = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({
+const recordedLaunchAccount = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({
   account: Schema.Struct({ userId: Schema.String, organizationId: Schema.String }),
 })));
 
-/** Private state and custody for one developer account. A previous unscoped store belongs to its recorded owner. */
+/** Private state and custody for one developer account. An unscoped store belongs to its recorded owner. */
 export function keptAgentState(state: string, account: Pick<DeviceKey, "accountId" | "organizationId">) {
   const scope = createHash("sha256").update(JSON.stringify([account.accountId, account.organizationId])).digest("hex");
   const directory = owned(path.join(state, ".alpha-custody", scope));
-  const legacy = path.join(state, "launch.json");
-  const previous = fs.existsSync(legacy) ? legacyAccount(fs.readFileSync(legacy, "utf8")).account : undefined;
-  const original = previous?.userId === account.accountId && previous.organizationId === account.organizationId;
+  const launchRecord = path.join(state, "launch.json");
+  const recorded = fs.existsSync(launchRecord) ? recordedLaunchAccount(fs.readFileSync(launchRecord, "utf8")).account : undefined;
+  const original = recorded?.userId === account.accountId && recorded.organizationId === account.organizationId;
   const home = owned(path.join(original ? state : directory, "agent"));
   const target = path.join(directory, "storage.key");
   if (!fs.existsSync(target)) {

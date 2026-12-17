@@ -1550,9 +1550,9 @@ class NotesLogicTest {
 
         val createFolder = VerifiedAgentOpen(
             uri = "alpha://notes/folder-create?name=Travel",
-            claimId = "og-1",
+            claimId = "claim-1",
             ticket = 1,
-            nonce = "nog-1",
+            nonce = "nonce-1",
             payload = null,
             replySink = AgentOpenReplySink { _, switched, _, err -> replies += switched to err },
         )
@@ -1563,9 +1563,9 @@ class NotesLogicTest {
 
         val moveNote = VerifiedAgentOpen(
             uri = "alpha://notes/move?title=Flight%20Checklist&folder=Travel",
-            claimId = "og-2",
+            claimId = "claim-2",
             ticket = 2,
-            nonce = "nog-2",
+            nonce = "nonce-2",
             payload = null,
             replySink = AgentOpenReplySink { _, switched, _, err -> replies += switched to err },
         )
@@ -1574,9 +1574,9 @@ class NotesLogicTest {
 
         val openByTitle = VerifiedAgentOpen(
             uri = "alpha://notes/open?title=Flight%20Checklist",
-            claimId = "og-3",
+            claimId = "claim-3",
             ticket = 3,
-            nonce = "nog-3",
+            nonce = "nonce-3",
             payload = null,
             replySink = AgentOpenReplySink { _, switched, _, err -> replies += switched to err },
         )
@@ -1588,9 +1588,9 @@ class NotesLogicTest {
 
         val restoreNote = VerifiedAgentOpen(
             uri = "alpha://notes/restore?title=Flight%20Checklist",
-            claimId = "og-4",
+            claimId = "claim-4",
             ticket = 4,
-            nonce = "nog-4",
+            nonce = "nonce-4",
             payload = null,
             replySink = AgentOpenReplySink { _, switched, _, err -> replies += switched to err },
         )
@@ -1638,7 +1638,7 @@ class NotesLogicTest {
                 editor = NotesEditor(noteId = ordinary.id, visit = NotesEditorVisit(publishesDetails = true)),
             ),
         )
-        assertEquals("canonical-note", visibleCtx.selectedObject?.kind)
+        assertEquals("saved-note", visibleCtx.selectedObject?.kind)
         assertEquals("note-7", visibleCtx.selectedObject?.id)
         assertEquals("1700000007", visibleCtx.selectedObject?.revision)
         assertFalse(visibleCtx.sensitive)

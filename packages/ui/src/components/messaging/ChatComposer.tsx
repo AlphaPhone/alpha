@@ -49,7 +49,7 @@ export type ComposerTargetAvatar = {
 };
 
 export type ChatComposerProps = Omit<ComponentProps<"div">, "children" | "onChange"> & {
-  /** Which surface the unified single bar currently addresses: the active chat or Ask Alpha. */
+  /** Which surface the composer bar currently addresses: the active chat or Ask Alpha. */
   target?: "chat" | "alpha";
   /** Chat avatar shown on the left target-swap slot while addressing Ask Alpha. */
   targetAvatar?: ComposerTargetAvatar;
@@ -97,18 +97,18 @@ export type ChatComposerProps = Omit<ComponentProps<"div">, "children" | "onChan
   fieldRef?: Ref<HTMLTextAreaElement>;
   /** Offers the ordinary message field after review within the conversation's marked scope. */
   thinDraft?: boolean;
-  thinAttach?: { readonly ref: Ref<HTMLButtonElement>; readonly "data-alpha-thin-control": string } | undefined;
+  thinAttach?: { readonly ref: Ref<HTMLButtonElement>; readonly "data-alpha-suite-control": string } | undefined;
   /**
-   * Renders as the single unified floating dock pill (matching Alpha's Messages bar) and hides the resting Ask Alpha
+   * Renders as the floating dock pill (matching Alpha's Messages bar) and hides the resting Ask Alpha
    * pill underneath while keeping open Ask Alpha sheets visible.
    */
-  unified?: boolean;
+  floatingDock?: boolean;
 };
 
 const coversDock = pageMark("alpha-covers-dock");
 
 /**
- * Unified single-bar messaging composer with target swap (Alpha mark / chat avatar), optional reply or edit
+ * Single-bar messaging composer with target swap (Alpha mark / chat avatar), optional reply or edit
  * context strip, optional Slack channel broadcast toggle, auto-growing `Textarea`, Send or Mic control, and a dashed
  * staged Ask Alpha draft review bubble.
  */
@@ -138,7 +138,7 @@ export function ChatComposer({
   fieldRef,
   thinDraft,
   thinAttach,
-  unified = false,
+  floatingDock = false,
   className,
   ...props
 }: ChatComposerProps) {
@@ -150,11 +150,11 @@ export function ChatComposer({
   const offersDraft = thinDraft && target === "chat" && !disabled && !sending && context === undefined && stagedDraft === undefined;
   return (
     <div
-      ref={unified ? coversDock : undefined}
-      data-alpha-unified-composer={unified ? "" : undefined}
+      ref={floatingDock ? coversDock : undefined}
+      data-alpha-composer={floatingDock ? "" : undefined}
       className={cn(
         "flex shrink-0 flex-col gap-2 bg-background",
-        unified
+        floatingDock
           ? "mx-auto w-full max-w-(--breakpoint-md) px-[3.9%] pt-1.5 pb-[max(clamp(1.25rem,5.5vw,1.5rem),calc(var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px))+0.625rem))] in-data-[alpha-covered]:pb-2 in-data-[alpha-native-keyboard=true]:pb-2 in-data-[alpha-surface=app]:pb-2"
           : "border-t border-border/60 px-3 py-2",
         className,
@@ -218,7 +218,7 @@ export function ChatComposer({
         className={cn(
           "flex items-end gap-1 rounded-dock bg-secondary py-1.5 pr-2",
           onSwapTarget ? "pl-2.25" : "pl-3.5",
-          unified ? "min-h-[clamp(3.75rem,16vw,4.25rem)] items-center shadow-dock dark:shadow-dock-dark" : "items-end",
+          floatingDock ? "min-h-[clamp(3.75rem,16vw,4.25rem)] items-center shadow-dock dark:shadow-dock-dark" : "items-end",
         )}
       >
         {onSwapTarget ? (
@@ -265,7 +265,7 @@ export function ChatComposer({
         ) : null}
         <Textarea
           ref={fieldRef}
-          data-alpha-thin-control={offersDraft ? "" : undefined}
+          data-alpha-suite-control={offersDraft ? "" : undefined}
           aria-label={fieldLabel}
           placeholder={placeholder}
           rows={1}

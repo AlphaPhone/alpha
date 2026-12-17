@@ -6,9 +6,8 @@ type Press = { now: number };
 type Track = { pointer: number; start: Sample; samples: Sample[]; moved: boolean; onCancel?: AssistantPull["onCancel"]; mark?: boolean };
 
 /**
- * One released drag, settled as v119 settled it (45f6bed30 chat-overlay-motion-adapter.ts:1108-1124, use-pull-gesture.ts:380-479):
- * the way it went (a flick's aim, else its travel), whether it was a flick, whether it was quick enough to count as a
- * pull, how far it travelled, where it ended and when.
+ * One released drag: the way it went (a flick's aim, else its travel), whether it was a flick, whether it was quick
+ * enough to count as a pull, how far it travelled, where it ended and when.
  */
 export type AssistantRelease = { direction: "up" | "down"; flick: boolean; quick: boolean; travel: number; y: number; now: number };
 
@@ -45,8 +44,7 @@ function capture(element: HTMLElement, pointer: number) {
 
 /**
  * Reports a press, drag or lift from a handle or an eligible editable field. A field the drag is under keeps the pointer
- * when the sheet it rises into is drawn over it, as v119's bar kept the drag of its empty input (45f6bed30
- * chat-overlay-motion-adapter.ts:1012-1020); only a press that has not moved, or a field taken away, lets it go.
+ * when the sheet it rises into is drawn over it; only a press that has not moved, or a field taken away, lets it go.
  */
 export function useAssistantPull<Target extends HTMLElement>(pull: AssistantPull | undefined, editable = false) {
   const track = useRef<Track | undefined>(undefined);
@@ -109,25 +107,25 @@ export type AssistantBarDrag = {
   onRelease?: (release: AssistantRelease) => void;
   /** The drag was taken away by the system, a resize or the window losing focus. */
   onCancel?: (press: Press) => void;
-  /** A press of Alpha's mark lifted without moving: as v119's mark (45f6bed30 chat-overlay-motion-adapter.ts:1044-1047, :783-792), a tap on its lift. */
+  /** A press of Alpha's mark lifted without moving: a tap on its lift. */
   onLift?: (press: Press & { y: number }) => void;
   /**
-   * Where the drag starts: the bar; the pill or the white pill Ask Alpha is stowed to, which as v119's pill (45f6bed30
-   * template.html:4826) drag from anywhere on them, their buttons too, whose still press stays a tap; or the strip above a full-screen sheet, which as v119's strip
-   * (template.html:4449) drags from anywhere but its own actions.
+   * Where the drag starts: the bar; the pill or the white pill Ask Alpha is stowed to, which drag from anywhere on them,
+   * their buttons too, whose still press stays a tap; or the strip above a full-screen sheet, which drags from anywhere
+   * but its own actions.
    */
   from?: "bar" | "pill" | "strip";
 };
 
 /**
- * Pointer handlers that let the whole resting bar be dragged like its handle, as v121's bar and pill were. Nothing is
+ * Pointer handlers that let the whole resting bar be dragged like its handle. Nothing is
  * taken until the finger moves past a few pixels, so a tap on the bar or its field stays a tap; a press on the handle, or
  * on a field that pulls Ask Alpha itself, is left to it; on the bar a press on any other control (Send, Talk, Stop, the
  * chat actions) stays that control's, and a field with a draft in it scrolls instead, while anywhere on the pill, its
  * buttons too, can start the drag. The press is seen on its way down, before a control keeps it for the field. A touch is held by the field it lands on until the bar
  * takes it, and that hand-over is not a loss. A mouse moves over whatever is under it, so until the slop the page's moves
- * are watched, and the bar takes the pointer once the press is a drag, as v119's handle took it on its press
- * (45f6bed30 use-pull-gesture.ts:233-243); taking it sooner would make a tap the bar's click, not its button's.
+ * are watched, and the bar takes the pointer once the press is a drag; taking it sooner would make a tap the bar's click,
+ * not its button's.
  */
 export function useAssistantBarDrag({ onStart, onDrag, onRelease, onCancel, onLift, from = "bar" }: AssistantBarDrag) {
   const track = useRef<Track | undefined>(undefined);
@@ -140,7 +138,7 @@ export function useAssistantBarDrag({ onStart, onDrag, onRelease, onCancel, onLi
     watching.current?.();
     if (current.moved) onCancel?.({ now: event.timeStamp });
   };
-  /** One move of the pressed pointer: once past the slop the bar takes the pointer, as v119's handle did on its press. */
+  /** One move of the pressed pointer: once past the slop the bar takes the pointer. */
   const moveTo = (owner: HTMLElement, pointer: number, y: number, t: number) => {
     const current = track.current;
     if (current?.pointer !== pointer) return;

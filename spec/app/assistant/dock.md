@@ -7,8 +7,7 @@ by a step or two. The dock keeps one gesture at a time, the moment until which a
 is ignored, the height a sheet was left at, and whether the owner stowed
 Ask Alpha as the small white pill.
 
-The sheet draws only the arrows Alpha's Sunday v119 build drew (old-line
-Alpha 45f6bed30, template.html:4447-4740): Minimize's chevron down, the
+The sheet draws three arrows: Minimize's chevron down, the
 chevron of a card that opens, and Send's arrow up while there is text. The
 way back to a call or a conversation, the strip above them, the way back
 to a fork's original, Earlier, Later and a digest's rows have no arrow.
@@ -20,10 +19,8 @@ to a fork's original, Earlier, Later and a digest's rows have no arrow.
 > away, with one press doing one thing, and the composer never hidden by
 > the keyboard.
 
-As in Alpha before VibeStack (the Sunday v119 demo build, old-line Alpha
-45f6bed30, which the owner named the reference on 2026-11-26), the sheet
-follows the finger while its handle, the strip above a full-screen call or
-conversation, or the resting bar is dragged (the bar's background, Alpha's
+The sheet follows the finger while its handle, the strip above a full-screen
+call or conversation, or the resting bar is dragged (the bar's background, Alpha's
 mark, an empty field, or anywhere on the pill, its buttons too), and lands
 where the release says. Each height is reached in order both ways: the
 bar, a sheet at any height between the zones, and the full screen; a sheet
@@ -32,35 +29,31 @@ down takes it lower again. A finger counts as a drag once it
 has moved 8 points. While the sheet rises from the bar or the pill, the
 bar or pill is hidden and the sheet shows its own composer; while an open
 sheet is pulled down it fades by how far it has gone into the floor's zone
-and the bar or pill it will rest on shows through it; as in v119
-(chat-overlay-motion-adapter.ts:1037-1039), the floor is the bar drawn when
-the finger went down, or 62 points where none is, and 28 more. A release is a flick
+and the bar or pill it will rest on shows through it; the floor is the bar
+drawn when the finger went down, or 62 points where none is, and 28 more.
+A release is a flick
 when the finger rose or fell at 1 point a millisecond over the last 100
 milliseconds before it lifted, and was not held still for 80 milliseconds;
 a flick goes the way it was aimed. Once released, the sheet moves to where
-it landed over 420 milliseconds on v119's curve, and a tap that opens or
+it landed over 420 milliseconds on its easing curve, and a tap that opens or
 closes it from the bar grows it from the bar or shrinks it onto the bar the
 same way, keeping its composer until the bar shows. A sheet put away
 shrinks and fades over the bar or pill already drawn under it, which then
 stays in place with its own controls in their own colours: no control of
-the sheet's, such as its black Talk, is carried onto the bar. As v119's
-one field did, which stayed in the sheet until the bar took it (old-line
-Alpha 45f6bed30, chat-overlay-motion-adapter.ts:1356-1360), only one field
+the sheet's, such as its black Talk, is carried onto the bar. Only one field
 shows words at a time: the bar or pill drawn under a sheet being pulled
 down shows none, and the bar's own words show at once under a sheet put
 away: one a tap put away shrinks with its field empty, and one a drag put
-away falls with no composer at all, as v119's did once the finger let go
-(chat-overlay-motion-adapter.ts:613-651), so its Talk and + never show
+away falls with no composer at all once the finger lets go, so its Talk and + never show
 over the bar's or under it, and its header slides down onto the bar as it
 fades.
 A drag on the conversation
-that reaches its end moves nothing else: the sheet stays where it is, as
-v119's did. Alpha's mark at the start of the open sheet's header is tapped
-in v119's box, 46 points wide. Ask Alpha
+that reaches its end moves nothing else: the sheet stays where it is.
+Alpha's mark at the start of the open sheet's header has a 46-point-wide
+tap target. Ask Alpha
 at rest, the bar or the pill, dragged down and let go is stowed as the
-small white pill where it is, with no entrance: as v119 left the bar or
-pill in place after any drag (45f6bed30
-chat-overlay-motion-adapter.ts:637-646), it does not drop and rise again.
+small white pill where it is, with no entrance: the bar or pill stays in
+place after any drag and does not drop and rise again.
 Core's floating bar over the standalone apps, swiped down at rest, stows
 likewise to a small white pill, 64 by 20 points, with no controls; a tap or
 a swipe up on it brings back Core's bar where it was and never opens the
@@ -163,10 +156,7 @@ wherever it draws its own dock, including on Home and in the Browser.
 Core's floating bar over the standalone apps stows to its own small white pill,
 which has no controls: the lift or click that would tap one of the bar's
 controls, and a swipe up, only bring back the bar and ask the shell
-nothing, so the stowed pill never opens the sheet. The owner decided
-this on 2026-12-09, departing from v119's `!home` rule, under which Home's
-bar was never dismissed (old-line Alpha 45f6bed30,
-chat-overlay-motion-adapter.ts:337-339, :866-869).
+nothing, so the stowed pill never opens the sheet.
 
 ```quint
 pure def lawPulledDownAtRestStaysOnTheBar(start: S::Detent, flick: bool, height: int, floor: int, full: int): bool =
@@ -204,11 +194,10 @@ pure def lawAKeptHeightLiesBetweenTheZones(start: S::Detent, direction: Directio
 
 ### A short, slow pull of the bar or the pill leaves Ask Alpha where it was
 
-As v119 settled a release: a finger that ended within 8 points of where it
+A finger that ended within 8 points of where it
 pressed goes nowhere; from the bar a pull that was not quick (half a point
 a millisecond, over the whole pull or its last move) and travelled less
-than 24 points goes nowhere, and from the pill less than 56 (the pull
-distance every v119 gesture shared). The gesture is dropped as a shifted
+than 24 points goes nowhere, and from the pill less than 56. The gesture is dropped as a shifted
 one is: nothing is asked and its late click is ignored. An open sheet
 moved past the 8 points always settles.
 
@@ -231,7 +220,7 @@ pure def lawAQuickPullAlwaysSettles(start: S::Detent, pill: bool, travel: int): 
 
 ### A sheet keeps the share of the screen it was left at
 
-As v119 remembered it, the height a sheet was left at is kept as its share
+The height a sheet was left at is kept as its share
 of the full height, in thousandths, so it keeps its place on a screen that
 changes size.
 
@@ -270,7 +259,7 @@ pure def lawTheKeyboardKeepsASheetReadable(height: int, full: int): bool =
 It also holds whether Talk or dictation holds Ask Alpha, and the time of its
 last event: an event stamped earlier than that is refused. Ask Alpha rests
 where the view puts it, is stowed by the owner, or was shown by the owner's
-tap on the white pill. A communications app in Classic keeps its own bar
+tap on the white pill. A communications app in the launcher keeps its own bar
 in all three cases.
 
 ```quint
@@ -310,8 +299,7 @@ pure def drag(d: Dock): Dock = { ...d, gesture: Dragging }
 ### A drag released asks the shell once for where it landed, and keeps a sheet's height
 
 The click Android sends after the finger lifts is ignored for a moment, so
-a drag that ends over Talk does not also start voice. As v119 kept it
-(45f6bed30 chat-overlay-motion-adapter.ts:859, :961-965), a sheet raised to
+a drag that ends over Talk does not also start voice. A sheet raised to
 the full screen keeps the height it was left at, so shrinking it again
 returns there; only a sheet put away forgets it.
 
@@ -408,7 +396,7 @@ place. Voice is not one of these: starting or ending voice keeps any press or dr
 going. Opening another app leaves a stowed Ask Alpha stowed, so the app's
 own controls at the foot of the screen stay clear until the owner brings
 it back. A tap that brought Ask Alpha back also survives navigation. Neither
-choice adds a second dock to a communications app in Classic.
+choice adds a second dock to a communications app in the launcher.
 
 ```quint
 pure def canShift(d: Dock, now: int): bool = now >= d.at
@@ -423,8 +411,7 @@ pure def lawAShiftLeavesAStowedPillStowed(d: Dock, now: int): bool =
 
 ### A bar or pill a drag left in place changes between them without an entrance until the sheet next opens
 
-As v119 kept its dock shown after a drag (45f6bed30
-chat-overlay-motion-adapter.ts:640, :960, :978), the bar or pill a drag
+The bar or pill a drag
 leaves at rest is already where it belongs: tapping the white pill a drag
 stowed shows the bar or the pill in place at once, and a drag down stows it
 again the same way. The sheet opening ends it, and the bar and pill rise again after that.
@@ -488,7 +475,7 @@ pure def stepOneGestureAsksOnce(before: Dock, via: str, after: Dock, out: List[E
 
 ### A press does one thing: a tap is never also a drag, and a late click never taps
 
-As on v121, the resting bar drags from anywhere on it, not only its handle:
+The resting bar drags from anywhere on it, not only its handle:
 from its background, the Alpha mark and an empty field. Nothing is taken
 until the finger moves a few points, so a tap stays a tap. Its other
 controls (Send, Talk, Stop, the chat actions) keep their own presses, and a
@@ -585,7 +572,7 @@ pure def lawTheFrameEndsAtTheWindowOtherwise(visible: int, height: int): bool =
 
 ### Focusing the composer on the bar raises Ask Alpha to typing
 
-As on v121, a tap in the resting bar's field types there: the bar rises
+A tap in the resting bar's field types there: the bar rises
 above the keyboard and the page keeps its place behind it.
 While the software keyboard is up, the page fades to the background
 behind the typing bar so a button cannot peek through the gap below it.
@@ -599,7 +586,7 @@ pure def lawFocusingTheBarTypes(phone: S::Shell): bool =
 
 ### Sending from the bar opens the sheet, where the reply shows
 
-As on v121, a message sent from the bar or while typing on it opens the
+A message sent from the bar or while typing on it opens the
 conversation sheet; an open sheet or the full screen stays as it is.
 
 ```quint
@@ -631,7 +618,7 @@ pure def lawWithoutACardATouchTypes(detent: S::Detent): bool =
 
 ### A tap of Alpha's mark opens the sheet, and a tap of the open sheet's handle fills the screen
 
-As on v121, the mark on the bar or the pill opens the conversation sheet
+The mark on the bar or the pill opens the conversation sheet
 without taking the keyboard, and a tap of the handle of a half-open sheet
 raises it to the full screen. A tap at the full screen asks nothing.
 
@@ -648,9 +635,8 @@ pure def lawATapOpensTheSheetOrFillsTheScreen(phone: S::Shell): bool =
 
 ### A keyboard closed while typing puts Ask Alpha back on the bar
 
-Leaving the field for anything outside Ask Alpha closes the keyboard too, as
-a tap beside the raised bar did in Alpha before VibeStack: a hardware
-keyboard or a browser never reports a keyboard going. Only one of the two
+Leaving the field for anything outside Ask Alpha closes the keyboard too:
+a hardware keyboard or a browser never reports a keyboard going. Only one of the two
 lowers it, since the second finds Ask Alpha already on the bar.
 
 ```quint
@@ -663,20 +649,20 @@ pure def lawAClosedKeyboardLeavesTypingForTheBar(phone: S::Shell): bool =
 ## Story: Keep the app's screen while Ask Alpha rests
 
 > As the owner, I want Ask Alpha within reach as I move between apps.
-> In Classic I want one bar in Phone, Messages and Contacts, the whole bar
+> In the launcher I want one bar in Phone, Messages and Contacts, the whole bar
 > on Home and in the Browser, and the compact pill in other apps. On the
 > native phone I want Core's bar to stay where I put it. I want to swipe
 > it down to a small white pill so I can
 > reach controls at the bottom, then bring it back without opening chat.
 
-Classic draws Ask Alpha inside the launcher page. Its resting shape comes
+The launcher draws Ask Alpha inside the launcher page. Its resting shape comes
 from the view on that page. In the native suite, Core owns a separate
 Android window. Its shape follows the owner's placement and the signed
 foreground reports described in [Shell](../shell/).
 
-### In Classic, apps without their own bar use the compact pill except for the Browser, and Type or a swipe up raises Ask Alpha
+### In the launcher, apps without their own bar use the compact pill except for the Browser, and Type or a swipe up raises Ask Alpha
 
-In Classic, the compact pill and whole bar share one height in the
+In the launcher, the compact pill and whole bar share one height in the
 model. Back, gestures and every guard treat both as the bar. Home
 and the Browser rest on the whole bar. Phone, Messages and Contacts
 provide their own bar with access to Alpha. In other apps, the compact
@@ -685,7 +671,7 @@ focuses the composer, and Talk starts a spoken turn. Tapping the Ask Alpha
 prompt in the whole bar or Type in the pill puts the cursor in the field
 on that tap, so the phone can show its keyboard immediately. A swipe up that starts
 on one of the pill's buttons opens the sheet, which follows the finger as it
-does from the bar, as the pill in Alpha before VibeStack did; a press there
+does from the bar; a press there
 that does not move stays that button's tap, and a swipe down stows it.
 
 Core starts with the wide bar centred at the bottom on Home, in the
@@ -797,7 +783,7 @@ points above the bottom inset, named Show Ask Alpha, in a touch target 88
 points wide and 44 tall. It shows nothing else, and its rounded surface
 ends at the capsule, leaving the app visible around it. While it shows,
 the room the page keeps clear for Ask Alpha shrinks to the pill's, so the
-app's own controls at the foot of the screen come back. In Classic a drag
+app's own controls at the foot of the screen come back. In the launcher a drag
 up from the white pill raises the sheet with the finger. In Core it brings
 back the resting controls. A further swipe up opens the sheet.
 

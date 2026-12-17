@@ -89,8 +89,8 @@ export interface AttachMediaSheetProps {
 }
 
 /**
- * Unified Alpha bottom attachment and chat-actions sheet matching Telegram Stage 2's rounded tile picker,
- * with optional reply/thread context, error banner, and staged media preview.
+ * Bottom attachment and chat-actions sheet with a rounded tile picker,
+ * optional reply/thread context, error banner, and staged media preview.
  */
 export function AttachMediaSheet({
   open,
@@ -153,7 +153,7 @@ export function AttachMediaSheet({
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
         data-screen-withheld={screen === "withheld" ? "" : undefined}
-        data-alpha-thin-layer={closing?.layer}
+        data-alpha-suite-layer={closing?.layer}
         closeButtonProps={closing?.button}
         title={title}
         description={description}

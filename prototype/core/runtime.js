@@ -2,7 +2,7 @@
 const P = (window.AlphaProto = window.AlphaProto || {});
 P.nativeSuite = new URLSearchParams(window.location.search).get("build") === "native";
 
-/** Exact 20 canonical Alpha built-in views */
+/** Alpha's 20 built-in views */
 const VIEW_ORDER = [
   "Phone", "Messages", "Inbox", "Telegram", "Slack", "Signal",
   "Calendar", "Clock", "Reminders", "Browser", "Camera", "Photos",
@@ -311,7 +311,7 @@ const ui = {
     </div>`;
   },
 
-  /** Canonical @repo/ui HomeCard primitive (packages/ui/src/components/home/HomeCard.tsx) */
+  /** @repo/ui HomeCard primitive (packages/ui/src/components/home/HomeCard.tsx) */
   homeCard({ variant = "row", iconLabel, iconHtml, count = 0, countMore = false, body = "", act = "", attrs, id, cls = "" }) {
     const badge = count > 0 ? (count > 99 ? "99+" : `${count}${countMore ? "+" : ""}`) : "";
     const variantCls = variant === "agenda" ? " agenda" : "";
@@ -344,7 +344,7 @@ const ui = {
     return `<span class="home-card-text"><span class="home-card-foot">${esc(text)}</span></span>`;
   },
 
-  /** Canonical Progress shape="ring" inside HomeClockCard icon (packages/ui/src/components/Progress.tsx) */
+  /** Progress shape="ring" inside HomeClockCard icon (packages/ui/src/components/Progress.tsx) */
   homeClockRing(progress, iconHtml) {
     const p = Math.max(0, Math.min(1, Number(progress) || 0));
     return `<span class="home-clock-ring" role="progressbar" aria-label="Time used" aria-valuenow="${Math.round(p * 100)}" aria-valuemin="0" aria-valuemax="100">

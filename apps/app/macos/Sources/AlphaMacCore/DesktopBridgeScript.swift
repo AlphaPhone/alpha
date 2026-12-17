@@ -28,7 +28,7 @@ public enum DesktopBridgeScript {
         }
     }
 
-    /// Generates a lightweight JS shim injected at `.atDocumentStart`.
+    /// Generates a lightweight JS bridge script injected at `.atDocumentStart`.
     /// Intentionally keeps `window.Capacitor` untouched so `alpha/apps/app/dist/` uses
     /// `browserPlatform(location.origin)` over `DistSchemeHandler`'s same-origin `/agent/*` proxy.
     public static func makeBootstrapScript(context: HostContext) -> String {

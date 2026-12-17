@@ -76,7 +76,7 @@ export function Clock({ runtime }: ClockProps) {
         ref={tabsRef}
         className="min-h-0 flex-1"
         value={state.tab}
-        data-alpha-thin-layer={`clock-${state.tab.toLowerCase()}`}
+        data-alpha-suite-layer={`clock-${state.tab.toLowerCase()}`}
         onValueChange={(next) => {
           const decoded = decodeTab(next);
           if (Option.isNone(decoded)) return;
@@ -127,7 +127,7 @@ function ClockTabs({ activeTab, isDisabled }: { activeTab: Tab; isDisabled?: (ta
             value={item.value}
             ref={item.value === activeTab ? scrollClockTabIntoView : undefined}
             disabled={isDisabled?.(item.value)}
-            data-alpha-thin-control={item.value === activeTab ? "" : `clock-${item.value.toLowerCase()}`}
+            data-alpha-suite-control={item.value === activeTab ? "" : `clock-${item.value.toLowerCase()}`}
             className="inline-flex flex-auto shrink-0 items-center justify-center gap-0.5 px-1.5 text-xs whitespace-nowrap sm:gap-1.5 sm:px-3 sm:text-sm"
           >
             <Icon aria-hidden className="size-3 shrink-0 sm:size-3.5" />

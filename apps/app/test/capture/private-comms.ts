@@ -36,11 +36,11 @@ function messageCompanion(layer: Element, page: Element, outside: readonly HTMLE
 }
 
 /** Require a live bridge returning no offer, a blank DOM reading and a real owner control in that same layer. */
-export function verifiedPrivateComms(layer: Element, page: Element, thin: unknown, seen: SeenScreen | undefined, touched: readonly AuditedTarget[]): boolean {
-  if (thin !== null || !seen || seen.text !== "" || seen.controls.length > 0 || seen.heading || seen.tab || seen.layer || seen.partial
-    || !layer.hasAttribute("data-screen-withheld") || layer.hasAttribute("data-alpha-thin-layer")
+export function verifiedPrivateComms(layer: Element, page: Element, suite: unknown, seen: SeenScreen | undefined, touched: readonly AuditedTarget[]): boolean {
+  if (suite !== null || !seen || seen.text !== "" || seen.controls.length > 0 || seen.heading || seen.tab || seen.layer || seen.partial
+    || !layer.hasAttribute("data-screen-withheld") || layer.hasAttribute("data-alpha-suite-layer")
     || !touched.some(({ element }) => layer.contains(element) && !element.closest(":disabled,[aria-disabled=true],[readonly],[aria-readonly=true]"))
-    || touched.some(({ element, kind }) => kind !== "protected" || element.hasAttribute("data-alpha-thin-control"))) return false;
+    || touched.some(({ element, kind }) => kind !== "protected" || element.hasAttribute("data-alpha-suite-control"))) return false;
   const outside = touched.flatMap(({ element }) => layer.contains(element) ? [] : [element]);
   if (outside.length || layer.getAttribute("data-screen-withheld") === "pending-message-deletion") {
     return seen.root === page && page.contains(layer) && layer.hasAttribute("data-alpha-messages-conversation")

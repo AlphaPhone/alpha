@@ -172,7 +172,7 @@ public final class AlphaNotesPlugin extends Plugin {
   }
 
   static RecordingStore recordings(Context context) {
-    JsonCredentialSlots slots = AlphaEarlier.store(context);
+    JsonCredentialSlots slots = AlphaStoredState.store(context);
     return new RecordingStore(new File(context.getNoBackupFilesDir(), "note-audio"), AUDIO_PREFIX, "noteId",
         new RecordingStore.Slots() {
           @Override public String read(String key) throws Exception { return slots.read(key); }
@@ -336,7 +336,7 @@ public final class AlphaNotesPlugin extends Plugin {
 
   @PluginMethod public void previousExists(PluginCall call) {
     onDisk(call, () -> {
-      JsonCredentialSlots slots = AlphaEarlier.store(getContext());
+      JsonCredentialSlots slots = AlphaStoredState.store(getContext());
       for (String name : new String[]{"notes-records:v1:device", "notes-trash:v1:device"}) {
         if (slots.slotFile(slots.slotHash(name)).getBaseFile().isFile()) {
           call.resolve(new JSObject().put("present", true));
@@ -355,7 +355,7 @@ public final class AlphaNotesPlugin extends Plugin {
         case "folders" -> "notes-folders:v1:device";
         default -> throw new IllegalArgumentException();
       };
-      String text = AlphaEarlier.read(getContext(), key);
+      String text = AlphaStoredState.read(getContext(), key);
       call.resolve(new JSObject().put("text", text == null ? org.json.JSONObject.NULL : text));
     });
   }

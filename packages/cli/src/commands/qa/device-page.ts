@@ -198,9 +198,9 @@ const LOOK = String.raw`(prompt, known, draft, action, id) => {
   const matched = input && !input.disabled && !input.readOnly && (input.type === "text" || input.type === "search")
     && !input.closest('[data-screen-withheld], fieldset[disabled], [aria-disabled="true"]') && getComputedStyle(input).visibility === "visible"
     && input.value === draft.expected;
-  const cities = all('[data-alpha-thin-layer="clock-add-city"][data-state="open"] input[type="search"][aria-label="Search cities"]:enabled');
+  const cities = all('[data-alpha-suite-layer="clock-add-city"][data-state="open"] input[type="search"][aria-label="Search cities"]:enabled');
   const city = cities.length === 1 ? cities[0] : undefined;
-  const picker = city?.closest('[data-alpha-thin-layer="clock-add-city"]');
+  const picker = city?.closest('[data-alpha-suite-layer="clock-add-city"]');
   const result = picker?.querySelector('[data-screen-label="Add city in result position 1"]:enabled');
   const title = picker?.querySelector("h2");
   const citySearch = city && seen(title) && name(title) === "Add city" && (city.value === "" ? picker.querySelector("[data-alpha-clock-city-catalog]")
@@ -225,7 +225,7 @@ const LOOK = String.raw`(prompt, known, draft, action, id) => {
     const title = front.querySelector("h2");
     if (!seen(title)) return;
     const panel = name(title);
-    const layer = front.dataset.alphaThinLayer;
+    const layer = front.dataset.alphaSuiteLayer;
     if (layer === "clock-alarm-draft" && panel === "New alarm") {
       if (front.querySelector('[role="combobox"][aria-expanded="true"]')) return;
       const sound = front.querySelector('button[role="combobox"][aria-label="Alarm sound"][aria-expanded="false"]:not(:disabled)');
@@ -234,7 +234,7 @@ const LOOK = String.raw`(prompt, known, draft, action, id) => {
       return selectedSound ? { panel, selectedSound } : { panel };
     }
     if (!(layer === "clock-alarm-sound" && panel === "Alarm sound" || layer === "clock-alarm-snooze" && panel === "Snooze duration")) return;
-    const triggers = document.querySelectorAll('[role="dialog"][data-state="open"][data-alpha-thin-layer="clock-alarm-draft"] button[role="combobox"][aria-expanded="true"]:not(:disabled)');
+    const triggers = document.querySelectorAll('[role="dialog"][data-state="open"][data-alpha-suite-layer="clock-alarm-draft"] button[role="combobox"][aria-expanded="true"]:not(:disabled)');
     const options = front.querySelector('[role="listbox"]');
     if (front.id && triggers.length === 1 && triggers[0].getAttribute("aria-controls") === front.id && name(triggers[0]) === panel
       && seen(options) && name(options) === panel + " options" && buttons(options).some((button) => button.matches('[role="option"]'))) return { panel };

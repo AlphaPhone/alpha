@@ -33,13 +33,13 @@ export type CalendarEventPageProps = Omit<ComponentProps<"div">, "title"> & {
   children?: ReactNode;
 };
 
-/** An event, rising over the days as Alpha's earlier build drew it (v119 45f6bed30 template.html:1277 `class="enter"`): Back and its actions, its title, time, day and calendar, then what it holds. */
+/** An event rising over the days: Back and its actions, its title, time, day and calendar, then what it holds. */
 export function CalendarEventPage({ title, onBack, backLayer, backRef, privateScreenDetails, actions, when, day, source, repeat, dot = "primary", notes, className, children, ...props }: CalendarEventPageProps) {
   const dotClass = cn("size-2 shrink-0 rounded-full", dot === "primary" ? "bg-primary" : "bg-foreground");
   return (
     <div data-alpha-subview="calendar-detail" className={cn("absolute inset-0 z-20 flex flex-col bg-background motion-safe:animate-rise", className)} {...props}>
       <div data-host-chrome="" className="flex h-13 shrink-0 items-center gap-0.5 px-2">
-        <CalendarHeaderAction ref={backRef} aria-label="Back to calendar" data-alpha-thin-control={backLayer} onClick={onBack}><ChevronLeft aria-hidden /></CalendarHeaderAction>
+        <CalendarHeaderAction ref={backRef} aria-label="Back to calendar" data-alpha-suite-control={backLayer} onClick={onBack}><ChevronLeft aria-hidden /></CalendarHeaderAction>
         <span className="grow" />
         {actions}
       </div>
@@ -163,11 +163,11 @@ export function CalendarEventMenu({ items, thinLayer, className, ...props }: Omi
     <div className={cn("relative z-10", className)} {...props}>
       <Menu>
         <MenuTrigger asChild>
-          <CalendarHeaderAction aria-label="Event actions" data-alpha-thin-control={thinLayer} className="size-11"><Ellipsis aria-hidden /></CalendarHeaderAction>
+          <CalendarHeaderAction aria-label="Event actions" data-alpha-suite-control={thinLayer} className="size-11"><Ellipsis aria-hidden /></CalendarHeaderAction>
         </MenuTrigger>
-        <MenuContent align="end" aria-label="Event actions" aria-labelledby={undefined} data-alpha-thin-layer={thinLayer}
+        <MenuContent align="end" aria-label="Event actions" aria-labelledby={undefined} data-alpha-suite-layer={thinLayer}
           className="w-max min-w-0 rounded-lg border-border/60 bg-popover p-1 text-popover-foreground shadow-md dark:border-border">
-          {items.map((item) => <MenuItem key={item.label} aria-label={item.name} data-alpha-thin-control={item.thinDestination} onSelect={item.onSelect}
+          {items.map((item) => <MenuItem key={item.label} aria-label={item.name} data-alpha-suite-control={item.thinDestination} onSelect={item.onSelect}
             className="min-h-11 px-3.5 active:bg-accent">{item.label}</MenuItem>)}
         </MenuContent>
       </Menu>

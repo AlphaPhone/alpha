@@ -11,7 +11,7 @@ export type SliderProps = Pick<Root, "min" | "max" | "step" | "disabled" | "name
   id?: string;
   /** The focusable element that exposes the slider's name and value. */
   thumbProps?: Pick<ComponentProps<typeof SliderPrimitive.Thumb>, "ref"> & {
-    "data-alpha-thin-control"?: "" | undefined;
+    "data-alpha-suite-control"?: "" | undefined;
     "data-screen-fully-visible"?: "";
   };
   /** The value as a person would say it, such as "40%" or "Large", where the number alone does not. */

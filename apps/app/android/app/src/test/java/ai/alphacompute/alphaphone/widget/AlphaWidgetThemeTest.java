@@ -167,7 +167,7 @@ public final class AlphaWidgetThemeTest {
     @Test
     public void dayTargetPrefersCalendarThenOverlayThenAssistantThenNullFallback() {
         AlphaWidgetTheme.LaunchTarget nativeCalendar = AlphaWidgetTheme.resolveDayTarget(
-            Set.of(AlphaWidgetTheme.NATIVE_CALENDAR_PACKAGE, AlphaWidgetTheme.THIN_CALENDAR_PACKAGE)::contains
+            Set.of(AlphaWidgetTheme.NATIVE_CALENDAR_PACKAGE, AlphaWidgetTheme.SUITE_CALENDAR_PACKAGE)::contains
         );
         assertNotNull(nativeCalendar);
         assertEquals(AlphaWidgetTheme.NATIVE_CALENDAR_PACKAGE, nativeCalendar.packageName());
@@ -175,14 +175,14 @@ public final class AlphaWidgetThemeTest {
         assertEquals("day-widget", nativeCalendar.launchSource());
 
         Set<String> fullSuite = Set.of(
-            AlphaWidgetTheme.THIN_CALENDAR_PACKAGE,
+            AlphaWidgetTheme.SUITE_CALENDAR_PACKAGE,
             AlphaWidgetTheme.NATIVE_OVERLAY_PACKAGE,
             AlphaWidgetTheme.NATIVE_ASSISTANT_PACKAGE
         );
         AlphaWidgetTheme.LaunchTarget calendar = AlphaWidgetTheme.resolveDayTarget(fullSuite::contains);
         assertNotNull(calendar);
-        assertEquals(AlphaWidgetTheme.THIN_CALENDAR_PACKAGE, calendar.packageName());
-        assertEquals(AlphaWidgetTheme.THIN_APP_ACTIVITY, calendar.className());
+        assertEquals(AlphaWidgetTheme.SUITE_CALENDAR_PACKAGE, calendar.packageName());
+        assertEquals(AlphaWidgetTheme.SUITE_APP_ACTIVITY, calendar.className());
         assertEquals("day-widget", calendar.launchSource());
         assertFalse(calendar.startVoice());
 
@@ -207,7 +207,7 @@ public final class AlphaWidgetThemeTest {
     public void commsTargetPrefersNativeMessagesThenThinMessagesThenNativePhoneThenOverlay() {
         Set<String> full = Set.of(
             AlphaWidgetTheme.NATIVE_MESSAGES_PACKAGE,
-            AlphaWidgetTheme.THIN_MESSAGES_PACKAGE,
+            AlphaWidgetTheme.SUITE_MESSAGES_PACKAGE,
             AlphaWidgetTheme.NATIVE_PHONE_PACKAGE,
             AlphaWidgetTheme.NATIVE_OVERLAY_PACKAGE
         );
@@ -217,12 +217,12 @@ public final class AlphaWidgetThemeTest {
         assertEquals(AlphaWidgetTheme.NATIVE_MESSAGES_ACTIVITY, nativeMsg.className());
         assertEquals("comms-widget", nativeMsg.launchSource());
 
-        AlphaWidgetTheme.LaunchTarget thinMsg = AlphaWidgetTheme.resolveCommsTarget(
-            Set.of(AlphaWidgetTheme.THIN_MESSAGES_PACKAGE, AlphaWidgetTheme.NATIVE_PHONE_PACKAGE)::contains
+        AlphaWidgetTheme.LaunchTarget suiteMsg = AlphaWidgetTheme.resolveCommsTarget(
+            Set.of(AlphaWidgetTheme.SUITE_MESSAGES_PACKAGE, AlphaWidgetTheme.NATIVE_PHONE_PACKAGE)::contains
         );
-        assertNotNull(thinMsg);
-        assertEquals(AlphaWidgetTheme.THIN_MESSAGES_PACKAGE, thinMsg.packageName());
-        assertEquals(AlphaWidgetTheme.THIN_APP_ACTIVITY, thinMsg.className());
+        assertNotNull(suiteMsg);
+        assertEquals(AlphaWidgetTheme.SUITE_MESSAGES_PACKAGE, suiteMsg.packageName());
+        assertEquals(AlphaWidgetTheme.SUITE_APP_ACTIVITY, suiteMsg.className());
 
         AlphaWidgetTheme.LaunchTarget nativePhone = AlphaWidgetTheme.resolveCommsTarget(
             Set.of(AlphaWidgetTheme.NATIVE_PHONE_PACKAGE, AlphaWidgetTheme.NATIVE_OVERLAY_PACKAGE)::contains
@@ -240,9 +240,9 @@ public final class AlphaWidgetThemeTest {
     }
 
     @Test
-    public void mailAndClockTargetsPreferThinAppsThenOverlayThenAssistant() {
+    public void mailAndClockTargetsPreferSuiteAppsThenOverlayThenAssistant() {
         AlphaWidgetTheme.LaunchTarget nativeMail = AlphaWidgetTheme.resolveMailTarget(
-            Set.of(AlphaWidgetTheme.NATIVE_INBOX_PACKAGE, AlphaWidgetTheme.THIN_INBOX_PACKAGE)::contains
+            Set.of(AlphaWidgetTheme.NATIVE_INBOX_PACKAGE, AlphaWidgetTheme.SUITE_INBOX_PACKAGE)::contains
         );
         assertNotNull(nativeMail);
         assertEquals(AlphaWidgetTheme.NATIVE_INBOX_PACKAGE, nativeMail.packageName());
@@ -250,11 +250,11 @@ public final class AlphaWidgetThemeTest {
         assertEquals("mail-widget", nativeMail.launchSource());
 
         AlphaWidgetTheme.LaunchTarget mail = AlphaWidgetTheme.resolveMailTarget(
-            Set.of(AlphaWidgetTheme.THIN_INBOX_PACKAGE, AlphaWidgetTheme.NATIVE_OVERLAY_PACKAGE)::contains
+            Set.of(AlphaWidgetTheme.SUITE_INBOX_PACKAGE, AlphaWidgetTheme.NATIVE_OVERLAY_PACKAGE)::contains
         );
         assertNotNull(mail);
-        assertEquals(AlphaWidgetTheme.THIN_INBOX_PACKAGE, mail.packageName());
-        assertEquals(AlphaWidgetTheme.THIN_APP_ACTIVITY, mail.className());
+        assertEquals(AlphaWidgetTheme.SUITE_INBOX_PACKAGE, mail.packageName());
+        assertEquals(AlphaWidgetTheme.SUITE_APP_ACTIVITY, mail.className());
         assertEquals("mail-widget", mail.launchSource());
 
         AlphaWidgetTheme.LaunchTarget mailFallback = AlphaWidgetTheme.resolveMailTarget(
@@ -265,7 +265,7 @@ public final class AlphaWidgetThemeTest {
         assertNull(AlphaWidgetTheme.resolveMailTarget(pkg -> false));
 
         AlphaWidgetTheme.LaunchTarget nativeClock = AlphaWidgetTheme.resolveClockTarget(
-            Set.of(AlphaWidgetTheme.NATIVE_CLOCK_PACKAGE, AlphaWidgetTheme.THIN_CLOCK_PACKAGE)::contains
+            Set.of(AlphaWidgetTheme.NATIVE_CLOCK_PACKAGE, AlphaWidgetTheme.SUITE_CLOCK_PACKAGE)::contains
         );
         assertNotNull(nativeClock);
         assertEquals(AlphaWidgetTheme.NATIVE_CLOCK_PACKAGE, nativeClock.packageName());
@@ -273,11 +273,11 @@ public final class AlphaWidgetThemeTest {
         assertEquals("clock-widget", nativeClock.launchSource());
 
         AlphaWidgetTheme.LaunchTarget clock = AlphaWidgetTheme.resolveClockTarget(
-            Set.of(AlphaWidgetTheme.THIN_CLOCK_PACKAGE, AlphaWidgetTheme.NATIVE_OVERLAY_PACKAGE)::contains
+            Set.of(AlphaWidgetTheme.SUITE_CLOCK_PACKAGE, AlphaWidgetTheme.NATIVE_OVERLAY_PACKAGE)::contains
         );
         assertNotNull(clock);
-        assertEquals(AlphaWidgetTheme.THIN_CLOCK_PACKAGE, clock.packageName());
-        assertEquals(AlphaWidgetTheme.THIN_APP_ACTIVITY, clock.className());
+        assertEquals(AlphaWidgetTheme.SUITE_CLOCK_PACKAGE, clock.packageName());
+        assertEquals(AlphaWidgetTheme.SUITE_APP_ACTIVITY, clock.className());
         assertEquals("clock-widget", clock.launchSource());
 
         AlphaWidgetTheme.LaunchTarget clockFallback = AlphaWidgetTheme.resolveClockTarget(
@@ -289,12 +289,12 @@ public final class AlphaWidgetThemeTest {
     }
 
     @Test
-    public void briefTargetPrefersNativeNotesThenWorkflowsThenThinNotesThenRemindersThenOverlay() {
+    public void briefTargetPrefersNativeNotesThenWorkflowsThenSuiteNotesThenRemindersThenOverlay() {
         AlphaWidgetTheme.LaunchTarget nativeNotes = AlphaWidgetTheme.resolveBriefTarget(
             Set.of(
                 AlphaWidgetTheme.NATIVE_NOTES_PACKAGE,
-                AlphaWidgetTheme.THIN_WORKFLOWS_PACKAGE,
-                AlphaWidgetTheme.THIN_NOTES_PACKAGE
+                AlphaWidgetTheme.SUITE_WORKFLOWS_PACKAGE,
+                AlphaWidgetTheme.SUITE_NOTES_PACKAGE
             )::contains
         );
         assertNotNull(nativeNotes);
@@ -303,37 +303,37 @@ public final class AlphaWidgetThemeTest {
         assertEquals("brief-widget", nativeNotes.launchSource());
 
         AlphaWidgetTheme.LaunchTarget nativeWorkflows = AlphaWidgetTheme.resolveBriefTarget(
-            Set.of(AlphaWidgetTheme.NATIVE_WORKFLOWS_PACKAGE, AlphaWidgetTheme.THIN_WORKFLOWS_PACKAGE)::contains
+            Set.of(AlphaWidgetTheme.NATIVE_WORKFLOWS_PACKAGE, AlphaWidgetTheme.SUITE_WORKFLOWS_PACKAGE)::contains
         );
         assertNotNull(nativeWorkflows);
         assertEquals(AlphaWidgetTheme.NATIVE_WORKFLOWS_PACKAGE, nativeWorkflows.packageName());
         assertEquals(AlphaWidgetTheme.NATIVE_WORKFLOWS_ACTIVITY, nativeWorkflows.className());
 
         AlphaWidgetTheme.LaunchTarget nativeReminders = AlphaWidgetTheme.resolveBriefTarget(
-            Set.of(AlphaWidgetTheme.NATIVE_REMINDERS_PACKAGE, AlphaWidgetTheme.THIN_WORKFLOWS_PACKAGE)::contains
+            Set.of(AlphaWidgetTheme.NATIVE_REMINDERS_PACKAGE, AlphaWidgetTheme.SUITE_WORKFLOWS_PACKAGE)::contains
         );
         assertNotNull(nativeReminders);
         assertEquals(AlphaWidgetTheme.NATIVE_REMINDERS_PACKAGE, nativeReminders.packageName());
         assertEquals(AlphaWidgetTheme.NATIVE_REMINDERS_ACTIVITY, nativeReminders.className());
 
         AlphaWidgetTheme.LaunchTarget workflows = AlphaWidgetTheme.resolveBriefTarget(
-            Set.of(AlphaWidgetTheme.THIN_WORKFLOWS_PACKAGE, AlphaWidgetTheme.THIN_NOTES_PACKAGE)::contains
+            Set.of(AlphaWidgetTheme.SUITE_WORKFLOWS_PACKAGE, AlphaWidgetTheme.SUITE_NOTES_PACKAGE)::contains
         );
         assertNotNull(workflows);
-        assertEquals(AlphaWidgetTheme.THIN_WORKFLOWS_PACKAGE, workflows.packageName());
-        assertEquals(AlphaWidgetTheme.THIN_APP_ACTIVITY, workflows.className());
+        assertEquals(AlphaWidgetTheme.SUITE_WORKFLOWS_PACKAGE, workflows.packageName());
+        assertEquals(AlphaWidgetTheme.SUITE_APP_ACTIVITY, workflows.className());
 
-        AlphaWidgetTheme.LaunchTarget thinNotes = AlphaWidgetTheme.resolveBriefTarget(
-            Set.of(AlphaWidgetTheme.THIN_NOTES_PACKAGE, AlphaWidgetTheme.THIN_REMINDERS_PACKAGE)::contains
+        AlphaWidgetTheme.LaunchTarget suiteNotes = AlphaWidgetTheme.resolveBriefTarget(
+            Set.of(AlphaWidgetTheme.SUITE_NOTES_PACKAGE, AlphaWidgetTheme.SUITE_REMINDERS_PACKAGE)::contains
         );
-        assertNotNull(thinNotes);
-        assertEquals(AlphaWidgetTheme.THIN_NOTES_PACKAGE, thinNotes.packageName());
+        assertNotNull(suiteNotes);
+        assertEquals(AlphaWidgetTheme.SUITE_NOTES_PACKAGE, suiteNotes.packageName());
 
         AlphaWidgetTheme.LaunchTarget reminders = AlphaWidgetTheme.resolveBriefTarget(
-            Set.of(AlphaWidgetTheme.THIN_REMINDERS_PACKAGE)::contains
+            Set.of(AlphaWidgetTheme.SUITE_REMINDERS_PACKAGE)::contains
         );
         assertNotNull(reminders);
-        assertEquals(AlphaWidgetTheme.THIN_REMINDERS_PACKAGE, reminders.packageName());
+        assertEquals(AlphaWidgetTheme.SUITE_REMINDERS_PACKAGE, reminders.packageName());
 
         assertNull(AlphaWidgetTheme.resolveBriefTarget(pkg -> false));
     }

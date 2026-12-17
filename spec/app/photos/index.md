@@ -17,7 +17,7 @@ the senders are [Who acts on photos](./actor.md). Photos are taken in the
 where; Notices shows Undo and says when it is gone.
 
 A photo opened full screen fades in over the grid and an album rises over the
-albums, as Alpha's earlier build drew them; Back takes them away at once.
+albums; Back takes them away at once.
 Before Photos has its first answer, it shows its header, never a blank
 screen or a spinner.
 
@@ -68,7 +68,7 @@ higher one. A browser's library consists of captures and images saved in
 that browser and needs no phone permission. It has the same Favorites,
 custom albums, selection and Recently deleted controls.
 
-As in the existing app, the Library is headed by the day each item was
+The Library is headed by the day each item was
 taken, counted back from Alpha's time in the owner's zone: "Today",
 "Yesterday", then the short weekday and date ("Sat, Oct 31", with the year
 when it is not this year) for the rest of the last 30 days, and the month
@@ -1308,23 +1308,23 @@ pure val eval_witness_sometimesProposalRunning = (
 pure def sometimesProposedAlbum(s: Photos): bool = s.shelf.proposed and s.shelf.write.outcome == A::Confirmed
 ```
 
-### A saved copy the earlier Alpha left pending is checked once instead of forgotten
+### A pending saved copy is checked once instead of forgotten
 
-On the phone the earlier Alpha kept the one pending saved-copy operation
-id under `alpha.photos.pending-copy.v1`. When Camera or Photos starts on
+On the phone a pending saved-copy operation id is kept under
+`alpha.photos.pending-copy.v1`. When Camera or Photos starts on
 the phone and that record holds an operation id, its outcome is checked
 once through the phone's edit receipt, never saved again, and the record
 is removed only once the phone settles it (saved or no longer pending). A
 record that is not an operation id, or one whose receipt is still unknown
-or unreachable, stays where it is. The browser build kept its own
+or unreachable, stays where it is. The browser build keeps its own
 receipts in its library, so it leaves the phone record alone.
 
 ```quint
 type PendingOutcome = PendingUnknown | PendingSaved | PendingGone
 
-pure def previousCopyCleared(hasRecord: bool, receipt: PendingOutcome): bool =
+pure def pendingCopyCleared(hasRecord: bool, receipt: PendingOutcome): bool =
   hasRecord and receipt != PendingUnknown
 
-pure def lawAnUnsettledPreviousCopyIsNeverForgotten(hasRecord: bool, receipt: PendingOutcome): bool =
-  (hasRecord and receipt == PendingUnknown) implies not(previousCopyCleared(hasRecord, receipt))
+pure def lawAnUnsettledPendingCopyIsNeverForgotten(hasRecord: bool, receipt: PendingOutcome): bool =
+  (hasRecord and receipt == PendingUnknown) implies not(pendingCopyCleared(hasRecord, receipt))
 ```

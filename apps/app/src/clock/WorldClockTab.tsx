@@ -9,7 +9,7 @@ import type { ClockView } from "../../gen/app__clock.ts";
 import { Machine as WorldMachine } from "../../gen/app__clock__world.effect.vibe";
 import { useMachine as useWorld } from "../../gen/app__clock__world.react.ts";
 import { placedCity, removeCity, type Event as WorldClockEvent, type WorldClock } from "../../gen/app__clock__world.ts";
-import { thinScreenDestination, thinScreenReview, thinScreenRowAt } from "../assistant/thin-web-screen.ts";
+import { suiteScreenDestination, suiteScreenReview, suiteScreenRowAt } from "../assistant/suite-web-screen.ts";
 import { bindScreenControlVisit, claimScreenPress, layerVisit, reportScreenPress, screenFullyVisible, seeScreen } from "../assistant/screen-dom.ts";
 import { StandaloneView } from "../surface.ts";
 import { type CityClockReading, type HostClockReference, WORLD_CITIES, cityById, formatCityClock, hostClockReference, localTimeZone, sameCities, searchCities } from "./cities.ts";
@@ -31,12 +31,12 @@ const cityMenuLayer = "clock-city-options";
 const worldLayer = "clock-world";
 
 function worldAnchor(pane: HTMLElement | null) {
-  return pane?.closest(`[data-alpha-thin-layer='${worldLayer}']`);
+  return pane?.closest(`[data-alpha-suite-layer='${worldLayer}']`);
 }
 
 function visibleWorld(doc: Document) {
   const screen = seeScreen(doc);
-  return screen?.layer === undefined ? screen?.root?.querySelector(`[data-alpha-thin-layer='${worldLayer}']`) : undefined;
+  return screen?.layer === undefined ? screen?.root?.querySelector(`[data-alpha-suite-layer='${worldLayer}']`) : undefined;
 }
 
 type CityPickerOpening = {
@@ -154,7 +154,7 @@ function CityPicker({ runtime, cities, minuteNow, hour24, hostZone, hostRef, ret
     const source = picker(button);
     if (!source || !closeReady || visit.matches[index]?.id !== cityId) return undefined;
     const current = (worldState: WorldClock) => source.current(source.read()) && !button.disabled
-      && thinScreenRowAt(source.sheet, button, index) && sameCities(worldState.cities, visit.cities);
+      && suiteScreenRowAt(source.sheet, button, index) && sameCities(worldState.cities, visit.cities);
     const appended = [...visit.cities, cityId];
     if (!current(readWorld())) return undefined;
     return {
@@ -189,7 +189,7 @@ function CityPicker({ runtime, cities, minuteNow, hour24, hostZone, hostRef, ret
     if (button === null) return undefined;
     if (!standalone) return bindScreenControlVisit(button, enabled ? visit : false);
     if (!enabled) return undefined;
-    return thinScreenDestination(button, () => {
+    return suiteScreenDestination(button, () => {
       const receipt = captureResult(button, result);
       guardedResultRef.current = receipt;
       return receipt?.arrived;
@@ -198,7 +198,7 @@ function CityPicker({ runtime, cities, minuteNow, hour24, hostZone, hostRef, ret
   const bindClose = (button: HTMLButtonElement | null) => {
     closeRef.current = button;
     if (button === null) return undefined;
-    const release = standalone ? thinScreenDestination(button, () => {
+    const release = standalone ? suiteScreenDestination(button, () => {
       const receipt = captureClose(button);
       guardedCloseRef.current = receipt?.current;
       return receipt?.arrived;
@@ -207,7 +207,7 @@ function CityPicker({ runtime, cities, minuteNow, hour24, hostZone, hostRef, ret
   };
   const bindClear = (button: HTMLButtonElement | null) => {
     if (button === null) return;
-    return thinScreenDestination(button, () => {
+    return suiteScreenDestination(button, () => {
       const sheet = sheetRef.current;
       const search = searchRef.current;
       if (!sheet || !search || search.value !== query) return undefined;
@@ -217,7 +217,7 @@ function CityPicker({ runtime, cities, minuteNow, hour24, hostZone, hostRef, ret
   };
   return (
     <Sheet open onOpenChange={(opened) => (opened ? undefined : closePicker(closeRef.current ?? undefined))}>
-      <SheetContent ref={bindSheet} data-alpha-clock-sheet="" title="Add city" closeLabel="Close add city" data-alpha-thin-layer="clock-add-city" withAskAlpha
+      <SheetContent ref={bindSheet} data-alpha-clock-sheet="" title="Add city" closeLabel="Close add city" data-alpha-suite-layer="clock-add-city" withAskAlpha
         onOpenAutoFocus={(event) => {
           const search = searchRef.current;
           if (!search) return;
@@ -225,13 +225,13 @@ function CityPicker({ runtime, cities, minuteNow, hour24, hostZone, hostRef, ret
           search.focus();
         }}
         closeButtonProps={{ ref: !standalone || closeReady ? bindClose : undefined,
-          "data-alpha-thin-control": standalone && closeReady ? "clock-world" : undefined,
+          "data-alpha-suite-control": standalone && closeReady ? "clock-world" : undefined,
           "data-screen-press-receipt": standalone ? undefined : "" }}>
         <div className="flex flex-col gap-3 py-1">
-          <SearchField ref={searchRef} aria-label="Search cities" placeholder="Search cities" data-alpha-thin-control="" value={query}
+          <SearchField ref={searchRef} aria-label="Search cities" placeholder="Search cities" data-alpha-suite-control="" value={query}
             onValueChange={(value) => { openingRef.current = undefined; setQuery(value); }}
             clearButtonProps={query !== "" && query === asked
-              ? { ref: bindClear, "data-alpha-thin-control": "clock-add-city", "data-consequence": "none" } : undefined} />
+              ? { ref: bindClear, "data-alpha-suite-control": "clock-add-city", "data-consequence": "none" } : undefined} />
           {matches.length === 0 ? (
             <p role="status" className="px-4 py-6 text-center text-sm text-muted-foreground">No matching cities</p>
           ) : (
@@ -246,9 +246,9 @@ function CityPicker({ runtime, cities, minuteNow, hour24, hostZone, hostRef, ret
                   <ListRow
                     key={entry.id}
                     ref={(button) => bindResult(button, result, enabled)}
-                    data-alpha-thin-row=""
+                    data-alpha-suite-row=""
                     data-screen-fully-visible=""
-                    data-alpha-thin-control={standalone && enabled ? "clock-world" : undefined}
+                    data-alpha-suite-control={standalone && enabled ? "clock-world" : undefined}
                     data-screen-label={`Add city in result position ${index + 1}`}
                     data-consequence="none"
                     data-screen-press-receipt={standalone ? undefined : ""}
@@ -314,7 +314,7 @@ function PinnedCityOptions({ runtime, city, index, cities, pane, up, down, remov
   }
   function bindTrigger(button: HTMLButtonElement | null) {
     if (!button) return undefined;
-    return standalone ? thinScreenDestination(button, () => captureOpen(button), order) : bindScreenControlVisit(button, order);
+    return standalone ? suiteScreenDestination(button, () => captureOpen(button), order) : bindScreenControlVisit(button, order);
   }
   function captureChange(item: HTMLDivElement, change: CityChange): CityMenuPress | undefined {
     const section = pane.current;
@@ -374,7 +374,7 @@ function PinnedCityOptions({ runtime, city, index, cities, pane, up, down, remov
   function bindRemove(item: HTMLDivElement | null) {
     if (!item || remove === undefined || menu === undefined) return undefined;
     if (!standalone) return bindScreenControlVisit(item, reviewVisit);
-    return thinScreenReview(item, reviewVisit, () => {
+    return suiteScreenReview(item, reviewVisit, () => {
       const receipt = captureChange(item, remove);
       if (!receipt) return Promise.resolve(undefined);
       return Promise.resolve({
@@ -391,11 +391,11 @@ function PinnedCityOptions({ runtime, city, index, cities, pane, up, down, remov
   function moveItem(label: "Move up" | "Move down", move: MoveCity | undefined) {
     return (
       <MenuItem disabled={move === undefined} data-consequence="none"
-        data-alpha-thin-control={standalone && move ? worldLayer : undefined}
+        data-alpha-suite-control={standalone && move ? worldLayer : undefined}
         data-screen-press-receipt={standalone ? undefined : ""}
         ref={(item) => {
           if (!item || !move) return undefined;
-          return standalone ? thinScreenDestination(item, () => {
+          return standalone ? suiteScreenDestination(item, () => {
             const receipt = captureChange(item, move);
             pendingMoveRef.current = receipt;
             return receipt?.arrived;
@@ -412,7 +412,7 @@ function PinnedCityOptions({ runtime, city, index, cities, pane, up, down, remov
       <MenuTrigger asChild>
         <Button variant="ghost" size="icon" aria-label={`${city} options`} ref={bindTrigger}
           data-screen-label={standalone ? `City options in position ${index + 1}` : undefined}
-          data-alpha-thin-control={standalone ? cityMenuLayer : undefined}
+          data-alpha-suite-control={standalone ? cityMenuLayer : undefined}
           data-screen-press-receipt={standalone ? undefined : ""}
           onPointerDown={(event) => {
             const button = event.currentTarget;
@@ -431,11 +431,11 @@ function PinnedCityOptions({ runtime, city, index, cities, pane, up, down, remov
           <Ellipsis aria-hidden className="size-4.5 text-muted-foreground" />
         </Button>
       </MenuTrigger>
-      <MenuContent ref={activeMenuRef} aria-label="City options" className="min-w-44" data-alpha-thin-layer={cityMenuLayer} data-alpha-thin-describe="">
+      <MenuContent ref={activeMenuRef} aria-label="City options" className="min-w-44" data-alpha-suite-layer={cityMenuLayer} data-alpha-suite-describe="">
         {moveItem("Move up", up)}
         {moveItem("Move down", down)}
         <MenuItem destructive disabled={remove === undefined} ref={bindRemove} data-consequence="destructive"
-          data-alpha-thin-control={standalone && remove !== undefined ? "" : undefined}
+          data-alpha-suite-control={standalone && remove !== undefined ? "" : undefined}
           data-screen-observe-only={standalone ? "" : undefined} data-screen-press-receipt={standalone ? undefined : ""}
           onSelect={(event) => selectChange(event, remove)}>
           <Trash2 aria-hidden className="size-4.5" />
@@ -474,7 +474,7 @@ export function WorldClockTab({ runtime }: WorldClockTabProps) {
   let prepared: (() => void) | undefined;
   const bindAddCity = (button: HTMLButtonElement | null) => {
     if (!standalone || !button) return;
-    return thinScreenDestination(button, () => {
+    return suiteScreenDestination(button, () => {
       const pane = worldRef.current;
       const tabs = worldAnchor(pane);
       const { clock } = source;
@@ -496,7 +496,7 @@ export function WorldClockTab({ runtime }: WorldClockTabProps) {
           || layerVisit(sheet) !== opening.mounted.visit || !sameWorld() || !screenFullyVisible(sheet)) return false;
         const search = sheet.querySelector<HTMLInputElement>("input[type='search'][aria-label='Search cities']");
         return search?.value === "" && screenFullyVisible(search) && sheet.querySelector("[data-alpha-clock-city-catalog]") !== null
-          && sheet.querySelector("button[aria-label='Close add city'][data-alpha-thin-control='clock-world']") !== null;
+          && sheet.querySelector("button[aria-label='Close add city'][data-alpha-suite-control='clock-world']") !== null;
       };
     }, source, "layout");
   };
@@ -519,7 +519,7 @@ export function WorldClockTab({ runtime }: WorldClockTabProps) {
             size="sm"
             className="min-h-11 rounded-full px-4"
             aria-label="Add city"
-            data-alpha-thin-control="clock-add-city"
+            data-alpha-suite-control="clock-add-city"
             disabled={!canOpenAddCity}
             onClick={openAddCity}
           >
@@ -531,7 +531,7 @@ export function WorldClockTab({ runtime }: WorldClockTabProps) {
 
       {cities.length === 0 ? (
         <EmptyState icon={<Globe aria-hidden />} title="No cities" data-alpha-clock-no-cities="">
-          <Button ref={bindAddCity} className="rounded-full px-5" data-alpha-thin-control="clock-add-city" disabled={!canOpenAddCity} onClick={openAddCity}>
+          <Button ref={bindAddCity} className="rounded-full px-5" data-alpha-suite-control="clock-add-city" disabled={!canOpenAddCity} onClick={openAddCity}>
             <Plus aria-hidden className="size-4.5" />
             Add city
           </Button>
@@ -550,7 +550,7 @@ export function WorldClockTab({ runtime }: WorldClockTabProps) {
             const daytime = reading?.isDaytime ?? true;
             const tone = daytime ? "day" : "night";
             return (
-              <Card key={entry.id} data-alpha-clock-city={entry.id} data-alpha-thin-row="" className="rounded-tile border-0 bg-secondary px-4 py-3">
+              <Card key={entry.id} data-alpha-clock-city={entry.id} data-alpha-suite-row="" className="rounded-tile border-0 bg-secondary px-4 py-3">
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex min-w-0 flex-1 items-center gap-3">
                     <span

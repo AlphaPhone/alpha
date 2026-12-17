@@ -1,6 +1,5 @@
 /**
- * Alpha's InCallService for the dialer role on the Alpha AOSP image (#420), forked from the shared
- * TelecomCallService (plugin-native-phone at elizaOS pin 1803ea88) so the call notices are Alpha's.
+ * Alpha's InCallService for the dialer role on the Alpha AOSP image.
  * It owns Telecom call lifecycles and opens {@link AlphaCallActivity} independently of WebView or
  * agent startup. Per-call callbacks and notifications are removed with their call. Android owns
  * ringing; UI controls operate on the current Telecom Call, never on a reconstructed phone number.
@@ -13,7 +12,7 @@
  * and its touch input are off at the owner's ear on every screen, the call screen and Alpha alike
  * (Telecom does not do this for the call UI). The lock goes with the call, the route or the service.
  *
- * Installed identity, unchanged from the shared service Alpha configured before: the ringing channel
+ * Installed identity: the ringing channel
  * {@value #CHANNEL_ID}, the quiet channel {@value #ONGOING_CHANNEL_ID}, notices tagged by call ID with
  * ID 1, and immutable request-code-0 PendingIntents to the call screen with data
  * {@code alphaphone-call://<command>/<call ID>} and the extras {@code callId} and {@code command}.

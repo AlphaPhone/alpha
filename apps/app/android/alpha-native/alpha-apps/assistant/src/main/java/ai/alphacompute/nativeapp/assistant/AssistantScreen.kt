@@ -1693,7 +1693,7 @@ internal fun InlineVoiceStrip(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.clearAndSetSemantics {},
                 )
-                OgVoiceWaveform(
+                VoiceWaveform(
                     phase = effectivePhase,
                     rmsLevel = rmsLevel,
                     modifier = Modifier.fillMaxWidth().height(22.dp),
@@ -1756,7 +1756,7 @@ internal fun InlineVoiceStrip(
 }
 
 @Composable
-private fun OgVoiceWaveform(
+private fun VoiceWaveform(
     phase: VoiceUiPhase,
     rmsLevel: Float,
     modifier: Modifier = Modifier,
@@ -1776,7 +1776,7 @@ private fun OgVoiceWaveform(
         VoiceUiPhase.THINKING -> 1600
         VoiceUiPhase.MUTED, VoiceUiPhase.IDLE -> 1200
     }
-    val infiniteTransition = rememberInfiniteTransition(label = "ogVoiceWave")
+    val infiniteTransition = rememberInfiniteTransition(label = "voiceWave")
     val phaseProgress by infiniteTransition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
@@ -1784,7 +1784,7 @@ private fun OgVoiceWaveform(
             animation = tween(durationMillis = cycleMs, easing = LinearEasing),
             repeatMode = RepeatMode.Restart,
         ),
-        label = "ogVoicePhase",
+        label = "voicePhase",
     )
 
     Canvas(modifier = modifier) {

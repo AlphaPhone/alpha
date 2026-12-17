@@ -7,7 +7,7 @@ import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { Machine as Clock } from "../gen/app__workflows__clock.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
 import { fillElement, seeScreen } from "../src/assistant/screen-dom.ts";
-import type { ThinWebScreenBridge } from "../src/assistant/thin-web-screen.ts";
+import type { SuiteWebScreenBridge } from "../src/assistant/suite-web-screen.ts";
 import workflows from "../src/workflows/index.tsx";
 import { closeAll, coverLifted, later, only, open, openOver, until } from "./alpha.tsx";
 import { readJsonBody } from "./fakes/routes.ts";
@@ -478,7 +478,7 @@ it('Ask Alpha drafts a Workflows Clock alarm (spec/app/workflows/clock.md, "Stor
 });
 
 function workflowScreen() {
-  const bridge = (window as Window & { alphaThinScreen?: ThinWebScreenBridge }).alphaThinScreen;
+  const bridge = (window as Window & { alphaSuiteScreen?: SuiteWebScreenBridge }).alphaSuiteScreen;
   const fields = () => bridge?.read()?.offer;
   const handle = (name: string) => {
     const id = fields()?.controls.find(({ label }) => label === name)?.id;

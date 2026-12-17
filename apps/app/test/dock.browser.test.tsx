@@ -84,12 +84,12 @@ async function minimizedInPlace(width: number, height: number) {
 }
 
 describe("Ask Alpha dock", () => {
-  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/notes/previous.md, "Story: Leave the notes from before"
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/notes/savedImport.md, "Story: Leave saved imported notes"
   it('Notes menu stays clean (spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true, image: true };
     holdHomeRole(world);
-    const title = "Private earlier memo";
+    const title = "Private archived memo";
     const body = "Private words kept from before";
     const deleted = "Private old deleted note";
     world.notes.previous = {
@@ -260,7 +260,7 @@ describe("Ask Alpha dock", () => {
     expect(still.assistant).toBe("Bar");
   });
   // spec/app/assistant/dock.md, "Story: Drag Ask Alpha where I want it"; spec/app/assistant/dock.md, "A released drag lands on the bar, a sheet at a height, or the full screen"; spec/app/assistant/dock.md, "A sheet keeps the share of the screen it was left at"; spec/app/assistant/dock.md, "A drag released asks the shell once for where it landed, and keeps a sheet's height"
-  it("Drag and flick through v119 dock heights (spec/app/assistant/dock.md, \"Story: Drag Ask Alpha where I want it\")", async () => {
+  it("Drag and flick through dock heights (spec/app/assistant/dock.md, \"Story: Drag Ask Alpha where I want it\")", async () => {
     await page.viewport(390, 844);
     const { runtime } = await mountDock({ view: "Home" });
     const section = () => document.querySelector<HTMLElement>("section[aria-label='Ask Alpha']");
@@ -509,7 +509,7 @@ describe("Ask Alpha dock", () => {
     expect(draftFrames.at(-1)?.words).toEqual(["Hello"]);
   });
 
-  // spec/app/assistant/dock.md, "Story: Drag Ask Alpha where I want it": as v119's (45f6bed30 chat-overlay-motion-adapter.ts:261-272, 1037-1039), an open sheet pulled down fades by how far it is into the zone above a floor of 62 and 28 points, where no bar is drawn at the press, and a flick down lets its header slide down onto the bar as it fades
+  // spec/app/assistant/dock.md, "Story: Drag Ask Alpha where I want it"
   it.each(["settled", "opening"] as const)("Flick an open sheet down while %s (spec/app/assistant/dock.md, \"Story: Drag Ask Alpha where I want it\")", async (when) => {
     const { runtime, section } = await openHomeSheet(when);
     const handle = section()?.querySelector("[aria-label='Resize chat']");
@@ -523,9 +523,9 @@ describe("Ask Alpha dock", () => {
     };
     const opened = visibleHeight();
     const floor = 62 + 28;
-    const v119Opacity = (height: number) => 1 - Math.min(1, Math.max(0, (floor + 120 - height) / 120));
+    const expectedOpacity = (height: number) => 1 - Math.min(1, Math.max(0, (floor + 120 - height) / 120));
 
-    const drawn: { height: number; opacity: number; v119: number }[] = [];
+    const drawn: { height: number; opacity: number; expected: number }[] = [];
     finger("pointerdown", y);
     let by = 0;
     while (opened - by > 170) {
@@ -534,11 +534,11 @@ describe("Ask Alpha dock", () => {
       finger("pointermove", y + by);
       const height = visibleHeight();
       expect(Math.abs(height - (opened - by))).toBeLessThanOrEqual(2);
-      drawn.push({ height: Math.round(height), opacity: Number(getComputedStyle(section() as HTMLElement).opacity), v119: v119Opacity(height) });
+      drawn.push({ height: Math.round(height), opacity: Number(getComputedStyle(section() as HTMLElement).opacity), expected: expectedOpacity(height) });
     }
     const inZone = drawn.filter(({ height }) => height < floor + 120);
     expect(inZone.length).toBeGreaterThan(0);
-    expect(drawn.filter(({ opacity, v119 }) => Math.abs(opacity - v119) > 0.02)).toEqual([]);
+    expect(drawn.filter(({ opacity, expected }) => Math.abs(opacity - expected) > 0.02)).toEqual([]);
 
     const released = header();
     const falling: { top: number; seen: number }[] = [];
@@ -611,7 +611,7 @@ describe("Ask Alpha dock", () => {
     }
   });
 
-  // spec/app/assistant/dock.md, "Story: Drag Ask Alpha where I want it": as v119's Browser bar (45f6bed30 chat-overlay-motion-adapter.ts:637-646), a bar dragged down and let go is the pill where it is, with no entrance that drops it and lifts it again; spec/app/assistant/dock.md, "Stowing leaves a small white pill wherever Ask Alpha draws its own dock"
+  // spec/app/assistant/dock.md, "Story: Drag Ask Alpha where I want it"; spec/app/assistant/dock.md, "Stowing leaves a small white pill wherever Ask Alpha draws its own dock"
   it("a swipe down on the Browser's bar stows it as the white pill in place, with no entrance, giving the page back the bar's room", async () => {
     await page.viewport(390, 844);
     const { runtime } = await mountDock({ view: "Browser" });
@@ -671,7 +671,7 @@ describe("Ask Alpha dock", () => {
     expect(await placed()).toEqual(clear);
   });
 
-  // spec/app/assistant/dock.md, "In Classic, apps without their own bar use the compact pill except for the Browser, and Type or a swipe up raises Ask Alpha": as v119's pill, a swipe up that starts on Type carries the sheet with the finger and opens it without typing; once it is a drag the sheet holds the pointer, so later moves reach the sheet as a captured touch's do
+  // spec/app/assistant/dock.md, "In the launcher, apps without their own bar use the compact pill except for the Browser, and Type or a swipe up raises Ask Alpha"
   it("a swipe up from Type on the pill follows the finger and opens Sheet without typing", async () => {
     await page.viewport(390, 844);
     const { runtime } = await mountDock({ view: "Calendar" });

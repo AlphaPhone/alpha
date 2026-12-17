@@ -41,7 +41,7 @@ export function InboxList({ rows, searching = false, loading = false, onLoadMore
       {onLoadMore ? (
         <button
           ref={thinLoadMore}
-          data-alpha-thin-control={thinLoadMore === undefined ? undefined : "inbox-list"}
+          data-alpha-suite-control={thinLoadMore === undefined ? undefined : "inbox-list"}
           type="button"
           aria-busy={loadingMore}
           aria-live="polite"

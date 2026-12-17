@@ -24,7 +24,7 @@ class ReversibleProfileManager(
             SettingKey.AUTO_BRIGHTNESS to "enabled",
         )
 
-        /** Build a live Android profile manager wired to Phase 1's [AndroidSettingStore]. */
+        /** Build a live Android profile manager wired to [AndroidSettingStore]. */
         fun createAndroid(context: Context): ReversibleProfileManager {
             val realStore = AndroidSettingStore(context.applicationContext)
             return ReversibleProfileManager(

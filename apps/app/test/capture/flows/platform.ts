@@ -10,7 +10,7 @@ import { away, display, homeOf, homeWithoutDrawer } from "./shell.ts";
 import { throughToHome } from "./startup.ts";
 import { builder } from "./workflows.ts";
 
-const earlier = 'spec/app/platform/adoption.md, "Story: Keep what the earlier Alpha kept"' as const;
+const storageImport = 'spec/app/platform/adoption.md, "Story: Import stored device state"' as const;
 
 /** `text` sent to Ask Alpha from its bar, and its answer given time to come. */
 async function ask(page: Page, text: string) {
@@ -97,9 +97,9 @@ const unregistered = (world: PhoneWorld) => {
   let headers = capacitor.PluginHeaders;
   Object.defineProperty(capacitor, "PluginHeaders", { configurable: true, get: () => headers, set: (next: readonly { name: string }[]) => { headers = next.filter((one) => one.name !== "AlphaConnection"); } });
   const draftOwner = JSON.stringify(["production", "user-1", "org-1", "grant-1"]);
-  world.platform.earlier.set(`inbox-drafts:v1:${draftOwner}`, JSON.stringify({ version: 1, id: "open-1", owner: draftOwner, to: ["jordan@northpoint.example"], subject: "Quarterly plan", body: "The draft that was open when Alpha updated.", mode: "compose" }));
+  world.platform.storedSlots.set(`inbox-drafts:v1:${draftOwner}`, JSON.stringify({ version: 1, id: "open-1", owner: draftOwner, to: ["jordan@northpoint.example"], subject: "Quarterly plan", body: "The stored draft waiting to be imported.", mode: "compose" }));
   const binding = JSON.stringify(["https://device.alpha.invalid", "agent-owner", "agent-owner", null]);
-  world.platform.earlier.set("assistant-draft:v1:039dd221f50d21fa406e39f3ab8c7de4be43a629d408fda760076a237af670b4", JSON.stringify({ version: 1, binding, revision: "r1", text: "Book the table for Friday at eight" }));
+  world.platform.storedSlots.set("assistant-draft:v1:039dd221f50d21fa406e39f3ab8c7de4be43a629d408fda760076a237af670b4", JSON.stringify({ version: 1, binding, revision: "r1", text: "Book the table for Friday at eight" }));
 };
 
 export const platform: AreaFlows = {
@@ -532,12 +532,12 @@ export const platform: AreaFlows = {
       },
     },
     {
-      id: "earlier-kept",
-      title: "Preferences and places the earlier Alpha kept, carried over, and a value saved since",
-      stories: ['spec/app/platform/adoption.md, "Story: Keep what the earlier Alpha kept"'],
+      id: "imported-kept",
+      title: "Stored preferences and places imported once, and a value saved since",
+      stories: [storageImport],
       phone: () => {
-        if (sessionStorage.getItem("capture.earlier") !== null) return;
-        sessionStorage.setItem("capture.earlier", "given");
+        if (sessionStorage.getItem("capture.imported") !== null) return;
+        sessionStorage.setItem("capture.imported", "given");
         for (const own of ["alpha.appearance", "alpha.preferences"]) localStorage.removeItem(own);
         localStorage.setItem("alpha.appearance.v1", "dark");
         localStorage.setItem("alpha.browser.device.v1", JSON.stringify({ askBeforeAgentActions: true, agentLocationEnabled: false, agentBrowserPageEnabled: false, autoLoadMailImages: false }));
@@ -552,15 +552,15 @@ export const platform: AreaFlows = {
           await display(page, open);
           await page.waitForTimeout(800);
         };
-        await shot("Home in the dark theme the earlier Alpha kept");
+        await shot("Home in the imported dark theme");
         await showDisplay();
-        await shot("Display: Dark, as it was");
+        await shot("Display: Dark, as imported");
         await press("home");
         await homeOf(page).first().waitFor();
         await open("Settings");
         await page.getByRole("button", { name: /^Privacy/ }).first().click();
         await page.waitForTimeout(1500);
-        await shot("Privacy: the shares the earlier Alpha had off are off");
+        await shot("Privacy: the imported off shares are off");
         await press("home");
         await homeOf(page).first().waitFor();
         await open("Maps");
@@ -568,7 +568,7 @@ export const platform: AreaFlows = {
         const search = page.getByRole("searchbox", { name: "Search Maps" }).or(page.getByRole("textbox", { name: "Search Maps" })).first();
         await search.click();
         await page.waitForTimeout(1200);
-        await shot("Maps: the places the earlier Alpha saved, Office and Grandma");
+        await shot("Maps: the imported places, Office and Grandma");
         await press("home");
         await homeOf(page).first().waitFor();
         await showDisplay();
@@ -584,11 +584,11 @@ export const platform: AreaFlows = {
       },
     },
     {
-      id: "earlier-pending",
-      title: "What the earlier Alpha kept in its connection plugin, on a phone that does not register it (MainActivity.java registers no AlphaConnectionPlugin)",
-      stories: [earlier],
+      id: "imported-pending",
+      title: "Encrypted import slots on a phone that does not register AlphaConnectionPlugin",
+      stories: [storageImport],
       world(world) {
-        world.inbox.receipts.set("earlier-send-1", "succeeded");
+        world.inbox.receipts.set("imported-send-1", "succeeded");
       },
       phone: unregistered,
       async run(capture) {
@@ -597,7 +597,7 @@ export const platform: AreaFlows = {
         const spec = { version: 1, name: "Morning note", description: "", trigger: { kind: "manual" }, steps: [{ id: "s1", kind: "Read", operation: "supplied_text", text: "Good morning" }] };
         await onPhone((phone, given) => {
           const [name = "", value = ""] = given as readonly string[];
-          phone.platform.earlier.set(name, value);
+          phone.platform.storedSlots.set(name, value);
         }, [`workflow-draft:v1:${identity}`, JSON.stringify({ format: 1, identity, spec })]);
         await page.reload({ waitUntil: "domcontentloaded" });
         await page.getByRole("button", { name: "Open conversation" }).or(page.getByRole("button", { name: "Type", exact: true })).first().waitFor({ timeout: 60_000 });
@@ -606,7 +606,7 @@ export const platform: AreaFlows = {
         await open("Workflows");
         await builder(page);
         await page.waitForTimeout(1500);
-        await shot("the earlier Alpha's workflow draft, Morning note, never comes in: an empty builder");
+        await shot("the stored workflow draft, Morning note, never comes in: an empty builder");
         await press("home");
         await homeOf(page).first().waitFor();
         await open("Inbox");
@@ -615,59 +615,59 @@ export const platform: AreaFlows = {
         await page.waitForTimeout(800);
         await page.getByRole("menuitem", { name: /^Drafts/ }).or(page.getByRole("menuitemradio", { name: /^Drafts/ })).or(page.getByRole("button", { name: /^Drafts/ })).first().click();
         await page.waitForTimeout(2500);
-        await shot("Inbox's Drafts after the update: the earlier draft Quarterly plan is not there");
+        await shot("Inbox's Drafts: the stored draft Quarterly plan is not there");
       },
     },
     {
-      id: "earlier-alpha",
-      title: "The draft the earlier Alpha kept for Ask Alpha, on a phone that does not register its connection plugin",
-      stories: [earlier],
+      id: "imported-alpha",
+      title: "A stored Ask Alpha draft on a phone that does not register its connection plugin",
+      stories: [storageImport],
       phone: unregistered,
       async run({ page, shot }) {
         await page.getByRole("button", { name: "Open conversation" }).click();
         await page.waitForTimeout(2000);
-        await shot("Ask Alpha after the update: the earlier draft 'Book the table for Friday at eight' is not there");
+        await shot("Ask Alpha: the stored draft 'Book the table for Friday at eight' is not there");
       },
     },
     {
-      id: "earlier-sms-draft",
-      title: "The earlier Alpha's unsent texts, carried into Messages (AlphaMessagesComposerPort.java reads them)",
-      stories: [earlier],
+      id: "imported-sms-draft",
+      title: "Stored unsent texts imported into Messages (AlphaMessagesComposerPort.java reads them)",
+      stories: [storageImport],
       phone: (world) => {
         const record = (binding: string, recipients: string, body: string) => JSON.stringify({ binding, recipients, body, origin: "owner", sim: "1", pictures: [], operation: null });
-        world.platform.earlier.set("sms-draft:v1:new", record("sms-draft:v1:new", "+14155550188", "Are we still on for the hike?"));
-        world.platform.earlier.set("sms-draft:v1:thread:1", record("sms-draft:v1:thread:1", "+14155550132", "Running ten minutes late, sorry"));
+        world.platform.storedSlots.set("sms-draft:v1:new", record("sms-draft:v1:new", "+14155550188", "Are we still on for the hike?"));
+        world.platform.storedSlots.set("sms-draft:v1:thread:1", record("sms-draft:v1:thread:1", "+14155550132", "Running ten minutes late, sorry"));
       },
       async run({ page, shot, open, press }) {
         await open("Messages");
         await page.getByRole("list", { name: "Conversations" }).waitFor();
         await page.waitForTimeout(1500);
-        await shot("Messages after the update: the conversations");
+        await shot("Messages: the conversations");
         await page.getByRole("list", { name: "Conversations" }).getByRole("button", { name: "Maya Chen" }).click();
         await page.waitForTimeout(3000);
-        await shot("Maya's conversation: the earlier Alpha's unsent text to her");
+        await shot("Maya's conversation: the imported unsent text to her");
         await press("back");
         await page.getByRole("list", { name: "Conversations" }).waitFor();
         await page.getByRole("button", { name: "New message", exact: true }).first().click();
         await page.waitForTimeout(3000);
-        await shot("New message: the earlier Alpha's unsent new text");
+        await shot("New message: the imported unsent new text");
       },
     },
     {
-      id: "earlier-slots-unread",
-      title: "What no area of Alpha reads from the earlier store: the note being written, pending reminders, Calendar's sync and the Clock handoff",
-      stories: [earlier],
+      id: "imported-slots-unread",
+      title: "Slots no area of Alpha reads from the import store: note draft, pending reminders, Calendar sync and Clock handoff",
+      stories: [storageImport],
       phone: (world) => {
-        world.platform.earlier.set("notes-draft:v1:device", JSON.stringify({ version: 1, title: "Packing list", body: "Passport, charger, the blue scarf" }));
-        world.platform.earlier.set("reminder-creations:v1:device", JSON.stringify({ version: 1, items: [{ id: "earlier-r1", title: "Renew the parking permit", dueDate: null }] }));
-        world.platform.earlier.set("reminder-deletions:v1:device", JSON.stringify({ version: 1, ids: ["r-old"] }));
-        world.platform.earlier.set("calendar-linked-sync:v1", JSON.stringify({ version: 1, pending: [{ id: "earlier-e1", title: "Dentist", start: "2026-12-02T09:00:00Z" }] }));
-        world.platform.earlier.set("clock-handoff:v1:device", JSON.stringify({ version: 1, alarms: [{ id: "earlier-a1", hour: 6, minute: 45, label: "Gym" }] }));
+        world.platform.storedSlots.set("notes-draft:v1:device", JSON.stringify({ version: 1, title: "Packing list", body: "Passport, charger, the blue scarf" }));
+        world.platform.storedSlots.set("reminder-creations:v1:device", JSON.stringify({ version: 1, items: [{ id: "import-r1", title: "Renew the parking permit", dueDate: null }] }));
+        world.platform.storedSlots.set("reminder-deletions:v1:device", JSON.stringify({ version: 1, ids: ["r-del"] }));
+        world.platform.storedSlots.set("calendar-linked-sync:v1", JSON.stringify({ version: 1, pending: [{ id: "import-e1", title: "Dentist", start: "2026-12-02T09:00:00Z" }] }));
+        world.platform.storedSlots.set("clock-handoff:v1:device", JSON.stringify({ version: 1, alarms: [{ id: "import-a1", hour: 6, minute: 45, label: "Gym" }] }));
       },
       async run({ page, shot, open, press }) {
         await open("Notes");
         await page.waitForTimeout(2500);
-        await shot("Notes after the update: no Packing list being written");
+        await shot("Notes: no Packing list being written");
         await press("home");
         await homeOf(page).first().waitFor();
         await addToHome(page, ["Reminders"]);
@@ -675,7 +675,7 @@ export const platform: AreaFlows = {
         await page.getByRole("region", { name: "Smart lists" }).waitFor();
         await page.getByLabel("Search reminders").fill("parking");
         await page.waitForTimeout(1500);
-        await shot("Reminders after the update: Renew the parking permit not there");
+        await shot("Reminders: Renew the parking permit not there");
       },
     },
     {
@@ -701,8 +701,8 @@ export const platform: AreaFlows = {
   ] satisfies Flow[]).map(steady),
   unshown: [
     {
-      story: 'spec/app/platform/adoption.md, "Story: Keep what the earlier on-device agent stored"',
-      why: "The earlier agent's store is brought in by Alpha's product plugin inside the on-device agent process, before the agent is ready; the page only ever talks to that agent, and the capture's agent is the fake one, which has no earlier store.",
+      story: 'spec/app/platform/adoption.md, "Story: Import archived on-device agent state"',
+      why: "The archived agent store is brought in by Alpha's product plugin inside the on-device agent process, before the agent is ready; the page only ever talks to that agent, and the capture's agent is the fake one, which has no archived store.",
     },
     {
       story: 'spec/app/platform/index.md, "Story: Ship only what this build allows"',

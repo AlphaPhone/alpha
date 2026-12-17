@@ -563,7 +563,6 @@ describe("Files on a phone", () => {
     await drawn(() => expect([...document.querySelectorAll("[aria-label=Listed] button:not([role=checkbox])")].find((row) => row.getAttribute("aria-label") === "Documents")?.querySelector("span.text-muted-foreground")?.textContent).toBe("2 items"));
     await openRow("Documents");
     await until(alpha, runtime, Browser, (s) => s.listing.status === "Loaded" && s.trail.length === 2);
-    /** v119 live rows read size · date with no leading type word (files-browser-adapter.ts:1315-1324); the kind stays for screen readers. */
     const notesRow = [...document.querySelectorAll("[aria-label=Listed] button:not([role=checkbox])")].find((row) => row.getAttribute("aria-label") === "notes.txt");
     const notesDetail = notesRow?.querySelector("span.text-muted-foreground")?.textContent ?? "";
     expect([notesDetail.startsWith("Document"), notesDetail.split(" · ").length, notesRow?.getAttribute("aria-description")]).toEqual([false, 2, `Document · ${notesDetail}`]);
@@ -572,7 +571,7 @@ describe("Files on a phone", () => {
     await press("notes.txt");
     await until(alpha, runtime, Shown, (s) => s.content.status === "Loaded" && s.kind === "Text");
     expect(shownText()).toBe("The words of notes.txt");
-    // spec/app/files/preview.md, "The caption and Details show facts for the exact document held": v119's live facts line (selection-adapter.ts:282, files-browser-adapter.ts:1797-1804) with the 18px slot before the facts empty.
+    // spec/app/files/preview.md, "The caption and Details show facts for the exact document held"
     const facts = document.querySelector("[data-facts-slot]")?.parentElement;
     expect([facts?.querySelector("svg"), facts?.querySelector("[data-facts-slot]")?.childNodes.length, facts?.textContent]).toEqual([null, 0, "text/plain · Internal storage › Documents"]);
 
@@ -594,7 +593,7 @@ describe("Files on a phone", () => {
     });
     world.files.changed();
     await until(alpha, runtime, Shown, (s) => s.revision === 11 && s.content.status === "Loaded");
-    // spec/app/files/preview.md, "Story: Look at a file": v119's live paper cards (selection-adapter.ts:272-283), eight numbered lines a card, as the demo's brief showed (wn-057, v100-15)
+    // spec/app/files/preview.md, "Story: Look at a file"
     expect([shownText(), textCards()]).toEqual([revised, [["notes.txt", "1 2 3 4 5 6 7 8"], ["notes.txt (continued)", "9"]]]);
 
     // spec/app/files/preview.md, "Ask Alpha and Open elsewhere hand the file on and change nothing here"
@@ -1102,7 +1101,7 @@ describe("Files on a phone", () => {
 
   it("Come back after a restart (spec/app/files/index.md, \"Story: Come back after a restart\"; spec/app/files/change.md, \"Story: Come back to my changes after a restart\"; spec/app/files/trash.md, \"Story: Come back to the Trash after a restart\"; spec/app/files/preview.md, \"Story: Come back to a preview after a restart\")", async () => {
     const world = { ...scene(), phone: true };
-    // spec/app/files/recent.md, "The earlier Alpha's Recent is carried over once, while this one is still empty: each document it held access to becomes a row of its own, the newest first; one it held without access, and the document it had open, are not carried"
+    // spec/app/files/recent.md, "Stored Recent selections are imported once, while Recent is still empty: each document with access becomes a row of its own, the newest first; one held without access, and any open document, are not carried"
     const leaseSelection = crypto.randomUUID();
     world.files.selections.set(leaseSelection, { volume: "primary", path: "Download/lease.pdf", canRename: true });
     localStorage.setItem("alpha.files.recent.v1", JSON.stringify([

@@ -556,7 +556,7 @@ describe("Honest Ask before Alpha acts gating for destructive local actions", ()
     expect(deleted).toEqual(["note-dup-1"]);
   });
 
-  it("exposes validated device notesFolders to the Path E planner via turnNotes on NOTES_MOVE while failing closed on sensitive or malformed metadata", () => {
+  it("exposes validated device notesFolders to the planner via turnNotes on NOTES_MOVE while failing closed on sensitive or malformed metadata", () => {
     const moveAction: AgentAction = {
       name: "NOTES_MOVE",
       description: "Move one saved note",

@@ -234,14 +234,14 @@ object SmsPersistencePlanner {
     fun resolveDefaultSmsApp(
         sdkInt: Int,
         isRoleSmsHeld: () -> Boolean,
-        legacyDefaultSmsPackage: () -> String?,
+        fallbackDefaultSmsPackage: () -> String?,
         ownPackageName: String,
     ): Boolean {
         if (sdkInt >= Build.VERSION_CODES.Q) {
             val held = runCatching(isRoleSmsHeld).getOrDefault(false)
             if (held) return true
         }
-        return runCatching { legacyDefaultSmsPackage() == ownPackageName }.getOrDefault(false)
+        return runCatching { fallbackDefaultSmsPackage() == ownPackageName }.getOrDefault(false)
     }
 
     fun buildSentRecord(
@@ -281,7 +281,7 @@ internal fun isDefaultSmsApp(context: Context): Boolean = SmsPersistencePlanner.
     isRoleSmsHeld = {
         context.getSystemService(RoleManager::class.java)?.isRoleHeld(RoleManager.ROLE_SMS) == true
     },
-    legacyDefaultSmsPackage = { Telephony.Sms.getDefaultSmsPackage(context) },
+    fallbackDefaultSmsPackage = { Telephony.Sms.getDefaultSmsPackage(context) },
     ownPackageName = context.packageName,
 )
 

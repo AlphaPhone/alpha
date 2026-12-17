@@ -45,7 +45,7 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-/** Canonical OG Alpha motion tokens matching packages/design-system/tokens.json. */
+/** Alpha motion tokens matching packages/design-system/tokens.json. */
 object AlphaOverlayMotion {
     const val DURATION_FAST_MS: Int = 120
     const val DURATION_BASE_MS: Int = 250
@@ -73,7 +73,7 @@ object AlphaOverlayMotion {
     }
 
     /**
-     * OG web AssistantTurnNote shimmer geometry: 4x-width period with a 0.6x highlight band
+     * AssistantTurnNote shimmer geometry: 4x-width period with a 0.6x highlight band
      * so the label rests calmly dimmed for most of each cycle instead of strobing back-to-back.
      */
     fun computeShimmerSweepSpan(measuredWidthPx: Float, progress: Float): Pair<Float, Float> {
@@ -84,7 +84,7 @@ object AlphaOverlayMotion {
         return (center - bandHalf) to (center + bandHalf)
     }
 
-    /** Softens the resting veil (~46% dim toward baseColor, matching OG popover/46 over foreground). */
+    /** Softens the resting veil (~46% dim toward baseColor, matching popover/46 over foreground). */
     fun computeShimmerBaseColor(baseColor: Color, highlightColor: Color): Color =
         lerp(highlightColor, baseColor, 0.46f)
 }
@@ -120,7 +120,7 @@ sealed interface ChatSheetRelease {
 }
 
 /**
- * Pure-Kotlin 1:1 port of OG `chat-overlay-motion.ts` drag physics:
+ * Kotlin `chat-overlay-motion.ts` drag physics:
  * continuous finger-tracked sheet height, 100ms release velocity window with 80ms hold gate,
  * 1dp/ms flick threshold, 120dp snap zone, collapseShare opacity fade, and 30dp -> 0dp radius morph.
  */
@@ -246,7 +246,7 @@ fun rememberReducedMotion(): Boolean {
     return reduced
 }
 
-/** OG animate-sweep horizontal shimmer highlight across Thinking / Processing labels. */
+/** Horizontal animate-sweep shimmer highlight across Thinking / Processing labels. */
 @Composable
 fun AlphaShimmerText(
     text: String,
@@ -304,7 +304,7 @@ fun AlphaShimmerText(
     )
 }
 
-/** OG animate-blink 3 staggered dots (1200ms cycle, 0ms / 200ms / 400ms stagger). */
+/** Staggered 3-dot animate-blink (1200ms cycle, 0ms / 200ms / 400ms stagger). */
 @Composable
 fun AlphaThinkingDots(
     color: Color,

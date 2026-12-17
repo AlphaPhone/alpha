@@ -313,7 +313,7 @@ export function Compose({ runtime, list, backLayer }: ComposeProps) {
   const offerReview = contactsOpen || ops.state.review.showing || state.discarding || state.leaving ? undefined
     : draftReviewRef({ runtime, state, operations: ops.state, words, canDiscard, sending: reviewable ? sending : undefined });
   return (
-    <div ref={offerReview} data-alpha-subview="inbox-composing" data-screen-withheld={standalone && contactsOpen ? "inbox-contacts" : undefined} data-alpha-thin-layer={thinDraft ? inboxComposeLayer : undefined}
+    <div ref={offerReview} data-alpha-subview="inbox-composing" data-screen-withheld={standalone && contactsOpen ? "inbox-contacts" : undefined} data-alpha-suite-layer={thinDraft ? inboxComposeLayer : undefined}
       data-alpha-draft={`${state.session}/${letter.account}/${draft}`}
       data-alpha-draft-revision={letter.revision} data-inbox-discarding={state.discarding ? "" : undefined} className="min-h-0 min-w-0 flex-1">
       <InboxComposer

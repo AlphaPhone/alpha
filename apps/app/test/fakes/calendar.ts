@@ -49,14 +49,14 @@ export interface CalendarScene {
   events: FakeEvent[];
   /** The synced feed can still show an older snapshot after the agent commits a change. */
   syncedEvents?: readonly FakeEvent[];
-  /** What `/api/lifeops/calendar/feed` reports as its `state` (defaults to `"complete"`). */
+  /** What `/api/calendar/feed` reports as its `state` (defaults to `"complete"`). */
   feedState?: "complete" | "partial" | "unavailable";
-  /** How many times `/api/lifeops/calendar/feed` was read. */
+  /** How many times `/api/calendar/feed` was read. */
   feedReads?: number;
-  /** While set, each read of `/api/lifeops/calendar/feed` answers the events as they were when read, once released; the releases are kept here in the order the reads came. */
+  /** While set, each read of `/api/calendar/feed` answers the events as they were when read, once released; the releases are kept here in the order the reads came. */
   holdFeed?: boolean;
   readonly heldFeed: Array<() => void>;
-  /** The summary `/api/lifeops/calendar/calendars` lists for the agent's calendar (defaults to eliza's own, "Eliza Calendar"). */
+  /** The summary `/api/calendar/calendars` lists for the agent's calendar (defaults to eliza's own, "Eliza Calendar"). */
   summary?: string;
   /**
    * The agent answers as eliza's calendar host does (plugin-calendar providers.vibe `residentCalendar`): its own one calendar is `primary`, "Eliza Calendar",
@@ -65,12 +65,12 @@ export interface CalendarScene {
   resident?: boolean;
   /** Google's events are the managed calendar's, which takes no answer, decline or deletion (plugin-calendar managed-provider.vibe, with no `respond` or `remove`): the event's routes refuse each with 501, and a request for one that the owner approves is invalidated with nothing changed (mutations/provider-port.vibe `preflight`). */
   managedGoogle?: boolean;
-  /** What `/api/lifeops/calendar/calendars` lists in place of that one calendar: eliza's own resident "primary" first, then each Google calendar, as eliza lists them. */
+  /** What `/api/calendar/calendars` lists in place of that one calendar: eliza's own resident "primary" first, then each Google calendar, as eliza lists them. */
   listed?: FakeCalendarSummary[];
-  /** `/api/lifeops/calendar/calendars` alone answers 503, and how many times it answered at all. */
+  /** `/api/calendar/calendars` alone answers 503, and how many times it answered at all. */
   calendarsDown?: boolean;
   calendarsAnswered?: number;
-  /** While set, each read of `/api/lifeops/calendar/calendars` waits for its release, kept here in the order the reads came. */
+  /** While set, each read of `/api/calendar/calendars` waits for its release, kept here in the order the reads came. */
   holdCalendars?: boolean;
   readonly heldCalendars: Array<() => void>;
   onCalendarsHeld?: () => void;
@@ -161,7 +161,7 @@ export function calendarScene(): CalendarScene {
   };
 }
 
-/** One calendar the agent lists, as eliza's `GET /api/lifeops/calendar/calendars` answers it (`plugin-calendar` providers.vibe `sources`, `plugin-calendar-client` feed/broker.vibe). */
+/** One calendar the agent lists, as eliza's `GET /api/calendar/calendars` answers it (`plugin-calendar` providers.vibe `sources`, `plugin-calendar-client` feed/broker.vibe). */
 export interface FakeCalendarSummary {
   provider: "eliza" | "google";
   side: "owner";
@@ -274,7 +274,7 @@ const never = () => new Promise<Response>(() => {});
 /** `answer` at once, or, while `holding`, once the release it keeps in `releases` is called. */
 const heldWhile = <T>(holding: boolean | undefined, releases: Array<() => void>, answer: () => T): T | Promise<T> =>
   holding ? new Promise<void>((release) => releases.push(release)).then(answer) : answer();
-const base = "/api/lifeops/calendar";
+const base = "/api/calendar";
 
 function changed(scene: CalendarScene, key: string, event: FakeEvent, reply: object): Response | Promise<Response> {
   scene.keys.set(key, event);
@@ -625,7 +625,7 @@ export function elizaCalendar(scene: CalendarScene): Faked {
   return plugin<PhoneCalendar>(() => Object.fromEntries([...ANDROID_CALENDAR_METHODS, ...CREATION_CALLS].map((name) => [name, calls[name]])) as Native<PhoneCalendar>);
 }
 
-/** Someone on the reference week's events, as `PEOPLE` of develop's fixtures names them. */
+/** Someone on the reference week's events, as the fixture directory names them. */
 const reference: Readonly<Record<string, string>> = {
   maya: "Maya Chen", jordan: "Jordan Park", priya: "Priya Nair", sam: "Sam Okafor", lena: "Lena Ruiz", dad: "Dad",
 };
@@ -668,7 +668,7 @@ function occurrence(seed: Seed, today: Date, off: number, series: boolean): Fake
 }
 
 // spec/app/calendar/index.md, "Story: See my days"
-/** Develop's reference week (`CAL_SEED` of its fixtures) in the agent's Calendar, for the dev server and the captures (`developed`): a journey starts from an empty calendar. */
+/** Reference week (`CAL_SEED` of the fixtures) in the agent's Calendar, for the dev server and the captures (`developed`): a journey starts from an empty calendar. */
 export function seedReferenceWeek(scene: CalendarScene, now: number): void {
   const today = new Date(now);
   scene.resident = true;

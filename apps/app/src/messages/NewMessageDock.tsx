@@ -115,7 +115,7 @@ export function NewMessageDock({ runtime, scope, contactsAllowed, draft, textare
       <div data-alpha-composer data-alpha-messages-composer className="flex min-w-0 flex-1 items-center gap-1">
         <MessageAttachmentsMenu media={canPicture ? media : undefined} />
         <Textarea ref={thinBody ? screenBody : textarea} rows={1} aria-label={label} placeholder={label} value={body} maxLength={MMS_MAX_BODY} readOnly={!editable}
-          data-screen-value-withheld={standalone ? "" : undefined} data-alpha-thin-control={thinBody ? "" : undefined}
+          data-screen-value-withheld={standalone ? "" : undefined} data-alpha-suite-control={thinBody ? "" : undefined}
           onChange={(event) => onBody(event.currentTarget.value)} onFocus={onFocus}
           className="max-h-[min(10.5rem,28dvh)] min-h-11 min-w-0 flex-1 overflow-y-auto rounded-none border-0 bg-transparent py-2.75 pr-0.5 pl-2 text-body leading-field shadow-none focus-visible:outline-none" />
         {([["Attach a picture", picturesRef, false], ["Take a picture", cameraRef, true]] as const).map(([name, input, capture]) => <Input

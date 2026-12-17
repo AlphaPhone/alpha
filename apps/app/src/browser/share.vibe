@@ -114,7 +114,7 @@ effect function launched() {
   return event
 }
 
-/** Hand `url` to Inbox, which shows it for review before it goes into an email, as v121 did. Whether Inbox took it. */
+/** Hand `url` to Inbox, which shows it for review before it goes into an email. Whether Inbox took it. */
 effect function drafted(url: string) {
   const target = try mailTarget
   if (target === undefined) return false

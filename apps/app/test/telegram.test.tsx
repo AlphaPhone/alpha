@@ -51,10 +51,10 @@ const openTelegramView = async (world: ReturnType<typeof signedInWorld>, visible
   return opened;
 };
 
-describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"; spec/app/telegram/index.md, "Story: Sign in to Telegram again now that my agent holds it"; spec/app/telegram/index.md, "Story: Open Telegram from its notice")', () => {
+describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"; spec/app/telegram/index.md, "Story: Sign in to Telegram through my agent"; spec/app/telegram/index.md, "Story: Open Telegram from its notice")', () => {
   it("erases the phone's own session, signs in through the agent with a code and a password, reads, writes, decides the agent's proposal, opens what a notice is about and signs out", async () => {
     const world = { ...scene(), phone: true, now: 1_700_000_100_000 };
-    world.secrets.set("messaging-sessions:telegram:v2", JSON.stringify("an old session"));
+    world.secrets.set("messaging-sessions:telegram:v2", JSON.stringify("a stored session"));
     world.telegram.password = "hunter2";
     world.telegram.served = false;
     world.telegram.chats = [chat("user:2", "Alex", { username: "alex_dev", unread: 2, lastMessage: message(2, "user:2", "Dinner at 7?") }), chat("channel:9", "News", { kind: "BroadcastChannel", canPost: false })];
@@ -62,7 +62,7 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     world.telegram.people.push({ id: 5, firstName: "Sam", username: "sam" });
     const { alpha } = await open(world, only("home", "view:Telegram"));
     const desk = <A,>(work: (one: TelegramDesk.Shape) => Effect.Effect<A>) => drawn(() => alpha.runtime.runPromise(Effect.flatMap(TelegramDesk, work)));
-    // spec/app/telegram/index.md, "The phone erases the Telegram session it kept itself, and Telegram asks the owner to sign in through the agent"
+    // spec/app/telegram/index.md, "The phone clears device-stored Telegram sign-in slots, and Telegram asks the owner to sign in through the agent"
     await vi.waitFor(() => expect(world.secrets.has("messaging-sessions:telegram:v2")).toBe(false));
 
     await enterTelegram(alpha);
@@ -578,7 +578,7 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
   });
 
   // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"; spec/app/telegram/index.md, "A Telegram photo belongs to the current sign-in and photo version"
-  it("supports Stage 2 peer profiles with paginated members, own profile editing, forwarding, pinning, and media uploads with real sender metadata", async () => {
+  it("supports peer profiles with paginated members, own profile editing, forwarding, pinning, and media uploads with real sender metadata", async () => {
     const sampleJpeg = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAYEBAUEBAYFBQUGBgYHCQ4JCQgICRINDQoOFRIWFhUSFBQXGiEcFxgfGRQUHScdHyIjJSUlFhwpLCgkKyEkJST/2wBDAQYGBgkICREJCREkGBQYJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCT/wAARCAAQABADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAb/xAAWEAADAAAAAAAAAAAAAAAAAAAAFWL/xAAVAQEBAAAAAAAAAAAAAAAAAAAFBv/EABURAQEAAAAAAAAAAAAAAAAAAAAT/9oADAMBAAIRAxEAPwClTSE0lymkJpKK4Sb/2Q==";
     const jpegBytes = Uint8Array.from(atob(sampleJpeg), (char) => char.charCodeAt(0));
     const oggBytes = new Uint8Array([0x4f, 0x67, 0x67, 0x53, 0x00, 0x02, 0x00, 0x00]);
@@ -650,13 +650,13 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     await vi.waitFor(() => expect(document.querySelector<HTMLTextAreaElement>("#telegram-me-about")?.value).toBe("Building Alpha Phone"));
     await fill("First name", "Nubs");
     await fill("Last name", "Alpha");
-    await fill("Bio", "Shipping Telegram Stage 2");
+    await fill("Bio", "Shipping Telegram profiles");
     await pressOnTop("Remove photo");
     await pressOnTop("Save profile");
     await vi.waitFor(() => expect(world.telegram.meProfileUpdates.length).toBe(1));
     expect(world.telegram.meProfileUpdates[0]).toEqual({
       lastName: "Alpha",
-      about: "Shipping Telegram Stage 2",
+      about: "Shipping Telegram profiles",
       clearPhoto: true,
     });
     await vi.waitFor(() => expect(document.querySelector("[data-alpha-telegram-me-profile]")).toBeNull());
@@ -950,7 +950,7 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
   });
 
   // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"
-  it("renders Stage 3B entities, link previews, inline bot callbacks, HTTPS-only Mini Apps, slash commands, reply keyboards, and withholds rich metadata on user:777000", async () => {
+  it("renders rich entities, link previews, inline bot callbacks, HTTPS-only Mini Apps, slash commands, reply keyboards, and withholds rich metadata on user:777000", async () => {
     const tinyPng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aU6sAAAAASUVORK5CYII=";
     const world = signedInWorld(1_700_001_000_000);
     const richText = "\uD83D\uDE80 BoldItalic Under Strike code block secret Docs #tag BadLink example.org team@alpha.test +1-555-0100 555-0101 ext. 23 5550102/5550103 @sam Bob #ship $ALP /status Quoted note";
@@ -1031,7 +1031,7 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
         webPage: {
           url: "https://docs.alpha.test/release",
           siteName: "Alpha Docs",
-          title: "Stage 3B Release Guide",
+          title: "Release Guide",
           description: "Rich Telegram entities, previews, and Mini Apps.",
           photo: { kind: "photo", id: "801", mime: "image/png", size: 68, width: 1, height: 1 },
         },
@@ -1084,7 +1084,7 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     const { alpha } = await openTelegramView(world, "Alpha Bot");
 
     await press(/^Alpha Bot/);
-    await vi.waitFor(() => expect(shownText()).toContain("Stage 3B Release Guide"));
+    await vi.waitFor(() => expect(shownText()).toContain("Release Guide"));
     await vi.waitFor(() => expect(world.telegram.botCommandReads).toEqual(["user:2001"]));
 
     const richArticle = document.querySelector<HTMLElement>('[data-message-id="301"]')!;

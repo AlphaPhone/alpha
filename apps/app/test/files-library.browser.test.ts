@@ -7,7 +7,7 @@ import { Machine as Scan } from "../gen/app__files__scan.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
 import { seeScreen } from "../src/assistant/screen-dom.ts";
-import type { ThinWebScreenBridge } from "../src/assistant/thin-web-screen.ts";
+import type { SuiteWebScreenBridge } from "../src/assistant/suite-web-screen.ts";
 import filesArea from "../src/files/index.tsx";
 import { changeDraft, readDraft, type StoredPage } from "../src/files/scanStore.vibe";
 import { Documents } from "../src/platform/documents.vibe";
@@ -256,7 +256,7 @@ it.each([
     const position = Array.from(rows.children).findIndex((entry) => entry.contains(button)) + 1;
     expect(position).toBeGreaterThan(0);
     const openLabel = `Open ${kind} in position ${position}`;
-    const bridge = (window as Window & { alphaThinScreen?: ThinWebScreenBridge }).alphaThinScreen;
+    const bridge = (window as Window & { alphaSuiteScreen?: SuiteWebScreenBridge }).alphaSuiteScreen;
     const dock = page.getByRole("region", { name: "Ask Alpha", exact: true });
     let openId: string | undefined;
     if (launcher !== undefined) {
@@ -360,7 +360,7 @@ it.each(["Launcher", "standalone Files"] as const)('Opens and closes a local pla
     const retained = listing.element();
     const position = Array.from(retained.children).findIndex((entry) => entry.contains(row.element())) + 1;
     const open = `Open text in position ${position}`;
-    const bridge = (window as Window & { alphaThinScreen?: ThinWebScreenBridge }).alphaThinScreen;
+    const bridge = (window as Window & { alphaSuiteScreen?: SuiteWebScreenBridge }).alphaSuiteScreen;
     const preview = page.getByRole("dialog", { name: "Preview", exact: true });
     const offered = (label: string) => bridge?.read()?.offer?.controls.find((control) => control.label === label)?.id;
     const press = async (label: string, operation: string) => {
@@ -453,7 +453,7 @@ it.each(["Launcher", "standalone Files"] as const)('Opens a visible stored image
     const label = await labelFor(name);
     const retained = listing.element();
     const stored = structuredClone(world.files.stored);
-    const bridge = (window as Window & { alphaThinScreen?: ThinWebScreenBridge }).alphaThinScreen;
+    const bridge = (window as Window & { alphaSuiteScreen?: SuiteWebScreenBridge }).alphaSuiteScreen;
     const offered = (label: string) => bridge?.read()?.offer?.controls.find((control) => control.label === label)?.id;
     const closedExternal = [...world.files.opened];
     const privateDetails = /Private (preview|unreadable) fixture|Documents\/|data:image/u;
@@ -738,7 +738,7 @@ it.each(["Launcher", "standalone Files"] as const)('Closes Share and keeps the s
     const sheet = page.getByRole("dialog", { name: "Share", exact: true });
     await expect.element(sheet.getByRole("button", { name: "Share to an app", exact: true })).toBeEnabled();
     const portal = sheet.element();
-    const bridge = (window as Window & { alphaThinScreen?: ThinWebScreenBridge }).alphaThinScreen;
+    const bridge = (window as Window & { alphaSuiteScreen?: SuiteWebScreenBridge }).alphaSuiteScreen;
     let oldId: string | undefined;
     const privateDetails = /notes\.txt|Internal storage|Documents|Share to an app|Email|Copy|Message Alpha/u;
     if (launcher) {
@@ -945,7 +945,7 @@ it.each(["Launcher", "standalone Files"] as const)('Reviews scan order in %s (sp
     await expect.poll(stored).toMatchObject({ order: [40, 60] });
     const before = await stored();
     if (!before) throw new Error("The original order was not stored");
-    const bridge = (window as Window & { alphaThinScreen?: ThinWebScreenBridge }).alphaThinScreen;
+    const bridge = (window as Window & { alphaSuiteScreen?: SuiteWebScreenBridge }).alphaSuiteScreen;
     const moveOffer = (label: string) => bridge?.read()?.offer?.controls.find((control) => control.label === label);
     const dock = scanner.getByRole("region", { name: "Ask Alpha", exact: true });
     const approve = dock.getByRole("button", { name: "Approve", exact: true });
@@ -1061,7 +1061,7 @@ it.each(["Launcher", "standalone Files", "standalone Files with a saved draft"] 
     const originalTools = tools.element();
     const storage = [...world.files.stored];
     const since = world.files.calls.length;
-    const bridge = (window as Window & { alphaThinScreen?: ThinWebScreenBridge }).alphaThinScreen;
+    const bridge = (window as Window & { alphaSuiteScreen?: SuiteWebScreenBridge }).alphaSuiteScreen;
     const offer = () => bridge?.read()?.offer;
     const press = async (label: string) => {
       const id = offer()?.controls.find((control) => control.label === label)?.id ?? "";
@@ -1182,7 +1182,7 @@ it.each(["Launcher", "standalone Files"] as const)('Review a searchable PDF in %
     const storageBefore = [...world.files.stored];
     const openReview = () => scanner.getByRole("button", { name: "Searchable PDF", exact: true }).click();
     await expect.element(scanner.getByRole("button", { name: "Searchable PDF", exact: true })).toBeEnabled();
-    const bridge = (window as Window & { alphaThinScreen?: ThinWebScreenBridge }).alphaThinScreen;
+    const bridge = (window as Window & { alphaSuiteScreen?: SuiteWebScreenBridge }).alphaSuiteScreen;
     const ask = async (scope: typeof scanner, words: string, proposed: typeof openEdges, reveal?: () => void) => {
       world.telephony.textReview = proposed;
       const dock = scope.getByRole("region", { name: "Ask Alpha", exact: true });

@@ -1683,7 +1683,7 @@ class RemindersLogicTest {
     }
 
     @Test
-    fun smartCountsAndViewsMatchOgRules() = runTest {
+    fun smartCountsAndViewsMatchRules() = runTest {
         val store = newStore()
         store.createReminder(title = "Past due", dueDate = "2026-12-07", dueMinute = 9 * 60)
         store.createReminder(title = "Today afternoon", dueDate = "2026-12-08", dueMinute = 16 * 60)

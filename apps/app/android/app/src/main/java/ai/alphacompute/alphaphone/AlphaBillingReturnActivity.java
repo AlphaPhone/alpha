@@ -11,13 +11,13 @@ import android.os.Bundle;
 
 /**
  * Translucent, no-history trampoline receiving {@code https://cloud.alphaphone.dev/alphaphone/billing/return},
- * capturing the verified Stripe return state, broadcasting it across AlphaCore and thin apps,
- * and returning focus to whichever Alpha app initiated checkout without spawning the monolith launcher.
+ * capturing the verified Stripe return state, broadcasting it across AlphaCore and suite apps,
+ * and returning focus to whichever Alpha app initiated checkout without spawning the integrated launcher.
  */
 public final class AlphaBillingReturnActivity extends Activity {
     static final String NATIVE_SETTINGS_PACKAGE = "ai.alphacompute.os.settings";
     static final String NATIVE_INBOX_PACKAGE = "ai.alphacompute.native.inbox";
-    static final String LEGACY_SETTINGS_PACKAGE = "ai.alphacompute.settings";
+    static final String SUITE_SETTINGS_PACKAGE = "ai.alphacompute.settings";
     static final String ACTION_WELCOME_SETUP = "ai.alphacompute.os.settings.ACTION_WELCOME_SETUP";
     static final String EXTRA_AUTO_LAUNCH = "ai.alphacompute.os.settings.EXTRA_AUTO_LAUNCH";
     static final String EXTRA_RESUME_RETURN = "ai.alphacompute.os.settings.EXTRA_RESUME_RETURN";
@@ -32,13 +32,13 @@ public final class AlphaBillingReturnActivity extends Activity {
             String callerPkg = BillingReturn.consumeCheckoutCaller();
             boolean callerTrusted = callerPkg != null && AlphaIpcContract.hasCoreSignature(this, callerPkg);
             boolean nativeSettingsInstalled = AlphaIpcContract.hasCoreSignature(this, NATIVE_SETTINGS_PACKAGE);
-            boolean legacySettingsInstalled = AlphaIpcContract.hasCoreSignature(this, LEGACY_SETTINGS_PACKAGE);
+            boolean suiteSettingsInstalled = AlphaIpcContract.hasCoreSignature(this, SUITE_SETTINGS_PACKAGE);
             String target = resolveReturnPackage(
                 callerPkg,
                 callerTrusted,
                 MainActivity.isLive(),
                 nativeSettingsInstalled,
-                legacySettingsInstalled,
+                suiteSettingsInstalled,
                 getPackageName()
             );
             if (target != null && !target.isBlank()) {
@@ -71,7 +71,7 @@ public final class AlphaBillingReturnActivity extends Activity {
         boolean callerTrusted,
         boolean mainLive,
         boolean nativeSettingsInstalled,
-        boolean legacySettingsInstalled,
+        boolean suiteSettingsInstalled,
         String corePackage
     ) {
         if (callerPkg != null && !AlphaIpcContract.CORE_PACKAGE.equals(callerPkg) && callerTrusted) {
@@ -83,8 +83,8 @@ public final class AlphaBillingReturnActivity extends Activity {
         if (nativeSettingsInstalled) {
             return NATIVE_SETTINGS_PACKAGE;
         }
-        if (legacySettingsInstalled) {
-            return LEGACY_SETTINGS_PACKAGE;
+        if (suiteSettingsInstalled) {
+            return SUITE_SETTINGS_PACKAGE;
         }
         return corePackage;
     }

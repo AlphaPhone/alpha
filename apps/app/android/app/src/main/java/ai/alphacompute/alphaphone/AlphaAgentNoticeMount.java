@@ -9,7 +9,7 @@ import java.util.function.Consumer;
 
 /** Brings the shade to the agent's notices of one account: what another account left comes down first, and a step that failed is tried again at the next settle. */
 final class AlphaAgentNoticeMount {
- /** The apps that open agent notices on the legacy WebView launcher. */
+ /** The apps that open agent notices on the WebView launcher. */
  static final Set<String> LAUNCHER_APPS = Set.of("slack", "telegram", "chat");
  /** The native Alpha apps that open agent notices end-to-end on Headless Core. */
  static final Set<String> HEADLESS_APPS = Set.of("slack", "telegram", "chat", "reminders", "calendar");

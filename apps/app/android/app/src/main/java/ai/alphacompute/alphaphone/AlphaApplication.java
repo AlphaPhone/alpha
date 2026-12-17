@@ -1,4 +1,4 @@
-// spec/agent/index.md, "Story: Run Alpha's agent on the phone"; spec/app/platform/index.md, "Story: Hear what my agent tells me on my phone"; spec/app/platform/adoption.md, "Background work the earlier Alpha queued under a worker this Alpha does not ship never runs: at every start the phone cancels that work, and only that"; spec/app/shell/index.md, "Phone and Messages exist only on an Alpha image, and Contacts only where that image admits it"
+// spec/agent/index.md, "Story: Run Alpha's agent on the phone"; spec/app/platform/index.md, "Story: Hear what my agent tells me on my phone"; spec/app/platform/adoption.md, "Background work queued under an unshipped worker never runs: at every start the phone cancels that work, and only that"; spec/app/shell/index.md, "Phone and Messages exist only on an Alpha image, and Contacts only where that image admits it"
 package ai.alphacompute.alphaphone;
 
 import ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService;
@@ -171,10 +171,10 @@ public final class AlphaApplication extends Application {
   boolean main = getPackageName().equals(getProcessName());
   if (main) ensureWorkManagerInitialized(this);
   if (main) AlphaTelephonyRoles.follow(this, AlphaImageCapabilities.IMAGE);
-  if (main) AlphaEarlier.retireWork(this);
+  if (main) AlphaStoredState.retireWork(this);
   if (main) LauncherUpdateScheduler.ensureScheduled(this);
-  if (main) AlphaLegacyAgentArchive.putBack(this);
-  if (main) LegacyMessagingGrants.erase(this);
+  if (main) AlphaAgentArchive.putBack(this);
+  if (main) StoredMessagingGrants.erase(this);
   AlphaNotificationChannels.describe(this);
   // AgentCredentials.NONE means the upstream supervisor does not require sign-in.
   AgentService.useCredentials(new AgentCredentials() {

@@ -42,8 +42,8 @@ module pure {
     readonly answers: string | undefined
     /** How Gmail is asked to send it. */
     readonly mode: "compose" | "reply" | "reply-all" | "forward"
-    /** The earlier Alpha's draft this one was carried over from: its account's grant and its own id. */
-    readonly earlier?: string
+    /** Imported draft key (`<grant>/<id>`) carried over from stored drafts. */
+    readonly imported?: string
   }
 
   /** The drafts kept under `text`, or none where nothing readable is kept. @throws {never} */
@@ -133,8 +133,8 @@ export service Letters {
   /** Read back what the phone kept; whether it could be read. */
   load(): boolean!!
   forget(drafts: ReadonlyArray<number>): void!!
-  /** Whether a draft carried over from the earlier Alpha's draft `earlier` is held. */
-  adopted(earlier: string): boolean
+  /** Whether a draft imported under `sourceKey` is already held. */
+  adopted(sourceKey: string): boolean
   /** Hold `words` as the words of `draft` and write them to the phone; nothing of them stays where the phone did not keep them. */
   adopt(draft: number, words: Words): boolean!!
   clear(): void!!
@@ -205,12 +205,12 @@ export const letters = Layer.effect(Letters, effect {
     },
     keepDraft,
     effect load() {
-      const legacyText = store.get(key) catch () => null
-      if (legacyText === null) return false
-      if (legacyText !== undefined && legacyText !== "") {
-        const parsedLegacy = readWords(legacyText)
-        if (parsedLegacy === undefined) return false
-        held = { ...parsedLegacy, ...held }
+      const storedText = store.get(key) catch () => null
+      if (storedText === null) return false
+      if (storedText !== undefined && storedText !== "") {
+        const parsedStored = readWords(storedText)
+        if (parsedStored === undefined) return false
+        held = { ...parsedStored, ...held }
       }
       const idsText = store.get(draftIdsKey) catch () => null
       if (idsText === null) return false
@@ -238,7 +238,7 @@ export const letters = Layer.effect(Letters, effect {
       try ignore(store.set(draftIdsKey, JSON.stringify(Object.keys(held))))
       try ignore(persistCopies())
     },
-    adopted: (earlier: string) => Object.values(held).some((words) => words.earlier === earlier),
+    adopted: (sourceKey: string) => Object.values(held).some((words) => words.imported === sourceKey),
     effect adopt(draft: number, words: Words) {
       const before = held
       held = { ...held, [String(draft)]: words }

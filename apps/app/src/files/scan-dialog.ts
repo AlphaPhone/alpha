@@ -3,7 +3,7 @@ import { cn } from "@repo/ui";
 import { Exit } from "effect";
 import type { Scan } from "../../gen/app__files__scan.ts";
 import { bindScreenControlVisit, reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
-import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
+import { suiteScreenDestination } from "../assistant/suite-web-screen.ts";
 
 export const scanDocumentLayer = "files-scan-document";
 export const scanCorrectionLayer = "files-scan-correction";
@@ -66,7 +66,7 @@ export function bindScanControl(
 ): (() => void) | undefined {
   if (button === null) return undefined;
   const disposeVisit = bindScreenControlVisit(button, visit);
-  const disposeDestination = thinScreenDestination(button, () => arrived(button), visit, "read");
+  const disposeDestination = suiteScreenDestination(button, () => arrived(button), visit, "read");
   return () => { disposeVisit(); disposeDestination(); };
 }
 

@@ -35,7 +35,7 @@ it('Open Calendar, save two drafts, read what landed on each date beside the age
   const todayAt = (hours: number) => new Date(today.getFullYear(), today.getMonth(), today.getDate(), hours);
   const thisDecember = new Date(today.getFullYear(), 11, 15, 17);
   const december = dayOf(thisDecember) > dayOf(today) ? thisDecember : new Date(today.getFullYear() + 1, 11, 15, 17);
-  expect(await mine.agentSays<unknown>("/api/lifeops/calendar/calendars")).toMatchObject({ calendars: [{ provider: "eliza" }] });
+  expect(await mine.agentSays<unknown>("/api/calendar/calendars")).toMatchObject({ calendars: [{ provider: "eliza" }] });
 
   const world = { ...scene(), phone: true, image: true, now };
   world.calendar.granted = true;
@@ -116,7 +116,7 @@ it('Open Calendar, save two drafts, read what landed on each date beside the age
   });
   const target = await draft('Create a new event for 5pm "test event" today', "test event", todayAt(17));
   const later = await draft('Create a new event for 5pm on December 15 "new test event"', "new test event", december);
-  await mine.agentSays("/api/lifeops/calendar/events", { title: "Team lunch", startAt: todayAt(13).toISOString(), endAt: todayAt(14).toISOString(), idempotencyKey: "journey-team-lunch" });
+  await mine.agentSays("/api/calendar/events", { title: "Team lunch", startAt: todayAt(13).toISOString(), endAt: todayAt(14).toISOString(), idempotencyKey: "journey-team-lunch" });
   await read("What’s on my calendar today?", today, "read", ["Team lunch", "test event"]);
   await read("Whats on my calendar for December 15?", december, "read", ["new test event"]);
   await move("Change the 5pm calendar event today to be at 6pm", { title: "Lunch", date: dayOf(today), time: "17:00" }, target, todayAt(17), todayAt(18));

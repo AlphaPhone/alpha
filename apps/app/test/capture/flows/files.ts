@@ -277,7 +277,7 @@ const withoutAccess: NonNullable<Flow["phone"]> = (world) => {
   Object.defineProperty(page.Capacitor, "nativePromise", {
     configurable: true,
     get: () => native && ((plugin: string, method: string, options: unknown) => plugin === "ElizaFiles" && (method === "storageState" || method === "storageRequestAccess") && world.files.access === "denied"
-      ? Promise.resolve({ status: "ready", access: "denied", legacy: false, ...(method === "storageState" ? { volumes: [] } : {}) }) : native?.(plugin, method, options)),
+      ? Promise.resolve({ status: "ready", access: "denied", externalStoragePermissions: false, ...(method === "storageState" ? { volumes: [] } : {}) }) : native?.(plugin, method, options)),
     set: (given: Native) => { native = given; },
   });
 };
@@ -1210,7 +1210,7 @@ export const files: AreaFlows = {
         await free(capture);
         await page.getByText("Trash is empty").first().waitFor();
         await shot("all restored: the Trash is empty");
-        await answers(capture, "storageState", { status: "ready", access: "denied", legacy: false, volumes: [] });
+        await answers(capture, "storageState", { status: "ready", access: "denied", externalStoragePermissions: false, volumes: [] });
         await onPhone((world) => { world.files.access = "denied"; });
         await tap(page, "Refresh");
         await page.waitForTimeout(1200);
@@ -2358,39 +2358,39 @@ export const files: AreaFlows = {
     },
     {
       id: "recent-carried",
-      title: "Recent carried over from the earlier Alpha, full, and out of reach",
+      title: "Stored Recent list imported once, full, and out of reach",
       stories: ['spec/app/files/recent.md, "Story: Find what I opened lately"'],
       phone: (world) => {
-        const names = Array.from({ length: 24 }, (_, at) => `Earlier ${String(at + 1).padStart(2, "0")}.txt`);
+        const names = Array.from({ length: 24 }, (_, at) => `Imported ${String(at + 1).padStart(2, "0")}.txt`);
         for (const [at, name] of names.entries()) {
           world.files.stored.push({ volume: "primary", path: `Documents/${name}`, directory: false, mimeType: "text/plain", size: 20, modified: 1_790_000_000_000 + at });
-          world.files.selections.set(`earlier-${String(at)}`, { volume: "primary", path: `Documents/${name}`, canRename: true });
+          world.files.selections.set(`imported-${String(at)}`, { volume: "primary", path: `Documents/${name}`, canRename: true });
         }
-        if (sessionStorage.getItem("capture-earlier") === null) {
-          sessionStorage.setItem("capture-earlier", "given");
-          localStorage.setItem("alpha.files.recent.v1", JSON.stringify(names.map((name, at) => ({ key: `selected:${String(at)}`, kind: "selected", name, mimeType: "text/plain", openedAt: at + 1, status: "ready", selectionId: `earlier-${String(at)}` }))));
+        if (sessionStorage.getItem("capture-imported") === null) {
+          sessionStorage.setItem("capture-imported", "given");
+          localStorage.setItem("alpha.files.recent.v1", JSON.stringify(names.map((name, at) => ({ key: `selected:${String(at)}`, kind: "selected", name, mimeType: "text/plain", openedAt: at + 1, status: "ready", selectionId: `imported-${String(at)}` }))));
         }
       },
       async run(capture) {
         const { page, shot } = capture;
         const recent = page.getByRole("group", { name: "Recent" });
         await capture.open("Files");
-        await recent.getByRole("button", { name: "Earlier 24.txt" }).waitFor();
-        await recent.getByRole("button", { name: "Earlier 24.txt" }).scrollIntoViewIfNeeded();
-        await shot("the earlier Alpha's Recent carried over, the newest first");
-        await recent.getByRole("button", { name: "Earlier 01.txt" }).scrollIntoViewIfNeeded();
+        await recent.getByRole("button", { name: "Imported 24.txt" }).waitFor();
+        await recent.getByRole("button", { name: "Imported 24.txt" }).scrollIntoViewIfNeeded();
+        await shot("the stored Recent list imported, the newest first");
+        await recent.getByRole("button", { name: "Imported 01.txt" }).scrollIntoViewIfNeeded();
         await shot("twenty-four rows, the most the list holds, its oldest at the end");
         await answers(capture, "describeSelected", unreachedProvider);
-        await recent.getByRole("button", { name: "Earlier 24.txt" }).click();
+        await recent.getByRole("button", { name: "Imported 24.txt" }).click();
         await page.waitForTimeout(1500);
         await shot("a provider that cannot be reached: the row stays as it was");
         await answers(capture, "describeSelected");
-        await recent.getByRole("button", { name: "Earlier 12.txt" }).click();
+        await recent.getByRole("button", { name: "Imported 12.txt" }).click();
         await page.getByRole("dialog", { name: "Preview" }).waitFor();
         await page.waitForTimeout(600);
         await shot("a carried row reopened");
         await tap(page, "Close");
-        await recent.getByRole("button", { name: "Earlier 12.txt" }).scrollIntoViewIfNeeded();
+        await recent.getByRole("button", { name: "Imported 12.txt" }).scrollIntoViewIfNeeded();
         await shot("the reopened row is first");
         await tap(page, "Internal storage");
         await row(page, "Download").click();
@@ -2504,7 +2504,7 @@ export const files: AreaFlows = {
         await options(page, "Browse storage");
         await tap(page, "Trash");
         await page.waitForTimeout(800);
-        await answers(capture, "storageState", { status: "ready", access: "denied", legacy: false, volumes: [] });
+        await answers(capture, "storageState", { status: "ready", access: "denied", externalStoragePermissions: false, volumes: [] });
         await onPhone((world) => { world.files.access = "denied"; });
         await tap(page, "Refresh");
         await page.waitForTimeout(1500);

@@ -1,4 +1,4 @@
-// spec/agent/index.md, "Story: Run Alpha's agent on the phone"; spec/app/platform/adoption.md, "The earlier store is brought in only for the account that signed in to the earlier Alpha"; spec/app/settings/preferences.md, "The agent is launched allowed to change Gmail, Calendar and Drive exactly as the phone last read or saved, allowed none once it could not read them, and Alpha says nothing of it before the first answer"; spec/app/workflows/recap.md, "Story: Let a recap read my Phone Messages"
+// spec/agent/index.md, "Story: Run Alpha's agent on the phone"; spec/app/platform/adoption.md, "The archived store is brought in only for the account that owns it"; spec/app/settings/preferences.md, "The agent is launched allowed to change Gmail, Calendar and Drive exactly as the phone last read or saved, allowed none once it could not read them, and Alpha says nothing of it before the first answer"; spec/app/workflows/recap.md, "Story: Let a recap read my Phone Messages"
 package ai.alphacompute.alphaphone;
 
 import ai.alphacompute.alphaphone.contacts.AlphaContactsBridge;
@@ -130,7 +130,7 @@ public final class AlphaAgentService extends AgentService {
     }
   }
 
-  /** Resolves the persisted LLM mode ({@code local}, {@code cloud}, or {@code own-key}) with legacy {@code alpha.aiMode} fallback. */
+  /** Resolves the persisted LLM mode ({@code local}, {@code cloud}, or {@code own-key}) with {@code alpha.aiMode} fallback. */
   public static String resolvedLlmMode(Context context) {
     if (context == null) return "cloud";
     Context appContext = context.getApplicationContext();
@@ -138,9 +138,9 @@ public final class AlphaAgentService extends AgentService {
     if (llmPref != null && AlphaLocalModelManager.VALID_MODES.contains(llmPref.trim())) {
       return llmPref.trim();
     }
-    String legacyPref = AlphaPreferencesProvider.readForCore(appContext, AlphaIpcContract.KEY_AI_MODE);
-    if (legacyPref != null && AlphaLocalModelManager.VALID_MODES.contains(legacyPref.trim())) {
-      return legacyPref.trim();
+    String fallbackPref = AlphaPreferencesProvider.readForCore(appContext, AlphaIpcContract.KEY_AI_MODE);
+    if (fallbackPref != null && AlphaLocalModelManager.VALID_MODES.contains(fallbackPref.trim())) {
+      return fallbackPref.trim();
     }
     return AlphaLocalModelManager.shared(appContext).mode();
   }
@@ -160,7 +160,7 @@ public final class AlphaAgentService extends AgentService {
     return AlphaDirectConfigStore.loadActiveLlm(context) != null;
   }
 
-  /** True when the owner selected on-device Local Voice mode ({@code alpha.voiceMode}, falling back to legacy {@code alpha.aiMode}). */
+  /** True when the owner selected on-device Local Voice mode ({@code alpha.voiceMode}, falling back to {@code alpha.aiMode}). */
   public static boolean isLocalVoiceMode(Context context) {
     if (context == null) return false;
     Context appContext = context.getApplicationContext();
@@ -170,11 +170,11 @@ public final class AlphaAgentService extends AgentService {
       if ("local".equals(trimmed)) return true;
       if ("cloud".equals(trimmed)) return false;
     }
-    String legacyPref = AlphaPreferencesProvider.readForCore(appContext, AlphaIpcContract.KEY_AI_MODE);
-    return legacyPref != null && "local".equals(legacyPref.trim());
+    String fallbackPref = AlphaPreferencesProvider.readForCore(appContext, AlphaIpcContract.KEY_AI_MODE);
+    return fallbackPref != null && "local".equals(fallbackPref.trim());
   }
 
-  /** Compatibility alias for {@link #isLocalLlmMode(Context)}. */
+  /** Alias for {@link #isLocalLlmMode(Context)}. */
   public static boolean isLocalAiMode(Context context) {
     return isLocalLlmMode(context);
   }
@@ -221,7 +221,7 @@ public final class AlphaAgentService extends AgentService {
     return textSelection(context).usesLocalRunner(context);
   }
 
-  /** Unified resident agent status across both zero-cloud local runner and Cloud {@link AgentService}. */
+  /** Resident agent status across both zero-cloud local runner and Cloud {@link AgentService}. */
   public static JSONObject status(Context context) {
     if (context == null) return AgentService.status(null);
     if (!AlphaApplication.credentialsReady(context)) {
@@ -511,14 +511,14 @@ public final class AlphaAgentService extends AgentService {
   }
 
   // spec/app/account/index.md, "Story: Reopen Alpha"
-  private static boolean classicHeld(Context context) {
-    return classicHeld(context, null);
+  private static boolean launcherHeld(Context context) {
+    return launcherHeld(context, null);
   }
 
-  private static boolean classicHeld(Context context, ClassicLifecycle releasing) {
+  private static boolean launcherHeld(Context context, LauncherLifecycle releasing) {
     synchronized (AI_MODE_LOCK) {
       try {
-        return ClassicLifecycle.pending(context) != null || (classicChange != null && classicChange != releasing);
+        return LauncherLifecycle.pending(context) != null || (launcherChange != null && launcherChange != releasing);
       } catch (RuntimeException unavailable) {
         return true;
       }
@@ -526,7 +526,7 @@ public final class AlphaAgentService extends AgentService {
   }
 
   private static boolean held(Context context) {
-    if (classicHeld(context) || settingsSignOutHeld(context)) return true;
+    if (launcherHeld(context) || settingsSignOutHeld(context)) return true;
     return !AlphaApplication.credentialsReady(context) || isOwnerStopped(context) || AlphaRecordsRecovery.pending(context);
   }
 
@@ -554,7 +554,7 @@ public final class AlphaAgentService extends AgentService {
 
   static SettingsSignOut beginSettingsSignOut(Context context, String credential) {
     synchronized (AI_MODE_LOCK) {
-      if (classicHeld(context) || !settingsCredentialCurrent(context, credential) || settingsSignOutHeld(context)) return null;
+      if (launcherHeld(context) || !settingsCredentialCurrent(context, credential) || settingsSignOutHeld(context)) return null;
       var owner = AlphaAgentCredentials.owner(context, credential);
       if (owner == null) return null;
       var local = AlphaLocalAgentRunner.shared(context);
@@ -612,7 +612,7 @@ public final class AlphaAgentService extends AgentService {
     };
     long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
     try (var observer = observe(check)) {
-      // Classic owns its reply listener. Its last turn can leave the shared policy
+      // The launcher owns its reply listener. Its last turn can leave the shared policy
       // without a native settlement callback to wake Settings.
       while (!hold.drained().isDone()) {
         long remaining = deadline - System.nanoTime();
@@ -674,7 +674,7 @@ public final class AlphaAgentService extends AgentService {
   private static SettingsStart pendingSettingsStart;
 
   private static AlphaAgentCredentials.PreferenceVisit startableSettingsVisit(Context context) {
-    if (classicHeld(context) || !AlphaIpcContract.isInteractiveAndUnlocked(context)
+    if (launcherHeld(context) || !AlphaIpcContract.isInteractiveAndUnlocked(context)
         || settingsSignOutHeld(context) || pausedForUpdate()) return null;
     var visit = AlphaAgentCredentials.preferenceVisit(context);
     if (visit == null) return null;
@@ -714,7 +714,7 @@ public final class AlphaAgentService extends AgentService {
   }
 
   private static AlphaAgentCredentials.PreferenceVisit recoveryVisit(Context context, long epoch) {
-    if (epoch <= 0 || !AlphaIpcContract.isInteractiveAndUnlocked(context) || classicHeld(context)
+    if (epoch <= 0 || !AlphaIpcContract.isInteractiveAndUnlocked(context) || launcherHeld(context)
         || settingsSignOutHeld(context) || pausedForUpdate() || isOwnerStopped(context)
         || AlphaLocalAgentRunner.shared(context).isActive() || shouldUseLocalRunner(context)) return null;
     return AlphaAgentCredentials.failedLaunchVisit(context, epoch);
@@ -777,11 +777,11 @@ public final class AlphaAgentService extends AgentService {
   }
 
   private static long ownerStopRevision;
-  private static volatile ClassicLifecycle classicChange;
+  private static volatile LauncherLifecycle launcherChange;
 
   // spec/app/account/index.md, "A start takes the next number and launches the agent, or joins the one the phone already runs"
   // spec/app/account/index.md, "A cancelled start stops the agent only if that start launched it"
-  public static final class ClassicLifecycle implements AutoCloseable {
+  public static final class LauncherLifecycle implements AutoCloseable {
     private boolean closed;
     private AlphaAgentCredentials.PreferenceVisit reviewedStart;
     private long reviewedRevision;
@@ -803,9 +803,9 @@ public final class AlphaAgentService extends AgentService {
     public boolean start(Context context, Start request) {
       synchronized (AI_MODE_LOCK) {
         if (closed) return false;
-        boolean releasing = classicChange == this && request == (awaitingJoinStart ? Start.OWNER : Start.AUTOMATIC);
-        if (classicHeld(context, releasing ? this : null)) return false;
-        if (releasing && request == Start.AUTOMATIC) classicChange = null;
+        boolean releasing = launcherChange == this && request == (awaitingJoinStart ? Start.OWNER : Start.AUTOMATIC);
+        if (launcherHeld(context, releasing ? this : null)) return false;
+        if (releasing && request == Start.AUTOMATIC) launcherChange = null;
         if (settingsSignOutHeld(context) || !isUnlockedForegroundUser(context)
             || !AlphaApplication.credentialsReady(context) || pausedForUpdate()) return false;
         // spec/app/account/index.md, "Only the owner can start the agent from Account when a retry needs their decision"
@@ -817,7 +817,7 @@ public final class AlphaAgentService extends AgentService {
           if (prior == null || !prior.equals(reviewedStart) || revision != ownerStopRevision) return false;
           if (releasing) {
             awaitingJoinStart = false;
-            classicChange = null;
+            launcherChange = null;
           }
           boolean started = startReviewed(context);
           reviewStart(context);
@@ -832,7 +832,7 @@ public final class AlphaAgentService extends AgentService {
     }
 
     // spec/app/account/index.md, "Story: Reopen Alpha"
-    private static final String PENDING = "classic_pending_stop";
+    private static final String PENDING = "launcher_pending_stop";
     private static final String JOINED_CHANGE = "JoinedChange";
     private String reviewed;
     private String dispatched;
@@ -853,7 +853,7 @@ public final class AlphaAgentService extends AgentService {
       var saved = journal(context);
       String value = saved.getString(PENDING, null);
       if (value == null || value.startsWith(visit(context))) return value;
-      if (classicChange != null && value.equals(classicChange.dispatched)) classicChange = null;
+      if (launcherChange != null && value.equals(launcherChange.dispatched)) launcherChange = null;
       saved.edit().remove(PENDING).apply();
       return null;
     }
@@ -898,7 +898,7 @@ public final class AlphaAgentService extends AgentService {
       boolean temporary = Boolean.TRUE.equals(options.opt("temporary"));
       if (!Boolean.TRUE.equals(options.opt("resident"))) return stop(context, temporary);
       synchronized (AI_MODE_LOCK) {
-        if (closed || settingsSignOutHeld(context) || (classicChange != null && classicChange != this)) return false;
+        if (closed || settingsSignOutHeld(context) || (launcherChange != null && launcherChange != this)) return false;
         boolean joined = Boolean.TRUE.equals(options.opt("cancelledJoin"));
         boolean erasing = Boolean.TRUE.equals(options.opt("erasing"));
         if ((joined && !temporary) || (temporary && erasing)) return false;
@@ -922,11 +922,11 @@ public final class AlphaAgentService extends AgentService {
       synchronized (AI_MODE_LOCK) {
         if (closed) return false;
         if (!temporary) {
-          if (classicChange == this) classicChange = null;
+          if (launcherChange == this) launcherChange = null;
           return stopForOwner(context);
         }
-        if (settingsSignOutHeld(context) || (classicChange != null && classicChange != this)) return false;
-        classicChange = this;
+        if (settingsSignOutHeld(context) || (launcherChange != null && launcherChange != this)) return false;
+        launcherChange = this;
         awaitingJoinStart = false;
         cancelPendingStartModeSyncLocked();
         stopRuntime(context);
@@ -937,7 +937,7 @@ public final class AlphaAgentService extends AgentService {
     @Override public void close() {
       synchronized (AI_MODE_LOCK) {
         closed = true;
-        if (classicChange == this) classicChange = null;
+        if (launcherChange == this) launcherChange = null;
       }
     }
 
@@ -1053,7 +1053,7 @@ public final class AlphaAgentService extends AgentService {
   }
 
   static void resetAutoStartStateForTest() {
-    classicChange = null;
+    launcherChange = null;
     signingOut = null;
     pendingSettingsStart = null;
     ownerStop = null;
@@ -1135,7 +1135,7 @@ public final class AlphaAgentService extends AgentService {
     if (context == null || !AlphaApplication.credentialsReady(context)) return;
     synchronized (AI_MODE_LOCK) {
       requireLiveBroker(context);
-      if (classicHeld(context) || settingsSignOutHeld(context)) return;
+      if (launcherHeld(context) || settingsSignOutHeld(context)) return;
       if (isUnlockedForegroundUser(context) && !clearOwnerStopped(context)) return;
       startConfigured(context, false);
     }
@@ -1186,7 +1186,7 @@ public final class AlphaAgentService extends AgentService {
     if (context == null || !AlphaApplication.credentialsReady(context)) return;
     synchronized (AI_MODE_LOCK) {
       requireLiveBroker(context);
-      if (classicHeld(context) || settingsSignOutHeld(context)) return;
+      if (launcherHeld(context) || settingsSignOutHeld(context)) return;
       if (isUnlockedForegroundUser(context) && !clearOwnerStopped(context)) return;
       startConfigured(context, true);
     }
@@ -1264,7 +1264,7 @@ public final class AlphaAgentService extends AgentService {
       throw new LaunchRefused("Local AI mode uses AlphaLocalAgentRunner");
     }
     RuntimeUpdatePause.beforeStart();
-    AlphaLegacyAgentArchive.prepareLaunch(this, launchAccount(), variables);
+    AlphaAgentArchive.prepareLaunch(this, launchAccount(), variables);
     configureLocalLlm(this, variables, selected.mode());
     long epoch = AgentService.status(this).optLong("epoch");
     var owner = AlphaAgentCredentials.cloudOwner(epoch);

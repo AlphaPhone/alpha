@@ -125,8 +125,8 @@ public final class AlphaCommsWidgetProvider extends AppWidgetProvider {
 
     private static boolean clearRevoked(Context context) {
         var cache = context.getSharedPreferences(AlphaWidgetTheme.CACHE_PREFS, Context.MODE_PRIVATE);
-        boolean legacy = BuildConfig.ALPHA_CORE_HEADLESS && cache.contains(KEY_UNREAD_COUNT);
-        if (!cache.getBoolean(KEY_MESSAGES, legacy) || canReadMessages(context)) return false;
+        boolean hasCachedUnread = BuildConfig.ALPHA_CORE_HEADLESS && cache.contains(KEY_UNREAD_COUNT);
+        if (!cache.getBoolean(KEY_MESSAGES, hasCachedUnread) || canReadMessages(context)) return false;
         store(context, null, null, 0, "Unavailable", null, false);
         return true;
     }

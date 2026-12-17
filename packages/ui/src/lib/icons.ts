@@ -1,8 +1,7 @@
 import { createLucideIcon } from "lucide-react";
 
 /**
- * The calendar v121 drew for Calendar's tile and Home's agenda card: lucide-react 1.18.0's, whose page starts a step
- * lower than today's lucide calendar, with longer rings and its rule on 10.
+ * Calendar outline glyph for Calendar's tile and Home's agenda card, with tall top rings and its rule at y=10.
  */
 export const CalendarGlyph = createLucideIcon({
   name: "Calendar",

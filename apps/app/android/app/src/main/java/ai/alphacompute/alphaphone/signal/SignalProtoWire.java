@@ -157,7 +157,7 @@ public final class SignalProtoWire {
     /** Signal SyncMessage.Request types from SignalService.proto. */
     public static final int SYNC_REQUEST_UNKNOWN = 0;
     public static final int SYNC_REQUEST_CONTACTS = 1;
-    // Request type 2 (GROUPS) is reserved. Continue to accept legacy inbound group records.
+    // Request type 2 (GROUPS) is reserved. Continue to accept v1 inbound group records.
     public static final int SYNC_REQUEST_BLOCKED = 3;
     public static final int SYNC_REQUEST_CONFIGURATION = 4;
     public static final int SYNC_REQUEST_KEYS = 5;

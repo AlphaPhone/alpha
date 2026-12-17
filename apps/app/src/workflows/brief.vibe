@@ -11,7 +11,7 @@ import { type ResidentOwner, launchOwnerAt, residentOwnerKey, sameResidentOwner 
 import { started, together } from "../runtime/index.vibe"
 import { Rows } from "./list.vibe"
 
-/** Old agent-only keys carry no verified owner. Leave their results and consent sealed. */
+/** Unscoped agent-only keys carry no verified owner. Leave their results and consent sealed. */
 export function digestScope(owner: ResidentOwner): string {
   return `alpha/workflows/digests-v2/${encodeURIComponent(residentOwnerKey(owner))}`
 }

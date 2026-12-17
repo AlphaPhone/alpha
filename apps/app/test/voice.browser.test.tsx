@@ -16,7 +16,7 @@ import {
   VOICE_FRAME_BYTES,
   VOICE_FRAME_SAMPLES,
   VOICE_SAMPLE_RATE,
-} from "../src/platform/unifiedVoice.ts";
+} from "../src/platform/voiceStream.ts";
 import { closeAll, coverLifted, only, open, until } from "./alpha.tsx";
 import { scene } from "./fakes/scene.ts";
 import "../src/main.css";

@@ -8,7 +8,7 @@ import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
-/** Captures verified Stripe billing return deep links and broadcasts return signals to AlphaCore and thin apps. */
+/** Captures verified Stripe billing return deep links and broadcasts return signals to AlphaCore and suite apps. */
 public final class BillingReturn {
     private static final AtomicReference<String> pending = new AtomicReference<>();
     private static final AtomicReference<String> checkoutCallerPackage = new AtomicReference<>();

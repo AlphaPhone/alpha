@@ -34,9 +34,9 @@ describe("eliza harness services", () => {
         expect(separate.storageKey === original.storageKey).toBe(false);
         expect(fs.existsSync(path.join(separate.home, "wallet", "keys.sealed"))).toBe(false);
       }
-      const legacy = { account: { userId: "previous", organizationId: "alpha" } };
-      fs.writeFileSync(path.join(state, "launch.json"), JSON.stringify(legacy));
-      expect(keptAgentState(state, { accountId: "previous", organizationId: "alpha" }).home).toBe(path.join(state, "agent"));
+      const recorded = { account: { userId: "recorded", organizationId: "alpha" } };
+      fs.writeFileSync(path.join(state, "launch.json"), JSON.stringify(recorded));
+      expect(keptAgentState(state, { accountId: "recorded", organizationId: "alpha" }).home).toBe(path.join(state, "agent"));
       expect(keptAgentState(state, account).home).toBe(original.home);
     } finally {
       fs.rmSync(state, { recursive: true, force: true });

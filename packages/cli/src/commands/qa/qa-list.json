@@ -380,7 +380,7 @@
   {"section":"Owner bugs","line":"#20 Switching apps closes the chat (and voice) [voice: device only]","cases":["calendar.open","home.go-home-from-calendar","home.go-home-from-notes","home.go-home-from-phone"]},
   {"section":"Owner bugs","line":"#21 Browser says 'Safari'; 'go back home' fails from Browser","cases":["browser.go-back-home","browser.go-back-home-question"]},
   {"section":"Owner bugs","line":"#22 Connect Google: 'Couldn't connect Google'","cases":["inbox.connect-google-account","inbox.add-google-account"]},
-  {"section":"Owner bugs","line":"#23 One launcher APK in monolithic mode for the daily phone [build and device only]","cases":[]},
+  {"section":"Owner bugs","line":"#23 One launcher APK in integrated mode for the daily phone [build and device only]","cases":[]},
   {"section":"Owner bugs","line":"#24 Barge-in: the agent hears itself and loops [voice lever only: pnpm cli qa voice]","cases":[]},
   {"section":"Owner bugs","line":"#25 Stopwatch, alarms and timers: open the stopwatch, alarms today, cancel all alarms and timers, start the stopwatch","cases":["clock-reminders.open-stopwatch-question","clock-reminders.alarms-today","clock-reminders.alarms-cancel-all","clock-reminders.timers-cancel-all","clock-reminders.stopwatch-start"]},
   {"section":"Owner bugs","line":"#26 Telegram not working (see #14)","cases":["chat-apps.telegram-"]},

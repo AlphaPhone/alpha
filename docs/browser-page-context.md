@@ -68,9 +68,8 @@ Brave Leo, Firefox AI chatbot).
    1.2 s for a capture and sends it to a peer that declared `browserPage`.
 5. **Opening a page link (elizaOS [#40193](https://github.com/elizaOS/eliza/pull/40193)
    and Alpha).** "Open the second story" proposes `browser_navigate` with that
-   link's exact url. The server used to ground every destination in an address
-   the owner typed, so such an open was always refused. It now also accepts an
-   exact link of the page the request carried, and the phone shows it on its
+   link's exact url. The server accepts either an address
+   the owner typed or an exact link of the page the request carried, and the phone shows it on its
    review card: the page, not the owner, wrote the address, so it never opens
    on its own.
 6. **Settings.** Settings → Privacy → Browser page for Alpha (on by default,
@@ -109,7 +108,7 @@ still sends at once, with the page captured when it loaded.
 | --- | --- | --- |
 | 1 | Contract type, parser, size bounds, support field | upstream node:test: valid page, every bound, unknown keys, control characters, oversize |
 | 2 | Prompt projection with fence and binding to the observed tab | upstream vitest: segment text, forged markers neutralized, wrong tab or view drops it, history unaffected |
-| 3 | Page-context extraction script | Playwright on fixtures (password field, OTP, digits, hidden text, links) and a live 24-page corpus compared with the old script |
+| 3 | Page-context extraction script | Playwright on fixtures (password field, OTP, digits, hidden text, links) and a live 24-page corpus |
 | 4 | Native `pageContext` method | emulator: real WebView pages through `Capacitor.nativePromise`, private tab refused |
 | 5 | Renderer reader, gating and timeout | node tests: setting off, private tab, loading page, other view, timeout, unsupported peer |
 | 6 | End-to-end agent prompt | local resident agent: a turn with a captured page, inspect the assembled prompt |

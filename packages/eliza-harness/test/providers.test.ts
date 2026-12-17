@@ -527,7 +527,7 @@ describe("Slack user-account HTTP+SSE provider", () => {
     expect(yesterdaySearch.json.messages.matches.map((item) => item.text)).not.toContain("Today direct ping from Maya");
   });
 
-  it("supports Stage 2 V2 external file uploads into channels, threads, history, SSE, and binary downloads", async () => {
+  it("supports external file uploads into channels, threads, history, SSE, and binary downloads", async () => {
     const alphaAuth = { authorization: "Bearer xoxp-alpha-team-owner-initial" };
     const designAuth = { authorization: "Bearer xoxp-design-guild-owner-initial" };
     const sse = await openSse(`${slack.origin}/alpha/slack/events`, alphaAuth);
@@ -1417,8 +1417,8 @@ describe("Cartesia stateful HTTP+WebSocket voice emulator", () => {
     const loadCapture = (rel: string): CapturedExchange =>
       JSON.parse(fs.readFileSync(path.join(repoRoot, "emulators/captures", rel), "utf8")) as CapturedExchange;
 
-    const providerKey = "cerebras-parity-key";
-    const mapsKey = "maps-parity-key";
+    const providerKey = "cerebras-capture-key";
+    const mapsKey = "maps-capture-key";
     const provider = await startProvider(providerKey, undefined, googleMapsFake(qaMaps, mapsKey), undefined);
     try {
       const checks: readonly {

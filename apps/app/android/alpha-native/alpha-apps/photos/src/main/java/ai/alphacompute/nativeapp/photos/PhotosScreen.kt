@@ -164,7 +164,7 @@ private val ViewerDividerDark = Color(0xFF262626)
 private val ViewerForeground = Color(0xFFFFFFFF)
 private val ViewerMuted = Color(0xFF9A9A9A)
 
-private data class PhotosOgPalette(
+private data class PhotosPalette(
     val bg: Color,
     val fg: Color,
     val secondary: Color,
@@ -175,11 +175,11 @@ private data class PhotosOgPalette(
 )
 
 @Composable
-private fun rememberPhotosPalette(): PhotosOgPalette {
+private fun rememberPhotosPalette(): PhotosPalette {
     val isDark = LocalAlphaDarkTheme.current ?: isSystemInDarkTheme()
     return remember(isDark) {
         if (isDark) {
-            PhotosOgPalette(
+            PhotosPalette(
                 bg = Color(0xFF000000),
                 fg = Color(0xFFFFFFFF),
                 secondary = Color(0xFF161616),
@@ -189,7 +189,7 @@ private fun rememberPhotosPalette(): PhotosOgPalette {
                 accent = Color(0xFFA8C7FA),
             )
         } else {
-            PhotosOgPalette(
+            PhotosPalette(
                 bg = Color(0xFFFFFFFF),
                 fg = Color(0xFF000000),
                 secondary = Color(0xFFF3F3F3),
@@ -237,8 +237,8 @@ fun PhotosScreen(
     onOpenInfo: (PhotoItem) -> Unit,
     onCloseInfo: () -> Unit,
     onRequestDelete: (PhotoItem) -> Unit,
-    onConfirmLegacyDelete: (PhotoItem) -> Unit,
-    onDismissLegacyDelete: () -> Unit,
+    onConfirmDirectDelete: (PhotoItem) -> Unit,
+    onDismissDirectDelete: () -> Unit,
     onOpenCamera: () -> Unit,
     onRequestPermissions: () -> Unit,
     onOpenAppSettings: () -> Unit,
@@ -296,7 +296,7 @@ fun PhotosScreen(
 
     if (pendingConfirmDeleteItem != null) {
         AlertDialog(
-            onDismissRequest = onDismissLegacyDelete,
+            onDismissRequest = onDismissDirectDelete,
             containerColor = palette.menuBg,
             titleContentColor = palette.fg,
             textContentColor = palette.muted,
@@ -313,12 +313,12 @@ fun PhotosScreen(
                 Text("Remove ${pendingConfirmDeleteItem.displayName} from your device library?")
             },
             confirmButton = {
-                TextButton(onClick = { onConfirmLegacyDelete(pendingConfirmDeleteItem) }) {
+                TextButton(onClick = { onConfirmDirectDelete(pendingConfirmDeleteItem) }) {
                     Text("Delete", color = PhotosErrorRed, fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
-                TextButton(onClick = onDismissLegacyDelete) {
+                TextButton(onClick = onDismissDirectDelete) {
                     Text("Cancel", color = palette.fg)
                 }
             },
@@ -329,7 +329,7 @@ fun PhotosScreen(
 @Composable
 private fun PhotosGallerySurface(
     uiState: PhotosUiState,
-    palette: PhotosOgPalette,
+    palette: PhotosPalette,
     thumbnailCache: PhotoThumbnailCache,
     onSelectTab: (PhotosTab) -> Unit,
     onOpenAlbum: (String) -> Unit,
@@ -362,7 +362,7 @@ private fun PhotosGallerySurface(
             .statusBarsPadding(),
     ) {
         if (uiState.permissionState == PhotosPermissionState.LOCKED) {
-            PhotosOgEmptyState(Icons.Rounded.Image, "Unlock the phone, then reopen Photos", palette)
+            PhotosEmptyState(Icons.Rounded.Image, "Unlock the phone, then reopen Photos", palette)
             return
         }
         val showInlineTabsInTopRow = !isDenied && !uiState.isPickMode && !isDetail
@@ -397,7 +397,7 @@ private fun PhotosGallerySurface(
             }
 
             if (showInlineTabsInTopRow) {
-                PhotosOgSegmentedTabs(
+                PhotosSegmentedTabs(
                     selectedTab = uiState.selectedTab,
                     palette = palette,
                     onSelectTab = onSelectTab,
@@ -507,7 +507,7 @@ private fun PhotosGallerySurface(
         }
 
         if (showSearchField && !isDenied) {
-            PhotosOgSearchPill(
+            PhotosSearchPill(
                 query = uiState.searchQuery,
                 placeholder = PHOTOS_SEARCH_LABEL,
                 palette = palette,
@@ -532,7 +532,7 @@ private fun PhotosGallerySurface(
                     .padding(horizontal = 16.dp)
                     .padding(top = 4.dp, bottom = 8.dp),
             )
-            PhotosOgEmptyState(
+            PhotosEmptyState(
                 icon = Icons.Rounded.Image,
                 title = "Photos access needed",
                 palette = palette,
@@ -548,7 +548,7 @@ private fun PhotosGallerySurface(
                 onClick = onRetryLibrary,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
             )
-            PhotosOgEmptyState(Icons.Rounded.Image, "Couldn’t load", palette)
+            PhotosEmptyState(Icons.Rounded.Image, "Couldn’t load", palette)
             return
         }
 
@@ -634,9 +634,9 @@ private fun PhotosGallerySurface(
 }
 
 @Composable
-private fun PhotosOgSegmentedTabs(
+private fun PhotosSegmentedTabs(
     selectedTab: PhotosTab,
-    palette: PhotosOgPalette,
+    palette: PhotosPalette,
     onSelectTab: (PhotosTab) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -685,7 +685,7 @@ private fun PhotosOgSegmentedTabs(
 private fun PhotosAccessPromptRow(
     label: String,
     contentDesc: String,
-    palette: PhotosOgPalette,
+    palette: PhotosPalette,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -733,10 +733,10 @@ private fun PhotosAccessPromptRow(
 }
 
 @Composable
-private fun PhotosOgSearchPill(
+private fun PhotosSearchPill(
     query: String,
     placeholder: String,
-    palette: PhotosOgPalette,
+    palette: PhotosPalette,
     onQueryChange: (String) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
@@ -808,10 +808,10 @@ private fun PhotosOgSearchPill(
 }
 
 @Composable
-private fun PhotosOgEmptyState(
+private fun PhotosEmptyState(
     icon: ImageVector,
     title: String,
-    palette: PhotosOgPalette,
+    palette: PhotosPalette,
 ) {
     Box(
         modifier = Modifier
@@ -847,14 +847,14 @@ private fun PhotosOgEmptyState(
 private fun PhotoGrid(
     items: List<PhotoItem>,
     grouped: Boolean,
-    palette: PhotosOgPalette,
+    palette: PhotosPalette,
     thumbnailCache: PhotoThumbnailCache,
     onSelectItem: (PhotoItem) -> Unit,
     emptyTitle: String,
     emptyIcon: ImageVector,
 ) {
     if (items.isEmpty()) {
-        PhotosOgEmptyState(
+        PhotosEmptyState(
             icon = emptyIcon,
             title = emptyTitle,
             palette = palette,
@@ -939,7 +939,7 @@ private fun PhotoGridTile(
     position: Int,
     current: () -> Boolean,
     item: PhotoItem,
-    palette: PhotosOgPalette,
+    palette: PhotosPalette,
     thumbnailCache: PhotoThumbnailCache,
     onClick: () -> Unit,
 ) {
@@ -1009,12 +1009,12 @@ private fun PhotoGridTile(
 private fun AlbumsGrid(
     albums: List<PhotoAlbum>,
     emptyTitle: String,
-    palette: PhotosOgPalette,
+    palette: PhotosPalette,
     thumbnailCache: PhotoThumbnailCache,
     onOpenAlbum: (String) -> Unit,
 ) {
     if (albums.isEmpty()) {
-        PhotosOgEmptyState(
+        PhotosEmptyState(
             icon = Icons.Rounded.FolderOpen,
             title = emptyTitle,
             palette = palette,
@@ -1057,7 +1057,7 @@ private fun AlbumTile(
     position: Int,
     current: () -> Boolean,
     album: PhotoAlbum,
-    palette: PhotosOgPalette,
+    palette: PhotosPalette,
     thumbnailCache: PhotoThumbnailCache,
     onClick: () -> Unit,
 ) {

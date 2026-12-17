@@ -125,7 +125,7 @@ public final class AlphaLocalChatTemplate {
         return "gemma4";
     }
 
-    /** Native model delimiters first, followed by the legacy output boundaries accepted by both parsers. */
+    /** Native model delimiters first, followed by the shared output boundaries accepted by both parsers. */
     public static List<String> stopSequences(String familyOrModelId) {
         if ("qwen35".equals(normalizeFamily(familyOrModelId))) {
             return List.of("<|im_end|>", "<|endoftext|>", "<end_of_turn>", "<eos>", "<turn|>");

@@ -57,11 +57,8 @@ pure def lawAPhoneEventLinksNowhere(https: bool, credentials: bool): bool = not(
 ### The agent's calendar goes by the name the agent lists for it
 
 An event of the agent's calendar, the Calendars sheet and a new event name
-that calendar by the summary the agent lists for it, as the Sunday demo
-build named the event page by its source's summary and fell back to Agent
-Calendar where the source had none (v119 45f6bed30,
-apps/app/src/prototype/agent-calendar-adapter.ts:166 and 273; demo frame
-v100-077 shows Eliza Calendar, the summary eliza gives its own calendar).
+that calendar by the summary the agent lists for it, falling back to Agent
+Calendar where the source has none.
 The agent's own calendar is the one it lists as "primary", where eliza
 writes a new event; only where it lists none by that name is it the first
 calendar the agent marks primary, or else the first it lists. So with
@@ -70,13 +67,10 @@ agent's own calendar keeps its own summary.
 The card of a change the agent asks for names the calendar its request
 names the same way: the agent's own calendar by that summary, and another
 calendar by the summary the agent lists for it, or as the request names
-it where the agent lists none, as the Sunday demo build printed the summary
-of the request's source (apps/app/src/prototype/calendar-approval-fields.ts:17
-and 48). The card reads the agent's calendar list itself each time it
+it where the agent lists none. The card reads the agent's calendar list itself each time it
 reads the request, so a card filed from Talk or Ask Alpha on Home names it
 the same way whether or not Calendar was ever opened, and never by a
-calendar the agent no longer lists, as v119 read the owner's sources for
-each card it built. A read of the agent's events that comes back
+calendar the agent no longer lists. A read of the agent's events that comes back
 unavailable takes those events away but keeps the names the agent listed,
 since eliza answers its own calendar's empty days as unavailable while it
 still lists that calendar; only the agent's next list, or another owner

@@ -48,7 +48,7 @@ export function PhoneTabs({ title, contacts, voicemail, unheard, onBack, backLab
         return (
           <TabsTrigger key={name} value={name} data-alpha-phone-tab={name.toLowerCase()} ref={openVoicemail}
             data-screen-label={openVoicemail ? name : undefined}
-            data-alpha-thin-control={openVoicemail ? "phone-tabs" : thinNavigation && (name === "Recents" || name === "Keypad") ? "" : undefined}
+            data-alpha-suite-control={openVoicemail ? "phone-tabs" : thinNavigation && (name === "Recents" || name === "Keypad") ? "" : undefined}
             className="relative grid h-11 w-12 flex-none place-items-center px-0 text-foreground transition-none">
             <Icon aria-hidden className="size-5" />
             <span className="sr-only">{name}</span>

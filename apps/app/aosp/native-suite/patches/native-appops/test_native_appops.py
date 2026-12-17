@@ -13,7 +13,7 @@ from portable_tools import java_binary
 
 
 class NativeAppOpsPatchTest(unittest.TestCase):
-    def test_manifest_digests_and_policy_source_parity(self):
+    def test_manifest_digests_and_policy_source_alignment(self):
         manifest = json.loads((ROOT / "manifest.json").read_text())
         self.assertEqual(manifest["schema"], 1)
         self.assertEqual(manifest["project"], "frameworks/base")

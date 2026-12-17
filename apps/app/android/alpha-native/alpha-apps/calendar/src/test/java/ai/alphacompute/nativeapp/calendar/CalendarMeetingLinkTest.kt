@@ -122,7 +122,7 @@ class CalendarMeetingLinkTest {
 
     @Test
     fun parserRespectsReadOnlyAndAttendeeFlagsWithoutBorrowingNestedFields() {
-        val event = CalendarSyncJsonParser.parseLifeOpsFeed(
+        val event = CalendarSyncJsonParser.parseAgentFeed(
             """{"events":[{
                 "metadata":{"id":"wrong", "conferenceUrl":"https://example.org/not-a-join-link"},
                 "id":"event-1", "startAt":"2026-12-08T15:00:00Z", "provider":"google",
@@ -133,7 +133,7 @@ class CalendarMeetingLinkTest {
         assertEquals(false, event.editable)
         assertEquals(CalendarEvent.DECLINE_CANCELLATION_MODE, event.cancellationMode)
         assertNull(event.conferenceUrl)
-        val account = CalendarSyncJsonParser.parseLifeOpsCalendars(
+        val account = CalendarSyncJsonParser.parseAgentCalendars(
             """{"calendars":[{"id":"cal", "writable": false, "primary": true}]}""",
         ).single()
         assertEquals(false, account.writable)

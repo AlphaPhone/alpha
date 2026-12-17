@@ -89,7 +89,7 @@ export function formatDisappearingShort(seconds: number): string {
   return `${Math.round(seconds / 604800)}w`;
 }
 
-/** Human-readable disappearing timer label from the canonical options list. */
+/** Human-readable disappearing timer label from the options list. */
 export function formatDisappearingLabel(seconds: number): string {
   return SIGNAL_TIMER_OPTIONS.find((item) => item.seconds === seconds)?.label ?? "Off";
 }

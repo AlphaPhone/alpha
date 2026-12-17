@@ -12,7 +12,7 @@ import {
   SpeechOnsetVad,
   VOICE_FRAME_BYTES,
   VOICE_SAMPLE_RATE,
-} from "./unifiedVoice.ts";
+} from "./voiceStream.ts";
 
 const PHRASE = 1_024;
 const SPEECH_ENERGY_PEAK_THRESHOLD = 0.015;
@@ -160,7 +160,7 @@ function isLocalPlaying(own: Live): boolean {
   return false;
 }
 
-function ensureLegacyOutput(own: Live, unlocked?: AudioContext): { readonly output: AudioContext; readonly gain: GainNode } {
+function ensureAudioOutput(own: Live, unlocked?: AudioContext): { readonly output: AudioContext; readonly gain: GainNode } {
   if (own.output !== undefined && own.gain !== undefined) {
     if (own.output.state === "suspended") void own.output.resume().catch(() => undefined);
   } else {
@@ -281,7 +281,7 @@ function playLiveFrame(own: Live, frame: Uint8Array, emit: EmitEvent): void {
   const utterance = own.utterances.get(id);
   const pcm = frame.subarray(2 + size);
   if (frame[0] !== 1 || utterance === undefined || pcm.byteLength < 2) return;
-  const { output, gain } = ensureLegacyOutput(own);
+  const { output, gain } = ensureAudioOutput(own);
   own.localPlaybackRms = Math.max(pcm16Rms(pcm), own.localPlaybackRms * 0.8);
   utterance.playing += 1;
   own.playhead = schedulePcmSource(output, gain, pcm, own.playhead, utterance.sources, () => {
@@ -773,7 +773,7 @@ export function pageSpeechRelay(base: string, options: PageSpeechOptions = {}): 
 
       let socketFailure: Error | undefined;
       try {
-        ensureLegacyOutput(own, takeUnlockedOutput());
+        ensureAudioOutput(own, takeUnlockedOutput());
         const micReady = attachLiveUplink(own, options);
         void connectSocket(own, (err) => { socketFailure = err; });
         await micReady;
@@ -824,7 +824,7 @@ export function pageSpeechRelay(base: string, options: PageSpeechOptions = {}): 
       if (own?.sessionId !== sessionId || own.ended) return Promise.reject(Object.assign(new Error("Cloud speech is not connected"), { code: "not-connected" }));
       if (!identity.test(utteranceId)) return Promise.reject(new Error("Invalid speech identity"));
       try {
-        ensureLegacyOutput(own);
+        ensureAudioOutput(own);
         own.utterances.set(utteranceId, { started: false, complete: false, playing: 0, sources: new Set() });
         for (const phrase of speechPhrases(text)) sendOrQueueFrame(own, JSON.stringify({ t: "tts", id: utteranceId, text: phrase, flush: true }));
         sendOrQueueFrame(own, JSON.stringify({ t: "finish", id: utteranceId }));
@@ -870,7 +870,7 @@ export function pageSpeechRelay(base: string, options: PageSpeechOptions = {}): 
     },
     unlockAudio(): void {
       if (live !== undefined && !live.ended) {
-        try { ensureLegacyOutput(live, takeUnlockedOutput()); } catch { return; }
+        try { ensureAudioOutput(live, takeUnlockedOutput()); } catch { return; }
         return;
       }
       unlockedOutput = unlockPageAudioContext(unlockedOutput);

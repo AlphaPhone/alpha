@@ -52,7 +52,7 @@ import org.json.JSONObject
 /**
  * Pure Kotlin coroutine + [StateFlow] client for Alpha OS native settings and apps.
  *
- * Delegates directly to Phase 1's real Android bridges and live OS APIs:
+ * Delegates directly to the Android bridges and live OS APIs:
  * - [IAlphaAgentBroker] (`AlphaIpcContract.ACTION_AGENT_BROKER`)
  * - [AlphaControlBridgeClient] v2 + [VirtualDisplaySessionManager] + [AppFunctionsBridge]
  * - [ReversibleProfileController.AndroidSettingStore] (via [ReversibleProfileManager])
@@ -320,7 +320,7 @@ class AlphaOsClient(
             }.getOrDefault(false)
             val vdSupported = bridgeConnected && (controlBridgeClient?.supportsVirtualDisplay() == true)
 
-            // Real Phase 1 AlphaPlayBridge audit against live PackageManager.
+            // Live AlphaPlayBridge audit against live PackageManager.
             readPlayAudit()
 
             // Real ActivityManager RAM refresh.

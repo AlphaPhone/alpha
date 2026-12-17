@@ -1,4 +1,4 @@
-// spec/app/platform/adoption.md, "The page reads the earlier Alpha's encrypted store where it is and never writes it: it may only read one of the earlier page's own slots, or clear it while it still holds what was read"
+// spec/app/platform/adoption.md, "The page reads the encrypted import store where it is and never writes it: it may only read one of the page's own slots, or clear it while it still holds what was read"
 package ai.alphacompute.alphaphone;
 
 import com.getcapacitor.JSObject;
@@ -10,7 +10,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import org.json.JSONObject;
 
-/** The earlier page's encrypted slots, under the name the earlier page reached them by: read, or cleared, never written. */
+/** Stored encrypted slots exposed for read and compare-and-clear only, never writes. */
 @CapacitorPlugin(name = "AlphaConnection")
 public final class AlphaConnectionPlugin extends Plugin {
  private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -20,7 +20,7 @@ public final class AlphaConnectionPlugin extends Plugin {
   if (slot == null) { call.reject("Secure storage read failed"); return; }
   PluginWorkers.submit(worker, () -> {
    try {
-    String value = AlphaEarlier.read(getContext(), slot);
+    String value = AlphaStoredState.read(getContext(), slot);
     call.resolve(new JSObject().put("value", value == null ? JSONObject.NULL : value));
    } catch (Exception unreadable) {
     call.reject("Secure storage read failed");
@@ -37,7 +37,7 @@ public final class AlphaConnectionPlugin extends Plugin {
   }
   PluginWorkers.submit(worker, () -> {
    try {
-    call.resolve(new JSObject().put("status", AlphaEarlier.clear(getContext(), slot, held) ? "saved" : "conflict"));
+    call.resolve(new JSObject().put("status", AlphaStoredState.clear(getContext(), slot, held) ? "saved" : "conflict"));
    } catch (Exception unchanged) {
     call.reject("Secure draft update failed");
    }
@@ -46,7 +46,7 @@ public final class AlphaConnectionPlugin extends Plugin {
 
  private static String pageSlot(PluginCall call) {
   String slot = call.getString("slot");
-  return slot != null && AlphaEarlier.PAGE_SLOTS.matcher(slot).matches() ? slot : null;
+  return slot != null && AlphaStoredState.PAGE_SLOTS.matcher(slot).matches() ? slot : null;
  }
 
  @Override protected void handleOnDestroy() {

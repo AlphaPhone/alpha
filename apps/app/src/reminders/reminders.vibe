@@ -1167,8 +1167,8 @@ effect function withdrawEndedUndo(): void!!(Reminders.Machine | RemindersLedger 
 
 const undoToastsEndWithTheirHold = applying(Reminders.Machine, (state) => state.undo, () => withdrawEndedUndo())
 
-// spec/app/platform/index.md, "A state kept in a shape an earlier build wrote is read in today's shape, with what the owner kept in it"
-/** Earlier desks kept their civil day, undo revision, flags and Flagged view, without a write identifier for the held completion. */
+// spec/app/platform/index.md, "A state kept in a partial shape is read in the current shape, with what the owner kept in it"
+/** Partial desk snapshots hold civil day, undo revision, flags and Flagged view without a write identifier for the held completion. */
 function stored(key: string, start = Reminders.initial) {
   return Layer.provide(Reminders.stored(key, start), filledStore(key, ({ today: _today, undoData, items, filter, view, ...kept }) => ({
     ...kept,

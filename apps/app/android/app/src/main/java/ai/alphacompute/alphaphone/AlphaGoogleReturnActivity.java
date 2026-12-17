@@ -136,9 +136,9 @@ public final class AlphaGoogleReturnActivity extends Activity {
             this,
             AlphaBillingReturnActivity.NATIVE_INBOX_PACKAGE
         );
-        boolean legacySettingsInstalled = AlphaIpcContract.hasCoreSignature(
+        boolean suiteSettingsInstalled = AlphaIpcContract.hasCoreSignature(
             this,
-            AlphaBillingReturnActivity.LEGACY_SETTINGS_PACKAGE
+            AlphaBillingReturnActivity.SUITE_SETTINGS_PACKAGE
         );
         boolean oobeIncomplete = nativeSettingsInstalled && AlphaBillingReturnActivity.isNativeOobeIncomplete(this);
         String target = resolveReturnPackage(
@@ -148,7 +148,7 @@ public final class AlphaGoogleReturnActivity extends Activity {
             oobeIncomplete,
             nativeSettingsInstalled,
             nativeInboxInstalled,
-            legacySettingsInstalled,
+            suiteSettingsInstalled,
             getPackageName()
         );
         if (target != null && !target.isBlank()) {
@@ -172,7 +172,7 @@ public final class AlphaGoogleReturnActivity extends Activity {
         boolean oobeIncomplete,
         boolean nativeSettingsInstalled,
         boolean nativeInboxInstalled,
-        boolean legacySettingsInstalled,
+        boolean suiteSettingsInstalled,
         String corePackage
     ) {
         if (callerPkg != null && !AlphaIpcContract.CORE_PACKAGE.equals(callerPkg) && callerTrusted) {
@@ -190,8 +190,8 @@ public final class AlphaGoogleReturnActivity extends Activity {
         if (nativeSettingsInstalled) {
             return AlphaBillingReturnActivity.NATIVE_SETTINGS_PACKAGE;
         }
-        if (legacySettingsInstalled) {
-            return AlphaBillingReturnActivity.LEGACY_SETTINGS_PACKAGE;
+        if (suiteSettingsInstalled) {
+            return AlphaBillingReturnActivity.SUITE_SETTINGS_PACKAGE;
         }
         return corePackage;
     }

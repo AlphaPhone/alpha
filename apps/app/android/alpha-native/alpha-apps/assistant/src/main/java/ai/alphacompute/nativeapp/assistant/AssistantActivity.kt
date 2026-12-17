@@ -916,7 +916,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
         }
         if (!AlphaCrossAppIntents.isUnlocked(this)) return
         val explicitPrompt = intent.getStringExtra(EXTRA_PROMPT)
-            ?: intent.getStringExtra(EXTRA_LEGACY_INITIAL_QUERY)
+            ?: intent.getStringExtra(EXTRA_OVERLAY_INITIAL_QUERY)
         val streamUris = extractStreamUris(intent)
         val isShare = intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE ||
             intent.action == AssistantScreenshotCodec.ACTION_ADD_SCREENSHOT_TO_CHAT
@@ -925,7 +925,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
             return
         }
         val startVoice = !isShare && AlphaCrossAppIntents.isTrustedAsk(this, intent) &&
-            (intent.getBooleanExtra(EXTRA_START_VOICE, false) || intent.getBooleanExtra(EXTRA_LEGACY_START_VOICE, false))
+            (intent.getBooleanExtra(EXTRA_START_VOICE, false) || intent.getBooleanExtra(EXTRA_OVERLAY_START_VOICE, false))
         if ((isShare || !explicitPrompt.isNullOrBlank() || startVoice) &&
             !store.uiState.value.canChangeThread
         ) {
@@ -940,7 +940,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
                 text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString(),
                 streamUris = streamUris,
                 sourcePackage = intent.getStringExtra(AssistantScreenshotCodec.EXTRA_SCREENSHOT_SOURCE_PACKAGE),
-                legacySourcePackage = intent.getStringExtra(AssistantScreenshotCodec.EXTRA_LEGACY_SOURCE_PACKAGE),
+                alternateSourcePackage = intent.getStringExtra(AssistantScreenshotCodec.EXTRA_ALTERNATE_SOURCE_PACKAGE),
             )
             if (share == null || share.blockedSelfCapture ||
                 (streamUris.isNotEmpty() && share.imageUris.isEmpty() && share.nonImageUris.isEmpty())
@@ -1004,9 +1004,9 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     companion object {
         private const val TAG = "AlphaAssistant"
         const val EXTRA_PROMPT: String = "prompt"
-        const val EXTRA_LEGACY_INITIAL_QUERY: String = "alpha.overlay.initialQuery"
+        const val EXTRA_OVERLAY_INITIAL_QUERY: String = "alpha.overlay.initialQuery"
         const val EXTRA_START_VOICE: String = "start_voice"
-        const val EXTRA_LEGACY_START_VOICE: String = "alpha.overlay.startVoice"
+        const val EXTRA_OVERLAY_START_VOICE: String = "alpha.overlay.startVoice"
         const val ACTION_HANDOFF_VOICE: String = "ai.alphacompute.alphaphone.action.HANDOFF_VOICE"
         const val EXTRA_HANDOFF_SOURCE: String = "handoff_source"
         const val EXTRA_HANDOFF_CONVERSATION: String = "handoff_conversation"

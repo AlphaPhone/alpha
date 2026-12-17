@@ -74,7 +74,7 @@ import type { Machine as PagesMachine } from "../../gen/app__settings.effect.vib
 import { useMachine as useDeveloper } from "../../gen/app__settings__developer.react.ts";
 import type { Machine as DeveloperMachine } from "../../gen/app__settings__developer.effect.vibe";
 import type { Machine as ShellMachine } from "../../gen/app__shell.effect.vibe";
-import { thinScreenConfirmation, thinScreenDestination } from "../assistant/thin-web-screen.ts";
+import { suiteScreenConfirmation, suiteScreenDestination } from "../assistant/suite-web-screen.ts";
 import { bindPreferenceReview } from "../assistant/screen-control.vibe";
 import { StandaloneView } from "../surface.ts";
 import { useMachine as useLayers, useMachineSelector as useLayersValue } from "../../gen/app__shell__layers.react.ts";
@@ -335,7 +335,7 @@ function useDevice(runtime: SettingsRuntime, alpha: Alpha) {
   };
 }
 
-/** Settings' first page; on the launcher it has no Back, as v119 drew it (prototype/model.js:6415, template.html:4159; spec/app/shell/index.md). */
+/** Settings' first page; on the launcher it has no Back (spec/app/shell/index.md). */
 function Top({ runtime, alpha, common }: PageProps) {
   const phone = usePagesValue(runtime, phoneOf) ?? false;
   const development = usePagesValue(runtime, developmentOf);
@@ -423,7 +423,7 @@ function Display({ runtime, common }: PageProps) {
   const choiceRef = (choice: DisplayPreference) => (element: HTMLButtonElement | null) => {
     if (!element) return;
     const witness = choice.type === "chooseTheme" ? choice.theme : String(choice.percent);
-    return thinScreenConfirmation(element, witness, (press, current) => runtime.runPromise(displayPreferencePress(choice, press, current)));
+    return suiteScreenConfirmation(element, witness, (press, current) => runtime.runPromise(displayPreferencePress(choice, press, current)));
   };
   return (
     <SettingsDisplayPage
@@ -779,14 +779,14 @@ const drawn: Partial<Record<Page, Drawn>> = {
 /**
  * How a page of Settings is drawn in the stack: `mount` changes only when the page is opened or shown again by Back,
  * so the pages under it stay mounted; a page shown again by Back takes focus on the row the owner left
- * (`SettingsPlaceProps`) and does not rise, as v119 removed the page on top at once (model.js:5139, 5167).
+ * (`SettingsPlaceProps`) and does not rise when returning to an underlying page.
  */
 interface Layer {
   readonly mount: number;
   readonly rises: boolean;
 }
 
-/** The pages from the first page of Settings to `page`, as v119 stacked them (template.html:4155-4156). */
+/** The pages from the first page of Settings to `page`. */
 function pagesTo(page: Page): Page[] {
   const pages = [page];
   while (pages[0] !== "Top") pages.unshift(parent(pages[0] ?? "Top"));
@@ -806,7 +806,7 @@ function settingsNavigation(state: Pages, destination: Pages, mount: number, sou
   const toPanel = `[data-settings-page="${to.title}"]`;
   return (element) => {
     if (!element) return;
-    return thinScreenDestination(element, () => {
+    return suiteScreenDestination(element, () => {
       const source = element.closest(fromPanel);
       const frame = source?.closest<HTMLElement>("[data-settings-visit]");
       if (!source || !frame || frame.dataset.settingsVisit !== fromVisit) return undefined;
@@ -947,9 +947,9 @@ export function Settings({ runtime, alpha, further }: { runtime: SettingsRuntime
     return () => element.ownerDocument.removeEventListener("keydown", handle);
   };
   return (
-    <section ref={watchEscape} aria-label="Settings" data-alpha-thin-layer={visibleSettings}
+    <section ref={watchEscape} aria-label="Settings" data-alpha-suite-layer={visibleSettings}
       data-settings-visit={panel ? settingsVisit(state, currentMount) : undefined}
-      data-alpha-thin-describe={describesPermissions ? "" : undefined} className="relative flex h-full min-h-0 flex-col">
+      data-alpha-suite-describe={describesPermissions ? "" : undefined} className="relative flex h-full min-h-0 flex-col">
       {state.phone && facts.state?.failed && (page === "Top" || page === "General") ? <Banner variant="warn" className="mx-4 mt-[max(--spacing(3),var(--alpha-safe-top))]">Phone didn’t respond</Banner> : null}
       <Layers>{pagesTo(page).map(layer)}</Layers>
       <AccessReview runtime={runtime} />

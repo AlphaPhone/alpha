@@ -35,7 +35,7 @@ const LicenceRows = memo(function LicenceRows({ licences, onOpen, place, onPlace
   return (
     <ListGroup>
       {licences.map((licence, index) => (
-        <ListRow key={JSON.stringify([licence.name, licence.version, licence.source])} leading={<FileText />} title={licence.name} data-screen-label={licence.name} data-alpha-thin-control="settings-licence-detail" detail={licence.version ? `${licence.version} · ${licence.licence}` : licence.licence} trailing={<ChevronRight aria-hidden className="size-4" />} onClick={onOpen && (() => onOpen(index))} {...placed({ place, onPlace }, index)} />
+        <ListRow key={JSON.stringify([licence.name, licence.version, licence.source])} leading={<FileText />} title={licence.name} data-screen-label={licence.name} data-alpha-suite-control="settings-licence-detail" detail={licence.version ? `${licence.version} · ${licence.licence}` : licence.licence} trailing={<ChevronRight aria-hidden className="size-4" />} onClick={onOpen && (() => onOpen(index))} {...placed({ place, onPlace }, index)} />
       ))}
     </ListGroup>
   );
@@ -56,7 +56,7 @@ export function SettingsLicencesPage({ load, found, query, licences, onQuery, on
               type="search"
               aria-label="Search components"
               data-screen-value-withheld=""
-              data-alpha-thin-control=""
+              data-alpha-suite-control=""
               placeholder="Search components"
               value={query}
               onChange={(event) => onQuery?.(event.target.value)}

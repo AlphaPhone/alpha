@@ -96,7 +96,7 @@ class AssistantScreenshotPromptTest {
         )
         val actions = listOf(Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE, AssistantScreenshotCodec.ACTION_ADD_SCREENSHOT_TO_CHAT)
         for (action in actions) {
-            for ((source, legacy) in sources) {
+            for ((source, alternate) in sources) {
                 val blocked = requireNotNull(AssistantShareIntentParser.extractSharePayload(
                     action = action,
                     mimeType = "image/png",
@@ -104,7 +104,7 @@ class AssistantScreenshotPromptTest {
                     text = "Private caption",
                     streamUris = listOf("content://media/external/images/media/99"),
                     sourcePackage = source,
-                    legacySourcePackage = legacy,
+                    alternateSourcePackage = alternate,
                 ))
                 assertTrue(blocked.blockedSelfCapture)
                 assertEquals("", blocked.draftText)
@@ -126,7 +126,7 @@ class AssistantScreenshotPromptTest {
     }
 
     @Test
-    fun storeRoutesScreenshotsThroughUnifiedConversationsMessagesWireFormat() = runTest {
+    fun storeRoutesScreenshotsThroughConversationsMessagesWireFormat() = runTest {
         val capturedFrames = mutableListOf<BrokerRequestFrame>()
         val capturedTimeouts = mutableListOf<Long>()
         val liveProbe = object : BinderBrokerProbe {
@@ -374,7 +374,7 @@ class AssistantScreenshotPromptTest {
         store.selectThread(original)
         assertEquals(original, store.uiState.value.activeThreadId)
         val retry = requireNotNull(store.beginAttachmentRead())
-        store.finishAttachmentRead(ticket, listOf(sampleShot("obsolete")), "old problem")
+        store.finishAttachmentRead(ticket, listOf(sampleShot("stale")), "stale problem")
         store.cancelAttachmentRead(ticket)
         assertEquals(retry, store.uiState.value.attachmentRead)
         assertNull(store.uiState.value.attachmentNotice)
@@ -405,7 +405,7 @@ class AssistantScreenshotPromptTest {
         assertTrue(current.attachedScreenshots.isEmpty())
         assertNull(current.attachmentRead)
         val next = requireNotNull(store.beginAttachmentRead())
-        store.finishAttachmentRead(ticket, listOf(sampleShot("obsolete")))
+        store.finishAttachmentRead(ticket, listOf(sampleShot("stale")))
         assertEquals(next, store.uiState.value.attachmentRead)
         assertTrue(store.uiState.value.attachedScreenshots.isEmpty())
         store.finishAttachmentRead(next, emptyList(), "read failed")

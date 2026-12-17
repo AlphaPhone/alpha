@@ -624,7 +624,7 @@ describe("Account", () => {
     expect(input()?.autocomplete).toBe("off");
   });
 
-  it('saves only a checked and confirmed Classic key beside Cloud (spec/app/account/provider.md, "Story: Use my own key")', async () => {
+  it('saves only a checked and confirmed provider key beside Cloud (spec/app/account/provider.md, "Story: Use my own key")', async () => {
     let status = { mode: "CloudAi", text: false, voice: false, revision: 1 };
     const dropped: number[] = [];
     const changes: unknown[] = [];
@@ -672,7 +672,7 @@ describe("Account", () => {
     expect(scene.agentStopCalls).toBe(stops);
   });
 
-  it('requires an explicit decision to resume a paused Classic engine after key removal (spec/app/account/provider.md, "Story: Use my own key")', async () => {
+  it('requires an explicit decision to resume a paused agent engine after key removal (spec/app/account/provider.md, "Story: Use my own key")', async () => {
     localStorage.setItem(LLM_MODE_KEY, "own-key");
     localStorage.setItem(LLM_MODE_CHOSEN_KEY, "true");
     onTestFinished(() => {
@@ -2783,7 +2783,7 @@ describe("Account", () => {
     });
   });
 
-  it("renders the redesigned iOS On-Device control center, lands directly on AI, hides dead AOSP cards, and updates AccountStatus across Apple Intelligence and Metal GGUF states (spec/app/account/provider.md, \"Story: See where my requests go\")", async () => {
+  it("renders the iOS On-Device control center, lands directly on AI, hides AOSP cards, and updates AccountStatus across Apple Intelligence and Metal GGUF states (spec/app/account/provider.md, \"Story: See where my requests go\")", async () => {
     const warnings = vi.spyOn(console, "warn");
     onTestFinished(() => { warnings.mockRestore(); });
     const attachIosLocalLlm = (options: {
@@ -2911,7 +2911,7 @@ describe("Account", () => {
         expect(pageText).not.toContain("On-Device (No Sign-In)");
         expect(pageText).not.toContain("Saved keys");
         expect(pageText).not.toContain("Cerebras text key");
-        expect(pageText).not.toContain("Unified ElizaOS Agent (iOS)");
+        expect(pageText).not.toContain("ElizaOS Agent (iOS)");
         expect(pageText).not.toContain("Inspect runtime");
         expect(pageText).not.toContain("TEXT_SMALL & TEXT_LARGE");
       });
@@ -3923,11 +3923,11 @@ describe("Account", () => {
     const [linked] = accountScene().googleAccounts;
     const first = await bootAccount({
       signedIn: true,
-      googleAccounts: [{ ...linked, connectionId: null, identity: { email: "legacy@alpha.test" } }, linked],
+      googleAccounts: [{ ...linked, connectionId: null, identity: { email: "unnamed@alpha.test" } }, linked],
     });
     await waitFor(first.runtime, Google.Machine, (g) => g.list.status === "Loaded" && g.links.length === 2);
-    const [legacy, named] = (await first.runtime.runPromise(Google.Machine.use((m) => m.get()))).links;
-    await first.runtime.runPromise(Google.Machine.use((m) => m.send({ type: "askDisconnect", account: legacy.id })));
+    const [unnamed, named] = (await first.runtime.runPromise(Google.Machine.use((m) => m.get()))).links;
+    await first.runtime.runPromise(Google.Machine.use((m) => m.send({ type: "askDisconnect", account: unnamed.id })));
     await first.runtime.runPromise(Google.Machine.use((m) => m.send({ type: "confirmDisconnect" })));
     await waitFor(first.runtime, Google.Machine, (g) => g.note === "StillConnected" && g.links.length === 2);
     expect([first.scene.googleReauthCalls, first.scene.disconnectedGrantIds]).toEqual([[], []]);

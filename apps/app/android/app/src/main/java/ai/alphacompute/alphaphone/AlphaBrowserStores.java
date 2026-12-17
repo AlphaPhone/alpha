@@ -13,7 +13,7 @@ import java.util.Set;
 
 /**
  * Alpha's persisted identifiers for its Browser tab host (AlphaBrowserPlugin) and the shared
- * stores in plugin-native-browser-surface: the WebView profiles, preferences files, activity-result
+ * browser stores: the WebView profiles, preferences files, activity-result
  * keys and Android Keystore aliases that hold website sign-ins, saved bookmarks, tabs, history,
  * downloads and site-permission decisions; never rename them. The stores, their formats and the
  * profile rules are upstream; the tab host and its native windows are Alpha's.

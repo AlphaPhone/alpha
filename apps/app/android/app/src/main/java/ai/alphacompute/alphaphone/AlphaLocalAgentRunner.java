@@ -64,7 +64,7 @@ import org.json.JSONObject;
  * Zero-cloud-credential local supervisor for Alpha's bundled Node 26 {@code agent.mjs}.
  * Spawns {@code libeliza_node.so} over an owner-only {@code 0600} Unix domain socket with a
  * per-launch random Bearer token and opens {@link AgentService#channel()} directly so every
- * thin app, overlay, voice pipeline, and control bridge reaches the resident agent offline.
+ * suite app, overlay, voice pipeline, and control bridge reaches the resident agent offline.
  */
 public final class AlphaLocalAgentRunner {
   private static final String TAG = "AlphaLocalAgent";

@@ -54,7 +54,7 @@ public final class AlphaApplicationDirectBootTest {
 
   AtomicInteger initRuns = new AtomicInteger();
   AlphaApplication alphaApp = new AlphaApplication(() -> {
-   AlphaEarlier.retireWork(baseApp);
+   AlphaStoredState.retireWork(baseApp);
    LauncherUpdateScheduler.ensureScheduled(baseApp);
    initRuns.incrementAndGet();
   });
@@ -91,7 +91,7 @@ public final class AlphaApplicationDirectBootTest {
   Application baseApp = RuntimeEnvironment.getApplication();
   assertFalse(WorkManager.isInitialized());
 
-  AlphaEarlier.retireWork(baseApp);
+  AlphaStoredState.retireWork(baseApp);
   LauncherUpdateScheduler.ensureScheduled(baseApp);
   LauncherUpdateScheduler.scheduleBootCheck(baseApp);
 

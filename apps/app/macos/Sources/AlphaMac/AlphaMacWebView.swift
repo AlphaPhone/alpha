@@ -3,9 +3,9 @@ import AppKit
 import SwiftUI
 import WebKit
 
-/// Thin native macOS `WKWebView` wrapper loading the exact same `alpha/apps/app/dist/`
+/// Native macOS `WKWebView` wrapper loading the `alpha/apps/app/dist/`
 /// React/Vite bundle via `DistSchemeHandler` (`alpha://localhost/`) with a lightweight
-/// desktop bridge `WKUserScript` shim.
+/// desktop bridge `WKUserScript`.
 struct AlphaMacWebView: NSViewRepresentable {
     @ObservedObject var controller: AlphaMacController
     let distRoot: URL

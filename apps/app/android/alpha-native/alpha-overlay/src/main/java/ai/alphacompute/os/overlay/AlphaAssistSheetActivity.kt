@@ -1307,10 +1307,10 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         val streamUris = extractStreamUris(intent)
         val launchRequest = parseLaunchRequest(
             promptExtra = intent.getStringExtra(EXTRA_INITIAL_PROMPT),
-            legacyPromptExtra = intent.getStringExtra(EXTRA_LEGACY_PROMPT),
-            legacyQueryExtra = intent.getStringExtra(EXTRA_LEGACY_INITIAL_QUERY),
+            shortPromptExtra = intent.getStringExtra(EXTRA_SHORT_PROMPT),
+            overlayQueryExtra = intent.getStringExtra(EXTRA_OVERLAY_INITIAL_QUERY),
             startVoiceExtra = intent.getBooleanExtra(EXTRA_START_VOICE, false),
-            legacyStartVoiceExtra = intent.getBooleanExtra(EXTRA_LEGACY_START_VOICE, false),
+            overlayStartVoiceExtra = intent.getBooleanExtra(EXTRA_OVERLAY_START_VOICE, false),
         )
         val initialQuery = launchRequest.initialPrompt
         val isShare = intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE ||
@@ -1325,7 +1325,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         }
         val sharedText = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
         val sourcePackage = intent.getStringExtra(ScreenshotAttachmentCodec.EXTRA_SCREENSHOT_SOURCE_PACKAGE)
-        val legacySourcePackage = intent.getStringExtra(ScreenshotAttachmentCodec.EXTRA_LEGACY_SOURCE_PACKAGE)
+        val alternateSourcePackage = intent.getStringExtra(ScreenshotAttachmentCodec.EXTRA_ALTERNATE_SOURCE_PACKAGE)
         val assistPackage = intent.getStringExtra(EXTRA_ASSIST_PACKAGE)
         val screenshotIntent = ScreenshotAttachmentCodec.parseIncomingIntent(
             action = intent.action,
@@ -1335,7 +1335,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
             streamUris = streamUris,
             sourcePackage = sourcePackage,
             trustedPrompt = initialQuery.takeIf { trusted },
-            legacySourcePackage = legacySourcePackage,
+            alternateSourcePackage = alternateSourcePackage,
             assistPackage = assistPackage,
         )
         if (isShare) {
@@ -1360,7 +1360,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                 sheetState = AssistSheetReducer.updateComposer(sheetState, screenshotIntent.draftText)
             }
             if (!trusted) return
-            val explicitPkg = assistPackage ?: sourcePackage ?: legacySourcePackage
+            val explicitPkg = assistPackage ?: sourcePackage ?: alternateSourcePackage
             val resolvedLabel = explicitPkg?.let { agentClient.resolveInstalledAppLabel(it) }
             AlphaOverlayBrokerProtocol.extractAssistContext(
                 webUri = intent.getStringExtra(EXTRA_ASSIST_WEB_URI),
@@ -1611,27 +1611,27 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                 action == ACTION_TEXT_ASK || action == ACTION_OPEN_ASK_ALPHA
 
         const val EXTRA_INITIAL_PROMPT: String = "prompt"
-        const val EXTRA_LEGACY_PROMPT: String = "alpha.prompt"
-        const val EXTRA_LEGACY_INITIAL_QUERY: String = "alpha.overlay.initialQuery"
+        const val EXTRA_SHORT_PROMPT: String = "alpha.prompt"
+        const val EXTRA_OVERLAY_INITIAL_QUERY: String = "alpha.overlay.initialQuery"
         const val EXTRA_LAUNCH_SOURCE: String = "launch_source"
         const val EXTRA_START_VOICE: String = "start_voice"
-        const val EXTRA_LEGACY_START_VOICE: String = "alpha.overlay.startVoice"
+        const val EXTRA_OVERLAY_START_VOICE: String = "alpha.overlay.startVoice"
         const val EXTRA_ASSIST_WEB_URI: String = "assist_web_uri"
         const val EXTRA_ASSIST_WEB_TITLE: String = "assist_web_title"
         const val EXTRA_ASSIST_PACKAGE: String = "assist_package"
 
         fun parseLaunchRequest(
             promptExtra: String?,
-            legacyPromptExtra: String?,
-            legacyQueryExtra: String?,
+            shortPromptExtra: String?,
+            overlayQueryExtra: String?,
             startVoiceExtra: Boolean,
-            legacyStartVoiceExtra: Boolean,
+            overlayStartVoiceExtra: Boolean,
         ): AssistLaunchRequest {
-            val resolvedPrompt = listOf(promptExtra, legacyPromptExtra, legacyQueryExtra)
+            val resolvedPrompt = listOf(promptExtra, shortPromptExtra, overlayQueryExtra)
                 .firstNotNullOfOrNull { it?.trim()?.takeIf { text -> text.isNotEmpty() } }
             return AssistLaunchRequest(
                 initialPrompt = resolvedPrompt,
-                startVoice = resolvedPrompt == null && (startVoiceExtra || legacyStartVoiceExtra),
+                startVoice = resolvedPrompt == null && (startVoiceExtra || overlayStartVoiceExtra),
             )
         }
     }

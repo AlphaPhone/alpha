@@ -9,14 +9,14 @@ import android.os.Process
 import android.os.UserHandle
 
 /**
- * Full-OS theme & navigation RRO controller delegating directly to Phase 1's [AlphaThemeBridge]
+ * Full-OS theme & navigation RRO controller delegating directly to [AlphaThemeBridge]
  * and [AlphaThemeCatalog], persisting user selection durably in `alpha_os_settings_prefs`, and
  * querying real Android `OverlayManager` overlay states on API 36.
  */
 class AlphaThemeOverlayController(
     private val backend: OverlayBackend,
     private val prefs: SettingsPreferenceStore = InMemorySettingsPreferenceStore(),
-    private val phase1Bridge: AlphaThemeBridge? = null,
+    private val themeBridge: AlphaThemeBridge? = null,
     private val onThemeChanged: (AlphaThemeMode) -> Unit = {},
 ) {
     companion object {
@@ -32,7 +32,7 @@ class AlphaThemeOverlayController(
             return AlphaThemeOverlayController(
                 backend = AndroidReflectionOverlayBackend(appContext),
                 prefs = prefs,
-                phase1Bridge = bridge,
+                themeBridge = bridge,
                 onThemeChanged = { AlphaThemeSync.notifyThemeChanged(appContext) },
             )
         }
@@ -63,7 +63,7 @@ class AlphaThemeOverlayController(
             override fun getStringSet(key: String, defaultValue: Set<String>): Set<String> = defaultValue
             override fun putStringSet(key: String, values: Set<String>) {}
         },
-        phase1Bridge = AlphaThemeBridge(
+        themeBridge = AlphaThemeBridge(
             object : AlphaThemeBridge.OverlayBackend {
                 override fun isSupported(): Boolean = backend.isSupported()
                 override fun setEnabledExclusiveInCategory(overlayPackage: String): Boolean =
@@ -126,7 +126,7 @@ class AlphaThemeOverlayController(
      * Switch the active theme mode immediately and persist durably.
      *
      * When a curated OKLCH pack is selected and AOSP RRO overlays are present, delegates atomic
-     * 4-target activation + rollback directly to Phase 1's [AlphaThemeBridge.applyTheme].
+     * 4-target activation + rollback directly to [AlphaThemeBridge.applyTheme].
      */
     fun selectTheme(mode: AlphaThemeMode, localOnly: Boolean = false): ThemesAndNavState {
         val current = currentState()
@@ -135,7 +135,7 @@ class AlphaThemeOverlayController(
         fun failed() = currentState().copy(failedTheme = mode)
         val previous = current.activeThemeMode
         if (supported && mode.isCuratedPack) {
-            val bridge = phase1Bridge
+            val bridge = themeBridge
             if (bridge != null) {
                 val bridgeResult = runCatching { bridge.applyTheme(mode.id) }.getOrNull()
                 if (bridgeResult?.optBoolean("ok", false) != true) return failed()
@@ -172,10 +172,10 @@ class AlphaThemeOverlayController(
         return observed
     }
 
-    /** Switch between Stock Android gestures and Focused Home & Back via Phase 1's [AlphaThemeBridge]. */
+    /** Switch between Stock Android gestures and Focused Home & Back via [AlphaThemeBridge]. */
     fun selectNavMode(mode: NavPolicyMode): ThemesAndNavState {
         if (backend.isSupported()) {
-            val bridge = phase1Bridge
+            val bridge = themeBridge
             if (bridge != null) {
                 val result = runCatching { bridge.setNavigationMode(mode.id) }.getOrNull()
                 if (result?.optBoolean("ok", false) != true) {

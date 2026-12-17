@@ -100,7 +100,7 @@ async function expectInterruptedAndSent(
 }
 
 describe("Talk on the phone's own recognizer (spec/app/voice/index.md, \"Story: Hold a spoken conversation\")", () => {
-  it("hushes Alpha when the owner speaks over its reply, and takes what they said as the next turn, as v119's on-device open mic did", async () => {
+  it("hushes Alpha when the owner speaks over its reply, and takes what they said as the next turn", async () => {
     const talk = await talking();
     const { world, alpha, area, hear } = talk;
     expect(world.voice.liveCaptureBargeIn).toEqual([{ bargeIn: true, bargeInMs: 288 }]);
@@ -112,7 +112,7 @@ describe("Talk on the phone's own recognizer (spec/app/voice/index.md, \"Story: 
     await until(alpha, area, Voice.Machine, (s) => s.phase === "Speaking" && s.mic === "On" && s.queued > 0);
     const hushed = world.voice.hushCalls;
 
-    // spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply": the recognizer hears the owner's words over Alpha (45f6bed30 prototype/voice-adapter.ts:885-889), and Alpha stops speaking at once.
+    // spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"
     hear.soFar("wait");
     await until(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.heard);
     expect(world.voice.hushCalls).toBeGreaterThan(hushed);

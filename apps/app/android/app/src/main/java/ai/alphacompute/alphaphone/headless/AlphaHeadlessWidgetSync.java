@@ -449,7 +449,7 @@ public final class AlphaHeadlessWidgetSync {
     }
 
     static String calendarFeed(LocalDate today, ZoneId zone) {
-        return "/api/lifeops/calendar/feed?timeMin=" + encodeQueryValue(today.atStartOfDay(zone).toInstant().toString())
+        return "/api/calendar/feed?timeMin=" + encodeQueryValue(today.atStartOfDay(zone).toInstant().toString())
             + "&timeMax=" + encodeQueryValue(today.plusDays(2).atStartOfDay(zone).toInstant().toString())
             + "&timeZone=" + encodeQueryValue(zone.getId());
     }

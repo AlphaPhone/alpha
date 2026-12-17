@@ -1,9 +1,9 @@
-// spec/app/workflows/builder.md, "Story: Write a workflow step by step"; spec/app/workflows/builder.md, "Story: Keep the draft on the phone"; spec/app/workflows/builder.md, "Story: Save a workflow on the agent once"; spec/app/workflows/builder.md, "The previous version's draft comes in once, only while none is kept, and its slot clears only after the kept draft reads back"; spec/app/workflows/generate.md, "Story: Have the agent draft a workflow"
+// spec/app/workflows/builder.md, "Story: Write a workflow step by step"; spec/app/workflows/builder.md, "Story: Keep the draft on the phone"; spec/app/workflows/builder.md, "Story: Save a workflow on the agent once"; spec/app/workflows/builder.md, "An imported workflow draft comes in once, only while none is kept, and its slot clears only after the kept draft reads back"; spec/app/workflows/generate.md, "Story: Have the agent draft a workflow"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import { PHONE_WORKFLOW_CALENDAR_ANCHOR_PROTOCOL, SELECTED_REMINDERS_WINDOW, type PhoneStep, type PhoneWorkflowCatalog, type PhoneWorkflowSaveExpectation, type PhoneWorkflowSpec, type PhoneWorkflowTrigger, type RemoteWorkflow, WorkflowHttpError, WorkflowTypedRejected, phoneStepUsesDevice, phoneWorkflowCivilMidnight, validatePhoneWorkflowSpec, workflowCalendarRangeFitsLocalDays, workflowSha, workflowUuid } from "@elizaos/plugin-workflow-client"
 import { projectNoteForModel } from "@elizaos/plugin-notes-client"
 import { MediaReview, type WorkflowPhone } from "../assistant/media-review.vibe"
-import { type Agent, NoteStore, PhoneCalendar, SystemSettings, earlierSlot, forgetOwner, launchOwnerAt, launchOwnerOf, ownerAt, registered } from "../platform/index.vibe"
+import { type Agent, NoteStore, PhoneCalendar, SystemSettings, importedSlot, forgetOwner, launchOwnerAt, launchOwnerOf, ownerAt, registered } from "../platform/index.vibe"
 import * as Build from "../../gen/app__workflows__builder.effect.vibe"
 import * as Definition from "../../gen/app__workflows.effect.vibe"
 import * as Runs from "../../gen/app__workflows__runs.effect.vibe"
@@ -312,10 +312,10 @@ const Saved = Schema.fromJsonString(Schema.Struct({
   ]),
 }))
 
-const earlierOrigin = "https://device.alpha.invalid"
-const earlierMaxBytes = 100_000
+const importedOrigin = "https://device.alpha.invalid"
+const importedMaxBytes = 100_000
 
-const EarlierSlotDraft = Schema.fromJsonString(Schema.Struct({
+const ImportedSlotDraft = Schema.fromJsonString(Schema.Struct({
   format: Schema.Literal(1),
   identity: Schema.NonEmptyString,
   spec: Schema.Unknown,
@@ -326,21 +326,21 @@ const EarlierSlotDraft = Schema.fromJsonString(Schema.Struct({
   }))),
 }))
 
-/** Parse an earlier Alpha `workflow-draft:v1:*` slot for `identity` into a validated phone workflow spec and optional pending save expectation. */
-effect function previousOf(raw: string, identity: string): {
-  readonly previous: Build.PreviousDraft
+/** Parse an imported `workflow-draft:v1:*` slot for `identity` into a validated phone workflow spec and optional pending save expectation. */
+effect function importedDraftOf(raw: string, identity: string): {
+  readonly imported: Build.ImportedDraft
   readonly spec?: PhoneWorkflowSpec
   readonly pending?: PhoneWorkflowSaveExpectation
 }!! {
-  const unreadable = { previous: "UnreadablePreviousDraft" as Build.PreviousDraft }
-  if (raw.length > earlierMaxBytes) return unreadable
-  const parsed = Schema.decodeUnknownEffect(EarlierSlotDraft)(raw) catch () => undefined
+  const unreadable = { imported: "UnreadableImportedDraft" as Build.ImportedDraft }
+  if (raw.length > importedMaxBytes) return unreadable
+  const parsed = Schema.decodeUnknownEffect(ImportedSlotDraft)(raw) catch () => undefined
   if (parsed === undefined || parsed.identity !== identity) return unreadable
   const spec = validatePhoneWorkflowSpec(parsed.spec) catch () => undefined
   if (spec === undefined || spec.name.length > Build.maxName) return unreadable
   if (parsed.pending !== undefined && parsed.pending !== null) {
     return {
-      previous: "PreviousSaveSent",
+      imported: "ImportedSaveSent",
       spec,
       pending: {
         mutationId: parsed.pending.mutationId,
@@ -349,29 +349,29 @@ effect function previousOf(raw: string, identity: string): {
       },
     }
   }
-  return { previous: "PreviousDraftHeld", spec }
+  return { imported: "ImportedDraftHeld", spec }
 }
 
-effect function matchesPreviousSave(raw: string | undefined, expected: PhoneWorkflowSaveExpectation): boolean!! {
+effect function matchesImportedSave(raw: string | undefined, expected: PhoneWorkflowSaveExpectation): boolean!! {
   if (raw === undefined) return false
   const saved = Schema.decodeUnknownEffect(Saved)(raw) catch () => undefined
   return saved !== undefined && saved.id > 0 && sameTarget(saved.expected) && saved.expected.mutationId === expected.mutationId
     && saved.expected.specDigest === expected.specDigest && saved.expected.compilerRevision === expected.compilerRevision
 }
 
-// spec/app/workflows/builder.md, "The previous version's draft comes in once, only while none is kept, and its slot clears only after the kept draft reads back"
-/** Return false if an interrupted migration could expose a submitted draft without its save receipt. */
-effect function adoptPreviousDraft(scope: string, state: Build.Builder): boolean!!(Agent | Rows | KeyValueStore.KeyValueStore) {
+// spec/app/workflows/builder.md, "An imported workflow draft comes in once, only while none is kept, and its slot clears only after the kept draft reads back"
+/** Return false if an interrupted import could expose a submitted draft without its save receipt. */
+effect function importSavedWorkflowDraft(scope: string, state: Build.Builder): boolean!!(Agent | Rows | KeyValueStore.KeyValueStore) {
   if (!registered("AlphaConnection")) return true
   const owner = launchOwnerOf(scope) catch () => undefined
   if (owner === undefined) return true
-  const identity = try workflowSha([earlierOrigin, owner.identityId, owner.agentId])
+  const identity = try workflowSha([importedOrigin, owner.identityId, owner.agentId])
   if (identity === "") return false
-  const place = earlierSlot(`workflow-draft:v1:${identity}`)
+  const place = importedSlot(`workflow-draft:v1:${identity}`)
   const found = place.read() catch () => undefined
   if (found === undefined) return false
   if (Option.isNone(found)) return true
-  const { previous, spec, pending } = try previousOf(found.value, identity)
+  const { imported, spec, pending } = try importedDraftOf(found.value, identity)
   if (spec === undefined) return true
   const store = try KeyValueStore.KeyValueStore
   const rows = try Rows
@@ -384,20 +384,20 @@ effect function adoptPreviousDraft(scope: string, state: Build.Builder): boolean
     const existingDraft = try store.get(draftKey(scope))
     const existingSave = try store.get(saveKey(scope))
     if (existingDraft !== undefined && existingDraft !== bytes) return true
-    const matchingSave = pending !== undefined && (try matchesPreviousSave(existingSave, pending))
+    const matchingSave = pending !== undefined && (try matchesImportedSave(existingSave, pending))
     if (!recorded && existingSave !== undefined && !matchingSave) return existingDraft !== bytes || pending === undefined
     const complete = existingDraft === bytes && (pending === undefined || matchingSave)
     if (!complete) {
       const held = !Build.emptyDraft(state) || state.save.offered || state.save.attempt.outcome === "Sent" || state.save.attempt.outcome === "Recorded"
-      if (!Build.previousDraftAdopted(previous, held, recorded)) {
+      if (!Build.importedDraftAccepted(imported, held, recorded)) {
         if (recorded && (ownerAt() catch () => "") === scope && (try rows.sameOwner(scope, state.owner))) try ignore(place.clear())
         return recorded || existingDraft !== bytes
       }
       if ((ownerAt() catch () => "") !== scope || !(try rows.sameOwner(scope, state.owner))) return false
-      if (Build.previousSaveKept(previous, held, recorded) && pending !== undefined && existingSave === undefined) {
+      if (Build.importedSaveKept(imported, held, recorded) && pending !== undefined && existingSave === undefined) {
         if ((try store.get(saveKey(scope))) !== undefined || (try store.get(draftKey(scope))) !== existingDraft) return false
         try store.set(saveKey(scope), JSON.stringify({ id: 1, held: 0, expected: pending }))
-        if (!(try matchesPreviousSave(try store.get(saveKey(scope)), pending))) return false
+        if (!(try matchesImportedSave(try store.get(saveKey(scope)), pending))) return false
       }
       if (existingDraft === undefined) {
         if (!(try rows.sameOwner(scope, state.owner)) || (try store.get(draftKey(scope))) !== undefined) return false
@@ -405,10 +405,10 @@ effect function adoptPreviousDraft(scope: string, state: Build.Builder): boolean
       }
     }
     const same = (try store.get(draftKey(scope))) === bytes
-      && (pending === undefined || (try matchesPreviousSave(try store.get(saveKey(scope)), pending)))
+      && (pending === undefined || (try matchesImportedSave(try store.get(saveKey(scope)), pending)))
     if (!same || (ownerAt() catch () => "") !== scope || !(try rows.sameOwner(scope, state.owner))) return false
     if (!recorded) try store.set(receipt, digest)
-    if (!Build.previousDraftSlotClears(previous, (try store.get(receipt)) === digest)
+    if (!Build.importedDraftSlotClears(imported, (try store.get(receipt)) === digest)
       || (ownerAt() catch () => "") !== scope || !(try rows.sameOwner(scope, state.owner))) return false
     try ignore(place.clear())
     return true
@@ -465,7 +465,7 @@ effect function offer(ticket: number, row: number): Build.Event!!Needs {
   if (catalog === undefined || (ownerAt() catch () => "") !== scope) return problem("unavailable")
   const bound = draft.target !== undefined || draft.discardingTarget !== undefined
   const empty = !bound && state.draft.sync === "Kept" && Build.emptyDraft(state)
-  if (row === 0 && empty && !(try adoptPreviousDraft(scope, state))) return failed
+  if (row === 0 && empty && !(try importSavedWorkflowDraft(scope, state))) return failed
   const store = try KeyValueStore.KeyValueStore
   const bytes = empty ? (store.get(draftKey(scope)) catch () => null) : undefined
   if (bytes === null) return failed
@@ -767,10 +767,10 @@ effect function checked(ticket: number, id: number): Build.Event!!Needs {
 effect function choices(ticket: number, op: Operation): Build.Event!!Needs {
   const refused: Build.Event = { type: "choicesListed", ticket, ok: false }
   const machine = try Build.Machine
-  const earlier = try machine.get()
+  const before = try machine.get()
   const scope = ownerAt() catch () => ""
   const words = try DraftWords
-  if (scope === "" || !earlier.open || !Build.canChoicesListed(earlier, ticket) || !(try (try Rows).sameOwner(scope, earlier.owner))) return refused
+  if (scope === "" || !before.open || !Build.canChoicesListed(before, ticket) || !(try (try Rows).sameOwner(scope, before.owner))) return refused
   const draft = try words.view()
   if (draft.device === undefined || draft.catalog === undefined) return refused
   let shown: SourceChoices
@@ -790,7 +790,7 @@ effect function choices(ticket: number, op: Operation): Build.Event!!Needs {
     shown = { tag: op, rows: found.calendars.map(({ id, name, sourceRevision }) => ({ id, title: name, revision: sourceRevision })) }
   } else return refused
   const current = try machine.get()
-  if (!current.open || current.owner !== earlier.owner || !Build.canChoicesListed(current, ticket) || (ownerAt() catch () => "") !== scope) return refused
+  if (!current.open || current.owner !== before.owner || !Build.canChoicesListed(current, ticket) || (ownerAt() catch () => "") !== scope) return refused
   try words.set({ ...(try words.view()), choices: shown })
   return { ...refused, ok: true }
 }

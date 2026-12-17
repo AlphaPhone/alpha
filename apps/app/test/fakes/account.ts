@@ -87,7 +87,7 @@ export interface AccountScene {
   agentStartFailuresLeft: number;
   requireCredentialForAgent?: boolean;
   agentStartCalls: number;
-  /** The owner's Stop survives a new Classic runtime and temporary holds. */
+  /** The owner's Stop survives a new launcher runtime and temporary holds. */
   agentOwnerStopped: boolean;
   /** Explicit flag actually received on each resident start, excluding transport starts. */
   agentResidentStarts: (boolean | undefined)[];

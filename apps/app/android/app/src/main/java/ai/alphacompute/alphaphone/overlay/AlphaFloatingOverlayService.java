@@ -31,7 +31,7 @@ import java.util.function.BooleanSupplier;
 
 /**
  * Persistent foreground service keeping the native floating Ask Alpha overlay and cross-app
- * voice sessions alive on Alpha NEXT, promoting microphone and media-playback FGS types while active.
+ * voice sessions alive on Alpha, promoting microphone and media-playback FGS types while active.
  */
 public final class AlphaFloatingOverlayService extends Service {
     public static final String ACTION_HANDOFF_VOICE = "ai.alphacompute.alphaphone.action.HANDOFF_VOICE";

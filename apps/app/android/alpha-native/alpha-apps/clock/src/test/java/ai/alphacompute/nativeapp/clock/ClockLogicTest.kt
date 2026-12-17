@@ -44,19 +44,19 @@ class ClockLogicTest {
     fun fullOpenAndBootMoveOnlyFutureWallAlarmsAfterARecordedZoneChange() {
         val now = java.time.Instant.parse("2026-07-01T05:00:00Z").toEpochMilli()
         val west = ZoneId.of("America/Los_Angeles")
-        val legacy = AlarmRecord("wake", 7, 0, nextTriggerEpochMs = now + 3_600_000L)
-        val snoozed = legacy.copy(id = "later", nextTriggerEpochMs = now + 120_000L)
-        val due = legacy.copy(id = "due", nextTriggerEpochMs = now)
+        val base = AlarmRecord("wake", 7, 0, nextTriggerEpochMs = now + 3_600_000L)
+        val snoozed = base.copy(id = "later", nextTriggerEpochMs = now + 120_000L)
+        val due = base.copy(id = "due", nextTriggerEpochMs = now)
         val ringing = due.copy(id = "ring", isRinging = true)
         for (boot in listOf(false, true)) {
             val disk = InMemoryClockPersistence()
-            val original = listOf(legacy, snoozed, due, ringing)
+            val original = listOf(base, snoozed, due, ringing)
             original.forEach(disk::upsertAlarm)
             disk.putMeta(snoozeKey(snoozed.id), snoozed.nextTriggerEpochMs.toString())
             ClockStore(disk, wallClockMs = { now }, zoneProvider = { ZoneOffset.UTC })
             ClockStore(disk, wallClockMs = { now }, zoneProvider = { west }, advanceTimersOnOpen = false)
             assertEquals(original, disk.loadAlarms())
-            val moved = legacy.copy(nextTriggerEpochMs = now + 9 * 3_600_000L)
+            val moved = base.copy(nextTriggerEpochMs = now + 9 * 3_600_000L)
             if (boot) {
                 disk.loadAlarmsInZone(now, west)
             } else {
@@ -1847,7 +1847,7 @@ class ClockLogicTest {
 
         persistence.upsertTimer(
             TimerRecord(
-                id = "legacy-ringing-timer",
+                id = "unanchored-ringing-timer",
                 label = "Morning tea",
                 durationMs = 60_000L,
                 remainingMs = 0L,
@@ -2044,7 +2044,7 @@ class ClockLogicTest {
     }
 
     @Test
-    fun alarmDraftPresetMaskAndOgClearanceHelpersWork() {
+    fun alarmDraftPresetMaskAndClearanceHelpersWork() {
         val store = ClockStore(persistence = InMemoryClockPersistence(), zoneProvider = { ZoneOffset.UTC })
         val visit = store.openNewAlarmDraft(hour = 7, minute = 0)
         assertTrue(store.setAlarmDraftDaysMask(visit, AlarmScheduleCalculator.MASK_WEEKDAYS))

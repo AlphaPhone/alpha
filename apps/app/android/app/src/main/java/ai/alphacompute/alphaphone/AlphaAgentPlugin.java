@@ -1,7 +1,7 @@
 // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
 package ai.alphacompute.alphaphone;
 
-import ai.alphacompute.alphaphone.AlphaAgentService.ClassicLifecycle;
+import ai.alphacompute.alphaphone.AlphaAgentService.LauncherLifecycle;
 import ai.alphacompute.alphaphone.AlphaAgentService.Session;
 import ai.alphacompute.alphaphone.overlay.AlphaControlUpgrade;
 import ai.alphacompute.alphaphone.overlay.AlphaLauncherDriveReview;
@@ -41,7 +41,7 @@ import org.json.JSONObject;
  */
 @CapacitorPlugin(name = "ElizaAgent")
 public final class AlphaAgentPlugin extends AgentPlugin {
-  private final ClassicLifecycle lifecycle = new ClassicLifecycle();
+  private final LauncherLifecycle lifecycle = new LauncherLifecycle();
   private final String driveStreamOwner = "launcher-drive-" + UUID.randomUUID();
   private final AlphaLauncherDriveReview driveReviews = new AlphaLauncherDriveReview();
   private final ConcurrentHashMap<String, ActiveDriveTurn> activeDriveTurns = new ConcurrentHashMap<>();
@@ -86,7 +86,7 @@ public final class AlphaAgentPlugin extends AgentPlugin {
   }
 
   @Override @PluginMethod public void start(PluginCall call) {
-    runLifecycle(call, () -> lifecycle.start(pluginContext(), ClassicLifecycle.request(
+    runLifecycle(call, () -> lifecycle.start(pluginContext(), LauncherLifecycle.request(
         Boolean.TRUE.equals(call.getData().opt("resident")), Boolean.TRUE.equals(call.getData().opt("explicit")))));
   }
 
@@ -102,7 +102,7 @@ public final class AlphaAgentPlugin extends AgentPlugin {
   }
 
   @Override @PluginMethod public void restart(PluginCall call) {
-    runLifecycle(call, () -> lifecycle.start(pluginContext(), ClassicLifecycle.Start.RESTART));
+    runLifecycle(call, () -> lifecycle.start(pluginContext(), LauncherLifecycle.Start.RESTART));
   }
 
   // spec/app/account/records.md, "Story: Restart after a failure that kept records"
@@ -457,7 +457,7 @@ public final class AlphaAgentPlugin extends AgentPlugin {
   private void runLifecycle(PluginCall call, java.util.function.BooleanSupplier action) {
     try {
       if (!action.getAsBoolean()) {
-        call.resolve(JSObject.fromJSONObject(ClassicLifecycle.refused()));
+        call.resolve(JSObject.fromJSONObject(LauncherLifecycle.refused()));
         return;
       }
     } catch (JSONException impossible) {

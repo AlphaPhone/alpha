@@ -94,9 +94,9 @@ final class HostedDigestNotices {
   JSONObject ownerRecord = new JSONObject();
   if (owner == null) ownerRecord.put("owner", JSONObject.NULL);
   else {
-   JSONObject legacyOwner = new JSONObject().put("origin", owner.getString("origin"))
+   JSONObject ownerFields = new JSONObject().put("origin", owner.getString("origin"))
      .put("ownerId", owner.getString("ownerId")).put("agentId", owner.getString("agentId"));
-   ownerRecord.put("owner", legacyOwner).put("scope", scope.digest());
+   ownerRecord.put("owner", ownerFields).put("scope", scope.digest());
   }
   write(OWNER, ownerRecord);
   JSONObject ledger = ledger();
@@ -112,7 +112,7 @@ final class HostedDigestNotices {
     if (LIVE.contains(record.optString("phase"))) record.put("phase", "owner-withdrawn");
     withdrawn.add(record);
    } else if (record.optInt("opaqueVersion") != 2 && LIVE.contains(record.optString("phase"))) {
-    record.put("phase", "legacy-withdrawn");
+    record.put("phase", "unversioned-withdrawn");
     withdrawn.add(record);
    }
   }
@@ -263,7 +263,7 @@ final class HostedDigestNotices {
    String dispatch = pending.optString("dispatchId");
    if (!TOKEN.matcher(dispatch).matches() || !LIVE.contains(record.optString("phase"))
        || !record.optString(dispatchKey(mode)).equals(dispatch)) return null;
-  } else if (!OPEN.equals(mode) || !Set.of("legacy-withdrawn", "posted").contains(record.optString("phase"))) return null;
+  } else if (!OPEN.equals(mode) || !Set.of("unversioned-withdrawn", "posted").contains(record.optString("phase"))) return null;
   return record;
  }
 
@@ -293,7 +293,6 @@ final class HostedDigestNotices {
   if (owner == null || record == null || !ResidentDigestChannel.ORIGIN.equals(owner.optString("origin"))
     || !ID.matcher(owner.optString("ownerId")).matches() || !ID.matcher(owner.optString("agentId")).matches()) return false;
   for (String name : List.of("origin", "ownerId", "agentId")) if (!owner.optString(name).equals(record.optString(name))) return false;
-  // Develop's persisted authority used only origin, owner and agent.
   String scope = owner.optString("scope");
   return scope.isEmpty() || scope.equals(record.optString("scope"));
  }

@@ -9,7 +9,7 @@ import { registered } from "./device.vibe"
 import { pageMicrophone, pageSpeechBase, pageSpeechRelay, prewarmPageUplink, speechPhrases, type PageSpeechRelay } from "./pageSpeech.ts"
 import { readInProcessSharedPreference, subscribeSharedPreferences } from "./sharedStore.vibe"
 import { FINAL_LAG_MS, type Sentence, SpokenReference, localSpeechLastsMs, nowMs } from "./spokenReference.ts"
-import { CLOUD_TURN_GAP_MS, TurnGap, UNIFIED_TURN_GAP_MS } from "./turnGap.ts"
+import { CLOUD_TURN_GAP_MS, TurnGap, STREAM_TURN_GAP_MS } from "./turnGap.ts"
 
 export type VoiceGrant = "granted" | "denied" | "prompt" | "unknown"
 
@@ -592,19 +592,19 @@ effect function readModePreference(primaryKey: string, parse: (raw: string | und
     )
     const parsedPrimary = parse(primaryReply.value)
     if (parsedPrimary !== undefined) return parsedPrimary
-    const legacyReply = try Effect.orElseSucceed(
+    const fallbackReply = try Effect.orElseSucceed(
       timeout(tryPromise(() => sharedPrefsPlugin().get({ key: "alpha.aiMode" })), RELAY_WARMUP_BOUND),
       () => ({ value: undefined }),
     )
-    const parsedLegacy = parse(legacyReply.value)
-    if (parsedLegacy !== undefined) return parsedLegacy
+    const parsedFallback = parse(fallbackReply.value)
+    if (parsedFallback !== undefined) return parsedFallback
   }
   const inProcessPrimary = parse(readInProcessSharedPreference(primaryKey))
   if (inProcessPrimary !== undefined) return inProcessPrimary
   const storedPrimary = parse(readLocalStorageKey(primaryKey))
   if (storedPrimary !== undefined) return storedPrimary
-  const inProcessLegacy = parse(readInProcessSharedPreference("alpha.aiMode"))
-  if (inProcessLegacy !== undefined) return inProcessLegacy
+  const inProcessFallback = parse(readInProcessSharedPreference("alpha.aiMode"))
+  if (inProcessFallback !== undefined) return inProcessFallback
   return parse(readLocalStorageKey("alpha.aiMode")) ?? false
 }
 
@@ -1913,13 +1913,13 @@ effect function unconfirmedStops() {
 }
 
 function abortCloudSession(owner: CloudVoiceSession): void {
-  // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically": Stop drops words still waiting on the gap, as v119's stop did (voice-assistant-session.ts:574-575).
+  // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically": Stop drops words still waiting on the gap.
   owner.gap?.cancel()
   owner.gap = undefined
   owner.abort.abort()
 }
 
-effect function closePhoneLegacyOrLocalMic(
+effect function closePhoneRelayOrLocalMic(
   session: number,
   keep: boolean,
   immediate: boolean,
@@ -2056,7 +2056,7 @@ export const phoneVoiceBridge = Layer.effect(VoiceBridge, effect {
 
   effect function closeMic(session: number, keep: boolean, immediate = false): (CloseMicDrain | void)!VoiceBridgeFailed {
     clearCloudPreview(session)
-    return try closePhoneLegacyOrLocalMic(session, keep, immediate, cloudSpeech, nativeCap)
+    return try closePhoneRelayOrLocalMic(session, keep, immediate, cloudSpeech, nativeCap)
   }
 
   effect function flushTurn(session: number): CloseMicDrain!! {
@@ -2188,7 +2188,7 @@ export const browserVoiceBridge = Layer.effect(VoiceBridge, effect {
     publish,
     checkCallInterrupt: false,
     reference,
-    turnGapMs: UNIFIED_TURN_GAP_MS,
+    turnGapMs: STREAM_TURN_GAP_MS,
   })
   const clearCloudPreview = browserMic.clearPreview
   const { readAloud, silenceReading } = browserReading(() => relay)

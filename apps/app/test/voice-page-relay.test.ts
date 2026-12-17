@@ -3,7 +3,7 @@
 import { Effect, Fiber, Layer, ManagedRuntime, Stream } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CLOUD_TURN_GAP_MS } from "../src/platform/turnGap.ts";
-import { PcmFrameAssembler, VOICE_FRAME_BYTES, VOICE_FRAME_SAMPLES, VOICE_SAMPLE_RATE } from "../src/platform/unifiedVoice.ts";
+import { PcmFrameAssembler, VOICE_FRAME_BYTES, VOICE_FRAME_SAMPLES, VOICE_SAMPLE_RATE } from "../src/platform/voiceStream.ts";
 import { browserVoiceBridge, classifyVoiceFault, phoneVoiceBridge, type VoiceEvent, type VoicePreview, VoiceBridge } from "../src/platform/voice.vibe";
 import { scene } from "./fakes/scene.ts";
 import { fakeWorld } from "./fakes/world.vibe";
@@ -15,8 +15,8 @@ class RelaySocket extends EventTarget {
   static last: RelaySocket | undefined;
   static all: RelaySocket[] = [];
   static holdReady = false;
-  static holdUnified = false;
-  static failUnifiedCold = false;
+  static holdStream = false;
+  static failStreamCold = false;
   readonly sentFrames: Array<{ readonly t?: string; readonly id?: string; readonly turnId?: string; readonly text?: string; readonly discardAudio?: boolean }> = [];
   readonly sentBinary: Uint8Array[] = [];
   readonly wireLog: Array<string> = [];
@@ -31,12 +31,12 @@ class RelaySocket extends EventTarget {
     super();
     if (!url.includes("/api/v1/alpha/voice/stream")) RelaySocket.last = this;
     RelaySocket.all.push(this);
-    const isUnified = url.includes("/api/v1/alpha/voice/stream");
-    if (isUnified && RelaySocket.failUnifiedCold) {
+    const isStream = url.includes("/api/v1/alpha/voice/stream");
+    if (isStream && RelaySocket.failStreamCold) {
       void Promise.resolve().then(() => this.dropConnection());
       return;
     }
-    const held = isUnified ? (RelaySocket.holdReady || RelaySocket.holdUnified) : RelaySocket.holdReady;
+    const held = isStream ? (RelaySocket.holdReady || RelaySocket.holdStream) : RelaySocket.holdReady;
     if (!held) {
       void Promise.resolve().then(() => this.openNow());
     }
@@ -67,7 +67,7 @@ class RelaySocket extends EventTarget {
     const parsed = JSON.parse(data) as { t?: string; id?: string; turnId?: string; text?: string };
     this.sentFrames.push(parsed);
     this.wireLog.push(`json:${parsed.t ?? "unknown"}`);
-    const held = this.url.includes("/api/v1/alpha/voice/stream") ? (RelaySocket.holdReady || RelaySocket.holdUnified) : RelaySocket.holdReady;
+    const held = this.url.includes("/api/v1/alpha/voice/stream") ? (RelaySocket.holdReady || RelaySocket.holdStream) : RelaySocket.holdReady;
     if (parsed.t === "hello" && !held) {
       void Promise.resolve().then(() => this.markReady());
     }
@@ -183,8 +183,8 @@ function silenceFrame(amplitude = 0.001): Float32Array {
 
 beforeEach(() => {
   RelaySocket.holdReady = false;
-  RelaySocket.holdUnified = false;
-  RelaySocket.failUnifiedCold = false;
+  RelaySocket.holdStream = false;
+  RelaySocket.failStreamCold = false;
   RelaySocket.all = [];
   PageAudio.sources = [];
   PageAudio.autoFinishPlayback = true;
@@ -210,8 +210,8 @@ afterEach(async () => {
   RelaySocket.last = undefined;
   RelaySocket.all = [];
   RelaySocket.holdReady = false;
-  RelaySocket.holdUnified = false;
-  RelaySocket.failUnifiedCold = false;
+  RelaySocket.holdStream = false;
+  RelaySocket.failStreamCold = false;
   PageUplink.last = undefined;
   PageAudio.sources = [];
   fetchOverride = undefined;
@@ -293,7 +293,7 @@ describe("Talk in a page over its own relay (spec/app/voice/index.md, \"Story: H
   }
 
   async function speakAndCloseInGap(keep: boolean) {
-    RelaySocket.failUnifiedCold = true;
+    RelaySocket.failStreamCold = true;
     const page = await pageBridge();
     await page.openMic(1);
     await waitForSocket("/api/v1/voice/speech/ws");
@@ -323,7 +323,7 @@ describe("Talk in a page over its own relay (spec/app/voice/index.md, \"Story: H
 
   // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"
   it("closing with keep=true while the owner is still speaking keeps what the page heard, and sends it once when the gap after its final ends", async () => {
-    RelaySocket.failUnifiedCold = true;
+    RelaySocket.failStreamCold = true;
     const page = await pageBridge();
     await page.openMic(1);
     await waitForSocket("/api/v1/voice/speech/ws");
@@ -339,7 +339,7 @@ describe("Talk in a page over its own relay (spec/app/voice/index.md, \"Story: H
 
   // spec/app/voice/index.md, "Automatic audio endpointing while listening commits what was captured at once without waiting for silence"
   it("flushTurn and immediate closeMic flush held speech with zero TurnGap wait", async () => {
-    RelaySocket.failUnifiedCold = true;
+    RelaySocket.failStreamCold = true;
     const page = await pageBridge();
     await page.openMic(1);
     await waitForSocket("/api/v1/voice/speech/ws");
@@ -757,9 +757,9 @@ describe("Talk in a page over its own relay (spec/app/voice/index.md, \"Story: H
 });
 
 describe("Android Cloud speech bridge over ElizaCloudSpeech (spec/app/voice/index.md, \"Story: Hold a spoken conversation\"; spec/app/voice/index.md, \"Only admitted speech interrupts Alpha's thinking or spoken reply\")", () => {
-  it("opens ElizaCloudSpeech.startCloudSpeech in full-duplex mode, speaks via Cloud TTS even when unified methods exist, and tears down cleanly", async () => {
+  it("opens ElizaCloudSpeech.startCloudSpeech in full-duplex mode, speaks via Cloud TTS even when voice stream methods exist, and tears down cleanly", async () => {
     const world = { ...scene(), phone: true, signedIn: true };
-    world.voice.unifiedCloud = true;
+    world.voice.voiceStream = true;
     world.voice.relayEchoCancelled = true;
     const runtime = ManagedRuntime.make(Layer.provideMerge(phoneVoiceBridge, fakeWorld(world)));
     const { bridge, events, fiber } = await attachBridgeEvents(runtime);
@@ -767,7 +767,7 @@ describe("Android Cloud speech bridge over ElizaCloudSpeech (spec/app/voice/inde
       const duplex = await runtime.runPromise(bridge.openMic(1, true));
       expect(duplex).toBe(true);
       expect(world.voice.startCloudSpeechCalls).toBe(1);
-      expect(world.voice.unifiedStarts).toEqual([]);
+      expect(world.voice.voiceStarts).toEqual([]);
       const sessionId = world.voice.activeMicSession!;
       expect(sessionId).toBeDefined();
 

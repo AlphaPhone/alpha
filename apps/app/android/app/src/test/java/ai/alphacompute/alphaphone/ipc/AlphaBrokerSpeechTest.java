@@ -190,7 +190,7 @@ public final class AlphaBrokerSpeechTest {
             for (int rejected : List.of(12002, 112001)) {
                 ShadowBinder.setCallingUid(rejected);
                 assertThrows(SecurityException.class, () -> broker.registerSpeechObserver(listener));
-                assertThrows(SecurityException.class, () -> broker.corePluginCall(CLOUD, "startUnifiedVoice", "{}"));
+                assertThrows(SecurityException.class, () -> broker.corePluginCall(CLOUD, "startVoice", "{}"));
             }
         } finally {
             ShadowBinder.reset();

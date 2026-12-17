@@ -186,7 +186,7 @@ object BrowserPageExtractionCodec {
 }
 
 /** Previous versions retained decoded icons by host. No current surface writes or reads those files. */
-internal object LegacyBrowserIcons {
+internal object CachedBrowserIcons {
     private val generatedName = Regex("""(?:[a-f0-9]{64}\.png|favicon-?[0-9]+\.tmp)""")
 
     fun clear(cacheRoot: File): Boolean = runCatching {
@@ -600,7 +600,7 @@ class BrowserWebViewPool(
         }.isSuccess
         val normalIds = entries.filterValues { !it.isPrivate }.keys.toList()
         normalIds.forEach { entries.remove(it)?.let(::destroyManaged) }
-        val iconsCleared = LegacyBrowserIcons.clear(context.cacheDir)
+        val iconsCleared = CachedBrowserIcons.clear(context.cacheDir)
         val ok = cacheCleared && iconsCleared
         runCatching {
             val storage = normalWebStorage()
@@ -1145,7 +1145,7 @@ class BrowserWebViewPool(
                         if (query != null && SiteSearch.valid(query)) {
                             runSpaSiteSearch(managed, tab.id, seq, expectedGen, finishedUrl, query, attempt = 0)
                         } else {
-                            runLegacySearchFormCheck(managed, tab.id, seq, expectedGen, finishedUrl)
+                            runFallbackSearchFormCheck(managed, tab.id, seq, expectedGen, finishedUrl)
                         }
                     }
                     if (!tab.isPrivate && secure &&
@@ -1272,15 +1272,15 @@ class BrowserWebViewPool(
                             SPA_SEARCH_RETRY_MS,
                         )
                     } else {
-                        runLegacySearchFormCheck(managed, tabId, seq, expectedGen, finishedUrl)
+                        runFallbackSearchFormCheck(managed, tabId, seq, expectedGen, finishedUrl)
                     }
                 }
-                else -> runLegacySearchFormCheck(managed, tabId, seq, expectedGen, finishedUrl)
+                else -> runFallbackSearchFormCheck(managed, tabId, seq, expectedGen, finishedUrl)
             }
         }
     }
 
-    private fun runLegacySearchFormCheck(
+    private fun runFallbackSearchFormCheck(
         managed: ManagedWebView,
         tabId: String,
         seq: Long,

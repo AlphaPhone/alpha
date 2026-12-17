@@ -551,12 +551,11 @@ pure def sometimesAShareWaitsOnTheFirstSave(e: Editor): bool = e.asked and e.fre
 pure def sometimesASharedNewNoteIsSaved(e: Editor): bool = e.asked and not(e.fresh) and e.note > 0 and e.draft.sync == D::Kept
 ```
 
-### More over a saved note stays offered while an edit waits to be saved or a save is on its way, and its Share and Delete wait for the save to land, as v119's did
+### More over a saved note stays offered while an edit waits to be saved or a save is on its way, and its Share and Delete wait for the save to land
 
-v119 drew More enabled over a saved note while the owner typed and while
-the save was on its way; a Delete chosen then waited for the save, and the
-follow-up save of edits typed meanwhile, to land before it deleted
-(45f6bed30 canonical-notes-ui.ts, remove awaits settle). Here Delete, and
+More stays enabled over a saved note while the owner types and while
+the save is on its way; a Delete chosen then waits for the save, and the
+follow-up save of edits typed meanwhile, to land before it deletes. Delete, and
 Share when the note has no source, are offered over a saved note whose
 draft is edited or being saved, and not over one that met a conflict or
 was found deleted meanwhile. Asking either sends the owner's save at once when the edit has
@@ -612,11 +611,10 @@ pure def sometimesADeletionWaitsOnASave(e: Editor): bool = e.binning and e.draft
 pure def sometimesAShareWaitsOnASavedNotesSave(e: Editor): bool = e.asked and not(e.fresh) and e.draft.sync == D::Saving
 ```
 
-### Pin over a saved note stays offered while an edit waits to be saved or a save is on its way, and waits for the save to land, as v119's did
+### Pin over a saved note stays offered while an edit waits to be saved or a save is on its way, and waits for the save to land
 
-v119's More over a note it held offered Share, Pin and Delete, in that
-order, whatever its save was doing, and its Pin wrote the flag over the
-note at once (45f6bed30 model.js, pin through notesUpd). Here the menu over
+More over a saved note offers Share, Pin and Delete, in that
+order, whatever its save is doing. The menu over
 a saved note keeps those three rows in place while it is open, so a save
 landing under the owner's finger never turns one row into another. The
 list takes a pin only over the revision it read, and never while a draft

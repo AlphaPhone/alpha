@@ -575,8 +575,8 @@ class MapsTransportTest {
     @Test
     fun providerIdsAreScopedAndNeverReplaceOtherProvidersOrDeviceSlots() {
         val db = InMemorySavedPlacesPersistence()
-        val legacy = SavedPlaceEntry("slot-home", "Old", SavedPlaceSlot.HOME, origin, "osm", "different")
-        db.upsert(legacy)
+        val stored = SavedPlaceEntry("slot-home", "Stored", SavedPlaceSlot.HOME, origin, "osm", "different")
+        db.upsert(stored)
         val remote = HybridMapsRemoteService(Probe { null }, Fallback())
         val store = MapsStore(remote, db)
         for (provider in listOf("osm", "regional")) {
@@ -585,11 +585,11 @@ class MapsTransportTest {
             assertFalse(store.isSelectedPlaceFavorite())
             val kept = requireNotNull(store.saveSelectedPlace(SavedPlaceSlot.FAVORITE))
             assertEquals("slot-home", kept.providerPlaceId)
-            assertTrue(kept.id != legacy.id)
+            assertTrue(kept.id != stored.id)
             assertEquals(kept.id, store.saveSelectedPlace(SavedPlaceSlot.FAVORITE)?.id)
         }
         val restored = MapsStore(remote, db)
-        assertEquals(legacy, restored.uiState.value.homePlace)
+        assertEquals(stored, restored.uiState.value.homePlace)
         val favorites = restored.uiState.value.favoritePlaces
         assertEquals(2, favorites.size)
         restored.selectSavedPlace(favorites.first())
@@ -1038,10 +1038,10 @@ class MapsTransportTest {
     @Test
     fun providerAliasesAndHandoffsDoNotTurnCloudContentIntoALocalPin() = runTest {
         val db = InMemorySavedPlacesPersistence()
-        val legacy = SavedPlaceEntry("old", "Old", SavedPlaceSlot.FAVORITE, origin, "eliza-cloud-google")
-        db.upsert(legacy)
+        val cloudPlace = SavedPlaceEntry("cloud-1", "Cloud Place", SavedPlaceSlot.FAVORITE, origin, "eliza-cloud-google")
+        db.upsert(cloudPlace)
         val store = MapsStore(HybridMapsRemoteService(Probe { null }, Fallback()), db)
-        store.selectSavedPlace(legacy)
+        store.selectSavedPlace(cloudPlace)
         assertTrue(store.isSelectedPlaceFavorite())
         assertFalse(store.uiState.value.mayExport(store.uiState.value.selectedPlace))
         assertNull(store.saveSelectedPlace(SavedPlaceSlot.HOME))
@@ -1066,8 +1066,8 @@ class MapsTransportTest {
             assertTrue(MapsAgentOpenHandler.apply(store, intent))
             assertEquals(allowed, requireNotNull(store.uiState.value.selectedPlace).canKeepOrShare)
         }
-        assertEquals(listOf(legacy), db.loadAll())
-        store.deleteSavedPlace(legacy.id)
+        assertEquals(listOf(cloudPlace), db.loadAll())
+        store.deleteSavedPlace(cloudPlace.id)
         assertTrue(db.loadAll().isEmpty())
         store.handleParsedIntent(requireNotNull(MapsIntentParser.parseUri("google.navigation:q=36,-122")))
         assertTrue(requireNotNull(store.uiState.value.selectedPlace).canKeepOrShare)
@@ -1166,13 +1166,13 @@ class MapsTransportTest {
     @Test
     fun genericCloudRowsFromStorageRemainRemovableWithoutReusingTheirCoordinates() = runTest {
         val db = InMemorySavedPlacesPersistence()
-        val legacy = SavedPlaceEntry("old", "Old", SavedPlaceSlot.FAVORITE, origin, "eliza-cloud")
-        assertFalse(legacy.canDrawMarker)
-        assertFalse(legacy.copy(providerId = "ELIZA-CLOUD").canDrawMarker)
-        assertFalse(legacy.copy(providerId = "eliza-cloud-google").canDrawMarker)
-        assertTrue(legacy.copy(providerId = "osm").canDrawMarker)
-        assertTrue(legacy.copy(providerId = "").canDrawMarker)
-        db.upsert(legacy)
+        val genericCloud = SavedPlaceEntry("cloud-generic", "Cloud Place", SavedPlaceSlot.FAVORITE, origin, "eliza-cloud")
+        assertFalse(genericCloud.canDrawMarker)
+        assertFalse(genericCloud.copy(providerId = "ELIZA-CLOUD").canDrawMarker)
+        assertFalse(genericCloud.copy(providerId = "eliza-cloud-google").canDrawMarker)
+        assertTrue(genericCloud.copy(providerId = "osm").canDrawMarker)
+        assertTrue(genericCloud.copy(providerId = "").canDrawMarker)
+        db.upsert(genericCloud)
         var calls = 0
         val fallback = Fallback()
         val store = MapsStore(HybridMapsRemoteService(Probe { calls++; null }, fallback), db)
@@ -1184,7 +1184,7 @@ class MapsTransportTest {
         assertNull(store.requestDirectionsToSelected(explicitOrigin = target))
         assertEquals(0, calls)
         assertEquals(0, fallback.calls)
-        store.deleteSavedPlace(legacy.id)
+        store.deleteSavedPlace(genericCloud.id)
         assertTrue(db.loadAll().isEmpty())
     }
 

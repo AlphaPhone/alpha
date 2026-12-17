@@ -138,7 +138,7 @@ The owner is asked after four automatic retries failed, after a start the
 phone refused for a reason another start cannot fix, and after cancelling
 a start. An assistant card may open Account. Only pressing Start in
 Account requests an owner start. Showing or opening the card cannot
-restart the agent or clear a Stop. In Classic, the phone checks the
+restart the agent or clear a Stop. In the launcher, the phone checks the
 reviewed sign-in or signed-out visit again. A replacement sign-in or
 another owner Stop requires a fresh decision.
 

@@ -133,7 +133,7 @@ function carry(fx: Out, proof: Accepted<"app__update", Event>): Job<Event, Launc
   }
 }
 
-// spec/app/platform/index.md, "A state kept in a shape an earlier build wrote is read in today's shape, with what the owner kept in it"
+// spec/app/platform/index.md, "A state kept in a partial shape is read in the current shape, with what the owner kept in it"
 // spec/app/update/index.md, "A restart keeps the saved offer, the last check, the failed checks and the deferrals, reads the installed version, the signing root and the permission again, and forgets the owner's activity, a check or install under way, the note and what the channel offered other builds"
 /** Updates kept before the failed checks were counted are read with one if the last check failed, and none otherwise; those kept before other builds' releases were noted are read with none noted. */
 function storedUpdates(key: string, start = Updates.initial) {

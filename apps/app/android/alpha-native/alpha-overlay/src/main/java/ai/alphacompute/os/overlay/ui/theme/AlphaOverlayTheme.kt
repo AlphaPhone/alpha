@@ -52,9 +52,9 @@ data class AlphaOverlayStatusColors(
 )
 
 /**
- * Canonical OG Alpha dock and voice tokens derived from packages/design-system/tokens.json.
+ * Alpha dock and voice tokens derived from packages/design-system/tokens.json.
  * Guarantees true Ink Dark (#0B0B0B / #111114, #262626 hairline, #FFFFFF ink, #8F8F8F muted,
- * #0000FF Alpha Blue identity fill, #FFFFFF dark-surface accent) and Crisp Light parity.
+ * #0000FF Alpha Blue identity fill, #FFFFFF dark-surface accent) and Crisp Light themes.
  */
 @Immutable
 data class AlphaOverlayDockTokens(

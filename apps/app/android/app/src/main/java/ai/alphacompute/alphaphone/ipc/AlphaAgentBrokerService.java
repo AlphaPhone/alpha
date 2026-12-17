@@ -1088,11 +1088,11 @@ public final class AlphaAgentBrokerService extends Service {
         if (route == null) return null;
         if ("POST".equals(method)) {
             if (route.equals("/api/notes/interact")) return Agenda.BRIEF;
-            if (route.equals("/api/lifeops/calendar/events")) return Agenda.DAY;
+            if (route.equals("/api/calendar/events")) return Agenda.DAY;
             if (route.equals("/api/alpha/calendar/reopen-reminder") || route.equals("/api/alpha/reminders/items")
                 || route.matches("/api/alpha/reminders/items/[^/]+/(complete|reopen|restore|snooze)")) return Agenda.BOTH;
         } else {
-            if (route.matches("/api/lifeops/calendar/events/[^/]+")) return Agenda.DAY;
+            if (route.matches("/api/calendar/events/[^/]+")) return Agenda.DAY;
             if (route.matches("/api/alpha/reminders/items/[^/]+")
                 || "DELETE".equals(method) && route.matches("/api/alpha/reminders/lists/[^/]+")) return Agenda.BOTH;
         }

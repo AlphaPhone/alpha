@@ -238,14 +238,14 @@ enum class WorkflowsPanel {
     LIST, FILTERS, ADD, MORE, ROUTINE_MENU,
 }
 
-enum class OgKindFilter(val label: String) {
+enum class KindFilter(val label: String) {
     ALL("All workflows"),
     WORKFLOWS("Workflows"),
     PROMPTS("Automations"),
     SCHEDULES("Schedules"),
 }
 
-enum class OgStatusFilter(val label: String) {
+enum class StatusFilter(val label: String) {
     ALL("All"),
     ACTIVE("Active"),
     PAUSED("Paused"),
@@ -253,19 +253,19 @@ enum class OgStatusFilter(val label: String) {
 
 data class WorkflowFilters(
     val tab: WorkflowsTab = WorkflowsTab.ROUTINES,
-    val kind: OgKindFilter = OgKindFilter.ALL,
-    val status: OgStatusFilter = OgStatusFilter.ALL,
+    val kind: KindFilter = KindFilter.ALL,
+    val status: StatusFilter = StatusFilter.ALL,
 ) {
     data class Choice(val label: String, val filters: WorkflowFilters)
 
     val types: List<Choice> get() = buildList {
-        for (kind in OgKindFilter.entries) add(Choice(kind.label, copy(tab = WorkflowsTab.ROUTINES, kind = kind)))
+        for (kind in KindFilter.entries) add(Choice(kind.label, copy(tab = WorkflowsTab.ROUTINES, kind = kind)))
         add(Choice("Approvals", copy(tab = WorkflowsTab.APPROVALS)))
         add(Choice("Run history", copy(tab = WorkflowsTab.RUN_LOGS)))
     }
 
     val statuses: List<Choice> get() = if (tab == WorkflowsTab.ROUTINES) {
-        OgStatusFilter.entries.map { Choice(it.label, copy(status = it)) }
+        StatusFilter.entries.map { Choice(it.label, copy(status = it)) }
     } else emptyList()
 }
 
@@ -306,15 +306,15 @@ data class WorkflowsUiState(
             val q = searchQuery.trim().lowercase(Locale.ROOT)
             return routines.filter { routine ->
                 val kind = when (filters.kind) {
-                    OgKindFilter.ALL -> true
-                    OgKindFilter.WORKFLOWS -> routine.kind == AutomationKind.WORKFLOW
-                    OgKindFilter.PROMPTS -> routine.kind == AutomationKind.TRIGGER
-                    OgKindFilter.SCHEDULES -> routine.kind == AutomationKind.SCHEDULED_TASK
+                    KindFilter.ALL -> true
+                    KindFilter.WORKFLOWS -> routine.kind == AutomationKind.WORKFLOW
+                    KindFilter.PROMPTS -> routine.kind == AutomationKind.TRIGGER
+                    KindFilter.SCHEDULES -> routine.kind == AutomationKind.SCHEDULED_TASK
                 }
                 val status = when (filters.status) {
-                    OgStatusFilter.ALL -> true
-                    OgStatusFilter.ACTIVE -> routine.enabled
-                    OgStatusFilter.PAUSED -> !routine.enabled
+                    StatusFilter.ALL -> true
+                    StatusFilter.ACTIVE -> routine.enabled
+                    StatusFilter.PAUSED -> !routine.enabled
                 }
                 !routine.removed && kind && status && (q.isEmpty() ||
                     routine.name.lowercase(Locale.ROOT).contains(q) ||

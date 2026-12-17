@@ -7,7 +7,7 @@ import ai.alphacompute.os.overlay.model.OverlayVoiceUiPhase
 import ai.alphacompute.os.overlay.ui.assist.AssistSheetInlineSearchBar
 import ai.alphacompute.os.overlay.ui.assist.AssistSheetScreen
 import ai.alphacompute.os.overlay.ui.assist.AttachMediaOverlaySheet
-import ai.alphacompute.os.overlay.ui.assist.OgVoiceDockRow
+import ai.alphacompute.os.overlay.ui.assist.VoiceDockRow
 import ai.alphacompute.os.overlay.ui.components.AlphaWaveformGeometry
 import ai.alphacompute.os.overlay.ui.components.rememberReducedMotion
 import ai.alphacompute.os.overlay.voice.OverlayVoiceController
@@ -529,7 +529,7 @@ class VoiceDockAccessibilityTest {
             screen.setContent {
                 Column(Modifier.padding(horizontal = 16.dp)) {
                     for (phase in phases.keys) {
-                        OgVoiceDockRow(
+                        VoiceDockRow(
                             phase = phase,
                             voiceLevel = 0.25f,
                             isSpeakerMuted = phase == OverlayVoiceUiPhase.PAUSED,

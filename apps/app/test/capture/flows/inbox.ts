@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { Page } from "playwright";
-import type { ThinWebScreenBridge } from "../../../src/assistant/thin-web-screen.ts";
+import type { SuiteWebScreenBridge } from "../../../src/assistant/suite-web-screen.ts";
 import { letter } from "../../fakes/inbox.ts";
 import type { Scene } from "../../fakes/scene.ts";
 import type { AreaFlows, Capture, Flow, PhoneWorld } from "../flow.ts";
@@ -649,7 +649,7 @@ const flows: Flow[] = [
             && "entrySource" in call && call.entrySource === "inbox" && "startVoice" in call && call.startVoice === false
             && Object.keys(call).length === 2)) throw new Error("System chat must open without a query, voice, or mail data");
         });
-        if (capture.world.ask.said.length) throw new Error("The thin app sent a chat turn");
+        if (capture.world.ask.said.length) throw new Error("The suite app sent a chat turn");
         await seen(page, "tacos at ours");
         await shot("The system accepted the request and the email stays in Inbox");
         return;
@@ -1474,16 +1474,16 @@ const flows: Flow[] = [
     },
   },
   {
-    id: "earlier-drafts",
-    title: "After the update nothing the earlier Alpha kept comes in: AlphaConnectionPlugin.java is registered nowhere (MainActivity.java), so earlierSlot fails (platform/adoption.vibe:71) as an empty slot does",
-    stories: ['spec/app/inbox/drafts.md, "Story: Keep the drafts the earlier Alpha kept"', 'spec/app/inbox/letter.md, "Story: Know what was sent"'],
+    id: "imported-drafts",
+    title: "Without AlphaConnectionPlugin registered, no stored encrypted draft slot is imported",
+    stories: ['spec/app/inbox/drafts.md, "Story: Keep imported drafts"', 'spec/app/inbox/letter.md, "Story: Know what was sent"'],
     async run(capture) {
       const { page, shot } = capture;
       await openInbox(capture);
       await page.waitForTimeout(3000);
-      await shot("after the update: no earlier draft set aside, no earlier send taken in, nothing said");
+      await shot("with no connection plugin: no imported draft set aside, no imported send taken in, nothing said");
       await folder(page, "Drafts");
-      await shot("Drafts: none of the drafts the earlier Alpha kept");
+      await shot("Drafts: no imported drafts present");
     },
   },
   {
@@ -2158,8 +2158,8 @@ const flows: Flow[] = [
     },
   },
   {
-    id: "earlier-choice",
-    title: "The account chosen in the earlier Alpha is chosen once",
+    id: "imported-choice",
+    title: "A stored Gmail account choice is applied once",
     stories: ['spec/app/inbox/index.md, "Story: Connect Gmail and keep to its grant"'],
     phone: () => {
       localStorage.setItem(`alpha.gmail.account-choice.v1:${JSON.stringify(["production", "user-1", "org-1"])}`, JSON.stringify("grant-9"));
@@ -2176,7 +2176,7 @@ const flows: Flow[] = [
       const asked = named(page, "Try again");
       if (await asked.isVisible()) await asked.click();
       await row(page, "All hands moved to Thursday").waitFor();
-      await shot("two accounts, the one the earlier Alpha chose already shown");
+      await shot("two accounts, the stored choice already shown");
     },
   },
   {
@@ -3100,8 +3100,8 @@ const more: Flow[] = [
       const onlyCopyStatus = async (status: "saving" | "saved" | "deleting" | "unknown") => {
         if (!standalone(page, "Inbox")) return;
         const response = await page.evaluate(() => {
-          const host: Window & { alphaThinScreen?: ThinWebScreenBridge } = window;
-          return host.alphaThinScreen?.read();
+          const host: Window & { alphaSuiteScreen?: SuiteWebScreenBridge } = window;
+          return host.alphaSuiteScreen?.read();
         });
         const offer = response?.offer;
         if (!offer || offer.view !== "inbox" || offer.layer !== `inbox-copy-${status}` || offer.controls.length !== 0

@@ -40,10 +40,10 @@ public final class AlphaReturnRoutingTest {
     }
 
     @Test
-    public void billingReturnPrefersNativeSettingsOverLegacyWhenHeadless() {
+    public void billingReturnPrefersNativeSettingsOverSuiteWhenHeadless() {
         String core = "ai.alphacompute.alphaphone";
         String nativeSettings = AlphaBillingReturnActivity.NATIVE_SETTINGS_PACKAGE;
-        String legacySettings = AlphaBillingReturnActivity.LEGACY_SETTINGS_PACKAGE;
+        String suiteSettings = AlphaBillingReturnActivity.SUITE_SETTINGS_PACKAGE;
         String nativeInbox = AlphaBillingReturnActivity.NATIVE_INBOX_PACKAGE;
 
         assertEquals(
@@ -59,7 +59,7 @@ public final class AlphaReturnRoutingTest {
             AlphaBillingReturnActivity.resolveReturnPackage(null, false, false, true, true, core)
         );
         assertEquals(
-            legacySettings,
+            suiteSettings,
             AlphaBillingReturnActivity.resolveReturnPackage(null, false, false, false, true, core)
         );
         assertEquals(
@@ -77,7 +77,7 @@ public final class AlphaReturnRoutingTest {
         String core = "ai.alphacompute.alphaphone";
         String nativeSettings = AlphaBillingReturnActivity.NATIVE_SETTINGS_PACKAGE;
         String nativeInbox = AlphaBillingReturnActivity.NATIVE_INBOX_PACKAGE;
-        String legacySettings = AlphaBillingReturnActivity.LEGACY_SETTINGS_PACKAGE;
+        String suiteSettings = AlphaBillingReturnActivity.SUITE_SETTINGS_PACKAGE;
 
         assertEquals(
             nativeSettings,
@@ -104,7 +104,7 @@ public final class AlphaReturnRoutingTest {
             AlphaGoogleReturnActivity.resolveReturnPackage(null, false, false, false, true, false, false, core)
         );
         assertEquals(
-            legacySettings,
+            suiteSettings,
             AlphaGoogleReturnActivity.resolveReturnPackage(null, false, false, false, false, false, true, core)
         );
         assertEquals(

@@ -670,11 +670,11 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     stock("");
     await refused("after setup the built product's Home would not fall to StockLauncher3 alone", tools.aapt);
     stock(home(-1));
-    const nativeMarker = join(held.root, "alpha-next-suite/native-suite/native-suite.mk");
-    const nativeRolesXml = join(held.root, "alpha-next-suite/roles/res/values/config.xml");
-    const legacyTelephonyConfig = join(held.root, "features/telephony-defaults/overlay/frameworks/base/core/res/res/values/config.xml");
-    const legacyTelephonyBackup = readFileSync(legacyTelephonyConfig, "utf8");
-    rmSync(legacyTelephonyConfig);
+    const nativeMarker = join(held.root, "alpha-suite/native-suite/native-suite.mk");
+    const nativeRolesXml = join(held.root, "alpha-suite/roles/res/values/config.xml");
+    const telephonyDefaultsConfig = join(held.root, "features/telephony-defaults/overlay/frameworks/base/core/res/res/values/config.xml");
+    const telephonyDefaultsBackup = readFileSync(telephonyDefaultsConfig, "utf8");
+    rmSync(telephonyDefaultsConfig);
     mkdirSync(dirname(nativeMarker), { recursive: true });
     writeFileSync(nativeMarker, "# native suite\n");
     mkdirSync(dirname(nativeRolesXml), { recursive: true });
@@ -686,14 +686,14 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
       "</resources>",
       "",
     ].join("\n"));
-    const nativeRolesApk = "product/overlay/AlphaNextRolesOverlay.apk";
+    const nativeRolesApk = "product/overlay/AlphaRolesOverlay.apk";
     resourceApk(nativeRolesApk, overlay("roles", "android", 1000), { config_defaultDialer: "ai.alphacompute.native.phone", config_defaultSms: "ai.alphacompute.native.messages" });
     expect(await built(tools.aapt)).toMatchObject({ ok: true, value: { built: true, problems: [] } });
     resourceApk(nativeRolesApk, overlay("roles", "android", 1000), { config_defaultDialer: ALPHA, config_defaultSms: "ai.alphacompute.native.messages" });
-    await refused(`the built product's string/config_defaultDialer is "${ALPHA}" from /product/overlay/AlphaNextRolesOverlay.apk, not ai.alphacompute.native.phone`, tools.aapt);
+    await refused(`the built product's string/config_defaultDialer is "${ALPHA}" from /product/overlay/AlphaRolesOverlay.apk, not ai.alphacompute.native.phone`, tools.aapt);
     rmSync(join(out, nativeRolesApk));
-    rmSync(join(held.root, "alpha-next-suite"), { recursive: true });
-    writeFileSync(legacyTelephonyConfig, legacyTelephonyBackup);
+    rmSync(join(held.root, "alpha-suite"), { recursive: true });
+    writeFileSync(telephonyDefaultsConfig, telephonyDefaultsBackup);
     rmSync(headlessConfig);
     core(activity(".Home", home()));
     stock(home(-1));
@@ -907,8 +907,8 @@ const released = (...argv: string[]) => releasedOver(channelAt().port)(...argv);
 
 // spec/release/index.md, "Story: Publish a release"
 describe("Publish a release", () => {
-  // spec/release/index.md, "Phones read the launcher channel from the stable release of Alpha's repository, AlphaPhone/alpha, known by its permanent id; APKs kept under the repository's earlier names stay valid"
-  it("names the one launcher channel, and keeps the APKs of the repository's earlier names", async () => {
+  // spec/release/index.md, "Phones read the launcher channel from the stable release of Alpha's repository, AlphaPhone/alpha, known by its permanent id; APKs kept under alternate repository slugs stay valid"
+  it("names the one launcher channel, and keeps the APKs of alternate repository slugs", async () => {
     expect(await released("channel")).toEqual({ ok: true, value: {
       repository: "AlphaPhone/alpha", repositoryId: 1396333361, tag: "app-stable-alphacompute",
       manifestUrl: "https://github.com/AlphaPhone/alpha/releases/download/app-stable-alphacompute/alpha-update-stable.json",
@@ -1224,7 +1224,7 @@ with patch("subprocess.run", side_effect=github):
   });
 
   // spec/app/image/index.md, "Story: Sign Alpha's releases with one key"
-  it("reports the channel healthy only for a launcher of Alpha's one key that meets the version floors, kept and served exactly (spec/release/index.md, \"The channel is healthy only while its manifest names a launcher of Alpha's one key, above the retired channel and at least the last recorded release, at an address it keeps, served with exactly its size and digest\")", async () => {
+  it("reports the channel healthy only for a launcher of Alpha's one key that meets the version floors, kept and served exactly (spec/release/index.md, \"The channel is healthy only while its manifest names a launcher of Alpha's one key, above the minimum release code and at least the last recorded release, at an address it keeps, served with exactly its size and digest\")", async () => {
     const apk = json("alpha 122");
     const offer = { schema: "alpha-update/v1", variant: "launcher", versionCode: 122, signerSha256: enrolledSigner.signerSha256, apkUrl: apkUrl(122), sha256: digestOf(apk), sizeBytes: apk.length };
     const status = (manifest: unknown, recordFile?: string) => releasedOver(channelAt({ "alpha-update-stable.json": json(manifest), "alpha-phone-122.apk": apk }, recordFile).port)("status");
@@ -1253,7 +1253,7 @@ with patch("subprocess.run", side_effect=github):
     const retained = channelAt({ "alpha-update-stable.json": json({ ...offer, apkUrl: previousUrl }), [previousUrl]: apk });
     expect(await releasedOver(retained.port)("status")).toMatchObject({ ok: true, value: { versionCode: 122, kept: true, exact: true } });
     expect(retained.reads).toEqual([manifestUrl(), previousUrl]);
-    // spec/release/index.md, "Phones read the launcher channel from the stable release of Alpha's repository, AlphaPhone/alpha, known by its permanent id; APKs kept under the repository's earlier names stay valid": the Android build reads the manifest from the very address the release publishes.
+    // spec/release/index.md, "Phones read the launcher channel from the stable release of Alpha's repository, AlphaPhone/alpha, known by its permanent id; APKs kept under alternate repository slugs stay valid": the Android build reads the manifest from the very address the release publishes.
     const host = JSON.parse(readFileSync(place("android/host.json"), "utf8")) as { buildConfigFields: { name: string; value: unknown }[]; osModules: { module: string }[] };
     expect(host.buildConfigFields.find((field) => field.name === "ALPHA_UPDATE_MANIFEST_URL")?.value).toBe(manifestUrl());
     expect(host.osModules.some((entry) => entry.module === "reminders")).toBe(true);
@@ -1536,17 +1536,17 @@ else:
     job.controller = controller;
     const osCI = { ...run(21, "ci", "push"), head_sha: osSource };
     const published = { ...prepared, history: [sha, osSource, controller], osCI };
-    const legacy = { era: "legacy", launcher: sha, source: controller };
-    return { directory, sha, save, job, invoke, unsignedReceipt, handoff, osSource, controller, osCI, published, legacy };
+    const unversioned = { era: "unversioned", launcher: sha, source: controller };
+    return { directory, sha, save, job, invoke, unsignedReceipt, handoff, osSource, controller, osCI, published, unversioned };
   }
 
-  it("binds legacy and versioned Pixel signing to the admitted product and its successful main CI", () => {
+  it("binds unversioned and versioned Pixel signing to the admitted product and its successful main CI", () => {
     // spec/release/index.md, "The versioned release opens to downloads only for the signed launcher and production Pixel files it identifies"
-    const { directory, sha, save, job, invoke, unsignedReceipt, handoff, osSource, controller, osCI, published, legacy } = pixelDelivery();
+    const { directory, sha, save, job, invoke, unsignedReceipt, handoff, osSource, controller, osCI, published, unversioned } = pixelDelivery();
     save({ ...published, reservationJob: "candidate" });
-    expect(handoff(30)).toEqual(legacy);
+    expect(handoff(30)).toEqual(unversioned);
     save({ ...published, reservationJob: "queue-candidate" });
-    expect(handoff(40, unsignedReceipt)).toEqual(legacy);
+    expect(handoff(40, unsignedReceipt)).toEqual(unversioned);
     expect(() => handoff(40, unsignedReceipt, "21", "1")).toThrow(/versioned production release/);
     save(published);
     expect(handoff(40, unsignedReceipt)).toEqual({ era: "versioned", launcher: sha, source: sha });
@@ -1581,14 +1581,14 @@ else:
 
   it("checks Pixel pins, CI results and main history before handing off the OS build", () => {
     // spec/release/index.md, "The versioned release opens to downloads only for the signed launcher and production Pixel files it identifies"
-    const { sha, save, unsignedReceipt, handoff, osSource, controller, osCI, published, legacy } = pixelDelivery();
+    const { sha, save, unsignedReceipt, handoff, osSource, controller, osCI, published, unversioned } = pixelDelivery();
     const olderPin = { "eliza.lock.json": { sha: "older pin" }, "apps/app/aosp/pixel10a-enrollment.json": null };
     save({ ...published, pixelInputs: { [sha]: olderPin }, ciRuns: [osCI] });
     expect(handoff(40, unsignedReceipt)).toEqual({ era: "versioned", launcher: sha, source: osSource });
     save({ ...published, pixelInputs: { [sha]: olderPin, [osSource]: olderPin }, ciRuns: [osCI] });
     expect(() => handoff(40, unsignedReceipt)).toThrow(/controller's Pixel inputs/);
     expect(handoff(40, unsignedReceipt, "21", "1")).toEqual({ era: "versioned", launcher: sha, source: osSource });
-    expect(handoff(40, unsignedReceipt, "", "", "qualification")).toEqual({ ...legacy, era: "versioned" });
+    expect(handoff(40, unsignedReceipt, "", "", "qualification")).toEqual({ ...unversioned, era: "versioned" });
     expect(() => handoff(40, unsignedReceipt, "21", "1", "qualification")).toThrow(/versioned production release/);
     expect(() => handoff(40, unsignedReceipt, "21")).toThrow(/both OS CI coordinates/);
     expect(() => handoff(30)).toThrow(/Unexpected launcher receipt/);
@@ -1760,7 +1760,7 @@ else:
       vi.stubEnv("GH_TOKEN", undefined);
       expect(await released("upstream", "--out", join(directory, "local-upstream.json"))).toMatchObject({ ok: true });
       expect(seen).toEqual([[page, "Bearer fixture"], [page, "Bearer fixture"], [manifestUrl(), undefined], [download, undefined], [page, undefined]]);
-      // spec/release/index.md, "Phones read the launcher channel from the stable release of Alpha's repository, AlphaPhone/alpha, known by its permanent id; APKs kept under the repository's earlier names stay valid"
+      // spec/release/index.md, "Phones read the launcher channel from the stable release of Alpha's repository, AlphaPhone/alpha, known by its permanent id; APKs kept under alternate repository slugs stay valid"
       seen.length = 0;
       manifestRedirect = "https://example.invalid/fixture";
       const refusal = await Effect.runPromiseExit(release(["status"]));
@@ -3191,7 +3191,7 @@ describe("Publish a signed OS update", () => {
 });
 
 // spec/app/image/index.md, "Story: Stage Alpha into an image"
-describe("Stage Alpha NEXT Cuttlefish suite", () => {
+describe("Stage Alpha Cuttlefish suite", () => {
   const elf64 = (machine: number) => {
     const buffer = Buffer.alloc(64);
     buffer.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1], 0);
@@ -3558,7 +3558,7 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     expect(refused).toMatchObject({ ok: false, problems: ["headless core APK requires --with-launcher3"] });
   });
 
-  it("stages all 21 pure-native APKs with --with-native-ui, skips all 18 thin APKs, prevents Soong override collisions, updates roles and Launcher3 layout, and enforces Core signer parity", async () => {
+  it("stages all 21 pure-native APKs with --with-native-ui, skips all 18 suite APKs, prevents Soong override collisions, updates roles and Launcher3 layout, and enforces Core signer match", async () => {
     const directory = scratch();
     const { apksDir, source } = fixtureSuiteApks(directory, (dir) => {
       storedApk(dir, "core-debug.apk", headlessLibraries());
@@ -3591,7 +3591,7 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     for (const apkName of allNativeApkNames) {
       storedApk(nativeDir, apkName, { "META-INF/MANIFEST.MF": Buffer.from("Manifest-Version: 1.0\n") });
     }
-    const allThinIds = [
+    const allSuiteIds = [
       "phone",
       "messages",
       "contacts",
@@ -3624,9 +3624,9 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
       ok: true,
       value: {
         valid: true,
-        thinAppCount: 0,
+        suiteAppCount: 0,
         nativeAppCount: 21,
-        skippedThinAppIds: allThinIds,
+        skippedSuiteAppIds: allSuiteIds,
         modules: {
           heliboard: { enabled: true, present: true },
           seedvault: { enabled: true, present: true },
@@ -3652,7 +3652,7 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     expect(staged).toMatchObject({
       ok: true,
       value: {
-        skippedThinAppIds: allThinIds,
+        skippedSuiteAppIds: allSuiteIds,
         roleOverrides: {
           BROWSER: "ai.alphacompute.native.browser",
           NOTES: "ai.alphacompute.native.notes",
@@ -3815,7 +3815,7 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     expect(releaseManifest.nativeApps.every((row) => row.matchesCoreSigner && row.matchesReleaseSigner && row.certificateSha256 === releaseSignerSha256)).toBe(true);
   });
 
-  it("resolves all 21 release-suite-apks pure-native filenames in a single shared directory without staging legacy thin APKs", async () => {
+  it("resolves all 21 release-suite-apks pure-native filenames in a single shared directory without staging suite APKs", async () => {
     const directory = scratch();
     const sharedDir = join(directory, "suite-apks-signed");
     mkdirSync(sharedDir, { recursive: true });

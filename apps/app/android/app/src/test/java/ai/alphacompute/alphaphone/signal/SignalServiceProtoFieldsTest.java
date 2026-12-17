@@ -374,9 +374,9 @@ public class SignalServiceProtoFieldsTest {
         assertTrue(contacts.get(2).hasInboxPosition());
         assertEquals(0, contacts.get(2).inboxPosition());
         assertFalse(contacts.get(3).hasInboxPosition());
-        var legacy = new SignalEncryptedStore.ChatRecord(
+        var unindexed = new SignalEncryptedStore.ChatRecord(
             missing.toString(), "direct", "Fixture", null, missing.toString(), null, 0L, 0);
-        assertFalse(legacy.hasInboxPosition());
+        assertFalse(unindexed.hasInboxPosition());
 
         Path tempDir = Files.createTempDirectory("signal-position");
         try {

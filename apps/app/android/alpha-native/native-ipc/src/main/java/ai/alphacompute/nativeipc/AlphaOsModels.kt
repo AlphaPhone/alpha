@@ -100,7 +100,7 @@ data class ProfileRestoreSummary(
     val preservedEditDescriptions: List<String>,
 ) : ProfileChange
 
-/** Phone Use & APK Control subsystem state backed by Phase 1 control bridges & Android OS stores. */
+/** Phone Use & APK Control subsystem state backed by control bridges & Android OS stores. */
 data class PhoneUseState(
     val appFunctionsAvailable: Boolean = false,
     val accessibilityActive: Boolean = false,
@@ -238,7 +238,7 @@ data class PlayComponentStep(
     val liveDeviceStatus: String? = null,
 )
 
-/** Sandboxed Google Play (`GmsCompat`) subsystem state backed by Phase 1's [AlphaPlayBridge]. */
+/** Sandboxed Google Play (`GmsCompat`) subsystem state backed by [AlphaPlayBridge]. */
 data class SandboxedPlayState(
     val phase: PlayInstallPhase = PlayInstallPhase.IDLE,
     val gmsCompatPresent: Boolean = false,
@@ -313,7 +313,7 @@ data class RroTargetStatus(
     val enabledInOverlayManager: Boolean = false,
 )
 
-/** Themes & Navigation subsystem state backed by Phase 1's `AlphaThemeBridge` + durable SharedPreferences. */
+/** Themes & Navigation subsystem state backed by `AlphaThemeBridge` + durable SharedPreferences. */
 data class ThemesAndNavState(
     val activeThemeMode: AlphaThemeMode = AlphaThemeMode.MaterialYou,
     val activeNavMode: NavPolicyMode = NavPolicyMode.STOCK_RECENTS,
@@ -414,7 +414,7 @@ enum class LocalAiMode(
     }
 }
 
-/** Hardware RAM and disk compatibility verdict reported by Alpha Core for a local model. */
+/** Hardware RAM and disk fit verdict reported by Alpha Core for a local model. */
 data class LocalAiModelFit(
     val fits: Boolean = false,
     val fitsRam: Boolean = false,

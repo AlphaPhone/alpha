@@ -1230,7 +1230,7 @@ describe("Alpha Phone Google Drive app", () => {
     await until(alpha, rt, Viewer, (v) => v.loadError === "ViewerTooLarge");
   });
 
-  it("shows top-level Back to Home in monolithic launcher Drive and hides it in standalone Drive", async () => {
+  it("shows top-level Back to Home in integrated launcher Drive and hides it in standalone Drive", async () => {
     const world = scene();
     world.drive.accounts = [fullDriveAccount()];
     const { alpha } = await open(world, driveMounts);

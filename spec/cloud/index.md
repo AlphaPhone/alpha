@@ -78,7 +78,7 @@ pure val alphaName = "Alpha"
 ### Production trusts only the release signer, and staging also the debug signer
 
 The release signer is the public digest of the key Alpha's distributed
-builds are signed with (`legacy/android/release-signer.json`). The debug
+builds are signed with (`apps/app/aosp/signing/release-signer.json`). The debug
 signer is the digest of the Android host's debug keystore; it is added here
 when the Android area brings that keystore in, and until then staging trusts
 the release signer alone.

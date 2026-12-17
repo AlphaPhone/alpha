@@ -67,9 +67,8 @@ import java.util.*;
  * geometry. Alpha owns its native windows: the site permission, website sign-in and photo prompts,
  * the tab frame's loading and failure message, the file, share and other-browser choosers,
  * fullscreen video, the download review and list ({@link AlphaBrowserDownloads}) and the reviewed
- * page reading ({@link AlphaReviewedReading}). This is Alpha's fork of the shared
- * plugin-native-browser-surface tab host; the stores, profile rules, link, origin, download and
- * reading policies, attested login fields and blob capture stay shared at the reviewed pin.
+ * page reading ({@link AlphaReviewedReading}). The stores, profile rules, link, origin, download
+ * and reading policies, attested login fields and blob capture stay shared.
  *
  * <p>Public navigation only. Child WebViews deliberately have no app JavaScript interface and are
  * never Alpha's Default profile. Normal tabs share one persistent browser-only profile (P-04), so

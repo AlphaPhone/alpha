@@ -1,10 +1,10 @@
-// spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"; spec/app/telegram/index.md, "Story: Sign in to Telegram again now that my agent holds it"; spec/app/home/cards.md, "Telegram, Slack and Signal show unread counts and up to two previews only for connected accounts with unread rows, and label stale data"
+// spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"; spec/app/telegram/index.md, "Story: Sign in to Telegram through my agent"; spec/app/home/cards.md, "Telegram, Slack and Signal show unread counts and up to two previews only for connected accounts with unread rows, and label stale data"
 import {
   ChatListMachine, ConversationMachine, MediaMimeWire, TelegramAccountRefused, TelegramAccountUnreachable, chatListScreen, conversationScreen, isHttpsUrl, telegramAccountClient, telegramMediaMaxBytes,
   type BotCallbackInput, type Change, type ChatListScreen, type ChatListView, type ConversationScreen, type ConversationView, type ForwardMessagesInput, type Person, type PinMessageInput, type Proposal, type RequestWebAppInput, type SearchPage, type SendMediaInput, type Status, type TelegramAccountClient, type TelegramBotCallbackAnswer, type TelegramBotCommand, type TelegramChat, type TelegramForwardResult, type TelegramMediaMime, type TelegramMeProfile, type TelegramMessageMedia, type TelegramPeerProfile, type TelegramPinResult, type Told, type UpdateMeProfileInput,
 } from "@elizaos/plugin-telegram-client"
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
-import { retiredTelegramSignIn, telegramChatBehind, telegramNoticeOpens, telegramOffered, telegramPhotoIsCurrent, telegramSearchGoesOut, telegramSearchWait, telegramShowsChats } from "../../gen/app__telegram.effect.vibe"
+import { clearedTelegramSignIn, telegramChatBehind, telegramNoticeOpens, telegramOffered, telegramPhotoIsCurrent, telegramSearchGoesOut, telegramSearchWait, telegramShowsChats } from "../../gen/app__telegram.effect.vibe"
 import { waiting } from "../home/waiting.vibe"
 import { MessagingBridge, type MessagingContextSnapshot, contextTeller } from "../messaging/bridge.vibe"
 import { Agent, Device, type MessagingSlot, type NoticeLinkFor, type Reached, Vault, agentRoute } from "../platform/index.vibe"
@@ -245,7 +245,7 @@ function mergePeerProfile(prev: TelegramPeerProfile | undefined, loaded: Telegra
   return mergedMembers === undefined ? loaded : { ...loaded, members: mergedMembers }
 }
 
-function makeStage2DeskActions(deps: {
+function makeDeskMediaActions(deps: {
   readonly client: TelegramAccountClient
   readonly shown: Shelf<TelegramShown>
   readonly chats: ConversationScreen
@@ -617,9 +617,9 @@ const made = effect {
     try show({})
   }
 
-  const retired: MessagingSlot = "messaging-sessions:telegram:v2"
-  if (retired === retiredTelegramSignIn) (try Vault).remove(retired) catch () => undefined
-  const stage2Actions = makeStage2DeskActions({
+  const storedSlot: MessagingSlot = "messaging-sessions:telegram:v2"
+  if (storedSlot === clearedTelegramSignIn) (try Vault).remove(storedSlot) catch () => undefined
+  const mediaActions = makeDeskMediaActions({
     client,
     shown,
     chats,
@@ -750,7 +750,7 @@ const made = effect {
       }
       try show({})
     },
-    ...stage2Actions,
+    ...mediaActions,
     ...botActions,
     effect approve() {
       const pending = shown.get().proposal

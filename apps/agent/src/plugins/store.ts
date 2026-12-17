@@ -16,7 +16,7 @@ import { maxTombstones, remembered } from "../../gen/kit__merge.ts";
 /** Default list identifier always present in Reminders. */
 export const DEFAULT_LIST_ID = "default";
 
-/** Snooze length for an alarm whose owner picked none: `defaultSnooze` in spec/app/clock/alarms.md (v121's ten minutes). */
+/** Snooze length for an alarm whose owner picked none: `defaultSnooze` in spec/app/clock/alarms.md (ten minutes). */
 export const DEFAULT_SNOOZE_MINUTES = 10;
 const MAX_ALARMS = 64;
 const MAX_TIMERS = 16;
@@ -571,7 +571,7 @@ export class AlphaAppsStore {
   private clock: ClockSnapshot;
   private reminders: RemindersSnapshot;
   private readonly deletedItems = new Map<string, ReminderItemRecord>();
-  private completionUndo: { readonly key: string; readonly classic: boolean; readonly before: ReminderItemRecord; readonly after: ReminderItemRecord; readonly at: number } | undefined;
+  private completionUndo: { readonly key: string; readonly unversioned: boolean; readonly before: ReminderItemRecord; readonly after: ReminderItemRecord; readonly at: number } | undefined;
   private readonly clockFn: () => number;
 
   constructor(options: { readonly stateDirectory?: string; readonly now?: () => number } = {}) {
@@ -1165,7 +1165,7 @@ export class AlphaAppsStore {
   }
 
   // spec/agent/index.md, "Standalone Reminders can undo only its exact confirmed completion within five seconds"
-  offerCompletionUndo(before: ReminderItemRecord, completed: ReminderItemRecord, after: ReminderItemRecord, version: number, classic: boolean): string | undefined {
+  offerCompletionUndo(before: ReminderItemRecord, completed: ReminderItemRecord, after: ReminderItemRecord, version: number, unversioned: boolean): string | undefined {
     const at = completed.updatedAtMs;
     if (before.completed || before.id !== completed.id || before.revision + 1 !== completed.revision ||
       this.reminders.version - version !== after.revision - completed.revision ||
@@ -1173,8 +1173,8 @@ export class AlphaAppsStore {
       !isDeepStrictEqual(after, { ...completed, agentTaskId: after.agentTaskId, revision: after.revision, updatedAtMs: after.updatedAtMs }) ||
       !canRestoreReminderCompletion(after.revision, after.revision, true, this.now() - at)) return undefined;
     const key = randomUUID();
-    this.completionUndo = { key, classic, before, after, at };
-    return classic ? undefined : key;
+    this.completionUndo = { key, unversioned, before, after, at };
+    return unversioned ? undefined : key;
   }
 
   restoreCompletion(id: string, expectedRevision: number, key: string): ReminderItemRecord | undefined {
@@ -1194,7 +1194,7 @@ export class AlphaAppsStore {
   restoreItem(id: string, fallback?: unknown): ReminderItemRecord | undefined {
     if (this.reminders.items.some((row) => row.id === id)) {
       const held = this.completionUndo;
-      if (!held?.classic || held.before.id !== id || !isPlainRecord(fallback)) return undefined;
+      if (!held?.unversioned || held.before.id !== id || !isPlainRecord(fallback)) return undefined;
       const fields = ["id", "revision", "title", "notes", "listId", "dueDate", "dueMinute", "alertMinutes", "recurrence",
         "priority", "flagged", "completed", "subtasks"] as const;
       if (!fields.every((field) => isDeepStrictEqual(fallback[field], held.before[field]))) return undefined;

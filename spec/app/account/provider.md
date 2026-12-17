@@ -88,7 +88,7 @@ type Moved = { state: Provider, out: List[Effect] }
 
 ### Only the phone's verifier receives a typed key
 
-On Classic Android, verification sends a text key only to Cerebras and
+In the Android launcher, verification sends a text key only to Cerebras and
 a voice key only to Cartesia. A redirect, a timeout or an unavailable
 verifier leaves the key unchecked. A refused key stays unsaved. The
 phone holds a checked candidate in memory for at most two minutes and
@@ -209,7 +209,7 @@ longer the one shown. The owner can confirm a change or remove a key
 only after the status arrives. Once confirmed, the change keeps the
 reviewed revision until it ends. Status reads wait until then.
 
-The Classic Android bridge accepts only a reply carrying the requested
+The launcher Android bridge accepts only a reply carrying the requested
 ticket. A lower revision, or different provider or key details at the
 same revision, cannot replace what was read. A reply retired by a
 restart or erase cannot change the displayed provider or preferences.
@@ -332,7 +332,7 @@ A missing or mismatched answer retires the check and asks the phone
 to discard any candidate before the status is read again. A text key
 can be used, or saved without switching away from Cloud or On-Device.
 
-On Classic Android, removing the active text key leaves Account undecided
+In the Android launcher, removing the active text key leaves Account undecided
 while the language model still expects the owner's key. Saving a replacement
 would resume requests. Alpha offers only the reviewed choice to use that
 key or to cancel. The phone refuses a request to save without switching
@@ -432,7 +432,7 @@ command can answer on this phone"), and does not pass through this page.
 
 ### Choosing shows what that provider sends, from Account or from the assistant's card, and only a choice the owner confirmed for the provider as it is now is carried out
 
-In Classic the on-device language model can be active while Account
+In the launcher the on-device language model can be active while Account
 remembers the last provider. Returning to that provider from On-Device
 requires a fresh review by the owner. Opening or declining the review
 leaves both the language model and the voice preference alone.

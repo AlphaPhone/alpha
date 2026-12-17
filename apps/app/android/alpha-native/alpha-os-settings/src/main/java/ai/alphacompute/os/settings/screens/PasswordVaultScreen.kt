@@ -560,7 +560,7 @@ internal fun PasswordVaultScreen(
             val isAlphaAutofillActive = state.autofill.autofillSelection == "this-app"
             val autofillLabel = when (state.autofill.autofillSelection) {
                 "this-app" -> "Active"
-                "legacy-core" -> "Alpha Core"
+                "alpha-core" -> "Alpha Core"
                 "proton" -> "Proton Pass"
                 "other" -> state.autofill.autofillServicePackage.ifBlank { "Other" }
                 "none" -> "Off"
@@ -568,7 +568,7 @@ internal fun PasswordVaultScreen(
             }
             val autofillTone = when (state.autofill.autofillSelection) {
                 "this-app", "proton" -> StatusTone.Ok
-                "legacy-core", "other" -> StatusTone.Active
+                "alpha-core", "other" -> StatusTone.Active
                 else -> StatusTone.Neutral
             }
             val autofillSummary = when {
@@ -576,7 +576,7 @@ internal fun PasswordVaultScreen(
                     "Autofill is not supported on this device"
                 isAlphaAutofillActive ->
                     "Alpha Password Vault fills and saves logins across apps and browsers"
-                state.autofill.autofillSelection == "legacy-core" ->
+                state.autofill.autofillSelection == "alpha-core" ->
                     "Switch to Alpha Password Vault to fill and save logins from this vault"
                 state.autofill.autofillSelection == "proton" ->
                     "Proton Pass is active. Switch to Alpha Password Vault anytime."

@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  ALPHA_NEXT_WALLPAPER_SOURCE,
+  ALPHA_WALLPAPER_SOURCE,
   FRAMEWORK_DEFAULT_WALLPAPER_REL,
   HEADLESS_CORE_APK_NAME,
   NATIVE_CAMERA_PACKAGE,
@@ -36,8 +36,8 @@ const releaseSigner = (JSON.parse(
 const registryApps = (JSON.parse(
   readFileSync(path.join(repoRoot, "apps/app/android/suite/apps.json"), "utf8"),
 ) as { readonly apps: readonly { readonly id: string }[] }).apps;
-const replacedThinIds = new Set(registryApps.map((entry) => entry.id).filter((id) => id !== "core"));
-const activeThinIds = registryApps.map((entry) => entry.id).filter((id) => id !== "core" && !replacedThinIds.has(id));
+const replacedSuiteIds = new Set(registryApps.map((entry) => entry.id).filter((id) => id !== "core"));
+const activeSuiteIds = registryApps.map((entry) => entry.id).filter((id) => id !== "core" && !replacedSuiteIds.has(id));
 
 const scratchDirs: string[] = [];
 
@@ -215,8 +215,8 @@ function makeBasePixelStage(stagedDir: string): void {
   mkdirSync(path.join(stagedDir, "provisioning/overlay/frameworks/base/core/res/res/values"), { recursive: true });
   mkdirSync(path.join(stagedDir, "brand/image-features/telephony-defaults/overlay/frameworks/base/core/res/res/values"), { recursive: true });
   mkdirSync(path.join(stagedDir, "native-arm64"), { recursive: true });
-  writeFileSync(path.join(stagedDir, "Launcher.apk"), "monolith-apk");
-  writeFileSync(path.join(stagedDir, "native-arm64/libold.so"), "old-so");
+  writeFileSync(path.join(stagedDir, "Launcher.apk"), "integrated-apk");
+  writeFileSync(path.join(stagedDir, "native-arm64/libstale.so"), "stale-so");
   writeFileSync(
     path.join(stagedDir, "brand/image-features/product.mk"),
     [
@@ -254,8 +254,8 @@ function makeBasePixelStage(stagedDir: string): void {
       "",
       "prebuilt_priv_app_native {",
       '    name: "AlphaPhone_native_0",',
-      '    src: "native-arm64/libold.so",',
-      '    filename: "libold.so",',
+      '    src: "native-arm64/libstale.so",',
+      '    filename: "libstale.so",',
       '    relative_install_path: "AlphaPhone/lib/arm64",',
       "    product_specific: true,",
       "}",
@@ -331,9 +331,9 @@ function makeSignedSuiteDir(
     digests.set(entry.signedAsset, sha);
     checksumLines.push(`${sha}  ${entry.signedAsset}`);
   }
-  for (const id of activeThinIds) {
-    const name = `alpha-thin-${id}-release.apk`;
-    const sha = makeZipApk(path.join(suiteDir, name), { "AndroidManifest.xml": `thin-${id}` });
+  for (const id of activeSuiteIds) {
+    const name = `alpha-suite-${id}-release.apk`;
+    const sha = makeZipApk(path.join(suiteDir, name), { "AndroidManifest.xml": `suite-${id}` });
     digests.set(name, sha);
     checksumLines.push(`${sha}  ${name}`);
   }
@@ -504,7 +504,7 @@ describe("pixel-native-suite", () => {
       if (name === "enrollment.json" || name === "system-updater/product.mk") rmSync(file);
       else writeFileSync(file, "stale");
       expect(stage, name).toThrow(/updater/);
-      expect(readFileSync(path.join(stagedDir, "Launcher.apk"), "utf8")).toBe("monolith-apk");
+      expect(readFileSync(path.join(stagedDir, "Launcher.apk"), "utf8")).toBe("integrated-apk");
       writeFileSync(file, original);
     }
   });
@@ -520,10 +520,10 @@ describe("pixel-native-suite", () => {
     const sums = path.join(suiteDir, "SHA256SUMS.txt");
     writeFileSync(sums, readFileSync(sums, "utf8").replace(digests.get(HEADLESS_CORE_APK_NAME)!, hash));
     expect(() => stagePixelNativeSuite({ repoRoot, stagedDir, suiteApksDir: suiteDir, ...tools })).toThrow(/libelizainference.so/);
-    expect(readFileSync(path.join(stagedDir, "Launcher.apk"), "utf8")).toBe("monolith-apk");
+    expect(readFileSync(path.join(stagedDir, "Launcher.apk"), "utf8")).toBe("integrated-apk");
   });
 
-  it("stages verified Headless Core, Launcher3, and all 21 pure-native APKs with zero thin APKs onto Pixel 10a", () => {
+  it("stages verified Headless Core, Launcher3, and all 21 pure-native APKs with zero suite wrapper APKs onto Pixel 10a", () => {
     const { stagedDir, suiteDir, digests, tools } = prepareStageFixture("alpha-native-stage-");
     writeFileSync(path.join(suiteDir, "build-manifest.json"), JSON.stringify({ requestedVersionCode: "", resolvedVersion: "42" }));
     const enrolledProduct = readFileSync(path.join(stagedDir, "alpha_stallion_phone.mk"), "utf8");
@@ -538,7 +538,7 @@ describe("pixel-native-suite", () => {
 
     expect(result.headlessCoreSha256).toBe(digests.get(HEADLESS_CORE_APK_NAME));
     expect(result.nativeApkCount).toBe(21);
-    expect(result.thinApkCount).toBe(0);
+    expect(result.suiteApkCount).toBe(0);
     expect(result.screenshotActionPatch).toBe("skipped");
     expect(result.launcherForegroundPatch).toBe("skipped");
     expect(result.launcherNoBouncePatch).toBe("skipped");
@@ -547,7 +547,7 @@ describe("pixel-native-suite", () => {
     expect(result.nativeAppOpsPatch).toBe("skipped");
     expect(result.provisionOobePatch).toBe("skipped");
     expect(result.provisionPrivappPatch).toBe("skipped");
-    expect([...result.skippedThinIds].sort()).toEqual([...replacedThinIds].sort());
+    expect([...result.skippedSuiteIds].sort()).toEqual([...replacedSuiteIds].sort());
     expect(existsSync(path.join(stagedDir, "provisioning/preferred-apps/launcher-home.xml"))).toBe(false);
     expect(readFileSync(path.join(stagedDir, "product.mk"), "utf8")).not.toContain("launcher-home.xml");
     expect(existsSync(path.join(stagedDir, "brand/image-features/telephony-defaults"))).toBe(false);
@@ -556,7 +556,7 @@ describe("pixel-native-suite", () => {
     expect(imageFeaturesMk).not.toContain("alpha_telephony_defaults_dir");
     expect(existsSync(path.join(stagedDir, "launcher-features/core-provisioning/overlay/frameworks/base/core/res/res/values/config.xml"))).toBe(true);
     expect(existsSync(path.join(stagedDir, "native-arm64/libeliza_node.so"))).toBe(true);
-    expect(existsSync(path.join(stagedDir, "native-arm64/libold.so"))).toBe(false);
+    expect(existsSync(path.join(stagedDir, "native-arm64/libstale.so"))).toBe(false);
     expect(readFileSync(path.join(stagedDir, "config.fs"), "utf8")).toContain("mode: 0755");
 
     const updatedProduct = JSON.parse(readFileSync(path.join(stagedDir, "physical-product.json"), "utf8")) as {
@@ -567,30 +567,30 @@ describe("pixel-native-suite", () => {
     const stallionMk = readFileSync(path.join(stagedDir, "alpha_stallion_phone.mk"), "utf8");
     expect(stallionMk).toBe(enrolledProduct);
     expect(imageFeaturesMk).toContain("include vendor/alphaphone/brand/image-features/require-system-updater.mk");
-    expect(imageFeaturesMk).toContain("$(call inherit-product, vendor/alphaphone/alpha-next-suite/alpha-suite.mk)");
+    expect(imageFeaturesMk).toContain("$(call inherit-product, vendor/alphaphone/alpha-suite/alpha-suite.mk)");
 
-    const suiteMk = readFileSync(path.join(stagedDir, "alpha-next-suite/alpha-suite.mk"), "utf8");
+    const suiteMk = readFileSync(path.join(stagedDir, "alpha-suite/alpha-suite.mk"), "utf8");
     expect(suiteMk).toContain("Launcher3QuickStep");
     expect(suiteMk).toContain("branding/branding.mk");
     expect(suiteMk).toContain("native-suite/native-suite.mk");
     expect(suiteMk).toContain("launcher3/launcher3.mk");
-    expect(suiteMk).toContain("$(call inherit-product, $(alpha_next_suite_dir)/control-bridge/control-bridge.mk)");
-    expect(suiteMk).toContain("$(call inherit-product, $(alpha_next_suite_dir)/sandboxed-play/sandboxed-play.mk)");
-    expect(suiteMk).toContain("$(call inherit-product, $(alpha_next_suite_dir)/themes/themes.mk)");
+    expect(suiteMk).toContain("$(call inherit-product, $(alpha_suite_dir)/control-bridge/control-bridge.mk)");
+    expect(suiteMk).toContain("$(call inherit-product, $(alpha_suite_dir)/sandboxed-play/sandboxed-play.mk)");
+    expect(suiteMk).toContain("$(call inherit-product, $(alpha_suite_dir)/themes/themes.mk)");
     expect(suiteMk).not.toContain("heliboard.mk");
-    expect(existsSync(path.join(stagedDir, "alpha-next-suite/heliboard"))).toBe(false);
-    expect(suiteMk).toContain("$(call inherit-product, $(alpha_next_suite_dir)/seedvault/seedvault.mk)");
+    expect(existsSync(path.join(stagedDir, "alpha-suite/heliboard"))).toBe(false);
+    expect(suiteMk).toContain("$(call inherit-product, $(alpha_suite_dir)/seedvault/seedvault.mk)");
     expect(suiteMk).not.toContain("overlay/config/config.xml");
-    expect(existsSync(path.join(stagedDir, "alpha-next-suite/overlay-config/config.xml"))).toBe(false);
+    expect(existsSync(path.join(stagedDir, "alpha-suite/overlay-config/config.xml"))).toBe(false);
     for (const platformModule of PIXEL_NATIVE_PLATFORM_MODULES) {
-      expect(existsSync(path.join(stagedDir, "alpha-next-suite", platformModule, "Android.bp"))).toBe(true);
-      expect(existsSync(path.join(stagedDir, "alpha-next-suite", platformModule, `${platformModule}.mk`))).toBe(true);
+      expect(existsSync(path.join(stagedDir, "alpha-suite", platformModule, "Android.bp"))).toBe(true);
+      expect(existsSync(path.join(stagedDir, "alpha-suite", platformModule, `${platformModule}.mk`))).toBe(true);
     }
-    const stagedSecureCamera = readFileSync(path.join(stagedDir, "alpha-next-suite", SYSTEMUI_SECURE_CAMERA_OVERLAY_REL), "utf8");
+    const stagedSecureCamera = readFileSync(path.join(stagedDir, "alpha-suite", SYSTEMUI_SECURE_CAMERA_OVERLAY_REL), "utf8");
     expect(stagedSecureCamera).toContain(`<string name="config_cameraGesturePackage" translatable="false">${NATIVE_CAMERA_PACKAGE}</string>`);
     expect(stagedSecureCamera).not.toContain(">ai.alphacompute.camera<");
 
-    const rolesConfig = readFileSync(path.join(stagedDir, "alpha-next-suite/roles/res/values/config.xml"), "utf8");
+    const rolesConfig = readFileSync(path.join(stagedDir, "alpha-suite/roles/res/values/config.xml"), "utf8");
     for (const [roleKey, rolePkg] of [
       ["config_defaultBrowser", "ai.alphacompute.native.browser"],
       ["config_defaultNotes", "ai.alphacompute.native.notes"],
@@ -602,7 +602,7 @@ describe("pixel-native-suite", () => {
     }
     expect(rolesConfig).toContain('<bool name="config_enableDefaultNotes">true</bool>');
     const stagedQs = readFileSync(
-      path.join(stagedDir, "alpha-next-suite/branding/overlay/frameworks/base/packages/SystemUI/res/values/alpha-quick-settings.xml"),
+      path.join(stagedDir, "alpha-suite/branding/overlay/frameworks/base/packages/SystemUI/res/values/alpha-quick-settings.xml"),
       "utf8",
     );
     expect(stagedQs).toContain("custom(ai.alphacompute.os.overlay/.AlphaQuickSettingsTileService)");
@@ -610,7 +610,7 @@ describe("pixel-native-suite", () => {
     expect(stagedQs).not.toContain(",wallet,");
     expect(stagedQs).not.toContain(",controls,");
 
-    const layout = readFileSync(path.join(stagedDir, "alpha-next-suite/launcher3/partner/res/xml/partner_default_layout.xml"), "utf8");
+    const layout = readFileSync(path.join(stagedDir, "alpha-suite/launcher3/partner/res/xml/partner_default_layout.xml"), "utf8");
     expect(layout).toContain("ai.alphacompute.native.assistant");
     expect(layout).toContain("ai.alphacompute.native.phone");
     expect(layout).toContain("ai.alphacompute.native.messages");
@@ -619,20 +619,20 @@ describe("pixel-native-suite", () => {
     expect(layout).toContain("ai.alphacompute.native.browser");
     expect(layout).toContain("ai.alphacompute.os.settings");
     expect(layout).not.toContain('packageName="ai.alphacompute.phone"');
-    expect(layout).not.toContain("ThinAppActivity");
+    expect(layout).not.toContain("SuiteAppActivity");
     expect((layout.match(/container="-101"/g) ?? []).length).toBe(5);
     expect((layout.match(/<appwidget\b/g) ?? []).length).toBe(4);
     expect(layout).not.toContain("AlphaSearchWidgetProvider");
 
-    const sourceWallpaper = readFileSync(path.join(repoRoot, ALPHA_NEXT_WALLPAPER_SOURCE));
-    const stagedWallpaper = readFileSync(path.join(stagedDir, "alpha-next-suite", FRAMEWORK_DEFAULT_WALLPAPER_REL));
+    const sourceWallpaper = readFileSync(path.join(repoRoot, ALPHA_WALLPAPER_SOURCE));
+    const stagedWallpaper = readFileSync(path.join(stagedDir, "alpha-suite", FRAMEWORK_DEFAULT_WALLPAPER_REL));
     const repoOverlayWallpaper = readFileSync(path.join(repoRoot, "apps/app/aosp", FRAMEWORK_DEFAULT_WALLPAPER_REL));
     const expectedWallpaperSha = createHash("sha256").update(sourceWallpaper).digest("hex");
     expect(stagedWallpaper.equals(sourceWallpaper)).toBe(true);
     expect(repoOverlayWallpaper.equals(sourceWallpaper)).toBe(true);
     expect(result.wallpaperSha256).toBe(expectedWallpaperSha);
 
-    const branding = path.join(stagedDir, "alpha-next-suite/branding");
+    const branding = path.join(stagedDir, "alpha-suite/branding");
     const boot = path.join(branding, "generated/bootanimation.zip");
     const make = readFileSync(path.join(branding, "branding.mk"), "utf8");
     const order = execFileSync("make", ["-s", "-f", "-"], {
@@ -667,7 +667,7 @@ describe("pixel-native-suite", () => {
     ].join("\n"), boot]);
 
     const stagedDefaultPerms = readFileSync(
-      path.join(stagedDir, "alpha-next-suite/native-suite/default-permissions-alpha-native-suite.xml"),
+      path.join(stagedDir, "alpha-suite/native-suite/default-permissions-alpha-native-suite.xml"),
       "utf8",
     );
     expect(stagedDefaultPerms).toContain('<exception package="ai.alphacompute.native.files">');
@@ -709,7 +709,7 @@ describe("pixel-native-suite", () => {
     expect(result.bootAnimationSha256).toBe(suiteManifest.bootAnimationSha256);
     expect(suiteManifest.bootAnimationSha256).toBe(createHash("sha256").update(readFileSync(boot)).digest("hex"));
     expect(suiteManifest.wallpaper).toMatchObject({
-      source: ALPHA_NEXT_WALLPAPER_SOURCE,
+      source: ALPHA_WALLPAPER_SOURCE,
       overlayDrawable: FRAMEWORK_DEFAULT_WALLPAPER_REL,
       sha256: expectedWallpaperSha,
       width: 1080,
@@ -894,10 +894,10 @@ describe("pixel-native-suite", () => {
   it("refuses missing or corrupted default wallpaper PNGs when staging", () => {
     const missingRoot = makeTemp("alpha-wallpaper-missing-");
     const outDir = makeTemp("alpha-wallpaper-out-");
-    expect(() => stageDefaultWallpaper(missingRoot, outDir)).toThrow(/Missing Alpha NEXT default wallpaper PNG/);
+    expect(() => stageDefaultWallpaper(missingRoot, outDir)).toThrow(/Missing Alpha default wallpaper PNG/);
 
     const corruptRoot = makeTemp("alpha-wallpaper-corrupt-");
-    const corruptFile = path.join(corruptRoot, ALPHA_NEXT_WALLPAPER_SOURCE);
+    const corruptFile = path.join(corruptRoot, ALPHA_WALLPAPER_SOURCE);
     mkdirSync(path.dirname(corruptFile), { recursive: true });
     writeFileSync(corruptFile, "not-a-valid-png");
     expect(() => stageDefaultWallpaper(corruptRoot, outDir)).toThrow(/Invalid PNG header/);
@@ -915,19 +915,19 @@ describe("pixel-native-suite", () => {
     });
     writeFileSync(path.join(suiteDir, "build-manifest.json"), JSON.stringify({ requestedVersionCode: "42" }));
     expect(() => stagePixelNativeSuite({ repoRoot, stagedDir, suiteApksDir: suiteDir, ...tools })).toThrow(reason);
-    expect(readFileSync(path.join(stagedDir, "Launcher.apk"), "utf8")).toBe("monolith-apk");
-    expect(existsSync(path.join(stagedDir, "alpha-next-suite"))).toBe(false);
+    expect(readFileSync(path.join(stagedDir, "Launcher.apk"), "utf8")).toBe("integrated-apk");
+    expect(existsSync(path.join(stagedDir, "alpha-suite"))).toBe(false);
   });
 
   // spec/app/image/index.md, "The native Pixel build keeps each admitted app intact through signing"
-  it.each([coreId, "ai.alphacompute.native.browser"])("rejects an old %s when the release used the default version", (slot) => {
+  it.each([coreId, "ai.alphacompute.native.browser"])("rejects a stale %s when the release used the default version", (slot) => {
     const { stagedDir, suiteDir, tools } = prepareStageFixture("alpha-native-default-version-", {
       manifest: (id) => badging(id, id === slot ? 41 : 42),
     });
     writeFileSync(path.join(suiteDir, "build-manifest.json"), JSON.stringify({ requestedVersionCode: "", resolvedVersion: "42" }));
     expect(() => stagePixelNativeSuite({ repoRoot, stagedDir, suiteApksDir: suiteDir, purpose: "release", ...tools })).toThrow(/versionCode 41/);
-    expect(readFileSync(path.join(stagedDir, "Launcher.apk"), "utf8")).toBe("monolith-apk");
-    expect(existsSync(path.join(stagedDir, "alpha-next-suite"))).toBe(false);
+    expect(readFileSync(path.join(stagedDir, "Launcher.apk"), "utf8")).toBe("integrated-apk");
+    expect(existsSync(path.join(stagedDir, "alpha-suite"))).toBe(false);
   });
 
   // spec/app/image/index.md, "The native Pixel build keeps each admitted app intact through signing"
@@ -946,8 +946,8 @@ describe("pixel-native-suite", () => {
       writeFileSync(manifest, JSON.stringify({ requestedVersionCode, resolvedVersion: "42" }));
       expect(stage).toThrow(/versions disagree/);
     }
-    expect(readFileSync(path.join(stagedDir, "Launcher.apk"), "utf8")).toBe("monolith-apk");
-    expect(existsSync(path.join(stagedDir, "alpha-next-suite"))).toBe(false);
+    expect(readFileSync(path.join(stagedDir, "Launcher.apk"), "utf8")).toBe("integrated-apk");
+    expect(existsSync(path.join(stagedDir, "alpha-suite"))).toBe(false);
     writeFileSync(manifest, JSON.stringify({ requestedVersionCode: "", resolvedVersion: "42" }));
     expect(stage().nativeApkCount).toBe(21);
   });

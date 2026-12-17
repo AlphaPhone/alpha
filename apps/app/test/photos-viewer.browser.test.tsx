@@ -9,7 +9,7 @@ import assistant from "../src/assistant/index.tsx";
 import { photoAction as agentAsks } from "../src/photos/agent.vibe";
 import { seeScreen } from "../src/assistant/screen-dom.ts";
 import { screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
-import type { ThinWebScreenBridge } from "../src/assistant/thin-web-screen.ts";
+import type { SuiteWebScreenBridge } from "../src/assistant/suite-web-screen.ts";
 import { Catalog } from "../src/photos/catalog.vibe";
 import photosArea from "../src/photos/index.tsx";
 import { renderBrowserPhoto } from "../src/platform/index.vibe";
@@ -141,7 +141,7 @@ it.each(["photo", "video"] as const)('Displays a borrowed Camera %s without libr
   const intent = (claimId: string, nonce = claimId) => ({
     action: "ai.alphacompute.action.AGENT_OPEN", appId: "photos", view: "Photos", uri, claimId, nonce, ticket: 0, payload: null,
   });
-  const host: Window & { __alphaPendingAppIntent?: unknown; alphaThinScreen?: ThinWebScreenBridge } = window;
+  const host: Window & { __alphaPendingAppIntent?: unknown; alphaSuiteScreen?: SuiteWebScreenBridge } = window;
   host.__alphaPendingAppIntent = intent(wrong, claim);
   onTestFinished(() => { delete host.__alphaPendingAppIntent; });
   const handoff = (claimId: string) => window.dispatchEvent(new CustomEvent("alpha-intent", { detail: intent(claimId) }));
@@ -191,7 +191,7 @@ it.each(["photo", "video"] as const)('Displays a borrowed Camera %s without libr
   expect(heldViewer).not.toContain(source);
   await expect.element(access).not.toBeInTheDocument();
   await expect.element(page.getByRole("button", { name: /^(Edit (photo|video)|Share|Photo actions|Video info|Photo info)$/u })).not.toBeInTheDocument();
-  const bridge = host.alphaThinScreen;
+  const bridge = host.alphaSuiteScreen;
   if (!bridge) throw new Error("The borrowed Photos screen bridge did not mount");
   const offer = () => bridge.read()?.offer;
   const drawnOffer = offer();
@@ -287,7 +287,7 @@ it.each(["empty library", "no gallery access"] as const)('Cancel a selected imag
   const shelf = granted ? page.getByText("No photos", { exact: true }) : page.getByRole("button", { name: "Allow access", exact: true });
   await expect.element(shelf).toBeVisible();
   const library = document.querySelector('[data-alpha-subview="photos-list"]');
-  const bridge = (window as Window & { alphaThinScreen?: ThinWebScreenBridge }).alphaThinScreen;
+  const bridge = (window as Window & { alphaSuiteScreen?: SuiteWebScreenBridge }).alphaSuiteScreen;
   const drawnImage = (width: number, height: number) => {
     const canvas = new OffscreenCanvas(width, height);
     const paint = canvas.getContext("2d");
@@ -455,7 +455,7 @@ it('Clear a filter from the current Photos Library (spec/app/photos/index.md, "S
   const runtime = photosArea.runtime(alpha);
   await until(alpha, runtime, Library, (state) => state.library.status === "Loaded" && state.tab === "Library");
   const filter = (text: string) => runtime.runPromise(agentAsks({ type: "photos_filter", text }));
-  const bridge = (window as Window & { alphaThinScreen?: ThinWebScreenBridge }).alphaThinScreen;
+  const bridge = (window as Window & { alphaSuiteScreen?: SuiteWebScreenBridge }).alphaSuiteScreen;
   const clear = page.getByRole("button", { name: "Clear filter", exact: true });
   const offer = () => bridge?.read()?.offer;
   const offeredClear = (screen: ReturnType<typeof offer>) => screen?.controls.find(({ label }) => label === "Clear filter");
@@ -583,8 +583,8 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
   expect([document.querySelector("main")?.hasAttribute("data-alpha-launcher"), ...backAndTitle()]).toEqual([false, { top: 0, left: 8, width: 52, height: 52 }, 62]);
   await page.viewport(560, 915);
   await expect.element(page.getByRole("button", { name: "Edit photo", exact: true })).toBeEnabled();
-  const host: Window & { alphaThinScreen?: ThinWebScreenBridge } = window;
-  const bridge = host.alphaThinScreen;
+  const host: Window & { alphaSuiteScreen?: SuiteWebScreenBridge } = window;
+  const bridge = host.alphaSuiteScreen;
   const offer = () => bridge?.read()?.offer;
   const id = (label: string) => offer()?.controls.find((control) => control.label === label)?.id ?? "";
   const pressOffered = async (label: string) => {
@@ -732,7 +732,7 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
   expect(id("Square crop")).toBe("");
 
   const resetBeforeDrag = id("Reset crop");
-  let duringPointer: ReturnType<ThinWebScreenBridge["perform"]> | undefined;
+  let duringPointer: ReturnType<SuiteWebScreenBridge["perform"]> | undefined;
   let activeCropControls: string[] | undefined;
   const tryResetDuringDrag = (event: PointerEvent) => {
     if (event.target === cropRect() && event.isTrusted) duringPointer = bridge?.perform(resetBeforeDrag);
@@ -1597,7 +1597,7 @@ it('Open, rotate and trim a clip in standalone Photos (spec/app/photos/viewer.md
   world.photos.beginVideoEdit = async () => {
     requested.resolve();
     await opening;
-    return { sessionId: "thin-clip", operationId: "thin-clip", duration: 5, width: 480, height: 320 };
+    return { sessionId: "suite-clip", operationId: "suite-clip", duration: 5, width: 480, height: 320 };
   };
   const released: Array<string | undefined> = [];
   world.photos.cancelVideoEdit = (session) => { released.push(session?.sessionId); return Promise.resolve(); };
@@ -1610,8 +1610,8 @@ it('Open, rotate and trim a clip in standalone Photos (spec/app/photos/viewer.md
   const edit = page.getByRole("button", { name: "Edit video", exact: true });
   await expect.element(edit).toBeEnabled();
 
-  const host: Window & { alphaThinScreen?: ThinWebScreenBridge } = window;
-  const bridge = host.alphaThinScreen;
+  const host: Window & { alphaSuiteScreen?: SuiteWebScreenBridge } = window;
+  const bridge = host.alphaSuiteScreen;
   const offer = () => bridge?.read()?.offer;
   const offeredId = (label: string) => offer()?.controls.find((control) => control.label === label)?.id;
   const apply = async (label: string, value?: string) => {
@@ -1797,7 +1797,7 @@ it('Open, rotate and trim a clip in standalone Photos (spec/app/photos/viewer.md
     const pending = bridge?.read();
     expect(pending?.offer).toMatchObject({ view: "photos", layer: "photos-clip-editor",
       controls: [{ label: "Close video editor", role: "button", id: expect.any(String) as unknown }] });
-    expect(JSON.stringify(pending)).not.toMatch(/Clip\.mp4|thin-clip|Save video copy/u);
+    expect(JSON.stringify(pending)).not.toMatch(/Clip\.mp4|suite-clip|Save video copy/u);
     retiredClose = await apply("Close video editor");
     await expect.element(edit).toBeEnabled();
     const closed = await runtime.runPromise(Viewer.use((machine) => machine.get()));
@@ -1806,7 +1806,7 @@ it('Open, rotate and trim a clip in standalone Photos (spec/app/photos/viewer.md
   } finally {
     late.resolve();
   }
-  await expect.poll(() => released).toEqual(["thin-clip"]);
+  await expect.poll(() => released).toEqual(["suite-clip"]);
   await expect.element(close).not.toBeInTheDocument();
   expect(offer()?.layer).toBe("photos-clip-viewer");
   opening = editing.promise;

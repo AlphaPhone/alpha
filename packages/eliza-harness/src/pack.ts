@@ -6,8 +6,7 @@ import { Effect, Schema } from "effect";
 import { alone, alphaCacheDir, checkout, checkoutSource, headCommit, installPinned, repository, run } from "./checkout.ts";
 
 /**
- * A private clone of the pinned eliza that the agent pack is built from, as Alpha's old phone build prepared its own
- * copy of the pinned source: the shared checkout every worktree links as `.eliza` is never written, and the plugins the
+ * A private clone of the pinned eliza that the agent pack is built from: the shared checkout every worktree links as `.eliza` is never written, and the plugins the
  * pack carries are built here, with an entry package inside the clone that names them.
  */
 export interface Pack {

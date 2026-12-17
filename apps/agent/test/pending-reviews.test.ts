@@ -221,7 +221,7 @@ describe("PENDING_REVIEWS provider and DECIDE_PENDING_REVIEW action", () => {
     expect(invalidSole).toMatchObject({ success: false, data: { code: "invalid_choice" } });
   });
 
-  it("exposes pending non-Wallet review cards to the Path E planner via turnNotes on DECIDE_PENDING_REVIEW and fails closed on sensitive screens (DEV01)", async () => {
+  it("exposes pending non-Wallet review cards to the planner via turnNotes on DECIDE_PENDING_REVIEW and fails closed on sensitive screens (DEV01)", async () => {
     const { plugin } = createAlphaAppsPlugin();
     const action = plugin.actions?.find((entry) => entry.name === DECIDE_PENDING_REVIEW_ACTION_NAME);
     expect(action).toBeDefined();

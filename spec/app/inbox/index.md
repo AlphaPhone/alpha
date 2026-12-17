@@ -220,7 +220,7 @@ under the same account and grant before confirming. A change to the draft
 retires the offer even if the old text returns. The draft value, query and
 message rows stay private.
 
-As in Sunday's v119, Search opens the search field in place of the folder's
+Search opens the search field in place of the folder's
 title, and the field stays open while it is empty. While it is open the
 folders are not drawn under it. Back, the phone's or the field's own where
 one is drawn, closes the field first, empty or not, drops what it typed and
@@ -628,9 +628,8 @@ Replacing the selected credential clears the live list, its unread count,
 and the read in flight. With read access the first page is
 read when access is new, or when nothing fresh is on screen: no list, a
 saved list, or a list whose last read failed. So a check after a failed
-read reads the mail again and the count recovers, as v121 read the mail
-again each time Alpha came back to the front (the Sunday demo build, Alpha
-45f6bed30, `apps/app/src/prototype/inbox-cloud-adapter.ts:255-312`, `:1387`). Without it
+read reads the mail again and the count recovers whenever Alpha comes
+back to the front. Without it
 the screen is emptied. A failed check changes nothing. An answer ends a
 wait for the mail lease, as it ends a withdrawal.
 
@@ -724,20 +723,20 @@ pure def chooseAccount(s: Mailbox, account: int): Moved =
   if (readable(placed)) asking(0, placed) else { state: emptied(account, placed), out: List() }
 ```
 
-### The account the owner last chose in the earlier Alpha is chosen once, where the accounts have answered and none is selected, while it is connected
+### An imported account choice is chosen once, where the accounts have answered and none is selected, while it is connected
 
-The earlier Alpha kept the Gmail connection last chosen for each cloud
-owner (the cloud environment, user and organization) in the page's
-storage, under `alpha.gmail.account-choice.v1:<owner>`. It moves as
-[adoption](../platform/adoption.md) says: a connection no longer
+The page's storage may hold a saved Gmail connection choice for each cloud
+owner (the cloud environment, user and organization) under
+`alpha.gmail.account-choice.v1:<owner>`. It moves as
+[storage import](../platform/adoption.md) says: a connection no longer
 connected, or a value that cannot be read, stays where it was.
 
 ```quint
-pure def takesTheEarlierChoice(s: Mailbox, account: int): bool =
+pure def takesTheImportedChoice(s: Mailbox, account: int): bool =
   s.accounts.status == R::Loaded and s.selected.account == 0 and canChooseAccount(s, account)
 
-pure def lawAnEarlierChoiceNeverReplacesTheOwnersOwn(s: Mailbox, account: int): bool =
-  s.selected.account != 0 implies not(takesTheEarlierChoice(s, account))
+pure def lawAnImportedChoiceNeverReplacesTheOwnersOwn(s: Mailbox, account: int): bool =
+  s.selected.account != 0 implies not(takesTheImportedChoice(s, account))
 ```
 
 ### A new cloud session starts from nothing, and checks the accounts only once signed in

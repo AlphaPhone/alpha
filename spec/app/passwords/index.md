@@ -394,8 +394,8 @@ pure def alwaysThePagesWaitOnlyForTheirChange(v: Vault): bool =
 
 ### A change the vault took, or may have taken, is read back into an unlocked list, even when its answer comes after the owner left and came back
 
-Discovered in the existing app: a save answered after the pages were left
-and opened again was missing from the unlocked list until the next read.
+A save answered after the pages were left and opened again must still be
+read back into the unlocked list.
 
 ```quint
 pure def stepAChangeIsReadBack(before: Vault, via: str, after: Vault, out: List[Effect]): bool =

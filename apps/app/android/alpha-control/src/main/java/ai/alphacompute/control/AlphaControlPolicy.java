@@ -48,7 +48,7 @@ public final class AlphaControlPolicy {
     public static final String FILES_PACKAGE = "ai.alphacompute.native.files";
     static final String FILES_ACTIVITY = "ai.alphacompute.nativeapp.files.FilesActivity";
     public static final String NATIVE_BROWSER_PACKAGE = "ai.alphacompute.native.browser";
-    public static final String LEGACY_BROWSER_PACKAGE = "ai.alphacompute.browser";
+    public static final String STANDALONE_BROWSER_PACKAGE = "ai.alphacompute.browser";
 
     private static final Set<String> BROWSER_DOM_OPS = Set.of(
         "browser_snapshot",
@@ -150,7 +150,7 @@ public final class AlphaControlPolicy {
 
         Set<String> browsers = new HashSet<>(firefox);
         browsers.add(NATIVE_BROWSER_PACKAGE);
-        browsers.add(LEGACY_BROWSER_PACKAGE);
+        browsers.add(STANDALONE_BROWSER_PACKAGE);
         browsers.add("com.android.chrome");
         browsers.add("com.chrome.beta");
         browsers.add("com.chrome.dev");

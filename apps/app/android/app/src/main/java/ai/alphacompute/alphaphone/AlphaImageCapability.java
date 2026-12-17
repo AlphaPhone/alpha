@@ -9,7 +9,7 @@ import android.content.Context;
  * Phone, Contacts and SMS exist only there. The decision is the shared
  * {@link ImageCapability#admitted(Context)}: a release launcher build without the test-mocks switch
  * (scripts/stage-aosp.ts refuses one), installed from a system partition (FLAG_SYSTEM; a sideloaded
- * or Play-style install never has it), with the product's provisioning (its overlay on earlier images) and the
+ * or Play-style install never has it), with the product's provisioning overlay and the
  * image system feature {@code <package>.aosp_image} that scripts/stage-aosp.ts writes into the image
  * product. A qualifying host can reserve its native transports before the overlay is ready.
  * Telephony operations read the current image admission before accessing phone data.

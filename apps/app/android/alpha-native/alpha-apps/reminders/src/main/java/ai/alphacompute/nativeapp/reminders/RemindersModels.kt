@@ -60,7 +60,7 @@ enum class ReminderPriority(val wire: String, val label: String) {
     }
 }
 
-enum class ReminderRecurrence(val wire: String, val label: String, val ogLabel: String) {
+enum class ReminderRecurrence(val wire: String, val label: String, val displayLabel: String) {
     NONE("none", "Does not repeat", "Never"),
     DAILY("daily", "Daily", "Daily"),
     WEEKDAYS("weekdays", "Weekdays", "Weekdays"),
@@ -569,7 +569,7 @@ object RemindersOrganizer {
                     if (due <= today) {
                         todayCount += 1
                     }
-                    if (isOgOverdue(item, nowMs, zone)) {
+                    if (isOverdue(item, nowMs, zone)) {
                         overdueCount += 1
                     }
                 }
@@ -584,7 +584,7 @@ object RemindersOrganizer {
         )
     }
 
-    fun isOgOverdue(
+    fun isOverdue(
         item: ReminderItem,
         nowMs: Long,
         zone: ZoneId = ZoneId.systemDefault(),
@@ -607,7 +607,7 @@ object RemindersOrganizer {
         nowMs: Long,
         zone: ZoneId = ZoneId.systemDefault(),
     ): Boolean = when (view) {
-        ReminderSmartView.OVERDUE -> isOgOverdue(item, nowMs, zone)
+        ReminderSmartView.OVERDUE -> isOverdue(item, nowMs, zone)
         ReminderSmartView.TODAY -> !item.completed && item.dueDate != null && item.dueDate <= ReminderTimeMath.todayCivilDate(nowMs, zone)
         ReminderSmartView.SCHEDULED -> !item.completed && item.dueDate != null
         ReminderSmartView.ALL -> !item.completed
@@ -707,7 +707,7 @@ object RemindersOrganizer {
                     ScheduledBucket.entries.forEach { buckets[it] = mutableListOf() }
                     for (item in items) {
                         val bucket = when {
-                            isOgOverdue(item, nowMs, zone) -> ScheduledBucket.OVERDUE
+                            isOverdue(item, nowMs, zone) -> ScheduledBucket.OVERDUE
                             (item.dueDate ?: today) <= today -> ScheduledBucket.TODAY
                             item.dueDate == tomorrow -> ScheduledBucket.TOMORROW
                             else -> ScheduledBucket.UPCOMING

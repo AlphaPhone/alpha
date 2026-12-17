@@ -76,7 +76,7 @@ module bridge {
     readonly activeContextJson?: string
   }
 
-  /** Parsed active foreground context snapshot from either a thin Alpha app or Android Assist. */
+  /** Parsed active foreground context snapshot from either a suite Alpha app or Android Assist. */
   export interface ActiveForegroundContext {
     readonly packageName?: string
     readonly view?: string
@@ -476,7 +476,7 @@ module bridge {
     return candidate !== undefined && typeof candidate.setTouchableRegions === "function" ? candidate : undefined
   }
 
-  /** Parse a JSON object string for thin-app `RemoteDevicePlugin.launchSiblingApp`'s `extras` parameter. @throws {never} */
+  /** Parse a JSON object string for suite-app `RemoteDevicePlugin.launchSiblingApp`'s `extras` parameter. @throws {never} */
   export function parseSiblingExtrasObject(raw: string | undefined): Record<string, unknown> | undefined {
     if (raw === undefined || raw.length === 0) return undefined
     try {
@@ -679,7 +679,7 @@ export effect function openAlphaOverlay(entrySource: string, initialQuery?: stri
   return reply?.opened === true
 }
 
-/** Launch an allowlisted sibling thin Alpha app by view name or package name. */
+/** Launch an allowlisted sibling suite Alpha app by view name or package name. */
 export effect function launchSiblingApp(target: string, uri?: string, extrasJson?: string): boolean!! {
   if (!registered(deviceName) || target.length === 0) return false
   const launch = deviceBridgePlugin().launchSiblingApp

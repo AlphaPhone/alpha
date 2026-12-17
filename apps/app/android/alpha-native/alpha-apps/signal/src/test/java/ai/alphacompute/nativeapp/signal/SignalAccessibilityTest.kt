@@ -98,7 +98,7 @@ class SignalAccessibilityTest {
 
     // spec/app/signal/index.md, "Story: Link and use my Signal account on my phone"
     @Test
-    fun nestedAndLegacyQuotesHideServiceIdsButKeepNamesAndText() {
+    fun nestedAndPlainQuotesHideServiceIdsButKeepNamesAndText() {
         val id = "aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb"
         val authors = listOf(id, "ACI:$id", "pni:$id", "Mina")
         val messages = authors.mapIndexed { index, author ->

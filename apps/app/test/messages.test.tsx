@@ -321,7 +321,7 @@ describe("Messages on an Alpha image", () => {
     expect([document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Text Maya"]')?.value, world.telephony.sent, world.ask.opened, world.ask.said, world.voice.startLiveCaptureCalls])
       .toEqual([dictated, [], openedChats, [], 0]);
 
-    // spec/app/voice/index.md, "Using the transcript fills the field dictation started in, and dictation never sends": a transcript past the longest text goes into the draft whole, as v119 did, with no words
+    // spec/app/voice/index.md, "Using the transcript fills the field dictation started in, and dictation never sends"
     const full = "x".repeat(MMS_MAX_BODY - 4);
     await fill("Text Maya", full);
     await ready(alpha.runtime, Composer, "A draft at the length limit is saved", (state) => state.slot.author === "OwnerWrote" && state.slot.draft.sync === "Kept");
@@ -1334,7 +1334,7 @@ describe("Messages on an Alpha image", () => {
     expect(review.senderReads).toEqual(selected ? [] : [scope === "whole number"]);
     expect(world.telephony.sent).toEqual([]);
     await vi.waitFor(() => expect(document.body.textContent).toContain("The reviewed read answered the original request."));
-    // spec/app/assistant/cards.md, "A phone step's result chip stands under the reply that offered it, and a reply that only offered the review gives way to it": v119's chip says what the phone read, in that reply's place, before the answer
+    // spec/app/assistant/cards.md, "A phone step's result chip stands under the reply that offered it, and a reply that only offered the review gives way to it": the chip says what the phone read, in that reply's place, before the answer
     if (selected) {
       await vi.waitFor(() => expect(offers()).toBe(offered - 1));
       expect(document.querySelector("[data-alpha-device-receipt]")).toBeNull();
@@ -1484,7 +1484,7 @@ describe("Messages on an Alpha image", () => {
     expect([await toastsIssued(alpha) - before, world.telephony.sent]).toEqual([0, []]);
   });
 
-  it(`Dictation starts while the phone has not told its call state, as the Sunday demo build did (spec/app/voice/index.md, "Using the transcript fills the field dictation started in, and dictation never sends")`, async () => {
+  it(`Dictation starts while the phone has not told its call state (spec/app/voice/index.md, "Using the transcript fills the field dictation started in, and dictation never sends")`, async () => {
     const world = image();
     world.telephony.callStateKnown = false;
     const { alpha } = await openImage(world);

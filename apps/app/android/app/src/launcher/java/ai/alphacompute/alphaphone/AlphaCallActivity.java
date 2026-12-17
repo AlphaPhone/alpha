@@ -1,6 +1,5 @@
 /**
- * Alpha's native call screen (forked from the shared TelecomCallActivity, plugin-native-phone at
- * elizaOS pin 1803ea88). It presents and controls live Telecom calls without requiring agent or
+ * Alpha's native call screen. It presents and controls live Telecom calls without requiring agent or
  * WebView startup. Not exported, enabled only on the verified image ({@link AlphaTelephonyRoles}); it
  * accepts only call IDs {@link AlphaInCallService} issued. Telecom callbacks drive its state, including
  * call removal, audio routing and multiple simultaneous calls. {@link AlphaCallPresentation} decides

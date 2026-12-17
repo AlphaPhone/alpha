@@ -1194,12 +1194,12 @@ export const messages: AreaFlows = {
       },
     },
     {
-      id: "send-earlier",
-      title: "A send the earlier Alpha recorded, its outcome not known here",
+      id: "send-imported",
+      title: "A stored pending send whose outcome is not yet known",
       stories: [once],
       phone: (world) => {
-        world.platform.earlier.set("sms-draft:v1:thread:1", JSON.stringify({
-          binding: "sms-draft:v1:thread:1", recipients: "+14155550132", body: "Sent from the earlier Alpha", origin: "owner", sim: "1", pictures: [],
+        world.platform.storedSlots.set("sms-draft:v1:thread:1", JSON.stringify({
+          binding: "sms-draft:v1:thread:1", recipients: "+14155550132", body: "Sent from stored draft", origin: "owner", sim: "1", pictures: [],
           operation: { kind: "sms", id: "0b8f6c1e-3d2a-4c55-9a77-1f2e3d4c5b6a", recipients: ["+14155550132"], subscriptionId: 1 },
         }));
       },
@@ -1208,7 +1208,7 @@ export const messages: AreaFlows = {
         await messagesList(capture);
         await conversation(capture, "Maya Chen");
         await page.waitForTimeout(4000);
-        await shot("the earlier Alpha's send still unknown: no composer, nothing sent again");
+        await shot("the stored send still unknown: no composer, nothing sent again");
         const open = button(page, "Open saved draft");
         if (await open.isVisible()) {
           await exposed(open);
@@ -1218,7 +1218,7 @@ export const messages: AreaFlows = {
         }
         await page.evaluate(async () => {
           const operationId = "0b8f6c1e-3d2a-4c55-9a77-1f2e3d4c5b6a";
-          const text = JSON.stringify({ body: "Sent from the earlier Alpha", recipients: ["+14155550132"], subscriptionId: 1, type: "sms_send" });
+          const text = JSON.stringify({ body: "Sent from stored draft", recipients: ["+14155550132"], subscriptionId: 1, type: "sms_send" });
           const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
           const bindingHash = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
           const { world } = (globalThis as unknown as { alphaCapture: { world: { telephony: { journal: Map<string, unknown> } } } }).alphaCapture;
@@ -1233,7 +1233,7 @@ export const messages: AreaFlows = {
           await conversation(capture, "Maya Chen");
         }
         await page.waitForTimeout(3500);
-        await shot("the journal shows it was sent: the earlier draft cleared, the composer open");
+        await shot("the journal shows it was sent: the stored draft cleared, the composer open");
       },
     },
     {

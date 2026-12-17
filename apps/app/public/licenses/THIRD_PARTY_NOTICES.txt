@@ -18707,7 +18707,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ==============================================================================
-Apache Cordova Android framework (Capacitor compatibility layer)
+Apache Cordova Android framework (Capacitor plugin layer)
 Version: org.apache.cordova:framework:14.0.1
 License: Apache-2.0
 Source: https://github.com/apache/cordova-android
@@ -21248,7 +21248,7 @@ SOFTWARE.
 
 ==============================================================================
 elizaOS (@elizaos/agent, @elizaos/os, @elizaos/cloud)
-Version: d4a1b087fcb5a8483fab2c5844f7adda286df84e
+Version: 3a95ea2faa3163658f6095804259ccbce218b2bd
 License: MIT
 Source: https://github.com/elizaOS/eliza.git (develop)
 

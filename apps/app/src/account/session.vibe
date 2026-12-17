@@ -225,7 +225,7 @@ const adoptOfflineSignIn = started(effect {
   try Stream.runForEach(Stream.merge(Stream.merge(onResume, onSettled), Stream.merge(invalidated, refused)), () => check)
 }, "offline sign-in adoption")
 
-// spec/app/platform/index.md, "A state kept in a shape an earlier build wrote is read in today's shape, with what the owner kept in it"
+// spec/app/platform/index.md, "A state kept in a partial shape is read in the current shape, with what the owner kept in it"
 function storedSession(key: string, start = Session.initial) {
   return Layer.provide(Session.stored(key, start), filledStore(key,
     (kept) => ({ authority: Session.initial.authority, ...kept }), Session.parseState))
@@ -514,7 +514,7 @@ const tellAccountTime = started(effect {
   ))
 }, "tell Account's screens the time")
 
-// spec/app/platform/index.md, "A state kept in a shape an earlier build wrote is read in today's shape, with what the owner kept in it"
+// spec/app/platform/index.md, "A state kept in a partial shape is read in the current shape, with what the owner kept in it"
 /** Restart a retired Passkey second step with the request and browser visit counters it already had. */
 function stored(key: string, start = SignIn.initial) {
   return Layer.provide(SignIn.stored(key, start), filledStore(key,

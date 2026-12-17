@@ -39,7 +39,7 @@ async function windowSize(width: number, height: number) {
   await drawn(() => window.dispatchEvent(new Event("resize")));
 }
 
-/** Where each slide of the app layer started, in order: v119's stage slide is 18% in from the side it comes from. */
+/** Where each slide of the app layer started, in order: the stage slide starts 18% in from the side it comes from. */
 function watchSlides(): () => string[] {
   const animate = vi.spyOn(Element.prototype, "animate");
   return () => animate.mock.calls.flatMap(([keyframes], at) =>
@@ -83,21 +83,21 @@ describe("The app layer (spec/app/shell/index.md, \"Story: Move between Home and
 
     await press("Open Alpha");
     await until(alpha, alpha.runtime, Shell, (s) => s.assistant === "Sheet");
-    // spec/app/shell/index.md, "Opening another communications app from the stage keeps Ask Alpha open": opening Contacts over Phone slides it in from the right (45f6bed30 prototype/model.js:5766, phone.css:414,416).
+    // spec/app/shell/index.md, "Opening another communications app from the stage keeps Ask Alpha open"
     await tab("Contacts");
     await trail("Phone,Contacts");
     expect(slides()).toEqual(["translateX(18%)"]);
-    // spec/app/shell/index.md, "Opening another communications app from the stage keeps Ask Alpha open": returning to Phone slides it in from the left (45f6bed30 prototype/model.js:5775, phone.css:415,417).
+    // spec/app/shell/index.md, "Opening another communications app from the stage keeps Ask Alpha open"
     await press("Return to Phone");
     await trail("Phone");
     expect(slides()).toEqual(["translateX(18%)", "translateX(-18%)"]);
     await tab("Contacts");
     await trail("Phone,Contacts");
-    // spec/app/shell/index.md, "Opening another communications app from the stage keeps Ask Alpha open": Phone's own tabs on its Contacts tab swap at once, as v119's did (45f6bed30 prototype/phone-adapter.ts:263-270).
+    // spec/app/shell/index.md, "Opening another communications app from the stage keeps Ask Alpha open"
     await tab("Recents");
     await trail("Phone");
     expect(slides()).toEqual(["translateX(18%)", "translateX(-18%)", "translateX(18%)"]);
-    // spec/app/shell/index.md, "Opening another communications app from the stage keeps Ask Alpha open": under reduced motion nothing slides (45f6bed30 prototype/phone.css:418).
+    // spec/app/shell/index.md, "Opening another communications app from the stage keeps Ask Alpha open"
     const motion = window.matchMedia.bind(window);
     const reduced = vi.spyOn(window, "matchMedia").mockImplementation((query) => query === "(prefers-reduced-motion: reduce)" ? { ...motion(query), matches: true } : motion(query));
     await tab("Contacts");
@@ -107,7 +107,7 @@ describe("The app layer (spec/app/shell/index.md, \"Story: Move between Home and
     expect(slides()).toEqual(["translateX(18%)", "translateX(-18%)", "translateX(18%)"]);
     reduced.mockRestore();
 
-    // spec/app/shell/index.md, "Opening another communications app from the stage keeps Ask Alpha open": in landscape the app sits beside the sheet, and swaps at once, as v119's stage did (45f6bed30 prototype/model.js:6286).
+    // spec/app/shell/index.md, "Opening another communications app from the stage keeps Ask Alpha open"
     await windowSize(915, 412);
     await until(alpha, alpha.runtime, Canvas, (s) => s.landscape);
     await tab("Contacts");
@@ -142,7 +142,7 @@ describe("The app layer (spec/app/shell/index.md, \"Story: Move between Home and
     const { slides, trail } = await stagedPhone();
     await tab("Contacts");
     await trail("Phone,Contacts");
-    // spec/app/shell/index.md, "Opening another communications app from the stage keeps Ask Alpha open": choosing Contacts again on Contacts changes nothing, so the Back after it slides as v119's back() did (45f6bed30 prototype/model.js:6018, :5770-5776).
+    // spec/app/shell/index.md, "Opening another communications app from the stage keeps Ask Alpha open"
     await tab("Contacts");
     await drawn(() => {});
     await hardware("back");
@@ -157,7 +157,7 @@ describe("The app layer (spec/app/shell/index.md, \"Story: Move between Home and
     await trail("Phone,Contacts");
     await tab("Recents");
     await trail("Phone");
-    // spec/app/shell/index.md, "Opening another communications app from the stage keeps Ask Alpha open": Ask Alpha rises and Contacts opens with no tap in between, and Back then slides as v119's back() did (45f6bed30 prototype/model.js:6018, :5770-5776).
+    // spec/app/shell/index.md, "Opening another communications app from the stage keeps Ask Alpha open"
     await shell({ type: "raise", detent: "Sheet" });
     await until(alpha, alpha.runtime, Shell, (s) => s.assistant === "Sheet");
     await until(alpha, alpha.runtime, Comms, (s) => s.height === "SheetOpen");
@@ -183,7 +183,7 @@ describe("The app layer (spec/app/shell/index.md, \"Story: Move between Home and
     await trail("Phone,Contacts");
     await hardware("home");
     await trail("");
-    // spec/app/shell/index.md, "Opening another communications app from the stage keeps Ask Alpha open": going Home ends that mark, so Phone opened over Contacts from there slides in as v119's stage did (45f6bed30 prototype/model.js:5759-5785).
+    // spec/app/shell/index.md, "Opening another communications app from the stage keeps Ask Alpha open"
     await shell({ type: "openView", view: "Contacts" });
     await trail("Contacts");
     await until(alpha, alpha.runtime, Shell, (s) => s.assistant === "Sheet");
@@ -192,13 +192,13 @@ describe("The app layer (spec/app/shell/index.md, \"Story: Move between Home and
     expect(slides()).toEqual(["translateX(18%)"]);
   });
 
-  it("swaps at once while an emergency call is live, as v119 never staged one", async () => {
+  it("swaps at once while an emergency call is live", async () => {
     const { world, alpha, slides, trail } = await stagedPhone();
     world.telephony.live = [{ id: "possible-emergency", state: "active", connectedAt: world.now }];
     world.telephony.emergency = null;
     act(() => world.telephony.report());
     await until(alpha, alpha.runtime, Comms, (s) => s.emergency);
-    // spec/app/shell/index.md, "Opening another communications app from the stage keeps Ask Alpha open": an emergency call is never staged, so nothing slides over it (45f6bed30 prototype/model.js:6286).
+    // spec/app/shell/index.md, "Opening another communications app from the stage keeps Ask Alpha open"
     await tab("Contacts");
     await trail("Phone,Contacts");
     expect(slides()).toEqual([]);

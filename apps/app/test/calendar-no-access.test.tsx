@@ -37,7 +37,7 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     if (phone) await until(alpha, runtime, View, (state) => state.phoneRows === 1);
     expect([world.calendar.asked, options.filter((name) => button(name) !== undefined)]).toEqual(phone ? [1, options] : [0, []]);
 
-    // spec/app/calendar/writing.md, "Save is off while loading, while saving, for another account, for an event that changed, without a title, with no calendar to take a new event, and for the phone's calendar once Android said no, in that order": a browser without an account has no calendar for the event, and Save says so in v119's words instead of being refused unsaid
+    // spec/app/calendar/writing.md, "Save is off while loading, while saving, for another account, for an event that changed, without a title, with no calendar to take a new event, and for the phone's calendar once Android said no, in that order"
     await fill("Title", "Swim");
     await until(alpha, runtime, Editor, (state) => state.titled && state.kept);
     const status = document.querySelector('[aria-label="Calendar form draft status"]')?.textContent;

@@ -2172,11 +2172,11 @@ class BrowserLogicTest {
         sessions.value = session(2)
         loading.complete(BrowserDraftTicket { error("No stale draft") })
         assertFalse(pending.await())
-        val legacy = createStore(askAlphaDispatcher = BrowserAskAlphaDispatcher { null }, sessions = sessions)
-        val other = legacy.uiState.value.activeTabId
-        legacy.onWebPageFinished(other, url, "Story", false, false)
-        legacy.onWebPageTextExtracted(other, url, "")
-        assertFalse(legacy.askAlphaAboutActivePage(legacy.uiState.value.activeTab) { error("Missing ticket") })
+        val fallback = createStore(askAlphaDispatcher = BrowserAskAlphaDispatcher { null }, sessions = sessions)
+        val other = fallback.uiState.value.activeTabId
+        fallback.onWebPageFinished(other, url, "Story", false, false)
+        fallback.onWebPageTextExtracted(other, url, "")
+        assertFalse(fallback.askAlphaAboutActivePage(fallback.uiState.value.activeTab) { error("Missing ticket") })
     }
 
     @Test
@@ -3481,24 +3481,24 @@ class BrowserLogicTest {
     }
 
     @Test
-    fun legacyIconCleanupRemovesOnlyGeneratedFilesAndRecoversAfterInterruption() {
+    fun cachedIconCleanupRemovesOnlyGeneratedFilesAndRecoversAfterInterruption() {
         val root = kotlin.io.path.createTempDirectory("browser-cache").toFile()
         try {
             val icons = root.resolve("browser_favicons")
-            assertTrue(LegacyBrowserIcons.clear(root))
+            assertTrue(CachedBrowserIcons.clear(root))
             assertFalse(icons.exists())
             assertTrue(icons.mkdir())
             val good = icons.resolve("a".repeat(64) + ".png").apply { writeText("generated") }
             val pending = icons.resolve("favicon12345.tmp").apply { writeText("interrupted") }
             val unrelated = icons.resolve("other.png").apply { writeText("other") }
-            assertFalse(LegacyBrowserIcons.clear(root))
+            assertFalse(CachedBrowserIcons.clear(root))
             assertFalse(good.exists())
             assertFalse(pending.exists())
             assertEquals("other", unrelated.readText())
             assertTrue(unrelated.delete())
-            assertTrue(LegacyBrowserIcons.clear(root))
+            assertTrue(CachedBrowserIcons.clear(root))
             assertFalse(icons.exists())
-            assertTrue(LegacyBrowserIcons.clear(root))
+            assertTrue(CachedBrowserIcons.clear(root))
         } finally {
             root.deleteRecursively()
         }
@@ -3518,7 +3518,7 @@ class BrowserLogicTest {
 
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
-    fun sameOwnerRestoredTabRemainsShareableWhileNewOwnerAndLegacyTabsStayWithheld() = runTest {
+    fun sameOwnerRestoredTabRemainsShareableWhileNewOwnerAndUnassignedTabsStayWithheld() = runTest {
         val db = InMemoryBrowserPersistence()
         val sessions = MutableStateFlow<ResidentSession?>(session(1L, "a"))
         var shown: ForegroundContextSnapshot? = null
@@ -3559,19 +3559,19 @@ class BrowserLogicTest {
         assertTrue(sameShare.permitsTabTarget(released))
         sameShare.pause()
 
-        // Legacy row with null ownerScope stays fail-closed until navigated under the current owner.
+        // Unassigned row with null ownerScope stays fail-closed until navigated under the current owner.
         db.replaceTabs(listOf(db.loadTabs().first().copy(ownerScope = null)))
-        val legacyRestart = createStore(db, sessions = sessions)
-        val legacyShare = share(legacyRestart)
-        val legacyLoad = requireNotNull(legacyRestart.onWebPageStarted(tabId, url))
-        assertTrue(legacyRestart.onWebPageFinished(legacyLoad, url, "Wikipedia", false, false, true))
-        legacyRestart.onWebPageTextExtracted(tabId, url, "Legacy text")
+        val unassignedRestart = createStore(db, sessions = sessions)
+        val unassignedShare = share(unassignedRestart)
+        val unassignedLoad = requireNotNull(unassignedRestart.onWebPageStarted(tabId, url))
+        assertTrue(unassignedRestart.onWebPageFinished(unassignedLoad, url, "Wikipedia", false, false, true))
+        unassignedRestart.onWebPageTextExtracted(tabId, url, "Unassigned text")
         runCurrent()
-        val legacyActive = requireNotNull(legacyRestart.uiState.value.activeTab)
-        assertFalse(legacyShare.permits(legacyActive))
-        assertFalse(legacyShare.permitsScreen(legacyActive))
+        val unassignedActive = requireNotNull(unassignedRestart.uiState.value.activeTab)
+        assertFalse(unassignedShare.permits(unassignedActive))
+        assertFalse(unassignedShare.permitsScreen(unassignedActive))
         assertNull(shown?.browserPage)
-        legacyShare.pause()
+        unassignedShare.pause()
     }
 
     @Test
@@ -3650,7 +3650,7 @@ class BrowserLogicTest {
 
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
-    fun agentOpenHistoryAndFindRefusePriorOwnerLegacyNullOwnerMismatchedSessionAndSensitiveUrls() = runTest {
+    fun agentOpenHistoryAndFindRefuseOtherOwnerNullOwnerMismatchedSessionAndSensitiveUrls() = runTest {
         val db = InMemoryBrowserPersistence()
         val ownerA = session(1L, "a")
         val ownerB = session(2L, "b")
@@ -3691,22 +3691,22 @@ class BrowserLogicTest {
         assertFalse(sharing.permits(stillOwnerA))
         sharing.pause()
 
-        // Legacy restored tab with null ownerScope also refuses reload/back/forward/stop/find without laundering.
+        // Unassigned restored tab with null ownerScope also refuses reload/back/forward/stop/find without laundering.
         db.replaceTabs(listOf(db.loadTabs().first().copy(ownerScope = null)))
-        val legacyStore = createStore(db, sessions = sessions)
-        val legacyLoad = requireNotNull(legacyStore.onWebPageStarted(tabId, url))
-        assertTrue(legacyStore.onWebPageFinished(legacyLoad, url, "Brian Eaton", true, true, true))
-        legacyStore.onWebPageTextExtracted(tabId, url, "Legacy text")
+        val unassignedStore = createStore(db, sessions = sessions)
+        val unassignedLoad = requireNotNull(unassignedStore.onWebPageStarted(tabId, url))
+        assertTrue(unassignedStore.onWebPageFinished(unassignedLoad, url, "Brian Eaton", true, true, true))
+        unassignedStore.onWebPageTextExtracted(tabId, url, "Unassigned text")
         for (uri in listOf("alpha://browser/reload", "alpha://browser/back", "alpha://browser/forward", "alpha://browser/find?q=Eaton")) {
             var err: String? = null
             val verified = VerifiedAgentOpen(
-                uri = uri, claimId = "legacy-${uri.hashCode()}", ticket = 2, nonce = "nonce", payload = null,
+                uri = uri, claimId = "unassigned-${uri.hashCode()}", ticket = 2, nonce = "nonce", payload = null,
                 replySink = AgentOpenReplySink { _, _, _, e -> err = e },
             )
-            assertFalse(uri, BrowserAgentOpenHandler.apply(legacyStore, verified, searchOwner = ownerB, ownerMatches = { it == ownerB }))
+            assertFalse(uri, BrowserAgentOpenHandler.apply(unassignedStore, verified, searchOwner = ownerB, ownerMatches = { it == ownerB }))
             assertEquals(uri, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED, err)
         }
-        assertNull(legacyStore.uiState.value.activeTab?.ownerScope)
+        assertNull(unassignedStore.uiState.value.activeTab?.ownerScope)
 
         // Mismatched session or null owner fails closed even on a tab owned by ownerB.
         assertTrue(store.navigateActiveTab(url))

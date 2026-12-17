@@ -98,17 +98,13 @@ pure val weight_listed = 3
 
 ### The list of conversations is read whenever it is shown
 
-As in Alpha's Sunday v119 build (old-line Alpha 45f6bed30,
-settings-adapter.ts:1038-1043), the owner lists the conversations, restores
+The owner lists the conversations, restores
 one and starts a new one from Agent activity in Settings. History there reads
 the list, and so does Ask Alpha's chats view as it opens Agent activity,
-which then lists the conversations of that read until another is asked:
-asked to show the owner's previous chats, the agent had no view of them and
-listed the owner's Telegram chats instead. Ask Alpha's own
-chat actions offer only Attach media and Search chat (template.html:59-67).
-Once that menu closes, a + a touch opened keeps its focus with no ring, as
-v119's + showed none; a + opened from the keyboard, or whose menu Escape
-closed, keeps its ring, as v119's did.
+which then lists the conversations of that read until another is asked.
+Ask Alpha's own chat actions offer only Attach media and Search chat.
+Once that menu closes, a + opened by touch keeps its focus with no ring;
+a + opened from the keyboard, or whose menu Escape closed, keeps its ring.
 
 ```quint
 pure def browse(c: Chats): Moved =
@@ -178,8 +174,7 @@ pure def scroll(c: Chats, around: int): Moved = shown(c.chosen, around, c.origin
 
 ### The conversation keeps its newest message in view until the owner scrolls up from it
 
-As in Alpha before VibeStack (v119, old-line Alpha 45f6bed30, model.js:5561,
-:5579-5599), whether the conversation follows its end is judged against the
+Whether the conversation follows its end is judged against the
 size it had when it was last seen: within 80 points of that end it follows,
 so a reply arriving, the sheet growing or shrinking, or the conversation's
 own move to its end never stops it. Only the owner scrolling up from the
@@ -187,8 +182,8 @@ end stops it, until they scroll back to it or send while the newest
 messages show. A page of history or a search hit opens where it was read,
 not at the end.
 
-Each change to what the conversation shows is followed as it is drawn, as
-v119 did after every update (model.js:5561-5576), not only when its size is
+Each change to what the conversation shows is followed as it is drawn,
+after every update, not only when its size is
 next measured: a finished reply put in place of its streamed words leaves
 the conversation shorter for a moment, and that moment neither stops the
 following nor moves the owner from where they were reading.
@@ -257,8 +252,8 @@ pure def restart(c: Chats): Moved =
 
 The agent answers 404 when it has no such conversation, as after its store
 was reset or the phone paired with another agent; but a 404 can also come
-from a route or a proxy, so the answer alone never drops a conversation. As
-in v121, the agent's list decides: it is read once, under the page's own
+from a route or a proxy, so the answer alone never drops a conversation.
+The agent's list decides: it is read once, under the page's own
 ticket and naming the conversation, while the page stays loading and
 nothing is said. A newer asking of the page, or a restart, which reads the
 page again, leaves that answer behind. A 404 to a read around a message
@@ -416,7 +411,7 @@ pure def made(c: Chats, ticket: int, confirmed: bool, known: bool, conversation:
 
 ### A conversation made new here shows what it holds while its page is read
 
-As in v119 (45f6bed30 template.html:4721-4726), the first turn of a new
+The first turn of a new
 conversation stays in place: the message just sent, or in Talk what was
 heard and the dots after it, never give way to loading rows while the page
 of a conversation Alpha just made is read, since it holds nothing yet. A

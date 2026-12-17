@@ -434,7 +434,7 @@ public final class AlphaOverlayAnchorTransitionTest {
         ));
     }
 
-    // spec/app/assistant/dock.md, "In Classic, apps without their own bar use the compact pill except for the Browser, and Type or a swipe up raises Ask Alpha"
+    // spec/app/assistant/dock.md, "In the launcher, apps without their own bar use the compact pill except for the Browser, and Type or a swipe up raises Ask Alpha"
     @Test public void fallbackClearsOneBottomRowUntilTheForegroundIsConfirmed() {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         layoutDockRoot();
@@ -474,7 +474,7 @@ public final class AlphaOverlayAnchorTransitionTest {
         assertEquals(finalInset + Math.round(8 * density), lp.y);
     }
 
-    // spec/app/assistant/dock.md, "In Classic, apps without their own bar use the compact pill except for the Browser, and Type or a swipe up raises Ask Alpha"
+    // spec/app/assistant/dock.md, "In the launcher, apps without their own bar use the compact pill except for the Browser, and Type or a swipe up raises Ask Alpha"
     @Test public void fixedPagerClearsImmediatelyAndLeavesNoGapOnTheNextApp() {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         String pkg = "com.example.reader";
@@ -775,7 +775,7 @@ public final class AlphaOverlayAnchorTransitionTest {
         assertEquals(0f, ring.getTranslationY(), 0.001f);
     }
 
-    // spec/app/assistant/dock.md, "In Classic, apps without their own bar use the compact pill except for the Browser, and Type or a swipe up raises Ask Alpha"
+    // spec/app/assistant/dock.md, "In the launcher, apps without their own bar use the compact pill except for the Browser, and Type or a swipe up raises Ask Alpha"
     @Test public void movingDockNeverCountsItsWindowOffsetAsAnotherNavigationInset() {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         layoutDockRoot();
@@ -919,7 +919,7 @@ public final class AlphaOverlayAnchorTransitionTest {
         }
     }
 
-    // spec/app/assistant/dock.md, "In Classic, apps without their own bar use the compact pill except for the Browser, and Type or a swipe up raises Ask Alpha"
+    // spec/app/assistant/dock.md, "In the launcher, apps without their own bar use the compact pill except for the Browser, and Type or a swipe up raises Ask Alpha"
     @Test public void signedNativeForegroundVisitRestoresNormalFallbackPlacementAndReleasesOnPauseClearOrDeath() throws Exception {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         controller.detachFallbackService(app);
@@ -959,7 +959,7 @@ public final class AlphaOverlayAnchorTransitionTest {
             assertEquals(AlphaDockLayoutPolicy.BOTTOM_NAV_CLEARANCE_DP, shared.currentPlacement().yMarginDp());
             assertEquals(reservedY, lp.y);
 
-            // Multi-package UID or legacy unscoped publishContext cannot drop fallback bottom-row clearance.
+            // Multi-package UID or unscoped publishContext cannot drop fallback bottom-row clearance.
             var packages = Shadows.shadowOf(app.getPackageManager());
             packages.setPackagesForUid(signalUid, signal, "com.example.spoof");
             ShadowBinder.setCallingUid(signalUid);
@@ -970,7 +970,7 @@ public final class AlphaOverlayAnchorTransitionTest {
             assertEquals(AlphaDockLayoutPolicy.BOTTOM_NAV_CLEARANCE_DP, shared.currentPlacement().yMarginDp());
 
             packages.setPackagesForUid(signalUid, signal);
-            registry.publishContext("signal", "/chat/legacy", "{}", false, 30_000L);
+            registry.publishContext("signal", "/chat/unscoped", "{}", false, 30_000L);
             advanceMs(48);
             assertFalse(AlphaContextRegistryService.hasSignedForegroundVisit());
             assertEquals(AlphaDockLayoutPolicy.BOTTOM_NAV_CLEARANCE_DP, shared.currentPlacement().yMarginDp());
@@ -1087,7 +1087,7 @@ public final class AlphaOverlayAnchorTransitionTest {
         }
     }
 
-    // spec/app/assistant/dock.md, "In Classic, apps without their own bar use the compact pill except for the Browser, and Type or a swipe up raises Ask Alpha"
+    // spec/app/assistant/dock.md, "In the launcher, apps without their own bar use the compact pill except for the Browser, and Type or a swipe up raises Ask Alpha"
     @Test public void signedForegroundVisitPreservesManualStowEdgeCommsBarAndHeldDockTouch() throws Exception {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         controller.detachFallbackService(app);

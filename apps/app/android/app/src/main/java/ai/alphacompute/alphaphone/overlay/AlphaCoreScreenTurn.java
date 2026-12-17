@@ -1,6 +1,6 @@
 package ai.alphacompute.alphaphone.overlay;
 
-import ai.alphacompute.ipc.ThinNotesObservation;
+import ai.alphacompute.ipc.SuiteScreenObservation;
 import android.os.SystemClock;
 import java.util.UUID;
 import java.util.Set;
@@ -25,7 +25,7 @@ final class AlphaCoreScreenTurn {
     }
 
     private final JSONObject input;
-    private final long deadline = SystemClock.elapsedRealtime() + ThinNotesObservation.ACTION_TURN_LIMIT_MS;
+    private final long deadline = SystemClock.elapsedRealtime() + SuiteScreenObservation.ACTION_TURN_LIMIT_MS;
     private final BooleanSupplier alive;
     private final BooleanSupplier onScreen;
     private final Consumer<String> preview;

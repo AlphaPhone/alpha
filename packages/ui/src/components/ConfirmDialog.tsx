@@ -77,16 +77,16 @@ export function ConfirmDialog({
       <AlertDialogPrimitive.Portal container={container ?? defaultContainer}>
         <AlertDialogPrimitive.Overlay className={confirmOverlay} />
         <AlertDialogPrimitive.Content ref={layerRef} data-alpha-sheet="" data-story='spec/app/shell/gestures.md, "Story: Put a sheet away with a finger"' data-quint="sheetRelease" data-alpha-sheet-busy={loading || undefined} className={confirmPanel} {...(screenReview ? {} : screenMark(withheld ? "withheld" : screen))}
-          aria-label={screenReview?.title} data-alpha-thin-layer={screenReview?.layer} {...(children ? {} : { "aria-describedby": undefined })}>
+          aria-label={screenReview?.title} data-alpha-suite-layer={screenReview?.layer} {...(children ? {} : { "aria-describedby": undefined })}>
           <AlertDialogPrimitive.Title className={surfaceTitle} data-screen-withheld={privateReview}>{title}</AlertDialogPrimitive.Title>
           {children ? <AlertDialogPrimitive.Description asChild><div data-screen-withheld={privateReview} className="mt-1.5 text-sm text-muted-foreground wrap-anywhere">{children}</div></AlertDialogPrimitive.Description> : null}
           <div className="mt-6 flex gap-2.5 *:h-13 *:flex-1">
             <AlertDialogPrimitive.Cancel asChild>
-              <Button variant="secondary" data-consequence="none" disabled={loading} data-alpha-thin-control={screenReview?.cancel.layer} ref={screenReview?.cancel.ref}>{cancelLabel}</Button>
+              <Button variant="secondary" data-consequence="none" disabled={loading} data-alpha-suite-control={screenReview?.cancel.layer} ref={screenReview?.cancel.ref}>{cancelLabel}</Button>
             </AlertDialogPrimitive.Cancel>
             {confirmLabel === undefined ? null : (
               <Button {...confirmLink} data-screen-withheld={reviewedConfirm ? undefined : privateReview} data-screen-observe-only={reviewedConfirm ? "" : undefined}
-                data-alpha-thin-control={reviewedConfirm ? "" : undefined} ref={reviewedConfirm}
+                data-alpha-suite-control={reviewedConfirm ? "" : undefined} ref={reviewedConfirm}
                 className={destructive ? "bg-foreground text-background hover:bg-foreground/90 active:bg-foreground/80" : undefined}
                 consequence={destructive ? "destructive" : "outward"} loading={loading} onClick={onConfirm}>{confirmLabel}</Button>
             )}

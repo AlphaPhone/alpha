@@ -34,7 +34,7 @@ import org.json.JSONObject;
  @Permission(alias = "callLog", strings = { Manifest.permission.READ_CALL_LOG })
 })
 public final class AlphaTelephonyPlugin extends TelephonyPlugin {
- private static final Pattern LEGACY_DRAFT_REQUEST_ID = Pattern.compile("[A-Za-z0-9_-]{1,128}");
+ private static final Pattern IMPORTED_DRAFT_REQUEST_ID = Pattern.compile("[A-Za-z0-9_-]{1,128}");
 
  private boolean loaded;
 
@@ -168,62 +168,62 @@ public final class AlphaTelephonyPlugin extends TelephonyPlugin {
  }
 
  /** Called on the UI thread by the packaged main-frame port, including its frame-bound reply. */
- void accessLegacyDraft(MainActivity activity, WebView view, Bridge bridge, String text, JavaScriptReplyProxy reply) {
+ void accessImportedDraft(MainActivity activity, WebView view, Bridge bridge, String text, JavaScriptReplyProxy reply) {
   long visit = activity.composerVisit();
   BooleanSupplier current = () -> composerCurrent(activity, view, visit, 0, () -> true, false);
-  boolean opened = legacyPage(view, current);
+  boolean opened = packagedPage(view, current);
   bridge.execute(() -> {
    JSObject request;
    try { request = new JSObject(text); }
    catch (JSONException invalid) { return; }
-   if (!(request.opt("requestId") instanceof String id) || !LEGACY_DRAFT_REQUEST_ID.matcher(id).matches()) return;
-   JSObject answer = opened && current.getAsBoolean() ? readOrRetireLegacyDraft(request) : legacyDraftUnavailable();
+   if (!(request.opt("requestId") instanceof String id) || !IMPORTED_DRAFT_REQUEST_ID.matcher(id).matches()) return;
+   JSObject answer = opened && current.getAsBoolean() ? readOrRetireImportedDraft(request) : importedDraftUnavailable();
    bridge.executeOnMainThread(() -> {
-    JSObject response = legacyPage(view, current) ? answer : legacyDraftUnavailable();
+    JSObject response = packagedPage(view, current) ? answer : importedDraftUnavailable();
     try { reply.postMessage(response.put("requestId", id).toString()); }
     catch (RuntimeException detached) { return; }
    });
   });
  }
 
- private JSObject readOrRetireLegacyDraft(JSObject request) {
+ private JSObject readOrRetireImportedDraft(JSObject request) {
   Object kind = request.opt("kind");
   Object thread = request.opt("threadId");
   Object raw = request.opt("expected");
   boolean retire = "retire".equals(kind);
   try {
    if (retire ? request.length() != 4 || !(raw instanceof String expected) || expected.isEmpty()
-     || expected.length() > AlphaLegacySms.DRAFT_BYTES : !"read".equals(kind) || request.length() != 3) {
+     || expected.length() > AlphaImportedSms.DRAFT_BYTES : !"read".equals(kind) || request.length() != 3) {
     throw new IllegalArgumentException();
    }
-   AlphaLegacySms.draftSlot(thread);
+   AlphaImportedSms.draftSlot(thread);
   } catch (IllegalArgumentException invalid) {
-   return legacyDraftError("Invalid saved Messages draft", "invalid");
+   return importedDraftError("Invalid saved Messages draft", "invalid");
   }
   try {
    JSObject result = new JSObject();
    if (retire) {
-    boolean removed = AlphaLegacySms.retireDraft(getContext(), thread, (String) raw);
+    boolean removed = AlphaImportedSms.retireDraft(getContext(), thread, (String) raw);
     result.put("status", removed ? "removed" : "conflict");
    } else {
-    String value = AlphaLegacySms.readDraft(getContext(), thread);
+    String value = AlphaImportedSms.readDraft(getContext(), thread);
     result.put("value", value == null ? JSONObject.NULL : value);
    }
    return new JSObject().put("result", result);
   } catch (Exception unavailable) {
-   return legacyDraftUnavailable();
+   return importedDraftUnavailable();
   }
  }
 
- private static JSObject legacyDraftUnavailable() {
-  return legacyDraftError("Saved Messages drafts are unavailable", "unavailable");
+ private static JSObject importedDraftUnavailable() {
+  return importedDraftError("Saved Messages drafts are unavailable", "unavailable");
  }
 
- private static JSObject legacyDraftError(String message, String code) {
+ private static JSObject importedDraftError(String message, String code) {
   return new JSObject().put("error", new JSObject().put("message", message).put("code", code));
  }
 
- private static boolean legacyPage(WebView view, BooleanSupplier current) {
+ private static boolean packagedPage(WebView view, BooleanSupplier current) {
   String url = view.getUrl();
   return current.getAsBoolean() && url != null && AlphaMessagesComposerPort.packagedOrigin(Uri.parse(url));
  }

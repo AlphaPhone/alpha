@@ -14,7 +14,7 @@ The spec format, naming rules and everything the tools accept are in
 
 Alpha is one independent product: a personal agent phone, with Home, the
 built-in apps and Ask Alpha in `apps/app`, on a resident agent that runs on
-the device. This branch rebuilds it on the stack below.
+the device. It is built on the stack below.
 
 - **The app is built area by area.** An area's requirements are
   `spec/app/<area>/`: `index.md`, and a child spec for each further machine.

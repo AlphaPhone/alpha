@@ -1173,7 +1173,7 @@ class PhoneLogicTest {
     }
 
     @Test
-    fun contactsConsolidationUpdatesRecentsAndT9SearchImmediately() {
+    fun contactsDirectoryUpdatesRecentsAndT9SearchImmediately() {
         val provider = FakePhoneSystemProvider(
             perms = PhonePermissionsSnapshot(readContacts = true, writeContacts = true, readCallLog = true),
             contactsList = fixtureContacts().toMutableList(),
