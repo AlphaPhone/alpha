@@ -205,7 +205,7 @@ describe('Signal (spec/app/signal/index.md, "Story: Link and use my Signal accou
       blocked: false,
       requestState: "Accepted" as const,
       safetyState: "Unverified" as const,
-      disappearingSeconds: 0,
+      disappearingSeconds: 0 as const,
       isMember: true,
       isAdmin: false,
       adminOnly: false,
