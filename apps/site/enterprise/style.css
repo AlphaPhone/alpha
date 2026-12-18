@@ -227,7 +227,7 @@ small{display:block;font-size:13px}
   *{transition:none!important;animation:none!important}
 }
 
-.actions{display:flex;align-items:center;gap:clamp(1.35rem,2.3vw,42px);margin-top:clamp(26px,4.2vh,55px)}
+.actions{display:flex;flex-wrap:wrap;align-items:center;gap:clamp(1.35rem,2.3vw,42px);margin-top:clamp(26px,4.2vh,55px)}
 dialog .pill:disabled{cursor:progress;opacity:.68}
 .story .actions .pill{margin-top:0}
 .explore .icon{transform:rotate(90deg)}

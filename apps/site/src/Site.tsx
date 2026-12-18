@@ -14,6 +14,7 @@ export interface SiteProps {
 type Talk = Extract<Scene, "Day" | "Coffee" | "Mail">;
 
 const source = "https://github.com/eliza-research/alpha";
+const contribute = "https://github.com/AlphaPhone/alpha/issues?q=is%3Aopen+label%3A%22good+first+issue%22";
 const gutter = "mx-auto w-full max-w-[80rem] px-[clamp(1.25rem,5vw,4rem)]";
 const enter = "motion-safe:animate-[enter_460ms_cubic-bezier(0.19,1,0.22,1)_both]";
 const grow = "motion-safe:animate-[grow_460ms_cubic-bezier(0.19,1,0.22,1)_both]";
@@ -452,9 +453,14 @@ export function Site({ runtime }: SiteProps) {
           <Mark aria-hidden className="text-alpha" />
           Alpha
         </a>
-        <Button asChild variant="outline" size="sm">
-          <a href={source}><GitHub className="size-4.5" />GitHub</a>
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button asChild variant="outline" size="sm">
+            <a href={contribute}>Contribute</a>
+          </Button>
+          <Button asChild variant="outline" size="sm">
+            <a href={source}><GitHub className="size-4.5" />GitHub</a>
+          </Button>
+        </div>
       </header>
       <main className={cn("grid flex-1 items-center gap-y-10 pt-4 pb-8 md:grid-cols-[minmax(0,1fr)_minmax(19rem,0.82fr)] md:gap-x-[clamp(2rem,6vw,6rem)] md:py-4", gutter)}>
         <section className="flex flex-col items-start gap-7">
