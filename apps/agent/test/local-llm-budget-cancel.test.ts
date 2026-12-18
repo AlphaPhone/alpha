@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { runWithTrajectoryContext, type IAgentRuntime } from "@elizaos/core";
 import { describe, expect, it } from "vitest";
+import { compactLocalUdsTools } from "../src/plugins/local-compactor.ts";
 import {
   AlphaLocalLlmController,
   compactLocalPromptText,
@@ -686,6 +687,119 @@ describe('Local UDS tool-schema budget, abort cancel, and warm-up (spec/agent/in
     expect(sentSystem).not.toContain("ove or tap Remove, then Done.");
     expect(sentSystem).toContain("run_action");
     expect(sentSystem).toContain("[answer]");
+
+    const modernCueRule = "Prefix all text with [promise] (first tool call's cue field only) or [answer] (final reply); use only these exact tags.";
+    const compactedModern = compactLocalUdsMessages([
+      { role: "system", content: `${legacyCharacterSystem}\n\n${modernCueRule}` },
+      { role: "user", content: "Reply with the word apple only." },
+    ]);
+    const sentModernSystem = typeof compactedModern[0]?.content === "string" ? compactedModern[0].content : "";
+    expect(sentModernSystem.startsWith("You are Alpha, made by Alpha Compute.")).toBe(true);
+    expect(sentModernSystem).toContain("[answer]");
+    expect(sentModernSystem).toContain("run_action");
+    expect(sentModernSystem).not.toContain("ove or tap Remove, then Done.");
+
+    const hostCueRule = "Prefix final replies with [answer]. Claim saved, sent, opened, or changed only when a tool result in this turn proves it.";
+    const compactedHostCue = compactLocalUdsMessages([
+      { role: "system", content: `${legacyCharacterSystem}\n\n${hostCueRule}` },
+      { role: "user", content: "Reply with the word apple only." },
+    ]);
+    const sentHostCueSystem = typeof compactedHostCue[0]?.content === "string" ? compactedHostCue[0].content : "";
+    expect(sentHostCueSystem).toContain("[answer]");
+    expect(sentHostCueSystem).not.toContain("ove or tap Remove, then Done.");
+
+    const compactedWithControl = compactLocalUdsTools([
+      {
+        type: "function",
+        function: {
+          name: "PROPOSE_DEVICE_ACTION",
+          description: "Propose a device action for owner approval.",
+          parameters: {
+            type: "object",
+            required: ["cue", "operation"],
+            properties: {
+              cue: { type: "string", description: "Optional short cue before acting." },
+              operation: {
+                anyOf: [
+                  { type: "object", properties: { type: { type: "string", const: "open_app" } } },
+                  { type: "object", properties: { type: { type: "string", const: "toggle_wifi" } } },
+                ],
+              },
+            },
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "VIEWS",
+          description: "Open or inspect views on the phone.",
+          parameters: { type: "object", properties: { view: { type: "string", description: "View name." } } },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "REPLY",
+          description: "Send a direct reply to the user.",
+          parameters: { type: "object", properties: { text: { type: "string", description: "Reply text." } } },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "get_live_context",
+          description: "Read fresh live context from the device.",
+          parameters: { type: "object", properties: { topic: { type: "string", description: "Context topic." } } },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "run_action",
+          description: "Execute a retrieved action by name with exact JSON arguments.",
+          parameters: {
+            type: "object",
+            required: ["action", "args"],
+            properties: {
+              action: { type: "string", description: "Action name." },
+              args: { type: "object", description: "Action arguments." },
+            },
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "tool_search",
+          description: "Search unlisted tools and actions by query.",
+          parameters: {
+            type: "object",
+            required: ["query"],
+            properties: { query: { type: "string", description: "Search query." } },
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "DEVICE_CONTROL",
+          description: "Control the foreground third-party app over Android accessibility.",
+          parameters: {
+            type: "object",
+            required: ["op"],
+            properties: {
+              op: { type: "object", description: "Long device control operation schema. ".repeat(15) },
+            },
+          },
+        },
+      },
+    ]);
+    const keptNames = compactedWithControl.map((tool) => tool.function.name);
+    expect(keptNames).toContain("run_action");
+    expect(keptNames).toContain("tool_search");
+    expect(keptNames).toContain("DEVICE_CONTROL");
+    expect(JSON.stringify(compactedWithControl).length).toBeLessThanOrEqual(MAX_LOCAL_TOOLS_CHARS);
 
     const compactedPrompt = compactLocalPromptText(`Alpha header text ${"middle words ".repeat(200)}drag to move or tap Remove, then Done.`, 240);
     expect(compactedPrompt).not.toMatch(/(?:^|\n)ove or tap Remove, then Done\./u);
