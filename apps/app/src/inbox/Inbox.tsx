@@ -145,12 +145,14 @@ function openingOf(list: Mailbox, message: number, remote: boolean, can: (event:
   return can(open) ? open : undefined;
 }
 
-/** What a row of the list does when pressed, swiped or chosen. */
+/** What a row of the list does when pressed, swiped, starred or chosen. */
 interface RowActions {
   readonly open: (current?: (message: MessageView) => boolean) => void;
   readonly edit: () => void;
   readonly choose: (chosen: boolean) => void;
   readonly swipe: () => void;
+  readonly star: () => void;
+  readonly unstar: () => void;
 }
 
 /** A letter's row actions, each building its event from the machines as they are when it is pressed. */
@@ -163,6 +165,18 @@ function useRowActions({ runtime, remote, openingRowRef, onUnopened, list: { can
   return useCallback((letter: Letter): RowActions => {
     const listed = () => runtime.runSync(Effect.flatMap(List, (list) => list.get()));
     const { message: number, card, draftId } = letter;
+    const toggleStar = (kind: "Star" | "Unstar") => {
+      const current = listed();
+      const event = changeOf(current, kind, [number], revisionOf(card));
+      if (!changeable(event, "Owner")) return;
+      void change(event, From.owner).then((prepared) => {
+        if (prepared._tag !== "Success") return;
+        const confirm = { type: "confirm", revision: current.revision, access: accessOf(current, current.selected.account), now: untimed } as const;
+        return change(confirm, From.owner).then((confirmed) => {
+          if (confirmed._tag !== "Success") void change({ type: "cancel" }, From.owner);
+        });
+      });
+    };
     return {
       open: (current) => {
         const opening = openingOf(listed(), number, remote, openable);
@@ -185,9 +199,30 @@ function useRowActions({ runtime, remote, openingRowRef, onUnopened, list: { can
       },
       swipe: () => void send({ type: "swipe", message: number }).then((applied) => {
         if (applied._tag !== "Success") return;
-        const archive = changeOf(applied.value.state, "Archive", [number], revisionOf(card));
-        if (changeable(archive, "Owner")) void change(archive, From.owner);
+        const afterSwipe = applied.value.state;
+        const archive = changeOf(afterSwipe, "Archive", [number], revisionOf(card));
+        if (!changeable(archive, "Owner")) {
+          void send({ type: "unchoose", message: number });
+          return;
+        }
+        return change(archive, From.owner).then((prepared) => {
+          if (prepared._tag !== "Success") {
+            void send({ type: "unchoose", message: number });
+            return;
+          }
+          const confirm = { type: "confirm", revision: afterSwipe.revision, access: accessOf(afterSwipe, afterSwipe.selected.account), now: untimed } as const;
+          return change(confirm, From.owner).then((confirmed) => {
+            if (confirmed._tag === "Success") {
+              void send({ type: "held" });
+            } else {
+              void change({ type: "cancel" }, From.owner);
+              void send({ type: "unchoose", message: number });
+            }
+          });
+        });
       }),
+      star: () => toggleStar("Star"),
+      unstar: () => toggleStar("Unstar"),
     };
   }, [runtime, remote, openingRowRef, onUnopened, can, send, openable, show, changeable, change]);
 }
@@ -1168,19 +1203,23 @@ function InboxReady({
     const chosen = chosenMessages.has(number);
     const toggle = chosen ? ({ type: "unchoose", message: number } as const) : ({ type: "choose", message: number } as const);
     const archivable = swipeable && can({ type: "swipe", message: number }) && changes.can(changeOf(state, "Archive", [number], revisionOf(card)), "Owner");
+    const starred = !draftsFolder && card.labels.includes("STARRED");
+    const starrable = !selecting && !draftsFolder && changes.can(changeOf(state, starred ? "Unstar" : "Star", [number], revisionOf(card)), "Owner");
     const opening = !draftsFolder && openingOf(state, number, remote, message.can);
     const thin = opening && opening.type === "open" && bindMessage?.(letter, position, opening, actions.open);
     return {
       id: String(number),
       sender: draftsFolder ? (card.to.length ? `Draft to ${card.to.join(", ")}` : "Draft (no recipients)")
         : folder === "Sent" ? `To: ${card.to.length ? card.to.join(", ") : "(no recipients)"}` : senderName(card.from),
+      senderAddress: draftsFolder ? undefined : folder === "Sent" ? card.to[0] : card.from,
       initial: draftsFolder ? "D" : folder === "Sent" ? (card.to[0] ?? "?").slice(0, 1).toUpperCase() : undefined,
       subject: card.subject || "(no subject)", snippet: decodeHtmlEntities(card.snippet),
-      time: arrived(card.receivedAt, today), unread: card.isUnread, attachment: showsAttachment(card.hasAttachments === true), chosen, selecting, current: openMessage === number,
+      time: arrived(card.receivedAt, today), unread: card.isUnread, starred, attachment: showsAttachment(card.hasAttachments === true), chosen, selecting, current: openMessage === number,
       onOpen: editable && draftId !== undefined ? actions.edit : opening ? actions.open : undefined,
       ...thin,
       onChosenChange: selecting && can(toggle) ? actions.choose : undefined,
       onSwipe: archivable ? actions.swipe : undefined,
+      onToggleStar: starrable ? (starred ? actions.unstar : actions.star) : undefined,
     };
   };
   const chosenChange = (kind: Change) => {
