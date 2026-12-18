@@ -351,7 +351,7 @@ internal fun ByokLlmKeyEditorContent(
                 if (state.busyAction == "test-llm") {
                     CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Testing...")
+                    Text("Testing…")
                 } else {
                     Text("Test key")
                 }
@@ -364,7 +364,7 @@ internal fun ByokLlmKeyEditorContent(
                 if (state.busyAction == "save-llm") {
                     CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Saving...")
+                    Text("Saving…")
                 } else {
                     Text("Verify & save")
                 }
@@ -540,7 +540,7 @@ internal fun ByokVoiceKeyEditorContent(
                 if (state.busyAction == "test-voice") {
                     CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Testing...")
+                    Text("Testing…")
                 } else {
                     Text("Test key")
                 }
@@ -553,7 +553,7 @@ internal fun ByokVoiceKeyEditorContent(
                 if (state.busyAction == "save-voice") {
                     CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Saving...")
+                    Text("Saving…")
                 } else {
                     Text("Verify & save")
                 }

@@ -1135,7 +1135,7 @@ private fun ScannedPagesTray(
                             modifier = Modifier.size(16.dp),
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Saving...", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Saving…", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                     } else {
                         Icon(
                             imageVector = Icons.Rounded.PictureAsPdf,

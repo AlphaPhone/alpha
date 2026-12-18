@@ -150,7 +150,7 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
         try {
             availabilityPermission.launch(permission)
         } catch (_: RuntimeException) {
-            android.widget.Toast.makeText(this, "Calendar access is unavailable.", android.widget.Toast.LENGTH_SHORT).show()
+            android.widget.Toast.makeText(this, R.string.calendar_toast_access_unavailable, android.widget.Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -663,9 +663,9 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
         try {
             startActivity(intent)
         } catch (_: ActivityNotFoundException) {
-            android.widget.Toast.makeText(this, "No app can open this meeting.", android.widget.Toast.LENGTH_SHORT).show()
+            android.widget.Toast.makeText(this, R.string.calendar_toast_no_meeting_app, android.widget.Toast.LENGTH_SHORT).show()
         } catch (_: SecurityException) {
-            android.widget.Toast.makeText(this, "Meeting link blocked by this device.", android.widget.Toast.LENGTH_SHORT).show()
+            android.widget.Toast.makeText(this, R.string.calendar_toast_meeting_link_blocked, android.widget.Toast.LENGTH_SHORT).show()
         }
     }
 

@@ -632,7 +632,7 @@ class CameraStore(
     fun markPdfSavingStarted(): Boolean {
         val state = _uiState.value
         if (!state.canExportPdf) return false
-        return _uiState.compareAndSet(state, state.copy(isSavingPdf = true, errorMessage = null, statusMessage = "Saving PDF..."))
+        return _uiState.compareAndSet(state, state.copy(isSavingPdf = true, errorMessage = null, statusMessage = "Saving PDF…"))
     }
 
     fun markPdfSaved(uriString: String) {

@@ -226,7 +226,7 @@ fun SystemUpdatesScreen(
                                         strokeWidth = 2.dp,
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Checking...")
+                                    Text("Checking…")
                                 } else {
                                     Icon(
                                         imageVector = Icons.Rounded.Refresh,
@@ -319,7 +319,7 @@ fun SystemUpdatesScreen(
                                     modifier = Modifier.size(18.dp),
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text(if (state.installing) "Preparing install..." else "Download & install")
+                                Text(if (state.installing) "Preparing install…" else "Download & install")
                             }
                         }
                     }

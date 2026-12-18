@@ -1349,7 +1349,7 @@ private fun MessageLoadingPreviewSection(
                     modifier = Modifier.size(16.dp),
                 )
                 Text(
-                    text = "Loading full message...",
+                    text = "Loading full message…",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1472,7 +1472,7 @@ private fun MessageBodySection(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    text = if (isDownloading) "Saving to Files / Downloads..." else MailTextUtils.formatSize(att.sizeBytes),
+                                    text = if (isDownloading) "Saving to Files / Downloads…" else MailTextUtils.formatSize(att.sizeBytes),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,

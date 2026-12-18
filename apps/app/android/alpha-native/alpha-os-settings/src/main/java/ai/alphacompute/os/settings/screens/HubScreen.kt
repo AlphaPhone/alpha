@@ -115,7 +115,7 @@ internal fun HubScreen(
         !state.sandboxedPlay.supportsChanges -> "Sandboxed Play unavailable"
         state.sandboxedPlay.phase == PlayInstallPhase.UNINSTALLING -> "Removing Google Play…"
         state.sandboxedPlay.isFullyInstalled -> "Installed in user sandbox"
-        state.sandboxedPlay.isBusy -> "Installing Google Play..."
+        state.sandboxedPlay.isBusy -> "Installing Google Play…"
         else -> "Optional sandboxed Google services"
     }
 

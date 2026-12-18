@@ -1774,7 +1774,7 @@ public final class SignalClientEngine {
                 conn = authConnection;
             }
             if (conn == null) {
-                throw new BridgeException(502, "Bad Gateway", "UPSTREAM_ERROR", "Signal is currently offline. Reconnecting...");
+                throw new BridgeException(502, "Bad Gateway", "UPSTREAM_ERROR", "Signal is currently offline. Reconnecting…");
             }
             return conn;
         }

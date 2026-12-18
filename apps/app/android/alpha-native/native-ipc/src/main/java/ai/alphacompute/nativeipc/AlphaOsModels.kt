@@ -492,7 +492,7 @@ data class LocalAiState(
     val summaryLine: String
         get() = when {
             !brokerConnected -> "Alpha Core disconnected - tap to retry"
-            !loaded && busy -> "Connecting to Alpha Core..."
+            !loaded && busy -> "Connecting to Alpha Core…"
             !loaded -> errorMessage ?: "Local AI status unavailable"
             else -> {
                 val modeTitle = mode?.title ?: "Unknown mode"

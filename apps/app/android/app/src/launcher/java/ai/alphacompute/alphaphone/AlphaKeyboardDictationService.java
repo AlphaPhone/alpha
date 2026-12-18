@@ -65,7 +65,7 @@ public final class AlphaKeyboardDictationService extends InputMethodService {
         public void run() {
             if (!active()) return;
             if (!allowedNow() || !sameAuthorityEpoch()) {
-                fail("Dictation stopped. Tap Start to try again.");
+                fail(R.string.alpha_keyboard_dictation_error_stopped);
                 return;
             }
             main.postDelayed(this, MONITOR_INTERVAL_MS);
@@ -80,7 +80,7 @@ public final class AlphaKeyboardDictationService extends InputMethodService {
             if ("recorded".equals(event.optString("status"))) {
                 transcribe(event.optString("recordingId"));
             } else {
-                fail("Microphone stopped. Tap Start to try again.");
+                fail(R.string.alpha_keyboard_dictation_error_mic_stopped);
             }
         }));
     }
@@ -122,7 +122,7 @@ public final class AlphaKeyboardDictationService extends InputMethodService {
         panel.addView(scroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
         TextView title = new TextView(this);
         title.setAccessibilityHeading(true);
-        title.setText("Voice typing");
+        title.setText(R.string.alpha_keyboard_dictation_title);
         title.setTextSize(20);
         title.setTextColor(dark ? Color.WHITE : Color.BLACK);
         details.addView(title);
@@ -145,7 +145,7 @@ public final class AlphaKeyboardDictationService extends InputMethodService {
                 try {
                     transcribe(capture.stop().getString("recordingId"));
                 } catch (Exception error) {
-                    fail("Nothing was recorded. Tap Start to try again.");
+                    fail(R.string.alpha_keyboard_dictation_error_nothing_recorded);
                 }
             } else {
                 start();
@@ -156,7 +156,7 @@ public final class AlphaKeyboardDictationService extends InputMethodService {
         Button cancel = new Button(this);
         cancel.setId(android.R.id.button2);
         cancel.setMinHeight(touch);
-        cancel.setText("Cancel");
+        cancel.setText(R.string.alpha_keyboard_dictation_action_cancel);
         cancel.setOnClickListener(view -> {
             if (action.getParent() != controls) return;
             cancel();
@@ -250,18 +250,18 @@ public final class AlphaKeyboardDictationService extends InputMethodService {
         if (status == null || action == null) return;
         if (active()) {
             boolean recording = policy.state() == KeyboardDictationPolicy.State.RECORDING;
-            status.setText(recording ? "Listening\u2026" : "Transcribing\u2026");
-            action.setText("Stop");
+            status.setText(recording ? R.string.alpha_keyboard_dictation_status_listening : R.string.alpha_keyboard_dictation_status_transcribing);
+            action.setText(R.string.alpha_keyboard_dictation_action_stop);
             action.setEnabled(recording);
             return;
         }
         boolean permitted = policy.state() == KeyboardDictationPolicy.State.READY && allowedNow();
-        status.setText(!fieldAllowed() ? "Voice typing is unavailable in this field."
+        status.setText(!fieldAllowed() ? R.string.alpha_keyboard_dictation_status_unavailable_field
                 : checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
-                        ? "Allow microphone access in Alpha settings to use voice typing."
-                : !permitted ? "Voice typing is unavailable right now."
-                : "Uses your Alpha Cloud voice account to transcribe audio. Stop inserts text; it never sends it.");
-        action.setText("Start");
+                        ? R.string.alpha_keyboard_dictation_status_mic_permission
+                : !permitted ? R.string.alpha_keyboard_dictation_status_unavailable_now
+                : R.string.alpha_keyboard_dictation_status_ready);
+        action.setText(R.string.alpha_keyboard_dictation_action_start);
         action.setEnabled(permitted);
     }
 
@@ -277,11 +277,11 @@ public final class AlphaKeyboardDictationService extends InputMethodService {
         try {
             AudioManager audio = getSystemService(AudioManager.class);
             if (audio == null || !audio.getActiveRecordingConfigurations().isEmpty()) {
-                fail("Stop the current recording before starting voice typing.");
+                fail(R.string.alpha_keyboard_dictation_error_recording_active);
                 return;
             }
             if (!ensureCloudCustody()) {
-                fail("Sign in to Alpha and allow microphone access to use voice typing.");
+                fail(R.string.alpha_keyboard_dictation_error_sign_in_and_mic);
                 return;
             }
             target = getCurrentInputConnection();
@@ -307,7 +307,7 @@ public final class AlphaKeyboardDictationService extends InputMethodService {
             renderPanel();
             main.post(monitor);
         } catch (Exception error) {
-            fail("Sign in to Alpha and allow microphone access to use voice typing.");
+            fail(R.string.alpha_keyboard_dictation_error_sign_in_and_mic);
         }
     }
 
@@ -328,14 +328,14 @@ public final class AlphaKeyboardDictationService extends InputMethodService {
         final KeyboardDictationCloud request = cloud;
         final File audio = capture.selected(recordingId);
         if (audio == null || request == null) {
-            fail("Nothing was recorded. Tap Start to try again.");
+            fail(R.string.alpha_keyboard_dictation_error_nothing_recorded);
             return;
         }
         renderPanel();
         // A bound deadline cancels transport and fences late callbacks without blocking the keyboard.
         main.postDelayed(() -> {
             if (policy.is(owned, KeyboardDictationPolicy.State.TRANSCRIBING)) {
-                fail("Dictation timed out. Tap Start to try again.");
+                fail(R.string.alpha_keyboard_dictation_error_timeout);
             }
         }, TRANSCRIBE_DEADLINE_MS);
         try {
@@ -347,32 +347,32 @@ public final class AlphaKeyboardDictationService extends InputMethodService {
                         try {
                             request.check();
                             if (!sameField()) {
-                                fail("The text field changed. Please dictate again.");
+                                fail(R.string.alpha_keyboard_dictation_error_field_changed);
                                 return;
                             }
                             if (result.isBlank()) {
-                                fail("No speech was heard. Tap Start to try again.");
+                                fail(R.string.alpha_keyboard_dictation_error_no_speech);
                                 return;
                             }
                             if (!policy.finish(owned, true, sameAuthorityEpoch())) {
-                                fail("Your Alpha account changed. Please start again.");
+                                fail(R.string.alpha_keyboard_dictation_error_account_changed);
                                 return;
                             }
                             target.finishComposingText();
                             if (!target.commitText(result, 1)) {
-                                fail("Text could not be inserted. Please try again.");
+                                fail(R.string.alpha_keyboard_dictation_error_insert_failed);
                                 return;
                             }
                             cancel();
                             keyboard();
                         } catch (Exception error) {
-                            fail("Your Alpha account changed. Please start again.");
+                            fail(R.string.alpha_keyboard_dictation_error_account_changed);
                         }
                     });
                 } catch (Exception error) {
                     main.post(() -> {
                         if (policy.is(owned, KeyboardDictationPolicy.State.TRANSCRIBING)) {
-                            fail("Could not transcribe. Check your Alpha voice settings and try again.");
+                            fail(R.string.alpha_keyboard_dictation_error_transcribe_failed);
                         }
                     });
                 } finally {
@@ -383,17 +383,17 @@ public final class AlphaKeyboardDictationService extends InputMethodService {
             request.cancel();
             capture.discard(recordingId);
             if (policy.is(owned, KeyboardDictationPolicy.State.TRANSCRIBING)) {
-                fail("Voice typing closed. Please start again.");
+                fail(R.string.alpha_keyboard_dictation_error_closed);
             }
         }
     }
 
-    private void fail(String message) {
+    private void fail(int messageResId) {
         cancel();
         policy.open();
-        if (status != null) status.setText(message);
+        if (status != null) status.setText(messageResId);
         if (action != null) {
-            action.setText("Start");
+            action.setText(R.string.alpha_keyboard_dictation_action_start);
             action.setEnabled(allowedNow());
         }
     }
@@ -427,7 +427,7 @@ public final class AlphaKeyboardDictationService extends InputMethodService {
     ) {
         super.onUpdateSelection(oldStart, oldEnd, newStart, newEnd, candidateStart, candidateEnd);
         if (active() && (newStart != selectionStart || newEnd != selectionEnd)) {
-            fail("The text field changed. Please dictate again.");
+            fail(R.string.alpha_keyboard_dictation_error_field_changed);
         }
         selectionStart = newStart;
         selectionEnd = newEnd;

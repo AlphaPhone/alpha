@@ -277,7 +277,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
                     store.uiState.value.listMode == NotesListMode.TRASH && AlphaCrossAppIntents.isUnlocked(this@NotesActivity)
                 sessionScope.launch {
                     if (atTrash() && !action(::atTrash) && atTrash()) {
-                        Toast.makeText(this@NotesActivity, "Notes couldn’t confirm the change. Check Recently deleted.", Toast.LENGTH_LONG).show()
+                        Toast.makeText(this@NotesActivity, R.string.notes_toast_confirm_change, Toast.LENGTH_LONG).show()
                     }
                 }
             }
@@ -445,7 +445,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
         if (recording != null || store.uiState.value.voiceRecording != null) {
             AlphaNativeAgentOpenActivity.consumeHandoff(incoming)?.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
             if (incoming.action == Intent.ACTION_SEND) {
-                Toast.makeText(this, "Stop recording before opening a different note.", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, R.string.notes_toast_stop_recording, Toast.LENGTH_LONG).show()
             }
             return
         }
@@ -772,9 +772,9 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
         store.updateVoicePlayback(VoicePlaybackUiState())
         store.deleteNote(noteId)
         if (store.waitingToDelete(noteId)) {
-            Toast.makeText(this, "Waiting for this note to finish saving.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, R.string.notes_toast_waiting_save, Toast.LENGTH_SHORT).show()
         } else if (store.uiState.value.notes.any { it.id == noteId }) {
-            Toast.makeText(this, "Notes couldn’t move this note to Recently deleted.", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, R.string.notes_toast_move_deleted_failed, Toast.LENGTH_LONG).show()
         }
     }
 

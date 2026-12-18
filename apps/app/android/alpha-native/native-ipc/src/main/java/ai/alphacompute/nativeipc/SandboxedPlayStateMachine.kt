@@ -208,20 +208,20 @@ class SandboxedPlayStateMachine(
         state = when (phase) {
             "verifying" -> state.copy(
                 phase = PlayInstallPhase.VERIFYING,
-                progressDetail = "Verifying staged split APKs and Google signatures...",
+                progressDetail = "Verifying staged split APKs and Google signatures…",
                 downloadProgressFraction = null,
                 failureMessage = null,
             )
             "installing_gms" -> state.copy(
                 phase = PlayInstallPhase.INSTALLING_GMS,
-                progressDetail = "Installing Google Play Services splits into /data/app...",
+                progressDetail = "Installing Google Play Services splits into /data/app…",
                 downloadProgressFraction = null,
                 failureMessage = null,
                 steps = updateStepStatuses(PlayStepStatus.IN_PROGRESS, PlayStepStatus.PENDING),
             )
             "installing_store" -> state.copy(
                 phase = PlayInstallPhase.INSTALLING_STORE,
-                progressDetail = "Installing Google Play Store splits into /data/app...",
+                progressDetail = "Installing Google Play Store splits into /data/app…",
                 downloadProgressFraction = null,
                 failureMessage = null,
                 steps = updateStepStatuses(PlayStepStatus.INSTALLED, PlayStepStatus.IN_PROGRESS),

@@ -109,6 +109,7 @@ subprojects {
 
             buildTypes {
                 getByName("debug") {
+                    isPseudoLocalesEnabled = true
                     if (sharedDebugKeystore != null) {
                         signingConfig = signingConfigs.getByName("debug")
                     }

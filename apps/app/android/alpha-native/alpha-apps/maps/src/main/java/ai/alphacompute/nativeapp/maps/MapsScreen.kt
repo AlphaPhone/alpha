@@ -1776,7 +1776,7 @@ internal fun DirectionsSheet(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = colors.onSurface)
-                Text("Calculating route...", style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                Text("Calculating route…", style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
             }
         } else if (route != null) {
             if (!supportsGuidance || !routeFromFix) {

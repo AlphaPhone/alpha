@@ -378,7 +378,7 @@ fun AlphaDockBar(
                 ) {
                     AlphaStarburstBadge(size = 40.dp)
                     AlphaShimmerText(
-                        text = actingLabel.ifBlank { "Acting..." },
+                        text = actingLabel.ifBlank { "Acting…" },
                         baseColor = tokens.ink,
                         highlightColor = tokens.accent,
                         style = MaterialTheme.typography.bodyMedium,

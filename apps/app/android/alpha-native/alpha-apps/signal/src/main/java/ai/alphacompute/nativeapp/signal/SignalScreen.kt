@@ -688,7 +688,7 @@ private fun SignalOnboardingScreen(
                         statusLabel = if (uiState.isQrExpired) {
                             "QR code expired. Tap New QR for a new code."
                         } else {
-                            "Waiting for scan..."
+                            "Waiting for scan…"
                         },
                         isRefreshing = uiState.linkingBusy,
                         showSpinner = !uiState.isQrExpired,

@@ -11,6 +11,8 @@ import ai.alphacompute.nativeui.components.SettingsSectionHeader
 import ai.alphacompute.nativeui.components.SettingsSwitchRow
 import ai.alphacompute.nativeui.components.StatusPill
 import ai.alphacompute.nativeui.components.StatusTone
+import ai.alphacompute.os.settings.R
+import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -51,6 +53,15 @@ internal fun resolveAvfStatusBadgeLabel(avfState: AvfTerminalState): String = wh
     else -> avfState.statusLabel.trim().ifEmpty { "Unavailable" }
 }
 
+@Composable
+private fun avfStatusBadgeLabel(avfState: AvfTerminalState): String = when (avfState.availability) {
+    "ready" -> stringResource(R.string.linux_terminal_status_ready)
+    "needs_enable" -> stringResource(R.string.linux_terminal_status_setup_needed)
+    "not_installed" -> stringResource(R.string.linux_terminal_status_not_installed)
+    "unsupported" -> stringResource(R.string.linux_terminal_status_unsupported)
+    else -> avfState.statusLabel.trim().ifEmpty { stringResource(R.string.linux_terminal_status_unavailable) }
+}
+
 /**
  * Screen 6: Linux Terminal (AVF) & Opt-In Linux CLI Bridge (`alpha` CLI).
  *
@@ -78,23 +89,27 @@ fun LinuxTerminalScreen(
         else -> StatusTone.Neutral
     }
     val avfLaunchable = avfState.availability == "ready" || avfState.availability == "needs_enable"
-    val avfActionLabel = when (avfState.availability) {
-        "ready" -> "Launch Linux Terminal"
-        "needs_enable" -> "Open Developer Options"
-        else -> "Linux Terminal unavailable"
-    }
+    val avfActionLabel = stringResource(
+        when (avfState.availability) {
+            "ready" -> R.string.linux_terminal_action_launch
+            "needs_enable" -> R.string.linux_terminal_action_dev_options
+            else -> R.string.linux_terminal_action_unavailable
+        },
+    )
 
     val bridgeTone = when {
         !bridgeState.brokerConnected -> StatusTone.Warn
         bridgeState.running -> StatusTone.Ok
         else -> StatusTone.Neutral
     }
-    val bridgePillLabel = when {
-        !bridgeState.brokerConnected -> "Disconnected"
-        bridgeState.busy -> "Updating..."
-        bridgeState.running -> "Running"
-        else -> "Off"
-    }
+    val bridgePillLabel = stringResource(
+        when {
+            !bridgeState.brokerConnected -> R.string.linux_bridge_status_disconnected
+            bridgeState.busy -> R.string.linux_bridge_status_updating
+            bridgeState.running -> R.string.linux_bridge_status_running
+            else -> R.string.linux_bridge_status_off
+        },
+    )
 
     AndroidSettingsScaffold(
         title = NativeSettingsScreen.LINUX_TERMINAL_TITLE,
@@ -141,12 +156,12 @@ fun LinuxTerminalScreen(
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Text(
-                                    text = "Linux Terminal",
+                                    text = stringResource(R.string.linux_terminal_title),
                                     style = MaterialTheme.typography.titleMedium,
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
                                 StatusPill(
-                                    label = resolveAvfStatusBadgeLabel(avfState),
+                                    label = avfStatusBadgeLabel(avfState),
                                     tone = avfTone,
                                 )
                             }
@@ -185,19 +200,21 @@ fun LinuxTerminalScreen(
         }
 
         item(key = "cli_bridge_header") {
-            SettingsSectionHeader(title = "Linux CLI bridge (alpha CLI)")
+            SettingsSectionHeader(title = stringResource(R.string.linux_bridge_section_header))
         }
 
         item(key = "cli_bridge_group") {
             SettingsCardGroup {
                 item {
                     SettingsSwitchRow(
-                        title = "Enable loopback CLI bridge",
-                        summary = if (bridgeState.brokerConnected) {
-                            "Opt-in 127.0.0.1 bridge for Debian agents (Claude Code, Codex). Disabled by default."
-                        } else {
-                            "Connect to Alpha to control the Linux CLI bridge."
-                        },
+                        title = stringResource(R.string.linux_bridge_enable_title),
+                        summary = stringResource(
+                            if (bridgeState.brokerConnected) {
+                                R.string.linux_bridge_enable_summary_connected
+                            } else {
+                                R.string.linux_bridge_enable_summary_disconnected
+                            },
+                        ),
                         checked = bridgeState.running,
                         enabled = bridgeState.brokerConnected && !bridgeState.busy,
                         leadingIcon = Icons.Rounded.Lan,
@@ -208,12 +225,12 @@ fun LinuxTerminalScreen(
                     val endpointSummary = if (bridgeState.running && !bridgeState.baseUrl.isNullOrBlank()) {
                         bridgeState.baseUrl.orEmpty()
                     } else if (!bridgeState.brokerConnected) {
-                        "Alpha service disconnected"
+                        stringResource(R.string.linux_bridge_endpoint_disconnected)
                     } else {
-                        "Stopped (off by default)"
+                        stringResource(R.string.linux_bridge_endpoint_stopped)
                     }
                     SettingsActionRow(
-                        title = "Loopback endpoint",
+                        title = stringResource(R.string.linux_bridge_endpoint_title),
                         summary = endpointSummary,
                         leadingIcon = Icons.Rounded.Lock,
                         trailingContent = {
@@ -257,7 +274,7 @@ fun LinuxTerminalScreen(
 
                         if (bridgeState.running && !bridgeState.hasSessionToken) {
                             Text(
-                                text = "Bridge was already running before this screen opened. Tap Rotate token to issue a fresh bearer credential for Debian setup.",
+                                text = stringResource(R.string.linux_bridge_already_running_hint),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -278,7 +295,7 @@ fun LinuxTerminalScreen(
                                     modifier = Modifier.size(18.dp),
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Rotate token")
+                                Text(stringResource(R.string.linux_bridge_action_rotate_token))
                             }
 
                             Button(
@@ -295,7 +312,7 @@ fun LinuxTerminalScreen(
                                     modifier = Modifier.size(18.dp),
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Copy setup")
+                                Text(stringResource(R.string.linux_bridge_action_copy_setup))
                             }
                         }
                     }
@@ -306,7 +323,7 @@ fun LinuxTerminalScreen(
         item(key = "cli_security_banner") {
             SettingsInfoBanner(
                 icon = Icons.Rounded.Shield,
-                text = "Local loopback only (127.0.0.1) with a per-session token. Copied setup commands stay hidden from clipboard previews.",
+                text = stringResource(R.string.linux_bridge_security_banner),
             )
         }
 

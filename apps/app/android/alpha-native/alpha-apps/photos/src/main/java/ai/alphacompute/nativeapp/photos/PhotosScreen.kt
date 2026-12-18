@@ -1801,7 +1801,7 @@ private fun PhotoInfoSheetContent(
                     strokeWidth = 2.dp,
                     color = ViewerForeground,
                 )
-                Text("Reading details...", color = ViewerMuted, fontSize = 13.sp)
+                Text("Reading details…", color = ViewerMuted, fontSize = 13.sp)
             }
         } else if (exif != null) {
             exif.cameraSummary?.let { MetadataRow("Camera", it) }

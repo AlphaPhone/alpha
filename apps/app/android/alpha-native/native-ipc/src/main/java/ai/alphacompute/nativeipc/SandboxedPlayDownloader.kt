@@ -104,7 +104,7 @@ class SandboxedPlayDownloader(
                 totalSplits = 0,
                 downloadedBytes = 0L,
                 totalBytes = 0L,
-                detail = "Verifying GrapheneOS repository signature...",
+                detail = "Verifying GrapheneOS repository signature…",
             ),
         )
         val rawMetadata = try {
@@ -198,7 +198,7 @@ class SandboxedPlayDownloader(
                             totalSplits = totalSplits,
                             downloadedBytes = completedBytes,
                             totalBytes = totalBytes,
-                            detail = "Downloading $label (${completedSplits + 1}/$totalSplits)...",
+                            detail = "Downloading $label (${completedSplits + 1}/$totalSplits)…",
                         ),
                     )
                     val facts = try {
@@ -267,7 +267,7 @@ class SandboxedPlayDownloader(
                         totalSplits = totalSplits,
                         downloadedBytes = completedBytes,
                         totalBytes = totalBytes,
-                        detail = "Verifying Google signature for ${displayNameForPackage(pkg.packageName)}...",
+                        detail = "Verifying Google signature for ${displayNameForPackage(pkg.packageName)}…",
                     ),
                 )
 

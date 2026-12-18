@@ -517,7 +517,7 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
             assertEquals(2, started.size());
             assertTrue(client.recorderStarted());
             assertFalse("Expected bargeInOnly capture not to flash Listening status while speaking",
-                listener.voiceStatuses.contains("Listening..."));
+                listener.voiceStatuses.contains("Listening…"));
 
             client.handleSpeechEvent("playbackEnded", new JSONObject().put("playbackId", playbackIds.get(0)), 2L);
             ShadowLooper.shadowMainLooper().idle();

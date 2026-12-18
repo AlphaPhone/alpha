@@ -1882,9 +1882,9 @@ private fun VoiceCaptureBottomSheet(
                     Text(
                         modifier = Modifier.clearAndSetSemantics {},
                         text = when {
-                            isListening -> "Speak naturally..."
+                            isListening -> "Speak naturally…"
                             voiceMode == VoiceCaptureMode.MANUAL_INPUT_ONLY -> prompt.label
-                            else -> "Type your message..."
+                            else -> "Type your message…"
                         },
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1990,7 +1990,7 @@ internal fun AssistantInlineSearchBar(
                 Box(contentAlignment = Alignment.CenterStart) {
                     if (query.isEmpty()) {
                         Text(
-                            text = "Search messages...",
+                            text = "Search messages…",
                             modifier = Modifier.clearAndSetSemantics {},
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,

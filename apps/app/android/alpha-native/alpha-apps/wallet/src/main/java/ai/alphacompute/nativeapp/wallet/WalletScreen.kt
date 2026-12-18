@@ -1543,7 +1543,7 @@ private fun ReviewTransferSheetContent(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = palette.fg)
-                Text("Opening review...", color = palette.muted, fontSize = 14.sp)
+                Text("Opening review…", color = palette.muted, fontSize = 14.sp)
             }
             return
         }
