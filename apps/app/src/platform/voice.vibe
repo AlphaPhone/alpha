@@ -84,11 +84,16 @@ const recognitionText = Schema.String.check(Schema.isMaxLength(65_536))
 /** What the phone's recognizer heard of a segment: the words so far over a playing reply, or the segment's final words. */
 const heardText = Schema.Union([
   Schema.Struct({ soFar: Schema.Struct({ turnId: recognitionTurn, text: recognitionText, heardMs: Schema.Number }) }),
-  Schema.Struct({ final: Schema.Struct({ turnId: Schema.optionalKey(recognitionTurn), text: recognitionText }) }),
+  Schema.Struct({ final: Schema.Struct({ turnId: Schema.optionalKey(recognitionTurn), text: recognitionText, levelDbfs: Schema.optionalKey(Schema.Number) }) }),
 ])
 
 /** How long a segment must sound over a playing reply before the phone asks its recognizer what has been heard so far: nine voice windows. */
 const BARGE_IN_MS = 288
+/** Consecutive voiced VAD windows required to open a local capture segment (5 * 32ms = 160ms). */
+const LOCAL_VAD_START_MS = 160
+/** Quiet-room level threshold below which common 1-word ASR noise hallucinations are dropped away from Alpha's playback. */
+const QUIET_HALLUCINATION_DBFS = -40
+const quietHallucinations = new Set(["okay", "ok", "yeah", "yes", "oh", "have", "huh", "you", "thanks", "bye"])
 
 module capacitor {
   import { registerPlugin } from "@capacitor/core"
@@ -109,7 +114,7 @@ module capacitor {
     holdSpeechEngine(options: Record<string, never>): Promise<{ held?: boolean }>
     releaseSpeechEngineHold(options: Record<string, never>): Promise<unknown>
     liveCaptureStatus(options: Record<string, never>): Promise<{ available?: boolean; nativeTransport?: boolean }>
-    startLiveCapture(options: { captureId: string; nativeAsr: boolean; echoCancel: boolean; bargeIn: boolean; bargeInMs: number; reopen: boolean }): Promise<{ captureId: string; nativeAsr: boolean; echoCancelled: boolean }>
+    startLiveCapture(options: { captureId: string; nativeAsr: boolean; echoCancel: boolean; bargeIn: boolean; bargeInMs: number; startMs?: number; reopen: boolean }): Promise<{ captureId: string; nativeAsr: boolean; echoCancelled: boolean }>
     stopLiveCapture(options: { captureId: string; discard: boolean }): Promise<{ captureId: string; serverClosed: boolean }>
     synthesizeLocal(options: { requestId: string; text: string; append?: boolean; replace?: boolean }): Promise<{ playbackId?: string; appended?: boolean }>
     synthesizeLocalBrowserReading(options: NativePageSpeech & { readonly requestId: string; readonly replace: false }): Promise<{ playbackId?: string; execution?: string }>
@@ -534,8 +539,12 @@ function makeNativeEvents(
             const segment = soFar ? live.segments.at(-1) : live.segments.shift()
             if (soFar && segment !== undefined) segment.duringAlpha = true
             const startedAt = segment?.startedAt ?? nowMs() - ("soFar" in decoded.value ? decoded.value.soFar.heardMs : FINAL_LAG_MS)
-            const text = (owners && !soFar ? reference.ownerPart(heard.text, startedAt) : heard.text).trim()
+            const rawText = (owners && !soFar ? reference.ownerPart(heard.text, startedAt) : heard.text).trim()
             const overAlpha = soFar || (segment?.nearAlpha ?? false) || reference.nearFinal(nowMs())
+            const levelDbfs = !soFar ? decoded.value.final.levelDbfs : undefined
+            const quietHallucination = !overAlpha && !soFar && levelDbfs !== undefined && levelDbfs < QUIET_HALLUCINATION_DBFS
+              && quietHallucinations.has(rawText.toLowerCase().replace(/[^a-z]+/gu, ""))
+            const text = quietHallucination ? "" : rawText
             const kind = heardOf(reference.hearing(text, { overAlpha, duringAlpha: (segment?.duringAlpha ?? soFar) || reference.speaking, claimed: owners, partial: soFar, startedAt }))
             const interrupting: VoiceEvent = { kind: "bargeIn", session, heard: kind }
             if (soFar) {
@@ -1814,7 +1823,7 @@ function phoneNativeCapture(
       return try tryPromise({
         try: () => {
           const requested = localPlugin().startLiveCapture({
-            captureId: capture.captureId, nativeAsr: true, echoCancel: true, bargeIn: true, bargeInMs: BARGE_IN_MS, reopen,
+            captureId: capture.captureId, nativeAsr: true, echoCancel: true, bargeIn: true, bargeInMs: BARGE_IN_MS, startMs: LOCAL_VAD_START_MS, reopen,
           })
           capture.requested = true
           return requested

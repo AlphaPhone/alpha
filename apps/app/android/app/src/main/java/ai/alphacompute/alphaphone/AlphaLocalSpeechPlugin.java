@@ -39,6 +39,7 @@ public class AlphaLocalSpeechPlugin extends LocalSpeechBridgePlugin {
  private static final String READ_VOICEMAIL = "com.android.voicemail.permission.READ_VOICEMAIL";
  private static final int WINDOW_SAMPLES = VoicemailPcm.SAMPLE_RATE * 60;
  private static final int TRANSCRIPT_LIMIT = 8_000;
+ static final int DEFAULT_LIVE_START_MS = 160;
  private volatile boolean screenHeld;
  private final PasswordSurfaces.Listener secretSurface = visible -> {
   if (visible) {
@@ -171,6 +172,9 @@ public class AlphaLocalSpeechPlugin extends LocalSpeechBridgePlugin {
  }
 
  @Override @PluginMethod public void startLiveCapture(PluginCall call) {
+  if (call.getData() != null && !call.getData().has("startMs")) {
+   call.getData().put("startMs", DEFAULT_LIVE_START_MS);
+  }
   String captureId = call.getString("captureId", "");
   boolean echoCancelRequested = Boolean.TRUE.equals(call.getBoolean("echoCancel", false));
   activeLocalEchoCancelled = false;
@@ -373,7 +377,11 @@ public class AlphaLocalSpeechPlugin extends LocalSpeechBridgePlugin {
  }
 
  @Override protected ResidentRoute residentRoute(String ownerId) {
-  return () -> AlphaTalkTransport.open(getContext());
+  return () -> AlphaTalkTransport.open(getContext(), this::isLocalPlaybackActive);
+ }
+
+ private boolean isLocalPlaybackActive() {
+  return localPlaybackActive || speakerBusy();
  }
 
  @Override protected boolean residentTransport() {

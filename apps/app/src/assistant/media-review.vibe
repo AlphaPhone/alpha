@@ -604,6 +604,7 @@ export interface SpokenSmsReview extends SpokenReview {
   readonly room: ConversationRecord
   readonly conversation: number
   readonly revision: number
+  readonly replyMessageId?: string
 }
 
 export interface MediaCard {
@@ -1160,41 +1161,40 @@ export effect function coreScreenEnrollment(runtime: Runtime, current: () => Pro
   }
 }
 
-function filesCompletion(outcome: FileActionReport, synced: boolean): string {
-  const pending = synced ? "" : " Agent receipt pending."
+function filesCompletion(outcome: FileActionReport): string {
   if (outcome.kind === "Filter") {
     const count = `${outcome.count} ${outcome.count === 1 ? "item" : "items"}`
-    return (outcome.complete ? `Showing ${count} in Files.` : `Files could not finish this search. Showing ${count} from the folders read.`) + pending
+    return outcome.complete ? `Showing ${count} in Files.` : `Files could not finish this search. Showing ${count} from the folders read.`
   }
   const destination = outcome.kind === "Trash" ? " to Trash" : ""
-  return `Moved ${outcome.done} of ${outcome.requested}${destination}.${pending}`
+  return `Moved ${outcome.done} of ${outcome.requested}${destination}.`
 }
 
-function completion(op: DeviceOperation, synced: boolean, contactCreateMode?: "save" | "edit"): string {
+function completion(op: DeviceOperation, contactCreateMode?: "save" | "edit"): string {
   switch (op.type) {
-    case "sms_send": return synced ? "Android accepted the text request." : "Android accepted the text request. Agent receipt pending."
-    case "sms_compose": return composeOpensOnly(op) ? "The conversation is open in Messages."
+    case "sms_send": return "Text sent."
+    case "sms_compose": return composeOpensOnly(op) ? "Opened in Messages."
       : composeDraftOnly(op)
-      ? (synced ? "Your editable draft is ready in Messages." : "Your draft is ready in Messages. Agent receipt pending.")
-      : (synced ? "Android accepted the text request." : "Android accepted the text request. Agent receipt pending.")
-    case "messages_read_selected": return synced ? "" : "Open messages prepared. Agent receipt pending."
-    case "voicemail_delete_selected": return synced ? "Voicemail deleted." : "Voicemail deleted. Agent receipt pending."
+      ? "Draft ready in Messages."
+      : "Text sent."
+    case "messages_read_selected": return ""
+    case "voicemail_delete_selected": return "Voicemail deleted."
     case "contact_create": return contactCreateMode === "edit"
       ? "Opened in Contacts to review and save."
-      : synced ? "Contact saved." : "Contact saved. Agent receipt pending."
-    case "contact_show": return "Contacts is showing the matches."
-    case "contact_update": return synced ? "Contact saved." : "Contact saved. Agent receipt pending."
-    case "contact_delete": return synced ? "Contact deleted." : "Contact deleted. Agent receipt pending."
+      : "Contact saved."
+    case "contact_show": return "Showing matches in Contacts."
+    case "contact_update": return "Contact saved."
+    case "contact_delete": return "Contact deleted."
     case "calendar_create_local": return "Check the new event in Calendar and save it."
     case "photos_album_create":
     case "photos_share":
     case "photo_library_review": return "Continue the review in Photos."
-    case "files_share": return "Choose where to share in Android."
+    case "files_share": return "Choose where to share."
     case "files_move":
-    case "files_trash": return synced ? "Files shows which items changed." : "Files shows which items changed. Agent receipt pending."
-    case "maps_read_selected": return synced ? "" : "Maps place prepared. Agent receipt pending."
-    case "calendar_availability": return synced ? "" : "Availability prepared. Agent receipt pending."
-    default: return synced ? "Done" : "Done. Agent receipt pending."
+    case "files_trash": return "Updated in Files."
+    case "maps_read_selected": return ""
+    case "calendar_availability": return ""
+    default: return "Done"
   }
 }
 
@@ -1256,8 +1256,8 @@ function filesActions(context: FilesReviewContext) {
     if (try current) {
       const note = done?.kind !== "settled" ? notStarted
         : done.result.tag === "Unknown" ? "The result could not be confirmed. Check before trying again."
-        : filesOutcome !== undefined ? filesCompletion(filesOutcome, done.synced)
-        : done.result.tag === "Applied" ? done.synced ? "Opened the requested item in Files." : "Opened the requested item in Files. Agent receipt pending."
+        : filesOutcome !== undefined ? filesCompletion(filesOutcome)
+        : done.result.tag === "Applied" ? "Opened the requested item in Files."
         : "Nothing changed."
       report(note)
     }
@@ -1603,7 +1603,7 @@ function pendingProposals(context: PendingReviewContext): MediaReview.Shape["pen
         ...(contactName === undefined ? {} : { recipientName: contactName }),
         ...(files === undefined ? {} : { files, detail: filesDetail(op, files, labelled.detail) }),
         ...(notice === undefined ? {} : { notice }),
-        ...(spoken === undefined && offer !== undefined ? { offeredBy: offer } : {}),
+        ...(offer !== undefined ? { offeredBy: offer } : {}),
         ...(asked ? { asked: true } : {}),
         ...(spot === undefined ? {} : { screen: spot }),
         ...(inboxDraft === undefined ? {} : { inboxDraft }),
@@ -1834,7 +1834,7 @@ const mediaReviewContext = effect {
     if (attempt === undefined || !(try enrollmentIsCurrent(opened)) || !(try current) || !isLatest(opened)) return undefined
     const recovered = tryPromise(() => opened.execute.recover(proposal.id, { attemptId: 1, agentAttemptId: attempt })) catch () => undefined
     return recovered?.kind === "settled" && recovered.synced && recovered.result.tag !== "Unknown"
-      ? recovered.result.tag === "Applied" ? "Phone confirmed the text request" : "The phone did not send the text"
+      ? recovered.result.tag === "Applied" ? "Text sent" : "The phone did not send the text"
       : undefined
   }
   let nextAction = 0
@@ -1983,12 +1983,16 @@ function makeSpokenReview(deps: {
         if (now >= expiresAt) continue
         const review = words(op)
         const named = try recipientName(op.recipients[0] ?? "")
+        const offer: OfferedBy | undefined = source.replyMessageId !== undefined && source.replyMessageId !== ""
+          ? { reply: source.replyMessageId, only: actions.size === 1 && results.every(({ action }) => action === "PROPOSE_DEVICE_ACTION") }
+          : undefined
         cards.push({
           id: proposal.id, digest: proposal.digest, operation: op, expiresAt, message: again?.message ?? message, conversation: source.conversation,
           revision: source.revision, enrollmentId: opened.identity.enrollmentId, ...review, ...(named === undefined ? {} : { recipientName: named }),
           detail: (source.selection?.multiple ?? line?.multiple ?? false) ? `SIM ${slot + 1}\n${review.detail}` : review.detail,
           ...(source.selection === undefined ? {} : { sms: source.selection }),
           ...(line === undefined ? {} : { composeLine: line }),
+          ...(offer === undefined ? {} : { offeredBy: offer }),
           spokenSms: line === undefined ? source : { ...source, line },
         })
       }
@@ -2289,8 +2293,8 @@ export const mediaReview = Layer.effect(MediaReview, effect {
         if (status !== "Settled") return status === "Pending" ? report("That review is still pending.") : undefined
         const note = result?.kind !== "settled" ? notStarted
           : result.result.tag === "Unknown" ? "The result could not be confirmed. Check before trying again."
-          : filesOutcome !== undefined ? filesCompletion(filesOutcome, result.synced)
-          : result.result.tag === "Applied" ? completion(card.operation, result.synced, resolvedContactMode)
+          : filesOutcome !== undefined ? filesCompletion(filesOutcome)
+          : result.result.tag === "Applied" ? completion(card.operation, resolvedContactMode)
           : card.operation.type === "calendar_availability" ? "Nothing was shared." : "Nothing changed."
         report(note)
       }) |> ensuring(%, clearPendingReadFor(board, card.id)))

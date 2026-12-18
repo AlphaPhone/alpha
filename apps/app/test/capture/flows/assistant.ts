@@ -1463,7 +1463,7 @@ export const assistant: AreaFlows = {
         await control(page, "Expand chat").click();
         await proposes(capture, "Text +14155550100: Running ten minutes late, save me a seat!", "text-done");
         await control(page, "Send this text").click();
-        await shows(page, "Android accepted the text request.");
+        await shows(page, "Text sent.");
         await page.waitForTimeout(1500);
         await capture.shot("a success the agent has the receipt of: the chip, with no Completed");
         await page.locator("[data-alpha-device-receipt]").first().click();

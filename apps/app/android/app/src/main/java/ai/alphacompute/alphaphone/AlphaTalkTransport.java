@@ -17,6 +17,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import org.json.JSONObject;
 
 final class AlphaTalkTransport implements LiveSegmentPipe.Transport {
@@ -34,6 +35,7 @@ final class AlphaTalkTransport implements LiveSegmentPipe.Transport {
  private AgentChannel.Call active;
  private boolean discarded;
  private InterimRequests interim;
+ private final AlphaLocalSpeechGate speechGate;
 
  static final class InterimRequests {
   private static final long INTERVAL_MS = 750L;
@@ -82,12 +84,13 @@ final class AlphaTalkTransport implements LiveSegmentPipe.Transport {
   return lease;
  }
 
- private AlphaTalkTransport(Context appContext, AlphaAgentCredentials credentials, AgentChannel channel, Account account, long epoch) {
+ private AlphaTalkTransport(Context appContext, AlphaAgentCredentials credentials, AgentChannel channel, Account account, long epoch, BooleanSupplier playbackActive) {
   this.appContext = appContext;
   this.credentials = credentials;
   this.channel = channel;
   this.account = account;
   this.epoch = epoch;
+  this.speechGate = new AlphaLocalSpeechGate(playbackActive);
  }
 
  static boolean available() {
@@ -95,13 +98,17 @@ final class AlphaTalkTransport implements LiveSegmentPipe.Transport {
  }
 
  static AlphaTalkTransport open(Context context) throws Exception {
+  return open(context, () -> false);
+ }
+
+ static AlphaTalkTransport open(Context context, BooleanSupplier playbackActive) throws Exception {
   Context appContext = context.getApplicationContext();
   var credentials = new AlphaAgentCredentials(appContext);
   var channel = AgentService.channel();
   var session = AlphaAgentService.servingSession(appContext);
   if (session == null) throw new IOException("Resident recognizer unavailable");
   long epoch = session.epoch();
-  var lease = new AlphaTalkTransport(appContext, credentials, channel, accountOf(appContext, credentials), epoch);
+  var lease = new AlphaTalkTransport(appContext, credentials, channel, accountOf(appContext, credentials), epoch, playbackActive);
   AgentChannel.Response answer = lease.request("GET", SCOPE, null, false);
   if (answer.status() != 200) throw new IOException("Resident recognizer unavailable");
   JSONObject scope = new JSONObject(new String(answer.body(), StandardCharsets.UTF_8));
@@ -142,8 +149,8 @@ final class AlphaTalkTransport implements LiveSegmentPipe.Transport {
  }
 
  @Override public JSONObject post(JSONObject body) throws Exception {
-  return interim == null ? postToResident(body)
-   : interim.post(body, android.os.SystemClock::elapsedRealtime, this::postToResident);
+  return speechGate.post(body, gatedBody -> interim == null ? postToResident(gatedBody)
+   : interim.post(gatedBody, android.os.SystemClock::elapsedRealtime, this::postToResident));
  }
 
  private JSONObject postToResident(JSONObject body) throws Exception {
@@ -152,6 +159,7 @@ final class AlphaTalkTransport implements LiveSegmentPipe.Transport {
  }
 
  @Override public void cancelInFlight() {
+  speechGate.resetSegment();
   AgentChannel.Call call;
   synchronized (this) {
    discarded = true;

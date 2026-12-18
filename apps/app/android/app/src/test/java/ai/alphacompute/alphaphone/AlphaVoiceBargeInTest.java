@@ -418,7 +418,7 @@ public final class AlphaVoiceBargeInTest {
 
   List<JSONObject> events = new CopyOnWriteArrayList<>();
   CountDownLatch turnDoneLatch = new CountDownLatch(1);
-  CountDownLatch speechCapturedLatch = new CountDownLatch(2);
+  CountDownLatch speechCapturedLatch = new CountDownLatch(3);
   AlphaVoiceBridge.Host host = new TestHost(origin, "valid-token", Long.MAX_VALUE, events, turnDoneLatch, null, null) {
    @Override public void emit(String eventName, JSONObject payload) {
     super.emit(eventName, payload);
