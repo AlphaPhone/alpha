@@ -11,6 +11,7 @@ import { Machine as Writing, canAskDiscard, canDiscard, letterNamed } from "../g
 import { Machine as Adding } from "../gen/app__inbox__adding.effect.vibe";
 import { Machine as Offering } from "../gen/app__inbox__suggestion.effect.vibe";
 import { Machine as Shell, showing } from "../gen/app__shell.effect.vibe";
+import { Machine as Preferences } from "../gen/app__settings__preferences.effect.vibe";
 import * as Layers from "../gen/app__shell__layers.effect.vibe";
 import { Machine as Canvas } from "../gen/app__shell__keyboard.effect.vibe";
 import home from "../src/home/index.tsx";
@@ -1780,4 +1781,40 @@ it(`Decodes HTML entities in Inbox preview snippets and thread rows safely witho
   const bodyText = document.body.textContent ?? "";
   expect(bodyText).toContain("Pat's reply & notes");
   expect(bodyText).not.toContain("Pat&#39;s");
+});
+
+it(`Shows a clear hidden-images banner with count and loads images after Show images (spec/app/inbox/message.md, "Story: Stay safe with what a message carries")`, async () => {
+  const world = scene();
+  const visual = letter(510, "Weekly photo digest", ["INBOX", "UNREAD"], "Weekly photo digest plain text", "Photos <photos@alpha.test>");
+  visual.html = '<div><p>This week</p><img src="https://cdn.alpha.test/one.jpg" alt="One" /><img src="//cdn.alpha.test/two.png" alt="Two" /></div>';
+  world.inbox.mail.unshift(visual);
+
+  const { alpha } = await openInbox(world);
+  const runtime = inbox.runtime(alpha);
+  await openInboxFromHome(alpha);
+  await until(alpha, alpha.runtime, Preferences, (s) => s.document.read.status === "Loaded");
+  await alpha.runtime.runPromise(Effect.flatMap(Preferences, (machine) => machine.send({ type: "setImages", images: false, at: untimed }, From.owner)));
+  await until(alpha, alpha.runtime, Preferences, (s) => !s.images);
+  await until(alpha, runtime, List, (s) => s.list.status === "Loaded");
+
+  await row("Weekly photo digest");
+  await until(alpha, runtime, Shown, (s) => s.body.status === "Loaded");
+
+  expect(document.body.textContent).toContain("2 remote images hidden");
+  expect(document.body.textContent).toContain("Blocked to protect your privacy.");
+  const showBtn = button("Show images");
+  expect(showBtn).toBeDefined();
+
+  const frameBefore = document.querySelector<HTMLIFrameElement>("iframe[title='Formatted email']");
+  expect(frameBefore?.srcdoc).toContain("[Image: One]");
+  expect(frameBefore?.srcdoc).not.toContain("https://cdn.alpha.test/one.jpg");
+
+  await press("Show images");
+  await until(alpha, runtime, Shown, (s) => s.images);
+
+  expect(button("Show images")).toBeUndefined();
+  expect(document.body.textContent).not.toContain("2 remote images hidden");
+  const frameAfter = document.querySelector<HTMLIFrameElement>("iframe[title='Formatted email']");
+  expect(frameAfter?.srcdoc).toContain('src="https://cdn.alpha.test/one.jpg"');
+  expect(frameAfter?.srcdoc).toContain('src="https://cdn.alpha.test/two.png"');
 });

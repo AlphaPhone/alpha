@@ -607,6 +607,7 @@ function Opened({ runtime, list, onRefresh, onBegin, thinList }: {
         onFaultAction={faultAction}
         fromPhone={state.fromPhone}
         imagesHidden={!imagesLoad(state) && (contents?.formatted?.remoteImages ?? 0) > 0}
+        hiddenImageCount={contents?.formatted?.remoteImages ?? 0}
         onShowImages={can({ type: "showImages" }) ? () => void send({ type: "showImages" }) : undefined}
         notice={notice ?? (state.unsupported > 0 ? "openInGmail" : undefined)}
         onNoticeAction={told === "Unconfirmed" && onRefresh ? onRefresh : undefined}

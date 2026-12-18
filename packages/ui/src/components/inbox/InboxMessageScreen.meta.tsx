@@ -24,7 +24,7 @@ export const meta: ComponentMeta<InboxMessageScreenProps> = {
   examples: {
     "Earlier in the thread": { place: 2, onNewer: fn() },
     "With conversation previews": { onOlder: undefined, threadRows: [{ position: 0, sender: "Sam Rivera", date: "Oct 31", snippet: "Is a window table available?", onOpen: fn() }] },
-    "Images hidden": { imagesHidden: true, onShowImages },
+    "Images hidden": { imagesHidden: true, hiddenImageCount: 3, onShowImages },
     "With attachments": { attachments: [{ id: "1", name: "Invoice 2041.pdf", size: "184 KB", onOpen: fn(), onSave: fn() }, { id: "2", name: "Menu.png", size: "2.1 MB", onOpen: fn(), onSave: undefined, saveUnconfirmed: true }] },
     "Copied with Reply-To": { cc: "Bruno Costa", replyTo: "events@example.com" },
     Unread: { unread: true },
@@ -54,7 +54,9 @@ export const meta: ComponentMeta<InboxMessageScreenProps> = {
     },
     "Images hidden": async ({ canvasElement }: { canvasElement: HTMLElement }) => {
       onShowImages.mockClear();
-      await userEvent.click(within(canvasElement).getByRole("button", { name: "Show images" }));
+      const canvas = within(canvasElement);
+      await waitFor(() => expect(canvas.getByText("3 remote images hidden")).toBeVisible());
+      await userEvent.click(canvas.getByRole("button", { name: "Show images" }));
       await expect(onShowImages.mock.calls.length).toBe(1);
     },
     "Saved copy": async ({ canvasElement }: { canvasElement: HTMLElement }) => {
