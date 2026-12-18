@@ -117,6 +117,12 @@ function summaryOf(runtime: FilesProps["runtime"], item: Item, showFolder: boole
 
 const previewCovers = (preview: PreviewState | undefined) => preview !== undefined && showingPreview(preview);
 
+/** A file's preview thumbnail URL when the storage listing exposed one for an image or video. */
+function thumbnailFor(runtime: FilesProps["runtime"], item: Item): string | undefined {
+  if (item.kind !== "Image" && item.kind !== "Video") return undefined;
+  return Option.getOrUndefined(runtime.runSync(Effect.flatMap(Handles, (handles) => handles.thumbnail(item.id))));
+}
+
 /** The start of the day `at` falls on: what the list's dates count from, which moves once a day. */
 const startOfDay = (at: number) => new Date(at).setHours(0, 0, 0, 0);
 
@@ -128,38 +134,58 @@ interface FilterDraft {
   readonly visit: string;
 }
 
-/** The filter's text and kind while the owner sets them: typing re-renders only this form, never the listing under it. */
-function FilterForm({ draft, read, search, close, bindClose }: {
+/** The filter's text and kind while the owner sets them: live-filters as the owner types or taps a kind chip. */
+function FilterForm({ draft, read, search, clear, close, bindClose }: {
   readonly draft: FilterDraft;
   readonly read: FilesState["search"];
   readonly search: (wanted: Filter) => void;
+  readonly clear: () => void;
   readonly close: () => void;
   readonly bindClose: RefCallback<HTMLButtonElement> | undefined;
 }) {
   const [query, setQuery] = useState({ text: draft.text, kind: draft.kind, revision: 0 });
   const offered = bindClose !== undefined;
   // spec/app/files/search.md, "Story: Filter what I see"
-  const wanted = { ...everything, text: query.text.trim(), kind: query.kind ?? "Other", anyKind: query.kind === undefined } satisfies Filter;
+  const buildFilter = (text: string, kind: Kind | undefined): Filter => ({
+    ...everything,
+    text: text.trim(),
+    kind: kind ?? "Other",
+    anyKind: kind === undefined,
+  });
+  const wanted = buildFilter(query.text, query.kind);
   const filter = read.filter;
   const settled = offered && read.searching && read.query.status === "Loaded" && read.complete
     && filter.text === wanted.text && filter.kind === wanted.kind && filter.anyKind === wanted.anyKind
     && filter.from === wanted.from && filter.to === wanted.to;
+  const applyNow = (next: Filter) => {
+    if (next.text === "" && next.anyKind) {
+      if (read.searching) clear();
+      return;
+    }
+    search(next);
+  };
+  const onTextChange = (text: string) => {
+    setQuery((was) => ({ ...was, text, revision: was.revision + 1 }));
+    applyNow(buildFilter(text, query.kind));
+  };
+  const onKindChange = (one: Kind | undefined) => {
+    setQuery((was) => ({ ...was, kind: one, revision: was.revision + 1 }));
+    applyNow(buildFilter(query.text, one));
+  };
   return (
     <form data-alpha-suite-layer={offered ? "files-filter" : undefined} data-alpha-files-filter-draft={offered ? String(draft.from) : undefined}
       data-alpha-suite-ready={settled ? String(read.query.ticket) : undefined}
       data-alpha-draft-revision={offered ? query.revision : undefined} className="flex shrink-0 flex-col gap-2 px-4 pb-2"
-      onSubmit={(event) => { event.preventDefault(); search(wanted); }}>
+      onSubmit={(event) => { event.preventDefault(); applyNow(wanted); }}>
       <div className="flex gap-2">
-        <SearchField aria-label="Filter" data-alpha-suite-control={offered ? "" : undefined} data-screen-value-withheld=""
-          value={query.text} onValueChange={(text) => setQuery((was) => ({ ...was, text, revision: was.revision + 1 }))} className="flex-1" />
-        <Button type="submit" variant="outline" data-alpha-suite-control={offered ? "files-filter" : undefined}
-          data-alpha-suite-ready={offered ? String(read.query.ticket + 1) : undefined}>Apply filter</Button>
+        <SearchField aria-label="Filter" clearLabel="Clear filter text" data-alpha-suite-control={offered ? "" : undefined} data-screen-value-withheld=""
+          value={query.text} onValueChange={onTextChange} className="flex-1" />
         <Button ref={bindClose} type="button" variant="ghost" size="icon" aria-label="Close filter controls"
           data-alpha-suite-control={offered ? "files-library" : undefined} onClick={close}><X /></Button>
       </div>
       <div role="group" aria-label="Kind" className="flex flex-wrap gap-1">
         {kinds.map(([one, name]) => <Chip key={name} pressed={query.kind === one}
-          onPressedChange={() => setQuery((was) => ({ ...was, kind: one, revision: was.revision + 1 }))}>{name}</Chip>)}
+          onPressedChange={() => onKindChange(one)}>{name}</Chip>)}
       </div>
     </form>
   );
@@ -689,6 +715,7 @@ const Listing = memo(function Listing(props: ListingProps) {
               name={item.name}
               detail={detail}
               icon={createElement(icon)}
+              thumbnailUrl={thumbnailFor(runtime, item)}
               chosen={selecting ? selected : undefined}
               disabled={!onClick}
               onClick={onClick}
@@ -933,7 +960,7 @@ function FilesSearchResults({ runtime, state, looked, day, clearFilter, clearBut
           {state.search.hits.map((hit) => {
             const { icon, name: kind } = kindOf(hit);
             const detail = summaryOf(runtime, hit, true, new Date(day));
-            return <FilesRow key={hit.id} aria-label={hit.name} aria-description={[kind, detail].filter(Boolean).join(" · ")} name={hit.name} icon={createElement(icon)} detail={detail} disabled={!owner({ type: "view", file: hit })} onClick={() => tell({ type: "view", file: hit })} />;
+            return <FilesRow key={hit.id} aria-label={hit.name} aria-description={[kind, detail].filter(Boolean).join(" · ")} name={hit.name} icon={createElement(icon)} thumbnailUrl={thumbnailFor(runtime, hit)} detail={detail} disabled={!owner({ type: "view", file: hit })} onClick={() => tell({ type: "view", file: hit })} />;
           })}
         </div>
       )}
@@ -1514,6 +1541,7 @@ function FilesBrowser({ runtime, alpha, state, shown, scan, previewing, filterin
           </nav>
         )}
         {filtering && showFilter && <FilterForm key={draft.from} draft={draft} read={state.search} search={(wanted) => tell({ type: "searchFor", wanted })}
+          clear={() => { if (owner(clearFilter)) tell(clearFilter); }}
           close={() => setFiltering(false)} bindClose={draft.visit === filterVisit && !selecting ? (element) => filterDestination(element, "library") : undefined} />}
         <div data-screen-scrollport={standalone || listPositionVisit !== undefined ? "" : undefined} data-alpha-files-refresh-read={refreshVisit ?? retryVisit} className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto px-2", selecting ? "pb-[calc(--spacing(24)+max(var(--alpha-dock-overlap,5.75rem),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px))))] scroll-pb-[calc(--spacing(24)+max(var(--alpha-dock-overlap,5.75rem),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px))))]" : dockClearance)}>
           <div className="mb-2 flex flex-col gap-2 empty:hidden">

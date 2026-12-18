@@ -1,6 +1,6 @@
 // spec/app/browser/index.md, "Story: Open, pick and close tabs"; spec/app/browser/index.md, "Story: Let the agent open a page"; spec/app/browser/share.md, "Story: Share the page"; spec/app/browser/share.md, "Story: Open the page in another browser"; spec/app/browser/address.md, "Story: Go where I typed"; spec/app/browser/address.md, "Story: Watch a page load"; spec/app/browser/address.md, "Story: Browse privately"
 // spec/app/browser/library.md, "Story: Keep bookmarks"
-import { Button, EmptyState, BrowserAddressBar, type BrowserAddressChoice, BrowserAddressChoices, BrowserFindBar, BrowserBar, BrowserLibrary, type BrowserLibraryProps, type BrowserMenuItem, BrowserMenu, BrowserNewTab, BrowserReview, type BrowserTabCard, BrowserTabs, ConfirmDialog, Mark, PrivateMark } from "@repo/ui";
+import { Button, BrowserAddressBar, type BrowserAddressChoice, BrowserAddressChoices, BrowserErrorOverlay, BrowserFindBar, BrowserBar, BrowserLibrary, type BrowserLibraryProps, type BrowserMenuItem, BrowserMenu, BrowserNewTab, BrowserProgressBar, BrowserReview, type BrowserSite, type BrowserTabCard, BrowserTabs, ConfirmDialog, Mark, PrivateMark } from "@repo/ui";
 import { type BrowserPageBinding, type BrowserPageGuard, browserNavigationId, sensitiveReadingUrl } from "@elizaos/os-bridges";
 import { AudioLines, ChevronLeft, Clock, ExternalLink, Link, Lock, Plus, RotateCw, Search, Share2, Star } from "lucide-react";
 import { Effect, Exit, Option } from "effect";
@@ -66,6 +66,27 @@ function addressParts(href: string | undefined): { host: string; path: string } 
   if (url === null) return { host: href, path: "" };
   const path = url.pathname + url.search;
   return { host: url.host, path };
+}
+
+/** Up to 8 recent visited and bookmarked sites for the normal new-tab Speed Dial, deduped by host. */
+function speedDialSites(
+  privateTab: boolean,
+  bookmarks: readonly { readonly url: string }[],
+  history: readonly { readonly url: string }[],
+): BrowserSite[] {
+  if (privateTab) return [];
+  const seen = new Set<string>();
+  const sites: BrowserSite[] = [];
+  for (const url of [...bookmarks.map((entry) => entry.url), ...history.map((entry) => entry.url)]) {
+    const parsed = URL.parse(url);
+    if (!parsed || (parsed.protocol !== "https:" && parsed.protocol !== "http:") || parsed.hostname === "") continue;
+    const host = (parsed.protocol === "http:" ? "http://" : "") + parsed.hostname.toLowerCase().replace(/^www\./, "") + (parsed.port ? `:${parsed.port}` : "");
+    if (seen.has(host)) continue;
+    seen.add(host);
+    sites.push({ host, url: parsed.href });
+    if (sites.length >= 8) break;
+  }
+  return sites;
 }
 
 /**
@@ -606,6 +627,61 @@ function buildBrowserTabCards(
   });
 }
 
+type BrowserTabSurfaceProps = {
+  runtime: BrowserProps["runtime"];
+  state: OpenTabProps["state"];
+  tabs: State;
+  editing: boolean;
+  findShown: boolean;
+  privateTab: boolean;
+  thinSearch: boolean;
+  privateNotice: string | undefined;
+  safariCopilotAvailable: boolean;
+  refusal: { readonly from: "Address" | "NewTab"; readonly message: string } | undefined;
+  recentSites: BrowserSite[];
+  unavailable: boolean;
+  shownAddress: string | undefined;
+  nativeError: string | undefined;
+  onRetry: (() => void) | undefined;
+  onClearRefusal: () => void;
+  onSubmit: (query: string) => void;
+  onSearch: (() => void) | undefined;
+};
+
+function BrowserTabSurface({
+  runtime, state, tabs, editing, findShown, privateTab, thinSearch, privateNotice, safariCopilotAvailable, refusal, recentSites, unavailable, shownAddress, nativeError, onRetry, onClearRefusal, onSubmit, onSearch,
+}: BrowserTabSurfaceProps) {
+  return (
+    <div inert={tabs.layer !== "Uncovered"} className="relative flex min-h-0 flex-1 flex-col overflow-y-auto">
+      {state.phase === "Blank"
+        ? <>
+            <BrowserNewTab
+              private={privateTab}
+              thinSearch={thinSearch}
+              privateNotice={privateNotice}
+              compact={!privateTab && safariCopilotAvailable}
+              refusal={state.refused && !editing && refusal?.from === "NewTab" ? refusal.message : undefined}
+              recent={recentSites}
+              onOpen={onSubmit}
+              onQueryChange={onClearRefusal}
+              onSubmit={onSubmit}
+              onSearch={onSearch}
+            />
+            {!privateTab && <SafariCopilotPanel runtime={runtime} />}
+          </>
+        : unavailable ? (
+            <BrowserErrorOverlay title="Page unavailable" message="This page could not be opened right now." url={shownAddress} onRetry={onRetry} />
+          )
+        : <>
+            <BrowserPagePlace key={findShown ? "finding" : "page"} runtime={runtime} />
+            {state.phase === "Failed" && (
+              <BrowserErrorOverlay overlay title="Page unavailable" message={nativeError || "This page could not be loaded right now."} url={shownAddress} onRetry={onRetry} />
+            )}
+          </>}
+    </div>
+  );
+}
+
 function OpenTab({ runtime, alpha, tabs, page, state, can, send }: OpenTabProps) {
   const standalone = use(StandaloneView) === "Browser";
   const browser = useMachine(runtime);
@@ -727,6 +803,8 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: OpenTabProps)
   const retainedVisit = currentRetained === undefined ? undefined : retainedTabMark(currentRetained);
   const retainedSource = currentRetained === undefined || tabs.layer !== "Switcher" ? undefined
     : { runtime, tabs, pages, tabHost, review, standalone, current: currentRetained };
+  const recentSites = state.phase === "Blank" ? speedDialSites(privateTab, bookmarks, runtime.runSync(pages.history())) : [];
+  const retryFailedPage = state.phase === "Failed" && can({ type: "reload" }) ? () => void send({ type: "reload" }) : undefined;
   const pickTab = (one: number) => tell(one === tab ? { type: "uncover" } : { type: "pick", tab: one })?.();
   const cards = buildBrowserTabCards(tabs, tab, tabHost, retainedSource, pickTab);
   const edit = () => { setRefusal(undefined); setDraft((current) => ({ text: shownAddress ?? "", revision: current.revision + 1, page: addressTarget })); void browser.send({ type: "cover", layer: "Address" }).then(readSuggestions); };
@@ -781,7 +859,7 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: OpenTabProps)
               thinMenu={surface && tabs.layer === "Uncovered" ? bindMenuDestination("Menu") : undefined}
               onMenu={tabs.layer === "Menu" ? uncover : browser.can({ type: "cover", layer: "Menu" }) ? menu : undefined}
             />}
-        {state.phase === "Loading" && <div role="progressbar" aria-label="Loading website" className="h-0.75 shrink-0 overflow-hidden bg-secondary"><div className="h-full w-[35%] bg-alpha motion-safe:animate-page-loading motion-reduce:w-full" /></div>}
+        {state.phase === "Loading" && <BrowserProgressBar progress={nativePage?.progress} />}
         {offerElsewhere && (
           <div className="flex shrink-0 justify-center px-4 py-2">
             <Button variant="outline" consequence="outward" onClick={() => void share.send(elsewhere)}>Open in browser<ExternalLink aria-hidden className="size-4" /></Button>
@@ -790,24 +868,13 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: OpenTabProps)
         {native && !privateTab && state.phase === "Shown" && state.secure && tabs.layer === "Uncovered" && tabs.erasing === "Kept"
           && <BrowserAutofillPill runtime={runtime} tab={tab} />}
       </div>
-      <div inert={tabs.layer !== "Uncovered"} className="relative flex min-h-0 flex-1 flex-col overflow-y-auto">
-        {state.phase === "Blank"
-          ? <>
-              <BrowserNewTab
-                private={privateTab}
-                thinSearch={thinSearch}
-                privateNotice={privateNotice}
-                compact={!privateTab && safariCopilotAvailable}
-                refusal={state.refused && !editing && refusal?.from === "NewTab" ? refusal.message : undefined}
-                onQueryChange={() => setRefusal(undefined)}
-                onSubmit={(query) => submit(query, "NewTab")}
-                onSearch={browser.can({ type: "cover", layer: "Address" }) ? edit : undefined}
-              />
-              {!privateTab && <SafariCopilotPanel runtime={runtime} />}
-            </>
-          : unavailable ? <EmptyState role="status" title="Page unavailable" />
-          : <BrowserPagePlace key={findShown ? "finding" : "page"} runtime={runtime} />}
-      </div>
+      <BrowserTabSurface
+        runtime={runtime} state={state} tabs={tabs} editing={editing} findShown={findShown} privateTab={privateTab}
+        thinSearch={thinSearch} privateNotice={privateNotice} safariCopilotAvailable={safariCopilotAvailable}
+        refusal={refusal} recentSites={recentSites} unavailable={unavailable} shownAddress={shownAddress}
+        nativeError={nativePage?.error} onRetry={retryFailedPage} onClearRefusal={() => setRefusal(undefined)}
+        onSubmit={(query) => submit(query, "NewTab")} onSearch={browser.can({ type: "cover", layer: "Address" }) ? edit : undefined}
+      />
       <div aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-32.5 bg-linear-to-b from-transparent to-background to-70%" />
       {editing && <AddressChoices runtime={runtime} query={draft.text} privateTab={privateTab} privateNotice={privateNotice} refusal={state.refused && refusal?.from === "Address" ? refusal.message : undefined} onOpen={submit} />}
       {findShown && (

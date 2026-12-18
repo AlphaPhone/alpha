@@ -10,14 +10,14 @@ import * as Layers from "../../gen/app__shell__layers.effect.vibe"
 import { Device } from "../platform/index.vibe"
 import type { Machine as Toasts } from "../../gen/app__notices__toasts.effect.vibe"
 import { type Said, say } from "../notices/index.vibe"
-import { Files, FilesFailed, called } from "../platform/index.vibe"
+import { Files, FilesFailed, called, previewUrl } from "../platform/index.vibe"
 import { type Job, answer, applying, due, fieldsOf, filledStore, following, hearing, reacting, run, together, untimed, withFields, type SentBy } from "../runtime/index.vibe"
 import { scopedShelf, type Shelf } from "../runtime/index.vibe"
 import { scan, scanBack } from "./scan.vibe"
 import type { Machine as ScanMachine } from "../../gen/app__files__scan.effect.vibe"
 import type { Machine as CorrectionMachine } from "../../gen/app__files__correction.effect.vibe"
 import { Handles, type Spot, handles } from "./handles.vibe"
-import { childrenOf, kindOf, parentPath } from "./entries.vibe"
+import { childrenOf, kindOf, parentPath, rawThumbnailOf } from "./entries.vibe"
 import { TrashFacts, type TrashItemFacts, trashFacts } from "./trashFacts.vibe"
 import { type CategoryGroups, categoryGroups, groupsFor } from "./category.vibe"
 import * as Shown from "../../gen/app__files__preview.effect.vibe"
@@ -68,10 +68,13 @@ effect function itemsOf(volume: string, entries: ReadonlyArray<StorageEntry>, ki
   const [root, ...items] = try numbered.many([{ volume, path: "" }, ...entries.map((entry) => ({ volume, path: entry.path }))])
   const rows: Item[] = []
   const text = new Set<number>()
+  const thumbnails = new Map<number, string | undefined>()
   for (const [index, entry] of entries.entries()) {
     const id = items[index]
     if (id === undefined || root === undefined) continue
     if (ticket !== undefined && !entry.directory && entry.mimeType === "text/plain") text.add(id)
+    const rawThumb = rawThumbnailOf(entry)
+    thumbnails.set(id, rawThumb === undefined ? undefined : rawThumb.startsWith("file://") ? previewUrl(rawThumb) : rawThumb)
     rows.push({
       id,
       name: entry.name,
@@ -83,6 +86,7 @@ effect function itemsOf(volume: string, entries: ReadonlyArray<StorageEntry>, ki
     })
   }
   if (ticket !== undefined) try numbered.holdText(ticket, text)
+  try numbered.holdThumbnails(thumbnails)
   return rows
 }
 

@@ -87,5 +87,30 @@ module presentation {
   export function folderLocation(volume: string, folder: string): string {
     return [volume, ...folder.split("/").filter(Boolean)].join(" › ");
   }
+
+  const safeThumbnailScheme = /^(?:data:image\/|blob:|https?:\/\/|file:\/\/|\/)/i;
+
+  /** Extract a renderable thumbnail URL or data URI from a storage entry when present on an image or video. @throws {never} */
+  export function rawThumbnailOf(entry: { readonly directory: boolean; readonly mimeType: string }): string | undefined {
+    if (entry.directory) return undefined;
+    const isImage = entry.mimeType.startsWith("image/");
+    const isVideo = entry.mimeType.startsWith("video/");
+    if (!isImage && !isVideo) return undefined;
+    const record = entry as {
+      readonly thumbnailUrl?: unknown;
+      readonly thumbnail?: unknown;
+      readonly previewUrl?: unknown;
+      readonly uri?: unknown;
+    };
+    const candidates = isImage
+      ? [record.thumbnailUrl, record.thumbnail, record.previewUrl, record.uri]
+      : [record.thumbnailUrl, record.thumbnail, record.previewUrl];
+    for (const candidate of candidates) {
+      if (typeof candidate !== "string") continue;
+      const trimmed = candidate.trim();
+      if (trimmed !== "" && safeThumbnailScheme.test(trimmed)) return trimmed;
+    }
+    return undefined;
+  }
 }
-export { changedOn, filterTimeOf, folderLocation, itemCount, loadFilesClient, parentPath, sized, validFileName, validStoragePath } from presentation
+export { changedOn, filterTimeOf, folderLocation, itemCount, loadFilesClient, parentPath, rawThumbnailOf, sized, validFileName, validStoragePath } from presentation

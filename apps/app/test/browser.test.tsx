@@ -1763,4 +1763,54 @@ describe("The Browser on a phone", () => {
     await until(alpha, runtime, Autofill, (s) => s.privateTab && !s.probing && offerOf(s).tag === "NoOffer");
     expect(button(/Fill news\.example login/)).toBeUndefined();
   });
+
+  it(`Shows a determinate progress bar while loading, a Speed Dial on new tabs, and a Retry error overlay when a page fails (spec/app/browser/address.md, "Story: Watch a page load"; spec/app/browser/address.md, "Reload loads a shown, failed or stopped page again"; spec/app/browser/library.md, "Story: Keep bookmarks")`, async () => {
+    const world = { ...scene(), phone: true, image: true };
+    const { alpha, runtime } = await onHydratedBrowser(world);
+    const hold = Promise.withResolvers<void>();
+    world.browser.hold = hold.promise;
+    await go("news.example/on-device-agents");
+    const page = selectedPage(runtime);
+    await until(alpha, page, Page, (p) => p.phase === "Loading");
+    const bar = document.querySelector('[role="progressbar"][aria-label="Loading website"]');
+    expect(bar?.getAttribute("aria-valuenow")).toBe("30");
+    expect(bar?.getAttribute("aria-valuemin")).toBe("0");
+    expect(bar?.getAttribute("aria-valuemax")).toBe("100");
+    hold.resolve();
+    world.browser.hold = undefined;
+    await until(alpha, page, Page, (p) => p.phase === "Shown");
+
+    await press("Menu");
+    await press("New tab");
+    await until(alpha, runtime, Tabs, (s) => s.open.length === 2);
+    await press("Cancel editing");
+    await until(alpha, runtime, Tabs, (s) => s.layer === "Uncovered");
+    const dial = document.querySelector('nav[aria-label="Recent sites"]');
+    expect(dial).not.toBeNull();
+    const newsTile = button("news.example");
+    expect(newsTile).toBeDefined();
+    expect(newsTile?.textContent).toContain("N");
+    await press("news.example");
+    await until(alpha, selectedPage(runtime), Page, (p) => p.phase === "Shown");
+
+    await press("Menu");
+    await press("New private tab");
+    await until(alpha, runtime, Tabs, (s) => s.open.length === 3);
+    await press("Cancel editing");
+    await until(alpha, runtime, Tabs, (s) => s.layer === "Uncovered");
+    expect(document.querySelector('nav[aria-label="Recent sites"]')).toBeNull();
+
+    world.browser.failing.set("down.example", "unreachable");
+    await go("down.example/today");
+    const failedPage = selectedPage(runtime);
+    await until(alpha, failedPage, Page, (p) => p.phase === "Failed");
+    expect(document.body.textContent).toContain("Page unavailable");
+    expect(document.body.textContent).toContain("down.example/today");
+    expect(button("Retry")).toBeDefined();
+
+    world.browser.failing.clear();
+    await press("Retry");
+    await until(alpha, failedPage, Page, (p) => p.phase === "Shown");
+    expect(button("Retry")).toBeUndefined();
+  });
 });

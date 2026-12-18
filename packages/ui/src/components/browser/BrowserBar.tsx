@@ -81,3 +81,36 @@ export function BrowserBar({ leading, host, hint, path = "", secure = false, pri
     </header>
   );
 }
+
+export type BrowserProgressBarProps = {
+  /** Page load progress from 0 to 100 when known; omitted or 0 falls back to an indeterminate pulse. */
+  progress?: number;
+};
+
+/**
+ * Slim page-load progress bar along the address bar edge. Renders a smooth determinate bar when progress (1..100)
+ * is available, falling back gracefully to an indeterminate pulse while progress is unknown.
+ */
+export function BrowserProgressBar({ progress }: BrowserProgressBarProps) {
+  const determinate = typeof progress === "number" && Number.isFinite(progress) && progress > 0 && progress <= 100;
+  const value = determinate ? Math.round(progress) : undefined;
+  return (
+    <div
+      role="progressbar"
+      aria-label="Loading website"
+      aria-valuemin={determinate ? 0 : undefined}
+      aria-valuemax={determinate ? 100 : undefined}
+      aria-valuenow={value}
+      className="h-0.75 shrink-0 overflow-hidden bg-secondary"
+    >
+      {determinate ? (
+        <div
+          className="h-full bg-alpha transition-[width] duration-150 ease-out motion-reduce:transition-none"
+          style={{ width: `${value}%` }}
+        />
+      ) : (
+        <div className="h-full w-[35%] bg-alpha motion-safe:animate-page-loading motion-reduce:w-full" />
+      )}
+    </div>
+  );
+}

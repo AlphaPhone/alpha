@@ -19,6 +19,9 @@ export service Handles {
   /** Plain text MIME identities from one live folder read, never restored from storage. */
   holdText(ticket: number, ids: ReadonlySet<number>): void!!
   plainText(ticket: number): ReadonlySet<number>!!
+  /** Preview/thumbnail URLs reported by live storage reads, keyed by handle id. */
+  holdThumbnails(entries: ReadonlyMap<number, string | undefined>): void!!
+  thumbnail(handle: number): Option.Option<string>!!
   spot(handle: number): Option.Option<Spot>!!
   /** Give the number of a volume's root the name the phone shows for that volume. */
   name(handle: number, label: string): void!!
@@ -57,6 +60,7 @@ export const handles = Layer.effect(Handles, effect {
   const spots = kept(store.get(key) catch () => undefined)
   const numbers = new Map(spots.map((spot, at) => [keyed(spot), at + 1]))
   const names = new Map<number, string>()
+  const thumbnails = new Map<number, string>()
   const empty = new Set<number>()
   let text: { ticket: number; ids: ReadonlySet<number> } = { ticket: 0, ids: empty }
   function numberOf(spot: Spot): number {
@@ -85,6 +89,13 @@ export const handles = Layer.effect(Handles, effect {
       if (ticket >= text.ticket) text = { ticket, ids }
     }),
     plainText: (ticket: number) => sync(() => ticket === text.ticket ? text.ids : empty),
+    holdThumbnails: (entries: ReadonlyMap<number, string | undefined>) => sync(() => {
+      for (const [id, url] of entries) {
+        if (url === undefined) thumbnails.delete(id)
+        else thumbnails.set(id, url)
+      }
+    }),
+    thumbnail: (handle: number) => sync(() => Option.fromNullishOr(thumbnails.get(handle))),
     spot: (handle: number) => sync(() => Option.fromNullishOr(spots[handle - 1])),
     name: (handle: number, label: string) => sync(() => { names.set(handle, label) }),
     label: (handle: number) => sync(() => {
