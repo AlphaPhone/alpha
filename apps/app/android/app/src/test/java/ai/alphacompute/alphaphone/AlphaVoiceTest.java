@@ -233,6 +233,45 @@ public final class AlphaVoiceTest {
   assertTrue("Stationary drone must raise noiseFloorRms", steadyVad.noiseFloorRms() > initialFloor * 2.0f);
  }
 
+ @Test public void vadOnTurnCommittedRequiresSilenceGapBeforeRearmingBargeIn() {
+  AlphaVoiceVad vad = new AlphaVoiceVad();
+  vad.onPlaybackStarted();
+
+  byte[] ongoingBurst = AlphaDebugAudioFeed.synthesizeSpeechBurst(460, 0.65f);
+  int bargeOffset = -1;
+  for (int offset = 0; offset + AlphaVoiceWire.PCM_FRAME_BYTES <= ongoingBurst.length; offset += AlphaVoiceWire.PCM_FRAME_BYTES) {
+   AlphaVoiceVad.Decision d = vad.processPcm16(ongoingBurst, offset, AlphaVoiceWire.PCM_FRAME_BYTES, true, 0f, AlphaVoiceVad.AEC_WARMUP_MS);
+   if (d.bargeInTriggered) {
+    bargeOffset = offset + AlphaVoiceWire.PCM_FRAME_BYTES;
+    break;
+   }
+  }
+  assertTrue("Expected initial barge-in trigger", bargeOffset > 0);
+
+  // Immediately committing a follow-up turn while the same speech burst is still active
+  // must not self-barge-in on the remaining frames of that utterance.
+  vad.onTurnCommitted();
+  for (int offset = bargeOffset; offset + AlphaVoiceWire.PCM_FRAME_BYTES <= ongoingBurst.length; offset += AlphaVoiceWire.PCM_FRAME_BYTES) {
+   AlphaVoiceVad.Decision d = vad.processPcm16(ongoingBurst, offset, AlphaVoiceWire.PCM_FRAME_BYTES, true, 0f, AlphaVoiceVad.AEC_WARMUP_MS);
+   assertFalse("Tail of just-committed utterance must not re-trigger barge-in", d.bargeInTriggered);
+   assertFalse("Tail of just-committed utterance must not soft-duck", d.softDuck);
+  }
+
+  // After a brief silence gap, a brand-new utterance must trigger barge-in normally.
+  byte[] silence = new byte[AlphaVoiceWire.PCM_FRAME_BYTES];
+  for (int i = 0; i < AlphaVoiceVad.POST_COMMIT_SILENCE_FRAMES; i++) {
+   assertFalse(vad.processPcm16(silence, 0, silence.length, true, 0f, AlphaVoiceVad.AEC_WARMUP_MS).bargeInTriggered);
+  }
+  byte[] nextUtterance = AlphaDebugAudioFeed.synthesizeSpeechBurst(240, 0.50f);
+  int retriggered = 0;
+  for (int offset = 0; offset + AlphaVoiceWire.PCM_FRAME_BYTES <= nextUtterance.length; offset += AlphaVoiceWire.PCM_FRAME_BYTES) {
+   if (vad.processPcm16(nextUtterance, offset, AlphaVoiceWire.PCM_FRAME_BYTES, true, 0f, AlphaVoiceVad.AEC_WARMUP_MS).bargeInTriggered) {
+    retriggered++;
+   }
+  }
+  assertEquals("Expected new utterance after silence gap to trigger barge-in", 1, retriggered);
+ }
+
  private static byte[] synthesizeConstantTone(int durationMs, double freqHz, float amplitude) {
   int samples = (AlphaVoiceWire.INPUT_SAMPLE_RATE * durationMs) / 1_000;
   byte[] out = new byte[samples * 2];

@@ -617,6 +617,133 @@ public final class AlphaVoiceBargeInTest {
   assertTrue("Expected barge-in pre-roll audio retained for follow-up turn", Base64.getDecoder().decode(preRollB64).length > 0);
  }
 
+ @Test public void immediateMuteAndCommitOnFirstSpeechLevelPreservesPreReadyAudio() throws Exception {
+  AtomicReference<JSONObject> receivedBody = new AtomicReference<>();
+  CountDownLatch requestSeen = new CountDownLatch(1);
+  CountDownLatch turnDoneLatch = new CountDownLatch(1);
+  String origin = startLoopbackServer((path, headers, body, in, out) -> {
+   if ("/api/v1/alpha/voice/turn".equals(path)) {
+    receivedBody.set(new JSONObject(body));
+    requestSeen.countDown();
+    writeHttpResponse(out, 200, "application/x-ndjson",
+     "{\"t\":\"done\",\"turnId\":\"turn-onset-1\",\"transcript\":\"yes\",\"text\":\"Got it.\"}\n", null);
+    return;
+   }
+   writeHttpResponse(out, 503, "text/plain", "ws unavailable", null);
+  });
+
+  List<JSONObject> events = new CopyOnWriteArrayList<>();
+  CountDownLatch firstSpeechLevelLatch = new CountDownLatch(1);
+  AlphaVoiceBridge.Host host = new TestHost(origin, "valid-token", Long.MAX_VALUE, events, turnDoneLatch, null, null) {
+   @Override public void emit(String eventName, JSONObject payload) {
+    super.emit(eventName, payload);
+    if ("level".equals(payload.optString("type")) && payload.optDouble("peak", 0.0d) > 0.05d) {
+     firstSpeechLevelLatch.countDown();
+    }
+   }
+  };
+  bridge = new AlphaVoiceBridge(host);
+
+  bridge.start(new AlphaVoiceBridge.StartConfig("sess-onset", "staging", "cred-1", "voice-a", false, true, false));
+  // Wait for at least one silence frame so the very first speech frame triggers level immediately.
+  Thread.sleep(60);
+  AlphaDebugAudioFeed.shared().injectSpeechBurst(256, 0.35f, null);
+
+  assertTrue("Expected first speech level event", firstSpeechLevelLatch.await(5, TimeUnit.SECONDS));
+  assertTrue("Expected setMuted(true) to flush pending speech onset into uplink buffer", bridge.setMuted("sess-onset", true));
+  bridge.commit("sess-onset", "turn-onset-1", new JSONArray(), null, "voice-a", true, 256);
+
+  assertTrue("Expected HTTP turn request", requestSeen.await(5, TimeUnit.SECONDS));
+  assertTrue("Expected turnDone", turnDoneLatch.await(5, TimeUnit.SECONDS));
+
+  JSONObject sent = receivedBody.get();
+  assertNotNull(sent);
+  assertTrue("Expected audio object in HTTP turn body", sent.has("audio"));
+  byte[] sentPcm = Base64.getDecoder().decode(sent.getJSONObject("audio").getString("pcm16Base64"));
+  assertTrue("Expected at least one PCM frame preserved on immediate mute+commit", sentPcm.length >= AlphaVoiceWire.PCM_FRAME_BYTES);
+ }
+
+ @Test public void followUpCommitImmediatelyAfterBargeInSurvivesRemainingSpeechBurst() throws Exception {
+  CountDownLatch playbackActive = new CountDownLatch(1);
+  CountDownLatch bargeInSeen = new CountDownLatch(1);
+  CountDownLatch secondTurnSeen = new CountDownLatch(1);
+  AtomicReference<JSONObject> secondTurnBody = new AtomicReference<>();
+  AtomicBoolean releaseFirstTurn = new AtomicBoolean(false);
+  AtomicInteger bargeInCount = new AtomicInteger(0);
+
+  String origin = startLoopbackServer((path, headers, body, in, out) -> {
+   if ("/api/v1/alpha/voice/turn".equals(path)) {
+    JSONObject parsed = new JSONObject(body);
+    if ("turn-slow-barge-1".equals(parsed.optString("turnId"))) {
+     String respHeaders = "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n";
+     out.write(respHeaders.getBytes(StandardCharsets.US_ASCII));
+     out.flush();
+     byte[] chunk = AlphaDebugAudioFeed.synthesizeSpeechBurst(128, 0.25f);
+     String line = "{\"t\":\"audio_chunk\",\"turnId\":\"turn-slow-barge-1\",\"sampleRate\":24000,\"pcm16Base64\":\""
+      + Base64.getEncoder().encodeToString(chunk) + "\"}\n";
+     for (int i = 0; i < 60 && !releaseFirstTurn.get(); i++) {
+      try {
+       out.write(line.getBytes(StandardCharsets.UTF_8));
+       out.flush();
+       Thread.sleep(60);
+      } catch (IOException | InterruptedException stopped) {
+       break;
+      }
+     }
+     return;
+    }
+    secondTurnBody.set(parsed);
+    secondTurnSeen.countDown();
+    writeHttpResponse(out, 200, "application/x-ndjson",
+     "{\"t\":\"done\",\"turnId\":\"turn-slow-barge-2\",\"transcript\":\"wait what time is it\",\"text\":\"It is noon.\"}\n", null);
+    return;
+   }
+   writeHttpResponse(out, 503, "text/plain", "ws unavailable", null);
+  });
+
+  List<JSONObject> events = new CopyOnWriteArrayList<>();
+  AlphaVoiceBridge.Host host = new TestHost(origin, "valid-token", Long.MAX_VALUE, events, null, playbackActive, bargeInSeen) {
+   @Override public void emit(String eventName, JSONObject payload) {
+    if ("bargeIn".equals(payload.optString("type"))) {
+     bargeInCount.incrementAndGet();
+    }
+    super.emit(eventName, payload);
+   }
+  };
+  bridge = new AlphaVoiceBridge(host);
+
+  bridge.start(new AlphaVoiceBridge.StartConfig("sess-slow-barge", "staging", "cred-1", "voice-a", false, true, false));
+  bridge.commit("sess-slow-barge", "turn-slow-barge-1", new JSONArray(), "Read me a long briefing", "voice-a", true, 512);
+  assertTrue("Expected agent TTS playback to start", playbackActive.await(5, TimeUnit.SECONDS));
+
+  // Inject a 450ms speech burst: barge-in triggers after ~100ms, leaving ~350ms of active speech.
+  AlphaDebugAudioFeed.shared().injectSpeechBurst(450, 0.65f, "wait what time is it");
+  assertTrue("Expected voice-onset barge-in during playback", bargeInSeen.await(5, TimeUnit.SECONDS));
+  releaseFirstTurn.set(true);
+
+  // Occupy httpExecutor for 220ms (> 5 VAD frames = 100ms) so the remaining 350ms of the speech burst
+  // is processed while turn-slow-barge-2 is queued in alphaThinking before its HTTP call executes.
+  Field httpExecField = AlphaVoiceBridge.class.getDeclaredField("httpExecutor");
+  httpExecField.setAccessible(true);
+  ExecutorService httpExec = (ExecutorService) httpExecField.get(bridge);
+  CountDownLatch blockerEntered = new CountDownLatch(1);
+  httpExec.execute(() -> {
+   blockerEntered.countDown();
+   try {
+    Thread.sleep(220);
+   } catch (InterruptedException interrupted) {
+    Thread.currentThread().interrupt();
+   }
+  });
+  assertTrue(blockerEntered.await(5, TimeUnit.SECONDS));
+
+  bridge.commit("sess-slow-barge", "turn-slow-barge-2", new JSONArray(), null, "voice-a", false, 128);
+  assertTrue("Expected follow-up turn commit to survive remaining barge-in speech burst", secondTurnSeen.await(5, TimeUnit.SECONDS));
+  assertEquals("Expected only the initial barge-in, not a self-barge-in on follow-up turn", 1, bargeInCount.get());
+  byte[] preRoll = Base64.getDecoder().decode(secondTurnBody.get().getJSONObject("audio").getString("pcm16Base64"));
+  assertTrue("Expected non-empty barge-in pre-roll PCM16 retained for follow-up turn", preRoll.length >= AlphaVoiceWire.PCM_FRAME_BYTES);
+ }
+
  @Test public void webSocketStreamFullDuplexTurnBargeInStaleCancelAndMidTurnDisconnect() throws Exception {
   CountDownLatch readySeen = new CountDownLatch(1);
   CountDownLatch binaryUplinkSeen = new CountDownLatch(1);
