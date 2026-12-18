@@ -1,6 +1,6 @@
 // spec/app/reminders/editor.md, "Story: Create and edit a reminder safely"; spec/app/reminders/editor.md, "Each choice opens from the form as a page of its own, Back returns to the form, and the repeat and alert pages need a date"; spec/app/reminders/index.md, "A dated reminder with no time comes due at nine in the morning of its date"
 import type { ReminderPriority } from "@repo/launcher-records";
-import { Alert, Button, Input, ListGroup, ListRow, Screen, Switch, Textarea } from "@repo/ui";
+import { Alert, Button, Chip, Input, ListGroup, ListRow, Screen, Switch, Textarea } from "@repo/ui";
 import { Effect, type ManagedRuntime } from "effect";
 import type * as KeyValueStore from "effect/persistence/KeyValueStore";
 import { Check, ChevronLeft, ChevronRight, Trash2 } from "lucide-react";
@@ -39,6 +39,12 @@ const PRIORITY_CHOICES: readonly { readonly value: ReminderPriority; readonly la
 ];
 
 const REPEAT_CHOICES: readonly Choice[] = reminderRecurrences.map((value) => ({ value, label: REPEAT_LABELS[value] }));
+
+const TIME_PRESETS = [
+  { label: "Morning (9 AM)", minute: 9 * 60 },
+  { label: "Afternoon (1 PM)", minute: 13 * 60 },
+  { label: "Evening (6 PM)", minute: 18 * 60 },
+] as const;
 
 const PAGE_TITLES: Readonly<Record<ChoicePage, string>> = {
   RepeatPage: "Repeat",
@@ -317,7 +323,13 @@ export function ReminderEditorPage({
     );
   }
 
-  const today = quickDatePresets(nowMs).today;
+  const datePresets = quickDatePresets(nowMs);
+  const today = datePresets.today;
+  const dateChoices = [
+    { label: "Today", value: datePresets.today },
+    { label: "Tomorrow", value: datePresets.tomorrow },
+    { label: "Next week", value: datePresets.nextWeek },
+  ] as const;
   const dated = fields.dueDate !== null;
   const timed = fields.dueMinute !== null;
   const title = fields.itemId === null ? "New reminder" : "Edit reminder";
@@ -366,6 +378,18 @@ export function ReminderEditorPage({
             ? { dueDate: today, alertMinutes: fields.alertMinutes ?? 0 }
             : { dueDate: null, dueMinute: null, recurrence: "none", alertMinutes: null })}
         />
+        <div role="group" aria-label="Quick date presets" className="flex flex-wrap gap-2 px-4 pb-3">
+          {dateChoices.map((preset) => (
+            <Chip
+              key={preset.label}
+              disabled={!canEdit}
+              pressed={fields.dueDate === preset.value}
+              onPressedChange={() => patch({ dueDate: preset.value, alertMinutes: fields.alertMinutes ?? 0 })}
+            >
+              {preset.label}
+            </Chip>
+          ))}
+        </div>
         {dated ? (
           <div className="px-4 pb-3">
             <Input ref={bindSavedTiming} type="date" aria-label="Due date" data-alpha-suite-control="" data-screen-value-withheld={savedValueWithheld}
@@ -380,6 +404,18 @@ export function ReminderEditorPage({
           disabled={!canEdit}
           onCheckedChange={(on) => patch({ dueMinute: on ? morningMinute : null })}
         />
+        <div role="group" aria-label="Quick time presets" className="flex flex-wrap gap-2 px-4 pb-3">
+          {TIME_PRESETS.map((preset) => (
+            <Chip
+              key={preset.label}
+              disabled={!canEdit}
+              pressed={fields.dueMinute === preset.minute}
+              onPressedChange={() => patch({ dueMinute: preset.minute })}
+            >
+              {preset.label}
+            </Chip>
+          ))}
+        </div>
         {timed ? (
           <div className="px-4 pb-3">
             <Input ref={bindSavedTiming} type="time" aria-label="Due time" data-alpha-suite-control="" data-screen-value-withheld={savedValueWithheld}

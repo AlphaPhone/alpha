@@ -10,6 +10,18 @@ export function titleOf(note: StickyNote): string {
   return note.title.trim() || "Untitled";
 }
 
+/** Whether a note matches a live search query across its title, body, and checklist items. */
+export function matchesNoteQuery(note: StickyNote, query: string): boolean {
+  const needle = query.trim().toLowerCase();
+  if (needle === "") return true;
+  if (note.title.toLowerCase().includes(needle) || titleOf(note).toLowerCase().includes(needle)) return true;
+  if (note.body.toLowerCase().includes(needle)) return true;
+  const authored = projectAuthoredNoteContent(note.format);
+  if (authored?.items?.some((item) => item.text.toLowerCase().includes(needle))) return true;
+  if (authored?.lines?.some((line) => line.text.toLowerCase().includes(needle))) return true;
+  return preview(note).toLowerCase().includes(needle);
+}
+
 /** Seconds as the owner reads a recording's length. */
 export function clock(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds <= 0) return "0:00";

@@ -2160,4 +2160,82 @@ describe("Notes", () => {
       expect(document.body.textContent).toContain("No notes");
     });
   });
+
+  // spec/app/notes/index.md, "Pinned notes come first, then the rest, narrowed to the chosen folder"
+  it('Filters notes live by title, body, and checklist text, preserves pinned order, and toggles persisted 2-column grid mode (spec/app/notes/index.md, "Pinned notes come first, then the rest, narrowed to the chosen folder")', async () => {
+    localStorage.removeItem("alpha.notes.layout");
+    try {
+      const world = scene();
+      await openLoadedNotes(world);
+
+      const searchInput = document.querySelector<HTMLInputElement>('input[aria-label="Search notes"]');
+      expect(searchInput).not.toBeNull();
+      expect(searchInput?.placeholder).toBe("Search notes...");
+
+      await fill("Search notes", "oat milk");
+      await rendered(() => {
+        const titles = [...document.querySelectorAll<HTMLButtonElement>("button[data-alpha-notes-row]")].map((row) => row.getAttribute("aria-label"));
+        expect(titles).toEqual(["Open Groceries"]);
+      });
+
+      await fill("Search notes", "zzzz-no-such-note");
+      await rendered(() => {
+        expect(document.body.textContent).toContain("No matching notes");
+        expect(document.querySelectorAll("button[data-alpha-notes-row]")).toHaveLength(0);
+      });
+
+      await press("Clear search");
+      await rendered(() => {
+        const titles = [...document.querySelectorAll<HTMLButtonElement>("button[data-alpha-notes-row]")].map((row) => row.getAttribute("aria-label"));
+        expect(titles[0]).toBe("Open Enclave launch");
+        expect(titles.length).toBeGreaterThan(1);
+      });
+
+      await press("Switch to grid view");
+      await rendered(() => {
+        expect(document.querySelector("[data-notes-grid]")).not.toBeNull();
+        expect(document.querySelectorAll("button[data-notes-card]").length).toBeGreaterThan(0);
+        expect(localStorage.getItem("alpha.notes.layout")).toBe("grid");
+      });
+
+      await press("Switch to list view");
+      await rendered(() => {
+        expect(document.querySelector("[data-notes-grid]")).toBeNull();
+        expect(localStorage.getItem("alpha.notes.layout")).toBe("list");
+      });
+    } finally {
+      localStorage.removeItem("alpha.notes.layout");
+    }
+  });
+
+  // spec/app/notes/editor.md, "Story: Write a note"
+  it('Clears completed checklist items through the real note-edit save path without losing unchecked items (spec/app/notes/editor.md, "Story: Write a note")', async () => {
+    const world = scene();
+    const { alpha, runtime } = await openLoadedNotes(world);
+
+    await press("Open Groceries");
+    await until(alpha, runtime, Editor, (state) => state.showing && state.kind === "Checklist");
+
+    await rendered(() => {
+      expect(button("Clear completed")).toBeDefined();
+    });
+
+    await press("Clear completed");
+    await rendered(() => {
+      const items = [...document.querySelectorAll<HTMLInputElement>('input[aria-label="Item"]')].map((el) => el.value);
+      expect(items).toEqual(["Espresso beans", "Lemons", "Sourdough from Tartine"]);
+      expect(button("Clear completed")).toBeUndefined();
+    });
+
+    await press("Done");
+    await until(alpha, runtime, Editor, (state) => !state.showing);
+    const saved = world.notes.notes.find((n) => n.id === "groceries");
+    expect(saved).toBeDefined();
+    const savedItems = saved?.format?.data?.items;
+    expect(savedItems).toEqual([
+      { t: "Espresso beans", done: false },
+      { t: "Lemons", done: false },
+      { t: "Sourdough from Tartine", done: false },
+    ]);
+  });
 });

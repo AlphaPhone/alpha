@@ -25,7 +25,7 @@ import alertOverlayArea from "../src/reminders/alertOverlay.tsx";
 import { agentReminderLists } from "../src/reminders/agent.vibe";
 import { beginEditReminder, updateEditorDraft } from "../src/reminders/editor.vibe";
 import remindersArea from "../src/reminders/index.tsx";
-import { advanceDueDate, civilDateAt, dueInstantMs, formatCivilDate, formatRelativeDue } from "../src/reminders/recurrence.ts";
+import { advanceDueDate, civilDateAt, dueInstantMs, formatCivilDate, formatRelativeDue, quickDatePresets, snoozeTargetMs } from "../src/reminders/recurrence.ts";
 import {
   clearCompletedReminders,
   createReminderItem,
@@ -1317,5 +1317,109 @@ describe("Reminders full journeys", () => {
     await pressOnTop("Create list");
     await waitConfirmedAfter(prevList);
     expect(overviewState()).toEqual({ onOverview: true, hasSmartLists: true, hasListsSection: true, hasDefaultList: true, hasNewList: true });
+  });
+
+  // spec/app/reminders/editor.md, "Story: Create and edit a reminder safely"
+  it("populates due date and time via 1-tap preset chips in the reminder editor and saves cleanly", async () => {
+    const { storeView, writeId, waitConfirmedAfter } = await launchReminders(baseNow);
+    const presets = quickDatePresets(baseNow);
+
+    await press("New reminder");
+    await vi.waitFor(() => expect(document.querySelector('[aria-label="New reminder"]')).not.toBeNull());
+
+    await fill("Title", "Preset chip reminder");
+
+    await press("Next week");
+    await vi.waitFor(() => {
+      const dateInput = document.querySelector<HTMLInputElement>('input[aria-label="Due date"]');
+      expect(dateInput?.value).toBe(presets.nextWeek);
+    });
+
+    await press("Tomorrow");
+    await vi.waitFor(() => {
+      const dateInput = document.querySelector<HTMLInputElement>('input[aria-label="Due date"]');
+      expect(dateInput?.value).toBe(presets.tomorrow);
+    });
+
+    await press("Evening (6 PM)");
+    await vi.waitFor(() => {
+      const timeInput = document.querySelector<HTMLInputElement>('input[aria-label="Due time"]');
+      expect(timeInput?.value).toBe("18:00");
+    });
+
+    await press("Morning (9 AM)");
+    await vi.waitFor(() => {
+      const timeInput = document.querySelector<HTMLInputElement>('input[aria-label="Due time"]');
+      expect(timeInput?.value).toBe("09:00");
+    });
+
+    const prevWrite = await writeId();
+    await press("Save");
+    await waitConfirmedAfter(prevWrite);
+
+    const saved = storeView().snapshot.items.find((item) => item.title === "Preset chip reminder");
+    expect(saved).toBeDefined();
+    expect(saved?.dueDate).toBe(presets.tomorrow);
+    expect(saved?.dueMinute).toBe(9 * 60);
+  });
+
+  // spec/app/reminders/index.md, "Story: Create, update, move, complete and delete reminders with Undo"
+  it("offers per-row quick actions for Snooze 15m, Snooze 1h, Snooze until Tomorrow, Flag/Unflag, and Delete without opening the editor", async () => {
+    const { storeView, writeId, waitConfirmedAfter } = await launchReminders(baseNow);
+
+    await fill("Quick add reminder", "Renew passport");
+    const createdWrite = await writeId();
+    await press("Add");
+    await waitConfirmedAfter(createdWrite);
+
+    const openRowMenuAndChoose = async (itemLabel: string) => {
+      await drawn(() => {
+        const trigger = button("More actions for Renew passport");
+        if (!trigger) throw new Error("no row menu trigger");
+        trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      });
+      await vi.waitFor(() => {
+        expect(document.querySelector('[aria-label="Edit reminder"]')).toBeNull();
+        expect(document.querySelector("[role=menu]")).not.toBeNull();
+      });
+      const entry = [...document.querySelectorAll<HTMLElement>("[role=menuitem]")].find((node) => node.textContent?.trim() === itemLabel);
+      if (!entry) throw new Error(`no menuitem ${itemLabel}`);
+      await drawn(() => { entry.click(); });
+    };
+
+    const item = () => storeView().snapshot.items.find((row) => row.title === "Renew passport");
+
+    let prev = await writeId();
+    await openRowMenuAndChoose("Flag");
+    await waitConfirmedAfter(prev);
+    expect(item()?.flagged).toBe(true);
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Flagged"));
+
+    prev = await writeId();
+    await openRowMenuAndChoose("Unflag");
+    await waitConfirmedAfter(prev);
+    expect(item()?.flagged).toBe(false);
+
+    prev = await writeId();
+    await openRowMenuAndChoose("Snooze 15m");
+    await waitConfirmedAfter(prev);
+    expect(item()?.snoozedUntilMs).toBe(baseNow + 15 * 60_000);
+
+    prev = await writeId();
+    await openRowMenuAndChoose("Snooze 1h");
+    await waitConfirmedAfter(prev);
+    expect(item()?.snoozedUntilMs).toBe(baseNow + 60 * 60_000);
+
+    prev = await writeId();
+    await openRowMenuAndChoose("Snooze until Tomorrow");
+    await waitConfirmedAfter(prev);
+    expect(item()?.snoozedUntilMs).toBe(snoozeTargetMs(baseNow, "tomorrow"));
+
+    const targetId = item()?.id ?? "";
+    await openRowMenuAndChoose("Delete");
+    await vi.waitFor(() => {
+      expect(storeView().hiddenIds.has(targetId)).toBe(true);
+      expect(button("More actions for Renew passport")).toBeUndefined();
+    });
   });
 });

@@ -25,6 +25,7 @@ import {
   formatCivilDate,
   recurrenceToSpec,
   reminderRecurrences,
+  snoozeTargetMs,
 } from "./recurrence.ts"
 import { numbersKey, pushToHomeAgenda, snapshotKey } from "./snapshot.vibe"
 import {
@@ -777,10 +778,26 @@ export effect function reopenDatedReminder(id: string, revision: number, dueAt: 
   return try inTurn(reopenDatedReminderNow(id, revision, dueAt, attempt))
 }
 
+effect function commitItemMutation(
+  ctx: { readonly current: RemindersSnapshot; readonly now: number; readonly itemSpecId: number },
+  updated: ReminderItemRecord,
+  pending: PendingRequest,
+): (ReminderItemRecord | undefined)!!RemindersEnv {
+  const machine = try Reminders.Machine
+  const store = (try RemindersShelf).store
+  const ledger = try RemindersLedger
+  const state = try machine.get()
+  const spec = buildItemSpec(store, updated.listId, updated.dueDate, updated.dueMinute, updated.recurrence, updated.priority, ctx.now)
+  if (!Reminders.canUpdateItem(state, ctx.itemSpecId, spec)) return undefined
+  const nextAttempt = state.write.id + 1
+  ledger.pendingWrites.set(nextAttempt, pending)
+  return (try commitChange(nextAttempt, { type: "updateItem", itemId: ctx.itemSpecId, spec }, replaceItemInSnapshot(ctx.current, updated, ctx.now), ctx.now)) ? updated : undefined
+}
+
 effect function updateReminderItem(id: string, patch: Partial<CreateReminderInput>): (ReminderItemRecord | undefined)!!RemindersEnv {
   const ctx = try prepareItemEdit(id)
   if (ctx === undefined) return undefined
-  const { current, existing, now, itemSpecId } = ctx
+  const { current, existing, now } = ctx
   const title = patch.title !== undefined ? patch.title.trim() : existing.title
   if (title === "") return undefined
   const dueDate = patch.dueDate !== undefined ? patch.dueDate : existing.dueDate
@@ -806,15 +823,7 @@ effect function updateReminderItem(id: string, patch: Partial<CreateReminderInpu
     revision: existing.revision + 1,
     updatedAtMs: now,
   }
-  const machine = try Reminders.Machine
-  const store = (try RemindersShelf).store
-  const ledger = try RemindersLedger
-  const state = try machine.get()
-  const spec = buildItemSpec(store, listId, dueDate, dueMinute, recurrence, updated.priority, now)
-  if (!Reminders.canUpdateItem(state, itemSpecId, spec)) return undefined
-  const nextAttempt = state.write.id + 1
-  ledger.pendingWrites.set(nextAttempt, { kind: "updateItem", item: updated })
-  return (try commitChange(nextAttempt, { type: "updateItem", itemId: itemSpecId, spec }, replaceItemInSnapshot(current, updated, now), now)) ? updated : undefined
+  return try commitItemMutation(ctx, updated, { kind: "updateItem", item: updated })
 }
 
 effect function saveReminderDraftNow(): (ReminderItemRecord | undefined)!!(RemindersEnv | Editor.Machine | EditorDraftShelf) {
@@ -889,6 +898,55 @@ effect function toggleReminderCompleteNow(id: string, expectedRevision?: number)
 /** Toggle completion of a reminder: recurring items advance to their next date, and a 5s Undo toast is offered. */
 export effect function toggleReminderComplete(id: string, expectedRevision?: number): void!!RemindersEnv {
   return try inTurn(toggleReminderCompleteNow(id, expectedRevision))
+}
+
+effect function toggleReminderFlagNow(id: string, expectedRevision?: number): (ReminderItemRecord | undefined)!!RemindersEnv {
+  const ctx = try prepareItemEdit(id, expectedRevision)
+  if (ctx === undefined) return undefined
+  const updated: ReminderItemRecord = {
+    ...ctx.existing,
+    flagged: !ctx.existing.flagged,
+    revision: ctx.existing.revision + 1,
+    updatedAtMs: ctx.now,
+  }
+  return try commitItemMutation(ctx, updated, { kind: "updateItem", item: updated })
+}
+
+/** Toggle the flagged state of a reminder through the Reminders machine and store. */
+export effect function toggleReminderFlag(id: string, expectedRevision?: number): (ReminderItemRecord | undefined)!!RemindersEnv {
+  return try inTurn(toggleReminderFlagNow(id, expectedRevision))
+}
+
+effect function snoozeReminderItemNow(
+  id: string,
+  preset: "15m" | "1h" | "tomorrow",
+  expectedRevision?: number,
+): (ReminderItemRecord | undefined)!!RemindersEnv {
+  const ctx = try prepareItemEdit(id, expectedRevision)
+  if (ctx === undefined) return undefined
+  const until = snoozeTargetMs(ctx.now, preset)
+  const updated: ReminderItemRecord = {
+    ...ctx.existing,
+    snoozedUntilMs: until,
+    notifiedAtMs: null,
+    revision: ctx.existing.revision + 1,
+    updatedAtMs: ctx.now,
+  }
+  const saved = try commitItemMutation(ctx, updated, { kind: "snoozeItem", id, snoozedUntilMs: until })
+  if (saved !== undefined) {
+    const label = preset === "15m" ? "15 minutes" : preset === "1h" ? "1 hour" : "tomorrow"
+    try say(`Snoozed “${ctx.existing.title}” for ${label}`)
+  }
+  return saved
+}
+
+/** Snooze a reminder from its row quick-action menu for 15 minutes, 1 hour, or until tomorrow morning. */
+export effect function snoozeReminderItem(
+  id: string,
+  preset: "15m" | "1h" | "tomorrow",
+  expectedRevision?: number,
+): (ReminderItemRecord | undefined)!!RemindersEnv {
+  return try inTurn(snoozeReminderItemNow(id, preset, expectedRevision))
 }
 
 effect function deleteReminderItemNow(id: string, expectedRevision?: number): void!!RemindersEnv {
