@@ -13,7 +13,7 @@ import { changes } from "./agent.vibe";
 import { Calendar } from "./Calendar.tsx";
 import { calendar } from "./calendar.vibe";
 import { deletions } from "./deletions.vibe";
-import { editor } from "./editor.vibe";
+import { dismissForm, editor } from "./editor.vibe";
 import { linking } from "./link.vibe";
 import { owners } from "./owner.vibe";
 import { reopening } from "./reopen.vibe";
@@ -31,14 +31,17 @@ const back = Effect.gen(function* () {
   const form = yield* Editor.Machine;
   const view = yield* View.Machine;
   const layer = backCloses(yield* view.get());
+  if (layer === "BackForm") {
+    yield* Effect.catch(form.send({ type: "callOff" }), () => dismissForm());
+    return true;
+  }
   const step: Effect.Effect<unknown, unknown> =
-    layer === "BackForm" ? Effect.catch(form.send({ type: "callOff" }), () => form.send({ type: "close" }))
-    : layer === "BackReview" ? (yield* Held.Machine).send({ type: "keepEvent" })
+    layer === "BackReview" ? (yield* Held.Machine).send({ type: "keepEvent" })
     : layer === "BackEvent" ? view.send({ type: "closeEvent" })
     : layer === "BackReminder" ? view.send({ type: "closeReminder" })
     : layer === "BackOverlay" ? view.send({ type: "closeOverlay" })
     : form.send({ type: "callOff" });
-  return yield* Effect.match(step, { onFailure: () => layer === "BackForm", onSuccess: () => true });
+  return yield* Effect.match(step, { onFailure: () => false, onSuccess: () => true });
 });
 
 /** Calendar, at its view (areas.ts): its scoped stores, view, form, Google link, owner coordination, reminder reopen review, subject selection and agent changes live from its first opening until Alpha closes. */

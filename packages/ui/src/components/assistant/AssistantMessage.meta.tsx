@@ -15,7 +15,6 @@ export const meta: ComponentMeta<AssistantMessageProps> = {
     onPreview: undefined,
     onQuote: undefined,
     onCopy: undefined,
-    onUseInEmail: undefined,
     onEditAgain: undefined,
     onFork: undefined,
     onReadAloud: undefined,

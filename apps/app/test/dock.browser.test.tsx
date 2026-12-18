@@ -783,12 +783,13 @@ describe("Ask Alpha dock", () => {
     const right = row.getBoundingClientRect().right;
     expect({
       forkInRow: offered.includes("New chat from here"),
+      emailInRow: offered.includes("Use in email"),
       reply: offered.includes("Reply"),
       copy: offered.includes("Copy"),
       readAloud: offered.includes("Read aloud"),
       scrolls: row.scrollWidth > row.clientWidth + 1,
       outside: items.filter((item) => item.getBoundingClientRect().right > right + 1).length,
-    }).toEqual({ forkInRow: false, reply: true, copy: true, readAloud: true, scrolls: false, outside: 0 });
+    }).toEqual({ forkInRow: false, emailInRow: false, reply: true, copy: true, readAloud: true, scrolls: false, outside: 0 });
 
     const story = 'spec/app/voice/output.md, "Story: Listen to a message, a note or a page"';
     const read = menu.getByRole("menuitem", { name: "Read aloud", exact: true });

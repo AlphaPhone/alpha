@@ -3508,7 +3508,7 @@ public final class AlphaHeadlessDeviceActionClientTest {
             var proposal = proposalJson("read", TEST_DIGEST, TEST_ENROLLMENT_ID, "pending", "2026-12-09T19:00:00Z", operation);
             String key = "00000000-1234-4abc-9000-000000000001";
             var origin = attachCalendarOrigin(proposal).put("requestId", key);
-            var calls = new ArrayList<RecordedRpc>();
+            var calls = new java.util.concurrent.CopyOnWriteArrayList<RecordedRpc>();
             var delegate = fullCapabilitiesApproveRpc(calls, proposal);
             var answers = new ArrayList<String>();
             var offer = client.calendarRequest(key, "chat-a", 1L, client.ensureEnrolled(delegate, 1L).headers());

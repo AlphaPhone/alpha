@@ -34,7 +34,6 @@ function noticeText(kind: StoredNotice, answeredOwner: boolean): string {
 
 export interface MessageActions {
   copy: (selection: MessageSelection) => void;
-  useInEmail?: (selection: MessageSelection) => void;
   openLink?: (href: string) => void;
   reading?: { readonly message: number; readonly stop: () => void };
 }
@@ -168,7 +167,6 @@ export function useMessageRows({ runtime, board, lines, later, chats, writing, r
       const recorded = message > 0 && settled;
       const blank = text.trim() === "";
       const copy = actions?.copy;
-      const addToEmail = actions?.useInEmail;
       const quote = { type: "quote", message, recorded } as const;
       const editAgain = { type: "editAgain", message, mine: line.mine, recorded } as const;
       // spec/app/assistant/chats.md, "Story: Hear a message"
@@ -183,11 +181,10 @@ export function useMessageRows({ runtime, board, lines, later, chats, writing, r
       const quotable = Composer.enabled(writing, quote);
       const editable = Composer.enabled(writing, editAgain);
       const copyable = copy !== undefined && Chats.copyableText(recorded, blank);
-      const emailable = addToEmail !== undefined && Chats.textForEmail(recorded, blank, line.mine);
       const readable = canReadAloud && recorded && !blank && Chats.enabled(chats, readAloud);
       rows.push(rowFor(line, [
         text, previous?.mine === true, live, open, onChoose, asked.length > 0 && canChoose, seat, asked.map((choice) => choice.id).join("\n"), onSettings, chats.chosen, chats.page.ticket, message,
-        forkable, quotable, editable, copyable && copy, emailable && addToEmail, actions?.openLink, stopReading, readable, onPreview,
+        forkable, quotable, editable, copyable && copy, actions?.openLink, stopReading, readable, onPreview,
       ], () => {
         const selection = { conversation: chats.chosen, page: chats.page.ticket, message };
         return {
@@ -212,7 +209,6 @@ export function useMessageRows({ runtime, board, lines, later, chats, writing, r
           onFork: forkable ? () => forkAt(message) : undefined,
           onQuote: quotable ? () => compose(quote) : undefined,
           onCopy: copyable ? () => copy(selection) : undefined,
-          onUseInEmail: emailable ? () => addToEmail(selection) : undefined,
           onEditAgain: editable ? () => { board.type(line.text); compose(editAgain); } : undefined,
           onOpenLink: actions?.openLink,
           onReadAloud: stopReading ?? (readable ? () => chat(readAloud) : undefined),
