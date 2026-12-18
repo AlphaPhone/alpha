@@ -719,6 +719,46 @@ describe('Pre-turn fast tool retriever security and turn-note formatting (spec/a
     expect(multiOps.length).toBeLessThanOrEqual(4);
   });
 
+  it("retrieves PROPOSE_DEVICE_ACTION with sms_compose #1 and __ELIZA_CONTACT_ guidance for phone-number texts and calls", () => {
+    const smsPrompts = [
+      "text 415-555-0199 saying hello test",
+      "text +19253344955 hi",
+      "text __ELIZA_CONTACT_abc123_1__ hi",
+    ];
+    for (const ownerText of smsPrompts) {
+      const note = buildRetrievedToolsTurnNote({
+        runtime: sampleRuntime,
+        message: dummyMessage,
+        ownerText,
+      });
+      expect(note, ownerText).toBeDefined();
+      expect(note, ownerText).toContain("sms_compose(");
+      expect(note, ownerText).toContain("__ELIZA_CONTACT_...__ ref, copy verbatim as target.number; never invent digits");
+      const composeIdx = (note ?? "").indexOf("sms_compose(");
+      const sendIdx = (note ?? "").indexOf("sms_send(");
+      expect(composeIdx, ownerText).toBeGreaterThan(-1);
+      if (sendIdx !== -1) expect(composeIdx, ownerText).toBeLessThan(sendIdx);
+    }
+
+    const callNote = buildRetrievedToolsTurnNote({
+      runtime: sampleRuntime,
+      message: dummyMessage,
+      ownerText: "call 925-555-0142",
+    });
+    expect(callNote).toBeDefined();
+    expect(callNote).toContain("phone_call(");
+    expect(callNote).toContain("__ELIZA_CONTACT_...__ ref, copy verbatim as target.number; never invent digits");
+
+    for (const prose of ["plain text 2024", "increase text 20%", "in this text 100 words"]) {
+      const proseNote = buildRetrievedToolsTurnNote({
+        runtime: sampleRuntime,
+        message: dummyMessage,
+        ownerText: prose,
+      });
+      expect(proseNote ?? "", prose).not.toContain("sms_compose(");
+    }
+  });
+
   it("rebuilds cached runtime index when a middle action in runtime.actions changes", () => {
     const mutableActions = [
       { name: "WEATHER_LOOKUP", description: "Check current weather forecast." },

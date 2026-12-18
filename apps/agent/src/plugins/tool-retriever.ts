@@ -490,14 +490,14 @@ const DEVICE_OP_DESCRIPTORS: Readonly<Record<string, DeviceOpDescriptor>> = {
   post_notification: { family: "system", summary: "Post a local phone notification", sig: "title*, body*", tags: ["notification", "alert", "notify"] },
   speak_text: { family: "system", summary: "Speak text aloud via TTS", sig: "text*", tags: ["speak", "aloud", "tts", "read"] },
   open_view: { family: "surface", summary: "Open an Alpha app view", sig: "view*", tags: ["open", "view", "app", "screen"] },
-  phone_call: { family: "telephony", summary: "Call a contact name or phone number directly (phone resolves contact name; no number needed upfront)", sig: "target*:{kind:\"contact\",query}|{kind:\"number\",number}", tags: ["call", "ring", "phone", "dial", "emergency", "911"] },
-  phone_dial: { family: "telephony", summary: "Open dialer prefilled with a number or contact name", sig: "target*:{kind:\"number\",number}|{kind:\"contact\",query}", tags: ["dial", "number", "phone"] },
-  phone_keypad: { family: "telephony", summary: "Open phone dial pad keypad", sig: "number?", tags: ["keypad", "dial", "pad", "phone"] },
+  phone_call: { family: "telephony", summary: "Call a contact name or phone number directly (phone resolves contact name; no number needed upfront; for __ELIZA_CONTACT_...__ ref, copy verbatim as target.number; never invent digits)", sig: "target*:{kind:\"contact\",query}|{kind:\"number\",number}", tags: ["call", "ring", "phone", "dial", "emergency", "911"] },
+  phone_dial: { family: "telephony", summary: "Open dialer prefilled with a number or contact name (for __ELIZA_CONTACT_...__ ref, copy verbatim as target.number; never invent digits)", sig: "target*:{kind:\"number\",number}|{kind:\"contact\",query}", tags: ["dial", "number", "phone"] },
+  phone_keypad: { family: "telephony", summary: "Open phone dial pad keypad (for __ELIZA_CONTACT_...__ ref, copy verbatim as number; never invent digits)", sig: "number?", tags: ["keypad", "dial", "pad", "phone"] },
   calls_read_recent: { family: "telephony", summary: "Read recent calls and missed calls", sig: "missedOnly?, window?:today|yesterday|week", tags: ["missed", "calls", "called", "recent", "history", "phone"] },
   voicemail_read_selected: { family: "telephony", summary: "Read or play selected voicemail", sig: "", tags: ["voicemail", "read", "listen", "play"] },
   voicemail_delete_selected: { family: "telephony", summary: "Delete selected voicemail", sig: "", tags: ["voicemail", "delete", "remove"] },
-  sms_compose: { family: "messages", summary: "Send or draft reviewed SMS to a contact name or phone number (prefer over sms_send; no phone number needed upfront)", sig: "target*:{kind:\"contact\",query}|{kind:\"number\",number}, body?, draft?, replyThreadId?", tags: ["sms", "text", "send", "draft", "compose", "message"] },
-  sms_send: { family: "messages", summary: "Send SIM SMS only when exact phone digits and subscriptionId are given (use sms_compose for named contacts)", sig: "recipients*:[phoneNumber], body*, subscriptionId*", tags: ["sms", "text", "send", "message", "digits"] },
+  sms_compose: { family: "messages", summary: "Send or draft reviewed SMS to a contact name or phone number (prefer over sms_send; no phone number needed upfront; for __ELIZA_CONTACT_...__ ref, copy verbatim as target.number; never invent digits)", sig: "target*:{kind:\"contact\",query}|{kind:\"number\",number}, body?, draft?, replyThreadId?", tags: ["sms", "text", "send", "draft", "compose", "message"] },
+  sms_send: { family: "messages", summary: "Send SIM SMS only when exact phone digits and subscriptionId are given (use sms_compose for named contacts; copy __ELIZA_CONTACT_...__ ref verbatim in recipients; never invent digits)", sig: "recipients*:[phoneNumber], body*, subscriptionId*", tags: ["sms", "text", "send", "message", "digits"] },
   mms_send: { family: "messages", summary: "Send MMS picture/media message", sig: "recipients*:[phoneNumber], body*, attachments*, subscriptionId*", tags: ["mms", "picture", "photo", "text", "send"] },
   sms_reply_selected: { family: "messages", summary: "Reply to open SMS thread", sig: "body*", tags: ["sms", "text", "reply", "thread"] },
   messages_read_selected: { family: "messages", summary: "Read selected SMS conversation", sig: "", tags: ["sms", "messages", "read", "selected", "thread"] },
@@ -1198,7 +1198,7 @@ function findDomainsInSpan(span: string, triggers: readonly DomainTrigger[]): Se
   if (/\bnotes?\b/i.test(span) && !/\b(?:notion|obsidian|telegram note|release notes|doc notes|notes in (?:google )?drive|voice note|reschedule note)\b/i.test(span)) {
     found.add("notes");
   }
-  if (/\b(?:sms|text messages?|(?:draft|shoot)\s+(?:a\s+)?(?:quick\s+)?text|text\s+(?:him|her|them|me|[A-Z][a-z]+)|texts me)\b/.test(span)) {
+  if (/\b(?:sms|text messages?|(?:draft|shoot)\s+(?:a\s+)?(?:quick\s+)?text|[Tt]ext\s+(?:him|her|them|me|[A-Z][a-z]+|(?:\+\d{2,}|\(\d{3}\)\s*\d{3}|\d{3}[-.]\d{3,4}|\d{3}\s\d{3}\s\d{4}|\d{5,})|__ELIZA_CONTACT_[A-Za-z0-9_]+)|texts me)\b/.test(span)) {
     found.add("device");
   }
   if (/\b(?:spreadsheet|sheet|slides?|deck)\b/i.test(span) && !/\b(?:dropbox|onedrive|local)\b/i.test(span) && !/\b(?:post|send)\b.*\bon\s+slack\b/i.test(span)) {
@@ -1825,7 +1825,7 @@ function computeClauseDomainPriors(clause: string, index: IndexedCatalog): Map<s
     }
   }
 
-  const devicePattern = /\b(?:ring|call|dial|missed calls?|who called|voicemail|sms|text messages?|(?:draft|shoot)\s+(?:a\s+)?(?:quick\s+)?text|text\s+(?:him|her|them|me|[A-Z][a-z]+)|snap a|take a (?:photo|picture|selfie)|capture a picture|selfie|back lens|front camera|front lens|newest pics|gallery|screenshots?|favorites album|latest picture|pictures i took|downloads|local storage|local files|local documents|local downloaded|volume|ringer|mute\s+(?:my\s+)?(?:phone|ringer|volume|sound)|brightness|dark theme|dark mode|light theme|light mode|text size|font size|voice note|bluetooth)\b/i;
+  const devicePattern = /\b(?:ring|call|dial|missed calls?|who called|voicemail|sms|text messages?|(?:draft|shoot)\s+(?:a\s+)?(?:quick\s+)?text|text\s+(?:him|her|them|me|[A-Z][a-z]+|(?:\+\d{2,}|\(\d{3}\)\s*\d{3}|\d{3}[-.]\d{3,4}|\d{3}\s\d{3}\s\d{4}|\d{5,})|__ELIZA_CONTACT_[A-Za-z0-9_]+)|snap a|take a (?:photo|picture|selfie)|capture a picture|selfie|back lens|front camera|front lens|newest pics|gallery|screenshots?|favorites album|latest picture|pictures i took|downloads|local storage|local files|local documents|local downloaded|volume|ringer|mute\s+(?:my\s+)?(?:phone|ringer|volume|sound)|brightness|dark theme|dark mode|light theme|light mode|text size|font size|voice note|bluetooth)\b/i;
   const isRingHomonymOnly = RING_HOMONYM_RE.test(lowered) && !/\b(?:call|dial|voicemail|sms|text|camera|photo|gallery|volume|ringer|mute|brightness|theme|font|downloads|local|bluetooth)\b/i.test(lowered);
   if (devicePattern.test(clause) && !isRingHomonymOnly && !/\b(?:whatsapp|zoom|facetime|icloud|dropbox|onedrive)\b/i.test(lowered) && !(hasExplicitGoogleDrive && !/\blocal\b/i.test(lowered))) {
     add("device", 9.0);
@@ -2462,15 +2462,15 @@ export function retrieveDeviceOperations(
 
   for (const clause of analysis.positiveClauses) {
     const scores = scoreBm25f(devIndex, clause);
-    const hasPhoneDigits = /\d{3,}/.test(clause);
+    const explicitSimSend = /\b(?:subscription\s*id|subscriptionid|sim\s*(?:slot|card|\d)|dual\s*sim)\b/i.test(clause);
     const ranked: { name: string; score: number }[] = [];
     for (let i = 0; i < devIndex.tools.length; i += 1) {
       const entry = devIndex.tools[i];
       let score = scores[i] ?? 0;
       if (entry === undefined || score <= 0.8) continue;
       if (allowedDeviceOps !== undefined && !allowedDeviceOps.has(entry.name)) continue;
-      if (entry.name === "sms_compose" && !hasPhoneDigits) score += 2.5;
-      if (entry.name === "sms_send" && !hasPhoneDigits) score -= 2.0;
+      if (entry.name === "sms_compose" && !explicitSimSend) score += 2.5;
+      if (entry.name === "sms_send" && !explicitSimSend) score -= 2.0;
       ranked.push({ name: entry.name, score });
     }
     ranked.sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));
