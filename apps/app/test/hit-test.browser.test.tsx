@@ -10487,7 +10487,7 @@ describe("Browser hit-test", () => {
     expect(activity()).toEqual({ ...before, eventReads: [...before.eventReads, "list", "list", "list"] });
   }, 30_000);
 
-  it('Works the suite Calendars sheet (spec/app/calendar/index.md, "Story: Search my events and choose which calendars I see")', async () => {
+  it('Keeps Calendar header free of the Calendars sheet trigger (spec/app/calendar/index.md, "Story: Search my events and choose which calendars I see")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true, image: true, now: new Date(2026, 10, 25, 8).getTime() };
     world.calendar.granted = true;
@@ -10495,29 +10495,12 @@ describe("Browser hit-test", () => {
     const calendarId = "private-calendar-fixture";
     world.calendar.phoneEvents.push({ id: "sources-event", calendarId, title: "Private Calendar Event", begin, end: begin + 3_600_000, allDay: false, recurring: false });
     await openOver(fakeWorld(world), only("view:Calendar", "notice"), { world, surface: { mode: "app", view: "Calendar" } });
-    const calendars = page.getByRole("button", { name: "Calendars", exact: true });
-    const dialog = page.getByRole("dialog", { name: "Calendars", exact: true });
     const week = page.getByRole("navigation", { name: "Week", exact: true });
-    await expect.element(calendars).toBeVisible();
     await expect.element(week.getByRole("button", { name: "W 25", exact: true })).toHaveAttribute("aria-current", "date");
-    const retainedDay = week.element();
-    const opener = suiteOffer()?.controls.find(({ label }) => label === "Calendars");
-    await calendars.click();
-    await expect.element(dialog.getByRole("switch", { name: `Phone calendar ${calendarId}` })).toBeVisible();
-    const observed = suiteOffer();
-    expect([opener?.role, typeof opener?.id, observed?.layer, observed?.controls.map(({ label }) => label)])
-      .toEqual(["button", "string", "calendar-calendars", ["Close calendars"]]);
-    const screen = seeScreen(document);
-    expect(JSON.stringify([screen?.text, screen?.controls.map(({ control }) => control)])).not.toContain(calendarId);
-    const close = dialog.getByRole("button", { name: "Close calendars", exact: true });
-    const old = observed?.controls[0]?.id ?? "";
-    await close.click();
-    await actThin("Calendars");
-    expect(suiteBridge()?.perform(old)).toBe("refused");
-    await actThin("Close calendars");
-    await expect.element(dialog).not.toBeInTheDocument();
-    expect(week.element()).toBe(retainedDay);
-    await expect.element(week.getByRole("button", { name: "W 25", exact: true })).toHaveAttribute("aria-current", "date");
+    await expect.element(page.getByRole("button", { name: "Calendars", exact: true })).not.toBeInTheDocument();
+    await expect.element(page.getByRole("dialog", { name: "Calendars", exact: true })).not.toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "New event", exact: true })).toBeVisible();
+    expect(suiteOffer()?.controls.some(({ label }) => label === "Calendars")).toBe(false);
     expect(world.calendar.writes).toEqual([]);
   }, 30_000);
 
@@ -10545,9 +10528,10 @@ describe("Browser hit-test", () => {
     await expect.element(page.getByRole("button", { name: "Search events", exact: true })).toBeVisible();
     await page.getByRole("button", { name: "Choose date: November", exact: true }).click();
     const chooser = page.getByRole("dialog", { name: "Choose calendar date", exact: true });
-    const sheet = page.getByRole("dialog", { name: "Calendars", exact: true });
-    await expect.element(chooser.getByRole("button", { name: "Calendars", exact: true })).toBeEnabled();
-    await chooser.getByRole("button", { name: "Open conversation", exact: true }).click();
+    await expect.element(chooser.getByRole("button", { name: "Calendars", exact: true })).not.toBeInTheDocument();
+    await chooser.getByRole("button", { name: "Close month", exact: true }).click();
+    await expect.element(chooser).not.toBeInTheDocument();
+    await page.getByRole("button", { name: "Open conversation", exact: true }).click();
     const ask = async (id: string, label: string, value?: string) => {
       const count = review.receipts.length;
       world.ask.nextReplyChunks = ["Opening the requested Calendar control."];
@@ -10557,20 +10541,6 @@ describe("Browser hit-test", () => {
       await deviceReceipts(alpha, review).toHaveLength(count + 1);
       expect(review.receipts.at(-1)).toMatchObject({ outcome: "applied", operationId: id });
     };
-    const visit = async (source: string) => {
-      await ask(`${source}-calendars-open`, "Calendars");
-      await expect.element(chooser).not.toBeInTheDocument();
-      await expect.element(sheet.getByRole("switch", { name: `Phone calendar ${calendarId}` })).toBeVisible();
-      await expect.element(sheet.getByRole("textbox", { name: "Message Alpha", exact: true })).toBeVisible();
-      await ask(`${source}-calendars-close`, "Close calendars");
-      await expect.element(sheet).not.toBeInTheDocument();
-      await expect.element(page.getByRole("navigation", { name: "Week", exact: true }).getByRole("button", { name: "W 25", exact: true }))
-        .toHaveAttribute("aria-current", "date");
-      const metadata = world.ask.metadata?.at(-1);
-      expect(metadata).toHaveProperty("screen.controls", [{ role: "button", label: "Close calendars" }]);
-      expect(JSON.stringify(metadata)).not.toContain(calendarId);
-    };
-    await visit("launcher");
     const invitation = "Open invitation in position 1";
     await ask("launcher-calendar-invite", invitation);
     expect(world.ask.metadata?.at(-1)).toHaveProperty("screen.controls", expect.arrayContaining([{ role: "button", label: invitation }]) as unknown);
@@ -10610,8 +10580,7 @@ describe("Browser hit-test", () => {
     await expect.element(schedule.getByRole("button", { name: /Private Calendar Event/ })).toBeVisible();
     await choose("Day");
     await page.viewport(390, 844);
-    await expect.element(page.getByRole("button", { name: "Calendars", exact: true })).toBeVisible();
-    await visit("portrait");
+    await expect.element(page.getByRole("button", { name: "Calendars", exact: true })).not.toBeInTheDocument();
     await page.getByRole("region", { name: "Ask Alpha", exact: true }).getByRole("button", { name: "Minimize chat", exact: true }).click();
     await page.getByRole("button", { name: "New event", exact: true }).click();
     const title = page.getByRole("textbox", { name: "Title", exact: true });
@@ -10770,15 +10739,7 @@ describe("Browser hit-test", () => {
     await january.click();
     await expect.element(dayChoice).toHaveAttribute("aria-pressed", "true");
     await expect.element(scheduleChoice).toBeEnabled();
-    const nestedSources = suiteOffer()?.controls.find(({ label }) => label === "Calendars");
-    expect(nestedSources?.role).toBe("button");
-    await actThin("Calendars");
-    const calendars = page.getByRole("dialog", { name: "Calendars", exact: true });
-    await expect.element(calendars).toBeVisible();
-    await actThin("Close calendars");
-    await expect.element(calendars).not.toBeInTheDocument();
-    await expect.element(week.getByRole("button", { name: "T 7", exact: true })).toHaveAttribute("aria-current", "date");
-    await january.click();
+    expect(suiteOffer()?.controls.some(({ label }) => label === "Calendars")).toBe(false);
     const scheduleOffer = suiteOffer();
     const scheduleControl = scheduleOffer?.controls.find(({ label }) => label === "Schedule");
     expect(scheduleControl).toMatchObject({ role: "toggle", label: "Schedule", id: expect.any(String) as unknown });

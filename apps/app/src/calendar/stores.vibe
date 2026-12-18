@@ -10,6 +10,16 @@ export service Shown: ShownStore {}
 /** Scoped per-runtime store of agent Calendar approval requests. */
 export service Requests: RequestsStore {}
 
+/** Live mirror of the active owner's hidden calendars, updated by both Calendar and Settings. */
+export interface HiddenStore {
+  readonly get: () => number[]
+  readonly sync: (owner: number, hidden: ReadonlyArray<number>) => void
+  readonly toggle: (owner: number, calendar: number) => number[]
+  readonly subscribe: (listener: () => void) => () => void
+}
+
+export service HiddenCalendars: HiddenStore {}
+
 /** The mounted proposal can attest that its fields are still the ones it first drew. */
 export interface DrawnEdit {
   readonly owner: number
@@ -66,5 +76,37 @@ const requestsLayer = Layer.effect(Requests, effect {
   return store
 })
 
+const hiddenLayer = Layer.effect(HiddenCalendars, effect {
+  let owner = 0
+  let hidden: number[] = []
+  const listeners = new Set<() => void>()
+  const notify = () => { for (const listener of listeners) listener() }
+  const store: HiddenStore = {
+    get: () => hidden,
+    sync(nextOwner, nextHidden) {
+      if (owner === nextOwner && hidden.length === nextHidden.length && hidden.every((id, index) => id === nextHidden[index])) return
+      owner = nextOwner
+      hidden = [...nextHidden]
+      notify()
+    },
+    toggle(currentOwner, calendar) {
+      if (calendar < 0) return hidden
+      if (owner !== currentOwner) {
+        owner = currentOwner
+        hidden = []
+      }
+      hidden = hidden.includes(calendar) ? hidden.filter((id) => id !== calendar) : [...hidden, calendar]
+      notify()
+      return hidden
+    },
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    },
+  }
+  try Effect.addFinalizer(() => sync(() => { owner = 0; hidden = []; listeners.clear() }))
+  return store
+})
+
 /** Scoped Calendar side-stores, created freshly per runtime and reset on scope close. */
-export const stores = Layer.mergeAll(shownLayer, requestsLayer, editPresentation)
+export const stores = Layer.mergeAll(shownLayer, requestsLayer, hiddenLayer, editPresentation)

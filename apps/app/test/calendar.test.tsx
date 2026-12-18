@@ -297,15 +297,12 @@ it("Offers Search, the layouts and the Calendars sheet only on a wide screen (sp
   await until(alpha, runtime, View, (state) => state.front && !state.wide);
   expect(button("Search events")).toBeUndefined();
   expect(button("New event")).toBeDefined();
-  expect(button("Calendars")).toBeDefined();
-  await press("Calendars");
-  await until(alpha, runtime, View, (state) => state.overlay === "CalendarsSheet");
-  await hardware("back");
-  await until(alpha, runtime, View, (state) => state.overlay === "NoOverlay");
+  expect(button("Calendars")).toBeUndefined();
   await chooseDate();
   await until(alpha, runtime, View, (state) => state.overlay === "MonthDialog");
   expect(document.querySelector('[role="group"][aria-label="Calendar view"]')).toBeNull();
   expect(button("Schedule")).toBeUndefined();
+  expect(button("Calendars")).toBeUndefined();
   await hardware("back");
   await until(alpha, runtime, View, (state) => state.overlay === "NoOverlay");
 
@@ -316,7 +313,7 @@ it("Offers Search, the layouts and the Calendars sheet only on a wide screen (sp
   await chooseDate();
   await until(alpha, runtime, View, (state) => state.overlay === "MonthDialog");
   expect(button("Schedule")).toBeDefined();
-  expect(button("Calendars")).toBeDefined();
+  expect(button("Calendars")).toBeUndefined();
 });
 
 const calendarSettings = () => document.querySelector('[data-settings-page="Calendar"]');
@@ -1533,13 +1530,9 @@ describe("on a phone", () => {
     await openCalendar(alpha);
     await until(alpha, runtime, Link, (l) => l.owner > 0);
     await until(alpha, runtime, View, (s) => s.front && s.owner > 0);
-    await fromMonth("Calendars");
-    await until(alpha, runtime, View, (s) => s.overlay === "CalendarsSheet");
-    expect(document.querySelector("[role=dialog]")?.textContent).not.toContain("Google Calendar");
+    expect(button("Calendars")).toBeUndefined();
     expect(Boolean(button("Link Google Calendar"))).toBe(false);
     expect(Boolean(button("Check sync"))).toBe(false);
-    await hardware("back");
-    await until(alpha, runtime, View, (s) => s.overlay === "NoOverlay");
 
     await openCalendarSettings(alpha);
 
@@ -2867,7 +2860,7 @@ describe("in a browser", () => {
   });
 
   it("Search my events and choose which calendars I see (spec/app/calendar/index.md, \"Story: Search my events and choose which calendars I see\")", async () => {
-    const { alpha, runtime, world } = await onBrowserCalendar();
+    const { alpha, runtime, world } = await mountCalendar(morning(false), only("view:Calendar", "view:Settings", "settings/calendar-sync"), (s) => s.front && s.googleRows === 2);
     await widen(alpha, runtime);
 
     // spec/app/calendar/index.md, "Search and the Calendars sheet open over the days, never over an open event"
@@ -2888,18 +2881,18 @@ describe("in a browser", () => {
     await press(dayButton(world.today + 2));
     await until(alpha, runtime, View, (s) => s.anchor === world.today + 2 && s.google.status === "Loaded");
     expect(titles()).toEqual(["Dentist"]);
+    expect(button("Calendars")).toBeUndefined();
 
     // spec/app/calendar/index.md, "A switch of the Calendars sheet hides or shows one calendar"; spec/app/calendar/presentation.md, "A hidden calendar's rows show neither in Calendar nor on Home"
-    await fromMonth("Calendars");
-    await until(alpha, runtime, View, (s) => s.overlay === "CalendarsSheet");
+    await openCalendarSettings(alpha);
     // spec/app/calendar/presentation.md, "The agent's calendar goes by the name the agent lists for it": eliza lists its own calendar as Eliza Calendar, the name demo frame v100-077 shows.
-    expect(document.querySelector("[role=dialog]")?.textContent).toContain("Eliza Calendar");
-    const agent = [...document.querySelectorAll("[role=switch]")][0] as HTMLElement | undefined;
+    expect(calendarSettings()?.textContent).toContain("Eliza Calendar");
+    const agent = [...(calendarSettings()?.querySelectorAll<HTMLElement>("[role=switch]") ?? [])]
+      .find((toggle) => toggle.closest("label")?.textContent?.includes("Eliza Calendar"));
     if (!agent) throw new Error("no switch");
-    agent.click();
-    await until(alpha, runtime, View, (s) => s.hidden.includes(0));
-    await hardware("back");
-    await until(alpha, runtime, View, (s) => s.overlay === "NoOverlay");
+    await drawn(() => agent.click());
+    await openCalendar(alpha);
+    await until(alpha, runtime, View, (s) => s.front);
     expect([titles(), Boolean(document.body.textContent?.includes("Free all day"))]).toEqual([[], false]);
   });
 
@@ -3863,18 +3856,18 @@ describe("the agent on a phone", () => {
     await press("Back to calendar");
     await until(alpha, runtime, View, (s) => s.open === 0);
 
-    await fromMonth("Calendars");
-    await until(alpha, runtime, View, (s) => s.overlay === "CalendarsSheet");
-    const sheetText = document.querySelector("[role=dialog]")?.textContent ?? "";
+    expect(button("Calendars")).toBeUndefined();
+    await openCalendarSettings(alpha);
+    const settingsText = calendarSettings()?.textContent ?? "";
     expect([
-      sheetText.includes("Eliza Calendar"),
-      sheetText.includes("personal@alpha.test"),
-      sheetText.includes("work@alpha.test"),
-      sheetText.includes("Personal"),
-      sheetText.includes("Work"),
+      settingsText.includes("Eliza Calendar"),
+      settingsText.includes("personal@alpha.test"),
+      settingsText.includes("work@alpha.test"),
+      settingsText.includes("Personal"),
+      settingsText.includes("Work"),
     ]).toEqual([true, true, true, true, true]);
 
-    const switches = [...document.querySelectorAll<HTMLElement>("[role=switch]")];
+    const switches = [...(calendarSettings()?.querySelectorAll<HTMLElement>("[role=switch]") ?? [])];
     expect(switches.length).toBeGreaterThanOrEqual(3);
     const elizaLabel = switches.find((toggle) => toggle.closest("label")?.textContent?.includes("Eliza Calendar"))?.closest("label");
     expect(elizaLabel?.closest("section")).not.toBeNull();
@@ -3882,9 +3875,8 @@ describe("the agent on a phone", () => {
     const workSwitch = switches.find((toggle) => toggle.closest("label")?.textContent?.includes("Work"));
     if (!workSwitch) throw new Error("missing Work switch");
     await drawn(() => workSwitch.click());
-    await until(alpha, runtime, View, (s) => s.hidden.length === 1 && !s.hidden.includes(0));
-    await hardware("back");
-    await until(alpha, runtime, View, (s) => s.overlay === "NoOverlay");
+    await openCalendar(alpha);
+    await until(alpha, runtime, View, (s) => s.front);
     const visibleLabels = events().map((found) => found.getAttribute("aria-label") ?? "");
     expect([
       visibleLabels.some((label) => label.includes("Resident sync")),
@@ -3954,5 +3946,66 @@ describe("the agent on a phone", () => {
     ]);
     expect(document.querySelector("[aria-label='Calendar timeline']")?.textContent).toContain("Today standup");
     await until(alpha, runtime, View, (s) => s.google.status === "Loaded");
+  });
+
+  it("Handles Calendar visibility toggles in Settings when Google is not connected, offline, and persists toggles across restarts", async () => {
+    const world = morning(true);
+    world.calendar.granted = true;
+    world.calendar.events = [];
+    world.inbox.google = undefined;
+    const { alpha, runtime, close } = await mountCalendar(world, only("view:Calendar", "view:Settings", "settings/calendar-sync"), (s) => s.front && s.phoneRows === 1);
+    expect(button("Calendars")).toBeUndefined();
+    expect(titles()).toContain("Gym");
+
+    await openCalendarSettings(alpha);
+    await vi.waitFor(() => expect(calendarSettings()?.textContent).toContain("Not connected"));
+    const pageText = calendarSettings()?.textContent ?? "";
+    expect([pageText.includes("Eliza Calendar"), pageText.includes("Phone calendar"), pageText.includes("Connected")]).toEqual([true, true, false]);
+    expect(button("Link Google Calendar")).toBeDefined();
+
+    const phoneSwitch = [...(calendarSettings()?.querySelectorAll<HTMLElement>("[role=switch]") ?? [])]
+      .find((toggle) => toggle.closest("label")?.textContent?.includes("Phone calendar"));
+    if (!phoneSwitch) throw new Error("missing Phone calendar switch");
+    await drawn(() => phoneSwitch.click());
+
+    await openCalendar(alpha);
+    await until(alpha, runtime, View, (s) => s.front);
+    expect(titles()).not.toContain("Gym");
+    const owner = (await runtime.runPromise(View.use((v) => v.get()))).owner;
+    expect(JSON.parse(localStorage.getItem(`alpha.calendar.hidden.${owner}`) ?? "[]")).toHaveLength(1);
+    await close();
+
+    const { alpha: restarted, close: closeSecond } = await open(world, only("view:Calendar", "view:Settings", "settings/calendar-sync"));
+    const secondRuntime = calendar.runtime(restarted);
+    await until(restarted, secondRuntime, View, (s) => s.front && s.phoneRows === 1);
+    expect(titles()).not.toContain("Gym");
+    await openCalendarSettings(restarted);
+    const reloadedSwitch = [...(calendarSettings()?.querySelectorAll<HTMLElement>("[role=switch]") ?? [])]
+      .find((toggle) => toggle.closest("label")?.textContent?.includes("Phone calendar"));
+    expect(reloadedSwitch?.getAttribute("aria-checked")).toBe("false");
+    await closeSecond();
+  });
+
+  it("Handles Calendar Settings visibility cleanly when signed out, when phone permission is denied, and when offline", async () => {
+    const signedOut = morning(true);
+    signedOut.signedIn = false;
+    signedOut.calendar.granted = true;
+    const localRun = await mountCalendar(signedOut, only("view:Calendar", "view:Settings", "settings/calendar-sync"), (s) => s.front && s.phoneRows === 1);
+    expect(button("Calendars")).toBeUndefined();
+    await openCalendarSettings(localRun.alpha);
+    await vi.waitFor(() => expect(calendarSettings()?.textContent).toContain("Phone calendar"));
+    expect(calendarSettings()?.textContent).not.toContain("Eliza Calendar");
+    await localRun.close();
+
+    const denied = morning(true);
+    denied.calendar.granted = false;
+    denied.calendar.down = true;
+    const deniedRun = await mountCalendar(denied, only("view:Calendar", "view:Settings", "settings/calendar-sync"), (s) => s.front);
+    expect(button("Calendars")).toBeUndefined();
+    await openCalendarSettings(deniedRun.alpha);
+    await vi.waitFor(() => expect(calendarSettings()?.textContent).toContain("Calendar permission required"));
+    const disabledPhone = calendarSettings()?.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Phone calendar"]');
+    expect(disabledPhone?.disabled).toBe(true);
+    await deniedRun.close();
   });
 });
