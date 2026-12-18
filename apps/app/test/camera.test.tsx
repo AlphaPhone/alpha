@@ -817,4 +817,38 @@ describe("Camera on a phone", () => {
     expect((await asking.runPromise(Effect.flatMap(Composer, (m) => m.get()))).editor.files).toBe(0);
     expect((await alpha.runtime.runPromise(Effect.flatMap(Shell, (m) => m.get()))).assistant).toBe("Bar");
   });
+
+  it('Cycles 3s/10s self-timer with countdown overlay and auto-fades tap-to-focus ring (spec/app/camera/index.md, "Story: Frame the shot"; spec/app/camera/index.md, "Story: Take photos and videos")', async () => {
+    const { alpha, runtime } = await onCamera();
+    expect(button("Self-timer off")).toBeDefined();
+    await press("Self-timer off");
+    expect(button("Self-timer 3s")).toBeDefined();
+    await press("Self-timer 3s");
+    expect(button("Self-timer 10s")).toBeDefined();
+    await press("Self-timer 10s");
+    expect(button("Self-timer off")).toBeDefined();
+
+    await press("Self-timer off");
+    await press("Take photo");
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-alpha-camera="countdown"]')?.textContent).toBe("3");
+      expect(button("Cancel countdown")).toBeDefined();
+    });
+    await press("Cancel countdown");
+    expect(document.querySelector('[data-alpha-camera="countdown"]')).toBeNull();
+    expect(button("Take photo")).toBeDefined();
+
+    const viewfinder = button("Viewfinder. Tap to focus or pinch to zoom");
+    if (!viewfinder) throw new Error("Viewfinder missing");
+    vi.spyOn(viewfinder, "getBoundingClientRect").mockReturnValue({
+      x: 0, y: 0, left: 0, top: 0, right: 320, bottom: 480, width: 320, height: 480, toJSON: () => ({}),
+    });
+    await drawn(() => viewfinder.click());
+    await until(alpha, runtime, Machine, (state) => state.focus > 0);
+    expect(document.querySelector('[aria-label="Camera focus applied"], [aria-label="Focus target"]')).not.toBeNull();
+    await later(alpha, 1700);
+    await drawn(() => {
+      expect(document.querySelector('[aria-label="Camera focus applied"], [aria-label="Focus target"]')).toBeNull();
+    });
+  });
 });

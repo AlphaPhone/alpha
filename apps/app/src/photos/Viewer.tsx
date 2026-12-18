@@ -1060,8 +1060,8 @@ function MediaViewerOpen({
   const showRefusal = state.refusal !== "NoRefusal" && dismissedRefusal !== refusalKey;
   if (state.cropping) return (
     <div aria-label="Crop photo" data-alpha-subview="photos-crop" data-alpha-suite-layer={cropReady ? "photos-crop" : undefined} data-alpha-suite-ready={cropReady}
-      // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- design.md, "Dark": the crop tools follow the photo editor's fixed dark theme
-      className={cn("dark absolute inset-0 z-50 flex min-h-0 flex-col bg-background text-foreground", launcherTop, dockClearance)}>
+      // eslint-disable-next-line better-tailwindcss/no-unknown-classes, better-tailwindcss/no-restricted-classes -- Fullscreen crop editor renders on a pure-black canvas with white chrome even in Light theme
+      className={cn("dark absolute inset-0 z-50 flex min-h-0 flex-col bg-black text-white", launcherTop, dockClearance)}>
       <ViewerCropBody state={state} edited={edited} cropReady={cropReady} cancelCropTarget={cancelCropTarget}
         onDecode={setDecodedCrop} bindCrop={bindCrop} close={closeOwner} action={action} />
     </div>
@@ -1076,8 +1076,8 @@ function MediaViewerOpen({
       data-alpha-photo-grid-decoded={gridDecoded}
       data-alpha-suite-describe={viewerStatus !== undefined || borrowedStill !== undefined || thinClip === "photos-camera-video" ? "" : undefined}
       data-alpha-photo-editor-decoded={editorDecoded} data-alpha-photo-item={infoScope?.item}
-      // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- design.md, "Dark": the photo viewer and its controls keep their dark tokens in either app theme
-      className={cn("dark absolute inset-0 z-50 flex min-h-0 flex-col bg-background text-foreground", fadeIn, state.editing && launcherTop, state.editing ? dockClearance : viewerReserve)}>
+      // eslint-disable-next-line better-tailwindcss/no-unknown-classes, better-tailwindcss/no-restricted-classes -- Fullscreen photo viewer renders on a pure-black canvas with white chrome even in Light theme
+      className={cn("dark absolute inset-0 z-50 flex min-h-0 flex-col bg-black text-white", fadeIn, state.editing && launcherTop, state.editing ? dockClearance : viewerReserve)}>
       <ViewerHeader state={state} clipEditor={clipEditor} showing={showing} chrome={chrome} returnGrid={returnGrid} bindBorrowedBack={bindBorrowedBack} backLabel={backLabel}
         thinEditReady={thinEditReady} clipCancel={clipCancel} bindClipCancel={bindClipCancel} stillCancel={stillCancel} stillOriginal={stillOriginal} close={closeOwner} day={day} expiry={expiry} date={date} privateScreenDetails={privateScreenDetails}
         photosMenu={photosMenu} actions={actions} preview={preview} canEditClip={canEditClip} allows={allows} action={action} editAction={editAction} control={control} />

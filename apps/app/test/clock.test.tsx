@@ -1617,4 +1617,24 @@ describe("Clock journeys", () => {
       expect(tab.className).toContain("gap-0.5");
     }
   });
+
+  it('Provides tactile +/- steppers for hours, minutes, and seconds on NewTimerPage (spec/app/clock/timers.md, "Story: Run multiple countdown timers")', async () => {
+    const startMs = new Date(2026, 10, 24, 10, 0, 0, 0).getTime();
+    await mountClock(startMs, emptyRemote(startMs));
+    await clickTab("Timers");
+    await press("New timer");
+    const minutesInput = () => document.querySelector<HTMLInputElement>("#timer-minutes")?.value;
+    const hoursInput = () => document.querySelector<HTMLInputElement>("#timer-hours")?.value;
+    const secondsInput = () => document.querySelector<HTMLInputElement>("#timer-seconds")?.value;
+    expect([hoursInput(), minutesInput(), secondsInput()]).toEqual(["0", "5", "0"]);
+
+    await press("Increase hours");
+    await press("Decrease minutes");
+    await press("Increase seconds");
+    expect([hoursInput(), minutesInput(), secondsInput()]).toEqual(["1", "4", "1"]);
+    expect(button("Decrease hours")?.disabled).toBe(false);
+    await press("Decrease hours");
+    expect(hoursInput()).toBe("0");
+    expect(button("Decrease hours")?.disabled).toBe(true);
+  });
 });

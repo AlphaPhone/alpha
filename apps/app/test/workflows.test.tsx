@@ -2303,4 +2303,45 @@ const openStepsBuilder = async (alpha: Alpha, area: ReturnType<typeof workflows.
     expect(document.querySelector('[aria-label="Run history"]')).toBeNull();
     expect(visible("Monthly statement", "Desk check")).toEqual(["Monthly statement", "Desk check"]);
   });
+
+  it('Filters workflows with live text search and shows clean empty-state CTA and approvals waiting banner (spec/app/workflows/list.md, "Story: Find a workflow"; spec/app/workflows/approvals.md, "Story: Answer a run\'s approval on the phone")', async () => {
+    const world = scene();
+    const { alpha, area } = await onList(world);
+    await until(alpha, area, Listing, (s) => s.list.status === "Loaded" && s.count >= 2);
+    const search = document.querySelector<HTMLInputElement>('input[aria-label="Search workflows"]');
+    expect(search).not.toBeNull();
+
+    await fill("Search workflows", "Desk");
+    await drawn(() => {
+      expect(visible("Monthly statement", "Desk check")).toEqual(["Desk check"]);
+    });
+
+    await fill("Search workflows", "nonexistent-workflow-xyz");
+    await drawn(() => {
+      expect(document.body.textContent).toContain("No matches");
+      expect(button("Clear search")).toBeDefined();
+    });
+    await press("Clear search");
+    await drawn(() => {
+      expect(visible("Monthly statement", "Desk check")).toEqual(["Monthly statement", "Desk check"]);
+    });
+
+    await area.runPromise(Effect.gen(function* () {
+      const approvals = yield* Approvals;
+      const current = yield* approvals.get();
+      yield* approvals.send({
+        type: "approvalAsked",
+        owner: current.owner,
+        runId: 42,
+        digest: 1,
+        expires: 60_000,
+        running: true,
+        now: 1_000,
+      });
+    }));
+    await until(alpha, area, Approvals, (s) => s.approval === "Waiting");
+    await drawn(() => {
+      expect(document.querySelector('[data-alpha-workflows-approvals-banner]')?.textContent).toContain("1 approval waiting");
+    });
+  });
 });

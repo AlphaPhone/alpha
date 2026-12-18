@@ -1,7 +1,7 @@
 // spec/app/workflows/list.md, "Story: Find a workflow"; spec/app/workflows/index.md, "Story: Open a workflow"; spec/app/shell/index.md, "On the launcher the first page of Settings and of Workflows draws no Back, and Android's Back still leaves it"
-import { Button, EmptyState, ListRow, Screen, Spinner, StatusDot, Switch, WorkflowChoice, WorkflowRow as WorkflowRowView, cn, focusRing } from "@repo/ui";
+import { Button, EmptyState, Input, ListRow, Screen, Spinner, StatusDot, Switch, WorkflowChoice, WorkflowRow as WorkflowRowView, cn, focusRing } from "@repo/ui";
 import { Effect, Exit } from "effect";
-import { Bell, Calendar, ChevronDown, ChevronRight, Clock as ClockIcon, Info, Phone, Plus, Repeat, Sparkles, Sun, Workflow } from "lucide-react";
+import { AlertCircle, Bell, Calendar, ChevronDown, ChevronRight, Clock as ClockIcon, Info, Phone, Plus, Repeat, Search, Sparkles, Sun, Workflow, X } from "lucide-react";
 import { type MouseEvent, type RefCallback, type RefObject, memo, use, useCallback, useMemo, useRef, useState } from "react";
 import { Machine } from "../../gen/app__workflows__list.effect.vibe";
 import { useMachine } from "../../gen/app__workflows__list.react.ts";
@@ -421,6 +421,50 @@ function useDigestNavigation({ runtime, state, readListing, screenRef, addRef }:
   };
 }
 
+function WorkflowsApprovalsBanner({ count, onReview }: { readonly count: number; readonly onReview?: () => void }) {
+  return (
+    <div
+      role="status"
+      data-alpha-workflows-approvals-banner=""
+      className="mx-2 mb-2 flex items-center gap-2.5 rounded-tile border border-warn/35 bg-warn/12 px-3.5 py-2.5 text-sm font-medium text-foreground"
+    >
+      <AlertCircle className="size-4.5 shrink-0 text-warn" aria-hidden />
+      <span className="min-w-0 flex-1">{count === 1 ? "1 approval waiting" : `${count} approvals waiting`}</span>
+      {onReview !== undefined && (
+        <Button variant="secondary" size="sm" className="h-8 shrink-0 rounded-full px-3 text-xs font-semibold" onClick={onReview}>Review</Button>
+      )}
+    </div>
+  );
+}
+
+function WorkflowsSearchBar({ value, onChange }: { readonly value: string; readonly onChange: (next: string) => void }) {
+  return (
+    <div className="relative mx-2 mb-1 flex items-center">
+      <Search aria-hidden className="pointer-events-none absolute left-3 size-4 text-muted-foreground" />
+      <Input
+        type="search"
+        aria-label="Search workflows"
+        placeholder="Search workflows"
+        value={value}
+        onChange={(event) => onChange(event.currentTarget.value)}
+        className="h-10 rounded-tile bg-secondary pr-9 pl-9 text-sm"
+      />
+      {value !== "" && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          aria-label="Clear search"
+          className="absolute right-1 size-8 rounded-full text-muted-foreground hover:text-foreground"
+          onClick={() => onChange("")}
+        >
+          <X className="size-4" aria-hidden />
+        </Button>
+      )}
+    </div>
+  );
+}
+
 function AutomationDetail({ runtime, row, owner, waiting }: {
   readonly runtime: WorkflowsProps["runtime"];
   readonly row: WorkflowRow;
@@ -468,6 +512,7 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
     void clock.send(openClock);
   };
   const [more, setMore] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
   const owner = state?.owner;
   const kind = state?.kind;
   const status = state?.status;
@@ -477,15 +522,24 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
       : undefined,
     [rowsSnapshot, owner, status],
   );
+  const trimmedSearch = searchQuery.trim().toLocaleLowerCase();
   const rows = useMemo(
     () => kind !== undefined && status !== undefined && snapshot !== undefined
-      ? snapshot.rows.filter((row) => passes(row.kind, row.on, row.removed, kind, status))
-        .toSorted((one, other) => Number(other.on) - Number(one.on) || one.title.localeCompare(other.title))
+      ? snapshot.rows.filter((row) => {
+          if (!passes(row.kind, row.on, row.removed, kind, status)) return false;
+          if (trimmedSearch === "") return true;
+          return row.title.toLocaleLowerCase().includes(trimmedSearch)
+            || row.line.toLocaleLowerCase().includes(trimmedSearch)
+            || row.summary.toLocaleLowerCase().includes(trimmedSearch);
+        }).toSorted((one, other) => Number(other.on) - Number(one.on) || one.title.localeCompare(other.title))
       : [],
-    [snapshot, kind, status],
+    [snapshot, kind, status, trimmedSearch],
   );
-  const isWaiting = (row: WorkflowRow) => state !== undefined && approval?.approval === "Waiting" && approval.owner === state.owner
-    && pendingApproval?.owner === state.owner && pendingApproval.number === approval.digest && pendingApproval.run.workflowId === row.id;
+  const isWaiting = useCallback((row: WorkflowRow) => state !== undefined && approval?.approval === "Waiting" && approval.owner === state.owner
+    && pendingApproval?.owner === state.owner && pendingApproval.number === approval.digest && pendingApproval.run.workflowId === row.id, [state, approval, pendingApproval]);
+  const waitingRows = useMemo(() => (snapshot?.rows ?? []).filter((row) => isWaiting(row)), [snapshot, isWaiting]);
+  const waitingCount = waitingRows.length > 0 ? waitingRows.length
+    : state !== undefined && approval?.approval === "Waiting" && approval.owner === state.owner ? 1 : 0;
   const canToggleRow = (row: WorkflowRow) => state !== undefined && state.list.status === "Loaded" && !row.removed
     && !definitionSnapshot.toggling.has(row.number) && (row.kind === "Routine" ? workflowFiles : row.kind === "Prompt" ? automations?.files === true : false);
   const dispatch = useCallback((event: Event) => { if (can(event)) void send(event); }, [can, send]);
@@ -578,6 +632,14 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
     </>} {...(selected?.kind === "Routine" ? { titleControl: <span className="grow" /> } : {})}>
       {state === undefined && <Spinner aria-label="Refreshing workflows" />}
       {state !== undefined && place?.tag === "ListingRows" && <>
+        {waitingCount > 0 && (
+          <WorkflowsApprovalsBanner
+            count={waitingCount}
+            onReview={waitingRows[0] !== undefined && can({ type: "openRow", row: waitingRows[0].number })
+              ? () => dispatch({ type: "openRow", row: waitingRows[0].number }) : undefined}
+          />
+        )}
+        {state.owner > 0 && <WorkflowsSearchBar value={searchQuery} onChange={setSearchQuery} />}
         <div className="mx-2 flex min-h-12 items-center justify-between gap-3">
           <Button ref={filterOpenerRef} variant="ghost" className="h-12 min-w-0 gap-1.5 rounded-lg px-0 text-sm font-normal" aria-label="Filter workflows"
             aria-haspopup="dialog" data-alpha-suite-control="workflows-filters" disabled={!can(filter)} onClick={() => dispatch(filter)}>
@@ -604,8 +666,12 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
         {state.list.status === "Loaded" && rows.length === 0 && (
           <EmptyState
             icon={<Workflow />}
-            title={!state.complete ? "Couldn’t load" : state.status === "Removed" ? "No removed workflows" : state.kind === "AllKinds" && state.status === "AnyStatus" ? "No workflows" : "No matches"}
-          />
+            title={!state.complete ? "Couldn’t load" : trimmedSearch !== "" ? "No matches" : state.status === "Removed" ? "No removed workflows" : state.kind === "AllKinds" && state.status === "AnyStatus" ? "No workflows" : "No matches"}
+          >
+            {trimmedSearch !== "" ? <Button variant="secondary" size="sm" onClick={() => setSearchQuery("")}>Clear search</Button>
+              : state.complete && state.kind === "AllKinds" && state.status === "AnyStatus" && can(add)
+                ? <Button size="sm" onClick={() => dispatch(add)}>Create workflow</Button> : null}
+          </EmptyState>
         )}
         {rows.length > 0 && <ul aria-label="Workflows" className="mx-2">
           {rows.map((row, position) => <WorkflowListRow
