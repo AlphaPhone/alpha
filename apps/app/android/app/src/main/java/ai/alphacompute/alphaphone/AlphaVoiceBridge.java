@@ -996,6 +996,18 @@ final class AlphaVoiceBridge {
    closedGateBufferedBytes = 0;
   }
 
+  private void flushPendingSpeechOnsetLocked(boolean wsAudioCapable) {
+   if (listeningGateOpen || listeningOnsetFrames <= 0) return;
+   int preRollLimit = Math.min(LISTENING_PREROLL_BYTES, closedGateBufferedBytes);
+   closedGateBufferedBytes = 0;
+   listeningOnsetFrames = 0;
+   if (preRollLimit <= 0) return;
+   byte[] preRoll = preRollBuffer.snapshotTail(preRollLimit);
+   if (preRoll.length > 0) {
+    sendOrBufferUplinkLocked(preRoll, preRoll.length, wsAudioCapable);
+   }
+  }
+
   private void sendOrBufferUplinkLocked(byte[] pcm, int length, boolean wsAudioCapable) {
    if (wsAudioCapable) {
     flushRingBufferToWsLocked();
@@ -1166,8 +1178,8 @@ final class AlphaVoiceBridge {
    synchronized (uplinkLock) {
     muted = nextMuted;
     if (nextMuted) {
-     resetListeningGateLocked();
      if (discardAudio) {
+      resetListeningGateLocked();
       wsReceivedSttForUtterance = false;
       ringBuffer.clear();
       turnAudioBackup.clear();
@@ -1175,6 +1187,9 @@ final class AlphaVoiceBridge {
       vad.resetBargeIn();
       return false;
      }
+     boolean wsAudioCapable = wsReady.get() && !wsFailed.get() && !wsTextOnly;
+     flushPendingSpeechOnsetLocked(wsAudioCapable);
+     resetListeningGateLocked();
      return valid() && activeTurnId.isEmpty()
       && (ringBuffer.hasPeakAbove(MIN_CAPTURE_PEAK) || turnAudioBackup.hasPeakAbove(MIN_CAPTURE_PEAK));
     }
@@ -1290,12 +1305,6 @@ final class AlphaVoiceBridge {
      long outElapsed = alphaSpeaking ? playbackElapsedMs() : AlphaVoiceVad.AEC_WARMUP_MS;
      AlphaVoiceVad.Decision decision = vad.processPcm16(frame, 0, count, bargeArmed, outRms, outElapsed);
 
-     long nowNs = System.nanoTime();
-     if (nowNs - lastLevelNs >= LEVEL_INTERVAL_NS) {
-      lastLevelNs = nowNs;
-      emitLevel(currentlyMuted ? 0f : decision.peak);
-     }
-
      if (!currentlyMuted) {
       preRollBuffer.write(frame, 0, count);
      }
@@ -1324,64 +1333,74 @@ final class AlphaVoiceBridge {
       } else if (softDucked) {
        applyTrackDuck(false);
       }
-      continue;
-     }
-     if (softDucked) {
-      applyTrackDuck(false);
-     }
+     } else {
+      if (softDucked) {
+       applyTrackDuck(false);
+      }
 
-     if (!currentlyMuted) {
-      synchronized (uplinkLock) {
-       if (muted && !fromDebug) continue;
-       boolean wsAudioCapable = wsReady.get() && !wsFailed.get() && !wsTextOnly;
-       boolean openedNow = false;
-       if (decision.speechFrame) {
-        if (listeningGateOpen) {
-         listeningGateHangoverFrames = LISTENING_GATE_HANGOVER_FRAMES;
-        } else {
-         closedGateBufferedBytes = Math.min(LISTENING_PREROLL_BYTES, closedGateBufferedBytes + count);
-         listeningOnsetFrames++;
-         if (listeningOnsetFrames >= AlphaVoiceVad.SPEECH_ONSET_FRAMES) {
-          listeningGateOpen = true;
+      if (!currentlyMuted) {
+       boolean frameProcessed = false;
+       synchronized (uplinkLock) {
+        if (!muted || fromDebug) {
+         frameProcessed = true;
+         boolean wsAudioCapable = wsReady.get() && !wsFailed.get() && !wsTextOnly;
+         boolean openedNow = false;
+         if (decision.speechFrame) {
+          if (listeningGateOpen) {
+           listeningGateHangoverFrames = LISTENING_GATE_HANGOVER_FRAMES;
+          } else {
+           closedGateBufferedBytes = Math.min(LISTENING_PREROLL_BYTES, closedGateBufferedBytes + count);
+           listeningOnsetFrames++;
+           if (listeningOnsetFrames >= AlphaVoiceVad.SPEECH_ONSET_FRAMES) {
+            listeningGateOpen = true;
+            listeningOnsetFrames = 0;
+            listeningGateHangoverFrames = LISTENING_GATE_HANGOVER_FRAMES;
+            openedNow = true;
+           }
+          }
+         } else {
           listeningOnsetFrames = 0;
-          listeningGateHangoverFrames = LISTENING_GATE_HANGOVER_FRAMES;
-          openedNow = true;
+          if (listeningGateOpen) {
+           listeningGateHangoverFrames--;
+           if (listeningGateHangoverFrames <= 0) {
+            listeningGateOpen = false;
+            listeningGateHangoverFrames = 0;
+            closedGateBufferedBytes = 0;
+           }
+          } else {
+           closedGateBufferedBytes = Math.min(LISTENING_PREROLL_BYTES, closedGateBufferedBytes + count);
+          }
          }
-        }
-       } else {
-        listeningOnsetFrames = 0;
-        if (listeningGateOpen) {
-         listeningGateHangoverFrames--;
-         if (listeningGateHangoverFrames <= 0) {
-          listeningGateOpen = false;
-          listeningGateHangoverFrames = 0;
-          closedGateBufferedBytes = 0;
-         }
-        } else {
-         closedGateBufferedBytes = Math.min(LISTENING_PREROLL_BYTES, closedGateBufferedBytes + count);
-        }
-       }
 
-       if (openedNow) {
-        int preRollLimit = Math.min(LISTENING_PREROLL_BYTES, closedGateBufferedBytes);
-        closedGateBufferedBytes = 0;
-        byte[] preRoll = preRollLimit > 0 ? preRollBuffer.snapshotTail(preRollLimit) : new byte[0];
-        if (preRoll.length > 0) {
-         sendOrBufferUplinkLocked(preRoll, preRoll.length, wsAudioCapable);
-        } else {
-         sendOrBufferUplinkLocked(frame, count, wsAudioCapable);
+         if (openedNow) {
+          int preRollLimit = Math.min(LISTENING_PREROLL_BYTES, closedGateBufferedBytes);
+          closedGateBufferedBytes = 0;
+          byte[] preRoll = preRollLimit > 0 ? preRollBuffer.snapshotTail(preRollLimit) : new byte[0];
+          if (preRoll.length > 0) {
+           sendOrBufferUplinkLocked(preRoll, preRoll.length, wsAudioCapable);
+          } else {
+           sendOrBufferUplinkLocked(frame, count, wsAudioCapable);
+          }
+         } else if (listeningGateOpen) {
+          sendOrBufferUplinkLocked(frame, count, wsAudioCapable);
+         } else if (wsAudioCapable) {
+          flushRingBufferToWsLocked();
+          sendBinaryFrame(SILENCE_FRAME, count);
+         }
         }
-       } else if (listeningGateOpen) {
-        sendOrBufferUplinkLocked(frame, count, wsAudioCapable);
-       } else if (wsAudioCapable) {
-        flushRingBufferToWsLocked();
-        sendBinaryFrame(SILENCE_FRAME, count);
+       }
+       if (frameProcessed
+        && activeTurnId.isEmpty()
+        && shouldEmitLocalEndpoint(wsFailed.get() || wsTextOnly, wsReady.get(), wsReceivedSttForUtterance, decision.endOfSpeechTriggered)) {
+        emitEndpoint();
        }
       }
-      if (activeTurnId.isEmpty()
-       && shouldEmitLocalEndpoint(wsFailed.get() || wsTextOnly, wsReady.get(), wsReceivedSttForUtterance, decision.endOfSpeechTriggered)) {
-       emitEndpoint();
-      }
+     }
+
+     long nowNs = System.nanoTime();
+     if (nowNs - lastLevelNs >= LEVEL_INTERVAL_NS) {
+      lastLevelNs = nowNs;
+      emitLevel(currentlyMuted ? 0f : decision.peak);
      }
     }
    } catch (InterruptedException interrupted) {
@@ -1482,7 +1501,7 @@ final class AlphaVoiceBridge {
     synchronized (playbackStateLock) {
      firstAudioEmitted = false;
     }
-    vad.resetBargeIn();
+    vad.onTurnCommitted();
     return true;
    }
   }
@@ -1604,9 +1623,14 @@ final class AlphaVoiceBridge {
    byte[] bufferedPcm;
    synchronized (uplinkLock) {
     if (closed.get() || turnId.equals(activeTurnId)) return;
+    boolean hasText = text != null && !text.isBlank();
+    boolean wsAudioCapable = wsReady.get() && !wsFailed.get() && !wsTextOnly;
+    if (!hasText) {
+     flushPendingSpeechOnsetLocked(wsAudioCapable);
+    }
     interruptPlaybackImmediate();
     cancelActiveHttpCall();
-    vad.resetBargeIn();
+    vad.onTurnCommitted();
     preRollBuffer.clear();
     resetListeningGateLocked();
     activeTurnId = turnId;
@@ -1615,7 +1639,6 @@ final class AlphaVoiceBridge {
     contextArmed = false;
     wsReceivedSttForUtterance = false;
     pendingContextFrame = null;
-    boolean hasText = text != null && !text.isBlank();
     if (wsReady.get() && !wsFailed.get() && (hasText || !wsTextOnly)) {
      flushRingBufferToWsLocked();
      try {
