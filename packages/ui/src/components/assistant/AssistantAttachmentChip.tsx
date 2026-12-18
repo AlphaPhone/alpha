@@ -24,12 +24,41 @@ export type AssistantAttachmentChipProps = {
 const icons = { image: ImageIcon, file: File, mail: Mail, transcript: FileText, page: Globe };
 const press = cn(focusRing, "relative flex min-h-10.5 min-w-0 items-center gap-1.5 rounded-action px-2.5 py-1 text-left");
 
-/** One attachment as a pill: a thumbnail or an icon and its name, with a control to remove it before it is sent, or to look at an image. */
+/** One attachment: a rounded photo thumbnail tile for images with a picture, or a pill with an icon and name, with controls to preview or remove it. */
 export function AssistantAttachmentChip({ attachment, onRemove, onPreview }: AssistantAttachmentChipProps) {
+  if (attachment.kind === "image" && attachment.src) {
+    const thumb = <img src={attachment.src} alt="" decoding="async" className="size-full object-cover" />;
+    return (
+      <span className="relative inline-flex size-14 shrink-0">
+        {onPreview ? (
+          <button
+            type="button"
+            aria-label={`Preview ${attachment.name}`}
+            onClick={onPreview}
+            data-story='spec/app/assistant/attachments.md, "Story: See what I sent"'
+            data-quint="preview"
+            className={cn(focusRing, "relative block size-14 overflow-hidden rounded-action border border-border bg-secondary transition-opacity duration-fast ease-standard motion-reduce:transition-none hover:opacity-90")}
+          >
+            {thumb}
+          </button>
+        ) : (
+          <span className="block size-14 overflow-hidden rounded-action border border-border bg-secondary">{thumb}</span>
+        )}
+        {onRemove ? (
+          <button
+            type="button"
+            aria-label={`Remove ${attachment.name}`}
+            onClick={onRemove}
+            className={cn(focusRing, "absolute -top-1.5 -right-1.5 flex size-6 items-center justify-center rounded-full border border-border bg-background/95 text-foreground shadow-sm transition-colors duration-fast ease-standard motion-reduce:transition-none hover:bg-accent after:absolute after:-inset-2 after:content-['']")}
+          >
+            <X aria-hidden className="size-3.5" />
+          </button>
+        ) : null}
+      </span>
+    );
+  }
   const Icon = icons[attachment.kind];
-  const face = attachment.kind === "image" && attachment.src
-    ? <img src={attachment.src} alt="" decoding="async" className="size-6.5 shrink-0 rounded-box object-cover" />
-    : <Icon aria-hidden className="size-4 shrink-0" />;
+  const face = <Icon aria-hidden className="size-4 shrink-0" />;
   const label = <span className="truncate text-base">{attachment.name}</span>;
   return (
     <span className="inline-flex max-w-full min-w-0 items-center overflow-hidden rounded-action border border-border bg-secondary text-secondary-foreground">
