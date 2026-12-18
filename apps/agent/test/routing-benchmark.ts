@@ -732,7 +732,9 @@ function scoreToolRuleHints(
         else if (/\b(?:send)\b/i.test(lowered) && name === "SIGNAL_SEND_MESSAGE") boost += 17;
         else if (!/\b(?:delete|remove|reply|send)\b/i.test(lowered) && name === "SIGNAL_READ_MESSAGES") boost += 15;
       }
-      if (kind === "sms_thread" || kind === "sms_message" || kind === "photo" || kind === "local_file" || kind === "option") {
+      if (kind === "photo" && testCase.screenState.hasScreenshot === true && /\bread the text\b/i.test(lowered)) {
+        if (name === "REPLY") boost += 17;
+      } else if (kind === "sms_thread" || kind === "sms_message" || kind === "photo" || kind === "local_file" || kind === "option") {
         if (name === "PROPOSE_DEVICE_ACTION") boost += 17;
         else if (kind === "local_file" && tool.domain === "drive") boost -= 20;
       }
@@ -801,7 +803,9 @@ function scoreToolRuleHints(
     if (/\b(?:this|that|here|it|them|what am i looking at|on my screen|on screen)\b/i.test(lowered)) {
       if (view === "browser" && (/\b(?:reload|refresh)\b/i.test(lowered) ? name === "BROWSER_RELOAD" : /\b(?:back)\b/i.test(lowered) ? name === "BROWSER_BACK" : name === "BROWSER")) boost += 12;
       if (view === "maps" && (/\b(?:stop)\b/i.test(lowered) ? name === "MAPS_NAVIGATION_STOP" : /\b(?:reroute)\b/i.test(lowered) ? name === "MAPS_NAVIGATION_REROUTE" : /\b(?:save)\b/i.test(lowered) ? name === "MAPS_SAVE" : /\b(?:remove|clear)\b/i.test(lowered) ? name === "MAPS_SAVED_REMOVE" : name === "MAPS_ROUTE")) boost += 10;
-      if ((view === "photos" || view === "camera" || view === "settings" || view === "messages" || view === "phone") && name === "PROPOSE_DEVICE_ACTION") boost += 12;
+      if (view === "photos" && testCase.screenState.hasScreenshot === true && /\bread the text\b/i.test(lowered)) {
+        if (name === "REPLY") boost += 14;
+      } else if ((view === "photos" || view === "camera" || view === "settings" || view === "messages" || view === "phone") && name === "PROPOSE_DEVICE_ACTION") boost += 12;
       if (view === "files" && selected === undefined && (/\b(?:share)\b/i.test(lowered) ? name === "DRIVE_SHARE_FILE" : /\b(?:rename)\b/i.test(lowered) ? name === "DRIVE_RENAME_FILE" : /\b(?:delete|trash)\b/i.test(lowered) ? name === "DRIVE_TRASH_FILE" : name === "DRIVE_READ_FILE")) boost += 10;
       if (view === "inbox" && selected === undefined && (/\b(?:reply)\b/i.test(lowered) ? name === "INBOX_COMPOSE_EMAIL" : name === "INBOX_READ")) boost += 10;
       if (view === "notes" && selected === undefined && (/\b(?:delete)\b/i.test(lowered) ? name === "NOTES_DELETE" : /\b(?:move)\b/i.test(lowered) ? name === "NOTES_MOVE" : name === "NOTES_GET")) boost += 10;

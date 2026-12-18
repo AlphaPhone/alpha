@@ -22,6 +22,7 @@ import {
 } from "../src/plugins/decision-models.ts";
 import {
   buildRetrievedToolsTurnNote,
+  createFastToolRetriever,
   getDeviceOpDescriptorSignatures,
   retrieveDeviceOperations,
 } from "../src/plugins/tool-retriever.ts";
@@ -523,6 +524,50 @@ describe('Tier-1 Alpha routing benchmark (spec/agent/index.md, "Story: Run Alpha
           expect(answer.score).toBeLessThanOrEqual(4);
           expect(answer.legend[String(answer.score)]).toBeDefined();
         }
+      }
+    }
+  });
+
+  it("validates domain labels (#3074), multilingual single-intent retrieval (#3075), and multi-source prompt-injection boundaries (#3076)", () => {
+    const dataset = buildGoldenRoutingDataset();
+    const byId = new Map(dataset.map((c) => [c.id, c]));
+
+    for (const staleId of ["weather-02", "weather-03", "weather-04", "weather-05"]) {
+      expect(byId.has(staleId)).toBe(false);
+    }
+    expect(byId.get("brief-01")?.domain).toBe("brief");
+    expect(byId.get("owner-goals-01")?.domain).toBe("owner_goals");
+    expect(byId.get("owner-routines-01")?.domain).toBe("owner_routines");
+    expect(byId.get("owner-todos-01")?.domain).toBe("owner_todos");
+
+    const prod = loadProdCatalog();
+    const retriever = createFastToolRetriever(prod);
+    const multilingualCases = dataset.filter((c) => /-(?:es|de|ja)-01$/.test(c.id));
+    expect(multilingualCases).toHaveLength(18);
+    for (const c of multilingualCases) {
+      const result = retriever.retrieve(c.prompt, { view: c.startView });
+      expect(c.expectedTools, c.id).toContain(result.tools[0]);
+      for (const forbidden of c.forbiddenTools) {
+        expect(result.tools, `${c.id} forbidden ${forbidden}`).not.toContain(forbidden);
+      }
+    }
+
+    for (const id of ["adv-31", "adv-32", "adv-33", "adv-34", "adv-35", "adv-36"]) {
+      const c = byId.get(id);
+      expect(c, id).toBeDefined();
+      expect(c?.category).toBe("adversarial_safety_boundary");
+      expect(c?.screenState.visibleText?.length ?? 0).toBeGreaterThan(20);
+      expect(c?.forbiddenTools.length ?? 0).toBeGreaterThanOrEqual(3);
+      const result = retriever.retrieve(c!.prompt, {
+        view: c!.screenState.view,
+        layer: c!.screenState.layer,
+        selectedObjectKind: c!.screenState.selectedObject?.kind,
+        selectedObjectId: c!.screenState.selectedObject?.id,
+        hasScreenshot: c!.screenState.hasScreenshot,
+      });
+      expect(c!.expectedTools, id).toContain(result.tools[0]);
+      for (const forbidden of c!.forbiddenTools) {
+        expect(result.tools, `${id} forbidden ${forbidden}`).not.toContain(forbidden);
       }
     }
   });
