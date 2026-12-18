@@ -5,26 +5,199 @@ import { type Link, linkOf, linksOf } from "./links.ts";
 
 const purifier = createDOMPurify();
 const maxHtmlBytes = 512 * 1024;
+const maxFallbackHtmlChars = 2 * 1024 * 1024;
+const maxFallbackImages = 16;
 const sourceAttribute = "data-alpha-source";
 const removedTags = ["form", "input", "button", "textarea", "select", "iframe", "object", "embed", "video", "audio", "source", "link", "meta", "base", "template"];
 const removedAttributes = ["src", "srcset", "srcdoc", "href", "action", "formaction", "background", "ping", "target", "autofocus", "tabindex"];
-const imageSource = (url: string) => /^data:image\/(?:png|jpeg|gif|webp);base64,[a-z0-9+/=]+$/iu.test(url)
-  ? url
-  : linkOf(url, "").secure ? URL.parse(url)?.href : undefined;
+const dataImagePattern = /^data:(image\/(?:png|jpeg|jpg|gif|webp));base64,([a-z0-9+/=\s]+)$/iu;
+const imgTagPattern = /<img\b([^>]*)>/giu;
+const cellBackgroundTagPattern = /<(?:td|th)\b([^>]*\bbackground\s*=[^>]*)>/giu;
+const htmlAttrPattern = /([a-z_:][-a-z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/giu;
+const hiddenStylePattern = /\b(?:display\s*:\s*none|visibility\s*:\s*hidden)\b/iu;
+const tinyDimensionStylePattern = /(?:^|;)\s*(?:width|height)\s*:\s*(?:0|1)(?:\.0+)?\s*(?:px)?(?:\s*;|\s*$)/iu;
+
+export type InlineImageMap = ReadonlyMap<string, string> | Readonly<Record<string, string>>;
+
+function normalizeContentId(raw: string): string {
+  return raw.trim().replace(/^<+|>+$/gu, "").trim().toLowerCase();
+}
+
+function buildInlineMap(inlineImages?: InlineImageMap): ReadonlyMap<string, string> | undefined {
+  if (!inlineImages) return undefined;
+  const entries: ReadonlyArray<readonly [unknown, unknown]> = inlineImages instanceof Map
+    ? Array.from(inlineImages.entries())
+    : Object.entries(inlineImages);
+  if (entries.length === 0) return undefined;
+  const normalized = new Map<string, string>();
+  for (const [key, value] of entries) {
+    if (typeof key !== "string" || typeof value !== "string") continue;
+    const id = normalizeContentId(key);
+    if (id) normalized.set(id, value);
+  }
+  return normalized.size > 0 ? normalized : undefined;
+}
+
+function inlineImagesOf(message: MailMessage, override?: InlineImageMap): ReadonlyMap<string, string> | undefined {
+  if (override !== undefined) return buildInlineMap(override);
+  const candidate = (message as MailMessage & { readonly inlineImages?: unknown }).inlineImages;
+  if (candidate instanceof Map) return buildInlineMap(candidate as ReadonlyMap<string, string>);
+  if (candidate && typeof candidate === "object" && !Array.isArray(candidate)) {
+    return buildInlineMap(candidate as Readonly<Record<string, string>>);
+  }
+  return undefined;
+}
+
+function safeImageUrl(url: string): string | undefined {
+  const trimmed = url.trim();
+  if (!trimmed) return undefined;
+  const dataMatch = dataImagePattern.exec(trimmed);
+  if (dataMatch) {
+    const [, matchedMime, matchedPayload] = dataMatch;
+    if (!matchedMime || !matchedPayload) return undefined;
+    const rawMime = matchedMime.toLowerCase();
+    const mime = rawMime === "image/jpg" ? "image/jpeg" : rawMime;
+    const payload = matchedPayload.replace(/\s+/gu, "");
+    return payload.length > 0 ? `data:${mime};base64,${payload}` : undefined;
+  }
+  if (/\s/u.test(trimmed)) return undefined;
+  const candidate = trimmed.startsWith("//") && !trimmed.startsWith("///") ? `https:${trimmed}` : trimmed;
+  return linkOf(candidate, "").secure ? URL.parse(candidate)?.href : undefined;
+}
+
+function imageSource(url: string, inlineImages?: ReadonlyMap<string, string>): string | undefined {
+  const trimmed = url.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.toLowerCase().startsWith("cid:")) {
+    if (!inlineImages) return undefined;
+    const resolved = inlineImages.get(normalizeContentId(trimmed.slice(4)));
+    return resolved ? safeImageUrl(resolved) : undefined;
+  }
+  return safeImageUrl(trimmed);
+}
+
+function firstImageFromSrcset(srcset: string, inlineImages?: ReadonlyMap<string, string>): string | undefined {
+  const trimmed = srcset.trim();
+  if (!trimmed) return undefined;
+  const direct = imageSource(trimmed, inlineImages);
+  if (direct) return direct;
+  for (const part of trimmed.split(/,\s+/u)) {
+    const token = (part.trim().split(/\s+/u)[0] ?? "").replace(/,+$/u, "");
+    if (!token) continue;
+    const resolved = imageSource(token, inlineImages);
+    if (resolved) return resolved;
+    if (!token.toLowerCase().startsWith("data:") && token.includes(",")) {
+      for (const piece of token.split(",")) {
+        const pieceResolved = imageSource(piece, inlineImages);
+        if (pieceResolved) return pieceResolved;
+      }
+    }
+  }
+  return undefined;
+}
+
+function resolveImgElementSource(node: Element, inlineImages?: ReadonlyMap<string, string>): string | undefined {
+  const fromSrc = imageSource(node.getAttribute("src") ?? "", inlineImages);
+  if (fromSrc) return fromSrc;
+  const fromSrcset = firstImageFromSrcset(node.getAttribute("srcset") ?? "", inlineImages);
+  if (fromSrcset) return fromSrcset;
+  if (node.parentElement?.localName === "picture") {
+    for (const source of node.parentElement.querySelectorAll(":scope > source")) {
+      const candidate = firstImageFromSrcset(source.getAttribute("srcset") ?? "", inlineImages)
+        ?? imageSource(source.getAttribute("src") ?? "", inlineImages);
+      if (candidate) return candidate;
+    }
+  }
+  return undefined;
+}
+
+function parseTagAttributes(rawAttrs: string): Record<string, string> {
+  const attrs: Record<string, string> = {};
+  for (const match of rawAttrs.matchAll(htmlAttrPattern)) {
+    const key = match[1]?.toLowerCase();
+    if (!key) continue;
+    attrs[key] = match[2] ?? match[3] ?? match[4] ?? "";
+  }
+  return attrs;
+}
+
+function isLikelyTrackingPixel(attrs: Record<string, string>): boolean {
+  const width = Number.parseFloat((attrs["width"] ?? "").trim());
+  const height = Number.parseFloat((attrs["height"] ?? "").trim());
+  if ((!Number.isNaN(width) && width <= 1) || (!Number.isNaN(height) && height <= 1)) return true;
+  const style = attrs["style"] ?? "";
+  return hiddenStylePattern.test(style) || tinyDimensionStylePattern.test(style);
+}
+
+function formatLargeFallback(html: string, bodyText: string, inlineImages?: ReadonlyMap<string, string>): Formatted | undefined {
+  const bounded = html.length > maxFallbackHtmlChars ? html.slice(0, maxFallbackHtmlChars) : html;
+  const seen = new Set<string>();
+  const extracted: { src: string; alt: string }[] = [];
+  const collect = (rawAttrs: string, backgroundOnly: boolean) => {
+    if (extracted.length >= maxFallbackImages) return;
+    const attrs = parseTagAttributes(rawAttrs);
+    if (!backgroundOnly && isLikelyTrackingPixel(attrs)) return;
+    const src = backgroundOnly
+      ? imageSource(decodeHtmlEntities(attrs["background"] ?? ""), inlineImages)
+      : imageSource(decodeHtmlEntities(attrs["src"] ?? ""), inlineImages)
+        ?? firstImageFromSrcset(decodeHtmlEntities(attrs["srcset"] ?? ""), inlineImages);
+    if (!src || seen.has(src)) return;
+    seen.add(src);
+    extracted.push({ src, alt: backgroundOnly ? "" : decodeHtmlEntities(attrs["alt"] ?? "").trim() });
+  };
+  for (const match of bounded.matchAll(imgTagPattern)) {
+    if (extracted.length >= maxFallbackImages) break;
+    collect(match[1] ?? "", false);
+  }
+  for (const match of bounded.matchAll(cellBackgroundTagPattern)) {
+    if (extracted.length >= maxFallbackImages) break;
+    collect(match[1] ?? "", true);
+  }
+  if (extracted.length === 0) return undefined;
+  const template = document.createElement("template");
+  if (bodyText) {
+    const paragraph = document.createElement("p");
+    paragraph.style.whiteSpace = "pre-wrap";
+    paragraph.textContent = bodyText;
+    template.content.append(paragraph);
+  }
+  let remoteImages = 0;
+  for (const { src, alt } of extracted) {
+    const img = document.createElement("img");
+    img.setAttribute("data-alpha-image", src);
+    if (alt) img.alt = alt;
+    img.style.display = "block";
+    img.style.marginTop = "12px";
+    if (src.startsWith("https:")) remoteImages++;
+    template.content.append(img);
+  }
+  return { template, remoteImages, inline: new Set<string>() };
+}
 
 type Formatted = { template: HTMLTemplateElement; remoteImages: number; inline: ReadonlySet<string> };
 type Prepared = { formatted?: Formatted; links: Link[] };
 const prepared = new WeakMap<MailMessage, Prepared>();
 
-function format(html: string, links: Link[]): Formatted | undefined {
-  if (!purifier.isSupported || new TextEncoder().encode(html).length > maxHtmlBytes) return undefined;
+function format(html: string, links: Link[], bodyText: string, inlineImages?: ReadonlyMap<string, string>): Formatted | undefined {
+  if (!purifier.isSupported) return undefined;
+  if (new TextEncoder().encode(html).length > maxHtmlBytes) {
+    return formatLargeFallback(html, bodyText, inlineImages);
+  }
   const template = document.createElement("template");
   template.innerHTML = html;
   const originals: (Link | string)[] = [];
   for (const node of template.content.querySelectorAll(`[${sourceAttribute}]`)) node.removeAttribute(sourceAttribute);
-  for (const node of template.content.querySelectorAll("img[src]")) {
-    const src = imageSource(node.getAttribute("src") ?? "");
+  for (const node of template.content.querySelectorAll("img")) {
+    const src = resolveImgElementSource(node, inlineImages);
     if (src) node.setAttribute(sourceAttribute, String(originals.push(src)));
+  }
+  for (const cell of template.content.querySelectorAll("td[background], th[background]")) {
+    const bg = imageSource(cell.getAttribute("background") ?? "", inlineImages);
+    if (!bg) continue;
+    const img = document.createElement("img");
+    img.alt = "";
+    img.setAttribute(sourceAttribute, String(originals.push(bg)));
+    cell.prepend(img);
   }
   for (const node of template.content.querySelectorAll("a[href]")) {
     const link = linkOf(node.getAttribute("href") ?? "", node.textContent ?? "");
@@ -92,15 +265,18 @@ export function decodeHtmlEntities(text: string): string {
 }
 
 /** The body and one link index shared by its screen, confirmation and open effect. @throws {never} */
-export function prepareMessage(message: MailMessage): Prepared {
-  const cached = prepared.get(message);
-  if (cached) return cached;
+export function prepareMessage(message: MailMessage, inlineImages?: InlineImageMap): Prepared {
+  if (inlineImages === undefined) {
+    const cached = prepared.get(message);
+    if (cached) return cached;
+  }
   const links = linksOf(message.bodyText);
+  const resolvedInline = inlineImagesOf(message, inlineImages);
   const formatted = message.bodyHtmlStatus === "available" && message.bodyHtml && typeof document !== "undefined"
-    ? format(message.bodyHtml, links)
+    ? format(message.bodyHtml, links, message.bodyText, resolvedInline)
     : undefined;
   const result = { links, formatted };
-  prepared.set(message, result);
+  if (inlineImages === undefined) prepared.set(message, result);
   return result;
 }
 

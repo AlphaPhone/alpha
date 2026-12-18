@@ -1,6 +1,5 @@
 import type { ReactNode, Ref, RefCallback } from "react";
-import { ChevronLeft, Image } from "lucide-react";
-import { cn, focusRing } from "../../lib/cn.ts";
+import { ChevronLeft, ImageOff } from "lucide-react";
 import { Button } from "../Button.tsx";
 import { Screen } from "../Screen.tsx";
 import { InboxAttachmentRow, type InboxAttachmentRowProps } from "./InboxAttachmentRow.tsx";
@@ -31,6 +30,8 @@ export type InboxMessageScreenProps = InboxMessageHeaderProps &
     fromPhone?: boolean;
     /** Remote images are hidden. */
     imagesHidden?: boolean;
+    /** Number of hidden remote images, shown in the privacy banner when known. */
+    hiddenImageCount?: number;
     /** Loads the remote images of this message; offered only on a message loaded from Gmail with images off. */
     onShowImages?: () => void;
     /** Something to tell about marking or acting on the message. */
@@ -51,8 +52,11 @@ export type InboxMessageScreenProps = InboxMessageHeaderProps &
  */
 export function InboxMessageScreen({
   subject, onClose, readerRef, thinBack, sender, address, to, cc, replyTo, date, fullDate, place, count, threadRows, onOlder, onNewer, reading = false, fault, onFaultAction, fromPhone = false,
-  imagesHidden = false, onShowImages, notice, onNoticeAction, attachments = [], children, ...actions
+  imagesHidden = false, hiddenImageCount, onShowImages, notice, onNoticeAction, attachments = [], children, ...actions
 }: InboxMessageScreenProps) {
+  const hiddenImagesLabel = hiddenImageCount !== undefined && hiddenImageCount > 0
+    ? `${hiddenImageCount} remote ${hiddenImageCount === 1 ? "image" : "images"} hidden`
+    : "Remote images hidden";
   const body = reading ? (
     <p role="status" aria-busy="true" className="mt-5.5 text-body text-muted-foreground">Loading…</p>
   ) : fault ? (
@@ -60,9 +64,16 @@ export function InboxMessageScreen({
   ) : (
     <>
       {imagesHidden && onShowImages ? (
-        <p className="mt-4 mb-2">
-          <button type="button" aria-label="Show images" onClick={onShowImages} className={cn(focusRing, "inline-flex min-h-11 items-center gap-1.5 rounded-full bg-secondary px-3.5 text-meta text-primary")}><Image aria-hidden className="size-4" />Show</button>
-        </p>
+        <div role="note" className="mt-4 mb-2 flex items-center gap-3 rounded-xl border border-border bg-secondary/70 px-3.5 py-2.5">
+          <ImageOff aria-hidden className="size-4.5 shrink-0 text-muted-foreground" />
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-medium text-foreground">{hiddenImagesLabel}</p>
+            <p className="text-xs text-muted-foreground">Blocked to protect your privacy.</p>
+          </div>
+          <Button variant="outline" size="sm" onClick={onShowImages} className="shrink-0 text-primary">
+            Show images
+          </Button>
+        </div>
       ) : null}
       <div className="mt-5.5 text-body [overflow-wrap:anywhere]">{children}</div>
       {attachments.length > 0 ? (
