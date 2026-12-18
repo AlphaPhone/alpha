@@ -17,6 +17,8 @@ import {
   ALPHA_LAYER0_CORE_TOOLS,
   ALPHA_LAYER0_DOMAIN_TOOLS,
   ALPHA_MACOS_LAYER0_DOMAIN_TOOLS,
+  ALPHA_MESSAGES_ALL_VIEW,
+  ALPHA_MESSAGES_UNREAD_VIEW,
   ALPHA_TELEGRAM_SAVED_MESSAGES_VIEW,
   createAlphaAppsPlugin,
   configureAlphaPlanner,
@@ -34,6 +36,7 @@ import {
   MAX_LOCAL_TOOLS_CHARS,
 } from "../src/plugins/local-llm.ts";
 import { SCREEN_READ_MAX_TOKENS, SCREEN_READ_SYSTEM_PROMPT } from "../src/plugins/screen-premodel.ts";
+import { buildRetrievedToolsTurnNote } from "../src/plugins/tool-retriever.ts";
 import type { AgentAction, AgentRuntimeLike } from "../src/plugins/types.ts";
 
 const hostDir = path.resolve(import.meta.dirname, "../host");
@@ -87,7 +90,12 @@ describe("Alpha planner configuration", () => {
     expect(plugin.views).toBeUndefined();
 
     const wrapped = withBackNavigationView({ name: "@elizaos/plugin-files", description: "files" });
-    expect(wrapped.views).toEqual([ALPHA_BACK_NAVIGATION_VIEW, ALPHA_TELEGRAM_SAVED_MESSAGES_VIEW]);
+    expect(wrapped.views).toEqual([
+      ALPHA_BACK_NAVIGATION_VIEW,
+      ALPHA_TELEGRAM_SAVED_MESSAGES_VIEW,
+      ALPHA_MESSAGES_UNREAD_VIEW,
+      ALPHA_MESSAGES_ALL_VIEW,
+    ]);
     expect(withBackNavigationView(wrapped)).toBe(wrapped);
     expect(ALPHA_BACK_NAVIGATION_VIEW.id).toBe("back");
     expect(ALPHA_BACK_NAVIGATION_VIEW.label).toBe("Previous screen");
@@ -98,6 +106,12 @@ describe("Alpha planner configuration", () => {
     expect(ALPHA_TELEGRAM_SAVED_MESSAGES_VIEW.id).toBe("telegram-saved-messages");
     expect(ALPHA_TELEGRAM_SAVED_MESSAGES_VIEW.modalities).toEqual(["gui"]);
     expect(ALPHA_TELEGRAM_SAVED_MESSAGES_VIEW.navigationAliases).toContain("saved messages");
+    expect(ALPHA_MESSAGES_UNREAD_VIEW.id).toBe("messages-unread");
+    expect(ALPHA_MESSAGES_UNREAD_VIEW.modalities).toEqual(["gui"]);
+    expect(ALPHA_MESSAGES_UNREAD_VIEW.navigationAliases).toContain("unread filter in messages");
+    expect(ALPHA_MESSAGES_ALL_VIEW.id).toBe("messages-all");
+    expect(ALPHA_MESSAGES_ALL_VIEW.modalities).toEqual(["gui"]);
+    expect(ALPHA_MESSAGES_ALL_VIEW.navigationAliases).toContain("show all messages");
 
     const source = entrySource(bundledPlugins, [], { name: productPluginName, module: "alphaAppsModuleWith" });
     expect(source).toContain("withBackNavigationView");
@@ -715,5 +729,60 @@ describe("Alpha planner configuration", () => {
     } as unknown as Memory;
     const note2B = noteBuilder?.(runtime, isolatedRoomB);
     expect(note2B ?? "").not.toContain("NOTES_UPDATE");
+  });
+
+  it("retrieves VIEWS cleanly for Messages unread/all filter requests and does not hijack unread content reads", () => {
+    const actions: AgentAction[] = [
+      {
+        name: "VIEWS",
+        description: "Open an Alpha app view such as messages-unread or messages-all.",
+        similes: ["open view", "show view"],
+        validate: () => Promise.resolve(true),
+        handler: () => Promise.resolve({ success: true }),
+      },
+      {
+        name: "PROPOSE_DEVICE_ACTION",
+        description: "Propose a device action such as screen_press or messages_read_recent.",
+        validate: () => Promise.resolve(true),
+        handler: () => Promise.resolve({ success: true }),
+      },
+      {
+        name: "WEATHER_LOOKUP",
+        description: "Check weather forecast.",
+        validate: () => Promise.resolve(true),
+        handler: () => Promise.resolve({ success: true }),
+      },
+    ];
+    const fakeRuntime = { actions } as unknown as AgentRuntime;
+    const fakeMessage = {} as Memory;
+    for (const prompt of [
+      "can you put back on the unread filter in messages",
+      "filter messages to unread",
+      "show all messages",
+      "turn off the unread filter in messages",
+    ]) {
+      const note = buildRetrievedToolsTurnNote({
+        runtime: fakeRuntime,
+        message: fakeMessage,
+        ownerText: prompt,
+        screenState: { view: "messages", controls: ["All", "Unread"] },
+      });
+      expect(note, prompt).toContain("VIEWS");
+    }
+    const fromHome = buildRetrievedToolsTurnNote({
+      runtime: fakeRuntime,
+      message: fakeMessage,
+      ownerText: "can you put back on the unread filter in messages",
+      screenState: { view: "home" },
+    });
+    expect(fromHome).toContain("VIEWS");
+
+    const readUnread = buildRetrievedToolsTurnNote({
+      runtime: fakeRuntime,
+      message: fakeMessage,
+      ownerText: "read my unread SMS messages",
+      screenState: { view: "home" },
+    });
+    expect(readUnread ?? "").not.toContain("VIEWS");
   });
 });

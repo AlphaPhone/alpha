@@ -613,7 +613,7 @@ const ACTION_DOMAIN_PREFIXES: Readonly<Record<string, string>> = {
 };
 
 const DEVICE_OP_DESCRIPTORS: Readonly<Record<string, DeviceOpDescriptor>> = {
-  screen_press: { family: "screen", summary: "Press or toggle a visible labeled control", sig: "label*", tags: ["press", "tap", "click", "toggle", "button", "control", "screen", "send", "cancel", "discard"] },
+  screen_press: { family: "screen", summary: "Press or toggle a visible labeled control", sig: "label*", tags: ["press", "tap", "click", "toggle", "button", "control", "screen", "send", "cancel", "discard", "filter", "unread"] },
   screen_fill: { family: "screen", summary: "Fill text into a visible input field", sig: "label*, value*", tags: ["fill", "type", "input", "field", "edit", "subject", "title", "message", "prefix"] },
   system_volume: { family: "system", summary: "Change media/ring/alarm volume or mute", sig: "stream*:media|ring|alarm, change?:max|up|down|mute|unmute, percent?:0..100", tags: ["volume", "mute", "sound", "loud", "quiet", "ringer", "percent"] },
   system_appearance: { family: "system", summary: "Switch phone theme (light/dark/system)", sig: "theme*:light|dark|system", tags: ["dark", "light", "theme", "appearance", "mode", "display"] },
@@ -1908,6 +1908,16 @@ function groundScreenState(
       addBoost("BROWSER_FORWARD", 22);
       isDeicticGrounded = true;
     }
+  }
+
+  const mentionsMessagesFilter =
+    (/\b(?:unread\s+filter|filter\s+(?:my\s+)?(?:messages|conversations|texts|sms)\s+(?:to|by)\s+(?:unread|all)|(?:turn|put|switch|set)\s+(?:the\s+|back\s+on\s+(?:the\s+)?)?unread\s+filter|(?:turn|switch)\s+off\s+(?:the\s+)?unread\s+filter|(?:clear|remove|disable|enable)\s+(?:the\s+)?unread\s+filter)\b/i.test(lowered)
+      && (view === "messages" || /\b(?:messages?|conversations?|texts?|sms)\b/i.test(lowered)))
+    || /\b(?:show|view|switch\s+(?:back\s+)?to)\s+all\s+(?:messages|conversations)\b/i.test(lowered);
+  if (!isDeicticGrounded && mentionsMessagesFilter && !analysis.negatedDomains.has("views")) {
+    addBoost("VIEWS", 24);
+    if (view === "messages") addBoost("PROPOSE_DEVICE_ACTION", 18);
+    isDeicticGrounded = true;
   }
 
   return { boostTools, suppressDomains, suppressTools, isDeicticGrounded };

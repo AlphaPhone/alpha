@@ -5,7 +5,7 @@ import type { SearchFieldProps } from "./SearchField.tsx";
 const onValueChange = fn();
 
 export const meta: ComponentMeta<SearchFieldProps> = {
-  args: { value: "", "aria-label": "Search notes", onValueChange },
+  args: { value: "", "aria-label": "Search notes", onValueChange, onClear: undefined },
   examples: { Filled: { value: "lisbon" }, KeepClear: { keepClear: true }, Ref: { ref: (field: HTMLInputElement | null) => field?.focus() } },
   play: {
     Default: async ({ canvasElement }: { canvasElement: HTMLElement }) => {

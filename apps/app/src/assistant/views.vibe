@@ -3,6 +3,7 @@ import type { TurnResult } from "@elizaos/agent"
 import * as Conversation from "../../gen/app__assistant.effect.vibe"
 import * as Chats from "../../gen/app__assistant__chats.effect.vibe"
 import * as ClockView from "../../gen/app__clock.effect.vibe"
+import * as MessagesView from "../../gen/app__messages.effect.vibe"
 import * as Pages from "../../gen/app__settings.effect.vibe"
 import { screenViews } from "../../gen/app__assistant.effect.vibe"
 import { resent } from "../../gen/app__assistant__context.effect.vibe"
@@ -16,6 +17,7 @@ import { appOpenAcknowledgment, readOperation } from "@elizaos/agent"
 import { catalog } from "../home/catalog.vibe"
 import { Agent, AgentPages, type AgentBrowserReply, type AgentPage, Device, ask, dismissOverlayHost, openAppViaOverlayAndWait } from "../platform/index.vibe"
 import { agentOpen, mayAgentOpen } from "../notes/agent.vibe"
+import { showMessagesFilter } from "../messages/agent.vibe"
 import { AccountSections, accountSections } from "../account/sections.vibe"
 import { FilesPlaces, filesPlaces } from "../files/places.vibe"
 import { PhotosTabs, photosTabs } from "../photos/places.vibe"
@@ -65,6 +67,7 @@ const browserLibraryReceipt = Schema.decodeUnknownOption(Schema.fromJsonString(S
 const preparedOf = Schema.decodeUnknownOption(Prepared)
 const chatsReceipt = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ chats: Schema.Boolean })))
 const clockTabReceipt = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ clockTab: Schema.String })))
+const messagesFilterReceipt = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ messagesFilter: Schema.Literals(["UnreadThreads", "AllThreads"]) })))
 const reminderFormReceipt = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ reminderForm: Schema.Literals(["new", "lists"]) })))
 const settingsSectionReceipt = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ section: Schema.String })))
 const updatesReceipt = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ updates: Schema.Boolean })))
@@ -106,6 +109,9 @@ const homeViewId = "home"
 /** The Clock tab each of Clock's tab views opens on, by the id the launch declares it by (spec/agent/index.md, "The launch names Home and every Alpha app but Notes and Browser as a view the agent may show, by the id the phone opens it by"). */
 const clockTabs: ReadonlyMap<string, ClockView.Tab> = new Map([["world", "World"], ["alarms", "Alarms"], ["timers", "Timers"], ["stopwatch", "Stopwatch"]])
 
+/** The Messages conversation filter each Messages filter view opens with. */
+const messagesFilters: ReadonlyMap<string, MessagesView.Filter> = new Map([["messages-unread", "UnreadThreads"], ["messages-all", "AllThreads"]])
+
 /** Reminders' blank New Reminder form, by the id the launch declares it by (spec/agent/index.md, "The launch names Home and every Alpha app but Notes and Browser as a view the agent may show, by the id the phone opens it by"). */
 const newReminderViewId = "new-reminder"
 
@@ -132,6 +138,7 @@ function viewPlace(viewId: string): Place | undefined {
   const lowered = viewId.toLowerCase()
   if (lowered === homeViewId) return "Home"
   if (clockTabs.has(lowered)) return "Clock"
+  if (messagesFilters.has(lowered)) return "Messages"
   if (filesPlaces.has(lowered)) return "Files"
   if (photosTabs.has(lowered)) return "Photos"
   if (browserLibrary.has(lowered)) return "Browser"
@@ -172,12 +179,12 @@ export service Views {
 // spec/app/assistant/index.md, "A turn tells the agent the views this screen can show, so a reply never promises one it cannot open"
 /** The ids the agent declares the views of a shell that is or is not an image, and does or does not admit Contacts, by. */
 export function screenViewIds(image: boolean, contacts: boolean): readonly string[] {
-  return [homeViewId, ...screenViews(image, contacts).flatMap((view) => view === "Clock" ? ["clock", ...clockTabs.keys()] : view === "Reminders" ? ["reminders", newReminderViewId] : view === "Files" ? ["files", ...filesPlaces.keys()] : view === "Photos" ? ["photos", ...photosTabs.keys()] : view === "Browser" ? ["browser", ...browserLibrary.keys()] : view === "Settings" ? ["settings", ...accountSections.keys(), updatesViewId, ...settingsSections.keys()] : [view.toLowerCase()])]
+  return [homeViewId, ...screenViews(image, contacts).flatMap((view) => view === "Clock" ? ["clock", ...clockTabs.keys()] : view === "Messages" ? ["messages", ...messagesFilters.keys()] : view === "Reminders" ? ["reminders", newReminderViewId] : view === "Files" ? ["files", ...filesPlaces.keys()] : view === "Photos" ? ["photos", ...photosTabs.keys()] : view === "Browser" ? ["browser", ...browserLibrary.keys()] : view === "Settings" ? ["settings", ...accountSections.keys(), updatesViewId, ...settingsSections.keys()] : [view.toLowerCase()])]
 }
 
 /** The local launcher can show the Phone and Messages roots without giving the agent telephony access. */
 function localRoots(shown: readonly string[]): readonly string[] {
-  return shown.length > 0 && !shown.includes("messages") && localComms() ? [...shown, "messages", "phone"] : shown
+  return shown.length > 0 && !shown.includes("messages") && localComms() ? [...shown, "messages", ...messagesFilters.keys(), "phone"] : shown
 }
 
 const viewOpenVerb = /^((?:(?:can|could|would|will)\s+you\s+)?(?:please[, ]+)?)(?:show\s+me|take\s+me\s+to|pull\s+up|navigate\s+to|head\s+to|jump\s+to)\s+/iu
@@ -426,12 +433,14 @@ effect function carryOverlayHandoff(
   const opensUpdates = place === "Settings" && viewId === updatesViewId
   const opensPlainSettings = place === "Settings" && viewId === "settings"
   const clockTab = clockTabs.get(viewId)
+  const messagesFilter = messagesFilters.get(viewId)
   const reminderForm = viewId === newReminderViewId ? ("new" as const) : viewId === "reminders" ? ("lists" as const) : undefined
   const payload = JSON.stringify({
     view: place,
     ...(photoTab === undefined ? {} : { photoTab: viewId }),
     ...(librarySection === undefined ? {} : { browserLibrary: viewId }),
     ...(clockTab === undefined ? {} : { clockTab }),
+    ...(messagesFilter === undefined ? {} : { messagesFilter }),
     ...(reminderForm === undefined ? {} : { reminderForm }),
     ...(held.handoff.subview === undefined ? {} : { subview: held.handoff.subview }),
     ...(target === undefined ? {} : { target }),
@@ -443,7 +452,7 @@ effect function carryOverlayHandoff(
     ...(opensPlainSettings ? { plainSettings: true } : {}),
   })
   const needsReceipt = photoTab !== undefined || librarySection !== undefined || clockTab !== undefined
-    || reminderForm !== undefined || accountView !== undefined || viewId === chatsViewId
+    || messagesFilter !== undefined || reminderForm !== undefined || accountView !== undefined || viewId === chatsViewId
     || settingsTarget !== undefined || opensUpdates
   const targetTimeout = filesPlace !== undefined || needsReceipt ? 5_000 : 4_000
   const receipt = try openAppViaOverlayAndWait(`alpha://${place.toLowerCase()}/`, claimId, payload, targetTimeout)
@@ -456,6 +465,7 @@ effect function carryOverlayHandoff(
     && (settingsTarget === undefined || Option.getOrUndefined(settingsSectionReceipt(receipt.resultJson))?.section === settingsTarget)
     && (!opensUpdates || Option.getOrUndefined(updatesReceipt(receipt.resultJson))?.updates === true)
     && (clockTab === undefined || Option.getOrUndefined(clockTabReceipt(receipt.resultJson))?.clockTab === clockTab)
+    && (messagesFilter === undefined || Option.getOrUndefined(messagesFilterReceipt(receipt.resultJson))?.messagesFilter === messagesFilter)
     && (reminderForm === undefined || Option.getOrUndefined(reminderFormReceipt(receipt.resultJson))?.reminderForm === reminderForm)
   return { switched, opened: saved && switched && confirmedNoteOpen(receipt.resultJson) }
 }
@@ -535,6 +545,12 @@ effect function inTab<R>(held: Held, front: boolean!!R) {
   if (handoff.navigationBinding.viewId.toLowerCase() === chatsViewId) return try listedChats()
   const section = settingsSections.get(handoff.navigationBinding.viewId.toLowerCase())
   if (section !== undefined || handoff.navigationBinding.viewId.toLowerCase() === "settings") return try settingsSection(section)
+  const messagesFilter = messagesFilters.get(handoff.navigationBinding.viewId.toLowerCase())
+  if (messagesFilter !== undefined) {
+    const messages = Context.getOption(try Effect.context<never>(), MessagesView.Machine)
+    if (Option.isNone(messages)) return false
+    provide MessagesView.Machine = messages.value { return try showMessagesFilter(messagesFilter) }
+  }
   const tab = clockTabs.get(handoff.navigationBinding.viewId.toLowerCase())
   if (tab === undefined) return true
   const view = Context.getOption(try Effect.context<never>(), ClockView.Machine)

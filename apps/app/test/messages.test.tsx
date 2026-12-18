@@ -20,7 +20,9 @@ import assistant from "../src/assistant/index.tsx";
 import { executeMedia } from "../src/assistant/media-executors.ts";
 import { isScreenTargetProtected, seeScreen } from "../src/assistant/screen-dom.ts";
 import { MediaReview } from "../src/assistant/media-review.vibe";
+import { screenViewIds } from "../src/assistant/views.vibe";
 import files from "../src/files/index.tsx";
+import { showMessagesFilter } from "../src/messages/agent.vibe";
 import { readAgentSms } from "../src/messages/agent-send.vibe";
 import { answerReading } from "../src/contacts/reads.vibe";
 import { Drafts, attachAll, offerMessageDraft } from "../src/messages/composer.vibe";
@@ -1681,7 +1683,7 @@ describe("Messages with the people in them", () => {
 describe("Messages search", () => {
   const searchField = () => input("Search conversations");
 
-  it(`On the launcher the search draws no Back, Android's Back closes it, and the next Back leaves Messages (spec/app/messages/index.md, "The search field opens over the list, and Back closes it with what it typed")`, async () => {
+  async function openLauncherMessages() {
     const world = image();
     world.settings.roles = world.settings.roles.map((role) => role.role === "home" ? { ...role, held: true } : role);
     const { alpha } = await open(world, only("home", "view:Messages"));
@@ -1693,6 +1695,23 @@ describe("Messages search", () => {
       tile.click();
     });
     await until(alpha, runtime, Messages, (state) => state.front && state.pane === "Threads" && state.list.status === "Loaded");
+    return { alpha, runtime };
+  }
+
+  async function openTwoThreadMessages() {
+    const world = image();
+    world.telephony.texts.push(
+      { id: 10, thread: 2, address: "+14155550101", box: "inbox", date: 1_700_000_050_000, body: "Read thread", read: true },
+    );
+    const { alpha } = await openImage(world);
+    await openMessages(alpha);
+    const runtime = messages.runtime(alpha);
+    await ready(runtime, Messages, "list loaded", (s) => s.front && s.pane === "Threads" && s.chip === "AllThreads" && s.list.status === "Loaded" && s.threads === 2);
+    return { world, alpha, runtime };
+  }
+
+  it(`On the launcher the search draws no Back, Android's Back closes it, and the next Back leaves Messages (spec/app/messages/index.md, "The search field opens over the list, and Back closes it with what it typed")`, async () => {
+    const { alpha, runtime } = await openLauncherMessages();
     await vi.waitFor(() => expect(document.querySelector("main")?.hasAttribute("data-alpha-launcher")).toBe(true));
 
     await press("Search messages");
@@ -1909,5 +1928,86 @@ describe("Messages search", () => {
     await press("Send");
     await ready(area, Conversation, "Different Messages turn completed", (state) => state.turn.send.id === 4 && state.turn.reply === "Complete");
     await vi.waitFor(() => expect([button("Try again"), button("Check for reply"), failureRow()]).toEqual([undefined, undefined, null]));
+  });
+
+  // spec/app/messages/index.md, "The filter chip starts a new list at once, the search once typing pauses, and Retry reads it again"
+  it("keeps the Unread filter toggle always accessible, supports toggling off and back on, and handles 0 unread with a 1-tap Show all", async () => {
+    const { world, runtime } = await openTwoThreadMessages();
+    const expectChips = (allPressed: string, unreadPressed: string, count: number) => {
+      expect([button("All")?.getAttribute("aria-pressed"), button("Unread")?.getAttribute("aria-pressed")]).toEqual([allPressed, unreadPressed]);
+      expect(document.querySelectorAll("ul[aria-label='Conversations'] li")).toHaveLength(count);
+    };
+
+    expectChips("true", "false", 2);
+
+    await press("Unread");
+    await ready(runtime, Messages, "unread filter active", (s) => s.chip === "UnreadThreads" && s.list.status === "Loaded");
+    expectChips("false", "true", 1);
+
+    await press("All");
+    await ready(runtime, Messages, "back to all", (s) => s.chip === "AllThreads" && s.list.status === "Loaded");
+    expectChips("true", "false", 2);
+
+    await press("Unread");
+    await ready(runtime, Messages, "unread turned back on", (s) => s.chip === "UnreadThreads" && s.list.status === "Loaded");
+    expectChips("false", "true", 1);
+
+    await press("Unread");
+    await ready(runtime, Messages, "unread toggled off", (s) => s.chip === "AllThreads" && s.list.status === "Loaded");
+    expectChips("true", "false", 2);
+
+    for (const text of world.telephony.texts) text.read = true;
+    await press("Unread");
+    await ready(runtime, Messages, "0 unread loaded", (s) => s.chip === "UnreadThreads" && s.list.status === "Loaded" && s.threads === 0);
+    expect(document.body.textContent).toContain("No unread messages");
+    expect(button("Show all")).toBeDefined();
+
+    await press("Show all");
+    await ready(runtime, Messages, "restored all from empty state", (s) => s.chip === "AllThreads" && s.list.status === "Loaded" && s.threads === 2);
+  });
+
+  // spec/app/messages/index.md, "Story: See my conversations"
+  it("closes Search conversations immediately when tapping X on an empty search bar (launcher and standalone) and clears then closes when text was typed", async () => {
+    const { alpha, runtime } = await openLauncherMessages();
+    const closeViaX = async () => {
+      expect(button("Close search")).toBeDefined();
+      await press("Close search");
+      await until(alpha, runtime, Messages, (state) => !state.searching && !state.sought && state.front && state.pane === "Threads");
+      await vi.waitFor(() => expect(searchField()).toBeNull());
+    };
+
+    await press("Search messages");
+    await until(alpha, runtime, Messages, (state) => state.searching);
+    expect([Boolean(searchField()), button("Back to messages")]).toEqual([true, undefined]);
+    await closeViaX();
+    expect(button("Search messages")).toBeDefined();
+
+    await press("Search messages");
+    await until(alpha, runtime, Messages, (state) => state.searching);
+    await fill("Search conversations", "Maya");
+    await until(alpha, runtime, Messages, (state) => state.sought);
+    expect(button("Clear search")).toBeDefined();
+    await press("Clear search");
+    await until(alpha, runtime, Messages, (state) => state.searching && !state.sought && state.list.status === "Loaded");
+    expect(searchField()?.value).toBe("");
+    await closeViaX();
+  });
+
+  // spec/app/messages/index.md, "The filter chip starts a new list at once, the search once typing pauses, and Retry reads it again"
+  it("declares messages-unread and messages-all views and toggles Messages filter on and off via showMessagesFilter", async () => {
+    expect(screenViewIds(true, true)).toEqual(expect.arrayContaining(["messages", "messages-unread", "messages-all"]));
+    const { runtime } = await openTwoThreadMessages();
+    await press("(415) 555-0101");
+    await ready(runtime, Messages, "conversation open", (s) => s.front && s.pane === "Conversation" && s.page.status === "Loaded");
+
+    expect(await runtime.runPromise(showMessagesFilter("UnreadThreads"))).toBe(true);
+    await ready(runtime, Messages, "agent set unread filter", (s) => s.pane === "Threads" && s.chip === "UnreadThreads" && s.list.status === "Loaded");
+    expect(button("Unread")?.getAttribute("aria-pressed")).toBe("true");
+    expect(document.querySelectorAll("ul[aria-label='Conversations'] li")).toHaveLength(1);
+
+    expect(await runtime.runPromise(showMessagesFilter("AllThreads"))).toBe(true);
+    await ready(runtime, Messages, "agent set all filter", (s) => s.pane === "Threads" && s.chip === "AllThreads" && s.list.status === "Loaded");
+    expect(button("All")?.getAttribute("aria-pressed")).toBe("true");
+    expect(document.querySelectorAll("ul[aria-label='Conversations'] li")).toHaveLength(2);
   });
 });
