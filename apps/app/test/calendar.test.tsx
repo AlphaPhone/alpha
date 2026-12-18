@@ -3654,15 +3654,27 @@ describe("the agent on a phone", () => {
     expect(world.calendar.phoneEvents.filter((event) => event.title === "Saved during recovery")).toHaveLength(1);
   });
 
-  // spec/app/calendar/agent.md, "A read back that fails leaves a confirmed deletion deleted by its receipt, and any other change sent but unverified"; spec/app/calendar/agent.md, "How a change ended shows until the owner dismisses it or the agent proposes the next; a restart keeps it"
-  it("Keeps an unverified outcome across a restart until the owner dismisses it (spec/app/calendar/agent.md, \"Story: Approve what the agent changes\")", async () => {
+  async function mountPendingCheckup(id: string) {
     const world = morning(false);
-    world.calendar.approvals.push(agentRequest("approval-unverified", {
+    world.calendar.approvals.push(agentRequest(id, {
       action: "schedule_event", account: "owner", source: { calendarId: "eliza-calendar/primary" }, recurrence: null,
       fields: { title: "Checkup", description: "", location: "", startAt: new Date(world.at(1, 10)).toISOString(), endAt: new Date(world.at(1, 11)).toISOString(), isAllDay: false, timeZone: "UTC" },
     }));
-    const { alpha, close, runtime } = await mountCalendar(world, only("view:Calendar", "notice"), (s) => s.connected);
-    await until(alpha, runtime, Changes, (a) => a.stage === "Awaiting");
+    const mounted = await mountCalendar(world, only("view:Calendar", "notice"), (s) => s.connected);
+    await until(mounted.alpha, mounted.runtime, Changes, (a) => a.stage === "Awaiting");
+    const reopen = async () => {
+      await mounted.close();
+      const restarted = await open(world, only("view:Calendar", "notice"));
+      const after = calendar.runtime(restarted.alpha);
+      await until(restarted.alpha, after, View, (s) => s.front && s.connected);
+      return { alpha: restarted.alpha, runtime: after };
+    };
+    return { world, ...mounted, reopen };
+  }
+
+  // spec/app/calendar/agent.md, "A read back that fails leaves a confirmed deletion deleted by its receipt, and any other change sent but unverified"; spec/app/calendar/agent.md, "How a change ended shows until the owner dismisses it or the agent proposes the next; a restart keeps it"
+  it("Keeps an unverified outcome across a restart until the owner dismisses it (spec/app/calendar/agent.md, \"Story: Approve what the agent changes\")", async () => {
+    const { world, alpha, runtime, reopen } = await mountPendingCheckup("approval-unverified");
 
     world.calendar.down = true;
     await press("Approve");
@@ -3670,15 +3682,29 @@ describe("the agent on a phone", () => {
     await vi.waitFor(() => expect(button("Dismiss calendar notice")).toBeDefined());
 
     world.calendar.down = false;
-    await close();
-    const restarted = await open(world, only("view:Calendar", "notice"));
-    const after = calendar.runtime(restarted.alpha);
-    await until(restarted.alpha, after, View, (s) => s.front && s.connected);
+    const restarted = await reopen();
     await vi.waitFor(() => expect(button("Dismiss calendar notice")).toBeDefined());
 
     await press("Dismiss calendar notice");
-    await until(restarted.alpha, after, Changes, (a) => a.stage === "Idle" && a.result === "NoResult");
+    await until(restarted.alpha, restarted.runtime, Changes, (a) => a.stage === "Idle" && a.result === "NoResult");
     expect(button("Dismiss calendar notice")).toBeUndefined();
+  });
+
+  // spec/app/calendar/agent.md, "The owner declines, or the agent withdraws, and nothing is sent"
+  it('Does not linger a Declined notice banner in Calendar after declining a proposal (spec/app/calendar/agent.md, "Story: Approve what the agent changes")', async () => {
+    const { alpha, runtime, reopen } = await mountPendingCheckup("approval-declined");
+    const calendarList = () => document.querySelector("[data-alpha-subview='calendar-list']")?.textContent ?? "";
+
+    await press("Decline");
+    await until(alpha, runtime, Changes, (a) => a.stage === "Idle" && a.result === "Declined");
+    await drawn(() => {});
+    expect(button("Dismiss calendar notice")).toBeUndefined();
+    expect(calendarList()).not.toContain("Declined");
+
+    await reopen();
+    await drawn(() => {});
+    expect(button("Dismiss calendar notice")).toBeUndefined();
+    expect(calendarList()).not.toContain("Declined");
   });
 
   it('Refreshes Calendar immediately after direct Ask Alpha calendar writes, a form open or not (spec/app/calendar/index.md, "A committed Calendar change in a reply reads the day again once, in front or not"; spec/app/calendar/editor.md, "Story: Write an event")', async () => {

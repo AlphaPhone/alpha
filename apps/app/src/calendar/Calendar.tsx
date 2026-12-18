@@ -2204,6 +2204,7 @@ export function Proposal({ runtime, className = "mx-4 mb-2", request: bound }: C
   // spec/app/calendar/agent.md, "The card shows in Ask Alpha too, under the reply that filed its request, typed or spoken"
   if (bound !== undefined && request?.id !== bound) return null;
   if (a.stage === "Idle") {
+    if (bound === undefined && a.result === "Declined") return null;
     const label = results[a.result];
     if (label === undefined) return null;
     // spec/app/calendar/agent.md, "How a change ended shows until the owner dismisses it or the agent proposes the next; a restart keeps it"
