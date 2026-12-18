@@ -1930,6 +1930,7 @@ describe("Messages search", () => {
     await vi.waitFor(() => expect([button("Try again"), button("Check for reply"), failureRow()]).toEqual([undefined, undefined, null]));
   });
 
+  // spec/app/messages/index.md, "The filter chip starts a new list at once, the search once typing pauses, and Retry reads it again"
   it("keeps the Unread filter toggle always accessible, supports toggling off and back on, and handles 0 unread with a 1-tap Show all", async () => {
     const { world, runtime } = await openTwoThreadMessages();
     const expectChips = (allPressed: string, unreadPressed: string, count: number) => {
@@ -1965,6 +1966,7 @@ describe("Messages search", () => {
     await ready(runtime, Messages, "restored all from empty state", (s) => s.chip === "AllThreads" && s.list.status === "Loaded" && s.threads === 2);
   });
 
+  // spec/app/messages/index.md, "Story: See my conversations"
   it("closes Search conversations immediately when tapping X on an empty search bar (launcher and standalone) and clears then closes when text was typed", async () => {
     const { alpha, runtime } = await openLauncherMessages();
     const closeViaX = async () => {
@@ -1991,6 +1993,7 @@ describe("Messages search", () => {
     await closeViaX();
   });
 
+  // spec/app/messages/index.md, "The filter chip starts a new list at once, the search once typing pauses, and Retry reads it again"
   it("declares messages-unread and messages-all views and toggles Messages filter on and off via showMessagesFilter", async () => {
     expect(screenViewIds(true, true)).toEqual(expect.arrayContaining(["messages", "messages-unread", "messages-all"]));
     const { runtime } = await openTwoThreadMessages();
