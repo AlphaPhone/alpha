@@ -734,6 +734,8 @@ describe("Camera on a phone", () => {
     return { alpha, asking, cam };
   }
 
+  // spec/app/camera/index.md, "Story: Open the camera"
+  // spec/app/assistant/attachments.md, "Story: Choose files to attach"
   it("Take photo from Ask Alpha + menu opens Camera, attaches the captured photo to the composer draft, and returns to chat", async () => {
     const { alpha, asking, cam } = await openChatWithCamera();
     chatAction("Take photo");
@@ -755,6 +757,7 @@ describe("Camera on a phone", () => {
     expect(document.querySelector("section[aria-label='Ask Alpha'] [aria-label='Attached']")).toBeNull();
   }
 
+  // spec/app/camera/index.md, "Story: Leave and come back"
   it("Backing out of Camera opened from Ask Alpha + menu cancels cleanly with zero ghost attachment", async () => {
     const { alpha, asking, cam } = await openChatWithCamera();
     chatAction("Take photo");
@@ -763,6 +766,7 @@ describe("Camera on a phone", () => {
     await expectCancelledChatCamera(alpha, asking);
   });
 
+  // spec/app/camera/index.md, "Camera asks Android for the camera and the microphone once, and afterwards sends the owner to Settings"
   it("Handles denied camera permission cleanly when opened from Ask Alpha + menu", async () => {
     const world = { ...scene(), phone: true };
     world.camera.permission = "denied";
@@ -783,6 +787,7 @@ describe("Camera on a phone", () => {
     return session;
   }
 
+  // spec/app/camera/index.md, "Story: Open the camera"
   it("Switches Camera from Video mode back to Photo mode when opened via Take photo from chat", async () => {
     const { alpha, cam } = await openCameraInVideoMode();
     await press("Back to apps");
@@ -795,6 +800,7 @@ describe("Camera on a phone", () => {
     await until(alpha, cam, Machine, (s) => s.phase === "Ready" && s.mode === "Photo");
   });
 
+  // spec/app/camera/index.md, "Story: Leave and come back"
   it("Switches to Photo mode immediately from the resting bar while already on Camera in Video mode and clears pending capture on leaving Camera", async () => {
     const { alpha, asking, cam } = await openCameraInVideoMode();
     expect((await alpha.runtime.runPromise(Effect.flatMap(Shell, (m) => m.get()))).assistant).toBe("Bar");
