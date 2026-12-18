@@ -13,6 +13,7 @@ export interface AssistantChatActionsProps {
   triggerId?: string;
   disabled?: boolean;
   onAttach?: () => void;
+  onTakePhoto?: () => void;
   onSearch?: () => void;
 }
 
@@ -129,11 +130,11 @@ function ChatActionsSheet({
   );
 }
 
-/** The available Ask Alpha actions beside a composer: Attach media and Search chat. */
-export function AssistantChatActions({ placement, triggerId, disabled, onAttach, onSearch }: AssistantChatActionsProps) {
+/** The available Ask Alpha actions beside a composer: Attach media, Take photo and Search chat. */
+export function AssistantChatActions({ placement, triggerId, disabled, onAttach, onTakePhoto, onSearch }: AssistantChatActionsProps) {
   const [open, setOpen] = useState(false);
   const { triggerRef, markPointer, markKeyboard, closeProps } = useReturnFocus();
-  const hasActions = Boolean(onAttach || onSearch);
+  const hasActions = Boolean(onAttach || onTakePhoto || onSearch);
   return (
     <Menu open={open} onOpenChange={setOpen} withheld>
       <MenuTrigger asChild>
@@ -173,6 +174,12 @@ export function AssistantChatActions({ placement, triggerId, disabled, onAttach,
           <MenuItem onSelect={onAttach} className="rounded-lg">
             <Paperclip aria-hidden className="size-4.5" />
             Attach media
+          </MenuItem>
+        ) : null}
+        {onTakePhoto ? (
+          <MenuItem onSelect={onTakePhoto} className="rounded-lg">
+            <Camera aria-hidden className="size-4.5" />
+            Take photo
           </MenuItem>
         ) : null}
         {onSearch ? (

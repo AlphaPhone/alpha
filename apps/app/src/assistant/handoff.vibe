@@ -2,7 +2,15 @@
 import type { NoteTranscript } from "../notes/selection.vibe"
 import type { PageSpeech } from "../voice/voice.vibe"
 import type { AttachmentSource, ReviewedDraft } from "./attachments.vibe"
-import type { BrowserPageOffer } from "./talk.vibe"
+import type { Attached, BrowserPageOffer } from "./talk.vibe"
+
+export interface ChatPhotoRequest {
+  readonly id: number
+  readonly wasOnCamera: boolean
+  readonly returnDetent: "Sheet" | "Full"
+  readonly cancelDetent: "Bar" | "Typing" | "Sheet" | "Full"
+  readonly deliver: (read: (Attached | undefined)!!) => boolean!!
+}
 
 /** The owner sends a file reviewed in another app to the existing Ask Alpha draft. */
 export service MediaHandoff {
@@ -12,6 +20,10 @@ export service MediaHandoff {
   reviewedDraft(): (ReviewedDraft | undefined)!!
   offerPageSpeech(speech: PageSpeech): boolean!!
   stopPageSpeech(item: number, source?: PageSpeech["source"]): void!!
+  startChatPhoto(request: Omit<ChatPhotoRequest, "id">): ChatPhotoRequest!!
+  currentChatPhoto(): (ChatPhotoRequest | undefined)!!
+  clearChatPhoto(id: number): void!!
+  readonly chatPhotoChanges: Stream.Stream<ChatPhotoRequest | undefined>
 }
 
 export effect function attachToAlpha(source: AttachmentSource, current?: Effect.Effect<boolean>, suggestion?: string): boolean!!MediaHandoff {

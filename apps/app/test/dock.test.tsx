@@ -887,23 +887,23 @@ describe("Ask Alpha dock and shell navigation", () => {
   });
 
   // spec/app/assistant/search.md, "Story: Search my conversations"; spec/app/assistant/attachments.md, "Story: Choose files to attach"
-  it("the Chat actions menu offers only Attach media and Search chat on the resting bar and open sheet", async () => {
+  it("the Chat actions menu offers Attach media, Take photo and Search chat on the resting bar and open sheet", async () => {
     const { runtime } = await mountDock({ view: "Home", flush: underAct });
     const menuItems = () => [...document.querySelectorAll<HTMLElement>("[role=menuitem]")].map((item) => item.textContent);
-    const offersAttachAndSearch = async () => {
+    const offersChatActions = async () => {
       await underAct(() => {
         named("Chat actions")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
       });
-      expect(menuItems()).toEqual(["Attach media", "Search chat"]);
+      expect(menuItems()).toEqual(["Attach media", "Take photo", "Search chat"]);
     };
 
-    await offersAttachAndSearch();
+    await offersChatActions();
     await underAct(() => {
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     });
 
     await openConversationSheet(runtime);
-    await offersAttachAndSearch();
+    await offersChatActions();
   });
 
   // spec/app/assistant/dock.md, "Sending from the bar opens the sheet, where the reply shows"

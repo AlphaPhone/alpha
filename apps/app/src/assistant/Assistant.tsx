@@ -48,7 +48,8 @@ import { type Backs, home } from "../shell/index.vibe";
 import { LayerAssistantTarget } from "../shell/ui.tsx";
 import { isCommsView } from "../shell/views.tsx";
 import type { MediaReview } from "./media-review.vibe";
-import type { Agent } from "../platform/index.vibe";
+import type { MediaHandoff } from "./handoff.vibe";
+import type { Agent, CameraPort } from "../platform/index.vibe";
 import { native, type Device } from "../platform/index.vibe";
 import type { NoteStore } from "../platform/index.vibe";
 import type { Machine as NotesMachine } from "../../gen/app__notes.effect.vibe";
@@ -59,6 +60,7 @@ import { AttachmentPicker, choosePickerRow, clearPickerChoice, importPickerFiles
 import { askComms, draftCardOf, holdAndSend, openChatSearch, openDockSheet, restTyping, startAndSend, startConversation } from "./assistant.vibe";
 import { contactChatActionsId } from "./contact-chat-id.ts";
 import { acceptedFiles, acceptedPhotos, attachmentAuthority, pictureOf, previewFile, removeContactFile, removeFile, retireBrowserPage, retireTranscript, sameBinding } from "./attachments.vibe";
+import { openChatCamera } from "./chat-camera.vibe";
 import { chip, HistorySheets, type MessageActions, useSeen } from "./history.tsx";
 import { ChatScrim, DragStrip, useSheetFollow } from "./follow.tsx";
 import type { CalendarReviews } from "../calendar/reviews.vibe";
@@ -72,7 +74,7 @@ import { From } from "../runtime/index.vibe";
 import { currentSurface, drawnView } from "../surface.ts";
 
 export interface AssistantProps {
-  runtime: ManagedRuntime.ManagedRuntime<ConversationMachine | AttachmentMachine | ChatsMachine | ComposerMachine | SearchMachine | ReplyMachine | VoiceMachine | DockMachine | ShellMachine | CanvasMachine | CommsMachine | ContactMachine | CommsTargetServices | CommsBriefing | CalendarReviews | Talk | MailQuestions | MessagingBridge | LayersMachine | MediaReview | Documents | AttachmentPicker | Agent | Device | KeyValueStore.KeyValueStore | NoteStore | NotesMachine | Backs | InboxMachine | DraftsMachine | Letters | Mail | Telephony, unknown>;
+  runtime: ManagedRuntime.ManagedRuntime<ConversationMachine | AttachmentMachine | ChatsMachine | ComposerMachine | SearchMachine | ReplyMachine | VoiceMachine | DockMachine | ShellMachine | CanvasMachine | CommsMachine | ContactMachine | CommsTargetServices | CommsBriefing | CalendarReviews | Talk | MailQuestions | MessagingBridge | LayersMachine | MediaReview | MediaHandoff | CameraPort | Documents | AttachmentPicker | Agent | Device | KeyValueStore.KeyValueStore | NoteStore | NotesMachine | Backs | InboxMachine | DraftsMachine | Letters | Mail | Telephony, unknown>;
   messageActions?: MessageActions;
   speech?: Pick<AssistantComposerProps, "onTalk" | "onDictate" | "showUnavailableTalk"> & {
     voicePanel?: (onKeyboard: DictationKeyboard) => ReactNode;
@@ -681,6 +683,9 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
             : !onComms && writing.attachable ? () => {
               openLiveAttachments(runtime, attachments, board);
             } : undefined,
+          onTakePhoto: !onComms && !inLayer && !textAsk && writing.attachable ? () => {
+            void runtime.runPromise(openChatCamera());
+          } : undefined,
           onFocusField: () => raiseAll(touchedAsks()),
           onBlur: assistantDetent === "Typing" && !onComms ? (event) => {
             const next = event.relatedTarget;

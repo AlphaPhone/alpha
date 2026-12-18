@@ -3561,4 +3561,21 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
       openingReceipt("show google drive page", shown),
     ]).toEqual([undefined, undefined, undefined, "Sure.", "Sure."]);
   });
+
+  it("shows a clean notice when Take photo is tapped without camera hardware and hides Take photo at the attachment limit", async () => {
+    const world = scene();
+    const { alpha, runtime } = await openAssistant(world, true, true, [...mounts, ...only("home")]);
+    chatAction("Take photo");
+    await vi.waitFor(() => {
+      expect(document.querySelector("section[aria-label='Ask Alpha']")?.textContent).toContain("Camera is unavailable");
+    });
+    expect(showing(await alpha.runtime.runPromise(Effect.flatMap(Shell, (m) => m.get())), "Camera")).toBe(false);
+
+    await runtime.runPromise(Effect.flatMap(Composer, (m) => m.send({ type: "attach", count: 4 })));
+    await until(alpha, runtime, Composer, (s) => s.editor.files === 4);
+    const trigger = button("Chat actions")!;
+    act(() => { trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    const items = [...document.querySelectorAll<HTMLElement>("[role=menuitem]")].map((el) => el.textContent);
+    expect(items).toEqual(["Search chat"]);
+  });
 });

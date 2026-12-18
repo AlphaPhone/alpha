@@ -6,6 +6,7 @@ const onValueChange = fn();
 const onSend = fn();
 const onStop = fn();
 const onAttach = fn();
+const onTakePhoto = fn();
 const onFocusField = fn();
 
 export const meta: ComponentMeta<AssistantComposerProps> = {
@@ -13,6 +14,7 @@ export const meta: ComponentMeta<AssistantComposerProps> = {
     value: "",
     onValueChange,
     onAttach,
+    onTakePhoto,
     onTalk: fn(),
     onSearch: fn(),
     onFocusField,
@@ -49,7 +51,7 @@ export const meta: ComponentMeta<AssistantComposerProps> = {
       await expect([onValueChange.mock.calls.length, onFocusField.mock.calls.length]).toEqual([2, 1]);
       const actions = within(canvasElement).getByRole("button", { name: "Chat actions" });
       await userEvent.click(actions);
-      await expect((await within(canvasElement.ownerDocument.body).findAllByRole("menuitem")).map((item) => item.textContent)).toEqual(["Attach media", "Search chat"]);
+      await expect((await within(canvasElement.ownerDocument.body).findAllByRole("menuitem")).map((item) => item.textContent)).toEqual(["Attach media", "Take photo", "Search chat"]);
       await userEvent.click(await within(canvasElement.ownerDocument.body).findByRole("menuitem", { name: "Search chat" }));
       await waitFor(() => expect(canvasElement.ownerDocument.querySelector("[data-aria-hidden]")).toBeNull());
       if (actions.getBoundingClientRect().width === 0) return;

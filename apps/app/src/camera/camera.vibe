@@ -12,8 +12,10 @@ import { Device } from "../platform/index.vibe"
 import { CameraPort, ownedCaptureId, playable, type CameraCaptureDescriptor, type CameraMedia, type Flash, type LensFacts, type Point } from "../platform/index.vibe"
 import { PhotosPort, latestBrowserCapture, saveBrowserCapture, type CameraCaptureReadback, type PhotoHandoff } from "../platform/index.vibe"
 import type { CapturedPhotoOffer } from "../assistant/attachments.vibe"
+import { MediaHandoff } from "../assistant/handoff.vibe"
+import type { Attached } from "../assistant/talk.vibe"
 import { SystemSettings } from "../platform/index.vibe"
-import { answer, applying, contained, due, reacting, receipted, receiptedStream, run, started, stream, together, untimed, type Due, type Job, type SentBy } from "../runtime/index.vibe"
+import { answer, applying, contained, due, fresh, reacting, receipted, receiptedStream, run, started, stream, together, untimed, type Due, type Job, type SentBy } from "../runtime/index.vibe"
 import { checkPendingCopy } from "./pending-copy.ts"
 import { From } from "../runtime/index.vibe"
 
@@ -547,9 +549,8 @@ module bytes {
   }
 
   /** @throws {never} */
-  export async function imageData(source: string): Promise<string | undefined> {
-    const file = await imageBlob(source)
-    if (file === undefined) return undefined
+  export function blobData(file: Blob): Promise<string | undefined> {
+    if (!file.type.startsWith("image/") || file.size === 0 || file.size > 5_000_000) return Promise.resolve(undefined)
     return new Promise((resolve) => {
       const reader = new FileReader()
       reader.onload = () => resolve(typeof reader.result === "string" ? reader.result.slice(reader.result.indexOf(",") + 1) : undefined)
@@ -557,8 +558,14 @@ module bytes {
       reader.readAsDataURL(file)
     })
   }
+
+  /** @throws {never} */
+  export async function imageData(source: string): Promise<string | undefined> {
+    const file = await imageBlob(source)
+    return file === undefined ? undefined : blobData(file)
+  }
 }
-import { imageData, objectUrl } from bytes
+import { blobData, imageData, objectUrl } from bytes
 
 // spec/app/photos/index.md, "A pending saved copy is checked once instead of forgotten"
 const pendingCopy = started(effect {
@@ -567,7 +574,85 @@ const pendingCopy = started(effect {
   try ignore(tryPromise(() => checkPendingCopy(phone.value)))
 }, "checking pending saved copy")
 
-export const camera = together(reacting(Camera, { carry, timers }), assets, visit, hardware, volume, mode, approval, latest, videoThumbnail, pendingCopy)
+const inlineImageData = /^data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/]+={0,2})$/i
+
+effect function readOwnerCapturedPhoto(media: CameraMedia): (Attached | undefined)!!PhotosPort {
+  const full = try readCapturedPhoto(media)
+  if (full !== undefined) return full
+  const inline = inlineImageData.exec(media.source)
+  if (inline !== null) {
+    return { id: media.libraryId || fresh(), name: "Camera.jpg", mimeType: inline[1].toLowerCase(), data: inline[2] }
+  }
+  const blob = media.blob
+  const data = blob !== undefined
+    ? (tryPromise(() => blobData(blob)) catch () => undefined)
+    : (tryPromise(() => imageData(media.source)) catch () => undefined)
+  if (data === undefined) return undefined
+  const mimeType = media.mime.startsWith("image/") ? media.mime : "image/jpeg"
+  return { id: media.libraryId || fresh(), name: "Camera.jpg", mimeType, data }
+}
+
+const chatCapture = started(effect {
+  const machine = try Camera.Machine
+  const shell = try Shell.Machine
+  const assets = try CameraAssets
+  const handoff = try MediaHandoff
+  const photos = try PhotosPort
+  let activeId = 0
+  let pendingShot: { readonly requestId: number; readonly previousLast: number } | undefined
+  const events = Stream.merge(Stream.merge(machine.changes, shell.changes), handoff.chatPhotoChanges)
+  try Stream.runForEach(events, effect () => {
+    const pending = try handoff.currentChatPhoto()
+    if (pending === undefined) {
+      activeId = 0
+      pendingShot = undefined
+      return
+    }
+    const where = try shell.get()
+    const state = try machine.get()
+    const onViewfinder = Shell.showing(where, "Camera") && where.assistant === "Bar"
+    if (onViewfinder) {
+      if (activeId !== pending.id) {
+        activeId = pending.id
+        pendingShot = undefined
+      }
+      if (state.showing && state.mode !== "Photo" && Camera.canSetMode(state, "Photo", "Owner")) {
+        try contained(machine.send({ type: "setMode", mode: "Photo" }, From.owner), "switching to Photo mode")
+      }
+    } else {
+      if (activeId === pending.id) {
+        activeId = 0
+        pendingShot = undefined
+        try handoff.clearChatPhoto(pending.id)
+      }
+      return
+    }
+    if (state.shot !== 0 && state.shotFor === 0 && pendingShot?.requestId !== pending.id) {
+      pendingShot = { requestId: pending.id, previousLast: state.last }
+      return
+    }
+    if (pendingShot !== undefined && pendingShot.requestId === pending.id && state.shot === 0) {
+      const { previousLast } = pendingShot
+      pendingShot = undefined
+      if (state.last === 0 || state.last === previousLast) return
+      activeId = 0
+      try handoff.clearChatPhoto(pending.id)
+      const media = try assets.read(state.last)
+      if (media !== undefined) {
+        const read = Effect.provideService(readOwnerCapturedPhoto(media), PhotosPort, photos)
+        try pending.deliver(read)
+      }
+      if (!pending.wasOnCamera && Shell.showing(try shell.get(), "Camera") && (try shell.get()).assistant === "Bar") {
+        try contained(shell.send({ type: "goBack" }), "returning from Camera")
+      }
+      if (Shell.canRaise(try shell.get(), pending.returnDetent)) {
+        try contained(shell.send({ type: "raise", detent: pending.returnDetent }), "returning to Ask Alpha")
+      }
+    }
+  })
+}, "Camera chat capture")
+
+export const camera = together(reacting(Camera, { carry, timers }), assets, visit, hardware, volume, mode, approval, latest, videoThumbnail, pendingCopy, chatCapture)
 
 effect function confirmedSetting<T>(
   writes: SubscriptionRef.SubscriptionRef<ControlReceipt<T> | undefined>, ticket: number, setting: T, previous?: ControlReceipt<T>,
@@ -646,9 +731,22 @@ export effect function cameraScreenPress(setting: string, press: () => boolean, 
 export const cameraBack = effect {
   const machine = try Camera.Machine
   const state = try machine.get()
-  if (!Camera.recordingTakesBack(state)) return false
-  if (Camera.canStopRecording(state, "Owner"))
-    try contained(machine.send({ type: "stopRecording", now: untimed }, From.owner), "stopping the recording")
+  if (Camera.recordingTakesBack(state)) {
+    if (Camera.canStopRecording(state, "Owner"))
+      try contained(machine.send({ type: "stopRecording", now: untimed }, From.owner), "stopping the recording")
+    return true
+  }
+  const handoff = try MediaHandoff
+  const pending = try handoff.currentChatPhoto()
+  if (pending === undefined) return false
+  try handoff.clearChatPhoto(pending.id)
+  const shell = try Shell.Machine
+  if (!pending.wasOnCamera && Shell.showing(try shell.get(), "Camera") && (try shell.get()).assistant === "Bar") {
+    try contained(shell.send({ type: "goBack" }), "leaving Camera")
+  }
+  if (Shell.canRaise(try shell.get(), pending.cancelDetent)) {
+    try contained(shell.send({ type: "raise", detent: pending.cancelDetent }), "returning to Ask Alpha")
+  }
   return true
 }
 
