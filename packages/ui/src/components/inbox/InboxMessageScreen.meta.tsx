@@ -55,7 +55,7 @@ export const meta: ComponentMeta<InboxMessageScreenProps> = {
     "Images hidden": async ({ canvasElement }: { canvasElement: HTMLElement }) => {
       onShowImages.mockClear();
       const canvas = within(canvasElement);
-      await expect(canvas.getByText("3 remote images hidden")).toBeVisible();
+      await waitFor(() => expect(canvas.getByText("3 remote images hidden")).toBeVisible());
       await userEvent.click(canvas.getByRole("button", { name: "Show images" }));
       await expect(onShowImages.mock.calls.length).toBe(1);
     },
