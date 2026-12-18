@@ -159,6 +159,57 @@ public final class AlphaLocalLlmTest {
         assertEquals("tool_calls", openAi.getJSONArray("choices").getJSONObject(0).getString("finish_reason"));
     }
 
+    @Test public void gemma4UnquotedKeyNormalizerPreservesColonsInsideQuotedValuesAndGuardsContextOverflow() throws Exception {
+        String gemmaNested = "<|tool_call>call:run_action{action:<|\"|>REMINDERS_MANAGE<|\"|>,args:{op:<|\"|>create<|\"|>,title:<|\"|>Call plumber, note: 5pm<|\"|>,dueDate:<|\"|>today<|\"|>}}<tool_call|>";
+        AlphaLocalChatTemplate.ParsedCompletion parsed = AlphaLocalChatTemplate.parseOutput("gemma4", gemmaNested, 24, 18);
+        assertEquals(1, parsed.toolCalls().size());
+        assertEquals("run_action", parsed.toolCalls().get(0).name());
+        assertEquals("REMINDERS_MANAGE", parsed.toolCalls().get(0).arguments().getString("action"));
+        assertEquals("Call plumber, note: 5pm", parsed.toolCalls().get(0).arguments().getJSONObject("args").getString("title"));
+
+        Path tempDir = Files.createTempDirectory("alpha-local-llm-ctx-guard-");
+        AlphaLocalModelManager manager = new AlphaLocalModelManager(
+            tempDir.toFile(),
+            () -> false,
+            new AlphaLocalModelManager.DeviceMetricsProvider() {
+                @Override public long totalRamMb() { return 6144L; }
+                @Override public long freeDiskMb() { return 50_000L; }
+            },
+            null
+        );
+        AtomicInteger prefillCalls = new AtomicInteger(0);
+        AlphaLocalInferenceHost.NativeLlmEngine overflowingEngine = new AlphaLocalInferenceHost.NativeLlmEngine() {
+            @Override public boolean isAvailable() { return true; }
+            @Override public long openContext(String bundleDir) { return 1L; }
+            @Override public void closeContext(long contextHandle) {}
+            @Override public int[] tokenize(long contextHandle, byte[] promptUtf8) {
+                return new int[AlphaLocalLlmCatalog.TIGHT_CONTEXT_TOKENS];
+            }
+            @Override public long openStream(long contextHandle, int maxTokens, float temperature, float topP, int topK, int nGpuLayers, String drafterPath) { return 2L; }
+            @Override public void prefill(long streamHandle, int[] tokens) { prefillCalls.incrementAndGet(); }
+            @Override public String nextStep(long streamHandle, int maxStepTokens) { return "{\"text\":\"\",\"done\":true,\"nout\":0}"; }
+            @Override public void resetStream(long streamHandle) {}
+            @Override public void closeStream(long streamHandle) {}
+        };
+        AlphaLocalInferenceHost host = new AlphaLocalInferenceHost(
+            tempDir.resolve("local-llm.sock"),
+            manager,
+            overflowingEngine,
+            hostUnixSocketServerFactory(),
+            0L
+        );
+        IOException overflow = assertThrows(IOException.class, () -> host.generate(
+            AlphaLocalLlmCatalog.DEFAULT_MODEL_ID,
+            List.of(AlphaLocalChatTemplate.ChatMessage.of("user", "Remind me to call the plumber")),
+            List.of(),
+            128,
+            0.2f,
+            null
+        ));
+        assertTrue(overflow.getMessage().contains("exceeds local context window"));
+        assertEquals(0, prefillCalls.get());
+    }
+
     @Test public void modelManagerSupportsResumableRangeSha256MeteredGuardAndTrimMemory() throws Exception {
         Path tempDir = Files.createTempDirectory("alpha-local-llm-mgr-");
         byte[] payload = "GGUF-LOCAL-GEMMA-4-TEST-WEIGHTS-0123456789ABCDEF".repeat(64).getBytes(StandardCharsets.UTF_8);

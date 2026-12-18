@@ -23,7 +23,6 @@ public final class AlphaLocalChatTemplate {
     private static final Pattern QWEN_FUNCTION_BLOCK = Pattern.compile("^<function=([^>\\s]+)>([\\s\\S]*?)</function>$");
     private static final Pattern QWEN_PARAMETER = Pattern.compile("<parameter=([^>\\s]+)>([\\s\\S]*?)</parameter>");
     private static final Pattern GEMMA_QUOTED_STRING = Pattern.compile("<\\|\"\\|>([\\s\\S]*?)<\\|\"\\|>");
-    private static final Pattern UNQUOTED_KEY = Pattern.compile("([{,]\\s*)([A-Za-z_][A-Za-z0-9_-]*)\\s*:");
 
     /** Single chat turn in an OpenAI-style conversation. */
     public record ChatMessage(String role, String content, String name, String toolCallId, List<ParsedToolCall> toolCalls) {
@@ -465,6 +464,66 @@ public final class AlphaLocalChatTemplate {
         }
     }
 
+    private static String quoteUnquotedGemmaKeys(String input) {
+        StringBuilder out = new StringBuilder(input.length() + 16);
+        boolean inString = false;
+        boolean escaped = false;
+        boolean expectKey = false;
+        int len = input.length();
+        for (int i = 0; i < len; i++) {
+            char ch = input.charAt(i);
+            if (inString) {
+                out.append(ch);
+                if (escaped) {
+                    escaped = false;
+                } else if (ch == '\\') {
+                    escaped = true;
+                } else if (ch == '"') {
+                    inString = false;
+                }
+                continue;
+            }
+            if (ch == '"') {
+                inString = true;
+                expectKey = false;
+                out.append(ch);
+                continue;
+            }
+            if (ch == '{' || ch == ',') {
+                expectKey = true;
+                out.append(ch);
+                continue;
+            }
+            if (expectKey && ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || ch == '_')) {
+                int end = i + 1;
+                while (end < len) {
+                    char next = input.charAt(end);
+                    if ((next >= 'A' && next <= 'Z') || (next >= 'a' && next <= 'z')
+                        || (next >= '0' && next <= '9') || next == '_' || next == '-') {
+                        end++;
+                    } else {
+                        break;
+                    }
+                }
+                int colon = end;
+                while (colon < len && Character.isWhitespace(input.charAt(colon))) {
+                    colon++;
+                }
+                if (colon < len && input.charAt(colon) == ':') {
+                    out.append('"').append(input, i, end).append("\":");
+                    i = colon;
+                    expectKey = false;
+                    continue;
+                }
+                expectKey = false;
+            } else if (!Character.isWhitespace(ch)) {
+                expectKey = false;
+            }
+            out.append(ch);
+        }
+        return out.toString();
+    }
+
     private static JSONObject parseGemmaArguments(String raw) {
         if (raw == null) return null;
         String trimmed = raw.trim();
@@ -478,7 +537,7 @@ public final class AlphaLocalChatTemplate {
             quoted.appendReplacement(normalized, Matcher.quoteReplacement(JSONObject.quote(quoted.group(1))));
         }
         quoted.appendTail(normalized);
-        String jsonified = UNQUOTED_KEY.matcher(normalized.toString()).replaceAll("$1\"$2\":");
+        String jsonified = quoteUnquotedGemmaKeys(normalized.toString());
         try {
             return new JSONObject(jsonified);
         } catch (JSONException failed) {

@@ -4,7 +4,17 @@ import os from "node:os";
 import path from "node:path";
 import { runWithTrajectoryContext, type IAgentRuntime } from "@elizaos/core";
 import { describe, expect, it } from "vitest";
-import { AlphaLocalLlmController, localLlmRoutes, LOCAL_LLM_DEFAULT_MODEL_ID, MAX_LOCAL_PROMPT_CHARS, MAX_LOCAL_TOOLS_CHARS } from "../src/plugins/local-llm.ts";
+import {
+  AlphaLocalLlmController,
+  compactLocalPromptText,
+  compactLocalUdsMessages,
+  isLocalSystemPromptLeak,
+  localLlmRoutes,
+  LOCAL_LLM_DEFAULT_MODEL_ID,
+  MAX_LOCAL_PROMPT_CHARS,
+  MAX_LOCAL_TOOLS_CHARS,
+  parseLocalModelOutput,
+} from "../src/plugins/local-llm.ts";
 
 async function withUdsHost(
   prefix: string,
@@ -562,6 +572,160 @@ describe('Local UDS tool-schema budget, abort cancel, and warm-up (spec/agent/in
           responseSchema: mergedSchema,
         });
         expect(frames).toHaveLength(2);
+      },
+    );
+  });
+
+  it("retains run_action and tool_search ahead of oversized device tools so local reminder turns execute REMINDERS_MANAGE", async () => {
+    const requests: Record<string, unknown>[] = [];
+    await withUdsHost(
+      "alpha-local-reminder-tools-",
+      (frame, socket) => {
+        requests.push(frame);
+        socket.end(`${JSON.stringify({
+          id: frame.id,
+          event: "done",
+          ok: true,
+          text: '<|tool_call>call:run_action{action:<|"|>REMINDERS_MANAGE<|"|>,args:{op:<|"|>create<|"|>,title:<|"|>Call plumber, note: 5pm<|"|>,dueDate:<|"|>today<|"|>,dueTime:<|"|>17:00<|"|>}}<tool_call|>',
+          finishReason: "stop",
+        })}\n`);
+      },
+      async (controller) => {
+        const result = await controller.generate({
+          system: "You are Alpha, made by Alpha Compute. You assist on Alpha Phone.\n\nFor matches in `[retrieved_tools]`, call `run_action` directly with exact args.",
+          stream: true,
+          toolChoice: "auto",
+          messages: [{
+            role: "user",
+            content: `Remind me to call the plumber at 5 pm today.\n\nNote from the agent host, not the person:\n${"Ambient device metadata line.\n".repeat(80)}[retrieved_tools]\nThese tools are ALREADY discovered — call run_action directly.\n- REMINDERS_MANAGE(op?:create|list, title?, dueDate?, dueTime?): Manage reminders.`,
+          }],
+          tools: [
+            buildOversizedProposalTool(false),
+            {
+              name: "DEVICE_CONTROL",
+              description: "Control external foreground app.".repeat(10),
+              parameters: { type: "object", properties: { op: { type: "object", description: "Verbose op ".repeat(80) } } },
+            },
+            {
+              name: "VIEWS",
+              description: "Show an Alpha view.",
+              parameters: { type: "object", properties: { view: { type: "string", description: "View id" } } },
+            },
+            {
+              name: "run_action",
+              description: "Execute a discovered action with exact arguments.",
+              parameters: {
+                type: "object",
+                required: ["action", "args"],
+                properties: {
+                  action: { type: "string", description: "Exact action name" },
+                  args: { type: "object", description: "Action arguments object" },
+                },
+              },
+            },
+            {
+              name: "tool_search",
+              description: "Search deferred app tools.",
+              parameters: {
+                type: "object",
+                required: ["query"],
+                properties: {
+                  query: { type: "string", description: "Search query" },
+                },
+              },
+            },
+          ],
+        });
+
+        const sentTools = requests[0]?.tools as readonly Record<string, unknown>[];
+        const sentToolNames = sentTools.map((tool) => (tool.function as Record<string, unknown>).name);
+        expect(sentToolNames.slice(0, 2)).toEqual(["run_action", "tool_search"]);
+        expect(JSON.stringify(sentTools).length).toBeLessThanOrEqual(MAX_LOCAL_TOOLS_CHARS);
+
+        const sentMessages = requests[0]?.messages as readonly { readonly role?: string; readonly content?: string }[];
+        const sentUser = sentMessages.find((msg) => msg.role === "user")?.content ?? "";
+        expect(sentUser).toContain("[retrieved_tools]");
+        expect(sentUser).toContain("REMINDERS_MANAGE");
+
+        expect(result).toMatchObject({
+          text: "",
+          finishReason: "tool_calls",
+          toolCalls: [{
+            name: "run_action",
+            arguments: {
+              action: "REMINDERS_MANAGE",
+              args: {
+                op: "create",
+                title: "Call plumber, note: 5pm",
+                dueDate: "today",
+                dueTime: "17:00",
+              },
+            },
+          }],
+        });
+      },
+    );
+  });
+
+  it("never slices system instructions mid-word during local compaction and blocks leaked system-prompt fragments", async () => {
+    const legacyCharacterSystem = [
+      'You are Alpha, made by Alpha Compute. You assist on Alpha Phone. Say "you", never "the owner" or "the user".',
+      "For matches in `[retrieved_tools]`, call `run_action` directly with exact args.",
+      "Home edits are manual. ".repeat(120),
+      "On Home long-press empty space, tap Add to Home to add, drag to move or tap Remove, then Done.",
+    ].join("\n\n");
+    const plannerMarker = "Begin all text with one tag the person never sees: [promise] when saying you heard a request, or [answer] for your complete reply.";
+    const fullSystem = `${legacyCharacterSystem}\n\n${plannerMarker}`;
+
+    const compacted = compactLocalUdsMessages([
+      { role: "system", content: fullSystem },
+      { role: "user", content: "Remind me to call the plumber at 5 pm today." },
+    ]);
+    const sentSystem = typeof compacted[0]?.content === "string" ? compacted[0].content : "";
+    expect(sentSystem.startsWith("You are Alpha, made by Alpha Compute.")).toBe(true);
+    expect(sentSystem).not.toContain("ove or tap Remove, then Done.");
+    expect(sentSystem).toContain("run_action");
+    expect(sentSystem).toContain("[answer]");
+
+    const compactedPrompt = compactLocalPromptText(`Alpha header text ${"middle words ".repeat(200)}drag to move or tap Remove, then Done.`, 240);
+    expect(compactedPrompt).not.toMatch(/(?:^|\n)ove or tap Remove, then Done\./u);
+
+    expect(isLocalSystemPromptLeak("ove or tap Remove, then Done.", [fullSystem])).toBe(true);
+    expect(isLocalSystemPromptLeak("[answer] ove or tap Remove, then Done.", [fullSystem])).toBe(true);
+    expect(isLocalSystemPromptLeak("mode=voice: 1-3 short sentences, plain text.", [fullSystem])).toBe(true);
+    expect(isLocalSystemPromptLeak("[answer] I set a reminder to call the plumber at 5:00 PM today.", [fullSystem])).toBe(false);
+    expect(isLocalSystemPromptLeak("Phone cannot block a number yet.", [fullSystem])).toBe(false);
+
+    const parsedGemma = parseLocalModelOutput(
+      '<|tool_call>call:run_action{action:<|"|>REMINDERS_MANAGE<|"|>,args:{op:<|"|>create<|"|>,title:<|"|>Call plumber, urgent: today<|"|>}}<tool_call|>',
+      new Set(["run_action"]),
+    );
+    expect(parsedGemma.toolCalls).toHaveLength(1);
+    expect(parsedGemma.toolCalls[0]?.arguments).toEqual({
+      action: "REMINDERS_MANAGE",
+      args: { op: "create", title: "Call plumber, urgent: today" },
+    });
+
+    await withUdsHost(
+      "alpha-local-leak-guard-",
+      (frame, socket) => {
+        socket.end(`${JSON.stringify({
+          id: frame.id,
+          event: "done",
+          ok: true,
+          text: "ove or tap Remove, then Done.",
+          finishReason: "stop",
+        })}\n`);
+      },
+      async (controller) => {
+        const reply = await controller.generate({
+          system: fullSystem,
+          stream: true,
+          messages: [{ role: "user", content: "Yes, set it." }],
+        });
+        expect(typeof reply === "string" ? reply : reply.text).toBe(
+          "[answer] I couldn't complete that request locally. Please try rephrasing or try again.",
+        );
       },
     );
   });
