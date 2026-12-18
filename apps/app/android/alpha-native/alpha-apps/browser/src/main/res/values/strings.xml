@@ -1,4 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Browser</string>
+    <string name="browser_toast_no_app_for_link">No app could open this link.</string>
+    <string name="browser_toast_verify_page_failed">Could not verify this page. It may have changed or contain sensitive information.</string>
+    <string name="browser_toast_page_changed">Page changed. Review it and try again.</string>
+    <string name="browser_toast_release_secure_tab">Open the release in a regular, secure tab to download it.</string>
+    <string name="browser_toast_share_failed">Could not open sharing.</string>
+    <string name="browser_toast_no_downloads_app">No downloads app available.</string>
 </resources>

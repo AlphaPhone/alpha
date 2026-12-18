@@ -1,4 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Notes</string>
+    <string name="notes_toast_confirm_change">Notes couldn’t confirm the change. Check Recently deleted.</string>
+    <string name="notes_toast_stop_recording">Stop recording before opening a different note.</string>
+    <string name="notes_toast_waiting_save">Waiting for this note to finish saving.</string>
+    <string name="notes_toast_move_deleted_failed">Notes couldn’t move this note to Recently deleted.</string>
 </resources>

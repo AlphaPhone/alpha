@@ -476,9 +476,9 @@ private fun SlackOnboardingScreen(
                         Spacer(modifier = Modifier.height(6.dp))
                         if (uiState.isOAuthInProgress) {
                             val progressLabel = when {
-                                uiState.startingOAuth -> "Starting Slack sign-in..."
-                                uiState.completingOAuth -> "Finishing Slack sign-in..."
-                                else -> "Waiting for Slack..."
+                                uiState.startingOAuth -> "Starting Slack sign-in…"
+                                uiState.completingOAuth -> "Finishing Slack sign-in…"
+                                else -> "Waiting for Slack…"
                             }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -739,9 +739,9 @@ private fun SlackChannelsListScreen(
             if (uiState.isOAuthInProgress) {
                 item(key = "slack-oauth-adding") {
                     val progressLabel = when {
-                        uiState.startingOAuth -> "Starting Slack sign-in..."
-                        uiState.completingOAuth -> "Finishing Slack sign-in..."
-                        else -> "Waiting for Slack..."
+                        uiState.startingOAuth -> "Starting Slack sign-in…"
+                        uiState.completingOAuth -> "Finishing Slack sign-in…"
+                        else -> "Waiting for Slack…"
                     }
                     HairlineCard(
                         modifier = Modifier
@@ -1349,7 +1349,7 @@ private fun SlackConversationScreen(
                     val detail = listOfNotNull(
                         sizeLabel.takeIf { it.isNotBlank() },
                         upload.mimeType,
-                        if (uiState.uploadingFile) "Uploading..." else null,
+                        if (uiState.uploadingFile) "Uploading…" else null,
                     ).joinToString(" | ")
                     SlackComposerContextBanner(
                         title = upload.fileName,
@@ -1398,7 +1398,7 @@ private fun SlackConversationScreen(
                         Spacer(modifier = Modifier.weight(1f))
                         Text(
                             text = if (uiState.uploadingFile) {
-                                "Uploading..."
+                                "Uploading…"
                             } else if (uiState.pendingUpload != null) {
                                 "Ready to upload"
                             } else {

@@ -14,6 +14,8 @@ import ai.alphacompute.nativeui.components.SettingsSectionHeader
 import ai.alphacompute.nativeui.components.StatusPill
 import ai.alphacompute.nativeui.components.StatusTone
 import ai.alphacompute.os.settings.LocalAiMeteredConfirmationVisit
+import ai.alphacompute.os.settings.R
+import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -89,6 +91,21 @@ internal fun LocalAiScreen(
 ) {
     val list = rememberLazyListState()
     val prompt = state.meteredPrompt
+    val engineTone = if (state.engineAvailable) StatusTone.Ok else StatusTone.Warn
+    val engineLabel = stringResource(if (state.engineAvailable) R.string.local_ai_engine_ready else R.string.local_ai_engine_unavailable)
+    val totalRam = LocalAiJsonParser.formatMegabytes(state.deviceRamMb)
+    val ramBase = if (state.availableRamMb >= 0L) {
+        stringResource(R.string.local_ai_ram_free_of, LocalAiJsonParser.formatMegabytes(state.availableRamMb), totalRam)
+    } else {
+        totalRam
+    }
+    val ramSummary = if (state.ramTier.isNotBlank()) {
+        stringResource(R.string.local_ai_ram_with_tier, ramBase, state.ramTier)
+    } else {
+        ramBase
+    }
+    val activeName = state.activeModel?.displayName ?: state.activeModelId ?: stringResource(R.string.local_ai_none_selected)
+    val activeSummary = stringResource(R.string.local_ai_active_summary, activeName, state.activeStatus)
     SideEffect { confirmation.drawnPrompt = prompt }
     AndroidSettingsScaffold(
         title = NativeSettingsScreen.LOCAL_AI_TITLE,
@@ -134,19 +151,19 @@ internal fun LocalAiScreen(
                                 }
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "Alpha Core unavailable",
+                                        text = stringResource(R.string.local_ai_core_unavailable),
                                         style = MaterialTheme.typography.titleMedium,
                                         color = MaterialTheme.colorScheme.onSurface,
                                     )
                                     Text(
                                         text = state.errorMessage
-                                            ?: "Connect to Alpha Core to view device RAM fit and manage on-device models.",
+                                            ?: stringResource(R.string.local_ai_core_unavailable_summary),
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
                                 StatusPill(
-                                    label = if (state.busy) "Connecting" else "Offline",
+                                    label = stringResource(if (state.busy) R.string.local_ai_status_connecting else R.string.local_ai_status_offline),
                                     tone = if (state.busy) StatusTone.Active else StatusTone.Warn,
                                 )
                             }
@@ -161,7 +178,7 @@ internal fun LocalAiScreen(
                                         strokeWidth = 2.dp,
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Connecting...")
+                                    Text(stringResource(R.string.local_ai_action_connecting))
                                 } else {
                                     Icon(
                                         imageVector = Icons.Rounded.Refresh,
@@ -169,7 +186,7 @@ internal fun LocalAiScreen(
                                         modifier = Modifier.size(18.dp),
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Retry connection")
+                                    Text(stringResource(R.string.local_ai_action_retry_connection))
                                 }
                             }
                         }
@@ -179,7 +196,7 @@ internal fun LocalAiScreen(
             item(key = "local_ai_offline_banner") {
                 SettingsInfoBanner(
                     icon = Icons.Rounded.Shield,
-                    text = "Local AI model downloads, SHA-256 verification, and native llama.cpp inference are hosted by signature-verified Alpha Core.",
+                    text = stringResource(R.string.local_ai_offline_banner),
                 )
             }
             return@AndroidSettingsScaffold
@@ -201,7 +218,7 @@ internal fun LocalAiScreen(
                                 strokeWidth = 2.5.dp,
                             )
                             Text(
-                                text = "Loading local AI status from Alpha Core...",
+                                text = stringResource(R.string.local_ai_loading_status),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -210,24 +227,6 @@ internal fun LocalAiScreen(
                 }
             }
             return@AndroidSettingsScaffold
-        }
-
-        val engineTone = if (state.engineAvailable) StatusTone.Ok else StatusTone.Warn
-        val engineLabel = if (state.engineAvailable) "Engine ready" else "Engine unavailable"
-        val ramSummary = buildString {
-            if (state.availableRamMb >= 0L) {
-                append("${LocalAiJsonParser.formatMegabytes(state.availableRamMb)} free of ")
-            }
-            append(LocalAiJsonParser.formatMegabytes(state.deviceRamMb))
-            if (state.ramTier.isNotBlank()) {
-                append(" (${state.ramTier} tier)")
-            }
-        }
-        val activeSummary = buildString {
-            val activeName = state.activeModel?.displayName ?: state.activeModelId ?: "None selected"
-            append(activeName)
-            append(" - ")
-            append(state.activeStatus)
         }
 
         item(key = "local_ai_hero") {
@@ -259,7 +258,7 @@ internal fun LocalAiScreen(
                             }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "On-device inference",
+                                    text = stringResource(R.string.local_ai_on_device_inference),
                                     style = MaterialTheme.typography.titleMedium,
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
@@ -303,7 +302,7 @@ internal fun LocalAiScreen(
                                     modifier = Modifier.size(18.dp),
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Release RAM")
+                                Text(stringResource(R.string.local_ai_action_release_ram))
                             }
                             OutlinedButton(
                                 onClick = onAdoptPreStaged,
@@ -316,23 +315,25 @@ internal fun LocalAiScreen(
                                     modifier = Modifier.size(18.dp),
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Scan staged")
+                                Text(stringResource(R.string.local_ai_action_scan_staged))
                             }
                         }
                     }
                 }
                 item {
                     SettingsActionRow(
-                        title = "Device memory",
+                        title = stringResource(R.string.local_ai_device_memory_title),
                         summary = ramSummary,
                         leadingIcon = Icons.Rounded.Memory,
                         trailingContent = {
                             StatusPill(
-                                label = when {
-                                    state.lowMemory -> "Low RAM"
-                                    state.constrainedRamDevice -> "8 GB guard"
-                                    else -> "Headroom"
-                                },
+                                label = stringResource(
+                                    when {
+                                        state.lowMemory -> R.string.local_ai_memory_low_ram
+                                        state.constrainedRamDevice -> R.string.local_ai_memory_8gb_guard
+                                        else -> R.string.local_ai_memory_headroom
+                                    },
+                                ),
                                 tone = when {
                                     state.lowMemory -> StatusTone.Error
                                     state.constrainedRamDevice -> StatusTone.Active
@@ -344,12 +345,15 @@ internal fun LocalAiScreen(
                 }
                 item {
                     SettingsActionRow(
-                        title = "Available storage",
-                        summary = "${LocalAiJsonParser.formatMegabytes(state.freeDiskMb)} free for GGUF bundles",
+                        title = stringResource(R.string.local_ai_available_storage_title),
+                        summary = stringResource(
+                            R.string.local_ai_available_storage_summary,
+                            LocalAiJsonParser.formatMegabytes(state.freeDiskMb),
+                        ),
                         leadingIcon = Icons.Rounded.Storage,
                         trailingContent = {
                             StatusPill(
-                                label = "${state.installedCount}/${state.models.size} installed",
+                                label = stringResource(R.string.local_ai_installed_count, state.installedCount, state.models.size),
                                 tone = if (state.installedCount > 0) StatusTone.Ok else StatusTone.Neutral,
                             )
                         },
@@ -357,16 +361,18 @@ internal fun LocalAiScreen(
                 }
                 item {
                     SettingsActionRow(
-                        title = "Download network",
-                        summary = if (state.metered) {
-                            "Metered link active - large downloads ask before using cellular data"
-                        } else {
-                            "Unmetered Wi-Fi detected - resumable Range downloads ready"
-                        },
+                        title = stringResource(R.string.local_ai_download_network_title),
+                        summary = stringResource(
+                            if (state.metered) {
+                                R.string.local_ai_network_metered_summary
+                            } else {
+                                R.string.local_ai_network_wifi_summary
+                            },
+                        ),
                         leadingIcon = if (state.metered) Icons.Rounded.SignalCellularAlt else Icons.Rounded.Wifi,
                         trailingContent = {
                             StatusPill(
-                                label = if (state.metered) "Metered" else "Wi-Fi",
+                                label = stringResource(if (state.metered) R.string.local_ai_network_metered else R.string.local_ai_network_wifi),
                                 tone = if (state.metered) StatusTone.Warn else StatusTone.Ok,
                             )
                         },
@@ -375,11 +381,11 @@ internal fun LocalAiScreen(
                 if (!state.lastEvictionReason.isNullOrBlank()) {
                     item {
                         SettingsActionRow(
-                            title = "Last memory release",
-                            summary = "Weights evicted (${state.lastEvictionReason})",
+                            title = stringResource(R.string.local_ai_last_memory_release_title),
+                            summary = stringResource(R.string.local_ai_weights_evicted, state.lastEvictionReason.orEmpty()),
                             leadingIcon = Icons.Rounded.Warning,
                             trailingContent = {
-                                StatusPill(label = "Released", tone = StatusTone.Neutral)
+                                StatusPill(label = stringResource(R.string.local_ai_status_released), tone = StatusTone.Neutral)
                             },
                         )
                     }
@@ -419,12 +425,12 @@ internal fun LocalAiScreen(
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             Text(
-                                text = "Download $pendingName over cellular?",
+                                text = stringResource(R.string.local_ai_metered_confirm_title, pendingName),
                                 style = MaterialTheme.typography.titleMedium,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                             Text(
-                                text = "You are on a metered network. Downloading a multi-gigabyte model may use cellular data.",
+                                text = stringResource(R.string.local_ai_metered_confirm_body),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -447,7 +453,7 @@ internal fun LocalAiScreen(
                                         !pending.isDownloading && pending.fit.fitsRam && pending.fit.fitsDisk,
                                     modifier = Modifier.weight(1f),
                                 ) {
-                                    Text("Use cellular")
+                                    Text(stringResource(R.string.local_ai_action_use_cellular))
                                 }
                             }
                         }
@@ -457,7 +463,7 @@ internal fun LocalAiScreen(
         }
 
         item(key = "mode_header") {
-            SettingsSectionHeader(title = "AI routing mode")
+            SettingsSectionHeader(title = stringResource(R.string.local_ai_routing_mode_header))
         }
 
         item(key = "mode_group") {
@@ -477,7 +483,7 @@ internal fun LocalAiScreen(
         }
 
         item(key = "models_header") {
-            SettingsSectionHeader(title = "Curated on-device models")
+            SettingsSectionHeader(title = stringResource(R.string.local_ai_curated_models_header))
         }
 
         if (state.models.isEmpty()) {
@@ -485,8 +491,8 @@ internal fun LocalAiScreen(
                 SettingsCardGroup {
                     item {
                         SettingsActionRow(
-                            title = "No curated models reported",
-                            summary = "Alpha Core returned an empty model catalog. Tap refresh to query again.",
+                            title = stringResource(R.string.local_ai_no_curated_models_title),
+                            summary = stringResource(R.string.local_ai_no_curated_models_summary),
                             leadingIcon = Icons.Rounded.Memory,
                             onClick = onRefresh,
                         )
@@ -517,7 +523,7 @@ internal fun LocalAiScreen(
         item(key = "local_ai_footer") {
             SettingsInfoBanner(
                 icon = Icons.Rounded.Shield,
-                text = "Models are downloaded over resumable HTTP Range transfers, verified against pinned SHA-256 digests before activation, and stored in no-backup device storage.",
+                text = stringResource(R.string.local_ai_footer_banner),
             )
         }
 
@@ -544,6 +550,13 @@ internal val LocalAiModelItem.deviceFitLabel: String
         else -> "Fits device"
     }
 
+private val LocalAiModelItem.deviceFitLabelRes: Int
+    get() = when {
+        !fit.fitsRam -> R.string.local_ai_fit_needs_ram
+        !fit.fitsDisk -> R.string.local_ai_fit_hardware_limit
+        else -> R.string.local_ai_fit_fits_device
+    }
+
 internal val LocalAiModelItem.recommendedForDevice: Boolean
     get() = recommended && fit.fitsRam && fit.fitsDisk
 
@@ -560,13 +573,13 @@ private fun LocalAiModelRow(
     onUnload: () -> Unit,
 ) {
     val phaseLabel = when {
-        model.active -> "Active"
-        model.installPhase == "downloading" -> "Downloading ${model.percent}%"
-        model.installPhase == "verifying" -> "Verifying SHA-256"
-        model.installed -> "Installed"
-        model.isPartial -> "Paused ${model.percent}%"
-        model.installPhase == "failed" -> "Failed"
-        else -> "Not installed"
+        model.active -> stringResource(R.string.local_ai_phase_active)
+        model.installPhase == "downloading" -> stringResource(R.string.local_ai_phase_downloading, model.percent)
+        model.installPhase == "verifying" -> stringResource(R.string.local_ai_phase_verifying)
+        model.installed -> stringResource(R.string.local_ai_phase_installed)
+        model.isPartial -> stringResource(R.string.local_ai_phase_paused, model.percent)
+        model.installPhase == "failed" -> stringResource(R.string.local_ai_phase_failed)
+        else -> stringResource(R.string.local_ai_phase_not_installed)
     }
     val phaseTone = when {
         model.active -> StatusTone.Ok
@@ -599,12 +612,12 @@ private fun LocalAiModelRow(
                 val metaParts = buildList {
                     add(LocalAiJsonParser.formatBytes(model.sizeBytes))
                     if (model.minRamMb > 0L) {
-                        add("Min ${LocalAiJsonParser.formatMegabytes(model.minRamMb)} RAM")
+                        add(stringResource(R.string.local_ai_meta_min_ram, LocalAiJsonParser.formatMegabytes(model.minRamMb)))
                     }
                     if (model.fit.recommendedContextTokens > 0) {
-                        add("${model.fit.recommendedContextTokens} ctx")
+                        add(stringResource(R.string.local_ai_meta_ctx, model.fit.recommendedContextTokens))
                     }
-                    add(if (model.isChatModel) "Chat" else model.role)
+                    add(if (model.isChatModel) stringResource(R.string.local_ai_role_chat) else model.role)
                 }
                 Text(
                     text = metaParts.joinToString(" - "),
@@ -635,10 +648,10 @@ private fun LocalAiModelRow(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             if (model.recommendedForDevice) {
-                StatusPill(label = "Recommended", tone = StatusTone.Active)
+                StatusPill(label = stringResource(R.string.local_ai_badge_recommended), tone = StatusTone.Active)
             }
             StatusPill(
-                label = model.deviceFitLabel,
+                label = stringResource(model.deviceFitLabelRes),
                 tone = if (model.fit.fitsRam && model.fit.fitsDisk) StatusTone.Ok else StatusTone.Warn,
             )
             model.installedOptionalArtifacts.forEach { artifact ->
@@ -669,7 +682,12 @@ private fun LocalAiModelRow(
                     )
                 }
                 Text(
-                    text = "${LocalAiJsonParser.formatBytes(model.downloadedBytes)} / ${LocalAiJsonParser.formatBytes(model.sizeBytes)} (${model.percent}%)",
+                    text = stringResource(
+                        R.string.local_ai_download_progress,
+                        LocalAiJsonParser.formatBytes(model.downloadedBytes),
+                        LocalAiJsonParser.formatBytes(model.sizeBytes),
+                        model.percent,
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -678,7 +696,7 @@ private fun LocalAiModelRow(
 
         if (!model.lastError.isNullOrBlank()) {
             Text(
-                text = "Last error: ${model.lastError}",
+                text = stringResource(R.string.local_ai_last_error, model.lastError.orEmpty()),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.error,
             )
@@ -701,7 +719,7 @@ private fun LocalAiModelRow(
                             modifier = Modifier.size(18.dp),
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Cancel download")
+                        Text(stringResource(R.string.local_ai_action_cancel_download))
                     }
                 }
                 model.installed -> {
@@ -717,7 +735,7 @@ private fun LocalAiModelRow(
                                 modifier = Modifier.size(18.dp),
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Activate")
+                            Text(stringResource(R.string.local_ai_action_activate))
                         }
                     } else if (model.active) {
                         OutlinedButton(
@@ -731,7 +749,7 @@ private fun LocalAiModelRow(
                                 modifier = Modifier.size(18.dp),
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Unload")
+                            Text(stringResource(R.string.local_ai_action_unload))
                         }
                     }
                     OutlinedButton(
@@ -745,7 +763,7 @@ private fun LocalAiModelRow(
                             modifier = Modifier.size(18.dp),
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Delete")
+                        Text(stringResource(R.string.local_ai_action_delete))
                     }
                 }
                 else -> {
@@ -760,7 +778,7 @@ private fun LocalAiModelRow(
                             modifier = Modifier.size(18.dp),
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (model.isPartial) "Resume download" else "Download")
+                        Text(stringResource(if (model.isPartial) R.string.local_ai_action_resume_download else R.string.local_ai_action_download))
                     }
                     if (model.isPartial) {
                         OutlinedButton(
@@ -774,7 +792,7 @@ private fun LocalAiModelRow(
                                 modifier = Modifier.size(18.dp),
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Discard")
+                            Text(stringResource(R.string.local_ai_action_discard))
                         }
                     }
                 }

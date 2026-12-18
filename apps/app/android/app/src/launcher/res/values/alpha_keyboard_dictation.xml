@@ -1,4 +1,26 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="alpha_keyboard_dictation_name">Alpha voice typing</string>
+    <string name="alpha_keyboard_dictation_title">Voice typing</string>
+    <string name="alpha_keyboard_dictation_action_start">Start</string>
+    <string name="alpha_keyboard_dictation_action_stop">Stop</string>
+    <string name="alpha_keyboard_dictation_action_cancel">Cancel</string>
+    <string name="alpha_keyboard_dictation_status_listening">Listening…</string>
+    <string name="alpha_keyboard_dictation_status_transcribing">Transcribing…</string>
+    <string name="alpha_keyboard_dictation_status_ready">Uses your Alpha Cloud voice account to transcribe audio. Stop inserts text; it never sends it.</string>
+    <string name="alpha_keyboard_dictation_status_unavailable_field">Voice typing is unavailable in this field.</string>
+    <string name="alpha_keyboard_dictation_status_mic_permission">Allow microphone access in Alpha settings to use voice typing.</string>
+    <string name="alpha_keyboard_dictation_status_unavailable_now">Voice typing is unavailable right now.</string>
+    <string name="alpha_keyboard_dictation_error_stopped">Dictation stopped. Tap Start to try again.</string>
+    <string name="alpha_keyboard_dictation_error_mic_stopped">Microphone stopped. Tap Start to try again.</string>
+    <string name="alpha_keyboard_dictation_error_nothing_recorded">Nothing was recorded. Tap Start to try again.</string>
+    <string name="alpha_keyboard_dictation_error_recording_active">Stop the current recording before starting voice typing.</string>
+    <string name="alpha_keyboard_dictation_error_sign_in_and_mic">Sign in to Alpha and allow microphone access to use voice typing.</string>
+    <string name="alpha_keyboard_dictation_error_timeout">Dictation timed out. Tap Start to try again.</string>
+    <string name="alpha_keyboard_dictation_error_field_changed">The text field changed. Please dictate again.</string>
+    <string name="alpha_keyboard_dictation_error_no_speech">No speech was heard. Tap Start to try again.</string>
+    <string name="alpha_keyboard_dictation_error_account_changed">Your Alpha account changed. Please start again.</string>
+    <string name="alpha_keyboard_dictation_error_insert_failed">Text could not be inserted. Please try again.</string>
+    <string name="alpha_keyboard_dictation_error_transcribe_failed">Could not transcribe. Check your Alpha voice settings and try again.</string>
+    <string name="alpha_keyboard_dictation_error_closed">Voice typing closed. Please start again.</string>
 </resources>

@@ -56,6 +56,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -827,7 +828,7 @@ private fun RecentsTab(
                                 ) {
                                     Icon(Icons.AutoMirrored.Outlined.Message, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Message", style = MaterialTheme.typography.labelLarge)
+                                    Text(stringResource(R.string.phone_action_message), style = MaterialTheme.typography.labelLarge)
                                 }
                             }
                             if (matchedContact != null) {
@@ -874,7 +875,7 @@ private fun RecentsTab(
                                 ) {
                                     Icon(Icons.Outlined.Block, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text(if (isBlocked) "Unblock" else "Block", style = MaterialTheme.typography.labelLarge)
+                                    Text(stringResource(if (isBlocked) R.string.phone_action_unblock else R.string.phone_action_block), style = MaterialTheme.typography.labelLarge)
                                 }
                             }
                         }
@@ -1486,12 +1487,12 @@ private fun ContactDetailBottomSheet(
                 FilledTonalButton(enabled = canRequestCall, onClick = onCall) {
                     Icon(Icons.Rounded.Call, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Call")
+                    Text(stringResource(R.string.phone_action_call))
                 }
                 FilledTonalButton(onClick = { openSmsComposer(context, contact.phoneNumber) }) {
                     Icon(Icons.AutoMirrored.Outlined.Message, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Message")
+                    Text(stringResource(R.string.phone_action_message))
                 }
                 FilledTonalButton(onClick = onToggleFavorite) {
                     Icon(
@@ -1500,7 +1501,7 @@ private fun ContactDetailBottomSheet(
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(if (contact.isFavorite) "Starred" else "Star")
+                    Text(stringResource(if (contact.isFavorite) R.string.phone_action_starred else R.string.phone_action_star))
                 }
             }
 
@@ -1533,7 +1534,7 @@ private fun ContactDetailBottomSheet(
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                             Text(
-                                text = "Email",
+                                text = stringResource(R.string.phone_label_email),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -1550,7 +1551,7 @@ private fun ContactDetailBottomSheet(
             ) {
                 Icon(Icons.Outlined.Block, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(8.dp))
-                Text(if (isBlocked) "Unblock number" else "Block number")
+                Text(stringResource(if (isBlocked) R.string.phone_action_unblock_number else R.string.phone_action_block_number))
             }
 
             Spacer(modifier = Modifier.height(16.dp))
@@ -1846,7 +1847,7 @@ private fun VoicemailTab(
                                 ) {
                                     Icon(Icons.Rounded.Call, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Call", style = MaterialTheme.typography.labelLarge)
+                                    Text(stringResource(R.string.phone_action_call), style = MaterialTheme.typography.labelLarge)
                                 }
                             }
                             item(key = "vm-msg") {
@@ -1856,7 +1857,7 @@ private fun VoicemailTab(
                                 ) {
                                     Icon(Icons.AutoMirrored.Outlined.Message, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Message", style = MaterialTheme.typography.labelLarge)
+                                    Text(stringResource(R.string.phone_action_message), style = MaterialTheme.typography.labelLarge)
                                 }
                             }
                             item(key = "vm-block") {
@@ -1872,7 +1873,7 @@ private fun VoicemailTab(
                                 ) {
                                     Icon(Icons.Outlined.Block, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text(if (isBlocked) "Unblock" else "Block", style = MaterialTheme.typography.labelLarge)
+                                    Text(stringResource(if (isBlocked) R.string.phone_action_unblock else R.string.phone_action_block), style = MaterialTheme.typography.labelLarge)
                                 }
                             }
                         }
@@ -1951,7 +1952,7 @@ private fun BlockedNumbersBottomSheet(
                     onClick = onBlockSubmit,
                     enabled = PhoneBlockingUtils.normalizeDigits(inputNumber).length >= 3,
                 ) {
-                    Text("Block")
+                    Text(stringResource(R.string.phone_action_block))
                 }
             }
 
@@ -2013,7 +2014,7 @@ private fun BlockedNumbersBottomSheet(
                                     )
                                 }
                                 TextButton(onClick = { onUnblock(entry.phoneNumber) }) {
-                                    Text("Unblock")
+                                    Text(stringResource(R.string.phone_action_unblock))
                                 }
                             }
                         }

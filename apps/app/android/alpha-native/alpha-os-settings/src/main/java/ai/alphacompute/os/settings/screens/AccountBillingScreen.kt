@@ -543,7 +543,7 @@ fun AccountBillingScreen(
                     val canStart = decision != null && !decision.restartRequired
                     val canReconnect = decision == null && !serving && state.isSignedIn && state.agentRecoveryStatus == AgentRecoveryStatus.NEEDS_RETRY
                     val ownerSummary = when {
-                        isReconnecting -> "Reconnecting Alpha service..."
+                        isReconnecting -> "Reconnecting Alpha service…"
                         decision?.restartRequired == true -> decision.label
                         decision?.records == true -> "Alpha kept records after a storage failure."
                         canStart -> "Stopped. Start Alpha when you’re ready."

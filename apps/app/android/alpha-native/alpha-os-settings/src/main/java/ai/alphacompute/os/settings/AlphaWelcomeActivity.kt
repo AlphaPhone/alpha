@@ -1232,7 +1232,7 @@ private fun SignInStepContent(
                                     if (accountState.emailSignIn.busy) {
                                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                                         Spacer(modifier = Modifier.width(8.dp))
-                                        Text("Sending code...")
+                                        Text("Sending code…")
                                     } else {
                                         Text("Send verification code")
                                     }

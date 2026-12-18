@@ -4371,7 +4371,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         if (capture != null && capture.bargeInOnly) {
             capture.bargeInOnly = false;
             if (capture.recording && !capture.recordingId.isEmpty()) {
-                listener.onVoiceState(true, "Listening...");
+                listener.onVoiceState(true, "Listening…");
             }
         }
     }
@@ -4453,7 +4453,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         if (BuildConfig.DEBUG && voiceCapture != capture) voiceGeneration++;
         voiceCapture = capture;
         if (drainingCapture != null && speakerRequest.get() == null) {
-            listener.onVoiceState(true, "Starting microphone...");
+            listener.onVoiceState(true, "Starting microphone…");
             return;
         }
         SpeechDispatch dispatcher;
@@ -4464,7 +4464,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             finishVoiceCapture(capture, "Voice unavailable", null);
             return;
         }
-        listener.onVoiceState(true, "Starting microphone...");
+        listener.onVoiceState(true, "Starting microphone…");
         // Opening the sheet and notifying the host can synchronously retire this handoff.
         if (!currentVoiceCapture(capture) || !canAcquireRecorder(capture)) return;
         if (capture.route.allowLive() && capture.route.launch() != null && !capture.route.draftOnly() && capture.prefix == null
@@ -4558,7 +4558,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                         confirmedRecorder = capture.recordingId;
                     }
                     if (!voiceOwnerCurrent(capture)) retireVoiceCapture();
-                    else if (capture.recording && recorderStarted()) listener.onVoiceState(true, "Listening...");
+                    else if (capture.recording && recorderStarted()) listener.onVoiceState(true, "Listening…");
                 }
             }),
             (code, message) -> onVoiceThread(() -> {
@@ -4638,7 +4638,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 capture.recordingId = id;
                 confirmedRecorder = id;
                 if (!capture.bargeInOnly) {
-                    listener.onVoiceState(true, "Listening...");
+                    listener.onVoiceState(true, "Listening…");
                 }
                 voiceHandler.postDelayed(() -> {
                     if (currentVoiceCapture(capture) && capture.recording && id.equals(capture.liveId)) {
@@ -4809,7 +4809,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         capture.recording = false;
         drainingCapture = capture;
         String id = capture.liveId;
-        if (!discard) listener.onVoiceState(false, "Transcribing...");
+        if (!discard) listener.onVoiceState(false, "Transcribing…");
         Runnable[] watchdog = new Runnable[1];
         Consumer<JSONObject> ended = reply -> onVoiceThread(() -> {
             boolean released = confirmLiveRelease(id, reply);
@@ -4858,7 +4858,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             finishVoiceCapture(capture, "", null);
             return;
         }
-        listener.onVoiceState(false, "Transcribing...");
+        listener.onVoiceState(false, "Transcribing…");
         SpeechDispatch dispatcher = speechDispatch();
         boolean accepted = dispatcher.dispatch(
             VOICE_CAPTURE_PLUGIN,
@@ -4979,7 +4979,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         if (capture.prefix != null) {
             capture.recording = false;
             capture.pendingCompletion = completion;
-            listener.onVoiceState(false, "Transcribing...");
+            listener.onVoiceState(false, "Transcribing…");
             return;
         }
         completeVoiceCapture(capture, completion);

@@ -1,4 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Phone</string>
+    <string name="phone_action_call">Call</string>
+    <string name="phone_action_message">Message</string>
+    <string name="phone_action_block">Block</string>
+    <string name="phone_action_unblock">Unblock</string>
+    <string name="phone_action_block_number">Block number</string>
+    <string name="phone_action_unblock_number">Unblock number</string>
+    <string name="phone_action_star">Star</string>
+    <string name="phone_action_starred">Starred</string>
+    <string name="phone_label_email">Email</string>
 </resources>

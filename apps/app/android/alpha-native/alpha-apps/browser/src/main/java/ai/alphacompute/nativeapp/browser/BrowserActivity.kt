@@ -1427,7 +1427,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
             if (!launch()) {
                 val fallback = BrowserUrlEngine.intentFallbackUrl(rawUrl)
                 if (fallback != null) store.navigateActiveTab(fallback)
-                else Toast.makeText(this, "No app could open this link.", Toast.LENGTH_SHORT).show()
+                else Toast.makeText(this, R.string.browser_toast_no_app_for_link, Toast.LENGTH_SHORT).show()
             }
         }
         return true
@@ -1530,7 +1530,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
                 opened = store.reviewForChat(expected, excerptReview, ::current)
                 if (!opened && current()) {
                     Toast.makeText(this@BrowserActivity,
-                        "Could not verify this page. It may have changed or contain sensitive information.",
+                        R.string.browser_toast_verify_page_failed,
                         Toast.LENGTH_LONG,
                     ).show()
                 }
@@ -1544,7 +1544,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
     }
 
     private fun pageChanged() {
-        Toast.makeText(this, "Page changed. Review it and try again.", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, R.string.browser_toast_page_changed, Toast.LENGTH_SHORT).show()
     }
 
     private fun dismissBrowserReview() {
@@ -1651,7 +1651,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         val page = store.uiState.value.activeTab ?: return
         if (page.id != tabId || !isActivityResumed || privateReview != null || !current()) return
         if (page.isPrivate || !page.isSecure) {
-            Toast.makeText(this, "Open the release in a regular, secure tab to download it.", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, R.string.browser_toast_release_secure_tab, Toast.LENGTH_LONG).show()
             return
         }
         val kind = if (name.startsWith("alpha-phone-") && name.endsWith(".apk")) {
@@ -1683,7 +1683,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         if (!page.isPrivate) return BrowserWebViewPool.launchSafeExternalScheme(this, uri)
         leavePrivatePage(page, "Open in another app?") {
             if (!BrowserWebViewPool.launchSafeExternalScheme(this, uri)) {
-                Toast.makeText(this, "No app could open this link.", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, R.string.browser_toast_no_app_for_link, Toast.LENGTH_SHORT).show()
             }
         }
         return true
@@ -1700,7 +1700,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
                 putExtra(Intent.EXTRA_TEXT, url)
             }
             runCatching { startActivity(Intent.createChooser(intent, "Share page")) }.onFailure {
-                Toast.makeText(this, "Could not open sharing.", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, R.string.browser_toast_share_failed, Toast.LENGTH_SHORT).show()
             }
         }
         if (page.isPrivate) leavePrivatePage(page, "Share private page?", ::share) else share()
@@ -1738,7 +1738,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         }.getOrDefault(false)
         if (!openedAlpha) {
             runCatching { startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)) }.onFailure {
-                Toast.makeText(this, "No downloads app available.", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, R.string.browser_toast_no_downloads_app, Toast.LENGTH_SHORT).show()
             }
         }
     }

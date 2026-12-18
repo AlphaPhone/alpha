@@ -621,7 +621,7 @@ private fun TelegramAuthScreen(
                                             contentColor = Color.White,
                                         ),
                                     ) {
-                                        Text(if (uiState.authBusy) "Unlocking..." else "Unlock")
+                                        Text(if (uiState.authBusy) "Unlocking…" else "Unlock")
                                     }
                                 }
                             }
@@ -648,7 +648,7 @@ private fun TelegramAuthScreen(
                                 statusLabel = if (status.isQrExpired) {
                                     "QR code expired. Tap refresh for a new code."
                                 } else {
-                                    "Waiting for confirmation..."
+                                    "Waiting for confirmation…"
                                 },
                                 isRefreshing = uiState.authBusy,
                                 onCopyLink = { ChatClipboardHelper.copyText(context, "Telegram Login URI", qrUrl) },
@@ -662,7 +662,7 @@ private fun TelegramAuthScreen(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                 ) {
                                     CircularProgressIndicator(color = AlphaBrandBlue)
-                                    Text("Preparing QR code...")
+                                    Text("Preparing QR code…")
                                     OutlinedButton(onClick = onStartQr, enabled = !uiState.authBusy, shape = CircleShape) {
                                         Text("Try again")
                                     }
@@ -813,7 +813,7 @@ private fun TelegramAuthScreen(
                                         contentPadding = PaddingValues(horizontal = 22.dp, vertical = 12.dp),
                                     ) {
                                         Text(
-                                            text = if (uiState.authBusy) "Sending..." else "Send code",
+                                            text = if (uiState.authBusy) "Sending…" else "Send code",
                                             fontWeight = FontWeight.SemiBold,
                                         )
                                     }
@@ -1496,7 +1496,7 @@ private fun TelegramConversationScreen(
                         val detail = listOfNotNull(
                             media.kind.label,
                             sizeLabel.takeIf { it.isNotBlank() },
-                            if (uiState.sendingMedia) "Uploading..." else null,
+                            if (uiState.sendingMedia) "Uploading…" else null,
                         ).joinToString(" | ")
                         TelegramComposerContextBanner(
                             title = media.fileName,
@@ -1574,7 +1574,7 @@ private fun TelegramConversationScreen(
                             Spacer(modifier = Modifier.weight(1f))
                             Text(
                                 text = if (uiState.sendingMedia) {
-                                    "Sending media..."
+                                    "Sending media…"
                                 } else if (uiState.pendingMedia != null) {
                                     "Ready to send"
                                 } else {

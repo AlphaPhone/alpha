@@ -2593,7 +2593,7 @@ public final class AlphaOverlayChatClientVoiceTest {
             recordingStarts.get(0).accept(new JSONObject().put("recordingId", "late-start"));
             recognized.get(1).accept(new JSONObject().put("text", "late transcript"));
             assertTrue(listener.transcripts.isEmpty());
-            assertEquals("Listening...", listener.statusTexts.get(listener.statusTexts.size() - 1));
+            assertEquals("Listening…", listener.statusTexts.get(listener.statusTexts.size() - 1));
             client.toggleVoiceInput(listener.transcripts::add);
             assertEquals(List.of("talk-capture", "old-capture", "current-capture"), recordingIds);
 
@@ -4641,7 +4641,7 @@ public final class AlphaOverlayChatClientVoiceTest {
             }, null, null, session::get)) {
                 client.configureAgentForTest(() -> channel, null, null, 500L, 20L);
                 client.toggleVoiceInput(listener.transcripts::add);
-                assertEquals("Starting microphone...", listener.statusTexts.get(0));
+                assertEquals("Starting microphone…", listener.statusTexts.get(0));
                 if (test.equals("permission-denied")) {
                     assertEquals(List.of("liveCaptureStatus"), events);
                     assertFalse(client.isVoiceActivityActive());
@@ -4649,7 +4649,7 @@ public final class AlphaOverlayChatClientVoiceTest {
                     continue;
                 }
                 if (test.equals("call-on-start")) {
-                    assertEquals(List.of("Starting microphone...", ""), listener.statusTexts);
+                    assertEquals(List.of("Starting microphone…", ""), listener.statusTexts);
                     assertEquals(List.of("liveCaptureStatus", "startLiveCapture", "stopLiveCapture"), events);
                     assertTrue(discard.get());
                     finish.get().accept(new JSONObject().put("captureId", token.get()).put("serverClosed", true));
@@ -4657,7 +4657,7 @@ public final class AlphaOverlayChatClientVoiceTest {
                     assertFalse(client.isVoiceActivityActive());
                     continue;
                 }
-                assertEquals("Listening...", listener.statusTexts.get(1));
+                assertEquals("Listening…", listener.statusTexts.get(1));
                 assertTrue(client.recorderStarted());
                 assertFalse(client.readMessageAloud("Do not play while capturing"));
                 if (test.equals("fallback")) {

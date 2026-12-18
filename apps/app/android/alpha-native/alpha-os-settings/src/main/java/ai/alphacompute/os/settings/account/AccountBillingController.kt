@@ -1218,7 +1218,7 @@ class AccountBillingController(
                     _state.update {
                         it.copy(
                             awaitingSignInReturn = false,
-                            statusMessage = "Signed in to Alpha Cloud. Reconnecting Alpha...",
+                            statusMessage = "Signed in to Alpha Cloud. Reconnecting Alpha…",
                             errorMessage = null,
                         )
                     }

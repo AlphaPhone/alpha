@@ -1204,7 +1204,7 @@ class MapsStore(
         const val RECENTER_ZOOM = 15.5
         const val APPROXIMATE_RECENTER_ZOOM = 13.5
         const val APPROXIMATE_CITY_ACCURACY_METERS = 500f
-        const val FINDING_LOCATION_MESSAGE = "Finding location..."
+        const val FINDING_LOCATION_MESSAGE = "Finding location…"
         const val WAITING_FOR_GPS_MESSAGE = "Waiting for GPS signal"
         const val DEVICE_LOCATION_OFF_MESSAGE = "Location is off in Settings."
         const val LOCATION_PERMISSION_NEEDED_MESSAGE = "Location permission needed"

@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Calendar</string>
+    <string name="calendar_toast_access_unavailable">Calendar access is unavailable.</string>
+    <string name="calendar_toast_no_meeting_app">No app can open this meeting.</string>
+    <string name="calendar_toast_meeting_link_blocked">Meeting link blocked by this device.</string>
 </resources>

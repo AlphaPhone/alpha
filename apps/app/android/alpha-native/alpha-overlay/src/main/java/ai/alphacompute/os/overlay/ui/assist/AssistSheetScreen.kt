@@ -1636,7 +1636,7 @@ internal fun AssistSheetInlineSearchBar(
                 Box(contentAlignment = Alignment.CenterStart) {
                     if (query.isEmpty()) {
                         Text(
-                            text = "Search messages...",
+                            text = "Search messages…",
                             modifier = Modifier.clearAndSetSemantics {},
                             style = MaterialTheme.typography.bodyMedium,
                             color = tokens.muted,

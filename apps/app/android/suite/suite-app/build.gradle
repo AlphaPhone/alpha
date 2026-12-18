@@ -72,6 +72,7 @@ android {
     buildTypes {
         debug {
             minifyEnabled false
+            pseudoLocalesEnabled true
             signingConfig signingConfigs.debug
         }
         release {
