@@ -12,8 +12,9 @@ import * as CameraModel from "../gen/app__camera.ts";
 import { Machine as Library } from "../gen/app__photos.effect.vibe";
 import { Machine as Viewer } from "../gen/app__photos__viewer.effect.vibe";
 import { Machine as Preferences } from "../gen/app__settings__preferences.effect.vibe";
-import { Machine as Shell } from "../gen/app__shell.effect.vibe";
+import { Machine as Shell, showing } from "../gen/app__shell.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
+import { openChatCamera } from "../src/assistant/chat-camera.vibe";
 import { MediaReview } from "../src/assistant/media-review.vibe";
 import type { Place } from "../src/areas.ts";
 import { CameraAssets, requestCapture, type CaptureAnswer } from "../src/camera/camera.vibe";
@@ -21,7 +22,7 @@ import { seeScreen } from "../src/assistant/screen-dom.ts";
 import camera from "../src/camera/index.tsx";
 import photosArea from "../src/photos/index.tsx";
 import { watchChrome } from "../src/shell/chrome.vibe";
-import { button, closeAll, drawn, fill, hardware, later, only, open, openOver, press, seen, underAct, until } from "./alpha.tsx";
+import { button, chatAction, closeAll, drawn, fill, hardware, later, only, open, openOver, press, seen, underAct, until } from "./alpha.tsx";
 import { prepared } from "./fakes/notes.ts";
 import { scene } from "./fakes/scene.ts";
 import { fakeWorld } from "./fakes/world.vibe";
@@ -718,5 +719,102 @@ describe("Camera on a phone", () => {
       stop();
       root.remove();
     }
+  });
+
+  async function openChatWithCamera(world = { ...scene(), phone: true }, openSheet = true) {
+    const { alpha } = await open(world, only("home", "assistant", "view:Camera", "notice"));
+    const asking = assistant.runtime(alpha);
+    const cam = camera.runtime(alpha);
+    await until(alpha, asking, Composer, (s) => s.slot === "Open");
+    await until(alpha, asking, Conversation, (s) => s.ready && s.observing);
+    if (openSheet) {
+      await press("Open conversation");
+      await until(alpha, alpha.runtime, Shell, (s) => s.assistant === "Sheet");
+    }
+    return { alpha, asking, cam };
+  }
+
+  // spec/app/camera/index.md, "Story: Open the camera"
+  // spec/app/assistant/attachments.md, "Story: Choose files to attach"
+  it("Take photo from Ask Alpha + menu opens Camera, attaches the captured photo to the composer draft, and returns to chat", async () => {
+    const { alpha, asking, cam } = await openChatWithCamera();
+    chatAction("Take photo");
+    await until(alpha, alpha.runtime, Shell, (s) => showing(s, "Camera") && s.assistant === "Bar");
+    await until(alpha, cam, Machine, (s) => s.phase === "Ready" && s.mode === "Photo");
+
+    await press("Take photo");
+    await until(alpha, alpha.runtime, Shell, (s) => !showing(s, "Camera") && s.assistant === "Sheet");
+    await until(alpha, asking, Composer, (s) => s.editor.files === 1);
+    const thumb = document.querySelector<HTMLImageElement>("section[aria-label='Ask Alpha'] [aria-label='Attached'] img");
+    expect(thumb).not.toBeNull();
+    expect(button("Send")?.disabled).toBe(false);
+  });
+
+  async function expectCancelledChatCamera(alpha: Awaited<ReturnType<typeof openChatWithCamera>>["alpha"], asking: Awaited<ReturnType<typeof openChatWithCamera>>["asking"]) {
+    await press("Back to apps");
+    await until(alpha, alpha.runtime, Shell, (s) => !showing(s, "Camera") && s.assistant === "Sheet");
+    expect((await asking.runPromise(Effect.flatMap(Composer, (m) => m.get()))).editor.files).toBe(0);
+    expect(document.querySelector("section[aria-label='Ask Alpha'] [aria-label='Attached']")).toBeNull();
+  }
+
+  // spec/app/camera/index.md, "Story: Leave and come back"
+  it("Backing out of Camera opened from Ask Alpha + menu cancels cleanly with zero ghost attachment", async () => {
+    const { alpha, asking, cam } = await openChatWithCamera();
+    chatAction("Take photo");
+    await until(alpha, alpha.runtime, Shell, (s) => showing(s, "Camera") && s.assistant === "Bar");
+    await until(alpha, cam, Machine, (s) => s.phase === "Ready");
+    await expectCancelledChatCamera(alpha, asking);
+  });
+
+  // spec/app/camera/index.md, "Camera asks Android for the camera and the microphone once, and afterwards sends the owner to Settings"
+  it("Handles denied camera permission cleanly when opened from Ask Alpha + menu", async () => {
+    const world = { ...scene(), phone: true };
+    world.camera.permission = "denied";
+    const { alpha, asking, cam } = await openChatWithCamera(world);
+    chatAction("Take photo");
+    await until(alpha, alpha.runtime, Shell, (s) => showing(s, "Camera") && s.assistant === "Bar");
+    await until(alpha, cam, Machine, (s) => s.showing && s.permission.grant === "Denied");
+    expect(document.querySelector("[role='alert'][aria-label='Camera off']")).not.toBeNull();
+    await expectCancelledChatCamera(alpha, asking);
+  });
+
+  async function openCameraInVideoMode() {
+    const session = await openChatWithCamera({ ...scene(), phone: true }, false);
+    await press("Camera");
+    await until(session.alpha, session.cam, Machine, (s) => s.phase === "Ready");
+    await press("Video mode");
+    await until(session.alpha, session.cam, Machine, (s) => s.mode === "Video");
+    return session;
+  }
+
+  // spec/app/camera/index.md, "Story: Open the camera"
+  it("Switches Camera from Video mode back to Photo mode when opened via Take photo from chat", async () => {
+    const { alpha, cam } = await openCameraInVideoMode();
+    await press("Back to apps");
+    await until(alpha, alpha.runtime, Shell, (s) => !showing(s, "Camera"));
+
+    await press("Open conversation");
+    await until(alpha, alpha.runtime, Shell, (s) => s.assistant === "Sheet");
+    chatAction("Take photo");
+    await until(alpha, alpha.runtime, Shell, (s) => showing(s, "Camera") && s.assistant === "Bar");
+    await until(alpha, cam, Machine, (s) => s.phase === "Ready" && s.mode === "Photo");
+  });
+
+  // spec/app/camera/index.md, "Story: Leave and come back"
+  it("Switches to Photo mode immediately from the resting bar while already on Camera in Video mode and clears pending capture on leaving Camera", async () => {
+    const { alpha, asking, cam } = await openCameraInVideoMode();
+    expect((await alpha.runtime.runPromise(Effect.flatMap(Shell, (m) => m.get()))).assistant).toBe("Bar");
+
+    expect(await asking.runPromise(openChatCamera())).toBe(true);
+    await until(alpha, cam, Machine, (s) => s.phase === "Ready" && s.mode === "Photo");
+
+    await hardware("home");
+    await until(alpha, alpha.runtime, Shell, (s) => !showing(s, "Camera"));
+    await press("Camera");
+    await until(alpha, cam, Machine, (s) => s.phase === "Ready");
+    await press("Take photo");
+    await until(alpha, cam, Machine, (s) => s.last > 0 && s.shot === 0);
+    expect((await asking.runPromise(Effect.flatMap(Composer, (m) => m.get()))).editor.files).toBe(0);
+    expect((await alpha.runtime.runPromise(Effect.flatMap(Shell, (m) => m.get()))).assistant).toBe("Bar");
   });
 });

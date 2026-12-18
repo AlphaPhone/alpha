@@ -1,7 +1,7 @@
 import type { DeviceNavigationOperation } from "@elizaos/plugin-maps-client";
-import { Context, Effect, Layer, Stream } from "effect";
+import { Context, Effect, Layer, Stream, SubscriptionRef } from "effect";
 import { type ReactElement, Suspense } from "react";
-import { MediaHandoff } from "./assistant/handoff.vibe";
+import { type ChatPhotoRequest, MediaHandoff } from "./assistant/handoff.vibe";
 import { executeMedia } from "./assistant/media-executors.ts";
 import { FileContext } from "./assistant/file-context.vibe";
 import { MapsContext } from "./assistant/maps-context.vibe";
@@ -136,7 +136,10 @@ function openedScreen(
 
 /** Builds the cross-area handoff and context layers shared by the root runtime. */
 function crossAreaLayers(getAlpha: () => Alpha) {
-  const media = Layer.succeed(MediaHandoff, {
+  let chatPhotoSeq = 0;
+  const media = Layer.effect(MediaHandoff, Effect.gen(function* () {
+    const chatPhoto = yield* SubscriptionRef.make<ChatPhotoRequest | undefined>(undefined);
+    return {
     attach: (file, current, suggestion) => Effect.suspend(() => {
       if (currentSurface().mode === "app") {
         return openAlphaOverlay("media-handoff", suggestion, false);
@@ -176,7 +179,15 @@ function crossAreaLayers(getAlpha: () => Alpha) {
       const [{ default: assistant }, { stopPage }] = await Promise.all([import("./assistant/index.tsx"), import("./assistant/read-aloud.vibe")]);
       return assistant.runtime(getAlpha()).runPromise(stopPage(item, source));
     }).pipe(Effect.ignoreCause),
-  });
+    startChatPhoto: (request) => Effect.gen(function* () {
+      const next: ChatPhotoRequest = { ...request, id: ++chatPhotoSeq };
+      yield* SubscriptionRef.set(chatPhoto, next);
+      return next;
+    }),
+    currentChatPhoto: () => SubscriptionRef.get(chatPhoto),
+    clearChatPhoto: (id) => SubscriptionRef.update(chatPhoto, (current) => current?.id === id ? undefined : current),
+    chatPhotoChanges: SubscriptionRef.changes(chatPhoto),
+  }; }));
   const executors = Layer.succeed(MediaExecutors, {
     filesContext: () => Effect.tryPromise(async () => {
       const [{ default: files }, { filesReadContext }] = await Promise.all([import("./files/index.tsx"), import("./files/agent.vibe")]);

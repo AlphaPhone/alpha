@@ -1,0 +1,40 @@
+import type { Machine as Conversation } from "../../gen/app__assistant.effect.vibe"
+import type { Machine as Composer } from "../../gen/app__assistant__composer.effect.vibe"
+import * as Shell from "../../gen/app__shell.effect.vibe"
+import { type Agent, CameraPort } from "../platform/index.vibe"
+import { contained } from "../runtime/index.vibe"
+import { captureOwnerPhotoDraft } from "./attachments.vibe"
+import { MediaHandoff } from "./handoff.vibe"
+import { Talk } from "./talk.vibe"
+
+type ChatCameraNeeds = Talk | Composer | Conversation | Shell.Machine | Agent | CameraPort | MediaHandoff
+
+/** Open Camera in capture-for-chat mode so the next taken photo attaches to the current Ask Alpha draft. */
+export effect function openChatCamera(): boolean!!ChatCameraNeeds {
+  const camera = try CameraPort
+  if (!camera.present) {
+    (try Talk).board.change({ attachmentNotice: "Camera is unavailable" })
+    return false
+  }
+  const shell = try Shell.Machine
+  const before = try shell.get()
+  if (before.textAsk.tag !== "NoTextAsk") return false
+  const wasOnCamera = Shell.showing(before, "Camera")
+  if (!wasOnCamera && !Shell.canOpenView(before, "Camera")) return false
+  const deliver = try captureOwnerPhotoDraft()
+  if (deliver === undefined) return false
+  const returnDetent = before.assistant === "Full" ? "Full" : "Sheet"
+  const handoff = try MediaHandoff
+  const request = try handoff.startChatPhoto({ wasOnCamera, returnDetent, cancelDetent: before.assistant, deliver })
+  if (!wasOnCamera && !(try contained(shell.send({ type: "openView", view: "Camera" }), "opening Camera"))) {
+    try handoff.clearChatPhoto(request.id)
+    return false
+  }
+  while ((try shell.get()).assistant !== "Bar") {
+    if (!(try contained(shell.send({ type: "goBack" }), "showing Camera"))) {
+      try handoff.clearChatPhoto(request.id)
+      return false
+    }
+  }
+  return true
+}

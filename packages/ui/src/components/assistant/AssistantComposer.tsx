@@ -74,6 +74,8 @@ export type AssistantComposerProps = Omit<ComponentProps<"div">, "children" | "o
   stopping?: boolean;
   /** Opens the picker for photos and documents, from the chat actions; offered while the composer has room. */
   onAttach?: () => void;
+  /** Opens Camera to take a photo for this message, from the chat actions; offered while the composer has room. */
+  onTakePhoto?: () => void;
   /** Opens search across every conversation, from the chat actions. */
   onSearch?: () => void;
   /** Starts a spoken turn; the voice area owns it. */
@@ -141,7 +143,7 @@ function keepComposerFocus(event: PointerEvent<HTMLButtonElement> | MouseEvent<H
  */
 export function AssistantComposer({
   variant = "sheet", still = false, value, onValueChange, closed = false, notice, unavailable, attachments = [], limit = 4, quote, editing = false,
-  onSend, onStop, stopping = false, onAttach, onSearch, onTalk, onDictate, showUnavailableTalk = false, voice, onOpen, onType, onShow, leading, opener, placeholder, onFocusField, fieldRef, fieldPull, onRemoveAttachment, onPreviewAttachment, onUnquote, onStopEditing,
+  onSend, onStop, stopping = false, onAttach, onTakePhoto, onSearch, onTalk, onDictate, showUnavailableTalk = false, voice, onOpen, onType, onShow, leading, opener, placeholder, onFocusField, fieldRef, fieldPull, onRemoveAttachment, onPreviewAttachment, onUnquote, onStopEditing,
   onBlur, onPointerDownCapture, onMouseDownCapture, onTouchStartCapture, onPointerCancelCapture, onClickCapture, onFocusCapture, className, ...props
 }: AssistantComposerProps) {
   const written = !useText(value, isBlank) || attachments.length > 0;
@@ -287,7 +289,7 @@ export function AssistantComposer({
           <Button size="icon" aria-label="Open conversation" data-alpha-input-drag-alpha="" className="overflow-hidden bg-alpha text-alpha-foreground hover:bg-alpha/90" onClick={onOpen}><Mark aria-hidden className="size-full scale-[1.18]" /></Button>
         ) : null) : null}
         {stowed ? null : compact ? <Button variant="ghost" size="icon" aria-label="Type" disabled={closed} onClick={onType}><Keyboard aria-hidden /></Button> : (
-          <AssistantChatActions placement={bar ? "bar" : "sheet"} disabled={closed} onAttach={onAttach} onSearch={onSearch} />
+          <AssistantChatActions placement={bar ? "bar" : "sheet"} disabled={closed} onAttach={onAttach} onTakePhoto={onTakePhoto} onSearch={onSearch} />
         )}
         <ComposerField
           fieldRef={fieldRef}

@@ -1143,8 +1143,9 @@ describe("UI component contracts", () => {
   // spec/app/assistant/chats.md, "The list of conversations is read whenever it is shown"; spec/app/messages/composer.md, "Story: Let Alpha suggest a draft"
   it("renders compact Chat actions popover for Ask Alpha and AttachMediaSheet for Messages and Slack", () => {
     const onAttach = vi.fn();
+    const onTakePhoto = vi.fn();
     const onSearch = vi.fn();
-    const askHost = render(<AssistantChatActions placement="sheet" onAttach={onAttach} onSearch={onSearch} />);
+    const askHost = render(<AssistantChatActions placement="sheet" onAttach={onAttach} onTakePhoto={onTakePhoto} onSearch={onSearch} />);
     const askTrigger = askHost.querySelector<HTMLButtonElement>('button[aria-label="Chat actions"]')!;
     act(() => {
       askTrigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
@@ -1152,10 +1153,25 @@ describe("UI component contracts", () => {
     expect(document.querySelector('[data-alpha-attach-sheet="assistant"]')).toBeNull();
     expect(document.querySelector('[role="menu"][aria-label="Chat actions"]')).not.toBeNull();
     const askItems = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
-    expect(askItems.map((el) => el.textContent)).toEqual(["Attach media", "Search chat"]);
-    act(() => { askItems[0].click(); });
+    expect(askItems.map((el) => el.textContent)).toEqual(["Attach media", "Take photo", "Search chat"]);
+    act(() => { askItems[1].click(); });
+    expect(onTakePhoto).toHaveBeenCalledTimes(1);
+    expect(document.querySelector('[role="menu"][aria-label="Chat actions"]')).toBeNull();
+    act(() => {
+      askTrigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    const reopenItems = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+    act(() => { reopenItems[0].click(); });
     expect(onAttach).toHaveBeenCalledTimes(1);
     expect(document.querySelector('[role="menu"][aria-label="Chat actions"]')).toBeNull();
+
+    const noPhotoHost = render(<AssistantChatActions placement="sheet" onAttach={onAttach} onSearch={onSearch} />);
+    const noPhotoTrigger = noPhotoHost.querySelector<HTMLButtonElement>('button[aria-label="Chat actions"]')!;
+    act(() => {
+      noPhotoTrigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect([...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].map((el) => el.textContent)).toEqual(["Attach media", "Search chat"]);
+    act(() => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
 
     const onCamera = vi.fn();
     const onFiles = vi.fn();

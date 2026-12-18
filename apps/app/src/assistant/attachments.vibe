@@ -24,8 +24,12 @@ const base64 = /^[A-Za-z0-9+/]+={0,2}$/
 
 type PhotoRead = (Attached | undefined)!!
 export type AttachmentSource = Attached | { readonly kind: "ViewedPhoto"; readonly read: PhotoRead; readonly close: void!! }
-type ComposingSource = AttachmentSource | { readonly kind: "CapturedPhoto"; readonly read: PhotoRead; readonly seat: FileSeat }
+type ComposingSource =
+  | AttachmentSource
+  | { readonly kind: "CapturedPhoto"; readonly read: PhotoRead; readonly seat: FileSeat }
+  | { readonly kind: "OwnerPhoto"; readonly read: PhotoRead; readonly seat: FileSeat }
 export type CapturedPhotoOffer = (read: PhotoRead, current: boolean!!) => boolean!!
+export type OwnerPhotoOffer = (read: PhotoRead) => boolean!!
 
 export type ReviewedDraft = (text: string, current: Effect.Effect<boolean>) => Effect.Effect<boolean>
 
@@ -319,20 +323,30 @@ effect function stageInDraft(source: ComposingSource, active: boolean!!, suggest
   const composer = try (try Composer.Machine).get()
   const context = (try (try Conversation).get()).context
   if (context.sensitive || composer.slot !== "Open" || composer.away !== "Free" || !(try active)) return false
-  const seat = "kind" in source && source.kind === "CapturedPhoto" ? source.seat : undefined
+  const seat = "kind" in source && (source.kind === "CapturedPhoto" || source.kind === "OwnerPhoto") ? source.seat : undefined
   if (seat !== undefined && (!sameBinding(seat.binding, composer.binding) || seat.slot !== composer.read.ticket ||
     !Picker.sameArchiveAuthority(seat.authority, authority))) return false
   const origin = "kind" in source
-    ? source.kind === "ViewedPhoto" ? { kind: source.kind, close: source.close } : { kind: source.kind }
+    ? source.kind === "ViewedPhoto" ? { kind: source.kind, close: source.close }
+      : source.kind === "CapturedPhoto" ? { kind: source.kind }
+      : undefined
     : undefined
   const file = "kind" in source ? try source.read : source
-  if (file === undefined || !(try active) || file.id === "" || file.data.length % 4 !== 0 || file.data.length > Picker.base64Of(Picker.imageIntakeBytes) || !base64.test(file.data)) return false
+  const ownerPhoto = "kind" in source && source.kind === "OwnerPhoto"
+  if (file === undefined || !(try active) || file.id === "" || file.data.length % 4 !== 0 || file.data.length > Picker.base64Of(Picker.imageIntakeBytes) || !base64.test(file.data)) {
+    if (ownerPhoto) (try Talk).board.change({ attachmentNotice: "Couldn’t attach photo" })
+    return false
+  }
   const given = Effect.try(() => selected(file.data, file.name, file.mimeType)) catch () => undefined
-  if (given === undefined) return false
+  if (given === undefined) {
+    if (ownerPhoto) (try Talk).board.change({ attachmentNotice: "Couldn’t attach photo" })
+    return false
+  }
   const encodedFile = try encoded(given, file.id)
   const candidate: Attached | undefined = encodedFile !== undefined && origin !== undefined ? { ...encodedFile, origin } : encodedFile
   const accepted = try added({ binding: composer.binding, slot: composer.read.ticket, revision: context.revision, authority }, [{ name: file.name, file: candidate }], active, suggestion)
   if (accepted === 0) return false
+  if (ownerPhoto) return true
   const shell = try Shell
   if ((try shell.get()).assistant === "Bar" && (origin?.kind !== "CapturedPhoto" || (try active))) try contained(shell.send({ type: "raise", detent: "Sheet" }), "opening Ask Alpha")
   return true
@@ -355,6 +369,26 @@ export effect function capturePhotoDraft(): (CapturedPhotoOffer | undefined)!!At
     if (!pending) return false
     pending = false
     return try Effect.provideContext(stageInDraft({ kind: "CapturedPhoto", read, seat }, current), scope)
+  }
+}
+
+/** Capture a seat for the owner's own "Take photo" action from the Ask Alpha composer menu. */
+export effect function captureOwnerPhotoDraft(): (OwnerPhotoOffer | undefined)!!AttachmentNeeds {
+  const authority = try attachmentAuthority()
+  if (authority === undefined) {
+    (try Talk).board.change({ attachmentNotice: "Couldn’t verify owner" })
+    return undefined
+  }
+  const state = try (try Composer.Machine).get()
+  if (state.slot !== "Open" || state.away !== "Free" || !Composer.canAttach(state, 1) ||
+    Composer.attachments(state.editor) >= Composer.maxFiles || (try (try Conversation).get()).context.sensitive) return undefined
+  const seat: FileSeat = { binding: state.binding, slot: state.read.ticket, authority }
+  const scope = try Effect.context<AttachmentNeeds>()
+  let pending = true
+  return (read) => effect {
+    if (!pending) return false
+    pending = false
+    return try Effect.provideContext(stageInDraft({ kind: "OwnerPhoto", read, seat }, succeed(true)), scope)
   }
 }
 
