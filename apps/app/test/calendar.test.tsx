@@ -3669,7 +3669,7 @@ describe("the agent on a phone", () => {
       await until(restarted.alpha, after, View, (s) => s.front && s.connected);
       return { alpha: restarted.alpha, runtime: after };
     };
-    return { world, ...mounted, reopen };
+    return { ...mounted, reopen };
   }
 
   // spec/app/calendar/agent.md, "A read back that fails leaves a confirmed deletion deleted by its receipt, and any other change sent but unverified"; spec/app/calendar/agent.md, "How a change ended shows until the owner dismisses it or the agent proposes the next; a restart keeps it"
