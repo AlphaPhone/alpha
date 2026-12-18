@@ -9,7 +9,7 @@ import {
 } from "@repo/ui";
 import { Effect, Exit, type ManagedRuntime, Option, SubscriptionRef } from "effect";
 import {
-  Bell, Calendar as CalendarIcon, CalendarDays, ChevronRight, MapPin, Plus, Repeat, Search, Settings, TextAlignStart, Trash2, Undo2, UserRound, Video, X,
+  Bell, Calendar as CalendarIcon, CalendarDays, ChevronRight, MapPin, Pencil, Plus, RefreshCw, Repeat, Search, Settings, TextAlignStart, Trash2, Undo2, UserRound, Video, X,
 } from "lucide-react";
 import { type ReactNode, type RefCallback, type RefObject, memo, useCallback, useDeferredValue, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import * as View from "../../gen/app__calendar.ts";
@@ -58,7 +58,7 @@ import { eventKey } from "./noteOrigin.vibe";
 import { ReminderReview } from "./ReminderReview.tsx";
 import { testMocks } from "../platform/index.vibe";
 import { allows } from "../../gen/kit__permission.ts";
-import { civilDay, dateOf, dayStart, localWallTime, minutesOf, monthStart, readWindow, shiftDays, wallDateTime, wallSpan, weekStart } from "./time.ts";
+import { civilDay, dateOf, dayStart, extractMeetingLink, localWallTime, minutesOf, monthStart, readWindow, shiftDays, wallDateTime, wallSpan, weekStart } from "./time.ts";
 import { From } from "../runtime/index.vibe";
 
 export interface CalendarProps {
@@ -238,7 +238,7 @@ function listWindowOf(anchor: number): { begin: number; end: number } {
 const noRows: ReadonlyArray<Row> = [];
 
 function eventOpening(row: Row, type: "openEvent" | "openFoundEvent" = "openEvent") {
-  return { type, id: row.id, place: row.place !== "", video: row.video !== "", local: row.source === "Phone", web: row.link !== "" } as const;
+  return { type, id: row.id, place: row.place !== "", video: extractMeetingLink(row.video, row.place, row.notes) !== undefined, local: row.source === "Phone", web: row.link !== "" } as const;
 }
 
 // spec/app/calendar/index.md, "Opening an invitation over the days keeps the selected day and leaves the answer to the owner"
@@ -721,7 +721,7 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
         {editor ? <Drafts runtime={runtime} /> : null}
         <Proposal runtime={runtime} />
         <ShownDays runtime={runtime} schedule={schedule} invites={invites} count={count} largeAgenda={largeAgenda} disconnected={disconnected} free={free}
-          dayReminders={dayReminders} month={month} thinDays={thinDays} />
+          dayReminders={dayReminders} month={month} thinDays={thinDays} canNewEvent={editor?.starts === true} />
       </div>
       {month ? <Month runtime={runtime} schedule={schedule} restoreFocus={restoreFocus} dateButton={dateButtonRef} /> : null}
       {open === undefined ? null : <EventPage runtime={runtime} row={open} today={s.today} inert={editor?.shown === true} />}
@@ -736,7 +736,7 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
 
 // spec/app/calendar/index.md, "Picking a day in the week strip or the month dialog shows that day's timeline"
 /** The days under the header: the week strip, invitations, all-day events, and the timeline, the day's agenda or the schedule. Drawn again only when what they show changes, never for the form or a page over them. */
-const ShownDays = memo(function ShownDays({ runtime, schedule, invites, count, largeAgenda, disconnected, free, dayReminders, month, thinDays }: CalendarProps & {
+const ShownDays = memo(function ShownDays({ runtime, schedule, invites, count, largeAgenda, disconnected, free, dayReminders, month, thinDays, canNewEvent }: CalendarProps & {
   schedule: ReadonlyArray<OnDays>;
   invites: ReadonlyArray<Row>;
   count: number;
@@ -746,6 +746,7 @@ const ShownDays = memo(function ShownDays({ runtime, schedule, invites, count, l
   dayReminders: number;
   month: boolean;
   thinDays: boolean;
+  canNewEvent: boolean;
 }) {
   const { state: s, send: sendView } = useView(runtime);
   const eventSource = useEventSource(runtime, s, s?.layout === "Agenda" ? "Agenda" : "Timeline");
@@ -792,7 +793,7 @@ const ShownDays = memo(function ShownDays({ runtime, schedule, invites, count, l
     return { ...date, busy: busyOn(schedule, date.key), onPick, thin };
   });
   const block = (row: CalendarRow, day: number, placed: { start: number; length: number; lane: number; lanes: number }, columns = 1): CalendarBlock => ({
-    key: calendarRowKey(row), title: row.title || "Untitled event", sub: "record" in row ? undefined : row.place || (row.video ? "Video call" : ""), time: clock(Math.max(row.begin, dayStart(day))),
+    key: calendarRowKey(row), title: row.title || "Untitled event", sub: "record" in row ? undefined : row.place || (extractMeetingLink(row.video, row.place, row.notes) ? "Video call" : ""), time: clock(Math.max(row.begin, dayStart(day))),
     label: `${row.title || "Untitled event"}, ${clock(row.begin)}`, ...placed,
     tone: !("record" in row) && row.answer === "AnswerAwaited" ? "invite" : "plain", stripe: "record" in row ? "primary" : stripe(row), onOpen: openColumnRow(row, day, columns),
   });
@@ -824,6 +825,7 @@ const ShownDays = memo(function ShownDays({ runtime, schedule, invites, count, l
     const lastHour = hours.at(-1)?.hour ?? 23;
     return <CalendarTimeline hours={hours} data-alpha-calendar-phone-read={visit} data-screen-scrollport=""
       className={cn("pt-2", dockClearance)}
+      onSlotSelect={canNewEvent && columns.length === 0 ? (hour) => void runtime.runPromise(startForm({ type: "newEvent", day: s.anchor }, s.anchor, undefined, hour)) : undefined}
       blocks={columns.length > 0 ? [] : lanes(rows, s.anchor).map((placed, position) => {
         const drawn = block(placed.row, s.anchor, placed);
         const screen = thinDays && eventSource && eventControl(eventSource, placed.row, position, drawn.onOpen);
@@ -847,9 +849,13 @@ const ShownDays = memo(function ShownDays({ runtime, schedule, invites, count, l
         </div>
       ) : null} />;
   };
+  const prevWeek = { type: "pickDay", day: civilDay(shiftDays(dayStart(s.anchor), -7).ms) } as const;
+  const nextWeek = { type: "pickDay", day: civilDay(shiftDays(dayStart(s.anchor), 7).ms) } as const;
   return (
     <>
-      <CalendarWeekStrip days={week} data-alpha-calendar-layout={s.layout} data-alpha-suite-ready={drawnDay(s)} />
+      <CalendarWeekStrip days={week} data-alpha-calendar-layout={s.layout} data-alpha-suite-ready={drawnDay(s)}
+        onPreviousWeek={View.enabled(s, prevWeek) ? send(prevWeek) : undefined}
+        onNextWeek={View.enabled(s, nextWeek) ? send(nextWeek) : undefined} />
       {invites.length > 0 && !month ? (
         <div data-alpha-calendar-invites={invitations?.visit ?? ""} className="flex max-h-36 shrink-0 flex-col gap-2 overflow-y-auto overscroll-contain px-4 pb-2">
           {invites.map((row, position) => {
@@ -1014,6 +1020,19 @@ const Month = memo(function Month({ runtime, schedule, restoreFocus, dateButton 
     await view.send({ type: "chooseLayout", layout });
   };
   const selected = s.layout === "Columns" ? "Timeline" : s.layout;
+  const goToday = async () => {
+    if (canClose) await view.send({ type: "closeOverlay" });
+    if (s.anchor !== s.today) await view.send({ type: "goToday" });
+  };
+  const openSearch = async () => {
+    if (canClose) await view.send({ type: "closeOverlay" });
+    await view.send({ type: "openSearch" });
+  };
+  const doRefresh = async () => {
+    if (canClose) await view.send({ type: "closeOverlay" });
+    if (view.can({ type: "refresh" })) await view.send({ type: "refresh" });
+  };
+  const phoneToolButton = cn(focusRing, "inline-flex min-h-9 items-center gap-1.5 rounded-full bg-secondary px-3 text-xs leading-plain font-semibold text-foreground active:bg-accent disabled:opacity-50 [&_svg]:size-3.5");
   return (
     <CalendarMonthPanel wide={s.wide} month={firstDate.getMonth()} year={year} closeLayer="calendar-day"
       thinMonthStep={{ layer: "calendar-date", current: String(first), previous: monthMark(monthStart(s.anchor, shift - 1)), next: monthMark(following) }}
@@ -1021,6 +1040,35 @@ const Month = memo(function Month({ runtime, schedule, restoreFocus, dateButton 
       years={Array.from({ length: lastYear - firstYear + 1 }, (_, at) => firstYear + at).map((option) => ({ value: option, label: String(option) }))}
       onMonth={(month) => toMonth(year, month)} onYear={(nextYear) => toMonth(nextYear, firstDate.getMonth())}
       onPrevious={() => setShift(shift - 1)} onNext={() => setShift(shift + 1)} onClose={close} onRestoreFocus={restoreFocus}
+      toolbar={!s.wide ? (
+        <div role="toolbar" aria-label="Calendar tools" className="mb-3 flex flex-wrap items-center justify-between gap-1.5">
+          <div role="group" aria-label="Calendar view" className="flex items-center gap-1">
+            {layoutChoices.map(({ layout, label }) => {
+              const chosen = selected === layout;
+              const enabled = s.overlay === "LayoutMenu" ? view.can({ type: "chooseLayout", layout }) : canClose;
+              return (
+                <button key={layout} type="button" aria-pressed={chosen} disabled={!chosen && !enabled}
+                  onClick={chosen ? undefined : () => void choose(layout)()}
+                  className={cn(focusRing, "min-h-9 rounded-full px-3 text-xs leading-plain font-semibold disabled:opacity-50",
+                    chosen ? "bg-foreground text-background" : "bg-secondary text-foreground")}>
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+          <div className="flex items-center gap-1">
+            <button type="button" aria-label="Today" disabled={!canClose && !view.can({ type: "goToday" })} onClick={() => void goToday()} className={phoneToolButton}>
+              <CalendarDays aria-hidden />Today
+            </button>
+            <button type="button" aria-label="Search events" disabled={!canClose && !view.can({ type: "openSearch" })} onClick={() => void openSearch()} className={phoneToolButton}>
+              <Search aria-hidden />Search
+            </button>
+            <button type="button" aria-label="Refresh calendar" disabled={!view.can({ type: "refresh" })} onClick={() => void doRefresh()} className={cn(focusRing, "inline-flex size-9 items-center justify-center rounded-full bg-secondary text-foreground active:bg-accent disabled:opacity-50 [&_svg]:size-4")}>
+              <RefreshCw aria-hidden />
+            </button>
+          </div>
+        </div>
+      ) : undefined}
       days={Array.from({ length: cells }, (_, at) => first - lead + at).map((day) => {
         const date = dateOf(day);
         return {
@@ -1177,6 +1225,8 @@ function EventPage({ runtime, row, today, inert }: CalendarProps & { row: Row; t
     { label: "Delete the series", act: series },
   ];
   const menu = editing || deletes.some(({ act }) => act !== undefined);
+  const directDelete = row.cancel === "DeclineInvitation" ? undefined : one;
+  const meeting = extractMeetingLink(row.video, row.place, row.notes);
   const organizer = row.people.find((person) => person.organizer);
   const invited = row.answer !== "NotInvited";
   const notices: ReactNode[] = [
@@ -1190,10 +1240,23 @@ function EventPage({ runtime, row, today, inert }: CalendarProps & { row: Row; t
       backLayer={thinDetail ? "calendar-day" : undefined} when={interval(row)} day={dayName(civilDay(row.begin), today)}
       source={row.source === "Phone" ? "Phone calendar" : calendarName(shown.calendarLabel(row.calendarId, row.grantId, row.accountEmail, row.calendarSummary))} repeat={row.repeat} dot={stripe(row)} notes={row.notes}
       actions={s.front && menu ? (
-        <CalendarEventMenu thinLayer={thinEdit ? "calendar-event-actions" : undefined} items={[
-          ...(editing ? [{ label: "Edit", name: "Edit event", thinDestination: thinEdit ? "calendar-edit-event" : undefined, onSelect: () => void runtime.runPromise(startForm(edit, civilDay(row.begin), row)) }] : []),
-          ...deletes.flatMap(({ label, act }) => (act ? [{ label, onSelect: act }] : [])),
-        ]} />
+        <>
+          {editing ? (
+            <CalendarHeaderAction aria-label="Edit event" className="size-11"
+              onClick={() => void runtime.runPromise(startForm(edit, civilDay(row.begin), row))}>
+              <Pencil aria-hidden />
+            </CalendarHeaderAction>
+          ) : null}
+          {directDelete ? (
+            <CalendarHeaderAction aria-label="Delete event" className="size-11 text-destructive" onClick={directDelete}>
+              <Trash2 aria-hidden />
+            </CalendarHeaderAction>
+          ) : null}
+          <CalendarEventMenu thinLayer={thinEdit ? "calendar-event-actions" : undefined} items={[
+            ...(editing ? [{ label: "Edit", name: "Edit event", thinDestination: thinEdit ? "calendar-edit-event" : undefined, onSelect: () => void runtime.runPromise(startForm(edit, civilDay(row.begin), row)) }] : []),
+            ...deletes.flatMap(({ label, act }) => (act ? [{ label, onSelect: act }] : [])),
+          ]} />
+        </>
       ) : null}>
       <SourceNote runtime={runtime} account={s.owner} selection={row.id}
         target={row.source === "Phone" ? "PhoneEvent" : "AgentEvent"}
@@ -1211,9 +1274,9 @@ function EventPage({ runtime, row, today, inert }: CalendarProps & { row: Row; t
         </CalendarAnswers>
       ) : null}
       <CalendarEventRows>
-        {row.video ? (
-          <CalendarEventRow icon={<Video />} text={row.video.replace(/^https:\/\//, "")}
-            trailing={view.can({ type: "joinVideo" }) ? <CalendarJoin aria-label="Join video call" onClick={() => void view.send({ type: "joinVideo" })}>Join</CalendarJoin> : null} />
+        {meeting ? (
+          <CalendarEventRow icon={<Video />} text={meeting.url.replace(/^https:\/\//, "")}
+            trailing={view.can({ type: "joinVideo" }) ? <CalendarJoin aria-label="Join video call" onClick={() => void view.send({ type: "joinVideo" })}>Join meeting</CalendarJoin> : null} />
         ) : null}
         {row.place ? <CalendarEventRow icon={<MapPin />} text={row.place} openLabel={`Open ${row.place} in Maps`} onOpen={view.can({ type: "openPlace" }) ? () => void view.send({ type: "openPlace" }) : undefined} /> : null}
       </CalendarEventRows>

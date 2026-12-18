@@ -116,6 +116,80 @@ export function plainHttps(url: string): boolean {
   }
 }
 
+/** A verified HTTPS video meeting link extracted from an event. */
+export interface MeetingLink {
+  readonly url: string;
+  readonly provider: string;
+}
+
+function isPrivateOrLocalHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  if (host === "" || host === "localhost" || host.endsWith(".localhost")) return true;
+  if (host.startsWith("[") || host.includes(":")) return true;
+  if (/^\d+$/.test(host)) return true;
+  const parts = host.split(".");
+  if (parts.every((part) => /^\d+$/.test(part))) {
+    const first = Number(parts[0]);
+    const second = Number(parts[1] ?? 0);
+    if (first === 0 || first === 10 || first === 127) return true;
+    if (first === 169 && second === 254) return true;
+    if (first === 172 && second >= 16 && second <= 31) return true;
+    if (first === 192 && second === 168) return true;
+  }
+  return false;
+}
+
+function meetingProvider(hostname: string): string | undefined {
+  const host = hostname.toLowerCase();
+  if (host === "meet.google.com") return "Google Meet";
+  if (host === "zoom.us" || host.endsWith(".zoom.us") || host === "zoom.gov" || host.endsWith(".zoom.gov")) return "Zoom";
+  if (host === "teams.microsoft.com" || host === "teams.live.com") return "Microsoft Teams";
+  if (host === "webex.com" || host.endsWith(".webex.com")) return "Webex";
+  if (host === "meet.jit.si") return "Jitsi Meet";
+  if (host === "whereby.com" || host.endsWith(".whereby.com")) return "Whereby";
+  return undefined;
+}
+
+function parsePublicHttpsUrl(raw: string): URL | undefined {
+  const trimmed = raw.trim();
+  if (trimmed === "" || /\s/.test(trimmed) || !/^https:\/\//i.test(trimmed)) return undefined;
+  const authorityEnd = trimmed.indexOf("/", 8);
+  const authority = authorityEnd === -1 ? trimmed.slice(8) : trimmed.slice(8, authorityEnd);
+  if (authority.includes("@")) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:" || parsed.username !== "" || parsed.password !== "") return undefined;
+    if (isPrivateOrLocalHost(parsed.hostname)) return undefined;
+    return parsed;
+  } catch {
+    return undefined;
+  }
+}
+
+const httpsUrlPattern = /(?:^|[\s([<{"',;])(https:\/\/[^\s<>"{}|\\^`[\]]+)/gi;
+
+function scanKnownMeetingUrl(text: string): MeetingLink | undefined {
+  if (!text) return undefined;
+  httpsUrlPattern.lastIndex = 0;
+  for (const match of text.matchAll(httpsUrlPattern)) {
+    const candidate = (match[1] ?? "").replace(/[.,;:!?)\]}'"»]+$/, "");
+    const parsed = parsePublicHttpsUrl(candidate);
+    if (!parsed) continue;
+    const provider = meetingProvider(parsed.hostname);
+    if (provider !== undefined) return { url: parsed.href, provider };
+  }
+  return undefined;
+}
+
+/** Extract a verified public HTTPS video meeting URL from explicit video link, place/location, or notes/description. @throws {never} */
+export function extractMeetingLink(video?: string | null, place?: string | null, notes?: string | null): MeetingLink | undefined {
+  if (video) {
+    const parsed = parsePublicHttpsUrl(video);
+    if (parsed) return { url: parsed.href, provider: meetingProvider(parsed.hostname) ?? "Video meeting" };
+  }
+  return scanKnownMeetingUrl(place ?? "") ?? scanKnownMeetingUrl(notes ?? "");
+}
+
 /** Open `url` outside Alpha, where it is a plain HTTPS address without credentials; whether it was handed on. @throws {never} */
 export function openLink(url: string): boolean {
   if (!plainHttps(url)) return false;
