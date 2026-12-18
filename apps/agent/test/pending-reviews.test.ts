@@ -271,4 +271,94 @@ describe("PENDING_REVIEWS provider and DECIDE_PENDING_REVIEW action", () => {
     expect(noteBuilder?.(runtime, sensitiveMetaTurn)).toBeUndefined();
     expect(await action?.validate(runtime, sensitiveMetaTurn)).toBe(false);
   });
+
+  it("retrieves DECIDE_PENDING_REVIEW in [retrieved_tools] for natural voice approvals, declines, and choices while failing closed on sensitive or Wallet-only turns", () => {
+    const { plugin } = createAlphaAppsPlugin();
+    const clockWorld = plugin.actions?.find((entry) => entry.name === "CLOCK_WORLD");
+    expect(clockWorld).toBeDefined();
+    const retrieverNote = clockWorld === undefined ? undefined : turnNotes.get(clockWorld);
+    expect(retrieverNote).toBeDefined();
+
+    const runtime = {
+      agentId: "agent-1",
+      actions: [
+        ...(plugin.actions ?? []),
+        { name: "PROPOSE_DEVICE_ACTION", description: "Propose a device action such as sms_compose or sms_send.", parameters: [] },
+        { name: "CALENDAR", description: "Read, create, update, or cancel calendar events and meetings.", parameters: [] },
+        { name: "CONTACTS_SEARCH", description: "Search phone contacts for a person's phone number or email address.", parameters: [] },
+        { name: "VIEWS", description: "Open an Alpha app or Home.", parameters: [] },
+      ],
+    } as unknown as Parameters<NonNullable<typeof retrieverNote>>[0];
+
+    const smsReview = {
+      id: "media:sms-9253344955",
+      kind: "sms",
+      title: "Send text",
+      detail: "925-334-4955\nHello there",
+      status: "awaiting_decision",
+    };
+
+    const makeTurn = (text: string, pendingReviews: unknown, extraMetadata?: Record<string, unknown>) => ({
+      entityId: "owner-1",
+      roomId: "room-1",
+      content: {
+        text,
+        channelType: "VOICE_DM",
+        metadata: {
+          observation: { view: "home", sensitive: false },
+          ...(extraMetadata ?? {}),
+          pendingReviews,
+        },
+      },
+    }) as unknown as Parameters<NonNullable<typeof retrieverNote>>[1];
+
+    for (const phrase of ["Yes, send it", "Approve", "No", "Never mind", "Cancel", "Decline", "Second one"]) {
+      const note = retrieverNote?.(runtime, makeTurn(phrase, [smsReview]));
+      expect(note, `expected retrieved_tools for "${phrase}"`).toBeDefined();
+      const toolLines = (note ?? "").split("\n").filter((line) => line.startsWith("- "));
+      expect(toolLines, `expected only DECIDE_PENDING_REVIEW for "${phrase}"`).toHaveLength(1);
+      expect(toolLines[0], `expected DECIDE_PENDING_REVIEW for "${phrase}"`).toContain(
+        "- DECIDE_PENDING_REVIEW(reviewId*, decision*:approve|decline|choose, choiceIndex?:num)",
+      );
+    }
+
+    const editNote = retrieverNote?.(
+      runtime,
+      makeTurn("Actually change the alarm for 7am instead", [smsReview]),
+    );
+    expect(editNote).toContain("DECIDE_PENDING_REVIEW");
+    expect(editNote).toContain("CLOCK_ALARM");
+
+    const nonReviewRequests: readonly (readonly [string, string])[] = [
+      ["Okay, set a timer for 5 minutes", "CLOCK_TIMER"],
+      ["Stop my alarm", "CLOCK_ALARM"],
+      ["Cancel my 3pm meeting", "CALENDAR"],
+      ["What's Bob's phone number?", "CONTACTS_SEARCH"],
+    ];
+    for (const [prompt, expectedTool] of nonReviewRequests) {
+      const note = retrieverNote?.(runtime, makeTurn(prompt, [smsReview]));
+      expect(note, `expected DECIDE_PENDING_REVIEW alongside ${expectedTool} for "${prompt}"`).toContain("DECIDE_PENDING_REVIEW");
+      expect(note, `expected ${expectedTool} for "${prompt}"`).toContain(expectedTool);
+    }
+
+    expect(retrieverNote?.(runtime, makeTurn("Yes, send it", [smsReview], { sensitive: true }))).toBeUndefined();
+    expect(
+      retrieverNote?.(runtime, makeTurn("Yes, send it", [smsReview], { observation: { view: "passwords", sensitive: true } })),
+    ).toBeUndefined();
+
+    expect(retrieverNote?.(runtime, makeTurn("Never mind", []))).toBeUndefined();
+    const emptyYes = retrieverNote?.(runtime, makeTurn("Yes, send it", []));
+    expect(emptyYes ?? "").not.toContain("DECIDE_PENDING_REVIEW");
+
+    const walletOnly = [{
+      id: "wallet:tx-9",
+      kind: "wallet",
+      title: "Transfer 100 USDC",
+      detail: "To 0xabc",
+      status: "awaiting_decision",
+    }];
+    expect(retrieverNote?.(runtime, makeTurn("Never mind", walletOnly))).toBeUndefined();
+    const walletApprove = retrieverNote?.(runtime, makeTurn("Approve", walletOnly));
+    expect(walletApprove ?? "").not.toContain("DECIDE_PENDING_REVIEW");
+  });
 });

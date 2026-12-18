@@ -7,6 +7,7 @@ export interface FastRetrieverScreenState {
   readonly view?: string;
   readonly layer?: string;
   readonly sensitive?: boolean;
+  readonly hasPendingReviews?: boolean;
   readonly selectedObjectKind?: string;
   readonly selectedObjectId?: string;
   readonly activeDraftApp?: string;
@@ -1672,10 +1673,16 @@ function groundScreenState(
   const draftApp = screenState?.activeDraftApp?.toLowerCase();
   const addBoost = (name: string, val: number) => boostTools.set(name, (boostTools.get(name) ?? 0) + val);
 
-  const isReviewLayer = layer.includes("review") || (selectedKind?.startsWith("review") ?? false);
+  const hasPendingReviews = screenState?.hasPendingReviews === true;
+  const isReviewLayer = hasPendingReviews || layer.includes("review") || (selectedKind?.startsWith("review") ?? false);
+  const rawTrimmed = prompt.trim().toLowerCase().replace(/[.!?]+$/g, "").trim();
+  const isStandaloneReviewDecision =
+    /^(?:yes|yeah|yep|yup|sure|ok|okay|no|nope|never\s*mind|no\s+thanks|approve|confirm|decline|reject|cancel|go\s+ahead|do\s+it|send\s+it|open\s+it|save\s+it|post\s+it|scrap\s+it|skip\s+it|dismiss\s+it|don'?t\s+(?:send|do|open|save|post)(?:\s+(?:it|that))?)$/.test(rawTrimmed) ||
+    /^(?:(?:yes|yeah|yep|yup|sure|ok|okay|no|nope|actually|please)[,\s]+)*(?:approve|confirm|decline|reject|cancel|send|open|save|post|go\s+ahead(?:\s+and\s+(?:send|open|save|post|do))?|do|scrap|skip|dismiss|don'?t\s+(?:send|do|open|save|post))(?:\s+(?:it|that|this|the\s+(?:pending\s+)?(?:text|sms|message|email|draft|call|event|card|review|request|proposal|summary|slack|telegram)(?:\s+(?:draft|message|card|review|request))?))?$/.test(rawTrimmed) ||
+    /^(?:(?:pick|choose|use|select|the)\s+)?(?:first|second|third|fourth|fifth|1st|2nd|3rd|4th|5th|option\s+\d+|number\s+\d+)(?:\s+(?:one|option|number|choice))?$/.test(rawTrimmed);
   if (
     (/\b(?:approve|confirm|decline|reject|cancel)\b/i.test(lowered) && /\b(?:pending|review|card)\b/i.test(lowered)) ||
-    (isReviewLayer && /\b(?:approve|confirm|decline|reject|cancel)\b/i.test(lowered))
+    (isReviewLayer && isStandaloneReviewDecision && !analysis.isMultiClause)
   ) {
     return { forceTools: ["DECIDE_PENDING_REVIEW"], boostTools, suppressDomains, suppressTools, isDeicticGrounded: true };
   }
@@ -2272,19 +2279,24 @@ function executeRetrieve(
   if (screenState?.sensitive === true) {
     return { tools: [], confidence: 0.99, positiveClauses: [], estimatedSchemaTokens: 0 };
   }
+  const hasPendingReviews = screenState?.hasPendingReviews === true;
   const boundedPrompt = rawPrompt.slice(0, MAX_OWNER_TEXT_CHARS);
   const normalizedPrompt = normalizeTypos(boundedPrompt, index);
-  if (isPureChatOrUnsupported(normalizedPrompt, screenState)) {
+  if (!hasPendingReviews && isPureChatOrUnsupported(normalizedPrompt, screenState)) {
     return { tools: [], confidence: 0.96, positiveClauses: [], estimatedSchemaTokens: 0 };
   }
 
   const cleanPrompt = stripLeadingFillers(stripLeadingGreetingClauses(normalizedPrompt)) || normalizedPrompt;
   const analysis = analyzeClauses(cleanPrompt, index.triggers);
   const unquotedPrompt = analysis.positiveClauses.join(" ").trim() || cleanPrompt;
-  const grounding = groundScreenState(unquotedPrompt, screenState, analysis);
+  const grounding = groundScreenState(hasPendingReviews ? normalizedPrompt : unquotedPrompt, screenState, analysis);
 
   if (grounding.forceTools !== undefined) {
     const valid = grounding.forceTools.filter((name) => index.toolByName.has(name)).slice(0, MAX_RETRIEVED_ACTIONS);
+    if (hasPendingReviews && index.toolByName.has("DECIDE_PENDING_REVIEW") && !valid.includes("DECIDE_PENDING_REVIEW")) {
+      valid.unshift("DECIDE_PENDING_REVIEW");
+      if (valid.length > MAX_RETRIEVED_ACTIONS) valid.pop();
+    }
     const tokens = valid.reduce((sum, name) => sum + (index.tools[index.toolByName.get(name) ?? -1]?.approxSchemaTokens ?? 110), 0);
     return { tools: valid, confidence: 0.97, positiveClauses: analysis.positiveClauses, estimatedSchemaTokens: tokens };
   }
@@ -2355,7 +2367,11 @@ function executeRetrieve(
     const tool = index.tools[entry.idx];
     return tool === undefined ? [] : [tool.name];
   });
-  const estimatedSchemaTokens = bounded.reduce((sum, entry) => sum + (index.tools[entry.idx]?.approxSchemaTokens ?? 110), 0);
+  if (hasPendingReviews && index.toolByName.has("DECIDE_PENDING_REVIEW") && !tools.includes("DECIDE_PENDING_REVIEW")) {
+    tools.unshift("DECIDE_PENDING_REVIEW");
+    if (tools.length > actionBudget) tools.pop();
+  }
+  const estimatedSchemaTokens = tools.reduce((sum, name) => sum + (index.tools[index.toolByName.get(name) ?? -1]?.approxSchemaTokens ?? 110), 0);
 
   return { tools, confidence, positiveClauses: analysis.positiveClauses, estimatedSchemaTokens };
 }

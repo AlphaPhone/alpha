@@ -192,7 +192,9 @@ public final class AlphaVoiceTest {
  @Test public void vadSuppressesAmbientNoiseBelowThresholdAndDetectsForegroundSpeech() {
   assertEquals(0.042f, AlphaVoiceVad.MIN_SPEECH_RMS, 0.0001f);
   assertEquals(3.0f, AlphaVoiceVad.SPEECH_SNR_MULTIPLIER, 0.0001f);
-  assertEquals(3, AlphaVoiceVad.SPEECH_ONSET_FRAMES);
+  assertEquals(5, AlphaVoiceVad.SPEECH_ONSET_FRAMES);
+  assertEquals(0.44f, AlphaVoiceVad.MIN_SPEECH_BAND_RATIO, 0.0001f);
+  assertEquals(0.022f, AlphaVoiceVad.MIN_ZCR, 0.0001f);
 
   AlphaVoiceVad vad = new AlphaVoiceVad();
   byte[] ambientRoom = AlphaDebugAudioFeed.synthesizeSpeechBurst(400, 0.08f);
@@ -209,6 +211,38 @@ public final class AlphaVoiceTest {
    if (d.speechFrame) speechFrames++;
   }
   assertTrue("Foreground speech must trigger multiple speech frames", speechFrames >= AlphaVoiceVad.SPEECH_ONSET_FRAMES);
+ }
+
+ @Test public void vadRejectsLowFrequencyHummingAndAdaptsToStationaryNoise() {
+  AlphaVoiceVad vad = new AlphaVoiceVad();
+  byte[] hum = synthesizeConstantTone(400, 150.0d, 0.35f);
+  for (int offset = 0; offset + AlphaVoiceWire.PCM_FRAME_BYTES <= hum.length; offset += AlphaVoiceWire.PCM_FRAME_BYTES) {
+   AlphaVoiceVad.Decision d = vad.processPcm16(hum, offset, AlphaVoiceWire.PCM_FRAME_BYTES, false);
+   assertFalse("150 Hz humming must not trigger speechFrame", d.speechFrame);
+  }
+
+  AlphaVoiceVad steadyVad = new AlphaVoiceVad();
+  float initialFloor = steadyVad.noiseFloorRms();
+  byte[] steadyDrone = synthesizeConstantTone(800, 600.0d, 0.16f);
+  boolean lastSpeech = true;
+  for (int offset = 0; offset + AlphaVoiceWire.PCM_FRAME_BYTES <= steadyDrone.length; offset += AlphaVoiceWire.PCM_FRAME_BYTES) {
+   AlphaVoiceVad.Decision d = steadyVad.processPcm16(steadyDrone, offset, AlphaVoiceWire.PCM_FRAME_BYTES, false);
+   lastSpeech = d.speechFrame;
+  }
+  assertFalse("Stationary mid-band drone must adapt into noise floor and stop triggering speech", lastSpeech);
+  assertTrue("Stationary drone must raise noiseFloorRms", steadyVad.noiseFloorRms() > initialFloor * 2.0f);
+ }
+
+ private static byte[] synthesizeConstantTone(int durationMs, double freqHz, float amplitude) {
+  int samples = (AlphaVoiceWire.INPUT_SAMPLE_RATE * durationMs) / 1_000;
+  byte[] out = new byte[samples * 2];
+  for (int i = 0; i < samples; i++) {
+   double t = (double) i / AlphaVoiceWire.INPUT_SAMPLE_RATE;
+   short s = (short) Math.round(Math.max(-1.0d, Math.min(1.0d, amplitude * Math.sin(2.0d * Math.PI * freqHz * t))) * 32767.0d);
+   out[i * 2] = (byte) (s & 0xff);
+   out[i * 2 + 1] = (byte) ((s >> 8) & 0xff);
+  }
+  return out;
  }
 
  @Test public void localVadBackupEndpointTriggersWhenServerSttIsSilent() {

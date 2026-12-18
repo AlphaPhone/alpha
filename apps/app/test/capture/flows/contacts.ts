@@ -797,7 +797,7 @@ export const contacts: AreaFlows = {
           } finally {
             held.resolve();
           }
-          await page.getByText(action === "Decline" ? "Declined" : "Android accepted the text request.").first().waitFor();
+          await page.getByText(action === "Decline" ? "Declined" : "Text sent.").first().waitFor();
           await shot(action + " confirmed");
           await page.unroute(decisions);
         };

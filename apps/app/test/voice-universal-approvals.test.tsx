@@ -116,7 +116,7 @@ describe("Universal Voice Approvals across all inline embeds (Q5)", () => {
     ]);
     expect(review.decisions).toEqual(["home-sms-1"]);
     expect(world.telephony.sent).toEqual([{ operationId: "home-sms-1", recipients: ["+14155550100"], body: "Meet upstairs." }]);
-    expect(world.voice.spoken.slice(spokenBefore).some((s) => s.text.includes("Android accepted the text request."))).toBe(true);
+    expect(world.voice.spoken.slice(spokenBefore).some((s) => s.text.includes("Text sent."))).toBe(true);
   });
 
   it("declines an off-Messages sms_send via DECIDE_PENDING_REVIEW without sending anything", async () => {

@@ -531,10 +531,10 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
   const calendarCard = calendarReview !== undefined && !talking.context.sensitive && shownInAskAlpha(calendar.shown, bound !== undefined, latestFiled)
     ? [{ id: `calendar review ${bound ?? ""}`, author: "alpha" as const, text: "",
       children: <AskedRequest.Provider value={bound}>{calendarReview}</AskedRequest.Provider> }] : [];
-  // spec/app/calendar/agent.md, "The card shows in Ask Alpha too, under the reply that filed its request, typed or spoken": how a change ended draws under the reply that filed it, so it never reads as a later reply's; a filing reply that draws no row here keeps the outcome at the foot so it is never lost.
-  const filer = calendar.shown === "ChangeEnded" ? filedBy(calendar, shown.chosen) : undefined;
+  // spec/app/calendar/agent.md, "The card shows in Ask Alpha too, under the reply that filed its request, typed or spoken": a calendar card draws under the reply that filed it, so it never reads as a later reply's; a filing reply that draws no row here keeps the card at the foot so it is never lost.
+  const filer = filedBy(calendar, shown.chosen);
   const drawn = [...rows.messages, ...(rows.messagesAfterLater ?? [])];
-  const endedUnder = filer !== undefined && drawn.some((row) => row.id === filer) ? filer : undefined;
+  const calendarUnder = filer !== undefined && drawn.some((row) => row.id === filer) ? filer : undefined;
   const mediaAnchors = new Map(activeMedia.map(({ card }) => [card.id, cardAnchor(card.offeredBy?.reply, card.message, drawn)]));
   // spec/app/assistant/cards.md, "A phone step's result chip stands under the reply that offered it, and a reply that only offered the review gives way to it"
   const notes = talking.context.sensitive ? [] : seen.mediaNotes.filter((note) => note.conversation === shown.chosen);
@@ -548,26 +548,27 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
     children: <EmailDraftReview runtime={runtime} board={board} offer={item} />,
   });
   const emailAnchors = new Map(emailOffers.map((item) => [item.id, cardAnchor(item.message, item.id, drawn)]));
-  const offerDrawn = (note: MediaNote) => note.offer !== undefined && drawn.some((row) => row.id === note.offer?.reply);
-  const receipt = (note: MediaNote) => ({ id: note.offer === undefined ? "media result latest" : `media result ${JSON.stringify([note.offer.reply, note.offer.card])}`, author: "alpha" as const, text: "", children: <AssistantDeviceReceipt text={note.text} /> });
-  const under = (placed: typeof rows.messages) => activeMedia.length === 0 && notes.length === 0 && emailOffers.length === 0 && endedUnder === undefined ? placed : placed.flatMap((row) => {
-    const anchoredMedia = activeMedia.filter(({ card }) => mediaAnchors.get(card.id) === row.id).map(mediaRow);
-    const chips = notes.filter((note) => offerDrawn(note) && note.offer?.reply === row.id);
-    const emailCards = emailOffers.filter((item) => emailAnchors.get(item.id) === row.id).map(emailRow);
-    const offer = chips.every((note) => note.offer === undefined || offerShown(note.offer.only, seen.media.some((card) => card.id === note.offer?.card), true));
-    return [...(offer ? [row] : []), ...anchoredMedia, ...chips.filter((note) => note.text.trim() !== "").map(receipt), ...emailCards, ...(row.id === endedUnder ? calendarCard : [])];
-  });
-  const unplacedMediaCards = activeMedia.filter(({ card }) => mediaAnchors.get(card.id) === undefined).map(mediaRow);
-  const unplacedEmailDrafts = emailOffers.filter((item) => draftDrawnAtFoot(item.status === "pending", emailAnchors.get(item.id) !== undefined)).map(emailRow);
   const offer = seen.recordingSummary;
   const recordingSummary = offer !== undefined && !talking.context.sensitive && offer.conversation === shown.chosen
     && lines.some((line) => !line.mine && line.id === offer.message)
     ? [{ id: `recording summary ${offer.message}`, author: "alpha" as const, text: "",
       children: <RecordingSummaryReview runtime={runtime} offer={offer} /> }] : [];
-  const mediaNote = notes.filter((note, at) => note.text.trim() !== "" && (note.offer === undefined || (at === notes.length - 1 && !offerDrawn(note)))).map(receipt);
+  const summaryUnder = recordingSummary.length > 0 && offer !== undefined && drawn.some((row) => row.id === offer.message) ? offer.message : undefined;
+  const offerDrawn = (note: MediaNote) => note.offer !== undefined && drawn.some((row) => row.id === note.offer?.reply);
+  const receipt = (note: MediaNote) => ({ id: note.offer === undefined ? "media result latest" : `media result ${JSON.stringify([note.offer.reply, note.offer.card])}`, author: "alpha" as const, text: "", children: <AssistantDeviceReceipt text={note.text} /> });
+  const under = (placed: typeof rows.messages) => activeMedia.length === 0 && notes.length === 0 && emailOffers.length === 0 && calendarUnder === undefined && summaryUnder === undefined ? placed : placed.flatMap((row) => {
+    const anchoredMedia = activeMedia.filter(({ card }) => mediaAnchors.get(card.id) === row.id).map(mediaRow);
+    const chips = notes.filter((note) => offerDrawn(note) && note.offer?.reply === row.id);
+    const emailCards = emailOffers.filter((item) => emailAnchors.get(item.id) === row.id).map(emailRow);
+    const offer = chips.every((note) => note.offer === undefined || offerShown(note.offer.only, seen.media.some((card) => card.id === note.offer?.card), true));
+    return [...(offer ? [row] : []), ...anchoredMedia, ...chips.filter((note) => note.text.trim() !== "").map(receipt), ...emailCards, ...(row.id === calendarUnder ? calendarCard : []), ...(row.id === summaryUnder ? recordingSummary : [])];
+  });
+  const unplacedMediaCards = activeMedia.filter(({ card }) => mediaAnchors.get(card.id) === undefined).map(mediaRow);
+  const unplacedEmailDrafts = emailOffers.filter((item) => draftDrawnAtFoot(item.status === "pending", emailAnchors.get(item.id) !== undefined)).map(emailRow);
+  const mediaNote = notes.filter((note) => note.text.trim() !== "" && note.offer === undefined).map(receipt);
   const renderedMessages = under(rows.messages);
   const renderedAfterLater = rows.messagesAfterLater && under(rows.messagesAfterLater);
-  const staticLiveMessages = [...unplacedMediaCards, ...unplacedEmailDrafts, ...(endedUnder === undefined ? calendarCard : []), ...mediaNote, ...recordingSummary];
+  const staticLiveMessages = [...unplacedMediaCards, ...unplacedEmailDrafts, ...(calendarUnder === undefined ? calendarCard : []), ...mediaNote, ...(summaryUnder === undefined ? recordingSummary : [])];
   return (
     <HeldConversation runtime={runtime}>
       <StreamingTranscriptView

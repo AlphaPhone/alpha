@@ -18,11 +18,12 @@ final class AlphaVoiceVad {
  static final float WARMUP_BARGE_IN_RMS = 0.18f;
  static final float MIN_SPEECH_RMS = 0.042f;
  static final float SPEECH_SNR_MULTIPLIER = 3.0f;
- static final int SPEECH_ONSET_FRAMES = 3;
+ static final int SPEECH_ONSET_FRAMES = 5;
  static final int SILENCE_ENDPOINT_FRAMES = 22;
  static final int SOFT_DUCK_FRAMES = 2;
- static final float MIN_SPEECH_BAND_RATIO = 0.38f;
- static final float MIN_ZCR = 0.015f;
+ static final int STEADY_NOISE_ADAPT_FRAMES = 14;
+ static final float MIN_SPEECH_BAND_RATIO = 0.44f;
+ static final float MIN_ZCR = 0.022f;
  static final float MAX_ZCR = 0.45f;
 
  private static final float INITIAL_NOISE_FLOOR = 0.008f;
@@ -30,6 +31,8 @@ final class AlphaVoiceVad {
  private static final float MAX_INITIAL_FLOOR = 0.016f;
  private static final float FLOOR_EMA_DOWNWARD = 0.25f;
  private static final float FLOOR_EMA_UPWARD = 0.08f;
+ private static final float FLOOR_EMA_STEADY_NOISE = 0.08f;
+ private static final float STATIONARY_DELTA_RATIO = 0.14f;
  private static final float ECHO_FLOOR_EMA_UPWARD = 0.15f;
  private static final float ECHO_FLOOR_EMA_DOWNWARD = 0.25f;
  private static final float ECHO_FLOOR_IDLE_DECAY = 0.70f;
@@ -95,8 +98,10 @@ final class AlphaVoiceVad {
  private float prevRawSample;
  private float prevHpSample;
  private float prevLpSample;
+ private float lastFullRms;
  private int consecutiveSpeechFrames;
  private int consecutiveSoftDips;
+ private int consecutiveSteadyFrames;
  private boolean bargeInLatched;
  private boolean listeningSpeechActive;
  private int listeningSpeechFrames;
@@ -117,8 +122,10 @@ final class AlphaVoiceVad {
   prevRawSample = 0f;
   prevHpSample = 0f;
   prevLpSample = 0f;
+  lastFullRms = 0f;
   consecutiveSpeechFrames = 0;
   consecutiveSoftDips = 0;
+  consecutiveSteadyFrames = 0;
   bargeInLatched = false;
   listeningSpeechActive = false;
   listeningSpeechFrames = 0;
@@ -130,6 +137,7 @@ final class AlphaVoiceVad {
   echoFloorRms = 0f;
   consecutiveSpeechFrames = 0;
   consecutiveSoftDips = 0;
+  consecutiveSteadyFrames = 0;
   bargeInLatched = false;
   listeningSpeechActive = false;
   listeningSpeechFrames = 0;
@@ -139,6 +147,7 @@ final class AlphaVoiceVad {
  synchronized void resetBargeIn() {
   consecutiveSpeechFrames = 0;
   consecutiveSoftDips = 0;
+  consecutiveSteadyFrames = 0;
   bargeInLatched = false;
   listeningSpeechActive = false;
   listeningSpeechFrames = 0;
@@ -217,9 +226,13 @@ final class AlphaVoiceVad {
   if (!initialized) {
    if (!alphaSpeaking || playbackOutputRms <= OUTPUT_ACTIVE_RMS) {
     noiseFloorRms = Math.max(INITIAL_NOISE_FLOOR, Math.min(bandRms, MAX_INITIAL_FLOOR));
+    lastFullRms = fullRms;
     initialized = true;
    }
   }
+  float deltaFromPrev = Math.abs(fullRms - lastFullRms);
+  boolean looksStationary = fullRms > 1e-4f && deltaFromPrev <= fullRms * STATIONARY_DELTA_RATIO;
+  lastFullRms = fullRms;
   float bandRatio = fullRms > 1e-5f ? bandRms / fullRms : 0f;
   boolean speechBand = bandRatio >= MIN_SPEECH_BAND_RATIO && zcr >= MIN_ZCR && zcr <= MAX_ZCR;
 
@@ -235,6 +248,7 @@ final class AlphaVoiceVad {
     float alpha = bandRms < noiseFloorRms ? FLOOR_EMA_DOWNWARD : FLOOR_EMA_UPWARD;
     noiseFloorRms = Math.max(MIN_NOISE_FLOOR, noiseFloorRms + alpha * (bandRms - noiseFloorRms));
     listeningSpeechFrames = 0;
+    consecutiveSteadyFrames = 0;
     boolean ended = false;
     if (listeningSpeechActive) {
      listeningSilenceFrames++;
@@ -245,6 +259,18 @@ final class AlphaVoiceVad {
      }
     }
     return new Decision(peak, fullRms, bandRms, zcr, noiseFloorRms, echoFloorRms, false, false, ended);
+   }
+   if (looksStationary) {
+    consecutiveSteadyFrames++;
+    if (consecutiveSteadyFrames >= STEADY_NOISE_ADAPT_FRAMES) {
+     noiseFloorRms = Math.max(MIN_NOISE_FLOOR, noiseFloorRms + FLOOR_EMA_STEADY_NOISE * (bandRms - noiseFloorRms));
+     listeningSpeechFrames = 0;
+     listeningSpeechActive = false;
+     listeningSilenceFrames = 0;
+     return new Decision(peak, fullRms, bandRms, zcr, noiseFloorRms, echoFloorRms, false, false, false);
+    }
+   } else {
+    consecutiveSteadyFrames = 0;
    }
    listeningSilenceFrames = 0;
    listeningSpeechFrames++;
@@ -257,6 +283,7 @@ final class AlphaVoiceVad {
   listeningSpeechActive = false;
   listeningSpeechFrames = 0;
   listeningSilenceFrames = 0;
+  consecutiveSteadyFrames = 0;
 
   float baseThreshold = Math.max(MIN_BARGE_IN_RMS, noiseFloorRms * BARGE_IN_SNR_MULTIPLIER);
   float echoThreshold = Math.max(echoFloorRms * ECHO_SNR_MULTIPLIER, playbackOutputRms * ECHO_LEAKAGE_RATIO);

@@ -117,12 +117,14 @@ function buildFastRetrieverTurnNote(
   const metadata = asRecord(content.metadata);
   const { observation, screen } = readTurnContext(turn?.message ?? message);
   const sensitive = metadata.sensitive === true || observation?.sensitive === true;
+  const hasPendingReviews = !sensitive && readPendingReviews(message).length > 0;
   const screenState: FastRetrieverScreenState = sensitive
     ? { sensitive: true }
     : {
         ...(observation?.view === undefined ? {} : { view: observation.view }),
         ...(screen?.layer === undefined ? {} : { layer: screen.layer }),
         sensitive: false,
+        ...(hasPendingReviews ? { hasPendingReviews: true } : {}),
         ...(observation?.selectedObject?.kind === undefined ? {} : { selectedObjectKind: observation.selectedObject.kind }),
         ...(screen === undefined ? {} : { controls: screen.controls.map((control) => control.label).slice(0, 24) }),
       };

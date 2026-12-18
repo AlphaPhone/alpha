@@ -19,7 +19,7 @@ import { Views, delivery, isGenericViewAcknowledgment, openingReceipt, pageIn, p
 import { currentSurface } from "../surface.ts"
 export { placeOf, viewOfPlace }
 import { screenReadCommand, screenReadCurrent, screenReadReply, screenVisit, type CapturedScreen, type ScreenRead } from "../assistant/screen-control.vibe"
-import { MediaReview, proposedReview, ranDirect } from "../assistant/media-review.vibe"
+import { MediaReview, proposedReview, ranDirect, standing } from "../assistant/media-review.vibe"
 import {
   applyPendingReviewDecisions, capturePendingReviews, emptyPendingReviews, hasPendingEmailDraftForReply,
   hasSlackSendDraft, hasTelegramSendProposal, parsePendingReviewDecisions,
@@ -163,6 +163,8 @@ export interface VoiceMemory {
   screenAllowed: ((shown: Screen) => boolean!!) | undefined
   /** Audio in preparation or playback for the current action announcement. */
   cue: SpokenCue | undefined
+  /** Consecutive 1-word low-content turns in this session, to break quiet-room hallucination loops. */
+  lowContentStreak: { readonly session: number; readonly count: number; readonly lastAtMs: number } | undefined
   setDictated(text: string, durationMs: number | undefined): void
   setHeard(value: VoiceMemory["heardText"]): void
   abortTurn(): void!!
@@ -304,6 +306,7 @@ export const voiceWords = Layer.effect(VoiceWords, effect {
     screen: undefined,
     screenAllowed: undefined,
     cue: undefined,
+    lowContentStreak: undefined,
     setDictated(text: string, durationMs: number | undefined) {
       memory.dictatedText = text
       memory.dictatedDurationMs = durationMs
@@ -756,7 +759,7 @@ function voiceTurnOutput({ session, turn, queue, memory }: VoiceOutput, screenCu
     if (provisional || proposing || turn <= memory.clearedThrough) return
     const clean = speakableText(replyBlocks(written, true).words, true)
     if (clean === "") return
-    if (!(cued && openingNotice.test(clean)) && !advance(clean, false)) return
+    if (!(cued && openingNotice.test(clean.trim())) && !advance(clean, false)) return
     // spec/app/voice/index.md, "What the owner said shows at once as their message, with Alpha's working dots and then its reply under it, until the conversation records it"
     memory.showSpoken(session, turn, written)
   }
@@ -800,7 +803,7 @@ function voiceTurnOutput({ session, turn, queue, memory }: VoiceOutput, screenCu
     for (const { action } of actionResults) ran(action)
     if (filedRequests(actionResults).length > 0) proposing = true
     if (proposing || turn <= memory.clearedThrough) return
-    if (!(cued && openingNotice.test(fullText) && actionResults.length === 1 && actionResults[0]?.action === "VIEWS")) {
+    if (!(cued && openingNotice.test(fullText.trim()) && actionResults.length === 1 && actionResults[0]?.action === "VIEWS")) {
       advance(speakableText(replyBlocks(fullText).words), true)
     }
     memory.showSpoken(session, turn, fullText)
@@ -830,6 +833,7 @@ function voiceTurnOutput({ session, turn, queue, memory }: VoiceOutput, screenCu
     get usedDirect() { return usedDirect },
     get receipt() { return initialCue },
     get awaitingFiles() { return awaitingFiles },
+    get spokeReply() { return said > 0 },
     finishSpeech(finalText: string) {
       if (turn <= memory.clearedThrough) return
       advance(literal ? finalText : speakableText(replyBlocks(finalText).words), true)
@@ -1035,7 +1039,7 @@ effect function presentSpokenReviews(input: SpokenReviewsInput): boolean!! {
   const revision = screen.context.revision
   const pageTicket = chatPage.page.ticket
   const reply = {
-    clientMessageId: result.clientMessageId, conversationId: recordId, pageTicket, actionResults: result.reply.actionResults,
+    clientMessageId: result.clientMessageId, conversationId: recordId, messageId: result.reply.messageId, pageTicket, actionResults: result.reply.actionResults,
     ...(visit === undefined ? {} : { screenVisit: visit }),
     spoken: { session, turn, current: lease.verified, ...(usedDirect ? (hasFiles ? { pagesOnly: true } : { noFiles: true }) : {}) },
     ...(observation?.sms === undefined ? {} : { sms: observation.sms }),
@@ -1098,11 +1102,11 @@ function spokenViewDelivery(input: Omit<Parameters<typeof syncSpokenNavigation>[
   }
   const sayViewReply = effect (actions: SpokenActions, text: string, switched: boolean) => {
     const root = rootOf(actions)
-    const statusOnly = root !== undefined && text === `Opening ${root}.`
+    const statusOnly = root !== undefined && text.trim() === `Opening ${root}.`
     const speech = Voice.viewSpeech(statusOnly, switched, statusOnly && (try shell.get()).route === sourceRoute && (try atSource))
     if (speech === "SayAnswer") output.finishSpeech(text)
     else if (speech === "SayCouldNotOpen") output.finishSpeech(`I couldn't open ${root}.`)
-    return speech !== "NoViewSpeech"
+    return speech !== "NoViewSpeech" || output.spokeReply
   }
   return { speechStream, navigate, navigateReady, sayViewReply }
 }
@@ -1230,7 +1234,7 @@ effect function presentSpokenSms(input: {
   }
   const message = result.reply.userMessageId
   const actions = result.reply.actionResults
-  const source = { ...smsText, current: smsCardCurrent, session, turn }
+  const source = { ...smsText, current: smsCardCurrent, session, turn, replyMessageId: result.reply.messageId }
   const again = followed === undefined ? [] : try smsReview.spokenSms(smsText.opened, message, actions, source, followed)
   const cards = again.length > 0 ? again : try smsReview.spokenSms(smsText.opened, message, actions, source)
   if (cards.length > 0 && (try smsCurrent) && (try shell.get()).assistant === "Bar"
@@ -1278,6 +1282,18 @@ effect function hasPendingVoiceReview(chat: Talk.Shape["board"] | undefined): bo
   const calendar = Option.getOrUndefined(try Effect.serviceOption(CalendarReviews))?.asked.snapshot()
   if (calendar?.shown === "ChangeUnderWay") return true
   return false
+}
+
+function clearTurnBanner(chat: Talk.Shape["board"] | undefined): void {
+  if (chat === undefined) return
+  const snap = chat.snapshot()
+  const dropNotes = snap.mediaNotes.some((note) => note.offer === undefined)
+  if (snap.failure !== undefined || dropNotes) {
+    chat.change({
+      ...(snap.failure !== undefined ? { failure: undefined } : {}),
+      ...(dropNotes ? { mediaNotes: standing(snap.mediaNotes) } : {}),
+    })
+  }
 }
 
 effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTurnOutput>): (VoiceCompletion | undefined)!!(Agent | VoiceBridge | VoiceWords | Voice.Machine | Shell.Machine) {
@@ -1408,7 +1424,7 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
     ? undefined
     : try fork.detached Effect.all([review.messageTarget(), review.voicemailTarget()], { concurrency: "unbounded" })
   // spec/app/assistant/reply.md, "A failed reply offers the fix the agent named, and a limit reached shows its live wait, never sending the message again"; spec/app/assistant/index.md, "When another conversation is shown, the last turn stays behind with its own"
-  if (chat?.snapshot().failure !== undefined) chat.change({ failure: undefined })
+  clearTurnBanner(chat)
   if (conversation !== undefined && canLeave(try conversation.get())) try contained(conversation.send({ type: "leave" }), "moving past the last typed turn")
   const admittedScreen = direct === undefined ? sameScreen : try atSource
   const bridge = try VoiceBridge
@@ -1531,6 +1547,14 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
   return { type: "replyEnds", session, turn, asks, says: says && (try sayViewReply(replied, finalText, navigatedByTurn)) }
 }
 
+export const VOICE_IDLE_TIMEOUT_MS = 90_000
+const VOICE_LOOP_WINDOW_MS = 60_000
+const lowContentTurn = /^(?:okay|ok|yeah|yes|oh|huh|uh-huh|mm-hmm)$/iu
+
+function isLowContentTurn(text: string): boolean {
+  return lowContentTurn.test(text.trim().replace(/[.!?…]+$/u, "").trim())
+}
+
 // spec/app/assistant/context.md, "A spoken turn carries what a typed turn sent at that moment would, the view claim included"; spec/app/voice/index.md, "A heard turn waits for the send in hand, is sent once after it, and is given up quietly only after 30 s"
 function sendVoiceTurn(session: number, turn: number): Stream.Stream<Voice.Event, never, VoiceWords> {
   const send = (queue: Queue.Queue<Voice.Event, Cause.Done>, shared: SpokenChat) => effect {
@@ -1550,6 +1574,24 @@ function sendVoiceTurn(session: number, turn: number): Stream.Stream<Voice.Event
     }
     if (spoken === "") return try finishLocally("NothingHeard")
     if (!Voice.canSentence(try voice.get(), session, turn)) return try finishLocally("TurnRetired")
+    const reviewChat = Option.getOrUndefined(try Effect.serviceOption(Talk))?.board
+    const reviewActive = (try voice.get()).reviewPending || (try hasPendingVoiceReview(reviewChat))
+    if (!reviewActive && isLowContentTurn(spoken)) {
+      const nowMs = Math.floor(Number(try Clock.monotonicTimeNanos) / 1_000_000)
+      const previous = memory.lowContentStreak
+      const within = previous !== undefined && previous.session === session && (nowMs - previous.lastAtMs) <= VOICE_LOOP_WINDOW_MS
+      const count = within ? previous.count + 1 : 1
+      memory.lowContentStreak = { session, count, lastAtMs: nowMs }
+      if (count >= 2) {
+        memory.lowContentStreak = undefined
+        memory.retireSaid(session, turn)
+        try contained(voice.send({ type: "stop", keyboard: false }, (s) => s.session === session && Voice.canStop(s, false)), "stopping Talk after repeated low-content filler turns")
+        Queue.endUnsafe(queue)
+        return
+      }
+    } else {
+      memory.lowContentStreak = undefined
+    }
     const current = effect { return Voice.canSentence(try voice.get(), session, turn) }
     const decided = try Deferred.make<void>()
     const unlessDecided = (guard: TalkTurnGuard) => effect {
@@ -1847,6 +1889,7 @@ function carryVoice(fx: Voice.Effect): Job<Voice.Event, Agent | Device | Layers.
       memory.clearLastInterim()
       memory.setHeard(undefined)
       memory.fallbackInterim = undefined
+      memory.lowContentStreak = undefined
       memory.publishSaid(undefined)
       try memory.abortTurn()
       const confirmed = try (try VoiceBridge).shut(session)
@@ -2095,6 +2138,24 @@ function stored(key: string, start?: Voice.Voice) {
   })
 }
 
+const idleListeningTimeout = started(effect {
+  const voice = try Voice.Machine
+  const watch = Stream.changes(Stream.map(voice.changes, (state) =>
+    state.phase === "Listening" && state.mic === "On" && !state.heard && !state.muted && !state.reviewPending
+      ? `${state.session}:${state.turn}` : ""))
+  try Stream.runDrain(Stream.switchMap(watch, (key) =>
+    key === ""
+      ? Stream.empty
+      : Stream.fromEffect(effect {
+        try Effect.sleep(VOICE_IDLE_TIMEOUT_MS)
+        const live = try voice.get()
+        if (`${live.session}:${live.turn}` === key && live.phase === "Listening" && live.mic === "On" && !live.heard && !live.muted && !live.reviewPending && Voice.canStop(live, false)) {
+          try contained(voice.send({ type: "stop", keyboard: false }, (s) => `${s.session}:${s.turn}` === key && s.phase === "Listening" && !s.heard && Voice.canStop(s, false)), "stopping Talk after idle silence")
+        }
+      }),
+  ))
+}, "stopping Talk after idle silence")
+
 export const voicing = Layer.provideMerge(
   together(
     reacting({ ...Voice, stored }, {
@@ -2104,6 +2165,7 @@ export const voicing = Layer.provideMerge(
       timers: (v) => (v.retryAt > 0 ? [due("retry", v.retryAt, { type: "retryDue", now: untimed })] : []),
     }),
     autoPrewarm,
+    idleListeningTimeout,
     dictationClock,
     visibility,
     navigation,

@@ -14,7 +14,7 @@ import { VoiceBridge, classifyVoiceFault, phoneVoiceBridge, refusedForFunds } fr
 import { CLOUD_TURN_GAP_MS } from "../src/platform/turnGap.ts";
 import { together, untimed, whole } from "../src/runtime/reactor.vibe";
 import { shell } from "../src/shell/shell.vibe";
-import { openDictation, placeOf, VoiceWords, voicing } from "../src/voice/voice.vibe";
+import { openDictation, placeOf, VOICE_IDLE_TIMEOUT_MS, VoiceWords, voicing } from "../src/voice/voice.vibe";
 import { normalizeSpokenDomains } from "../src/voice/spoken-domain.ts";
 import { DictationClock } from "../src/voice/dictation-clock.vibe";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
@@ -119,14 +119,18 @@ const getToasts = (runtime: VoiceRuntime) =>
 const sendShell = (runtime: VoiceRuntime, event: Shell.Event) =>
   runtime.runPromise(Effect.flatMap(Shell.Machine, (m) => m.send(event)));
 
-async function startListening(world: Scene): Promise<VoiceRuntime> {
+async function startListeningSession(world: Scene): Promise<{ readonly alpha: Alpha; readonly runtime: VoiceRuntime }> {
   const { alpha, area: runtime } = await onComposer(world);
   await drawnUntil(alpha, runtime, Conversation, (s) => s.ready);
   await drawnUntil(alpha, runtime, Composer, (s) => s.slot === "Open" && s.binding.owner > 0);
   await until(runtime, Voice.Machine, (s) => s.warmed);
   await sendVoice(runtime, { type: "permissionChanged", grant: "Granted" });
   await startLiveTurn(runtime);
-  return runtime;
+  return { alpha, runtime };
+}
+
+async function startListening(world: Scene): Promise<VoiceRuntime> {
+  return (await startListeningSession(world)).runtime;
 }
 
 function gateAccountReads(world: Scene, gate: (read: number) => Promise<void> | undefined) {
@@ -3515,7 +3519,30 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     ] : outcome === "decline" ? [[], [review.proposal.id], [], []] : [[], [], [], []]);
     // spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open": the decision shows as a result chip under the review, and is never spoken.
     await drawn(() => vi.waitFor(() => expect(document.querySelector("[data-alpha-device-receipt]")?.textContent)
-      .toBe(outcome === "send" ? "Android accepted the text request." : outcome === "decline" ? "Declined" : undefined)));
+      .toBe(outcome === "send" ? "Text sent." : outcome === "decline" ? "Declined" : undefined)));
+  });
+
+  it("anchors spoken SMS review receipts under the offering reply and prunes unanchored notes on the next voice turn", async () => {
+    const { world, review, alpha, area } = await talkOnMessages();
+    const propose = () => [kept(review.proposal.id)];
+    world.ask.nextReplyChunks = ["Review this request on your phone before it can run."];
+    world.ask.nextActions = propose;
+    speakUtterance(world, "Text Maya hello");
+    await drawn(() => vi.waitFor(() => expect(button("Decline")).toBeDefined()));
+    await press("Decline");
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.sent === 1 && !s.reviewPending && listening(s));
+    await drawn(() => vi.waitFor(() => {
+      expect(document.querySelector("[data-alpha-device-receipt]")?.textContent).toBe("Declined");
+      expect(document.body.textContent).not.toContain("Review this request on your phone before it can run.");
+    }));
+
+    const board = await (area as unknown as ManagedRuntime.ManagedRuntime<Talk, unknown>).runPromise(Effect.flatMap(Talk, (talk) => Effect.succeed(talk.board)));
+    board.change({ mediaNotes: [...board.snapshot().mediaNotes, { conversation: 1, text: "Stale notice" }] });
+    world.ask.nextActions = () => [];
+    world.ask.nextReplyChunks = ["All set."];
+    speakUtterance(world, "What time is it?");
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.sent === 2 && listening(s));
+    expect(board.snapshot().mediaNotes.some((n) => n.text === "Stale notice")).toBe(false);
   });
 
   async function confirmSentText(review: ReturnType<typeof textReview>) {
@@ -4753,5 +4780,90 @@ describe('Duplex Cloud voice transitions over ElizaCloudSpeech (spec/app/voice/i
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Idle" && s.mic === "Off");
     const after = await getVoice(area);
     expect([after.failure, after.retries, fundingRows()]).toEqual(["NoFailure", 0, 1]);
+  });
+
+  it("lets in-flight Opening Notes playback finish cleanly across view switch when no opening cue ran, and suppresses trailing-space previews when cued", async () => {
+    const world = { ...scene(), phone: true, image: true, signedIn: false };
+    const runtime = await startListening(world);
+    await until(runtime, Conversation, (s) => s.observing && !s.context.sensitive && s.context.showing.tag === "Home");
+    const hold = Promise.withResolvers<void>();
+    world.ask.nextActions = preparedFor("notes");
+    world.ask.nextReplyChunks = ["Opening Notes."];
+    world.ask.nextReplyProvisional = true;
+    world.ask.nextReplySettled = true;
+    world.ask.acknowledgeWithReady = "I'll check the view.";
+    world.voice.playbackHold = () => hold.promise;
+    try {
+      speakUtterance(world, "And the, can you open the notes, please?");
+      await untilCondition(runtime, () => world.voice.sounding.size === 1 && world.notes.views.length === 2);
+      await until(runtime, Voice.Machine, (s) => s.phase === "Speaking" && s.replied);
+      expect((await getShell(runtime)).trail).toEqual(["Notes"]);
+      expect(world.voice.sounding.size).toBe(1);
+    } finally {
+      hold.resolve();
+    }
+    await until(runtime, Voice.Machine, (s) => listening(s) && s.sent === 1 && s.claim === 0);
+    expect(world.voice.played.map(({ text }) => text)).toEqual(["Opening Notes."]);
+
+    world.voice.playbackHold = undefined;
+    world.voice.played.length = 0;
+    world.ask.acknowledgeWithReady = undefined;
+    world.ask.nextReplyProvisional = false;
+    world.ask.nextActions = preparedFor("calendar");
+    world.ask.nextReplyChunks = ["Opening Calendar. "];
+    speakUtterance(world, "Open calendar");
+    await until(runtime, Voice.Machine, (s) => listening(s) && s.sent === 2 && s.claim === 0);
+    expect((await getShell(runtime)).trail).toEqual(["Notes", "Calendar"]);
+    expect(world.voice.played.map(({ text }) => text)).toEqual(["Sure."]);
+  });
+
+  it("passes startMs 160 to local live capture, drops quiet-room 1-word ASR hallucinations away from Alpha, and stops on idle silence or repeated filler loop", async () => {
+    const world = { ...scene(), phone: true, image: true, signedIn: false };
+    const { alpha, runtime } = await startListeningSession(world);
+
+    const captureId = world.voice.activeMicSession!;
+    world.voice.emitLocal?.("liveCaptureTranscript", { captureId, final: { turnId: "q1", text: "Okay.", levelDbfs: -45 } });
+    world.voice.emitLocal?.("liveCaptureTranscript", { captureId, final: { turnId: "q2", text: "Yeah.", levelDbfs: -44 } });
+    await later(alpha, 50);
+    expect((await getVoice(runtime)).sent).toBe(0);
+
+    world.voice.emitLocal?.("liveCaptureTranscript", { captureId, final: { turnId: "q3", text: "Open notes", levelDbfs: -45 } });
+    await until(runtime, Voice.Machine, (s) => listening(s) && s.sent === 1);
+
+    await later(alpha, VOICE_IDLE_TIMEOUT_MS);
+    await untilCondition(runtime, () => {
+      const s = runtime.runSync(Effect.flatMap(Voice.Machine, (m) => m.get()));
+      return s.phase === "Idle" && s.mic === "Off" && !s.engineHeld;
+    }, () => ({ step: "idle-timeout", state: runtime.runSync(Effect.flatMap(Voice.Machine, (m) => m.get())) }));
+
+    const capacitor = (globalThis as unknown as {
+      Capacitor?: { nativePromise?: (plugin: string, method: string, opts?: Record<string, unknown>) => Promise<unknown> };
+    }).Capacitor;
+    const capturedOpts: Record<string, unknown>[] = [];
+    if (capacitor?.nativePromise !== undefined) {
+      const original = capacitor.nativePromise.bind(capacitor);
+      capacitor.nativePromise = (plugin, method, opts) => {
+        if (plugin === "AlphaVoiceCloud" && method === "startLiveCapture" && opts !== undefined) capturedOpts.push(opts);
+        return original(plugin, method, opts);
+      };
+    }
+    await startLiveTurn(runtime);
+    expect(capturedOpts[0]?.startMs).toBe(160);
+
+    world.voice.emitLocal?.("liveCaptureTranscript", { captureId: world.voice.activeMicSession!, final: { turnId: "f1", text: "Okay.", levelDbfs: -22 } });
+    await until(runtime, Voice.Machine, (s) => listening(s) && s.session === 2 && s.sent > 1);
+    const baseNow = Date.now();
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(baseNow + 5_000);
+    try {
+      await later(alpha, 5_000);
+      world.voice.emitLocal?.("liveCaptureTranscript", { captureId: world.voice.activeMicSession!, final: { turnId: "f2", text: "Yeah.", levelDbfs: -22 } });
+      await untilCondition(runtime, () => {
+        const s = runtime.runSync(Effect.flatMap(Voice.Machine, (m) => m.get()));
+        return s.phase === "Idle" && s.mic === "Off";
+      }, () => ({ step: "filler-loop", state: runtime.runSync(Effect.flatMap(Voice.Machine, (m) => m.get())) }));
+    } finally {
+      nowSpy.mockRestore();
+    }
+    expect(world.ask.said).toEqual(["Open notes", "Okay."]);
   });
 });

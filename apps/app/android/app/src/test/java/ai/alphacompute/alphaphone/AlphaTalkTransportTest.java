@@ -5,7 +5,10 @@ import static org.junit.Assert.*;
 import ai.eliza.voice.LiveCaptureController;
 import ai.eliza.voice.LiveSegmentPipe;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.Test;
@@ -124,5 +127,167 @@ public final class AlphaTalkTransportTest {
         retired.run();
         assertEquals(1, retired.asks);
         assertEquals(List.of("TRANSPORT"), retired.events);
+    }
+
+    private static JSONArray pcmFrames(byte[] pcm16, long startTimestampMs) throws Exception {
+        final int windowBytes = 512 * 2;
+        JSONArray out = new JSONArray();
+        int idx = 0;
+        for (int offset = 0; offset + windowBytes <= pcm16.length; offset += windowBytes) {
+            byte[] slice = new byte[windowBytes];
+            System.arraycopy(pcm16, offset, slice, 0, windowBytes);
+            out.put(new JSONObject()
+                .put("pcm16", Base64.getEncoder().encodeToString(slice))
+                .put("sampleRate", 16_000)
+                .put("channels", 1)
+                .put("samples", 512)
+                .put("timestamp", startTimestampMs + idx * 32L));
+            idx++;
+        }
+        return out;
+    }
+
+    private static byte[] synthesizeSine(int durationMs, double freqHz, float amplitude) {
+        int samples = (16_000 * durationMs) / 1_000;
+        byte[] out = new byte[samples * 2];
+        for (int i = 0; i < samples; i++) {
+            double t = (double) i / 16_000.0d;
+            short s = (short) Math.round(Math.max(-1.0d, Math.min(1.0d, amplitude * Math.sin(2.0d * Math.PI * freqHz * t))) * 32767.0d);
+            out[i * 2] = (byte) (s & 0xff);
+            out[i * 2 + 1] = (byte) ((s >> 8) & 0xff);
+        }
+        return out;
+    }
+
+    @Test public void quietRoomNoiseSegmentIsGatedWithoutCallingResidentAsr() throws Exception {
+        AtomicInteger residentCalls = new AtomicInteger();
+        AlphaLocalSpeechGate gate = new AlphaLocalSpeechGate(() -> false);
+        byte[] quietNoise = synthesizeSine(320, 600.0d, 0.008f);
+        JSONArray frames = pcmFrames(quietNoise, 1_000L);
+
+        JSONObject startBatch = new JSONObject()
+            .put("sessionId", SESSION)
+            .put("frames", new JSONArray().put(frames.getJSONObject(0)).put(frames.getJSONObject(1)))
+            .put("vad", new JSONArray().put(new JSONObject().put("type", "speech-start").put("timestampMs", 1_000L)));
+        JSONObject midBatch = new JSONObject()
+            .put("sessionId", SESSION)
+            .put("frames", new JSONArray().put(frames.getJSONObject(2)).put(frames.getJSONObject(3)))
+            .put("vad", new JSONArray());
+        JSONObject endBatch = new JSONObject()
+            .put("sessionId", SESSION)
+            .put("frames", new JSONArray().put(frames.getJSONObject(4)).put(frames.getJSONObject(5)))
+            .put("vad", new JSONArray().put(new JSONObject().put("type", "speech-end").put("timestampMs", 1_192L)));
+
+        AlphaLocalSpeechGate.Sender sender = body -> {
+            residentCalls.incrementAndGet();
+            return new JSONObject().put("status", 200).put("body", "{\"ok\":true}");
+        };
+        JSONObject r1 = gate.post(startBatch, sender);
+        JSONObject r2 = gate.post(midBatch, sender);
+        JSONObject r3 = gate.post(endBatch, sender);
+
+        assertEquals(0, residentCalls.get());
+        assertEquals(200, r1.getInt("status"));
+        assertEquals(200, r2.getInt("status"));
+        assertEquals(200, r3.getInt("status"));
+        JSONObject finalObj = new JSONObject(r3.getString("body")).getJSONObject("final");
+        assertEquals("", finalObj.getString("text"));
+        assertEquals("gated", finalObj.getString("mode"));
+        assertFalse(finalObj.getString("turnId").isEmpty());
+    }
+
+    @Test public void lowFrequencyHummingSegmentIsGatedWithoutCallingResidentAsr() throws Exception {
+        AtomicInteger residentCalls = new AtomicInteger();
+        AlphaLocalSpeechGate gate = new AlphaLocalSpeechGate(() -> false);
+        byte[] hum = synthesizeSine(384, 150.0d, 0.35f);
+        JSONArray frames = pcmFrames(hum, 2_000L);
+
+        JSONObject startBatch = new JSONObject()
+            .put("sessionId", SESSION)
+            .put("frames", new JSONArray().put(frames.getJSONObject(0)).put(frames.getJSONObject(1)).put(frames.getJSONObject(2)))
+            .put("vad", new JSONArray().put(new JSONObject().put("type", "speech-start").put("timestampMs", 2_000L)));
+        JSONObject endBatch = new JSONObject()
+            .put("sessionId", SESSION)
+            .put("frames", new JSONArray().put(frames.getJSONObject(3)).put(frames.getJSONObject(4)).put(frames.getJSONObject(5)))
+            .put("vad", new JSONArray().put(new JSONObject().put("type", "speech-end").put("timestampMs", 2_192L)));
+
+        AlphaLocalSpeechGate.Sender sender = body -> {
+            residentCalls.incrementAndGet();
+            return new JSONObject().put("status", 200).put("body", "{\"ok\":true}");
+        };
+        gate.post(startBatch, sender);
+        JSONObject endResponse = gate.post(endBatch, sender);
+
+        assertEquals(0, residentCalls.get());
+        JSONObject finalObj = new JSONObject(endResponse.getString("body")).getJSONObject("final");
+        assertEquals("", finalObj.getString("text"));
+        assertEquals("gated", finalObj.getString("mode"));
+    }
+
+    @Test public void foregroundSpeechSegmentFlushesBufferedFramesToResidentAsr() throws Exception {
+        List<JSONObject> forwarded = new ArrayList<>();
+        AlphaLocalSpeechGate gate = new AlphaLocalSpeechGate(() -> false);
+        byte[] speech = AlphaDebugAudioFeed.synthesizeSpeechBurst(384, 0.35f);
+        JSONArray frames = pcmFrames(speech, 3_000L);
+
+        JSONObject startBatch = new JSONObject()
+            .put("sessionId", SESSION)
+            .put("frames", new JSONArray().put(frames.getJSONObject(0)).put(frames.getJSONObject(1)))
+            .put("vad", new JSONArray().put(new JSONObject().put("type", "speech-start").put("timestampMs", 3_000L)));
+        JSONObject midBatch = new JSONObject()
+            .put("sessionId", SESSION)
+            .put("frames", new JSONArray().put(frames.getJSONObject(2)).put(frames.getJSONObject(3)).put(frames.getJSONObject(4)))
+            .put("vad", new JSONArray());
+        JSONObject endBatch = new JSONObject()
+            .put("sessionId", SESSION)
+            .put("frames", new JSONArray().put(frames.getJSONObject(5)).put(frames.getJSONObject(6)))
+            .put("vad", new JSONArray().put(new JSONObject().put("type", "speech-end").put("timestampMs", 3_224L)));
+
+        AlphaLocalSpeechGate.Sender sender = body -> {
+            forwarded.add(body);
+            JSONObject resp = new JSONObject().put("ok", true);
+            if (body.optJSONArray("vad") != null && body.optJSONArray("vad").toString().contains("speech-end")) {
+                resp.put("final", new JSONObject().put("turnId", "t-1").put("text", "Open notes"));
+            }
+            return new JSONObject().put("status", 200).put("body", resp.toString());
+        };
+        gate.post(startBatch, sender);
+        assertEquals(0, forwarded.size());
+        gate.post(midBatch, sender);
+        assertEquals(2, forwarded.size());
+        JSONObject endResponse = gate.post(endBatch, sender);
+        assertEquals(3, forwarded.size());
+        assertEquals("Open notes", new JSONObject(endResponse.getString("body")).getJSONObject("final").getString("text"));
+    }
+
+    @Test public void playbackBargeInBypassesIdleEnergyFloor() throws Exception {
+        AtomicBoolean playbackActive = new AtomicBoolean(true);
+        AtomicInteger residentCalls = new AtomicInteger();
+        AlphaLocalSpeechGate gate = new AlphaLocalSpeechGate(playbackActive::get);
+        byte[] aecAttenuatedBargeIn = AlphaDebugAudioFeed.synthesizeSpeechBurst(192, 0.012f);
+        JSONArray frames = pcmFrames(aecAttenuatedBargeIn, 4_000L);
+
+        JSONObject startBatch = new JSONObject()
+            .put("sessionId", SESSION)
+            .put("frames", new JSONArray().put(frames.getJSONObject(0)).put(frames.getJSONObject(1)))
+            .put("vad", new JSONArray().put(new JSONObject().put("type", "speech-start").put("timestampMs", 4_000L)));
+        JSONObject endBatch = new JSONObject()
+            .put("sessionId", SESSION)
+            .put("frames", new JSONArray().put(frames.getJSONObject(2)).put(frames.getJSONObject(3)))
+            .put("vad", new JSONArray().put(new JSONObject().put("type", "speech-end").put("timestampMs", 4_128L)));
+
+        AlphaLocalSpeechGate.Sender sender = body -> {
+            residentCalls.incrementAndGet();
+            JSONObject resp = new JSONObject().put("ok", true);
+            if (body.optJSONArray("vad") != null && body.optJSONArray("vad").toString().contains("speech-end")) {
+                resp.put("final", new JSONObject().put("turnId", "t-2").put("text", "Wait"));
+            }
+            return new JSONObject().put("status", 200).put("body", resp.toString());
+        };
+        gate.post(startBatch, sender);
+        JSONObject endResponse = gate.post(endBatch, sender);
+
+        assertEquals(2, residentCalls.get());
+        assertEquals("Wait", new JSONObject(endResponse.getString("body")).getJSONObject("final").getString("text"));
     }
 }
