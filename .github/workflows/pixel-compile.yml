@@ -24,7 +24,7 @@ on:
       image_id:
         value: ${{ jobs.build.outputs.image_id }}
       ready:
-        value: ${{ (jobs.build.outputs.ready == 'true' || jobs.finish-build.result == 'success') && 'true' || 'false' }}
+        value: ${{ (jobs.build.outputs.ready == 'true' || jobs.finish-build.outputs.ready == 'true') && 'true' || 'false' }}
 
 permissions: {}
 
@@ -98,6 +98,8 @@ jobs:
     permissions:
       contents: read
       id-token: write
+    outputs:
+      ready: ${{ steps.wait.outputs.ready }}
     env:
       PIXEL_ROLE: build
       PIXEL_BUILD_OWNER: ${{ needs.build.outputs.owner }}

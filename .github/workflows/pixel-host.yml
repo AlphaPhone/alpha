@@ -159,4 +159,5 @@ jobs:
           set -euo pipefail
           [[ "$IMAGE" =~ ^https://www\.googleapis\.com/compute/v1/projects/alpha-aosp-lab-20261024/global/images/alpha-pixel-builder-[0-9a-f]{40}$ && "$IMAGE_ID" =~ ^[1-9][0-9]*$ ]]
           printf 'image=%s\nimage_id=%s\n' "$IMAGE" "$IMAGE_ID" >> "$GITHUB_OUTPUT"
+          # shellcheck disable=SC2016 # backticks are Markdown inline code, not command substitution
           printf 'Pixel release host `%s` (ID %s).\n' "${IMAGE##*/}" "$IMAGE_ID" >> "$GITHUB_STEP_SUMMARY"

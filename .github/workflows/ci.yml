@@ -155,6 +155,52 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "Scope: code=$code simulations=$simulations vibestack=$vibestack app-tests=$app_tests app-browser-tests=$app_browser_tests"
 
+  lint-ci:
+    name: lint-ci
+    needs: changes
+    if: >-
+      !cancelled() &&
+      needs.changes.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            .github
+            scripts
+          persist-credentials: false
+      - name: Lint workflow files with actionlint
+        env:
+          ACTIONLINT_VERSION: "1.7.12"
+          ACTIONLINT_SHA256: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --retry 2 --retry-all-errors --connect-timeout 20 --max-time 60 \
+            --output "$archive" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          printf '%s  %s\n' "$ACTIONLINT_SHA256" "$archive" | sha256sum --check --status
+          tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
+          # Narrow exclusions for GitHub Actions syntax not yet in actionlint v1.7.12
+          # (`concurrency.queue`, `job.workflow_sha`) and a pre-existing stale input
+          # reference in protected release-suite-apks.yml:107 (`inputs.include_thin_suite`).
+          "$RUNNER_TEMP/actionlint" \
+            -ignore 'unexpected key "queue" for "concurrency" section' \
+            -ignore 'property "workflow_sha" is not defined in object type' \
+            -ignore 'property "include_thin_suite" is not defined in object type'
+      - name: Lint shell scripts with shellcheck
+        run: |
+          set -euo pipefail
+          mapfile -d '' scripts < <(find scripts -type f -name '*.sh' -print0 | LC_ALL=C sort -z)
+          if (( ${#scripts[@]} == 0 )); then
+            echo "No shell scripts found under scripts/."
+            exit 0
+          fi
+          printf 'Checking %d shell script(s):\n' "${#scripts[@]}"
+          printf '  %s\n' "${scripts[@]}"
+          shellcheck "${scripts[@]}"
+
   vibestack-precompute-simulations:
     needs: changes
     if: >-
