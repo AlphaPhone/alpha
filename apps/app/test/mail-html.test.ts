@@ -34,6 +34,7 @@ function mailWithHtml(bodyHtml: string | null, bodyText = "Plain body", inlineIm
 }
 
 describe("mail-html image sanitization and rendering", () => {
+  // spec/app/inbox/message.md, "Story: Stay safe with what a message carries"
   it("accepts data:image/jpg and strips RFC 2045 whitespace/newlines in base64 data URIs", () => {
     const wrapped = `data:image/jpg;base64,${sampleJpgBase64.slice(0, 24)}\r\n  ${sampleJpgBase64.slice(24, 48)}\n\t${sampleJpgBase64.slice(48)}`;
     const prepared = prepareMessage(mailWithHtml(`<p>Receipt</p><img src="${wrapped}" alt="Logo" />`));
@@ -45,6 +46,7 @@ describe("mail-html image sanitization and rendering", () => {
     expect(hiddenDoc).not.toContain("\r\n");
   });
 
+  // spec/app/inbox/message.md, "Remote images load only after Show images, or when the owner turned on loading them in Settings"
   it("upgrades protocol-relative // URLs to https:// and gates them behind remote image consent", () => {
     const prepared = prepareMessage(mailWithHtml(`<img src="//cdn.example.com/hero.png" alt="Hero" />`));
     expect(prepared.formatted?.remoteImages).toBe(1);
@@ -57,6 +59,7 @@ describe("mail-html image sanitization and rendering", () => {
     expect(shownDoc).toContain(`src="https://cdn.example.com/hero.png"`);
   });
 
+  // spec/app/inbox/message.md, "Remote images load only after Show images, or when the owner turned on loading them in Settings"
   it("extracts the first valid URL from srcset, <picture><source>, and <td background>", () => {
     const html = [
       `<img srcset="http://insecure.example.com/a.png 1x, //cdn.example.com/from-srcset.webp 2x" alt="Srcset" />`,
@@ -74,6 +77,7 @@ describe("mail-html image sanitization and rendering", () => {
     expect(shownDoc).not.toContain("background=");
   });
 
+  // spec/app/inbox/message.md, "Story: Stay safe with what a message carries"
   it("resolves cid: inline images via InlineImageMap and blocks unsafe cid: targets", () => {
     const inlineMap: InlineImageMap = new Map([
       ["<Logo@Example.COM>", `data:image/png;base64,${samplePngBase64}`],
@@ -104,6 +108,7 @@ describe("mail-html image sanitization and rendering", () => {
     expect(frameDocument(attachedPrepared.formatted!, false)).toContain(`src="data:image/png;base64,${samplePngBase64}"`);
   });
 
+  // spec/app/inbox/message.md, "Story: Stay safe with what a message carries"
   it("extracts safe images as a bounded fallback for >512 KB HTML newsletters instead of dropping all images", () => {
     const filler = "<div>" + "a".repeat(520 * 1024) + "</div>";
     const largeHtml = [
@@ -135,6 +140,7 @@ describe("mail-html image sanitization and rendering", () => {
     expect(largeTextOnly.formatted).toBeUndefined();
   });
 
+  // spec/app/inbox/message.md, "Story: Stay safe with what a message carries"
   it("handles adversarial >512 KB inputs in linear time without ReDoS backtracking", () => {
     const cases = [
       "<td ".repeat(150_000) + ">",
@@ -154,6 +160,7 @@ describe("mail-html image sanitization and rendering", () => {
     if (extracted) expect(frameDocument(extracted, true)).toContain(`src="https://cdn.example.com/after-junk.png"`);
   });
 
+  // spec/app/inbox/message.md, "Nothing in a message reaches outside but a read, Ask Alpha, or a link or attachment the owner confirmed"
   it("strictly blocks XSS vectors including javascript:, vbscript:, svg+xml, text/html, scripts, and event handlers", () => {
     const xssHtml = [
       `<script>window.pwned = true</script>`,
