@@ -284,6 +284,7 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
   const now = runtime.runSync(Effect.flatMap(Time, (time) => time.latest()));
   const openSearch = { type: "openSearch" } as const;
   const closeSearch = () => {
+    clearQuery();
     runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.set({ sought: "" })));
     void send({ type: "closeSearch" });
   };
@@ -291,6 +292,7 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
   const settings = { type: "goToSettings", need: "SmsAccess" } as const;
   const openable = can({ type: "openThread", thread: 1 });
   const all = { type: "pickChip", chip: "AllThreads" } as const;
+  const unread = { type: "pickChip", chip: "UnreadThreads" } as const;
   const newMessage = { type: "newMessage" } as const;
   const olderThreads = { type: "olderThreads" } as const;
   const retryThreads = { type: "retryThreads" } as const;
@@ -408,7 +410,10 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
           {!launcher && <Button variant="ghost" size="icon" className="size-13 rounded-lg" aria-label="Back to messages" data-alpha-suite-control="messages-list" onClick={closeSearch}><ChevronLeft /></Button>}
           <div role="search" aria-label="Search messages" className="min-w-0 flex-1">
             <SearchField autoFocus keepClear aria-label="Search conversations" data-alpha-suite-control="" placeholder="Search conversations"
-              value={query} onValueChange={typeQuery} clearLabel="Clear search" className="[&_button]:size-13 [&_button]:min-w-13 [&_button]:rounded-tile [&_input:focus-visible]:outline-none"
+              value={query} onValueChange={typeQuery} onClear={query === "" ? closeSearch : undefined}
+              clearLabel={query === "" ? "Close search" : "Clear search"}
+              onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); closeSearch(); } }}
+              className="[&_button]:size-13 [&_button]:min-w-13 [&_button]:rounded-tile [&_input:focus-visible]:outline-none"
               clearButtonProps={thinClearSearch ? { ref: bindClearSearch, "data-alpha-suite-control": messagesSearchLayer,
                 "data-alpha-suite-ready": clearedSearch, "data-consequence": "none" } : undefined} />
           </div>
@@ -427,23 +432,21 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
       {(draftOpening === "Opening" || handoffOpening) && <div className="flex items-center gap-2 px-4 py-1 text-caption text-muted-foreground"><Spinner size="sm" label="Opening draft" /><span>Opening draft</span></div>}
       {(draftOpening === "Failed" || handoffFailed) && can(newMessage) && <Banner variant="warn" action={<Button size="sm" onClick={() => void openNew()}>Retry</Button>}>Couldn’t open draft</Banner>}
       {smsNeeded(state) && (can(allow) || can(settings)) && (
-        <EmptyState className="flex-1 justify-center" icon={<MessageSquare />} title="SMS access">
-          {can(allow) ? <button type="button" data-alpha-messages-allow className={accessPill} onClick={() => void send(allow)}>Allow SMS read access</button> : <button type="button" className={accessPill} onClick={() => void send(settings)}>Open Settings for SMS access</button>}
-        </EmptyState>
+        <ThreadsAccessPrompt allow={can(allow) ? () => void send(allow) : undefined} openSettings={() => void send(settings)} />
       )}
       {!smsNeeded(state) && (
         <>
-          <div className="flex shrink-0 flex-wrap items-center gap-2 px-4 pb-2 empty:hidden" role="group" aria-label="Filter conversations">
-            {state.chip === "UnreadThreads" && <Chip onClear={can(all) ? () => void send(all) : undefined} clearLabel="Show all conversations" clearConsequence="none" className="min-h-11 [&>button_svg]:size-3.5">Unread</Chip>}
-            {!searching && state.sought && <Chip onClear={() => void search("")} clearLabel="Clear the search" clearConsequence="none" className="min-h-11 [&>button_svg]:size-3.5">{query}</Chip>}
-          </div>
+          <ThreadsFilterBar chip={state.chip} showQuery={!searching && state.sought} query={query}
+            onAll={() => { if (can(all)) void send(all); }}
+            onUnread={(next) => { const target = next ? unread : all; if (can(target)) void send(target); }}
+            onClearSearch={() => void search("")} />
           <div data-alpha-messages-threads data-alpha-messages-list-read={state.list.status === "Loaded" ? state.list.ticket : undefined}
             className="min-h-0 flex-1 touch-pan-y overflow-y-auto overscroll-contain py-1">
             {state.list.status === "Loading" && state.threads === 0 && <div className="flex justify-center py-8"><Spinner label="Reading conversations" /></div>}
             {threadsFailed(state) && <Banner variant="destructive" className="mx-4 my-2" action={can(retryThreads) && <Button size="sm" variant="outline"
               ref={failedAtRoot ? bindRetry : undefined} data-alpha-suite-control={failedAtRoot ? searching ? messagesSearchLayer : messagesListLayer : undefined}
               onClick={() => void send(retryThreads)}>Retry</Button>}>Couldn’t load conversations</Banner>}
-            {(noThreads(state) || noMatches(state)) && <EmptyState icon={<MessageSquare />} title={noMatches(state) ? "No matches" : "No conversations"} />}
+            <ThreadsEmpty state={state} showAll={can(all) ? () => void send(all) : undefined} />
             {state.threads > 0 && (
               <ul aria-label="Conversations" data-screen-withheld={standalone ? "" : undefined}>
                 {threads.map((row) => <ThreadItem key={row.id} row={row} names={names} when={shortWhen(row.date, now)} openable={openable} open={open} />)}
@@ -456,14 +459,57 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
         </>
       )}
       <CommsBar runtime={runtime} onBeforeOpen={searching ? undefined : dropSearch} closed={smsNeeded(state) ? undefined : (ask, talk) => (
-        <form className="flex min-w-0 flex-1 items-center gap-1" onSubmit={(event) => { event.preventDefault(); const asked = query.trim(); dropSearch(); ask(asked); }}>
-          <Input data-alpha-composer aria-label="Search or ask" placeholder="Search or ask" value={query} onChange={(event) => typeQuery(event.target.value)} className="h-11 min-w-0 flex-1 rounded-none border-0 bg-transparent py-2.75 pr-0.5 pl-2 shadow-none focus-visible:outline-none" />
-          {query.trim() !== "" ? <Button size="icon" variant="ghost" type="submit" aria-label="Ask Alpha"><ArrowUp /></Button>
-            : talk && <Button size="icon" variant="ghost" type="button" aria-label="Talk" onClick={talk}><Mic /></Button>}
-        </form>
+        <ThreadsAskForm query={query} onType={typeQuery} onAsk={() => { const asked = query.trim(); dropSearch(); ask(asked); }} talk={talk} />
       )} />
     </>
   );
+}
+
+/** SMS permission prompt shown when Messages cannot read threads yet. */
+function ThreadsAccessPrompt({ allow, openSettings }: { allow: (() => void) | undefined; openSettings: () => void }) {
+  return (
+    <EmptyState className="flex-1 justify-center" icon={<MessageSquare />} title="SMS access">
+      {allow ? <button type="button" data-alpha-messages-allow className={accessPill} onClick={allow}>Allow SMS read access</button>
+        : <button type="button" className={accessPill} onClick={openSettings}>Open Settings for SMS access</button>}
+    </EmptyState>
+  );
+}
+
+/** Bottom Search-or-Ask form inside the Messages CommsBar. */
+function ThreadsAskForm({ query, onType, onAsk, talk }: { query: string; onType: (value: string) => void; onAsk: () => void; talk: (() => void) | undefined }) {
+  return (
+    <form className="flex min-w-0 flex-1 items-center gap-1" onSubmit={(event) => { event.preventDefault(); onAsk(); }}>
+      <Input data-alpha-composer aria-label="Search or ask" placeholder="Search or ask" value={query} onChange={(event) => onType(event.target.value)} className="h-11 min-w-0 flex-1 rounded-none border-0 bg-transparent py-2.75 pr-0.5 pl-2 shadow-none focus-visible:outline-none" />
+      {query.trim() !== "" ? <Button size="icon" variant="ghost" type="submit" aria-label="Ask Alpha"><ArrowUp /></Button>
+        : talk && <Button size="icon" variant="ghost" type="button" aria-label="Talk" onClick={talk}><Mic /></Button>}
+    </form>
+  );
+}
+
+/** Persistent All / Unread filter chips above the conversation list, plus any active bar search chip. */
+function ThreadsFilterBar({ chip, showQuery, query, onAll, onUnread, onClearSearch }: {
+  chip: MessagesState["chip"]; showQuery: boolean; query: string; onAll: () => void; onUnread: (next: boolean) => void; onClearSearch: () => void;
+}) {
+  return (
+    <div className="flex shrink-0 flex-wrap items-center gap-2 px-4 pb-2 empty:hidden" role="group" aria-label="Filter conversations">
+      <Chip pressed={chip === "AllThreads"} data-consequence="none" onPressedChange={onAll}>All</Chip>
+      <Chip pressed={chip === "UnreadThreads"} data-consequence="none" onPressedChange={onUnread}>Unread</Chip>
+      {showQuery && <Chip onClear={onClearSearch} clearLabel="Clear the search" clearConsequence="none" className="min-h-11 [&>button_svg]:size-3.5">{query}</Chip>}
+    </div>
+  );
+}
+
+/** Empty state for the conversation list, including a 1-tap Show all action when Unread has no matches. */
+function ThreadsEmpty({ state, showAll }: { state: MessagesState; showAll: (() => void) | undefined }) {
+  if (noMatches(state) && state.chip === "UnreadThreads" && !state.sought) {
+    return (
+      <EmptyState icon={<MessageSquare />} title="No unread messages">
+        {showAll && <Button variant="secondary" onClick={showAll}>Show all</Button>}
+      </EmptyState>
+    );
+  }
+  if (!noThreads(state) && !noMatches(state)) return null;
+  return <EmptyState icon={<MessageSquare />} title={noMatches(state) ? "No matches" : "No conversations"} />;
 }
 
 /** One conversation in the list, drawn again only when what it shows changes. */

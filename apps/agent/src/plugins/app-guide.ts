@@ -248,9 +248,13 @@ export const ALPHA_APP_GUIDE_SECTIONS: readonly AlphaAppGuideSection[] = [
       "copy",
       "delete message",
       "search messages",
-      "conversations"
+      "conversations",
+      "unread",
+      "unread filter",
+      "filter",
+      "all messages"
     ],
-    "content": "Messages: New message; in a conversation, + (Message attachments) > Add media or Camera, then Send; tap or hold a message for Copy, or for Delete and then Delete in Delete message?; Search messages at the top, then type in Search conversations."
+    "content": "Messages: Use the All and Unread filter chips above the list (or open views messages-unread / messages-all) to filter to unread conversations or show all; New message; in a conversation, + (Message attachments) > Add media or Camera, then Send; tap or hold a message for Copy, or for Delete and then Delete in Delete message?; Search messages at the top, then type in Search conversations."
   },
   {
     "id": "guide.clock",

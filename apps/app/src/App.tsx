@@ -428,6 +428,15 @@ async function handleAppViewIntent(
     const addressed = await alpha.runtime.runPromise(receiveMessageAddress(payload.to));
     return addressed ? { switched: true, result: { view, addressed } } : { switched: false, errorCode: "DraftUnavailable" };
   }
+  if (view === "Messages" && (payload.messagesFilter === "UnreadThreads" || payload.messagesFilter === "AllThreads")) {
+    const { showMessagesFilter } = await import("./messages/agent.vibe");
+    const messagesFilter = payload.messagesFilter;
+    const shown = await alpha.runtime.runPromise(showMessagesFilter(messagesFilter));
+    if (shown) {
+      return { switched: true, result: { view, uri: detail.uri, messagesFilter } };
+    }
+    return { switched: false, errorCode: "MessagesFilterUnavailable" };
+  }
   if (view === "Clock" && payload.clockTab !== undefined) {
     const selected = ClockView.parseEvent({ type: "selectTab", tab: payload.clockTab });
     if (selected?.type === "selectTab" && await alpha.runtime.runPromise(Effect.flatMap(ClockView.Machine, (clock) => showClockTab(clock, selected.tab)))) {

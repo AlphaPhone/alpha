@@ -435,15 +435,53 @@ export const ALPHA_TELEGRAM_SAVED_MESSAGES_VIEW: NonNullable<AgentPlugin["views"
   navigationAliases: ["saved messages", "saved-messages", "telegram saved messages", "saved messages chat"],
 };
 
+/** GUI view declaration for Messages filtered to unread conversations, registered before `@elizaos/agent/views`. */
+export const ALPHA_MESSAGES_UNREAD_VIEW: NonNullable<AgentPlugin["views"]>[number] = {
+  id: "messages-unread",
+  label: "Unread Messages",
+  path: "/messages/unread",
+  modalities: ["gui"],
+  navigationAliases: [
+    "unread messages",
+    "messages unread",
+    "unread filter",
+    "unread filter in messages",
+    "messages unread filter",
+    "filter messages to unread",
+    "unread conversations",
+  ],
+};
+
+/** GUI view declaration for Messages showing all conversations, registered before `@elizaos/agent/views`. */
+export const ALPHA_MESSAGES_ALL_VIEW: NonNullable<AgentPlugin["views"]>[number] = {
+  id: "messages-all",
+  label: "All Messages",
+  path: "/messages/all",
+  modalities: ["gui"],
+  navigationAliases: [
+    "all messages",
+    "messages all",
+    "all conversations",
+    "show all messages",
+    "turn off unread filter",
+    "clear unread filter",
+  ],
+};
+
 /**
- * Attach Alpha's GUI `"back"` and `"telegram-saved-messages"` views to a bundled plugin loaded
- * before `@elizaos/agent/views` so Eliza's `ViewHost` declares them alongside launch views without
- * modifying `spec/`.
+ * Attach Alpha's extra GUI views (`"back"`, `"telegram-saved-messages"`, `"messages-unread"`,
+ * `"messages-all"`) to a bundled plugin loaded before `@elizaos/agent/views` so Eliza's `ViewHost`
+ * declares them alongside launch views without modifying `spec/`.
  * @public main.vibe imports it by name in the generated host entry.
  */
 export function withBackNavigationView(plugin: AgentPlugin): AgentPlugin {
   const existing = plugin.views ?? [];
-  const additions = [ALPHA_BACK_NAVIGATION_VIEW, ALPHA_TELEGRAM_SAVED_MESSAGES_VIEW].filter(
+  const additions = [
+    ALPHA_BACK_NAVIGATION_VIEW,
+    ALPHA_TELEGRAM_SAVED_MESSAGES_VIEW,
+    ALPHA_MESSAGES_UNREAD_VIEW,
+    ALPHA_MESSAGES_ALL_VIEW,
+  ].filter(
     (candidate) => !existing.some((view) => view.id === candidate.id),
   );
   if (additions.length === 0) {

@@ -9,6 +9,8 @@ export type SearchFieldProps = Omit<InputProps, "type" | "value" | "defaultValue
   value: string;
   /** Called with the text as it is typed, and with "" when it is cleared. */
   onValueChange: (value: string) => void;
+  /** Called when the clear button is pressed; overrides the default clear-and-refocus behavior when provided. */
+  onClear?: () => void;
   /** The accessible name of the clear button. */
   clearLabel?: string;
   /** Attaches a reference or a screen-action marker to the clear button. */
@@ -20,7 +22,7 @@ export type SearchFieldProps = Omit<InputProps, "type" | "value" | "defaultValue
 };
 
 /** A field that finds or filters, on a filled 48px bar: the text between a search icon and a button that clears it. Name it with `aria-label`; `ref` reaches the field, to focus it. */
-export function SearchField({ value, onValueChange, clearLabel = "Clear", clearButtonProps, keepClear = false, disabled, className, ...props }: SearchFieldProps) {
+export function SearchField({ value, onValueChange, onClear, clearLabel = "Clear", clearButtonProps, keepClear = false, disabled, className, ...props }: SearchFieldProps) {
   return (
     <div className={cn("relative flex items-center", className)}>
       <Search aria-hidden className="pointer-events-none absolute left-4 size-4.5 text-muted-foreground" />
@@ -42,6 +44,10 @@ export function SearchField({ value, onValueChange, clearLabel = "Clear", clearB
           className="absolute right-0.5 size-11 min-w-11 [&_svg:not([class*='size-'])]:size-4.5"
           {...clearButtonProps}
           onClick={(event) => {
+            if (onClear) {
+              onClear();
+              return;
+            }
             onValueChange("");
             event.currentTarget.parentElement?.querySelector("input")?.focus();
           }}

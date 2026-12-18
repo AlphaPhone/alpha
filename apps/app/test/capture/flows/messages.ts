@@ -180,9 +180,9 @@ export const messages: AreaFlows = {
         await page.getByRole("textbox", { name: "Search or ask" }).fill("");
         await press("home");
         await page.getByRole("region", { name: "Your day" }).getByRole("button", { name: /^Messages, \d+ unread/ }).click();
-        await button(page, "Show all conversations").waitFor();
+        await page.getByRole("button", { name: "Unread", pressed: true }).waitFor();
         await shot("Home's unread card opened the unread ones");
-        await button(page, "Show all conversations").click();
+        await button(page, "All").click();
         await shot("filter cleared");
       },
     },

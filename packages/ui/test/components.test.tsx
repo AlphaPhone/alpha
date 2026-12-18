@@ -114,6 +114,7 @@ import { formatDateDivider, formatListTime } from "../src/components/messaging/f
 import { MessageItem } from "../src/components/messaging/MessageItem.tsx";
 import { PhotosMenu } from "../src/components/photos/PhotosMenu.tsx";
 import { Progress } from "../src/components/Progress.tsx";
+import { SearchField } from "../src/components/SearchField.tsx";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../src/components/Menu.tsx";
 import { LayerCompanionContext } from "../src/lib/layers.tsx";
 import { Sheet, SheetContent } from "../src/components/Sheet.tsx";
@@ -1288,5 +1289,39 @@ describe("UI component contracts", () => {
     expect(forwardItem).toBeDefined();
     act(() => { forwardItem!.click(); });
     expect(onForward).toHaveBeenCalledWith(42);
+  });
+
+  it("SearchField invokes onClear instead of refocusing when provided, and preserves default clear otherwise", () => {
+    const onValueChange = vi.fn();
+    const onClear = vi.fn();
+    const container = render(
+      <SearchField
+        aria-label="Search conversations"
+        value=""
+        keepClear
+        clearLabel="Close search"
+        onValueChange={onValueChange}
+        onClear={onClear}
+      />,
+    );
+    const closeBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Close search"]');
+    expect(closeBtn).not.toBeNull();
+    act(() => { closeBtn!.click(); });
+    expect(onClear).toHaveBeenCalledTimes(1);
+    expect(onValueChange).not.toHaveBeenCalled();
+
+    const defaultChange = vi.fn();
+    const fallback = render(
+      <SearchField
+        aria-label="Search messages"
+        value="Maya"
+        clearLabel="Clear search"
+        onValueChange={defaultChange}
+      />,
+    );
+    const clearBtn = fallback.querySelector<HTMLButtonElement>('button[aria-label="Clear search"]');
+    expect(clearBtn).not.toBeNull();
+    act(() => { clearBtn!.click(); });
+    expect(defaultChange).toHaveBeenCalledWith("");
   });
 });

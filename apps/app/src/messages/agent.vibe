@@ -4,7 +4,7 @@ import { type DeviceOperation, type OperationResultOf, readResult } from "@eliza
 import { MMS_MAX_BODY, threadIdOf, type MessageRow, type ThreadId } from "@elizaos/os-bridges"
 import { normalizePhoneNumber, type PhoneNumber } from "@elizaos/os-bridges"
 import { Machine as Composer, emptyForAlpha } from "../../gen/app__messages__composer.effect.vibe"
-import { Machine as Messages, removing } from "../../gen/app__messages.effect.vibe"
+import { type Filter, Machine as Messages, removing } from "../../gen/app__messages.effect.vibe"
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import { Device } from "../platform/index.vibe"
 import { type Telephony, telephony } from "../platform/index.vibe"
@@ -120,17 +120,22 @@ function inProviderThread(row: MessageRow | undefined, provider: ThreadId, numbe
   return row !== undefined && !("incomplete" in row) && row.threadId === provider && soleNumber(row.addresses, number)
 }
 
-/** Messages in front with SMS access and nothing being deleted, as it then shows; the Ask Alpha sheet stays where it was. */
-effect function messagesInFront(why: string) {
-  const shell = try Shell
-  if (!showing(try shell.get(), "Messages") && !(try contained(shell.send({ type: "agentOpenView", view: "Messages" }), why))) return undefined
+/** Wait briefly for Messages to be in front with SMS read access granted. */
+effect function messagesReadable(): boolean!!Messages {
   const messages = try Messages
   const ready = try race(
     Stream.runHead(Stream.filter(messages.changes, (state) => state.front && state.sms.grant === "Granted")),
     Effect.as(sleep(2500), Option.none()),
   )
-  if (Option.isNone(ready) || !showing(try shell.get(), "Messages")) return undefined
-  const state = try messages.get()
+  return Option.isSome(ready)
+}
+
+/** Messages in front with SMS access and nothing being deleted, as it then shows; the Ask Alpha sheet stays where it was. */
+effect function messagesInFront(why: string) {
+  const shell = try Shell
+  if (!showing(try shell.get(), "Messages") && !(try contained(shell.send({ type: "agentOpenView", view: "Messages" }), why))) return undefined
+  if (!(try messagesReadable()) || !showing(try shell.get(), "Messages")) return undefined
+  const state = try (try Messages).get()
   return !state.front || state.sms.grant !== "Granted" || state.confirming || removing(state) ? undefined : state
 }
 
@@ -141,6 +146,14 @@ effect function onConversationList(): boolean!!Messages {
     if (!(try contained(messages.send({ type: "back" }), "leaving the prior message pane"))) return false
   }
   return (try messages.get()).pane === "Threads"
+}
+
+/** Show Messages on its conversation list filtered by `chip` (`UnreadThreads` or `AllThreads`), returning whether that filter is active. */
+export effect function showMessagesFilter(chip: Filter): boolean!!Messages {
+  if (!(try messagesReadable()) || !(try onConversationList())) return false
+  const messages = try Messages
+  if ((try messages.get()).chip === chip) return true
+  return try contained(messages.send({ type: "pickChip", chip }), "applying the Messages filter a reply named")
 }
 
 /** The conversation of `destination` open in Messages, chosen through the message picker unless it already shows. */
