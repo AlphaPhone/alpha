@@ -24,7 +24,7 @@ import { civilDateAt, formatCivilDate } from "../reminders/recurrence.ts"
 import { type DatedReminderFields, createReminderItem, editDatedReminder, needsReschedule } from "../reminders/reminders.vibe"
 import { DEFAULT_LIST_ID } from "../reminders/store.ts"
 import { RemindersShelf } from "../reminders/shelf.vibe"
-import { answer, contained, hearing, migratedStore, reacting, run, started, stream, together } from "../runtime/index.vibe"
+import { answer, contained, migratedStore, reacting, run, started, stream, together } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
 import { calendarInFront } from "./calendar.vibe"
 import { type Target, eventKey, originOwner, storeOrigin } from "./noteOrigin.vibe"
@@ -1100,15 +1100,17 @@ const scanned = started(effect {
 }, "opening a scanned Calendar draft")
 
 // spec/app/calendar/editor.md, "Cancel, Back, a hidden page, a locked screen or leaving Calendar closes the form and its confirmations; the slot keeps the edits"
-const left = hearing(Stream.filter(calendarInFront, (front) => !front), Editor.Machine, (): Event => ({ type: "leave" }))
-
-/** Any draft set aside by closing, leaving Calendar, or restarting is cleared immediately instead of persisting a Resume pill. */
-const cleared = started(effect {
+/** Leaving Calendar closes any open form and clears its draft; opening Calendar clears any previously set-aside draft so no Resume pill persists. */
+const left = started(effect {
   const editor = try Editor.Machine
-  try Stream.runForEach(editor.changes, effect (form) => {
-    if (form.banner === "Available") try discardAvailable()
+  try Stream.runForEach(calendarInFront, effect (front) => {
+    if (front) {
+      try discardAvailable()
+      return
+    }
+    if (try contained(editor.send({ type: "leave" }), "leaving the Calendar form")) try discardAvailable()
   })
-}, "clearing set-aside Calendar drafts")
+}, "clearing Calendar drafts on visibility change")
 
 // spec/app/calendar/editor.md, "A slot the phone cannot read is kept and explained; only a development build resets it, and only as it was when the owner confirmed"
 /** The owner's slot is read once Calendar is built and again whenever the owner changes. */
@@ -1158,6 +1160,5 @@ export const editor = together(
   elsewhere,
   scanned,
   left,
-  cleared,
   slotChecked,
 )
