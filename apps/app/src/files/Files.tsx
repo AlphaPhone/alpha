@@ -134,16 +134,27 @@ interface FilterDraft {
   readonly visit: string;
 }
 
-/** The filter's text and kind while the owner sets them: live-filters as the owner types or taps a kind chip. */
-function FilterForm({ draft, read, search, clear, close, bindClose }: {
+/** The filter's text and kind while the owner sets them: live-filters in normal mode, and keeps draft-until-apply in standalone thin-control mode. */
+function FilterForm({ draft, read, live, scheduleLive, search, clear, close, bindClose }: {
   readonly draft: FilterDraft;
   readonly read: FilesState["search"];
+  readonly live: boolean;
+  readonly scheduleLive: (apply: () => void) => () => void;
   readonly search: (wanted: Filter) => void;
   readonly clear: () => void;
   readonly close: () => void;
   readonly bindClose: RefCallback<HTMLButtonElement> | undefined;
 }) {
   const [query, setQuery] = useState({ text: draft.text, kind: draft.kind, revision: 0 });
+  const cancelPendingRef = useRef<(() => void) | undefined>(undefined);
+  const cancelPending = useCallback(() => {
+    cancelPendingRef.current?.();
+    cancelPendingRef.current = undefined;
+  }, []);
+  const attachForm = useCallback((node: HTMLFormElement | null) => {
+    if (node === null) return undefined;
+    return () => cancelPending();
+  }, [cancelPending]);
   const offered = bindClose !== undefined;
   // spec/app/files/search.md, "Story: Filter what I see"
   const buildFilter = (text: string, kind: Kind | undefined): Filter => ({
@@ -158,6 +169,7 @@ function FilterForm({ draft, read, search, clear, close, bindClose }: {
     && filter.text === wanted.text && filter.kind === wanted.kind && filter.anyKind === wanted.anyKind
     && filter.from === wanted.from && filter.to === wanted.to;
   const applyNow = (next: Filter) => {
+    cancelPending();
     if (next.text === "" && next.anyKind) {
       if (read.searching) clear();
       return;
@@ -166,22 +178,41 @@ function FilterForm({ draft, read, search, clear, close, bindClose }: {
   };
   const onTextChange = (text: string) => {
     setQuery((was) => ({ ...was, text, revision: was.revision + 1 }));
-    applyNow(buildFilter(text, query.kind));
+    if (!live) return;
+    cancelPending();
+    const next = buildFilter(text, query.kind);
+    if (next.text === "" && next.anyKind) {
+      if (read.searching) clear();
+      return;
+    }
+    if (text === "") {
+      search(next);
+      return;
+    }
+    cancelPendingRef.current = scheduleLive(() => {
+      cancelPendingRef.current = undefined;
+      search(next);
+    });
   };
   const onKindChange = (one: Kind | undefined) => {
     setQuery((was) => ({ ...was, kind: one, revision: was.revision + 1 }));
+    if (!live) return;
     applyNow(buildFilter(query.text, one));
   };
   return (
-    <form data-alpha-suite-layer={offered ? "files-filter" : undefined} data-alpha-files-filter-draft={offered ? String(draft.from) : undefined}
+    <form ref={attachForm} data-alpha-suite-layer={offered ? "files-filter" : undefined} data-alpha-files-filter-draft={offered ? String(draft.from) : undefined}
       data-alpha-suite-ready={settled ? String(read.query.ticket) : undefined}
       data-alpha-draft-revision={offered ? query.revision : undefined} className="flex shrink-0 flex-col gap-2 px-4 pb-2"
-      onSubmit={(event) => { event.preventDefault(); applyNow(wanted); }}>
+      onSubmit={(event) => { event.preventDefault(); if (live) applyNow(wanted); else search(wanted); }}>
       <div className="flex gap-2">
         <SearchField aria-label="Filter" clearLabel="Clear filter text" data-alpha-suite-control={offered ? "" : undefined} data-screen-value-withheld=""
           value={query.text} onValueChange={onTextChange} className="flex-1" />
+        {!live && (
+          <Button type="submit" variant="outline" data-alpha-suite-control={offered ? "files-filter" : undefined}
+            data-alpha-suite-ready={offered ? String(read.query.ticket + 1) : undefined}>Apply filter</Button>
+        )}
         <Button ref={bindClose} type="button" variant="ghost" size="icon" aria-label="Close filter controls"
-          data-alpha-suite-control={offered ? "files-library" : undefined} onClick={close}><X /></Button>
+          data-alpha-suite-control={offered ? "files-library" : undefined} onClick={() => { cancelPending(); close(); }}><X /></Button>
       </div>
       <div role="group" aria-label="Kind" className="flex flex-wrap gap-1">
         {kinds.map(([one, name]) => <Chip key={name} pressed={query.kind === one}
@@ -1356,6 +1387,9 @@ function FilesBrowser({ runtime, alpha, state, shown, scan, previewing, filterin
     const fiber = runtime.runFork(fileRowHeld(held));
     return () => fiber.interruptUnsafe();
   }, [runtime]);
+  const scheduleLiveFilter = useCallback((apply: () => void) => (
+    Effect.runCallback(Effect.sleep("180 millis").pipe(Effect.andThen(Effect.sync(apply))))
+  ), []);
   const [choosingAt, setChoosingAt] = useState<string | undefined>(undefined);
   const [destination, setDestination] = useState<"move" | "copy">("move");
   const { items, order, reversed, picked: marked } = state;
@@ -1540,7 +1574,7 @@ function FilesBrowser({ runtime, alpha, state, shown, scan, previewing, filterin
             })}
           </nav>
         )}
-        {filtering && showFilter && <FilterForm key={draft.from} draft={draft} read={state.search} search={(wanted) => tell({ type: "searchFor", wanted })}
+        {filtering && showFilter && <FilterForm key={draft.from} draft={draft} read={state.search} live={!standalone} scheduleLive={scheduleLiveFilter} search={(wanted) => tell({ type: "searchFor", wanted })}
           clear={() => { if (owner(clearFilter)) tell(clearFilter); }}
           close={() => setFiltering(false)} bindClose={draft.visit === filterVisit && !selecting ? (element) => filterDestination(element, "library") : undefined} />}
         <div data-screen-scrollport={standalone || listPositionVisit !== undefined ? "" : undefined} data-alpha-files-refresh-read={refreshVisit ?? retryVisit} className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto px-2", selecting ? "pb-[calc(--spacing(24)+max(var(--alpha-dock-overlap,5.75rem),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px))))] scroll-pb-[calc(--spacing(24)+max(var(--alpha-dock-overlap,5.75rem),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px))))]" : dockClearance)}>
