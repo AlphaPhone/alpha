@@ -412,6 +412,137 @@ const GENERAL_SYNONYMS: Readonly<Record<string, readonly (readonly [string, numb
   delay: [["flight", 0.65], ["status", 0.55]],
 };
 
+/** Direct cross-lingual lexical equivalents mapping non-English content words to canonical English tool concepts. */
+const MULTILINGUAL_EQUIVALENTS: Readonly<Record<string, readonly (readonly [string, number])[]>> = {
+  alarma: [["alarm", 1.0], ["clock", 0.85]],
+  alarmas: [["alarm", 1.0], ["clock", 0.85]],
+  despertador: [["alarm", 1.0], ["clock", 0.85]],
+  despiertame: [["wake", 0.9], ["alarm", 1.0], ["clock", 0.8]],
+  temporizador: [["timer", 1.0], ["clock", 0.85]],
+  cronometro: [["stopwatch", 1.0], ["clock", 0.85]],
+  reloj: [["clock", 0.95]],
+  recuerdame: [["remind", 1.0], ["reminder", 1.0]],
+  recordatorio: [["reminder", 1.0], ["remind", 0.9]],
+  recordatorios: [["reminder", 1.0], ["remind", 0.9]],
+  recordar: [["remind", 0.95], ["reminder", 0.9]],
+  calendario: [["calendar", 1.0], ["schedule", 0.85]],
+  reunion: [["meeting", 0.95], ["calendar", 0.9]],
+  reuniones: [["meeting", 0.95], ["calendar", 0.9]],
+  cita: [["appointment", 0.95], ["calendar", 0.85]],
+  citas: [["appointment", 0.95], ["calendar", 0.85]],
+  horario: [["schedule", 0.95], ["calendar", 0.85]],
+  mapa: [["map", 1.0]],
+  mapas: [["map", 1.0]],
+  ruta: [["route", 1.0], ["direction", 0.9], ["map", 0.85]],
+  rutas: [["route", 1.0], ["direction", 0.9], ["map", 0.85]],
+  llegar: [["route", 0.95], ["direction", 0.9], ["map", 0.85]],
+  coche: [["drive", 0.85], ["route", 0.75]],
+  navegacion: [["navigation", 1.0], ["navigate", 0.95], ["map", 0.85]],
+  navegar: [["navigate", 1.0], ["navigation", 0.95], ["map", 0.85]],
+  direcciones: [["direction", 0.95], ["route", 0.9], ["map", 0.85]],
+  ubicacion: [["location", 0.95], ["where", 0.8], ["map", 0.8]],
+  mensaje: [["message", 0.9], ["text", 0.8]],
+  mensajes: [["message", 0.9], ["text", 0.8]],
+  texto: [["text", 0.95], ["sms", 0.9]],
+  envia: [["send", 1.0]],
+  enviar: [["send", 1.0]],
+  manda: [["send", 0.95]],
+  mandar: [["send", 0.95]],
+  nota: [["note", 1.0]],
+  notas: [["note", 1.0]],
+  apunte: [["note", 0.95]],
+  apuntes: [["note", 0.95]],
+  anota: [["note", 0.95], ["create", 0.85]],
+  crea: [["create", 1.0], ["new", 0.7]],
+  crear: [["create", 1.0], ["new", 0.7]],
+  guarda: [["save", 0.95], ["create", 0.75]],
+  guardar: [["save", 0.95], ["create", 0.75]],
+  busca: [["search", 0.95], ["find", 0.9]],
+  buscar: [["search", 0.95], ["find", 0.9]],
+  lee: [["read", 0.95]],
+  leer: [["read", 0.95]],
+  borra: [["delete", 0.95], ["remove", 0.85]],
+  elimina: [["delete", 0.95], ["remove", 0.85]],
+  wecker: [["alarm", 1.0], ["clock", 0.85]],
+  wecke: [["wake", 0.9], ["alarm", 1.0], ["clock", 0.8]],
+  stoppuhr: [["stopwatch", 1.0], ["clock", 0.85]],
+  minuten: [["minute", 0.9]],
+  erinnere: [["remind", 1.0], ["reminder", 1.0]],
+  erinnern: [["remind", 1.0], ["reminder", 1.0]],
+  erinnerung: [["reminder", 1.0], ["remind", 0.9]],
+  erinnerungen: [["reminder", 1.0], ["remind", 0.9]],
+  kalender: [["calendar", 1.0], ["schedule", 0.85]],
+  termin: [["appointment", 0.95], ["calendar", 0.9], ["meeting", 0.8]],
+  termine: [["appointment", 0.95], ["calendar", 0.9], ["meeting", 0.8]],
+  besprechung: [["meeting", 0.95], ["calendar", 0.9]],
+  zeitplan: [["schedule", 0.95], ["calendar", 0.85]],
+  karte: [["map", 0.95]],
+  karten: [["map", 0.95]],
+  wegbeschreibung: [["direction", 0.95], ["route", 0.95], ["map", 0.85]],
+  navigiere: [["navigate", 1.0], ["navigation", 0.95], ["map", 0.85]],
+  navigieren: [["navigate", 1.0], ["navigation", 0.95], ["map", 0.85]],
+  starte: [["start", 1.0]],
+  stoppe: [["stop", 1.0]],
+  standort: [["location", 0.95], ["where", 0.8], ["map", 0.8]],
+  nachricht: [["message", 0.9], ["text", 0.8]],
+  nachrichten: [["message", 0.9], ["text", 0.8]],
+  textnachricht: [["sms", 1.0], ["text", 0.95], ["message", 0.9]],
+  textnachrichten: [["sms", 1.0], ["text", 0.95], ["message", 0.9]],
+  kurznachricht: [["sms", 1.0], ["text", 0.95], ["message", 0.9]],
+  schick: [["send", 1.0]],
+  schicke: [["send", 1.0]],
+  schicken: [["send", 1.0]],
+  sende: [["send", 1.0]],
+  senden: [["send", 1.0]],
+  notiz: [["note", 1.0]],
+  notizen: [["note", 1.0]],
+  erstelle: [["create", 1.0], ["new", 0.7]],
+  erstellen: [["create", 1.0], ["new", 0.7]],
+  speichere: [["save", 0.95], ["create", 0.75]],
+  notiere: [["note", 0.95], ["create", 0.85]],
+  suche: [["search", 0.95], ["find", 0.9]],
+  finde: [["find", 0.95], ["search", 0.85]],
+  lies: [["read", 0.95]],
+  losche: [["delete", 0.95], ["remove", 0.85]],
+  アラーム: [["alarm", 1.0], ["clock", 0.85]],
+  目覚まし: [["alarm", 1.0], ["clock", 0.85]],
+  タイマー: [["timer", 1.0], ["clock", 0.85]],
+  ストップウォッチ: [["stopwatch", 1.0], ["clock", 0.85]],
+  時計: [["clock", 0.95]],
+  リマインダー: [["reminder", 1.0], ["remind", 0.95]],
+  リマインド: [["remind", 1.0], ["reminder", 0.95]],
+  カレンダー: [["calendar", 1.0], ["schedule", 0.85]],
+  予定: [["schedule", 0.95], ["calendar", 0.9], ["event", 0.85]],
+  会議: [["meeting", 0.95], ["calendar", 0.9]],
+  スケジュール: [["schedule", 0.95], ["calendar", 0.9]],
+  マップ: [["map", 1.0]],
+  地図: [["map", 1.0]],
+  ルート: [["route", 1.0], ["direction", 0.9], ["map", 0.9]],
+  道順: [["direction", 1.0], ["route", 0.95], ["map", 0.9]],
+  ナビ: [["navigation", 1.0], ["navigate", 0.95], ["map", 0.9]],
+  ナビゲーション: [["navigation", 1.0], ["navigate", 0.95], ["map", 0.9]],
+  現在地: [["location", 0.95], ["where", 0.9], ["map", 0.85]],
+  近: [["nearby", 0.9], ["place", 0.85], ["map", 0.75]],
+  テキストメッセージ: [["sms", 1.0], ["text", 0.95], ["message", 0.9]],
+  ショートメッセージ: [["sms", 1.0], ["text", 0.95], ["message", 0.9]],
+  メッセージ: [["message", 0.9], ["text", 0.8]],
+  メモ: [["note", 1.0]],
+  ノート: [["note", 1.0]],
+  設定: [["set", 0.95], ["create", 0.7]],
+  追加: [["add", 0.95], ["create", 0.8]],
+  作成: [["create", 1.0], ["new", 0.75]],
+  保存: [["save", 0.95], ["create", 0.85]],
+  確認: [["check", 0.95], ["read", 0.85]],
+  調: [["search", 0.9], ["find", 0.85], ["check", 0.8]],
+  探: [["search", 0.95], ["find", 0.9]],
+  送: [["send", 1.0]],
+  読: [["read", 0.95]],
+  削除: [["delete", 1.0], ["remove", 0.9]],
+  編集: [["edit", 0.95], ["update", 0.9]],
+  開始: [["start", 1.0]],
+  停止: [["stop", 1.0]],
+};
+
 const CANONICAL_TYPO_WORDS = [
   "calendar", "weather", "reminder", "reminders", "telegram", "bluetooth", "slack", "search",
   "email", "emails", "alarm", "alarms", "message", "messages", "google", "drive", "stopwatch",
@@ -669,20 +800,36 @@ export function lemmatizeWord(word: string): string {
 
 const lemmatize = lemmatizeWord;
 
-/** Split text into normalized lowercase alphanumeric tokens with camelCase splitting. */
+const MULTILINGUAL_TOKEN_RE =
+  /[a-z0-9]+|[\p{Script=Katakana}ー]+|[\p{Script=Han}]+|[\p{Script=Hiragana}]+|[\p{L}\p{N}]+/gu;
+
+function foldLatinDiacritics(text: string): string {
+  return text.replace(/[\u00C0-\u024F\u1E00-\u1EFF]/g, (ch) =>
+    ch === "ß" || ch === "ẞ" ? "ss" : ch.normalize("NFKD").replace(/\p{M}/gu, ""),
+  );
+}
+
+/** Split text into normalized lowercase Unicode-aware tokens with camelCase and script-boundary splitting. */
 export function tokenizeLexical(
   text: string,
   options?: { readonly stripStopwords?: boolean; readonly maxTokens?: number },
 ): string[] {
-  const tokens = text
-    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, " ")
-    .trim()
-    .split(/\s+/)
-    .filter((token) => token.length > 0);
+  const normalized = foldLatinDiacritics(text.replace(/([a-z0-9])([A-Z])/g, "$1 $2")).toLowerCase();
+  const tokens = normalized.match(MULTILINGUAL_TOKEN_RE) ?? [];
   const filtered = options?.stripStopwords === true ? tokens.filter((token) => !STOPWORDS.has(token)) : tokens;
   return options?.maxTokens === undefined ? filtered : filtered.slice(0, options.maxTokens);
+}
+
+function expandMultilingualTerms(text: string): Map<string, number> {
+  const expanded = new Map<string, number>();
+  for (const rawWord of tokenizeRaw(text, MAX_TOKENS_PER_CLAUSE)) {
+    const entries = MULTILINGUAL_EQUIVALENTS[rawWord] ?? MULTILINGUAL_EQUIVALENTS[lemmatize(rawWord)];
+    if (entries === undefined) continue;
+    for (const [term, weight] of entries) {
+      if ((expanded.get(term) ?? 0) < weight) expanded.set(term, weight);
+    }
+  }
+  return expanded;
 }
 
 /** Compute BM25-smoothed inverse document frequency across tokenized documents. */
@@ -1467,7 +1614,10 @@ function applyCrossDomainExclusions(
     for (const dom of MESSAGING_DOMAINS) {
       if (!activeMessaging.includes(dom)) negated.add(dom);
     }
-  } else if (primarySourceDomains.has("device") && /\b(?:sms|text\s+messages?|(?:draft|shoot)\s+(?:a\s+)?(?:quick\s+)?text|text\s+(?:him|her|them|me|[A-Z][a-z]+))\b/.test(cleaned)) {
+  } else if (
+    (primarySourceDomains.has("device") && /\b(?:sms|text\s+messages?|(?:draft|shoot)\s+(?:a\s+)?(?:quick\s+)?text|text\s+(?:him|her|them|me|[A-Z][a-z]+))\b/.test(cleaned)) ||
+    expandMultilingualTerms(cleaned).has("sms")
+  ) {
     const explicitDoms = findDomainsInSpan(cleaned, triggers);
     for (const dom of MESSAGING_DOMAINS) {
       if (!explicitDoms.has(dom) || topicOnly.has(dom)) negated.add(dom);
@@ -1835,6 +1985,16 @@ function computeClauseDomainPriors(clause: string, index: IndexedCatalog): Map<s
   if (/\b(?:morning brief|daily brief|briefing|rundown on my day|summary of my day)\b/i.test(lowered) && !/\bworkflow\b/i.test(lowered)) add("assistant", 8.5);
   if (/\b(?:active goals|my goals|personal goals|daily routines|my routines|morning habits|my todos|personal todos|todo list|add a todo)\b/i.test(lowered)) add("assistant", 8.0);
 
+  const mlTerms = expandMultilingualTerms(clause);
+  if (mlTerms.size > 0) {
+    if ((mlTerms.has("alarm") || mlTerms.has("timer") || mlTerms.has("stopwatch")) && !priors.has("clock")) add("clock", 8.0);
+    if ((mlTerms.has("reminder") || mlTerms.has("remind")) && !priors.has("reminders")) add("reminders", 8.5);
+    if (mlTerms.has("calendar") && !priors.has("calendar")) add("calendar", 7.5);
+    if ((mlTerms.has("map") || mlTerms.has("route") || mlTerms.has("navigation") || mlTerms.has("navigate")) && !priors.has("maps")) add("maps", 8.0);
+    if (mlTerms.has("sms") && !priors.has("device") && !/\b(?:whatsapp|slack|telegram|signal|discord|imessage)\b/i.test(lowered)) add("device", 9.0);
+    if (mlTerms.has("note") && !priors.has("notes") && !hasExplicitGoogleDrive && !/\b(?:notion|obsidian)\b/i.test(lowered)) add("notes", 8.0);
+  }
+
   return priors;
 }
 
@@ -1923,30 +2083,53 @@ function scoreCoreDomainPrior(
   return false;
 }
 
-function computeWithinDomainVerbScore(clause: string, tool: FastRetrieverCatalogEntry): number {
+function computeWithinDomainVerbScore(
+  clause: string,
+  tool: FastRetrieverCatalogEntry,
+  mlTerms: ReadonlyMap<string, number>,
+): number {
   const lowered = clause.toLowerCase();
   const name = tool.name;
   let delta = 0;
 
-  const hasCreate = /\b(?:create|new|make|add|jot|scribble|write|compose|draft|start|schedule|book|save|record|copy\b.*\bto)\b/i.test(lowered);
+  const hasCreate =
+    /\b(?:create|new|make|add|jot|scribble|write|compose|draft|start|schedule|book|save|record|copy\b.*\bto)\b/i.test(lowered) ||
+    mlTerms.has("create") ||
+    mlTerms.has("save") ||
+    mlTerms.has("add");
   if (/_CREATE(?:_|$)/.test(name) && !hasCreate) delta -= 6.5;
 
-  const hasDelete = /\b(?:delete|remove|trash|clear|cancel|erase|empty|revoke)\b/i.test(lowered);
+  const hasDelete =
+    /\b(?:delete|remove|trash|clear|cancel|erase|empty|revoke)\b/i.test(lowered) ||
+    mlTerms.has("delete") ||
+    mlTerms.has("remove");
   if (/_(?:DELETE|REMOVE|TRASH)(?:_|$)/.test(name) && !hasDelete) delta -= 6.5;
 
-  const hasWrite = /\b(?:send|compose|write|draft|post|ping|hit up|reply|respond|forward|edit|update|append|change|react|share|upload|move|rename|star|revoke)\b/i.test(lowered);
+  const hasWrite =
+    /\b(?:send|compose|write|draft|post|ping|hit up|reply|respond|forward|edit|update|append|change|react|share|upload|move|rename|star|revoke)\b/i.test(lowered) ||
+    mlTerms.has("send") ||
+    mlTerms.has("edit") ||
+    mlTerms.has("update");
   if (!hasWrite && /_(?:SEND|COMPOSE|FORWARD|EDIT|REPLY)(?:_|$)/.test(name)) delta -= 4.5;
   if (!hasWrite && /_READ(?:_|$)/.test(name)) delta += 2.0;
 
-  const hasSearch = /\b(?:search|find|look for)\b/i.test(lowered);
+  const hasSearch =
+    /\b(?:search|find|look for)\b/i.test(lowered) ||
+    mlTerms.has("search") ||
+    mlTerms.has("find");
   if (/_SEARCH(?:_|$)/.test(name) && !hasSearch && /\b(?:check|read|what did|latest|newest|recent|unread|any|did\s+\w+\s+reply)\b/i.test(lowered)) delta -= 3.5;
   if (/_READ(?:_|$)/.test(name) && !hasSearch && /\b(?:check|read|what did|latest|newest|recent|unread|any|translate|did\s+\w+\s+reply)\b/i.test(lowered)) delta += 2.5;
-  if (/_SAVE$/.test(name) && !/\b(?:save|bookmark this)\b/i.test(lowered)) delta -= 6.0;
+  if (/_SAVE$/.test(name) && !/\b(?:save|bookmark this)\b/i.test(lowered) && !mlTerms.has("save")) delta -= 6.0;
 
-  return delta + computeDomainSpecificVerbBonus(lowered, tool.domain, name);
+  return delta + computeDomainSpecificVerbBonus(lowered, tool.domain, name, mlTerms);
 }
 
-function computeDomainSpecificVerbBonus(lowered: string, domain: string, name: string): number {
+function computeDomainSpecificVerbBonus(
+  lowered: string,
+  domain: string,
+  name: string,
+  mlTerms: ReadonlyMap<string, number>,
+): number {
   if (domain === "drive") {
     if (name === "DRIVE_EMPTY_TRASH" && /\bempty\b.*\btrash\b|\bpermanently delete everything\b.*\btrash\b/i.test(lowered)) return 7;
     if (name === "DRIVE_DELETE_PERMANENTLY" && /\bpermanently delete\b/i.test(lowered) && !/\btrash\b/i.test(lowered)) return 7;
@@ -1969,16 +2152,16 @@ function computeDomainSpecificVerbBonus(lowered: string, domain: string, name: s
     return 0;
   }
   if (domain === "maps") {
-    if (name === "MAPS_NAVIGATION_START" && /\b(?:start|turn[\s-]by[\s-]turn|navigate)\b/i.test(lowered) && !/\bstop\b/i.test(lowered)) return 6;
-    if (name === "MAPS_NAVIGATION_STOP" && /\b(?:stop|end)\b.*\bnavigation\b/i.test(lowered)) return 7;
-    if (name === "MAPS_ROUTE" && /\b(?:how long|how far|route|directions|eta)\b/i.test(lowered) && !/\bstart\b|\bturn[\s-]by[\s-]turn\b/i.test(lowered)) return 6;
+    if (name === "MAPS_NAVIGATION_START" && (/\b(?:start|turn[\s-]by[\s-]turn|navigate)\b/i.test(lowered) || mlTerms.has("navigate") || mlTerms.has("navigation") || mlTerms.has("start")) && !/\bstop\b/i.test(lowered) && !mlTerms.has("stop")) return 6;
+    if (name === "MAPS_NAVIGATION_STOP" && (/\b(?:stop|end)\b.*\bnavigation\b/i.test(lowered) || (mlTerms.has("stop") && (mlTerms.has("navigation") || mlTerms.has("navigate"))))) return 7;
+    if (name === "MAPS_ROUTE" && (/\b(?:how long|how far|route|directions|eta)\b/i.test(lowered) || mlTerms.has("route") || mlTerms.has("direction")) && !/\bstart\b|\bturn[\s-]by[\s-]turn\b/i.test(lowered) && !mlTerms.has("start") && !mlTerms.has("navigation")) return 6;
     if (name === "MAPS_COVERAGE" && /\b(?:offline|coverage)\b/i.test(lowered)) return 7;
     if (name === "MAPS_SAVED" && /\b(?:show|list)\b.*\b(?:saved|bookmarked|bookmarks)\b/i.test(lowered) && !/\b(?:clear|remove)\b/i.test(lowered)) return 7;
     if (name === "MAPS_SAVE" && /\bsave\b/i.test(lowered) && !/\b(?:show|list|clear|remove)\b/i.test(lowered)) return 7;
     if (name === "MAPS_SAVED_REMOVE" && /\b(?:clear|remove)\b.*\bsaved\b/i.test(lowered)) return 7;
     if (name === "MAPS_SHARE" && /\bshare\b/i.test(lowered)) return 7;
-    if (name === "MAPS_WHERE_AM_I" && /\bwhere am i\b/i.test(lowered)) return 7;
-    if (name === "MAPS_PLACE" && /\b(?:find|nearby|near me|close by|closest|good)\b/i.test(lowered) && !/\b(?:saved|bookmarked)\b/i.test(lowered)) return 6;
+    if (name === "MAPS_WHERE_AM_I" && (/\bwhere am i\b/i.test(lowered) || mlTerms.has("where"))) return 7;
+    if (name === "MAPS_PLACE" && (/\b(?:find|nearby|near me|close by|closest|good)\b/i.test(lowered) || mlTerms.has("nearby")) && !/\b(?:saved|bookmarked)\b/i.test(lowered)) return 6;
     return 0;
   }
   if (domain === "signal") {
@@ -2015,18 +2198,18 @@ function computeDomainSpecificVerbBonus(lowered: string, domain: string, name: s
     return 0;
   }
   if (domain === "notes") {
-    if (name === "NOTES_CREATE" && /\b(?:jot|scribble|create|save|copy key points|new)\b/i.test(lowered)) return 7;
-    if (name === "NOTES_UPDATE" && /\b(?:append|update|edit|add\b.*\bto\b)\b/i.test(lowered)) return 7;
-    if (name === "NOTES_DELETE" && /\bdelete\b/i.test(lowered)) return 7;
+    if (name === "NOTES_CREATE" && (/\b(?:jot|scribble|create|save|copy key points|new)\b/i.test(lowered) || mlTerms.has("create") || mlTerms.has("save"))) return 7;
+    if (name === "NOTES_UPDATE" && (/\b(?:append|update|edit|add\b.*\bto\b)\b/i.test(lowered) || mlTerms.has("edit") || mlTerms.has("update"))) return 7;
+    if (name === "NOTES_DELETE" && (/\bdelete\b/i.test(lowered) || mlTerms.has("delete"))) return 7;
     if (name === "NOTES_RESTORE" && /\brestore\b/i.test(lowered)) return 7;
     if (name === "NOTES_MOVE" && /\bmove\b/i.test(lowered)) return 7;
-    if (name === "NOTES_GET" && /\bread\b/i.test(lowered)) return 6;
+    if (name === "NOTES_GET" && (/\bread\b/i.test(lowered) || mlTerms.has("read"))) return 6;
     return 0;
   }
   if (domain === "clock") {
-    if (name === "CLOCK_ALARM" && (/\b(?:alarm|wake|get me up)\b/i.test(lowered) || (/\bsnooze\b/i.test(lowered) && !/\breminder\b/i.test(lowered)))) return 7;
-    if (name === "CLOCK_TIMER" && /\b(?:timers?|countdown)\b/i.test(lowered)) return 7;
-    if (name === "CLOCK_STOPWATCH" && /\b(?:stopwatch|lap)\b/i.test(lowered)) return 7;
+    if (name === "CLOCK_ALARM" && (/\b(?:alarm|wake|get me up)\b/i.test(lowered) || mlTerms.has("alarm") || (/\bsnooze\b/i.test(lowered) && !/\breminder\b/i.test(lowered)))) return 7;
+    if (name === "CLOCK_TIMER" && (/\b(?:timers?|countdown)\b/i.test(lowered) || mlTerms.has("timer"))) return 7;
+    if (name === "CLOCK_STOPWATCH" && (/\b(?:stopwatch|lap)\b/i.test(lowered) || mlTerms.has("stopwatch"))) return 7;
     if (name === "CLOCK_WORLD" && /\b(?:world|time (?:is it|it is) in|time in)\b/i.test(lowered)) return 7;
     return 0;
   }
@@ -2041,14 +2224,18 @@ function computeDomainSpecificVerbBonus(lowered: string, domain: string, name: s
   return domain === "reminders" && name === "REMINDERS_MANAGE" ? 1.5 : 0;
 }
 
-function scoreBm25f(index: IndexedCatalog, text: string): Float64Array {
+function scoreBm25f(
+  index: IndexedCatalog,
+  text: string,
+  mlTerms: ReadonlyMap<string, number> = expandMultilingualTerms(text),
+): Float64Array {
   const count = index.tools.length;
   const scores = new Float64Array(count);
   const raw = tokenizeRaw(text, MAX_TOKENS_PER_CLAUSE);
   const primary: string[] = [];
   for (const word of raw) {
     if (STOPWORDS.has(word)) continue;
-    if (word.length === 1 && !/[0-9]/.test(word)) continue;
+    if (word.length === 1 && /^[a-z]$/.test(word)) continue;
     primary.push(lemmatize(word));
   }
   if (primary.length === 0) return scores;
@@ -2056,6 +2243,10 @@ function scoreBm25f(index: IndexedCatalog, text: string): Float64Array {
   const qWeights = new Map<string, number>();
   for (const tok of primary) {
     qWeights.set(tok, Math.min(1.5, (qWeights.get(tok) ?? 0) + 1.0));
+  }
+  for (const [term, weight] of mlTerms) {
+    const boosted = weight * 0.95;
+    if ((qWeights.get(term) ?? 0) < boosted) qWeights.set(term, boosted);
   }
   for (const tok of primary) {
     for (const [syn, weight] of GENERAL_SYNONYMS[tok] ?? []) {
@@ -2196,7 +2387,8 @@ function scoreClauseCandidates(
   if (CONCEPTUAL_QUESTION_RE.test(lowered) && domPriors.size === 0 && !grounding.isDeicticGrounded && corefBoosts.size === 0) {
     return [];
   }
-  const bm = scoreBm25f(index, clause);
+  const mlTerms = expandMultilingualTerms(clause);
+  const bm = scoreBm25f(index, clause, mlTerms);
   const candidates: { idx: number; score: number }[] = [];
   const isAdjectiveBrief = ADJECTIVE_BRIEF_RE.test(clause) && !EXPLICIT_BRIEFING_REQUEST_RE.test(clause);
   const isRfSignal = RF_SIGNAL_HOMONYM_RE.test(lowered) && !EXPLICIT_SIGNAL_APP_RE.test(lowered);
@@ -2254,7 +2446,7 @@ function scoreClauseCandidates(
 
     if (tool.isDistractor === true && dp === 0) score -= 8.0;
     if (dp > 0 || gBoost > 0 || cBoost > 0 || rawBm >= 4.0) {
-      score += computeWithinDomainVerbScore(clause, tool);
+      score += computeWithinDomainVerbScore(clause, tool, mlTerms);
     }
     score += gBoost + cBoost;
     if (tool.name === "REPLY" && !grounding.boostTools.has("REPLY")) score -= 6.0;
