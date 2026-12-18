@@ -1129,6 +1129,13 @@ public final class AlphaLocalInferenceHost {
             if (promptTokens == null || promptTokens.length == 0) {
                 throw new IOException("Prompt tokenization returned no tokens");
             }
+            int targetContextTokens = resolveContextTokens(entry);
+            if (promptTokens.length >= targetContextTokens) {
+                throw new IOException(
+                    "Prompt exceeds local context window (" + promptTokens.length + " >= " + targetContextTokens + " tokens)"
+                );
+            }
+            int effectiveTokenCap = Math.min(tokenCap, Math.max(1, targetContextTokens - promptTokens.length));
             if (turn.stopped()) return AlphaLocalChatTemplate.parseOutput(family, "", 0, 0);
             String effectiveDrafterPath = promptTokens.length <= MTP_MAX_SAFE_PROMPT_TOKENS
                 ? modelManager.verifiedOptionalPath(entry, "mtp")
@@ -1139,7 +1146,7 @@ public final class AlphaLocalInferenceHost {
                 entry,
                 bundlePath,
                 effectiveDrafterPath,
-                tokenCap,
+                effectiveTokenCap,
                 temperature,
                 promptTokens
             );
@@ -1158,8 +1165,8 @@ public final class AlphaLocalInferenceHost {
                 StringBuilder accumulated = new StringBuilder();
                 int visibleOffset = 0;
                 int produced = 0;
-                while (produced < tokenCap && !turn.stopped()) {
-                    int stepCap = Math.min(Math.min(DEFAULT_STEP_TOKENS, MAX_STEP_TOKENS), tokenCap - produced);
+                while (produced < effectiveTokenCap && !turn.stopped()) {
+                    int stepCap = Math.min(Math.min(DEFAULT_STEP_TOKENS, MAX_STEP_TOKENS), effectiveTokenCap - produced);
                     String stepJson = engine.nextStep(stream, stepCap);
                     if (stepJson == null || stepJson.isEmpty() || (turn.requestId != null && turn.stopped())) break;
                     JSONObject step = new JSONObject(stepJson);

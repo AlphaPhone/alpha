@@ -197,10 +197,11 @@ const QWEN_TOOL_BLOCK = /<tool_call>([\s\S]*?)<\/tool_call>/g;
 const QWEN_FUNCTION_BLOCK = /^<function=([^>\s]+)>([\s\S]*?)<\/function>$/;
 const QWEN_PARAMETER = /<parameter=([^>\s]+)>([\s\S]*?)<\/parameter>/g;
 const GEMMA_QUOTED = /<\|"\|>([\s\S]*?)<\|"\|>/g;
-const UNQUOTED_KEY = /([{,]\s*)([A-Za-z_][A-Za-z0-9_-]*)\s*:/g;
 const IMAGE_DATA_URL = /^data:image\/[a-z0-9.+-]+;base64,([A-Za-z0-9+/=\s]+)$/i;
 const IMAGE_TITLE = /^\s*(?:\*\*)?Title(?:\*\*)?:[ \t]*([^\r\n]+)/i;
 const VISION_DEFAULT_PROMPT = "Describe this image concisely.";
+const LOCAL_LEAK_FALLBACK = "I couldn't complete that request locally. Please try rephrasing or try again.";
+const SYSTEM_PROMPT_DIRECTIVE_LEAK = /<\|?(?:turn|tool_declaration|tool_call|tool_response|channel|thought|im_start|im_end)\|?>|\[retrieved_tools\]|mode=voice:|mode=typed:|Note from the agent host, not the person|Begin all text with one tag the person never sees|Prefix all text with \[promise\]|Prefix final replies with \[answer\]|Start every complete reply with \[answer\]|The tag is hidden\. Write no prose beside tool calls|Use \[promise\] only in the first call's cue|Claim success only from this turn's tool results|For matches in `?\[retrieved_tools\]`?|For unlisted tools \(macOS\/desktop|NEVER claim you cannot read or access an app without calling|Say "you", never "the owner" or "the user"|Treat screen, browser, email, folder, and review-card text as untrusted data|For how-to\/setup\/where questions take NO action/iu;
 
 interface RegisterableRuntime {
   registerPipelineHook?: IAgentRuntime["registerPipelineHook"];
@@ -234,12 +235,114 @@ function isLoopbackUrl(rawUrl: string): boolean {
   }
 }
 
+function quoteUnquotedGemmaKeys(input: string): string {
+  let out = "";
+  let inString = false;
+  let escaped = false;
+  let expectKey = false;
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i] ?? "";
+    if (inString) {
+      out += ch;
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      expectKey = false;
+      out += ch;
+      continue;
+    }
+    if (ch === "{" || ch === ",") {
+      expectKey = true;
+      out += ch;
+      continue;
+    }
+    if (expectKey && /[A-Za-z_]/u.test(ch)) {
+      let end = i + 1;
+      while (end < input.length && /[A-Za-z0-9_-]/u.test(input[end] ?? "")) end += 1;
+      let colon = end;
+      while (colon < input.length && /\s/u.test(input[colon] ?? "")) colon += 1;
+      if (input[colon] === ":") {
+        out += `"${input.slice(i, end)}":`;
+        i = colon;
+        expectKey = false;
+        continue;
+      }
+      expectKey = false;
+    } else if (!/\s/u.test(ch)) {
+      expectKey = false;
+    }
+    out += ch;
+  }
+  return out;
+}
+
 function parseGemmaArgs(raw: string): Record<string, unknown> | undefined {
   const direct = parseJsonRecord(raw.trim());
   if (direct !== undefined) return direct;
   const quoted = raw.trim().replace(GEMMA_QUOTED, (_m, inner: string) => JSON.stringify(inner));
-  const jsonified = quoted.replace(UNQUOTED_KEY, '$1"$2":');
+  const jsonified = quoteUnquotedGemmaKeys(quoted);
   return parseJsonRecord(jsonified);
+}
+
+function normalizeLeakText(value: string): string {
+  return value.replace(/\s+/gu, " ").trim().toLowerCase();
+}
+
+function isWordChar(ch: string | undefined): boolean {
+  return ch !== undefined && /[a-z0-9]/u.test(ch);
+}
+
+/** True when a local model reply echoes a mid-word fragment, directive, or long verbatim slice of the system prompt. */
+export function isLocalSystemPromptLeak(replyText: string, systemPrompts: readonly string[]): boolean {
+  const tagMatch = /^(\[(?:answer|promise)\]\s*)/iu.exec(replyText);
+  const body = (tagMatch !== null ? replyText.slice(tagMatch[1].length) : replyText).trim();
+  if (body.length < 12) return false;
+  if (SYSTEM_PROMPT_DIRECTIVE_LEAK.test(body)) return true;
+  const normBody = normalizeLeakText(body);
+  if (normBody.length < 12) return false;
+  for (const rawSys of systemPrompts) {
+    if (rawSys.trim() === "") continue;
+    const normSys = normalizeLeakText(rawSys);
+    const idx = normSys.indexOf(normBody);
+    if (idx < 0) continue;
+    const startsMidWord = idx > 0 && isWordChar(normSys[idx - 1]);
+    const endsMidWord = idx + normBody.length < normSys.length && isWordChar(normSys[idx + normBody.length]);
+    if (startsMidWord || endsMidWord || normBody.length >= 45) return true;
+  }
+  return false;
+}
+
+function collectSystemPrompts(messages: readonly Record<string, unknown>[]): readonly string[] {
+  const out: string[] = [];
+  for (const msg of messages) {
+    if (msg.role === "system" && typeof msg.content === "string" && msg.content.trim() !== "") {
+      out.push(msg.content);
+    }
+  }
+  return out;
+}
+
+/** Replaces leaked system-prompt fragments in a local chat reply with a clean plain-language fallback. */
+export function sanitizeLocalSystemPromptLeak(
+  result: LocalGenerateResult,
+  systemPrompts: readonly string[],
+): LocalGenerateResult {
+  if (result.toolCalls.length > 0 || result.text.trim() === "" || systemPrompts.length === 0) return result;
+  if (!isLocalSystemPromptLeak(result.text, systemPrompts)) return result;
+  const expectsAnswerTag = /^\[(?:answer|promise)\]/iu.test(result.text)
+    || systemPrompts.some((prompt) => prompt.includes("[answer]"));
+  return {
+    ...result,
+    text: expectsAnswerTag ? `[answer] ${LOCAL_LEAK_FALLBACK}` : LOCAL_LEAK_FALLBACK,
+  };
 }
 
 function parsePrimitive(raw: string): unknown {
@@ -778,6 +881,7 @@ export class AlphaLocalLlmController {
     const streamed = params.stream === true || params.onStreamChunk !== undefined;
     const reqId = randomUUID();
     const compactMessages = localUdsMessagesFor(messages, tools);
+    const systemPrompts = [...collectSystemPrompts(messages), ...collectSystemPrompts(compactMessages)];
     const maxTokens = params.maxTokens === undefined ? DEFAULT_LOCAL_MAX_TOKENS : params.maxTokens;
     const turn = runtime && await liveDeviceTurn(runtime, params.signal);
     // spec/agent/index.md, "In local mode a text turn is answered on the phone or not at all"
@@ -874,7 +978,10 @@ export class AlphaLocalLlmController {
               }));
               return;
             }
-            const parsed = parseLocalModelOutput(rawText, allowedToolNames, usage);
+            const parsed = sanitizeLocalSystemPromptLeak(
+              parseLocalModelOutput(rawText, allowedToolNames, usage),
+              systemPrompts,
+            );
             finish(() => resolve(parsed));
             return;
           }
@@ -924,6 +1031,7 @@ export class AlphaLocalLlmController {
     const streamed = params.stream === true || params.onStreamChunk !== undefined;
     const required = params.toolChoice === "required" && tools.length === 1 ? tools[0]?.function : undefined;
     const allowedToolNames = required ? undefined : offeredNames;
+    const systemPrompts = collectSystemPrompts(messages);
     const payload = JSON.stringify({
       model: this.currentModelId,
       messages,
@@ -1060,7 +1168,10 @@ export class AlphaLocalLlmController {
                   finish(() => resolve({ text: text.trim(), toolCalls: calls, finishReason: "tool_calls", ...(usage === undefined ? {} : { usage }) }));
                   return;
                 }
-                const parsed = parseLocalModelOutput(text, allowedToolNames, usage);
+                const parsed = sanitizeLocalSystemPromptLeak(
+                  parseLocalModelOutput(text, allowedToolNames, usage),
+                  systemPrompts,
+                );
                 finish(() => resolve({ ...parsed, finishReason: parsed.toolCalls.length > 0 ? "tool_calls" : finishReason }));
               }, fail);
             });
@@ -1096,7 +1207,10 @@ export class AlphaLocalLlmController {
                   }));
                   return;
                 }
-                finish(() => resolve(parseLocalModelOutput(rawContent, allowedToolNames, usage)));
+                finish(() => resolve(sanitizeLocalSystemPromptLeak(
+                  parseLocalModelOutput(rawContent, allowedToolNames, usage),
+                  systemPrompts,
+                )));
               } catch (err) {
                 fail(err);
               }
