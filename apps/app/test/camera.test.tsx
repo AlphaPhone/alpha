@@ -17,7 +17,7 @@ import assistant from "../src/assistant/index.tsx";
 import { openChatCamera } from "../src/assistant/chat-camera.vibe";
 import { MediaReview } from "../src/assistant/media-review.vibe";
 import type { Place } from "../src/areas.ts";
-import { CameraAssets, requestCapture, type CaptureAnswer } from "../src/camera/camera.vibe";
+import { CameraAssets, capturedPhotoName, requestCapture, type CaptureAnswer } from "../src/camera/camera.vibe";
 import { seeScreen } from "../src/assistant/screen-dom.ts";
 import camera from "../src/camera/index.tsx";
 import photosArea from "../src/photos/index.tsx";
@@ -734,17 +734,21 @@ describe("Camera on a phone", () => {
     return { alpha, asking, cam };
   }
 
-  // spec/app/camera/index.md, "Story: Open the camera"
-  // spec/app/assistant/attachments.md, "Story: Choose files to attach"
-  it("Take photo from Ask Alpha + menu opens Camera, attaches the captured photo to the composer draft, and returns to chat", async () => {
-    const { alpha, asking, cam } = await openChatWithCamera();
+  async function snapFromChat(session: Awaited<ReturnType<typeof openChatWithCamera>>, expectedFiles: number) {
+    const { alpha, asking, cam } = session;
     chatAction("Take photo");
     await until(alpha, alpha.runtime, Shell, (s) => showing(s, "Camera") && s.assistant === "Bar");
     await until(alpha, cam, Machine, (s) => s.phase === "Ready" && s.mode === "Photo");
-
     await press("Take photo");
     await until(alpha, alpha.runtime, Shell, (s) => !showing(s, "Camera") && s.assistant === "Sheet");
-    await until(alpha, asking, Composer, (s) => s.editor.files === 1);
+    await until(alpha, asking, Composer, (s) => s.editor.files === expectedFiles);
+  }
+
+  // spec/app/camera/index.md, "Story: Open the camera"
+  // spec/app/assistant/attachments.md, "Story: Choose files to attach"
+  it("Take photo from Ask Alpha + menu opens Camera, attaches the captured photo to the composer draft, and returns to chat", async () => {
+    const session = await openChatWithCamera();
+    await snapFromChat(session, 1);
     const thumb = document.querySelector<HTMLImageElement>("section[aria-label='Ask Alpha'] [aria-label='Attached'] img");
     expect(thumb).not.toBeNull();
     expect(button("Send")?.disabled).toBe(false);
@@ -850,5 +854,33 @@ describe("Camera on a phone", () => {
     await drawn(() => {
       expect(document.querySelector('[aria-label="Camera focus applied"], [aria-label="Focus target"]')).toBeNull();
     });
+  });
+
+  // spec/app/camera/index.md, "Story: Take photos and videos"
+  // spec/app/assistant/attachments.md, "Story: Choose files to attach"
+  it("Generates unique timestamped photo filenames and attachment IDs across rapid captures within the same second", async () => {
+    const sameSecond = new Date(2026, 11, 18, 15, 44, 26, 120);
+    const sameSecondLaterMs = new Date(2026, 11, 18, 15, 44, 26, 980);
+    const nextSecond = new Date(2026, 11, 18, 15, 44, 27, 50);
+    expect(capturedPhotoName(sameSecond)).toBe("Photo_20261218_154426.jpg");
+    expect(capturedPhotoName(sameSecondLaterMs)).toBe("Photo_20261218_154426_001.jpg");
+    expect(capturedPhotoName(sameSecondLaterMs)).toBe("Photo_20261218_154426_002.jpg");
+    expect(capturedPhotoName(nextSecond)).toBe("Photo_20261218_154427.jpg");
+    const invalidFirst = capturedPhotoName(new Date(Number.NaN));
+    const invalidSecond = capturedPhotoName(new Date(Number.NaN));
+    expect(invalidFirst).toBe("Photo.jpg");
+    expect(invalidSecond).toBe("Photo_002.jpg");
+
+    const session = await openChatWithCamera();
+    await snapFromChat(session, 1);
+    await snapFromChat(session, 2);
+
+    const removeButtons = Array.from(document.querySelectorAll<HTMLButtonElement>("section[aria-label='Ask Alpha'] [aria-label='Attached'] button[aria-label^='Remove ']"));
+    const names = removeButtons.map((el) => el.getAttribute("aria-label")?.replace(/^Remove /, "") ?? "");
+    expect(names).toHaveLength(2);
+    expect(new Set(names).size).toBe(2);
+    for (const name of names) {
+      expect(name).toMatch(/^Photo_\d{8}_\d{6}(_\d{3})?\.jpg$/);
+    }
   });
 });
