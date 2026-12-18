@@ -177,14 +177,22 @@ export function useMessageRows({ runtime, board, lines, later, chats, writing, r
       // spec/app/assistant/chats.md, "A question of Alpha's is answered once, and again only when its answer could not be sent"
       const seat = board.draftSeat;
       const asked = live && seat !== undefined ? choices.filter((choice) => Chats.canAnswerQuestion(chats, choice.id)) : [];
-      const forkable = !isIOS() && recorded && Chats.enabled(chats, { type: "fork", message, replying, holding: false });
+      const forkTarget = (() => {
+        if (line.mine) return 0;
+        for (let i = at - 1; i >= 0; i -= 1) {
+          const prior = prepared[i]?.line;
+          if (prior?.mine) return board.numbered(prior.id);
+        }
+        return 0;
+      })();
+      const forkable = !line.mine && !isIOS() && recorded && forkTarget > 0 && Chats.enabled(chats, { type: "fork", message: forkTarget, replying, holding: false });
       const quotable = Composer.enabled(writing, quote);
       const editable = Composer.enabled(writing, editAgain);
       const copyable = copy !== undefined && Chats.copyableText(recorded, blank);
       const readable = canReadAloud && recorded && !blank && Chats.enabled(chats, readAloud);
       rows.push(rowFor(line, [
         text, previous?.mine === true, live, open, onChoose, asked.length > 0 && canChoose, seat, asked.map((choice) => choice.id).join("\n"), onSettings, chats.chosen, chats.page.ticket, message,
-        forkable, quotable, editable, copyable && copy, actions?.openLink, stopReading, readable, onPreview,
+        forkable, forkTarget, quotable, editable, copyable && copy, actions?.openLink, stopReading, readable, onPreview,
       ], () => {
         const selection = { conversation: chats.chosen, page: chats.page.ticket, message };
         return {
@@ -206,7 +214,7 @@ export function useMessageRows({ runtime, board, lines, later, chats, writing, r
             <UntoldSteps untold={untold} />
             {line.failure === undefined ? null : <ReplyFailure kind={line.failure} onSettings={onSettings} />}
           </>,
-          onFork: forkable ? () => forkAt(message) : undefined,
+          onFork: forkable ? () => forkAt(forkTarget) : undefined,
           onQuote: quotable ? () => compose(quote) : undefined,
           onCopy: copyable ? () => copy(selection) : undefined,
           onEditAgain: editable ? () => { board.type(line.text); compose(editAgain); } : undefined,

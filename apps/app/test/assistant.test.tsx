@@ -3580,4 +3580,38 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
     const items = [...document.querySelectorAll<HTMLElement>("[role=menuitem]")].map((el) => el.textContent);
     expect(items).toEqual(["Search chat"]);
   });
+
+  // spec/app/assistant/chats.md, "Story: Start a conversation, or fork one"; spec/app/assistant/chats.md, "Back to the original leaves the fork for the conversation it came from"; spec/app/assistant/chats.md, "The list of conversations is read whenever it is shown"
+  it("restores Fork on assistant messages without Email, returns via Original chat, and renders the + menu as a tile grid", async () => {
+    const world = scene();
+    const opened = await openAssistant(world, true, true, [...mounts, ...only("home")]);
+    const { alpha, runtime } = opened;
+
+    const trigger = button("Chat actions")!;
+    act(() => { trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    const grid = document.querySelector("[data-alpha-chat-actions-grid]");
+    expect(grid).not.toBeNull();
+    expect([...document.querySelectorAll<HTMLElement>("[role=menuitem]")].map((el) => el.textContent)).toEqual(["Attach media", "Take photo", "Search chat"]);
+    act(() => { grid!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    expect(document.querySelector('[role="menu"][aria-label="Chat actions"]')).toBeNull();
+
+    await sendTurn(opened, "First turn");
+    await until(alpha, runtime, Chats, (s) => s.chosen > 0 && s.page.status === "Loaded");
+
+    const alphaActions = messageActionLabels("You said: First turn");
+    expect(alphaActions).toContain("Reply");
+    expect(alphaActions).toContain("Copy");
+    expect(alphaActions).toContain("Fork");
+    expect(alphaActions).not.toContain("Email");
+    expect(alphaActions).not.toContain("Use in email");
+    expect(messageActionLabels("First turn")).not.toContain("Fork");
+
+    onMessage("You said: First turn", "Fork");
+
+    await until(alpha, runtime, Chats, (s) => s.origin === 1 && s.page.status === "Loaded");
+    expect(lines()).toEqual(["First turn"]);
+    await press("Original chat");
+    await until(alpha, runtime, Chats, (s) => s.chosen === 1 && s.origin === 0 && s.page.status === "Loaded");
+    expect(lines()).toEqual(["First turn", "You said: First turn"]);
+  });
 });

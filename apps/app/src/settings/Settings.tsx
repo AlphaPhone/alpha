@@ -335,16 +335,37 @@ function useDevice(runtime: SettingsRuntime, alpha: Alpha) {
   };
 }
 
+const themeSummaries: Record<PrefsGen.Theme, string> = { System: "System theme", Light: "Light theme", Dark: "Dark theme" };
+
 /** Settings' first page; on the launcher it has no Back (spec/app/shell/index.md). */
 function Top({ runtime, alpha, common }: PageProps) {
   const phone = usePagesValue(runtime, phoneOf) ?? false;
   const development = usePagesValue(runtime, developmentOf);
   const current = usePagesValue(runtime, pageOf);
   const listener = useListener(runtime).state;
+  const prefs = usePrefs(runtime).state;
+  const facts = useFacts(runtime).state;
+  const generalSummary = useMemo(() => {
+    if (!prefs) return undefined;
+    const parts = [themeSummaries[prefs.theme]];
+    if (prefs.size !== 100 && ([75, 115, 130, 150] as readonly number[]).includes(prefs.size)) parts.push(`${prefs.size}% text`);
+    if (prefs.legible) parts.push("High legibility");
+    return parts.join(" · ");
+  }, [prefs]);
+  const privacySummary = useMemo(() => {
+    if (!prefs || prefs.document.read.status !== "Loaded") return undefined;
+    const ask = prefs.askFirst ? "Ask before acting" : "Act without asking";
+    const shares = prefs.shares.length === 0 ? "Sharing off" : prefs.shares.length === 1 ? "1 share on" : `${prefs.shares.length} shares on`;
+    return `${ask} · ${shares}`;
+  }, [prefs]);
+  const version = reading(facts, "Versions");
+  const aboutSummary = version.word === "reported" && version.value.trim() !== "" ? version.value : undefined;
   return (
     <SettingsTopPage {...common} leading={current === "Top" ? <AppBack alpha={alpha} firstPage /> : undefined} onPhone={phone}
       privacyRef={common.privacyOpen}
-      developer={development} accountDetail={<AccountStatus alpha={alpha} />} micMayBeOn={listener?.mayBeOn}
+      developer={development} accountDetail={<AccountStatus alpha={alpha} />}
+      generalSummary={generalSummary} privacySummary={privacySummary} aboutSummary={aboutSummary}
+      micMayBeOn={listener?.mayBeOn}
       onHandOver={(neighbour) => neighbour === "listener" ? common.onAndroid({ target: "android-home" }) : common.onHandOver(neighbour)} />
   );
 }

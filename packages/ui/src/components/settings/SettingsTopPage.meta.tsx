@@ -25,7 +25,12 @@ export const meta: ComponentMeta<SettingsTopPageProps> = {
     Developer: { developer: true },
     "Mic may be on": { micMayBeOn: true },
     "Signed out": { accountDetail: <SettingsReading reading={{ word: "reported", value: "Signed out", status: "off" }} /> },
-    "Signed in": { accountDetail: <SettingsReading reading={{ word: "reported", value: "owner@alpha.test", status: "ok" }} /> },
+    "Signed in": {
+      accountDetail: <SettingsReading reading={{ word: "reported", value: "owner@alpha.test", status: "ok" }} />,
+      generalSummary: "Dark theme · 115% text",
+      privacySummary: "Ask before acting · 2 shares on",
+      aboutSummary: "Alpha 1.0.0",
+    },
     "Android starting": { starting: { target: "android-home" } },
     "Android did not answer": { told: "no-answer" },
     "Returning to a row": { place: 3 },

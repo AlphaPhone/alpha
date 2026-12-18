@@ -46,7 +46,9 @@ export const meta: ComponentMeta<AssistantMessageProps> = {
       await expect(screen.getByRole("menuitem", { name: "Read aloud" })).toHaveFocus();
       await userEvent.keyboard("{Escape}");
       await waitFor(() => expect([screen.queryByRole("menu"), document.activeElement]).toEqual([null, trigger]));
-      await expect(onFork.mock.calls.length).toBe(0);
+      await userEvent.keyboard("{Enter}");
+      await userEvent.click(await screen.findByRole("menuitem", { name: "Fork" }));
+      await waitFor(() => expect([onFork.mock.calls.length, screen.queryByRole("menu"), document.activeElement]).toEqual([1, null, trigger]));
     },
     "Owner actions": async ({ canvasElement }: { canvasElement: HTMLElement }) => {
       onEditAgain.mockClear();
