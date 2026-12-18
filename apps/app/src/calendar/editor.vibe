@@ -167,18 +167,34 @@ export effect function checkSlot(): void!!(KeyValueStore.KeyValueStore | Editor.
   if (Editor.canSlotUnreadable(state)) try contained(editor.send({ type: "slotUnreadable" }, current), "saying the kept draft cannot be read")
 }
 
-// spec/app/calendar/editor.md, "The returning owner's kept form is offered once, only over the fields it belongs to"; spec/app/calendar/editor.md, "The owner restores the draft offered, read against the event as it now is, or discards it"
-export effect function resumeDraft(owner: number, draftId: number, revision: number, guard?: (s: Editor.Editor) => boolean) {
+/** Removes any persisted Calendar draft for `who` from the phone store. */
+effect function clearStoredDraft(who: number): void!!KeyValueStore.KeyValueStore {
+  if (isolatedOwner(who)) return
+  try ignore((try KeyValueStore.KeyValueStore).remove(formKey(who)))
+}
+
+/** Discards any set-aside draft banner and removes its stored fields so no Resume pill persists. */
+effect function discardAvailable(): void!!(Editor.Machine | KeyValueStore.KeyValueStore) {
   const editor = try Editor.Machine
-  const gate = try OwnerReady
-  const current = (s: Editor.Editor) => s.owner === owner && gate.confirmed.get() === owner && s.draftId === draftId && s.revision === revision && s.banner === "Available"
-  if (!current(try editor.get())) return false
-  const read = try readKept(owner)
-  if (Option.isNone(read) || (read.value.draftId ?? 0) !== draftId) {
-    if (current(try editor.get())) try say("Calendar couldn't read the draft that was offered.", true)
-    return false
+  const state = try editor.get()
+  if (state.banner !== "Available") return
+  if (Editor.enabled(state, { type: "askDiscard" })) {
+    try contained(editor.send({ type: "askDiscard" }), "asking to discard the Calendar draft")
   }
-  return try contained(editor.send({ type: "restore", revision }, (s) => current(s) && (guard === undefined || guard(s))), "resuming the offered draft")
+  const asked = try editor.get()
+  if (Editor.enabled(asked, { type: "discard" })) {
+    try contained(editor.send({ type: "discard" }), "discarding the Calendar draft")
+  }
+  try clearStoredDraft(asked.owner)
+}
+
+/** Closes the open Calendar form and clears any unsaved draft completely instead of keeping it aside. */
+export effect function dismissForm(): boolean!!(Editor.Machine | KeyValueStore.KeyValueStore) {
+  const editor = try Editor.Machine
+  const closed = try contained(editor.send({ type: "close" }), "closing the Calendar form")
+  if (!closed) return false
+  try discardAvailable()
+  return true
 }
 
 /** Remove the owner's unreadable slot, only while it holds exactly what was read when the owner was shown it; whether it was removed. */
@@ -1086,6 +1102,14 @@ const scanned = started(effect {
 // spec/app/calendar/editor.md, "Cancel, Back, a hidden page, a locked screen or leaving Calendar closes the form and its confirmations; the slot keeps the edits"
 const left = hearing(Stream.filter(calendarInFront, (front) => !front), Editor.Machine, (): Event => ({ type: "leave" }))
 
+/** Any draft set aside by closing, leaving Calendar, or restarting is cleared immediately instead of persisting a Resume pill. */
+const cleared = started(effect {
+  const editor = try Editor.Machine
+  try Stream.runForEach(editor.changes, effect (form) => {
+    if (form.banner === "Available") try discardAvailable()
+  })
+}, "clearing set-aside Calendar drafts")
+
 // spec/app/calendar/editor.md, "A slot the phone cannot read is kept and explained; only a development build resets it, and only as it was when the owner confirmed"
 /** The owner's slot is read once Calendar is built and again whenever the owner changes. */
 const slotChecked = started(effect {
@@ -1134,5 +1158,6 @@ export const editor = together(
   elsewhere,
   scanned,
   left,
+  cleared,
   slotChecked,
 )

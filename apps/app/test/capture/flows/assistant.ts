@@ -1623,9 +1623,7 @@ export const assistant: AreaFlows = {
         await field(page).click();
         await field(page).fill("");
         await actionsOf(page, "You said: Make it shorter");
-        await control(page, "Use in email", "menuitem").click();
-        await page.waitForTimeout(1500);
-        await capture.shot("Alpha's answer offered to Inbox for a draft");
+        if (await control(page, "Use in email", "menuitem").count() > 0) throw new Error("Use in email is offered on Alpha's message");
       },
     },
     {

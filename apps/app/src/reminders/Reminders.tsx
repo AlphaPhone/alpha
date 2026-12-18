@@ -565,7 +565,7 @@ function RemindersOverview({
             </Button>
           </div>
 
-          <ListGroup data-alpha-reminders-lists={thinCustomList ? "" : undefined}>
+          <ListGroup aria-label="Lists" data-alpha-reminders-lists={thinCustomList ? "" : undefined}>
             {lists.map((list, index) => {
               const count = listActiveCount(snapshot, hiddenIds, list.id);
               const open = thinCustomList?.(list, index);

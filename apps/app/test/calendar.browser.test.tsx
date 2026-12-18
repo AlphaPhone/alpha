@@ -154,9 +154,7 @@ it('Ask Alpha works an access-denied draft (spec/app/calendar/editor.md, "Story:
   await expect.element(form).not.toBeInTheDocument();
   await expect.element(page.getByRole("region", { name: "Calendar timeline", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Minimize chat", exact: true }).click();
-  await page.getByRole("button", { name: "Resume event draft", exact: true }).click();
-  await expect.element(title).toHaveValue(draftTitle);
-  await expect.element(save).toHaveAttribute("aria-disabled", "true");
+  await expect.element(page.getByRole("button", { name: "Resume event draft", exact: true })).not.toBeInTheDocument();
   expect([world.calendar.asked, world.calendar.granted, world.calendar.phoneEvents, world.calendar.phoneSaves, world.calendar.handedOff, world.calendar.writes])
     .toEqual([1, false, [], 0, 0, []]);
 });

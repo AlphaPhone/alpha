@@ -1,6 +1,6 @@
 /* eslint-disable @eslint-react/no-array-index-key -- A reply's blocks and runs are read from its text in order and never move. */
 import { type ComponentProps, createContext, Fragment, type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, useCallback, useId, useMemo, useRef, useState } from "react";
-import { Copy, CornerUpLeft, Mail, Pencil, Square, Volume2 } from "lucide-react";
+import { Copy, CornerUpLeft, Pencil, Square, Volume2 } from "lucide-react";
 import { cn, focusRing } from "../../lib/cn.ts";
 import { Mark } from "../Mark.tsx";
 import { AssistantAttachmentChip, type AssistantAttachment } from "./AssistantAttachmentChip.tsx";
@@ -26,8 +26,6 @@ export type AssistantMessageProps = Omit<ComponentProps<"article">, "children"> 
   onQuote?: () => void;
   /** Copies the message's text. */
   onCopy?: () => void;
-  /** Opens an Inbox review for using Alpha's answer in an email draft. */
-  onUseInEmail?: () => void;
   /** Puts the owner's message back in an empty composer to edit and send as a new one. */
   onEditAgain?: () => void;
   /** Takes another conversation from here, with the way back. */
@@ -119,7 +117,7 @@ const keepMenuFocus = (event: ReactPointerEvent<HTMLButtonElement> | MouseEvent<
  * The row of what can be done with an open message, each action only where it is offered: a new chat from here only
  * while the conversation is not held (`AssistantConversationHeldContext`), which only an open row reads.
  */
-function ActionsRow({ rowId, owner, open, close, pick, pressMenu, onQuote, onCopy, onUseInEmail, onEditAgain, onReadAloud, readAloudActive }: Pick<AssistantMessageProps, "onQuote" | "onCopy" | "onUseInEmail" | "onEditAgain" | "onReadAloud"> & {
+function ActionsRow({ rowId, owner, open, close, pick, pressMenu, onQuote, onCopy, onEditAgain, onReadAloud, readAloudActive }: Pick<AssistantMessageProps, "onQuote" | "onCopy" | "onEditAgain" | "onReadAloud"> & {
   rowId: string;
   owner: boolean;
   open: Exclude<Open, false>;
@@ -151,7 +149,6 @@ function ActionsRow({ rowId, owner, open, close, pick, pressMenu, onQuote, onCop
       {[
         onQuote && { key: "reply", act: onQuote, icon: <CornerUpLeft aria-hidden />, text: "Reply" },
         onCopy && { key: "copy", act: onCopy, icon: <Copy aria-hidden />, text: "Copy" },
-        onUseInEmail && { key: "email", act: onUseInEmail, icon: <Mail aria-hidden />, text: "Email", label: "Use in email" },
         onEditAgain && { key: "edit", act: onEditAgain, icon: <Pencil aria-hidden />, text: "Edit", label: "Edit and resend" },
         onReadAloud && { key: "read", act: onReadAloud, icon: readAloudActive ? <Square aria-hidden /> : <Volume2 aria-hidden />, text: "", label: readAloudActive ? "Stop reading" : "Read aloud", className: "px-2.5 text-primary" },
       ].filter((item) => item !== undefined).map((item, index) => {
@@ -184,14 +181,14 @@ function ActionsRow({ rowId, owner, open, close, pick, pressMenu, onQuote, onCop
  * (spec/app/assistant/reply.md).
  * @model spec/app/assistant/chats.md
  */
-export function AssistantMessage({ author, text, literal, quote, attachments = [], children, onPreview, onQuote, onCopy, onUseInEmail, onEditAgain, onFork: _onFork, onReadAloud, readAloudActive = false, hold, onOpenLink, streaming = false, className, ...props }: AssistantMessageProps) {
+export function AssistantMessage({ author, text, literal, quote, attachments = [], children, onPreview, onQuote, onCopy, onEditAgain, onFork: _onFork, onReadAloud, readAloudActive = false, hold, onOpenLink, streaming = false, className, ...props }: AssistantMessageProps) {
   const owner = author === "owner";
   const shown = useMemo(() => owner || literal
     ? <span className="wrap-anywhere whitespace-pre-line">{text}</span>
     : <span className="flex flex-col gap-3 wrap-anywhere"><ReplyBlocks blocks={replyMarkdown(text, streaming)} onOpenLink={onOpenLink} /></span>,
   [literal, onOpenLink, owner, streaming, text]);
   const bubble = cn("max-w-full text-left text-base", owner ? "rounded-tile rounded-br-box bg-alpha px-4 py-2.75 leading-normal text-alpha-foreground" : "text-body leading-chat");
-  const actions = Boolean(onQuote || onCopy || onUseInEmail || onEditAgain || onReadAloud);
+  const actions = Boolean(onQuote || onCopy || onEditAgain || onReadAloud);
   const [open, setOpen] = useState<Open>(false);
   const rowId = useId();
   const menuPressingRef = useRef(false);
@@ -250,7 +247,7 @@ export function AssistantMessage({ author, text, literal, quote, attachments = [
         </div>
       ) : null}
       {text && actions && open ? (
-        <ActionsRow rowId={rowId} owner={owner} open={open} close={close} pick={pick} pressMenu={pressMenu} onQuote={onQuote} onCopy={onCopy} onUseInEmail={onUseInEmail}
+        <ActionsRow rowId={rowId} owner={owner} open={open} close={close} pick={pick} pressMenu={pressMenu} onQuote={onQuote} onCopy={onCopy}
           onEditAgain={onEditAgain} onReadAloud={onReadAloud} readAloudActive={readAloudActive} />
       ) : null}
       {children ? <div className="flex w-full flex-col gap-3">{children}</div> : null}

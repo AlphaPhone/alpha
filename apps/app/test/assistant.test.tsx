@@ -1382,7 +1382,9 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     const messagePress = reply?.querySelector<HTMLButtonElement>("button[aria-haspopup=menu]");
     expect([messagePress?.getAttribute("aria-label"), messagePress?.textContent, messagePress?.hasAttribute("aria-labelledby"), messagePress?.nextElementSibling?.textContent]).toEqual(["Message actions", "", false, "You said: Limes tonight?Ask Ana <b>now</b>one"]);
     act(() => { messagePress?.click(); });
-    expect(document.querySelector("[role=menu]")?.getAttribute("aria-label")).toBe("Message actions");
+    const menu = document.querySelector("[role=menu]");
+    expect(menu?.getAttribute("aria-label")).toBe("Message actions");
+    expect([...(menu?.querySelectorAll("[role=menuitem]") ?? [])].map((item) => item.getAttribute("aria-label") ?? item.textContent?.trim())).not.toContain("Use in email");
     act(() => { reply?.querySelector<HTMLButtonElement>("button[aria-haspopup=menu]")?.click(); });
     // spec/app/assistant/reply.md, "Copy, quote, read aloud, use in email and Talk take the reply's plain words, without its marks"
     if (phone) {

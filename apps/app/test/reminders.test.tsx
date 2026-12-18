@@ -1277,4 +1277,45 @@ describe("Reminders full journeys", () => {
     expect(banner?.className).toContain("z-alert");
     expect(banner?.textContent).toContain("Alpha QA Birch");
   });
+
+  // spec/app/reminders/index.md, "Story: Organize reminders across smart views and custom lists"
+  it("preserves the overview Lists invariant when adding a Tomorrow unicode reminder and creating a custom list", async () => {
+    const { writeId, waitConfirmedAfter } = await launchReminders(baseNow);
+    const overviewState = () => {
+      const overview = document.querySelector("[data-reminders-overview]");
+      const listsSection = overview?.querySelector('section[aria-label="Lists"]') ?? null;
+      const listButtons = [...(listsSection?.querySelectorAll("button") ?? [])].map((b) => (b.getAttribute("aria-label") ?? b.textContent ?? "").trim());
+      return {
+        onOverview: Boolean(overview),
+        hasSmartLists: Boolean(overview?.querySelector('section[aria-label="Smart lists"]')),
+        hasListsSection: Boolean(listsSection),
+        hasDefaultList: listButtons.some((text) => text === "Reminders" || text.startsWith("Reminders")),
+        hasNewList: Boolean(button("New list")),
+      };
+    };
+
+    expect(overviewState()).toEqual({ onOverview: true, hasSmartLists: false, hasListsSection: false, hasDefaultList: false, hasNewList: true });
+
+    await fill("Quick add reminder", "日本語テスト 🚀 — très long titre avec caractères spéciaux & símbolos #1");
+    await press("Tomorrow");
+    const prevAdd = await writeId();
+    await press("Add");
+    await waitConfirmedAfter(prevAdd);
+    expect(overviewState()).toEqual({ onOverview: true, hasSmartLists: true, hasListsSection: false, hasDefaultList: false, hasNewList: true });
+
+    await press("New list");
+    await pressOnTop("Cancel");
+    expect(overviewState()).toEqual({ onOverview: true, hasSmartLists: true, hasListsSection: false, hasDefaultList: false, hasNewList: true });
+
+    await press("New list");
+    await drawn(() => {
+      const nameField = labelled("Name");
+      if (!nameField) throw new Error("no field Name");
+      typeInto(nameField, "Errands");
+    });
+    const prevList = await writeId();
+    await pressOnTop("Create list");
+    await waitConfirmedAfter(prevList);
+    expect(overviewState()).toEqual({ onOverview: true, hasSmartLists: true, hasListsSection: true, hasDefaultList: true, hasNewList: true });
+  });
 });
