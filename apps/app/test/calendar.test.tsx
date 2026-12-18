@@ -296,14 +296,15 @@ it("Offers Search, the layouts and the Calendars sheet only on a wide screen (sp
   await resize(412, 915);
   await until(alpha, runtime, View, (state) => state.front && !state.wide);
   expect(button("Search events")).toBeUndefined();
+  expect(button("Schedule view")).toBeDefined();
   expect(button("New event")).toBeDefined();
   expect(button("Calendars")).toBeUndefined();
   await chooseDate();
   await until(alpha, runtime, View, (state) => state.overlay === "MonthDialog");
   expect(document.querySelector('[role="toolbar"][aria-label="Calendar tools"]')).not.toBeNull();
-  expect(document.querySelector('[role="group"][aria-label="Calendar view"]')).not.toBeNull();
-  expect(button("Day")).toBeDefined();
-  expect(button("Schedule")).toBeDefined();
+  expect(document.querySelector('[role="group"][aria-label="Calendar view"]')).toBeNull();
+  expect(button("Day")).toBeUndefined();
+  expect(button("Schedule")).toBeUndefined();
   expect(button("Today")).toBeDefined();
   expect(button("Search events")).toBeDefined();
   expect(button("Refresh calendar")).toBeDefined();
@@ -314,6 +315,7 @@ it("Offers Search, the layouts and the Calendars sheet only on a wide screen (sp
   await resize(1024, 768);
   await until(alpha, runtime, View, (state) => state.wide);
   expect(button("Search events")).toBeDefined();
+  expect(button("Schedule view")).toBeUndefined();
   expect(button("Calendars")).toBeUndefined();
   await chooseDate();
   await until(alpha, runtime, View, (state) => state.overlay === "MonthDialog");
@@ -4043,7 +4045,7 @@ describe("the agent on a phone", () => {
     await deniedRun.close();
   });
 
-  it('Offers Day/Schedule, Today, Search and Refresh inside the phone Month dropdown without cluttering the header (spec/app/calendar/index.md, "Story: Move through the days"; spec/app/calendar/index.md, "Story: Search my events and choose which calendars I see")', async () => {
+  it('Toggles Day and Schedule in 1 tap from the phone header and offers Today, Search and Refresh inside the phone Month dropdown (spec/app/calendar/index.md, "Story: Move through the days"; spec/app/calendar/index.md, "Story: Search my events and choose which calendars I see")', async () => {
     const size = {
       width: Object.getOwnPropertyDescriptor(window, "innerWidth"),
       height: Object.getOwnPropertyDescriptor(window, "innerHeight"),
@@ -4062,18 +4064,27 @@ describe("the agent on a phone", () => {
 
     expect(button("Search events")).toBeUndefined();
     expect(button("Calendars")).toBeUndefined();
+    expect(button("Schedule view")).toBeDefined();
+    expect(button("Day view")).toBeUndefined();
     expect(button("New event")).toBeDefined();
 
-    await fromMonth("Schedule");
+    await press("Schedule view");
     await until(alpha, runtime, View, (s) => s.layout === "Agenda" && s.overlay === "NoOverlay");
+    expect(button("Day view")).toBeDefined();
+    expect(button("Schedule view")).toBeUndefined();
 
-    await fromMonth("Day");
+    await press("Day view");
     await until(alpha, runtime, View, (s) => s.layout === "Timeline" && s.overlay === "NoOverlay");
+    expect(button("Schedule view")).toBeDefined();
+    expect(button("Day view")).toBeUndefined();
 
     await press(dayButton(today + 1));
     await until(alpha, runtime, View, (s) => s.anchor === today + 1);
     await chooseDate();
     await until(alpha, runtime, View, (s) => s.overlay === "MonthDialog");
+    expect(document.querySelector('[role="group"][aria-label="Calendar view"]')).toBeNull();
+    expect(button("Day")).toBeUndefined();
+    expect(button("Schedule")).toBeUndefined();
     const monthToday = document.querySelector<HTMLButtonElement>('[data-alpha-calendar-month] button[aria-label="Today"]');
     if (!monthToday) throw new Error("missing Today button in month panel");
     await drawn(() => monthToday.click());

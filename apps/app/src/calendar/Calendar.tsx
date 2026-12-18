@@ -9,7 +9,7 @@ import {
 } from "@repo/ui";
 import { Effect, Exit, type ManagedRuntime, Option, SubscriptionRef } from "effect";
 import {
-  Bell, Calendar as CalendarIcon, CalendarDays, ChevronRight, MapPin, Pencil, Plus, RefreshCw, Repeat, Search, Settings, TextAlignStart, Trash2, Undo2, UserRound, Video, X,
+  Bell, Calendar as CalendarIcon, CalendarDays, ChevronRight, List, MapPin, Pencil, Plus, RefreshCw, Repeat, Search, Settings, TextAlignStart, Trash2, Undo2, UserRound, Video, X,
 } from "lucide-react";
 import { type ReactNode, type RefCallback, type RefObject, memo, useCallback, useDeferredValue, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import * as View from "../../gen/app__calendar.ts";
@@ -674,6 +674,10 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
         && timeline.getAttribute("data-alpha-calendar-phone-read") === expected && dayReadVisit(read()) === expected;
     }, retryVisit, "read");
   };
+  const togglePhoneLayout = async () => {
+    await view.send({ type: "openLayoutMenu" });
+    await view.send({ type: "chooseLayout", layout: s.layout === "Agenda" ? "Timeline" : "Agenda" });
+  };
   const page = (
     <div ref={surface} data-alpha-calendar-root="" hidden={!s.front} inert={!s.front} data-alpha-suite-ready={s.front ? returnDay : undefined}
       data-alpha-suite-layer={!s.front || month || pageCovered ? undefined : searching ? "calendar-search" : "calendar-day"}
@@ -692,6 +696,15 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
               data-consequence={searching ? "none" : undefined}
               ref={searching ? bindSearchReset : undefined} onClick={() => { setSearchRound(searchRound + 1); if (!searching) void view.send({ type: "openSearch" }); }}>
               <Search aria-hidden />
+            </CalendarHeaderAction>
+          ) : null}
+          {!month && !s.wide && view.can({ type: "openLayoutMenu" }) ? (
+            <CalendarHeaderAction
+              aria-label={s.layout === "Agenda" ? "Day view" : "Schedule view"}
+              title={s.layout === "Agenda" ? "Day" : "Schedule"}
+              onClick={() => void togglePhoneLayout()}
+            >
+              {s.layout === "Agenda" ? <CalendarDays aria-hidden /> : <List aria-hidden />}
             </CalendarHeaderAction>
           ) : null}
           {!month && editor?.starts ? <CalendarHeaderAction aria-label="New event" data-alpha-suite-control={newEventLayer} onClick={() => void runtime.runPromise(startForm({ type: "newEvent", day: s.anchor }, s.anchor))}><Plus aria-hidden /></CalendarHeaderAction> : null}
@@ -1041,32 +1054,18 @@ const Month = memo(function Month({ runtime, schedule, restoreFocus, dateButton 
       onMonth={(month) => toMonth(year, month)} onYear={(nextYear) => toMonth(nextYear, firstDate.getMonth())}
       onPrevious={() => setShift(shift - 1)} onNext={() => setShift(shift + 1)} onClose={close} onRestoreFocus={restoreFocus}
       toolbar={!s.wide ? (
-        <div role="toolbar" aria-label="Calendar tools" className="mb-3 flex flex-wrap items-center justify-between gap-1.5">
-          <div role="group" aria-label="Calendar view" className="flex items-center gap-1">
-            {layoutChoices.map(({ layout, label }) => {
-              const chosen = selected === layout;
-              const enabled = s.overlay === "LayoutMenu" ? view.can({ type: "chooseLayout", layout }) : canClose;
-              return (
-                <button key={layout} type="button" aria-pressed={chosen} disabled={!chosen && !enabled}
-                  onClick={chosen ? undefined : () => void choose(layout)()}
-                  className={cn(focusRing, "min-h-9 rounded-full px-3 text-xs leading-plain font-semibold disabled:opacity-50",
-                    chosen ? "bg-foreground text-background" : "bg-secondary text-foreground")}>
-                  {label}
-                </button>
-              );
-            })}
-          </div>
-          <div className="flex items-center gap-1">
+        <div role="toolbar" aria-label="Calendar tools" className="mb-3 flex items-center justify-between gap-1.5">
+          <div className="flex items-center gap-1.5">
             <button type="button" aria-label="Today" disabled={!canClose && !view.can({ type: "goToday" })} onClick={() => void goToday()} className={phoneToolButton}>
               <CalendarDays aria-hidden />Today
             </button>
             <button type="button" aria-label="Search events" disabled={!canClose && !view.can({ type: "openSearch" })} onClick={() => void openSearch()} className={phoneToolButton}>
               <Search aria-hidden />Search
             </button>
-            <button type="button" aria-label="Refresh calendar" disabled={!view.can({ type: "refresh" })} onClick={() => void doRefresh()} className={cn(focusRing, "inline-flex size-9 items-center justify-center rounded-full bg-secondary text-foreground active:bg-accent disabled:opacity-50 [&_svg]:size-4")}>
-              <RefreshCw aria-hidden />
-            </button>
           </div>
+          <button type="button" aria-label="Refresh calendar" disabled={!view.can({ type: "refresh" })} onClick={() => void doRefresh()} className={cn(focusRing, "inline-flex size-9 items-center justify-center rounded-full bg-secondary text-foreground active:bg-accent disabled:opacity-50 [&_svg]:size-4")}>
+            <RefreshCw aria-hidden />
+          </button>
         </div>
       ) : undefined}
       days={Array.from({ length: cells }, (_, at) => first - lead + at).map((day) => {
