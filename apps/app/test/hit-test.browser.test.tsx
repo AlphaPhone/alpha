@@ -10782,7 +10782,7 @@ describe("Browser hit-test", () => {
     return { world, activity };
   }
 
-  it('Clears a Calendar draft on Back to calendar and never offers a Resume pill across restarts', async () => {
+  it('Clears a Calendar draft on Back to calendar and never offers a Resume pill across restarts (spec/app/calendar/editor.md, "Story: Keep my draft through a restart")', async () => {
     const { world } = await setupCalendarScene();
     const launch = () => openOver(fakeWorld(world), only("view:Calendar", "notice"), { world, surface: { mode: "app", view: "Calendar" } });
     const first = await launch();

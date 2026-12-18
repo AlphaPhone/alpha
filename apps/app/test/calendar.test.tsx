@@ -397,7 +397,7 @@ describe("Calendar without a connected account", () => {
     expect(button("Open Calendar settings")).toBeUndefined();
   });
 
-  it('Clears the draft completely when closing the composer via Back to calendar instead of showing a Resume pill', async () => {
+  it('Clears the draft completely when closing the composer via Back to calendar instead of showing a Resume pill (spec/app/calendar/editor.md, "Story: Keep my draft through a restart")', async () => {
     const world = morning(true);
     world.calendar.granted = true;
     world.calendar.down = true;
@@ -2734,6 +2734,7 @@ describe("in a browser", () => {
     expect(localStorage.getItem(key)).toBeNull();
   });
 
+  // spec/app/calendar/editor.md, "The returning owner's kept form is offered once, only over the fields it belongs to"
   it("clears unsaved drafts on Back to calendar and owner switches without showing a Resume pill", async () => {
     const { alpha, runtime } = await onBrowserCalendar();
     const original = account.id;
@@ -2769,6 +2770,7 @@ describe("in a browser", () => {
     expect(button("New event")).toBeDefined();
   });
 
+  // spec/app/calendar/editor.md, "The returning owner's kept form is offered once, only over the fields it belongs to"
   it("keeps a dismissed title out of a new form when storage is full", async () => {
     const { alpha, runtime } = await onBrowserCalendar();
     await press("New event");
@@ -2794,6 +2796,7 @@ describe("in a browser", () => {
     }
   });
 
+  // spec/app/calendar/editor.md, "The returning owner's kept form is offered once, only over the fields it belongs to"
   it("upgrades a prior Calendar record on restart and clears it without showing a Resume pill", async () => {
     const { alpha, runtime, close, world } = await onBrowserCalendar();
     await press("New event");
@@ -3948,7 +3951,7 @@ describe("the agent on a phone", () => {
     await until(alpha, runtime, View, (s) => s.google.status === "Loaded");
   });
 
-  it("Handles Calendar visibility toggles in Settings when Google is not connected, offline, and persists toggles across restarts", async () => {
+  it('Handles Calendar visibility toggles in Settings when Google is not connected, offline, and persists toggles across restarts (spec/app/calendar/index.md, "Story: Search my events and choose which calendars I see")', async () => {
     const world = morning(true);
     world.calendar.granted = true;
     world.calendar.events = [];
@@ -3986,7 +3989,7 @@ describe("the agent on a phone", () => {
     await closeSecond();
   });
 
-  it("Handles Calendar Settings visibility cleanly when signed out, when phone permission is denied, and when offline", async () => {
+  it('Handles Calendar Settings visibility cleanly when signed out, when phone permission is denied, and when offline (spec/app/calendar/index.md, "Story: Search my events and choose which calendars I see")', async () => {
     const signedOut = morning(true);
     signedOut.signedIn = false;
     signedOut.calendar.granted = true;
