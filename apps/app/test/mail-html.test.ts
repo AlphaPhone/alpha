@@ -135,6 +135,25 @@ describe("mail-html image sanitization and rendering", () => {
     expect(largeTextOnly.formatted).toBeUndefined();
   });
 
+  it("handles adversarial >512 KB inputs in linear time without ReDoS backtracking", () => {
+    const cases = [
+      "<td ".repeat(150_000) + ">",
+      "<img ".repeat(150_000) + ">",
+      `<img ${"a".repeat(600_000)} src="https://cdn.example.com/after-junk.png">`,
+    ];
+    const start = performance.now();
+    const results = cases.map((html) => prepareMessage(mailWithHtml(html, "Adversarial")));
+    const elapsedMs = performance.now() - start;
+
+    expect(elapsedMs).toBeLessThan(1_000);
+    expect(results[0]?.formatted).toBeUndefined();
+    expect(results[1]?.formatted).toBeUndefined();
+    expect(results[2]?.formatted?.remoteImages).toBe(1);
+    const extracted = results[2]?.formatted;
+    expect(extracted).toBeDefined();
+    if (extracted) expect(frameDocument(extracted, true)).toContain(`src="https://cdn.example.com/after-junk.png"`);
+  });
+
   it("strictly blocks XSS vectors including javascript:, vbscript:, svg+xml, text/html, scripts, and event handlers", () => {
     const xssHtml = [
       `<script>window.pwned = true</script>`,

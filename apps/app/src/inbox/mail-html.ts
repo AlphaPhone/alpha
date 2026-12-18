@@ -11,11 +11,7 @@ const sourceAttribute = "data-alpha-source";
 const removedTags = ["form", "input", "button", "textarea", "select", "iframe", "object", "embed", "video", "audio", "source", "link", "meta", "base", "template"];
 const removedAttributes = ["src", "srcset", "srcdoc", "href", "action", "formaction", "background", "ping", "target", "autofocus", "tabindex"];
 const dataImagePattern = /^data:(image\/(?:png|jpeg|jpg|gif|webp));base64,([a-z0-9+/=\s]+)$/iu;
-const imgTagPattern = /<img\b([^>]*)>/giu;
-const cellBackgroundTagPattern = /<(?:td|th)\b([^>]*\bbackground\s*=[^>]*)>/giu;
-const htmlAttrPattern = /([a-z_:][-a-z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/giu;
-const hiddenStylePattern = /\b(?:display\s*:\s*none|visibility\s*:\s*hidden)\b/iu;
-const tinyDimensionStylePattern = /(?:^|;)\s*(?:width|height)\s*:\s*(?:0|1)(?:\.0+)?\s*(?:px)?(?:\s*;|\s*$)/iu;
+const trackingStyleDeclPattern = /^(?:display\s*:\s*none|visibility\s*:\s*hidden|(?:width|height)\s*:\s*(?:0|1)(?:\.0+)?\s*(?:px)?)$/iu;
 
 export type InlineImageMap = ReadonlyMap<string, string> | Readonly<Record<string, string>>;
 
@@ -111,12 +107,56 @@ function resolveImgElementSource(node: Element, inlineImages?: ReadonlyMap<strin
   return undefined;
 }
 
+function isAsciiWhitespace(code: number): boolean {
+  return code === 32 || code === 9 || code === 10 || code === 12 || code === 13;
+}
+
+function isAttrNameChar(code: number): boolean {
+  return (code >= 97 && code <= 122) || (code >= 65 && code <= 90) || (code >= 48 && code <= 57)
+    || code === 45 || code === 95 || code === 58 || code === 46;
+}
+
 function parseTagAttributes(rawAttrs: string): Record<string, string> {
   const attrs: Record<string, string> = {};
-  for (const match of rawAttrs.matchAll(htmlAttrPattern)) {
-    const key = match[1]?.toLowerCase();
-    if (!key) continue;
-    attrs[key] = match[2] ?? match[3] ?? match[4] ?? "";
+  const len = rawAttrs.length;
+  let i = 0;
+  while (i < len) {
+    while (i < len && isAsciiWhitespace(rawAttrs.charCodeAt(i))) i++;
+    if (i >= len) break;
+    const nameStart = i;
+    while (i < len && isAttrNameChar(rawAttrs.charCodeAt(i))) i++;
+    if (i === nameStart) {
+      i++;
+      continue;
+    }
+    const name = rawAttrs.slice(nameStart, i).toLowerCase();
+    while (i < len && isAsciiWhitespace(rawAttrs.charCodeAt(i))) i++;
+    if (i >= len || rawAttrs.charCodeAt(i) !== 61) continue;
+    i++;
+    while (i < len && isAsciiWhitespace(rawAttrs.charCodeAt(i))) i++;
+    if (i >= len) break;
+    const quote = rawAttrs.charCodeAt(i);
+    let value: string;
+    if (quote === 34 || quote === 39) {
+      i++;
+      const end = rawAttrs.indexOf(quote === 34 ? '"' : "'", i);
+      if (end < 0) {
+        value = rawAttrs.slice(i);
+        i = len;
+      } else {
+        value = rawAttrs.slice(i, end);
+        i = end + 1;
+      }
+    } else {
+      const valStart = i;
+      while (i < len) {
+        const ch = rawAttrs.charCodeAt(i);
+        if (isAsciiWhitespace(ch) || ch === 34 || ch === 39 || ch === 61 || ch === 60 || ch === 62 || ch === 96) break;
+        i++;
+      }
+      value = rawAttrs.slice(valStart, i);
+    }
+    attrs[name] = value;
   }
   return attrs;
 }
@@ -126,7 +166,11 @@ function isLikelyTrackingPixel(attrs: Record<string, string>): boolean {
   const height = Number.parseFloat((attrs["height"] ?? "").trim());
   if ((!Number.isNaN(width) && width <= 1) || (!Number.isNaN(height) && height <= 1)) return true;
   const style = attrs["style"] ?? "";
-  return hiddenStylePattern.test(style) || tinyDimensionStylePattern.test(style);
+  if (!style) return false;
+  for (const decl of style.split(";")) {
+    if (trackingStyleDeclPattern.test(decl.trim())) return true;
+  }
+  return false;
 }
 
 function formatLargeFallback(html: string, bodyText: string, inlineImages?: ReadonlyMap<string, string>): Formatted | undefined {
@@ -145,13 +189,34 @@ function formatLargeFallback(html: string, bodyText: string, inlineImages?: Read
     seen.add(src);
     extracted.push({ src, alt: backgroundOnly ? "" : decodeHtmlEntities(attrs["alt"] ?? "").trim() });
   };
-  for (const match of bounded.matchAll(imgTagPattern)) {
-    if (extracted.length >= maxFallbackImages) break;
-    collect(match[1] ?? "", false);
-  }
-  for (const match of bounded.matchAll(cellBackgroundTagPattern)) {
-    if (extracted.length >= maxFallbackImages) break;
-    collect(match[1] ?? "", true);
+  let pos = 0;
+  let close = -1;
+  while (pos < bounded.length && extracted.length < maxFallbackImages) {
+    const open = bounded.indexOf("<", pos);
+    if (open < 0) break;
+    if (close < open) {
+      close = bounded.indexOf(">", open + 1);
+      if (close < 0) break;
+    }
+    const nextOpen = bounded.indexOf("<", open + 1);
+    if (nextOpen >= 0 && nextOpen < close) {
+      pos = nextOpen;
+      continue;
+    }
+    pos = close + 1;
+    let nameEnd = open + 1;
+    while (nameEnd < close && ((bounded.charCodeAt(nameEnd) >= 65 && bounded.charCodeAt(nameEnd) <= 90)
+      || (bounded.charCodeAt(nameEnd) >= 97 && bounded.charCodeAt(nameEnd) <= 122))) {
+      nameEnd++;
+    }
+    if (nameEnd === open + 1 || nameEnd >= close || !isAsciiWhitespace(bounded.charCodeAt(nameEnd))) continue;
+    const tag = bounded.slice(open + 1, nameEnd).toLowerCase();
+    if (tag === "img") {
+      collect(bounded.slice(nameEnd + 1, close), false);
+    } else if (tag === "td" || tag === "th") {
+      const rawAttrs = bounded.slice(nameEnd + 1, close);
+      if (rawAttrs.toLowerCase().includes("background")) collect(rawAttrs, true);
+    }
   }
   if (extracted.length === 0) return undefined;
   const template = document.createElement("template");
