@@ -15,7 +15,7 @@ import type { Field } from "../../gen/app__voice__dictation.ts"
 import { Agent, isCloudFundsRefusal } from "../platform/index.vibe"
 import { Device } from "../platform/index.vibe"
 import { mapsDirectionsIn } from "../assistant/maps-context.vibe"
-import { Views, appCommand, delivery, isGenericViewAcknowledgment, openingReceipt, pageIn, placeOf, preparedIn, resendWithoutMode, soleRootView, viewOfPlace } from "../assistant/views.vibe"
+import { Views, delivery, isGenericViewAcknowledgment, openingReceipt, pageIn, placeOf, preparedIn, resendWithoutMode, soleRootView, viewOfPlace } from "../assistant/views.vibe"
 import { currentSurface } from "../surface.ts"
 export { placeOf, viewOfPlace }
 import { screenReadCommand, screenReadCurrent, screenReadReply, screenVisit, type CapturedScreen, type ScreenRead } from "../assistant/screen-control.vibe"
@@ -646,7 +646,6 @@ interface VoicePost {
   readonly queue: Queue.Queue<Voice.Event, Cause.Done>
   readonly lease: SpokenChatLease
   readonly spoken: string
-  readonly finalized: boolean
 }
 
 type VoiceCompletion = Extract<Voice.Event, { type: "replyEnds" | "refusedForFunds" }>
@@ -1267,34 +1266,6 @@ function createVoiceTurnTransport(runtime: TurnTransport) {
   return { transport, state }
 }
 
-// spec/app/voice/index.md, "Talk keeps what it sends in the selected Ask Alpha conversation"; spec/app/assistant/reply.md, "Talk gives a short acknowledgment time to play before a phone action"
-effect function spokenApp(post: VoicePost, command: NonNullable<ReturnType<typeof appCommand>>, input: {
-  readonly output: ReturnType<typeof voiceTurnOutput>
-  readonly sourceRoute: number
-  readonly atSource: boolean!!
-  readonly chat: Talk.Shape["board"] | undefined
-  readonly memory: VoiceMemory
-  readonly voice: Voice.Machine.Shape
-  readonly shell: Shell.Machine.Shape
-}) {
-  const { session, turn, lease, spoken } = post
-  const { output, sourceRoute, atSource, chat, memory, voice, shell } = input
-  output.opening(command.receipt)
-  try finishActionCue(output.receipt, { session, sourceRoute, memory, voice, bridge: try VoiceBridge, shell })
-  const current = effect {
-    return (try shell.get()).route === sourceRoute && (try atSource) && !(try hasPendingVoiceReview(chat))
-  }
-  const completed = { type: "replyEnds", session, turn, asks: false, says: false } as const
-  const settled = try lease.settleCommand(spoken, succeed(command.receipt), current, false)
-  if (settled.kind !== "Kept") return completed
-  memory.retireSaid(session, turn)
-  memory.lastReply = settled.text
-  if (try openRouteForVoice(placeOf(command.root), sourceRoute, session, turn, current, memory, voice, shell)) return completed
-  if (!(try current)) return completed
-  output.finishSpeech(`I couldn't open ${command.root}.`)
-  return { ...completed, says: true }
-}
-
 effect function hasPendingVoiceReview(chat: Talk.Shape["board"] | undefined): boolean!! {
   if (chat !== undefined) {
     const snap = chat.snapshot()
@@ -1433,12 +1404,6 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
   const refused: VoiceCompletion = { type: "replyEnds", session, turn, asks: false, says: true }
   const refusedAt = (guard: TalkTurnGuard) => Effect.as(noteTalkTurn(guard, session, turn), refused)
   if (!leaseOk || !(try currentRequest)) return try refusedAt("LeaseRefused")
-  const app = post.finalized && sameScreen && views !== undefined && file === undefined && observation?.metadata?.observation?.sensitive !== true
-    && pendingBeforeTurn.summaries.length === 0 && priorSpokenSms.length === 0
-    ? appCommand(spoken, try views.shown()) : undefined
-  if (app !== undefined && !(try hasPendingVoiceReview(chat))) {
-    return try spokenApp(post, app, { output, sourceRoute, atSource, chat, memory, voice, shell })
-  }
   const targetsFiber = review === undefined || enrolled === undefined
     ? undefined
     : try fork.detached Effect.all([review.messageTarget(), review.voicemailTarget()], { concurrency: "unbounded" })
@@ -1577,7 +1542,6 @@ function sendVoiceTurn(session: number, turn: number): Stream.Stream<Voice.Event
     memory.fallbackInterim = undefined
     const fallbackInterim = savedFallback?.session === session && savedFallback.turn === turn ? savedFallback.text.trim() : ""
     const spoken = (heard?.session === session && heard.turn === turn ? heard.text.trim() : "") || fallbackInterim
-    const finalized = heard?.session === session && heard.turn === turn && heard.text.trim() !== "" ? heard.interim !== true : false
     // spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open": a review is decided only by the owner's touch on it.
     const finishLocally = (guard?: TalkTurnGuard) => effect {
       if (guard !== undefined) try noteTalkTurn(guard, session, turn)
@@ -1610,7 +1574,7 @@ function sendVoiceTurn(session: number, turn: number): Stream.Stream<Voice.Event
         if (lease === "TurnRetired" || lease === undefined) {
           return lease ?? "NoChat" as const
         }
-        return { completion: try postVoiceTurn({ session, turn, queue, lease, spoken, finalized }, output) }
+        return { completion: try postVoiceTurn({ session, turn, queue, lease, spoken }, output) }
       })
     }
     const posted = Effect.map(Stream.runHead(Stream.filter(Stream.mapEffect(shared.changes, () => taken), (outcome) => outcome !== undefined)),

@@ -182,15 +182,28 @@ function proposes(world: Scene, words: string, id: string, operation: Proposed) 
   world.ask.nextActions = () => [{ action: "PROPOSE_DEVICE_ACTION", data: { proposalId: id, state: "pending", executed: false, approvalRequired: true, awaitingUserInput: true } }];
 }
 
-/** Settings' list of what the agent did or waits for on this phone, under About. */
-async function activity({ open, page, press }: Capture) {
+async function openSettingsFromHome({ open, page, press }: Capture) {
   if (await button(page, "Minimize chat").isVisible()) await minimizeChat(page);
   await press("home");
   await page.locator("[data-alpha-home-layer]:not([inert])").first().waitFor();
   await open("Settings");
-  await button(page, "About").click();
-  await button(page, /Agent activity/).click();
-  await page.waitForTimeout(3000);
+}
+
+/** Settings > Privacy > Calendar, where Google Calendar sync lives. */
+async function calendarSettings(capture: Capture, pause = 2000) {
+  await openSettingsFromHome(capture);
+  await button(capture.page, "Privacy").click();
+  await button(capture.page, "Calendar").click();
+  await capture.page.getByRole("heading", { name: "Calendar", exact: true }).waitFor();
+  await capture.page.waitForTimeout(pause);
+}
+
+/** Settings' list of what the agent did or waits for on this phone, under About. */
+async function activity(capture: Capture) {
+  await openSettingsFromHome(capture);
+  await button(capture.page, "About").click();
+  await button(capture.page, /Agent activity/).click();
+  await capture.page.waitForTimeout(3000);
 }
 
 /** An event of mine on the Google calendar the agent is connected to, as eliza's managed calendar answers one (plugin-calendar-client feed/broker.vibe `cloudEventOf`). */
@@ -1756,19 +1769,14 @@ export const calendar: AreaFlows = {
       async run(capture) {
         const { page, shot, world } = capture;
         await calendarOpen(capture);
-        await month(page);
-        await button(page, "Calendars").click();
-        await page.getByRole("dialog", { name: "Calendars" }).waitFor();
-        await page.waitForTimeout(2000);
+        await calendarSettings(capture, 2000);
         await shot("Google Calendar: Finish setup");
         await button(page, "Link Google Calendar").click();
         await page.waitForTimeout(2500);
         await shot("read-only: allow changes to link it");
         world.inbox.google = { email: "owner@alpha.test", connection: "google-owner", capabilities: ["google.basic_identity", "google.calendar.read", "google.calendar.write"] };
-        await capture.press("back");
-        await away(capture, 800);
-        await month(page);
-        await button(page, "Calendars").click();
+        await button(page, "Back to Privacy").click();
+        await button(page, "Calendar").click();
         await page.waitForTimeout(2500);
         await shot("Google Calendar: Connected");
         await button(page, "Check again").click();
@@ -1799,11 +1807,9 @@ export const calendar: AreaFlows = {
         world.mailLease.held = false;
       },
       async run(capture) {
-        const { page, shot } = capture;
+        const { shot } = capture;
         await calendarOpen(capture);
-        await month(page);
-        await button(page, "Calendars").click();
-        await page.waitForTimeout(3000);
+        await calendarSettings(capture, 3000);
         await shot("Google Calendar: Couldn't check");
       },
     },
@@ -3209,11 +3215,8 @@ export const calendar: AreaFlows = {
       async run(capture) {
         const { page, shot, world } = capture;
         await calendarOpen(capture);
-        await calendarsSheet(page, 2500);
-        await button(page, "Pause sync").click();
-        await page.waitForTimeout(1500);
-        await shot("sync never checked: Alpha couldn't confirm it paused");
-        await button(page, "Link Google Calendar").click();
+        await calendarSettings(capture, 2500);
+        await button(page, "Check sync").click();
         await page.waitForTimeout(4000);
         await shot("linked and synced: the pause to be asked");
         await answers(page, "**/api/calendar/sync-control", "POST", { error: "busy" }, 503);
@@ -3230,15 +3233,12 @@ export const calendar: AreaFlows = {
         await release();
         await page.waitForTimeout(2500);
         await shot("the control answered paused: Sync is paused");
-        await button(page, "Pause sync").click();
-        await page.waitForTimeout(1500);
-        await shot("paused already: nothing to pause, nothing claimed");
         await button(page, "Check again").click();
         await page.waitForTimeout(4000);
         world.inbox.google = undefined;
-        await capture.press("back");
-        await away(capture);
-        await calendarsSheet(page, 2500);
+        await button(page, "Back to Privacy").click();
+        await button(page, "Calendar").click();
+        await page.waitForTimeout(2500);
         await shot(`Google disconnected elsewhere, the agent's sync ${world.calendar.control.paused ? "paused" : "still running"}`);
       },
     },

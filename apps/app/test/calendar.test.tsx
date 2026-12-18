@@ -754,14 +754,19 @@ describe("Calendar without a connected account", () => {
   });
 });
 
-it('Shows the newly verified Google grant when Calendar Settings reopens (spec/app/settings/index.md, "Each page links to what another area owns there")', async () => {
-  const world = morning(false);
-  world.inbox.google = { email: "owner@alpha.test", connection: "google-owner", capabilities: ["google.calendar.read"] };
-  const { alpha } = await open(world, only("view:Settings"));
+async function openCalendarSettings(alpha: Awaited<ReturnType<typeof open>>["alpha"]) {
   await drawn(() => alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Settings" }))));
   await until(alpha, alpha.runtime, Settings, (state) => state.page === "Top");
   await press("Privacy");
   await press("Calendar");
+  await until(alpha, alpha.runtime, Settings, (state) => state.page === "CalendarApp");
+}
+
+it('Shows the newly verified Google grant when Calendar Settings reopens (spec/app/settings/index.md, "Each page links to what another area owns there")', async () => {
+  const world = morning(false);
+  world.inbox.google = { email: "owner@alpha.test", connection: "google-owner", capabilities: ["google.calendar.read"] };
+  const { alpha } = await open(world, only("view:Settings"));
+  await openCalendarSettings(alpha);
   await vi.waitFor(() => expect(calendarSettings()?.textContent).toContain("Google CalendarFinish setup"));
 
   await press("Back to Privacy");
@@ -1563,21 +1568,28 @@ describe("on a phone", () => {
     world.calendar.granted = true;
     world.inbox.google = { email: "owner@alpha.test", connection: "google-owner", capabilities: ["google.basic_identity", "google.calendar.read"] };
     world.mailLease.held = false;
-    const { alpha } = await open(world, only("view:Calendar"));
+    const { alpha } = await open(world, only("view:Calendar", "view:Settings", "settings/calendar-sync"));
     const runtime = calendar.runtime(alpha);
     await openCalendar(alpha);
     await until(alpha, runtime, Link, (l) => l.owner > 0);
     await until(alpha, runtime, View, (s) => s.front && s.owner > 0);
     await fromMonth("Calendars");
     await until(alpha, runtime, View, (s) => s.overlay === "CalendarsSheet");
+    expect(document.querySelector("[role=dialog]")?.textContent).not.toContain("Google Calendar");
+    expect(Boolean(button("Link Google Calendar"))).toBe(false);
+    expect(Boolean(button("Check sync"))).toBe(false);
+    await hardware("back");
+    await until(alpha, runtime, View, (s) => s.overlay === "NoOverlay");
+
+    await openCalendarSettings(alpha);
 
     // spec/app/platform/index.md, "A cloud request the phone holds back for want of a sign-in reads as the cloud's own 401": a phone signed in before mail leases existed cannot check Google yet.
     await until(alpha, runtime, Link, (l) => l.checked === "CheckFailed");
-    expect([document.body.textContent?.includes("Couldn't check"), Boolean(button("Link Google Calendar"))]).toEqual([true, false]);
+    expect([calendarSettings()?.textContent?.includes("Couldn't check"), Boolean(button("Link Google Calendar"))]).toEqual([true, false]);
 
     // spec/app/platform/index.md, "The owner's tap on a mail sign-in control starts the phone's one more sign-in for mail where the phone wants it, then reads again once": once the phone holds the lease, signed in from Inbox, Calendar's next read checks Google again by itself.
     world.mailLease.held = true;
-    await runtime.runPromise(View.use((view) => view.send({ type: "refresh" })));
+    await press("Retry");
     await until(alpha, runtime, Link, (l) => l.checked === "CheckedOk");
 
     // spec/app/calendar/link.md, "Setup starts only from a write grant, for the owner signed in; a read-only grant goes on to consent for more access, and a missing one sends nothing"
@@ -1587,9 +1599,11 @@ describe("on a phone", () => {
 
     // spec/app/calendar/link.md, "A write is sent only while the owner and the reviewed revision still hold, and its answer starts another review"; spec/app/calendar/link.md, "Synced needs a clean read back of the linked events; held or many conflicts are named"
     world.inbox.google = { email: "owner@alpha.test", connection: "google-owner", capabilities: ["google.basic_identity", "google.calendar.read", "google.calendar.write"] };
-    await openCalendar(alpha);
-    await until(alpha, runtime, View, (s) => s.front);
-    if ((await runtime.runPromise(View.use((view) => view.get()))).overlay !== "CalendarsSheet") await fromMonth("Calendars");
+    await press("Back to Privacy");
+    await until(alpha, alpha.runtime, Settings, (state) => state.page === "Privacy");
+    await press("Calendar");
+    await until(alpha, alpha.runtime, Settings, (state) => state.page === "CalendarApp");
+    await until(alpha, runtime, Link, (l) => l.account === "Writable");
     await press("Check again");
     await until(alpha, runtime, Link, (l) => l.phase === "Done" && l.ending === "Synced" && l.writes === 1 && l.linkReads === 1);
     expect(world.calendar.writes).toEqual(["sync select"]);
@@ -2002,17 +2016,17 @@ describe("on a phone", () => {
     const world = morning(true);
     world.calendar.granted = true;
     localStorage.setItem("alpha.calendar.owners", "{unreadable");
-    const { alpha, runtime } = await onCalendar(world, (state) => isolatedOwner(state.owner));
+    const { alpha, runtime } = await mountCalendar(world, only("view:Calendar", "view:Settings", "settings/calendar-sync"), (state) => isolatedOwner(state.owner));
     const owner = (await runtime.runPromise(Link.use((m) => m.get()))).owner;
     expect(isolatedOwner(owner)).toBe(true);
     const cache = runtime.runSync(LinkCache);
     const shown = cache.snapshot();
     await runtime.runPromise(setUp(owner, shown));
     expect(cache.snapshot()).toBe(shown);
-    await fromMonth("Calendars");
-    await until(alpha, runtime, View, (state) => state.overlay === "CalendarsSheet");
+    await openCalendarSettings(alpha);
     expect(Boolean(button("Pause sync"))).toBe(false);
     expect(Boolean(button("Link Google Calendar"))).toBe(false);
+    expect(Boolean(button("Check sync"))).toBe(false);
     expect(world.calendar.writes).toEqual([]);
   });
 
@@ -3922,7 +3936,7 @@ describe("the agent on a phone", () => {
       { connectorAccountId: "resident:agent", providerCalendarId: "primary", grantId: "grant-personal", primary: true, accountEmail: "personal@alpha.test", summary: "Personal" },
       { connectorAccountId: "resident:agent", providerCalendarId: "primary", grantId: "grant-work", primary: true, accountEmail: "work@alpha.test", summary: "Work" },
     ];
-    const { alpha } = await open(world, [...only("view:Calendar", "settings/account")]);
+    const { alpha } = await open(world, [...only("view:Calendar", "view:Settings", "settings/calendar-sync", "settings/account")]);
     const runtime = calendar.runtime(alpha);
     const accRuntime = accountRuntime(alpha);
     await openCalendar(alpha);
@@ -3965,9 +3979,9 @@ describe("the agent on a phone", () => {
       visibleLabels.some((label) => label.includes("Board sync")),
     ]).toEqual([true, true, true, false]);
 
-    await fromMonth("Calendars");
-    await until(alpha, runtime, View, (s) => s.overlay === "CalendarsSheet");
-    await press("Link Google Calendar");
+    await openCalendarSettings(alpha);
+    expect(Boolean(button("Link Google Calendar"))).toBe(false);
+    await press("Check sync");
     await until(alpha, runtime, Link, (l) => l.phase === "Done" && l.said === "ChoosePrimary");
     const linkWork = button("Link Work (work@alpha.test)");
     expect(Boolean(linkWork)).toBe(true);

@@ -613,6 +613,7 @@ function App({ runtime, alpha, common, app }: PageProps & { app: SettingsAppPage
       onPhone={phone}
       showAndroidRows={!isIOS()}
       calendarStatus={app === "calendar" ? calendarStatuses[status] : undefined}
+      calendarSync={app === "calendar" ? alpha.slot("settings/calendar-sync") : undefined}
       inboxWatch={notices?.supported && delivery ? {
         phase: delivery.notificationsAllowed === false ? "noLongerAllowed" : inboxWatchPhases[delivery.status],
         account: watching?.account,
