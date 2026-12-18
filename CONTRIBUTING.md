@@ -4,6 +4,28 @@ Every contributor, person or agent, reads [AGENTS.md](AGENTS.md) in full before 
 Starting a project from the template is [vibestack/README.md, "Quickstart"](vibestack/README.md#quickstart).
 Everything is built on [the stack](AGENTS.md#the-stack): Node 26, pnpm, VibeLang on Effect for the shell, React for every interface.
 
+## Your first pull request
+
+You do not need the full toolchain or a full monorepo run for every change.
+
+### Prerequisites
+
+- **Node 26.13.0** (pinned in `.nvmrc`)
+- **pnpm 10.24.0**
+- **Dafny 4.11** (needed for spec proof verification)
+- **`openssl`** on `PATH`
+- **JDK 21** (needed only for Android Gradle builds)
+
+Run `pnpm install` once after cloning. `pnpm eliza` (a multi-minute build of the pinned agent) is needed **only for agent and app work** (`apps/app`, `apps/agent`, `packages/eliza-harness`, or `pnpm dev`) — you can skip it for docs, `apps/site`, or standalone Android changes.
+
+### Checks by change type
+
+| Change type | Checks to run |
+|---|---|
+| **Docs-only** (`README.md`, `CONTRIBUTING.md`, `docs/`) | `pnpm selftest:docs` and `pnpm no-bun` |
+| **Android-only** (`apps/app/android/`) | Gradle checks with JDK 21 in `apps/app/android/alpha-native` (for example `./gradlew testDebugUnitTest` or `./gradlew assembleDebug`) and `pnpm no-bun` |
+| **TypeScript** (`apps/`, `packages/`, `vibestack/`) | `pnpm quick` (types, tests, ESLint and Stylelint) and `pnpm analyze` (or package-scoped `pnpm --filter <pkg> typecheck` and `pnpm --filter <pkg> test`), then `pnpm verify` before merging |
+
 ## The monorepo
 
 | Path | Holds |

@@ -1,5 +1,7 @@
 # Alpha
 
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/AlphaPhone/alpha/badge)](https://scorecard.dev/viewer/?uri=github.com/AlphaPhone/alpha)
+
 A complete mobile agentic operating system, built by
 [Alpha Compute](https://alphacompute.ai).
 
@@ -9,10 +11,80 @@ notes, photos and files, and asks before it does anything that matters. The
 agent, its memory and its database run on the device; a cloud account
 supplies model inference, speech and Gmail.
 
+![Alpha on a phone: Home with the Ask Alpha bar and app grid, Calendar with a natural-language rescheduling prompt, and Inbox with the floating Ask Alpha pill](docs/assets/alpha-screens.png)
+
+## Contents
+
+- [Try Alpha on your Android phone](#try-alpha-on-your-android-phone) ([Verify your download](#verify-your-download))
+- [Local mode and privacy](#local-mode-and-privacy)
+- [Get involved](#get-involved)
+- [Architecture](#architecture)
+- [Setup and checks](#setup-and-checks)
+- [Operating Alpha](#operating-alpha) — [Screen awareness](#screen-awareness) · [Linux CLI bridge](#linux-cli-bridge) · [The public site](#the-public-site) · [Alpha Cloud](#alpha-cloud) · [Building the image](#building-the-image) · [The phone: flashing, checks and rollback](#the-phone-flashing-checks-and-rollback) · [Releases](#releases)
+
+## Try Alpha on your Android phone
+
+You can install the Alpha launcher APK on a regular Android phone today without
+flashing a custom OS:
+
+- **Download:** grab the current signed APK from the `apkUrl` field in
+  [`alpha-update-stable.json`](https://github.com/AlphaPhone/alpha/releases/download/app-stable-alphacompute/alpha-update-stable.json).
+- **Android version:** the APK build sets `minSdkVersion = 29` (Android 10) in
+  `apps/app/android/suite/build.gradle`; handset and launcher-update checks are
+  verified on **Android 14 or later**.
+- **Stock Android vs. Alpha OS:** on stock Android, the launcher, Ask Alpha,
+  mail, calendar, maps, notes, photos, files, browser, clock, reminders,
+  workflows, and on-device Local AI work out of the box. Agentic **Phone**,
+  **Contacts**, and **SMS** require Alpha OS (AOSP-only system roles and
+  privileged integration).
+- **Accessibility permission:** Android asks for the accessibility permission
+  so Alpha can draw the floating Ask Alpha overlay and, when you turn on
+  **See screen**, read the controls visible on your screen.
+- **Updates:** launcher updates arrive inside the app via
+  **Settings → General → Install update**.
+
 **Installing Alpha OS on a Pixel 10a?** Start at [GitHub Latest](https://github.com/AlphaPhone/alpha/releases/latest).
 If it shows a pause notice, wait for a signed factory image there. The nine
 images through v1532 have automatic OS updates disabled and are kept for recovery.
 If you already use Alpha OS, keep your installation. Launcher updates arrive separately.
+
+### Verify your download
+
+Before installing a sideloaded APK or flashing a Pixel image, verify it against
+the published release metadata:
+
+1. **Check the APK SHA-256 digest** — run `sha256sum alpha-phone-<version>.apk`
+   and confirm it matches the `sha256` field in
+   [`alpha-update-stable.json`](https://github.com/AlphaPhone/alpha/releases/download/app-stable-alphacompute/alpha-update-stable.json).
+2. **Check the signing certificate** — run
+   `apksigner verify --print-certs alpha-phone-<version>.apk` and confirm the
+   SHA-256 certificate digest matches `signerSha256` in
+   `alpha-update-stable.json`.
+3. **Verify Pixel OS images** — on the
+   [GitHub release page](https://github.com/AlphaPhone/alpha/releases/latest),
+   each completed release publishes `avb_pkmd.bin` (the AVB public key),
+   `release-record.json`, and `alpha-release-bundle.json` (which indexes the
+   SHA-256 digest of every download).
+
+## Local mode and privacy
+
+Alpha's agent, memory, and database run on your phone. For inference, you can
+run in **Local AI** mode (**Settings → Local AI** or **Account → On-Device**):
+
+- **On-device text inference with no silent cloud fallback:** in local mode, the
+  language model runs locally on the phone with `llama.cpp`, and a text turn is
+  answered on the phone or not at all — it never falls back to Alpha Cloud or a
+  paid provider ([`spec/agent/index.md`](spec/agent/index.md),
+  [`spec/app/account/provider.md`](spec/app/account/provider.md)).
+- **Network and RAM guards:** on-device models download only over unmetered
+  networks (Wi-Fi) unless you explicitly approve cellular/metered data, and only
+  when your phone has enough RAM (otherwise **Settings → Local AI** marks the
+  model **Needs more RAM** and keeps Download and Activate unavailable).
+- **What still uses Alpha Cloud when signed in:** signing in is not required for
+  local text, but while you are signed in, some features (such as describing a
+  shared photo, or cloud-backed mail, calendar, and Slack integrations) still
+  use Alpha Cloud. The app explicitly shows where each feature runs rather than
+  claiming all AI stays on the phone.
 
 ## Get involved
 
@@ -1702,6 +1774,37 @@ needs to describe the labels on its current screen.
 [Phone Use rules](spec/app/control/index.md) ·
 [Android accessibility actions](https://developer.android.com/reference/android/view/accessibility/AccessibilityNodeInfo.AccessibilityAction) ·
 [Android AppFunctions](https://developer.android.com/reference/android/app/appfunctions/AppFunctionManager)
+
+### Linux CLI bridge
+
+**Settings → Linux Terminal** includes an opt-in loopback bridge so agents
+running inside Android's Debian Linux Terminal (such as Claude Code or Codex)
+can drive Alpha through the `alpha` CLI.
+
+- **Enable Linux Terminal (AVF) and the bridge:** open
+  **Settings → Linux Terminal**. If Android Virtualization Framework (AVF) is
+  not yet enabled, tap **Open Developer Options** to enable the Linux
+  development environment; once AVF is ready, tap **Launch Linux Terminal**.
+  Under **Linux CLI bridge (alpha CLI)**, turn on **Enable loopback CLI
+  bridge**. The bridge is off by default and binds only to
+  `http://127.0.0.1:<port>` with a per-session bearer token.
+- **Copy the setup command into Debian:** tap **Copy setup** to copy a one-shot
+  POSIX setup command to the clipboard (marked sensitive so Android hides it
+  from clipboard previews). Paste and run it inside the Debian terminal: it
+  writes `ALPHA_BRIDGE_URL` and `ALPHA_BRIDGE_TOKEN` to
+  `${XDG_CONFIG_HOME:-$HOME/.config}/alpha/bridge.env` (mode `0600`), installs
+  the bundled script to `~/.local/bin/alpha` (mode `0700`), and runs
+  `"$HOME/.local/bin/alpha" version` to verify the connection.
+- **Rotate the token:** tap **Rotate token** in **Settings → Linux Terminal**
+  to issue a fresh per-session bearer token (invalidating the previous token,
+  or issuing a new one if the bridge was already running before the screen
+  opened), then tap **Copy setup** again and re-run it in Debian.
+- **What the bridge can and cannot do:** the `alpha` CLI exposes five local
+  commands over `127.0.0.1`: `alpha version`, `alpha battery`,
+  `alpha notify <title> <body>`, `alpha share <text>`, and `alpha screen`. It
+  never listens on external network interfaces, refuses symlinks or config
+  permissions looser than `0600`/`0400`, and does not grant arbitrary Android
+  system access or bypass owner approval prompts.
 
 ### The public site
 

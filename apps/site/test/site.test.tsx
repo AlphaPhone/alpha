@@ -191,7 +191,8 @@ describe('Walk through what Alpha does (spec/site/index.md, "Story: Walk through
     const page = document.body.appendChild(document.createElement("div"));
     page.innerHTML = renderToString(<Site runtime={ManagedRuntime.make(demo)} />);
     const links = [...page.querySelectorAll("a")].filter((link) => link.textContent.includes("Get Alpha on GitHub")).map((link) => link.getAttribute("href"));
-    expect([page.querySelector("h1")?.textContent, page.querySelector("[data-scene]")?.getAttribute("data-scene"), links, (page.textContent ?? "").includes("Pixel 10a")]).toEqual(["Your phone.Your agent.", "Home", ["https://github.com/eliza-research/alpha"], true]);
+    const contributeLinks = [...page.querySelectorAll("a")].filter((link) => link.textContent.trim() === "Contribute").map((link) => link.getAttribute("href"));
+    expect([page.querySelector("h1")?.textContent, page.querySelector("[data-scene]")?.getAttribute("data-scene"), links, contributeLinks, (page.textContent ?? "").includes("Pixel 10a")]).toEqual(["Your phone.Your agent.", "Home", ["https://github.com/eliza-research/alpha"], ["https://github.com/AlphaPhone/alpha/issues?q=is%3Aopen+label%3A%22good+first+issue%22"], true]);
     const runtime = ManagedRuntime.make(Layer.provideMerge(demo, TestClock.layer()));
     const mismatches: unknown[] = [];
     const root = await act(async () => {
@@ -260,6 +261,8 @@ describe('Enterprise edition (spec/site/index.md, "Story: Walk through what Alph
       host.innerHTML = readFileSync(resolve(import.meta.dirname, "../index.html"), "utf8");
       expect(host.querySelector("h1")?.textContent).toContain("A phone built");
       expect(host.querySelector("a[href='#roles']")?.textContent).toBe("Make it yours");
+      const contributeLink = [...host.querySelectorAll("a")].find((link) => link.textContent?.trim() === "Contribute");
+      expect(contributeLink?.getAttribute("href")).toBe("https://github.com/AlphaPhone/alpha/issues?q=is%3Aopen+label%3A%22good+first+issue%22");
       expect(host.querySelector("form")?.getAttribute("action")).toBe("/api/inquiries");
       expect(host.querySelector(".destination a")?.textContent).toBe("inquiries@alphaphone.dev");
       expect(setupRoles(() => undefined)).toBe("site");
