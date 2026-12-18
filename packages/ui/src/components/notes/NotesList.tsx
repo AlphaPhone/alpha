@@ -32,12 +32,14 @@ export type NotesListProps = Omit<ComponentProps<"div">, "children"> & {
   layout?: "list" | "grid";
   /** Overrides the default empty-state heading when no notes are listed. */
   emptyTitle?: string;
+  /** Optional search/layout toolbar rendered at the top of the scrolling list. */
+  toolbar?: ReactNode;
 };
 
 const heading = "px-2 pt-2 pb-0.5 text-caption font-semibold text-muted-foreground";
 
 /** The Notes list: the pinned notes first, then the rest, narrowed to a folder when asked, or why there are none. */
-export function NotesList({ state, pinned = [], others = [], filter, onClearFilter, clearFilterButtonProps, message = "Agent offline", onRetry, emptyActions, layout = "list", emptyTitle, screenScrollport, className, ...props }: NotesListProps) {
+export function NotesList({ state, pinned = [], others = [], filter, onClearFilter, clearFilterButtonProps, message = "Agent offline", onRetry, emptyActions, layout = "list", emptyTitle, toolbar, screenScrollport, className, ...props }: NotesListProps) {
   const renderItems = (items: ReactNode[], section: "pinned" | "others") =>
     layout === "grid"
       ? <div data-notes-grid={section} className="grid grid-cols-2 gap-2.5 pt-1.5">{items}</div>
@@ -56,6 +58,7 @@ export function NotesList({ state, pinned = [], others = [], filter, onClearFilt
         </div>
       )}
       <div data-screen-scrollport={screenScrollport ? "" : undefined} className={cn(dockClearance, "min-h-0 flex-1 overflow-y-auto px-4")}>
+        {toolbar}
         {state === "loading" && (
           <div role="status" aria-label="Loading notes" aria-busy className="flex flex-col gap-2 pt-2">
             <Skeleton className="h-14" />

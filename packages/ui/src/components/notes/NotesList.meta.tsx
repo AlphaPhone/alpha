@@ -7,6 +7,7 @@ export const meta: ComponentMeta<NotesListProps> = {
     state: "listed",
     pinned: [<NoteRow key="enclave" title="Enclave launch" date="9:41 AM" preview="Confirm attestation flow" />],
     others: [<NoteRow key="radiator" title="Radiator" date="Sep 22" preview="Call the landlord Friday." />],
+    toolbar: undefined,
   },
   states: { unavailable: { state: "unavailable", pinned: [], others: [] }, empty: { state: "listed", pinned: [], others: [] } },
 };

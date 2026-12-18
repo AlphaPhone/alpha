@@ -1661,7 +1661,7 @@ function VoiceNote(props: NoteDetailProps) {
  * The rows of the list, drawn again only when the list, the notes or the waiting draft change, never as the open
  * note is typed. `hidden` is the note whose unsaved draft waits above the list; `covered` says a draft waits at all.
  */
-const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hidden, available, canNewNote, canStartRecord, refreshingEmpty, selecting, exposeClear, searchQuery, onClearSearch, layout }: {
+const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hidden, available, canNewNote, canStartRecord, refreshingEmpty, selecting, exposeClear, searchQuery, onClearSearch, layout, toolbar }: {
   readonly runtime: Runtime;
   readonly collection: Collection;
   readonly covered: boolean;
@@ -1675,6 +1675,7 @@ const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hi
   readonly searchQuery: string;
   readonly onClearSearch: () => void;
   readonly layout: "list" | "grid";
+  readonly toolbar?: ReactNode;
 }) {
   const standalone = use(StandaloneView) === "Notes";
   const preparedRef = useRef(new WeakMap<HTMLButtonElement, () => void>());
@@ -1782,6 +1783,7 @@ const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hi
     message="Notes unavailable"
     layout={layout}
     emptyTitle={searching ? "No matching notes" : undefined}
+    toolbar={toolbar}
     pinned={pinned.map(row)}
     others={others.map((item, index) => row(item, pinned.length + index))}
     filter={sameOwner ? state.folders.find((item) => item.id === state.filter)?.name : undefined}
@@ -2296,9 +2298,6 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
         {selectionNotice && <Alert variant="warn">
           {state.removed > 0 ? `Moved ${state.removed} of the selected notes. ` : ""}{selectionNotice}
         </Alert>}
-        {!selecting && state.read.status !== "Failed" && !collection.ownerUnavailable && (state.rows.length > 0 || searchQuery !== "") && (
-          <NotesSearchToolbar query={searchQuery} onQueryChange={setSearchQuery} layout={layout} onToggleLayout={toggleLayout} />
-        )}
         {!selecting && state.folders.length > 0 && <nav aria-label="Note folders" className="mb-1 flex flex-wrap gap-2 pb-2">
           {state.folders.filter((item) => item.id !== state.filter).map((item) => {
             const filterEvent = { type: "filterBy", folder: item.id } as const;
@@ -2343,6 +2342,9 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
         searchQuery={searchQuery}
         onClearSearch={() => setSearchQuery("")}
         layout={layout}
+        toolbar={!selecting && state.read.status !== "Failed" && !collection.ownerUnavailable && (state.rows.length > 0 || searchQuery !== "")
+          ? <NotesSearchToolbar query={searchQuery} onQueryChange={setSearchQuery} layout={layout} onToggleLayout={toggleLayout} />
+          : undefined}
       />
       <ConfirmDialog screen="asks" open={over === undefined && state.selection === "Reviewing"} title={selected === 1 ? "Delete this note?" : `Delete ${selected} notes?`}
         destructive confirmLabel="Delete" onCancel={() => void closeSelection()} onConfirm={() => void runtime.runPromise(deleteSelection())} />
