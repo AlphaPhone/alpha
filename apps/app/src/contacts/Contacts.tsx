@@ -19,9 +19,8 @@ import { Machine as ShellMachine } from "../../gen/app__shell.effect.vibe";
 import { contactChatActionsId } from "../assistant/contact-chat-id.ts";
 import { attachFromContact, searchFromContact } from "../assistant/contact-search.ts";
 import { isScreenTargetProtected, reportScreenPress, screenFullyVisible, seeScreen } from "../assistant/screen-dom.ts";
-import { returnPhoneTab } from "../comms/index.vibe";
+import { type Callers, type Dialer, callerInitials, displayNumber, returnPhoneTab } from "../comms/index.vibe";
 import { PhoneTabs, telephonyHeader } from "../comms/ui.tsx";
-import { callerInitials, displayNumber } from "../comms/index.vibe";
 import { type Book, type Form, Rows, blankForm, reachDirect, reviewedContactNames, saveReviewedContact, sheetOf } from "./contacts.vibe";
 import { suiteScreenDestination, suiteScreenReview, suiteScreenRowAt } from "../assistant/suite-web-screen.ts";
 import type { Device } from "../platform/index.vibe";
@@ -34,7 +33,7 @@ import { Layers, Over, Under } from "../shell/ui.tsx";
 
 export interface ContactsProps {
   /** Provides Contacts' machine, resident, Phone's, for whether a call may be an emergency call, and what Contacts counts. */
-  runtime: ManagedRuntime.ManagedRuntime<ContactsMachine | PhoneMachine | VoicemailMachine | Rows | CommsServices | Device, unknown>;
+  runtime: ManagedRuntime.ManagedRuntime<ContactsMachine | PhoneMachine | VoicemailMachine | Rows | CommsServices | Device | Callers | Dialer, unknown>;
 }
 
 const whole = (state: ContactsState | undefined) => state;

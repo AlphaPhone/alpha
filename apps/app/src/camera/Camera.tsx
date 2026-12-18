@@ -126,7 +126,7 @@ function Viewfinder({ runtime, state, native, nativePreview, zoom, clamp, focusA
   const focusPressRef = useRef<FocusPress | undefined>(undefined);
   const [touching, setTouching] = useState(false);
   const [target, setTarget] = useState<(Point & { preview: number; screenTap?: number }) | undefined>(undefined);
-  const focusFadeRef = useRef<Fiber.Fiber<void, never> | undefined>(undefined);
+  const focusFadeRef = useRef<Fiber.Fiber<void, unknown> | undefined>(undefined);
   const clearFocusFade = useCallback(() => {
     const running = focusFadeRef.current;
     if (running !== undefined) {
@@ -423,7 +423,7 @@ function CountdownOverlay({ seconds }: { seconds: number }) {
 function useCameraCountdown(runtime: Shown<Runtime>["runtime"]) {
   const [selfTimer, setSelfTimer] = useState<0 | 3 | 10>(0);
   const [countdown, setCountdown] = useState<number | null>(null);
-  const countdownFiberRef = useRef<Fiber.Fiber<void, never> | undefined>(undefined);
+  const countdownFiberRef = useRef<Fiber.Fiber<void, unknown> | undefined>(undefined);
   const cancelCountdown = useCallback(() => {
     const running = countdownFiberRef.current;
     if (running !== undefined) {
