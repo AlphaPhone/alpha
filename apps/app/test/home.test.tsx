@@ -15,6 +15,7 @@ import { Machine as Toasts } from "../gen/app__notices__toasts.effect.vibe";
 import { pressElement, pressWithScreenReceipt, seeScreen } from "../src/assistant/screen-dom.ts";
 import { screenReadCommand, screenReadReply, screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
 import home from "../src/home/index.tsx";
+import { isAlphaSuitePackage } from "../src/home/Home.tsx";
 import type { Alpha } from "../src/runtime/area.tsx";
 import { button, closeAll, coverLifted, drawn, fill, hardware, heard, later, only, open, press, seen, underAct, until } from "./alpha.tsx";
 import { memoryIndexedDB } from "./fakes/indexeddb.ts";
@@ -238,6 +239,18 @@ describe("Home on a phone", () => {
     await until(alpha, homes, Home.Machine, (h) => h.installed.apps.includes(clock.app));
     expect(tiles()).toEqual(["view:Notes"]);
     expect(localStorage.getItem(savedKey)).toBe(written([clock, { tag: "Own", view: "Notes" }]));
+  });
+
+  it('Hides pre-installed Alpha suite APKs from Apps so stale standalone packages never duplicate built-in views (spec/app/home/index.md, "Story: Find an installed app in Apps")', async () => {
+    const suiteRegistry = (await import("../android/suite/apps.json")).default;
+    for (const entry of [...suiteRegistry.apps, ...suiteRegistry.native]) {
+      expect(isAlphaSuitePackage(entry.applicationId), entry.applicationId).toBe(true);
+    }
+    expect(isAlphaSuitePackage("ai.alphacompute.native.future")).toBe(true);
+    expect(isAlphaSuitePackage("org.fixture.clock")).toBe(false);
+    expect(isAlphaSuitePackage("org.fixture.mail")).toBe(false);
+    expect(isAlphaSuitePackage("com.google.android.deskclock")).toBe(false);
+    expect(isAlphaSuitePackage("org.mozilla.firefox")).toBe(false);
   });
 
   it('Keeps my existing Clock and Reminders pins on the phone (spec/app/home/tiles.md, "What was saved comes back as it was saved, an empty Home included; with no record Home shows its defaults")', async () => {

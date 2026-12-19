@@ -39,6 +39,7 @@ import android.content.ClipboardManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.net.Uri;
@@ -235,6 +236,7 @@ public final class AlphaCorePluginDispatch {
         for (AlphaSuitePolicy.AppRule rule : candidates) {
             String pkg = rule.applicationId();
             if (!AlphaIpcContract.hasCoreSignature(context, pkg)) continue;
+            if (!hasCurrentSiblingVersion(context, pkg)) continue;
             Intent intent = null;
             if (parsedUri != null) {
                 Intent agentOpen = new Intent(AlphaIpcContract.ACTION_AGENT_OPEN, parsedUri)
@@ -1928,6 +1930,44 @@ public final class AlphaCorePluginDispatch {
             ordered.add(byId);
         }
         return List.copyOf(ordered);
+    }
+
+    /**
+     * Whether a same-signed sibling suite APK is current enough to supersede a built-in Monolithic view.
+     * Headless Core ({@link LauncherApkVariant#CORE}) has no built-in views to fall back to, so it always
+     * admits same-signed siblings. A Monolithic launcher ({@link LauncherApkVariant#LAUNCHER}) refuses
+     * stale pre-installed suite APKs whose {@code versionCode} trails the running launcher so a launcher
+     * OTA never falls back to older standalone screens.
+     */
+    static boolean isSiblingVersionCurrent(LauncherApkVariant hostVariant, long hostVersionCode, long siblingVersionCode) {
+        if (hostVariant != LauncherApkVariant.LAUNCHER) return true;
+        if (hostVersionCode <= 0L) return true;
+        return siblingVersionCode >= hostVersionCode;
+    }
+
+    static boolean hasCurrentSiblingVersion(Context context, String packageName) {
+        if (context == null || packageName == null || packageName.isEmpty()) return false;
+        PackageManager packages = context.getPackageManager();
+        if (packages == null) return false;
+        LauncherApkVariant variant;
+        try {
+            variant = LauncherApkVariant.installed(context);
+        } catch (PackageManager.NameNotFoundException | RuntimeException ignored) {
+            return true;
+        }
+        if (variant != LauncherApkVariant.LAUNCHER) return true;
+        long hostVersion;
+        long siblingVersion;
+        try {
+            PackageInfo selfInfo = packages.getPackageInfo(context.getPackageName(), 0);
+            hostVersion = selfInfo != null ? selfInfo.getLongVersionCode() : BuildConfig.VERSION_CODE;
+            PackageInfo siblingInfo = packages.getPackageInfo(packageName, 0);
+            if (siblingInfo == null) return false;
+            siblingVersion = siblingInfo.getLongVersionCode();
+        } catch (PackageManager.NameNotFoundException | RuntimeException unavailable) {
+            return false;
+        }
+        return isSiblingVersionCurrent(variant, hostVersion, siblingVersion);
     }
 
     private static boolean containsApplicationId(List<AlphaSuitePolicy.AppRule> rules, String applicationId) {

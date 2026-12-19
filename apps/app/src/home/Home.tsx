@@ -73,6 +73,35 @@ const profileNames: Readonly<Record<NonNullable<InstalledApp["profile"]>, string
   work: "Work", private: "Private", clone: "Clone", other: "Other profile",
 };
 
+const ALPHA_SUITE_PACKAGES: ReadonlySet<string> = new Set([
+  "ai.alphacompute.alphaphone",
+  "ai.alphacompute.os.settings",
+  "ai.alphacompute.os.overlay",
+  "ai.alphacompute.phone",
+  "ai.alphacompute.messages",
+  "ai.alphacompute.contacts",
+  "ai.alphacompute.browser",
+  "ai.alphacompute.inbox",
+  "ai.alphacompute.telegram",
+  "ai.alphacompute.slack",
+  "ai.alphacompute.calendar",
+  "ai.alphacompute.clock",
+  "ai.alphacompute.reminders",
+  "ai.alphacompute.camera",
+  "ai.alphacompute.photos",
+  "ai.alphacompute.maps",
+  "ai.alphacompute.notes",
+  "ai.alphacompute.files",
+  "ai.alphacompute.workflows",
+  "ai.alphacompute.wallet",
+  "ai.alphacompute.settings",
+]);
+
+/** Whether `packageName` belongs to Alpha's own core or pre-installed suite APKs already represented by built-in views. */
+export function isAlphaSuitePackage(packageName: string): boolean {
+  return packageName.startsWith("ai.alphacompute.native.") || ALPHA_SUITE_PACKAGES.has(packageName);
+}
+
 function drawerApp(id: string, app: InstalledApp): DrawerApp {
   return { id, label: app.label, packageName: app.packageName, activityName: app.activityName,
     profile: app.profile && profileNames[app.profile], locked: app.locked, user: app.user, image: imageOf(app) };
@@ -253,7 +282,7 @@ export function HomePage({ runtime, alpha }: Shown<HomeMachines | Resident>) {
     && (s.assistant === "Bar" || paired);
   const catalogApps = showingApps ? h.installed.apps.flatMap((id) => {
     const app = known.apps.get(id);
-    return app && app.packageName !== "ai.alphacompute.alphaphone" ? [drawerApp(id, app)] : [];
+    return app && !isAlphaSuitePackage(app.packageName) ? [drawerApp(id, app)] : [];
   }) : [];
   // spec/app/home/index.md, "Apps also lists Alpha's own apps that are not on Home, and opens one as its tile would"
   const ownApps: DrawerApp[] = showingApps ? Home.drawerViews(h, s).map((view) => {
