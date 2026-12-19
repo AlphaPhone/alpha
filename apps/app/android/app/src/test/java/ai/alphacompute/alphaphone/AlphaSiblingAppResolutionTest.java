@@ -119,4 +119,17 @@ public final class AlphaSiblingAppResolutionTest {
         assertTrue(AlphaContextRegistryService.isViewAuthorizedForRule(core, "notes"));
         assertFalse(AlphaContextRegistryService.isViewAuthorizedForRule(nativeNotes, ""));
     }
+
+    @Test public void monolithicLauncherRefusesStaleSiblingSuiteVersionsWhileHeadlessCoreAdmits() {
+        assertFalse(AlphaCorePluginDispatch.isSiblingVersionCurrent(LauncherApkVariant.LAUNCHER, 1754L, 1613L));
+        assertFalse(AlphaCorePluginDispatch.isSiblingVersionCurrent(LauncherApkVariant.LAUNCHER, 1754L, 0L));
+        assertTrue(AlphaCorePluginDispatch.isSiblingVersionCurrent(LauncherApkVariant.LAUNCHER, 1754L, 1754L));
+        assertTrue(AlphaCorePluginDispatch.isSiblingVersionCurrent(LauncherApkVariant.LAUNCHER, 1754L, 1755L));
+        assertTrue(AlphaCorePluginDispatch.isSiblingVersionCurrent(LauncherApkVariant.LAUNCHER, 1L, 1L));
+        assertTrue(AlphaCorePluginDispatch.isSiblingVersionCurrent(LauncherApkVariant.LAUNCHER, 0L, 1613L));
+
+        assertTrue(AlphaCorePluginDispatch.isSiblingVersionCurrent(LauncherApkVariant.CORE, 1754L, 1613L));
+        assertTrue(AlphaCorePluginDispatch.isSiblingVersionCurrent(LauncherApkVariant.CORE, 1754L, 1754L));
+        assertTrue(AlphaCorePluginDispatch.isSiblingVersionCurrent(null, 1754L, 1613L));
+    }
 }
