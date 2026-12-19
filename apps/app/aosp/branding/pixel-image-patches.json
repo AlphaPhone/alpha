@@ -6,5 +6,6 @@
   "launcher-home-priority/alpha-launcher3-home-priority.patch",
   "launcher-home-back-only/alpha-launcher3-home-back-only.patch",
   "keyboard-default-theme/alpha-latinime-default-theme.patch",
-  "gesture-navigation/alpha-gesture-navigation.patch"
+  "gesture-navigation/alpha-gesture-navigation.patch",
+  "screenshot-action/alpha-screenshot-action.patch"
 ]

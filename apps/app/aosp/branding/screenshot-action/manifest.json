@@ -2,6 +2,7 @@
   "schema": 1,
   "project": "frameworks/base",
   "revision": "94b4c163b7dfe5ce3607f7bb8456f9573f7de57d",
+  "baselineLockSha256": "b7041cce4faf186f5c6e410694b52d8ee4ef2edab8edbef58119e943089d2ce3",
   "patch": "alpha-screenshot-action.patch",
   "patchSha256": "cf67a021c3394bf18aeb74a3c46f6b9a6595f4679d27c2c6965bc2599e1f64b7",
   "files": [

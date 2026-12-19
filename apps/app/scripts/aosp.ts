@@ -543,9 +543,11 @@ const LAUNCHER3_APKS = inputPaths(LAUNCHER3_APK);
 const KEYBOARD_DEFAULT_THEME_RES = "integer/config_default_keyboard_theme";
 const LATIN_IME_THEME_SOURCE = "packages/inputmethods/LatinIME/java/src/com/android/inputmethod/keyboard/KeyboardTheme.java";
 const LAUNCHER3_HOME_BACK_ONLY_SOURCE = "packages/apps/Launcher3/quickstep/src/com/android/quickstep/RecentsAnimationDeviceState.java";
+const SYSTEM_UI_SCREENSHOT_ACTION_SOURCE = "frameworks/base/packages/SystemUI/src/com/android/systemui/screenshot/ScreenshotActionsProvider.kt";
 const HOME_BACK_ONLY_RES = "bool/config_alpha_home_back_only";
 const HOME_HANDLE_DARK_RES = "color/navigation_bar_home_handle_dark_color";
 const HOME_HANDLE_LIGHT_RES = "color/navigation_bar_home_handle_light_color";
+const SCREENSHOT_ACTION_ENABLED_RES = "bool/config_alpha_screenshot_action_enabled";
 const TRANSPARENT_COLOR = "#00000000";
 const KEYBOARD_DARK_BG_RES = "color/key_background_lxx_dark";
 const KEYBOARD_CONTACTS_NOTICE_RES = "string/important_notice_suggest_contact_names";
@@ -716,6 +718,7 @@ const builtLauncherProblems = (options: { readonly staged: string; readonly out:
       aapt2,
       yield* attempt(() => readsDefaultKeyboardTheme(aospSource)),
       yield* attempt(() => readsHomeBackOnly(aospSource)),
+      yield* attempt(() => readsScreenshotAction(aospSource)),
     ));
   return [...built.problems.map(said), ...nativeTelephonyProblems, ...(mode === "3" ? [] : [`SettingsProvider def_location_mode is ${mode ?? "unread"}, not 3 (on)`]), ...(policyMatches ? [] : ["the built product's image provisioning feature differs from the staged policy"]), ...home, ...uxDefaults];
 });
@@ -732,8 +735,14 @@ const readsHomeBackOnly = (aospSource: string) => {
   return existsSync(file) && readFileSync(file, "utf8").includes("R.bool.config_alpha_home_back_only");
 };
 
+/** Whether the source's SystemUI checks `config_alpha_screenshot_action_enabled`, which `alpha-screenshot-action.patch` wires. */
+const readsScreenshotAction = (aospSource: string) => {
+  const file = join(aospSource, SYSTEM_UI_SCREENSHOT_ACTION_SOURCE);
+  return existsSync(file) && readFileSync(file, "utf8").includes("R.bool.config_alpha_screenshot_action_enabled");
+};
+
 /** Checks the packaged keyboard resources and the Android navigation defaults selected by the image. */
-const builtKeyboardAndNavigationProblems = (out: string, aapt2: string, defaultThemeRead: boolean, homeBackOnlyRead: boolean) => Effect.gen(function* () {
+const builtKeyboardAndNavigationProblems = (out: string, aapt2: string, defaultThemeRead: boolean, homeBackOnlyRead: boolean, screenshotActionRead: boolean) => Effect.gen(function* () {
   const os = yield* elizaOs();
   const problems: string[] = [];
   const propFile = ["product/etc/build.prop", "product/build.prop"].map((rel) => join(out, rel)).find((file) => existsSync(file));
@@ -807,13 +816,20 @@ const builtKeyboardAndNavigationProblems = (out: string, aapt2: string, defaultT
   if (systemUi !== undefined) {
     const handle = yield* os.appliedResources({
       out, aapt2, target: "com.android.systemui", base: systemUi,
-      resources: [HOME_HANDLE_DARK_RES, HOME_HANDLE_LIGHT_RES],
+      resources: [HOME_HANDLE_DARK_RES, HOME_HANDLE_LIGHT_RES, SCREENSHOT_ACTION_ENABLED_RES],
     });
     for (const key of [HOME_HANDLE_DARK_RES, HOME_HANDLE_LIGHT_RES] as const) {
       const entry = handle.applied[key];
       const value = entry?.layers.at(-1)?.value ?? entry?.base;
       if (value !== undefined && value.toLowerCase() !== TRANSPARENT_COLOR) {
         problems.push(`SystemUI ${key} is ${value}, not ${TRANSPARENT_COLOR} (hidden gesture pill)`);
+      }
+    }
+    if (screenshotActionRead) {
+      const actionEntry = handle.applied[SCREENSHOT_ACTION_ENABLED_RES];
+      const actionEnabled = actionEntry?.layers.at(-1)?.value ?? actionEntry?.base;
+      if (actionEnabled !== "true") {
+        problems.push(`SystemUI ${SCREENSHOT_ACTION_ENABLED_RES} is ${actionEnabled ?? "unread"}, not true (screenshot Add to chat action)`);
       }
     }
   }
@@ -835,7 +851,7 @@ function hasMigrationKey(apk: string, key: string) {
 
 const pixelInputProblems = (out: string, aapt2: string) => Effect.gen(function* () {
   const os = yield* elizaOs();
-  const problems = yield* builtKeyboardAndNavigationProblems(out, aapt2, true, true);
+  const problems = yield* builtKeyboardAndNavigationProblems(out, aapt2, true, true, true);
   return yield* attempt(() => {
     for (const migration of PIXEL_INPUT_MIGRATIONS) {
       const files = inputPaths(migration.apk).map(file => join(out, file)).filter(file => existsSync(file));

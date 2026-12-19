@@ -181,7 +181,8 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
         { name: "alpha-alarm-volume" }, { name: "alpha-shared-storage" },
         { name: "alpha-usb-debugging" }, { name: "alpha-stallion-verified-boot" }, { name: "alpha-launcher3-home-priority" },
         { name: "alpha-launcher3-home-back-only" },
-        { name: "alpha-latinime-default-theme" }, { name: "alpha-gesture-navigation" }] } });
+        { name: "alpha-latinime-default-theme" }, { name: "alpha-gesture-navigation" },
+        { name: "alpha-screenshot-action" }] } });
   });
 
   it('pins alpha-shared-storage cleanly for Pixel images without overlapping secure camera or other reviewed patches (spec/app/image/index.md, "A stage puts the launcher into the Cuttlefish phone or the Pixel 10a, as a development or a production build, with the listener and source patches it names")', () => {
@@ -275,6 +276,20 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
     const navSysUiXml = readFileSync(join(kbFeatures, "navigation-overlay/frameworks/base/packages/SystemUI/res/values/alpha-navigation.xml"), "utf8");
     expect(navSysUiXml).toContain('<color name="navigation_bar_home_handle_dark_color">#00000000</color>');
     expect(navSysUiXml).toContain('<color name="navigation_bar_home_handle_light_color">#00000000</color>');
+    expect(navSysUiXml).toContain('<bool name="config_alpha_screenshot_action_enabled">true</bool>');
+    const screenshotAction = pixelImagePatches().find((entry) => entry.name === "alpha-screenshot-action");
+    expect(screenshotAction).toBeDefined();
+    if (screenshotAction !== undefined) {
+      const releasePin = JSON.parse(readFileSync(place("aosp/pixel10a-release.json"), "utf8")) as { sourceLock: { sha256: string } };
+      const ssManifest = JSON.parse(readFileSync(screenshotAction.manifestFile, "utf8")) as {
+        project: string; revision: string; baselineLockSha256: string;
+        files: { path: string; beforeSha256: string | null; afterSha256: string }[];
+      };
+      expect(ssManifest.project).toBe("frameworks/base");
+      expect(ssManifest.baselineLockSha256).toBe(releasePin.sourceLock.sha256);
+      expect(ssManifest.files.map((row) => row.path)).toContain("packages/SystemUI/src/com/android/systemui/screenshot/ScreenshotActionsProvider.kt");
+      expect(readFileSync(screenshotAction.patchFile, "utf8")).toContain("config_alpha_screenshot_action_enabled");
+    }
     const homeBack = pixelImagePatches().find((entry) => entry.name === "alpha-launcher3-home-back-only");
     expect(homeBack).toBeDefined();
     if (homeBack !== undefined) {
@@ -534,6 +549,7 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     resourceApk(systemUiApk, '<manifest package="com.android.systemui"><application /></manifest>', {
       "color/navigation_bar_home_handle_dark_color": "#00000000",
       "color/navigation_bar_home_handle_light_color": "#00000000",
+      "bool/config_alpha_screenshot_action_enabled": "true",
     });
     const dex = mkdtempSync(join(directory, "dex-"));
     writeFileSync(join(dex, "Input.java"), [
@@ -660,6 +676,7 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     resourceApk(systemUiApk, '<manifest package="com.android.systemui"><application /></manifest>', {
       "color/navigation_bar_home_handle_dark_color": "#99000000",
       "color/navigation_bar_home_handle_light_color": "#ebffffff",
+      "bool/config_alpha_screenshot_action_enabled": "true",
     });
     includeDex(systemUiApk, "Old.dex");
     includeDex(systemUiApk, "Navigation.dex", "classes2.dex");
@@ -667,6 +684,15 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     resourceApk(systemUiApk, '<manifest package="com.android.systemui"><application /></manifest>', {
       "color/navigation_bar_home_handle_dark_color": "#00000000",
       "color/navigation_bar_home_handle_light_color": "#00000000",
+      "bool/config_alpha_screenshot_action_enabled": "false",
+    });
+    includeDex(systemUiApk, "Old.dex");
+    includeDex(systemUiApk, "Navigation.dex", "classes2.dex");
+    await refused("config_alpha_screenshot_action_enabled is false");
+    resourceApk(systemUiApk, '<manifest package="com.android.systemui"><application /></manifest>', {
+      "color/navigation_bar_home_handle_dark_color": "#00000000",
+      "color/navigation_bar_home_handle_light_color": "#00000000",
+      "bool/config_alpha_screenshot_action_enabled": "true",
     });
     includeDex(systemUiApk, "Old.dex");
     includeDex(systemUiApk, "Navigation.dex", "classes2.dex");
