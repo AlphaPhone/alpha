@@ -1,6 +1,5 @@
 import { Camera, Image, Paperclip, Plus, Search } from "lucide-react";
 import { type ReactNode, type RefCallback, memo, useRef, useState } from "react";
-import { cn } from "../../lib/cn.ts";
 import { Button } from "../Button.tsx";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../Menu.tsx";
 import { AttachMediaSheet, type AttachMediaSheetProps, type AttachSheetTile } from "../messaging/AttachMediaSheet.tsx";
@@ -131,17 +130,11 @@ function ChatActionsSheet({
   );
 }
 
-/** The available Ask Alpha actions beside a composer: Attach media, Take photo and Search chat, in a compact 1-tap tile grid popover. */
+/** The available Ask Alpha actions beside a composer: Attach media, Take photo and Search chat. */
 export function AssistantChatActions({ placement, triggerId, disabled, onAttach, onTakePhoto, onSearch }: AssistantChatActionsProps) {
   const [open, setOpen] = useState(false);
   const { triggerRef, markPointer, markKeyboard, closeProps } = useReturnFocus();
-  const actions = [
-    onAttach && { id: "attach", label: "Attach media", icon: <Paperclip aria-hidden className="size-4.5" />, onSelect: onAttach },
-    onTakePhoto && { id: "photo", label: "Take photo", icon: <Camera aria-hidden className="size-4.5" />, onSelect: onTakePhoto },
-    onSearch && { id: "search", label: "Search chat", icon: <Search aria-hidden className="size-4.5" />, onSelect: onSearch },
-  ].filter((item): item is NonNullable<typeof item> => Boolean(item));
-  const hasActions = actions.length > 0;
-  const gridCols = actions.length >= 3 ? "grid-cols-3" : actions.length === 2 ? "grid-cols-2" : "grid-cols-1";
+  const hasActions = Boolean(onAttach || onTakePhoto || onSearch);
   return (
     <Menu open={open} onOpenChange={setOpen} withheld>
       <MenuTrigger asChild>
@@ -174,24 +167,27 @@ export function AssistantChatActions({ placement, triggerId, disabled, onAttach,
         sideOffset={placement === "bar" ? 14 : 10}
         aria-label="Chat actions"
         aria-labelledby={undefined}
-        data-alpha-chat-actions-grid=""
-        className="w-auto min-w-0 rounded-tile p-2"
+        className="min-w-55 rounded-tile p-1.5"
         {...closeProps}
       >
-        <div className={cn("grid gap-1.5", gridCols)}>
-          {actions.map((action) => (
-            <MenuItem
-              key={action.id}
-              onSelect={action.onSelect}
-              className="flex min-h-20 min-w-23 flex-col items-center justify-center gap-1.5 rounded-xl border border-border/70 bg-secondary/60 px-2.5 py-2.5 text-center text-xs font-medium text-foreground transition-colors duration-fast ease-standard data-[highlighted]:bg-accent active:bg-accent"
-            >
-              <span aria-hidden className="flex size-9 items-center justify-center rounded-full bg-background/80 text-primary">
-                {action.icon}
-              </span>
-              <span className="leading-tight whitespace-nowrap">{action.label}</span>
-            </MenuItem>
-          ))}
-        </div>
+        {onAttach ? (
+          <MenuItem onSelect={onAttach} className="rounded-lg">
+            <Paperclip aria-hidden className="size-4.5" />
+            Attach media
+          </MenuItem>
+        ) : null}
+        {onTakePhoto ? (
+          <MenuItem onSelect={onTakePhoto} className="rounded-lg">
+            <Camera aria-hidden className="size-4.5" />
+            Take photo
+          </MenuItem>
+        ) : null}
+        {onSearch ? (
+          <MenuItem onSelect={onSearch} className="rounded-lg">
+            <Search aria-hidden className="size-4.5" />
+            Search chat
+          </MenuItem>
+        ) : null}
       </MenuContent>
     </Menu>
   );
