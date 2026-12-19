@@ -180,6 +180,7 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
       patches: [{ name: "soong-app-native" }, { name: "recovery-postinstall-snapshots" },
         { name: "alpha-alarm-volume" }, { name: "alpha-shared-storage" },
         { name: "alpha-usb-debugging" }, { name: "alpha-stallion-verified-boot" }, { name: "alpha-launcher3-home-priority" },
+        { name: "alpha-launcher3-home-back-only" },
         { name: "alpha-latinime-default-theme" }, { name: "alpha-gesture-navigation" }] } });
   });
 
@@ -267,6 +268,36 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
     expect(kbXml).toContain('<string name="important_notice_suggest_contact_names" translatable="false"></string>');
     expect(kbXml).toContain('<color name="key_background_lxx_dark">#101010</color>');
     expect(existsSync(join(kbFeatures, "keyboard-overlay/packages/inputmethods/LatinIME/java/res/drawable/btn_keyboard_spacebar_lxx_dark.xml"))).toBe(true);
+    expect(kbMk).toContain("PRODUCT_PACKAGE_OVERLAYS += $(alpha_navigation_overlay_dir)");
+    expect(kbMk).toContain("PRODUCT_ENFORCE_RRO_EXCLUDED_OVERLAYS += $(alpha_navigation_overlay_dir)");
+    const navL3Xml = readFileSync(join(kbFeatures, "navigation-overlay/packages/apps/Launcher3/res/values/alpha-home-back-only.xml"), "utf8");
+    expect(navL3Xml).toContain('<bool name="config_alpha_home_back_only">true</bool>');
+    const navSysUiXml = readFileSync(join(kbFeatures, "navigation-overlay/frameworks/base/packages/SystemUI/res/values/alpha-navigation.xml"), "utf8");
+    expect(navSysUiXml).toContain('<color name="navigation_bar_home_handle_dark_color">#00000000</color>');
+    expect(navSysUiXml).toContain('<color name="navigation_bar_home_handle_light_color">#00000000</color>');
+    const homeBack = pixelImagePatches().find((entry) => entry.name === "alpha-launcher3-home-back-only");
+    expect(homeBack).toBeDefined();
+    if (homeBack !== undefined) {
+      const releasePin = JSON.parse(readFileSync(place("aosp/pixel10a-release.json"), "utf8")) as { sourceLock: { sha256: string } };
+      const hbManifest = JSON.parse(readFileSync(homeBack.manifestFile, "utf8")) as {
+        project: string; revision: string; baselineLockSha256: string;
+        files: { path: string; beforeSha256: string | null; afterSha256: string }[];
+      };
+      expect(hbManifest.project).toBe("packages/apps/Launcher3");
+      expect(hbManifest.baselineLockSha256).toBe(releasePin.sourceLock.sha256);
+      expect(hbManifest.files.map((row) => row.path)).toEqual([
+        "res/values/config.xml",
+        "quickstep/src/com/android/quickstep/RecentsAnimationDeviceState.java",
+        "quickstep/src/com/android/quickstep/AbsSwipeUpHandler.java",
+        "quickstep/src/com/android/quickstep/InputConsumerUtils.kt",
+        "quickstep/src/com/android/quickstep/inputconsumers/OtherActivityInputConsumer.java",
+        "quickstep/src/com/android/quickstep/interaction/GestureSandboxActivity.java",
+        "quickstep/src/com/android/quickstep/interaction/MenuFragment.java",
+      ]);
+      const hbPatchText = readFileSync(homeBack.patchFile, "utf8");
+      expect(hbPatchText).toContain("config_alpha_home_back_only");
+      expect(hbPatchText).toContain("return mCanSlowSwipeGoHome ? getHomeTarget() : LAST_TASK;");
+    }
   });
 
   it('stages the Pixel first-stage and recovery mounts and the stock boot chains (spec/app/image/index.md, "A stage puts the launcher into the Cuttlefish phone or the Pixel 10a, as a development or a production build, with the listener and source patches it names")', () => {
@@ -500,7 +531,10 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
       });
     writeProductProp("ro.boot.vendor.overlay.theme=com.android.internal.systemui.navbar.gestural\n");
     writeLatinIme("4", "#101010");
-    resourceApk(systemUiApk, '<manifest package="com.android.systemui"><application /></manifest>', {});
+    resourceApk(systemUiApk, '<manifest package="com.android.systemui"><application /></manifest>', {
+      "color/navigation_bar_home_handle_dark_color": "#00000000",
+      "color/navigation_bar_home_handle_light_color": "#00000000",
+    });
     const dex = mkdtempSync(join(directory, "dex-"));
     writeFileSync(join(dex, "Input.java"), [
       'class Old { static String key() { return "old"; } }',
@@ -584,8 +618,8 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     includeDex(keyboardApk, "Keyboard.dex");
     expect(await checkPilot()).toMatchObject({ ok: false, problems: [expect.stringContaining("config_default_keyboard_theme")] });
     writeLatinIme("4", "#101010");
-    const declares = (to: string, pkg: string, activities: string, appAttributes = "") =>
-      resourceApk(to, `<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="${pkg}">${pkg === ALPHA ? launcherRequests.map((name) => `<uses-permission android:name="${name}" />`).join("") : ""}<application ${appAttributes}>${activities}</application></manifest>`, {});
+    const declares = (to: string, pkg: string, activities: string, appAttributes = "", resources: Record<string, string> = {}) =>
+      resourceApk(to, `<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="${pkg}">${pkg === ALPHA ? launcherRequests.map((name) => `<uses-permission android:name="${name}" />`).join("") : ""}<application ${appAttributes}>${activities}</application></manifest>`, resources);
     const filter = (action: string, categories: string[], priority = 0, data = "") =>
       `<intent-filter android:priority="${priority}"><action android:name="${action}" />${categories.map((name) => `<category android:name="android.intent.category.${name}" />`).join("")}${data}</intent-filter>`;
     const activity = (name: string, filters: string, attributes = 'android:exported="true"') =>
@@ -594,7 +628,7 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     const quickstep = "system_ext/priv-app/Launcher3QuickStep/Launcher3QuickStep.apk";
     const alphaApk = "product/priv-app/AlphaPhone/AlphaPhone.apk";
     const provision = "system_ext/priv-app/Provision/Provision.apk";
-    const stock = (filters: string) => declares(quickstep, "com.android.launcher3", activity(".Home", filters));
+    const stock = (filters: string, homeBackOnly = "true") => declares(quickstep, "com.android.launcher3", activity(".Home", filters), "", { "bool/config_alpha_home_back_only": homeBackOnly });
     const core = (activities: string, attributes = "") => {
       declares(alphaApk, ALPHA, activities, attributes);
       copyFileSync(join(out, alphaApk), held.apk);
@@ -619,6 +653,23 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     const product = write(held.root, "physical-product.json", {});
     await refused("LatinIME is missing its settings migration");
     includeDex(keyboardApk, "Keyboard.dex");
+    expect(await built()).toMatchObject({ ok: true, value: { built: true, problems: [] } });
+    stock(home(-1), "false");
+    await refused("config_alpha_home_back_only is false");
+    stock(home(-1), "true");
+    resourceApk(systemUiApk, '<manifest package="com.android.systemui"><application /></manifest>', {
+      "color/navigation_bar_home_handle_dark_color": "#99000000",
+      "color/navigation_bar_home_handle_light_color": "#ebffffff",
+    });
+    includeDex(systemUiApk, "Old.dex");
+    includeDex(systemUiApk, "Navigation.dex", "classes2.dex");
+    await refused("navigation_bar_home_handle_dark_color");
+    resourceApk(systemUiApk, '<manifest package="com.android.systemui"><application /></manifest>', {
+      "color/navigation_bar_home_handle_dark_color": "#00000000",
+      "color/navigation_bar_home_handle_light_color": "#00000000",
+    });
+    includeDex(systemUiApk, "Old.dex");
+    includeDex(systemUiApk, "Navigation.dex", "classes2.dex");
     expect(await built()).toMatchObject({ ok: true, value: { built: true, problems: [] } });
     rmSync(product);
     const features = join(held.root, "brand/image-features");
