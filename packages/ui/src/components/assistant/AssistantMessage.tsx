@@ -1,6 +1,6 @@
 /* eslint-disable @eslint-react/no-array-index-key -- A reply's blocks and runs are read from its text in order and never move. */
-import { type ComponentProps, createContext, Fragment, type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, useCallback, useId, useMemo, useRef, useState } from "react";
-import { Copy, CornerUpLeft, Pencil, Square, Volume2 } from "lucide-react";
+import { type ComponentProps, createContext, Fragment, type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, use, useCallback, useId, useMemo, useRef, useState } from "react";
+import { Copy, CornerUpLeft, GitBranch, Pencil, Square, Volume2 } from "lucide-react";
 import { cn, focusRing } from "../../lib/cn.ts";
 import { Mark } from "../Mark.tsx";
 import { AssistantAttachmentChip, type AssistantAttachment } from "./AssistantAttachmentChip.tsx";
@@ -117,7 +117,7 @@ const keepMenuFocus = (event: ReactPointerEvent<HTMLButtonElement> | MouseEvent<
  * The row of what can be done with an open message, each action only where it is offered: a new chat from here only
  * while the conversation is not held (`AssistantConversationHeldContext`), which only an open row reads.
  */
-function ActionsRow({ rowId, owner, open, close, pick, pressMenu, onQuote, onCopy, onEditAgain, onReadAloud, readAloudActive }: Pick<AssistantMessageProps, "onQuote" | "onCopy" | "onEditAgain" | "onReadAloud"> & {
+function ActionsRow({ rowId, owner, open, close, pick, pressMenu, onQuote, onCopy, onEditAgain, onFork, onReadAloud, readAloudActive }: Pick<AssistantMessageProps, "onQuote" | "onCopy" | "onEditAgain" | "onFork" | "onReadAloud"> & {
   rowId: string;
   owner: boolean;
   open: Exclude<Open, false>;
@@ -126,11 +126,21 @@ function ActionsRow({ rowId, owner, open, close, pick, pressMenu, onQuote, onCop
   pressMenu: (pressing: boolean) => void;
   readAloudActive: boolean;
 }) {
+  const held = use(AssistantConversationHeldContext);
+  const forkable = held ? undefined : onFork;
   const dismissible = useCallback((node: HTMLDivElement | null) => {
     if (node) return watchMessageMenu(node, close);
   }, [close]);
   const holdMenuPress = () => pressMenu(true);
   const releaseMenuPress = () => pressMenu(false);
+  const items = [
+    onQuote && { key: "reply", act: onQuote, icon: <CornerUpLeft aria-hidden />, text: "Reply" },
+    onCopy && { key: "copy", act: onCopy, icon: <Copy aria-hidden />, text: "Copy" },
+    forkable && { key: "fork", act: forkable, icon: <GitBranch aria-hidden />, text: "Fork" },
+    onEditAgain && { key: "edit", act: onEditAgain, icon: <Pencil aria-hidden />, text: "Edit", label: "Edit and resend" },
+    onReadAloud && { key: "read", act: onReadAloud, icon: readAloudActive ? <Square aria-hidden /> : <Volume2 aria-hidden />, text: "", label: readAloudActive ? "Stop reading" : "Read aloud", className: "px-2.5 text-primary" },
+  ].filter((item) => item !== undefined);
+  if (items.length === 0) return null;
   return (
     <div
       ref={dismissible}
@@ -146,12 +156,7 @@ function ActionsRow({ rowId, owner, open, close, pick, pressMenu, onQuote, onCop
       onClickCapture={releaseMenuPress}
       onKeyDown={(event) => roam(event, close)}
     >
-      {[
-        onQuote && { key: "reply", act: onQuote, icon: <CornerUpLeft aria-hidden />, text: "Reply" },
-        onCopy && { key: "copy", act: onCopy, icon: <Copy aria-hidden />, text: "Copy" },
-        onEditAgain && { key: "edit", act: onEditAgain, icon: <Pencil aria-hidden />, text: "Edit", label: "Edit and resend" },
-        onReadAloud && { key: "read", act: onReadAloud, icon: readAloudActive ? <Square aria-hidden /> : <Volume2 aria-hidden />, text: "", label: readAloudActive ? "Stop reading" : "Read aloud", className: "px-2.5 text-primary" },
-      ].filter((item) => item !== undefined).map((item, index) => {
+      {items.map((item, index) => {
         const props = {
           type: "button",
           role: "menuitem",
@@ -181,14 +186,14 @@ function ActionsRow({ rowId, owner, open, close, pick, pressMenu, onQuote, onCop
  * (spec/app/assistant/reply.md).
  * @model spec/app/assistant/chats.md
  */
-export function AssistantMessage({ author, text, literal, quote, attachments = [], children, onPreview, onQuote, onCopy, onEditAgain, onFork: _onFork, onReadAloud, readAloudActive = false, hold, onOpenLink, streaming = false, className, ...props }: AssistantMessageProps) {
+export function AssistantMessage({ author, text, literal, quote, attachments = [], children, onPreview, onQuote, onCopy, onEditAgain, onFork, onReadAloud, readAloudActive = false, hold, onOpenLink, streaming = false, className, ...props }: AssistantMessageProps) {
   const owner = author === "owner";
   const shown = useMemo(() => owner || literal
     ? <span className="wrap-anywhere whitespace-pre-line">{text}</span>
     : <span className="flex flex-col gap-3 wrap-anywhere"><ReplyBlocks blocks={replyMarkdown(text, streaming)} onOpenLink={onOpenLink} /></span>,
   [literal, onOpenLink, owner, streaming, text]);
   const bubble = cn("max-w-full text-left text-base", owner ? "rounded-tile rounded-br-box bg-alpha px-4 py-2.75 leading-normal text-alpha-foreground" : "text-body leading-chat");
-  const actions = Boolean(onQuote || onCopy || onEditAgain || onReadAloud);
+  const actions = Boolean(onQuote || onCopy || onEditAgain || onFork || onReadAloud);
   const [open, setOpen] = useState<Open>(false);
   const rowId = useId();
   const menuPressingRef = useRef(false);
@@ -248,7 +253,7 @@ export function AssistantMessage({ author, text, literal, quote, attachments = [
       ) : null}
       {text && actions && open ? (
         <ActionsRow rowId={rowId} owner={owner} open={open} close={close} pick={pick} pressMenu={pressMenu} onQuote={onQuote} onCopy={onCopy}
-          onEditAgain={onEditAgain} onReadAloud={onReadAloud} readAloudActive={readAloudActive} />
+          onEditAgain={onEditAgain} onFork={onFork} onReadAloud={onReadAloud} readAloudActive={readAloudActive} />
       ) : null}
       {children ? <div className="flex w-full flex-col gap-3">{children}</div> : null}
     </article>

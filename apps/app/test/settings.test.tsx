@@ -2085,4 +2085,27 @@ describe("Settings", () => {
     expect(checkSync).toBeDefined();
     expect(checkSync?.className).toContain("bg-secondary");
   });
+
+  // spec/app/settings/index.md, "Story: Find a setting and come back"; spec/app/settings/facts.md, "Story: See what the phone says"
+  it("groups the Settings hub into Account & Agent, General & Privacy, and About & System with live status summaries", async () => {
+    const world = { ...scene(), phone: true };
+    world.settings.version = "2.4.0";
+    const { alpha } = await settingsOpen(world);
+    await until(alpha, alpha.runtime, Pages.Machine, (s) => s.page === "Top");
+
+    const topPage = document.querySelector('[data-settings-page="Settings"]');
+    const headings = [...(topPage?.querySelectorAll("h2") ?? [])].map((h) => h.textContent);
+    expect(headings).toEqual(["Account & Agent", "General & Privacy", "About & System"]);
+
+    await vi.waitFor(() => {
+      expect(titled("General")?.textContent).toContain("Light theme");
+      expect(titled("Privacy")?.textContent).toContain("Act without asking · 5 shares on");
+      expect(titled("About")?.textContent).toContain("2.4.0");
+    });
+
+    await press("General");
+    await until(alpha, alpha.runtime, Pages.Machine, (s) => s.page === "General");
+    await press("Back to Settings");
+    await until(alpha, alpha.runtime, Pages.Machine, (s) => s.page === "Top");
+  });
 });
