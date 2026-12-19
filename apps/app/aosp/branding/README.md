@@ -68,11 +68,18 @@ users keep their navigation settings, as do owners who later choose another mode
 keeps `config_navBarInteractionMode=0` as the recovery fallback when gesture activation is
 unavailable.
 `home-back-keyboard.patch` keeps its default-off Launcher3 product resource
-(`config_alpha_home_back_only`); Alpha's overlay leaves it `false`, so Recents and
-quick-switch work as in AOSP. A separate product resource (`config_alpha_hide_taskbar_handle`,
-default `false` in `hidden-navigation-handle.patch` and `true` in `AlphaNavigationOverlay`)
-hides only the Launcher3 taskbar gesture handle. Standard Alpha image staging includes that
-render-only change.
+(`config_alpha_home_back_only`); the `native_ui=true` suite overlay (`branding/overlay/`)
+leaves it `false` so Recents and quick-switch work across standalone suite APKs. For
+Monolithic Pixel OS images, `launcher-home-back-only/` (split out from the Launcher3
+portion of `home-back-keyboard.patch` into `pixel-image-patches.json`) and
+`navigation-overlay` (staged by `apps/app/scripts/aosp.ts`) enable
+`config_alpha_home_back_only=true` and set `navigation_bar_home_handle_dark_color` and
+`navigation_bar_home_handle_light_color` to `#00000000` so upward swipes always return
+straight to Alpha Home with no Recents switcher or visible bottom pill bar. A separate
+product resource (`config_alpha_hide_taskbar_handle`, default `false` in
+`hidden-navigation-handle.patch` and `true` in `AlphaNavigationOverlay`) hides only the
+Launcher3 taskbar gesture handle. Standard Alpha image staging includes that render-only
+change.
 
 On Pixel the system LatinIME selects the Alpha theme when there is no saved preference.
 On first use after a preserving update it also migrates a saved stock light theme on the
@@ -93,8 +100,12 @@ Pixel stage), and `apps/app/scripts/aosp.ts` alone stages `keyboard-overlay` tog
 optional default `ro.boot.vendor.overlay.theme?=com.android.internal.systemui.navbar.gestural` into
 every image (deduplicating cleanly when `branding.mk` also sets `=`) and checks both in
 `pnpm aosp launcher-check --out`, the Alpha dark default only where the source's LatinIME carries
-that patch: Cuttlefish's does not, so it keeps the upstream default theme. The Launcher3 Home/Back-only portion of
-`home-back-keyboard.patch` is not applied automatically.
+that patch: Cuttlefish's does not, so it keeps the upstream default theme. Likewise, the Launcher3
+Home/Back-only portion (`launcher-home-back-only/`) and SystemUI screenshot `[ Add to chat ]`
+action (`screenshot-action/`) are listed in `pixel-image-patches.json`, and
+`apps/app/scripts/aosp.ts` stages `navigation-overlay` (`config_alpha_home_back_only=true`,
+transparent SystemUI home handle colors, and `config_alpha_screenshot_action_enabled=true`) and
+verifies them in `launcher-check` and `pilot-input-check`.
 
 ## Power and assistant defaults
 

@@ -528,24 +528,37 @@ const THREE_BUTTON_NAV_OVERLAY = "com.android.internal.systemui.navbar.threebutt
 /** Android's optional default (`?=`), which `post_process_props.py` renders as `=` on integrated images and deduplicates against `branding.mk`'s explicit `=` on `native_ui=true` suite images. */
 const GESTURE_NAV_OVERLAY_PROP = `ro.boot.vendor.overlay.theme?=${GESTURE_NAV_OVERLAY}`;
 const KEYBOARD_OVERLAY_DIR = "aosp/branding/keyboard-overlay";
+const NAVIGATION_OVERLAY_DIR = "aosp/branding/navigation-overlay";
 const LATIN_IME = { name: "LatinIME", packageName: "com.android.inputmethod.latin", apk: "app/LatinIME/LatinIME.apk", key: "alpha_keyboard_theme_v1" } as const;
+const SYSTEM_UI_APK = "priv-app/SystemUI/SystemUI.apk";
+const LAUNCHER3_APK = "priv-app/Launcher3QuickStep/Launcher3QuickStep.apk";
 const PIXEL_INPUT_MIGRATIONS = [
   LATIN_IME,
-  { name: "SystemUI", packageName: "com.android.systemui", apk: "priv-app/SystemUI/SystemUI.apk", key: "alpha_gesture_navigation_v1" },
+  { name: "SystemUI", packageName: "com.android.systemui", apk: SYSTEM_UI_APK, key: "alpha_gesture_navigation_v1" },
 ] as const;
 const inputPaths = (apk: string) => ["product", "system", "system_ext"].map(partition => join(partition, apk));
 const LATIN_IME_APKS = inputPaths(LATIN_IME.apk);
+const SYSTEM_UI_APKS = inputPaths(SYSTEM_UI_APK);
+const LAUNCHER3_APKS = inputPaths(LAUNCHER3_APK);
 const KEYBOARD_DEFAULT_THEME_RES = "integer/config_default_keyboard_theme";
 const LATIN_IME_THEME_SOURCE = "packages/inputmethods/LatinIME/java/src/com/android/inputmethod/keyboard/KeyboardTheme.java";
+const LAUNCHER3_HOME_BACK_ONLY_SOURCE = "packages/apps/Launcher3/quickstep/src/com/android/quickstep/RecentsAnimationDeviceState.java";
+const SYSTEM_UI_SCREENSHOT_ACTION_SOURCE = "frameworks/base/packages/SystemUI/src/com/android/systemui/screenshot/ScreenshotActionsProvider.kt";
+const HOME_BACK_ONLY_RES = "bool/config_alpha_home_back_only";
+const HOME_HANDLE_DARK_RES = "color/navigation_bar_home_handle_dark_color";
+const HOME_HANDLE_LIGHT_RES = "color/navigation_bar_home_handle_light_color";
+const SCREENSHOT_ACTION_ENABLED_RES = "bool/config_alpha_screenshot_action_enabled";
+const TRANSPARENT_COLOR = "#00000000";
 const KEYBOARD_DARK_BG_RES = "color/key_background_lxx_dark";
 const KEYBOARD_CONTACTS_NOTICE_RES = "string/important_notice_suggest_contact_names";
 const KEYBOARD_CONTACTS_NOTICE_ENABLED = "bool/config_show_suggest_contacts_notice";
 const KEYBOARD_DARK_THEME_ID = "4";
 const KEYBOARD_DARK_BG_COLOR = "#ff101010";
 
-/** Stages Alpha's minimalist dark LatinIME overlay and gesture-navigation boot default (keeping 3-button available in Settings). */
+/** Stages Alpha's minimalist dark LatinIME overlay, Home/Back-only navigation policy with transparent gesture handle, and gesture-navigation boot default (keeping 3-button available in Settings). */
 export function stageKeyboardAndNavigationDefaults(features: string): void {
   copyDirectoryTreeClean(place(KEYBOARD_OVERLAY_DIR), join(features, "keyboard-overlay"));
+  copyDirectoryTreeClean(place(NAVIGATION_OVERLAY_DIR), join(features, "navigation-overlay"));
   appendFileSync(
     join(features, "product.mk"),
     [
@@ -553,6 +566,9 @@ export function stageKeyboardAndNavigationDefaults(features: string): void {
       "alpha_keyboard_overlay_dir := $(patsubst %/,%,$(dir $(lastword $(filter %/product.mk,$(MAKEFILE_LIST)))))/keyboard-overlay",
       "PRODUCT_PACKAGE_OVERLAYS += $(alpha_keyboard_overlay_dir)",
       "PRODUCT_ENFORCE_RRO_EXCLUDED_OVERLAYS += $(alpha_keyboard_overlay_dir)",
+      "alpha_navigation_overlay_dir := $(patsubst %/,%,$(dir $(lastword $(filter %/product.mk,$(MAKEFILE_LIST)))))/navigation-overlay",
+      "PRODUCT_PACKAGE_OVERLAYS += $(alpha_navigation_overlay_dir)",
+      "PRODUCT_ENFORCE_RRO_EXCLUDED_OVERLAYS += $(alpha_navigation_overlay_dir)",
       "PRODUCT_PACKAGES += NavigationBarModeGesturalOverlay",
       `PRODUCT_PRODUCT_PROPERTIES += ${GESTURE_NAV_OVERLAY_PROP}`,
       "",
@@ -697,7 +713,13 @@ const builtLauncherProblems = (options: { readonly staged: string; readonly out:
   const home = yield* builtHomeProblems(out, aapt2, launcher.packageName, core);
   const pixel = existsSync(join(staged, "physical-product.json"));
   const uxDefaults = yield* (pixel ? pixelInputProblems(out, aapt2)
-    : builtKeyboardAndNavigationProblems(out, aapt2, yield* attempt(() => readsDefaultKeyboardTheme(aospSource))));
+    : builtKeyboardAndNavigationProblems(
+      out,
+      aapt2,
+      yield* attempt(() => readsDefaultKeyboardTheme(aospSource)),
+      yield* attempt(() => readsHomeBackOnly(aospSource)),
+      yield* attempt(() => readsScreenshotAction(aospSource)),
+    ));
   return [...built.problems.map(said), ...nativeTelephonyProblems, ...(mode === "3" ? [] : [`SettingsProvider def_location_mode is ${mode ?? "unread"}, not 3 (on)`]), ...(policyMatches ? [] : ["the built product's image provisioning feature differs from the staged policy"]), ...home, ...uxDefaults];
 });
 
@@ -707,8 +729,20 @@ const readsDefaultKeyboardTheme = (aospSource: string) => {
   return existsSync(file) && readFileSync(file, "utf8").includes("R.integer.config_default_keyboard_theme");
 };
 
-/** Checks the packaged keyboard resources and the Android overlay selected by the boot property. */
-const builtKeyboardAndNavigationProblems = (out: string, aapt2: string, defaultThemeRead: boolean) => Effect.gen(function* () {
+/** Whether the source's Launcher3 enforces `config_alpha_home_back_only`, which `alpha-launcher3-home-back-only.patch` wires. */
+const readsHomeBackOnly = (aospSource: string) => {
+  const file = join(aospSource, LAUNCHER3_HOME_BACK_ONLY_SOURCE);
+  return existsSync(file) && readFileSync(file, "utf8").includes("R.bool.config_alpha_home_back_only");
+};
+
+/** Whether the source's SystemUI checks `config_alpha_screenshot_action_enabled`, which `alpha-screenshot-action.patch` wires. */
+const readsScreenshotAction = (aospSource: string) => {
+  const file = join(aospSource, SYSTEM_UI_SCREENSHOT_ACTION_SOURCE);
+  return existsSync(file) && readFileSync(file, "utf8").includes("R.bool.config_alpha_screenshot_action_enabled");
+};
+
+/** Checks the packaged keyboard resources and the Android navigation defaults selected by the image. */
+const builtKeyboardAndNavigationProblems = (out: string, aapt2: string, defaultThemeRead: boolean, homeBackOnlyRead: boolean, screenshotActionRead: boolean) => Effect.gen(function* () {
   const os = yield* elizaOs();
   const problems: string[] = [];
   const propFile = ["product/etc/build.prop", "product/build.prop"].map((rel) => join(out, rel)).find((file) => existsSync(file));
@@ -766,6 +800,39 @@ const builtKeyboardAndNavigationProblems = (out: string, aapt2: string, defaultT
       problems.push(`LatinIME ${KEYBOARD_CONTACTS_NOTICE_RES} is ${JSON.stringify(notice ?? "unread")}, not "" (suppressed first-boot banner)`);
     }
   }
+  const launcher3 = LAUNCHER3_APKS.find((rel) => existsSync(join(out, rel)));
+  if (homeBackOnlyRead && launcher3 !== undefined) {
+    const nav = yield* os.appliedResources({
+      out, aapt2, target: STOCK_LAUNCHER3, base: launcher3,
+      resources: [HOME_BACK_ONLY_RES],
+    });
+    const homeBackEntry = nav.applied[HOME_BACK_ONLY_RES];
+    const homeBack = homeBackEntry?.layers.at(-1)?.value ?? homeBackEntry?.base;
+    if (homeBack !== "true") {
+      problems.push(`Launcher3 ${HOME_BACK_ONLY_RES} is ${homeBack ?? "unread"}, not true (Monolithic Home/Back-only gestures)`);
+    }
+  }
+  const systemUi = SYSTEM_UI_APKS.find((rel) => existsSync(join(out, rel)));
+  if (systemUi !== undefined) {
+    const handle = yield* os.appliedResources({
+      out, aapt2, target: "com.android.systemui", base: systemUi,
+      resources: [HOME_HANDLE_DARK_RES, HOME_HANDLE_LIGHT_RES, SCREENSHOT_ACTION_ENABLED_RES],
+    });
+    for (const key of [HOME_HANDLE_DARK_RES, HOME_HANDLE_LIGHT_RES] as const) {
+      const entry = handle.applied[key];
+      const value = entry?.layers.at(-1)?.value ?? entry?.base;
+      if (value !== undefined && value.toLowerCase() !== TRANSPARENT_COLOR) {
+        problems.push(`SystemUI ${key} is ${value}, not ${TRANSPARENT_COLOR} (hidden gesture pill)`);
+      }
+    }
+    if (screenshotActionRead) {
+      const actionEntry = handle.applied[SCREENSHOT_ACTION_ENABLED_RES];
+      const actionEnabled = actionEntry?.layers.at(-1)?.value ?? actionEntry?.base;
+      if (actionEnabled !== "true") {
+        problems.push(`SystemUI ${SCREENSHOT_ACTION_ENABLED_RES} is ${actionEnabled ?? "unread"}, not true (screenshot Add to chat action)`);
+      }
+    }
+  }
   return problems;
 });
 
@@ -784,7 +851,7 @@ function hasMigrationKey(apk: string, key: string) {
 
 const pixelInputProblems = (out: string, aapt2: string) => Effect.gen(function* () {
   const os = yield* elizaOs();
-  const problems = yield* builtKeyboardAndNavigationProblems(out, aapt2, true);
+  const problems = yield* builtKeyboardAndNavigationProblems(out, aapt2, true, true, true);
   return yield* attempt(() => {
     for (const migration of PIXEL_INPUT_MIGRATIONS) {
       const files = inputPaths(migration.apk).map(file => join(out, file)).filter(file => existsSync(file));
@@ -3224,7 +3291,7 @@ const verifyArchiveInputDefaults = (archive: string, aapt2: string) => Effect.ge
         const member = /^(SYSTEM|VENDOR|ODM|OEM|PRODUCT|SYSTEM_EXT)\/(.+)$/.exec(name);
         if (!member) continue;
         const [, partition = "", relative = ""] = member;
-        if (!/^(overlay\/.*\.(?:apk|xml)|(?:etc\/)?build\.prop)$/.test(relative) && !PIXEL_INPUT_MIGRATIONS.some(app => app.apk === relative)) continue;
+        if (!/^(overlay\/.*\.(?:apk|xml)|(?:etc\/)?build\.prop)$/.test(relative) && relative !== LAUNCHER3_APK && !PIXEL_INPUT_MIGRATIONS.some(app => app.apk === relative)) continue;
         if (name === "PRODUCT/overlay/partition_order.xml" || name.endsWith("/overlay/config/config.xml")) throw new Error("Pixel overlay activation order cannot be verified");
         if (relative.split("/").some(part => !/^[\w.+-]+$/.test(part) || part === "." || part === "..")) throw new Error("Invalid Pixel archive path");
         const dest = join(work, partition.toLowerCase(), relative);
