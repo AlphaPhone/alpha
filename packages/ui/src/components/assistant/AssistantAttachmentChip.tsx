@@ -30,6 +30,7 @@ export function AssistantAttachmentChip({ attachment, onRemove, onPreview }: Ass
     const thumb = <img src={attachment.src} alt="" decoding="async" className="size-full object-cover" />;
     return (
       <span className="relative inline-flex size-14 shrink-0">
+        <span className="sr-only">{attachment.name}</span>
         {onPreview ? (
           <button
             type="button"
