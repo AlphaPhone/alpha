@@ -38,7 +38,7 @@ import * as From from "../src/runtime/senders.auth.vibe";
 underAct();
 afterEach(closeAll);
 
-const opens = () => [...document.querySelectorAll<HTMLButtonElement>("ul[aria-label='Email messages'] button")];
+const opens = () => [...document.querySelectorAll<HTMLButtonElement>("ul[aria-label='Email messages'] button")].filter((one) => one.querySelector("[data-inbox-subject]") !== null);
 const subjectOf = (button: HTMLButtonElement) => button.querySelector("[data-inbox-subject]")?.textContent;
 const rows = () => opens().map(subjectOf);
 const row = (subject: string) => drawn(() => {
@@ -1817,4 +1817,99 @@ it(`Shows a clear hidden-images banner with count and loads images after Show im
   const frameAfter = document.querySelector<HTMLIFrameElement>("iframe[title='Formatted email']");
   expect(frameAfter?.srcdoc).toContain('src="https://cdn.alpha.test/one.jpg"');
   expect(frameAfter?.srcdoc).toContain('src="https://cdn.alpha.test/two.png"');
+});
+
+async function openLoadedInbox(world: Scene = scene()) {
+  const { alpha } = await openInbox(world);
+  const runtime = inbox.runtime(alpha);
+  await openInboxFromHome(alpha);
+  await until(alpha, runtime, List, (s) => s.list.status === "Loaded");
+  return { world, alpha, runtime };
+}
+
+it(`Toggles star inline with 1 tap without opening the message or entering selection mode (spec/app/inbox/sending.md, "Story: Change the stars or read state of selected mail")`, async () => {
+  const { world, alpha, runtime } = await openLoadedInbox();
+
+  const targetSubject = "Standup notes";
+  const rowItem = () => opens().find((openBtn) => subjectOf(openBtn) === targetSubject)?.closest("li");
+  const starButton = () => rowItem()?.querySelector<HTMLButtonElement>('button[aria-label="Star"], button[aria-label="Remove star"]');
+
+  expect(starButton()?.getAttribute("aria-label")).toBe("Star");
+  await drawn(() => starButton()?.click());
+  await until(alpha, runtime, Changes, (s) => s.kind === "Star" && s.attempt.outcome === "Confirmed");
+  await until(alpha, runtime, List, (s) => s.list.status === "Loaded");
+
+  expect(document.querySelector("[role=alertdialog]")).toBeNull();
+  const shownAfterStar = await runtime.runPromise(Shown.use((m) => m.get()));
+  const listAfterStar = await runtime.runPromise(List.use((m) => m.get()));
+  expect([shownAfterStar.message, listAfterStar.chosen.length]).toEqual([0, 0]);
+  expect(world.inbox.mail.find(({ card }) => card.subject === targetSubject)?.card.labels.includes("STARRED")).toBe(true);
+  await afterDraw(() => expect(starButton()?.getAttribute("aria-label")).toBe("Remove star"));
+
+  await drawn(() => starButton()?.click());
+  await until(alpha, runtime, Changes, (s) => s.kind === "Unstar" && s.attempt.outcome === "Confirmed");
+  await until(alpha, runtime, List, (s) => s.list.status === "Loaded");
+  expect(world.inbox.mail.find(({ card }) => card.subject === targetSubject)?.card.labels.includes("STARRED")).toBe(false);
+  await afterDraw(() => expect(starButton()?.getAttribute("aria-label")).toBe("Star"));
+
+  await menu("Select emails", "Mail options");
+  await afterDraw(() => expect(starButton()).toBeNull());
+});
+
+it(`Hides inline star toggle on read-only accounts (spec/app/inbox/sending.md, "Sending needs the account's consent to send, and every other operation its consent to change the mailbox")`, async () => {
+  const world = scene();
+  if (!world.inbox.google) throw new Error("Missing inbox google fixture");
+  world.inbox.google = { ...world.inbox.google, capabilities: ["google.basic_identity", "google.gmail.triage"] };
+  await openLoadedInbox(world);
+
+  expect(document.querySelector('ul[aria-label="Email messages"] button[aria-label="Star"]')).toBeNull();
+  expect(document.querySelector('ul[aria-label="Email messages"] button[aria-label="Remove star"]')).toBeNull();
+});
+
+it(`Archives immediately on left swipe with Undo and no blocking confirmation modal (spec/app/inbox/sending.md, "Story: Archive or trash mail, with Undo")`, async () => {
+  const { world, alpha, runtime } = await openLoadedInbox();
+
+  const targetSubject = "Standup notes";
+  const swipeLeft = async () => {
+    const target = opens().find((openBtn) => subjectOf(openBtn) === targetSubject);
+    if (!target) throw new Error(`missing row ${targetSubject}`);
+    await drawn(() => {
+      target.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, isPrimary: true, button: 0, clientX: 260, clientY: 40, pointerId: 1 }));
+      target.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, isPrimary: true, button: 0, clientX: 120, clientY: 40, pointerId: 1 }));
+    });
+  };
+
+  await swipeLeft();
+  await until(alpha, runtime, Changes, (s) => s.kind === "Archive" && s.undo.holding === "Held");
+  expect(document.querySelector("[role=alertdialog]")).toBeNull();
+  expect(rows()).not.toContain(targetSubject);
+  expect(world.inbox.changes).toEqual([]);
+
+  await press("Undo");
+  await until(alpha, runtime, Changes, (s) => s.undo.holding === "Undone");
+  await afterDraw(() => expect(rows()).toContain(targetSubject));
+  expect(world.inbox.changes).toEqual([]);
+
+  await swipeLeft();
+  await until(alpha, runtime, Changes, (s) => s.kind === "Archive" && s.undo.holding === "Held");
+  await later(alpha, 10_000);
+  await until(alpha, runtime, Changes, (s) => s.kind === "Archive" && s.attempt.outcome === "Confirmed");
+  await until(alpha, runtime, List, (s) => s.list.status === "Loaded");
+  expect(rows()).not.toContain(targetSubject);
+  expect(world.inbox.changes.at(-1)).toBe("archive g4");
+});
+
+it(`Renders deterministic sender brand/domain avatar palette and initials in the list (spec/app/inbox/index.md, "Story: See my mail")`, async () => {
+  const world = scene();
+  world.inbox.mail.unshift(
+    letter(520, "GitHub release ready", ["INBOX", "UNREAD"], "Release notes", "GitHub <notifications@github.com>"),
+    letter(521, "Stripe payout sent", ["INBOX"], "Payout details", "Stripe Billing <billing@stripe.com>"),
+    letter(522, "Shopify order update", ["INBOX"], "Order shipped", "Shopify <support@shopify.com>"),
+  );
+  await openLoadedInbox(world);
+
+  const avatarOf = (subject: string) => opens().find((openBtn) => subjectOf(openBtn) === subject)?.querySelector<HTMLElement>("[data-avatar-tone]");
+  expect([avatarOf("GitHub release ready")?.dataset.avatarTone, avatarOf("GitHub release ready")?.textContent]).toEqual(["graphite", "G"]);
+  expect([avatarOf("Stripe payout sent")?.dataset.avatarTone, avatarOf("Stripe payout sent")?.textContent]).toEqual(["indigo", "SB"]);
+  expect([avatarOf("Shopify order update")?.dataset.avatarTone, avatarOf("Shopify order update")?.textContent]).toEqual(["sage", "S"]);
 });
