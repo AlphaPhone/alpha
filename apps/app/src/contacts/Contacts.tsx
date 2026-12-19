@@ -19,10 +19,9 @@ import { Machine as ShellMachine } from "../../gen/app__shell.effect.vibe";
 import { contactChatActionsId } from "../assistant/contact-chat-id.ts";
 import { attachFromContact, searchFromContact } from "../assistant/contact-search.ts";
 import { isScreenTargetProtected, reportScreenPress, screenFullyVisible, seeScreen } from "../assistant/screen-dom.ts";
-import { returnPhoneTab } from "../comms/index.vibe";
+import { type Callers, type Dialer, callerInitials, displayNumber, returnPhoneTab } from "../comms/index.vibe";
 import { PhoneTabs, telephonyHeader } from "../comms/ui.tsx";
-import { callerInitials, displayNumber } from "../comms/index.vibe";
-import { type Book, type Form, Rows, blankForm, reviewedContactNames, saveReviewedContact, sheetOf } from "./contacts.vibe";
+import { type Book, type Form, Rows, blankForm, reachDirect, reviewedContactNames, saveReviewedContact, sheetOf } from "./contacts.vibe";
 import { suiteScreenDestination, suiteScreenReview, suiteScreenRowAt } from "../assistant/suite-web-screen.ts";
 import type { Device } from "../platform/index.vibe";
 import { CommsBar, type CommsServices, useCommsDock } from "../comms/ui.tsx";
@@ -34,7 +33,7 @@ import { Layers, Over, Under } from "../shell/ui.tsx";
 
 export interface ContactsProps {
   /** Provides Contacts' machine, resident, Phone's, for whether a call may be an emergency call, and what Contacts counts. */
-  runtime: ManagedRuntime.ManagedRuntime<ContactsMachine | PhoneMachine | VoicemailMachine | Rows | CommsServices | Device, unknown>;
+  runtime: ManagedRuntime.ManagedRuntime<ContactsMachine | PhoneMachine | VoicemailMachine | Rows | CommsServices | Device | Callers | Dialer, unknown>;
 }
 
 const whole = (state: ContactsState | undefined) => state;
@@ -63,17 +62,93 @@ function useBook(runtime: ContactsProps["runtime"]) {
   return useMemo(() => runtime.runSync(Effect.map(Rows, (rows) => rows.book)), [runtime]);
 }
 
+const avatarTints = [
+  "bg-alpha/15 text-alpha",
+  "bg-ok/15 text-ok",
+  "bg-warn/15 text-warn",
+  "bg-info/15 text-info",
+  "bg-call/15 text-call",
+  "bg-secondary text-foreground",
+] as const;
+
+function contactAvatarTint(seed: string): string {
+  let hash = 0;
+  for (let index = 0; index < seed.length; index += 1) {
+    hash = (hash * 31 + seed.charCodeAt(index)) | 0;
+  }
+  return avatarTints[Math.abs(hash) % avatarTints.length] ?? avatarTints[0];
+}
+
+function contactPhotoSrc(record: unknown): string | undefined {
+  if (typeof record !== "object" || record === null) return undefined;
+  const candidate = record as { readonly avatarUrl?: unknown; readonly photoUri?: unknown; readonly photoThumbnailUri?: unknown };
+  for (const raw of [candidate.avatarUrl, candidate.photoUri, candidate.photoThumbnailUri]) {
+    if (typeof raw === "string" && raw.trim() !== "") return raw.trim();
+  }
+  return undefined;
+}
+
 /** One contact in the list, drawn again only when what it shows changes. */
-const ContactRow = memo(function ContactRow({ id, name, enabled, open, position, bind }: {
-  id: string; name: string; enabled: boolean; open: (id: string, button: HTMLButtonElement, trusted: boolean) => void;
-  position?: number; bind?: RefCallback<HTMLButtonElement>;
+const ContactRow = memo(function ContactRow({ id, name, photoSrc, primaryPhone, enabled, open, onQuickReach, position, bind }: {
+  id: string;
+  name: string;
+  photoSrc?: string;
+  primaryPhone?: string;
+  enabled: boolean;
+  open: (id: string, button: HTMLButtonElement, trusted: boolean) => void;
+  onQuickReach?: (how: Reach, number: string) => void;
+  position?: number;
+  bind?: RefCallback<HTMLButtonElement>;
 }) {
   const label = position !== undefined && bind !== undefined ? `Open contact in position ${position + 1}` : undefined;
-  return <ListRow aria-label={name} data-alpha-contacts-row="" data-alpha-suite-row={position === undefined ? undefined : ""}
-    data-screen-label={label} data-alpha-suite-control={label === undefined ? undefined : "contacts-detail"} ref={bind}
-    title={<span className="block truncate font-semibold">{name}</span>}
-    className="min-h-15 gap-3 px-5 py-1.5 [contain-intrinsic-size:auto_3.75rem] [content-visibility:auto]" leading={<Avatar name={name} className="size-11 text-base font-bold" />}
-    disabled={!enabled} onClick={(event) => open(id, event.currentTarget, event.isTrusted)} />;
+  const tint = contactAvatarTint(name || id);
+  const stopBubble = (event: { stopPropagation: () => void }) => event.stopPropagation();
+  return (
+    <>
+      <ListRow
+        aria-label={name}
+        data-alpha-contacts-row=""
+        data-alpha-suite-row={position === undefined ? undefined : ""}
+        data-screen-label={label}
+        data-alpha-suite-control={label === undefined ? undefined : "contacts-detail"}
+        ref={bind}
+        title={<span className="block truncate font-semibold">{name}</span>}
+        className="min-h-15 gap-3 py-1.5 pr-2 pl-5 [contain-intrinsic-size:auto_3.75rem] [content-visibility:auto]"
+        leading={<Avatar name={name} src={photoSrc} className={cn("size-11 text-base font-bold", tint)} />}
+        disabled={!enabled}
+        onClick={(event) => open(id, event.currentTarget, event.isTrusted)}
+      />
+      {primaryPhone !== undefined && onQuickReach !== undefined ? (
+        <div
+          className="flex shrink-0 items-center gap-0.5 pr-3"
+          data-alpha-contacts-quick-actions=""
+          onPointerDown={stopBubble}
+          onClick={stopBubble}
+        >
+          <Button
+            variant="ghost"
+            size="icon"
+            className="size-9 rounded-full text-muted-foreground hover:text-foreground"
+            aria-label={`Call ${name}`}
+            onPointerDown={stopBubble}
+            onClick={(event) => { event.stopPropagation(); onQuickReach("Call", primaryPhone); }}
+          >
+            <PhoneGlyph className="size-4.5" aria-hidden />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="size-9 rounded-full text-muted-foreground hover:text-foreground"
+            aria-label={`Message ${name}`}
+            onPointerDown={stopBubble}
+            onClick={(event) => { event.stopPropagation(); onQuickReach("Message", primaryPhone); }}
+          >
+            <MessageSquare className="size-4.5" aria-hidden />
+          </Button>
+        </div>
+      ) : <span aria-hidden />}
+    </>
+  );
 });
 
 function bindListedContactOpen(input: {
@@ -170,6 +245,7 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
     groups.flatMap(([, rows]) => rows ?? []).map((row, index) => [row, index]),
   ), [groups]);
   const route = shell?.route;
+  const quickReach = useCallback((how: Reach, number: string) => { if (route !== undefined) void runtime.runPromiseExit(reachDirect(how, number, route)); }, [route, runtime]);
   const observedList = contacts.state === undefined ? "" : visitOfList(contacts.state);
   const listSource = useMemo(() => ({ route, listed, visit: observedList }), [route, listed, observedList]);
   if (contacts.cause) return <Alert variant="destructive" className="m-4">Couldn’t open Contacts</Alert>;
@@ -276,10 +352,7 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
   const back = firstPageBack ? () => void alpha.back() : undefined;
   const select = (tab: string) => {
     if (tab !== "Recents" && tab !== "Keypad" && tab !== "Voicemail") return;
-    if (returningRef.current) {
-      returningRef.current.tab = tab;
-      return;
-    }
+    if (returningRef.current) { returningRef.current.tab = tab; return; }
     const request: { tab: Tab } = { tab };
     returningRef.current = request;
     void runtime.runPromiseExit(returnPhoneTab(() => request.tab)).then(() => { returningRef.current = undefined; });
@@ -349,12 +422,14 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
           {state.rows > 0 && (
             <ListGroup aria-label="Contacts" surface="plain" data-alpha-contacts-list-body={listBodyVisit}>
               {groups.map(([letter, rows]) => (
-                <div key={letter}>
-                  {state.rows >= 20 && <h2 className="px-6 pt-3 pb-0.5 text-caption font-semibold text-muted-foreground">{letter}</h2>}
+                <div key={letter} className="grid grid-cols-[minmax(0,1fr)_auto] items-center">
+                  {state.rows >= 20 && <h2 className="col-span-full px-6 pt-3 pb-0.5 text-caption font-semibold text-muted-foreground">{letter}</h2>}
                   {rows?.map((row) => {
                     const enabled = can({ type: "openContact", contact: row.id });
                     const position = listBodyVisit === undefined ? undefined : positions.get(row);
-                    return <ContactRow key={row.id} id={row.id} name={row.name} enabled={enabled} open={open} position={position}
+                    const primaryPhone = row.phones.find((number) => number.trim() !== "");
+                    return <ContactRow key={row.id} id={row.id} name={row.name} photoSrc={contactPhotoSrc(row)} primaryPhone={primaryPhone}
+                      enabled={enabled} open={open} onQuickReach={route !== undefined && safe ? quickReach : undefined} position={position}
                       bind={enabled && position !== undefined && position < maxContactPosition ? (button) => bindListedOpen(button, row, position) : undefined} />;
                   })}
                 </div>
@@ -435,7 +510,8 @@ function Card({ runtime, safe, route, contactVisit, backVisit, launcherCard }: C
   const value = "min-w-0 flex-1 text-body leading-detail wrap-anywhere";
   const sub = "shrink-0 text-sm text-muted-foreground";
   const showing = shown(state) && card !== undefined;
-  const initials = card ? callerInitials(card.displayName) : "";
+  const cardPhoto = contactPhotoSrc(card);
+  const cardTint = card ? contactAvatarTint(card.displayName || card.id) : "";
   return (
     <div data-alpha-contact-detail="" data-alpha-contacts-card-screen={launcherCard ? "" : undefined}
       data-state={launcherCard ? launcherBack ? "open" : "closed" : undefined} data-alpha-compact={compact} className="flex flex-1 flex-col">
@@ -445,7 +521,7 @@ function Card({ runtime, safe, route, contactVisit, backVisit, launcherCard }: C
             data-alpha-suite-control={backVisit === undefined ? undefined : "contacts-list"} data-alpha-suite-ready={backVisit}
             data-screen-press-receipt={launcherBack ? "" : undefined} onClick={(event) => closeCard(event.currentTarget)}><ChevronLeft /></Button>}
         {compact && showing && <>
-          <span aria-hidden className="mr-1 flex size-9 shrink-0 items-center justify-center rounded-full bg-secondary font-display text-sm">{initials}</span>
+          <Avatar name={card.displayName} src={cardPhoto} className={cn("mr-1 size-9 font-display text-sm", cardTint)} />
           <h1 className="min-w-0 flex-1 truncate font-display text-xl font-light">{card.displayName}</h1>
         </>}
         {!(compact && showing) && <span className="flex-1" />}
@@ -475,7 +551,7 @@ function Card({ runtime, safe, route, contactVisit, backVisit, launcherCard }: C
       {showing && (
         <>
           {!compact && <>
-            <span aria-hidden className="mt-3 flex size-28 items-center justify-center self-center rounded-full bg-secondary font-display text-contact-initials font-light">{initials}</span>
+            <Avatar name={card.displayName} src={cardPhoto} className={cn("mt-3 size-28 self-center font-display text-contact-initials font-light", cardTint)} />
             <h1 className="mt-5 px-4 text-center font-display text-contact-name font-light wrap-anywhere">{card.displayName}</h1>
           </>}
           {card.phoneNumbers.length > 0 && <div className={cn("flex", compact ? "flex-wrap justify-start gap-2.5 pr-4 pb-2 pl-15" : "flex-wrap justify-center gap-3.5 px-4 pt-5.5 pb-1")} role="group" aria-label="Contact actions">

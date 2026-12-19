@@ -309,6 +309,15 @@ export effect function saveReviewedContact(form: Form, current: () => Promise<bo
 }
 
 // spec/app/contacts/index.md, "Call and Message open Phone or Messages with the number filled in, and do nothing else"
+export effect function reachDirect(how: Contacts.Reach, number: string, route: number): void!!(Dialer | PhoneMachine | Shell | Callers) {
+  const source = try (try Shell).get()
+  if (route !== source.route || !showing(source, "Contacts") || number.trim() === "") return
+  const owner = { view: "Contacts", route } as const
+  if (how === "Message") try (try Callers).message(number, owner)
+  else try ignore(dialing(number, owner))
+}
+
+// spec/app/contacts/index.md, "Call and Message open Phone or Messages with the number filled in, and do nothing else"
 effect function reached(how: Contacts.Reach): void!!(Rows | Dialer | PhoneMachine | Shell | Callers | Contacts.Machine) {
   const store = try Rows
   const held = try store.get()

@@ -1,7 +1,7 @@
 // spec/app/clock/alarms.md, "Story: Manage my alarms"; spec/app/clock/alarms.md, "Ask Alpha can review a saved alarm only while it is idle and its settings are loaded"; spec/app/clock/alarms.md, "Story: Ring, snooze, dismiss, and recover alarms"
-import { Banner, Button, Card, EmptyState, Menu, MenuContent, MenuItem, MenuTrigger, StatusDot, Switch, cn, focusRing } from "@repo/ui";
+import { Banner, Button, Card, Checkbox, EmptyState, Menu, MenuContent, MenuItem, MenuTrigger, StatusDot, Switch, cn, focusRing } from "@repo/ui";
 import { Effect, Exit, type ManagedRuntime } from "effect";
-import { AlarmClock, Ellipsis, Pencil, Plus, Trash2 } from "lucide-react";
+import { AlarmClock, Ellipsis, Pencil, Trash2 } from "lucide-react";
 import { type RefObject, use } from "react";
 import { Machine as ClockViewMachine } from "../../gen/app__clock.effect.vibe";
 import { useMachine as useClockView } from "../../gen/app__clock.react.ts";
@@ -27,6 +27,12 @@ export interface AlarmsTabProps {
   runtime: ManagedRuntime.ManagedRuntime<ClockResident | ClockViewMachine | ToastsMachine | Said, unknown>;
   /** The specific editor opening waiting to be drawn. */
   opening?: RefObject<AlarmEditorOpening | undefined>;
+  /** Whether multi-select mode is active. */
+  selecting?: boolean;
+  /** Currently selected alarm IDs. */
+  selectedIds?: ReadonlySet<number>;
+  /** Toggle selection for an alarm ID. */
+  onToggleSelect?: (alarmId: number) => void;
 }
 
 type AlarmEditClaim = { readonly receipt: AlarmEditorOpening; readonly readSource: () => boolean };
@@ -82,7 +88,7 @@ function Countdown({ runtime, at, prefix }: AlarmsTabProps & { at: number; prefi
 }
 
 /** Alarms tab with next-alarm summary, missed-alarm notices, instant toggles, and editor triggers. */
-export function AlarmsTab({ runtime, opening }: AlarmsTabProps) {
+export function AlarmsTab({ runtime, opening, selecting = false, selectedIds, onToggleSelect }: AlarmsTabProps) {
   const standalone = use(StandaloneView) === "Clock";
   const alarms = useTimed(runtime, useAlarms);
   const alarmsState = alarms.state;
@@ -97,10 +103,6 @@ export function AlarmsTab({ runtime, opening }: AlarmsTabProps) {
   const upcomingDisplay = upcoming !== undefined ? formatAlarmTime(upcoming.alarm.hour, upcoming.alarm.minute, meta.hour24) : undefined;
   const missedAlarms = sorted.filter((item) => item.missed);
 
-  const canOpenNew = view.can({ type: "openSheet", sheet: { tag: "NewAlarm" } });
-  const openNew = () => {
-    if (canOpenNew) void view.send({ type: "openSheet", sheet: { tag: "NewAlarm" } });
-  };
   const openEdit: OpenAlarmEditor = (alarmId, claim) => {
     const event = { type: "openSheet", sheet: { tag: "EditAlarm", alarmId } } as const;
     if (!view.can(event)) return;
@@ -122,21 +124,13 @@ export function AlarmsTab({ runtime, opening }: AlarmsTabProps) {
 
   return (
     <section aria-label="Alarms" className="flex flex-col gap-3.5">
-      {sorted.length > 0 ? (
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex min-w-0 flex-1 items-center gap-2">
-            {upcoming !== undefined && upcomingDisplay !== undefined ? (
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-secondary px-3 py-1.5 text-xs font-medium tabular-nums text-foreground">
-                <AlarmClock aria-hidden className="size-3.5 text-primary" />
-                {`${upcomingDisplay.time}${upcomingDisplay.period ? ` ${upcomingDisplay.period}` : ""}`}
-                <Countdown runtime={runtime} at={upcoming.at} prefix=" · " />
-              </span>
-            ) : null}
-          </div>
-          <Button size="sm" className="min-h-11 rounded-full px-4" aria-label="Add alarm" data-alpha-suite-control="clock-alarm-draft" disabled={!canOpenNew} onClick={openNew}>
-            <Plus aria-hidden className="size-4.5" />
-            Add alarm
-          </Button>
+      {upcoming !== undefined && upcomingDisplay !== undefined ? (
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-secondary px-3 py-1.5 text-xs font-medium tabular-nums text-foreground">
+            <AlarmClock aria-hidden className="size-3.5 text-primary" />
+            {`${upcomingDisplay.time}${upcomingDisplay.period ? ` ${upcomingDisplay.period}` : ""}`}
+            <Countdown runtime={runtime} at={upcoming.at} prefix=" · " />
+          </span>
         </div>
       ) : null}
 
@@ -166,12 +160,7 @@ export function AlarmsTab({ runtime, opening }: AlarmsTabProps) {
       })}
 
       {sorted.length === 0 ? (
-        <EmptyState icon={<AlarmClock aria-hidden />} title="No alarms">
-          <Button className="rounded-full px-5" data-alpha-suite-control="clock-alarm-draft" disabled={!canOpenNew} onClick={openNew}>
-            <Plus aria-hidden className="size-4.5" />
-            Add alarm
-          </Button>
-        </EmptyState>
+        <EmptyState icon={<AlarmClock aria-hidden />} title="No alarms" />
       ) : (
         <div className="flex flex-col gap-2.5">
           {sorted.map((item, row) => {
@@ -187,16 +176,26 @@ export function AlarmsTab({ runtime, opening }: AlarmsTabProps) {
             const canSnooze = alarms.can({ type: "snooze", id: item.id, now: untimed });
             const nextDismissFire = item.daysMask > 0 ? Math.max(minuteNow, item.fireAt, item.snoozeUntil, 1) + 31_536_000_000 : 0;
             const canDismiss = alarms.can({ type: "dismiss", id: item.id, nextFireAt: nextDismissFire, now: untimed });
+            const checked = selectedIds?.has(item.id) ?? false;
             return (
               <Card key={item.id} data-alpha-alarm-revision={shownSavedAlarm(item)} data-alpha-suite-row={standalone ? "" : undefined}
                 className="gap-3 rounded-tile border-0 bg-secondary px-4 py-3.5">
                 <div className="flex items-center justify-between gap-3">
+                  {selecting && (
+                    <Checkbox
+                      aria-label={`Select alarm ${timeLabel}${record.label ? ` ${record.label}` : ""}`}
+                      checked={checked}
+                      onCheckedChange={() => onToggleSelect?.(item.id)}
+                    />
+                  )}
                   <button
                     type="button"
-                    aria-label={`Edit alarm ${timeLabel}${record.label ? ` ${record.label}` : ""}`}
-                    disabled={!canEdit}
-                    {...savedAlarmEdit({ runtime, opening }, item, record.remoteId, row, soleIdle === item,
-                      standalone && canEdit && savedAlarmReady(item.phase, !record.incomplete), openEdit)}
+                    aria-label={selecting ? `Toggle selection for alarm ${timeLabel}${record.label ? ` ${record.label}` : ""}` : `Edit alarm ${timeLabel}${record.label ? ` ${record.label}` : ""}`}
+                    disabled={!selecting && !canEdit}
+                    {...(selecting
+                      ? { onClick: () => onToggleSelect?.(item.id) }
+                      : savedAlarmEdit({ runtime, opening }, item, record.remoteId, row, soleIdle === item,
+                        standalone && canEdit && savedAlarmReady(item.phase, !record.incomplete), openEdit))}
                     className={cn(
                       focusRing,
                       "flex min-h-11 min-w-0 flex-1 flex-col items-start justify-center gap-0.5 rounded-md text-left focus-visible:-outline-offset-focus disabled:cursor-not-allowed disabled:opacity-50",
@@ -221,39 +220,41 @@ export function AlarmsTab({ runtime, opening }: AlarmsTabProps) {
                       </span>
                     )}
                   </button>
-                  <div className="flex items-center gap-1.5">
-                    <Switch
-                      aria-label={`Toggle alarm ${timeLabel}`}
-                      checked={item.enabled}
-                      disabled={!canToggle}
-                      onCheckedChange={(checked) => void runtime.runPromise(toggleAlarm(item.id, checked))}
-                    />
-                    <Menu>
-                      <MenuTrigger asChild>
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          aria-label={`Alarm options ${timeLabel}${record.label ? ` ${record.label}` : ""}`}
-                        >
-                          <Ellipsis aria-hidden className="size-4.5 text-muted-foreground" />
-                        </Button>
-                      </MenuTrigger>
-                      <MenuContent className="min-w-44">
-                        <MenuItem disabled={!canEdit} onSelect={() => openEdit(item.id)}>
-                          <Pencil aria-hidden className="size-4.5" />
-                          Edit
-                        </MenuItem>
-                        <MenuItem
-                          destructive
-                          disabled={!canDelete}
-                          onSelect={() => void runtime.runPromise(deleteAlarmWithUndo(item.id))}
-                        >
-                          <Trash2 aria-hidden className="size-4.5" />
-                          Delete
-                        </MenuItem>
-                      </MenuContent>
-                    </Menu>
-                  </div>
+                  {!selecting && (
+                    <div className="flex items-center gap-1.5">
+                      <Switch
+                        aria-label={`Toggle alarm ${timeLabel}`}
+                        checked={item.enabled}
+                        disabled={!canToggle}
+                        onCheckedChange={(checked) => void runtime.runPromise(toggleAlarm(item.id, checked))}
+                      />
+                      <Menu>
+                        <MenuTrigger asChild>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            aria-label={`Alarm options ${timeLabel}${record.label ? ` ${record.label}` : ""}`}
+                          >
+                            <Ellipsis aria-hidden className="size-4.5 text-muted-foreground" />
+                          </Button>
+                        </MenuTrigger>
+                        <MenuContent className="min-w-44">
+                          <MenuItem disabled={!canEdit} onSelect={() => openEdit(item.id)}>
+                            <Pencil aria-hidden className="size-4.5" />
+                            Edit
+                          </MenuItem>
+                          <MenuItem
+                            destructive
+                            disabled={!canDelete}
+                            onSelect={() => void runtime.runPromise(deleteAlarmWithUndo(item.id))}
+                          >
+                            <Trash2 aria-hidden className="size-4.5" />
+                            Delete
+                          </MenuItem>
+                        </MenuContent>
+                      </Menu>
+                    </div>
+                  )}
                 </div>
 
                 {item.phase !== "Idle" && (

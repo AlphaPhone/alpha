@@ -17,7 +17,7 @@ import assistant from "../src/assistant/index.tsx";
 import { openChatCamera } from "../src/assistant/chat-camera.vibe";
 import { MediaReview } from "../src/assistant/media-review.vibe";
 import type { Place } from "../src/areas.ts";
-import { CameraAssets, requestCapture, type CaptureAnswer } from "../src/camera/camera.vibe";
+import { CameraAssets, capturedPhotoName, requestCapture, type CaptureAnswer } from "../src/camera/camera.vibe";
 import { seeScreen } from "../src/assistant/screen-dom.ts";
 import camera from "../src/camera/index.tsx";
 import photosArea from "../src/photos/index.tsx";
@@ -734,17 +734,21 @@ describe("Camera on a phone", () => {
     return { alpha, asking, cam };
   }
 
-  // spec/app/camera/index.md, "Story: Open the camera"
-  // spec/app/assistant/attachments.md, "Story: Choose files to attach"
-  it("Take photo from Ask Alpha + menu opens Camera, attaches the captured photo to the composer draft, and returns to chat", async () => {
-    const { alpha, asking, cam } = await openChatWithCamera();
+  async function snapFromChat(session: Awaited<ReturnType<typeof openChatWithCamera>>, expectedFiles: number) {
+    const { alpha, asking, cam } = session;
     chatAction("Take photo");
     await until(alpha, alpha.runtime, Shell, (s) => showing(s, "Camera") && s.assistant === "Bar");
     await until(alpha, cam, Machine, (s) => s.phase === "Ready" && s.mode === "Photo");
-
     await press("Take photo");
     await until(alpha, alpha.runtime, Shell, (s) => !showing(s, "Camera") && s.assistant === "Sheet");
-    await until(alpha, asking, Composer, (s) => s.editor.files === 1);
+    await until(alpha, asking, Composer, (s) => s.editor.files === expectedFiles);
+  }
+
+  // spec/app/camera/index.md, "Story: Open the camera"
+  // spec/app/assistant/attachments.md, "Story: Choose files to attach"
+  it("Take photo from Ask Alpha + menu opens Camera, attaches the captured photo to the composer draft, and returns to chat", async () => {
+    const session = await openChatWithCamera();
+    await snapFromChat(session, 1);
     const thumb = document.querySelector<HTMLImageElement>("section[aria-label='Ask Alpha'] [aria-label='Attached'] img");
     expect(thumb).not.toBeNull();
     expect(button("Send")?.disabled).toBe(false);
@@ -816,5 +820,67 @@ describe("Camera on a phone", () => {
     await until(alpha, cam, Machine, (s) => s.last > 0 && s.shot === 0);
     expect((await asking.runPromise(Effect.flatMap(Composer, (m) => m.get()))).editor.files).toBe(0);
     expect((await alpha.runtime.runPromise(Effect.flatMap(Shell, (m) => m.get()))).assistant).toBe("Bar");
+  });
+
+  it('Cycles 3s/10s self-timer with countdown overlay and auto-fades tap-to-focus ring (spec/app/camera/index.md, "Story: Frame the shot"; spec/app/camera/index.md, "Story: Take photos and videos")', async () => {
+    const { alpha, runtime } = await onCamera();
+    expect(button("Self-timer off")).toBeDefined();
+    await press("Self-timer off");
+    expect(button("Self-timer 3s")).toBeDefined();
+    await press("Self-timer 3s");
+    expect(button("Self-timer 10s")).toBeDefined();
+    await press("Self-timer 10s");
+    expect(button("Self-timer off")).toBeDefined();
+
+    await press("Self-timer off");
+    await press("Take photo");
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-alpha-camera="countdown"]')?.textContent).toBe("3");
+      expect(button("Cancel countdown")).toBeDefined();
+    });
+    await press("Cancel countdown");
+    expect(document.querySelector('[data-alpha-camera="countdown"]')).toBeNull();
+    expect(button("Take photo")).toBeDefined();
+
+    const viewfinder = button("Viewfinder. Tap to focus or pinch to zoom");
+    if (!viewfinder) throw new Error("Viewfinder missing");
+    vi.spyOn(viewfinder, "getBoundingClientRect").mockReturnValue({
+      x: 0, y: 0, left: 0, top: 0, right: 320, bottom: 480, width: 320, height: 480, toJSON: () => ({}),
+    });
+    await drawn(() => viewfinder.click());
+    await until(alpha, runtime, Machine, (state) => state.focus > 0);
+    expect(document.querySelector('[aria-label="Camera focus applied"], [aria-label="Focus target"]')).not.toBeNull();
+    await later(alpha, 1700);
+    await drawn(() => {
+      expect(document.querySelector('[aria-label="Camera focus applied"], [aria-label="Focus target"]')).toBeNull();
+    });
+  });
+
+  // spec/app/camera/index.md, "Story: Take photos and videos"
+  // spec/app/assistant/attachments.md, "Story: Choose files to attach"
+  it("Generates unique timestamped photo filenames and attachment IDs across rapid captures within the same second", async () => {
+    const sameSecond = new Date(2026, 11, 18, 15, 44, 26, 120);
+    const sameSecondLaterMs = new Date(2026, 11, 18, 15, 44, 26, 980);
+    const nextSecond = new Date(2026, 11, 18, 15, 44, 27, 50);
+    expect(capturedPhotoName(sameSecond)).toBe("Photo_20261218_154426.jpg");
+    expect(capturedPhotoName(sameSecondLaterMs)).toBe("Photo_20261218_154426_001.jpg");
+    expect(capturedPhotoName(sameSecondLaterMs)).toBe("Photo_20261218_154426_002.jpg");
+    expect(capturedPhotoName(nextSecond)).toBe("Photo_20261218_154427.jpg");
+    const invalidFirst = capturedPhotoName(new Date(Number.NaN));
+    const invalidSecond = capturedPhotoName(new Date(Number.NaN));
+    expect(invalidFirst).toBe("Photo.jpg");
+    expect(invalidSecond).toBe("Photo_002.jpg");
+
+    const session = await openChatWithCamera();
+    await snapFromChat(session, 1);
+    await snapFromChat(session, 2);
+
+    const removeButtons = Array.from(document.querySelectorAll<HTMLButtonElement>("section[aria-label='Ask Alpha'] [aria-label='Attached'] button[aria-label^='Remove ']"));
+    const names = removeButtons.map((el) => el.getAttribute("aria-label")?.replace(/^Remove /, "") ?? "");
+    expect(names).toHaveLength(2);
+    expect(new Set(names).size).toBe(2);
+    for (const name of names) {
+      expect(name).toMatch(/^Photo_\d{8}_\d{6}(_\d{3})?\.jpg$/);
+    }
   });
 });

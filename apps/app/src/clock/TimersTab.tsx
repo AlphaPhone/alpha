@@ -1,10 +1,9 @@
 // spec/app/clock/timers.md, "Story: Run multiple countdown timers"
-import { Button, Card, EmptyState, StatusDot, cn } from "@repo/ui";
+import { Button, Card, Checkbox, EmptyState, StatusDot, cn } from "@repo/ui";
 import { Exit, type ManagedRuntime } from "effect";
-import { Pause, Play, Plus, Timer as TimerIcon, Trash2, Undo2 } from "lucide-react";
+import { Pause, Play, Timer as TimerIcon, Trash2, Undo2 } from "lucide-react";
 import { use } from "react";
 import type { Machine as ClockViewMachine } from "../../gen/app__clock.effect.vibe";
-import { useMachine as useClockView } from "../../gen/app__clock.react.ts";
 import { useMachine as useTimers } from "../../gen/app__clock__timers.react.ts";
 import type { Timer } from "../../gen/app__clock__timers.ts";
 import { suiteScreenDestination, suiteScreenRowAt } from "../assistant/suite-web-screen.ts";
@@ -34,6 +33,12 @@ import { useClockMeta, useClockReading } from "./useClockStore.ts";
 export interface TimersTabProps {
   /** Clock resident machines. */
   runtime: ManagedRuntime.ManagedRuntime<ClockResident | ClockViewMachine, unknown>;
+  /** Whether multi-select mode is active. */
+  selecting?: boolean;
+  /** Currently selected timer IDs. */
+  selectedIds?: ReadonlySet<number>;
+  /** Toggle selection for a timer ID. */
+  onToggleSelect?: (timerId: number) => void;
 }
 
 const RING_RADIUS = 24;
@@ -168,22 +173,16 @@ function TimerReadout({ runtime, item, title }: TimersTabProps & { item: Timer; 
   );
 }
 
-/** Multi-timer tab with one row of quick presets, the way to the New timer page, progress rings, and +1:00 extensions. */
-export function TimersTab({ runtime }: TimersTabProps) {
+/** Multi-timer tab with one row of quick presets, progress rings, and +1:00 extensions. */
+export function TimersTab({ runtime, selecting = false, selectedIds, onToggleSelect }: TimersTabProps) {
   const standalone = use(StandaloneView) === "Clock";
   const timers = useTimed(runtime, useTimers);
   const timersState = timers.state;
-  const view = useClockView(runtime);
   const meta = useClockMeta(runtime);
 
   const items = timersState?.items ?? [];
   const soleRunning = standalone ? soleTimerIn(items, "Running") : undefined;
   const solePaused = standalone ? soleTimerIn(items, "Paused") : undefined;
-  const canOpenCustom = view.can({ type: "openSheet", sheet: { tag: "NewTimer" } });
-
-  const openCustomPage = () => {
-    if (canOpenCustom) void view.send({ type: "openSheet", sheet: { tag: "NewTimer" } });
-  };
 
   const startPreset = (durationMs: number, presetLabel: string) => {
     if (!timers.can({ type: "create", durationMs, autoStart: true, at: untimed })) return;
@@ -192,7 +191,7 @@ export function TimersTab({ runtime }: TimersTabProps) {
 
   return (
     <section aria-label="Timers" className="flex flex-col gap-3.5">
-      <div className={items.length > 0 ? "grid grid-cols-7 gap-2" : "grid grid-cols-6 gap-2"}>
+      <div className="grid grid-cols-6 gap-2">
         {TIMER_PRESETS.map((preset) => {
           const canCreatePreset = timers.can({ type: "create", durationMs: preset.durationMs, autoStart: true, at: untimed });
           return (
@@ -202,34 +201,17 @@ export function TimersTab({ runtime }: TimersTabProps) {
               size="sm"
               className="min-h-11 min-w-0 rounded-full px-0 tabular-nums"
               aria-label={`Start ${preset.label} timer`}
-              disabled={!canCreatePreset}
+              disabled={!canCreatePreset || selecting}
               onClick={() => startPreset(preset.durationMs, `${preset.label} timer`)}
             >
               {preset.label}
             </Button>
           );
         })}
-        {items.length > 0 && (
-          <Button
-            size="sm"
-            className="min-h-11 min-w-0 rounded-full px-0"
-            aria-label="New timer"
-            data-alpha-suite-control="clock-timer-draft"
-            disabled={!canOpenCustom}
-            onClick={openCustomPage}
-          >
-            <Plus aria-hidden className="size-4.5" />
-          </Button>
-        )}
       </div>
 
       {items.length === 0 ? (
-        <EmptyState icon={<TimerIcon aria-hidden />} title="No timers">
-          <Button className="rounded-full px-5" data-alpha-suite-control="clock-timer-draft" disabled={!canOpenCustom} onClick={openCustomPage}>
-            <Plus aria-hidden className="size-4.5" />
-            New timer
-          </Button>
-        </EmptyState>
+        <EmptyState icon={<TimerIcon aria-hidden />} title="No timers" />
       ) : (
         <div className="flex flex-col gap-2.5">
           {items.map((item, row) => {
@@ -248,19 +230,29 @@ export function TimersTab({ runtime }: TimersTabProps) {
               timerDraws.set(card, drawn);
               return () => { if (timerDraws.get(card) === drawn) timerDraws.delete(card); };
             };
+            const checked = selectedIds?.has(item.id) ?? false;
             return (
               <Card key={item.id} ref={bindCard} data-alpha-suite-row={standalone ? "" : undefined} className="gap-3 rounded-tile border-0 bg-secondary px-4 py-3.5">
                 <div className="flex items-center gap-3.5">
+                  {selecting && (
+                    <Checkbox
+                      aria-label={`Select ${title}`}
+                      checked={checked}
+                      onCheckedChange={() => onToggleSelect?.(item.id)}
+                    />
+                  )}
                   <TimerReadout runtime={runtime} item={item} title={title} />
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    aria-label={`Delete ${title}`}
-                    disabled={!canRemove}
-                    onClick={() => void runtime.runPromise(removeTimer(item.id))}
-                  >
-                    <Trash2 aria-hidden className="size-4.5 text-muted-foreground" />
-                  </Button>
+                  {!selecting && (
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      aria-label={`Delete ${title}`}
+                      disabled={!canRemove}
+                      onClick={() => void runtime.runPromise(removeTimer(item.id))}
+                    >
+                      <Trash2 aria-hidden className="size-4.5 text-muted-foreground" />
+                    </Button>
+                  )}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">

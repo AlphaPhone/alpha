@@ -337,6 +337,22 @@ describe("Contacts on an Alpha image", () => {
     await until(alpha, alpha.runtime, Contacts, (s) => s.opened && s.card.status === "Loaded" && s.contact === "60");
   });
 
+  it('Renders tinted monogram fallback and 1-tap Call/Message row quick actions without opening details (spec/app/contacts/index.md, "Story: Browse my contacts"; spec/app/contacts/index.md, "Call and Message open Phone or Messages with the number filled in, and do nothing else")', async () => {
+    const world = image();
+    const { alpha } = await openContacts(world);
+    await until(alpha, alpha.runtime, Contacts, (s) => s.list.status === "Loaded" && s.rows >= 2);
+    const callQuick = button("Call Maya Chen");
+    const messageQuick = button("Message Maya Chen");
+    expect(callQuick).toBeDefined();
+    expect(messageQuick).toBeDefined();
+    expect(callQuick?.closest('[data-alpha-contacts-row]')).toBeNull();
+
+    await press("Call Maya Chen");
+    await until(alpha, alpha.runtime, Shell, (s) => s.trail.at(-1) === "Phone");
+    await filledPhoneKeypad(alpha, 12);
+    expect((await alpha.runtime.runPromise(Effect.flatMap(Contacts, (m) => m.get()))).opened).toBe(false);
+  });
+
   it("Approve what the agent asked: a text, a change, a new contact (spec/app/contacts/index.md, \"A new contact the agent proposed opens the form holding what the owner gave\"; spec/app/contacts/agent.md, \"Story: Let the agent ask for a call or a contact change\"; spec/app/contacts/agent.md, \"Story: Approve what the agent asked\"; spec/app/contacts/agent.md, \"Story: Learn how the request ended\")", async () => {
     const world = image();
     const { alpha } = await open(world);

@@ -851,3 +851,20 @@ it('Restricts lock-screen secure viewing strictly to photos captured in that ses
     expect([Boolean(button("Camera.jpg")), Boolean(button("Park.jpg"))]).toEqual([true, false]);
   });
 });
+
+it('Uses pure-black background in fullscreen Viewer and provides Videos filter toggle in Library (spec/app/photos/viewer.md, "Story: Look at a photo or video"; spec/app/photos/index.md, "Story: Browse the library")', async () => {
+  const { alpha, runtime } = await photosOpen((world) => {
+    world.photos.access = { scope: "full", images: "full", videos: "full" };
+  });
+  expect(document.querySelector('[data-alpha-photos-media-filter]')).not.toBeNull();
+  await press("Videos");
+  await until(alpha, runtime, Library, (state) => state.filter === "Videos" && state.library.status === "Loaded");
+  await press("All");
+  await until(alpha, runtime, Library, (state) => state.filter === "Everything" && state.library.status === "Loaded");
+
+  await press("Park.jpg");
+  await until(alpha, runtime, Viewer, (state) => state.read.status === "Loaded");
+  const viewer = document.querySelector<HTMLElement>('[data-alpha-subview="photos-viewer"]');
+  expect(viewer?.className).toContain("bg-black");
+  expect(viewer?.className).toContain("text-white");
+});

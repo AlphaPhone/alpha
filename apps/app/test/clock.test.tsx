@@ -1547,28 +1547,32 @@ describe("Clock journeys", () => {
     await session.waitFor(Toasts.Machine, (t) => !t.showing && t.undos.length === 0);
   });
 
-  it('Shows a single New timer action in both empty and populated Timers states (spec/app/clock/timers.md, "Story: Run multiple countdown timers")', async () => {
+  it('Shows a single New timer action in the top-right header in both empty and populated Timers states (spec/app/clock/timers.md, "Story: Run multiple countdown timers")', async () => {
     const startMs = new Date(2026, 10, 24, 9, 0, 0, 0).getTime();
     const session = await mountClock(startMs, emptyRemote(startMs));
 
     await clickTab("Timers");
     await session.waitFor(ClockView.Machine, (s) => s.tab === "Timers");
 
-    const newTimerButtons = () => [...document.querySelectorAll<HTMLButtonElement>("section[aria-label='Timers'] button")]
-      .filter((btn) => (btn.getAttribute("aria-label") ?? btn.textContent?.trim() ?? "") === "New timer");
+    const expectHeaderNewTimer = () => {
+      const buttons = [...document.querySelectorAll<HTMLButtonElement>("button")]
+        .filter((btn) => (btn.getAttribute("aria-label") ?? btn.textContent?.trim() ?? "") === "New timer");
+      const presets = [...document.querySelectorAll<HTMLButtonElement>("section[aria-label='Timers'] button")]
+        .filter((btn) => btn.getAttribute("aria-label")?.startsWith("Start ") && btn.getAttribute("aria-label")?.endsWith(" timer"));
+      expect(buttons).toHaveLength(1);
+      expect(buttons[0]?.closest("header")).not.toBeNull();
+      expect(presets).toHaveLength(6);
+    };
 
-    expect(newTimerButtons()).toHaveLength(1);
-    expect(newTimerButtons()[0]?.textContent?.trim()).toBe("New timer");
+    expectHeaderNewTimer();
 
     await press("Start 1m timer");
     await session.waitFor(Timers.Machine, (s) => s.items.length === 1);
-    expect(newTimerButtons()).toHaveLength(1);
-    expect(newTimerButtons()[0]?.getAttribute("aria-label")).toBe("New timer");
+    expectHeaderNewTimer();
 
     await press("Delete 1m timer");
     await session.waitFor(Timers.Machine, (s) => s.items.length === 0);
-    expect(newTimerButtons()).toHaveLength(1);
-    expect(newTimerButtons()[0]?.textContent?.trim()).toBe("New timer");
+    expectHeaderNewTimer();
   });
 
   it('Adopts an agent-started revision 1 stopwatch on cold boot and after an untouched idle boot, while keeping local Reset ahead (spec/app/clock/stopwatch.md, "Story: Time laps with the stopwatch")', async () => {
@@ -1616,5 +1620,66 @@ describe("Clock journeys", () => {
       expect(tab.className).toContain("px-1.5");
       expect(tab.className).toContain("gap-0.5");
     }
+  });
+
+  it('Provides tactile +/- steppers for hours, minutes, and seconds on NewTimerPage (spec/app/clock/timers.md, "Story: Run multiple countdown timers")', async () => {
+    const startMs = new Date(2026, 10, 24, 10, 0, 0, 0).getTime();
+    await mountClock(startMs, emptyRemote(startMs));
+    await clickTab("Timers");
+    await press("New timer");
+    const minutesInput = () => document.querySelector<HTMLInputElement>("#timer-minutes")?.value;
+    const hoursInput = () => document.querySelector<HTMLInputElement>("#timer-hours")?.value;
+    const secondsInput = () => document.querySelector<HTMLInputElement>("#timer-seconds")?.value;
+    expect([hoursInput(), minutesInput(), secondsInput()]).toEqual(["0", "5", "0"]);
+
+    await press("Increase hours");
+    await press("Decrease minutes");
+    await press("Increase seconds");
+    expect([hoursInput(), minutesInput(), secondsInput()]).toEqual(["1", "4", "1"]);
+    expect(button("Decrease hours")?.disabled).toBe(false);
+    await press("Decrease hours");
+    expect(hoursInput()).toBe("0");
+    expect(button("Decrease hours")?.disabled).toBe(true);
+  });
+
+  it('Offers unified top-right actions per tab and multi-select bulk delete via Clock options (spec/app/clock/index.md, "Story: Move between Clock tabs and sheets"; spec/app/clock/timers.md, "Story: Run multiple countdown timers")', async () => {
+    const startMs = new Date(2026, 10, 24, 10, 0, 0, 0).getTime();
+    const session = await mountClock(startMs, emptyRemote(startMs));
+
+    expect(button("Add city")?.closest("header")).not.toBeNull();
+    expect(button("Clock options")).toBeUndefined();
+
+    await clickTab("Alarms");
+    expect(button("Add alarm")?.closest("header")).not.toBeNull();
+    expect(button("Clock options")).toBeUndefined();
+
+    await clickTab("Stopwatch");
+    expect(button("Add city")).toBeUndefined();
+    expect(button("Add alarm")).toBeUndefined();
+    expect(button("New timer")).toBeUndefined();
+    expect(button("Clock options")).toBeUndefined();
+
+    await clickTab("Timers");
+    expect(button("New timer")?.closest("header")).not.toBeNull();
+    await press("Start 1m timer");
+    await press("Start 3m timer");
+    await session.waitFor(Timers.Machine, (s) => s.items.length === 2);
+    expect(button("Clock options")?.closest("header")).not.toBeNull();
+
+    await choose("Clock options", "Select");
+    expect(document.querySelector("header h1")?.textContent).toBe("Select timers");
+    expect(button("Delete selected")?.disabled).toBe(true);
+
+    const checkboxes = [...document.querySelectorAll<HTMLButtonElement>("section[aria-label='Timers'] [role='checkbox']")];
+    expect(checkboxes).toHaveLength(2);
+    await drawn(() => { checkboxes[0]?.click(); });
+    expect(document.querySelector("header h1")?.textContent).toBe("1 selected");
+    await drawn(() => { checkboxes[1]?.click(); });
+    expect(document.querySelector("header h1")?.textContent).toBe("2 selected");
+
+    await press("Delete selected");
+    await session.waitFor(Timers.Machine, (s) => s.items.length === 0);
+    expect(document.querySelector("header h1")?.textContent).toBe("Clock");
+    expect(button("Clock options")).toBeUndefined();
   });
 });

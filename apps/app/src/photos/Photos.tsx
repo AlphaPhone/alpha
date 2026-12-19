@@ -207,6 +207,37 @@ function PhotosAccessButton({ label, talk, ...link }: {
   </Button>;
 }
 
+function PhotosMediaFilter({ filter, owner, talk }: {
+  readonly filter: PhotosState["filter"];
+  readonly owner: (event: Event) => boolean;
+  readonly talk: (event: Event) => void;
+}) {
+  return (
+    <div role="group" aria-label="Media filter" data-alpha-photos-media-filter="" className="mx-4 mb-2 flex shrink-0 items-center gap-1.5">
+      {([{ id: "Everything", label: "All" }, { id: "Videos", label: "Videos" }] as const).map(({ id, label }) => {
+        const active = filter === id;
+        const event = { type: "narrow", narrowing: id, query: "" } satisfies Event;
+        return (
+          <button
+            key={id}
+            type="button"
+            aria-pressed={active}
+            disabled={!active && !owner(event)}
+            onClick={() => { if (!active) talk(event); }}
+            className={cn(
+              "inline-flex min-h-8 items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition-colors duration-base disabled:opacity-50",
+              active ? "bg-foreground text-background" : "bg-secondary text-foreground hover:bg-secondary/80",
+            )}
+          >
+            {id === "Videos" && <Video className="size-3.5" aria-hidden />}
+            <span>{label}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 function PhotosSectionTabs({
   activeTab,
   memoryOpen,
@@ -1238,6 +1269,9 @@ function PhotosReady({
         {sections && <PhotosSectionTabs activeTab={state.tab} memoryOpen={memoryOpen} memoryAvailable={memoryAvailable} hasPrompts={accessPrompts.length > 0} onSelectTab={(tab) => talk({ type: "showTab", tab })} onOpenMemory={() => talk({ type: "showMemory" })} />}
         {memoryOpen ? <PhotoGraphPanel runtime={runtime} /> : <>
         {!inTrash && !selection && !album && !browser && state.tab === "Library" && accessPrompts}
+        {!inTrash && !selection && !album && state.tab === "Library" && unlocked(state) && (owner({ type: "narrow", narrowing: "Videos", query: "" }) || state.filter === "Videos") && (
+          <PhotosMediaFilter filter={state.filter} owner={owner} talk={talk} />
+        )}
         {!inTrash && state.filter !== "Everything" && owner(clearFilter) &&
           <div className="mx-4 mb-2 self-start"><Chip clearLabel="Clear filter" clearConsequence="none" onClear={() => talk(clearFilter)}
             clearButtonProps={offersClearFilter ? { ref: bindClearFilter, "data-alpha-suite-control": photosGridLayer, "data-consequence": "none" } : undefined}>{state.query || state.filter} {rows.length}{state.more && "+"}</Chip></div>}

@@ -576,12 +576,32 @@ const pendingCopy = started(effect {
 
 const inlineImageData = /^data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/]+={0,2})$/i
 
+let lastPhotoStamp = ""
+let lastPhotoSeq = 0
+
+/** Generates a unique timestamped `.jpg` filename, appending a monotonic counter when captures collide within the same second. */
+export function capturedPhotoName(at: Date = new Date()): string {
+  if (Number.isNaN(at.getTime())) {
+    lastPhotoSeq += 1
+    return lastPhotoSeq === 1 ? "Photo.jpg" : `Photo_${String(lastPhotoSeq).padStart(3, "0")}.jpg`
+  }
+  const pad = (value: number) => String(value).padStart(2, "0")
+  const stamp = `${at.getFullYear()}${pad(at.getMonth() + 1)}${pad(at.getDate())}_${pad(at.getHours())}${pad(at.getMinutes())}${pad(at.getSeconds())}`
+  if (stamp === lastPhotoStamp) {
+    lastPhotoSeq += 1
+    return `Photo_${stamp}_${String(lastPhotoSeq).padStart(3, "0")}.jpg`
+  }
+  lastPhotoStamp = stamp
+  lastPhotoSeq = 0
+  return `Photo_${stamp}.jpg`
+}
+
 effect function readOwnerCapturedPhoto(media: CameraMedia): (Attached | undefined)!!PhotosPort {
   const full = try readCapturedPhoto(media)
   if (full !== undefined) return full
   const inline = inlineImageData.exec(media.source)
   if (inline !== null) {
-    return { id: media.libraryId || fresh(), name: "Camera.jpg", mimeType: inline[1].toLowerCase(), data: inline[2] }
+    return { id: media.libraryId || fresh(), name: capturedPhotoName(), mimeType: inline[1].toLowerCase(), data: inline[2] }
   }
   const blob = media.blob
   const data = blob !== undefined
@@ -589,7 +609,7 @@ effect function readOwnerCapturedPhoto(media: CameraMedia): (Attached | undefine
     : (tryPromise(() => imageData(media.source)) catch () => undefined)
   if (data === undefined) return undefined
   const mimeType = media.mime.startsWith("image/") ? media.mime : "image/jpeg"
-  return { id: media.libraryId || fresh(), name: "Camera.jpg", mimeType, data }
+  return { id: media.libraryId || fresh(), name: capturedPhotoName(), mimeType, data }
 }
 
 const chatCapture = started(effect {
@@ -825,7 +845,7 @@ effect function readCapturedPhoto(media: CameraMedia) {
   const source = item?.image
   if (item?.id !== key || item.kind !== "image" || item.trashed === true || source === undefined || !source.startsWith("data:image/jpeg;base64,")) return undefined
   const data = tryPromise(() => imageData(source)) catch () => undefined
-  return data === undefined ? undefined : { id: libraryId, name: item.name || "Camera.jpg", mimeType: "image/jpeg", data }
+  return data === undefined ? undefined : { id: libraryId, name: item.name || capturedPhotoName(), mimeType: "image/jpeg", data }
 }
 
 type CaptureNeeds = Camera.Machine | CameraAssets | Shell.Machine | PhotosPort | Layers.Machine | Device
