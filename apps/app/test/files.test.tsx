@@ -23,6 +23,7 @@ import { Letters } from "../src/inbox/composer.vibe";
 import { agentFilter, agentOpen, agentRead, approved, fileAction, offer, reviewFileAction, shownAt } from "../src/files/agent.vibe";
 import { describeScreen, seeScreen } from "../src/assistant/screen-dom.ts";
 import { showPlace } from "../src/files/files.vibe";
+import { Handles } from "../src/files/handles.vibe";
 import { ScanAssets, startScan } from "../src/files/scan.vibe";
 import type { Place } from "../src/areas.ts";
 import browser from "../src/browser/index.tsx";
@@ -272,7 +273,6 @@ describe("Files on a phone", () => {
     await until(alpha, runtime, Browser, (s) => s.picked.length === 0);
     await choose("Filter files");
     await fill("Filter", "beach");
-    await press("Apply filter");
     await until(alpha, runtime, Browser, (s) => s.search.query.status === "Loaded");
     await hardware("back");
     await until(alpha, runtime, Browser, (s) => !s.search.searching);
@@ -358,8 +358,8 @@ describe("Files on a phone", () => {
       { volume: "primary", path: `${nested}/lease appendix.pdf`, directory: false, mimeType: "application/pdf", size: 1, modified: 9, indexed: false },
     );
     await choose("Filter files");
+    expect(button("Apply filter")).toBeUndefined();
     await fill("Filter", "LEASE");
-    await press("Apply filter");
     await until(alpha, runtime, Browser, (s) => s.search.query.status === "Loaded" && s.search.complete);
     expect(search().hits.map((hit) => hit.name)).toEqual(["lease appendix.pdf", "lease.pdf"]);
 
@@ -375,7 +375,6 @@ describe("Files on a phone", () => {
     const listingLimit = world.files.listMost;
     world.files.listMost = 1;
     await fill("Filter", "absent filename");
-    await press("Apply filter");
     // spec/app/files/search.md, "Story: Filter what I see"
     await until(alpha, runtime, Browser, (s) => s.search.query.status === "Loaded" && s.search.filter.text === "absent filename");
     expect([search().complete, search().hits]).toEqual([false, []]);
@@ -384,7 +383,6 @@ describe("Files on a phone", () => {
 
     await fill("Filter", "");
     await press("Images");
-    await press("Apply filter");
     await until(alpha, runtime, Browser, (s) => s.search.query.status === "Loaded" && !s.search.filter.anyKind);
     expect(runtime.runSync(Browser.use((m) => m.get())).search.hits.map((hit) => hit.name)).toEqual(["beach.jpg"]);
     // spec/app/files/index.md, "A refresh asks the filter on again for the place showing, so what it found is never older than what the place lists"
@@ -407,7 +405,6 @@ describe("Files on a phone", () => {
     await choose("Filter files");
     await fill("Filter", "song");
     await press("Any kind");
-    await press("Apply filter");
     await until(alpha, runtime, Browser, (s) => s.search.query.status === "Loaded" && s.search.hits.length === 1);
     expect(runtime.runSync(Browser.use((m) => m.get())).search.hits.map((hit) => hit.name)).toEqual(["song.mp3"]);
     await press("Clear the filter");
@@ -421,7 +418,6 @@ describe("Files on a phone", () => {
     await choose("Filter files");
     await fill("Filter", "CATEGORY-ONLY");
     await press("Documents");
-    await press("Apply filter");
     await until(alpha, runtime, Browser, (s) => s.search.query.status === "Loaded" && s.search.complete);
     expect(search().hits.map(({ name, kind }) => [name, kind])).toEqual([["category-only.txt", "Document"]]);
   });
@@ -1493,6 +1489,38 @@ describe("Files on a phone", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it(`Filters live as the owner types without an Apply filter button and clears immediately with the clear button (spec/app/files/search.md, "Story: Filter what I see")`, async () => {
+    const { alpha, runtime } = await onDownloads();
+    await choose("Filter files");
+    expect(button("Apply filter")).toBeUndefined();
+    await fill("Filter", "beach");
+    await until(alpha, runtime, Browser, (s) => s.search.query.status === "Loaded" && s.search.filter.text === "beach");
+    expect(runtime.runSync(Browser.use((m) => m.get())).search.hits.map((hit) => hit.name)).toEqual(["beach.jpg"]);
+    await press("Clear filter text");
+    await until(alpha, runtime, Browser, (s) => !s.search.searching);
+    expect(listed().sort()).toEqual(["beach.jpg", "lease.pdf"]);
+  });
+
+  it(`Renders lazy thumbnails for image entries with preview URLs and falls back to the file icon on load error (spec/app/files/index.md, "Story: Browse my storage")`, async () => {
+    const { alpha, runtime } = await onDownloads();
+    const items = runtime.runSync(Browser.use((m) => m.get())).items;
+    const photo = items.find((item) => item.name === "beach.jpg");
+    expect(photo).toBeDefined();
+    if (!photo) return;
+    const dataUri = "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%2F%3E";
+    await drawn(() => runtime.runPromise(Effect.flatMap(Handles, (handles) => handles.holdThumbnails(new Map([[photo.id, dataUri]])))));
+    await choose("Grid view");
+    await until(alpha, runtime, Browser, (s) => s.layout === "Grid");
+    const row = button("beach.jpg");
+    const img = row?.querySelector("img");
+    expect(img).not.toBeNull();
+    expect(img?.getAttribute("src")).toBe(dataUri);
+    expect(img?.getAttribute("loading")).toBe("lazy");
+    await drawn(() => { img?.dispatchEvent(new Event("error")); });
+    expect(button("beach.jpg")?.querySelector("img")).toBeNull();
+    expect(button("beach.jpg")?.querySelector("svg")).not.toBeNull();
   });
 });
 

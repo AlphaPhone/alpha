@@ -1,4 +1,4 @@
-import { ArrowRight, Search, X } from "lucide-react";
+import { ArrowRight, RotateCw, Search, X } from "lucide-react";
 import { useRef, useState } from "react";
 import { cn, focusRing } from "../../lib/cn.ts";
 import { dockClearance } from "../../lib/styles.ts";
@@ -9,6 +9,8 @@ import { PrivateNotice } from "./PrivateNotice.tsx";
 export type BrowserSite = {
   /** The site's host, which names it. */
   host: string;
+  /** The full URL to open when chosen; falls back to `host` when omitted. */
+  url?: string;
   /** The site's own color behind its initial; the surface color where it has none. */
   tone?: "ink" | "blue" | "green";
 };
@@ -159,15 +161,69 @@ export function BrowserNewTab({ private: privateTab = false, privateNotice, onSe
         </PrivateNotice>
       )}
       {recent.length > 0 && (
-        <div className="grid w-full max-w-md grid-cols-4 gap-x-2 gap-y-3.5">
-          {recent.map((site) => (
-            <button key={site.host} type="button" aria-label={site.host} disabled={onOpen === undefined} onClick={() => onOpen?.(site.host)} className={cn(focusRing, "flex min-w-0 flex-col items-center gap-2 rounded-tile disabled:opacity-50")}>
-              <span className={`flex size-13.5 items-center justify-center rounded-full font-display text-2xl ${site.tone ? tones[site.tone] : "bg-secondary"}`}>{site.host.charAt(0).toUpperCase()}</span>
-              <span className="max-w-full truncate text-2xs text-muted-foreground">{site.host}</span>
-            </button>
-          ))}
-        </div>
+        <nav aria-label="Recent sites" className="grid w-full max-w-md grid-cols-4 gap-x-2 gap-y-3.5">
+          {recent.slice(0, 8).map((site) => {
+            const monogram = (site.host.replace(/^(?:https?:\/\/)?(?:www\.)?/i, "").charAt(0) || "?").toUpperCase();
+            return (
+              <button
+                key={site.url ?? site.host}
+                type="button"
+                aria-label={site.host}
+                disabled={onOpen === undefined}
+                onClick={() => onOpen?.(site.url ?? site.host)}
+                className={cn(focusRing, "flex min-w-0 flex-col items-center gap-2 rounded-tile py-1 disabled:opacity-50")}
+              >
+                <span className={cn("flex size-13.5 items-center justify-center rounded-full border border-border/60 font-display text-2xl", site.tone ? tones[site.tone] : "bg-secondary text-foreground")}>
+                  {monogram}
+                </span>
+                <span className="max-w-full truncate text-2xs text-muted-foreground">{site.host}</span>
+              </button>
+            );
+          })}
+        </nav>
       )}
+    </div>
+  );
+}
+
+export type BrowserErrorOverlayProps = {
+  /** Short heading explaining the failure; defaults to "Page unavailable". */
+  title?: string;
+  /** Human-readable explanation of what failed. */
+  message?: string;
+  /** The address that failed to load, when known. */
+  url?: string;
+  /** Reloads the active tab; omitted when retry is unavailable. */
+  onRetry?: () => void;
+  /** Covers a native page surface beneath Alpha when true. */
+  overlay?: boolean;
+};
+
+/** Clean error card shown when a page fails to load, with a prominent Retry action. */
+export function BrowserErrorOverlay({
+  title = "Page unavailable",
+  message = "This page could not be loaded right now.",
+  url,
+  onRetry,
+  overlay = false,
+}: BrowserErrorOverlayProps) {
+  return (
+    <div
+      role="status"
+      data-host-chrome={overlay ? "" : undefined}
+      className={overlay ? "absolute inset-0 z-10 flex items-center justify-center bg-background/95 p-6" : "flex min-h-0 flex-1 items-center justify-center p-6"}
+    >
+      <div className="flex w-full max-w-sm flex-col items-start gap-2.5 rounded-xl border border-border bg-card p-6 shadow-sm">
+        <h2 className="text-lg font-semibold tracking-tight text-foreground">{title}</h2>
+        <p className="text-sm leading-relaxed text-muted-foreground">{message}</p>
+        {url && <p className="max-w-full truncate text-xs text-muted-foreground/80">{url}</p>}
+        {onRetry && (
+          <Button type="button" onClick={onRetry} className="mt-2 rounded-full px-5">
+            <RotateCw aria-hidden className="size-4" />
+            Retry
+          </Button>
+        )}
+      </div>
     </div>
   );
 }
