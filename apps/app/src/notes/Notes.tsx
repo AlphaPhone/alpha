@@ -1,7 +1,7 @@
 // spec/app/notes/index.md, "Story: See my notes"; spec/app/notes/index.md, "Story: Organise my notes"; spec/app/notes/index.md, "Story: Select and delete notes"; spec/app/notes/editor.md, "Story: Write a note"; spec/app/notes/trash.md, "Story: Delete a note and get it back"
-import { Alert, AppHeader, Button, Chip, ConfirmDialog, Input, LinkNoteView, Menu, MenuContent, MenuItem, MenuTrigger, NoteBody, NoteChecklist, NoteEditor as NoteForm, type NoteEditorItem, NoteMenu, NoteRow, NoteTitle, Sheet, SheetContent, cn, focusRing, noteMenuItem, noteMenuPanel, NotesList as NoteRows, Spinner, VoiceNoteView } from "@repo/ui";
+import { Alert, AppHeader, Button, Chip, ConfirmDialog, Input, LinkNoteView, Menu, MenuContent, MenuItem, MenuTrigger, NoteBody, NoteChecklist, NoteEditor as NoteForm, type NoteEditorItem, NoteMenu, NoteRow, NoteTitle, SearchField, Sheet, SheetContent, cn, focusRing, noteMenuItem, noteMenuPanel, NotesList as NoteRows, Spinner, VoiceNoteView } from "@repo/ui";
 import { Effect, Exit } from "effect";
-import { Copy, Download, Ellipsis, FileDown, FileUp, Folder, FolderInput, ListChecks, Mail, Mic, Pin, Plus, Share2, Trash2 } from "lucide-react";
+import { Copy, Download, Ellipsis, FileDown, FileUp, Folder, FolderInput, LayoutGrid, List, ListChecks, Mail, Mic, Pin, Plus, Share2, Trash2 } from "lucide-react";
 import { memo, use, useCallback, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type FormEvent, type ReactNode, type RefObject } from "react";
 import { flushSync } from "react-dom";
 import * as Notes from "../../gen/app__notes.ts";
@@ -46,7 +46,7 @@ import { deleteSelection, discardNote, enter } from "./notes.vibe";
 import { record } from "./recording.vibe";
 import { Previous } from "./Previous.tsx";
 import { savedImportReadLoaded } from "./previous.vibe";
-import { clock, dated, preview, showsNotesLayer, titleOf } from "./present.ts";
+import { clock, dated, matchesNoteQuery, preview, showsNotesLayer, titleOf } from "./present.ts";
 import { MicrophoneUnavailable, Recording } from "./Recording.tsx";
 import { RecentlyDeleted } from "./RecentlyDeleted.tsx";
 import { trashReadLoaded } from "./trash.vibe";
@@ -294,6 +294,7 @@ const ChecklistField = memo(function ChecklistField({ drafts, edit, locked, crea
     edit((draft) => ({ ...draft, items: draft.items.map((old, at) => at === index ? { ...old, t, done: item.done } : old) }));
   }, [edit]);
   const onRemoveItem = useCallback((index: number) => edit((draft) => ({ ...draft, items: draft.items.filter((_, at) => at !== index) })), [edit]);
+  const onClearCompleted = useCallback(() => edit((draft) => ({ ...draft, items: draft.items.filter((item) => !item.done) })), [edit]);
   const bindItem = useCallback((field: HTMLInputElement | null, index: number, item: NoteEditorItem) => {
     if (!field || !bindField) return;
     return bindField(field, (value) => {
@@ -404,6 +405,7 @@ const ChecklistField = memo(function ChecklistField({ drafts, edit, locked, crea
     });
   };
   return <NoteChecklist items={shown} next={next.text} locked={locked} onItem={onItem} onRemoveItem={onRemoveItem}
+    onClearCompleted={onClearCompleted}
     itemFieldRef={bindField ? bindItem : undefined} itemToggle={itemToggle} onNext={pending.set}
     nextInputProps={{ ref: bindPending ? bindNext : undefined, "data-alpha-suite-control": bindPending ? "" : undefined,
       "data-screen-value-withheld": "", "data-alpha-draft-revision": next.revision,
@@ -1659,7 +1661,7 @@ function VoiceNote(props: NoteDetailProps) {
  * The rows of the list, drawn again only when the list, the notes or the waiting draft change, never as the open
  * note is typed. `hidden` is the note whose unsaved draft waits above the list; `covered` says a draft waits at all.
  */
-const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hidden, available, canNewNote, canStartRecord, refreshingEmpty, selecting, exposeClear }: {
+const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hidden, available, canNewNote, canStartRecord, refreshingEmpty, selecting, exposeClear, searchQuery, onClearSearch, layout, toolbar }: {
   readonly runtime: Runtime;
   readonly collection: Collection;
   readonly covered: boolean;
@@ -1670,6 +1672,10 @@ const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hi
   readonly refreshingEmpty: boolean;
   readonly selecting: boolean;
   readonly exposeClear: boolean;
+  readonly searchQuery: string;
+  readonly onClearSearch: () => void;
+  readonly layout: "list" | "grid";
+  readonly toolbar?: ReactNode;
 }) {
   const standalone = use(StandaloneView) === "Notes";
   const preparedRef = useRef(new WeakMap<HTMLButtonElement, () => void>());
@@ -1680,6 +1686,13 @@ const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hi
   const listEvent = (event: Notes.Event) => void list.send(event, From.owner);
   const can = (event: Notes.Event) => list.can(event, "Owner");
   const shown = Notes.shown(state).filter((item) => item.id !== hidden);
+  const searching = searchQuery.trim() !== "";
+  const visible = searching
+    ? shown.filter((item) => {
+        const note = collection.noteByNumber.get(item.id);
+        return note !== undefined && matchesNoteQuery(note, searchQuery);
+      })
+    : shown;
   const clear = { type: "clearFilter" } as const;
   const canClear = can(clear);
   const offersClear = exposeClear && !covered && available && canClear && !Notes.writing(state) && !state.review.showing;
@@ -1708,10 +1721,10 @@ const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hi
       };
     }, `${state.owner}/${state.shelf}/${state.filter}/${state.read.ticket}`);
   };
-  const first = shown[0];
+  const first = visible[0];
   const canOpen = first !== undefined && can({ type: "openRow", id: first.id, covered });
   const sameOwner = collection.owner !== "" && numberOf("owner", collection.owner) === state.owner;
-  const offerRows = standalone && canOpen && exposeClear && !covered && available && !selecting
+  const offerRows = standalone && canOpen && exposeClear && !covered && available && !selecting && !searching
     && !Notes.writing(state) && !state.review.showing && state.version === collection.version && state.shelf === collection.shelf && sameOwner;
   const row = (entry: Notes.Row, index: number) => {
     const note = collection.noteByNumber.get(entry.id);
@@ -1737,15 +1750,19 @@ const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hi
       data-alpha-suite-row={offerRows ? "" : undefined} data-alpha-suite-control={layer}
       data-screen-label={layer ? `Open note in position ${index + 1}` : undefined}
       data-screen-fully-visible={layer ? "" : undefined}
-      className="[contain-intrinsic-size:auto_4rem] [content-visibility:auto]" title={titleOf(note)}
+      variant={layout === "grid" ? "card" : "row"}
+      className={layout === "grid" ? undefined : "[contain-intrinsic-size:auto_4rem] [content-visibility:auto]"} title={titleOf(note)}
       aria-label={`${selecting ? "Select" : "Open"} ${titleOf(note)}`}
       aria-pressed={selecting ? state.selected.includes(entry.id) : undefined}
       date={dated(note, collection.readAt)} preview={preview(note)} voice={entry.kind === "Voice"}
       disabled={selecting && !can(toggle)}
       onClick={selecting ? () => listEvent(toggle) : canOpen ? (event) => openNote(event.currentTarget) : undefined} />;
   };
-  const pinned = shown.filter((item) => item.pinned);
-  const emptyActions = !selecting && state.filter === 0 && (canNewNote || canStartRecord || refreshingEmpty) ? (
+  const pinned = visible.filter((item) => item.pinned);
+  const others = visible.filter((item) => !item.pinned);
+  const emptyActions = searching ? (
+    <Button variant="secondary" onClick={onClearSearch}>Clear search</Button>
+  ) : !selecting && state.filter === 0 && (canNewNote || canStartRecord || refreshingEmpty) ? (
     <div key={`${state.owner}/${state.version}/${state.shelf}`} data-alpha-notes-empty-actions="" className="flex flex-wrap items-center justify-center gap-2.5">
       {(canNewNote || refreshingEmpty) && (
         <Button disabled={!canNewNote} data-alpha-suite-control={canNewNote ? "notes-editor" : undefined}
@@ -1764,8 +1781,11 @@ const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hi
     state={state.read.status === "Failed" || collection.ownerUnavailable ? "unavailable"
       : sameOwner && (state.read.status === "Loaded" || state.rows.length > 0 || refreshingEmpty) ? "listed" : "loading"}
     message="Notes unavailable"
+    layout={layout}
+    emptyTitle={searching ? "No matching notes" : undefined}
+    toolbar={toolbar}
     pinned={pinned.map(row)}
-    others={shown.filter((item) => !item.pinned).map((item, index) => row(item, pinned.length + index))}
+    others={others.map((item, index) => row(item, pinned.length + index))}
     filter={sameOwner ? state.folders.find((item) => item.id === state.filter)?.name : undefined}
     onClearFilter={canClear ? () => listEvent(clear) : undefined}
     clearFilterButtonProps={offersClear ? { ref: bindClear, "data-alpha-suite-control": "notes-list", "data-consequence": "none" } : undefined}
@@ -2036,7 +2056,58 @@ function createNotesListScreenBindings({
   return { bindSelection, beginSelection, finishSelection, bindTrash, showTrash, bindPrevious, openPrevious };
 }
 
+const NOTES_LAYOUT_KEY = "alpha.notes.layout";
+
+function readNotesLayout(): "list" | "grid" {
+  try {
+    return typeof localStorage !== "undefined" && localStorage.getItem(NOTES_LAYOUT_KEY) === "grid" ? "grid" : "list";
+  } catch {
+    return "list";
+  }
+}
+
+function writeNotesLayout(next: "list" | "grid"): void {
+  try {
+    if (typeof localStorage !== "undefined") localStorage.setItem(NOTES_LAYOUT_KEY, next);
+  } catch {
+    return;
+  }
+}
+
+function NotesSearchToolbar({ query, onQueryChange, layout, onToggleLayout }: {
+  readonly query: string;
+  readonly onQueryChange: (value: string) => void;
+  readonly layout: "list" | "grid";
+  readonly onToggleLayout: () => void;
+}) {
+  return (
+    <div className="mb-2 flex items-center gap-2">
+      <SearchField
+        aria-label="Search notes"
+        placeholder="Search notes..."
+        clearLabel="Clear search"
+        value={query}
+        onValueChange={onQueryChange}
+        className="min-w-0 flex-1"
+      />
+      <Button
+        type="button"
+        size="icon"
+        variant="secondary"
+        aria-label={layout === "grid" ? "Switch to list view" : "Switch to grid view"}
+        aria-pressed={layout === "grid"}
+        onClick={onToggleLayout}
+      >
+        {layout === "grid" ? <List aria-hidden className="size-5" /> : <LayoutGrid aria-hidden className="size-5" />}
+      </Button>
+    </div>
+  );
+}
+
 function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime: Runtime }) {
+  const [searchQuery, setSearchQuery] = useState("");
+  const [layout, setLayout] = useState<"list" | "grid">(readNotesLayout);
+  const toggleLayout = useCallback(() => setLayout((prev) => { const next = prev === "grid" ? "list" : "grid"; writeNotesLayout(next); return next; }), []);
   const list = useNotes(runtime);
   const editor = useEditor(runtime, editorState, sameButCount);
   const links = useLink(runtime);
@@ -2268,6 +2339,12 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
         refreshingEmpty={refreshingEmpty}
         selecting={selecting}
         exposeClear={over === undefined && form === undefined}
+        searchQuery={searchQuery}
+        onClearSearch={() => setSearchQuery("")}
+        layout={layout}
+        toolbar={!selecting && state.read.status !== "Failed" && !collection.ownerUnavailable && (state.rows.length > 0 || searchQuery !== "")
+          ? <NotesSearchToolbar query={searchQuery} onQueryChange={setSearchQuery} layout={layout} onToggleLayout={toggleLayout} />
+          : undefined}
       />
       <ConfirmDialog screen="asks" open={over === undefined && state.selection === "Reviewing"} title={selected === 1 ? "Delete this note?" : `Delete ${selected} notes?`}
         destructive confirmLabel="Delete" onCancel={() => void closeSelection()} onConfirm={() => void runtime.runPromise(deleteSelection())} />

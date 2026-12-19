@@ -61,6 +61,8 @@ export type NoteChecklistProps = {
   nextInputProps?: ComponentProps<"input"> & { readonly [name: `data-${string}`]: string | number | undefined };
   /** Adds what is typed as the next item. */
   onAddItem?: () => void;
+  /** Removes every completed item from the checklist. */
+  onClearCompleted?: () => void;
   addButtonProps?: Pick<ComponentProps<"button">, "ref"> & {
     "data-alpha-suite-control"?: string;
     "data-screen-observe-only"?: string;
@@ -113,7 +115,8 @@ const ChecklistRow = memo(function ChecklistRow({ id, index, text, done, locked,
 });
 
 /** A checklist's items in a `NoteEditor`, and the field for the next one. */
-export function NoteChecklist({ items, next, locked = false, onItem, onRemoveItem, itemFieldRef, itemToggle, onNext, nextInputProps, onAddItem, addButtonProps }: NoteChecklistProps) {
+export function NoteChecklist({ items, next, locked = false, onItem, onRemoveItem, itemFieldRef, itemToggle, onNext, nextInputProps, onAddItem, onClearCompleted, addButtonProps }: NoteChecklistProps) {
+  const hasCompleted = items.some((item) => item.done);
   return (
     <div className={cn(dockClearance, "mx-auto min-h-0 w-full max-w-3xl grow touch-pan-y overflow-y-auto px-3 pt-2")}>
       {items.map((item, index) => (
@@ -140,6 +143,19 @@ export function NoteChecklist({ items, next, locked = false, onItem, onRemoveIte
           className={cn(launcherRing, "h-11.5 min-w-0 grow rounded-sm border-0 bg-transparent px-0.5 text-lg text-foreground")}
         />
       </div>
+      {onClearCompleted && hasCompleted && (
+        <div className="flex justify-end px-2 pt-2">
+          <button
+            type="button"
+            disabled={locked}
+            data-screen-withheld=""
+            onClick={onClearCompleted}
+            className={cn(focusRing, "inline-flex min-h-10 items-center rounded-full bg-secondary px-3.5 text-sm font-medium text-secondary-foreground active:bg-accent disabled:opacity-40")}
+          >
+            Clear completed
+          </button>
+        </div>
+      )}
     </div>
   );
 }

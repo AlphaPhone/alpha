@@ -28,12 +28,22 @@ export type NotesListProps = Omit<ComponentProps<"div">, "children"> & {
   onRetry?: () => void;
   /** Direct actions offered below the empty status when there are no notes. */
   emptyActions?: ReactNode;
+  /** Layout for note items: vertical list (default) or 2-column card grid. */
+  layout?: "list" | "grid";
+  /** Overrides the default empty-state heading when no notes are listed. */
+  emptyTitle?: string;
+  /** Optional search/layout toolbar rendered at the top of the scrolling list. */
+  toolbar?: ReactNode;
 };
 
 const heading = "px-2 pt-2 pb-0.5 text-caption font-semibold text-muted-foreground";
 
 /** The Notes list: the pinned notes first, then the rest, narrowed to a folder when asked, or why there are none. */
-export function NotesList({ state, pinned = [], others = [], filter, onClearFilter, clearFilterButtonProps, message = "Agent offline", onRetry, emptyActions, screenScrollport, className, ...props }: NotesListProps) {
+export function NotesList({ state, pinned = [], others = [], filter, onClearFilter, clearFilterButtonProps, message = "Agent offline", onRetry, emptyActions, layout = "list", emptyTitle, toolbar, screenScrollport, className, ...props }: NotesListProps) {
+  const renderItems = (items: ReactNode[], section: "pinned" | "others") =>
+    layout === "grid"
+      ? <div data-notes-grid={section} className="grid grid-cols-2 gap-2.5 pt-1.5">{items}</div>
+      : items;
   return (
     <div className={cn("flex min-h-0 flex-1 flex-col", className)} {...props}>
       {filter !== undefined && (
@@ -48,6 +58,7 @@ export function NotesList({ state, pinned = [], others = [], filter, onClearFilt
         </div>
       )}
       <div data-screen-scrollport={screenScrollport ? "" : undefined} className={cn(dockClearance, "min-h-0 flex-1 overflow-y-auto px-4")}>
+        {toolbar}
         {state === "loading" && (
           <div role="status" aria-label="Loading notes" aria-busy className="flex flex-col gap-2 pt-2">
             <Skeleton className="h-14" />
@@ -75,15 +86,15 @@ export function NotesList({ state, pinned = [], others = [], filter, onClearFilt
           <div className="flex flex-col items-center gap-4 px-2 py-12 text-center">
             <div role="status" className="flex flex-col items-center gap-2.5 text-muted-foreground">
               <StickyNote aria-hidden className="size-7" />
-              <h2 className="m-0 text-body leading-chat font-semibold">{filter === undefined ? "No notes" : "No matches"}</h2>
+              <h2 className="m-0 text-body leading-chat font-semibold">{emptyTitle ?? (filter === undefined ? "No notes" : "No matches")}</h2>
             </div>
             {emptyActions}
           </div>
         )}
         {state === "listed" && pinned.length > 0 && <h2 className={heading}>Pinned</h2>}
-        {state === "listed" && pinned}
+        {state === "listed" && pinned.length > 0 && renderItems(pinned, "pinned")}
         {state === "listed" && pinned.length > 0 && others.length > 0 && <h2 className={cn(heading, "pt-3.5")}>Notes</h2>}
-        {state === "listed" && others}
+        {state === "listed" && others.length > 0 && renderItems(others, "others")}
       </div>
     </div>
   );
