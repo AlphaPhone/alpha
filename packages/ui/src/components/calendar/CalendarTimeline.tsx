@@ -86,6 +86,8 @@ export type CalendarTimelineProps = Omit<ComponentProps<"div">, "children"> & {
   empty?: ReactNode;
   /** Several days side by side instead of `blocks`. */
   columns?: ReactNode;
+  /** Called when an empty hour slot is tapped, e.g. to open New Event pre-filled at that hour. */
+  onSlotSelect?: (hour: number) => void;
 };
 
 /** The timeline's edge fade: 12px at the top over its first 24px of scroll, and 12px at the bottom until its last 24px, eased in and out. */
@@ -100,7 +102,7 @@ function fadeOf(el: HTMLElement): { top: number; bottom: number } {
 const noBlocks: ReadonlyArray<CalendarBlock> = [];
 
 /** The hours, the empty note, the blocks, the columns and the line at the time now: drawn again only when one of them changes, never for the edge fade. */
-function TimelineDay({ hours, blocks, now, empty, columns }: Pick<CalendarTimelineProps, "hours" | "now" | "empty" | "columns"> & { readonly blocks: ReadonlyArray<CalendarBlock> }) {
+function TimelineDay({ hours, blocks, now, empty, columns, onSlotSelect }: Pick<CalendarTimelineProps, "hours" | "now" | "empty" | "columns" | "onSlotSelect"> & { readonly blocks: ReadonlyArray<CalendarBlock> }) {
   const first = hours[0]?.hour ?? 7;
   const last = hours.at(-1)?.hour ?? 23;
   const height = (last - first) * calendarHourHeight + 16;
@@ -110,6 +112,12 @@ function TimelineDay({ hours, blocks, now, empty, columns }: Pick<CalendarTimeli
         <div key={hour}>
           <div aria-hidden className="absolute right-4 left-15 h-px bg-border opacity-70" style={{ top: (hour - first) * calendarHourHeight + 8 }} />
           <div className="absolute left-0 w-12.5 text-right text-2xs leading-plain text-muted-foreground" style={{ top: (hour - first) * calendarHourHeight }}>{label}</div>
+          {onSlotSelect && !columns ? (
+            <button type="button" aria-label={`New event at ${label}`} data-screen-withheld=""
+              onClick={() => onSlotSelect(hour)}
+              style={{ top: (hour - first) * calendarHourHeight + 8, height: calendarHourHeight }}
+              className={cn(focusRing, "absolute right-4 left-15 rounded-sm bg-transparent active:bg-accent/40 focus-visible:-outline-offset-focus")} />
+          ) : null}
         </div>
       ))}
       {empty ? (
@@ -135,7 +143,7 @@ function TimelineDay({ hours, blocks, now, empty, columns }: Pick<CalendarTimeli
 const Day = memo(TimelineDay);
 
 /** A day's hours, from the first to the last, with each timed event in its place and the time now. */
-export function CalendarTimeline({ hours, blocks = noBlocks, now, empty, columns, className, style, onScroll, ...props }: CalendarTimelineProps) {
+export function CalendarTimeline({ hours, blocks = noBlocks, now, empty, columns, onSlotSelect, className, style, onScroll, ...props }: CalendarTimelineProps) {
   const [fade, setFade] = useState({ top: 0, bottom: 0 });
   const refade = useCallback((el: HTMLElement) => {
     const next = fadeOf(el);
@@ -155,7 +163,7 @@ export function CalendarTimeline({ hours, blocks = noBlocks, now, empty, columns
     <div ref={scroller} role="region" aria-label="Calendar timeline" tabIndex={0} onScroll={(event) => { refade(event.currentTarget); onScroll?.(event); }}
       style={{ maskImage: mask, WebkitMaskImage: mask, maskRepeat: "no-repeat", WebkitMaskRepeat: "no-repeat", ...style }}
       className={cn(focusRing, dockClearance, "grow touch-pan-y overflow-y-auto border-t border-border pt-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden", className)} {...props}>
-      <Day hours={hours} blocks={blocks} now={now} empty={empty} columns={columns} />
+      <Day hours={hours} blocks={blocks} now={now} empty={empty} columns={columns} onSlotSelect={onSlotSelect} />
     </div>
   );
 }

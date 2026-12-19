@@ -9,6 +9,7 @@ export const meta: ComponentMeta<CalendarTimelineProps> = {
       { key: 2, title: "Lunch", sub: "Tartine, Guerrero St", time: "1:00", label: "Lunch, 1:00", start: 13, length: 1, lane: 0, lanes: 1, stripe: "foreground", onOpen: () => undefined },
     ],
     now: 15.5,
+    onSlotSelect: undefined,
   },
   examples: {
     Empty: { blocks: [], empty: "Free all day" },

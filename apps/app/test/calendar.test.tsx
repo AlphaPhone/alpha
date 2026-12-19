@@ -296,12 +296,18 @@ it("Offers Search, the layouts and the Calendars sheet only on a wide screen (sp
   await resize(412, 915);
   await until(alpha, runtime, View, (state) => state.front && !state.wide);
   expect(button("Search events")).toBeUndefined();
+  expect(button("Schedule view")).toBeDefined();
   expect(button("New event")).toBeDefined();
   expect(button("Calendars")).toBeUndefined();
   await chooseDate();
   await until(alpha, runtime, View, (state) => state.overlay === "MonthDialog");
+  expect(document.querySelector('[role="toolbar"][aria-label="Calendar tools"]')).not.toBeNull();
   expect(document.querySelector('[role="group"][aria-label="Calendar view"]')).toBeNull();
+  expect(button("Day")).toBeUndefined();
   expect(button("Schedule")).toBeUndefined();
+  expect(button("Today")).toBeDefined();
+  expect(button("Search events")).toBeDefined();
+  expect(button("Refresh calendar")).toBeDefined();
   expect(button("Calendars")).toBeUndefined();
   await hardware("back");
   await until(alpha, runtime, View, (state) => state.overlay === "NoOverlay");
@@ -309,6 +315,7 @@ it("Offers Search, the layouts and the Calendars sheet only on a wide screen (sp
   await resize(1024, 768);
   await until(alpha, runtime, View, (state) => state.wide);
   expect(button("Search events")).toBeDefined();
+  expect(button("Schedule view")).toBeUndefined();
   expect(button("Calendars")).toBeUndefined();
   await chooseDate();
   await until(alpha, runtime, View, (state) => state.overlay === "MonthDialog");
@@ -3649,15 +3656,27 @@ describe("the agent on a phone", () => {
     expect(world.calendar.phoneEvents.filter((event) => event.title === "Saved during recovery")).toHaveLength(1);
   });
 
-  // spec/app/calendar/agent.md, "A read back that fails leaves a confirmed deletion deleted by its receipt, and any other change sent but unverified"; spec/app/calendar/agent.md, "How a change ended shows until the owner dismisses it or the agent proposes the next; a restart keeps it"
-  it("Keeps an unverified outcome across a restart until the owner dismisses it (spec/app/calendar/agent.md, \"Story: Approve what the agent changes\")", async () => {
+  async function mountPendingCheckup(id: string) {
     const world = morning(false);
-    world.calendar.approvals.push(agentRequest("approval-unverified", {
+    world.calendar.approvals.push(agentRequest(id, {
       action: "schedule_event", account: "owner", source: { calendarId: "eliza-calendar/primary" }, recurrence: null,
       fields: { title: "Checkup", description: "", location: "", startAt: new Date(world.at(1, 10)).toISOString(), endAt: new Date(world.at(1, 11)).toISOString(), isAllDay: false, timeZone: "UTC" },
     }));
-    const { alpha, close, runtime } = await mountCalendar(world, only("view:Calendar", "notice"), (s) => s.connected);
-    await until(alpha, runtime, Changes, (a) => a.stage === "Awaiting");
+    const mounted = await mountCalendar(world, only("view:Calendar", "notice"), (s) => s.connected);
+    await until(mounted.alpha, mounted.runtime, Changes, (a) => a.stage === "Awaiting");
+    const reopen = async () => {
+      await mounted.close();
+      const restarted = await open(world, only("view:Calendar", "notice"));
+      const after = calendar.runtime(restarted.alpha);
+      await until(restarted.alpha, after, View, (s) => s.front && s.connected);
+      return { alpha: restarted.alpha, runtime: after };
+    };
+    return { ...mounted, reopen };
+  }
+
+  // spec/app/calendar/agent.md, "A read back that fails leaves a confirmed deletion deleted by its receipt, and any other change sent but unverified"; spec/app/calendar/agent.md, "How a change ended shows until the owner dismisses it or the agent proposes the next; a restart keeps it"
+  it("Keeps an unverified outcome across a restart until the owner dismisses it (spec/app/calendar/agent.md, \"Story: Approve what the agent changes\")", async () => {
+    const { world, alpha, runtime, reopen } = await mountPendingCheckup("approval-unverified");
 
     world.calendar.down = true;
     await press("Approve");
@@ -3665,15 +3684,29 @@ describe("the agent on a phone", () => {
     await vi.waitFor(() => expect(button("Dismiss calendar notice")).toBeDefined());
 
     world.calendar.down = false;
-    await close();
-    const restarted = await open(world, only("view:Calendar", "notice"));
-    const after = calendar.runtime(restarted.alpha);
-    await until(restarted.alpha, after, View, (s) => s.front && s.connected);
+    const restarted = await reopen();
     await vi.waitFor(() => expect(button("Dismiss calendar notice")).toBeDefined());
 
     await press("Dismiss calendar notice");
-    await until(restarted.alpha, after, Changes, (a) => a.stage === "Idle" && a.result === "NoResult");
+    await until(restarted.alpha, restarted.runtime, Changes, (a) => a.stage === "Idle" && a.result === "NoResult");
     expect(button("Dismiss calendar notice")).toBeUndefined();
+  });
+
+  // spec/app/calendar/agent.md, "The owner declines, or the agent withdraws, and nothing is sent"
+  it('Does not linger a Declined notice banner in Calendar after declining a proposal (spec/app/calendar/agent.md, "Story: Approve what the agent changes")', async () => {
+    const { alpha, runtime, reopen } = await mountPendingCheckup("approval-declined");
+    const calendarList = () => document.querySelector("[data-alpha-subview='calendar-list']")?.textContent ?? "";
+
+    await press("Decline");
+    await until(alpha, runtime, Changes, (a) => a.stage === "Idle" && a.result === "Declined");
+    await drawn(() => {});
+    expect(button("Dismiss calendar notice")).toBeUndefined();
+    expect(calendarList()).not.toContain("Declined");
+
+    await reopen();
+    await drawn(() => {});
+    expect(button("Dismiss calendar notice")).toBeUndefined();
+    expect(calendarList()).not.toContain("Declined");
   });
 
   it('Refreshes Calendar immediately after direct Ask Alpha calendar writes, a form open or not (spec/app/calendar/index.md, "A committed Calendar change in a reply reads the day again once, in front or not"; spec/app/calendar/editor.md, "Story: Write an event")', async () => {
@@ -4010,5 +4043,173 @@ describe("the agent on a phone", () => {
     const disabledPhone = calendarSettings()?.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Phone calendar"]');
     expect(disabledPhone?.disabled).toBe(true);
     await deniedRun.close();
+  });
+
+  it('Toggles Day and Schedule in 1 tap from the phone header and offers Today, Search and Refresh inside the phone Month dropdown (spec/app/calendar/index.md, "Story: Move through the days"; spec/app/calendar/index.md, "Story: Search my events and choose which calendars I see")', async () => {
+    const size = {
+      width: Object.getOwnPropertyDescriptor(window, "innerWidth"),
+      height: Object.getOwnPropertyDescriptor(window, "innerHeight"),
+    };
+    onTestFinished(() => {
+      if (size.width) Object.defineProperty(window, "innerWidth", size.width);
+      if (size.height) Object.defineProperty(window, "innerHeight", size.height);
+    });
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 412 });
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 915 });
+    const world = morning(true);
+    const today = civilDay(world.now);
+    const { alpha, runtime } = await onCalendar(world);
+    await drawn(() => window.dispatchEvent(new Event("resize")));
+    await until(alpha, runtime, View, (s) => s.front && !s.wide);
+
+    expect(button("Search events")).toBeUndefined();
+    expect(button("Calendars")).toBeUndefined();
+    expect(button("Schedule view")).toBeDefined();
+    expect(button("Day view")).toBeUndefined();
+    expect(button("New event")).toBeDefined();
+
+    await press("Schedule view");
+    await until(alpha, runtime, View, (s) => s.layout === "Agenda" && s.overlay === "NoOverlay");
+    expect(button("Day view")).toBeDefined();
+    expect(button("Schedule view")).toBeUndefined();
+
+    await press("Day view");
+    await until(alpha, runtime, View, (s) => s.layout === "Timeline" && s.overlay === "NoOverlay");
+    expect(button("Schedule view")).toBeDefined();
+    expect(button("Day view")).toBeUndefined();
+
+    await press(dayButton(today + 1));
+    await until(alpha, runtime, View, (s) => s.anchor === today + 1);
+    await chooseDate();
+    await until(alpha, runtime, View, (s) => s.overlay === "MonthDialog");
+    expect(document.querySelector('[role="group"][aria-label="Calendar view"]')).toBeNull();
+    expect(button("Day")).toBeUndefined();
+    expect(button("Schedule")).toBeUndefined();
+    const monthToday = document.querySelector<HTMLButtonElement>('[data-alpha-calendar-month] button[aria-label="Today"]');
+    if (!monthToday) throw new Error("missing Today button in month panel");
+    await drawn(() => monthToday.click());
+    await until(alpha, runtime, View, (s) => s.anchor === today && s.overlay === "NoOverlay");
+
+    await chooseDate();
+    await until(alpha, runtime, View, (s) => s.overlay === "MonthDialog");
+    await press("Search events");
+    await until(alpha, runtime, View, (s) => s.overlay === "Search");
+    await hardware("back");
+    await until(alpha, runtime, View, (s) => s.overlay === "NoOverlay");
+
+    const readsBefore = world.calendar.feedReads ?? 0;
+    await chooseDate();
+    await until(alpha, runtime, View, (s) => s.overlay === "MonthDialog");
+    await press("Refresh calendar");
+    await until(alpha, runtime, View, (s) => s.overlay === "NoOverlay" && s.google.status === "Loaded");
+    await vi.waitFor(() => expect(world.calendar.feedReads ?? 0).toBeGreaterThan(readsBefore));
+  });
+
+  it('Swipes the week strip by 7 days and opens New event pre-filled when tapping an empty hour slot (spec/app/calendar/index.md, "Picking a day in the week strip or the month dialog shows that day\'s timeline"; spec/app/calendar/editor.md, "Story: Write an event")', async () => {
+    const world = morning(true);
+    const today = civilDay(world.now);
+    const { alpha, runtime } = await onCalendar(world);
+    const weekStrip = document.querySelector<HTMLElement>("[data-alpha-calendar-week]");
+    if (!weekStrip) throw new Error("missing week strip");
+
+    const PointerEv = globalThis.PointerEvent ?? MouseEvent;
+    await drawn(() => {
+      weekStrip.dispatchEvent(new PointerEv("pointerdown", { bubbles: true, clientX: 300, clientY: 20, button: 0, pointerId: 1 }));
+      weekStrip.dispatchEvent(new PointerEv("pointerup", { bubbles: true, clientX: 120, clientY: 24, button: 0, pointerId: 1 }));
+    });
+    await until(alpha, runtime, View, (s) => s.anchor === today + 7);
+
+    await drawn(() => {
+      weekStrip.dispatchEvent(new PointerEv("pointerdown", { bubbles: true, clientX: 100, clientY: 20, button: 0, pointerId: 2 }));
+      weekStrip.dispatchEvent(new PointerEv("pointerup", { bubbles: true, clientX: 280, clientY: 22, button: 0, pointerId: 2 }));
+    });
+    await until(alpha, runtime, View, (s) => s.anchor === today);
+
+    await tap("Standup");
+    await until(alpha, runtime, View, (s) => s.open !== 0);
+    await press("Back to calendar");
+    await until(alpha, runtime, View, (s) => s.open === 0);
+
+    const slot = button("New event at 2 PM");
+    if (!slot) throw new Error("missing New event at 2 PM slot");
+    await drawn(() => slot.click());
+    await until(alpha, runtime, Editor, (e) => e.shown && e.form === "NewEvent");
+    const owner = (await runtime.runPromise(Editor.use((e) => e.get()))).owner;
+    const saved = JSON.parse(localStorage.getItem(`alpha.calendar.form.${owner}`) ?? "{}") as { begin?: number; end?: number };
+    expect(new Date(saved.begin ?? 0).getHours()).toBe(14);
+    expect((saved.end ?? 0) - (saved.begin ?? 0)).toBe(3_600_000);
+  });
+
+  it('Extracts verified meeting links from location and notes and renders Join meeting (spec/app/calendar/index.md, "The video call is joined, and the event opened in Android Calendar, only from the event shown")', async () => {
+    const world = morning(true);
+    const todayStart = dayStart(civilDay(world.now));
+    const hour = 3_600_000;
+    world.calendar.events = [
+      agentEvent("Meet in location", todayStart + 10 * hour, todayStart + 11 * hour, { location: "Join: https://meet.google.com/abc-defg-hij." }),
+      agentEvent("Zoom in notes", todayStart + 11 * hour, todayStart + 12 * hour, { description: "Zoom link (https://us02web.zoom.us/j/123456789?pwd=xyz)" }),
+      agentEvent("Non-meeting doc", todayStart + 13 * hour, todayStart + 14 * hour, { description: "Agenda: https://docs.google.com/document/d/12345" }),
+    ];
+    const opened: string[] = [];
+    const openSpy = vi.spyOn(globalThis, "open").mockImplementation((url) => {
+      opened.push(String(url));
+      return { opener: null } as unknown as Window;
+    });
+    onTestFinished(() => openSpy.mockRestore());
+
+    const { alpha, runtime } = await onCalendar(world);
+    await tap("Meet in location");
+    await until(alpha, runtime, View, (s) => s.open !== 0);
+    const joinMeet = button("Join video call");
+    expect(joinMeet?.textContent).toBe("Join meeting");
+    await press("Join video call");
+    await vi.waitFor(() => expect(opened).toContain("https://meet.google.com/abc-defg-hij"));
+    await press("Back to calendar");
+    await until(alpha, runtime, View, (s) => s.open === 0);
+
+    await tap("Zoom in notes");
+    await until(alpha, runtime, View, (s) => s.open !== 0);
+    expect(button("Join video call")?.textContent).toBe("Join meeting");
+    await press("Join video call");
+    await vi.waitFor(() => expect(opened).toContain("https://us02web.zoom.us/j/123456789?pwd=xyz"));
+    await press("Back to calendar");
+    await until(alpha, runtime, View, (s) => s.open === 0);
+
+    await tap("Non-meeting doc");
+    await until(alpha, runtime, View, (s) => s.open !== 0);
+    expect(button("Join video call")).toBeUndefined();
+  });
+
+  it('Surfaces direct Edit and Delete actions in Event detail and hides them for read-only events (spec/app/calendar/index.md, "Story: Look at an event"; spec/app/calendar/editor.md, "Story: Delete an event, or answer an invitation")', async () => {
+    const world = morning(true);
+    const todayStart = dayStart(civilDay(world.now));
+    const hour = 3_600_000;
+    world.calendar.events = [
+      agentEvent("Editable sync", todayStart + 10 * hour, todayStart + 11 * hour),
+      agentEvent("Read-only holiday", todayStart + 14 * hour, todayStart + 15 * hour, { provider: "ics" }),
+    ];
+    const { alpha, runtime } = await onCalendar(world);
+
+    await tap("Editable sync");
+    await until(alpha, runtime, View, (s) => s.open !== 0);
+    expect(button("Edit event")).toBeDefined();
+    expect(button("Delete event")).toBeDefined();
+
+    await press("Edit event");
+    await until(alpha, runtime, Editor, (e) => e.shown && e.form === "EditEvent");
+    await hardware("back");
+    await until(alpha, runtime, Editor, (e) => !e.shown);
+
+    await press("Delete event");
+    await until(alpha, runtime, Held, (d) => d.asked !== 0);
+    await press("No");
+    await until(alpha, runtime, Held, (d) => d.asked === 0);
+    await press("Back to calendar");
+    await until(alpha, runtime, View, (s) => s.open === 0);
+
+    await tap("Read-only holiday");
+    await until(alpha, runtime, View, (s) => s.open !== 0);
+    expect(button("Edit event")).toBeUndefined();
+    expect(button("Delete event")).toBeUndefined();
+    expect(button("Event actions")).toBeUndefined();
   });
 });

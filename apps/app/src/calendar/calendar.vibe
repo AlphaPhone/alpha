@@ -29,7 +29,7 @@ import { datedReminders } from "./reminders.ts"
 import { type Person, type Read, androidWindowOf, occurrenceOf, onDay, repeatText } from "./shown.ts"
 import { type EditPresentation, type HiddenCalendars, type Requests, Shown } from "./stores.vibe"
 import { inspectShown } from "./subject.vibe"
-import { civilDay, dayStart, feedParams, localDate, openLink, plainHttps, readWindow } from "./time.ts"
+import { civilDay, dayStart, extractMeetingLink, feedParams, localDate, openLink, plainHttps, readWindow } from "./time.ts"
 
 /** Storage key where Calendar places an event's address before bringing Maps forward. */
 export const mapsHandoffKey = "alpha.calendar.maps.place"
@@ -41,7 +41,7 @@ function phoneRow(event: AndroidCalendarEvent): Read {
   return {
     key: event.id, calendarId: event.calendarId, title: event.title ?? "", place: event.location ?? "", notes: event.body ?? "",
     ...(event.creationId === undefined ? {} : { creationId: event.creationId }),
-    begin, end, allDay: event.allDay, recurring: event.recurring, repeat: repeatText([], event.recurring), link: "", video: "",
+    begin, end, allDay: event.allDay, recurring: event.recurring, repeat: repeatText([], event.recurring), link: "", video: extractMeetingLink(undefined, event.location, event.body)?.url ?? "",
     people: [], answer: "NotInvited", answerable: false, managed: false, series: event.recurring ? event.id : "", editable: true, cancel: "OrganizerCancel", version: "",
   }
 }
@@ -89,7 +89,7 @@ function googleRow(event: FeedEvent): Read {
     ...(event.calendarSummary === undefined ? {} : { calendarSummary: event.calendarSummary }),
     title: event.title, place: event.location, notes: event.description,
     begin, end, allDay: event.isAllDay, recurring, repeat: repeatText(event.recurrence ?? [], recurring),
-    link: pageOffered(event.provider === "google", plainHttps(page), false) ? page : "", video: event.conferenceLink ?? "",
+    link: pageOffered(event.provider === "google", plainHttps(page), false) ? page : "", video: extractMeetingLink(event.conferenceLink, event.location, event.description)?.url ?? "",
     people, answer, answerable: answersOffered(mode, answer, true, managed(event), recurring), managed: managed(event), series: event.recurringEventId ?? "",
     editable: mutability(providers[event.provider] ?? "IcsProvider", versionOf(event) !== "") === "Editable", cancel: mode,
     version: versionOf(event), changedAt: Date.parse(event.updatedAt),
@@ -205,7 +205,7 @@ effect function hand(id: number, to: View.Handoff) {
     if (row.place !== "") try ignore((try KeyValueStore.KeyValueStore).set(mapsHandoffKey, JSON.stringify({ meeting: row.id, place: row.place })))
     return try (try Shell.Machine).send({ type: "openView", view: "Maps" })
   }
-  if (to === "VideoCall") return openLink(row.video)
+  if (to === "VideoCall") return openLink(extractMeetingLink(row.video, row.place, row.notes)?.url ?? "")
   if (to === "GoogleCalendar") return row.source === "Google" ? openLink(row.link) : false
   if (row.source === "Phone") {
     const dates = androidWindowOf(row)
@@ -246,7 +246,7 @@ export effect function openColumn(id: number, day: number, columns: number): voi
   const state = try view.get()
   const row = (try Shown).visible(state.hidden, allows(state.access), state.connected).find((candidate) => candidate.id === id && onDay(candidate, day))
   if (row === undefined) return
-  try contained(view.send({ type: "openColumnEvent", id, day, columns, place: row.place !== "", video: row.video !== "", local: row.source === "Phone", web: row.link !== "" }), "opening an event from its calendar column")
+  try contained(view.send({ type: "openColumnEvent", id, day, columns, place: row.place !== "", video: extractMeetingLink(row.video, row.place, row.notes) !== undefined, local: row.source === "Phone", web: row.link !== "" }), "opening an event from its calendar column")
 }
 
 // spec/app/calendar/index.md, "A committed Calendar change in a reply reads the day again once, in front or not"

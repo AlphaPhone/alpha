@@ -69,9 +69,9 @@ const rules: Readonly<Record<NonNullable<Fields["repeat"]>, string>> = { NoRepea
 
 // spec/app/calendar/writing.md, "A new event today starts at the next full hour; on another day it starts at ten"
 /** The form a new event opens with on `day`, at `now`: an hour from the next full hour today, from ten on another day. */
-export function blank(day: number, now: number): Fields {
+export function blank(day: number, now: number, hour?: number): Fields {
   const today = civilDay(now)
-  const first = defaultStart(day - today, new Date(now).getHours())
+  const first = hour !== undefined ? { offset: day - today, hour } : defaultStart(day - today, new Date(now).getHours())
   const begin = wallDateTime(today + first.offset, first.hour, 0)
   return { title: "", place: "", notes: "", begin, end: begin + 3_600_000, allDay: false, people: "" }
 }
@@ -286,13 +286,13 @@ export effect function takeSaved(fields: Fields): boolean!!(Editor.Machine | Key
 
 // spec/app/calendar/editor.md, "Story: Write an event"; spec/app/calendar/editor.md, "The form's edits always build on the revision of the event as last read"
 /** Open the form: a new event blank on `day`, or `row` as last read; a draft set aside is offered back as it was, never replaced unseen. */
-export effect function startForm(edit: Event, day: number, row?: Row) {
+export effect function startForm(edit: Event, day: number, row?: Row, hour?: number) {
   const editor = try Editor.Machine
   const state = try editor.get()
   const gate = try OwnerReady
   if (gate.confirmed.get() !== state.owner || !Editor.enabled(state, edit)) return
   if (state.banner !== "Available") {
-    const fields: Fields = row === undefined ? blank(day, try (try Time).latest()) : rowFields(row)
+    const fields: Fields = row === undefined ? blank(day, try (try Time).latest(), hour) : rowFields(row)
     try ignore(keep(fields, state.owner, undefined, state))
   }
   const opened = try contained(editor.send(edit, (s) => s.owner === state.owner && s.issuedDraft === state.issuedDraft && gate.confirmed.get() === s.owner), "opening the form")

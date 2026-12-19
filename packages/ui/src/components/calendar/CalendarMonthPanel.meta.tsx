@@ -14,6 +14,7 @@ export const meta: ComponentMeta<CalendarMonthPanelProps> = {
     onPrevious: () => undefined,
     onNext: () => undefined,
     onClose: () => undefined,
+    toolbar: undefined,
     days: Array.from({ length: 42 }, (_, at) => {
       const date = new Date(2026, 9, 26 + at);
       return { key: at, date: date.getDate(), label: dateLabel.format(date), outside: date.getMonth() !== 10, today: at === 29, busy: at % 3 === 0, onPick: () => undefined };

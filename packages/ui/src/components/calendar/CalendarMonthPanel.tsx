@@ -42,6 +42,8 @@ export type CalendarMonthPanelProps = Omit<ComponentProps<"div">, "children"> & 
   thinMonthStep?: { readonly layer: string; readonly current: string; readonly previous: string | undefined; readonly next: string | undefined };
   /** The weeks of the month shown, Monday first. */
   days: ReadonlyArray<CalendarMonthDay>;
+  /** Compact utility strip above the month grid, such as phone view switcher and quick actions. */
+  toolbar?: ReactNode;
   /** Under the grid: the layouts and what else the calendar offers. */
   children?: ReactNode;
   /** Caps the dialog at 560px, centred, on a wide surface. */
@@ -49,7 +51,7 @@ export type CalendarMonthPanelProps = Omit<ComponentProps<"div">, "children"> & 
 };
 
 /** The month dialog under Calendar's title: choose a month and a year, step through months, and pick a day. */
-export function CalendarMonthPanel({ month, year, months, years, onMonth, onYear, onPrevious, onNext, onClose, onRestoreFocus, closeLayer, thinMonthStep, days, wide, className, children, ...props }: CalendarMonthPanelProps) {
+export function CalendarMonthPanel({ month, year, months, years, onMonth, onYear, onPrevious, onNext, onClose, onRestoreFocus, closeLayer, thinMonthStep, days, toolbar, wide, className, children, ...props }: CalendarMonthPanelProps) {
   const select = cn(focusRing, "min-h-11 min-w-0 rounded-sm border-0 bg-transparent text-lead leading-plain text-foreground");
   const icon = cn(focusRing, "inline-flex size-11 shrink-0 items-center justify-center rounded-full active:bg-accent [&_svg]:size-5.5");
   return (
@@ -77,13 +79,14 @@ export function CalendarMonthPanel({ month, year, months, years, onMonth, onYear
               data-alpha-suite-control={thinMonthStep?.next === undefined ? undefined : thinMonthStep.layer} data-alpha-suite-ready={thinMonthStep?.next}><ChevronRight aria-hidden /></button>
             <DialogClose className={icon} aria-label="Close month" data-alpha-suite-control={closeLayer}><X aria-hidden /></DialogClose>
           </div>
+          {toolbar}
           <div className="grid grid-cols-7 gap-y-0.5">
             {days.map((day) => (
               <button key={day.key} type="button" aria-label={day.label} aria-current={day.selected ? "date" : undefined} disabled={!day.onPick} onClick={day.onPick} data-alpha-suite-control={closeLayer}
                 className={cn(focusRing, "flex flex-col items-center gap-0.5 rounded-lg py-0.5 disabled:cursor-default")}>
                 <span className={cn("flex size-9.5 items-center justify-center rounded-full text-sm leading-plain font-semibold",
-                  day.today ? "bg-alpha text-alpha-foreground" : day.selected && "ring-[1.5px] ring-foreground ring-inset", day.outside && !day.today && "text-muted-foreground")}>{day.date}</span>
-                <span aria-hidden className={cn("size-1 rounded-full", day.busy ? (day.today ? "bg-primary" : "bg-foreground") : "bg-transparent")} />
+                  day.selected ? "bg-primary text-primary-foreground" : day.today && "ring-2 ring-primary ring-inset text-primary", day.outside && !day.selected && !day.today && "text-muted-foreground")}>{day.date}</span>
+                <span aria-hidden className={cn("size-1 rounded-full", day.busy ? (day.selected || day.today ? "bg-primary" : "bg-foreground") : "bg-transparent")} />
               </button>
             ))}
           </div>

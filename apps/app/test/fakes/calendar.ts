@@ -18,7 +18,7 @@ export interface FakeEvent {
   id: string;
   externalId: string;
   agentId: string;
-  provider: "eliza" | "google";
+  provider: "eliza" | "google" | "ics";
   side: "owner";
   calendarId: string;
   title: string;
@@ -163,7 +163,7 @@ export function calendarScene(): CalendarScene {
 
 /** One calendar the agent lists, as eliza's `GET /api/calendar/calendars` answers it (`plugin-calendar` providers.vibe `sources`, `plugin-calendar-client` feed/broker.vibe). */
 export interface FakeCalendarSummary {
-  provider: "eliza" | "google";
+  provider: "eliza" | "google" | "ics";
   side: "owner";
   calendarId: string;
   summary: string;
