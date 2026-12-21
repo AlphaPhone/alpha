@@ -14,6 +14,7 @@ interface CoordinatorSnapshot {
     readonly packageName: string;
     readonly targetKind: TargetKind;
     readonly protection: ScreenProtection;
+    readonly nodes: readonly unknown[];
   };
   readonly lease: {
     readonly leaseId: number;
@@ -168,6 +169,7 @@ export interface ObservedControlView {
   readonly needsReconcile: boolean;
   readonly takeover: TakeoverReason;
   readonly lastReadbackSnapId: number;
+  readonly controlsObserved: boolean;
 }
 
 function packageFor(appId: number, targetKind: TargetKind): string {
@@ -282,6 +284,7 @@ function projectState(state: ControlState): ObservedControlView {
     needsReconcile: state.needsReconcile,
     takeover: state.takeover,
     lastReadbackSnapId: state.lastReadbackSnapId,
+    controlsObserved: state.controlsObserved,
   };
 }
 
@@ -453,6 +456,7 @@ export const driver: Driver<ObservedControlView> = {
       needsReconcile: state.needsReconcile,
       takeover: state.takeover,
       lastReadbackSnapId: state.lastReadbackSnapId,
+      controlsObserved: state.foreground.nodes.length > 0,
     };
   },
   observeOutput: (key) => entryFor(key).out,

@@ -8970,27 +8970,27 @@
       ],
       "Story: Control a third-party app within an owner-approved lease / The control state tracks the active capability tier, latest observation, dual-mode bounded lease, single in-flight operation, reconciliation flag, takeover pause, and kill-switch": [
         "e3b0c44298fc",
-        "10ff5ebe47dc"
+        "376f0ba6de6c"
       ],
       "Story: Control a third-party app within an owner-approved lease / The phone reports its native control tier, and losing access or privilege revokes any incompatible active lease, releases any virtual display, and halts pending work": [
         "e3b0c44298fc",
-        "b95c0cb37bd7",
-        "d0ac6ff2017c"
+        "11c61ed6224e",
+        "053f9100ca46"
       ],
       "Story: Control a third-party app within an owner-approved lease / Each phone observation advances the snapshot id, reconciles post-interrupt state once clear, preempts in-flight work if the screen turns protected, blocked, or leaves the bound app, and revokes any lease on screen lock": [
         "92e7e8dd39e3",
-        "2b48220240c6",
-        "d0ac6ff2017c"
+        "368d6a6b79a0",
+        "053f9100ca46"
       ],
       "Story: Control a third-party app within an owner-approved lease / Only the owner may grant a bounded dual-mode lease for a target app while the screen is clear, unblocked, idle, reconciled, and backed by a matching tier": [
         "49ef5737097e",
         "6471b59319b2",
-        "d0ac6ff2017c"
+        "053f9100ca46"
       ],
       "Story: Control a third-party app within an owner-approved lease / The agent dispatches one operation at a time only under an active reconciled lease on a clear unblocked screen with no takeover pause, binding the exact live snapshot for every UI operation": [
-        "85d32e5f2d55",
-        "50ccbdd87581",
-        "d0ac6ff2017c"
+        "e29f78d54b61",
+        "ebbe92a5a1d8",
+        "053f9100ca46"
       ],
       "Story: Control a third-party app within an owner-approved lease / Android keeps at most 64 entries per AppFunction result property and rejects nonfinite numbers in that prefix": [
         "ef0b96abd0f1",
@@ -8999,27 +8999,27 @@
       "Story: Control a third-party app within an owner-approved lease / The phone finishes an in-flight operation only with observed post-action readback for UI steps, and preemption flags state reconciliation before any retry": [
         "e5e123b6544a",
         "e20021ef21c3",
-        "d0ac6ff2017c"
+        "053f9100ca46"
       ],
       "Story: Control a third-party app within an owner-approved lease / The phone's readback of the operation in flight completes it with the screen it shows, even when the operation itself opened another app or the Home screen": [
         "ab2d5ae72f89",
-        "e1e71b55df5e",
-        "d0ac6ff2017c"
+        "fa8841e567aa",
+        "053f9100ca46"
       ],
       "Story: Control a third-party app within an owner-approved lease / Detecting sign-in, payment, permission, or ambiguous targets pauses actuation for human takeover, revokes a virtual-display lease while surfacing its job to the foreground, and requires reconciliation before resuming": [
         "70add44d562a",
         "3eea724fd7b7",
-        "d0ac6ff2017c"
+        "053f9100ca46"
       ],
       "Story: Control a third-party app within an owner-approved lease / An expired lease is revoked, releases any virtual display, and halts any in-flight operation": [
         "e3b0c44298fc",
         "35b93de69f0a",
-        "d0ac6ff2017c"
+        "053f9100ca46"
       ],
       "Story: Control a third-party app within an owner-approved lease / The kill-switch immediately revokes any active lease, clears any in-flight operation, releases any virtual display, and signals the native bridge and overlay": [
         "e3b0c44298fc",
         "13387452c179",
-        "d0ac6ff2017c"
+        "053f9100ca46"
       ],
       "## Story: Enforce formal safety guarantees over external app control": [
         "e0805454456c"
@@ -9027,42 +9027,42 @@
       "Story: Enforce formal safety guarantees over external app control / No operation is ever active on a protected screen, while killed, unreconciled, paused for takeover, or without a live control tier": [
         "e3b0c44298fc",
         "219d08307632",
-        "d0ac6ff2017c"
+        "053f9100ca46"
       ],
       "Story: Enforce formal safety guarantees over external app control / No operation is ever active over a blocked package, and snapshot-bound operations only run over an allowed foreground app": [
         "8511b72c4512",
         "4d0c202fcc11",
-        "d0ac6ff2017c"
+        "053f9100ca46"
       ],
       "Story: Enforce formal safety guarantees over external app control / Every active snapshot-bound operation matches the foreground app and carries a positive snapshot id no newer than the current observation": [
         "e3b0c44298fc",
         "78f5327871be",
-        "d0ac6ff2017c"
+        "053f9100ca46"
       ],
       "Story: Enforce formal safety guarantees over external app control / Every lease stays within its operation budget, virtual display mode requires privileged tier and positive display id, and any active operation belongs to the active lease": [
         "cbc258263a8f",
         "ed38548c911d",
-        "d0ac6ff2017c"
+        "053f9100ca46"
       ],
       "Story: Enforce formal safety guarantees over external app control / The kill-switch and takeover pause halt immediately, and every dispatched effect honors exact live snapshot, reconciliation, takeover, dual-mode, lease, and screen safety": [
         "e3b0c44298fc",
-        "4f8dde328048",
-        "d0ac6ff2017c"
+        "cdc1bf4b2d1c",
+        "053f9100ca46"
       ],
       "Story: Enforce formal safety guarantees over external app control / Protected screens, blocked apps, stale snapshots, exhausted leases, and engaged kill-switches always refuse dispatch": [
         "e3b0c44298fc",
         "a7cad231e91c",
-        "87c504679532"
+        "2464f7d725d5"
       ],
       "Story: Enforce formal safety guarantees over external app control / Unreconciled interrupts and takeover pauses refuse dispatch, a virtual display needs the privileged tier, and completing a UI step requires observed readback and verification for named presses and text entry": [
         "e3b0c44298fc",
         "d0517fe612f8",
-        "85f26434b804"
+        "cab5730a9d17"
       ],
       "Story: Enforce formal safety guarantees over external app control / The model can dispatch foreground and virtual-display actions, launch before foregrounding, pause and resume human takeover, exhaust a lease, halt on the kill-switch, and finish a step that opened another app": [
         "e3b0c44298fc",
         "e369e129807e",
-        "d0ac6ff2017c"
+        "053f9100ca46"
       ]
     },
     "spec/app/control/overlay.md": {
@@ -9100,7 +9100,7 @@
       "Story: Approve and stop Alpha in another app / Native Phone Use limits approval to six steps for one minute": [
         "dcf873dd4060",
         "11c40b17bf3f",
-        "542918428539"
+        "3f7dc7ed9714"
       ],
       "Story: Approve and stop Alpha in another app / The agent's answer ends the approval as it says, or unknown, and the overlay asks the agent again at once": [
         "6b3176a351d3",
