@@ -994,7 +994,7 @@ object TelecomCallBridge {
 /**
  * Real Android `InCallService` enabling `AlphaNativePhone` as a `ROLE_DIALER` default phone app.
  */
-class AlphaInCallService : InCallService() {
+open class AlphaInCallService : InCallService() {
     private var availableEndpoints: List<CallEndpoint> = emptyList()
 
     @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")

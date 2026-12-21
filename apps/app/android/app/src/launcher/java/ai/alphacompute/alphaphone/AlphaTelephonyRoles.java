@@ -14,7 +14,7 @@ import android.util.Log;
 final class AlphaTelephonyRoles {
  private AlphaTelephonyRoles() {}
  private static final String OVERLAY_CHANGED = "android.intent.action.OVERLAY_CHANGED";
- private static final Class<?>[] COMPONENTS = { AlphaInCallService.class, AlphaCallActivity.class, AlphaDialPadActivity.class,
+ private static final Class<?>[] COMPONENTS = { AlphaInCallService.class, com.android.incallui.InCallServiceImpl.class, AlphaCallActivity.class, AlphaDialPadActivity.class,
   AlphaSmsDeliverReceiver.class, AlphaMmsWapPushReceiver.class, AlphaMmsResultReceiver.class, AlphaRespondViaMessageService.class,
   AlphaSmsComposeActivity.class, ai.eliza.plugins.messages.MmsFileProvider.class };
 
