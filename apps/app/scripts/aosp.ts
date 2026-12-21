@@ -84,7 +84,7 @@ const ALPHA_TELECOM_OVERLAY_MODULE = "AlphaTelecomOverlay";
 const ALPHA_TELECOM_OVERLAY_PACKAGE = "ai.alphacompute.alpha.overlay.telecom";
 const ALPHA_SUITE_PRIVAPP_PERMISSIONS_MODULE = "AlphaSuitePrivappPermissions";
 const ALPHA_NATIVE_PHONE_PACKAGE = "ai.alphacompute.native.phone";
-const ALPHA_NATIVE_PHONE_INCALL_CLASS = "ai.alphacompute.nativeapp.phone.AlphaInCallService";
+const ALPHA_NATIVE_PHONE_INCALL_CLASS = "com.android.incallui.InCallServiceImpl";
 const ALPHA_NATIVE_PHONE_DIALER_CLASS = "ai.alphacompute.nativeapp.phone.PhoneActivity";
 const ALPHA_NATIVE_MESSAGES_PACKAGE = "ai.alphacompute.native.messages";
 const NATIVE_SUITE_MARKERS = [
@@ -638,7 +638,7 @@ export function writeTelephonyDefaults(output: string, packageName: string): str
   ].join("\n"), { flag: "wx" });
   writeTelecomOverlay(
     join(output, "telephony-defaults", "telecom-overlay"),
-    `${packageName}.AlphaInCallService`,
+    "com.android.incallui.InCallServiceImpl",
     `${packageName}.AlphaDialPadActivity`,
   );
   appendFileSync(join(output, "product.mk"),

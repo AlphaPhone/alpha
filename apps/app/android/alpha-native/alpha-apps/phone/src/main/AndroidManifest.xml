@@ -75,23 +75,7 @@
             </intent-filter>
         </activity>
 
-        <!-- Real Android Telecom InCallService required for ROLE_DIALER -->
-        <service
-            android:name=".AlphaInCallService"
-            android:exported="true"
-            android:permission="android.permission.BIND_INCALL_SERVICE">
-            <meta-data
-                android:name="android.telecom.IN_CALL_SERVICE_UI"
-                android:value="true" />
-            <meta-data
-                android:name="android.telecom.IN_CALL_SERVICE_RINGING"
-                android:value="true" />
-            <intent-filter>
-                <action android:name="android.telecom.InCallService" />
-            </intent-filter>
-        </service>
-
-        <!-- Backward-compatible Telecom system-dialer binding shim -->
+        <!-- Real Android Telecom InCallService required for ROLE_DIALER (uses system-dialer default class name) -->
         <service
             android:name="com.android.incallui.InCallServiceImpl"
             android:exported="true"

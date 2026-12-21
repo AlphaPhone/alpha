@@ -423,8 +423,15 @@ describe("Keep the phone and messages on Alpha's phone (spec/app/image/index.md,
     expect(telecomManifest).toContain('android:targetPackage="com.android.server.telecom.resources"');
     expect(telecomManifest).toContain('android:isStatic="true"');
     expect(telecomManifest).toContain('android:priority="1000"');
-    expect(telecomConfig).toContain('<string name="incall_default_class" translatable="false">ai.alphacompute.alphaphone.AlphaInCallService</string>');
+    expect(telecomConfig).toContain('<string name="incall_default_class" translatable="false">com.android.incallui.InCallServiceImpl</string>');
     expect(telecomConfig).toContain('<string name="dialer_default_class" translatable="false">ai.alphacompute.alphaphone.AlphaDialPadActivity</string>');
+    for (const flavor of ["launcher", "core"]) {
+      const manifestXml = readFileSync(join(import.meta.dirname, `../android/app/manifests/${flavor}/AndroidManifest.xml`), "utf8");
+      const inCallMatches = [...manifestXml.matchAll(/<service\b[^>]*>[\s\S]*?<action android:name="android\.telecom\.InCallService"\s*\/>[\s\S]*?<\/service>/g)];
+      expect(inCallMatches).toHaveLength(1);
+      expect(inCallMatches[0]?.[0]).toContain('android:name="com.android.incallui.InCallServiceImpl"');
+      expect(inCallMatches[0]?.[0]).toContain('android:enabled="false"');
+    }
     expect(() => writeTelephonyDefaults(output, "ai.alphacompute.alphaphone")).toThrow("EEXIST");
   });
 });
@@ -3822,7 +3829,7 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     expect(nativeTelecomManifest).toContain('android:targetPackage="com.android.server.telecom.resources"');
     expect(nativeTelecomManifest).toContain('android:isStatic="true"');
     expect(nativeTelecomManifest).toContain('android:priority="1000"');
-    expect(nativeTelecomConfig).toContain('<string name="incall_default_class" translatable="false">ai.alphacompute.nativeapp.phone.AlphaInCallService</string>');
+    expect(nativeTelecomConfig).toContain('<string name="incall_default_class" translatable="false">com.android.incallui.InCallServiceImpl</string>');
     expect(nativeTelecomConfig).toContain('<string name="dialer_default_class" translatable="false">ai.alphacompute.nativeapp.phone.PhoneActivity</string>');
     expect(overlays).toContain('package="ai.alphacompute.alpha.overlay.telecom" mutable="false" enabled="true"');
     expect(rolesConfig).toContain('<string name="config_systemGallery" translatable="false">ai.alphacompute.native.photos</string>');
