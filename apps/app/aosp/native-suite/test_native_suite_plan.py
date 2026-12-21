@@ -1247,10 +1247,16 @@ class NativeSuitePlanTest(unittest.TestCase):
             and svc.attrib.get(ANDROID_NS + "permission") == "android.permission.BIND_INCALL_SERVICE"
             and any(intent_filter_matches(flt, {"android.telecom.InCallService"}) for flt in svc.findall("intent-filter"))
         ]
-        self.assertEqual(len(incall_services), 1, "AlphaNativePhone missing exported InCallService for ROLE_DIALER")
-        incall_meta = {m.attrib.get(ANDROID_NS + "name"): m.attrib.get(ANDROID_NS + "value") for m in incall_services[0].findall("meta-data")}
-        self.assertEqual(incall_meta.get("android.telecom.IN_CALL_SERVICE_UI"), "true")
-        self.assertEqual(incall_meta.get("android.telecom.IN_CALL_SERVICE_RINGING"), "true")
+        incall_names = {svc.attrib.get(ANDROID_NS + "name") for svc in incall_services}
+        self.assertEqual(
+            incall_names,
+            {".AlphaInCallService", "com.android.incallui.InCallServiceImpl"},
+            f"AlphaNativePhone expected AlphaInCallService + Telecom compat shim, got: {incall_names}",
+        )
+        for svc in incall_services:
+            incall_meta = {m.attrib.get(ANDROID_NS + "name"): m.attrib.get(ANDROID_NS + "value") for m in svc.findall("meta-data")}
+            self.assertEqual(incall_meta.get("android.telecom.IN_CALL_SERVICE_UI"), "true")
+            self.assertEqual(incall_meta.get("android.telecom.IN_CALL_SERVICE_RINGING"), "true")
 
         msg_manifest = ET.fromstring((NATIVE_GRADLE_ROOT / EXPECTED_MODULES["AlphaMessages"]["manifest_rel"]).read_text())
         msg_perms = {p.attrib.get(ANDROID_NS + "name") for p in msg_manifest.findall("uses-permission")}

@@ -44,7 +44,7 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.UUID;
 
-public final class AlphaInCallService extends InCallService {
+public class AlphaInCallService extends InCallService {
 
     private static final String TAG = "AlphaInCallService";
     /** The ringing channel; Android keeps the owner's channel settings under this ID. */
@@ -236,12 +236,16 @@ public final class AlphaInCallService extends InCallService {
             && state != Call.STATE_ACTIVE && state != Call.STATE_HOLDING);
         boolean launchNow = "added".equals(event) && !waitingForIncomingAlert;
         // Keep the incoming screen available if Android cannot present a banner or full-screen alert.
-        if (ringing) {
-            NotificationChannel channel = notifications == null ? null : notifications.getNotificationChannel(CHANNEL_ID);
-            launchNow = notifications == null || !notifications.areNotificationsEnabled() || channel == null
-                || channel.getImportance() < NotificationManager.IMPORTANCE_HIGH;
-        }
+        if (ringing) launchNow = shouldLaunchIncomingImmediately(notifications);
         if (launchNow && launched.add(callId)) showCall(callId);
+    }
+
+    static boolean shouldLaunchIncomingImmediately(NotificationManager notifications) {
+        if (notifications == null || !notifications.areNotificationsEnabled()) return true;
+        NotificationChannel channel = notifications.getNotificationChannel(CHANNEL_ID);
+        if (channel == null || channel.getImportance() < NotificationManager.IMPORTANCE_HIGH) return true;
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+            && !notifications.canUseFullScreenIntent();
     }
 
     /**

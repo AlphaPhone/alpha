@@ -80,8 +80,12 @@ const SUITE_BRANDING_LAUNCHER_POLICY_DIR = "aosp/branding/launcher-policy";
 const SUITE_LAUNCHER_DIR = "launcher";
 const SUITE_LAUNCHER_POLICY_DIR = "launcher-features";
 const ALPHA_ROLES_OVERLAY_MODULE = "AlphaRolesOverlay";
+const ALPHA_TELECOM_OVERLAY_MODULE = "AlphaTelecomOverlay";
+const ALPHA_TELECOM_OVERLAY_PACKAGE = "ai.alphacompute.alpha.overlay.telecom";
 const ALPHA_SUITE_PRIVAPP_PERMISSIONS_MODULE = "AlphaSuitePrivappPermissions";
 const ALPHA_NATIVE_PHONE_PACKAGE = "ai.alphacompute.native.phone";
+const ALPHA_NATIVE_PHONE_INCALL_CLASS = "ai.alphacompute.nativeapp.phone.AlphaInCallService";
+const ALPHA_NATIVE_PHONE_DIALER_CLASS = "ai.alphacompute.nativeapp.phone.PhoneActivity";
 const ALPHA_NATIVE_MESSAGES_PACKAGE = "ai.alphacompute.native.messages";
 const NATIVE_SUITE_MARKERS = [
   "native-suite/native-suite.mk",
@@ -576,6 +580,50 @@ export function stageKeyboardAndNavigationDefaults(features: string): void {
   );
 }
 
+/** Writes a static RRO targeting `com.android.server.telecom.resources` so Telecom binds Alpha's InCallService and dialer class when Alpha holds `config_defaultDialer`. */
+function writeTelecomOverlay(overlayDir: string, inCallClass: string, dialerClass: string): void {
+  const valuesDir = join(overlayDir, "res", "values");
+  mkdirSync(valuesDir, { recursive: true });
+  const bp = [
+    "package {",
+    '    default_applicable_licenses: ["Android-Apache-2.0"],',
+    "}",
+    "",
+    "runtime_resource_overlay {",
+    `    name: "${ALPHA_TELECOM_OVERLAY_MODULE}",`,
+    '    manifest: "AndroidManifest.xml",',
+    "    product_specific: true,",
+    '    certificate: "platform",',
+    '    sdk_version: "current",',
+    '    resource_dirs: ["res"],',
+    "}",
+    "",
+  ].join("\n");
+  const manifestXml = [
+    '<?xml version="1.0" encoding="utf-8"?>',
+    '<manifest xmlns:android="http://schemas.android.com/apk/res/android"',
+    `    package="${ALPHA_TELECOM_OVERLAY_PACKAGE}">`,
+    '    <application android:hasCode="false" />',
+    "    <overlay",
+    '        android:targetPackage="com.android.server.telecom.resources"',
+    '        android:isStatic="true"',
+    '        android:priority="1000" />',
+    "</manifest>",
+    "",
+  ].join("\n");
+  const configXml = [
+    '<?xml version="1.0" encoding="utf-8"?>',
+    "<resources>",
+    `    <string name="incall_default_class" translatable="false">${inCallClass}</string>`,
+    `    <string name="dialer_default_class" translatable="false">${dialerClass}</string>`,
+    "</resources>",
+    "",
+  ].join("\n");
+  writeFileSync(join(overlayDir, "Android.bp"), bp, { flag: "wx" });
+  writeFileSync(join(overlayDir, "AndroidManifest.xml"), manifestXml, { flag: "wx" });
+  writeFileSync(join(valuesDir, "config.xml"), configXml, { flag: "wx" });
+}
+
 /** Names the launcher Android's default dialer and SMS app, which Android gives a role only while no app holds it, as on a freshly flashed phone. */
 export function writeTelephonyDefaults(output: string, packageName: string): string {
   const config = "telephony-defaults/overlay/frameworks/base/core/res/res/values/config.xml";
@@ -588,8 +636,13 @@ export function writeTelephonyDefaults(output: string, packageName: string): str
     "</resources>",
     "",
   ].join("\n"), { flag: "wx" });
+  writeTelecomOverlay(
+    join(output, "telephony-defaults", "telecom-overlay"),
+    `${packageName}.AlphaInCallService`,
+    `${packageName}.AlphaDialPadActivity`,
+  );
   appendFileSync(join(output, "product.mk"),
-    "\nalpha_telephony_defaults_dir := $(patsubst %/,%,$(dir $(lastword $(filter %/product.mk,$(MAKEFILE_LIST)))))/telephony-defaults\nPRODUCT_PACKAGE_OVERLAYS += $(alpha_telephony_defaults_dir)/overlay\n");
+    `\nalpha_telephony_defaults_dir := $(patsubst %/,%,$(dir $(lastword $(filter %/product.mk,$(MAKEFILE_LIST)))))/telephony-defaults\nPRODUCT_PACKAGE_OVERLAYS += $(alpha_telephony_defaults_dir)/overlay\nPRODUCT_PACKAGES += ${ALPHA_TELECOM_OVERLAY_MODULE}\n`);
   return config;
 }
 
@@ -2387,6 +2440,7 @@ function writeSuiteOverlayConfig(
     "android.auto_generated_rro_product__",
     ...(hasBranding ? ["ai.alphacompute.alpha.overlay.framework"] : []),
     "ai.alphacompute.alpha.overlay.roles",
+    ALPHA_TELECOM_OVERLAY_PACKAGE,
     ...(modules.sandboxedPlay.enabled ? ["ai.alphacompute.alpha.overlay.webview"] : []),
     ...(modules.launcher3.enabled ? ["ai.alphacompute.alpha.overlay.launcher3"] : []),
     ...(modules.heliboard.enabled
@@ -2432,6 +2486,7 @@ function renderSuiteMakefile(
   const packages = [
     ...own.map((entry) => suiteModuleName(entry)),
     ALPHA_ROLES_OVERLAY_MODULE,
+    ALPHA_TELECOM_OVERLAY_MODULE,
     ...(own.some((entry) => suiteAppIsPrivileged(entry)) ? [ALPHA_SUITE_PRIVAPP_PERMISSIONS_MODULE] : []),
     ...(modules.launcher3.enabled ? ["Launcher3QuickStep"] : []),
   ];
@@ -2615,6 +2670,9 @@ function writeAlphaRolesOverlay(
   writeFileSync(manifestPath, manifestXml, { flag: "wx" });
   writeFileSync(configPath, configXml, { flag: "wx" });
   writeFileSync(jsonPath, `${JSON.stringify({ schemaVersion: 1, roles: effectiveRoles }, null, 2)}\n`, { flag: "wx" });
+  if (effectiveRoles.DIALER === ALPHA_NATIVE_PHONE_PACKAGE) {
+    writeTelecomOverlay(join(rolesDir, "telecom"), ALPHA_NATIVE_PHONE_INCALL_CLASS, ALPHA_NATIVE_PHONE_DIALER_CLASS);
+  }
 }
 
 /** Rewrites Launcher3 partner_default_layout.xml in place for native-suite images, replacing skipped suite icons and ensuring AlphaAssistant is placed on page 0. */

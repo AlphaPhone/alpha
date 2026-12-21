@@ -412,7 +412,19 @@ describe("Keep the phone and messages on Alpha's phone (spec/app/image/index.md,
     const defaults = [...readFileSync(join(output, config), "utf8").matchAll(/<string name="(\w+)" translatable="false">([^<]+)<\/string>/g)].map(([, name, value]) => [name, value]);
     expect(defaults).toEqual([["config_defaultDialer", "ai.alphacompute.alphaphone"], ["config_defaultSms", "ai.alphacompute.alphaphone"]]);
     expect(config).toBe("telephony-defaults/overlay/frameworks/base/core/res/res/values/config.xml");
-    expect(readFileSync(join(output, "product.mk"), "utf8")).toContain("PRODUCT_PACKAGE_OVERLAYS += $(alpha_telephony_defaults_dir)/overlay\n");
+    const productMk = readFileSync(join(output, "product.mk"), "utf8");
+    expect(productMk).toContain("PRODUCT_PACKAGE_OVERLAYS += $(alpha_telephony_defaults_dir)/overlay\n");
+    expect(productMk).toContain("PRODUCT_PACKAGES += AlphaTelecomOverlay\n");
+    const telecomBp = readFileSync(join(output, "telephony-defaults/telecom-overlay/Android.bp"), "utf8");
+    const telecomManifest = readFileSync(join(output, "telephony-defaults/telecom-overlay/AndroidManifest.xml"), "utf8");
+    const telecomConfig = readFileSync(join(output, "telephony-defaults/telecom-overlay/res/values/config.xml"), "utf8");
+    expect(telecomBp).toContain('name: "AlphaTelecomOverlay"');
+    expect(telecomManifest).toContain('package="ai.alphacompute.alpha.overlay.telecom"');
+    expect(telecomManifest).toContain('android:targetPackage="com.android.server.telecom.resources"');
+    expect(telecomManifest).toContain('android:isStatic="true"');
+    expect(telecomManifest).toContain('android:priority="1000"');
+    expect(telecomConfig).toContain('<string name="incall_default_class" translatable="false">ai.alphacompute.alphaphone.AlphaInCallService</string>');
+    expect(telecomConfig).toContain('<string name="dialer_default_class" translatable="false">ai.alphacompute.alphaphone.AlphaDialPadActivity</string>');
     expect(() => writeTelephonyDefaults(output, "ai.alphacompute.alphaphone")).toThrow("EEXIST");
   });
 });
@@ -3427,6 +3439,8 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
       "launcher-access/overlay/frameworks/base/core/res/res/values/config.xml",
       `launcher-access/sysconfig/launcher-access-${ALPHA}.xml`,
       "telephony-defaults/overlay/frameworks/base/core/res/res/values/config.xml",
+      "telephony-defaults/telecom-overlay/AndroidManifest.xml",
+      "telephony-defaults/telecom-overlay/res/values/config.xml",
     ]);
     const policyXml = ["launcher", "launcher-features"].flatMap((dir) => readdir(join(output, dir), { recursive: true }).map(String).filter((name) => name.endsWith(".xml") && !name.endsWith("AndroidManifest.xml")).map((name) => join(output, dir, name)));
     const rootOf = (file: string) => /^(?:<\?xml[^>]*\?>\s*)?(?:<!--[\s\S]*?-->\s*)*<([\w-]+)/.exec(readFileSync(file, "utf8"))?.[1];
@@ -3443,6 +3457,7 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     for (const rroPkg of [
       "ai.alphacompute.alpha.overlay.framework",
       "ai.alphacompute.alpha.overlay.roles",
+      "ai.alphacompute.alpha.overlay.telecom",
       "ai.alphacompute.alpha.overlay.webview",
       "ai.alphacompute.alpha.overlay.launcher3",
       "ai.alphacompute.alpha.overlay.settingsprovider",
@@ -3798,6 +3813,18 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     expect(rolesConfig).toContain('<bool name="config_enableDefaultNotes">true</bool>');
     expect(rolesConfig).toContain('<string name="config_defaultDialer" translatable="false">ai.alphacompute.native.phone</string>');
     expect(rolesConfig).toContain('<string name="config_defaultSms" translatable="false">ai.alphacompute.native.messages</string>');
+    const nativeTelecomBp = readFileSync(join(output, "roles/telecom/Android.bp"), "utf8");
+    const nativeTelecomManifest = readFileSync(join(output, "roles/telecom/AndroidManifest.xml"), "utf8");
+    const nativeTelecomConfig = readFileSync(join(output, "roles/telecom/res/values/config.xml"), "utf8");
+    expect(suiteMk).toContain("AlphaTelecomOverlay");
+    expect(nativeTelecomBp).toContain('name: "AlphaTelecomOverlay"');
+    expect(nativeTelecomManifest).toContain('package="ai.alphacompute.alpha.overlay.telecom"');
+    expect(nativeTelecomManifest).toContain('android:targetPackage="com.android.server.telecom.resources"');
+    expect(nativeTelecomManifest).toContain('android:isStatic="true"');
+    expect(nativeTelecomManifest).toContain('android:priority="1000"');
+    expect(nativeTelecomConfig).toContain('<string name="incall_default_class" translatable="false">ai.alphacompute.nativeapp.phone.AlphaInCallService</string>');
+    expect(nativeTelecomConfig).toContain('<string name="dialer_default_class" translatable="false">ai.alphacompute.nativeapp.phone.PhoneActivity</string>');
+    expect(overlays).toContain('package="ai.alphacompute.alpha.overlay.telecom" mutable="false" enabled="true"');
     expect(rolesConfig).toContain('<string name="config_systemGallery" translatable="false">ai.alphacompute.native.photos</string>');
     const stagedSecureCamera = readFileSync(
       join(output, "branding/overlay/frameworks/base/packages/SystemUI/res/values/alpha-secure-camera.xml"),

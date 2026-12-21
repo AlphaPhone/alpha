@@ -33,7 +33,7 @@ import org.robolectric.shadows.ShadowApplicationPackageManager;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35, shadows = AlphaTelephonyRolesTest.InstalledImage.class)
 public final class AlphaTelephonyRolesTest {
-    private static final List<Class<?>> COMPONENTS = Arrays.asList(AlphaInCallService.class, AlphaCallActivity.class,
+    private static final List<Class<?>> COMPONENTS = Arrays.asList(AlphaInCallService.class, com.android.incallui.InCallServiceImpl.class, AlphaCallActivity.class,
         AlphaDialPadActivity.class, AlphaSmsDeliverReceiver.class, AlphaMmsWapPushReceiver.class, AlphaMmsResultReceiver.class,
         AlphaRespondViaMessageService.class, AlphaSmsComposeActivity.class, ai.eliza.plugins.messages.MmsFileProvider.class);
     private final AlphaImageCapabilities release = new AlphaImageCapabilities(false);
