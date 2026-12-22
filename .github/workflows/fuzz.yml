@@ -31,7 +31,7 @@ jobs:
           cache-verification: "false"
       - run: pnpm eliza
       # --nightly bypasses the inner verification cache and always exercises the real application.
-      - run: pnpm all check --continue -- --nightly
+      - run: pnpm all check --continue --concurrency=4 -- --nightly
       - if: failure()
         env:
           GH_TOKEN: ${{ github.token }}
