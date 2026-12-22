@@ -80,6 +80,7 @@ type ControlState = {
   needsReconcile: bool,
   takeover: TakeoverReason,
   lastReadbackSnapId: int,
+  controlsObserved: bool,
 }
 type ControlMoved = { state: ControlState, out: List[ControlEffect] }
 
@@ -99,6 +100,7 @@ pure val initial: ControlState = {
   needsReconcile: false,
   takeover: TakeoverNone,
   lastReadbackSnapId: 0,
+  controlsObserved: false,
 }
 
 pure def screenProtected(p: ScreenProtection): bool = p != ScreenClear
@@ -158,6 +160,7 @@ pure def setTier(c: ControlState, tier: ControlTier, by: Actor): ControlMoved =
       lease: if (revoke) { ...c.lease, status: LeaseRevoked, mode: ModeForeground, displayId: 0 } else c.lease,
       pending: { ...c.pending, active: false },
       needsReconcile: if (c.pending.active) true else c.needsReconcile,
+      controlsObserved: false,
     },
     out: (if (c.pending.active) List(HaltBridge({ reason: "tier_disabled" }), ClearOverlay) else List(ClearOverlay)).concat(releaseEffects),
   } else {
@@ -201,6 +204,7 @@ pure def observe(c: ControlState, snapId: int, appId: int, targetKind: TargetKin
       pending: if (preempt) { ...c.pending, active: false } else c.pending,
       lastResult: if (preempt) OutcomePreempted else c.lastResult,
       needsReconcile: if (preempt) true else if (reconciled) false else c.needsReconcile,
+      controlsObserved: c.tier != TierNone and targetKind == AllowedApp and not(screenProtected(protection)),
     },
     out: haltOut.concat(vdOut),
   }
@@ -268,7 +272,8 @@ before the target app is foregrounded, provided the current screen is clear
 and unblocked; every UI observation or actuation operation binds the exact
 foreground app and live snapshot id. Reading the tree or capturing the
 screen spends no step of the lease; every other operation spends one. Text entry and named presses need a
-visible foreground lease on the phone's default display. A tap at explicit
+visible foreground lease on the phone's default display and controls observed on the current clear snapshot
+while a control tier is active. A tap at explicit
 coordinates is a separate gesture and uses its own approved display.
 
 Phone Use lists only app actions that Android confirms are enabled.
@@ -399,7 +404,7 @@ pure def canDispatch(c: ControlState, opId: int, op: ControlOp, snapId: int, app
     and not(c.needsReconcile) and c.takeover == TakeoverNone
     and opId > c.lastOpId and not(screenProtected(c.foreground.protection))
     and c.foreground.targetKind != BlockedApp and leaseUsable(c.lease, c.tier, appId, now)
-    and (requiresVerifiedTarget(op) implies (c.lease.mode == ModeForeground and c.lease.displayId == 0))
+    and (requiresVerifiedTarget(op) implies (c.lease.mode == ModeForeground and c.lease.displayId == 0 and c.controlsObserved))
     and (requiresSnapshot(op) implies (
       c.foreground.targetKind == AllowedApp and c.foreground.appId == appId
         and snapId > 0 and snapId == c.foreground.snapId
@@ -542,6 +547,7 @@ pure def readback(c: ControlState, opId: int, snapId: int, appId: int, targetKin
       pending: { ...c.pending, active: false },
       lastResult: OutcomeDone,
       lastReadbackSnapId: if (snapId > c.lastReadbackSnapId) snapId else c.lastReadbackSnapId,
+      controlsObserved: c.tier != TierNone and targetKind == AllowedApp and not(screenProtected(protection)),
     },
     out: if (releaseVd) List(ReleaseVirtualDisplay({ displayId: c.lease.displayId })) else List(),
   }
@@ -731,7 +737,7 @@ pure def stepKillSwitchHaltsImmediately(before: ControlState, via: str, after: C
           and d.mode == before.lease.mode
           and d.displayId == before.lease.displayId
           and leaseModeValid(before.tier, d.mode, d.displayId)
-          and (requiresVerifiedTarget(d.op) implies (d.mode == ModeForeground and d.displayId == 0))
+          and (requiresVerifiedTarget(d.op) implies (d.mode == ModeForeground and d.displayId == 0 and before.controlsObserved))
           and (requiresSnapshot(d.op) implies (
             before.foreground.targetKind == AllowedApp
               and d.appId == before.foreground.appId
