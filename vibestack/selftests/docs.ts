@@ -147,7 +147,7 @@ describe("the documents name what exists", () => {
     }
     const fuzz = read(".github/workflows/fuzz.yml");
     const nightly = fuzz.match(/^  vibestack-nightly-check:\n((?: {4}.*\n|\n)*)/m)?.[1] ?? "";
-    assert.match(nightly, /^ +- run: pnpm eliza\n[\s\S]*?^ +- run: pnpm all check --continue -- --nightly$/m);
+    assert.match(nightly, /^ +- run: pnpm eliza\n[\s\S]*?^ +- run: pnpm all check --continue(?: --concurrency=[1-9][0-9]*)? -- --nightly$/m);
     assert.deepEqual(fuzz.match(/^ +shard: \[(.+)\]$/m)?.[1].split(", "), shards.map((task) => task.split(":")[2]), "the nightly run names every shard");
     const [first, ...others] = shards.map((task) => JSON.parse(read("turbo.json")).tasks[`//#${task}`].dependsOn);
     assert.deepEqual(others, others.map(() => first), "the shards wait for the same integration prerequisites");
