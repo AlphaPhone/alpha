@@ -50,6 +50,7 @@ public final class AlphaPasswordsBridge {
     private static final int MAX_KEEPALIVE_SOCKETS = 2;
     private static final int WORKER_THREADS = 6;
     private static final int SOCKET_TIMEOUT_MS = 5_000;
+    private static final int UNREAD_REQUEST_TIMEOUT_MS = 500;
     private static final int KEEPALIVE_IDLE_TIMEOUT_MS = 1_000;
     private static final int TOKEN_BYTE_LENGTH = 32;
 
@@ -197,10 +198,32 @@ public final class AlphaPasswordsBridge {
 
     private void serve(Socket client) {
         activeClients.add(client);
-        boolean holdingKeepAlive = false;
         try (Socket socket = client) {
             InputStream in = new BufferedInputStream(socket.getInputStream(), 8_192);
-            OutputStream out = socket.getOutputStream();
+            answerRequests(socket, in, socket.getOutputStream());
+            socket.shutdownOutput();
+            discardUnreadRequest(socket, in);
+        } catch (JSONException | IOException ignored) {
+        } finally {
+            activeClients.remove(client);
+        }
+    }
+
+    /** Closing a socket that still holds a refused request resets it, and the agent loses the answer it was sent. */
+    private static void discardUnreadRequest(Socket socket, InputStream in) throws IOException {
+        socket.setSoTimeout(UNREAD_REQUEST_TIMEOUT_MS);
+        byte[] unread = new byte[8_192];
+        int allowed = MAX_HEADER_BYTES + MAX_BODY_BYTES;
+        while (allowed > 0) {
+            int count = in.read(unread);
+            if (count < 0) return;
+            allowed -= count;
+        }
+    }
+
+    private void answerRequests(Socket socket, InputStream in, OutputStream out) throws IOException, JSONException {
+        boolean holdingKeepAlive = false;
+        try {
             for (int handled = 0; handled < MAX_KEEPALIVE_REQUESTS; handled++) {
                 socket.setSoTimeout(handled == 0 ? SOCKET_TIMEOUT_MS : KEEPALIVE_IDLE_TIMEOUT_MS);
                 if (handled == 0 && rejectRetired(out)) return;
@@ -314,10 +337,8 @@ public final class AlphaPasswordsBridge {
                 writeJson(out, 200, "OK", response, keepAlive);
                 if (!keepAlive) return;
             }
-        } catch (JSONException | IOException ignored) {
         } finally {
             if (holdingKeepAlive) activeKeepAlive.decrementAndGet();
-            activeClients.remove(client);
         }
     }
 
