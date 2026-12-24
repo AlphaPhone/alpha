@@ -13,6 +13,7 @@ import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Pages, updatesRow } from "../gen/app__settings.effect.vibe";
 import * as Page from "../gen/app__update__page.effect.vibe";
 import * as Voice from "../gen/app__voice.effect.vibe";
+import { AccountShelf } from "../src/account/bridge.vibe";
 import { accountRuntime } from "../src/account/index.tsx";
 import { dictate } from "../src/assistant/dictation.vibe";
 import assistant from "../src/assistant/index.tsx";
@@ -422,6 +423,8 @@ describe("Updates", () => {
     const account = accountRuntime(alpha);
     await until(alpha, account, Resident.Machine, (s) => s.phase === "Up");
     await until(alpha, account, Session.Machine, (s) => s.work === "Resting");
+    const { replying } = await account.runPromise(AccountShelf);
+    replying.set(() => true);
     await account.runPromise(Session.Machine.use((session) => session.send({ type: "admit", account: 2, method: "Email", created: false, busy: true, now: untimed })));
     await until(alpha, alpha.runtime, Updates.Machine, (s) => s.activity.busy);
     world.update.permission = "supported";
@@ -429,7 +432,7 @@ describe("Updates", () => {
     await seen(true);
     await until(alpha, alpha.runtime, Updates.Machine, (s) => s.permission === "Supported");
     expect(world.update.installs).toEqual([]);
-    await account.runPromise(Session.Machine.use((session) => session.send({ type: "proceed", busy: false, now: untimed })));
+    replying.set(() => false);
     await until(alpha, alpha.runtime, Updates.Machine, (s) => !s.activity.busy && !s.installing && world.update.installs.length === 1);
     expect(world.update.installs).toHaveLength(1);
   });

@@ -1,9 +1,9 @@
 {
   "key": "alpha/app/calendar/agent@1",
   "spec": "spec/app/calendar/agent.md",
-  "shape": "8c8313395f7e5f09",
+  "shape": "b67d505eb219d686",
   "sealed": {
-    "shape": "8c8313395f7e5f09",
+    "shape": "b67d505eb219d686",
     "state": "b07e0cef8f8870e4"
   },
   "state": {

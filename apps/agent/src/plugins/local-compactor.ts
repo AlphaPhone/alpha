@@ -343,7 +343,9 @@ export function compactLocalUdsMessages(
   const contentOf = (msg: Record<string, unknown>) => typeof msg.content === "string" ? msg.content : "";
   const requestAt = rest.findLastIndex((msg) => msg.role === "user" && contentOf(msg) !== "" && !contentOf(msg).startsWith(HOST_NOTE_MARK));
   const answering = requestAt >= 0 && requestAt < rest.length - 1;
-  const requestRoom = answering ? Math.min(contentOf(rest[requestAt]).length, Math.floor(remaining / 2)) : 0;
+  const owner = answering ? ownerPrefix(rest[requestAt]) : "";
+  const wanted = owner ? owner.length + HOST_NOTE_SEPARATOR.length + COMPACT_JOINER.length + 1 : Infinity;
+  const requestRoom = answering ? Math.min(wanted, contentOf(rest[requestAt]).length, Math.floor(remaining / 2)) : 0;
   const keptReversed: Record<string, unknown>[] = [];
   let tailUsed = 0;
   for (let i = rest.length - 1; i >= 0; i -= 1) {

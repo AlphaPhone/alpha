@@ -710,7 +710,8 @@ describe('Local UDS tool-schema budget, abort cancel, and warm-up (spec/agent/in
 
     const owner = "Remind me to call the plumber at 5 pm today.";
     const hostNote = `\n\nNote from the agent host, not the person:\n${"context ".repeat(400)}`;
-    for (const [request, toolResult] of [[owner + hostNote, "Saved."], [owner, "- Call the plumber ".repeat(160)]] as const) {
+    const wholeResult = JSON.stringify({ saved: "x".repeat(1_200) });
+    for (const [request, toolResult] of [[owner + hostNote, "Saved."], [owner + hostNote, wholeResult], [owner, "- Call the plumber ".repeat(160)]] as const) {
       const afterTool = compactLocalUdsMessages([
         { role: "system", content: fullSystem },
         { role: "user", content: request },
@@ -721,6 +722,7 @@ describe('Local UDS tool-schema budget, abort cancel, and warm-up (spec/agent/in
       expect(afterTool.map(({ role }) => role)).toEqual(["system", "user", "assistant", "tool"]);
       expect(contents[1]?.startsWith(owner)).toBe(true);
       expect(contents[3]?.startsWith(toolResult.slice(0, 6))).toBe(true);
+      if (toolResult.length <= wholeResult.length) expect(contents[3]).toBe(toolResult);
       expect(contents.join("").length).toBeLessThanOrEqual(MAX_LOCAL_PROMPT_CHARS);
     }
 
