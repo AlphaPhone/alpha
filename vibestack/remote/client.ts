@@ -484,10 +484,10 @@ interface LinkEnd { readonly code: number; readonly stderr: string; readonly gon
 
 /** Hands piped stdin to the box: what was read before the run started, then each chunk as it comes. */
 function feedInput(input: Input, toBox: (frame: ToBox) => void) {
+  if (!input.ended) process.stdin.resume();
   for (const chunk of input.chunks) toBox({ t: "stdin", data: chunk.toString("base64") });
   if (input.ended) toBox({ t: "stdin-end" });
   input.sink = toBox;
-  if (!input.ended) process.stdin.resume();
 }
 
 /** The box has the input sent so far: a retried attempt need not send it again. */

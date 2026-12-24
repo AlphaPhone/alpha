@@ -85,7 +85,7 @@ final class AlphaNoteRecorder {
  private File segmentFile(int i){return new File(dir,String.format(Locale.ROOT,"%05d.m4a",i));}
  private AtomicFile journal(){return new AtomicFile(new File(dir,"segments.json"));}
 
- /** A recording a previous process left behind comes back paused, with its finished segments. */
+ /** A recording a previous process left behind comes back paused, with its finished segments; one with none leaves nothing. */
  private synchronized void recover(){
   File[] sessions;try{sessions=root().listFiles(File::isDirectory);}catch(RuntimeException unavailable){recoveryUnavailable=true;return;}
   if(sessions==null){recoveryUnavailable=true;return;}
@@ -99,7 +99,7 @@ final class AlphaNoteRecorder {
      JSONArray list=record.getJSONArray("segments");
      for(int i=0;i<list.length();i++){JSONObject s=list.getJSONObject(i);segments.add(new Segment(Math.max(1,s.getLong("d")),s.has("t")?s.getString("t"):null));}
     }
-    if(segments.isEmpty())throw new IOException("No finished audio");
+    if(segments.isEmpty()){deleteTree(session);continue;}
     for(int i=0;i<segments.size();i++)if(!new File(session,String.format(Locale.ROOT,"%05d.m4a",i)).isFile())throw new IOException("Segment missing");
 
     File[] partial=session.listFiles((d,n)->n.endsWith(".m4a")&&parseIndex(n)>=segments.size());

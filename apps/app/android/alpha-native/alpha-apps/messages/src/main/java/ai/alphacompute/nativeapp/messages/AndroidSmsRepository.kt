@@ -111,7 +111,8 @@ object SmsProviderMappers {
         nowEpochMs: Long,
     ): List<MessageThread> {
         val todayStart = startOfDayEpochMs(nowEpochMs)
-        val yesterdayStart = todayStart - 86_400_000L
+        val yesterdayStart = startOfDayEpochMs(nowEpochMs, daysAgo = 1)
+        val weekStart = startOfDayEpochMs(nowEpochMs, daysAgo = 6)
         val timeFmt = SimpleDateFormat("h:mm a", Locale.US)
         val dayFmt = SimpleDateFormat("EEE", Locale.US)
         val dateFmt = SimpleDateFormat("MMM d", Locale.US)
@@ -154,7 +155,8 @@ object SmsProviderMappers {
                 val threadTimeLabel = when {
                     latest.dateEpochMs >= todayStart -> timeFmt.format(Date(latest.dateEpochMs))
                     latest.dateEpochMs >= yesterdayStart -> "Yesterday"
-                    else -> dayFmt.format(Date(latest.dateEpochMs))
+                    latest.dateEpochMs >= weekStart -> dayFmt.format(Date(latest.dateEpochMs))
+                    else -> dateFmt.format(Date(latest.dateEpochMs))
                 }
                 val provisional = MessageThread(
                     id = "sys-thread-$threadId",
@@ -174,9 +176,10 @@ object SmsProviderMappers {
             .let { MessagesOrganizer.sortThreads(it) }
     }
 
-    private fun startOfDayEpochMs(epochMs: Long): Long {
+    private fun startOfDayEpochMs(epochMs: Long, daysAgo: Int = 0): Long {
         val cal = Calendar.getInstance()
         cal.timeInMillis = epochMs
+        cal.add(Calendar.DAY_OF_YEAR, -daysAgo)
         cal.set(Calendar.HOUR_OF_DAY, 0)
         cal.set(Calendar.MINUTE, 0)
         cal.set(Calendar.SECOND, 0)
@@ -482,8 +485,7 @@ object IncomingSmsAssembler {
         for (part in parts) {
             val cleanAddr = part.address.trim()
             if (cleanAddr.isEmpty()) continue
-            val key = "$cleanAddr|${part.timestampMs}"
-            grouped.getOrPut(key) { mutableListOf() }.add(part)
+            grouped.getOrPut(cleanAddr) { mutableListOf() }.add(part)
         }
         return grouped.values.map { bucket ->
             AssembledIncomingSms(
@@ -579,7 +581,7 @@ class HeadlessSmsSendService : Service() {
                 action = intent.action,
                 dataUri = intent.dataString,
                 smsBodyExtra = intent.getStringExtra("sms_body"),
-                extraText = intent.getStringExtra(Intent.EXTRA_TEXT),
+                extraText = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString(),
             )
             val recipient = parsed?.primaryRecipient
             if (!recipient.isNullOrBlank()) {

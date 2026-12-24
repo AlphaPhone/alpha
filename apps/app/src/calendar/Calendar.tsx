@@ -5,7 +5,7 @@ import {
   CalendarEventRow, CalendarEventRows, CalendarFieldRow, CalendarFormCard, CalendarFormDate, CalendarFormPage, CalendarFormRow, CalendarFormTitle, CalendarHeader, CalendarSwitch,
   CalendarHeaderAction, CalendarInvite, CalendarJoin, CalendarList, CalendarListHeading, CalendarMonthPanel, CalendarNotice, CalendarNoticeAction, CalendarNotesField,
   CalendarPerson, CalendarPickerField, type CalendarPickerFieldProps, CalendarSearchBar, CalendarPill, CalendarTimeline, CalendarTimeRow, type CalendarTimeRowProps, CalendarWeekStrip, ConfirmDialog, Label, ListGroup, ListRow, Spinner, StatusDot, Switch,
-  calendarHourHeight, cn, dockClearance, focusRing,
+  calendarHourHeight, cn, dateFormat, dockClearance, focusRing,
 } from "@repo/ui";
 import { Effect, Exit, type ManagedRuntime, Option, SubscriptionRef } from "effect";
 import {
@@ -41,13 +41,13 @@ import { type Deletions, type Reach, rowHidden, shortReview } from "../../gen/ap
 import { type RequestStatus, requestStatus } from "../../gen/app__calendar__agent.ts";
 import { bindScreenControlVisit, claimScreenPress, isScreenTargetProtected, screenControlVisit, screenFullyVisible, seeScreen } from "../assistant/screen-dom.ts";
 import { suiteScreenDestination, suiteScreenRowAt } from "../assistant/suite-web-screen.ts";
-import { type Request, type RequestFields, type RequestsStore, reviewedTimes } from "./requests.ts";
+import { type Request, type RequestFields, type RequestsStore, repeatsShown, reviewedTimes } from "./requests.ts";
 import { Machine as CalendarMachine } from "../../gen/app__calendar.effect.vibe";
 import { Machine as EditorMachine } from "../../gen/app__calendar__editor.effect.vibe";
 import { type Calendared, openColumn } from "./calendar.vibe";
 import { confirmDelete } from "./deletions.vibe";
 import { type Fields, confirmCalendarReschedule, dismissForm, keepShownDraft, kept, readKept, rowFields, saveCalendarReminder, saveEvent, startForm, takeOtherDraft, takeSaved, typed } from "./editor.vibe";
-import { OwnerReady, toggleCalendarVisibility } from "./owner.vibe";
+import { OwnerReady } from "./owner.vibe";
 import { type Row, type ShownStore, daysOf, onDay, searchText, searchWords } from "./shown.ts";
 import { EditPresentation, HiddenCalendars, Requests, Shown, isolatedOwner } from "./stores.vibe";
 import { type CalendarRow, calendarRowKey, datedReminders } from "./reminders.ts";
@@ -68,22 +68,22 @@ export interface CalendarProps {
   alpha?: Alpha;
 }
 
-const hourMinute = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
-const hourOnly = new Intl.DateTimeFormat(undefined, { hour: "numeric" });
+const hourMinute = dateFormat({ hour: "numeric", minute: "2-digit" });
+const hourOnly = dateFormat({ hour: "numeric" });
 const shortDateParts = { weekday: "short", month: "short", day: "numeric" } satisfies Intl.DateTimeFormatOptions;
-const shortDate = new Intl.DateTimeFormat(undefined, shortDateParts);
-const shortUtcDate = new Intl.DateTimeFormat(undefined, { ...shortDateParts, timeZone: "UTC" });
-const monthDay = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
-const monthDayYear = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" });
-const longDate = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric" });
-const fullDate = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric", year: "numeric" });
-const monthOnly = new Intl.DateTimeFormat(undefined, { month: "long" });
-const monthYear = new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric" });
+const shortDate = dateFormat(shortDateParts);
+const shortUtcDate = dateFormat({ ...shortDateParts, timeZone: "UTC" });
+const monthDay = dateFormat({ month: "short", day: "numeric" });
+const monthDayYear = dateFormat({ month: "short", day: "numeric", year: "numeric" });
+const longDate = dateFormat({ weekday: "long", month: "long", day: "numeric" });
+const fullDate = dateFormat({ weekday: "long", month: "long", day: "numeric", year: "numeric" });
+const monthOnly = dateFormat({ month: "long" });
+const monthYear = dateFormat({ month: "long", year: "numeric" });
 const monthChoices = Array.from({ length: 12 }, (_, at) => ({ value: at, label: monthOnly.format(new Date(2000, at, 1)) }));
-const narrowDay = new Intl.DateTimeFormat(undefined, { weekday: "narrow" });
-const shortDay = new Intl.DateTimeFormat(undefined, { weekday: "short" });
-const columnDate = new Intl.DateTimeFormat(undefined, { weekday: "short", day: "numeric" });
-const cellLabel = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric" });
+const narrowDay = dateFormat({ weekday: "narrow" });
+const shortDay = dateFormat({ weekday: "short" });
+const columnDate = dateFormat({ weekday: "short", day: "numeric" });
+const cellLabel = dateFormat({ weekday: "long", month: "long", day: "numeric" });
 
 const views: ReadonlyArray<{ layout: View.Layout; label: string }> = [
   { layout: "Timeline", label: "Day" },
@@ -300,7 +300,7 @@ function interval(row: Row): string {
   const spans = civilDay(row.begin) !== civilDay(last);
   if (row.allDay) return spans ? `${monthDay.format(row.begin)} – ${monthDay.format(last)} · All day` : "All day";
   const zones = showsOffsets(offset(row.begin), offset(row.end)) ? [` (${utc(offset(row.begin))})`, ` (${utc(offset(row.end))})`] : ["", ""];
-  if (spans) return `${monthDay.format(row.begin)} ${hourMinute.format(row.begin)}${zones[0]} – ${monthDay.format(last)} ${hourMinute.format(row.end)}${zones[1]}`;
+  if (spans) return `${monthDay.format(row.begin)} ${hourMinute.format(row.begin)}${zones[0]} – ${monthDay.format(row.end)} ${hourMinute.format(row.end)}${zones[1]}`;
   if (zones[0] !== "") return `${hourMinute.format(row.begin)}${zones[0]} – ${hourMinute.format(row.end)}${zones[1]}`;
   return hourMinute.formatRange(row.begin, row.end);
 }
@@ -1130,7 +1130,7 @@ export function CalendarSwitches({ runtime }: CalendarProps) {
   const showEliza = primaryRow !== undefined || hasElizaListed || signedIn;
   const phoneAllowed = allows(s.access);
   const phoneRows = phoneAllowed ? [...new Map(shown.all("Phone").map((row) => [row.calendar, row])).values()] : [];
-  const toggle = (calendar: number) => () => void runtime.runPromise(toggleCalendarVisibility(calendar));
+  const toggle = (calendar: number) => () => void view.send({ type: "toggleCalendar", calendar });
   return (
     <>
       {showEliza ? (
@@ -2236,6 +2236,7 @@ export function Proposal({ runtime, className = "mx-4 mb-2", request: bound }: C
         <dl>
           <dt className="sr-only">Title</dt><dd>{f.title || "Untitled event"}</dd>
           <dt className="sr-only">When</dt><dd>{proposalTime(f)}</dd>
+          {request?.recurrence ? <><dt className="sr-only">Repeats</dt><dd>{repeatsShown(request)}</dd></> : null}
           {f.location ? <><dt className="sr-only">Place</dt><dd>{f.location}</dd></> : null}
           <div><dt className="inline">Guests: </dt><dd className="inline">{f.attendees.length > 0 ? f.attendees.join(", ") : "No guests"}</dd></div>
           {f.description.trim() ? <><dt className="sr-only">Notes</dt><dd className="whitespace-pre-line">{f.description.trim()}</dd></> : null}

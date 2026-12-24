@@ -471,10 +471,12 @@ const INTERNAL_NOTE_ID_PAREN = /\s*\(\s*(?:id:\s*)?note-[a-z0-9][a-z0-9_-]*\s*\)
 const INTERNAL_NOTES_REVISION = /\s*(?:\(\s*)?\bnotesRevision\s*[:=]\s*\d+\s*\)?\.?/giu;
 const EXTRACT_NOTE_ID_PAREN = /\(\s*(?:id:\s*)?(note-[a-z0-9][a-z0-9_-]*)\s*\)/iu;
 const EXTRACT_NOTES_REVISION = /\bnotesRevision\s*[:=]\s*(\d+)\b/iu;
+const QUOTED_NOTE_TITLE = /("(?:[^"\\]|\\.)*")/gu;
 
 function extractNoteMetadataFromText(text: string): { readonly id?: string; readonly notesRevision?: number } {
-  const idMatch = EXTRACT_NOTE_ID_PAREN.exec(text);
-  const revMatch = EXTRACT_NOTES_REVISION.exec(text);
+  const unquoted = text.replace(QUOTED_NOTE_TITLE, "");
+  const idMatch = EXTRACT_NOTE_ID_PAREN.exec(unquoted);
+  const revMatch = EXTRACT_NOTES_REVISION.exec(unquoted);
   const revNum = revMatch?.[1] !== undefined ? Number.parseInt(revMatch[1], 10) : undefined;
   return {
     ...(idMatch?.[1] !== undefined ? { id: idMatch[1] } : {}),
@@ -485,11 +487,14 @@ function extractNoteMetadataFromText(text: string): { readonly id?: string; read
 /** Strips raw internal note UUID parentheticals and `notesRevision` fields from user-facing note replies. */
 export function sanitizeNoteUserFacingText(rawText: string, fallbackTitle?: string, actionName?: string): string {
   let cleaned = rawText
-    .replace(INTERNAL_NOTE_ID_PAREN, "")
-    .replace(INTERNAL_NOTES_REVISION, "")
-    .replace(/\s+\./gu, ".")
-    .replace(/\.\s*\./gu, ".")
-    .replace(/\s{2,}/gu, " ")
+    .split(QUOTED_NOTE_TITLE)
+    .map((part, index) => index % 2 === 1 ? part : part
+      .replace(INTERNAL_NOTE_ID_PAREN, "")
+      .replace(INTERNAL_NOTES_REVISION, "")
+      .replace(/\s+\./gu, ".")
+      .replace(/\.\s*\./gu, ".")
+      .replace(/\s{2,}/gu, " "))
+    .join("")
     .trim();
   if (actionName === "NOTES_CREATE") {
     const bareMatch = /^Created note\s+([^"'\n.][^.\n]*?)\.?$/u.exec(cleaned);

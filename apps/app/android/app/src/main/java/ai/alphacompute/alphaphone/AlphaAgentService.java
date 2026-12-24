@@ -1130,14 +1130,15 @@ public final class AlphaAgentService extends AgentService {
     }
   }
 
-  /** Starts the resident agent in zero-cloud local mode or Cloud mode as configured. */
-  public static void startAgent(Context context) {
-    if (context == null || !AlphaApplication.credentialsReady(context)) return;
+  /** Starts the resident agent in zero-cloud local mode or Cloud mode as configured, or answers false when the start is refused. */
+  public static boolean startAgent(Context context) {
+    if (context == null || !AlphaApplication.credentialsReady(context)) return false;
     synchronized (AI_MODE_LOCK) {
       requireLiveBroker(context);
-      if (launcherHeld(context) || settingsSignOutHeld(context)) return;
-      if (isUnlockedForegroundUser(context) && !clearOwnerStopped(context)) return;
+      if (launcherHeld(context) || settingsSignOutHeld(context) || pausedForUpdate()) return false;
+      if (isUnlockedForegroundUser(context) && !clearOwnerStopped(context)) return false;
       startConfigured(context, false);
+      return true;
     }
   }
 

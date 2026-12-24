@@ -3,10 +3,9 @@ import {
   DRIVE_MIME_TYPES,
   DriveProtocolFailed,
   DriveUnreachable,
+  type DriveFailure,
   type DriveScopeContext,
   type DriveSheetValueRange,
-  buildDocDeleteRange,
-  buildDocInsertText,
   classifyDriveError,
   driveCacheKey,
   isDriveExportTooLarge,
@@ -26,6 +25,8 @@ import {
 } from "../../gen/app__drive__access.ts"
 import * as Viewer from "../../gen/app__drive__viewer.effect.vibe"
 import type { Effect as Out, Event, MediaTransport, ViewerError } from "../../gen/app__drive__viewer.effect.vibe"
+import { inFlight } from "../../gen/kit__attempt.ts"
+import { unsaved } from "../../gen/kit__draft.ts"
 import {
   Cloud,
   base64ToBytes,
@@ -34,6 +35,7 @@ import {
   decodeUtf8Base64,
   encodeUtf8Base64,
   loadMediaBlobUrl,
+  readDrivePdfText,
   readOfflinePin,
   renderDrivePdfPage,
   revokeTrackedBlobUrls,
@@ -45,11 +47,13 @@ import {
   extractDocTabs,
   fileKindOfMime,
   parseCsvToDisplayCells,
+  slideTextsOf,
+  toDisplayCells,
   toUiSheets,
   toUiSlides,
 } from "./mapping.ts"
 import type { DriveComment as ClientComment, DriveFile } from "@elizaos/plugin-drive-client"
-import { DriveStore, type DriveStoreSnapshot, driveStoreFor } from "./store.vibe"
+import { DriveStore, type DriveStoreSnapshot, driveStoreFor, queueDocText, queueSlideRequests } from "./store.vibe"
 
 type ViewerPayload = NonNullable<DriveStoreSnapshot["viewer"]>
 
@@ -125,12 +129,13 @@ function baseViewer(viewerId: number, file: DriveFile, kind: FileKind, comments:
     docTabs: [],
     docBodies: {},
     docSavedBodies: {},
+    docPlaces: {},
     docPendingRequests: [],
     sheets: [],
-    sheetDirtyCells: [],
     sheetPendingRequests: [],
     freezeHeader: true,
     slides: [],
+    slideSavedTexts: {},
     slideLayouts: [],
     slideThumbUrls: {},
     slidePendingRequests: [],
@@ -250,6 +255,7 @@ effect function commitDocViewer(
   revisionId: string,
   tabs: ViewerPayload["docTabs"],
   bodies: ViewerPayload["docBodies"],
+  docPlaces: ViewerPayload["docPlaces"] = {},
   doc?: ViewerPayload["doc"],
 ): Event!!ViewerPorts {
   const store = try DriveStore
@@ -262,9 +268,37 @@ effect function commitDocViewer(
       docTabs: tabs,
       docBodies: bodies,
       docSavedBodies: { ...bodies },
+      docPlaces,
     },
   }))
   return { type: "contentLoaded", ticket, ok: true, err: "ViewerOk", pages: 0, duration: 0, tabCount: Math.max(1, tabs.length), sheetCount: 0, slideCount: 0 }
+}
+
+/** How many of a spreadsheet's first tabs the viewer reads and shows. */
+export const sheetTabsRead = 5
+
+/** The most rows Drive returns for one range. */
+const rowsPerRange = 200
+
+/** A tab's cells as Google shows them, and as they were entered. */
+effect function readSheetCells(
+  client: ReturnType<typeof cloudDriveClient>,
+  fileId: string,
+  sheetName: string,
+  rowCount: number,
+  windowEndRow: number,
+  scope: DriveScopeContext,
+): { readonly shown: DriveSheetValueRange; readonly entered: DriveSheetValueRange }!DriveFailure {
+  const read = effect function(valueRenderOption: "FORMATTED_VALUE" | "FORMULA"): DriveSheetValueRange!DriveFailure {
+    const values: DriveSheetValueRange["values"][number][] = []
+    for (let row = 0; row === 0 || row < Math.min(windowEndRow, rowCount); row += rowsPerRange) {
+      const range = `'${sheetName.replace(/'/gu, "''")}'!A${row + 1}:AX${row + rowsPerRange}`
+      const part = try client.getSheetValues(fileId, range, { valueRenderOption }, scope)
+      part.values.forEach((cells, index) => { values[row + index] = cells })
+    }
+    return { range: sheetName, majorDimension: "ROWS", values: Array.from(values, (cells) => cells ?? []) }
+  }
+  return { shown: try read("FORMATTED_VALUE"), entered: try read("FORMULA") }
 }
 
 effect function loadWorkspaceViewer(
@@ -289,14 +323,15 @@ effect function loadWorkspaceViewer(
     }
     if (!(try viewerContentCurrent(viewerId, ticket))) return loadFailed(ticket, "ViewerFailed")
     const doc = res.success
-    const { tabs, bodies } = extractDocTabs(doc)
+    const { tabs, bodies, places } = extractDocTabs(doc)
     store.revisionNumber(file.id, doc.revisionId)
-    return try commitDocViewer(ticket, viewerId, file, comments, doc.revisionId, tabs, bodies, doc)
+    return try commitDocViewer(ticket, viewerId, file, comments, doc.revisionId, tabs, bodies, places, doc)
   }
 
   if (kind === "GoogleSheet") {
     const res = try Effect.result(client.getSheet(file.id, {}, scope))
     if (Result.isFailure(res)) {
+      if (windowEndRow > Viewer.initialSheetWindowRows) return loadFailed(ticket, viewerErrorOf(res.failure))
       const fallback = try exportWorkspaceText(client, ticket, viewerId, file, DRIVE_MIME_TYPES.csv, scope, res.failure)
       if (!fallback.ok) return fallback.event
       const sheets = [{ id: "0", name: file.name || "Sheet1", displayCells: parseCsvToDisplayCells(fallback.text) }]
@@ -308,17 +343,17 @@ effect function loadWorkspaceViewer(
     }
     const spreadsheet = res.success
     const valuesBySheet = new Map<string, DriveSheetValueRange>()
-    const endRow = Math.min(2000, Math.max(200, windowEndRow))
+    const inputsBySheet = new Map<string, DriveSheetValueRange>()
     if (spreadsheet.sheets.length === 0) return loadFailed(ticket, "ViewerFailed")
-    for (const s of spreadsheet.sheets.slice(0, 5)) {
+    for (const s of spreadsheet.sheets.slice(0, sheetTabsRead)) {
       if (!(try viewerContentCurrent(viewerId, ticket))) return loadFailed(ticket, "ViewerFailed")
-      const rangeStr = `'${s.title.replace(/'/gu, "''")}'!A1:AX${endRow}`
-      const valuesRes = try Effect.result(client.getSheetValues(file.id, rangeStr, { valueRenderOption: "FORMATTED_VALUE" }, scope))
-      if (Result.isFailure(valuesRes)) return loadFailed(ticket, viewerErrorOf(valuesRes.failure))
-      valuesBySheet.set(s.title, valuesRes.success)
+      const cells = try Effect.result(readSheetCells(client, file.id, s.title, s.rowCount ?? 0, windowEndRow, scope))
+      if (Result.isFailure(cells)) return loadFailed(ticket, viewerErrorOf(cells.failure))
+      valuesBySheet.set(s.title, cells.success.shown)
+      inputsBySheet.set(s.title, cells.success.entered)
     }
     if (!(try viewerContentCurrent(viewerId, ticket))) return loadFailed(ticket, "ViewerFailed")
-    const sheets = toUiSheets({ ...spreadsheet, sheets: spreadsheet.sheets.slice(0, 5) }, valuesBySheet)
+    const sheets = toUiSheets({ ...spreadsheet, sheets: spreadsheet.sheets.slice(0, sheetTabsRead) }, valuesBySheet, inputsBySheet)
     try store.update((now) => ({
       ...now,
       viewer: { ...baseViewer(viewerId, file, kind, comments), spreadsheet, sheets, freezeHeader: (spreadsheet.sheets[0]?.frozenRowCount ?? 1) > 0 },
@@ -343,7 +378,7 @@ effect function loadWorkspaceViewer(
   store.revisionNumber(file.id, presentation.revisionId)
   try store.update((now) => ({
     ...now,
-    viewer: { ...baseViewer(viewerId, file, kind, comments), revisionId: presentation.revisionId, presentation, slides, slideLayouts: layouts },
+    viewer: { ...baseViewer(viewerId, file, kind, comments), revisionId: presentation.revisionId, presentation, slides, slideSavedTexts: slideTextsOf(slides), slideLayouts: layouts },
   }))
   return { type: "contentLoaded", ticket, ok: true, err: "ViewerOk", pages: 0, duration: 0, tabCount: 0, sheetCount: 0, slideCount: Math.max(1, slides.length) }
 }
@@ -440,7 +475,11 @@ effect function loadContentEffect(
   if (!(try viewerContentCurrent(viewerId, ticket))) return loadFailed(ticket, "ViewerFailed")
   const comments = commentsPage?.comments ?? []
   if (kind === "GoogleDoc" || kind === "GoogleSheet" || kind === "GoogleSlide") {
-    return try loadWorkspaceViewer(ticket, viewerId, file, kind, windowEndRow, scope, comments)
+    const answer = try loadWorkspaceViewer(ticket, viewerId, file, kind, windowEndRow, scope, comments)
+    if (answer.type === "contentLoaded" && !answer.ok && windowEndRow > Viewer.initialSheetWindowRows && (try viewerContentCurrent(viewerId, ticket))) {
+      try store.update((now) => ({ ...now, lastNotice: "Could not load more rows. Try again in a moment." }))
+    }
+    return answer
   }
   return try loadNativeViewer(ticket, viewerId, file, kind, transport, ownerKey, scope, comments)
 }
@@ -456,6 +495,11 @@ effect function saveContentEffect(
   const cloud = try Cloud
   const store = driveStoreFor(try DriveStore, accountNum, true)
   const account = store?.accountByNumber(accountNum)
+  if (store && (kind === "GoogleDoc" || kind === "GoogleSlide")) {
+    try store.update((now) => now.viewer?.viewerId === viewerId
+      ? ({ ...now, viewer: kind === "GoogleDoc" ? queueDocText(now.viewer) : queueSlideRequests(now.viewer, []) })
+      : now)
+  }
   const viewer = store?.snapshot().viewer
   const file = store?.fileByNumber(itemNum)
   const active = try (try Viewer.Machine).get()
@@ -468,13 +512,12 @@ effect function saveContentEffect(
   const client = cloudDriveClient(cloud)
 
   const current = () => store.isCurrent() && store.snapshot().viewer?.viewerId === viewerId
-  const commitViewerSave = (revisionId: string, savedBodies: Readonly<Record<string, string>>, lastNotice: string) =>
+  const commitViewerSave = (revisionId: string, lastNotice: string) =>
     store.update((now) => now.viewer?.viewerId === viewerId ? ({
       ...now,
       viewer: {
         ...now.viewer,
         revisionId,
-        docSavedBodies: savedBodies,
         docPendingRequests: now.viewer.docPendingRequests.slice(viewer.docPendingRequests.length),
         slidePendingRequests: now.viewer.slidePendingRequests.slice(viewer.slidePendingRequests.length),
       },
@@ -483,49 +526,62 @@ effect function saveContentEffect(
 
   const res = try Effect.result(effect {
     if (kind === "GoogleDoc") {
-      const requests: Readonly<Record<string, unknown>>[] = []
-      for (const tab of viewer.docTabs) {
-        const tabArg = tab.id === "main" ? undefined : tab.id
-        const bodyText = viewer.docBodies[tab.id] ?? ""
-        const savedBody = viewer.docSavedBodies[tab.id] ?? ""
-        if (bodyText !== savedBody) {
-          if (savedBody.length > 0) requests.push(buildDocDeleteRange(1, 1 + savedBody.length, tabArg))
-          if (bodyText.length > 0) requests.push(buildDocInsertText(1, bodyText, tabArg))
-        }
+      if (viewer.docPendingRequests.length > 0) {
+        const saved = try client.batchUpdateDoc(file.id, viewer.revisionId, viewer.docPendingRequests, scope)
+        if (!saved.revisionId?.trim()) throw new DriveProtocolFailed({ code: "invalid-response", status: 502, errorCode: "missing_revision", reason: "doc_save_unconfirmed" })
+        try commitViewerSave(saved.revisionId, "Document saved")
       }
-      for (const req of viewer.docPendingRequests) requests.push(req)
-      if (requests.length === 0) return
-      const saved = try client.batchUpdateDoc(file.id, viewer.revisionId, requests, scope)
-      if (!saved.revisionId?.trim()) throw new DriveProtocolFailed({ code: "invalid-response", status: 502, errorCode: "missing_revision", reason: "doc_save_unconfirmed" })
-      try commitViewerSave(saved.revisionId, viewer.docBodies, "Document saved")
+      if (viewer.docTabs.every(({ id }) => viewer.docPlaces[id] !== undefined)) return
+      const doc = try client.getDoc(file.id, scope)
+      const { tabs, bodies, places } = extractDocTabs(doc)
+      try store.update((now) => {
+        const shown = now.viewer
+        if (shown?.viewerId !== viewerId || shown.docPendingRequests.length > 0 || shown.docTabs.some(({ id }) => shown.docBodies[id] !== shown.docSavedBodies[id])) return now
+        return { ...now, viewer: { ...shown, doc, revisionId: doc.revisionId, docTabs: tabs, docBodies: bodies, docSavedBodies: bodies, docPlaces: places } }
+      })
       return
     }
     if (kind === "GoogleSheet") {
-      for (const dirty of viewer.sheetDirtyCells) {
+      for (const edit of viewer.sheetPendingRequests) {
         if (!current()) return
-        const cellA1 = `'${dirty.sheetName.replace(/'/gu, "''")}'!${a1Column(dirty.col)}${dirty.row + 1}`
-        try client.updateSheetValues(file.id, { range: cellA1, values: [[dirty.value]], valueInputOption: "USER_ENTERED" }, scope)
+        let sheets = (now: ViewerPayload["sheets"]) => now
+        if (edit.kind === "cell") {
+          const cellA1 = `'${edit.sheetName.replace(/'/gu, "''")}'!${a1Column(edit.col)}${edit.row + 1}`
+          try client.updateSheetValues(file.id, { range: cellA1, values: [[edit.value]], valueInputOption: edit.raw ? "RAW" : "USER_ENTERED" }, scope)
+        } else if (edit.kind === "request") {
+          try client.batchUpdateSheet(file.id, [edit.request], scope)
+        } else {
+          const { shown, entered } = try readSheetCells(client, file.id, edit.sheetName, viewer.spreadsheet?.sheets.find((sheet) => String(sheet.sheetId) === edit.sheetId)?.rowCount ?? 0, active.windowEndRow, scope)
+          sheets = (now) => now.map((sheet) => sheet.id === edit.sheetId ? { ...sheet, displayCells: toDisplayCells(shown), cellInputs: entered.values } : sheet)
+        }
+        try store.update((now) => now.viewer?.viewerId === viewerId ? ({
+          ...now,
+          viewer: { ...now.viewer, sheets: sheets(now.viewer.sheets), sheetPendingRequests: now.viewer.sheetPendingRequests.slice(1) },
+        }) : now)
       }
-      if (!current()) return
-      if (viewer.sheetPendingRequests.length > 0) {
-        try client.batchUpdateSheet(file.id, viewer.sheetPendingRequests, scope)
-      }
+      if (current()) try store.update((now) => ({ ...now, lastNotice: "Spreadsheet saved" }))
+      return
+    }
+    if (kind === "GoogleSlide") {
+      if (!viewer.slidePendingRequests.length) return
+      const saved = try client.batchUpdateSlide(file.id, viewer.revisionId, viewer.slidePendingRequests, scope)
+      if (!saved.revisionId?.trim()) throw new DriveProtocolFailed({ code: "invalid-response", status: 502, errorCode: "missing_revision", reason: "slide_save_unconfirmed" })
+      try commitViewerSave(saved.revisionId, "Presentation saved")
+      if (viewer.slides.every((slide) => slide.textIds !== undefined)) return
+      const reread = try Effect.result(client.getSlide(file.id, scope))
+      if (Result.isFailure(reread)) return
+      const added = toUiSlides(reread.success).slides.filter((slide) => viewer.slides.some((shown) => shown.id === slide.id && shown.textIds === undefined))
       try store.update((now) => now.viewer?.viewerId === viewerId ? ({
         ...now,
         viewer: {
           ...now.viewer,
-          sheetDirtyCells: now.viewer.sheetDirtyCells.slice(viewer.sheetDirtyCells.length),
-          sheetPendingRequests: now.viewer.sheetPendingRequests.slice(viewer.sheetPendingRequests.length),
+          slides: now.viewer.slides.map((slide) => {
+            const read = added.find((fresh) => fresh.id === slide.id)
+            return read === undefined ? slide : { ...read, theme: slide.theme }
+          }),
+          slideSavedTexts: { ...now.viewer.slideSavedTexts, ...slideTextsOf(added) },
         },
-        lastNotice: "Spreadsheet saved",
       }) : now)
-      return
-    }
-    if (kind === "GoogleSlide") {
-      if (!viewer.slidePendingRequests.length) throw new DriveProtocolFailed({ code: "invalid-response", status: 400, errorCode: "missing_edit", reason: "slide_save_unavailable" })
-      const saved = try client.batchUpdateSlide(file.id, viewer.revisionId, viewer.slidePendingRequests, scope)
-      if (!saved.revisionId?.trim()) throw new DriveProtocolFailed({ code: "invalid-response", status: 502, errorCode: "missing_revision", reason: "slide_save_unconfirmed" })
-      try commitViewerSave(saved.revisionId, viewer.docSavedBodies, "Presentation saved")
       return
     }
     if (kind === "PlainTextFile") {
@@ -570,21 +626,64 @@ effect function drawPdfPageEffect(ticket: number, viewerId: number, page: number
   const state = try (try Viewer.Machine).get()
   const scoped = driveStoreFor(store, state.account)
   if (!scoped || !(try viewerPdfDrawCurrent(viewerId, ticket))) return { type: "pdfPageDrawn", ticket, ok: false }
-  const rendered = try Effect.promise((signal) => renderDrivePdfPage(pdfBytes, page, ownerKey, signal))
-  if (!scoped.isCurrent() || !(try viewerPdfDrawCurrent(viewerId, ticket))) {
-    const stillOpen = Viewer.isOpen(try (try Viewer.Machine).get())
-    if (!scoped.isCurrent() || !stillOpen || store.snapshot().viewer?.viewerId !== viewerId) revokeTrackedBlobUrls(ownerKey)
-    return { type: "pdfPageDrawn", ticket, ok: false }
+  const nearest = viewer.pdfPages.toSorted((a, b) => Math.abs(a.pageNumber - page) - Math.abs(b.pageNumber - page)).slice(0, 5)
+  const undrawn = nearest.filter((near) => near.imageUrl === undefined).map((near) => near.pageNumber)
+  for (const near of undrawn) {
+    const rendered = try Effect.promise((signal) => renderDrivePdfPage(pdfBytes, near, ownerKey, signal))
+    if (!scoped.isCurrent() || !(try viewerPdfDrawCurrent(viewerId, ticket))) {
+      const stillOpen = Viewer.isOpen(try (try Viewer.Machine).get())
+      if (!scoped.isCurrent() || !stillOpen || store.snapshot().viewer?.viewerId !== viewerId) revokeTrackedBlobUrls(ownerKey)
+      return { type: "pdfPageDrawn", ticket, ok: false }
+    }
+    if (!rendered.ok) {
+      if (near !== page) continue
+      return { type: "pdfPageDrawn", ticket, ok: false }
+    }
+    try store.update((now) => {
+      if (now.viewer?.viewerId !== viewerId) return now
+      const nextPages = now.viewer.pdfPages.map((p) => p.pageNumber === near ? { ...p, imageUrl: rendered.imageUrl } : p)
+      return { ...now, viewer: { ...now.viewer, pdfPages: nextPages } }
+    })
   }
-  if (!rendered.ok) {
-    return { type: "pdfPageDrawn", ticket, ok: false }
-  }
-  try store.update((now) => {
-    if (now.viewer?.viewerId !== viewerId) return now
-    const nextPages = now.viewer.pdfPages.map((p) => p.pageNumber === page ? { ...p, imageUrl: rendered.imageUrl } : p)
-    return { ...now, viewer: { ...now.viewer, pdfPages: nextPages } }
-  })
   return { type: "pdfPageDrawn", ticket, ok: true }
+}
+
+/** Read the words on the open PDF's pages, once, for Find to search. */
+export effect function readPdfWords(): void!!(DriveStore) {
+  const store = try DriveStore
+  const viewer = store.snapshot().viewer
+  const pdfBytes = viewer?.pdfBytes
+  if (viewer === null || pdfBytes === undefined || viewer.pdfPages.some((page) => page.text !== undefined)) return
+  const texts = try Effect.promise((signal) => readDrivePdfText(pdfBytes, signal))
+  try store.update((now) => now.viewer?.viewerId === viewer.viewerId ? ({
+    ...now,
+    viewer: { ...now.viewer, pdfPages: now.viewer.pdfPages.map((page) => ({ ...page, text: texts[page.pageNumber - 1] ?? "" })) },
+  }) : now)
+}
+
+/** Save what is not saved yet and wait until no save is on its way. */
+export effect function settleDraft(): Viewer.Viewer!!(Viewer.Machine) {
+  const viewer = try Viewer.Machine
+  const settled = Stream.runHead(Stream.filter(viewer.changes, (now) => !inFlight(now.saveAttempt)))
+  try settled
+  if (Viewer.canSaveDraft(try viewer.get(), "Owner")) {
+    try contained(viewer.send({ type: "saveDraft" }, From.owner), "save drive draft")
+    try settled
+  }
+  return try viewer.get()
+}
+
+/** Leave the open file once its edits are saved; edits that could not be saved wait for the owner to drop them. */
+export effect function leaveViewer(): void!!(Viewer.Machine | DriveStore) {
+  const viewer = try Viewer.Machine
+  const { viewerId } = try viewer.get()
+  const after = try settleDraft()
+  if (after.viewerId !== viewerId) return
+  if (unsaved(after.draft)) {
+    try (try DriveStore).update((now) => now.viewer ? ({ ...now, viewer: { ...now.viewer, leaveBlocked: true } }) : now)
+    return
+  }
+  if (Viewer.canCloseViewer(after, "Owner")) try contained(viewer.send({ type: "closeViewer" }, From.owner), "close drive viewer")
 }
 
 effect function fetchSlideThumbEffect(ticket: number, viewerId: number, accountNum: number, slideIndex: number): Event!!ViewerPorts {
@@ -633,6 +732,7 @@ const backoffWatcher = started(effect {
       const cur = try viewer.get()
       if (cur.viewerId === pending.viewerId && cur.saveAttempt.id === pending.saveAttempt.id && Viewer.canBackoffElapsed(cur)) {
         try contained(viewer.send({ type: "backoffElapsed" }, From.owner), "drive viewer backoff elapsed")
+        try settleDraft()
       }
     },
   )

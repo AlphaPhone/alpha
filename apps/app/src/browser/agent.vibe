@@ -6,7 +6,7 @@ import * as Address from "../../gen/app__browser__address.effect.vibe"
 import { Machine as Shell, canAgentShowPage, showing } from "../../gen/app__shell.effect.vibe"
 import { Device, type AgentBrowserCommand, type AgentBrowserReply, type AgentPage, TabHost, hosted } from "../platform/index.vibe"
 import { contained } from "../runtime/index.vibe"
-import { Pages, addressOf, idOf, inputOf, pageOf, settledTabs, tellPage, tellTabs } from "./browser.vibe"
+import { Pages, addressOf, idOf, infoOf, inputOf, pageOf, settledTabs, tellPage, tellTabs } from "./browser.vibe"
 
 /** A page the agent asked for, with whether the owner's request that asked for it is still their latest. */
 export interface AskedPage extends AgentPage {
@@ -219,8 +219,7 @@ effect function matchingTabs(tabs: Tabs.Browser, target: string): number[]!!(Pag
   const sites: number[] = []
   const fallback: number[] = []
   for (const tab of tabs.open) {
-    const id = idOf(tab)
-    const info = try sync(() => host.web !== undefined ? host.web.info(id) : host.session.info(id))
+    const info = try sync(() => infoOf(tab, host, pages))
     const aimed = Option.getOrUndefined(try pages.aimed(tab))
     const title = (info?.title ?? "").trim().toLowerCase()
     const url = (info?.url || aimed || "").trim().toLowerCase()

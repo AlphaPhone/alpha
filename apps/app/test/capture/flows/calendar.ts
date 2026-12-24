@@ -463,19 +463,6 @@ async function discardDraft(capture: Capture) {
   await button(capture.page, "Discard it").click();
 }
 
-async function declineInvitation(capture: Capture) {
-  const { page } = capture;
-  await pick(page, 3);
-  await openEvent(page, "Northpoint partner dinner");
-  await button(page, "No").click();
-  await page.getByRole("alertdialog").waitFor();
-  await button(page, "Decline").click();
-  await button(page, "Undo").waitFor();
-  const release = await hold(page, oneEvent, "DELETE");
-  await away(capture);
-  return release;
-}
-
 async function approveInFlight(capture: Capture, id: string) {
   const { page, shot } = capture;
   await card(capture, proposed(id, "Planning block", { timeZone: zone }));
@@ -1325,14 +1312,9 @@ export const calendar: AreaFlows = {
         await calendarOpen(capture);
         await openEvent(page, "Gallery talk");
         await button(page, "Event actions").click();
-        await shot("a Google event of mine: Alpha's own Delete, no word of Google Calendar");
-        await page.getByRole("menuitem", { name: "Delete", exact: true }).click();
-        await confirmDelete(page);
-        await button(page, "Undo").waitFor();
-        await away(capture);
-        await dismissUndo(page);
-        await shot("deleted there, the agent refuses it for Google: what Alpha says");
-        await page.waitForTimeout(6000);
+        await shot("a Google event of mine: Edit, and no Delete");
+        await closeEventMenu(page);
+        await button(page, "Back to calendar").click();
         await pick(page, 2);
         await openEvent(page, "Standup");
         await button(page, "Event actions").click();
@@ -1349,7 +1331,7 @@ export const calendar: AreaFlows = {
         await openEvent(page, "Choir");
         await act(page, "Edit event");
         await page.waitForTimeout(1000);
-        await shot("a Google series: this and following and every event offered too");
+        await shot("a Google series: only this event is offered");
         await capture.press("back");
         await page.waitForTimeout(1000);
         await button(page, "Back to calendar").click();
@@ -1357,7 +1339,7 @@ export const calendar: AreaFlows = {
         await pick(page, 3);
         await openEvent(page, "Northpoint partner dinner");
         await button(page, "Event actions").click().catch(() => undefined);
-        await shot("an invitation's menu: Edit, and no Delete beside its No");
+        await shot("an invitation's menu: Edit, and no Delete");
       },
     },
     {
@@ -1412,7 +1394,7 @@ export const calendar: AreaFlows = {
     },
     {
       id: "invite",
-      title: "Answer an invitation, or decline it, where eliza's agent takes no answer for Google (plugin-calendar managed-provider.vibe)",
+      title: "An invitation of Google's, whose answer eliza's agent does not take (plugin-calendar managed-provider.vibe)",
       stories: ['spec/app/calendar/editor.md, "Story: Delete an event, or answer an invitation"'],
       async run(capture) {
         const { page, shot } = capture;
@@ -1420,21 +1402,7 @@ export const calendar: AreaFlows = {
         await pick(page, 3);
         await shot("the invitation over the day");
         await openEvent(page, "Northpoint partner dinner");
-        await shot("Going, Maybe or No");
-        await button(page, "Maybe").click();
-        await page.waitForTimeout(2500);
-        await shot("Maybe tapped, which the agent refuses for Google: what Alpha says");
-        await button(page, "Back to calendar").click();
-        await away(capture);
-        await openEvent(page, "Northpoint partner dinner");
-        await button(page, "No").click();
-        await page.getByRole("alertdialog").waitFor();
-        await shot("Decline asks first");
-        await button(page, "Decline").click();
-        await page.waitForTimeout(1500);
-        await shot("declined, with Undo");
-        await page.waitForTimeout(15_000);
-        await shot("the window over, the decline the agent refuses: what Alpha says");
+        await shot("no Going, Maybe or No: it is answered in Google Calendar");
       },
     },
     {
@@ -2717,7 +2685,7 @@ export const calendar: AreaFlows = {
         const { page, shot } = capture;
         await calendarOpen(capture);
         await openEvent(page, "Google invitation");
-        await shot("an invitation of Google's: Alpha's own Going, Maybe and No, no word of Google Calendar");
+        await shot("an invitation of Google's: no Going, Maybe or No");
         await button(page, "Back to calendar").click();
         await page.waitForTimeout(600);
         await openEvent(page, "Nobody organizes");
@@ -2727,7 +2695,7 @@ export const calendar: AreaFlows = {
         await button(page, "Back to calendar").click();
         await scroll(page, "Calendar timeline", 900);
         await openEvent(page, "Weekly invitation");
-        await shot("a repeating invitation: no Going or Maybe, only No");
+        await shot("a repeating invitation: no Going, Maybe or No");
         await button(page, "Back to calendar").click();
         await openEvent(page, "Weekly piano");
         await shot("a repeating event of the phone: edited in Android Calendar");
@@ -2859,23 +2827,6 @@ export const calendar: AreaFlows = {
           await button(page, "Discard event draft").click();
           await button(page, "Discard it").click();
         }
-        await pick(page, 3);
-        await openEvent(page, "Northpoint partner dinner");
-        await button(page, "Going").click();
-        await page.waitForTimeout(2500);
-        await shot("Going tapped, which the agent refuses for Google: what Alpha says");
-        await button(page, "Back to calendar").click();
-        await away(capture);
-        await openEvent(page, "Northpoint partner dinner");
-        await shot("read again: the invitation unanswered still");
-        const unanswered = await unread(page);
-        await button(page, "Going").click();
-        await page.waitForTimeout(3000);
-        await shot("Going tapped and refused where the day can't be read: Unconfirmed");
-        await unanswered();
-        await button(page, "Back to calendar").click();
-        await button(page, "Today").click();
-        await page.waitForTimeout(1500);
         await answers(page, oneEvent, "DELETE", { deleted: true, event: {}, receipt: {} });
         await deleted(page, "Lunch · Priya");
         await away(capture);
@@ -2928,14 +2879,6 @@ export const calendar: AreaFlows = {
         await release();
         await page.waitForTimeout(3000);
         await shot("the deletion made, the event gone");
-        const answer = await declineInvitation(capture);
-        await shot("leaving sent the decline: Declining");
-        await answer();
-        await page.waitForTimeout(3000);
-        if (await button(page, "Undo").isVisible()) await button(page, "Undo").click();
-        await page.waitForTimeout(600);
-        await openEvent(page, "Northpoint partner dinner");
-        await shot("the agent refused the decline: the invitation shows again, unchanged");
       },
     },
     {
@@ -3024,25 +2967,6 @@ export const calendar: AreaFlows = {
         await shot("the day after, without it too");
         await pick(page, chosen - 1);
         await shot("the day before keeps its own, Undo still offered");
-      },
-    },
-    {
-      id: "decline-refused",
-      title: "A decline the agent refuses, as eliza's agent at the pin does",
-      stories: ['spec/app/calendar/deletions.md, "Story: Undo a deletion before it is sent"'],
-      async run(capture) {
-        const { page, shot } = capture;
-        await calendarOpen(capture);
-        const release = await declineInvitation(capture);
-        await button(page, "Undo").waitFor({ state: "hidden" });
-        await page.waitForTimeout(800);
-        await shot("the decline on its way: Declining");
-        await release();
-        await page.waitForTimeout(800);
-        await shot("the agent takes no answer for a Google invitation: not declined, and shown again");
-        await page.waitForTimeout(8000);
-        await openEvent(page, "Northpoint partner dinner");
-        await shot("the invitation, unchanged");
       },
     },
     {
@@ -3424,26 +3348,20 @@ export const calendar: AreaFlows = {
         const { page, shot, world } = capture;
         await googleFiles(capture);
         await calendarOpen(capture);
-        const asks = async (title: string, occurrences: string) => {
-          await edit(page, "Choir");
-          await page.getByRole("textbox", { name: "Title" }).fill(title);
-          await button(page, occurrences).click();
-          await save(page);
-          if (await button(page, "Back to calendar").isVisible()) await button(page, "Back to calendar").click();
-          await page.getByRole("region", { name: "Calendar change" }).waitFor({ timeout: 20_000 });
-          await page.waitForTimeout(800);
-        };
-        await asks("Choir, upstairs", "This and following");
-        await shot("a card for this and the following occurrences");
-        await button(page, "Decline").click();
-        await page.waitForTimeout(1500);
-        await asks("Choir, downstairs", "All events");
-        await shot("a card for every event in the series");
+        await edit(page, "Choir");
+        await page.getByRole("textbox", { name: "Title" }).fill("Choir, upstairs");
+        await button(page, "This event").click();
+        await shot("Google's calendar here changes one occurrence only");
+        await save(page);
+        if (await button(page, "Back to calendar").isVisible()) await button(page, "Back to calendar").click();
+        await page.getByRole("region", { name: "Calendar change" }).waitFor({ timeout: 20_000 });
+        await page.waitForTimeout(800);
+        await shot("a card for this occurrence");
         const request = world.calendar.approvals.at(-1);
         if (request) await resolveWith(page, request, "invalidated");
         await button(page, "Approve").click();
         await page.waitForTimeout(3500);
-        await shot("approved, and refused: Google's calendar here changes one occurrence only");
+        await shot("approved, and refused");
       },
     },
     {

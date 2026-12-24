@@ -1572,9 +1572,11 @@ describe("Mode-1 Python native emitter and TargetBackend", () => {
     expect(tcNoCfg?.ok, tcNoCfg?.detail).toBe(true);
     const pyArgs = fs.readFileSync(pyrightArgsLog, "utf8");
     expect(pyArgs).toMatch(/^-p .+pyright-strict-[a-f0-9]+\.json$/);
-    const generatedCfg = JSON.parse(fs.readFileSync(pyArgs.slice(3), "utf8")) as { typeCheckingMode: string; include: string[] };
+    const generatedCfg = JSON.parse(fs.readFileSync(pyArgs.slice(3), "utf8")) as { typeCheckingMode: string; include: string[]; exclude: string[] };
     expect(generatedCfg.typeCheckingMode).toBe("strict");
-    expect(generatedCfg.include.some((p) => p.endsWith(`${path.sep}gen`))).toBe(true);
+    expect(generatedCfg.include.filter((p) => path.isAbsolute(p))).toEqual([]);
+    expect(generatedCfg.include.map((p) => path.resolve(path.dirname(pyArgs.slice(3)), p)).sort()).toEqual([path.join(ownerDir, "gen"), path.join(ownerDir, "src")]);
+    expect(generatedCfg.exclude.filter((p) => path.isAbsolute(p))).toEqual([]);
     const ruffCalls = fs.readFileSync(ruffArgsLog, "utf8");
     expect(ruffCalls).toContain("--extend-select E,F,B,S,UP,SIM,BLE,ARG,RUF");
     expect(ruffCalls).toContain("format --check src");
@@ -1674,5 +1676,27 @@ describe("Mode-1 Python native emitter and TargetBackend", () => {
     const mypyArgs = fs.readFileSync(mypyArgsLog, "utf8");
     expect(mypyArgs).toContain("--strict");
     expect(mypyArgs).toContain("gen");
+
+    // 5. A workspace member without its own .venv is checked against the one at the project root
+    const memberDir = path.join(ownerDir, "packages", "py");
+    fs.mkdirSync(path.join(memberDir, "src"), { recursive: true });
+    fs.writeFileSync(path.join(memberDir, "src", "app.py"), "X: int = 1\n", "utf8");
+    const checkMember = async (types: "pyright" | "ty") => {
+      const res = await pythonTarget.typecheck({
+        root: ownerDir, ownerDir: memberDir, dirPrefix: "packages/py", memory: makeMemory(ownerDir),
+        owner: makeTestOwnerConfig("python", types, "pytest", { dir: "packages/py" }),
+      });
+      expect(res?.ok, res?.detail).toBe(true);
+    };
+    await checkMember("pyright");
+    const memberCfg = JSON.parse(fs.readFileSync(fs.readFileSync(pyrightArgsLog, "utf8").slice(3), "utf8")) as { venvPath?: string; venv?: string };
+    expect(path.join(memberCfg.venvPath ?? "", memberCfg.venv ?? "")).toBe(path.join(ownerDir, ".venv"));
+    fs.writeFileSync(path.join(memberDir, "pyproject.toml"), "[tool.pyright]\ntypeCheckingMode = 'strict'\n");
+    await checkMember("pyright");
+    expect(fs.readFileSync(pyrightArgsLog, "utf8")).toBe(`--pythonpath ${interpreter}`);
+    const tyArgsLog = path.join(ownerDir, "ty-args.txt");
+    writeFakeBin("ty", `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "ty 1.0.0"; exit 0; fi\nprintf '%s' "$*" > "${tyArgsLog}"\nexit 0\n`);
+    await checkMember("ty");
+    expect(fs.readFileSync(tyArgsLog, "utf8")).toBe(`check --python ${path.join("..", "..", ".venv")} src`);
   });
 });

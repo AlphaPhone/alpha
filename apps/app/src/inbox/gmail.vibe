@@ -1,11 +1,12 @@
 // spec/app/inbox/index.md, "Story: See my mail"; spec/app/inbox/index.md, "Story: See my last list when offline"; spec/app/inbox/message.md, "Story: Read a message"
 import { CloudError, type MailCard, type MailMessage, type MailOperation, type MailSearch } from "@elizaos/cloud"
-import { gmailReadable, type GmailAccount, type GmailDraftSummary } from "@elizaos/plugin-inbox-client"
+import { MailUnreachable, gmailReadable, protocolFailure, type GmailAccount, type GmailDraftSummary } from "@elizaos/plugin-inbox-client"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import type { Failure, Folder, Linked, Mailbox, Selection } from "../../gen/app__inbox.ts"
 import type { Fault } from "../../gen/app__inbox__message.ts"
 import { Machine as Operations } from "../../gen/app__inbox__sending.effect.vibe"
-import { Cloud, type CloudClient } from "../platform/index.vibe"
+import { leaseRefusalReason } from "../../gen/app__platform.effect.vibe"
+import { Cloud, type CloudClient, Unsent } from "../platform/index.vibe"
 import { Attempts, type Install } from "../runtime/index.vibe"
 import { keptAttempts } from "../runtime/index.vibe"
 import { provider } from "./provider.vibe"
@@ -104,6 +105,10 @@ export service Mail {
   accept(state: Mailbox): number[]!!
   /** A mark Gmail confirmed, on the message as the list shows it. */
   relabelled(message: number, unread: boolean): void!!
+  /** The history revision Gmail holds `message` at after a change Alpha made to it. */
+  revised(message: number, history: string): void!!
+  /** The history revision Gmail's message `id` was last seen at. */
+  history(account: number, id: string): string | undefined
   /** The list on screen for `state`: none, the one kept, or the one read. */
   shown(state: Mailbox): ReadonlyArray<Letter>
   /** The first page of the unsearched Inbox read for the currently authorized credential. */
@@ -224,8 +229,9 @@ function commitAcceptedPage(ledger: Ledger, messages: Map<number, string>, page:
     ledger.messages[name] = message
   }
   for (const { message, card } of page.letters) {
+    const held = ledger.cards[String(message)]
     delete ledger.cards[String(message)]
-    ledger.cards[String(message)] = card
+    ledger.cards[String(message)] = held !== undefined && revisionOf(held) > revisionOf(card) ? held : card
   }
   const keptPage: Kept = { selection: page.selection, letters: page.letters, credential: page.credential }
   const incomingKept = page.selection.folder === "Incoming" && page.selection.query === "" ? keptPage : ledger.incomingKept
@@ -238,6 +244,16 @@ function incomingLetters(state: Mailbox, credential: number | undefined, current
     page !== undefined && page.credential === credential && page.selection.account === state.selected.account &&
     page.selection.folder === "Incoming" && page.selection.query === "")
   return found === undefined ? [] : found.letters.slice(0, pageSize)
+}
+
+function numberedCursor(cursors: Map<string, number>, tokens: Map<number, string>, token: string | null): number {
+  if (token === null) return 0
+  const found = cursors.get(token)
+  if (found !== undefined) return found
+  const next = cursors.size + 1
+  cursors.set(token, next)
+  tokens.set(next, token)
+  return next
 }
 
 export const mail = Layer.effect(Mail, effect {
@@ -266,20 +282,16 @@ export const mail = Layer.effect(Mail, effect {
     ledger = { ...ledger, [table]: { ...ledger[table], [name]: next } }
     return next
   }
-  function cursor(token: string | null): number {
-    if (token === null) return 0
-    const found = cursors.get(token)
-    if (found !== undefined) return found
-    const next = cursors.size + 1
-    cursors.set(token, next)
-    tokens.set(next, token)
-    return next
-  }
   function drop(account: number): void {
     dropAccountFromMap(account, ledger, messages, staged)
     if (current?.selection.account === account || ledger.kept?.selection.account === account) bodies.clear()
     if (current?.selection.account === account) current = undefined
     if (ledger.kept?.selection.account === account) ledger = { ...ledger, kept: undefined }
+  }
+  effect function recard(message: number, changed: MailCard): void!! {
+    if (current !== undefined) current = { ...current, letters: current.letters.map((letter) => (letter.message === message ? { ...letter, card: changed } : letter)) }
+    ledger = relabelLedger(ledger, message, changed)
+    try keep()
   }
   const credentialOf = (state: Mailbox) => state.connected.find(({ account }) => account === state.selected.account)?.credential
   const currentPage = (state: Mailbox) => state.list.status === "Loaded" ? staged.get(state.list.ticket) ?? current : current
@@ -338,7 +350,7 @@ export const mail = Layer.effect(Mail, effect {
       const name = `${account}/${card.id}`
       const message = ledger.messages[name] ?? nextId++
       const stored = ledger.cards[String(message)]
-      if (stored === undefined || stored.metadata.historyId !== card.metadata.historyId) {
+      if (stored === undefined || (stored.metadata.historyId !== card.metadata.historyId && revisionOf(stored) <= revisionOf(card))) {
         ledger.cards[String(message)] = card
         messages.set(message, name)
         ledger.messages[name] = message
@@ -367,7 +379,7 @@ export const mail = Layer.effect(Mail, effect {
       staged.set(ticket, { ticket, selection, credential, history, letters, names, pendingMarks })
       return {
         found: unique.size - seen, unread: first ? letters.filter(({ card }) => card.isUnread).length : 0,
-        following: cursor(found.nextPageToken), shifted: previous !== undefined && history !== found.mailboxHistoryId,
+        following: numberedCursor(cursors, tokens, found.nextPageToken), shifted: previous !== undefined && history !== found.mailboxHistoryId,
       }
     },
     effect accept(state: Mailbox) {
@@ -407,11 +419,19 @@ export const mail = Layer.effect(Mail, effect {
     },
     effect relabelled(message: number, unread: boolean) {
       const card = ledger.cards[String(message)]
-      if (card === undefined) return
-      const changed = { ...card, isUnread: unread }
-      if (current !== undefined) current = { ...current, letters: current.letters.map((letter) => (letter.message === message ? { ...letter, card: changed } : letter)) }
-      ledger = relabelLedger(ledger, message, changed)
-      try keep()
+      if (card !== undefined) try recard(message, { ...card, isUnread: unread })
+    },
+    effect revised(message: number, history: string) {
+      const card = ledger.cards[String(message)]
+      const before = card?.metadata.historyId
+      if (card === undefined || before === history) return
+      const account = Number(messages.get(message)?.split("/", 1)[0])
+      try recard(message, { ...card, metadata: { ...card.metadata, historyId: history } })
+      if (before) try saved.revised(account, card.id, before, history)
+    },
+    history(account: number, id: string) {
+      const message = ledger.messages[`${account}/${id}`]
+      return message === undefined ? undefined : ledger.cards[String(message)]?.metadata.historyId ?? undefined
     },
     shown(state: Mailbox) {
       if (state.pages === 0) return []
@@ -496,6 +516,7 @@ function consentOf(account: GmailAccount) {
 /** Whether Android explicitly refused the request as offline before it left the phone. */
 export function confirmedOffline(failed: unknown): boolean {
   const cause = failed instanceof Asked ? failed.cause : failed
+  if (cause instanceof MailUnreachable) return cause.cause instanceof Unsent && cause.cause.cause === "Android says the phone has no network"
   return cause instanceof CloudError && cause.failure.tag === "CloudNetwork"
     && cause.cause instanceof TypeError && cause.cause.message === "the phone has no network"
 }
@@ -503,6 +524,9 @@ export function confirmedOffline(failed: unknown): boolean {
 /** The failure of a read, as the list tells it: offline, access withdrawn, a phone that needs one more sign-in for its mail lease, or Gmail not reached for another reason. */
 export function failureOf(failed: unknown): Failure {
   const cause = failed instanceof Asked ? failed.cause : failed
+  if (cause instanceof MailUnreachable) return "Offline"
+  const refusal = protocolFailure(cause)
+  if (refusal !== null) return refusal.reason === leaseRefusalReason ? "LeaseNeeded" : [401, 403, 409].includes(refusal.status) ? "Revoked" : "Unreachable"
   if (!(cause instanceof CloudError)) return "Unreachable"
   const failure = cause.failure
   if (failure.tag === "CloudNetwork") return "Offline"
@@ -668,6 +692,11 @@ export effect function operate(id: number, account: number, proposal: Proposal, 
     ? endedAs(dispatched.operation) : { done: false, known: false, expired: false }
 }
 
+/** Delete `copy`, Gmail's saved copy of the draft that the confirmed send `attempt` sent, once, where it is still as Alpha saved it. */
+export effect function deleteSentCopy(attempt: number, account: number, copy: { readonly id: string; readonly digest: string }): void!!(Cloud | Mail | Attempts) {
+  try operate(attempt, account, { kind: "draft-delete", draftId: copy.id, expectedDigest: copy.digest, confirmPermanentDelete: true }, { at: 1 })
+}
+
 // spec/app/inbox/sending.md, "An imported in-flight operation is taken in, is never sent again, and ends as Gmail's record of it says"
 /** What Gmail recorded of the request `requestId` of `account`, of kind `kind`: read only, never prepared or dispatched again. An answer for another request or kind is unknown. */
 export effect function recorded(account: number, requestId: string, kind: Proposal["kind"]): Changed!!(Cloud | Mail) {
@@ -685,10 +714,20 @@ export effect function recorded(account: number, requestId: string, kind: Propos
   return receipt.requestId === requestId && receipt.kind === kind ? endedAs(read.operation) : { done: false, known: false, expired: false }
 }
 
-/** Change one message's labels in Gmail, once, as `operate` does, at the history revision the list read it at. */
+/**
+ * Change one message's labels in Gmail, once, as `operate` does, at the history revision Alpha last saw it at, and keep
+ * the revision the change moved it to: Gmail refuses the next request at the one before.
+ */
 export effect function relabel(id: number, account: number, message: number, kind: "mark-read" | "mark-unread" | "archive" | "unarchive" | "trash" | "untrash" | "star" | "unstar", at = 0, history?: string): Changed!!(Cloud | Mail | Attempts) {
   const ledger = try Mail
   const messageId = ledger.gmailId(message, account)
   if (messageId === undefined) return refusedBefore
-  return try operate(id, account, { kind, messageId, expectedHistoryId: history ?? ledger.card(message)?.metadata.historyId ?? "" }, { at })
+  const generation = ledger.generation(account)
+  const ended = try operate(id, account, { kind, messageId, expectedHistoryId: history ?? ledger.card(message)?.metadata.historyId ?? "" }, { at })
+  if (!ended.done) return ended
+  const told = ended.result?.["historyId"]
+  const revision = typeof told === "string" ? told
+    : (Effect.map(bodyAt(account, messageId), (read) => read.message.metadata.historyId) catch () => undefined)
+  if (revision && ledger.generation(account) === generation) try ledger.revised(message, revision)
+  return ended
 }

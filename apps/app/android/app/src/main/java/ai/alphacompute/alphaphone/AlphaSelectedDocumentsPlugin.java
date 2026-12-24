@@ -182,9 +182,8 @@ public final class AlphaSelectedDocumentsPlugin extends Plugin {
     String type = StorageBrowser.mime(file.getName());
     StructStat before = Os.lstat(file.getPath());
     String receipt = attachmentReceipt(file, before);
-    Double size = call.getDouble("size");
-    Double modified = call.getDouble("modified");
-    if (size == null || modified == null || size != before.st_size || modified != file.lastModified()
+    if (!(call.getData().opt("size") instanceof Number size) || !(call.getData().opt("modified") instanceof Number modified)
+      || size.longValue() != before.st_size || modified.longValue() / 1000 != file.lastModified() / 1000
       || before.st_size < 1 || before.st_size > attachmentLimit(type) || !STORAGE_ATTACHMENT_TYPES.contains(type)
       || !file.getName().equals(call.getString("name")) || !type.equals(call.getString("mimeType"))
       || !stillReviewed(call, receipt)) {

@@ -358,12 +358,17 @@ class OobeController(
                 errorMessage = null,
             )
         }
+        preferences.setPreferredEngineId(_state.value.selectedAiOption.id)
         persistActiveStep()
     }
 
     fun syncAccountSignedIn(isSignedIn: Boolean) {
         if (!isSignedIn) return
         preferences.setDeviceConfiguredFlag(true)
+        val shown = _state.value
+        if (shown.step == OobeStep.SIGN_IN && shown.selectedAiOption != OobeAiOption.ALPHA_CLOUD) {
+            preferences.setPreferredEngineId(OobeAiOption.ALPHA_CLOUD.id)
+        }
         _state.update { current ->
             current.copy(
                 skippedSignIn = false,
@@ -383,6 +388,7 @@ class OobeController(
     }
 
     fun selectAiOption(option: OobeAiOption) {
+        preferences.setPreferredEngineId(option.id)
         _state.update {
             it.copy(
                 selectedAiOption = option,

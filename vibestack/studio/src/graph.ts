@@ -27,6 +27,8 @@ export interface GraphNode {
   goal?: string;
   invariants: string[];
   predicate?: string;
+  /** What `predicate` says as Quint, of a state `s`. */
+  condition?: string;
 }
 
 export interface GraphEdge {
@@ -275,7 +277,7 @@ function parseRecordFields(body: string): { name: string; type: string }[] | und
 }
 
 function parseEnumVariants(body: string): string[] | undefined {
-  const parts = splitTopLevel(body, "|");
+  const parts = splitTopLevel(body.trim().replace(/^\|/, ""), "|");
   if (parts.length < 2) return undefined;
   return parts.every((p) => /^[A-Z][A-Za-z0-9_]*$/.test(p)) ? parts : undefined;
 }
@@ -697,6 +699,7 @@ function buildProjectedProjection(
   ctx: ProjectionContext,
   boolField: string,
   listField: string,
+  listType: string,
 ): ProjectionOutput {
   const { parsed, initialObj, transitions, guards, roles } = ctx;
   const { meta, labels } = projectedMeta(boolField, listField);
@@ -709,8 +712,15 @@ function buildProjectedProjection(
     [meta.ids.ff]: `!${boolField} && ${listField}.length == 0`,
     [meta.ids.ft]: `!${boolField} && ${listField}.length > 0`,
   };
+  const count = `s.${listField}.${listType.startsWith("Set[") ? "size" : "length"}()`;
+  const conditions: Record<string, string> = {
+    [meta.ids.tf]: `s.${boolField} and ${count} == 0`,
+    [meta.ids.tt]: `s.${boolField} and ${count} > 0`,
+    [meta.ids.ff]: `not(s.${boolField}) and ${count} == 0`,
+    [meta.ids.ft]: `not(s.${boolField}) and ${count} > 0`,
+  };
   const nodes: GraphNode[] = [meta.ids.tf, meta.ids.tt, meta.ids.ff, meta.ids.ft].map((id) => ({
-    id, label: labels[id], ...(id === initId ? { initial: true } : {}), invariants: [], predicate: predicates[id],
+    id, label: labels[id], ...(id === initId ? { initial: true } : {}), invariants: [], predicate: predicates[id], condition: conditions[id],
   }));
   const nodeMap = new Map(nodes.map((n) => [n.id, n]));
   const globalInvariants: SpecModelGraph["globalInvariants"] = parsed.defs
@@ -720,8 +730,8 @@ function buildProjectedProjection(
   const escList = escapeRegex(listField);
   const goals = collectGoals(parsed.defs, nodeMap, (expr) => {
     const negBool = new RegExp(`not\\s*\\(\\s*\\w+\\.${escBool}\\s*\\)`).test(expr);
-    const hasItems = new RegExp(`\\w+\\.${escList}\\.length\\(\\)\\s*(?:>|>=)\\s*[1-9]`).test(expr);
-    const noItems = new RegExp(`\\w+\\.${escList}\\.length\\(\\)\\s*==\\s*0`).test(expr);
+    const hasItems = new RegExp(`\\w+\\.${escList}\\.(?:length|size)\\(\\)\\s*(?:>\\s*0|>=?\\s*[1-9])`).test(expr);
+    const noItems = new RegExp(`\\w+\\.${escList}\\.(?:length|size)\\(\\)\\s*==\\s*0`).test(expr);
     const id = negBool ? (hasItems ? meta.ids.ft : meta.ids.ff) : noItems ? meta.ids.tf : hasItems ? meta.ids.tt : undefined;
     return id ? { id, exact: false } : undefined;
   });
@@ -773,7 +783,7 @@ function chooseProjection(
   stateFields: { name: string; type: string }[],
   guards: Map<string, ParsedDef>,
 ): { kind: "enum"; statusField: string; enumType: string; variants: string[] }
-  | { kind: "projected"; boolField: string; listField: string }
+  | { kind: "projected"; boolField: string; listField: string; listType: string }
   | { kind: "topology" }
   | { kind: "library" } {
   const hasInitial = parsed.vals.some((v) => v.name === "initial");
@@ -789,8 +799,8 @@ function chooseProjection(
   const listFields = stateFields.filter((f) => /^(?:List|Set)\[/.test(f.type));
   if (boolFields.length && listFields.length) {
     const boolField = PRIMARY_BOOL_FIELDS.find((n) => boolFields.some((f) => f.name === n)) ?? boolFields[0].name;
-    const listField = PRIMARY_LIST_FIELDS.find((n) => listFields.some((f) => f.name === n)) ?? listFields[0].name;
-    return { kind: "projected", boolField, listField };
+    const list = PRIMARY_LIST_FIELDS.map((n) => listFields.find((f) => f.name === n)).find(Boolean) ?? listFields[0];
+    return { kind: "projected", boolField, listField: list.name, listType: list.type };
   }
   return stateType || hasInitial ? { kind: "topology" } : { kind: "library" };
 }
@@ -1001,7 +1011,7 @@ export function graphOfSpec(
     ));
   } else if (proj.kind === "projected") {
     ({ nodes, edges, globalInvariants, goals, projectionLabel } = buildProjectedProjection(
-      ctx, proj.boolField, proj.listField,
+      ctx, proj.boolField, proj.listField, proj.listType,
     ));
   } else if (proj.kind === "topology") {
     const hubId = stateType ?? "State";

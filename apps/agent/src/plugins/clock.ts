@@ -153,6 +153,71 @@ const WORLD_CITIES: readonly CityEntry[] = [
   { city: "UTC", region: "Coordinated Universal Time", timeZone: "UTC", aliases: ["gmt", "universal"] },
 ];
 
+/** What else a listed region is called, beyond its two-letter country code. */
+const REGION_NAMES: ReadonlyMap<string, readonly string[]> = new Map([
+  ["United States", ["usa", "united states of america", "america"]],
+  ["United Kingdom", ["great britain", "britain"]],
+  ["Ireland", ["republic of ireland"]],
+  ["Netherlands", ["holland"]],
+  ["Turkey", ["türkiye", "turkiye", "tr"]],
+  ["Russia", ["russian federation"]],
+  ["Myanmar", ["burma", "mm"]],
+  ["Vietnam", ["viet nam"]],
+  ["Hong Kong", ["hong kong sar", "china"]],
+  ["China", ["people's republic of china", "prc"]],
+  ["South Korea", ["republic of korea"]],
+]);
+
+const countryNames = new Intl.DisplayNames(["en"], { type: "region" });
+
+/** The state or province that a listed city's name may be followed by. */
+const CITY_AREAS: ReadonlyMap<string, readonly string[]> = new Map([
+  ["New York", ["new york", "ny"]],
+  ["Los Angeles", ["california", "ca"]],
+  ["Chicago", ["illinois", "il"]],
+  ["Denver", ["colorado", "co"]],
+  ["Phoenix", ["az"]],
+  ["San Francisco", ["california", "ca"]],
+  ["Seattle", ["washington", "wa"]],
+  ["Miami", ["florida", "fl"]],
+  ["Boston", ["massachusetts", "ma"]],
+  ["Atlanta", ["georgia", "ga"]],
+  ["Dallas", ["texas", "tx"]],
+  ["Houston", ["texas", "tx"]],
+  ["Anchorage", ["ak"]],
+  ["Honolulu", ["hi"]],
+  ["Toronto", ["ontario", "on"]],
+  ["Vancouver", ["british columbia", "bc"]],
+  ["Montreal", ["quebec", "qc"]],
+  ["Calgary", ["alberta", "ab"]],
+  ["Halifax", ["nova scotia", "ns"]],
+  ["St. John's", ["newfoundland", "nl"]],
+  ["London", ["england"]],
+  ["Perth", ["western australia", "wa"]],
+  ["Adelaide", ["south australia", "sa"]],
+  ["Darwin", ["northern territory", "nt"]],
+  ["Brisbane", ["queensland", "qld"]],
+  ["Sydney", ["new south wales", "nsw"]],
+  ["Melbourne", ["victoria", "vic"]],
+]);
+
+function plainPlace(text: string): string {
+  return text.toLowerCase().replace(/\./gu, "").replace(/\bthe\b/gu, " ").replace(/[\s,]+/gu, " ").trim();
+}
+
+/** Whether what follows a city's name only says where that city is. */
+function placesCity(entry: CityEntry, rest: string): boolean {
+  const code = /^[a-z]{2}\b/u.exec(rest)?.[0];
+  const country = code !== undefined && countryNames.of(code.toUpperCase()) === entry.region ? [code] : [];
+  return ["city", entry.region, ...country, ...(entry.aliases ?? []), ...(REGION_NAMES.get(entry.region) ?? []), ...(CITY_AREAS.get(entry.city) ?? [])].map(plainPlace)
+    .some((area) => rest === area || (rest.startsWith(`${area} `) && placesCity(entry, rest.slice(area.length + 1))));
+}
+
+function namesCity(entry: CityEntry, place: string): boolean {
+  return [entry.city, ...(entry.aliases ?? [])].map(plainPlace)
+    .some((name) => place === name || (place.startsWith(`${name} `) && placesCity(entry, place.slice(name.length + 1))));
+}
+
 /** Resolve a city name, alias, or IANA timezone identifier to a curated city entry. */
 export function resolveWorldCity(query: string): { readonly city: string; readonly region: string; readonly timeZone: string } | undefined {
   const cleaned = query.trim();
@@ -163,10 +228,8 @@ export function resolveWorldCity(query: string): { readonly city: string; readon
     || entry.timeZone.toLowerCase() === lower
     || (entry.aliases?.some((alias) => alias === lower) ?? false));
   if (exact !== undefined) return { city: exact.city, region: exact.region, timeZone: exact.timeZone };
-  const partial = WORLD_CITIES.find((entry) =>
-    entry.city.toLowerCase().includes(lower)
-    || lower.includes(entry.city.toLowerCase())
-    || entry.region.toLowerCase() === lower);
+  const partial = WORLD_CITIES.find((entry) => namesCity(entry, plainPlace(cleaned)))
+    ?? WORLD_CITIES.find((entry) => entry.city.toLowerCase().startsWith(lower) || entry.region.toLowerCase() === lower);
   if (partial !== undefined) return { city: partial.city, region: partial.region, timeZone: partial.timeZone };
   if (isValidTimeZone(cleaned)) {
     const cityPart = cleaned.split("/").pop()?.replace(/_/g, " ") ?? cleaned;
@@ -647,8 +710,13 @@ function handleClockWorld(store: AlphaAppsStore, params: Record<string, unknown>
   if (op !== "add_city" && op !== "time_in") {
     return { success: false, text: `Unknown world clock action "${op}".` };
   }
-  const resolved = resolveWorldCity(query);
-  if (resolved === undefined) return { success: false, text: `Could not recognize city or time zone "${query}".` };
+  const city = readString(params, "city");
+  const timeZone = readString(params, "timeZone");
+  const listed = resolveWorldCity(query);
+  const resolved = city !== undefined && timeZone !== undefined && /^(?!etc\/).+\//iu.test(timeZone) && isValidTimeZone(timeZone) && listed?.timeZone !== timeZone
+    ? { city, region: "", timeZone }
+    : listed;
+  if (resolved === undefined) return { success: false, text: `Could not recognize city or time zone "${query}". Pass timeZone, the IANA zone of that city.` };
   if (op === "add_city") {
     try {
       const added = store.addWorldCity(resolved);
@@ -675,10 +743,13 @@ const stopwatchLeaves: Readonly<Record<StopwatchCommand, ReadonlyArray<ClockStop
   ResetStopwatch: ["reset"],
 };
 
+function formatElapsed(ms: number): string {
+  return formatDuration(Math.floor(ms / 1000) * 1000);
+}
+
 function stopwatchState(stopwatch: ClockStopwatchRecord, nowMs: number): string {
   if (stopwatch.status === "reset") return "reset to zero";
-  const elapsed = formatDuration(Math.floor(stopwatchElapsed(stopwatchOf(stopwatch), nowMs) / 1000) * 1000);
-  return `${stopwatch.status} at ${elapsed}`;
+  return `${stopwatch.status} at ${formatElapsed(stopwatchElapsed(stopwatchOf(stopwatch), nowMs))}`;
 }
 
 function handleClockStopwatch(store: AlphaAppsStore, params: Record<string, unknown>) {
@@ -694,7 +765,7 @@ function handleClockStopwatch(store: AlphaAppsStore, params: Record<string, unkn
   const state = stopwatchState(stopwatch, nowMs);
   const lap = stopwatch.laps.at(-1);
   if (changed && command === "LapStopwatch" && lap !== undefined) {
-    return { success: true, turnComplete: true, text: `Lap ${lap.number}: ${formatDuration(lap.splitMs)}, at ${formatDuration(lap.totalMs)}; the stopwatch is ${state}.`, data: { op, stopwatch } };
+    return { success: true, turnComplete: true, text: `Lap ${lap.number}: ${formatElapsed(lap.splitMs)}, at ${formatElapsed(lap.totalMs)}; the stopwatch is ${state}.`, data: { op, stopwatch } };
   }
   if (changed) return { success: true, turnComplete: true, text: `The stopwatch is now ${state}.`, data: { op, stopwatch } };
   const already = stopwatchLeaves[command].includes(stopwatch.status);
@@ -706,7 +777,8 @@ type ClockActionResult = NonNullable<Awaited<ReturnType<AgentAction["handler"]>>
 type ClockParameters = NonNullable<AgentAction["parameters"]>;
 type ClockMessage = Parameters<AgentAction["handler"]>[1];
 
-function clockTimeZone(message: ClockMessage, launchZone: string): string {
+/** The zone the phone was in when it sent this turn, else `launchZone`. */
+export function clockTimeZone(message: ClockMessage, launchZone: string): string {
   const { observation, voiceUi } = readTurnContext(message);
   return [observation?.timeZone, voiceUi?.uiTimeZone].find((zone) => zone !== undefined && isValidTimeZone(zone)) ?? launchZone;
 }
@@ -844,7 +916,7 @@ export function clockActions(store: AlphaAppsStore, launchZone: string, gate: De
       [
         { name: "action", description: "Op.", required: true, schema: { type: "string", enum: ["time_in", "add_city", "remove_city", "list"] } },
         { name: "city", description: "City name.", required: false, schema: { type: "string" } },
-        { name: "timeZone", description: "IANA zone if no city (e.g. Europe/London).", required: false, schema: { type: "string" } },
+        { name: "timeZone", description: "IANA zone of the city (e.g. Europe/London).", required: false, schema: { type: "string" } },
         idParameter(),
       ],
       (params) => handleClockWorld(store, params),

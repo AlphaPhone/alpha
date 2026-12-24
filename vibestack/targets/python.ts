@@ -234,7 +234,11 @@ function omittedPythonInput(ownerDir: string, include: readonly unknown[] | unde
     || (include !== undefined && !include.some((glob) => matches(file, glob)))));
 }
 
-function readPyrightConfig(ownerDir: string, checker: "pyright" | "basedpyright"): { error?: string; interpreter?: string } | undefined {
+function venvHome(ownerDir: string, root: string): string | undefined {
+  return [ownerDir, root].find((dir) => fs.existsSync(path.join(dir, ".venv")));
+}
+
+function readPyrightConfig(root: string, ownerDir: string, checker: "pyright" | "basedpyright"): { error?: string; interpreter?: string } | undefined {
   const json = fs.existsSync(path.join(ownerDir, "pyrightconfig.json"));
   const file = json ? "pyrightconfig.json" : "pyproject.toml";
   const abs = path.join(ownerDir, file);
@@ -255,7 +259,8 @@ function readPyrightConfig(ownerDir: string, checker: "pyright" | "basedpyright"
     const omitted = omittedPythonInput(ownerDir, include, exclude);
     if (omitted) return { error: `[${checker}]\n${file} leaves ${omitted} unchecked. Include ${omitted.split("/")[0]}/ and remove matching ignore or exclude globs, then rerun vibestack check --only types.` };
     if (config.venv || config.venvPath || config.pythonPath || config.extends) return {};
-    return { interpreter: executableInVenv(ownerDir, "python") ?? executableInVenv(ownerDir, "python3") };
+    const venv = venvHome(ownerDir, root);
+    return venv ? { interpreter: executableInVenv(venv, "python") ?? executableInVenv(venv, "python3") } : {};
   } catch (error) {
     return { error: `[${checker}]\nfailed to parse ${file}: ${error instanceof Error ? error.message : String(error)}` };
   }
@@ -263,18 +268,18 @@ function readPyrightConfig(ownerDir: string, checker: "pyright" | "basedpyright"
 
 function writeStrictPyrightConfig(root: string, ownerDir: string, dirs: readonly string[]): string {
   const absOwner = path.resolve(ownerDir);
-  const absDirs = dirs.map((d) => path.resolve(absOwner, d));
+  const cfgPath = path.join(cacheDirectory(path.resolve(root)), `pyright-strict-${digest(absOwner).slice(0, 10)}.json`);
+  const fromConfig = (d: string) => path.relative(path.dirname(cfgPath), path.resolve(absOwner, d)).replaceAll(path.sep, "/") || ".";
   const extraPaths = [path.resolve(absOwner, "src"), absOwner].filter((p) => fs.existsSync(p));
-  const hasVenv = fs.existsSync(path.join(absOwner, ".venv"));
+  const venv = venvHome(absOwner, path.resolve(root));
   const cfg: Record<string, unknown> = {
-    include: absDirs,
-    exclude: [...PY_IGNORE_DIRS].map((d) => path.resolve(absOwner, d)),
+    include: dirs.map(fromConfig),
+    exclude: PY_IGNORE_DIRS.map(fromConfig),
     typeCheckingMode: "strict",
     extraPaths,
     reportMissingTypeStubs: "none",
-    ...(hasVenv ? { venvPath: absOwner, venv: ".venv" } : {}),
+    ...(venv ? { venvPath: venv, venv: ".venv" } : {}),
   };
-  const cfgPath = path.join(cacheDirectory(root), `pyright-strict-${digest(absOwner).slice(0, 10)}.json`);
   writeWhole(cfgPath, `${JSON.stringify(cfg, null, 2)}\n`);
   return cfgPath;
 }
@@ -721,7 +726,7 @@ async function checkPythonSources(req: TypecheckRequest): Promise<StageOutcome> 
     req.root,
     "types",
     req.dirPrefix,
-    "py-types-v9",
+    "py-types-v10",
     req.ownerDir,
     "normal",
     req.memory,
@@ -765,7 +770,8 @@ async function checkPythonSources(req: TypecheckRequest): Promise<StageOutcome> 
       if (!tyTool) return missingPythonChecker("ty");
       const targets = tyDirs.length ? tyDirs : pyrightDirs;
       if (!targets.length) return {};
-      const venvArgs = fs.existsSync(path.join(req.ownerDir, ".venv")) ? ["--python", ".venv"] : [];
+      const venv = venvHome(req.ownerDir, req.root);
+      const venvArgs = venv ? ["--python", path.relative(req.ownerDir, path.join(venv, ".venv"))] : [];
       const r = await runToolStep(tyTool.exe, [...tyTool.prefix, "check", ...venvArgs, ...targets], req.ownerDir, env, req.memory.actionSignal);
       if (!r.ok && tyTool.viaUv && MISSING_PYTHON_TOOL.test(r.out)) return missingPythonChecker("ty", r.out);
       return { ran: "ty", ...(r.ok ? {} : { failure: `[ty]\n${r.out}` }) };
@@ -774,7 +780,7 @@ async function checkPythonSources(req: TypecheckRequest): Promise<StageOutcome> 
     if (typesMode === "basedpyright") {
       const bpTool = resolvePythonTool("basedpyright", req.ownerDir, req.root);
       if (!bpTool) return missingPythonChecker("basedpyright");
-      const config = readPyrightConfig(req.ownerDir, "basedpyright");
+      const config = readPyrightConfig(req.root, req.ownerDir, "basedpyright");
       if (config?.error) return { ran: "basedpyright", failure: config.error };
       if (!config && !pyrightDirs.length) return {};
       const args = config
@@ -797,7 +803,7 @@ async function checkPythonSources(req: TypecheckRequest): Promise<StageOutcome> 
 
     const pyrightTool = resolvePythonTool("pyright", req.ownerDir, req.root);
     if (!pyrightTool) return missingPythonChecker("pyright");
-    const config = readPyrightConfig(req.ownerDir, "pyright");
+    const config = readPyrightConfig(req.root, req.ownerDir, "pyright");
     if (config?.error) return { ran: "pyright", failure: config.error };
     if (!config && !pyrightDirs.length) return {};
     const pyrightArgs = config

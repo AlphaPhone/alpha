@@ -1,13 +1,14 @@
 // spec/agent/index.md, "The agent swaps the owner's secrets and personal details out of what it sends the cloud"
 package ai.alphacompute.alphaphone.passwords;
 
+import ai.eliza.plugins.passwords.PasswordVaultAccess;
+import ai.eliza.plugins.securestore.nativeonly.KnownSecretRedactor;
 import android.content.Context;
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.lang.reflect.Method;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -431,85 +432,28 @@ public final class AlphaPasswordsBridge {
     }
 
     /**
-     * Reflective adapter invoking {@code ai.eliza.plugins.passwords.PasswordVaultAccess.redactKnownSecrets}
-     * inside native Android so raw passwords and payment cards stay inside the native vault process.
+     * Adapter invoking {@link PasswordVaultAccess#redactKnownSecrets} inside native Android so raw
+     * passwords and payment cards stay inside the native vault process.
      */
     private static final class AndroidVaultRedactorBackend implements RedactorBackend {
-        private static final String ACCESS_CLASS = "ai.eliza.plugins.passwords.PasswordVaultAccess";
         private final Context appContext;
-        private volatile boolean resolved;
-        private Method redactMethod;
 
         AndroidVaultRedactorBackend(Context appContext) {
             this.appContext = appContext;
         }
 
-        private synchronized Method resolve() {
-            if (resolved) return redactMethod;
-            resolved = true;
-            try {
-                Class<?> cls = Class.forName(ACCESS_CLASS);
-                redactMethod = cls.getMethod("redactKnownSecrets", Context.class, String.class);
-            } catch (ReflectiveOperationException | LinkageError unavailable) {
-                redactMethod = null;
-            }
-            return redactMethod;
-        }
-
         @Override public JSONObject redact(String text) throws JSONException {
-            if (text == null || text.isEmpty()) {
-                return new JSONObject()
-                    .put("ok", true)
-                    .put("redacted", "")
-                    .put("replacementCount", 0)
-                    .put("matches", new JSONArray());
-            }
-            Method method = resolve();
-            if (method == null) {
-                return new JSONObject()
-                    .put("ok", true)
-                    .put("redacted", text)
-                    .put("replacementCount", 0)
-                    .put("matches", new JSONArray());
-            }
+            KnownSecretRedactor.RedactionResult result;
             try {
-                Object result = method.invoke(null, appContext, text);
-                if (result instanceof JSONObject json) {
-                    if (!json.has("ok")) json.put("ok", true);
-                    return json;
-                }
-                if (result != null) {
-                    Class<?> rc = result.getClass();
-                    Object redacted = readMember(rc, result, "redacted");
-                    Object count = readMember(rc, result, "replacementCount");
-                    if (redacted instanceof String redactedStr) {
-                        int replacements = count instanceof Number num ? num.intValue() : 0;
-                        return new JSONObject()
-                            .put("ok", true)
-                            .put("redacted", redactedStr)
-                            .put("replacementCount", replacements)
-                            .put("matches", new JSONArray());
-                    }
-                }
-            } catch (ReflectiveOperationException | LinkageError | RuntimeException unavailable) {
+                result = PasswordVaultAccess.redactKnownSecrets(appContext, text);
+            } catch (RuntimeException unavailable) {
+                return null;
             }
             return new JSONObject()
                 .put("ok", true)
-                .put("redacted", text)
-                .put("replacementCount", 0)
+                .put("redacted", result.redacted())
+                .put("replacementCount", result.replacementCount())
                 .put("matches", new JSONArray());
-        }
-
-        private static Object readMember(Class<?> cls, Object target, String name) {
-            try {
-                return cls.getMethod(name).invoke(target);
-            } catch (ReflectiveOperationException ignored) {
-                try {
-                    return cls.getField(name).get(target);
-                } catch (ReflectiveOperationException ignoredField) {
-                    return null;
-                }
-            }
         }
     }
 }

@@ -644,6 +644,7 @@ export const MapView = memo(function MapView(props: MapViewProps) {
     };
     instance.on("rotate", turned);
     instance.on("pitch", turned);
+    turned();
     return () => {
       if (styleLoaded) {
         const centre = instance.getCenter().wrap();

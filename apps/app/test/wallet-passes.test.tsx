@@ -3,11 +3,11 @@ import { Effect } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { Machine as Passes } from "../gen/app__wallet__passes.effect.vibe";
-import { encodeAztec, encodeCode128, encodePdf417 } from "../src/wallet/barcode.ts";
+import { type BarcodeDrawing, encodeAztec, encodeCode128, encodePdf417 } from "../src/wallet/barcode.ts";
 import wallet from "../src/wallet/index.tsx";
 import { importPkpassBytes } from "../src/wallet/passes.vibe";
 import { containsPaymentCardData, decodePassRecords, looksLikePaymentCardPan, luhnValid, parsePkpass, validateBankLinkUrl } from "../src/wallet/pkpass.ts";
-import { button, closeAll, drawn, fill, hardware, only, open, press, pressOnTop, underAct, until } from "./alpha.tsx";
+import { button, closeAll, drawn, fill, hardware, later, only, open, press, pressOnTop, underAct, until } from "./alpha.tsx";
 import { scene } from "./fakes/scene.ts";
 
 underAct();
@@ -114,6 +114,16 @@ async function openWalletPasses(world = { ...scene(), phone: false }) {
   return { ...running, runtime, deck };
 }
 
+/** The dark and light modules of each row a barcode draws, as one base-36 number a row. */
+function symbolRows(drawing: BarcodeDrawing | undefined, rowHeight: number): string {
+  const rows = new Map<number, bigint>();
+  const runs = [...(drawing?.path ?? "").matchAll(/M(\d+) (\d+)h(\d+)/g)].map(([, x, y, dark]) => ({ x: Number(x), y: Number(y), dark: Number(dark) }));
+  const right = Math.max(...runs.map(({ x, dark }) => x + dark));
+  const top = Math.min(...runs.map(({ y }) => y));
+  for (const { x, y, dark } of runs) rows.set((y - top) / rowHeight, (rows.get((y - top) / rowHeight) ?? 0n) + (((1n << BigInt(dark)) - 1n) << BigInt(right - x - dark)));
+  return [...rows].sort(([a], [b]) => a - b).map(([, row]) => row.toString(36)).join(" ");
+}
+
 describe("Wallet Passes & Cards", () => {
   it('Parses stored and deflated .pkpass archives, extracts barcodes/fields/logos, and rejects zip-slip or raw PANs (spec/app/wallet/passes.md, "Story: Add or import a pass while rejecting raw payment card numbers")', async () => {
     const boardingJson = JSON.stringify({
@@ -167,6 +177,8 @@ describe("Wallet Passes & Cards", () => {
     expect(luhnValid("4532015112830366")).toBe(true);
     expect(looksLikePaymentCardPan("4532-0151-1283-0366")).toBe(true);
     expect(looksLikePaymentCardPan("UA837-MEMBER-99210")).toBe(false);
+    expect(["4111 1111 1111 1111 12/25", "4111111111111111 12/28 123", "Card 1 4111 1111 1111 1111", "4111-1111-1111-1111 05/27", "378282246310005 1234", "94111111111111111123"].map(looksLikePaymentCardPan))
+      .toEqual([true, true, true, true, true, false]);
     expect(containsPaymentCardData(["Member 4412"], [{ key: "cvv", label: "CVV", value: "412" }])).toBe(true);
 
     const decodedImages = decodePassRecords(JSON.stringify([{
@@ -179,6 +191,8 @@ describe("Wallet Passes & Cards", () => {
     }]));
     expect(decodedImages[0]?.logoDataUrl).toBe("");
     expect(decodedImages[0]?.stripDataUrl).toBe("data:image/png;base64,iVBORw0KGgo=");
+    const many = Array.from({ length: 130 }, (_, i) => ({ id: `lc-${i}`, kind: "LoyaltyCard", title: `Club ${i}`, barcodeFormat: "NoBarcode" }));
+    expect(decodePassRecords(JSON.stringify(many))).toHaveLength(130);
   });
 
   it('Encodes deterministic Code128, PDF417, and Aztec SVG barcodes and validates HTTPS bank links (spec/app/wallet/passes.md, "Story: Present a pass with scannable barcode, brightness boost, and NFC tap")', () => {
@@ -194,6 +208,11 @@ describe("Wallet Passes & Cards", () => {
     const aztec = encodeAztec("GTC-2026-KEYNOTE-A1");
     expect(aztec).toBeDefined();
     expect(aztec!.width).toBe(aztec!.height);
+
+    // spec/app/wallet/passes.md, "Story: Present a pass with scannable barcode, brightness boost, and NFC tap": the symbols ZXing 3.5.3 read back as "SEAT 12A"
+    expect(symbolRows(encodeAztec("SEAT 12A"), 1)).toBe("93ve b50i 5mb6 4a74 kus p9x 5sma 6xm9 5ho0 6jzh 5uaz 9es 7wh9 5ywq 7w8z 1sim 1yew 6z4 ajh2");
+    expect(symbolRows(encodePdf417("SEAT 12A"), 3)).toBe("r8msb623ac7mvr1mqrzd r8ms3czlhznlk9fso5k9 r8mrpmiztaquhvjmf57t r8mqz5j530yvceyatjjd r8mqybqdk9ywx6d01fs9 r8ms4k22btdfh7mmac6h r8mro3piidqnzbfy7six r8msei1ajzach9ajt8a1 r8mqtic4co9hbi41ky09");
+    expect([encodeAztec(""), encodePdf417("")]).toEqual([undefined, undefined]);
 
     expect(validateBankLinkUrl("https://app.mercury.com")).toEqual({ ok: true, url: "https://app.mercury.com/", host: "app.mercury.com" });
     expect(validateBankLinkUrl("http://insecure.bank.com").ok).toBe(false);
@@ -230,9 +249,9 @@ describe("Wallet Passes & Cards", () => {
     await until(alpha, runtime, Passes, (s) => s.items.length === 1 && s.notice === "Imported");
 
     await press("Open SFO to NRT");
-    await until(alpha, runtime, Passes, (s) => s.selected !== "" && s.brightnessBoosted);
+    // spec/app/wallet/passes.md, "The boost is shown as on only while the phone takes it": a browser has no brightness to boost
+    await until(alpha, runtime, Passes, (s) => s.selected !== "" && !s.brightnessBoosted);
     expect(document.querySelector('svg[role="img"][aria-label="SFO to NRT PDF417 barcode"] path')).not.toBeNull();
-    expect(button("Max brightness on")).toBeDefined();
 
     await pressOnTop("Pin");
     await until(alpha, runtime, Passes, (s) => s.items[0]?.pinned === true);
@@ -257,7 +276,7 @@ describe("Wallet Passes & Cards", () => {
     await until(alpha, runtime, Passes, (s) => s.items.length === 2 && !s.adding && s.notice === "Added");
 
     await press("Open Blue Bottle");
-    await until(alpha, runtime, Passes, (s) => s.selected !== "" && s.brightnessBoosted);
+    await until(alpha, runtime, Passes, (s) => s.selected !== "");
     expect(document.querySelector('svg[role="img"][aria-label="Blue Bottle Code 128 barcode"] path')).not.toBeNull();
 
     await pressOnTop("Tap with NFC");
@@ -299,5 +318,54 @@ describe("Wallet Passes & Cards", () => {
     const second = await openWalletPasses(world);
     await until(second.alpha, second.runtime, Passes, (s) => s.items.length === 1);
     expect((await second.deck()).items[0]?.title).toBe("Chase");
+
+    // spec/app/wallet/passes.md, "A pass is told as added, imported or removed only once the phone kept the change, and a change it could not keep is told"
+    const write = localStorage.setItem.bind(localStorage);
+    const full = vi.spyOn(localStorage, "setItem").mockImplementation((key, value) => {
+      if (key.includes("wallet-passes")) throw new DOMException("full", "QuotaExceededError");
+      write(key, value);
+    });
+    await press("Add bank");
+    await fill("Bank name", "Mercury");
+    await fill("HTTPS portal URL", "https://app.mercury.com");
+    await pressOnTop("Save bank quick-link");
+    await until(second.alpha, second.runtime, Passes, (s) => s.items.length === 2 && s.notice === "NotSaved");
+    full.mockRestore();
+    await press("Manage Mercury");
+    await pressOnTop("Pin");
+    await until(second.alpha, second.runtime, Passes, (s) => s.items[1]?.pinned === true && s.notice === "Quiet");
+    await second.close();
+    const third = await openWalletPasses(world);
+    await until(third.alpha, third.runtime, Passes, (s) => s.items.length === 2);
+  });
+
+  it('Gives back the brightness the phone had once the barcode closes, and leaves an automatic one alone and not shown as boosted (spec/app/wallet/passes.md, "Story: Present a pass with scannable barcode, brightness boost, and NFC tap")', async () => {
+    const world = { ...scene(), phone: true };
+    world.settings.screen = { brightness: 0.8, mode: "manual", writes: [] };
+    const { alpha, runtime } = await openWalletPasses(world);
+    await press("Add pass");
+    await fill("Pass title", "Blue Bottle");
+    await fill("Barcode or member code", "BB-99102");
+    await pressOnTop("Save pass");
+    await until(alpha, runtime, Passes, (s) => s.items.length === 1 && !s.adding);
+    await press("Open Blue Bottle");
+    await expect.poll(() => world.settings.screen?.writes).toEqual([1]);
+    await later(alpha, 100);
+    await until(alpha, runtime, Passes, (s) => s.brightnessBoosted);
+    expect(button("Max brightness on")).toBeDefined();
+    await hardware("back");
+    await until(alpha, runtime, Passes, (s) => s.selected === "" && !s.brightnessBoosted);
+    await expect.poll(() => world.settings.screen).toEqual({ brightness: 0.8, mode: "manual", writes: [1, 0.8] });
+
+    // spec/app/wallet/passes.md, "The boost is shown as on only while the phone takes it"
+    world.settings.screen = { brightness: 0.3, mode: "automatic", writes: [] };
+    await press("Open Blue Bottle");
+    await until(alpha, runtime, Passes, (s) => s.selected !== "" && !s.brightnessBoosted);
+    await press("Boost brightness");
+    await later(alpha, 100);
+    await until(alpha, runtime, Passes, (s) => s.selected !== "" && !s.brightnessBoosted);
+    await hardware("back");
+    await until(alpha, runtime, Passes, (s) => s.selected === "");
+    expect(world.settings.screen).toEqual({ brightness: 0.3, mode: "automatic", writes: [] });
   });
 });

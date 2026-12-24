@@ -1,15 +1,18 @@
 // spec/app/account/change.md, "Story: Change or cancel my plan"; spec/app/account/change.md, "Story: Keep plan changes to their sign-in"
-import { type SignInAttempt, type SignInReceipt, signInCode } from "@elizaos/os-bridges"
+import { type SignInAttempt, type SignInReceipt, SignInRefused, signInCode } from "@elizaos/os-bridges"
 import { type Account, Cloud } from "../platform/index.vibe"
 import { CLOUD_ENVIRONMENT, signInAccounts } from "../platform/index.vibe"
 import { type accountIsInFront, type Buyer, buyerOf, readAccount, sameBuyer } from "./profile.vibe"
 
 type Visit = Effect.Services<typeof accountIsInFront>
-type Attempt = { readonly number: SignInAttempt; readonly buyer: Buyer; readonly expiresAt: number }
-type Verified = { readonly buyer: Buyer; readonly expiresAt: number }
-export type BillingVerification =
+type Challenge =
   | { readonly tag: "EnterCode"; readonly expiresAt: number }
   | { readonly tag: "UseFactor"; readonly factors: readonly ("sms" | "totp")[]; readonly expiresAt: number }
+type Attempt = { readonly number: SignInAttempt; readonly buyer: Buyer; readonly challenge: Challenge }
+type Verified = { readonly buyer: Buyer; readonly expiresAt: number }
+/** What the owner's proof waits on. `tooSoon` says the phone sent no further email yet, so the challenge already held still stands. */
+export type BillingVerification =
+  | Challenge & { readonly tooSoon?: true }
   | { readonly tag: "Verified" }
   | { readonly tag: "TryAgain" }
   | { readonly tag: "Unavailable" }
@@ -57,34 +60,40 @@ export const billingSession = (inFront: boolean!!Visit) => Layer.effect(BillingS
     },
     email: (buyer: Buyer) => lock.withPermits(1)(effect {
       const started = epoch
-      try retireAttempt()
+      const held = attempt
       const owner = try profileFor(buyer)
       const email = owner?.email?.trim()
-      if (!email || epoch !== started) return unavailable
-      const receipt = tryPromise(() => signInAccounts().reauthenticate({ environment: CLOUD_ENVIRONMENT, method: "email", email })) catch () => undefined
-      if (receipt?.verdict.kind !== "CodeOnItsWay") return unavailable
+      const receipt = !email || epoch !== started ? undefined : tryPromise({
+        try: () => signInAccounts().reauthenticate({ environment: CLOUD_ENVIRONMENT, method: "email", email }),
+        catch: (cause) => ({ busy: cause instanceof SignInRefused && cause.code === "Busy" }),
+      }) catch (refused) => refused
+      if (receipt !== undefined && "busy" in receipt && receipt.busy && held !== undefined && attempt === held &&
+          sameBuyer(held.buyer, buyer) && (try Clock.currentTimeMillis) < held.challenge.expiresAt) return { ...held.challenge, tooSoon: true } as const
+      try retireAttempt()
+      if (receipt === undefined || "busy" in receipt || receipt.verdict.kind !== "CodeOnItsWay") return unavailable
       if ((try profileFor(buyer)) === undefined || epoch !== started || (try Clock.currentTimeMillis) >= receipt.verdict.expiresAt) {
         try ignore(tryPromise(() => signInAccounts().cancel({ attempt: receipt.attempt })))
         return unavailable
       }
-      attempt = { number: receipt.attempt, buyer, expiresAt: receipt.verdict.expiresAt }
-      return { tag: "EnterCode", expiresAt: attempt.expiresAt } as const
+      const challenge = { tag: "EnterCode", expiresAt: receipt.verdict.expiresAt } as const
+      attempt = { number: receipt.attempt, buyer, challenge }
+      return challenge
     }),
     sendSms: (buyer: Buyer) => lock.withPermits(1)(effect {
       const pending = attempt
       const started = epoch
-      if (pending === undefined || !sameBuyer(pending.buyer, buyer) || (try Clock.currentTimeMillis) >= pending.expiresAt ||
+      if (pending === undefined || !sameBuyer(pending.buyer, buyer) || (try Clock.currentTimeMillis) >= pending.challenge.expiresAt ||
           (try profileFor(buyer)) === undefined || epoch !== started) return false
       const sent = tryPromise(() => signInAccounts().sendFactorCode({ attempt: pending.number })) catch () => undefined
       return sent === pending.number && (try profileFor(buyer)) !== undefined && epoch === started &&
-        attempt === pending && (try Clock.currentTimeMillis) < pending.expiresAt
+        attempt === pending && (try Clock.currentTimeMillis) < pending.challenge.expiresAt
     }),
     verify: (buyer: Buyer, typed: string, factor?: "sms" | "totp") => lock.withPermits(1)(effect {
       const pending = attempt
       const started = epoch
       const code = signInCode(typed)
       if (pending === undefined || !sameBuyer(pending.buyer, buyer) ||
-          (try Clock.currentTimeMillis) >= pending.expiresAt || (try profileFor(buyer)) === undefined || epoch !== started) return unavailable
+          (try Clock.currentTimeMillis) >= pending.challenge.expiresAt || (try profileFor(buyer)) === undefined || epoch !== started) return unavailable
       if (Option.isNone(code)) return { tag: "TryAgain" } as const
       const receipt: SignInReceipt | undefined = tryPromise(() => signInAccounts().verify({
         attempt: pending.number, code: code.value, ...(factor === undefined ? {} : { factor }),
@@ -92,13 +101,14 @@ export const billingSession = (inFront: boolean!!Visit) => Layer.effect(BillingS
       if (receipt?.attempt !== pending.number || (try profileFor(buyer)) === undefined || epoch !== started || attempt !== pending) return unavailable
       const reply = receipt.verdict
       const now = try Clock.currentTimeMillis
-      if (now >= pending.expiresAt || (reply.kind === "FactorAsked" && now >= reply.expiresAt)) {
+      if (now >= pending.challenge.expiresAt || (reply.kind === "FactorAsked" && now >= reply.expiresAt)) {
         try retireAttempt()
         return unavailable
       }
       if (reply.kind === "FactorAsked") {
-        attempt = { ...pending, expiresAt: reply.expiresAt }
-        return { tag: "UseFactor", factors: reply.factors, expiresAt: reply.expiresAt } as const
+        const challenge = { tag: "UseFactor", factors: reply.factors, expiresAt: reply.expiresAt } as const
+        attempt = { ...pending, challenge }
+        return challenge
       }
       if (reply.kind === "TryAgain") return { tag: "TryAgain" } as const
       attempt = undefined

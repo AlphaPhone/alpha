@@ -31,6 +31,7 @@ type Step = { op: Operation, id: int, source: int, text: int, items: int, span: 
 
 pure val maxSteps = 32
 pure val maxText = 4000
+pure val maxMatch = 1000
 pure val maxItems = 16
 pure val maxReminders = 50
 
@@ -70,8 +71,8 @@ pure def readsEarlier(s: Step): bool =
 
 ### Each operation keeps its own limits
 
-Supplied text, a match, an instruction and a title are 1 to 4000
-characters; a prefix and a suffix together at most 4000. Up to 16 notes or
+Supplied text, an instruction and a title are 1 to 4000 characters, and a
+match 1 to 1000; a prefix and a suffix together at most 4000. Up to 16 notes or
 calendars are chosen, at least one note; up to 50 reminders are read. A
 calendar range covers 1 to 7 days, from fixed dates or from the day the
 workflow runs. Reading aloud and composing take no text of their own
@@ -79,8 +80,9 @@ beyond these.
 
 ```quint
 pure def withinLimits(s: Step): bool =
-  if (s.op == SuppliedText or s.op == Contains or s.op == ModelDraft or s.op == SaveNote or s.op == AppNotification)
+  if (s.op == SuppliedText or s.op == ModelDraft or s.op == SaveNote or s.op == AppNotification)
     1 <= s.text and s.text <= maxText and s.items == 0
+  else if (s.op == Contains) 1 <= s.text and s.text <= maxMatch and s.items == 0
   else if (s.op == ComposeDraft) 0 <= s.text and s.text <= maxText and s.items == 0
   else if (s.op == SelectedNotes) s.text == 0 and 1 <= s.items and s.items <= maxItems
   else if (s.op == SelectedReminders) s.text == 0 and 1 <= s.items and s.items <= maxReminders

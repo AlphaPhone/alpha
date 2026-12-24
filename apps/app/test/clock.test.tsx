@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import type { ClockSnapshot } from "@repo/launcher-records";
-import { type Context, Effect, Layer, Schema, type Stream } from "effect";
+import { Clock, type Context, Effect, Layer, Schema, type Stream } from "effect";
 import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
 import { TestClock } from "effect/testing";
 import { afterEach, describe, expect, it } from "vitest";
@@ -17,12 +17,12 @@ import { screenRunNow, screenShown, screenVisit, type ScreenOperation } from "..
 import alertOverlayArea from "../src/clock/alertOverlay.tsx";
 import clockCardsArea from "../src/clock/cards.tsx";
 import { WORLD_CITIES } from "../src/clock/cities.ts";
-import { deleteAlarmWithUndo } from "../src/clock/alarms.vibe";
+import { deleteAlarmWithUndo, nextUpcomingAlarm } from "../src/clock/alarms.vibe";
 import clockArea from "../src/clock/index.tsx";
 import { createClockRecords } from "../src/clock/records.ts";
 import { activeClockRecords, activeClockTicks } from "../src/clock/shelf.vibe";
 import { syncClockNow } from "../src/clock/sync.vibe";
-import { nextAlarmFireAt } from "../src/clock/time.ts";
+import { formatAlarmCountdown, nextAlarmFireAt } from "../src/clock/time.ts";
 import { fromAreas } from "../src/home/cards.vibe";
 import home from "../src/home/index.tsx";
 import { agentAt } from "../src/platform/agent.vibe";
@@ -167,7 +167,7 @@ describe("Clock journeys", () => {
   it("Alarms create, edit, toggle, undoable delete with real Toasts, ring, snooze, dismiss, and missed recovery (spec/app/clock/alarms.md, \"Story: Manage my alarms\"; spec/app/clock/alarms.md, \"Story: Ring, snooze, dismiss, and recover alarms\")", async () => {
     const startMs = new Date(2026, 10, 24, 6, 58, 0, 0).getTime();
     const remote = emptyRemote(startMs);
-    const { runtime, advance, waitFor } = await mountClock(startMs, remote);
+    const { alpha, runtime, advance, waitFor } = await mountClock(startMs, remote);
 
     // spec/app/clock/index.md, "Back closes an open sheet before leaving Clock"
     expect(clockArea).toBeDefined();
@@ -195,6 +195,15 @@ describe("Clock journeys", () => {
     const toggle = document.querySelector<HTMLElement>("[role=switch][aria-label^='Toggle alarm']");
     if (!toggle) throw new Error("missing alarm toggle");
     await drawn(() => toggle.click());
+    await waitFor(Alarms.Machine, (s) => s.items[0]?.enabled === false);
+    // spec/app/clock/alarms.md, "Story: Manage my alarms": an alarm that is off promises no ring while it is edited
+    await press(/^Edit alarm /);
+    await waitFor(ClockView.Machine, (s) => s.sheet.tag === "EditAlarm");
+    await pressOnTop("Increase hour");
+    expect(document.querySelector("[role=dialog]")?.textContent).not.toMatch(/in \d+[dhm]/);
+    await pressOnTop("Decrease hour");
+    await pressOnTop("Save");
+    await waitFor(ClockView.Machine, (s) => s.sheet.tag === "NoSheet");
     await waitFor(Alarms.Machine, (s) => s.items[0]?.enabled === false);
     await drawn(() => toggle.click());
     await waitFor(Alarms.Machine, (s) => s.items[0]?.enabled === true);
@@ -285,6 +294,17 @@ describe("Clock journeys", () => {
     expect(document.body.textContent).toContain("Missed alarm:");
     await press("Dismiss");
     await waitFor(Alarms.Machine, (s) => s.items.every((a) => !a.missed));
+
+    // spec/app/home/cards.md, "Clock tells Home whether a timer is running or ringing, or else whether an alarm is set ahead; a timer that runs or rings is shown as the timer card, otherwise the next alarm as the alarm card, and neither is drawn when Clock has neither": the time left to the alarm passes on Home with no timer running
+    await drawn(() => alpha.runtime.runPromise(Shell.Machine.use((m) => m.send({ type: "goHome" }))));
+    const timeLeft = async () => {
+      const [now, { items }] = await Promise.all([alpha.runtime.runPromise(Clock.currentTimeMillis), runtime.runPromise(Alarms.Machine.use((m) => m.get()))]);
+      return formatAlarmCountdown(nextUpcomingAlarm(items)?.at ?? 0, now);
+    };
+    const shownLeft = () => button(/^Clock alarm: /)?.textContent;
+    await expect.poll(shownLeft).toContain(await timeLeft());
+    await advance(45 * 60_000);
+    await expect.poll(shownLeft).toContain(await timeLeft());
   });
 
   it("Concurrent timers, +1:00 extension while ringing, alarm ring priority over timer, and a running timer first on Home (spec/app/clock/timers.md, \"Story: Run multiple countdown timers\"; spec/app/clock/index.md, \"A ringing alarm takes priority over a ringing timer\"; spec/app/home/cards.md, \"Story: See my running timer first\")", async () => {
@@ -350,6 +370,9 @@ describe("Clock journeys", () => {
     expect(await runtime.runPromise(ClockView.Machine.use((m) => m.get()))).toMatchObject({
       ringingTimer: 1, sheet: { tag: "NewAlarm" }, tab: "Alarms",
     });
+    // spec/app/clock/alarms.md, "Creating an alarm assigns the next id and schedules it enabled when under the limit": one draft makes one alarm, so Save waits while the sheet cannot close
+    await pressOnTop("Save");
+    expect((await runtime.runPromise(Alarms.Machine.use((m) => m.get()))).items).toEqual([]);
     await press("Stop");
     await waitFor(Timers.Machine, (s) => s.items[0]?.status === "Ready");
     expect(document.querySelector<HTMLInputElement>('input[aria-label="Alarm label"]')?.value).toBe("Morning swim");
@@ -1314,6 +1337,7 @@ describe("Clock journeys", () => {
     expect(fallFire).toBeGreaterThan(fallNight);
     const afterFallFire = nextAlarmFireAt(1, 30, 0b1111111, fallFire + 60_000);
     expect(afterFallFire).toBeGreaterThan(fallFire + 12 * 3_600_000);
+    expect(nextAlarmFireAt(1, 30, 0b1111111, fallFire + 40 * 60_000, fallFire)).toBeGreaterThan(fallFire + 12 * 3_600_000);
 
     const store = createClockRecords();
     store.setAlarm(1, { label: "Valid", sound: "chime", remoteId: "alarm-1", updatedAtMs: 100 });
@@ -1473,9 +1497,15 @@ describe("Clock journeys", () => {
     await session.waitFor(ClockView.Machine, (s) => s.sheet.tag === "NoSheet");
 
     await clickTab("Timers");
+    await press("Start 1m timer");
     await press("New timer");
     await session.waitFor(ClockView.Machine, (s) => s.sheet.tag === "NewTimer");
     await fill("Timer label", "Pasta");
+    await session.advance(60_000);
+    await session.waitFor(ClockView.Machine, (s) => s.ringingTimer === 1);
+    await press("Start");
+    await press("Stop");
+    await session.waitFor(ClockView.Machine, (s) => s.ringingTimer === 0);
     await drawn(() => {
       const startBtn = button("Start");
       if (!startBtn) throw new Error("missing Start button");
@@ -1484,7 +1514,7 @@ describe("Clock journeys", () => {
     });
     await session.waitFor(ClockView.Machine, (s) => s.sheet.tag === "NoSheet");
     const created = await session.runtime.runPromise(Timers.Machine.use((m) => m.get()));
-    expect(created.items).toHaveLength(1);
+    expect(created.items.map((item) => item.durationMs)).toEqual([60_000, 300_000]);
   });
 
   it('Commits the previous pending alarm deletion when deleting a second alarm inside the Undo window (spec/app/clock/alarms.md, "Deleting an alarm holds it for a five-second Undo window before committing removal")', async () => {

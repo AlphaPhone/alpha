@@ -89,8 +89,7 @@ final class ClockAlerts {
                 if (daysMask != 0 && (daysMask & (1 << weekday)) == 0) continue;
                 var wall = day.atTime(hour, minute);
                 var offsets = zone.getRules().getValidOffsets(wall);
-                long first = offsets.isEmpty() ? zone.getRules().getTransition(wall).getInstant().toEpochMilli()
-                    : wall.toInstant(offsets.get(0)).toEpochMilli();
+                long first = wall.atZone(zone).toInstant().toEpochMilli();
                 if (first > after) return first;
                 if (offsets.size() == 2 && offsets.get(1).equals(zone.getRules().getOffset(Instant.ofEpochMilli(after)))) {
                     long second = wall.toInstant(offsets.get(1)).toEpochMilli();

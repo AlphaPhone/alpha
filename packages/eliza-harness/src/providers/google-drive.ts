@@ -509,8 +509,9 @@ function isDriveWireAnswer(value: unknown): value is DriveWireAnswer {
 
 function requestOrigin(url: URL, headers: IncomingHttpHeaders): string {
   const host = typeof headers.host === "string" ? headers.host.trim() : "";
-  if (host !== "") return `${url.protocol}//${host}`;
-  return url.origin;
+  const prefix = typeof headers["x-forwarded-prefix"] === "string" ? headers["x-forwarded-prefix"] : "";
+  if (host !== "") return `${url.protocol}//${host}${prefix}`;
+  return `${url.origin}${prefix}`;
 }
 
 function jsonAnswer(status: number, body: unknown, headers?: Readonly<Record<string, string>>): DriveWireAnswer {
@@ -826,7 +827,7 @@ function parseA1Range(
   readonly startCol: number;
   readonly endCol: number;
 } | undefined {
-  const trimmed = decodeURIComponent(rawRange).trim();
+  const trimmed = rawRange.trim();
   let sheetTitle: string | undefined;
   let refPart = trimmed;
   const bangIndex = trimmed.lastIndexOf("!");
@@ -2821,9 +2822,7 @@ function handleCommentAndReplyRoutes(
     if (method === "PATCH") {
       const parsed = parseJsonObject(body);
       const nextContent = asString(parsed?.content);
-      const nextResolved = asBoolean(parsed?.resolved);
       if (nextContent !== undefined) comment.content = nextContent;
-      if (nextResolved !== undefined) comment.resolved = nextResolved;
       comment.modifiedTime = new Date().toISOString();
       return jsonAnswer(200, serializeComment(comment));
     }
@@ -3484,6 +3483,50 @@ function docInsertTextAt(doc: StoredDocument, text: string, targetIndex: number 
   }
 }
 
+const docElementLength = (el: DocElement): number => (el.kind === "text" ? (el.run?.text.length ?? 0) : 1);
+
+/** Places `inserted` at `location.index` as Google does: an image joins the paragraph there, a table or page break splits it. Without an index it goes after the last block. */
+function docInsertObject(doc: StoredDocument, inserted: DocTableBlock | DocElement, location: Record<string, unknown> | undefined): DriveWireAnswer | undefined {
+  const newline: DocElement = { kind: "text", run: { text: "\n", textStyle: {} } };
+  const index = asNumber(location?.index);
+  if (index === undefined) {
+    doc.blocks.push(inserted.kind === "table"
+      ? inserted
+      : { kind: "paragraph", paragraphStyle: { namedStyleType: "NORMAL_TEXT" }, elements: [inserted, newline] });
+    return undefined;
+  }
+  let cursor = 1;
+  for (const [position, block] of doc.blocks.entries()) {
+    const start = cursor;
+    cursor += block.kind === "paragraph" ? block.elements.reduce((acc, el) => acc + docElementLength(el), 0) : docNonParagraphLength(block);
+    if (index >= cursor) continue;
+    if (index < start || block.kind !== "paragraph") break;
+    let offset = index - start;
+    const before: DocElement[] = [];
+    const after: DocElement[] = [];
+    for (const el of block.elements) {
+      const len = docElementLength(el);
+      if (el.run !== undefined && offset > 0 && offset < len) {
+        before.push({ ...el, run: { ...el.run, text: el.run.text.slice(0, offset) } });
+        after.push({ ...el, run: { ...el.run, text: el.run.text.slice(offset) } });
+      } else {
+        (offset > 0 ? before : after).push(el);
+      }
+      offset -= len;
+    }
+    if (inserted.kind === "inlineImage") {
+      block.elements = [...before, inserted, ...after];
+      return undefined;
+    }
+    const split: DocBlock[] = inserted.kind === "table"
+      ? [{ ...block, elements: [...before, newline] }, inserted]
+      : [{ ...block, elements: [...before, inserted, newline] }];
+    doc.blocks.splice(position, 1, ...split, { ...block, elements: after });
+    return undefined;
+  }
+  return driveError(400, "INVALID_ARGUMENT", `Index ${index} must be inside an existing paragraph`);
+}
+
 function docDeleteRange(doc: StoredDocument, startIndex: number, endIndex: number): void {
   if (endIndex <= startIndex) return;
   walkDocParagraphElements(doc, (_block, el, elStart, elEnd) => {
@@ -3606,17 +3649,11 @@ function applyDocsBatchRequest(
     const rows = Math.max(1, Math.floor(asNumber(insertTable.rows) ?? 1));
     const columns = Math.max(1, Math.floor(asNumber(insertTable.columns) ?? 1));
     const cells = Array.from({ length: rows }, () => Array.from({ length: columns }, () => ""));
-    doc.blocks.push({ kind: "table", rows, columns, cells });
-    return {};
+    return docInsertObject(doc, { kind: "table", rows, columns, cells }, asRecord(insertTable.location)) ?? {};
   }
   const insertPageBreak = asRecord(reqObj.insertPageBreak);
   if (insertPageBreak !== undefined) {
-    doc.blocks.push({
-      kind: "paragraph",
-      paragraphStyle: { namedStyleType: "NORMAL_TEXT" },
-      elements: [{ kind: "pageBreak" }, { kind: "text", run: { text: "\n", textStyle: {} } }],
-    });
-    return {};
+    return docInsertObject(doc, { kind: "pageBreak" }, asRecord(insertPageBreak.location)) ?? {};
   }
   const replaceAll = asRecord(reqObj.replaceAllText);
   if (replaceAll !== undefined) {
@@ -3654,12 +3691,7 @@ function applyDocsBatchRequest(
         },
       },
     };
-    doc.blocks.push({
-      kind: "paragraph",
-      paragraphStyle: { namedStyleType: "NORMAL_TEXT" },
-      elements: [{ kind: "inlineImage", inlineObjectId }, { kind: "text", run: { text: "\n", textStyle: {} } }],
-    });
-    return { insertInlineImage: { objectId: inlineObjectId } };
+    return docInsertObject(doc, { kind: "inlineImage", inlineObjectId }, asRecord(insertImage.location)) ?? { insertInlineImage: { objectId: inlineObjectId } };
   }
   const insertComment = asRecord(reqObj.insertComment);
   if (insertComment !== undefined) {
@@ -4330,12 +4362,16 @@ function handleSheetsRoutes(
     const parsed = parseJsonObject(body);
     if (parsed === undefined) return driveError(400, "INVALID_ARGUMENT", "Invalid batchUpdate JSON");
     const requests = Array.isArray(parsed.requests) ? parsed.requests : [];
+    const snapshot = structuredClone(wb);
     const replies: Record<string, unknown>[] = [];
     for (const rawReq of requests) {
       const reqObj = asRecord(rawReq);
       if (reqObj === undefined) continue;
       const result = applySheetsBatchRequest(wb, reqObj);
-      if (isDriveWireAnswer(result)) return result;
+      if (isDriveWireAnswer(result)) {
+        state.spreadsheets.set(id, snapshot);
+        return result;
+      }
       replies.push(result);
     }
     recalculateSpreadsheet(wb);
@@ -4467,7 +4503,7 @@ function applySlidesBatchRequest(
     const origSlide = slideIdx >= 0 ? pres.slides[slideIdx] : undefined;
     if (origSlide !== undefined) {
       pres.objSeq += 1;
-      const newId = `slide-${pres.objSeq}`;
+      const newId = asString(asRecord(dupObj.objectIds)?.[origSlide.objectId]) ?? `slide-${pres.objSeq}`;
       const cloned: StoredSlide = {
         ...structuredClone(origSlide),
         objectId: newId,
@@ -4511,8 +4547,8 @@ function applySlidesBatchRequest(
     const insertionIndex = Math.max(0, Math.floor(asNumber(reorder.insertionIndex) ?? 0));
     const moving = pres.slides.filter((s) => ids.includes(s.objectId));
     const remaining = pres.slides.filter((s) => !ids.includes(s.objectId));
-    const bounded = Math.min(insertionIndex, remaining.length);
-    remaining.splice(bounded, 0, ...moving);
+    const remainingBefore = pres.slides.slice(0, insertionIndex).filter((s) => !ids.includes(s.objectId)).length;
+    remaining.splice(remainingBefore, 0, ...moving);
     pres.slides = remaining;
     return {};
   }

@@ -446,7 +446,7 @@ object WorkflowsJsonCodec {
         val triggerKind = triggerObj?.str("kind")
         val scheduleLabel = when {
             metadata?.str("elizaHostedDigestV1") != null || obj.bool("hostedDigest") == true -> "Hosted digest schedule"
-            triggerKind == "time" -> triggerObj.str("cronExpression")?.let { WorkflowScheduleCodec.describeCron(it) } ?: "Scheduled"
+            triggerKind == "time" -> describeTimeTrigger(triggerObj) ?: "Scheduled"
             else -> "Manual or triggered"
         }
         return RoutineItem(
@@ -461,6 +461,12 @@ object WorkflowsJsonCodec {
             status = if (removed) "removed" else if (active) "active" else "paused",
             steps = steps,
         )
+    }
+
+    private fun describeTimeTrigger(trigger: WJson.Obj): String? {
+        val timeZone = trigger.str("timeZone") ?: return null
+        val days = trigger.arr("days").map { (it as? WJson.Num)?.asInt() ?: return null }
+        return WorkflowScheduleCodec.describeTime(trigger.str("localTime"), days)?.plus(" ($timeZone)")
     }
 
     private fun parseTriggerObj(obj: WJson.Obj?): RoutineItem? {
@@ -579,9 +585,16 @@ object WorkflowsJsonCodec {
             stoppedAt = obj.str("stoppedAt"),
             finished = finished,
             cancellationRequested = cancellationRequested,
-            output = obj.str("output").orEmpty(),
-            error = obj.str("error"),
+            output = executionOutput(obj.entries["output"]).orEmpty(),
+            error = obj.obj("error")?.str("message"),
             events = events,
         )
+    }
+
+    private fun executionOutput(output: WJson?): String? = when (output) {
+        is WJson.Str -> output.value
+        is WJson.Arr -> (output.items.singleOrNull() as? WJson.Obj)?.str("text")
+        is WJson.Obj -> output.str("text")
+        else -> null
     }
 }

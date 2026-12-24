@@ -1,7 +1,9 @@
 // spec/app/files/scan.md, "Story: Make the PDF, and keep the photo"
 package ai.alphacompute.nativeapp.camera
 
+import android.content.ComponentName
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -81,10 +83,30 @@ class DocumentScanDecodeTest {
         )) assertFalse(other.canOpenSavedPdf(pdf))
     }
 
+    @Test
+    fun scannedCodesOpenTheAppThatDeclaresTheirSchemeWithTheTextMessageApart() {
+        for ((raw, uri, message) in listOf(
+            Triple("HTTPS://EXAMPLE.COM/A", "https://EXAMPLE.COM/A", null),
+            Triple("TEL:+14155550199", "tel:+14155550199", null),
+            Triple("MAILTO:team@example.com", "mailto:team@example.com", null),
+            Triple("GEO:37.7749,-122.4194", "geo:37.7749,-122.4194", null),
+            Triple("SGNL://chat?phone=1", "sgnl://chat?phone=1", null),
+            Triple("SMSTO:+14155550199:Hi, call me: ok?", "smsto:+14155550199", "Hi, call me: ok?"),
+            Triple("sms:+14155550199?body=At%2010:30", "sms:+14155550199?body=At%2010:30", null),
+        )) {
+            val code = requireNotNull(QrPayloadParser.parse(raw))
+            assertEquals(Uri.parse(uri) to message, code.uri to code.message)
+        }
+    }
+
     // spec/app/camera/index.md, "Story: Take photos and videos"; spec/app/camera/recording.md, "Story: Record a video"; spec/app/files/scan.md, "Story: Arrange the pages"
     @Test
     fun eachShutterUsesTheLatestTiltButAClipKeepsItsStartingRotation() {
         val context = RuntimeEnvironment.getApplication()
+        for (camera in listOf(CameraActivity::class.java, SecureCameraActivity::class.java)) {
+            val activity = context.packageManager.getActivityInfo(ComponentName(context, camera), 0)
+            assertEquals(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, activity.screenOrientation)
+        }
         val manager = requireNotNull(context.getSystemService(SensorManager::class.java))
         val sensors = shadowOf(manager)
         val accelerometer = manager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)

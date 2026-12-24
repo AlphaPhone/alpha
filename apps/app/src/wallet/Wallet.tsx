@@ -1,5 +1,5 @@
 // spec/app/wallet/index.md, "Story: Make my wallet"; spec/app/wallet/index.md, "Story: See what I hold"; spec/app/wallet/index.md, "Story: Decide what my agent asked"; spec/app/wallet/index.md, "Story: See what happened"; spec/app/wallet/index.md, "Story: Switch the wallet off and on"; spec/app/wallet/passes.md, "Story: Hold my passes, boarding passes, tickets, loyalty cards, and safe bank links"
-import { Alert, Banner, Button, EmptyState, ListGroup, ListRow, Spinner, StatusDot, Tabs, TabsContent, TabsList, TabsTrigger, WalletAmount, cn, dockClearance } from "@repo/ui";
+import { Alert, Banner, Button, EmptyState, ListGroup, ListRow, Spinner, StatusDot, Tabs, TabsContent, TabsList, TabsTrigger, WalletAmount, cn, dateFormat, dockClearance } from "@repo/ui";
 import type { ManagedRuntime } from "effect";
 import { useRef } from "react";
 import { ArrowDownLeft, ArrowUpRight, Bot, PowerOff, Wallet as WalletIcon, X } from "lucide-react";
@@ -46,7 +46,7 @@ const told: Record<Exclude<Said, "Quiet" | "Lapsed">, { variant: "ok" | "info" |
   Unsure: { variant: "warn", words: "Status unconfirmed · not resent" },
 };
 
-const day = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+const day = dateFormat({ month: "short", day: "numeric" });
 
 const terms = (request: Request) => `${request.amount} ${request.symbol} to ${request.recipient}`;
 

@@ -13,7 +13,7 @@ import type { SuiteWebScreenBridge } from "../src/assistant/suite-web-screen.ts"
 import { Catalog } from "../src/photos/catalog.vibe";
 import photosArea from "../src/photos/index.tsx";
 import { renderBrowserPhoto } from "../src/platform/index.vibe";
-import { button, closeAll, coverLifted, later, only, open, openOver, press, seen, until } from "./alpha.tsx";
+import { button, closeAll, coverLifted, drawn, later, only, open, openOver, press, seen, until } from "./alpha.tsx";
 import { type Faked, plugIn } from "./fakes/phone.ts";
 import { alphaPhotos } from "./fakes/photos.ts";
 import { scene } from "./fakes/scene.ts";
@@ -498,6 +498,59 @@ it('Clear a filter from the current Photos Library (spec/app/photos/index.md, "S
   await expect.poll(() => clearing === "pending" ? bridge?.status(empty) : clearing).toBe("applied");
   await expect.element(page.getByText("No photos", { exact: true })).toBeVisible();
   expect([grid(), world.photos.rows, world.photos.saves]).toEqual([originalGrid, [], []]);
+});
+
+it('Change an open album of a browser again and again (spec/app/photos/index.md, "Story: Change albums from what I am looking at")', async () => {
+  await page.viewport(412, 915);
+  const { alpha } = await open({ ...scene(), phone: false }, only("home", "view:Photos", "notice"));
+  await coverLifted(alpha);
+  await press("Photos");
+  const runtime = photosArea.runtime(alpha);
+  const pressed = (name: string) => page.getByRole("button", { name, exact: true }).click();
+  const tool = async (name: string) => {
+    await pressed("Photos tools");
+    await page.getByRole("menuitem", { name, exact: true }).click();
+  };
+  const named = async (name: string) => {
+    await page.getByRole("textbox", { name: "Album name", exact: true }).fill(name);
+    await pressed("Save");
+    await until(alpha, runtime, Library, (state) => state.shelf.dialog === "NoDialog" && state.shelf.write.outcome === "Confirmed" && state.library.status === "Loaded");
+  };
+  const listed = (count: number) => until(alpha, runtime, Library, (state) => state.library.status === "Loaded" && state.rows.length === count && !state.selecting);
+  await listed(0);
+  for (const [at, colour] of ["red", "blue"].entries()) {
+    const canvas = new OffscreenCanvas(8, 8);
+    const pen = canvas.getContext("2d");
+    if (pen === null) throw new Error("No canvas to draw a photo on");
+    pen.fillStyle = colour;
+    pen.fillRect(0, 0, 8, 8);
+    await tool("Choose image");
+    await page.getByLabelText("Image file").upload(new File([await canvas.convertToBlob()], `${colour}.png`, { type: "image/png" }));
+    await expect.element(page.getByRole("img", { name: "Selected image preview" })).toBeVisible();
+    await pressed("Save to Photos");
+    await until(alpha, runtime, Library, (state) => !state.choosingImage && state.library.status === "Loaded" && state.rows.length === at + 1);
+  }
+  await tool("Select");
+  await pressed("Select all");
+  await pressed("Add to album");
+  await page.getByRole("dialog").getByRole("button", { name: "New album" }).click();
+  await named("Walks");
+  await press("Albums");
+  await until(alpha, runtime, Library, (state) => state.tab === "Albums" && state.library.status === "Loaded" && state.made.length === 1);
+  await page.getByRole("button", { name: "Walks" }).click();
+  await listed(2);
+
+  await tool("Select");
+  await drawn(() => { document.querySelector<HTMLButtonElement>("[data-alpha-media-key] button, button[data-alpha-media-key]")?.click(); });
+  await until(alpha, runtime, Library, (state) => state.selected.length === 1);
+  await pressed("Remove from album");
+  await listed(1);
+  await tool("Rename album");
+  await named("Evening walks");
+  await tool("Rename album");
+  await named("Morning walks");
+  await expect.element(page.getByRole("heading", { name: "Morning walks" })).toBeVisible();
+  await listed(1);
 });
 
 // spec/app/photos/viewer.md, "Story: Look at a photo or video"; spec/app/photos/viewer.md, "The owner pans a zoomed photo within its frame and shows or hides the controls from the media surface"

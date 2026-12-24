@@ -25,6 +25,7 @@ const NOTICES: Record<Exclude<Notice, "Quiet">, { readonly variant: "ok" | "info
   ImportFailed: { variant: "warn", text: "Couldn't read that .pkpass archive." },
   PanRejected: { variant: "warn", text: "Payment card numbers cannot be stored in Alpha Wallet. Use a bank quick-link instead." },
   Deleted: { variant: "info", text: "Pass removed from this device." },
+  NotSaved: { variant: "warn", text: "Couldn't save your passes on this device. The last change will be lost when Alpha restarts." },
   LinkOpened: { variant: "ok", text: "Opened bank portal in Alpha Browser." },
   LinkRefused: { variant: "warn", text: "Couldn't open that bank quick-link." },
 };

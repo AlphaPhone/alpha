@@ -111,12 +111,12 @@ class InMemoryAssistantPersistence : AssistantPersistence {
     override fun loadThreads(): List<AssistantThread> {
         return headerOrder.values
             .sortedByDescending { it.second }
-            .map { (header, _) ->
+            .map { (header, updatedEpochSec) ->
                 val turns = turnsByThread[header.id]
                     ?.sortedBy { it.first }
                     ?.map { it.second }
                     .orEmpty()
-                header.copy(turns = turns)
+                header.copy(turns = turns, updatedEpochSec = updatedEpochSec)
             }
     }
 
@@ -219,7 +219,7 @@ class SqliteAssistantPersistence(
         val headers = mutableListOf<AssistantThread>()
         db.query(
             AssistantDbSchema.TABLE_THREADS,
-            arrayOf("id", "title", "updated_label", "resident_conversation_id", "original_thread_id"),
+            arrayOf("id", "title", "updated_label", "resident_conversation_id", "original_thread_id", "updated_epoch_sec"),
             null,
             null,
             null,
@@ -233,6 +233,7 @@ class SqliteAssistantPersistence(
                     updatedLabel = cursor.getString(2),
                     conversationId = cursor.getString(3)?.takeIf { it.isNotBlank() },
                     originalThreadId = cursor.getString(4),
+                    updatedEpochSec = cursor.getLong(5),
                     turns = emptyList(),
                 )
             }

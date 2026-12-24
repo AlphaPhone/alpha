@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import type { CliContext } from "../runner.ts";
 import { PIXEL_NATIVE_SUITE_ENTRIES } from "./pixel-native-suite.ts";
@@ -163,10 +164,6 @@ export const DEFAULT_EMBEDDING_MODEL_ID = "bge-small-en-v1.5";
 export const LOCAL_MODELS_DEVICE_ROOT = `/data/user/0/${CORE_PACKAGE}/no_backup/local-models`;
 /** Canonical on-device self-test JSON output written by `AlphaLocalSelfTestReceiver`. */
 export const SELF_TEST_REPORT_DEVICE_PATH = `/data/user/0/${CORE_PACKAGE}/files/local-self-test-last.json`;
-/** Canonical on-device cloud credential directory temporarily backed up during zero-cloud verification. */
-export const CORE_AUTH_DEVICE_DIR = `/data/user/0/${CORE_PACKAGE}/files/auth`;
-/** On-device temporary backup path for `files/auth` during zero-cloud Stage C verification. */
-export const CORE_AUTH_BACKUP_DIR = "/data/local/tmp/AlphaPhone.auth.bak";
 /** Explicit broadcast component for `AlphaLocalSelfTestReceiver`. */
 export const SELF_TEST_RECEIVER_COMPONENT = `${CORE_PACKAGE}/.AlphaLocalSelfTestReceiver`;
 /** Explicit Android accessibility service component for `AlphaAccessibilityService`. */
@@ -186,8 +183,8 @@ export function resolveBackupPaths(installedVersionCode: number | null): CoreBac
 }
 
 const DEFAULT_PIXEL_SERIAL = "67091JEA313850";
-const DEFAULT_MODELS_DIR = "/home/shaw/.cache/alpha/models";
-const DEFAULT_SCREENSHOT_DIR = "/home/shaw/.gemini/antigravity-cli/brain/240cfcd2-998f-4931-9d15-b9f86c648ec5/pixel10a";
+const DEFAULT_MODELS_DIR = path.join(os.homedir(), ".cache/alpha/models");
+const DEFAULT_SCREENSHOT_DIR = "captures/pixel10a";
 
 function normalizeSha256(raw: string | null): string | null {
   if (!raw) return null;
@@ -429,7 +426,7 @@ export function mergeLocalSelfTestStages(stages: {
   });
   return {
     completed,
-    passed: completed && voiceOk && llmOk && agentOk,
+    passed: completed && voiceOk && llmOk && agentOk && agent.zeroCloudCredentials === true,
     llmOk,
     voiceOk,
     agentOk,
@@ -642,12 +639,11 @@ export function buildPixelDeploySteps(
     `${adb} shell settings put secure voice_interaction_service ${CORE_PACKAGE}/${CORE_PACKAGE}.overlay.AlphaVoiceInteractionService`,
     `${adb} shell settings put secure enabled_accessibility_services ${CORE_PACKAGE}/ai.alphacompute.control.AlphaAccessibilityService`,
     `${adb} shell settings put secure accessibility_enabled 1`,
-    `${adb} shell "test -d ${CORE_AUTH_DEVICE_DIR} && (test -d ${CORE_AUTH_BACKUP_DIR} || cp -a ${CORE_AUTH_DEVICE_DIR} ${CORE_AUTH_BACKUP_DIR}) && rm -rf ${CORE_AUTH_DEVICE_DIR} || true"`,
+    "# Sign out of Eliza Cloud on the phone. The local self-test passes only without Cloud credentials",
     `${adb} shell am broadcast -a ai.alphacompute.action.LOCAL_SELF_TEST -n ${SELF_TEST_RECEIVER_COMPONENT} --es stage voice`,
     `${adb} shell am broadcast -a ai.alphacompute.action.LOCAL_SELF_TEST -n ${SELF_TEST_RECEIVER_COMPONENT} --es stage llm`,
     `${adb} shell am broadcast -a ai.alphacompute.action.LOCAL_SELF_TEST -n ${SELF_TEST_RECEIVER_COMPONENT} --es stage agent`,
     `${adb} shell cat ${SELF_TEST_REPORT_DEVICE_PATH}`,
-    `${adb} shell "test -d ${CORE_AUTH_BACKUP_DIR} && cp -a ${CORE_AUTH_BACKUP_DIR} ${CORE_AUTH_DEVICE_DIR} && chown -R <coreUid>:<coreUid> ${CORE_AUTH_DEVICE_DIR} && restorecon -R ${CORE_AUTH_DEVICE_DIR} || true"`,
     `${adb} exec-out screencap -p > ${path.join(screenshotDir, "home.png")}`,
   );
 
@@ -820,7 +816,7 @@ export function preparePixelDeployPlan(flags: PixelDeployFlags, ctx: CliContext)
   const inspect = !dryRun || (flags.serial !== undefined && /^[A-Za-z0-9_-]+$/.test(flags.serial));
   const serial = inspect ? (flags.serial ?? DEFAULT_PIXEL_SERIAL) : "SERIAL";
   const modelsDir = flags.modelsDir ? path.resolve(ctx.cwd, flags.modelsDir) : DEFAULT_MODELS_DIR;
-  const screenshotDir = flags.out ? path.resolve(ctx.cwd, flags.out) : DEFAULT_SCREENSHOT_DIR;
+  const screenshotDir = flags.out ? path.resolve(ctx.cwd, flags.out) : path.join(ctx.rootDir, DEFAULT_SCREENSHOT_DIR);
   const emuPlan = buildEmulatorPlan({
     dryRun: true,
     apkDir: flags.apkDir,

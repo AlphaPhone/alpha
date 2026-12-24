@@ -158,11 +158,11 @@ export function detectMissingPrebuildRemediation(messages: readonly string[]): s
 const MAX_VITEST_OUTPUT_CHARS = 64 * 1024;
 export const DEFAULT_QA_TIMEOUT_MS = 300_000;
 
-function qaSpawnLimits(): { readonly timeoutMs: number; readonly maxOutputChars: number } {
+function qaSpawnLimits(maxOutputChars = MAX_VITEST_OUTPUT_CHARS): { readonly timeoutMs: number; readonly maxOutputChars: number } {
   const configuredTimeout = Number(process.env.VIBESTACK_QA_TIMEOUT_MS);
   const timeoutMs = Number.isInteger(configuredTimeout) && configuredTimeout > 0 && configuredTimeout <= 2_147_483_647
     ? configuredTimeout : DEFAULT_QA_TIMEOUT_MS;
-  return { timeoutMs, maxOutputChars: MAX_VITEST_OUTPUT_CHARS };
+  return { timeoutMs, maxOutputChars };
 }
 
 interface SpawnResult {
@@ -514,8 +514,9 @@ function finalizeAccBatchOutcome(
   started: number,
   fileResults: Map<string, QaFileOutcome>,
 ): QaBatchOutcome {
-  const stdout = acc.stdout.join("\n");
-  const stderr = acc.stderr.join("\n");
+  const tails = (outputs: readonly string[]) => outputs.map((output) => output.slice(-MAX_VITEST_OUTPUT_CHARS)).join("\n");
+  const stdout = tails(acc.stdout);
+  const stderr = tails(acc.stderr);
   const remediation = detectMissingPrebuildRemediation([stderr, stdout]);
   return {
     runnerId,
@@ -1071,7 +1072,7 @@ export const cargoRunner: QaRunner = {
       RUST_TEST_NOCAPTURE: "0",
       ...(sccacheBin ? { RUSTC_WRAPPER: sccacheBin } : {}),
     };
-    const limits = qaSpawnLimits();
+    const limits = qaSpawnLimits(Infinity);
     const useNextest = Boolean(findToolchainBin("cargo-nextest", cargoExtraDirs));
     const started = performance.now();
     const fileResults = new Map<string, QaFileOutcome>();
@@ -1650,7 +1651,7 @@ export const foundryRunner: QaRunner = {
     const forgePathEnv = envWithPrependedPath(forgeBin);
 
     const { started, fileResults, allStdout, allStderr } = initBatchState();
-    const limits = qaSpawnLimits();
+    const limits = qaSpawnLimits(Infinity);
     const acc: SpawnAccumulator = { overallExit: 0, anyTimedOut: false, stdout: allStdout, stderr: allStderr };
 
     const wholeFiles: { relFile: string; localRel: string }[] = [];

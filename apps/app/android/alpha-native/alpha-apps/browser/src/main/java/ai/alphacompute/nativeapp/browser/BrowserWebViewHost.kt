@@ -1,10 +1,12 @@
 package ai.alphacompute.nativeapp.browser
 
 import ai.alphacompute.alphaphone.browser.SiteSearch
+import ai.alphacompute.alphaphone.browser.TabNavigation
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextContract
 import ai.eliza.plugins.browsersurface.BrowserBlobCapture
 import ai.eliza.plugins.browsersurface.BrowserEffectWatch
 import ai.eliza.plugins.browsersurface.BrowserExternalHandoff
+import ai.eliza.plugins.browsersurface.BrowserExternalLinkPolicy
 import ai.eliza.plugins.browsersurface.BrowserPageReading
 import ai.eliza.plugins.browsersurface.BrowserReadingWorld
 import ai.eliza.plugins.browsersurface.BrowserWebOrigin
@@ -16,6 +18,8 @@ import android.graphics.Color
 import android.net.Uri
 import android.net.http.SslError
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.Message
 import android.os.Parcel
 import android.security.NetworkSecurityPolicy
@@ -244,8 +248,25 @@ internal class PendingMainAddress {
     // shouldInterceptRequest can report a new request on another thread, even for the same URL.
     private class Request(val url: String)
     private val latest = AtomicReference<Request?>(null)
+    private var replacements = 0
 
     fun set(url: String?) = latest.set(url?.let(::Request))
+
+    fun requested(): Boolean = latest.get() != null
+
+    /** A request took the place of any before it, whose end WebView has already queued ahead of what [post] queues. */
+    fun replaced(post: (Runnable) -> Boolean) {
+        replacements += 1
+        post(Runnable { replacements -= 1 })
+    }
+
+    /** Whether the latest request was for [url], which ended without a page and is waited on no longer. */
+    fun end(url: String?): Boolean {
+        if (replacements > 0) return false
+        val pending = latest.get() ?: return false
+        return url != null && pending.url.substringBefore('#') == url.substringBefore('#') &&
+            latest.compareAndSet(pending, null)
+    }
 
     fun commitReplacement(
         visibleUrl: String?,
@@ -303,11 +324,12 @@ class BrowserWebViewPool(
     private val isCurrentTab: (BrowserTab) -> Boolean,
     private val releaseBackgroundPage: (String) -> BrowserTab?,
     private val onAddressChanged: (String) -> Unit,
-    private val onPageStarted: (tabId: String, url: String, commandSeq: Long?) -> BrowserLoad?,
+    private val onPageStarted: (tabId: String, url: String, commandSeq: Long?, requestedSinceCommand: Boolean) -> BrowserLoad?,
     private val onProgressChanged: (tabId: String, progress: Int, load: BrowserLoad?) -> Unit,
     private val onTitleChanged: (tabId: String, title: String, load: BrowserLoad?) -> Unit,
     private val onPageFinished: (BrowserLoad, String, String?, Boolean, Boolean, Boolean) -> Boolean,
     private val onNavigationError: (tabId: String, description: String, load: BrowserLoad?) -> Unit,
+    private val onNavigationDeclined: (tabId: String, shownUrl: String?) -> BrowserLoad?,
     private val onFindMatches: (tabId: String, commandSeq: Long, activeOrdinal: Int, totalMatches: Int) -> Unit,
     private val onExternalScheme: (tabId: String, uri: Uri) -> Boolean,
     private val onReleaseDownload: (tabId: String, url: String, name: String, current: () -> Boolean) -> Unit,
@@ -316,7 +338,7 @@ class BrowserWebViewPool(
     private val onPageTextExtracted: (tabId: String, url: String, text: String, truncated: Boolean, sensitiveWithheld: Boolean) -> Unit = { _, _, _, _, _ -> },
     private val onAddressReplaced: (BrowserLoad, String, String?, Boolean, Boolean) -> Boolean = { _, _, _, _, _ -> false },
     private val onCreatePopup: (openerTabId: String) -> BrowserTab? = { null },
-    private val onClosePopup: (tabId: String) -> Unit = {},
+    private val onClosePopup: (tabId: String, openerTabId: String) -> Unit = { _, _ -> },
     private val onShowFileChooser: (tabId: String, callback: ValueCallback<Array<Uri>>, params: WebChromeClient.FileChooserParams) -> Boolean = { _, cb, _ ->
         cb.onReceiveValue(null)
         true
@@ -378,10 +400,13 @@ class BrowserWebViewPool(
         var navigationGen: Long = 0L,
         var committedAddress: String? = null,
         var startedAddress: String? = null,
+        var shownAddress: String? = null,
         var upgradedHost: String? = null,
         var loadTimeout: Runnable? = null,
         val pendingMainAddress: PendingMainAddress,
         var load: BrowserLoad? = null,
+        /** The load the latest command asked for, whether or not a document started for it. */
+        var issued: BrowserLoad? = null,
     )
 
     private data class Navigation(val command: Long, val data: Bundle, val bytes: Int)
@@ -389,6 +414,7 @@ class BrowserWebViewPool(
     private val navigation = object : LruCache<String, Navigation>(4 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Navigation) = value.bytes
     }
+    private val mainThread = Handler(Looper.getMainLooper())
     private val entries = LinkedHashMap<String, ManagedWebView>()
     private var privateProfile: String? = null
 
@@ -555,23 +581,25 @@ class BrowserWebViewPool(
             return
         }
         val ok = runCatching {
-            normalWebStorage().deleteOrigin(origin)
+            val storage = normalWebStorage()
             val cookies = normalCookieManager()
-            val rawCookies = cookies.getCookie(origin).orEmpty()
-            if (rawCookies.isNotBlank()) {
-                for (pair in rawCookies.split(';')) {
-                    val name = pair.substringBefore('=').trim()
-                    if (name.isEmpty()) continue
-                    cookies.setCookie(origin, "$name=; Max-Age=0; Path=/")
-                    cookies.setCookie(origin, "$name=; Max-Age=0; Domain=$host; Path=/")
-                    val apex = host.removePrefix("www.")
-                    if (apex != host && '.' in apex) {
-                        cookies.setCookie(origin, "$name=; Max-Age=0; Domain=.$apex; Path=/")
-                    }
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.DELETE_BROWSING_DATA)) {
+                WebStorageCompat.deleteBrowsingDataForSite(storage, host) {
+                    onComplete(runCatching { cookies.flush() }.isSuccess)
                 }
+                return
+            }
+            storage.deleteOrigin(origin)
+            val expired = "Max-Age=0; Path=/" + if (BrowserUrlEngine.isSecureUrl(url)) "; Secure" else ""
+            val domains = generateSequence(host) { it.substringAfter('.', "") }.takeWhile { it == host || '.' in it }.toList()
+            for (pair in cookies.getCookie(url).orEmpty().split(';')) {
+                val name = pair.substringBefore('=').trim()
+                if (name.isEmpty()) continue
+                cookies.setCookie(origin, "$name=; $expired")
+                domains.forEach { cookies.setCookie(origin, "$name=; $expired; Domain=$it") }
             }
             cookies.flush()
-            true
+            cookies.getCookie(url).isNullOrBlank()
         }.getOrDefault(false)
         onComplete(ok)
     }
@@ -662,6 +690,50 @@ class BrowserWebViewPool(
         }
         managed.loadTimeout = timeout
         managed.webView.postDelayed(timeout, LOAD_TIMEOUT_MS)
+    }
+
+    /** The owner answered Stay or Cancel. A command that waited on that answer left the tab's own document in place. */
+    internal fun navigationDeclined(tabId: String) {
+        val managed = entries[tabId]?.takeIf { it.startedAddress == null } ?: return
+        managed.pendingSearch = false
+        managed.pendingSiteQuery = null
+        managed.upgradedHost = null
+        val shown = managed.shownAddress
+            ?: return onNavigationError(tabId, "Loading stopped. Reload to try again.", null)
+        val load = onNavigationDeclined(tabId, shown) ?: return
+        managed.load = load
+        managed.committedAddress = shown
+        managed.startedAddress = shown
+    }
+
+    // spec/app/browser/index.md, "A tab a page opens is as private as the page, is shown, and is closed again when eight are open or the tabs are not settled"
+    /** Closes a pop-up whose only link was no page, and names the tab that opened it. */
+    private fun closeEmptyPopup(tabId: String, managed: ManagedWebView): String? {
+        val opener = managed.openerTabId?.takeIf(entries::containsKey) ?: return null
+        if (managed.startedAddress != null || managed.lastExecutedCommandSeq != 0L) return null
+        onClosePopup(tabId, opener)
+        return opener
+    }
+
+    // spec/app/browser/address.md, "A page that replaces its own address at its own origin, without loading another document, is still the same load"
+    private fun settleInDocument(tabId: String, managed: ManagedWebView, url: String?) {
+        val load = managed.issued ?: return
+        val page = managed.webView
+        if (url == null || url != page.url || !TabNavigation.settlesInDocument(
+                !managed.pendingMainAddress.requested(),
+                managed.startedAddress != null,
+                managed.shownAddress,
+                BrowserUrlEngine.sameOrigin(url, managed.shownAddress),
+            )
+        ) return
+        val secure = BrowserUrlEngine.isSecureUrl(url) && runCatching { page.certificate != null }.getOrDefault(false)
+        if (!onPageFinished(load, url, page.title, page.canGoBack(), page.canGoForward(), secure)) return
+        managed.load = load
+        managed.committedAddress = url
+        managed.startedAddress = url
+        managed.upgradedHost = null
+        val expectedGen = ++managed.navigationGen
+        if (secure) checkPageFields(managed, tabId, url, expectedGen)
     }
 
     private fun upgradedAddress(url: String): String? {
@@ -775,13 +847,21 @@ class BrowserWebViewPool(
             }
 
             setDownloadListener { url, userAgent, contentDisposition, mimetype, contentLength ->
-                val managed = entries[tab.id]?.takeIf { it.webView === this } ?: return@setDownloadListener
-                clearLoadTimeout(managed)
-                val origin = BrowserWebOrigin.of(managed.committedAddress ?: this.url)
+                val own = entries[tab.id]?.takeIf { it.webView === this } ?: return@setDownloadListener
+                clearLoadTimeout(own)
+                val requested = own.pendingMainAddress.requested()
+                val becameDownload = (own.pendingMainAddress.end(url) || !requested) && own.startedAddress == null
+                val openerId = if (becameDownload) closeEmptyPopup(tab.id, own) else null
+                if (becameDownload && openerId == null) {
+                    if (own.shownAddress != null) navigationDeclined(tab.id) else onNavigationDeclined(tab.id, null)
+                }
+                val sourceId = openerId ?: tab.id
+                val managed = entries[sourceId] ?: return@setDownloadListener
+                val origin = BrowserWebOrigin.of(managed.committedAddress ?: managed.webView.url)
                 val readCookie: () -> String? = {
-                    if (entries[tab.id] !== managed) null else runCatching {
+                    if (entries[sourceId] !== managed) null else runCatching {
                         val cookies = if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-                            WebViewCompat.getProfile(this).cookieManager
+                            WebViewCompat.getProfile(managed.webView).cookieManager
                         } else {
                             CookieManager.getInstance()
                         }
@@ -789,7 +869,7 @@ class BrowserWebViewPool(
                     }.getOrNull()
                 }
                 onDownloadRequested(
-                    tab.id,
+                    sourceId,
                     url.orEmpty(),
                     userAgent.orEmpty(),
                     contentDisposition.orEmpty(),
@@ -827,7 +907,7 @@ class BrowserWebViewPool(
                     val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
                     val popupTab = onCreatePopup(tab.id) ?: return false
                     val child = createManagedWebView(popupTab, openerTabId = tab.id) ?: run {
-                        onClosePopup(popupTab.id)
+                        onClosePopup(popupTab.id, tab.id)
                         return false
                     }
                     entries[popupTab.id] = child
@@ -839,9 +919,7 @@ class BrowserWebViewPool(
 
                 override fun onCloseWindow(window: WebView?) {
                     val managed = entries[tab.id]?.takeIf { it.webView === window } ?: return
-                    if (managed.openerTabId != null) {
-                        onClosePopup(tab.id)
-                    }
+                    managed.openerTabId?.let { onClosePopup(tab.id, it) }
                 }
 
                 override fun onShowFileChooser(
@@ -883,7 +961,7 @@ class BrowserWebViewPool(
                     onPermissionRequest(
                         tab.id,
                         request,
-                        managed.committedAddress,
+                        managed.committedAddress ?: managed.startedAddress,
                         managed.webView.url,
                         managed.isPrivate,
                     )
@@ -906,7 +984,7 @@ class BrowserWebViewPool(
                         tab.id,
                         origin,
                         callback,
-                        managed.committedAddress,
+                        managed.committedAddress ?: managed.startedAddress,
                         managed.webView.url,
                         managed.isPrivate,
                     )
@@ -949,6 +1027,9 @@ class BrowserWebViewPool(
                     request: WebResourceRequest?,
                 ): Boolean {
                     val rawUrl = request?.url?.toString().orEmpty()
+                    if (request?.isForMainFrame == true) {
+                        if (request.isRedirect) pendingMainAddress.set(null) else pendingMainAddress.replaced(mainThread::post)
+                    }
                     if (request?.isForMainFrame == true && (!request.isRedirect || request.hasGesture() ||
                             !BrowserUrlEngine.isSecureUrl(rawUrl) || BrowserUrlEngine.isSensitivePageUrl(rawUrl))) {
                         entries[tab.id]?.takeIf { it.webView === view }?.let {
@@ -959,7 +1040,8 @@ class BrowserWebViewPool(
 
                     // Handle intent:// links with safe external handoff or S.browser_fallback_url.
                     if (rawUrl.startsWith("intent:", ignoreCase = true)) {
-                        if (request?.isForMainFrame != true || entries[tab.id]?.webView !== view) return true
+                        val managed = entries[tab.id]?.takeIf { it.webView === view } ?: return true
+                        if (request?.isForMainFrame != true) return true
                         val fallback = BrowserUrlEngine.intentFallbackUrl(rawUrl)
                         if (request.hasGesture()) {
                             val intent = BrowserExternalHandoff.intentFor(
@@ -968,14 +1050,16 @@ class BrowserWebViewPool(
                                 BrowserUrlEngine.HOST_CONFIG,
                             )
                             if (intent != null && onExternalIntent(tab.id, rawUrl, intent)) {
+                                if (!managed.isPrivate) closeEmptyPopup(tab.id, managed)
                                 return true
                             }
                         }
                         if (fallback != null && view != null) {
-                            entries[tab.id]?.readingWorld?.prepare(fallback)
+                            managed.readingWorld?.prepare(fallback)
                             view.loadUrl(fallback)
                             return true
                         }
+                        closeEmptyPopup(tab.id, managed)
                         onNotice("This link type is not supported.")
                         return true
                     }
@@ -984,8 +1068,10 @@ class BrowserWebViewPool(
                     if (BrowserExternalHandoff.external(rawUrl, BrowserUrlEngine.HOST_CONFIG) &&
                         BrowserUrlEngine.classifyNavigationUrl(rawUrl) == WebNavigationPolicy.BLOCK
                     ) {
-                        if (request?.isForMainFrame != true || entries[tab.id]?.webView !== view) return true
+                        val managed = entries[tab.id]?.takeIf { it.webView === view } ?: return true
+                        if (request?.isForMainFrame != true) return true
                         if (!request.hasGesture()) {
+                            closeEmptyPopup(tab.id, managed)
                             onNotice("Blocked a link to another app that opened without a tap.")
                             return true
                         }
@@ -994,7 +1080,8 @@ class BrowserWebViewPool(
                             context.packageName,
                             BrowserUrlEngine.HOST_CONFIG,
                         )
-                        if (intent != null && onExternalIntent(tab.id, rawUrl, intent)) {
+                        val sourceId = closeEmptyPopup(tab.id, managed) ?: tab.id
+                        if (intent != null && onExternalIntent(sourceId, rawUrl, intent)) {
                             return true
                         }
                         onNotice("No app on this device can open this link.")
@@ -1023,23 +1110,35 @@ class BrowserWebViewPool(
                                 }
                                 return false
                             }
-                            if (view == null || request?.isForMainFrame != true || request.isRedirect ||
-                                !request.hasGesture() || request.method != "GET"
+                            if (request?.isForMainFrame != true) return true
+                            val own = entries[tab.id]?.takeIf { it.webView === view } ?: return true
+                            val openerId = closeEmptyPopup(tab.id, own)
+                            if (request.isRedirect || (openerId == null && !request.hasGesture()) ||
+                                request.method != "GET"
                             ) return true
-                            val managed = entries[tab.id]?.takeIf { it.webView === view } ?: return true
+                            val sourceId = openerId ?: tab.id
+                            val managed = entries[sourceId] ?: return true
+                            val page = managed.webView
                             val address = managed.committedAddress ?: return true
                             val generation = managed.navigationGen
-                            fun current() = entries[tab.id] === managed && managed.navigationGen == generation &&
-                                managed.committedAddress == address && view.url == address && view.isShown
-                            if (current()) onReleaseDownload(tab.id, rawUrl, name, ::current)
+                            fun current() = entries[sourceId] === managed && managed.navigationGen == generation &&
+                                managed.committedAddress == address && page.url == address && page.isShown
+                            val review = Runnable {
+                                if (current()) onReleaseDownload(sourceId, rawUrl, name, ::current)
+                            }
+                            if (openerId == null) review.run() else page.post(review)
                             true
                         }
                         WebNavigationPolicy.EXTERNAL_HANDOFF -> {
                             val uri = request?.url ?: return true
                             if (request.isForMainFrame == false) return true
-                            if (entries[tab.id]?.webView !== view) return true
-                            val launched = onExternalScheme(tab.id, uri)
-                            if (BrowserUrlEngine.isAlphaAppLinkCallback(rawUrl)) launched else true
+                            val managed = entries[tab.id]?.takeIf { it.webView === view } ?: return true
+                            if (BrowserUrlEngine.isAlphaAppLinkCallback(rawUrl)) return onExternalScheme(tab.id, uri)
+                            val openerId = closeEmptyPopup(tab.id, managed)
+                            if (openerId != null || request.hasGesture() || !BrowserExternalLinkPolicy.systemLink(rawUrl)) {
+                                onExternalScheme(openerId ?: tab.id, uri)
+                            } else onNotice("Blocked a link to another app that opened without a tap.")
+                            true
                         }
                         WebNavigationPolicy.BLOCK -> {
                             if (request?.isForMainFrame == true && entries[tab.id]?.webView === view) {
@@ -1074,13 +1173,16 @@ class BrowserWebViewPool(
 
                 override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                     val current = entries[tab.id]?.takeIf { it.webView === view } ?: return
-                    val committed = current.committedAddress ?: return
-                    if (committed == url) return
+                    val committed = current.committedAddress ?: return settleInDocument(tab.id, current, url)
+                    val page = current.webView
+                    if (committed == url) {
+                        current.load?.let { onAddressReplaced(it, committed, page.title, page.canGoBack(), page.canGoForward()) }
+                        return
+                    }
                     current.navigationGen += 1L
                     onAddressChanged(tab.id)
                     if (isReload) return
                     val load = current.load ?: return
-                    val page = current.webView
                     val replacedUrl = current.pendingMainAddress.commitReplacement(
                         visibleUrl = url?.takeIf { it == page.url },
                         baseUrl = committed,
@@ -1105,6 +1207,7 @@ class BrowserWebViewPool(
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                     val current = entries[tab.id]?.takeIf { it.webView === view } ?: return
                     current.committedAddress = null
+                    current.shownAddress = null
                     current.startedAddress = url?.takeIf { it.isNotBlank() }
                     current.navigationGen += 1L
                     clearFind(current)
@@ -1112,7 +1215,7 @@ class BrowserWebViewPool(
                     current.readingWorld?.pageStarted(url)
                     current.controlChannel?.interrupt("Navigation started", navigation = true)
                     current.load = current.startedAddress?.let {
-                        onPageStarted(tab.id, it, current.lastExecutedCommandSeq)
+                        onPageStarted(tab.id, it, current.lastExecutedCommandSeq, pendingMainAddress.requested())
                     }
                     armLoadTimeout(tab.id, current)
                 }
@@ -1127,13 +1230,19 @@ class BrowserWebViewPool(
                     val managed = entries[tab.id]?.takeIf { it.webView === view } ?: return
                     clearLoadTimeout(managed)
                     managed.upgradedHost = null
-                    val load = managed.load ?: return
+                    val load = managed.load ?: run {
+                        if (managed.pendingMainAddress.end(url)) navigationDeclined(tab.id)
+                        return
+                    }
                     val page = managed.webView
                     var secure = false
                     val finishedUrl = managed.pendingMainAddress.commitFinish(url, page.url, managed.startedAddress) { address ->
                         secure = BrowserUrlEngine.isSecureUrl(address) && runCatching { page.certificate != null }.getOrDefault(false)
                         onPageFinished(load, address, page.title, page.canGoBack(), page.canGoForward(), secure)
-                    } ?: return
+                    } ?: run {
+                        if (url != page.url) managed.pendingMainAddress.end(url)
+                        return
+                    }
                     managed.committedAddress = finishedUrl
                     val expectedGen = ++managed.navigationGen
                     if (managed.pendingSearch && !managed.isPrivate && secure && page.isShown &&
@@ -1200,7 +1309,7 @@ class BrowserWebViewPool(
                     clearLoadTimeout(managed)
                     val load = managed.load ?: return
                     val failed = error?.url ?: return
-                    if (failed == load.requestedUrl || failed == managed.webView.url) {
+                    if (BrowserUrlEngine.sanitizeWebUrl(failed) == load.requestedUrl || failed == managed.webView.url) {
                         onNavigationError(tab.id, "A secure connection could not be verified.", load)
                     }
                 }
@@ -1214,7 +1323,8 @@ class BrowserWebViewPool(
                     val managed = entries[tab.id]?.takeIf { it.webView === view } ?: return
                     clearLoadTimeout(managed)
                     val load = managed.load ?: return
-                    if (request.url.toString() != load.requestedUrl && request.url.toString() != managed.webView.url) return
+                    val failed = request.url.toString()
+                    if (BrowserUrlEngine.sanitizeWebUrl(failed) != load.requestedUrl && failed != managed.webView.url) return
                     val desc = error?.description?.toString().orEmpty()
                     onNavigationError(tab.id, desc.ifBlank { "Unable to reach page." }, load)
                 }
@@ -1331,6 +1441,8 @@ class BrowserWebViewPool(
             else -> {
                 clearLoadTimeout(managed)
                 managed.load = null
+                managed.issued = BrowserLoad(tabId, tab.navigationGeneration, tab.url)
+                managed.shownAddress = managed.committedAddress ?: managed.startedAddress ?: managed.shownAddress
                 managed.committedAddress = null
                 managed.startedAddress = null
                 managed.upgradedHost = null
@@ -1397,6 +1509,7 @@ class BrowserWebViewPool(
             }
             BrowserNavAction.ClearFind -> clearFind(managed)
         }
+        managed.pendingMainAddress.replaced(mainThread::post)
     }
 
     internal suspend fun readPage(page: BrowserTab): ExtractedPagePayload? =
@@ -1449,14 +1562,14 @@ class BrowserWebViewPool(
         expectedGen: Long,
     ) {
         if (entries[tabId] !== managed || managed.isPrivate || managed.navigationGen != expectedGen) return
-        val expectedCanonical = AlphaContextContract.canonicalHttpUrl(expectedUrl) ?: return
+        val expectedCanonical = AlphaContextContract.canonicalHttpUrl(BrowserUrlEngine.sanitizeWebUrl(expectedUrl)) ?: return
         if (!BrowserUrlEngine.isEligibleForPageTextExtraction(expectedCanonical)) return
         val webView = managed.webView
         runCatching {
             webView.evaluateJavascript(BrowserPageExtractionCodec.PAGE_FIELD_CHECK_SCRIPT) { raw ->
                 if (entries[tabId] !== managed || managed.isPrivate || managed.navigationGen != expectedGen) return@evaluateJavascript
                 val currentUrl = webView.url
-                if (AlphaContextContract.canonicalHttpUrl(currentUrl) != expectedCanonical) {
+                if (AlphaContextContract.canonicalHttpUrl(BrowserUrlEngine.sanitizeWebUrl(currentUrl)) != expectedCanonical) {
                     return@evaluateJavascript
                 }
                 val parsed = BrowserPageExtractionCodec.completeScan(raw) ?: return@evaluateJavascript

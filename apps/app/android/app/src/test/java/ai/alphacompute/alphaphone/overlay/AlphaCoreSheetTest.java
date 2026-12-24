@@ -9,8 +9,14 @@ import static org.junit.Assert.assertTrue;
 import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.R;
+import ai.eliza.os.agent.AgentSocketClient;
 import android.app.Application;
 import android.content.ClipboardManager;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
 import android.provider.Settings;
 import android.view.MotionEvent;
 import android.view.View;
@@ -18,6 +24,8 @@ import android.view.ViewGroup;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import java.io.ByteArrayOutputStream;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -31,6 +39,7 @@ import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.GraphicsMode;
 import org.robolectric.shadows.ShadowChoreographer;
 import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.shadows.ShadowSettings;
@@ -374,9 +383,52 @@ public final class AlphaCoreSheetTest {
             assertEquals("notes_0.md", images.getJSONObject(0).getString("name"));
             assertTrue(payload.getString("text").contains("Earlier answer from Alpha"));
             assertEquals("Earlier answer from Alpha", payload.getJSONObject("metadata").getString("quote"));
+
+            AlphaOverlayAttachments.AttachmentItem largest = AlphaOverlayAttachments.fromDocumentBytes(
+                new byte[AlphaOverlayAttachments.FILE_BASE64_CAP / 4 * 3], "report.pdf", "application/pdf");
+            assertTrue(AlphaOverlayAttachments.canAddToBatch(List.of(), largest));
+            assertFalse(AlphaOverlayAttachments.canAddToBatch(List.of(largest), fifth));
+            var slashes = new AlphaOverlayAttachments.AttachmentItem(
+                "slashes", "report.pdf", "application/pdf", "ABCDEFG/".repeat(AlphaOverlayAttachments.BATCH_BASE64_CAP / 8), false);
+            byte[] body = client.existingTurnPayload("Read this", snap, true, List.of(slashes), "")
+                .toString().getBytes(StandardCharsets.UTF_8);
+            assertTrue(AlphaOverlayAttachments.estimateBase64Size(body.length) < AgentSocketClient.FRAME_LIMIT);
         } finally {
             client.close();
         }
+    }
+
+    // spec/app/assistant/attachments.md, "Each file is checked against its limits: an image is made to fit, audio and video never go, and the message's files fit together"
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void aLargePhotoMadeToFitKeepsTheTurnItsCameraRecorded() {
+        Bitmap landscape = Bitmap.createBitmap(3000, 1000, Bitmap.Config.ARGB_8888);
+        landscape.eraseColor(Color.BLUE);
+        new Canvas(landscape).drawRect(0, 0, 1500, 1000, redPaint());
+        ByteArrayOutputStream encoded = new ByteArrayOutputStream();
+        landscape.compress(Bitmap.CompressFormat.JPEG, 90, encoded);
+        byte[] jpeg = encoded.toByteArray();
+        byte[] turnedRight = ByteBuffer.allocate(jpeg.length + 36)
+            .put(jpeg, 0, 2)
+            .putShort((short) 0xffe1).putShort((short) 34)
+            .put("Exif".getBytes(StandardCharsets.US_ASCII)).putShort((short) 0)
+            .putShort((short) 0x4d4d).putShort((short) 42).putInt(8)
+            .putShort((short) 1).putShort((short) 0x0112).putShort((short) 3).putInt(1)
+            .putShort((short) 6).putShort((short) 0).putInt(0)
+            .put(jpeg, 2, jpeg.length - 2).array();
+
+        byte[] sent = AlphaOverlayAttachments.normalizeImageBytes(turnedRight, "image/jpeg");
+        Bitmap shown = BitmapFactory.decodeByteArray(sent, 0, sent.length);
+        assertEquals(2048, shown.getHeight());
+        assertTrue(shown.getWidth() < shown.getHeight());
+        int top = shown.getPixel(shown.getWidth() / 2, 200);
+        assertTrue(Color.red(top) > Color.blue(top));
+    }
+
+    private static Paint redPaint() {
+        Paint paint = new Paint();
+        paint.setColor(Color.RED);
+        return paint;
     }
 
     // spec/app/assistant/attachments.md, "Story: Choose files to attach"
@@ -840,6 +892,11 @@ public final class AlphaCoreSheetTest {
             userBubble.performClick();
             ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(1_300));
             assertNotNull(findByContentDescription(messagesList, "Copy"));
+            input.setText("unsent words");
+            findByContentDescription(messagesList, "Edit and resend").performClick();
+            assertEquals("unsent words", input.getText().toString());
+            assertEquals("", controller.currentEditingMessageId());
+            input.setText("");
             findByContentDescription(messagesList, "Edit and resend").performClick();
             assertEquals("Explain quantum dots", input.getText().toString());
             assertEquals(View.VISIBLE, quoteBar.getVisibility());
@@ -848,10 +905,11 @@ public final class AlphaCoreSheetTest {
             View clearEditBtn = findByContentDescription(quoteBar, "Clear reply or edit");
             assertNotNull(clearEditBtn);
             clearEditBtn.performClick();
-            assertEquals("", input.getText().toString());
+            assertEquals("Explain quantum dots", input.getText().toString());
             assertEquals("", controller.currentEditingMessageId());
             assertEquals(View.GONE, quoteBar.getVisibility());
 
+            input.setText("");
             userBubble.performClick();
             findByContentDescription(messagesList, "Edit and resend").performClick();
             input.setText("Explain quantum dots simply");

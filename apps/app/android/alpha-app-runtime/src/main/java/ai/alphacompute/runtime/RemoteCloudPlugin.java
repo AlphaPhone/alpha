@@ -9,6 +9,7 @@ import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.DeadObjectException;
+import android.os.IBinder;
 import android.os.ParcelFileDescriptor;
 import android.os.RemoteException;
 import android.util.Base64;
@@ -27,6 +28,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
 import org.json.JSONException;
@@ -56,8 +58,52 @@ public final class RemoteCloudPlugin extends Plugin {
         }
     });
     private final ExecutorService workers = PfdStreams.newBoundedDaemonPool(MAX_WORKERS, MAX_QUEUED_WORK, "AlphaRemoteCloud");
+    private final ConcurrentHashMap<String, WaitingCall> waitingCalls = new ConcurrentHashMap<>();
 
-    private CoreServiceConnector<IAlphaPlatformBroker> connector;
+    CoreServiceConnector<IAlphaPlatformBroker> connector;
+
+    /** One page call in flight, settled once by its reply, its cancel or the death of the Core process it was sent to. */
+    private final class WaitingCall implements IBinder.DeathRecipient {
+        private final String id;
+        private final PluginCall call;
+        private volatile IBinder core;
+
+        WaitingCall(String id, PluginCall call) {
+            this.id = id;
+            this.call = call;
+        }
+
+        boolean watch(IBinder binder) throws RemoteException {
+            core = binder;
+            binder.linkToDeath(this, 0);
+            if (waitingCalls.get(id) == this) return true;
+            unwatch();
+            return false;
+        }
+
+        private void unwatch() {
+            IBinder watched = core;
+            if (watched == null) return;
+            try {
+                watched.unlinkToDeath(this, 0);
+            } catch (RuntimeException ignored) {
+            }
+        }
+
+        boolean claim() {
+            if (!waitingCalls.remove(id, this)) return false;
+            unwatch();
+            return true;
+        }
+
+        void fail(String code) {
+            if (claim()) reject(call, code);
+        }
+
+        @Override public void binderDied() {
+            fail("network");
+        }
+    }
 
     @Override public void load() {
         connector = new CoreServiceConnector<>(getContext(), AlphaIpcContract.ACTION_PLATFORM_BROKER, IAlphaPlatformBroker.Stub::asInterface);
@@ -66,6 +112,7 @@ public final class RemoteCloudPlugin extends Plugin {
 
     @Override protected void handleOnDestroy() {
         grants.clear();
+        waitingCalls.values().forEach(WaitingCall::claim);
         if (connector != null) connector.close();
         PfdStreams.shutdownAndClosePending(workers);
         super.handleOnDestroy();
@@ -97,15 +144,21 @@ public final class RemoteCloudPlugin extends Plugin {
             return;
         }
         String finalCallId = callId;
+        WaitingCall waiting = new WaitingCall(callId, call);
+        if (waitingCalls.putIfAbsent(callId, waiting) != null) {
+            reject(call, "name-in-use");
+            return;
+        }
         try {
             workers.execute(() -> {
                 CoreServiceConnector<IAlphaPlatformBroker> current = connector;
                 IAlphaPlatformBroker broker = current == null ? null : current.connect();
                 if (broker == null) {
-                    reject(call, AlphaIpcContract.CLOUD_NOT_CONFIGURED);
+                    waiting.fail(AlphaIpcContract.CLOUD_NOT_CONFIGURED);
                     return;
                 }
                 try (PfdStreams.Payload payload = PfdStreams.pack(bodyBytes)) {
+                    if (!waiting.watch(broker.asBinder())) return;
                     broker.cloudRequest(
                         finalCallId,
                         method,
@@ -123,40 +176,64 @@ public final class RemoteCloudPlugin extends Plugin {
                                     () -> {
                                         try {
                                             byte[] replyBytes = PfdStreams.unpack(inlineBody, bodyFd, 64 * 1024 * 1024);
-                                            call.resolve(buildReply(status, replyHeadersJson, replyBytes == null ? new byte[0] : replyBytes));
+                                            if (waiting.claim()) {
+                                                call.resolve(buildReply(status, replyHeadersJson, replyBytes == null ? new byte[0] : replyBytes));
+                                            }
                                         } catch (IOException failed) {
-                                            reject(call, failed instanceof PfdStreams.PayloadTooLargeException ? "reply-too-large" : "network");
+                                            waiting.fail(failed instanceof PfdStreams.PayloadTooLargeException ? "reply-too-large" : "network");
                                         }
                                     },
-                                    () -> reject(call, "network")
+                                    () -> waiting.fail("network")
                                 );
                                 try {
                                     workers.execute(unpackTask);
                                 } catch (RejectedExecutionException closed) {
                                     PfdStreams.closeQuietly(bodyFd);
-                                    reject(call, "network");
+                                    waiting.fail("network");
                                 }
                             }
 
                             @Override public void onError(String id, String failureCode, String message) {
-                                reject(call, failureCode == null || failureCode.isEmpty() ? "network" : failureCode);
+                                waiting.fail(failureCode == null || failureCode.isEmpty() ? "network" : failureCode);
                             }
                         }
                     );
+                    if (waitingCalls.get(finalCallId) != waiting) broker.cancelCloudRequest(finalCallId);
                 } catch (PfdStreams.PayloadTooLargeException tooLarge) {
-                    reject(call, "body-too-large");
+                    waiting.fail("body-too-large");
                 } catch (IOException | RemoteException | SecurityException failed) {
                     if (failed instanceof DeadObjectException) current.invalidate(broker);
-                    reject(call, failed instanceof SecurityException ? AlphaIpcContract.CLOUD_NOT_LISTED : "network");
+                    waiting.fail(failed instanceof SecurityException ? AlphaIpcContract.CLOUD_NOT_LISTED : "network");
                 }
             });
         } catch (RejectedExecutionException closed) {
-            reject(call, AlphaIpcContract.CLOUD_NOT_CONFIGURED);
+            waiting.fail(AlphaIpcContract.CLOUD_NOT_CONFIGURED);
         }
     }
 
     @PluginMethod public void cancel(PluginCall call) {
-        call.resolve(new JSObject().put("cancelled", false));
+        String id = call.getString("id", "");
+        WaitingCall waiting = waitingCalls.get(id);
+        boolean cancelled = waiting != null && waiting.claim();
+        if (cancelled) {
+            reject(waiting.call, "cancelled");
+            stopInCore(id);
+        }
+        call.resolve(new JSObject().put("cancelled", cancelled));
+    }
+
+    private void stopInCore(String id) {
+        try {
+            workers.execute(() -> {
+                IAlphaPlatformBroker broker = connector == null ? null : connector.peekConnected();
+                if (broker == null) return;
+                try {
+                    broker.cancelCloudRequest(id);
+                } catch (RemoteException | SecurityException ignored) {
+                }
+            });
+        } catch (RejectedExecutionException closed) {
+        }
     }
 
     @PluginMethod public void readGrant(PluginCall call) {

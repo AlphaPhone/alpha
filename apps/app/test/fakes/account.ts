@@ -33,6 +33,13 @@ export interface AccountScene {
   signInCancelledAttempts: number[];
   signInResendRefusal?: "unavailable" | "expired";
   signInCancelReturnsFalse?: boolean;
+  /** How many Google visits the phone opened in its browser. */
+  googleVisits: number;
+  /** Gives up waiting on the open Google visit as Core does for a suite app, which leaves the visit open. */
+  loseGoogleAnswer?: () => void;
+  /** The attempts the phone texted a second-check code to. */
+  factorTexts: number[];
+  factorTextFails?: boolean;
   signOutCalls: number;
   holdSignOut?: Promise<void>;
   signOutCredential?: unknown;
@@ -203,6 +210,8 @@ export function accountScene(overrides: Partial<AccountScene> = {}): AccountScen
     expectedCode: "123456",
     expectedSecondCode: "654321",
     signInCancelledAttempts: [],
+    googleVisits: 0,
+    factorTexts: [],
     signOutCalls: 0,
     sentPhones: [],
     sentEmails: [],
@@ -478,6 +487,8 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
 
   const elizaSignInFake = plugin<ElizaSignInPlugin, { signInSettled: unknown }>((emit) => {
     const googleStarts: ((receipt: unknown) => void)[] = [];
+    let googleAttempt = 0;
+    let reauthenticationAllowedAt = 0;
     scene.emitSignInSettled = (receipt) => {
       if (googleStarts.length > 0 && typeof receipt === "object" && receipt !== null && "attempt" in receipt &&
         "verdict" in receipt && receipt.verdict === "factor-asked") {
@@ -518,7 +529,12 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
       },
       startGoogle: () => (googleStarts.length > 0 ? Promise.reject(rejection("busy"))
         : scene.googleStartFails ? Promise.reject(rejection("browser-unavailable"))
-        : new Promise((answer) => googleStarts.push(answer))),
+        : new Promise((answer, refuse) => {
+          scene.googleVisits += 1;
+          googleAttempt = ++attemptCounter;
+          googleStarts.push(answer);
+          scene.loseGoogleAnswer = () => { refuse(rejection("unavailable")); };
+        })),
       upgradeMailLease: () => Promise.resolve({ request: ++requestCounter, attempt: ++attemptCounter, verdict: "account-confirmed" }),
       cancelMailLeaseUpgrade: () => Promise.resolve({ cancelled: true }),
       reauthenticate: (options) => {
@@ -535,6 +551,8 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
           }
           return Promise.resolve({ request: requestCounter, attempt: attemptCounter, verdict: "try-again", retry: "unavailable" });
         }
+        if (scene.now < reauthenticationAllowedAt) return Promise.reject(rejection("busy"));
+        reauthenticationAllowedAt = scene.now + 60_000;
         return startCode(true);
       },
       resend: ({ attempt }) => {
@@ -574,9 +592,17 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
         }
         return settleConfirmed();
       },
-      sendFactorCode: ({ attempt }) => Promise.resolve({ attempt }),
+      sendFactorCode: ({ attempt }) => {
+        scene.factorTexts.push(Number(attempt));
+        return scene.factorTextFails ? Promise.reject(rejection("unavailable")) : Promise.resolve({ attempt });
+      },
       cancel: ({ attempt }) => {
         scene.signInCancelledAttempts.push(Number(attempt));
+        if (googleStarts.length > 0) {
+          const live = Number(attempt) === googleAttempt;
+          if (live) for (const answer of googleStarts.splice(0)) answer({ request: ++requestCounter, attempt, verdict: "ended", problem: "cancelled" });
+          return Promise.resolve({ cancelled: live });
+        }
         activeAttempts.delete(Number(attempt));
         return Promise.resolve({ cancelled: scene.signInCancelReturnsFalse !== true });
       },
@@ -817,7 +843,7 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
   const elizaWiFiFake: Faked = () => ({
     getConnectivity: async () => {
       await scene.connectivityGate;
-      return { online: scene.online, validated: scene.online, captivePortal: false };
+      return { online: scene.online, validated: scene.online, captivePortal: false, ssid: null };
     },
     connectivity: () => Promise.resolve({ online: scene.online, transport: scene.online ? "wifi" : "none" }),
   });

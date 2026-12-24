@@ -9,7 +9,11 @@ import type { DriveUploadProgress } from "./driveTypes.ts";
 export type DriveUploadToastProps = {
   /** Active upload transfer state, or null when idle. */
   upload: DriveUploadProgress | null;
-  /** Cancels the in-flight upload. */
+  /** Whether the upload is paused rather than running. */
+  paused?: boolean;
+  /** Resumes a paused upload; the button renders only when provided. */
+  onResume?: () => void;
+  /** Cancels the upload. */
   onCancel?: () => void;
   /** Shifts upward to clear the Ask Alpha floating dock when active. */
   clearDock?: boolean;
@@ -18,7 +22,7 @@ export type DriveUploadToastProps = {
 };
 
 /** Floating upload progress strip shown above Drive's FAB and bottom navigation. */
-export function DriveUploadToast({ upload, onCancel, clearDock = false, className }: DriveUploadToastProps) {
+export function DriveUploadToast({ upload, paused = false, onResume, onCancel, clearDock = false, className }: DriveUploadToastProps) {
   if (!upload) return null;
   const pct = Math.min(100, Math.max(0, Math.round(upload.percent)));
   return (
@@ -34,7 +38,16 @@ export function DriveUploadToast({ upload, onCancel, clearDock = false, classNam
       )}
     >
       <div className="flex items-center justify-between gap-2 text-meta font-medium">
-        <span className="truncate">Uploading {upload.name}</span>
+        <span className="min-w-0 flex-1 truncate">{paused ? "Paused" : "Uploading"} {upload.name}</span>
+        {onResume ? (
+          <button
+            type="button"
+            onClick={onResume}
+            className={cn(focusRing, "min-h-7 shrink-0 rounded-full px-2.5 text-meta font-semibold text-drive-accent hover:bg-drive-accent/10")}
+          >
+            Resume
+          </button>
+        ) : null}
         {onCancel ? (
           <button
             type="button"
@@ -59,6 +72,8 @@ export type DriveUndoToastProps = {
   onUndo?: () => void;
   /** Custom Undo button label. */
   undoLabel?: string;
+  /** Puts the notice away; the Dismiss button renders only when provided. */
+  onDismiss?: () => void;
   /** Shifts upward to clear the Ask Alpha floating dock and Drive bottom nav when active. */
   clearDock?: boolean;
   /** Additional classes. */
@@ -66,7 +81,7 @@ export type DriveUndoToastProps = {
 };
 
 /** Drive confirmation / Trash undo toast built on Alpha's accessible Toast primitive. */
-export function DriveUndoToast({ message, onUndo, undoLabel = "Undo", clearDock = false, className }: DriveUndoToastProps) {
+export function DriveUndoToast({ message, onUndo, undoLabel = "Undo", onDismiss, clearDock = false, className }: DriveUndoToastProps) {
   return (
     <div
       role="status"
@@ -78,7 +93,7 @@ export function DriveUndoToast({ message, onUndo, undoLabel = "Undo", clearDock 
           : "bottom-[calc(--spacing(38)+var(--alpha-safe-bottom))]",
       )}
     >
-      <Toast onUndo={onUndo} undoLabel={undoLabel} className={className}>
+      <Toast onUndo={onUndo} undoLabel={undoLabel} onDismiss={onDismiss} className={className}>
         {message}
       </Toast>
     </div>

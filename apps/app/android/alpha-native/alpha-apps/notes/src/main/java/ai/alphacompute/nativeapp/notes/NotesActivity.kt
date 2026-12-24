@@ -377,6 +377,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
                         deleteNoteSafely(id)
                     }
                 },
+                onKeepAsNew = { note -> if (currentStore()) store.keepAsNew(note) },
                 onUndoDelete = store::undoDelete,
                 onDismissUndoDelete = store::dismissUndoDelete,
                 onRestoreTrashedNote = { noteId, deletedAtIso ->

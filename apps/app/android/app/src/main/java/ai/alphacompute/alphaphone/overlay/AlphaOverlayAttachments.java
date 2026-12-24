@@ -5,6 +5,7 @@ import android.content.Context;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.ImageDecoder;
 import android.net.Uri;
 import android.provider.OpenableColumns;
 import android.util.Base64;
@@ -12,6 +13,7 @@ import android.webkit.MimeTypeMap;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -33,7 +35,7 @@ final class AlphaOverlayAttachments {
     static final int IMAGE_INTAKE_MAX_BYTES = 20 * 1024 * 1024;
     static final int IMAGE_BASE64_CAP = 5 * 1024 * 1024;
     static final int FILE_BASE64_CAP = 15 * 1024 * 1024;
-    static final int BATCH_BASE64_CAP = 20 * 1024 * 1024;
+    static final int BATCH_BASE64_CAP = 15 * 1024 * 1024;
     static final int MAX_NAME_CHARS = 255;
 
     private static final int DOC_RAW_MAX_BYTES = (FILE_BASE64_CAP / 4) * 3;
@@ -230,14 +232,12 @@ final class AlphaOverlayAttachments {
         }
 
         int sampleSize = computeInSampleSize(width, height, MAX_IMAGE_DIM_PX);
-        BitmapFactory.Options decodeOpts = new BitmapFactory.Options();
-        decodeOpts.inSampleSize = sampleSize;
         Bitmap decoded = null;
         try {
-            decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.length, decodeOpts);
-            if (decoded == null) {
-                return directlyAcceptable && estimateBase64Size(rawBytes.length) <= IMAGE_BASE64_CAP ? rawBytes : null;
-            }
+            decoded = ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(rawBytes)), (decoder, info, source) -> {
+                decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+                decoder.setTargetSampleSize(sampleSize);
+            });
             for (int maxEdge : IMAGE_MAX_EDGES) {
                 Bitmap candidate = scaleToMaxEdge(decoded, maxEdge);
                 try {
@@ -256,6 +256,8 @@ final class AlphaOverlayAttachments {
                 }
             }
             return null;
+        } catch (IOException undecodable) {
+            return directlyAcceptable && estimateBase64Size(rawBytes.length) <= IMAGE_BASE64_CAP ? rawBytes : null;
         } catch (RuntimeException | OutOfMemoryError failed) {
             return null;
         } finally {

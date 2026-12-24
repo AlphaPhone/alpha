@@ -13,7 +13,7 @@ import { CalendarReviews } from "./reviews.vibe"
 import { readFeed, versionOf } from "./calendar.vibe"
 import { Calendars, OwnerReady } from "./owner.vibe"
 import type { CalendarDecisionOutcome, CalendarPendingReview } from "./reviews.vibe"
-import { type Request, complete, decodeRequest } from "./requests.ts"
+import { type Request, complete, decodeRequest, repeatsShown } from "./requests.ts"
 import type { Row } from "./shown.ts"
 import { Requests, Shown } from "./stores.vibe"
 import { civilDay, dayStart, feedParams, zone } from "./time.ts"
@@ -285,6 +285,7 @@ export effect function pendingCalendarReview(requestId: string): (CalendarPendin
   const title = fields?.title ? `${actionLabel}: ${fields.title}` : actionLabel
   const detailParts = [
     fields?.startAt ? `${fields.startAt}${fields.endAt ? ` to ${fields.endAt}` : ""}` : "",
+    repeatsShown(req),
     fields?.location ? `Place: ${fields.location}` : "",
     fields && fields.attendees.length > 0 ? `Guests: ${fields.attendees.join(", ")}` : "",
     s.reply !== "NoReply" ? `Reply: ${s.reply}` : "",

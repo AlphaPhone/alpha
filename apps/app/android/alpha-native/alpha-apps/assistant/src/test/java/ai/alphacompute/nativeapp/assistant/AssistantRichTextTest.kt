@@ -8,6 +8,7 @@ import ai.alphacompute.nativeapp.common.ipc.AssistantAgentReply
 import ai.alphacompute.nativeapp.common.ipc.CallAgentInsight
 import ai.alphacompute.nativeapp.common.ipc.NoteAgentAnalysis
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -84,7 +85,7 @@ class AssistantRichTextTest {
 
     @Test
     fun buildsStyledMarkdownAnnotatedStringWithoutRawSyntax() {
-        val md = "# Summary\n- **Bold** and *italic* and `code` and ~~old~~\n- Link [Alpha](https://alphacompute.ai) [Plain](http://plain.test) https://alpha.example/docs. snake_case_val"
+        val md = "# Summary\n- **Bold** and *italic* and `code` and ~~old~~\n- Link [Alpha](https://alphacompute.ai) [Plain](http://plain.test) https://alpha.example/docs. (https://alpha.example/a_(b)) snake_case_val"
         val annotated = AssistantRichTextParser.buildMarkdownAnnotatedString(
             markdown = md,
             codeBgColor = Color.DarkGray,
@@ -102,7 +103,58 @@ class AssistantRichTextTest {
         assertTrue(annotated.spanStyles.any { it.item.fontStyle == FontStyle.Italic })
         assertTrue(annotated.spanStyles.any { it.item.fontFamily == FontFamily.Monospace })
         assertTrue(annotated.spanStyles.any { it.item.textDecoration == TextDecoration.LineThrough })
-        assertEquals(2, annotated.spanStyles.count { it.item.textDecoration == TextDecoration.Underline })
+        assertEquals(3, annotated.spanStyles.count { it.item.textDecoration == TextDecoration.Underline })
+        assertEquals(
+            listOf(
+                "Alpha" to "https://alphacompute.ai",
+                "https://alpha.example/docs" to "https://alpha.example/docs",
+                "https://alpha.example/a_(b)" to "https://alpha.example/a_(b)",
+            ),
+            annotated.getLinkAnnotations(0, annotated.length).map {
+                annotated.text.substring(it.start, it.end) to (it.item as LinkAnnotation.Url).url
+            },
+        )
+    }
+
+    // spec/app/assistant/reply.md, "Story: Read a reply with its cards"
+    @Test
+    fun repliesKeepTheirParagraphsAndTheirCodeAsWritten() {
+        val code = "\n  def a():\n    pass\n\n\n  def b():"
+        val parsed = AssistantRichTextParser.parse("First paragraph.\n\n\n\nSecond paragraph.\n\n```python\n$code\n```\n\nLast.")
+        assertEquals("First paragraph.\n\nSecond paragraph.\n\n```python\n$code\n```\n\nLast.", parsed.displayMarkdown)
+        assertEquals("First paragraph.\n\nSecond paragraph.\n\n$code\n\nLast.", parsed.plainText)
+    }
+
+    // spec/app/assistant/reply.md, "Copy, quote, read aloud, use in email and Talk take the reply's plain words, without its marks"
+    @Test
+    fun copiedLinksKeepTheirAddressAndSpokenLinksOnlyTheirWords() {
+        val linked = AssistantRichTextParser.parse(
+            "[Booking](https://example.com/x_(y)) [Mail](mailto:a@b.test) https://example.com/_a_/b. [https://a.test](https://a.test)",
+        )
+        assertEquals(
+            "Booking (https://example.com/x_(y)) Mail https://example.com/_a_/b. https://a.test",
+            linked.plainText,
+        )
+        assertEquals("Booking Mail https://example.com/_a_/b. https://a.test", linked.spokenText)
+    }
+
+    // spec/app/assistant/reply.md, "A recognized tool block outside a fence becomes its card; inside a fence every line stays code"
+    // spec/app/assistant/reply.md, "The agent's turn tag is never drawn, copied, quoted, emailed or spoken, and a reply still being written holds back what may become one"
+    @Test
+    fun wordsAroundTagsCallsAndInlineCodeAreKept() {
+        val command = AssistantRichTextParser.parse(
+            "Run this:\n```npm install```\nThen **restart** the app.\n[MAPSCARD]{\"kind\":\"locate\",\"query\":\"coffee\"}[/MAPSCARD]",
+        )
+        assertEquals("Run this:\nnpm install\nThen restart the app.", command.plainText)
+        assertEquals(1, command.cards.size)
+        for ((raw, words) in listOf(
+            "Okay. [answer] Your meeting is at 3." to "Okay. Your meeting is at 3.",
+            "[answer] Say `a [answer] b` now [promise]\nDone." to "Say a [answer] b now\nDone.",
+            "Wrap it in `<tool_call>` and close it with `</tool_call>`." to "Wrap it in <tool_call> and close it with </tool_call>.",
+            "Put ``[FORM]`` before ``[/FORM]``." to "Put [FORM] before [/FORM].",
+            "Say `<tool_call>`. <tool_call>{\"name\":\"x\"}</tool_call>Done." to "Say <tool_call>. Done.",
+            "Done.\n<tool_call>\n{\"name\":\"x\"}\n</tool_call>" to "Done.",
+        )) assertEquals(words, AssistantRichTextParser.toPlainText(raw))
     }
 
     @Test

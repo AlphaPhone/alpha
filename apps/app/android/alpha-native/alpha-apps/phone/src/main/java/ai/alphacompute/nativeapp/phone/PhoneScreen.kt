@@ -17,11 +17,14 @@ import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
 import ai.alphacompute.nativeapp.common.ui.alphaSheetInsets
 import ai.alphacompute.nativeapp.common.ui.rememberAppBarOwnerInsets
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
+import android.app.Activity
+import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.graphics.Rect
 import android.view.View
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.MutableTransitionState
@@ -94,6 +97,7 @@ import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -182,23 +186,33 @@ internal fun PhoneScreen(
     onToggleMute: () -> Unit,
     onToggleSpeaker: () -> Unit,
     onAnswerCall: () -> Unit = {},
+    onChooseLine: (Int) -> Unit = {},
     onEndCall: () -> Unit,
     callLogAsked: Boolean,
     onCallLogAction: (RecentsNotice) -> Unit,
+    contactsAsked: Boolean = false,
     onRequestPermissions: () -> Unit = {},
     onTogglePlayVoicemail: (VoicemailEntry) -> Unit = {},
     onSeekVoicemail: (String, Long) -> Unit = { _, _ -> },
     onToggleVoicemailSpeaker: () -> Unit = {},
-    onDeleteVoicemail: (String) -> Unit = {},
+    onAskDeleteVoicemail: (VoicemailEntry) -> Unit = {},
+    onKeepVoicemail: () -> Unit = {},
+    onConfirmDeleteVoicemail: (VoicemailEntry) -> Unit = {},
     onOpenBlockedNumbers: () -> Unit = {},
     onCloseBlockedNumbers: () -> Unit = {},
     onBlockedInputChange: (String) -> Unit = {},
     onBlockNumber: (String, String?) -> Unit = { _, _ -> },
     onUnblockNumber: (String) -> Unit = {},
     onDismissStatusMessage: () -> Unit = {},
+    onCallMinimized: (Long?) -> Unit = {},
 ) {
     val call = uiState.activeCall
     var callOverlayMinimized by remember(call?.token) { mutableStateOf(false) }
+    val activity = LocalActivity.current
+    fun minimizeCall(minimized: Boolean) {
+        callOverlayMinimized = minimized
+        onCallMinimized(call?.token.takeIf { minimized })
+    }
 
     val hasModalSheet = uiState.contactDetail != null ||
         uiState.newContactDraft != null ||
@@ -209,24 +223,26 @@ internal fun PhoneScreen(
 
     BackHandler(enabled = canMinimizeCall || canCollapseRecent || canClearSearch) {
         when {
-            canMinimizeCall -> callOverlayMinimized = true
+            canMinimizeCall -> if (activity?.isLocked != true) minimizeCall(true)
             canCollapseRecent -> uiState.expandedRecentId?.let(onToggleExpandRecent)
             canClearSearch -> onSearchChange("")
         }
     }
 
     if (call != null && !callOverlayMinimized) {
-        val context = LocalContext.current
         key(call.token) {
             ActiveCallOverlay(
                 callState = call,
                 onToggleMute = onToggleMute,
                 onToggleSpeaker = onToggleSpeaker,
                 onNotes = {
-                    callOverlayMinimized = true
-                    openCallNotes(context, call.displayName)
+                    activity?.afterUnlock {
+                        minimizeCall(true)
+                        openCallNotes(activity, call.displayName)
+                    }
                 },
                 onAnswerCall = onAnswerCall,
+                onChooseLine = onChooseLine,
                 onEndCall = onEndCall,
             )
         }
@@ -248,7 +264,7 @@ internal fun PhoneScreen(
                         contentColor = Color.White,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { callOverlayMinimized = false },
+                            .clickable { minimizeCall(false) },
                     ) {
                         Row(
                             modifier = Modifier
@@ -440,6 +456,7 @@ internal fun PhoneScreen(
                 contacts = uiState.contacts,
                 searchQuery = uiState.searchQuery,
                 hasContactsPermission = uiState.permissions.readContacts,
+                contactsAsked = contactsAsked,
                 onRequestPermissions = onRequestPermissions,
                 onContactClick = onSelectContact,
                 onContactRowDrawn = onContactRowDrawn,
@@ -472,6 +489,7 @@ internal fun PhoneScreen(
                 playback = uiState.voicemailPlayback,
                 blockedNumbers = uiState.blockedNumbers,
                 searchQuery = uiState.searchQuery,
+                canPlay = uiState.activeCall == null,
                 onTogglePlay = onTogglePlayVoicemail,
                 onSeek = onSeekVoicemail,
                 onToggleSpeaker = onToggleVoicemailSpeaker,
@@ -479,7 +497,7 @@ internal fun PhoneScreen(
                 onCall = onStartCall,
                 onBlockNumber = onBlockNumber,
                 onUnblockNumber = onUnblockNumber,
-                onDelete = onDeleteVoicemail,
+                onDelete = onAskDeleteVoicemail,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding),
@@ -505,6 +523,16 @@ internal fun PhoneScreen(
             },
             onDismiss = { onCloseContactDetail(detail.visit) },
             onDrawn = onContactDetailDrawn,
+        )
+    }
+
+    uiState.pendingVoicemailDelete?.let { voicemail ->
+        AlertDialog(
+            onDismissRequest = onKeepVoicemail,
+            title = { Text("Delete this voicemail?") },
+            text = { Text(voicemail.title) },
+            confirmButton = { TextButton(onClick = { onConfirmDeleteVoicemail(voicemail) }) { Text("Delete") } },
+            dismissButton = { TextButton(onClick = onKeepVoicemail) { Text("Keep") } },
         )
     }
 
@@ -573,6 +601,16 @@ private fun openSmsComposer(context: Context, phoneNumber: String) {
     if (dialable.isEmpty()) return
     val intent = Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", dialable, null))
     runCatching { context.startActivity(intent) }
+}
+
+internal val Activity.isLocked: Boolean
+    get() = getSystemService(KeyguardManager::class.java).isKeyguardLocked
+
+private fun Activity.afterUnlock(action: () -> Unit) {
+    if (!isLocked) return action()
+    getSystemService(KeyguardManager::class.java).requestDismissKeyguard(this, object : KeyguardManager.KeyguardDismissCallback() {
+        override fun onDismissSucceeded() = action()
+    })
 }
 
 private fun openCallNotes(context: Context, callerLabel: String) {
@@ -750,7 +788,7 @@ private fun RecentsTab(
                                         CallDirection.INCOMING -> Icons.AutoMirrored.Outlined.CallReceived
                                         CallDirection.OUTGOING -> Icons.AutoMirrored.Outlined.CallMade
                                         CallDirection.MISSED -> Icons.AutoMirrored.Outlined.CallMissed
-                                        CallDirection.REJECTED -> Icons.Outlined.Block
+                                        CallDirection.REJECTED, CallDirection.BLOCKED -> Icons.Outlined.Block
                                         CallDirection.VOICEMAIL -> Icons.Outlined.Voicemail
                                     },
                                     contentDescription = entry.direction.name,
@@ -762,7 +800,7 @@ private fun RecentsTab(
                                     modifier = Modifier.size(15.dp),
                                 )
                                 Text(
-                                    text = entry.recentSubtitle(matchedContact?.phoneLabel),
+                                    text = entry.recentSubtitle(matchedContact?.labelOf(entry.phoneNumber)),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -792,7 +830,7 @@ private fun RecentsTab(
                             }
                         }
 
-                        IconButton(enabled = canRequestCall, onClick = { onCall(entry.phoneNumber, entry.displayName) }) {
+                        if (entry.phoneNumber.isNotBlank()) IconButton(enabled = canRequestCall, onClick = { onCall(entry.phoneNumber, entry.displayName) }) {
                             Icon(
                                 imageVector = Icons.Outlined.Call,
                                 contentDescription = "Call $title",
@@ -821,7 +859,7 @@ private fun RecentsTab(
                                 .padding(top = 10.dp, start = 58.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            item(key = "act-msg") {
+                            if (entry.phoneNumber.isNotBlank()) item(key = "act-msg") {
                                 FilledTonalButton(
                                     onClick = { openSmsComposer(context, entry.phoneNumber) },
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
@@ -862,7 +900,7 @@ private fun RecentsTab(
                                     }
                                 }
                             }
-                            item(key = "act-block") {
+                            if (entry.phoneNumber.isNotBlank()) item(key = "act-block") {
                                 OutlinedButton(
                                     onClick = {
                                         if (isBlocked) {
@@ -906,6 +944,7 @@ private fun ContactsTab(
     contacts: List<ContactEntry>,
     searchQuery: String,
     hasContactsPermission: Boolean,
+    contactsAsked: Boolean,
     onRequestPermissions: () -> Unit,
     onContactClick: (ContactEntry) -> Unit,
     onContactRowDrawn: (MountedContactRow, Boolean) -> Unit,
@@ -943,7 +982,7 @@ private fun ContactsTab(
                             modifier = Modifier.weight(1f),
                         )
                         TextButton(onClick = onRequestPermissions) {
-                            Text("Allow")
+                            Text(if (contactsAsked) "Open Settings" else "Allow")
                         }
                     }
                 }
@@ -1573,6 +1612,7 @@ private fun VoicemailTab(
     playback: VoicemailPlaybackState,
     blockedNumbers: List<BlockedNumberEntry>,
     searchQuery: String,
+    canPlay: Boolean,
     onTogglePlay: (VoicemailEntry) -> Unit,
     onSeek: (String, Long) -> Unit,
     onToggleSpeaker: () -> Unit,
@@ -1580,7 +1620,7 @@ private fun VoicemailTab(
     onCall: (String, String?) -> Unit,
     onBlockNumber: (String, String?) -> Unit,
     onUnblockNumber: (String) -> Unit,
-    onDelete: (String) -> Unit,
+    onDelete: (VoicemailEntry) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -1644,7 +1684,7 @@ private fun VoicemailTab(
                 AlphaSectionLabel(text = group)
             }
             items(itemsInGroup, key = { it.id }) { vm ->
-                val title = vm.displayName ?: vm.phoneNumber
+                val title = vm.title
                 val isBlocked = PhoneBlockingUtils.isBlocked(vm.phoneNumber, blockedNumbers)
                 val isActive = playback.voicemailId == vm.id
                 val isPlaying = isActive && playback.isPlaying
@@ -1733,7 +1773,7 @@ private fun VoicemailTab(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            IconButton(onClick = { onDelete(vm.id) }, modifier = Modifier.size(34.dp)) {
+                            IconButton(onClick = { onDelete(vm) }, modifier = Modifier.size(34.dp)) {
                                 Icon(
                                     imageVector = Icons.Outlined.Delete,
                                     contentDescription = "Delete voicemail",
@@ -1756,7 +1796,7 @@ private fun VoicemailTab(
                                     modifier = Modifier
                                         .size(38.dp)
                                         .clip(CircleShape)
-                                        .clickable { onTogglePlay(vm) },
+                                        .clickable(enabled = canPlay) { onTogglePlay(vm) },
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(
@@ -1838,7 +1878,7 @@ private fun VoicemailTab(
                             }
                         }
 
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (vm.phoneNumber.isNotBlank()) LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             item(key = "vm-call") {
                                 FilledTonalButton(
                                     enabled = canRequestCall,
@@ -2133,6 +2173,7 @@ private fun ActiveCallOverlay(
     onToggleSpeaker: () -> Unit,
     onNotes: () -> Unit,
     onAnswerCall: () -> Unit,
+    onChooseLine: (Int) -> Unit,
     onEndCall: () -> Unit,
 ) {
     val darkTheme = LocalAlphaDarkTheme.current ?: isSystemInDarkTheme()
@@ -2151,6 +2192,7 @@ private fun ActiveCallOverlay(
     val statusText = when {
         callState.isIncomingRinging -> "Incoming call"
         callState.isHeld -> "On hold"
+        callState.lines.isNotEmpty() -> "Choose a SIM to call from"
         connectedAt == null -> "Calling…"
         else -> {
             val mins = (elapsedSeconds / 60).toString().padStart(2, '0')
@@ -2218,7 +2260,18 @@ private fun ActiveCallOverlay(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 20.dp, Alignment.CenterVertically),
                 ) {
-                    if (!callState.isIncomingRinging) {
+                    if (callState.lines.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f, fill = false)
+                                .verticalScroll(rememberScrollState()),
+                        ) {
+                            callState.lines.forEachIndexed { index, line ->
+                                FilledTonalButton(onClick = { onChooseLine(index) }, modifier = Modifier.fillMaxWidth()) { Text(line) }
+                            }
+                        }
+                    } else if (!callState.isIncomingRinging) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()

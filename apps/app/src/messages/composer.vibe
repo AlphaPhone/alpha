@@ -18,7 +18,7 @@ import { Device, registered, launchSiblingApp } from "../platform/index.vibe"
 import { currentSurface } from "../surface.ts"
 import { ask } from "../platform/index.vibe"
 import { SystemSettings } from "../platform/index.vibe"
-import { type Telephony, TelephonyAbsent, type TelephonyRefused, sendFromComposer, telephony, textingDefault } from "../platform/index.vibe"
+import { type Telephony, TelephonyAbsent, TelephonyRefused, sendFromComposer, telephony, textingDefault } from "../platform/index.vibe"
 import { type SmsOutgoingSlot, Vault } from "../platform/index.vibe"
 import { Attempts } from "../runtime/index.vibe"
 import { type Job, Whole, answer, contained, following, hearing, reacting, run, started, stream, together } from "../runtime/index.vibe"
@@ -27,7 +27,7 @@ import { Callers, type MessageSource } from "../comms/index.vibe"
 import { makeConversationDrafts, type ConversationDrafts, type DraftContent } from "./conversation-drafts.vibe"
 import { AndroidDraftToken, androidInboundOf, canonicalDraftRecipients, sameDraftSource, type AndroidInboundDraft, type DraftReference } from "./draft-record.vibe"
 import { openDraftRecord, readImportedSmsDraft, recoverImportedSmsDraft, settleDraftRecord, writeDraftRecord, type HeldDraft } from "./draft-store.vibe"
-import { Conversations, Inbox, elsewhere, noticeTransport } from "./messages.vibe"
+import { Conversations, Inbox, elsewhere, noticeTransport, noticed } from "./messages.vibe"
 
 /** A picture the owner attached: what the phone says it is, and its bytes. */
 export interface Picture {
@@ -141,7 +141,7 @@ function newContents(held: HeldDraft): NewMessageDraft {
 
 module text {
   import { MMS_ATTACHMENT_TYPES, MMS_MAX_ATTACHMENTS, MMS_MAX_TOTAL_BYTES, mmsBindingText, operationIdOf, type MmsAttachmentBinding, type MmsBinding, type OperationId } from "@elizaos/os-bridges"
-  import { decodeDraftReference, type DraftReference } from "./draft-record.vibe"
+  import { decodeDraftReference, mmsFileName, type DraftReference } from "./draft-record.vibe"
 
   type Binding = { hash: string; attachments: MmsAttachmentBinding[] }
   const digest = /^[a-f0-9]{64}$/
@@ -187,7 +187,7 @@ module text {
     for (const item of fields.attachments) {
       const row = record(item)
       const type = MMS_ATTACHMENT_TYPES.find((kind) => kind === row?.contentType)
-      if (row === undefined || type === undefined || typeof row.name !== "string" || row.name.length === 0 || row.name.length > 64
+      if (row === undefined || type === undefined || typeof row.name !== "string" || row.name.length === 0 || row.name.length > 255
         || typeof row.sha256 !== "string" || !digest.test(row.sha256) || typeof row.size !== "number" || !Number.isSafeInteger(row.size)
         || row.size <= 0 || size + row.size > MMS_MAX_TOTAL_BYTES) return undefined
       size += row.size
@@ -253,8 +253,19 @@ module text {
     }
     return `${stem}-${taken.size + 1}${ext}`
   }
+
+  /** The names the pictures are sent under: each its own where the phone's MMS takes it, else a plain one no other has. @throws {never} */
+  export function wireNames(pictures: ReadonlyArray<{ readonly name: string; readonly wireName?: string; readonly contentType: string }>): string[] {
+    const taken = new Set(pictures.map((one) => one.wireName ?? one.name))
+    return pictures.map(({ name, wireName = name, contentType }, at) => {
+      if (mmsFileName.test(wireName)) return wireName
+      const plain = uniquePictureName(`picture-${at + 1}.${contentType.slice("image/".length)}`, taken)
+      taken.add(plain)
+      return plain
+    })
+  }
 }
-import { canDigest, keepSend, keptNewDraft, keptSend, matchesBinding, uniquePictureName, withDraftCustody, withNewSource } from text
+import { canDigest, keepSend, keptNewDraft, keptSend, matchesBinding, uniquePictureName, wireNames, withDraftCustody, withNewSource } from text
 
 const drafts = Layer.effect(Drafts, effect {
   const store = try KeyValueStore.KeyValueStore
@@ -441,32 +452,45 @@ const sentStatuses = new Set<SmsSendStatus>(["sent", "delivered"])
 const usingMms = (recipients: number, pictured: boolean) => recipients > 1 || pictured
 
 function mmsReview(send: Outgoing, sim: number): MmsReview {
-  return { recipients: [...send.to] as PhoneNumber[], body: send.body, subscriptionId: sim, attachments: send.pictures.map((one) => ({ name: one.wireName ?? one.name, contentType: one.contentType, bytes: one.bytes })) }
+  const names = wireNames(send.pictures)
+  return { recipients: [...send.to] as PhoneNumber[], body: send.body, subscriptionId: sim, attachments: send.pictures.map((one, at) => ({ name: names[at] ?? one.name, contentType: one.contentType, bytes: one.bytes })) }
 }
 
-effect function receiptOf(send: Outgoing, sim: number, operation: OperationId): (SmsSendStatus | undefined)!!Telephony {
+type Receipt = { readonly status: SmsSendStatus | "absent" } | undefined
+
+/** The phone's own word that it journaled no send under this operation, apart from an answer that was lost or unreadable. */
+function unjournaled(failure: TelephonyAbsent | TelephonyRefused): Receipt {
+  return failure instanceof TelephonyRefused && failure.code === "not-found" ? { status: "absent" } : undefined
+}
+
+effect function journalOf(send: Outgoing, sim: number, operation: OperationId): (SmsSendStatus | "absent" | undefined)!!Telephony {
   if (usingMms(send.to.length, send.pictured)) {
     if (send.mms === undefined) {
       if (send.pictured) return undefined
-      const receipt = telephony("mmsSendResult", (c) => c.messages.mmsSendResult(mmsReview(send, sim), operation)) catch () => undefined
+      const receipt: Receipt = telephony("mmsSendResult", (c) => c.messages.mmsSendResult(mmsReview(send, sim), operation)) catch (failure) => unjournaled(failure)
       return receipt?.status
     }
     const binding: MmsBinding = { recipients: [...send.to] as PhoneNumber[], body: send.body, subscriptionId: sim, attachments: send.mms.attachments }
     const hash = send.mms.hash
     const matches = tryPromise(() => matchesBinding(binding, hash)) catch () => false
     if (!matches) return undefined
-    const receipt = telephony("mmsSendResult", (c) => c.mmsReceipt(binding, operation, hash)) catch () => undefined
+    const receipt: Receipt = telephony("mmsSendResult", (c) => c.mmsReceipt(binding, operation, hash)) catch (failure) => unjournaled(failure)
     return receipt?.status
   }
-  const receipt = telephony("smsSendResult", (c) => c.messages.smsSendResult({ recipients: [...send.to] as PhoneNumber[], body: send.body, subscriptionId: sim }, operation)) catch () => undefined
+  const receipt: Receipt = telephony("smsSendResult", (c) => c.messages.smsSendResult({ recipients: [...send.to] as PhoneNumber[], body: send.body, subscriptionId: sim }, operation)) catch (failure) => unjournaled(failure)
   return receipt?.status
+}
+
+effect function receiptOf(send: Outgoing, sim: number, operation: OperationId): (SmsSendStatus | undefined)!!Telephony {
+  const status = try journalOf(send, sim, operation)
+  return status === "absent" ? undefined : status
 }
 
 /** Only evidence of refusal before native dispatch permits a fresh attempt. */
 function refusedSend(failure: TelephonyAbsent | TelephonyRefused): (SmsSendStatus | undefined) {
   if (failure instanceof TelephonyAbsent) return "denied"
   if (failure.tag === "InvalidMessageRequest" || failure.tag === "SmsSendRefused" || failure.tag === "SmsSendNotAttempted"
-    || failure.code === "busy" || failure.code === "too-large" || failure.code === "composer-not-started") return "denied"
+    || failure.code === "invalid" || failure.code === "busy" || failure.code === "too-large" || failure.code === "composer-not-started") return "denied"
   return undefined
 }
 
@@ -544,15 +568,8 @@ effect function radioed(id: number): Event!!(Drafts | Telephony) {
     const operation = send.operation
     status = try receiptOf(send, sim, operation)
     if (status === "submitted" && !usingMms(send.to.length, send.pictured)) {
-      const noticed = Stream.runHead(Stream.filter(
-        Stream.callback<OperationId, never, Telephony>((queue) => Effect.asVoid(acquireRelease(
-          Effect.orElseSucceed(telephony("observeMessages", (c) => c.messages.observeMessages(() => {}, (op) => { Queue.offerUnsafe(queue, op) }, (op) => { Queue.offerUnsafe(queue, op) })), () => undefined),
-          (unsubscribe) => (unsubscribe === undefined ? Effect.void : ignore(tryPromise(() => unsubscribe()))),
-        ))),
-        (op) => op === operation,
-      ))
       for (let attempt = 0; status === "submitted" && attempt < 3; attempt += 1) {
-        try race(noticed, sleep("100 millis"))
+        try sleep("100 millis")
         status = try receiptOf(send, sim, operation)
       }
     }
@@ -573,7 +590,8 @@ effect function readBack(id: number): Event!!(Telephony | Drafts | Attempts | Co
     return { type: "readBack", id, wasSent: false, known: false }
   }
   const send = held.value
-  const status = send.sim === null ? undefined : try receiptOf(send, send.sim, operation)
+  const status = send.sim === null ? undefined : try journalOf(send, send.sim, operation)
+  if (status === "absent") return { type: "readBack", id, wasSent: false, known: true }
   return { type: "readBack", id, wasSent: status !== undefined && sentStatuses.has(status), known: status !== undefined && status !== "unknown" && status !== "submitted" }
 }
 
@@ -845,11 +863,8 @@ const opened = started(effect {
 
 // spec/app/messages/sending.md, "A delivery report counts only for a part reported sent"
 /** The phone's word that a send's record changed: a delivery report for each recipient every part of which arrived, counted once. */
-const reports: Stream.Stream<Event, never, Telephony | Drafts | Composer.Machine> = Stream.flatMap(
-  Stream.callback<OperationId, never, Telephony>((queue) => Effect.asVoid(acquireRelease(
-    Effect.orElseSucceed(telephony("observeMessages", (c) => c.messages.observeMessages(() => {}, (operation) => { Queue.offerUnsafe(queue, operation) }, (operation) => { Queue.offerUnsafe(queue, operation) })), () => undefined),
-    (unsubscribe) => (unsubscribe === undefined ? Effect.void : ignore(tryPromise(() => unsubscribe()))),
-  ))),
+const reports: Stream.Stream<Event, never, Telephony | Drafts | Composer.Machine | Messages> = Stream.flatMap(
+  noticed<OperationId>((messages, notice) => messages.observeMessages(() => {}, notice, notice)),
   (operation) => Stream.unwrap(effect {
     const store = try Drafts
     const machine = try Composer.Machine
@@ -1244,26 +1259,41 @@ const androidDraftEntries = started(effect {
   })
 }, "reviewing Android text requests in Messages")
 
+const tooManyPictures = "You can attach up to 5 pictures"
+const pictureDoesNotFit = "That picture does not fit in this message"
+
+/** A chosen file as a picture named apart from those `held` once it is read, or why it cannot be attached. */
+effect function chosenPicture<R>(file: File, held: ReadonlyArray<Picture>!!R): (Picture | string)!!R {
+  const contentType = MMS_ATTACHMENT_TYPES.find((type) => type === file.type)
+  if (contentType === undefined || file.size <= 0) return "Only JPEG, PNG, and GIF pictures can be attached"
+  if (file.size > MMS_MAX_TOTAL_BYTES) return "That picture is too large to send"
+  const bytes = tryPromise(() => file.arrayBuffer()) catch () => undefined
+  if (bytes === undefined) return "Could not read the selected picture"
+  const taken = new Set((try held).flatMap((one) => [one.name, one.wireName ?? one.name]))
+  return { name: uniquePictureName(file.name || "image.jpg", taken), contentType, bytes: new Uint8Array(bytes) }
+}
+
 /** A chooser result belongs to the New visit and revision that opened it. */
-export effect function attachNewPictures(visit: number, revision: number, files: ReadonlyArray<File>): void!!(Messages | Shell | Drafts | Conversations | Composer.Machine) {
+export effect function attachNewPictures(visit: number, revision: number, files: ReadonlyArray<File>): void!!(Messages | Shell | Drafts | Conversations | Composer.Machine | Toasts | Said) {
   const store = try Drafts
   const before = try store.newDraft()
   if (before.revision !== revision || !(try supported(1, 1))) return
   const pictures = [...before.pictures]
-  let size = pictures.reduce((total, one) => total + one.bytes.byteLength, 0)
+  let skipped: string | undefined
   for (const file of files) {
-    if (pictures.length >= MMS_MAX_ATTACHMENTS) break
-    const contentType = MMS_ATTACHMENT_TYPES.find((type) => type === file.type)
-    if (contentType === undefined || file.size <= 0 || size + file.size > MMS_MAX_TOTAL_BYTES
-      || pictures.some((one) => one.name === file.name || one.wireName === file.name)) continue
-    const bytes = tryPromise(() => file.arrayBuffer()) catch () => undefined
-    if (bytes === undefined || bytes.byteLength !== file.size) continue
-    pictures.push({ name: file.name, contentType, bytes: new Uint8Array(bytes) })
-    size += bytes.byteLength
+    if (pictures.length >= MMS_MAX_ATTACHMENTS) {
+      skipped ??= tooManyPictures
+      break
+    }
+    const chosen = try chosenPicture(file, succeed(pictures))
+    if (typeof chosen === "string") skipped ??= chosen
+    else if (pictures.reduce((total, one) => total + one.bytes.byteLength, chosen.bytes.byteLength) > MMS_MAX_TOTAL_BYTES) skipped ??= pictureDoesNotFit
+    else pictures.push(chosen)
   }
   if (pictures.length > before.pictures.length && (try supported(1, 1))) {
     try editNewMessage(visit, { pictures }, { revision })
   }
+  if (skipped !== undefined) try say(skipped, true)
 }
 
 /** Use the same journal and trusted Send as a conversation draft, with New's own immutable payload. */
@@ -1397,27 +1427,14 @@ export effect function attachAll(files: ReadonlyArray<File>): void!!(Drafts | Co
   const thread = (try machine.get()).thread
   let skipped: string | undefined
   for (const file of files) {
-    const contentType = MMS_ATTACHMENT_TYPES.find((type) => type === file.type)
-    if (contentType === undefined || file.size <= 0) {
-      skipped ??= "Only JPEG, PNG, and GIF pictures can be attached"
-      continue
-    }
-    if (file.size > MMS_MAX_TOTAL_BYTES) {
-      skipped ??= "That picture is too large to send"
-      continue
-    }
-    const bytes = tryPromise(() => file.arrayBuffer()) catch () => undefined
-    if (bytes === undefined) {
-      skipped ??= "Could not read the selected picture"
+    const chosen = try chosenPicture(file, store.pictures(thread))
+    if (typeof chosen === "string") {
+      skipped ??= chosen
       continue
     }
     if ((try machine.get()).thread !== thread) return
-    const held = try store.pictures(thread)
-    const taken = new Set(held.flatMap((one) => [one.name, one.wireName ?? one.name]))
-    const name = uniquePictureName(file.name || "image.jpg", taken)
-    const attached = try attachPicture(thread, { name, contentType, bytes: new Uint8Array(bytes) })
-    if (!attached) {
-      skipped ??= (try machine.get()).pictures >= 5 ? "You can attach up to 5 pictures" : "That picture does not fit in this message"
+    if (!(try attachPicture(thread, chosen))) {
+      skipped ??= (try machine.get()).pictures >= MMS_MAX_ATTACHMENTS ? tooManyPictures : pictureDoesNotFit
     }
   }
   if (skipped !== undefined) try say(skipped, true)

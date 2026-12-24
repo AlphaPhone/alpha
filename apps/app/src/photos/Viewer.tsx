@@ -1,7 +1,7 @@
 import { ChevronLeft, ChevronRight, Crop, Ellipsis, FolderInput, Heart, Info, Mail, MessageCircle, Pause, Pencil, Play, RotateCw, Share2, Trash2, Undo2, X } from "lucide-react";
 import { Effect, Exit, type ManagedRuntime } from "effect";
 import { Fragment, useCallback, useId, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode, type RefCallback, type RefObject } from "react";
-import { Button, Mark, Menu, MenuContent, MenuItem, MenuTrigger, Sheet, SheetContent, Slider, Spinner, cn, dockClearance, focusRing, usePortalContainer, type SliderProps } from "@repo/ui";
+import { Button, Mark, Menu, MenuContent, MenuItem, MenuTrigger, Sheet, SheetContent, Slider, Spinner, cn, dateFormat, dockClearance, focusRing, usePortalContainer, type SliderProps } from "@repo/ui";
 import { useMachine } from "../../gen/app__photos__viewer.react.ts";
 import { canBeginCrop, canCancelCrop, canCancelEdit, canPlay, canTrim, cancelEdit, cropUnits, maxZoom, panUnits, type Event, type Look, type Pan, type Viewer as ViewerState } from "../../gen/app__photos__viewer.ts";
 import { Machine } from "../../gen/app__photos__viewer.effect.vibe";
@@ -45,8 +45,8 @@ const messages = {
   NoRefusal: "", Animated: "Animated photo", TooLarge: "Too large to edit", TooLong: "Too long to edit",
   NoRoom: "Not enough storage", NoEditor: "Can’t edit here",
 };
-const formatDate = new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric", year: "numeric" });
-const formatTime = new Intl.DateTimeFormat(undefined, { timeStyle: "short" });
+const formatDate = dateFormat({ weekday: "short", month: "short", day: "numeric", year: "numeric" });
+const formatTime = dateFormat({ timeStyle: "short" });
 const hiddenChrome = "pointer-events-none opacity-0 focus-within:pointer-events-auto focus-within:opacity-100";
 /**
  * While an item is looked at, its header and controls float over the media: the header under the launcher's status bar
@@ -164,6 +164,8 @@ interface Props {
   readonly onBack: () => void;
   readonly onBorrowedBack: (photo: number, ticket: number, returnNonce: string) => Promise<boolean>;
   readonly backToCamera: boolean;
+  /** Whether Photos would take a favorite, a share or a deletion of the open item now. */
+  readonly canRequest: boolean;
   readonly gridBack?: { readonly layer: string; readonly bind: RefCallback<HTMLButtonElement> };
   readonly onAddToAlbum?: () => void;
   readonly onRecover?: () => void;
@@ -267,12 +269,13 @@ type ViewerControlHandlers = {
   readonly allows: (event: Event) => boolean;
   readonly action: (event: Event) => void;
   readonly editAction: (event: Event) => void;
-  readonly control: (label: string, event: Event, icon: React.ReactNode, consequence?: "none") => React.ReactNode;
+  readonly control: (label: string, event: Event, icon: React.ReactNode, consequence?: "none", disabled?: boolean) => React.ReactNode;
 };
 
-function ViewerActionBars({ runtime, state, showing, chrome, positionId, canSeekClip, seek, positionThumb, before, after, inTrash, allows, action, editAction, control, offersClipOpening, offersStillOpening, thinClip, clipOpening, stillPreview, keepInfoButton, infoLabel, openInfoLayer, videoSound }: ViewerControlHandlers & {
+function ViewerActionBars({ runtime, state, canRequest, showing, chrome, positionId, canSeekClip, seek, positionThumb, before, after, inTrash, allows, action, editAction, control, offersClipOpening, offersStillOpening, thinClip, clipOpening, stillPreview, keepInfoButton, infoLabel, openInfoLayer, videoSound }: ViewerControlHandlers & {
   readonly runtime: Props["runtime"];
   readonly state: ViewerState;
+  readonly canRequest: boolean;
   readonly showing: boolean;
   readonly chrome: boolean;
   readonly positionId: string;
@@ -316,7 +319,7 @@ function ViewerActionBars({ runtime, state, showing, chrome, positionId, canSeek
       {!state.editing && showing && <div role="toolbar" aria-label="Photo controls" data-screen-withheld={chrome ? undefined : ""}
         className={cn("pointer-events-auto relative flex shrink-0 justify-around gap-0.5 px-4 pt-2 pb-3 motion-safe:transition-opacity before:pointer-events-none before:absolute before:inset-x-0 before:-top-7 before:bottom-0 before:-z-10 before:bg-linear-to-t before:from-background/80 before:from-70% before:to-transparent", !chrome && hiddenChrome)}>
         {before !== undefined && allows({ type: "swipe", neighbour: before }) && <Button className="sr-only focus:not-sr-only" variant="ghost" size="icon" aria-label="Previous photo" onClick={() => action({ type: "swipe", neighbour: before })}><ChevronLeft /></Button>}
-        {!inTrash && control(state.favourite ? "Remove from favorites" : "Favorite", { type: "toggleFavourite" }, <Heart className={state.favourite ? "fill-current" : undefined} />, "none")}
+        {!inTrash && control(state.favourite ? "Remove from favorites" : "Favorite", { type: "toggleFavourite" }, <Heart className={state.favourite ? "fill-current" : undefined} />, "none", !canRequest)}
         {!inTrash && allows({ type: "startEdit" }) && <Button variant="ghost" size="icon" aria-label={state.kind === "Clip" ? "Edit video" : "Edit photo"}
           data-alpha-suite-control={offersClipOpening ? "photos-clip-editor" : offersStillOpening ? "photos-still-editor" : thinClip === "photos-clip-viewer" && chrome ? "" : undefined}
           data-alpha-suite-ready={offersClipOpening ? clipOpening : offersStillOpening ? stillPreview(state.preview.revision + 1, "Original", 0) : undefined}
@@ -380,8 +383,9 @@ function ViewerHeader({ state, clipEditor, showing, chrome, returnGrid, bindBorr
   );
 }
 
-function buildViewerMenu({ inTrash, state, current, allows, action, useInMessages, before, after, onAddToAlbum, onRecover, onDelete }: {
+function buildViewerMenu({ inTrash, canRequest, state, current, allows, action, useInMessages, before, after, onAddToAlbum, onRecover, onDelete }: {
   readonly inTrash: boolean;
+  readonly canRequest: boolean;
   readonly state: ViewerState;
   readonly current: MediaView;
   readonly allows: (event: Event) => boolean;
@@ -398,8 +402,8 @@ function buildViewerMenu({ inTrash, state, current, allows, action, useInMessage
     onAddToAlbum && { label: "Add to album", icon: <FolderInput />, select: onAddToAlbum },
     !inTrash && photoEmailAllowed(current.item) && allows({ type: "email" }) && { label: "Email", icon: <Mail />, select: () => action({ type: "email" }) },
     useInMessages && { label: "Use in Messages", icon: <MessageCircle />, select: () => action({ type: "useInMessages" }) },
-    !inTrash && allows({ type: "share" }) && { label: "Share", icon: <Share2 />, select: () => action({ type: "share" }) },
-    !inTrash && allows({ type: "trashOpen", neighbour: after ?? before ?? 0 }) && { label: "Delete", icon: <Trash2 />, select: () => action({ type: "trashOpen", neighbour: after ?? before ?? 0 }) },
+    !inTrash && canRequest && allows({ type: "share" }) && { label: "Share", icon: <Share2 />, select: () => action({ type: "share" }) },
+    !inTrash && canRequest && allows({ type: "trashOpen", neighbour: after ?? before ?? 0 }) && { label: "Delete", icon: <Trash2 />, select: () => action({ type: "trashOpen", neighbour: after ?? before ?? 0 }) },
     onRecover && { label: "Recover", icon: <Undo2 />, select: onRecover },
     onDelete && { label: "Delete this item forever", icon: <Trash2 />, select: onDelete },
   ].filter((item) => item !== undefined && item !== false);
@@ -790,7 +794,7 @@ function useClipThinBindings({
 }
 
 /** The photo or video shown at full size, with its metadata, owner actions and preview. */
-export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenAllowed, privateScreenDetails, albumNamesFor, onBack, onBorrowedBack, backToCamera, gridBack, onAddToAlbum, onRecover, onDelete }: Props) {
+export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenAllowed, privateScreenDetails, albumNamesFor, onBack, onBorrowedBack, backToCamera, canRequest, gridBack, onAddToAlbum, onRecover, onDelete }: Props) {
   const { state, can, send } = useMachine(runtime, wholeView, samePlaying);
   const positionId = useId();
   const [decodedClip, setDecodedClip] = useState<{ readonly readTicket: number; readonly uri: string; readonly loaded: boolean }>();
@@ -829,7 +833,7 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
   const preview = useStore(shelves.preview);
   if (!state || state.open === 0) return null;
   return <MediaViewerOpen runtime={runtime} before={before} after={after} row={row} inTrash={inTrash}
-    stillScreenAllowed={stillScreenAllowed} privateScreenDetails={privateScreenDetails} albumNamesFor={albumNamesFor} onBack={onBack} onBorrowedBack={onBorrowedBack} backToCamera={backToCamera}
+    stillScreenAllowed={stillScreenAllowed} privateScreenDetails={privateScreenDetails} albumNamesFor={albumNamesFor} onBack={onBack} onBorrowedBack={onBorrowedBack} backToCamera={backToCamera} canRequest={canRequest}
     gridBack={gridBack} onAddToAlbum={onAddToAlbum} onRecover={onRecover} onDelete={onDelete}
     state={state} can={can} send={send} positionId={positionId} decodedClip={decodedClip} setDecodedClip={setDecodedClip}
     decodedStill={decodedStill} setDecodedStill={setDecodedStill} decodedCrop={decodedCrop} setDecodedCrop={setDecodedCrop}
@@ -868,7 +872,7 @@ type MediaViewerOpenProps = Props & {
 };
 
 function MediaViewerOpen({
-  runtime, before, after, row, inTrash, stillScreenAllowed, privateScreenDetails, albumNamesFor, onBack, onBorrowedBack, backToCamera, gridBack, onAddToAlbum, onRecover, onDelete,
+  runtime, before, after, row, inTrash, stillScreenAllowed, privateScreenDetails, albumNamesFor, onBack, onBorrowedBack, backToCamera, canRequest, gridBack, onAddToAlbum, onRecover, onDelete,
   state, can, send, positionId, decodedClip, setDecodedClip, decodedStill, setDecodedStill, decodedCrop, setDecodedCrop,
   dismissedRefusal, setDismissedRefusal, videoRef, viewerRef, infoRef, standalone, scrub, attachVideo, syncVideoPlaying,
   returnCropFocusRef, infoButtonRef, cropButton, mediaShelf, current, preview,
@@ -962,9 +966,9 @@ function MediaViewerOpen({
     action(crop);
   }
   const useInMessages = messages && !inTrash && showing && allows({ type: "useInMessages" }) && photoMessageType(current.item) !== undefined;
-  const photosMenu = buildViewerMenu({ inTrash, state, current, allows, action, useInMessages, before, after, onAddToAlbum, onRecover, onDelete });
-  const control = (label: string, event: Event, icon: React.ReactNode, consequence?: "none") => allows(event) && (
-    <Button variant="ghost" size="icon" aria-label={label} data-consequence={consequence} onClick={() => action(event)}>{icon}</Button>
+  const photosMenu = buildViewerMenu({ inTrash, canRequest, state, current, allows, action, useInMessages, before, after, onAddToAlbum, onRecover, onDelete });
+  const control = (label: string, event: Event, icon: React.ReactNode, consequence?: "none", disabled?: boolean) => allows(event) && (
+    <Button variant="ghost" size="icon" aria-label={label} data-consequence={consequence} disabled={disabled} onClick={() => action(event)}>{icon}</Button>
   );
   const swatchSource = current.browser?.item.thumbnail || current.swatch;
   const chrome = state.chrome || state.editing || !showing;
@@ -1099,7 +1103,7 @@ function MediaViewerOpen({
       {state.editing && state.kind === "Still" && <StillEditTools state={state} allows={allows} rotate={rotate} crop={crop} cropActive={cropActive}
         offersStillRotate={offersStillRotate} stillEditReady={stillEditReady} stillPreview={stillPreview} attachCrop={attachCrop}
         cropTarget={cropTarget} openCrop={openCrop} swatchSource={swatchSource} action={action} />}
-      <ViewerActionBars runtime={runtime} state={state} showing={showing} chrome={chrome} positionId={positionId} canSeekClip={canSeekClip}
+      <ViewerActionBars runtime={runtime} state={state} canRequest={canRequest} showing={showing} chrome={chrome} positionId={positionId} canSeekClip={canSeekClip}
         seek={seek} positionThumb={positionThumb} before={before} after={after} inTrash={inTrash} allows={allows} action={action} editAction={editAction} control={control}
         offersClipOpening={offersClipOpening} offersStillOpening={offersStillOpening} thinClip={thinClip} clipOpening={clipOpening}
         stillPreview={stillPreview} keepInfoButton={keepInfoButton} infoLabel={infoLabel} openInfoLayer={openInfoLayer} videoSound={videoSound} />

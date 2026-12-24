@@ -34,7 +34,7 @@ export service NoteStore {
   create(input: { readonly content: string; readonly format: NoteFormat; readonly creationId: string; readonly color?: StickyNote["color"] }): NotesInteractResult!NotesFailed
   update(input: { readonly id: string; readonly expectedRevision: number; readonly content?: string; readonly format: NoteFormat }): NotesInteractResult!NotesFailed
   discard(id: string, expectedRevision?: number): NotesInteractResult!NotesFailed
-  recover(id: string, expectedRevision: number): NotesInteractResult!NotesFailed
+  recover(id: string, deletedAt: string, expectedRevision: number): NotesInteractResult!NotesFailed
   erase(review: NotesTrashErase): { readonly erased: number; readonly recordingCleanup: readonly NotesTrashRecordingCleanup[]; readonly state: NotesSnapshot }!NotesFailed
   cleanup(): readonly NotesTrashRecordingCleanup[]!NotesFailed
 }
@@ -56,8 +56,8 @@ export const noteStore = Layer.effect(NoteStore, effect {
       try: (signal) => client.interact("delete-note", { id, ...(expectedRevision === undefined ? {} : { expectedRevision }) }, signal),
       catch: failed,
     }),
-    recover: (id: string, expectedRevision: number) =>
-      tryPromise({ try: (signal) => client.interact("restore-note", { id, expectedRevision }, signal), catch: failed }),
+    recover: (id: string, deletedAt: string, expectedRevision: number) =>
+      tryPromise({ try: (signal) => client.interact("restore-note", { id, deletedAt, expectedRevision }, signal), catch: failed }),
     erase: (review: NotesTrashErase) => tryPromise({ try: (signal) => client.eraseTrash(review, signal), catch: failed }),
     cleanup: () => tryPromise({ try: (signal) => client.readTrashRecordingCleanup(signal), catch: failed }),
   }

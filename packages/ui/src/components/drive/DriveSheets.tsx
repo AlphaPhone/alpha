@@ -125,7 +125,7 @@ export function DriveOverflowSheet({
           <DriveFileTypeIcon kind={item.kind} shared={item.shared} />
           <div className="min-w-0 flex-1">
             <div className="truncate text-prose font-semibold">{item.name}</div>
-            <div className="text-xs text-drive-muted">Deletes forever in {item.trashedDaysLeft ?? 30} days</div>
+            {item.trashedDaysLeft === undefined ? null : <div className="text-xs text-drive-muted">Deletes forever in {item.trashedDaysLeft} days</div>}
           </div>
         </div>
         {onRestore ? (

@@ -17,9 +17,11 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.withTimeoutOrNull
 
 enum class FilesSection(val label: String, val wireId: String) {
     RECENTS("Recents", "recents"),
@@ -239,6 +241,34 @@ internal class RenameDraft(val entry: FileEntry, val listing: RenameListing?, na
 
 enum class FilesListing { READY, LOADING, UNAVAILABLE }
 
+/** What a search found, and whether it reached every file. */
+class FilesFound(val entries: List<FileEntry>, val complete: Boolean)
+
+/** A status line, with the Trash mark its Undo brings back. */
+data class FilesStatus(val message: String, val undoTrashId: String? = null)
+
+/** The rows last shown, kept while the listing, filter and sort they came from stay the same. */
+private class VisibleRows(state: FilesUiState) {
+    private val entries = state.entries
+    private val kind = state.kindFilter
+    private val query = state.searchQuery
+    private val field = state.sortField
+    private val direction = state.sortDirection
+    val rows = FilesOrganizer.filterAndSort(
+        entries = if (kind == null) entries else entries.filter { it.kind == kind },
+        query = query,
+        sortField = field,
+        sortDirection = direction,
+    )
+
+    fun showsWhat(state: FilesUiState) = state.entries === entries && state.kindFilter == kind &&
+        state.searchQuery == query && state.sortField == field && state.sortDirection == direction
+
+    companion object {
+        @Volatile var last: VisibleRows? = null
+    }
+}
+
 data class FilesUiState(
     val section: FilesSection = FilesSection.RECENTS,
     val rootPath: String = "/storage/emulated/0",
@@ -259,11 +289,11 @@ data class FilesUiState(
     val previewState: QuickPreviewState? = null,
     val isOpenDocumentMode: Boolean = false,
     val listing: FilesListing = FilesListing.READY,
+    val complete: Boolean = true,
     val hasAllFilesAccess: Boolean = false,
     val mediaSections: Set<FilesSection> = emptySet(),
     val storageSummary: StorageSummary? = null,
-    val statusMessage: String? = null,
-    val undoTrashId: String? = null,
+    val status: FilesStatus? = null,
     val trashMarked: Set<String> = emptySet(),
     val reviewingErase: Boolean = false,
     val isHomeScreen: Boolean = true,
@@ -285,6 +315,22 @@ data class FilesUiState(
     val showsFilter: Boolean
         get() = filterOpen || searchQuery.isNotEmpty()
 
+    val statusMessage: String?
+        get() = status?.message
+
+    val undoTrashId: String?
+        get() = status?.undoTrashId
+
+    // spec/app/files/search.md, "A filter is looking, found nothing, found files, found nothing in what the phone could search, or could not finish"
+    /** The folder a file search reads with its descendants, or null where the listing already holds every file. */
+    internal val searchFolder: String?
+        get() = when {
+            searchQuery.isBlank() && kindFilter == null -> null
+            section == FilesSection.BROWSE -> currentDirectoryPath
+            section == FilesSection.RECENTS && hasAllFilesAccess && !isOpenDocumentMode -> rootPath
+            else -> null
+        }
+
     val newFolderDraft: NewFolderDraft?
         get() = nameDraft as? NewFolderDraft
 
@@ -292,12 +338,7 @@ data class FilesUiState(
         get() = nameDraft != null || deleteTarget != null || selectionOperation != null || reviewingErase
 
     val visibleEntries: List<FileEntry>
-        get() = FilesOrganizer.filterAndSort(
-            entries = if (kindFilter == null) entries else entries.filter { it.kind == kindFilter },
-            query = searchQuery,
-            sortField = sortField,
-            sortDirection = sortDirection,
-        )
+        get() = (VisibleRows.last?.takeIf { it.showsWhat(this) } ?: VisibleRows(this).also { VisibleRows.last = it }).rows
 
     val selectionEntries: List<FileEntry>
         get() = if (atHome) recentFiles else visibleEntries
@@ -407,29 +448,22 @@ object FilesOrganizer {
         sortField: FileSortField,
         sortDirection: SortDirection,
     ): List<FileEntry> {
-        val cleanQuery = query.trim().lowercase(Locale.ROOT)
-        val filtered = if (cleanQuery.isEmpty()) {
-            entries
-        } else {
-            entries.filter { entry ->
-                entry.name.lowercase(Locale.ROOT).contains(cleanQuery) ||
-                    entry.mimeType.lowercase(Locale.ROOT).contains(cleanQuery) ||
-                    entry.path?.lowercase(Locale.ROOT)?.contains(cleanQuery) == true
-            }
-        }
-        val comparator = Comparator<FileEntry> { a, b ->
+        val cleanQuery = query.trim()
+        val filtered = entries.filter { it.name.contains(cleanQuery, ignoreCase = true) }
+            .map { it to it.name.lowercase(Locale.ROOT) }
+        val comparator = Comparator<Pair<FileEntry, String>> { (a, aName), (b, bName) ->
             if (a.isDirectory != b.isDirectory) {
                 return@Comparator if (a.isDirectory) -1 else 1
             }
             val raw = when (sortField) {
                 FileSortField.DATE -> a.lastModifiedMs.compareTo(b.lastModifiedMs)
-                FileSortField.NAME -> a.name.lowercase(Locale.ROOT).compareTo(b.name.lowercase(Locale.ROOT))
+                FileSortField.NAME -> aName.compareTo(bName)
                 FileSortField.SIZE -> a.sizeBytes.compareTo(b.sizeBytes)
             }
             val directed = if (sortDirection == SortDirection.ASC) raw else -raw
-            if (directed != 0) directed else a.name.lowercase(Locale.ROOT).compareTo(b.name.lowercase(Locale.ROOT))
+            if (directed != 0) directed else aName.compareTo(bName)
         }
-        return filtered.sortedWith(comparator)
+        return filtered.sortedWith(comparator).map { it.first }
     }
 
     fun normalizePath(path: String): String {
@@ -630,17 +664,19 @@ class FilesStore(
         if (picked.any { rows[it.id] !== it || it.path.isNullOrBlank() }) return false
         if (operation == FilesSelectionOperation.MOVE && picked.any { !it.canWrite }) return false
         if (operation == FilesSelectionOperation.DELETE && !FilesTrashActions.eligible(shown)) return false
-        return _uiState.compareAndSet(shown, shown.copy(selectionOperation = operation, trashAction = FilesTrashAction.TRASH, statusMessage = null))
+        return _uiState.compareAndSet(shown, shown.copy(selectionOperation = operation, trashAction = FilesTrashAction.TRASH, status = null))
     }
 
     fun closeSelectionOperation(shown: FilesUiState, problem: String? = null) {
         if (_uiState.value !== shown || shown.selectionOperation == null) return
-        _uiState.value = shown.copy(selectionOperation = null, statusMessage = problem)
+        _uiState.value = shown.copy(selectionOperation = null, status = problem?.let { FilesStatus(it) })
     }
 
     internal fun dismissTrash(shown: FilesUiState, problem: String? = null) {
         if (_uiState.value !== shown || !shown.reviewingTrash) return
-        _uiState.value = shown.copy(selectionOperation = null, deleteTarget = null, trashAction = FilesTrashAction.TRASH, statusMessage = problem)
+        _uiState.value = shown.copy(
+            selectionOperation = null, deleteTarget = null, trashAction = FilesTrashAction.TRASH, status = problem?.let { FilesStatus(it) },
+        )
     }
 
     fun leaveSelection() {
@@ -703,7 +739,7 @@ class FilesStore(
         menu = null,
         selectedInfoEntry = null,
         listing = FilesListing.READY,
-        statusMessage = null,
+        status = null,
     )
 
     fun returnToHome() {
@@ -747,7 +783,7 @@ class FilesStore(
                 selection = null, selectionOperation = null,
                 menu = null,
                 selectedInfoEntry = null,
-                statusMessage = null,
+                status = null,
             )
         }
     }
@@ -768,7 +804,7 @@ class FilesStore(
                 selection = null, selectionOperation = null,
                 menu = null,
                 selectedInfoEntry = null,
-                statusMessage = null,
+                status = null,
             )
         }
     }
@@ -781,10 +817,10 @@ class FilesStore(
         return true
     }
 
-    fun replaceEntries(entries: List<FileEntry>) {
+    fun replaceEntries(entries: List<FileEntry>, complete: Boolean = true) {
         retireListedText()
         _uiState.update {
-            it.copy(entries = entries, listing = FilesListing.READY, selection = null, selectionOperation = null,
+            it.copy(entries = entries, complete = complete, listing = FilesListing.READY, selection = null, selectionOperation = null,
                 trashMarked = emptySet(), reviewingErase = false)
         }
     }
@@ -808,13 +844,13 @@ class FilesStore(
     }
 
     // spec/app/files/index.md, "The place showing is read again when asked, and only its newest answer is taken; a folder that no longer exists brings the owner back to the top and says so, never that the storage is unavailable"
-    internal fun finishListing(start: FilesUiState, result: Result<List<FileEntry>>): FilesUiState? {
+    internal fun finishListing(start: FilesUiState, result: Result<List<FileEntry>>, complete: Boolean = true): FilesUiState? {
         val current = uiState.value
         if (!current.isLoading || current.section != start.section || current.isHomeScreen != start.isHomeScreen ||
             current.currentDirectoryPath != start.currentDirectoryPath || current.rootPath != start.rootPath
         ) return null
         if (result.isSuccess) {
-            replaceEntries(result.getOrThrow())
+            replaceEntries(result.getOrThrow(), complete)
             return uiState.value.takeIf { current === start }
         }
         val gone = result.exceptionOrNull() is NoSuchFileException && current.section == FilesSection.BROWSE &&
@@ -824,7 +860,7 @@ class FilesStore(
             uiState.value.home().copy(
                 nameDraft = null,
                 deleteTarget = null,
-                statusMessage = "Folder no longer exists",
+                status = FilesStatus("Folder no longer exists"),
             )
         } else {
             current.copy(
@@ -853,7 +889,7 @@ class FilesStore(
         _uiState.update {
             it.copy(searchQuery = filter.query, kindFilter = filter.kind,
                 filterOpen = filter.query.isNotEmpty() || filter.kind != null,
-                statusMessage = filter.kind?.let { kind -> "Showing only " + kind.label.lowercase(Locale.ROOT) + " items" })
+                status = filter.kind?.let { kind -> FilesStatus("Showing only " + kind.label.lowercase(Locale.ROOT) + " items") })
         }
     }
 
@@ -894,7 +930,7 @@ class FilesStore(
     }
 
     fun openInfo(entry: FileEntry) {
-        _uiState.update { it.copy(selectedInfoEntry = entry, menu = null, statusMessage = null) }
+        _uiState.update { it.copy(selectedInfoEntry = entry, menu = null, status = null) }
     }
 
     fun closeInfo() {
@@ -916,7 +952,7 @@ class FilesStore(
     fun openDeleteDialog(entry: FileEntry) {
         _uiState.update { state ->
             state.copy(
-                selectedInfoEntry = null, menu = null, deleteTarget = entry,
+                selectedInfoEntry = null, menu = null, deleteTarget = entry, status = null,
                 trashAction = if (state.section == FilesSection.TRASH) FilesTrashAction.ERASE else FilesTrashAction.TRASH,
             )
         }
@@ -928,7 +964,7 @@ class FilesStore(
                 state.trashMarked.isNotEmpty() ||
                 state.hasOwnerDialog || state.previewState != null || state.visibleEntries.none { it === entry }
             ) state else state.copy(
-                selectedInfoEntry = null, menu = null, deleteTarget = entry, trashAction = FilesTrashAction.RESTORE,
+                selectedInfoEntry = null, menu = null, deleteTarget = entry, status = null, trashAction = FilesTrashAction.RESTORE,
             )
         }
     }
@@ -1015,7 +1051,7 @@ class FilesStore(
                 recentFiles = state.recentFiles.filterNot { it.id == entryId },
                 deleteTarget = null,
                 selectedInfoEntry = state.selectedInfoEntry?.takeUnless { it.id == entryId },
-                statusMessage = null,
+                status = null,
             )
         }
     }
@@ -1046,14 +1082,32 @@ class FilesStore(
                 entries = state.entries.map { if (it === draft.entry) updated else it },
                 selectedInfoEntry = if (state.selectedInfoEntry === draft.entry) updated else state.selectedInfoEntry,
                 previewState = retained ?: state.previewState,
-                statusMessage = null,
+                status = null,
             )
         }
         return true
     }
 
     fun setStatusMessage(message: String?, undoTrashId: String? = null) {
-        _uiState.update { it.copy(statusMessage = message, undoTrashId = undoTrashId) }
+        _uiState.update { it.copy(status = message?.let { shown -> FilesStatus(shown, undoTrashId) }) }
+    }
+
+    // spec/app/files/index.md, "The owner opens a volume, a category, a listed folder, a step of the path, or goes back to the top; a category lists exactly the files of its kind"
+    internal suspend fun confirmOpenedPlace(verified: VerifiedAgentOpen, visit: StateFlow<FilesVisit?>) {
+        val place = uiState.value
+        try {
+            val listed = withTimeoutOrNull(4_000L) {
+                visit.first { it != null }
+                uiState.first { !it.isLoading }
+            }
+            if (listed?.listing == FilesListing.READY && listed.section == place.section &&
+                listed.isHomeScreen == place.isHomeScreen && listed.currentDirectoryPath == place.currentDirectoryPath
+            ) {
+                verified.reply(true, openedReceipt(listed.section))
+            }
+        } finally {
+            verified.reply(false, null, AlphaAgentOpenContract.FAIL_BROKEN)
+        }
     }
 }
 
@@ -1084,6 +1138,12 @@ object FilesContextBuilder {
     }
 }
 
+private fun openedReceipt(section: FilesSection) = """{"view":"files","section":"${BinderJsonCodec.escape(section.wireId)}"}"""
+
+/**
+ * Refuses a route or goes to its place, whose opening is reported by [FilesStore.confirmOpenedPlace] once it is listed.
+ * A route that names no place only opens Files, and is reported at once.
+ */
 object FilesAgentOpenHandler {
     fun apply(
         store: FilesStore,
@@ -1131,16 +1191,16 @@ object FilesAgentOpenHandler {
                 store.selectSort(sort)
             }
         }
-        target.queryOrPayload("search", "q")?.let { query ->
+        val search = target.queryOrPayload("search", "q")
+        if (search != null) {
             if (store.uiState.value.isHomeScreen) {
                 store.selectSection(store.uiState.value.section)
             }
-            store.updateSearch(query)
+            store.updateSearch(search)
         }
-        val current = store.uiState.value
-        val resultJson =
-            """{"view":"files","section":"${BinderJsonCodec.escape(current.section.wireId)}","count":${current.visibleEntries.size}}"""
-        verified.reply(true, resultJson, null)
+        if (first == null && routeSection == null && search == null) {
+            verified.reply(true, openedReceipt(store.uiState.value.section))
+        }
         return true
     }
 }

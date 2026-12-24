@@ -144,6 +144,7 @@ internal fun ContactsScreen(
     onEmailAddress: (String) -> Unit,
     onShareContact: (ContactRecord) -> Unit,
     onAskAlpha: (String) -> Unit,
+    accessAsked: Boolean,
     onRequestPermissions: () -> Unit,
     onDismissStatusBanner: () -> Unit,
 ) {
@@ -201,6 +202,7 @@ internal fun ContactsScreen(
                 onCallNumber = onCallNumber,
                 onMessageNumber = onMessageNumber,
                 onNewContact = onNewContact,
+                accessAsked = accessAsked,
                 onRequestPermissions = onRequestPermissions,
             )
         }
@@ -520,6 +522,7 @@ internal fun ContactsDirectoryScreen(
     onCallNumber: (String) -> Unit,
     onMessageNumber: (String) -> Unit,
     onNewContact: () -> Unit,
+    accessAsked: Boolean,
     onRequestPermissions: () -> Unit,
 ) {
     val filtered = remember(uiState.contacts, uiState.filter, uiState.searchQuery) {
@@ -641,6 +644,7 @@ internal fun ContactsDirectoryScreen(
                 uiState.dataSource == ContactsDataSource.PERMISSION_REQUIRED && uiState.contacts.isEmpty() -> {
                     ContactsPermissionEmptyState(
                         placements = placements,
+                        asked = accessAsked,
                         onGrantClick = onRequestPermissions,
                     )
                 }
@@ -910,6 +914,7 @@ private fun AlphabetIndexRail(
 @Composable
 private fun ContactsPermissionEmptyState(
     placements: ContactsPlacements,
+    asked: Boolean,
     onGrantClick: () -> Unit,
 ) {
     Column(
@@ -952,7 +957,7 @@ private fun ContactsPermissionEmptyState(
             ),
             contentPadding = PaddingValues(horizontal = 28.dp, vertical = 12.dp),
         ) {
-            Text("Allow")
+            Text(if (asked) "Open Settings" else "Allow")
         }
     }
 }

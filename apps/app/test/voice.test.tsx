@@ -1206,6 +1206,24 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     expect([world.voice.played.length, world.voice.spoken.map((one) => one.append)]).toEqual([1, [false, true]]);
   });
 
+  // spec/app/voice/index.md, "When the whole reply has been heard, Alpha listens for the next turn"
+  it("keeps speaking while a short last sentence waits behind audio the phone has queued", async () => {
+    const world = { ...scene(), phone: true, signedIn: false };
+    world.voice.appendToLastPlayback = true;
+    world.voice.queuedMs = 40_000;
+    const runtime = await startListening(world);
+    const playing = Promise.withResolvers<void>();
+    world.voice.playbackHold = () => playing.promise;
+    world.ask.nextReplyChunks = ["First sentence. ", "Second sentence."];
+
+    speakUtterance(world, "Read both");
+    await untilCondition(runtime, () => world.voice.spoken.length === 2, () => world.voice.spoken);
+    await advance(runtime, 35_000);
+    expect((await getVoice(runtime)).phase).toBe("Speaking");
+    playing.resolve();
+    await until(runtime, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.sent === 1 && s.turn === 2);
+  });
+
   // spec/app/assistant/reply.md, "Spoken action feedback starts at once and gives way to the reply within 2.5 s"
   it("drops an acknowledgment the reply overtakes before it is heard, and never says it after", async () => {
     const world = { ...scene(), phone: true, signedIn: false };
@@ -2049,6 +2067,24 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
 
     await area.runPromise(Effect.flatMap(VoiceBridge, (bridge) => Stream.runCollect(bridge.readAloud(1, "Another reading."))));
     expect(world.voice.speakerMutedAtPlayback).toEqual([false]);
+
+    // spec/app/voice/output.md, "Only the current reading's audio plays, and it ends once, as its own answer says": a reading longer than the phone's voice takes in one request is spoken whole.
+    world.voice.spoken.length = 0;
+    const long = Array.from({ length: 30 }, (_, at) => `This is sentence number ${at + 1} of a long reply.`).join(" ");
+    const events = await area.runPromise(Effect.flatMap(VoiceBridge, (bridge) => Stream.runCollect(bridge.readAloud(2, long))));
+    expect([[...events], world.voice.spoken.map((one) => one.text).join("")]).toEqual([[{ kind: "ready", ok: true }, { kind: "ended", ok: true }], long]);
+  });
+
+  // spec/app/voice/output.md, "Only the current reading's audio plays, and it ends once, as its own answer says"
+  it("reads aloud in the Cloud voice over a relay session that never opens the microphone", async () => {
+    const { world, area } = await openCloudVoiceSheet();
+    const events = await area.runPromise(Effect.flatMap(VoiceBridge, (bridge) => Stream.runCollect(bridge.readAloud(1, "A page read aloud."))));
+    expect([[...events], world.voice.cloudStarts, world.voice.spoken.map(({ text, channel }) => ({ text, channel })), world.voice.activeMicSession]).toEqual([
+      [{ kind: "ready", ok: true }, { kind: "ended", ok: true }],
+      [{ environment: "production", credentialId: "cred-owner-9", muted: true }],
+      [{ text: "A page read aloud.", channel: "cloud" }],
+      undefined,
+    ]);
   });
 
   // spec/app/voice/index.md, "Stop shuts the conversation down, and a stop asked for the keyboard then hands it over"; spec/app/voice/index.md, "Automatic audio endpointing while listening commits what was captured at once without waiting for silence"
@@ -2802,6 +2838,24 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     await pressTalkKey("Enter");
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.sent === 1 && s.turn === 2 && s.phase === "Listening" && s.mic === "On");
     expect(world.ask.said).toEqual([asked]);
+    await endVoiceConversation(alpha, area);
+  });
+
+  // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"; spec/app/voice/index.md, "Automatic audio endpointing while listening commits what was captured at once without waiting for silence"
+  it("over the Cloud relay, committing while the owner goes on after a finished sentence sends that sentence and the final of the next as one turn", async () => {
+    const { world, alpha, area, sessionId, heard } = await startCloudTalk();
+    const name = "Make a checklist called shoot day checklist.";
+    const items = "Pixel, pack the tripod plate, bring the blue notebook.";
+    await heard(name);
+    await drawn(() => {
+      world.voice.emitCloud?.({ type: "speech-start", sessionId });
+      world.voice.emitCloud?.({ type: "transcript", sessionId, text: "Pixel, pack", final: false });
+    });
+    await pressTalkKey("Enter");
+    await drawn(() => world.voice.emitCloud?.({ type: "speech-end", sessionId, text: items }));
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.sent === 1 && s.turn === 2 && s.phase === "Listening" && s.mic === "On");
+    await later(alpha, CLOUD_TURN_GAP_MS + 500);
+    expect(world.ask.said).toEqual([`${name} ${items}`]);
     await endVoiceConversation(alpha, area);
   });
 
@@ -4251,6 +4305,14 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
       { text: "Dictated note", channel: "local" }, { text: "My revised words", channel: "local" },
     ]);
     expect(world.voice.speakerMutedAtPlayback).toEqual([false]);
+
+    // spec/app/voice/output.md, "Only the current reading's audio plays, and it ends once, as its own answer says": words longer than the phone's voice takes in one request are heard to their end.
+    world.voice.spoken.length = 0;
+    const long = Array.from({ length: 30 }, (_, at) => `This is sentence number ${at + 1} I dictated.`).join(" ");
+    await fill("Review transcript", long);
+    await press("Listen to transcript");
+    await drawnUntil(alpha, area, Speaker, (state) => state.ticket === 3 && state.stage === "Silent" && state.outcome === "Finished");
+    expect(world.voice.spoken.map((one) => one.text).join("")).toBe(long);
     expect(world.ask.said).toEqual([]);
   });
 

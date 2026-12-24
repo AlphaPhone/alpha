@@ -35,7 +35,7 @@ export { parseAppDirResponse };
 interface Served { readonly dir: string; readonly local?: string; readonly network: readonly string[]; readonly reusePort?: number }
 
 const VITE_PORT = 5173;
-const VITE_PORTS_TRIED = 8;
+const VITE_PORTS_TRIED = 20;
 const PYTHON_DEFAULT_PORTS = [8000] as const;
 const API_DEFAULT_PORTS = [3000, 8080] as const;
 const DEFAULT_APP = "apps/app";
@@ -232,10 +232,9 @@ export async function deviceView(
   let commands: DeviceCommand[];
   if (native !== undefined) {
     const appRel = native.relDir;
-    const isDefaultOrRoot = appRel === "." || appRel === DEFAULT_APP;
-    const appFlag = isDefaultOrRoot ? "" : ` --app ${shellWord(appRel)}`;
+    const appFlag = (defaultApp: string) => appRel === defaultApp ? "" : ` --app ${shellWord(appRel)}`;
+    const chosen = appFlag(hasCli ? DEFAULT_APP : ".");
     if (native.mode === "capacitor") {
-      const chosen = appRel === DEFAULT_APP ? "" : (appRel === "." && !hasCli ? "" : ` --app ${shellWord(appRel)}`);
       const simulated = shared?.reusePort === undefined ? ` --host 127.0.0.1${chosen}` : `${chosen} --port ${String(shared.reusePort)}`;
       const base = hasCli ? "pnpm cli device" : "vibestack device";
       commands = [
@@ -246,13 +245,13 @@ export async function deviceView(
     } else if (native.mode === "tauri") {
       const base = hasCli ? "pnpm cli device" : "vibestack device";
       commands = [
-        ...(platform === "darwin" ? [{ device: "ios" as const, command: `${base} --tauri --ios${appFlag}` }] : []),
-        { device: "android", command: `${base} --tauri --android${appFlag}` },
+        ...(platform === "darwin" ? [{ device: "ios" as const, command: `${base} --tauri --ios${chosen}` }] : []),
+        { device: "android", command: `${base} --tauri --android${chosen}` },
       ];
     } else {
       commands = [
-        ...(platform === "darwin" ? [{ device: "ios" as const, command: `vibestack device --uniffi --ios${appFlag}` }] : []),
-        { device: "android", command: `vibestack device --uniffi --android${appFlag}` },
+        ...(platform === "darwin" ? [{ device: "ios" as const, command: `vibestack device --uniffi --ios${appFlag(".")}` }] : []),
+        { device: "android", command: `vibestack device --uniffi --android${appFlag(".")}` },
       ];
     }
   } else if (!hasCli) {
@@ -260,7 +259,8 @@ export async function deviceView(
     if (!hasWebServer || packageScripts(root).cli !== undefined) {
       commands = [];
     } else {
-      const portFlag = shared?.reusePort !== undefined ? ` --port ${String(shared.reusePort)}` : "";
+      const servedRel = shared === undefined ? "" : path.relative(root, shared.dir);
+      const portFlag = shared?.reusePort !== undefined ? `${servedRel === "" ? "" : ` --app ${shellWord(servedRel)}`} --port ${String(shared.reusePort)}` : "";
       commands = [
         ...(shared === undefined ? [{ device: "phone" as const, command: "vibestack device" }] : []),
         ...(platform === "darwin" ? [{ device: "ios" as const, command: `vibestack device --ios${portFlag || " --host 127.0.0.1"}` }] : []),

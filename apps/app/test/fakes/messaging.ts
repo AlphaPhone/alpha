@@ -56,6 +56,11 @@ export interface SlackScene {
   readonly started: Set<string>;
   readonly marked: string[];
   readonly posted: SlackSendRequest[];
+  /** Whether Slack refuses what the owner posts and changes, as in a channel where they may not. */
+  refusesPosts?: boolean;
+  /** Whether Slack refuses to mark a conversation read, as in a channel the owner has not joined. */
+  refusesMarks?: boolean;
+  holdPost?: Promise<void>;
   readonly uploadedFiles: Array<{
     readonly accountId: string;
     readonly channelId: string;
@@ -181,7 +186,16 @@ export function slackChanged(scene: SlackScene, change: Omit<SlackActivityView, 
 }
 
 const done = { ok: true };
+/** Some of the emoji Telegram takes as a reaction, written as it writes them; it refuses every other one. */
+const telegramReactions: ReadonlySet<string> = new Set(["👍", "👎", "\u2764", "🔥", "🥰", "👏", "😁", "🎉", "🤣", "👀"]);
+
 const refused = (status: number, code: string) => Response.json({ error: { code, message: code } }, { status });
+
+/** The 50 `all` the agent answers at `url`'s cursor, and the cursor of those after them. */
+function slackPage<T>(url: URL, all: readonly T[]): { readonly rows: readonly T[]; readonly nextCursor?: string } {
+  const from = Number(url.searchParams.get("cursor") ?? "0");
+  return { rows: all.slice(from, from + 50), ...(from + 50 < all.length ? { nextCursor: String(from + 50) } : {}) };
+}
 
 /** The agent's Slack routes over `scene` (eliza's `plugin-slack`, `routes.vibe`). */
 export function slackRoutes(scene: SlackScene): Route[] {
@@ -265,7 +279,8 @@ export function slackRoutes(scene: SlackScene): Route[] {
           const listed = conversations.filter((one) => (section === "unread" ? one.unread > 0 : section === "mentions" ? one.mentions > 0 || one.threadReplies > 0
             : section === "channels" ? one.kind === "channel" || one.kind === "private" : section === "direct" ? one.kind === "direct" || one.kind === "group" : true)
             && one.title.toLowerCase().includes(query));
-          return Response.json({ conversations: listed });
+          const { rows, ...next } = slackPage(url, listed);
+          return Response.json({ conversations: rows, ...next });
         }
         if (path[2] === "conversations") {
           const channel = path[3] ?? "";
@@ -278,12 +293,17 @@ export function slackRoutes(scene: SlackScene): Route[] {
               delete scene.holdHistory;
               await held;
             }
-            return Response.json({ messages: messages.filter((one) => one.threadTs === undefined || one.threadTs === one.ts) });
+            const { rows, ...next } = slackPage(url, messages.filter((one) => one.threadTs === undefined || one.threadTs === one.ts));
+            return Response.json({ messages: rows, ...next });
           }
           if (path[4] === "info") return Response.json(found);
-          if (path[4] === "replies") return Response.json({ messages: messages.filter((one) => one.threadTs === url.searchParams.get("thread")).reverse() });
+          if (path[4] === "replies") {
+            const { rows, ...next } = slackPage(url, messages.filter((one) => one.threadTs === url.searchParams.get("thread")).reverse());
+            return Response.json({ messages: rows, ...next });
+          }
           if (path[4] === "mark") {
             scene.marked.push(`${channel}@${String(body.ts)}`);
+            if (scene.refusesMarks) return refused(422, "not_in_channel");
             scene.conversations.set(owner.accountId, conversations.map((one) => one.id === channel ? { ...one, unread: 0, mentions: 0, lastRead: String(body.ts) } : one));
             return Response.json(done);
           }
@@ -359,6 +379,10 @@ export function slackRoutes(scene: SlackScene): Route[] {
           return Response.json({ ok: true, fileId, fileName, mimeType, size, channelId, ...(threadTs === undefined ? {} : { threadTs }), ts });
         }
         if (!get && rest === "messages") {
+          const held = scene.holdPost;
+          delete scene.holdPost;
+          await held;
+          if (scene.refusesPosts) return Response.json({ kind: "not_sent", reason: "restricted_action" });
           const sent = body as unknown as SlackSendRequest;
           const ts = `1700001${String(scene.posted.length).padStart(3, "0")}.000100`;
           scene.posted.push(sent);
@@ -368,6 +392,8 @@ export function slackRoutes(scene: SlackScene): Route[] {
           return Response.json({ kind: "sent", ts });
         }
         if (!get && (rest === "messages/edit" || rest === "messages/delete" || rest === "reactions")) {
+          if (scene.refusesPosts) return refused(422, "restricted_action");
+          if (rest === "reactions" && /\p{Extended_Pictographic}/u.test(String(body.name))) return refused(422, "invalid_name");
           const channel = String(body.channel);
           const shown = scene.messages.get(key(owner.accountId, channel)) ?? [];
           scene.messages.set(key(owner.accountId, channel), rest === "messages/delete" ? shown.filter((one) => one.ts !== body.ts) : shown.map((one) => one.ts !== body.ts ? one
@@ -459,6 +485,7 @@ export interface TelegramScene {
   meAbout?: string;
   chats: TelegramChat[];
   chatsPageSize?: number;
+  historyPageSize?: number;
   readonly photos: Map<string, TelegramChatPhoto | Promise<TelegramChatPhoto | undefined>>;
   readonly photoReads: string[];
   readonly media: Map<string, TelegramMediaData | Promise<TelegramMediaData | undefined>>;
@@ -482,6 +509,8 @@ export interface TelegramScene {
   proposal: Proposal | undefined;
   readonly sent: Array<{ readonly chat: string; readonly text: string; readonly key: string }>;
   readonly read: string[];
+  /** The chats the phone reported as in front, in order; none is the empty text. */
+  readonly fronts: string[];
   /** What the chats and the messages were searched for, in order. */
   readonly searched: string[];
   chatSearch?: (chat: string, query: string) => Promise<void>;
@@ -497,7 +526,7 @@ export function telegramScene(): TelegramScene {
     me: { id: 7, firstName: "Owner" }, chats: [], photos: new Map(), photoReads: [], media: new Map(), mediaReads: [],
     profiles: new Map(), profileReads: [], meProfileUpdates: [], forwarded: [], pins: [], sentMedia: [],
     botCommands: new Map(), botCommandReads: [], botCallbacks: [], webAppRequests: [],
-    messages: new Map(), people: [], proposal: undefined, sent: [], read: [], searched: [],
+    messages: new Map(), people: [], proposal: undefined, sent: [], read: [], fronts: [], searched: [],
   };
 }
 
@@ -578,7 +607,11 @@ export function telegramRoutes(scene: TelegramScene, now: () => number): Route[]
             const nextCursor = offset + size < filtered.length ? String(offset + size) : "";
             return Response.json({ ...page(slice), cursor: nextCursor });
           }
-          case "history": return Response.json({ messages: shown, cursor: "", unread: scene.chats.find((one) => one.chat === chat)?.unread ?? 0, readUpTo: 0 });
+          case "history": {
+            const offset = Number(url.searchParams.get("cursor") ?? "0");
+            const end = offset + (scene.historyPageSize ?? shown.length);
+            return Response.json({ messages: shown.slice(offset, end), cursor: end < shown.length ? String(end) : "", unread: scene.chats.find((one) => one.chat === chat)?.unread ?? 0, readUpTo: 0 });
+          }
           case "search": {
             const query = (url.searchParams.get("query") ?? "").toLowerCase();
             scene.searched.push(query);
@@ -776,8 +809,9 @@ export function telegramRoutes(scene: TelegramScene, now: () => number): Route[]
             });
           }
           case "edit": case "react": {
+            if (path === "react" && body.emoji !== "" && !telegramReactions.has(String(body.emoji))) return Response.json({ outcome: "not-delivered", reason: "REACTION_INVALID" });
             const found = shown.find((one) => one.id === body.message);
-            const next = found === undefined ? undefined : path === "edit" ? { ...found, text: String(body.text), editDate: 1 } : { ...found, reactions: [{ emoji: String(body.emoji), count: 1, chosen: true }] };
+            const next = found === undefined ? undefined : path === "edit" ? { ...found, text: String(body.text), editDate: 1 } : { ...found, reactions: body.emoji === "" ? [] : [{ emoji: String(body.emoji), count: 1, chosen: true }] };
             if (next !== undefined) scene.messages.set(chat, shown.map((one) => one.id === next.id ? next : one));
             return changed(next);
           }
@@ -795,13 +829,15 @@ export function telegramRoutes(scene: TelegramScene, now: () => number): Route[]
             scene.chats = scene.chats.map((one) => one.chat === chat ? { ...one, muteUntil } : one);
             return Response.json({ outcome: "delivered", chat, muteUntil });
           }
-          case "front": return Response.json({ chat });
+          case "front":
+            scene.fronts.push(chat);
+            return Response.json({ chat });
           case "proposals": return Response.json(scene.proposal === undefined ? {} : { pending: scene.proposal });
           case "proposals/approve": case "proposals/decline": {
             const proposal = scene.proposal;
             if (proposal === undefined || proposal.id !== body.id) return Response.json({ error: { code: "TELEGRAM_STALE", message: "Stale" } }, { status: 409 });
             scene.proposal = undefined;
-            if (path === "proposals/decline") return Response.json({ id: proposal.id, told: "Untold" });
+            if (path === "proposals/decline") return Response.json({ id: proposal.id, told: "NotDelivered" });
             const message: TelegramMessage = { id: 2000 + scene.sent.length, chat: proposal.chat, date: Math.trunc(now() / 1000), text: proposal.text, out: true, mentioned: false, reactions: [] };
             scene.sent.push({ chat: proposal.chat, text: proposal.text, key: `proposal:${proposal.id}:${proposal.revision}` });
             scene.messages.set(proposal.chat, [message, ...(scene.messages.get(proposal.chat) ?? [])]);

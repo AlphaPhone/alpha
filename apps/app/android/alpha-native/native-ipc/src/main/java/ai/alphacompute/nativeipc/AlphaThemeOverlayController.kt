@@ -4,7 +4,9 @@ import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.nativeui.theme.AlphaThemeSync
 import ai.alphacompute.themebridge.AlphaThemeBridge
 import ai.alphacompute.themebridge.AlphaThemeCatalog
+import android.app.UiModeManager
 import android.content.Context
+import android.os.Build
 import android.os.Process
 import android.os.UserHandle
 
@@ -42,6 +44,9 @@ class AlphaThemeOverlayController(
         fun isSupported(): Boolean
         fun isOverlayEnabled(overlayPackage: String): Boolean? = null
         fun setEnabledExclusiveInCategory(overlayPackage: String): Boolean
+
+        /** Drops the light or dark mode a curated pack fixed for this app, so it follows Android again. */
+        fun followSystemPolarity() = Unit
     }
 
     /** Backwards-compatible adapter for unit tests providing a string key/value store. */
@@ -168,6 +173,7 @@ class AlphaThemeOverlayController(
         runCatching { prefs.putString(KEY_THEME_MODE, mode.id) }.getOrElse { return failed() }
         val observed = currentState()
         if (observed.activeThemeMode != mode) return observed.copy(failedTheme = mode)
+        if (!mode.isCuratedPack) runCatching { backend.followSystemPolarity() }
         onThemeChanged(mode)
         return observed
     }
@@ -229,6 +235,11 @@ class AlphaThemeOverlayController(
             } catch (_: Throwable) {
                 false
             }
+        }
+
+        override fun followSystemPolarity() {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+            context.getSystemService(UiModeManager::class.java)?.setApplicationNightMode(UiModeManager.MODE_NIGHT_AUTO)
         }
 
         private fun queryOverlayInfo(overlayPackage: String): Any? {

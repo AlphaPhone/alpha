@@ -4,7 +4,7 @@ import { afterAll, afterEach, assert, beforeAll, describe, expect, it } from "@e
 import { Cause, Effect, Exit, Layer, Schema, SchemaTransformation } from "effect";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
-import { createRequire } from "node:module";
+import { createRequire, stripTypeScriptTypes } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -438,9 +438,16 @@ export default project({ root: import.meta.dirname, tests: [".cache/generated/te
     fs.rmSync(path.join(dir, "src"), { recursive: true });
     fs.mkdirSync(tests);
     const library = path.relative(tests, path.join(import.meta.dirname, "../index.ts")).split(path.sep).join("/");
-    fs.writeFileSync(path.join(tests, "profile.test.ts"), `import { expect, it } from "@effect/vitest";
+    const installed = path.join(dir, "node_modules/vibestack");
+    fs.mkdirSync(path.join(installed, "dist/testing"), { recursive: true });
+    fs.writeFileSync(path.join(installed, "package.json"), JSON.stringify({ name: "vibestack", type: "module", exports: { "./testing": "./dist/testing/properties.js" } }));
+    for (const name of ["properties", "profile"]) {
+      const source = fs.readFileSync(path.join(import.meta.dirname, `../${name}.ts`), "utf8");
+      fs.writeFileSync(path.join(installed, `dist/testing/${name}.js`), stripTypeScriptTypes(source).replaceAll('.ts"', '.js"'));
+    }
+    for (const [name, from] of [["source", library], ["installed", "vibestack/testing"]]) fs.writeFileSync(path.join(tests, `${name}.test.ts`), `import { expect, it } from "@effect/vitest";
 import { Effect, Schema } from "effect";
-import { fuzz, holds } from ${JSON.stringify(library)};
+import { fuzz, holds } from ${JSON.stringify(from)};
 
 it.effect("uses the selected profile", () => Effect.gen(function* () {
   let seen = 0;
@@ -451,7 +458,7 @@ it.effect("uses the selected profile", () => Effect.gen(function* () {
     for (const mode of ["normal", "nightly"] as const) {
       const result = await vitest(dir, { FUZZ_RUNS: "0", FUZZ_SEED: "not a seed" }, undefined, mode);
       expect(result.status, result.said).toBe(0);
-      expect(result.said).toMatch(/Tests {2}1 passed \(1\)/);
+      expect(result.said).toMatch(/Tests {2}2 passed \(2\)/);
     }
   });
 

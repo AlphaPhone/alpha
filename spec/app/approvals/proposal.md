@@ -322,7 +322,9 @@ pure def retry(p: Proposal, signedIn: int, by: Actor): Proposal =
 A proposal the agent no longer lists may have been decided and run
 somewhere else, so unavailable says neither that it was done nor that it
 was not; cancelled says the agent never ran it. Either way this phone's row
-is closed unsent, and the agent already knows.
+is closed unsent, and the agent already knows. A proposal this phone made
+itself is on no agent's list, so the phone grants its claim in the agent's
+place.
 
 ```quint
 pure val weight_grant = 4

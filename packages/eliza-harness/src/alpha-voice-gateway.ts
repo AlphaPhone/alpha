@@ -632,6 +632,7 @@ async function runHttpTtsFallback(
   }
   const reader = response.body?.getReader();
   if (!reader) return;
+  let halfSample = Buffer.alloc(0);
   try {
     for (;;) {
       if (signal.aborted) {
@@ -640,7 +641,10 @@ async function runHttpTtsFallback(
       }
       const chunk = await reader.read();
       if (chunk.done) break;
-      if (chunk.value.byteLength > 0) onChunkBase64(Buffer.from(chunk.value).toString("base64"));
+      const pcm = Buffer.concat([halfSample, chunk.value]);
+      const wholeBytes = pcm.byteLength - (pcm.byteLength % 2);
+      halfSample = pcm.subarray(wholeBytes);
+      if (wholeBytes > 0) onChunkBase64(pcm.subarray(0, wholeBytes).toString("base64"));
     }
   } catch {
     return;
@@ -2058,7 +2062,9 @@ async function handleSessionControlFrame(session: WsSession, frame: WsClientFram
   if (frame.t === "hello") {
     if (!session.auth) {
       try {
-        session.auth = await verifyGatewayBearer(session.state, frame.token);
+        const verified = await verifyGatewayBearer(session.state, frame.token);
+        if (session.closed) return;
+        session.auth = verified;
       } catch (error) {
         const code = error instanceof GatewayRefusal ? error.code : "invalid_credentials";
         const closeCode = error instanceof GatewayRefusal && error.status >= 500 ? 1013 : 4401;
@@ -2069,7 +2075,7 @@ async function handleSessionControlFrame(session: WsSession, frame: WsClientFram
       session.clearHelloDeadline?.();
       session.clearHelloDeadline = undefined;
       try {
-        session.releaseSocketSlot = acquireGatewaySocketSlot(session.state, session.auth.keyHash);
+        session.releaseSocketSlot ??= acquireGatewaySocketSlot(session.state, session.auth.keyHash);
       } catch {
         sendSessionJson(session, { t: "error", code: "too_many_voice_connections" });
         session.clientWs?.close(4429, "too_many_voice_connections");
@@ -2206,12 +2212,17 @@ async function handleGatewayStreamUpgrade(state: GatewayState, req: IncomingMess
     writeUpgradeError(socket, 403, "forbidden_origin");
     return;
   }
+  if (!req.headers["sec-websocket-key"]) {
+    writeUpgradeError(socket, 400, "missing_websocket_key");
+    return;
+  }
   const headerToken = bearerTokenOf(req.headers.authorization);
   let initialAuth: { readonly keyHash: string; readonly principal: VerifiedPrincipal } | undefined;
   let initialReleaseSocketSlot: (() => void) | undefined;
   if (headerToken) {
     try {
       initialAuth = await verifyGatewayBearer(state, headerToken);
+      if (socket.destroyed) return;
       initialReleaseSocketSlot = acquireGatewaySocketSlot(state, initialAuth.keyHash);
     } catch (error) {
       const status = error instanceof GatewayRefusal ? error.status : 401;

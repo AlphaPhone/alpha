@@ -41,7 +41,13 @@ data class NotesInteractOutcome(
 
 internal enum class NoteField { TITLE, BODY, TINT, PIN, FOLDER, ITEMS }
 
-internal class NoteSource(val displayed: NoteEntry, val body: String, val format: NJsonValue.Obj?)
+internal class NoteSource(
+    val displayed: NoteEntry,
+    val body: String,
+    val content: String,
+    val format: NJsonValue.Obj?,
+    val changedSinceCreated: Boolean,
+)
 
 internal class NoteUpdate(val body: String?, val format: NJsonValue.Obj?)
 
@@ -228,6 +234,7 @@ private fun NJsonValue.json(): String = when (this) {
 }
 
 object NotesJsonCodec {
+    internal const val MAX_TITLE = 240
     private val dateFormatter = DateTimeFormatter.ofPattern("MMM d", Locale.US)
 
     private val validId = Regex("[a-z][a-z0-9-]{2,127}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}")
@@ -262,17 +269,15 @@ object NotesJsonCodec {
         val note = result.obj("data")?.obj("note") ?: return null
         val id = note.str("id") ?: return null
         if (expectedId != null && id != expectedId) return null
-        val committed = if (deleting) {
+        val replayed = result.str("text")?.startsWith("Already saved ") == true
+        val committed = if (deleting || (replayed && note !in state.arr("notes"))) {
             if (state.arr("trash").none { (it as? NJsonValue.Obj)?.obj("note") == note }) return null
             snapshot.trash.singleOrNull { it.note.id == id }?.note
         } else {
             if (note !in state.arr("notes")) return null
             snapshot.notes.singleOrNull { it.id == id }
         }
-        return NotesInteractOutcome(
-            ok = true, note = committed ?: return null, snapshot = snapshot,
-            replayed = result.str("text")?.startsWith("Already saved ") == true,
-        )
+        return NotesInteractOutcome(ok = true, note = committed ?: return null, snapshot = snapshot, replayed = replayed)
     }
 
     fun parseTrashEraseResponse(
@@ -310,7 +315,7 @@ object NotesJsonCodec {
         return when {
             title.isNotEmpty() && body.isNotEmpty() -> "$title\n$body"
             title.isNotEmpty() -> title
-            body.isNotEmpty() -> body
+            body.isNotBlank() -> body
             else -> "Untitled"
         }
     }
@@ -432,7 +437,10 @@ object NotesJsonCodec {
             if (!ids.add(note.id)) return null
             val body = row.str("body") ?: return null
             val authoredBody = if (note.title.isNotEmpty()) body.removePrefix("\n") else body
-            sources[note.id] = NoteSource(note, authoredBody, row.obj("format"))
+            sources[note.id] = NoteSource(
+                note, authoredBody, note.title + body, row.obj("format"),
+                changedSinceCreated = row.str("updatedAt") != row.str("createdAt"),
+            )
             note
         }
         val trash = obj.arr("trash").map { entry ->
@@ -457,7 +465,7 @@ object NotesJsonCodec {
         discoveredFolders: MutableMap<String, String>? = null,
     ): NoteEntry? {
         val id = obj.str("id")?.takeIf(validId::matches) ?: return null
-        val title = obj.str("title")?.takeIf { it.length <= 240 } ?: return null
+        val title = obj.str("title")?.takeIf { it.length <= MAX_TITLE } ?: return null
         val rawBody = obj.str("body")?.takeIf { it.length <= 20_001 } ?: return null
         if (obj.str("color") !in colors || parseIsoEpochSec(obj.str("createdAt")) == null ||
             parseIsoEpochSec(obj.str("updatedAt")) == null
@@ -491,7 +499,7 @@ object NotesJsonCodec {
                 val itemId = itemObj.str("id")?.takeIf { it.isNotBlank() } ?: "$id:$index"
                 val checked = itemObj.bool("done") ?: return null
                 ChecklistItem(id = itemId, text = text, checked = checked)
-            }
+            }.withUniqueIds()
         } else {
             emptyList()
         }

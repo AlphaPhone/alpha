@@ -37,6 +37,9 @@ class MmsMediaTest {
             MmsPdu.encodeAcknowledge("x"),
             ByteArray(MmsNotification.MAX_BYTES + 1),
         )) assertThrows(IllegalArgumentException::class.java) { notice.retrieved(invalid) }
+        val email = retrieve(sender = "pat@example.com")
+        assertEquals("pat@example.com", notice.copy(sender = null).retrieved(email).from)
+        assertThrows(IllegalArgumentException::class.java) { notice.retrieved(email) }
     }
 
     @Test

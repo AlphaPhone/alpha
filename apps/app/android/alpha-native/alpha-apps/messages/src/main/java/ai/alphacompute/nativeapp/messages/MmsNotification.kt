@@ -44,7 +44,6 @@ internal data class MmsNotification(
         require(result.type == RETRIEVED && (result.retrieveStatus == -1 || result.retrieveStatus == MmsPdu.RESPONSE_OK))
         require(result.transactionId == null || result.transactionId == transaction)
         require(result.from == null || sender == null || SmsSendGate.sameRecipient(result.from, sender))
-        require(result.from == null || SmsSendGate.destination(result.from) != null)
         require(result.parts.isNotEmpty() && result.parts.any { it.contentType != "application/smil" && it.data.isNotEmpty() })
         return result
     }

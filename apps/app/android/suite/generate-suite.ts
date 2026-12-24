@@ -975,7 +975,9 @@ function renderSuiteManifest(registry: SuiteRegistry, app: SuiteAppEntry): strin
   const queryLines = renderQueries(registry, app);
   const slackCallback = app.id === "slack" ? app.intentFilters.find((filter) =>
     filter.scheme === "alphaphone" && filter.host === "slack" && filter.path === "/oauth/standalone") : undefined;
-  const extraFilters = app.intentFilters.filter((filter) => filter !== slackCallback).map(renderIntentFilter);
+  const dialNumber = app.intentFilters.find((filter) =>
+    filter.action === "android.intent.action.DIAL" && filter.scheme === "tel");
+  const extraFilters = app.intentFilters.filter((filter) => filter !== slackCallback && filter !== dialNumber).map(renderIntentFilter);
   const flavorComponents = renderFlavorComponents(app, registry.ipcPermission);
 
   return [
@@ -1023,6 +1025,16 @@ function renderSuiteManifest(registry: SuiteRegistry, app: SuiteAppEntry): strin
       `            android:noHistory="true"`,
       `            android:theme="@android:style/Theme.Translucent.NoTitleBar">`,
       renderIntentFilter(slackCallback),
+      `        </activity>`,
+    ]),
+    ...(dialNumber === undefined ? [] : [
+      `        <activity`,
+      `            android:name="ai.alphacompute.suiteapp.SuiteDialPadActivity"`,
+      `            android:label="${escapeXml(app.label)}"`,
+      `            android:exported="true"`,
+      `            android:launchMode="singleTop"`,
+      `            android:theme="@android:style/Theme.DeviceDefault.DayNight">`,
+      renderIntentFilter(dialNumber),
       `        </activity>`,
     ]),
     `        <activity`,

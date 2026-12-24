@@ -999,6 +999,7 @@ class MapsStore(
                 progress == GuidanceProgress.UNUSABLE -> PRECISE_GUIDANCE_MESSAGE
                 progress == GuidanceProgress.ARRIVED -> "Arrived at ${state.selectedPlace?.name ?: "destination"}."
                 state.statusMessage == FINDING_LOCATION_MESSAGE || state.statusMessage == WAITING_FOR_GPS_MESSAGE ||
+                    state.statusMessage == CHECKING_NETWORK_MESSAGE ||
                     state.statusMessage == PRECISE_GUIDANCE_MESSAGE || state.statusMessage == DEVICE_LOCATION_OFF_MESSAGE -> null
                 else -> state.statusMessage
             }
@@ -1080,7 +1081,7 @@ class MapsStore(
 
     internal fun beginNetworkLookup(shown: MapsUiState): Boolean {
         if (_uiState.value !== shown || !shown.canTryNetwork) return false
-        return _uiState.compareAndSet(shown, shown.copy(statusMessage = "Checking network location…"))
+        return _uiState.compareAndSet(shown, shown.copy(statusMessage = CHECKING_NETWORK_MESSAGE))
     }
 
     fun onLocationWaitSlow() {
@@ -1106,6 +1107,7 @@ class MapsStore(
             val nextStatus = if (
                 it.statusMessage == FINDING_LOCATION_MESSAGE ||
                 it.statusMessage == WAITING_FOR_GPS_MESSAGE ||
+                it.statusMessage == CHECKING_NETWORK_MESSAGE ||
                 it.statusMessage == DEVICE_LOCATION_OFF_MESSAGE
             ) {
                 null
@@ -1144,7 +1146,8 @@ class MapsStore(
             }
             val nextStatus = if (
                 state.statusMessage == FINDING_LOCATION_MESSAGE ||
-                state.statusMessage == WAITING_FOR_GPS_MESSAGE
+                state.statusMessage == WAITING_FOR_GPS_MESSAGE ||
+                state.statusMessage == CHECKING_NETWORK_MESSAGE
             ) {
                 null
             } else {
@@ -1206,6 +1209,7 @@ class MapsStore(
         const val APPROXIMATE_CITY_ACCURACY_METERS = 500f
         const val FINDING_LOCATION_MESSAGE = "Finding location…"
         const val WAITING_FOR_GPS_MESSAGE = "Waiting for GPS signal"
+        const val CHECKING_NETWORK_MESSAGE = "Checking network location…"
         const val DEVICE_LOCATION_OFF_MESSAGE = "Location is off in Settings."
         const val LOCATION_PERMISSION_NEEDED_MESSAGE = "Location permission needed"
     }
@@ -1407,6 +1411,10 @@ object MapsAgentOpenHandler {
             val places = store.search(query, request, anchor)
             if (request != store.requestId) {
                 refuse()
+                return null
+            }
+            if (places.isEmpty() && store.uiState.value.searchSource == null) {
+                verified.reply(false, null, "Unavailable")
                 return null
             }
             return places

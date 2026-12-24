@@ -1,10 +1,10 @@
 // spec/app/wallet/transfer.md, "The review shows the agent's exact terms for the request that was opened, and only the newest asking's answer is taken"; spec/app/wallet/transfer.md, "The owner approves only the review shown, before it lapses, and the approval is sent once with that review's own marks"; spec/app/wallet/transfer.md, "A waiting request is opened for review when nothing else is under way, or afresh from its own stale review, unless it is spent"
-import { Alert, Button, ListGroup, ListRow, Sheet, SheetContent, Spinner, WalletAmount } from "@repo/ui";
+import { Alert, Button, ListGroup, ListRow, Sheet, SheetContent, Spinner, WalletAmount, dateFormat } from "@repo/ui";
 import { untimed } from "../runtime/index.vibe";
 import type { Transferring } from "./machines.ts";
 import { shownUnits } from "@elizaos/plugin-wallet-client";
 
-const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit", second: "2-digit" });
+const clock = dateFormat({ hour: "numeric", minute: "2-digit", second: "2-digit" });
 
 /**
  * The agent's review of one request: exactly what will be sent, to whom, on which network, the largest fee the network

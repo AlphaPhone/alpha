@@ -96,11 +96,11 @@ export function networkLocationOver(native: NetworkLocationPlugin | undefined, t
       const lookup = lookupOf(native !== undefined, fix !== undefined, memory.fingerprint !== "", now, fix?.found ?? 0, memory.checked, memory.retryFrom)
       if (lookup === "NoLookup") return Option.none<NetworkFix>()
       if (lookup === "Reused" || lookup === "Waited") return standing(now)
-      const shared = memory.pending ?? (try fork.detached asked(now))
+      const { generation } = memory
+      const lookedUp = Effect.ensuring(asked(now), sync(() => { if (generation === memory.generation) memory = { ...memory, pending: undefined } }))
+      const shared = memory.pending ?? (try fork.detached lookedUp)
       memory = { ...memory, pending: shared }
-      const found = try join shared
-      if (memory.pending === shared) memory = { ...memory, pending: undefined }
-      return found
+      return try join shared
     },
     peek: () => effect { return standing(try time.now()) },
     clear: () => sync(() => { memory = forgotten(memory.generation + 1) }),

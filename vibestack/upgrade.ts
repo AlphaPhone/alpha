@@ -1092,17 +1092,20 @@ function rewriteMemberVibestackSpecs(root: string, targetSpec: string, dryRun: b
 /** Whether a version is the default catalog's: `catalog:`, or `catalog:default`, its name. */
 const fromDefaultCatalog = (spec: unknown) => spec === "catalog:" || spec === "catalog:default";
 
-/** Whether the root or a workspace package takes vibestack from the default catalog. */
-function referencesCatalog(root: string): boolean {
-  return [".", ...memberDirectories(root)].some((dir) => {
+/** The versions of vibestack that the package.json files in `dirs`, by default the root's and every workspace package's, ask for. */
+function declaredVibestackSpecs(root: string, dirs = [".", ...memberDirectories(root)]): unknown[] {
+  return dirs.flatMap((dir) => {
     try {
       const json = JSON.parse(fs.readFileSync(path.join(root, dir, "package.json"), "utf8")) as Record<string, Record<string, unknown> | undefined>;
-      return fromDefaultCatalog(json.devDependencies?.vibestack) || fromDefaultCatalog(json.dependencies?.vibestack);
+      return [json.devDependencies?.vibestack, json.dependencies?.vibestack].filter((spec) => spec !== undefined);
     } catch {
-      return false;
+      return [];
     }
   });
 }
+
+/** Whether the root or a workspace package takes vibestack from the default catalog. */
+const referencesCatalog = (root: string) => declaredVibestackSpecs(root).some(fromDefaultCatalog);
 
 function bumpVibestackSpec(root: string, targetSpec: string, dryRun: boolean, addIfMissing = true, warn: (message: string) => void = () => {}): string[] {
   const bumped: string[] = [];
@@ -1483,7 +1486,8 @@ export async function upgradeProject(root: string, options: UpgradeOptions = {})
   const nonJsLang = detectNonJsTarget(root);
   const isNonJs = nonJsLang !== undefined;
   const hasNode = hasNodeManifest(root);
-  const upgradedToLatest = !options.from && (!options.version || options.version === "latest");
+  const installsPackage = hasNode && (!isNonJs || declaredVibestackSpecs(root, ["."]).length > 0);
+  const upgradedToLatest = !options.from && (options.version ? options.version === "latest" : installsPackage);
 
   let localSourceDir: string | undefined;
   let tempExtractDir: string | undefined;
@@ -1493,15 +1497,18 @@ export async function upgradeProject(root: string, options: UpgradeOptions = {})
         const local = resolveLocalPackage(root, options.from);
         localSourceDir = local.dir;
         if (hasNode) bumped.push(...bumpVibestackSpec(root, local.spec, dryRun, !isNonJs, warn));
-      } else if (hasNode) {
-        const spec = await resolveReleaseSpec(options.version);
-        bumped.push(...bumpVibestackSpec(root, spec, dryRun, !isNonJs, warn));
-        const versionFromSpec = /\/vibestack-([^/]+)\.tgz$/.exec(spec)?.[1];
-        if (versionFromSpec) bumpStudioSpecIfDeclared(root, versionFromSpec, dryRun, bumped);
-      } else if (options.version) {
-        const fetched = await fetchAndExtractReleasePackage(root, options.version);
-        localSourceDir = fetched.dir;
-        tempExtractDir = fetched.tempDir;
+      } else {
+        if (hasNode) {
+          const spec = await resolveReleaseSpec(options.version);
+          bumped.push(...bumpVibestackSpec(root, spec, dryRun, !isNonJs, warn));
+          const versionFromSpec = /\/vibestack-([^/]+)\.tgz$/.exec(spec)?.[1];
+          if (versionFromSpec) bumpStudioSpecIfDeclared(root, versionFromSpec, dryRun, bumped);
+        }
+        if (options.version && !installsPackage) {
+          const fetched = await fetchAndExtractReleasePackage(root, options.version);
+          localSourceDir = fetched.dir;
+          tempExtractDir = fetched.tempDir;
+        }
       }
     }
     const config = loadConfig(root);
@@ -1529,6 +1536,7 @@ export async function upgradeProject(root: string, options: UpgradeOptions = {})
           "--finish",
           ...(force ? ["--force"] : []),
           ...(fromVersion ? ["--from-version", fromVersion] : []),
+          ...(options.from ? ["--from", options.from] : options.version ? [options.version] : []),
         ];
         const handoff = spawnSync(process.execPath, finishArgs, {
           cwd: root,
@@ -1560,7 +1568,7 @@ export async function upgradeProject(root: string, options: UpgradeOptions = {})
 
     const assetBase = localSourceDir ?? (fs.existsSync(path.join(installedPkgDir, "package.json")) ? installedPkgDir : undefined);
     const assets = resolvePackageAssets(assetBase);
-    if (!hasNode && options.version && prevManifest?.version !== assets.version) {
+    if (!installsPackage && options.version && prevManifest?.version !== assets.version) {
       bumped.push(`vibestack -> ${assets.version}`);
     }
     const postRepaired = !dryRun && needsRepair ? repairWorkspaceRoot(root, assets, config.mode, false, warn) : [];

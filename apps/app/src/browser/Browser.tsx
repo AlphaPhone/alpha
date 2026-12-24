@@ -35,8 +35,8 @@ import { desktopPreview } from "../shell/index.vibe";
 import { StandaloneView } from "../surface.ts";
 import type { ManagedRuntime } from "effect";
 import { Reviewing, approve, decline } from "./agent.vibe";
-import { Pages, type PageRuntime, addressOf, browserInFront, overPageChrome, idOf, inputOf, openDownloads, openFindFromMenu, openPasswords, placed } from "./browser.vibe";
-import { LibraryRows, cancelHistory, editHistory, markPage, setMark } from "./library.vibe";
+import { Pages, type PageRuntime, addressOf, browserInFront, overPageChrome, idOf, infoOf, inputOf, openDownloads, openFindFromMenu, openPasswords, placed } from "./browser.vibe";
+import { LibraryRows, cancelHistory, editHistory, markPage, replaceBookmarks, setMark } from "./library.vibe";
 import { askAboutPage, PageReading, reviewPage, SENSITIVE_READING_MESSAGE } from "./reading.vibe";
 import { SharePages, cancelExternal, confirmExternal, offerShare } from "./share.vibe";
 import type { SiteRows } from "./site.vibe";
@@ -613,11 +613,12 @@ function buildBrowserTabCards(
   tabs: State,
   tab: number,
   tabHost: Parameters<typeof useBrowserThinBindings>[0]["tabHost"],
+  pages: Parameters<typeof infoOf>[2],
   retainedSource: RetainedTabSource | undefined,
   pickTab: (one: number) => void,
 ): BrowserTabCard[] {
   return tabs.open.map((one, position): BrowserTabCard => {
-    const known = tabHost.web === undefined ? tabHost.session.info(idOf(one)) : tabHost.web.info(idOf(one));
+    const known = infoOf(one, tabHost, pages);
     const address = known?.url;
     const cardPrivate = tabs.privates.includes(one);
     const blank = cardPrivate ? "New private tab" : "New tab";
@@ -806,7 +807,7 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: OpenTabProps)
   const recentSites = state.phase === "Blank" ? speedDialSites(privateTab, bookmarks, runtime.runSync(pages.history())) : [];
   const retryFailedPage = state.phase === "Failed" && can({ type: "reload" }) ? () => void send({ type: "reload" }) : undefined;
   const pickTab = (one: number) => tell(one === tab ? { type: "uncover" } : { type: "pick", tab: one })?.();
-  const cards = buildBrowserTabCards(tabs, tab, tabHost, retainedSource, pickTab);
+  const cards = buildBrowserTabCards(tabs, tab, tabHost, pages, retainedSource, pickTab);
   const edit = () => { setRefusal(undefined); setDraft((current) => ({ text: shownAddress ?? "", revision: current.revision + 1, page: addressTarget })); void browser.send({ type: "cover", layer: "Address" }).then(readSuggestions); };
   const offered: BrowserMenuItem[] = [];
   if (native || can({ type: "reload" })) offered.push({ label: "Reload", name: "Reload page", icon: <RotateCw />, onSelect: () => { void browser.send({ type: "uncover" }).then(() => can({ type: "reload" }) ? send({ type: "reload" }) : undefined); } });
@@ -1029,6 +1030,7 @@ function Library({ runtime, onBack, onOpen, onResetData, thin }: Pick<BrowserPro
 }) {
   const { state, can, send } = useLibrary(runtime);
   const [clearing, setClearing] = useState<HistoryRange>(historyRanges[0]);
+  const [replacing, setReplacing] = useState(false);
   const pages = runtime.runSync(Pages);
   const rows = runtime.runSync(LibraryRows);
   useSyncExternalStore(pages.subscribe, pages.version, pages.version);
@@ -1099,7 +1101,12 @@ function Library({ runtime, onBack, onOpen, onResetData, thin }: Pick<BrowserPro
         void send({ type: "askClear" });
       } : undefined}
       onResetData={onResetData}
-      onRetry={canRetry ? retry : undefined} />
+      onRetry={canRetry ? retry : undefined}
+      onReplaceBookmarks={can({ type: "repair" }) ? () => setReplacing(true) : undefined} />
+    <BrowserReview open={replacing && can({ type: "repair" })} screen="asks" title="Replace bookmarks?" confirmLabel="Replace bookmarks" destructive
+      onConfirm={() => { setReplacing(false); void runtime.runPromise(replaceBookmarks()); }} onCancel={() => setReplacing(false)}>
+      The saved bookmarks are damaged and cannot be read. An empty list takes their place.
+    </BrowserReview>
     <BrowserReview open={reviewing} screen="asks" title="Clear history?" confirmLabel="Clear history" destructive
       onConfirm={() => void runtime.runPromise(clearHistory)}
       onCancel={() => { if (can({ type: "cancelClear" })) void send({ type: "cancelClear" }); }}>

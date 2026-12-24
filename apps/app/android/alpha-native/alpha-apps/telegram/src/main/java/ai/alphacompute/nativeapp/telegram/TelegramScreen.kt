@@ -159,6 +159,7 @@ internal fun TelegramScreen(
     onSearchPlaced: (MountedSearchPill, Boolean) -> Unit,
     onRunSearch: () -> Unit,
     onOpenChat: (String) -> Unit,
+    onOpenMember: (TelegramProfileMember) -> Unit = {},
     onCloseChat: () -> Unit,
     onComposerChange: (String) -> Unit,
     onSendMessage: () -> Unit,
@@ -187,6 +188,7 @@ internal fun TelegramScreen(
     onCloseEditProfile: () -> Unit = {},
     onPickProfilePhoto: () -> Unit = {},
     onClearProfilePhoto: () -> Unit = {},
+    onProfileEditsChange: (TelegramProfileEdits) -> Unit = {},
     onSaveEditProfile: (String, String, String) -> Unit = { _, _, _ -> },
     onToggleMute: () -> Unit,
     onInChatSearchToggle: (Boolean) -> Unit,
@@ -304,7 +306,7 @@ internal fun TelegramScreen(
     TelegramPeerProfileSheet(
         uiState = uiState,
         mediaLoader = mediaLoader,
-        onOpenChat = onOpenChat,
+        onOpenMember = onOpenMember,
         onToggleMute = onToggleMute,
         onLoadMoreMembers = onLoadMoreProfileMembers,
         onRetry = onOpenProfile,
@@ -316,6 +318,7 @@ internal fun TelegramScreen(
         mediaLoader = mediaLoader,
         onPickProfilePhoto = onPickProfilePhoto,
         onClearProfilePhoto = onClearProfilePhoto,
+        onEdit = onProfileEditsChange,
         onSave = onSaveEditProfile,
         onDismiss = onCloseEditProfile,
     )
@@ -1345,7 +1348,7 @@ private fun TelegramConversationScreen(
     val isSavedMessages = uiState.isSavedMessages(chat)
     val headerAvatar = if (isSavedMessages) null else rememberTelegramAvatar(mediaLoader, chat.chat, uiState.chatPhotoVersion(chat.chat, chat))
     val pinnedMessage = uiState.activePinnedMessage
-    LaunchedEffect(uiState.messages.size) {
+    LaunchedEffect(uiState.messages.lastOrNull()?.id) {
         if (uiState.messages.isNotEmpty()) {
             listState.animateScrollToItem(uiState.messages.lastIndex)
         }
@@ -1478,7 +1481,7 @@ private fun TelegramConversationScreen(
                     uiState.editingMessage?.let { editing ->
                         TelegramComposerContextBanner(
                             title = "Editing message",
-                            detail = editing.text,
+                            detail = editing.previewText,
                             busy = uiState.sendingMessage,
                             onClear = onCancelEdit,
                         )
@@ -1486,7 +1489,7 @@ private fun TelegramConversationScreen(
                         val replySender = if (replying.out) "You" else replying.fromName ?: chat.title
                         TelegramComposerContextBanner(
                             title = "Replying to $replySender",
-                            detail = replying.text,
+                            detail = replying.previewText,
                             busy = false,
                             onClear = onCancelReply,
                         )
@@ -1780,7 +1783,8 @@ private fun TelegramConversationScreen(
                         horizontalArrangement = Arrangement.SpaceEvenly,
                     ) {
                         quickEmojis.forEach { emoji ->
-                            val chosen = target.reactions.any { it.emoji == emoji && it.chosen }
+                            val reaction = emoji.removeSuffix("\uFE0F")
+                            val chosen = target.reactions.any { it.emoji == reaction && it.chosen }
                             Surface(
                                 shape = CircleShape,
                                 color = if (chosen) AlphaBrandBlue else MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -1788,7 +1792,7 @@ private fun TelegramConversationScreen(
                                     .clip(CircleShape)
                                     .clickable {
                                         onActionTarget(null)
-                                        onReactToMessage(target.id, emoji)
+                                        onReactToMessage(target.id, reaction)
                                     },
                             ) {
                                 Text(
@@ -1976,9 +1980,10 @@ internal fun TelegramMessageBubble(
     val bubbleColor = if (message.out) AlphaBrandBlue else MaterialTheme.colorScheme.surfaceContainerHigh
     val contentColor = if (message.out) Color.White else MaterialTheme.colorScheme.onSurface
     val mutedColor = if (message.out) Color.White.copy(alpha = 0.78f) else MaterialTheme.colorScheme.onSurfaceVariant
+    val body = if (hasInlineImage) message.text else message.previewText
     val inlineCompact = !hasInlineImage &&
-        !message.text.contains('\n') &&
-        message.text.length <= 22 &&
+        !body.contains('\n') &&
+        body.length <= 22 &&
         senderName.isNullOrBlank() &&
         replyTarget == null &&
         message.reactions.isEmpty()
@@ -2016,7 +2021,7 @@ internal fun TelegramMessageBubble(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = message.text,
+                        text = body,
                         style = MaterialTheme.typography.bodyLarge,
                         color = contentColor,
                     )
@@ -2130,9 +2135,9 @@ internal fun TelegramMessageBubble(
                             }
                         }
                     }
-                    if (message.text.isNotBlank()) {
+                    if (body.isNotBlank()) {
                         Text(
-                            text = message.text,
+                            text = body,
                             style = MaterialTheme.typography.bodyLarge,
                             color = contentColor,
                             lineHeight = 21.sp,

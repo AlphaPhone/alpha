@@ -727,7 +727,7 @@ public class AlphaPhotosPlugin extends PermittedPhotosPlugin {
             call.getString("revision"), call.getString("name"), call.getString("mediaId", ""),
             call.getString("mediaRevision"), () -> destroyed()));
       } catch (IllegalArgumentException failure) {
-        call.reject(failure.getMessage());
+        call.reject(failure.getMessage(), "INVALID_ARGUMENT");
       } catch (Exception failure) {
         call.reject("Album could not be saved. Reload albums before trying again");
       }

@@ -23,14 +23,14 @@ import type { Mount } from "../src/areas.ts";
 import { calendarCapabilities } from "../src/calendar/device-actions.vibe";
 import calendar from "../src/calendar/index.tsx";
 import { relistRequests } from "../src/calendar/agent.vibe";
-import { mapsHandoffKey } from "../src/calendar/calendar.vibe";
+import { mapsHandoffKey, openColumn } from "../src/calendar/calendar.vibe";
 import { agentFields, blank, checkSlot, fromNote, keepShownDraft, readKept } from "../src/calendar/editor.vibe";
 import { LinkCache, pauseShown, setUp, writableDestination } from "../src/calendar/link.vibe";
 import { Agent, Cloud, PhoneCalendar } from "../src/platform/index.vibe";
 import { complete, createRequestsStore, decodeRequest } from "../src/calendar/requests.ts";
 import { subjectNow } from "../src/calendar/selection.ts";
 import { createShownStore, shown } from "../src/calendar/shown.ts";
-import { Requests, isolatedOwner } from "../src/calendar/stores.vibe";
+import { Requests, Shown, isolatedOwner } from "../src/calendar/stores.vibe";
 import { civilDay, dateOf, dayStart, localWallTime, shiftDays, utcDate, wallDateTime } from "../src/calendar/time.ts";
 import { createReminderItem } from "../src/reminders/reminders.vibe";
 import { RemindersShelf } from "../src/reminders/shelf.vibe";
@@ -327,15 +327,6 @@ const calendarSettings = () => document.querySelector('[data-settings-page="Cale
 
 const dayButton = (day: number) => `${narrowDay.format(dateOf(day))} ${dateOf(day).getDate()}`;
 
-/** Open Team lunch, answer No, and confirm Decline in its review. */
-async function answerNoToLunch(alpha: Alpha, runtime: ReturnType<typeof calendar.runtime>) {
-  await tap("Team lunch");
-  await until(alpha, runtime, View, (s) => s.open !== 0);
-  await press("No");
-  await until(alpha, runtime, Held, (d) => d.asked !== 0);
-  await press("Decline");
-}
-
 /** Choose Delete for the open event and confirm its review, so the deletion waits with its Undo notice. */
 async function deleteOpenEvent(alpha: Alpha, runtime: ReturnType<typeof calendar.runtime>, action = "Delete") {
   await chooseEventAction(action);
@@ -344,9 +335,11 @@ async function deleteOpenEvent(alpha: Alpha, runtime: ReturnType<typeof calendar
   await until(alpha, runtime, Held, (d) => d.waiting !== 0 && d.notice);
 }
 
-async function declineLunch(alpha: Alpha, runtime: ReturnType<typeof calendar.runtime>) {
-  await answerNoToLunch(alpha, runtime);
-  await until(alpha, runtime, Held, (d) => d.waiting !== 0);
+/** Delete Standup and leave Calendar, which sends the deletion. */
+async function deleteStandup(alpha: Alpha, runtime: ReturnType<typeof calendar.runtime>) {
+  await tap("Standup");
+  await until(alpha, runtime, View, (s) => s.open !== 0);
+  await deleteOpenEvent(alpha, runtime);
   await hardware("home");
   await until(alpha, runtime, Editor, (e) => e.kind === "Remove" && e.write.outcome !== "Sent");
 }
@@ -356,13 +349,19 @@ describe("Calendar without a connected account", () => {
     const zone = process.env.TZ;
     process.env.TZ = "Pacific/Kiritimati";
     try {
-      const world = { ...morning(false), signedIn: false };
-      const { alpha, runtime } = await onCalendar(world, (state) => state.front && state.anchor === world.today);
+      const world = { ...morning(true), signedIn: false };
+      world.calendar.granted = true;
+      const { alpha, runtime } = await onCalendar(world, (state) => state.front && state.anchor === world.today && state.phoneRows === 1);
       await hardware("home");
       await until(alpha, runtime, View, (state) => !state.front);
       process.env.TZ = "Etc/GMT+12";
       await openCalendar(alpha);
       await until(alpha, runtime, View, (state) => state.front && state.today === world.today - 1 && state.anchor === world.today - 1);
+      // spec/app/calendar/index.md, "Story: Look at an event": six in the evening there is four in the afternoon of the day before here.
+      await tap("Gym");
+      await until(alpha, runtime, View, (state) => state.open !== 0);
+      const [gym] = world.calendar.phoneEvents;
+      expect(detail()).toContain(new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).formatRange(gym?.begin ?? 0, gym?.end ?? 0));
     } finally {
       if (zone === undefined) delete process.env.TZ;
       else process.env.TZ = zone;
@@ -794,7 +793,15 @@ describe("on a phone", () => {
     const world = morning(true);
     world.calendar.granted = true;
     world.calendar.summary = "Family";
-    const { alpha, runtime } = await mountCalendar(world, only("view:Calendar"), (s) => s.googleRows === 2 && s.phoneRows === 1);
+    world.calendar.phoneEvents.push({ id: "p2", calendarId: "local", title: "Retreat", begin: world.at(0, 20), end: world.at(2, 0), allDay: false, recurring: false });
+    const { alpha, runtime } = await mountCalendar(world, only("view:Calendar"), (s) => s.googleRows === 2 && s.phoneRows === 2);
+
+    // spec/app/calendar/presentation.md, "An interval shows UTC offsets only when they differ at its ends, and its dates only when they differ": a midnight end is of the day it begins.
+    await tap("Retreat");
+    await until(alpha, runtime, View, (s) => s.open !== 0);
+    expect(detail()).toContain(`${new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }).format(world.at(2, 0))} ${new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(world.at(2, 0))}`);
+    await hardware("back");
+    await until(alpha, runtime, View, (s) => s.open === 0);
 
     // spec/app/calendar/index.md, "The event's place opens in Maps, and coming back from Maps or Android Calendar reads the event again"; spec/app/calendar/index.md, "An event comes back only if an exact read finds it as it was left; otherwise it closes"
     await tap("Team lunch");
@@ -1374,6 +1381,22 @@ describe("on a phone", () => {
     expect([(await third.runtime.runPromise(Editor.use((e) => e.get()))).write.outcome, world.calendar.events.some((event) => event.title === "Review notes")]).toEqual(["Confirmed", true]);
   });
 
+  it("Two occurrences of one series deleted in turn are two deletions, and Undo takes back only the newest (spec/app/calendar/deletions.md, \"Confirming the review holds the deletion; a deletion still waiting is sent first, so the only Undo shown is the newest\"; spec/app/calendar/deletions.md, \"Undo inside the window sends nothing, and shows the event again\")", async () => {
+    const world = morning(true);
+    world.calendar.granted = true;
+    world.calendar.phoneEvents.push(...[14, 16].map((at) => ({ id: "p5", calendarId: "local", title: `Piano at ${at}`, begin: world.at(0, at), end: world.at(0, at + 1), allDay: false, recurring: true })));
+    const { alpha, runtime } = await mountCalendar(world, only("view:Calendar", "notice"), (s) => s.phoneRows === 3 && s.google.status === "Loaded");
+    vi.useFakeTimers({ toFake: ["performance"] });
+    await queueDeletion(alpha, runtime, "Piano at 14", "Delete this one");
+    await queueDeletion(alpha, runtime, "Piano at 16", "Delete this one");
+    await press("Undo");
+    await until(alpha, runtime, Held, (d) => d.waiting === 0);
+    await finishPhoneDelete(alpha, runtime);
+    await until(alpha, runtime, Held, (d) => d.sending === 0);
+    expect((await runtime.runPromise(Held.use((d) => d.get()))).failed).toBe(0);
+    expect(world.calendar.phoneEvents.filter((event) => event.id === "p5").map((event) => event.title)).toEqual(["Piano at 16"]);
+  });
+
   it("Each occurrence of a repeating event on the phone is its own event: it opens as itself, and a restart never takes it for changed (spec/app/calendar/deletions.md, \"A restart pauses a deletion still in its window; the owner sends it or keeps the event\"; spec/app/calendar/index.md, \"Story: Look at an event\")", async () => {
     const world = morning(true);
     world.calendar.granted = true;
@@ -1676,6 +1699,57 @@ describe("on a phone", () => {
     await press("Decline");
     await until(alpha, runtime, Changes, (a) => a.result === "Declined");
     expect(world.calendar.writes.slice(7)).toEqual(["reject approval-5"]);
+
+    // spec/app/calendar/agent.md, "A card that leaves out a field its change would set can be declined, never approved": how a new event repeats shows on the card, and a rule Alpha does not know cannot be approved.
+    const repeats = async (id: string, recurrence: Record<string, unknown>) => {
+      world.calendar.approvals.push(agentRequest(id, {
+        action: "schedule_event", account: "owner", source: { calendarId: "eliza-calendar/primary" }, recurrence,
+        fields: { title: "Daily standup", description: "", location: "", startAt: start, endAt: end, isAllDay: false, timeZone },
+      }));
+      await reread();
+      await until(alpha, runtime, Changes, (a) => a.stage === "Awaiting");
+      const offered = [Boolean(button("Approve")), document.querySelector("section[aria-label='Calendar change']")?.textContent?.includes("Repeats every weekday")];
+      await press("Decline");
+      await until(alpha, runtime, Changes, (a) => a.result === "Declined");
+      return offered;
+    };
+    expect([await repeats("approval-6", { rule: "weekdays" }), await repeats("approval-7", { rule: "monthly" })]).toEqual([[true, true], [false, false]]);
+
+    // spec/app/calendar/agent.md, "A card is complete only with known fields, a valid time and, for a change, a verified target": an event four months ahead, moved three months on, is read at the start the request names.
+    const renewal = agentEvent("Renewal", world.at(120, 10), world.at(120, 11));
+    world.calendar.events.push(renewal);
+    world.calendar.approvals.push(agentRequest("approval-8", {
+      action: "modify_event", account: "owner", scope: "instance", target: { source: { calendarId: "eliza-calendar/primary" }, eventId: renewal.id, expectedVersion: "1" },
+      fields: { title: "Renewal", description: "", location: "", startAt: new Date(world.at(210, 10)).toISOString(), endAt: new Date(world.at(210, 11)).toISOString(), isAllDay: false, timeZone },
+    }, renewal.startAt));
+    await reread();
+    await until(alpha, runtime, Changes, (a) => a.stage === "Awaiting" && a.change === "Update" && a.complete);
+    await press("Approve");
+    await until(alpha, runtime, Changes, (a) => a.stage === "Idle" && a.result !== "Declined");
+    expect(world.calendar.writes.slice(10)).toEqual(["approve approval-8", "update ev-renewal"]);
+
+    // spec/app/calendar/agent.md, "A calendar someone else manages is never asked to delete an event or change a whole series": a Google series change can only be declined, and holds up no later request.
+    const choir = agentEvent("Choir", world.at(1, 18), world.at(1, 19), { provider: "google", recurringEventId: "series-choir" });
+    world.calendar.events.push(choir);
+    const rename = agentRequest("approval-9", {
+      action: "modify_event", account: "owner", scope: "series", target: { source: { calendarId: "eliza-calendar/primary" }, eventId: choir.id, expectedVersion: "1" },
+      fields: { title: "Choir practice", description: "", location: "", startAt: choir.startAt, endAt: choir.endAt, isAllDay: false, timeZone },
+    }, choir.startAt);
+    world.calendar.approvals.push(rename);
+    await reread();
+    await until(alpha, runtime, Changes, (a) => a.stage === "Awaiting" && a.managed && a.series);
+    expect([Boolean(button("Approve")), Boolean(button("Decline")), document.body.textContent?.includes("Approval unavailable")]).toEqual([false, true, true]);
+    rename.revision = "r2";
+    await reread();
+    await until(alpha, runtime, Changes, (a) => a.updated);
+    expect([Boolean(button("Approve")), Boolean(button("Decline"))]).toEqual([false, true]);
+    world.calendar.approvals.push(agentRequest("approval-10", {
+      action: "schedule_event", account: "owner", source: { calendarId: "eliza-calendar/primary" }, recurrence: null,
+      fields: { title: "Dentist", description: "", location: "", startAt: start, endAt: end, isAllDay: false, timeZone },
+    }));
+    await press("Decline");
+    await until(alpha, runtime, Changes, (a) => a.stage === "Awaiting" && a.change === "Create" && a.complete);
+    expect(world.calendar.writes.slice(12)).toEqual(["reject approval-9"]);
   });
 
   it('Shows requested UTC dates on single-day and multi-day all-day approval cards (spec/app/calendar/agent.md, "The agent proposes one change at a time, for the revision of the event it selected, and the card shows it")', async () => {
@@ -1715,7 +1789,7 @@ describe("on a phone", () => {
     const runtime = calendar.runtime(mounted.alpha);
     await openCalendar(mounted.alpha);
     await until(mounted.alpha, runtime, View, (s) => s.phone.status === "Loaded" && s.google.status === "Loaded");
-    await declineLunch(mounted.alpha, runtime);
+    await deleteStandup(mounted.alpha, runtime);
     expect((await runtime.runPromise(Editor.use((e) => e.get()))).write.outcome).toBe("Confirmed");
     await openCalendar(mounted.alpha);
     await runtime.runPromise(View.use((v) => v.send({ type: "refresh" })));
@@ -2347,8 +2421,8 @@ describe("on a phone", () => {
   /** Owner A's request to answer Maybe to `title`'s invitation, an event of the agent's calendar at `begin`. */
   const maybeTo = (title: string, begin: number) => agentRequest(`approval-${agentEvent(title, begin, begin).id}`, {
     action: "respond_invitation", account: "owner", scope: "instance", response: "tentative",
-    target: { source: { calendarId: "eliza-calendar/primary" }, eventId: agentEvent(title, begin, begin).id, startAt: new Date(begin).toISOString(), expectedVersion: "1" },
-  });
+    target: { source: { calendarId: "eliza-calendar/primary" }, eventId: agentEvent(title, begin, begin).id, expectedVersion: "1" },
+  }, new Date(begin).toISOString());
 
   /**
    * Owner A taps Approve on the card of `filed` in Calendar while the read named by `held` waits: the agent's approvals list read
@@ -2906,16 +2980,13 @@ describe("in a browser", () => {
     expect([titles(), Boolean(document.body.textContent?.includes("Free all day"))]).toEqual([[], false]);
   });
 
-  it("Answer an invitation (spec/app/calendar/editor.md, \"Story: Delete an event, or answer an invitation\")", async () => {
-    const { alpha, runtime, world } = await onBrowserCalendar();
+  it("Answer an invitation of Google's in Google Calendar (spec/app/calendar/editor.md, \"Story: Delete an event, or answer an invitation\")", async () => {
+    const { alpha, runtime } = await onBrowserCalendar();
 
-    // spec/app/calendar/editor.md, "An invitation is answered Going or Maybe once, at the revision shown, and Decline is the deletion's decline"; spec/app/calendar/editor.md, "A confirmed answer holds its event until a read shows it"; spec/app/calendar/writing.md, "An applied create, change or answer is read back; only a read back that finds it as asked says saved"
+    // spec/app/calendar/writing.md, "An invitee answers Going or Maybe from the invitation; Decline stays the deletion's decline"; spec/app/calendar/writing.md, "A managed Google event is never deleted here, and its other repeating changes reach one occurrence"
     await tap("Team lunch");
     await until(alpha, runtime, View, (s) => s.open !== 0);
-    expect([Boolean(button("Going")), Boolean(button("Maybe")), Boolean(button("No"))]).toEqual([true, true, true]);
-    await press("Going");
-    await until(alpha, runtime, Editor, (e) => e.kind === "Reply" && e.write.outcome === "Confirmed" && e.latched.length === 0);
-    expect(world.calendar.writes).toEqual(["answer ev-team-lunch accepted"]);
+    expect(["Going", "Maybe", "No", "Delete event", "Edit event", "Open in Google Calendar"].map((name) => Boolean(button(name)))).toEqual([false, false, false, false, true, true]);
   });
 
   async function openBrowserCalendar(extra: readonly ReturnType<typeof agentEvent>[] = []) {
@@ -2960,14 +3031,14 @@ describe("in a browser", () => {
     expect(Date.parse(created.endAt)).toBeGreaterThan(Date.parse(created.startAt));
   });
 
-  it('Clears hidden declined events after reread and keeps series reach while sending (spec/app/calendar/deletions.md, "A refused send shows the event again and says it was not deleted, and whether it changed; a sent deletion hides it until a read no longer has it unchanged")', async () => {
+  it('Clears hidden deleted events after reread and keeps series reach while sending (spec/app/calendar/deletions.md, "A refused send shows the event again and says it was not deleted, and whether it changed; a sent deletion hides it until a read no longer has it unchanged")', async () => {
     const seed = morning(false);
     const { world, alpha, runtime } = await openBrowserCalendar([
       agentEvent("Weekly sync", seed.at(0, 14), seed.at(0, 15), { id: "ev-weekly-1", externalId: "ev-weekly-1", recurringEventId: "series-weekly" }),
       agentEvent("Weekly sync", seed.at(2, 14), seed.at(2, 15), { id: "ev-weekly-2", externalId: "ev-weekly-2", recurringEventId: "series-weekly" }),
     ]);
 
-    await declineLunch(alpha, runtime);
+    await deleteStandup(alpha, runtime);
     expect((await runtime.runPromise(Editor.use((e) => e.get()))).write.outcome).toBe("Confirmed");
     await openCalendar(alpha);
     await runtime.runPromise(View.use((v) => v.send({ type: "refresh" })));
@@ -3045,11 +3116,32 @@ describe("in a browser", () => {
     const futureDate = dateOf(world.today + 90);
     const isoDay = `${futureDate.getFullYear()}-${String(futureDate.getMonth() + 1).padStart(2, "0")}-${String(futureDate.getDate()).padStart(2, "0")}`;
     await fill("Calendar date", isoDay);
-    await until(alpha, runtime, Editor, (e) => e.draft.edits >= 1 && e.kept);
+    await fill("Notes", "Bring the agenda.");
+    await until(alpha, runtime, Editor, (e) => e.draft.edits >= 2 && e.kept);
     await press("Save event");
     await until(alpha, runtime, Editor, (e) => e.write.outcome !== "Sent");
     const after = await runtime.runPromise(Editor.use((e) => e.get()));
     expect([after.form, after.write.outcome, after.latched]).toEqual(["NoForm", "Confirmed", []]);
+    expect(world.calendar.events.find((event) => event.id === "ev-standup")?.description).toBe("Bring the agenda.");
+  });
+
+  it('Reads back a change to this and following events under the id the agent gives them (spec/app/calendar/writing.md, "An applied create, change or answer is read back; only a read back that finds it as asked says saved")', async () => {
+    const seed = morning(false);
+    const { world, alpha, runtime } = await openBrowserCalendar([
+      agentEvent("Coffee", seed.at(0, 16), seed.at(0, 17), { id: "ev-coffee-1", externalId: "ev-coffee-1", recurringEventId: "series-coffee" }),
+    ]);
+    await tap("Coffee");
+    await until(alpha, runtime, View, (s) => s.open !== 0);
+    await chooseEventAction("Edit event");
+    await until(alpha, runtime, Editor, (e) => e.shown && e.form === "EditEvent" && e.repeats);
+    await fill("Location", "Corner cafe");
+    await press("This and following");
+    await until(alpha, runtime, Editor, (e) => e.scope === "ThisAndFollowing" && e.kept);
+    await press("Save event");
+    await until(alpha, runtime, Editor, (e) => e.write.outcome !== "Sent");
+    const after = await runtime.runPromise(Editor.use((e) => e.get()));
+    expect([after.form, after.write.outcome, after.latched]).toEqual(["NoForm", "Confirmed", []]);
+    expect(world.calendar.events.filter((event) => event.title === "Coffee").map(({ id, location }) => [id, location])).toEqual([["ev-coffee-1-this_and_following", "Corner cafe"]]);
   });
 
   it('Disables series-wide edit scopes on a managed Google repeating event (spec/app/calendar/writing.md, "A managed Google event is never deleted here, and its other repeating changes reach one occurrence")', async () => {
@@ -3060,7 +3152,7 @@ describe("in a browser", () => {
         externalId: "ev-google-rec",
         provider: "google",
         recurringEventId: "series-g1",
-        metadata: { etag: "1", managed: true },
+        metadata: { etag: "1" },
       }),
     ]);
 
@@ -3075,24 +3167,18 @@ describe("in a browser", () => {
     expect(button("All events")?.disabled).toBe(true);
   });
 
-  it("Decline an invitation from its card (spec/app/calendar/editor.md, \"Story: Delete an event, or answer an invitation\")", async () => {
+  it("An invitation's card opens it, and offers no answer the agent refuses (spec/app/calendar/editor.md, \"Story: Delete an event, or answer an invitation\")", async () => {
     const world = morning(false);
     const { alpha } = await open(world, only("view:Calendar"));
     const runtime = calendar.runtime(alpha);
     await openCalendar(alpha);
     await until(alpha, runtime, View, (s) => s.front && s.googleRows === 2);
 
-    // spec/app/calendar/writing.md, "An invitee answers Going or Maybe from the invitation; Decline stays the deletion's decline"; spec/app/calendar/deletions.md, "Delete asks first, over the open event: what goes, from which calendar, when, which occurrences, and that no guest is told"
-    await press("Decline invite");
-    await until(alpha, runtime, Held, (d) => d.asked !== 0 && d.waiting === 0);
+    // spec/app/calendar/writing.md, "An invitee answers Going or Maybe from the invitation; Decline stays the deletion's decline"; spec/app/calendar/writing.md, "A managed Google event is never deleted here, and its other repeating changes reach one occurrence"
+    expect([button("Accept invite"), button("Decline invite")]).toEqual([undefined, undefined]);
+    await press(/^Invite: .*Team lunch/u);
     await until(alpha, runtime, View, (s) => s.open !== 0);
-    const declineDialog = document.querySelector("[role=alertdialog]");
-    const declineTitleId = declineDialog?.getAttribute("aria-labelledby");
-    expect(declineTitleId ? document.getElementById(declineTitleId)?.textContent : declineDialog?.getAttribute("aria-label")).toBe("Decline invitation?");
-    // spec/app/calendar/deletions.md, "Confirming the review holds the deletion; a deletion still waiting is sent first, so the only Undo shown is the newest"
-    await press("Decline");
-    await until(alpha, runtime, Held, (d) => d.asked === 0 && d.waiting !== 0);
-    expect(titles()).not.toContain("Team lunch");
+    expect(detail()).toContain("Team lunch");
   });
 });
 
@@ -3154,12 +3240,12 @@ describe("Calendar serialization, store, and agent regressions", () => {
     if (!row) throw new Error("missing row");
     const matching = store.fromWire(agentRequest("req-1", {
       action: "respond_invitation", account: "owner", scope: "instance", response: "accepted",
-      target: { source: { calendarId: "eliza-calendar/primary" }, eventId: "ev-lunch", startAt: new Date(begin).toISOString(), expectedVersion: "v1" },
-    }), 0);
+      target: { source: { calendarId: "eliza-calendar/primary" }, eventId: "ev-lunch", expectedVersion: "v1" },
+    }, new Date(begin).toISOString()), 0);
     const movedStart = store.fromWire(agentRequest("req-2", {
       action: "respond_invitation", account: "owner", scope: "instance", response: "accepted",
-      target: { source: { calendarId: "eliza-calendar/primary" }, eventId: "ev-lunch", startAt: new Date(begin + hour).toISOString(), expectedVersion: "v1" },
-    }), 1);
+      target: { source: { calendarId: "eliza-calendar/primary" }, eventId: "ev-lunch", expectedVersion: "v1" },
+    }, new Date(begin + hour).toISOString()), 1);
     if (!matching || !movedStart) throw new Error("missing requests");
     expect(complete(matching, [row])).toBe(true);
     expect(complete(movedStart, [row])).toBe(false);
@@ -3247,15 +3333,18 @@ describe("Calendar serialization, store, and agent regressions", () => {
     await until(alpha, runtime, Link, (l) => !l.ready);
   });
 
-  it('Unhides declined invitations via readShows once the calendar read shows the decline (spec/app/calendar/deletions.md, "A refused send shows the event again and says it was not deleted, and whether it changed; a sent deletion hides it until a read no longer has it unchanged")', async () => {
+  it('Shows a deleted event again once a read finds it back and changed (spec/app/calendar/deletions.md, "A refused send shows the event again and says it was not deleted, and whether it changed; a sent deletion hides it until a read no longer has it unchanged")', async () => {
     const world = morning(false);
     const { alpha, runtime } = await mountCalendar(world, only("view:Calendar", "notice"), (s) => s.googleRows === 2);
-    await answerNoToLunch(alpha, runtime);
-    await until(alpha, runtime, Held, (d) => d.waiting !== 0 && d.notice);
-    await later(alpha, 10_000);
-    await later(alpha, 1_000);
-    await until(alpha, runtime, Held, (d) => d.waiting === 0 && d.sending === 0 && d.hiding === 0);
-    expect(titles()).toContain("Team lunch");
+    const standup = world.calendar.events.find((event) => event.title === "Standup");
+    if (standup === undefined) throw new Error("no Standup");
+    await deleteStandup(alpha, runtime);
+    expect(world.calendar.events).not.toContain(standup);
+    world.calendar.events.push({ ...standup, metadata: { etag: "7" } });
+    await openCalendar(alpha);
+    await runtime.runPromise(View.use((v) => v.send({ type: "refresh" })));
+    await until(alpha, runtime, Held, (d) => d.sending === 0 && d.hiding === 0);
+    expect(titles()).toContain("Standup");
   });
 });
 
@@ -4020,6 +4109,38 @@ describe("the agent on a phone", () => {
       .find((toggle) => toggle.closest("label")?.textContent?.includes("Phone calendar"));
     expect(reloadedSwitch?.getAttribute("aria-checked")).toBe("false");
     await closeSecond();
+  });
+
+  it('Keeps the Google calendar the owner hid hidden after a restart, and opens its event from another column once Settings shows it again (spec/app/calendar/index.md, "A switch of the Calendars sheet hides or shows one calendar"; spec/app/calendar/index.md, "An event in a loaded neighboring column opens without changing the selected day")', async () => {
+    const world = morning(false);
+    const on = (calendarId: string) => ({ provider: "google" as const, calendarId, grantId: "grant-owner", accountEmail: "owner@alpha.test", calendarSummary: calendarId });
+    world.calendar.events = [
+      agentEvent("Board sync", world.at(0, 10), world.at(0, 11), on("Work")),
+      agentEvent("Offsite", world.at(1, 10), world.at(1, 11), on("Work")),
+      agentEvent("Recital", world.at(0, 18), world.at(0, 19), on("Family")),
+    ];
+    const areas = only("view:Calendar", "view:Settings", "settings/calendar-sync");
+    const names = () => events().map((found) => (found.getAttribute("aria-label") ?? "").split(", ")[0] ?? "").filter((name) => !name.startsWith("New event"));
+    const work = () => [...(calendarSettings()?.querySelectorAll<HTMLElement>("[role=switch]") ?? [])].find((toggle) => toggle.closest("label")?.textContent?.includes("Work"));
+    const { alpha, runtime, close } = await mountCalendar(world, areas, (s) => s.googleRows === 2);
+    await openCalendarSettings(alpha);
+    await drawn(() => work()?.click());
+    await until(alpha, runtime, View, (s) => s.hidden.length === 1);
+    await close();
+
+    world.calendar.events.unshift(agentEvent("Breakfast", world.at(0, 8), world.at(0, 9), on("Family")));
+    const { alpha: restarted, runtime: next } = await mountCalendar(world, areas, (s) => s.googleRows === 3);
+    expect(names()).toEqual(["Breakfast", "Recital"]);
+    await openCalendarSettings(restarted);
+    expect(work()?.getAttribute("aria-checked")).toBe("false");
+    await drawn(() => work()?.click());
+    await openCalendar(restarted);
+    await until(restarted, next, View, (s) => s.front && s.google.status === "Loaded");
+    expect(names()).toEqual(["Breakfast", "Board sync", "Recital"]);
+    await widen(restarted, next);
+    const offsite = next.runSync(Shown).all("Google").find((row) => row.title === "Offsite");
+    await drawn(() => next.runPromise(openColumn(offsite?.id ?? 0, world.today + 1, 5)));
+    await until(restarted, next, View, (s) => s.open === offsite?.id && s.anchor === world.today);
   });
 
   it('Handles Calendar Settings visibility cleanly when signed out, when phone permission is denied, and when offline (spec/app/calendar/index.md, "Story: Search my events and choose which calendars I see")', async () => {

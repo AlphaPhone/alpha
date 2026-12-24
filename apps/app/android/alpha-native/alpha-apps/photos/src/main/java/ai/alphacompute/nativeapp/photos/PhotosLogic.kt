@@ -10,6 +10,7 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -300,10 +301,10 @@ object PhotosOrganizer {
     fun formatShutterSpeed(rawExposureSeconds: String?): String? {
         val seconds = rawExposureSeconds?.trim()?.toDoubleOrNull() ?: return null
         if (seconds <= 0.0) return null
-        return if (seconds >= 1.0) {
+        val denom = (1.0 / seconds).roundToInt()
+        return if (denom <= 1 || abs(seconds - 1.0 / denom) > 0.03) {
             String.format(Locale.US, "%.1f s", seconds)
         } else {
-            val denom = (1.0 / seconds).roundToInt().coerceAtLeast(1)
             "1/$denom s"
         }
     }
@@ -678,6 +679,7 @@ object PhotosAgentOpenHandler {
             "albums" -> {
                 store.closeViewer()
                 store.selectTab(PhotosTab.ALBUMS)
+                if (query == null) store.setSearchExpanded(false)
             }
             "videos" -> {
                 store.closeViewer()
@@ -686,7 +688,7 @@ object PhotosAgentOpenHandler {
             }
             "album" -> {
                 val albumQuery = target.secondSegment() ?: target.queryOrPayload("album", "name")
-                val match = store.uiState.value.albums.singleOrNull { album ->
+                val match = state.copy(searchQuery = "").albums.singleOrNull { album ->
                     albumQuery != null && (
                         album.bucketId.equals(albumQuery, ignoreCase = true) ||
                             album.name.equals(albumQuery, ignoreCase = true)
@@ -698,6 +700,7 @@ object PhotosAgentOpenHandler {
                 }
                 store.closeViewer()
                 store.openAlbum(match.bucketId)
+                if (query == null) store.setSearchExpanded(false)
             }
             "item", "photo", "viewer" -> {
                 val idQuery = target.secondSegment() ?: target.queryOrPayload("id", "uri")
@@ -742,8 +745,9 @@ object PhotosAgentOpenHandler {
             store.updateSearch(q)
         }
         val current = store.uiState.value
-        val resultJson = """{"view":"photos","tab":"${BinderJsonCodec.escape(current.selectedTab.wireId)}"}"""
         val item = current.activeViewerItem
+        val count = if (ready && item == null) ""","count":${current.visibleItems.size}""" else ""
+        val resultJson = """{"view":"photos","tab":"${BinderJsonCodec.escape(current.selectedTab.wireId)}"$count}"""
         if (viewer && showing != null && item != null) showing(item, resultJson)
         else verified.reply(true, resultJson, null)
         return true

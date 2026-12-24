@@ -1506,9 +1506,18 @@ function unescapeTitle(raw: string) {
   return { text, offset };
 }
 
+/** A pattern for a string on one line whose `${…}` templates may hold strings that match `inner`. */
+function jvmString(inner: string) {
+  const code = String.raw`[^{}"'\n]|'(?:\\.|[^'\\\n])*'|${inner}`;
+  const template = String.raw`\$\{(?:${code}|\{(?:${code})*\})*\}`;
+  return String.raw`"(?:\\.|${template}|(?!${template})[^"\\\n])*"`;
+}
+
+const JVM_NON_CODE = new RegExp(String.raw`"""[\s\S]*?"""(?!")|${jvmString(jvmString(String.raw`"(?:\\.|[^"\\\n])*"`))}|'(?:\\.|[^'\\\n])*'|\/\/[^\n]*|\/\*[\s\S]*?\*\/`, "g");
+
 export function jvmSource(text: string) {
   const comments: CitationRange[] = [];
-  const code = text.replace(/"""[\s\S]*?"""|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (part: string, at: number) => {
+  const code = text.replace(JVM_NON_CODE, (part: string, at: number) => {
     if (part.startsWith("/")) comments.push([at, at + part.length]);
     return part.replace(/[^\r\n]/g, " ");
   });

@@ -151,6 +151,13 @@ public final class AlphaControlPolicyTest {
             "protection reconciled without a successful read");
         check("SensitiveView".equals(new JSONObject(wire.get(3)).getString("protection")) && !wire.get(3).contains("secret"),
             "only protection information is sent");
+        check(executor.postObservation(null, screen, null, AlphaUiControlExecutor.ObservationBody.PRIVATE_READBACK, null, () -> true, null) == 9,
+            "a filled field is read back without its content");
+        executor.executeOperation(new JSONObject().put("type", "ui_read_tree"), 9, screen.packageName);
+        check(executor.postLeasedTree(null, other, leasedRead.get(), () -> true) == 0
+            && executor.postLeasedTree(null, replaced, leasedRead.get(), () -> true) == 0, "another window is still refused after a fill");
+        check(executor.postLeasedTree(null, screen, leasedRead.get(), () -> true) == 9 && wire.get(5).contains("secret-text"),
+            "the next leased read works right after a fill");
     }
 
     @Test

@@ -91,7 +91,7 @@ object NotesDbSchema {
             val text = extractStringAllowEmpty(obj, "text") ?: ""
             val checked = extractBooleanField(obj, "checked")
             ChecklistItem(id = id, text = text, checked = checked)
-        }
+        }.withUniqueIds()
     }
 
     fun serializeVoiceClips(clips: List<VoiceNoteClip>): String {

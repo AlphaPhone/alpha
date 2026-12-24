@@ -61,6 +61,8 @@ class TelegramAppTest {
         var qrUrl: String? = null
         var replyDraft: String? = "Sounds great, see you at 7!"
         val sentPayloads = mutableListOf<String>()
+        val searches = mutableListOf<String>()
+        val muteCalls = mutableListOf<Boolean>()
         val readCalls = mutableListOf<String>()
         val frontCalls = mutableListOf<String>()
         val requestTimeouts = mutableListOf<Pair<String, Long>>()
@@ -99,6 +101,7 @@ class TelegramAppTest {
 
         override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame {
             val path = frame.path.substringBefore('?')
+            if (path.endsWith("/search")) searches.add(frame.path)
             if (path.endsWith("/chats")) chatsGate?.await()
             if (path.endsWith("/search")) searchGate?.await()
             if (path.endsWith("/resolve")) resolveGate?.await()
@@ -225,6 +228,15 @@ class TelegramAppTest {
                 "/api/telegram/account/read" -> {
                     readCalls.add("${body?.stringOrNull("chat")}@${body?.longOrNull("upTo")}")
                     BrokerResponseFrame(frame.callId, 200, readReceipt)
+                }
+                "/api/telegram/account/mute" -> {
+                    val muted = body?.boolOrNull("muted") == true
+                    muteCalls.add(muted)
+                    BrokerResponseFrame(
+                        frame.callId,
+                        200,
+                        """{"outcome":"delivered","chat":"${body?.stringOrNull("chat")}","muteUntil":${if (muted) Int.MAX_VALUE else 0}}""",
+                    )
                 }
                 "/api/telegram/account/front" -> {
                     frontCalls.add(body?.stringOrNull("chat").orEmpty())
@@ -850,6 +862,9 @@ class TelegramAppTest {
             val late = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
                 if (inChat) store.runInChatSearch() else store.runSearch()
             }
+            val asked = probe.searches.size
+            testScheduler.advanceTimeBy(301)
+            assertEquals(asked + 1, probe.searches.size)
             assertFalse(late.isCompleted)
             val stale = offered().single { it.label == CLEAR_SEARCH_LABEL }
             clearVisible = false
@@ -888,6 +903,7 @@ class TelegramAppTest {
         val interrupted = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
             actions.perform(assistant, current(), search.id, ScreenInput.Fill("Lunch"))
         }
+        testScheduler.advanceTimeBy(301)
         assertFalse(interrupted.isCompleted)
         store.setChatsMenuOpen(true)
         assertFalse(offered().any { it.label == TELEGRAM_SEARCH_LABEL })
@@ -1027,6 +1043,20 @@ class TelegramAppTest {
         assertTrue(store.backToPhoneEntry())
         assertEquals(TelegramAuthStage.PHONE_ENTRY, store.uiState.value.status?.stage)
         assertNull(store.uiState.value.status?.qrUrl)
+
+        assertTrue(store.startQrSignIn())
+        probe.stage = "Authenticated"
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        probe.chatsGate = gate
+        val poll = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            store.refreshStatusAndData(isBackgroundPoll = true)
+        }
+        assertTrue(store.uiState.value.isSignedIn)
+        assertTrue(store.uiState.value.loadingChats)
+        gate.complete(Unit)
+        poll.await()
+        assertFalse(store.uiState.value.loadingChats)
+        assertEquals(3, store.uiState.value.chats.size)
     }
 
     private fun publicLink(uri: String) =
@@ -1267,6 +1297,7 @@ class TelegramAppTest {
         assertEquals("", store.uiState.value.newChatUsername)
     }
 
+    // spec/app/telegram/index.md, "A search goes to the agent once typing pauses, and clearing it shows the chats at once"
     @Test
     fun searchResolveUsernameAndDeclineProposalWorkCorrectly() = runTest {
         val probe = FakeTelegramProbe().apply {
@@ -1282,9 +1313,34 @@ class TelegramAppTest {
         assertTrue(probe.proposalDeclined)
         assertNull(store.uiState.value.pendingProposal)
 
-        store.updateSearchQuery("Dinner")
-        store.runSearch()
+        suspend fun type(edit: (String) -> Unit, run: suspend () -> Boolean): List<Boolean> =
+            listOf("D", "Din", "Dinner").map { typed ->
+                edit(typed)
+                async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { run() }
+            }.map { it.await() }
+
+        assertEquals(listOf(false, false, true), type(store::updateSearchQuery, store::runSearch))
+        assertTrue(probe.searches.single().contains("query=Dinner"))
         assertEquals(1, store.uiState.value.searchResults?.messages?.size)
+
+        store.openChat("user:2")
+        store.setInChatSearchOpen(true)
+        probe.searches.clear()
+        assertEquals(listOf(false, false, true), type(store::updateInChatSearchQuery, store::runInChatSearch))
+        assertTrue(probe.searches.single().contains("query=Dinner"))
+        assertEquals(1, store.uiState.value.inChatSearchHits.size)
+        store.closeChat()
+
+        probe.searchReply = """{"chats":[{"chat":"channel:300","title":"Trail Club","kind":"BroadcastChannel","muteUntil":0,"canPost":false}],"messages":[]}"""
+        store.updateSearchQuery("ridge")
+        assertTrue(store.runSearch())
+        store.openChat("channel:300")
+        store.toggleMuteActiveChat()
+        assertEquals(true, store.uiState.value.activeChat?.isMuted)
+        store.toggleMuteActiveChat()
+        assertEquals(false, store.uiState.value.activeChat?.isMuted)
+        assertEquals(listOf(true, false), probe.muteCalls)
+        store.closeChat()
 
         assertTrue(store.resolveAndOpenUsername("@sam_alpha", prefillDraft = "Hey Sam"))
         assertEquals("user:55", store.uiState.value.activeChatId)
@@ -1357,6 +1413,9 @@ class TelegramAppTest {
         val parsedChat = requireNotNull(TelegramApiClient.parseChat(parsedChatJson))
         assertEquals(25L, parsedChat.readOutboxMaxId)
         assertEquals(true, parsedChat.lastMessage?.read)
+        val expiredMute = parsedChat.copy(muteUntil = 1_700_000_000L)
+        val foreverMute = parsedChat.copy(muteUntil = Int.MAX_VALUE.toLong())
+        assertEquals(listOf(false, false, true), listOf(parsedChat, expiredMute, foreverMute).map { it.isMuted })
     }
 
     @Test

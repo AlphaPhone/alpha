@@ -7,6 +7,8 @@ export type ToastProps = ComponentProps<"div"> & {
   onUndo?: () => void;
   /** The words on the Undo button. */
   undoLabel?: string;
+  /** Puts the notice away; a Dismiss button after the Undo button is shown only with it. */
+  onDismiss?: () => void;
 };
 
 const toastBase = "flex min-h-12 w-fit max-w-full items-center gap-3.5 rounded-panel bg-foreground pl-4.5 text-sm leading-plain font-semibold text-background shadow-md motion-safe:animate-drop dark:shadow-md-dark";
@@ -34,8 +36,8 @@ export function ToastRegion({ className, ...props }: ToastRegionProps) {
  * A short notice about what just happened, inside a `ToastRegion`. It keeps no time: it shows for as long as its parent renders it.
  * With Undo, a tap anywhere but on the button reaches what is under the notice.
  */
-export function Toast({ onUndo, undoLabel = "Undo", className, children, ...props }: ToastProps) {
-  const kind = onUndo ? "undo" : "plain";
+export function Toast({ onUndo, undoLabel = "Undo", onDismiss, className, children, ...props }: ToastProps) {
+  const kind = onUndo || onDismiss ? "undo" : "plain";
   return (
     <div
       data-host-chrome=""
@@ -48,6 +50,7 @@ export function Toast({ onUndo, undoLabel = "Undo", className, children, ...prop
           {undoLabel}
         </button>
       ) : null}
+      {onDismiss ? <button type="button" onClick={onDismiss} className={undoButton}>Dismiss</button> : null}
     </div>
   );
 }

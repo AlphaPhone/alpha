@@ -3,7 +3,8 @@ import path from "node:path";
 import { entry, recall, store } from "../cache.ts";
 import { cacheDirectory } from "../config.ts";
 import { SENDER } from "../gen/classify.ts";
-import type { Json } from "../gen/types.ts";
+import { BUILTIN } from "../gen/print.ts";
+import { fail, type Json } from "../gen/types.ts";
 import { policyLintStageFailure } from "../lint-polyglot.ts";
 import { exec, writeWhole } from "../run.ts";
 import type { TestProfile } from "../testing/profile.ts";
@@ -16,6 +17,7 @@ import {
   findBinaryIn,
   probeToolVersion,
 } from "./shared.ts";
+import { isSwiftInput } from "./stamps.ts";
 import type {
   EmitContext,
   EmitResult,
@@ -36,7 +38,7 @@ export type NativeType =
   | { readonly kind: "list"; readonly elem: NativeType }
   | { readonly kind: "set"; readonly elem: NativeType }
   | { readonly kind: "map"; readonly key: NativeType; readonly value: NativeType }
-  | { readonly kind: "named"; readonly name: string; readonly target: "enum" | "tagged" | "record" };
+  | { readonly kind: "named"; readonly name: string; readonly scope: string; readonly target: "enum" | "tagged" | "record" };
 
 const INT64_MIN = -(1n << 63n);
 const INT64_MAX = (1n << 63n) - 1n;
@@ -106,36 +108,54 @@ export interface NativeRuleSpec {
   readonly citation: string;
 }
 
+/** A definition as the native module holds it; `ir` is the module that declares it, whose names its expression uses. */
+export interface NativeConstantSpec {
+  readonly name: string;
+  readonly ir: ModuleIR;
+  readonly type: NativeType;
+  readonly expr: Json;
+}
+
 export interface NativeHelperSpec {
   readonly name: string;
+  readonly ir: ModuleIR;
   readonly params: readonly NativeField[];
   readonly result: NativeType;
   readonly expr: Json;
 }
 
 export interface NativeModuleSpec {
+  readonly ir: ModuleIR;
   readonly moduleName: string;
   readonly pascalName: string;
   readonly source: string;
   readonly enums: readonly NativeEnumDef[];
   readonly taggedUnions: readonly NativeTaggedUnionDef[];
   readonly records: readonly NativeRecordDef[];
-  readonly variantToEnum: ReadonlyMap<string, { readonly enumName: string; readonly variant: string; readonly tagged: boolean }>;
   readonly recordsByFieldKey: ReadonlyMap<string, NativeRecordDef>;
-  readonly stateTypeName?: string;
+  readonly typeIn: (ir: ModuleIR, type: Json) => NativeType;
   readonly stateType?: NativeType;
   readonly initialExpr?: Json;
   readonly senderType?: NativeType;
   readonly hasOutput: boolean;
-  readonly stepOutTypeName?: string;
+  readonly stepOutType?: NativeType;
   readonly outputElemType?: NativeType;
   readonly transitions: readonly NativeTransitionSpec[];
   readonly invariants: readonly NativeRuleSpec[];
   readonly stepInvariants: readonly NativeRuleSpec[];
+  /** Each after the constants it reads. */
+  readonly constants: readonly NativeConstantSpec[];
   readonly helpers: readonly NativeHelperSpec[];
 }
 
+export interface NativeMatchArm {
+  readonly variant?: string;
+  readonly fields: readonly string[];
+  readonly body: string;
+}
+
 export interface NativeExprDialect {
+  readonly typeStr: (t: NativeType) => string;
   readonly boolLit: (v: boolean) => string;
   readonly intLit: (v: string) => string;
   readonly strLit: (v: string) => string;
@@ -163,6 +183,12 @@ export interface NativeExprDialect {
   readonly setIntersect: (a: string, b: string) => string;
   readonly setExclude: (a: string, b: string) => string;
   readonly callHelper: (name: string, args: readonly string[]) => string;
+  readonly lambda: (params: readonly { readonly name: string; readonly type?: NativeType }[], result: NativeType | undefined, body: string) => string;
+  /** The operations that take a lambda or read a position, by their Quint names; `isSet` tells a set from a list. */
+  readonly collection: Readonly<Record<string, (args: readonly string[], isSet: boolean) => string>>;
+  /** What a match arm calls a field that the variant carries, `value` naming the matched value. */
+  readonly matchField: (value: string, fieldName: string) => string;
+  readonly matchExpr: (subject: string, value: string, type: NativeType & { kind: "named" }, result: NativeType | undefined, arms: readonly NativeMatchArm[]) => string;
 }
 
 export function toNativePascal(name: string): string {
@@ -201,14 +227,14 @@ export function nativeMissingToolOutcome(label: string, installHint: string): St
 }
 
 export function deriveNativeNames(spec: NativeModuleSpec, typeStr: (t: NativeType) => string, fallbackScalar: string) {
-  const stateTy = spec.stateTypeName ?? (spec.stateType ? typeStr(spec.stateType) : fallbackScalar);
+  const stateTy = spec.stateType ? typeStr(spec.stateType) : fallbackScalar;
   return {
     stateTy,
     eventTy: `${spec.pascalName}Event`,
     errorTy: `${spec.pascalName}CoreError`,
     specTy: `${spec.pascalName}Spec`,
     bridgeTy: `${spec.pascalName}Bridge`,
-    stepRetTy: spec.hasOutput && spec.stepOutTypeName ? spec.stepOutTypeName : stateTy,
+    stepRetTy: spec.stepOutType ? typeStr(spec.stepOutType) : stateTy,
   };
 }
 
@@ -393,7 +419,7 @@ export async function prepareNativeReplayContext(opts: {
   const fp = await fingerprint(req.ownerDir);
   const relOwner = path.relative(req.root, req.ownerDir).replaceAll(path.sep, "/");
   const kept = await entry(req.root, "action", `${cacheTag}:${relOwner}:${req.spec.name}`, {
-    format: `${cacheTag}-v2`,
+    format: `${cacheTag}-v3`,
     fp: JSON.stringify(fp),
     bridgeDigest: fileDigestIfExists(bridgeFile),
     traceHash: digest(traceContent),
@@ -471,135 +497,108 @@ function resolveNativeNumericKind(ir: ModuleIR, t0: Json): string | undefined {
   return nk && NATIVE_INT_BOUNDS[nk] ? nk : undefined;
 }
 
-function resolveNativeType(
-  ir: ModuleIR,
-  t0: Json,
-  targetKinds: ReadonlyMap<string, "enum" | "tagged" | "record">,
-): NativeType {
-  if (!t0 || typeof t0 !== "object") return { kind: "int64" };
-  const boundedKind = resolveNativeNumericKind(ir, t0);
-  if (boundedKind) return { kind: "int64", numericKind: boundedKind };
-  if (ir.types.numericKind(t0)) return { kind: "int64" };
-  const resolved = ir.types.resolve(t0);
-  if (resolved.kind === "bool") return { kind: "bool" };
-  if (resolved.kind === "int") return { kind: "int64" };
-  if (resolved.kind === "str") return { kind: "string" };
-  if (resolved.kind === "list") return { kind: "list", elem: resolveNativeType(ir, resolved.elem, targetKinds) };
-  if (resolved.kind === "set") return { kind: "set", elem: resolveNativeType(ir, ir.types.setElem(resolved), targetKinds) };
-  if (resolved.kind === "fun") {
-    return {
-      kind: "map",
-      key: resolveNativeType(ir, resolved.arg, targetKinds),
-      value: resolveNativeType(ir, resolved.res, targetKinds),
-    };
+/** How the module `root` spells the types of a module: its own and, under their module's name, the ones it imports. */
+function nativeTypesOf(root: ModuleIR, typeNames: ReadonlyMap<string, string>): NativeModuleSpec["typeIn"] {
+  const scope = `${toNativePascal(root.name)}Spec`;
+  const typeIn = (ir: ModuleIR, t0: Json): NativeType => {
+    const boundedKind = resolveNativeNumericKind(ir, t0);
+    if (boundedKind) return { kind: "int64", numericKind: boundedKind };
+    if (ir.types.numericKind(t0)) return { kind: "int64" };
+    const resolved = ir.types.resolve(t0);
+    if (resolved.kind === "bool") return { kind: "bool" };
+    if (resolved.kind === "int") return { kind: "int64" };
+    if (resolved.kind === "str") return { kind: "string" };
+    if (resolved.kind === "list") return { kind: "list", elem: typeIn(ir, resolved.elem) };
+    if (resolved.kind === "set") return { kind: "set", elem: typeIn(ir, ir.types.setElem(resolved)) };
+    if (resolved.kind === "fun") return { kind: "map", key: typeIn(ir, resolved.arg), value: typeIn(ir, resolved.res) };
+    const def = t0.kind === "const" ? ir.types.typedef(t0.name) : ir.types.named(t0);
+    if (def?.type.kind === "const") return typeIn(ir, def.type);
+    if (def) return { kind: "named", name: typeNames.get(nativeTypeKey(def))!, scope, target: resolved.kind === "rec" ? "record" : ir.types.tagged(resolved) ? "tagged" : "enum" };
+    const output = root.roles.output?.type;
+    if (output && ir.types.shape(t0) === root.types.shape(output)) return { kind: "named", name: `${toNativePascal(root.name)}StepOut`, scope, target: "record" };
+    return fail(`${ir.source}: a ${resolved.kind} type with no name cannot be written in Swift or Kotlin; name it with \`type\``);
+  };
+  return typeIn;
+}
+
+const nativeTypeKey = (def: Json): string => `${def.module}::${def.base ?? def.name}`;
+
+/** One name for each type `root` can name, its own first. Swift refuses a nested type called Type or Protocol. */
+function nativeTypeNames(root: ModuleIR): ReadonlyMap<string, string> {
+  const names = new Map<string, string>();
+  const taken = new Set(["Type", "Protocol"]);
+  for (const def of [...root.localTypedefs, ...root.typedefs]) {
+    const key = nativeTypeKey(def);
+    if (names.has(key) || (def.type.kind !== "rec" && def.type.kind !== "sum")) continue;
+    let name = toNativePascal(def.module === root.name ? def.name : `${def.module}_${def.base ?? def.name}`);
+    while (taken.has(name)) name += "_";
+    taken.add(name);
+    names.set(key, name);
   }
-  if (t0.kind === "const") {
-    const def = ir.types.typedef(t0.name);
-    const name = toNativePascal(def.base ?? def.name);
-    const target = targetKinds.get(name);
-    if (target) return { kind: "named", name, target };
-    return resolveNativeType(ir, def.type, targetKinds);
+  return names;
+}
+
+/** The definition a module calls `name`, in the module that declares it. */
+function nativeDefinition(ir: ModuleIR, name: string): { readonly ir: ModuleIR; readonly def: Json } | undefined {
+  if (!ir.localNames.has(name)) {
+    const from = ir.cameFrom.get(name);
+    const link = from === undefined ? undefined : ir.links.find((l) => l.module === from);
+    return link && nativeDefinition(link.ir, name.split("::").pop()!);
   }
-  const named = ir.types.named(t0);
-  if (named) {
-    const name = toNativePascal(named.base ?? named.name);
-    const target = targetKinds.get(name);
-    if (target) return { kind: "named", name, target };
-  }
-  return { kind: "string" };
+  const def = ir.vals.find((d) => d.name === name) ?? ir.funs.find((d) => d.name === name);
+  return def ? { ir, def } : undefined;
+}
+
+function nativeDefinitionName(root: ModuleIR, ir: ModuleIR, name: string): string {
+  return ir.name === root.name ? name : `${ir.name}_${name}`;
 }
 
 export function extractNativeModuleSpec(ir: ModuleIR): NativeModuleSpec {
   const pascalName = toNativePascal(ir.name);
-  const targetKinds = new Map<string, "enum" | "tagged" | "record">();
+  const typeNames = nativeTypeNames(ir);
+  const typeIn = nativeTypesOf(ir, typeNames);
   const enums: NativeEnumDef[] = [];
   const taggedUnions: NativeTaggedUnionDef[] = [];
   const records: NativeRecordDef[] = [];
-  const variantToEnum = new Map<string, { readonly enumName: string; readonly variant: string; readonly tagged: boolean }>();
   const recordsByFieldKey = new Map<string, NativeRecordDef>();
 
-  for (const def of ir.localTypedefs) {
-    const base = def.base ?? def.name;
-    const name = toNativePascal(base);
-    const resolved = ir.types.resolve(def.type);
-    if (resolved.kind === "sum") {
-      targetKinds.set(name, ir.types.tagged(resolved) ? "tagged" : "enum");
-    } else if (resolved.kind === "rec") {
-      targetKinds.set(name, "record");
-    }
-  }
-
-  let stateTypeName: string | undefined;
-  if (ir.roles.stateType) {
-    const decl = ir.roles.stateType.kind === "const"
-      ? ir.types.typedef(ir.roles.stateType.name)
-      : ir.types.named(ir.roles.stateType, "rec");
-    if (decl) {
-      stateTypeName = toNativePascal(decl.base ?? decl.name);
-    } else if (ir.types.resolve(ir.roles.stateType).kind === "rec") {
-      stateTypeName = `${pascalName}State`;
-      targetKinds.set(stateTypeName, "record");
-    }
-  }
-
-  let stepOutTypeName: string | undefined;
-  let outputElemType: NativeType | undefined;
-  if (ir.roles.output) {
-    const decl = ir.types.named(ir.roles.output.type, "rec");
-    stepOutTypeName = decl ? toNativePascal(decl.base ?? decl.name) : `${pascalName}StepOut`;
-    targetKinds.set(stepOutTypeName, "record");
-    const outList = ir.types.resolve(ir.roles.output.out);
-    if (outList.kind === "list") {
-      outputElemType = resolveNativeType(ir, outList.elem, targetKinds);
-    }
-  }
-
   const emittedNames = new Set<string>();
+  const nativeFields = (rec: Json): NativeField[] =>
+    ir.types.fields(rec).map((f) => ({ name: f.fieldName, type: typeIn(ir, f.fieldType) }));
   const registerRecord = (recName: string, resolvedRec: Json) => {
     emittedNames.add(recName);
-    const fields: NativeField[] = ir.types.fields(resolvedRec).map((f) => ({
-      name: f.fieldName,
-      type: resolveNativeType(ir, f.fieldType, targetKinds),
-    }));
-    const recDef: NativeRecordDef = { name: recName, fields };
+    const recDef: NativeRecordDef = { name: recName, fields: nativeFields(resolvedRec) };
     records.push(recDef);
-    recordsByFieldKey.set(fieldSignatureKey(fields.map((f) => f.name)), recDef);
+    recordsByFieldKey.set(fieldSignatureKey(recDef.fields.map((f) => f.name)), recDef);
   };
 
-  for (const def of ir.localTypedefs) {
-    const base = def.base ?? def.name;
-    const name = toNativePascal(base);
-    if (emittedNames.has(name)) continue;
-    const resolved = ir.types.resolve(def.type);
-    if (resolved.kind === "sum" && !ir.types.tagged(resolved)) {
+  for (const def of [...ir.typedefs.filter((d) => d.module !== ir.name), ...ir.localTypedefs]) {
+    const name = typeNames.get(nativeTypeKey(def));
+    if (name === undefined || emittedNames.has(name)) continue;
+    if (ir.types.tagged(def.type)) {
       emittedNames.add(name);
-      const variants = ir.types.fields(resolved).map((f) => f.fieldName);
-      enums.push({ name, variants });
-      for (const v of variants) variantToEnum.set(v, { enumName: name, variant: v, tagged: false });
-    } else if (ir.types.tagged(resolved)) {
-      emittedNames.add(name);
-      const variants: NativeTaggedVariant[] = ir.types.fields(resolved).map((v) => {
-        const carried = ir.types.payload(v);
-        const fields: NativeField[] = carried
-          ? ir.types.fields(carried).map((f) => ({ name: f.fieldName, type: resolveNativeType(ir, f.fieldType, targetKinds) }))
-          : [];
-        variantToEnum.set(v.fieldName, { enumName: name, variant: v.fieldName, tagged: true });
-        return { name: v.fieldName, fields };
+      taggedUnions.push({
+        name,
+        variants: ir.types.fields(def.type).map((v) => {
+          const carried = ir.types.payload(v);
+          return { name: v.fieldName, fields: carried ? nativeFields(carried) : [] };
+        }),
       });
-      taggedUnions.push({ name, variants });
-    } else if (resolved.kind === "rec") {
-      registerRecord(name, resolved);
+    } else if (def.type.kind === "sum") {
+      emittedNames.add(name);
+      enums.push({ name, variants: ir.types.fields(def.type).map((f) => f.fieldName) });
+    } else if (def.type.kind === "rec") {
+      registerRecord(name, def.type);
     }
   }
 
-  for (const extra of [
-    { name: stateTypeName, raw: ir.roles.stateType },
-    { name: stepOutTypeName, raw: ir.roles.output?.type },
-  ]) {
-    if (extra.name && !emittedNames.has(extra.name) && extra.raw) {
-      const resolved = ir.types.resolve(extra.raw);
-      if (resolved.kind === "rec") registerRecord(extra.name, resolved);
-    }
+  let stepOutType: NativeType | undefined;
+  let outputElemType: NativeType | undefined;
+  if (ir.roles.output) {
+    stepOutType = typeIn(ir, ir.roles.output.type);
+    if (stepOutType.kind === "named" && !emittedNames.has(stepOutType.name)) registerRecord(stepOutType.name, ir.types.resolve(ir.roles.output.type));
+    const outList = ir.types.resolve(ir.roles.output.out);
+    if (outList.kind === "list") outputElemType = typeIn(ir, outList.elem);
   }
 
   const funByName = new Map(ir.funs.map((f) => [String(f.name), f]));
@@ -626,7 +625,7 @@ export function extractNativeModuleSpec(ir: ModuleIR): NativeModuleSpec {
       stateParam,
       params: t.params
         .filter((p) => p.name !== SENDER)
-        .map((p) => ({ name: p.name, type: resolveNativeType(ir, p.type, targetKinds) })),
+        .map((p) => ({ name: p.name, type: typeIn(ir, p.type) })),
       hasSender: t.params.some((p) => p.name === SENDER),
       ...(t.guard ? { guardName: t.guard } : {}),
       ...(guardFn?.expr?.kind === "lambda" ? { guardExpr: guardFn.expr.expr } : {}),
@@ -663,42 +662,69 @@ export function extractNativeModuleSpec(ir: ModuleIR): NativeModuleSpec {
     });
   }
 
+  const constants: NativeConstantSpec[] = [];
   const helpers: NativeHelperSpec[] = [];
-  for (const fn of ir.funs) {
-    const name = String(fn.name);
-    if (roleDefNames.has(name) || ir.simulatorOnly.has(name)) continue;
-    if (fn.expr?.kind !== "lambda" || !Array.isArray(fn.expr.params)) continue;
-    const sig = ir.sig(fn);
+  const defined = new Set<string>();
+  const readDefinitions = (scope: ModuleIR, e: Json): void => {
+    if (e.kind === "name") define(scope, e.name);
+    else if (e.kind === "lambda") readDefinitions(scope, e.expr);
+    else if (e.kind === "let") {
+      readDefinitions(scope, e.opdef.expr);
+      readDefinitions(scope, e.expr);
+    } else if (e.kind === "app") {
+      define(scope, e.opcode);
+      for (const arg of e.args) readDefinitions(scope, arg);
+    }
+  };
+  const define = (scope: ModuleIR, called: string): void => {
+    const found = nativeDefinition(scope, called);
+    if (!found) return;
+    const name = nativeDefinitionName(ir, found.ir, found.def.name);
+    if (defined.has(name)) return;
+    defined.add(name);
+    readDefinitions(found.ir, found.def.expr);
+    if (name === "initial") return;
+    if (found.def.qualifier === "pureval") {
+      constants.push({ name, ir: found.ir, type: typeIn(found.ir, found.def.typeAnnotation ?? found.ir.typeOf(found.def.id)), expr: found.def.expr });
+      return;
+    }
+    const sig = found.ir.sig(found.def);
     helpers.push({
       name,
-      params: sig.params.map((p) => ({ name: p.name, type: resolveNativeType(ir, p.type, targetKinds) })),
-      result: resolveNativeType(ir, sig.result, targetKinds),
-      expr: fn.expr.expr,
+      ir: found.ir,
+      params: sig.params.map((p) => ({ name: p.name, type: typeIn(found.ir, p.type) })),
+      result: typeIn(found.ir, sig.result),
+      expr: found.def.expr.expr,
     });
+  };
+  for (const def of [...ir.vals, ...ir.funs]) {
+    if (roleDefNames.has(def.name)) readDefinitions(ir, def.expr);
+    else define(ir, def.name);
   }
 
-  const stateType = ir.roles.stateType ? resolveNativeType(ir, ir.roles.stateType, targetKinds) : undefined;
-  const senderType = ir.roles.sender ? resolveNativeType(ir, ir.roles.sender, targetKinds) : undefined;
+  const stateType = ir.roles.stateType ? typeIn(ir, ir.roles.stateType) : undefined;
+  const senderType = ir.roles.sender ? typeIn(ir, ir.roles.sender) : undefined;
 
   return {
+    ir,
     moduleName: ir.name,
     pascalName,
     source: ir.source,
     enums,
     taggedUnions,
     records,
-    variantToEnum,
     recordsByFieldKey,
-    ...(stateTypeName ? { stateTypeName } : {}),
+    typeIn,
     ...(stateType ? { stateType } : {}),
     ...(initialExpr ? { initialExpr } : {}),
     ...(senderType ? { senderType } : {}),
     hasOutput: Boolean(ir.roles.output),
-    ...(stepOutTypeName ? { stepOutTypeName } : {}),
+    ...(stepOutType ? { stepOutType } : {}),
     ...(outputElemType ? { outputElemType } : {}),
     transitions,
     invariants,
     stepInvariants,
+    constants,
     helpers,
   };
 }
@@ -715,63 +741,117 @@ function collectRecordFieldsFromApp(args: readonly Json[]): { readonly name: str
   return out;
 }
 
+/** Whether the checker left part of a type open, as in the element of `List()`. */
+function isOpenType(ir: ModuleIR, t0: Json): boolean {
+  const t = ir.types.resolve(t0);
+  return t.kind === "var"
+    || ((t.kind === "list" || t.kind === "set") && isOpenType(ir, t.elem))
+    || (t.kind === "fun" && (isOpenType(ir, t.arg) || isOpenType(ir, t.res)))
+    || (t0.kind === "rec" && ir.types.fields(t).some((f) => isOpenType(ir, f.fieldType)));
+}
+
+function unusedName(name: string, locals: ReadonlyMap<string, string>, dialect: NativeExprDialect): string {
+  const taken = new Set([...locals.values()].map((v) => v.split(".")[0]));
+  let free = name;
+  while (taken.has(dialect.ident(free))) free = `_${free}`;
+  return free;
+}
+
+/** `ir` is the module whose names and types `expr` uses: `spec`'s own, or the one a definition was imported from. */
 export function translateNativeExpr(
   expr: Json,
   spec: NativeModuleSpec,
   dialect: NativeExprDialect,
   locals: ReadonlyMap<string, string>,
+  ir: ModuleIR = spec.ir,
 ): string {
-  if (!expr || typeof expr !== "object") return dialect.intLit("0");
-  const rec = (node: Json, env: ReadonlyMap<string, string> = locals) => translateNativeExpr(node, spec, dialect, env);
+  const rec = (node: Json, env: ReadonlyMap<string, string> = locals) => translateNativeExpr(node, spec, dialect, env, ir);
+  const typeOf = (id: number): NativeType | undefined => {
+    const t = ir.inferred(id);
+    return t && !isOpenType(ir, t) ? spec.typeIn(ir, t) : undefined;
+  };
+  const definition = (name: string): string | undefined => {
+    const found = nativeDefinition(ir, name);
+    return found && `${spec.pascalName}Spec.${dialect.ident(nativeDefinitionName(spec.ir, found.ir, found.def.name))}`;
+  };
+  const lambda = (node: Json, paramTypes: readonly (NativeType | undefined)[], result: NativeType | undefined): string => {
+    const params: Json[] = node.kind === "lambda" ? node.params : paramTypes.map((_, i) => ({ name: `_x${i}` }));
+    const next = new Map(locals);
+    const named = params.map((p, i) => {
+      const name = p.name === "_" ? "_" : unusedName(p.name, next, dialect);
+      next.set(p.name, dialect.ident(name));
+      return { name, type: paramTypes[i] };
+    });
+    return dialect.lambda(named, result, rec(node.kind === "lambda" ? node.expr : { kind: "app", opcode: node.name, args: params.map((p) => ({ ...p, kind: "name" })) }, next));
+  };
 
   switch (expr.kind) {
     case "bool":
       return dialect.boolLit(Boolean(expr.value));
     case "int":
-      return dialect.intLit(String(expr.value));
+      return BigInt(expr.value) >= INT64_MIN && BigInt(expr.value) <= INT64_MAX ? dialect.intLit(String(expr.value))
+        : fail(`${ir.source}: the integer ${expr.value} does not fit in the signed 64 bits Swift and Kotlin hold it in`);
     case "str":
       return dialect.strLit(String(expr.value));
     case "name": {
       const name = String(expr.name);
       if (locals.has(name)) return locals.get(name)!;
-      const ev = spec.variantToEnum.get(name);
-      if (ev) return ev.tagged ? dialect.taggedCtor(ev.enumName, ev.variant, []) : dialect.enumRef(ev.enumName, ev.variant);
-      return dialect.ident(name);
+      if (ir.variants.has(name)) {
+        const owner = ir.types.ownerOf(name);
+        const type = dialect.typeStr(spec.typeIn(ir, { kind: "const", name: owner.name }));
+        const variant = name.split("::").pop()!;
+        return ir.types.tagged(owner.type) ? dialect.taggedCtor(type, variant, []) : dialect.enumRef(type, variant);
+      }
+      const known = definition(name) ?? fail(`${ir.source}: \`${name}\` cannot be written in Swift or Kotlin`);
+      return name === "initial" && ir === spec.ir ? `${known}()` : known;
     }
     case "let": {
-      const opdef = expr.opdef;
-      if (!opdef) return rec(expr.expr);
-      const varName = String(opdef.name);
-      const valStr = rec(opdef.expr);
+      const varName = String(expr.opdef.name);
+      const local = unusedName(varName, locals, dialect);
       const next = new Map(locals);
-      next.set(varName, dialect.ident(varName));
-      return dialect.letExpr(varName, valStr, rec(expr.expr, next));
+      next.set(varName, dialect.ident(local));
+      return dialect.letExpr(local, rec(expr.opdef.expr), rec(expr.expr, next));
     }
     case "app": {
       const op = String(expr.opcode);
       const args: Json[] = Array.isArray(expr.args) ? expr.args : [];
-      if (op === "variant" && args.length >= 1 && args[0]?.kind === "str") {
-        const vName = String(args[0].value);
-        const ev = spec.variantToEnum.get(vName);
-        if (ev) {
-          if (!ev.tagged) return dialect.enumRef(ev.enumName, ev.variant);
-          const payloadNode = args[1];
-          const fields = payloadNode?.kind === "app" && payloadNode.opcode === "Rec"
-            ? collectRecordFieldsFromApp(payloadNode.args ?? []).map((f) => ({ name: f.name, expr: rec(f.expr) }))
-            : [];
-          return dialect.taggedCtor(ev.enumName, ev.variant, fields);
+      if (ir.variants.has(op)) {
+        const type = spec.typeIn(ir, { kind: "const", name: ir.types.ownerOf(op).name });
+        const variant = op.split("::").pop()!;
+        const carried = spec.taggedUnions.find((u) => type.kind === "named" && u.name === type.name)!.variants.find((v) => v.name === variant)!;
+        const given = new Map<string, Json>();
+        let base = args[0];
+        for (; base.kind === "app" && base.opcode === "with"; base = base.args[0]) {
+          if (!given.has(base.args[1].value)) given.set(base.args[1].value, base.args[2]);
         }
+        if (base.kind === "app") for (const f of collectRecordFieldsFromApp(base.args)) if (!given.has(f.name)) given.set(f.name, f.expr);
+        return dialect.taggedCtor(dialect.typeStr(type), variant, carried.fields.map((f) => ({
+          name: f.name,
+          expr: given.has(f.name) ? rec(given.get(f.name)) : locals.get(`${base.name}.${f.name}`)!,
+        })));
+      }
+      if (op === "matchVariant") {
+        const type = spec.typeIn(ir, ir.typeOf(args[0].id));
+        if (type.kind !== "named") return fail(`${ir.source}: \`match\` is on a value of a type with variants`);
+        const union = spec.taggedUnions.find((u) => u.name === type.name);
+        const value = `_m${locals.size}`;
+        const arms: NativeMatchArm[] = [];
+        for (let i = 1; i < args.length; i += 2) {
+          const variant = String(args[i].value);
+          const fields = union?.variants.find((v) => v.name === variant)?.fields.map((f) => f.name) ?? [];
+          const next = new Map(locals);
+          for (const f of fields) next.set(`${args[i + 1].params[0]?.name}.${f}`, dialect.matchField(value, f));
+          arms.push({ ...(variant === "_" ? {} : { variant }), fields, body: rec(args[i + 1].expr, next) });
+        }
+        return dialect.matchExpr(rec(args[0]), value, type, typeOf(expr.id), arms);
       }
       if (op === "Rec") {
         const rawFields = collectRecordFieldsFromApp(args);
-        const recDef = spec.recordsByFieldKey.get(fieldSignatureKey(rawFields.map((f) => f.name)));
-        const ordered = recDef
-          ? recDef.fields.map((f) => {
-            const match = rawFields.find((rf) => rf.name === f.name);
-            return { name: f.name, expr: match ? rec(match.expr) : dialect.intLit("0") };
-          })
-          : rawFields.map((f) => ({ name: f.name, expr: rec(f.expr) }));
-        return dialect.recordCtor(recDef?.name ?? spec.stateTypeName ?? "State", ordered);
+        const type = typeOf(expr.id);
+        const recDef = spec.records.find((r) => type?.kind === "named" && r.name === type.name)
+          ?? spec.recordsByFieldKey.get(fieldSignatureKey(rawFields.map((f) => f.name)))
+          ?? fail(`${ir.source}: a record of ${rawFields.map((f) => f.name).join(", ")} has no type of its own; name it with \`type\``);
+        return dialect.recordCtor(`${spec.pascalName}Spec.${recDef.name}`, recDef.fields.map((f) => ({ name: f.name, expr: rec(rawFields.find((rf) => rf.name === f.name)!.expr) })));
       }
       if (op === "with") {
         const updates: { readonly name: string; readonly expr: string }[] = [];
@@ -785,6 +865,8 @@ export function translateNativeExpr(
         return dialect.recordUpdate(rec(cur), updates);
       }
       if (op === "field" && args.length === 2 && args[1]?.kind === "str") {
+        const carried = args[0].kind === "name" ? locals.get(`${args[0].name}.${args[1].value}`) : undefined;
+        if (carried) return carried;
         return dialect.fieldAccess(rec(args[0]), String(args[1].value));
       }
       if (op === "List") return dialect.listLit(args.map((a) => rec(a)));
@@ -820,6 +902,7 @@ export function translateNativeExpr(
       if (op === "intersect" && args.length === 2) return dialect.setIntersect(rec(args[0]), rec(args[1]));
       if (op === "exclude" && args.length === 2) return dialect.setExclude(rec(args[0]), rec(args[1]));
       if (op === "not" && args.length === 1) return dialect.notExpr(rec(args[0]));
+      if (op === "iuminus" && args[0]?.kind === "int") return rec({ ...args[0], value: -args[0].value });
       if (op === "iuminus" && args.length === 1) return `(-(${rec(args[0])}))`;
       if (op === "ite" && args.length === 3) return dialect.iteExpr(rec(args[0]), rec(args[1]), rec(args[2]));
       if (op === "and" && args.length >= 1) return `(${args.map((a) => `(${rec(a)})`).join(" && ")})`;
@@ -842,10 +925,22 @@ export function translateNativeExpr(
       if (op in binOps && args.length === 2) {
         return `((${rec(args[0])}) ${binOps[op]} (${rec(args[1])}))`;
       }
-      return dialect.callHelper(op, args.map((a) => rec(a)));
+      const operation = op.match(BUILTIN)?.[1] ?? op;
+      const collection = Object.hasOwn(dialect.collection, operation) ? dialect.collection[operation] : undefined;
+      if (collection) {
+        const over = typeOf(args[0].id);
+        const elem = over?.kind === "list" || over?.kind === "set" ? over.elem : undefined;
+        const result = typeOf(expr.id);
+        const given = ["select", "filter", "forall", "exists"].includes(op) ? [rec(args[0]), lambda(args[1], [elem], { kind: "bool" })]
+          : op === "map" ? [rec(args[0]), lambda(args[1], [elem], result?.kind === "set" ? result.elem : undefined)]
+          : op === "foldl" ? [rec(args[0]), rec(args[1]), lambda(args[2], [result, elem], result)]
+          : args.map((a) => rec(a));
+        return collection(given, over?.kind === "set");
+      }
+      return dialect.callHelper(definition(op) ?? fail(`${ir.source}: \`${op}\` cannot be written in Swift or Kotlin`), args.map((a) => rec(a)));
     }
     default:
-      return dialect.intLit("0");
+      return fail(`${ir.source}: a ${expr.kind} expression here cannot be written in Swift or Kotlin`);
   }
 }
 
@@ -872,12 +967,13 @@ function swiftTypeStr(t: NativeType): string {
     case "list": return `[${swiftTypeStr(t.elem)}]`;
     case "set": return `Set<${swiftTypeStr(t.elem)}>`;
     case "map": return `[${swiftTypeStr(t.key)}: ${swiftTypeStr(t.value)}]`;
-    case "named": return t.name;
+    case "named": return `${t.scope}.${t.name}`;
   }
 }
 
 function swiftExprDialect(): NativeExprDialect {
   return {
+    typeStr: swiftTypeStr,
     boolLit: (v) => (v ? "true" : "false"),
     intLit: (v) => `Int64(${v})`,
     strLit: (v) => JSON.stringify(v),
@@ -911,8 +1007,118 @@ function swiftExprDialect(): NativeExprDialect {
     setUnion: (a, b) => `(${a}).union(${b})`,
     setIntersect: (a, b) => `(${a}).intersection(${b})`,
     setExclude: (a, b) => `(${a}).subtracting(${b})`,
-    callHelper: (name, args) => `${swiftIdent(name)}(${args.join(", ")})`,
+    callHelper: (name, args) => `${name}(${args.join(", ")})`,
+    lambda: (params, result, body) => {
+      const typed = result && params.every((p) => p.type);
+      const names = params.map((p) => (typed ? `${swiftIdent(p.name)}: ${swiftTypeStr(p.type!)}` : swiftIdent(p.name)));
+      return `{ (${names.join(", ")})${typed ? ` -> ${swiftTypeStr(result)}` : ""} in return ${body} }`;
+    },
+    collection: {
+      select: ([l, f]) => `(${l}).filter(${f})`,
+      filter: ([s, f]) => `(${s}).filter(${f})`,
+      map: ([s, f]) => `Set((${s}).map(${f}))`,
+      forall: ([s, f]) => `(${s}).allSatisfy(${f})`,
+      exists: ([s, f]) => `(${s}).contains(where: ${f})`,
+      subseteq: ([a, b]) => `(${a}).isSubset(of: ${b})`,
+      foldl: ([l, init, f]) => `(${l}).reduce(${init}, ${f})`,
+      nth: ([l, i]) => `(${l})[Int(${i})]`,
+      head: ([l]) => `(${l})[0]`,
+      tail: ([l]) => `Array((${l}).dropFirst())`,
+      getOr: ([m, k, d]) => `((${m})[${k}] ?? (${d}))`,
+      nthOr: ([l, i, d]) => `({ let _l = ${l}; let _i = ${i}; return _i >= 0 && _i < _l.count ? _l[Int(_i)] : ${d} }())`,
+      removeAt: ([l, i]) => `({ var _l = ${l}; let _i = ${i}; if _i >= 0 && _i < _l.count { _l.remove(at: Int(_i)) }; return _l }())`,
+    },
+    matchField: (value, fieldName) => `${value}_${fieldName}`,
+    matchExpr: (subject, value, type, result, arms) => `({ ()${result ? ` -> ${swiftTypeStr(result)}` : ""} in switch ${subject} { ${arms.map((arm) => {
+      const binds = arm.fields.map((f) => (arm.body.includes(`${value}_${f}`) ? `let ${value}_${f}` : "_"));
+      const pattern = arm.variant ? `case ${swiftTypeStr(type)}.${swiftIdent(toNativeCamel(arm.variant))}${binds.length ? `(${binds.join(", ")})` : ""}` : "default";
+      return `${pattern}: return ${arm.body}`;
+    }).join("; ")} } }())`,
   };
+}
+
+/** Whether a value holds a map that Codable writes as an array of keys and values, which it does for any key but a string. */
+function holdsSwiftWireMap(t: NativeType): boolean {
+  return t.kind === "map" ? t.key.kind !== "string" || holdsSwiftWireMap(t.value) : t.kind === "list" && holdsSwiftWireMap(t.elem);
+}
+
+/** The type a value is coded as: its own, but for a map, whose keys are strings on the wire. */
+function swiftWireType(t: NativeType): string {
+  if (!holdsSwiftWireMap(t)) return swiftTypeStr(t);
+  if (t.kind === "list") return `[${swiftWireType(t.elem)}]`;
+  if (t.kind !== "map") return swiftTypeStr(t);
+  return t.key.kind === "string" ? `[String: ${swiftWireType(t.value)}]` : `_WireMap<${swiftTypeStr(t.key)}, ${swiftWireType(t.value)}>`;
+}
+
+function swiftToWire(t: NativeType, expr: string): string {
+  if (!holdsSwiftWireMap(t)) return expr;
+  if (t.kind === "list") return `(${expr}).map { ${swiftToWire(t.elem, "$0")} }`;
+  if (t.kind !== "map") return expr;
+  const values = holdsSwiftWireMap(t.value) ? `(${expr}).mapValues { ${swiftToWire(t.value, "$0")} }` : expr;
+  return t.key.kind === "string" ? values : `_WireMap(${values})`;
+}
+
+function swiftFromWire(t: NativeType, expr: string): string {
+  if (!holdsSwiftWireMap(t)) return expr;
+  if (t.kind === "list") return `(${expr}).map { ${swiftFromWire(t.elem, "$0")} }`;
+  if (t.kind !== "map") return expr;
+  const values = t.key.kind === "string" ? `(${expr})` : `(${expr}).values`;
+  return holdsSwiftWireMap(t.value) ? `${values}.mapValues { ${swiftFromWire(t.value, "$0")} }` : values;
+}
+
+function swiftDecodeField(f: NativeField): string {
+  return swiftFromWire(f.type, `try container.decode(${swiftWireType(f.type)}.self, forKey: _WireKey(${JSON.stringify(f.name)}))`);
+}
+
+function swiftEncodeField(f: NativeField, value: string): string {
+  return `try container.encode(${swiftToWire(f.type, value)}, forKey: _WireKey(${JSON.stringify(f.name)}))`;
+}
+
+function emitSwiftWireMap(spec: NativeModuleSpec): string[] {
+  const fields = [...spec.records, ...spec.taggedUnions.flatMap((u) => u.variants)].flatMap((holder) => holder.fields.map((f) => f.type));
+  if (![...fields, ...(spec.stateType ? [spec.stateType] : [])].some(holdsSwiftWireMap)) return [];
+  return [
+    "private protocol _WireMapKey: Hashable {",
+    "    init?(_wire: String)",
+    "    var _wire: String { get }",
+    "}",
+    "",
+    "extension Int64: _WireMapKey {",
+    "    fileprivate init?(_wire: String) {",
+    "        guard let key = Int64(_wire), String(key) == _wire else { return nil }",
+    "        self = key",
+    "    }",
+    "    fileprivate var _wire: String { String(self) }",
+    "}",
+    "",
+    ...spec.enums.flatMap((e) => [
+      `extension ${spec.pascalName}Spec.${e.name}: _WireMapKey {`,
+      "    fileprivate init?(_wire: String) { self.init(rawValue: _wire) }",
+      "    fileprivate var _wire: String { rawValue }",
+      "}",
+      "",
+    ]),
+    "private struct _WireMap<Key: _WireMapKey, Value: Codable>: Codable {",
+    "    let values: [Key: Value]",
+    "    init(_ values: [Key: Value]) { self.values = values }",
+    "    init(from decoder: Decoder) throws {",
+    "        let container = try decoder.container(keyedBy: _WireKey.self)",
+    "        var values: [Key: Value] = [:]",
+    "        for wire in container.allKeys {",
+    "            guard let key = Key(_wire: wire.stringValue) else {",
+    '                throw DecodingError.dataCorrupted(.init(codingPath: container.codingPath, debugDescription: "Unknown map key: \\(wire.stringValue)"))',
+    "            }",
+    "            values[key] = try container.decode(Value.self, forKey: wire)",
+    "        }",
+    "        self.values = values",
+    "    }",
+    "    func encode(to encoder: Encoder) throws {",
+    "        var container = encoder.container(keyedBy: _WireKey.self)",
+    "        for (key, value) in values { try container.encode(value, forKey: _WireKey(key._wire)) }",
+    "    }",
+    "}",
+    "",
+  ];
 }
 
 function emitSwiftTaggedUnion(u: NativeTaggedUnionDef): string[] {
@@ -939,7 +1145,7 @@ function emitSwiftTaggedUnion(u: NativeTaggedUnionDef): string[] {
     lines.push(`        case ${JSON.stringify(v.name)}:`);
     if (v.fields.length) {
       for (const f of v.fields) {
-        lines.push(`            let ${swiftIdent(f.name)} = try container.decode(${swiftTypeStr(f.type)}.self, forKey: _WireKey(${JSON.stringify(f.name)}))`);
+        lines.push(`            let ${swiftIdent(f.name)} = ${swiftDecodeField(f)}`);
       }
       lines.push(`            self = .${c}(${v.fields.map((f) => `${swiftIdent(f.name)}: ${swiftIdent(f.name)}`).join(", ")})`);
     } else {
@@ -961,7 +1167,7 @@ function emitSwiftTaggedUnion(u: NativeTaggedUnionDef): string[] {
       lines.push(`        case let .${c}(${v.fields.map((f) => swiftIdent(f.name)).join(", ")}):`);
       lines.push(`            try container.encode(${JSON.stringify(v.name)}, forKey: _WireKey("tag"))`);
       for (const f of v.fields) {
-        lines.push(`            try container.encode(${swiftIdent(f.name)}, forKey: _WireKey(${JSON.stringify(f.name)}))`);
+        lines.push(`            ${swiftEncodeField(f, swiftIdent(f.name))}`);
       }
     } else {
       lines.push(`        case .${c}:`);
@@ -1118,9 +1324,7 @@ export function emitSwiftModule(ir: ModuleIR): {
   const { stateTy, eventTy, errorTy, specTy, bridgeTy, stepRetTy } = deriveNativeNames(spec, swiftTypeStr, "Int64");
   const senderDecl = spec.senderType ? `, by: ${swiftTypeStr(spec.senderType)}` : "";
   const senderCall = spec.senderType ? ", by: by" : "";
-  const noopReturn = spec.hasOutput && spec.stepOutTypeName
-    ? `${spec.stepOutTypeName}(state: state, out: [])`
-    : "state";
+  const noopReturn = spec.stepOutType ? `${stepRetTy}(state: state, out: [])` : "state";
 
   const lines: string[] = [
     `// GENERATED from ${spec.source}; do not edit.`,
@@ -1139,25 +1343,39 @@ export function emitSwiftModule(ir: ModuleIR): {
     "    case invalidWire(String)",
     "}",
     "",
+    ...emitSwiftWireMap(spec),
   ];
 
+  const typeLines: string[] = [];
   for (const e of spec.enums) {
-    lines.push(`public enum ${e.name}: String, Codable, Equatable, Hashable, Sendable {`);
+    typeLines.push(`public enum ${e.name}: String, Codable, Equatable, Hashable, Sendable {`);
     for (const v of e.variants) {
-      lines.push(`    case ${swiftIdent(toNativeCamel(v))} = ${JSON.stringify(v)}`);
+      typeLines.push(`    case ${swiftIdent(toNativeCamel(v))} = ${JSON.stringify(v)}`);
     }
-    lines.push("}", "");
+    typeLines.push("}", "");
   }
 
-  for (const u of spec.taggedUnions) lines.push(...emitSwiftTaggedUnion(u));
+  for (const u of spec.taggedUnions) typeLines.push(...emitSwiftTaggedUnion(u));
 
   for (const r of spec.records) {
-    lines.push(`public struct ${r.name}: Codable, Equatable, Hashable, Sendable {`);
-    for (const f of r.fields) lines.push(`    public var ${swiftIdent(f.name)}: ${swiftTypeStr(f.type)}`);
-    lines.push(
+    typeLines.push(`public struct ${r.name}: Codable, Equatable, Hashable, Sendable {`);
+    for (const f of r.fields) typeLines.push(`    public var ${swiftIdent(f.name)}: ${swiftTypeStr(f.type)}`);
+    typeLines.push(
       `    public init(${r.fields.map((f) => `${swiftIdent(f.name)}: ${swiftTypeStr(f.type)}`).join(", ")}) {`,
       ...r.fields.map((f) => `        self.${swiftIdent(f.name)} = ${swiftIdent(f.name)}`),
       "    }",
+      ...(r.fields.some((f) => holdsSwiftWireMap(f.type))
+        ? [
+            "    public init(from decoder: Decoder) throws {",
+            "        let container = try decoder.container(keyedBy: _WireKey.self)",
+            ...r.fields.map((f) => `        self.${swiftIdent(f.name)} = ${swiftDecodeField(f)}`),
+            "    }",
+            "    public func encode(to encoder: Encoder) throws {",
+            "        var container = encoder.container(keyedBy: _WireKey.self)",
+            ...r.fields.map((f) => `        ${swiftEncodeField(f, `self.${swiftIdent(f.name)}`)}`),
+            "    }",
+          ]
+        : []),
       "}",
       "",
     );
@@ -1165,12 +1383,16 @@ export function emitSwiftModule(ir: ModuleIR): {
 
   lines.push(...emitSwiftEventEnum(spec));
   lines.push(`public enum ${specTy} {`);
+  lines.push(...typeLines.map((line) => (line ? `    ${line}` : "")));
+  for (const c of spec.constants) {
+    lines.push(`    public static let ${swiftIdent(c.name)}: ${swiftTypeStr(c.type)} = ${translateNativeExpr(c.expr, spec, dialect, new Map(), c.ir)}`, "");
+  }
   for (const h of spec.helpers) {
     const locals = new Map(h.params.map((p) => [p.name, swiftIdent(p.name)]));
     const paramsStr = h.params.map((p) => `_ ${swiftIdent(p.name)}: ${swiftTypeStr(p.type)}`).join(", ");
     lines.push(
       `    public static func ${swiftIdent(h.name)}(${paramsStr}) -> ${swiftTypeStr(h.result)} {`,
-      `        return ${translateNativeExpr(h.expr, spec, dialect, locals)}`,
+      `        return ${translateNativeExpr(h.expr, spec, dialect, locals, h.ir)}`,
       "    }",
       "",
     );
@@ -1235,18 +1457,20 @@ export function emitSwiftModule(ir: ModuleIR): {
     lines.push("        }");
   }
   const stateBoundsCheck = spec.stateType ? swiftBoundsExpr(spec.stateType, "decoded", spec) : undefined;
+  const stateWire: NativeType = spec.stateType ?? { kind: "int64" };
   lines.push(
     "    }",
     "",
     `    public static func parseState(_ data: Data) -> ${stateTy}? {`,
-    `        guard let decoded = try? JSONDecoder().decode(${stateTy}.self, from: data) else { return nil }`,
+    `        guard let ${holdsSwiftWireMap(stateWire) ? "wire" : "decoded"} = try? JSONDecoder().decode(${swiftWireType(stateWire)}.self, from: data) else { return nil }`,
+    ...(holdsSwiftWireMap(stateWire) ? [`        let decoded = ${swiftFromWire(stateWire, "wire")}`] : []),
     ...(stateBoundsCheck ? [`        guard ${stateBoundsCheck} else { return nil }`] : []),
     "        return inv(decoded) ? decoded : nil",
     "    }",
     `    public static func parseState(_ json: String) -> ${stateTy}? { json.data(using: .utf8).flatMap(parseState) }`,
     `    public static func encodeState(_ state: ${stateTy}) -> String? {`,
     "        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]",
-    "        return (try? encoder.encode(state)).flatMap { String(data: $0, encoding: .utf8) }",
+    `        return (try? encoder.encode(${swiftToWire(stateWire, "state")})).flatMap { String(data: $0, encoding: .utf8) }`,
     "    }",
     `    public static func parseEvent(_ data: Data) -> ${eventTy}? { try? JSONDecoder().decode(${eventTy}.self, from: data) }`,
     `    public static func parseEvent(_ json: String) -> ${eventTy}? { json.data(using: .utf8).flatMap(parseEvent) }`,
@@ -1304,11 +1528,8 @@ const SWIFT_LOCKFILES = ["Package.resolved"] as const;
 const SWIFT_IGNORE_DIRS = [".build", ".swiftpm", "DerivedData"] as const;
 const SWIFT_SKIP_DIRS = new Set([".build", ".swiftpm", "DerivedData", ".git", "node_modules", ".spec-cache", ".turbo"]);
 
-const isSwiftFile = (name: string): boolean =>
-  name.endsWith(".swift") || name === "Package.swift" || name === "Package.resolved";
-
 function collectSwiftFiles(dir: string): string[] {
-  return collectOwnerFiles(dir, SWIFT_SKIP_DIRS, isSwiftFile);
+  return collectOwnerFiles(dir, SWIFT_SKIP_DIRS, (name, file) => isSwiftInput(dir, name, file));
 }
 
 function swiftFastStamps(root: string, ownerDir: string, clock?: { maxCtimeMs: number }): readonly [string, string][] {
@@ -1394,8 +1615,8 @@ function buildSwiftReplayRunner(spec: NativeModuleSpec): string {
     `                    guard ${specTy}.inv(current) else { fputs("step \\(idx): inv violated\\n", stderr); exit(1) }`,
     `                    guard ${specTy}.stepInv(before, current) else { fputs("step \\(idx): stepInv violated\\n", stderr); exit(1) }`,
     "                }",
-    '                if let stObj = stepObj["state"] as? [String: Any] {',
-    "                    guard let stData = try? JSONSerialization.data(withJSONObject: stObj),",
+    '                if let stRaw = stepObj["state"], !(stRaw is NSNull) {',
+    "                    guard let stData = try? JSONSerialization.data(withJSONObject: stRaw, options: .fragmentsAllowed),",
     `                          let expected = ${specTy}.parseState(stData) else {`,
     '                        fputs("step \\(idx): parseState failed\\n", stderr); exit(1)',
     "                    }",

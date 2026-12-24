@@ -424,20 +424,19 @@ function hasInteractiveControl(prop: Prop): boolean {
 }
 
 function PropControl({
-  componentId,
   prop,
-  story,
+  edited,
   current,
   onChange,
   compact = false,
 }: {
-  componentId: string;
   prop: Prop;
-  story: Story | undefined;
+  edited: boolean;
   current: unknown;
   onChange: (value: Arg) => void;
   compact?: boolean;
 }) {
+  const [typed, setTyped] = useState<string>();
   if (prop.kind === "boolean") {
     return (
       <label className="inline-flex items-center gap-2 text-xs text-foreground">
@@ -467,12 +466,11 @@ function PropControl({
   if (prop.kind === "number" || prop.kind === "string") {
     return (
       <Input
-        key={`${componentId} ${story?.id ?? ""} ${prop.name}`}
         className={cn("h-8 font-mono text-xs", compact ? "w-full" : "w-44")}
         type={prop.kind === "number" ? "number" : "text"}
         aria-label={prop.name}
-        defaultValue={isArg(current) ? String(current) : ""}
-        onChange={(e) => onChange(prop.kind === "number" ? Number(e.target.value) : e.target.value)}
+        value={edited && typed !== undefined ? typed : isArg(current) ? String(current) : ""}
+        onChange={(e) => { setTyped(e.target.value); onChange(prop.kind === "number" ? Number(e.target.value) : e.target.value); }}
       />
     );
   }
@@ -505,7 +503,7 @@ function PropsTable({
                 <code className="font-mono text-muted-foreground break-all">{typeOf(p)}</code>
               </div>
               {hasInteractiveControl(p) && (
-                <PropControl componentId={component.id} prop={p} story={story} current={current} onChange={(v) => onEdit(p.name, v)} compact />
+                <PropControl prop={p} edited={p.name in edits} current={current} onChange={(v) => onEdit(p.name, v)} compact />
               )}
               {p.description && (
                 <p className="text-muted-foreground">
@@ -544,7 +542,7 @@ function PropsTable({
                   )}
                 </td>
                 <td className="px-3 py-2 align-top">
-                  <PropControl componentId={component.id} prop={p} story={story} current={current} onChange={(v) => onEdit(p.name, v)} />
+                  <PropControl prop={p} edited={p.name in edits} current={current} onChange={(v) => onEdit(p.name, v)} />
                 </td>
                 <td className="px-3 py-2 align-top text-muted-foreground">
                   {p.description ? <InlineMarkdown text={p.description} /> : ""}

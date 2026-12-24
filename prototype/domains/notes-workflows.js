@@ -1007,7 +1007,7 @@ function renderDigestsScreen(S) {
           </div>
           <div class="prod-row">
             ${ui.button({ label: "Cancel", size: "sm", variant: "secondary", act: "wf-dig-ed-cancel", id: "wf-dig-ed-cancel", full: true })}
-            ${ui.button({ label: "Review", size: "sm", act: "wf-dig-ed-review", id: "wf-dig-ed-review", full: true })}
+            ${ui.button({ label: "Review", size: "sm", act: "wf-dig-ed-review", disabled: !dg.editor.time, id: "wf-dig-ed-review", full: true })}
           </div>
         </div>` : ""}
 
@@ -2001,7 +2001,13 @@ P.registerDomain("notes-workflows", {
     "note-prop-accept": (S, _el, ctx) => {
       const p = S.nt.proposal;
       const n = S.nt.notes.find((x) => x.id === p.noteId);
-      if (n) n.body = n.body.replace(p.removed, p.added);
+      const item = n?.type === "checklist" && n.items.find((it) => it.text.includes(p.removed));
+      if (item) item.text = item.text.replace(p.removed, p.added);
+      else if (n?.type === "text" && n.body.includes(p.removed)) n.body = n.body.replace(p.removed, p.added);
+      else {
+        ctx.showToast("This note changed, so the edit no longer fits");
+        return;
+      }
       p.status = "Accepted";
       ctx.showToast("Applied Alpha's edit");
     },
@@ -2018,7 +2024,9 @@ P.registerDomain("notes-workflows", {
       S.nt.transcriptReviewNoteId = null;
       ctx.showToast("Transcript added to note");
     },
-    "note-visit-link": (_S, _el, ctx) => { ctx.navTo("Browser"); },
+    "note-visit-link": (S, _el, ctx) => {
+      ctx.navTo("Browser", { url: `https://${S.nt.notes.find((x) => x.id === S.nt.openNoteId).url}` });
+    },
     "note-remove-source": (S, el, ctx) => {
       const n = S.nt.notes.find((x) => x.id === el.dataset.id);
       if (!n) return;
@@ -2274,8 +2282,8 @@ P.registerDomain("notes-workflows", {
       const target = run[el.dataset.which];
       if (target?.status !== "Pending" || run.status === "Stopped") return;
       target.status = el.dataset.val;
-      const stillPending = (run.approval && run.approval.status === "Pending") || (run.deviceApproval && run.deviceApproval.status === "Pending");
-      if (!stillPending) run.status = el.dataset.val === "Approved" ? "Finished" : "Stopped";
+      const answers = [run.approval, run.deviceApproval].filter(Boolean).map((approval) => approval.status);
+      if (!answers.includes("Pending")) run.status = answers.includes("Denied") ? "Stopped" : "Finished";
       ctx.showToast(el.dataset.val === "Approved" ? "Approved workflow step" : "Denied workflow step");
     },
     "wf-run-toggle-details": (S) => { S.wf.runDetailsExpanded = !S.wf.runDetailsExpanded; },
@@ -2397,7 +2405,7 @@ P.registerDomain("notes-workflows", {
     "wf-dig-ed-cancel": (S) => { S.wf.digests.editor = null; },
     "wf-dig-ed-review": (S, _el, ctx) => {
       const ed = S.wf.digests.editor;
-      if (!ed) return;
+      if (!ed?.time) return;
       const src = S.wf.digests.sources.find((x) => x.id === ed.sourceId) || S.wf.digests.sources[0];
       ctx.openConfirm({
         id: "wf-dig-save-confirm",
@@ -2504,9 +2512,9 @@ P.registerDomain("notes-workflows", {
   },
 
   tick: (S) => {
-    if (S.view === "Notes" && S.nt.subview === "Recording" && S.nt.recorder.status === "Recording") {
+    if (S.nt.subview === "Recording" && S.nt.recorder.status === "Recording") {
       S.nt.recorder.elapsedSec += 1;
-      return true;
+      return S.view === "Notes";
     }
     return false;
   },
@@ -2555,6 +2563,7 @@ P.registerDomain("notes-workflows", {
   },
 
   onBack: (S) => {
+    if (S.assistantDetent !== "Bar") return false;
     if (S.view === "Notes") {
       if (S.nt.transcriptReviewNoteId) { S.nt.transcriptReviewNoteId = null; return true; }
       if (P.nativeSuite) {
@@ -2566,6 +2575,11 @@ P.registerDomain("notes-workflows", {
       }
       if (S.nt.openNoteId) { S.nt.openNoteId = null; S.nt.editorPanel = null; return true; }
       if (S.nt.selectMode) { S.nt.selectMode = false; S.nt.selectedIds = []; return true; }
+      if (S.nt.subview === "Recording") {
+        const asking = S.nt.recorder.discardConfirm;
+        S.nt.recorder.discardConfirm = false;
+        return asking;
+      }
       if (S.nt.subview !== "List") { S.nt.subview = "List"; return true; }
     }
     if (S.view === "Workflows") {

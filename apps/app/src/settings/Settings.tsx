@@ -42,6 +42,7 @@ import {
   SettingsSoundPage,
   SettingsTopPage,
   type SettingsTextSizePickerProps,
+  dateFormat,
 } from "@repo/ui";
 import { Effect, type ManagedRuntime } from "effect";
 import { ExternalLink, Smartphone } from "lucide-react";
@@ -611,7 +612,7 @@ const inboxWatchPhases: Record<MailBackgroundStatus["status"], NonNullable<Setti
   "watching-new-mail": "watching", "catching-up": "catchingUp", "history-expired": "expired",
   unsupported: "stopped", retrying: "retrying", "grant-unavailable": "noLongerAllowed", "capacity-reached": "stopped",
 };
-const inboxCheckedAt = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+const inboxCheckedAt = dateFormat({ dateStyle: "medium", timeStyle: "short" });
 const noInboxWatch: Readable<undefined> = { snapshot: () => undefined, subscribe: () => () => undefined };
 
 function App({ runtime, alpha, common, app }: PageProps & { app: SettingsAppPageProps["app"] }) {

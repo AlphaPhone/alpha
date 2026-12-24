@@ -3,9 +3,10 @@ import { Button, StartupSignIn as SignInScreen } from "@repo/ui";
 import { Exit } from "effect";
 import { useMemo, useSyncExternalStore } from "react";
 import { useMachine } from "../../gen/app__account__signIn.react.ts";
-import { cooldown, type SignIn as State, type Trouble } from "../../gen/app__account__signIn.ts";
+import { cooldown, sentAs, type SignIn as State, type Trouble } from "../../gen/app__account__signIn.ts";
 import type { Alpha } from "../runtime/ui.tsx";
 import {
+  canLeaveStep,
   cancelSignInStep,
   checkSignIn,
   chooseGoogleSignIn,
@@ -62,7 +63,7 @@ export function useFirstRun(alpha: Alpha, ready: boolean) {
 }
 
 export function canLeaveSignInStep(read?: FirstRun, state?: State) {
-  return read?.stage === "Required" && state?.work === "Resting" && (state.step === "Code" || state.step === "Second");
+  return read?.stage === "Required" && state !== undefined && canLeaveStep(state);
 }
 
 export function SignIn({ alpha, read, state }: { alpha: Alpha; read?: FirstRun; state?: State }) {
@@ -114,20 +115,22 @@ export function SignIn({ alpha, read, state }: { alpha: Alpha; read?: FirstRun; 
   const onVerify = online && !busy && !state.spent && currentMs < state.expiresAt
     ? (code: string) => { alpha.runtime.runFork(verifySignInCode(code)); } : undefined;
   const method = state.method === "Phone" ? "phone" : "email";
-  if (state.step === "Browser") return <SignInScreen stage="Browser" connection={connection} />;
+  const codeIn = Math.ceil(Math.min(cooldown, Math.max(0, state.resendAt - currentMs)) / 1000);
+  if (state.step === "Browser") return <SignInScreen stage="Browser" connection={connection} onBack={onBack} />;
   return (
     <div className="flex size-full flex-col bg-background" onPointerDownCapture={touch} onKeyDownCapture={touch}>
       <div className="min-h-0 flex-1">
         {state.step === "Code" ? (
           <SignInScreen stage="Code" attempt={state.attempt} method={method} address={state.address} busy={busy} problem={issue} connection={connection}
             onVerify={onVerify} onBack={onBack}
-            resendIn={Math.ceil(Math.min(cooldown, Math.max(0, state.resendAt - currentMs)) / 1000)} onResend={online ? () => { alpha.runtime.runFork(resendSignInCode); } : undefined} />
+            resendIn={codeIn} onResend={online ? () => { alpha.runtime.runFork(resendSignInCode); } : undefined} />
         ) : state.step === "Second" ? (
           <SignInScreen stage="Second" attempt={state.attempt} factor={state.factor === "Sms" ? "sms" : "totp"}
             busy={busy} problem={issue} connection={connection} onVerify={onVerify} onBack={onBack} />
         ) : (
           <SignInScreen stage="Choose" email={read.email} phone={read.phone} online={online} busy={busy} message={issue} connection={connection}
             previous={state.prefill ? { method, address: state.address } : undefined}
+            sendIn={(selected, address) => sentAs(selected === "phone" ? "Phone" : "Email", address) === state.sentTo ? codeIn : 0}
             onSend={(selected, address) => { alpha.runtime.runFork(sendSignInCode(selected, address)); }}
             onGoogle={read.google ? () => { alpha.runtime.runFork(chooseGoogleSignIn); } : undefined}
             onRetry={!read.email || !read.google || !read.phone ? retry : undefined} />

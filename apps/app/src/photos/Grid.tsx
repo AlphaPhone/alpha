@@ -2,7 +2,7 @@
 import type { Effect, ManagedRuntime } from "effect";
 import { Check, Heart, Image, Play } from "lucide-react";
 import { memo, useCallback, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent, type MouseEvent, type RefCallback, type TouchEvent, type UIEvent } from "react";
-import { Button, cn, dockClearance, focusRing } from "@repo/ui";
+import { Button, cn, dateFormat, dockClearance, focusRing } from "@repo/ui";
 import type { Density } from "../../gen/app__photos.ts";
 import { headingOf } from "../runtime/ui.tsx";
 import { taken, type Row } from "./catalog.vibe";
@@ -183,7 +183,7 @@ type TileProps = {
   readonly screen?: ReturnType<MediaGridScreen>;
 };
 
-const timeOfDay = new Intl.DateTimeFormat(undefined, { timeStyle: "short" });
+const timeOfDay = dateFormat({ timeStyle: "short" });
 
 function timing(seconds: number): string {
   const whole = Math.max(0, Math.floor(seconds));

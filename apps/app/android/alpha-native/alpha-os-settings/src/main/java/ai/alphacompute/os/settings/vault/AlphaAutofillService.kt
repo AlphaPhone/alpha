@@ -70,6 +70,7 @@ class AlphaAutofillService : AutofillService() {
         val usernameId = form.usernameNodeId?.let { extracted.idMap[it] }
         val passwordId = form.passwordNodeId?.let { extracted.idMap[it] }
         val confirmPasswordId = form.confirmPasswordNodeId?.let { extracted.idMap[it] }
+        val newPasswordId = form.newPasswordNodeId?.let { extracted.idMap[it] }
         val targetIds = listOfNotNull(usernameId, passwordId, confirmPasswordId)
         if (targetIds.isEmpty() || targetIds.size != form.autofillTargetNodeIds.size ||
             targetIds.distinct().size != targetIds.size
@@ -90,6 +91,7 @@ class AlphaAutofillService : AutofillService() {
                     usernameId = usernameId,
                     passwordId = passwordId,
                     confirmPasswordId = confirmPasswordId,
+                    newPasswordId = newPasswordId,
                     authenticatedForFill = false,
                 )
                 if (!cancellationSignal.isCanceled) {
@@ -182,6 +184,7 @@ class AlphaAutofillService : AutofillService() {
             usernameId: AutofillId?,
             passwordId: AutofillId?,
             confirmPasswordId: AutofillId?,
+            newPasswordId: AutofillId?,
             authenticatedForFill: Boolean,
         ): FillResponse? {
             if (!isDeviceSecure(context)) {
@@ -190,6 +193,7 @@ class AlphaAutofillService : AutofillService() {
             val saveInfo = buildSaveInfo(
                 usernameId = usernameId,
                 passwordId = passwordId,
+                newPasswordId = newPasswordId,
             )
             val matches = try {
                 AlphaAutofillEngine.matchesForFill(form, authenticatedForFill) {
@@ -215,13 +219,14 @@ class AlphaAutofillService : AutofillService() {
                     usernameId = usernameId,
                     passwordId = passwordId,
                     confirmPasswordId = confirmPasswordId,
+                    newPasswordId = newPasswordId,
                     isSignUpForm = form.isSignUpForm,
                 )
                 val pendingIntent = PendingIntent.getActivity(
                     context,
                     authRequestCode.incrementAndGet(),
                     authIntent,
-                    PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE,
+                    PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_IMMUTABLE,
                 )
                 val presentation = buildPresentation(
                     packageName = context.packageName,
@@ -327,6 +332,7 @@ class AlphaAutofillService : AutofillService() {
         internal fun buildSaveInfo(
             usernameId: AutofillId?,
             passwordId: AutofillId?,
+            newPasswordId: AutofillId?,
         ): SaveInfo? {
             if (passwordId != null) {
                 val saveType = if (usernameId != null) {
@@ -335,8 +341,9 @@ class AlphaAutofillService : AutofillService() {
                     SaveInfo.SAVE_DATA_TYPE_PASSWORD
                 }
                 val builder = SaveInfo.Builder(saveType, arrayOf(passwordId))
-                if (usernameId != null) {
-                    builder.setOptionalIds(arrayOf(usernameId))
+                val optionalIds = listOfNotNull(usernameId, newPasswordId)
+                if (optionalIds.isNotEmpty()) {
+                    builder.setOptionalIds(optionalIds.toTypedArray())
                 }
                 builder.setFlags(SaveInfo.FLAG_SAVE_ON_ALL_VIEWS_INVISIBLE)
                 return builder.build()

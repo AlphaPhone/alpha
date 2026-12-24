@@ -471,6 +471,22 @@ public final class VirtualDisplaySessionManagerTest {
             receipts.size() == 4 && !"TAKEOVER_PAUSED".equals(receipts.get(3).optString("refusalCode")),
             "resumed op proceeds past TAKEOVER_PAUSED gate"
         );
+
+        int leaseId = 1;
+        for (String ended : List.of("null", "{\"leaseId\":9,\"displayId\":0}")) {
+            String lease = "{\"leaseId\":" + leaseId + ",\"displayId\":0}";
+            nextBody.set("{\"activeLease\":" + lease + ",\"op\":{\"opId\":" + (40 + leaseId) + ",\"leaseId\":" + leaseId
+                + ",\"boundSnapId\":0,\"expectedPackage\":\"org.mozilla.firefox\",\"op\":{\"type\":\"virtual_display_create\",\"packageName\":\"org.mozilla.firefox\"}}}");
+            executor.pollOnce();
+            nextBody.set("{\"activeLease\":" + lease + ",\"op\":null}");
+            executor.pollOnce();
+            check(host.activeDisplays.size() == 1, "the display runs while its lease does");
+            nextBody.set("{\"activeLease\":" + ended + ",\"op\":null}");
+            executor.pollOnce();
+            check(host.activeDisplays.isEmpty() && manager.currentSnapshot().displayId == Display.DEFAULT_DISPLAY,
+                "the display ends with its lease");
+            leaseId++;
+        }
         for (String call : requestedPaths) {
             check(
                 call.contains("/api/alpha-control/"),

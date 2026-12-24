@@ -511,16 +511,20 @@ export function ForwardMessageSheet({
   message,
   senderName,
   chats,
+  reading,
   photos,
   selfUserId,
+  onSearch,
   onForward,
   onClose,
 }: {
   message: TelegramMessage | undefined;
   senderName: string;
   chats: readonly TelegramChat[];
+  reading: boolean;
   photos: TelegramPhotos;
   selfUserId: number | undefined;
+  onSearch: (query: string) => void;
   onForward: (targetChat: TelegramChat, dropAuthor: boolean) => Promise<TelegramForwardResult>;
   onClose: () => void;
 }) {
@@ -601,12 +605,17 @@ export function ForwardMessageSheet({
               placeholder="Search chats"
               clearLabel="Clear forward search"
               value={query}
-              onValueChange={setQuery}
+              onValueChange={(next) => {
+                setQuery(next);
+                onSearch(next);
+              }}
             />
 
             {error ? <Banner variant="destructive">{error}</Banner> : null}
 
-            {destinations.length === 0 ? (
+            {destinations.length === 0 && reading ? (
+              <div className="flex justify-center py-4"><Spinner size="sm" label="Loading chats" /></div>
+            ) : destinations.length === 0 ? (
               <p className="py-4 text-center text-sm text-muted-foreground">No chats available</p>
             ) : (
               <div className="max-h-72 overflow-y-auto overscroll-contain">

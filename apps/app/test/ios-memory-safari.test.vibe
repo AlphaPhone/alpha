@@ -1,6 +1,7 @@
 // spec/app/platform/index.md, "On-device Safari co-pilot and Photo Graph stay gated to hosts that register their native plugins"; spec/app/photos/memoryGraph.md, "Story: Index screenshots on device for Photo Graph"; spec/app/browser/safariCopilot.md, "Story: Co-pilot Safari with privacy controls and owner-approved actions"
 import { describe, expect, it } from "@effect/vitest"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
+import { TestClock } from "effect/testing"
 import * as Approvals from "../gen/app__approvals.effect.vibe"
 import * as Copilot from "../gen/app__browser__safariCopilot.effect.vibe"
 import * as Graph from "../gen/app__photos__memoryGraph.effect.vibe"
@@ -33,6 +34,7 @@ import {
   refreshPhotoGraph,
   resetSkippedPhotoGraphAssets,
   scanPhotoGraph,
+  searchPhotoGraphMemory,
   selectMorePhotoGraphPhotos,
   selectPhotoGraphFilter,
   setPhotoGraphScope,
@@ -240,8 +242,8 @@ function makePhotoGraphLayer(placesCount: number, calls: PhotoGraphCalls) {
       return true
     }),
     runDemoOCR: () => succeed(5),
-    searchMemory: () => sync(() => ({
-      records: rows,
+    searchMemory: (query = "") => sync(() => ({
+      records: query === "" ? rows : rows.filter((item) => item.kind === "receipt"),
       totalCount: rows.length,
       remainingUnindexed: 40,
     })),
@@ -291,6 +293,7 @@ function makeSafariLayer(
     capturedPages: () => succeed(sampleSafariPages),
     updatePolicy: (patch) => sync(() => {
       calls.policies.push({ passive: patch.passiveCaptureEnabled, overlay: patch.overlayPillEnabled })
+      host.status = { ...host.status, ...patch }
       return true
     }),
     enqueueAction: (action) => effect {
@@ -410,7 +413,18 @@ describe("iOS Photo Graph and Safari Co-Pilot Vibestack integration", () => {
 
       expect(try selectPhotoGraphFilter("Deadlines")).toBe(true)
       expect(filterPhotoGraphRecords(shelf.snapshot().records, (try machine.get()).filter)).toHaveLength(1)
-      expect(filterPhotoGraphRecords(shelf.snapshot().records, "AllMemories", "bryant")).toHaveLength(1)
+
+      // spec/app/photos/memoryGraph.md, "Story: Index screenshots on device for Photo Graph": a search shows what the phone matched by meaning, though no record holds its words, until it is cleared
+      const listed = () => filterPhotoGraphRecords(shelf.snapshot().records, "AllMemories").map((item) => item.id)
+      expect(try searchPhotoGraphMemory("shopping")).toBe(true)
+      expect(listed()).toEqual(["rec-receipt-1"])
+      calls.emitChange?.({ record: { ...sampleRecords[0], id: "rec-live-2" } })
+      for (let step = 0; step < 4; step += 1) try Effect.yieldNow
+      expect(shelf.snapshot().places.some((item) => item.id === "rec-live-2")).toBe(true)
+      expect(try refreshPhotoGraph).toBe(true)
+      expect(listed()).toEqual(["rec-receipt-1"])
+      expect(try searchPhotoGraphMemory("")).toBe(true)
+      expect(listed()).toHaveLength(3)
 
       const mapsLink = appleMapsUrlForRecord(sampleRecords[0])
       expect(mapsLink).toContain("maps.apple.com")
@@ -502,11 +516,6 @@ describe("iOS Photo Graph and Safari Co-Pilot Vibestack integration", () => {
       const copilot = try Copilot.Machine
       const shelf = try SafariCopilotShelf
       const desk = try ApprovalDesk
-      desk.setHooks({
-        reserve: () => Promise.resolve("Written"),
-        claim: () => Promise.resolve("Granted"),
-        tell: () => Promise.resolve(true),
-      })
       expect((try copilot.get()).available).toBe(true)
       expect((try copilot.get()).hasActiveTab).toBe(true)
       expect((try copilot.get()).sensitiveTab).toBe(false)
@@ -624,6 +633,25 @@ describe("iOS Photo Graph and Safari Co-Pilot Vibestack integration", () => {
       try refreshSafariCopilot
       expect((try copilot.get()).hasActiveTab).toBe(true)
       expect(shelf.snapshot().analysis).toBeUndefined()
+
+      // spec/app/browser/safariCopilot.md, "The policy shown is the one the extension has saved"
+      host.status = { ...safariStatus, passiveCaptureEnabled: false }
+      try refreshSafariCopilot
+      expect([(try copilot.get()).passiveCapture, calls.policies.length]).toEqual([false, 1])
+      expect(try updateSafariPolicy(true, true)).toBe(true)
+      try Effect.yieldNow
+      expect(calls.policies.at(-1)).toEqual({ passive: true, overlay: true })
+      expect((try copilot.get()).passiveCapture).toBe(true)
+
+      const dropped = effect (refuse: (id: number) => unknown!unknown) => {
+        expect(try proposeSafariAction(currentProposal, From.agent)).toBe(true)
+        try refuse((try copilot.get()).pendingAction)
+        try Stream.runHead(Stream.filter(copilot.changes, (state) => state.pendingAction === 0))
+        expect(shelf.snapshot().pendingAction).toBeUndefined()
+      }
+      try dropped((id) => approvalsMachine.send({ type: "decline", id, signedIn: 1 }, From.owner))
+      try dropped(() => TestClock.adjust("121 seconds"))
+      expect(try proposeSafariAction(currentProposal, From.agent)).toBe(true)
     }
   })
 })

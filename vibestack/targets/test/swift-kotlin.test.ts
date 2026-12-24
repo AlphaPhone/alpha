@@ -4,13 +4,17 @@ import { afterAll, describe, expect, it } from "vitest";
 import type { ResolvedOwnerConfig } from "../../config.ts";
 import { ensureTargetsLoaded, getTarget } from "../index.ts";
 import { buildKotlinReplayMain, emitKotlinModule, kotlinTarget } from "../kotlin.ts";
+import { collectTargetFastStamps } from "../stamps.ts";
 import { emitSwiftModule, extractNativeModuleSpec, serializeExactJson, swiftTarget } from "../swift.ts";
+import { readSpecs } from "../../parse.ts";
 import {
   compileSpecMarkdown,
+  compileSpecsWithQuint,
   createTempTracker,
   makeTestMemory,
   makeTestOwnerConfig,
   writeEmittedFiles,
+  writeTestFiles,
 } from "./_helpers.ts";
 
 const temps = createTempTracker();
@@ -83,6 +87,150 @@ pure def alwaysNonNegative(s: State): bool = s.count >= 0
 \`\`\`
 `;
 
+const TICKET_SPEC_MD = `# Ticket
+
+## Types
+
+### Ticket types
+
+\`\`\`quint
+type Status = open_order | closed_order
+type State = { label: str, counts: Status -> int }
+\`\`\`
+
+## Initial state
+
+### Nothing ordered
+
+\`\`\`quint
+pure val initial: State = { label: "none", counts: Map(open_order -> 0) }
+\`\`\`
+
+## Transitions
+
+### Relabel
+
+\`\`\`quint
+pure def relabel(s: State): State = { ...s, label: "US$state" }
+\`\`\`
+`;
+
+const SHOP_SPECS_MD = {
+  "spec/stock.md": `# Stock
+
+## Types
+
+### Stock types
+
+\`\`\`quint
+type Item = { id: str, qty: int }
+type Kind = Small | Big
+\`\`\`
+
+### Items are clamped to the shelf
+
+\`\`\`quint
+pure val SHELF = 5
+pure def clamp(n: int): int = if (n > SHELF) SHELF else n
+\`\`\`
+`,
+  "spec/cart.md": `# Cart
+
+## Types
+
+### Cart types
+
+\`\`\`quint
+import stock.* from "./stock"
+
+type Phase = Empty | Filled({ items: List[Item], n: int })
+type State = { phase: Phase, prices: int -> int, seen: Kind -> int }
+\`\`\`
+
+## Initial state
+
+### Starts empty
+
+\`\`\`quint
+pure val LIMIT = 2
+pure val initial: State = { phase: Empty, prices: Map(), seen: Map() }
+\`\`\`
+
+## Transitions
+
+### Add an item
+
+\`\`\`quint
+pure def withItem(p: Phase, added: Item): Phase = match p {
+  | Empty => Filled({ items: List(added), n: 1 })
+  | Filled(f) => Filled({ ...f, items: f.items.append(added) })
+}
+
+pure def add(s: State, id: str, qty: int): State = {
+  phase: withItem(s.phase, { id: id, qty: clamp(qty) }),
+  prices: s.prices.put(qty, SHELF),
+  seen: s.seen.put(if (qty > LIMIT) Big else Small, qty)
+}
+\`\`\`
+
+### Keep the large items
+
+\`\`\`quint
+pure def largeOf(p: Phase): Phase = match p {
+  | Empty => Empty
+  | Filled(f) => Filled({ items: f.items.select(i => i.qty > LIMIT), n: f.items.foldl(0, (sum, i) => sum + i.qty) })
+}
+
+pure def keepLarge(s: State): State = { ...s, phase: largeOf(s.phase) }
+\`\`\`
+`,
+  "spec/door.md": `# Door
+
+## Types
+
+### Door types
+
+\`\`\`quint
+import stock.* from "./stock"
+
+type State = Open | Shut
+type Type = Key | Code
+type StockItem = { item: Item, how: Type }
+\`\`\`
+
+## Initial state
+
+### Starts shut
+
+\`\`\`quint
+pure val initial: State = Shut
+\`\`\`
+
+## Transitions
+
+### Open the door
+
+\`\`\`quint
+pure def keyed(id: str): StockItem = { item: { id: id, qty: 1 }, how: Key }
+pure val givenValues = Set(keyed("door"), { ...keyed("door"), how: Code })
+pure def open(s: State, given: StockItem): State = if (given == keyed("door")) Open else s
+\`\`\`
+`,
+};
+
+function expectEachInputFingerprinted(target: typeof swiftTarget, ownerDir: string, files: readonly string[]): void {
+  const inputs = () => [
+    target.inputFingerprint?.(ownerDir, "tests", "normal"),
+    JSON.stringify(collectTargetFastStamps(target.id, ownerDir, ownerDir)),
+  ];
+  for (const file of files) {
+    const before = inputs();
+    writeTestFiles(ownerDir, { [file]: "changed\n" });
+    const after = inputs();
+    expect(after.map((value, i) => value === before[i]), file).toEqual([false, false]);
+  }
+}
+
 function makeSwiftOwner(overrides: Partial<ResolvedOwnerConfig> = {}): ResolvedOwnerConfig {
   return makeTestOwnerConfig("swift", "skip", "custom", {
     area: "ios",
@@ -122,6 +270,12 @@ describe("Swift and Kotlin TargetBackends", () => {
     expect(swiftTarget.isTestFile?.("Sources/Counter.swift")).toBe(false);
     expect(kotlinTarget.isTestFile?.("test/CounterTest.kt")).toBe(true);
     expect(kotlinTarget.isTestFile?.("src/Counter.kt")).toBe(false);
+    expectEachInputFingerprinted(kotlinTarget, makeTempDir("vs-kotlin-inputs-"), [
+      "src/main/kotlin/A.kt", "src/main/java/A.java", "src/test/resources/x.json", "gradle/libs.versions.toml", "gradle.properties", "gradle/wrapper/gradle-wrapper.properties",
+    ]);
+    expectEachInputFingerprinted(swiftTarget, makeTempDir("vs-swift-inputs-"), [
+      "Sources/A/A.swift", "Sources/CA/a.c", "Sources/CA/include/a.h", "Tests/ATests/Resources/x.json",
+    ]);
   });
 
   it.concurrent("emits idiomatic Swift 6, typechecks with swiftc 6.3.1, replays Quint traces, and runs self-tests + custom testCommand", async () => {
@@ -256,6 +410,44 @@ describe("Swift and Kotlin TargetBackends", () => {
     fs.rmSync(path.join(ownerDir, "Sources", "BadUser.swift"), { force: true });
   }, 60_000);
 
+  it.concurrent("replays Swift modules that import a spec, share a type name, key maps by int and enum, and hold a tagged or enum state", async () => {
+    const root = makeTempDir("vs-swift-shop-");
+    const specs = readSpecs(root, SHOP_SPECS_MD);
+    const { models } = await compileSpecsWithQuint(specs, makeTempDir("vs-swift-shop-qnt-"));
+    const ownerDir = path.join(root, "ios");
+    const shop = { root, ownerDir, owner: makeSwiftOwner(), memory: makeTestMemory(root) };
+    const emitted = await swiftTarget.emitOwner({ ...shop, namespace: "ios", specs, models, needed: ["cart", "door"] });
+    writeEmittedFiles(path.join(ownerDir, "gen"), emitted.files);
+    const types = await swiftTarget.typecheck({ ...shop, dirPrefix: "ios" });
+    expect(types?.ok, types?.detail).toBe(true);
+
+    const replay = (name: string, trace: { state: unknown; event?: { type: string; [field: string]: unknown } }[]) => swiftTarget.replay?.({
+      ...shop, spec: specs.find((s) => s.name === name)!, model: models.get(name)!, traces: [trace], wireRoundtrip: true,
+    });
+    const cartReplay = await replay("cart", [
+      { state: { phase: { tag: "Empty" }, prices: {}, seen: {} } },
+      {
+        event: { type: "add", id: "a", qty: 9 },
+        state: { phase: { tag: "Filled", items: [{ id: "a", qty: 5 }], n: 1 }, prices: { 9: 5 }, seen: { Big: 9 } },
+      },
+      {
+        event: { type: "add", id: "b", qty: 1 },
+        state: { phase: { tag: "Filled", items: [{ id: "a", qty: 5 }, { id: "b", qty: 1 }], n: 1 }, prices: { 1: 5, 9: 5 }, seen: { Big: 9, Small: 1 } },
+      },
+      {
+        event: { type: "keepLarge" },
+        state: { phase: { tag: "Filled", items: [{ id: "a", qty: 5 }], n: 6 }, prices: { 1: 5, 9: 5 }, seen: { Big: 9, Small: 1 } },
+      },
+    ]);
+    expect(cartReplay?.ok, cartReplay?.detail).toBe(true);
+    const open = { type: "open", given: { item: { id: "door", qty: 1 }, how: "Key" } };
+    const doorReplay = await replay("door", [{ state: "Shut" }, { event: open, state: "Open" }]);
+    expect(doorReplay?.ok, doorReplay?.detail).toBe(true);
+    const badDoorReplay = await replay("door", [{ state: "Shut" }, { event: open, state: "Shut" }]);
+    expect(badDoorReplay?.ok).toBe(false);
+    expect(badDoorReplay?.detail).toContain("state mismatch");
+  }, 120_000);
+
   it.concurrent("validates bounded ints and bigint precision, preserves Kotlin enum wireName and JSON escapes, and emits real Kotlin trace replay", async () => {
     const BOUNDED_ENUM_SPEC = `# Bounded Ledger
 
@@ -315,6 +507,21 @@ pure def alwaysValid(s: State): bool = s.level >= 0
     expect(ktMod.bridgeContent).toContain("in 0L..255L");
     expect(ktMod.bridgeContent).toContain("'u' -> {");
     expect(ktMod.bridgeContent).toContain("src[pos] == '.'");
+
+    const { model: ticketModel } = await compileSpecMarkdown(makeTempDir, "ticket", TICKET_SPEC_MD, "vs-nat-ticket");
+    const ticketKt = emitKotlinModule(ticketModel.ir).bridgeContent;
+    expect(ticketKt).toContain('"US\\$state"');
+    expect(ticketKt).toContain("_jsonStr(_k.wireName)");
+
+    const { models: shopModels } = await compileSpecsWithQuint(
+      readSpecs(makeTempDir("vs-nat-shop-"), SHOP_SPECS_MD),
+      makeTempDir("vs-nat-shop-qnt-"),
+    );
+    const cartKt = emitKotlinModule(shopModels.get("cart")!.ir).bridgeContent;
+    expect(cartKt).toContain("val LIMIT: Long = 2L");
+    expect(cartKt).toContain("data class StockItem(val id: String, val qty: Long)");
+    expect(cartKt).toContain("CartSpec.Phase.Filled(items = listOf(added), n = 1L)");
+    expect(cartKt).toContain(".filter({ i: CartSpec.StockItem -> (((i).qty) > (CartSpec.LIMIT)) })");
 
     const replayMain = buildKotlinReplayMain(nativeSpec);
     expect(replayMain).toContain("LedgerSpec._parseJson(line)");
@@ -534,6 +741,23 @@ pure def alwaysValid(s: State): bool = s.level >= 0
 
       const fp = await kotlinTarget.fingerprint(ownerDir);
       expect(fp.id).toBe("kotlin");
+      fakeTool(ownerDir, process.platform === "win32" ? "gradlew.bat" : "gradlew", 'console.log("\\n------------\\nGradle 9.1.0\\n------------\\n");');
+      fakeTool(fakeBin, "kotlinc", 'console.error("info: kotlinc-jvm 2.2.20 (JRE 21.0.10+7)");');
+      fakeTool(fakeBin, "java", '(args[0] === "--version" ? console.log : console.error)("openjdk 21.0.10 2026-01-20");');
+      expect(await kotlinTarget.fingerprint(ownerDir)).toMatchObject({
+        version: "info: kotlinc-jvm 2.2.20 (JRE 21.0.10+7)",
+        extra: { gradle: "Gradle 9.1.0", kotlinc: "info: kotlinc-jvm 2.2.20 (JRE 21.0.10+7)", java: "openjdk 21.0.10 2026-01-20" },
+      });
+      for (const [target, launcher] of [[kotlinTarget, "java"], [swiftTarget, "swift"]] as const) {
+        const selected = path.join(root, `${launcher}-selected`);
+        fakeTool(fakeBin, launcher, `(await import("node:fs")).writeSync(args[0] === "-version" ? 2 : 1, (await import("node:fs")).readFileSync(${JSON.stringify(selected)}));`);
+        const toolchains: string[][] = [];
+        for (const version of ["21.0.10", "25.0.1"]) {
+          fs.writeFileSync(selected, `${launcher} ${version}\n`);
+          toolchains.push([JSON.stringify(await target.fingerprint(ownerDir)), JSON.stringify(collectTargetFastStamps(target.id, ownerDir, root))]);
+        }
+        expect(toolchains[0]!.map((value, i) => value === toolchains[1]![i]), launcher).toEqual([false, false]);
+      }
       expect(kotlinTarget.fastStamps?.(root, ownerDir).length).toBeGreaterThan(0);
       expect(kotlinTarget.inputFingerprint?.(ownerDir, "types", "normal")).toBeTruthy();
     } finally {

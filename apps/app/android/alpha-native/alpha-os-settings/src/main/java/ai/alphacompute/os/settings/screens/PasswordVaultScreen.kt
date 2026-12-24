@@ -748,11 +748,13 @@ internal fun PasswordVaultScreen(
                                 Text("Choose autofill")
                             }
                         } else {
-                            OutlinedButton(
-                                onClick = onInstallProtonPass,
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text("Download Proton Pass")
+                            if (state.protonPass.installation == "absent") {
+                                OutlinedButton(
+                                    onClick = onInstallProtonPass,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text("Download Proton Pass")
+                                }
                             }
                             OutlinedButton(
                                 onClick = { onOpenAutofillSettings(false) },

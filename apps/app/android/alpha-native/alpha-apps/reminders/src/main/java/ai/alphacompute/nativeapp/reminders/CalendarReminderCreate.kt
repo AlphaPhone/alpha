@@ -37,7 +37,7 @@ internal suspend fun createFromCalendar(
         saved.agentTaskId in snapshot.deletedAgentTaskIds || request.checking && saved.agentTaskId == null
     ) return null
     if (local == null) {
-        if (!disk.commitCalendarRow(null, null, saved, snapshot.version, ::live)) return null
+        if (!disk.commitCalendarRow(null, snapshot, saved, snapshot.version, ::live)) return null
     } else if (saved != local || snapshot.version < known.version) return null
     if (!live() || disk.selected(form.id) != saved) return null
     alarms.sync(saved, now(), request.zone)

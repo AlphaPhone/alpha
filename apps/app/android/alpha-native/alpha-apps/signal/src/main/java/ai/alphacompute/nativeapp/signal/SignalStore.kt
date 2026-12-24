@@ -4,6 +4,7 @@ import ai.alphacompute.nativeapp.chatkit.ConversationPresence
 import ai.alphacompute.nativeapp.chatkit.OtpRedactionGuard
 import ai.alphacompute.nativeapp.chatkit.ReplyDraftResult
 import ai.alphacompute.nativeapp.common.canonicalPhoneKey
+import ai.alphacompute.nativeapp.common.dialablePhoneNumber
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
@@ -382,8 +383,10 @@ class SignalStore(
                     presence.renew()
                     if (visit != chatVisit || !foreground) return
                     val newest = active.messages.lastOrNull()?.timestamp ?: 0L
-                    val listed = active.activeChat?.lastMessageAt ?: 0L
-                    if (!isBackgroundPoll || (!active.loadingMessages && listed > newest)) {
+                    val row = active.chats.firstOrNull { it.id == openChat }
+                    val behind = row == null || active.loadedHistoryChatId != openChat ||
+                        (row.lastMessageAt ?: 0L) > newest || (row.accepted && row.unreadCount > 0)
+                    if (!isBackgroundPoll || (!active.loadingMessages && behind)) {
                         loadHistory(openChat, isBackgroundPoll = isBackgroundPoll)
                     }
                 }
@@ -979,7 +982,30 @@ class SignalStore(
             _uiState.update { it.copy(errorBanner = "Enter a phone number or username.") }
             return false
         }
-        return createConversation { api.createChat(cleanRecipient, title) }
+        val phone = dialablePhoneNumber(cleanRecipient)
+        suspend fun known() = phone?.let { chatWithNumber(it) }?.let { SignalApiResult.Ok(it) }
+        return createConversation {
+            known() ?: when (val created = api.createChat(phone ?: cleanRecipient, title)) {
+                is SignalApiResult.Ok -> known() ?: created
+                else -> created
+            }
+        }
+    }
+
+    /** The agent lists chats past its 50 newest only once it has read them, which starting a chat makes it do. */
+    private suspend fun chatWithNumber(phone: String): SignalChat? {
+        val key = canonicalPhoneKey(phone)
+        fun Collection<SignalChat>.known() = singleOrNull { it.number?.let(::canonicalPhoneKey) == key }
+        _uiState.value.chatsById.values.known()?.let { return it }
+        for (filter in listOf(SignalChatFilter.ALL, SignalChatFilter.REQUESTS, SignalChatFilter.ARCHIVED)) {
+            var cursor = ""
+            do {
+                val page = (api.listChats(filter = filter, cursor = cursor) as? SignalApiResult.Ok)?.value ?: return null
+                page.chats.known()?.let { return it }
+                cursor = page.nextCursor
+            } while (cursor.isNotEmpty())
+        }
+        return null
     }
 
     suspend fun createGroup(title: String, members: List<String>): Boolean {
@@ -1028,16 +1054,19 @@ class SignalStore(
     }
 
     suspend fun togglePinChat(chat: SignalChat): Boolean =
-        runChatMutation { api.pinChat(chat.id, !chat.pinned) }
+        runChatMutation(chat.id, { it.copy(pinned = !chat.pinned) }) { api.pinChat(chat.id, !chat.pinned) }
 
     suspend fun toggleMuteChat(chat: SignalChat): Boolean =
-        runChatMutation { api.muteChat(chat.id, !chat.muted) }
+        runChatMutation(chat.id, { it.copy(muted = !chat.muted) }) { api.muteChat(chat.id, !chat.muted) }
 
     suspend fun toggleArchiveChat(chat: SignalChat): Boolean =
-        runChatMutation { api.archiveChat(chat.id, !chat.archived) }
+        runChatMutation(chat.id, { it.copy(archived = !chat.archived) }) { api.archiveChat(chat.id, !chat.archived) }
 
     suspend fun respondToRequest(chatId: String, decision: String): Boolean {
-        val ok = runChatMutation { api.respondRequest(chatId, decision) }
+        val ok = runChatMutation(
+            chatId,
+            { if (decision == "accept") it.copy(requestState = "Accepted", blocked = false) else it },
+        ) { api.respondRequest(chatId, decision) }
         if (ok && (decision == "delete" || decision == "block") && _uiState.value.activeChatId == chatId) {
             closeChat()
         }
@@ -1045,21 +1074,35 @@ class SignalStore(
     }
 
     suspend fun setDisappearingTimer(chatId: String, seconds: Int): Boolean =
-        runChatMutation { api.setDisappearing(chatId, seconds) }
+        runChatMutation(chatId, { it.copy(disappearingSeconds = seconds.coerceAtLeast(0)) }) {
+            api.setDisappearing(chatId, seconds)
+        }
 
     suspend fun leaveGroup(groupId: String): Boolean {
-        val ok = runChatMutation { api.leaveGroup(groupId) }
+        val ok = runChatMutation(groupId, { it.copy(isMember = false) }) { api.leaveGroup(groupId) }
         if (ok && _uiState.value.activeChatId == groupId) {
             closeChat()
         }
         return ok
     }
 
-    private suspend fun runChatMutation(op: suspend () -> SignalApiResult<Unit>): Boolean {
+    private suspend fun runChatMutation(
+        chatId: String,
+        confirmed: (SignalChat) -> SignalChat,
+        op: suspend () -> SignalApiResult<Unit>,
+    ): Boolean {
         if (!isActiveAccount()) return false
         val visit = chatVisit
         val result = op()
         if (visit != chatVisit || !isActiveAccount() || result.valueOrReport() == null) return false
+        _uiState.update { state ->
+            fun change(row: SignalChat) = if (row.id == chatId) confirmed(row) else row
+            state.copy(
+                chats = state.chats.map(::change),
+                chatsById = state.chatsById.mapValues { change(it.value) },
+                activeChatSnapshot = state.activeChatSnapshot?.let(::change),
+            )
+        }
         refreshChats()
         return visit == chatVisit && isActiveAccount()
     }
@@ -1410,18 +1453,16 @@ class SignalStore(
                 is SignalApiResult.Ok -> {
                     val sent = res.value
                     if (sent.chatId != chatId) {
-                        updateChat(state) {
-                            it.copy(
-                                sendingMessage = false,
-                                errorBanner = "Could not verify the destination. Check the conversation before retrying.",
-                            )
-                        }
-                        return false
+                        openChat(
+                            sent.chatId,
+                            prefillDraft = _uiState.value.composerText.takeIf { revision != composerRevision },
+                            fallbackTitle = state.activeChat?.title,
+                        )
+                        return true
                     }
                     historyRequest++
                     updateChat(state) { current ->
-                        val merged = (current.messages.filterNot { it.id == sent.id } + sent)
-                            .sortedWith(compareBy<SignalMessage> { it.timestamp }.thenBy { it.id })
+                        val merged = current.messages.withMessage(sent)
                         val updatedChats = current.chats.map { row ->
                             if (row.id == chatId) {
                                 row.copy(lastMessage = sent.previewLabel, lastMessageAt = sent.timestamp, listedMessageId = null, unreadCount = 0)
@@ -1456,6 +1497,7 @@ class SignalStore(
                             errorBanner = null,
                         )
                     }
+                    loadHistory(chatId, isBackgroundPoll = true, sent = sent)
                     true
                 }
                 is SignalApiResult.Error -> {
@@ -1986,7 +2028,16 @@ class SignalStore(
         _uiState.update { it.copy(errorBanner = null, statusMessage = null) }
     }
 
-    private suspend fun loadHistory(chatId: String, markAsRead: Boolean = false, isBackgroundPoll: Boolean = false) {
+    private fun List<SignalMessage>.withMessage(message: SignalMessage): List<SignalMessage> =
+        (filterNot { it.id == message.id } + message)
+            .sortedWith(compareBy<SignalMessage> { it.timestamp }.thenBy { it.id })
+
+    private suspend fun loadHistory(
+        chatId: String,
+        markAsRead: Boolean = false,
+        isBackgroundPoll: Boolean = false,
+        sent: SignalMessage? = null,
+    ) {
         if (!presence.isResumed || chatId != _uiState.value.activeChatId) return
         val visit = chatVisit
         val request = ++historyRequest
@@ -1997,7 +2048,10 @@ class SignalStore(
         if (visit != chatVisit || request != historyRequest) return
         when (res) {
             is SignalApiResult.Ok -> {
-                val messages = res.value.messages
+                val page = res.value.messages
+                val messages = if (sent == null || page.any { it.id == sent.id }) page else page.withMessage(sent)
+                val shown = _uiState.value.messages.mapTo(HashSet()) { it.id }
+                val arrived = messages.any { !it.isOutbound && it.id !in shown }
                 _uiState.update { current ->
                     current.copy(
                         messages = messages,
@@ -2008,7 +2062,7 @@ class SignalStore(
                     )
                 }
                 val active = _uiState.value.activeChat
-                if (presence.isResumed && active?.accepted == true && (markAsRead || active.unreadCount > 0)) {
+                if (presence.isResumed && active?.accepted == true && (markAsRead || arrived || active.unreadCount > 0)) {
                     val newest = messages.lastOrNull() ?: return
                     val newestReadTarget = newest.numericId ?: newest.timestamp.takeIf { it > 0L }
                     if (newestReadTarget != null) {

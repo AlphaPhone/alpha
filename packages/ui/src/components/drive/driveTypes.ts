@@ -359,6 +359,8 @@ export type DriveSlideData = {
   body: string;
   /** Speaker notes text. */
   notes: string;
+  /** Identifier of the text box that holds each text; a text without one cannot be edited. */
+  textIds?: { readonly title?: string; readonly body?: string; readonly notes?: string };
 };
 
 /** Available layout option from the presentation master deck. */

@@ -7,7 +7,7 @@ import { Machine as Editor } from "../../gen/app__notes__editor.effect.vibe"
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import { NoteDocuments, type DocumentResult, noteDocuments, type Agent, NoteStore, ownerAt } from "../platform/index.vibe"
 import { Attempts, type Job, answer, following, reacting, run, together, type SentBy } from "../runtime/index.vibe"
-import { NoteContent, numberOf, wordsOf } from "./content.vibe"
+import { type DraftWords, NoteContent, numberOf, wordsOf } from "./content.vibe"
 import { From } from "../runtime/index.vibe"
 
 const phone = From.phone
@@ -51,6 +51,11 @@ effect function picked(fx: Extract<Transfer.Effect, { readonly tag: "Picks" }>):
   return { type: "picked", ticket: fx.ticket, result: chosen.status === "unreadable" ? "Unreadable" : chosen.status === "cancelled" ? "Cancelled" : "Refused" }
 }
 
+function draftText(draft: DraftWords): string {
+  const items = draft.kind === "Checklist" ? draft.items.map(({ t, done }) => `[${done ? "x" : " "}] ${t}`) : []
+  return [wordsOf(draft), ...items].filter((part) => part !== "").join("\n")
+}
+
 effect function written(fx: Extract<Transfer.Effect, { readonly tag: "Imports" | "Exports" }>): Transfer.Event!!(Scope | Attempts) {
   const failed: Transfer.Event = { type: "written", ticket: fx.ticket, ok: false, known: true }
   const identity = ownerAt() catch () => ""
@@ -73,7 +78,7 @@ effect function written(fx: Extract<Transfer.Effect, { readonly tag: "Imports" |
   const collection = try content.collection()
   const note = collection.noteByNumber.get(fx.note)
   const draft = try content.draft()
-  const body = fx.draft ? (draft?.owner === identity ? wordsOf(draft) : try content.rawDraft(identity))
+  const body = fx.draft ? (draft?.owner === identity ? draftText(draft) : try content.rawDraft(identity))
     : collection.version === fx.revision && note !== undefined ? noteShareText(note).text : undefined
   if (body === undefined) return failed
   const outcome = try (try NoteDocuments).write(handle, body)

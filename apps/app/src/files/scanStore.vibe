@@ -172,6 +172,7 @@ module web {
             revision = current === undefined ? 0 : (current as ScanSaved).revision
             if (revision !== base) return
             landed = true
+            revision = 0
             place.put({ revision, pages: [] }, key)
             return
           }

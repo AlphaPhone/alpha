@@ -94,15 +94,18 @@ module node {
           !signal?.aborted && service() === host
         const questions = pending.get(host) ?? new Map<string, Question>()
         pending.set(host, questions)
-        const held = questions.get(key)
-        if (held?.origin === ask.id) return refused()
+        const asked = questions.get(key)
+        if (asked?.origin === ask.id) return refused()
         questions.delete(key)
         const now = Date.now()
         for (const [room, question] of questions) {
           if (question.account !== account || now - question.at >= calendarConfirmationLimit) questions.delete(room)
         }
         if (input.recurrenceScope != null && input.recurrenceScope !== "instance") return refused()
-        const first = held !== undefined && held.account === account && await answeredFirst(runtime, message, held)
+        const first = asked !== undefined && asked.account === account && now - asked.at < calendarConfirmationLimit &&
+          await answeredFirst(runtime, message, asked)
+        const namesAnother = asked !== undefined && input.eventId !== asked.eventId && answer(ask.text, asked.title) === "Other"
+        const held = first && !namesAnother ? asked : undefined
         if (held) {
           const exact = held.account === account && (input.eventId == null || input.eventId === held.eventId)
             && (input.notifyAttendees == null || input.notifyAttendees === held.notify)

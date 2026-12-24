@@ -77,6 +77,7 @@ export const DEFAULT_LOCAL_MAX_TOKENS = 192;
 /** Maximum serialized tool-schema characters sent over the local UDS GGUF socket. */
 export const MAX_LOCAL_TOOLS_CHARS = 1600;
 
+const HOST_NOTE_MARK = "Note from the agent host";
 export const HOST_CUE_PREFIX = "Note from the agent host, not the person: ";
 export const HOST_CUE_END = "The cue is not evidence that any work succeeded.";
 export const HOST_CONTACT_KINDS = "\n\nCurrent contact reference kinds: ";
@@ -339,28 +340,26 @@ export function compactLocalUdsMessages(
     : 0;
   const remaining = Math.max(0, maxTotalChars - usedBySystem);
   const rest = hasLeadingSystem ? messages.slice(1) : messages;
+  const contentOf = (msg: Record<string, unknown>) => typeof msg.content === "string" ? msg.content : "";
+  const requestAt = rest.findLastIndex((msg) => msg.role === "user" && contentOf(msg) !== "" && !contentOf(msg).startsWith(HOST_NOTE_MARK));
+  const answering = requestAt >= 0 && requestAt < rest.length - 1;
+  const requestRoom = answering ? Math.min(contentOf(rest[requestAt]).length, Math.floor(remaining / 2)) : 0;
   const keptReversed: Record<string, unknown>[] = [];
   let tailUsed = 0;
   for (let i = rest.length - 1; i >= 0; i -= 1) {
     const msg = rest[i];
-    const text = typeof msg.content === "string" ? msg.content : "";
-    if (keptReversed.length === 0) {
-      const fitted = fitOwnerMessage(msg, text, remaining);
+    const text = contentOf(msg);
+    const room = remaining - tailUsed - (i > requestAt ? requestRoom : 0);
+    if (keptReversed.length === 0 || (answering && i === requestAt)) {
+      const fitted = fitOwnerMessage(msg, text, room);
       keptReversed.push({ ...msg, content: fitted });
       tailUsed += fitted.length;
-      continue;
-    }
-    if (tailUsed + text.length <= remaining) {
+    } else if (text.length <= room) {
       keptReversed.push(msg);
       tailUsed += text.length;
+    } else if (i > requestAt && answering) {
+      i = requestAt + 1;
     } else {
-      const [note, draft] = keptReversed;
-      const room = remaining - tailUsed;
-      if (keptReversed.length === 2 && note.role === "user" && typeof note.content === "string"
-        && note.content.startsWith(HOST_CUE_PREFIX) && draft.role === "assistant" && !draft.tool_calls
-        && msg.role === "user" && ownerPrefix(msg) && room > 0) {
-        keptReversed.push({ ...msg, content: fitOwnerMessage(msg, text, room) });
-      }
       break;
     }
   }

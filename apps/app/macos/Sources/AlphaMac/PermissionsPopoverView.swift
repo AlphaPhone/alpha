@@ -99,6 +99,7 @@ struct PermissionsPopoverView: View {
 /// Diagnostic ring-buffer log viewer for the supervised `alpha/apps/agent` daemon.
 struct DaemonLogsPopoverView: View {
     @ObservedObject var daemon: AgentDaemonManager
+    let onRestart: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -113,11 +114,9 @@ struct DaemonLogsPopoverView: View {
                 Spacer()
                 Button("Clear") { daemon.clearLogs() }
                     .controlSize(.small)
-                Button("Restart") {
-                    Task { await daemon.restart() }
-                }
-                .controlSize(.small)
-                .buttonStyle(.borderedProminent)
+                Button("Restart", action: onRestart)
+                    .controlSize(.small)
+                    .buttonStyle(.borderedProminent)
             }
 
             if let nodePath = daemon.resolvedNodePath {

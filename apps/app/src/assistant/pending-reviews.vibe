@@ -1,7 +1,7 @@
 // spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open"; spec/app/contacts/agent.md, "Only the owner approves, only what is shown as it is now, and only when the phone has ruled out an emergency call"
 import type { DeviceOperation } from "@elizaos/agent"
 import { Machine as Conversation } from "../../gen/app__assistant.effect.vibe"
-import { live as summaryLive } from "../../gen/app__assistant__cards.effect.vibe"
+import { canReviewSummary, canSaveToNotes } from "../../gen/app__assistant__cards.effect.vibe"
 import { Machine as Chats } from "../../gen/app__assistant__chats.effect.vibe"
 import * as Inbox from "../../gen/app__inbox.effect.vibe"
 import * as Drafts from "../../gen/app__inbox__drafts.effect.vibe"
@@ -229,7 +229,7 @@ export effect function capturePendingReviews(input: {
   if (recording !== undefined && recording.conversation === input.conversation
     && (input.conversationId === undefined || recording.conversationId === input.conversationId)) {
     const state = try recording.machine.get()
-    if (summaryLive(state)) {
+    if (canReviewSummary(state) || canSaveToNotes(state)) {
       const id = `summary:${recording.message}`
       if (!targets.has(id)) {
         summaries.push({
@@ -397,13 +397,17 @@ export effect function applyPendingReviewDecisions(
       decidedMediaIds.add(cardToDecide.id)
       const notesBefore = board.snapshot().mediaNotes
       const lastBefore = notesBefore.at(-1)
-      provide mediaLayer { try mediaReview.decide(cardToDecide, decision.decision === "approve", decision.decision === "approve" ? confirmation : undefined) }
+      const ended = try Effect.provide(mediaReview.decide(cardToDecide, decision.decision === "approve", decision.decision === "approve" ? confirmation : undefined), mediaLayer)
       const notesAfter = board.snapshot().mediaNotes
       const lastAfter = notesAfter.at(-1)
       const addedNote = lastAfter !== undefined && lastAfter !== lastBefore ? lastAfter.text : undefined
       const remains = board.snapshot().media.some((one) => one.id === cardToDecide.id && one.digest === cardToDecide.digest && one.decision === undefined)
       if (remains) stillPending = true
-      notes.push(addedNote ?? (decision.decision === "approve" ? "Done." : "Declined."))
+      notes.push(addedNote ?? (remains ? "That review is still pending."
+        : typeof ended === "object" && ended.note !== "" ? ended.note
+        : ended === "Inactive" ? "That review is no longer active."
+        : ended === "Unconfirmed" ? "That decision could not be confirmed. Check Activity."
+        : decision.decision === "approve" ? "Done." : "Declined."))
       continue
     }
 
@@ -442,13 +446,11 @@ export effect function applyPendingReviewDecisions(
         const outcome = after.decided === "Delivered" ? "Sent on Telegram."
           : after.decided === "NotDelivered" ? "Telegram did not send that message."
           : after.decided === "Stale" ? "That Telegram draft is out of date."
-          : after.decided === "Unsure" ? "Telegram could not confirm the send."
-          : after.proposal === undefined ? "Sent on Telegram." : "Telegram could not confirm the send."
+          : "Telegram could not confirm the send."
         if (after.proposal !== undefined) stillPending = true
         notes.push(outcome)
       } else {
-        try telegramDesk.decline()
-        notes.push("Telegram message declined.")
+        notes.push((try telegramDesk.decline()) ? "Telegram message declined." : "Telegram could not confirm the decline.")
       }
       continue
     }
@@ -469,11 +471,12 @@ export effect function applyPendingReviewDecisions(
         if (updated?.phase === "open") stillPending = true
         notes.push(updated?.phase === "sent" ? "Posted to Slack."
           : updated?.phase === "not_sent" ? "Slack did not post that message."
-          : updated?.phase === "unconfirmed" ? "Slack could not confirm whether the message posted."
-          : "Posted to Slack.")
+          : "Slack could not confirm whether the message posted.")
       } else {
         try slackDesk.decline(live.id)
-        notes.push("Slack message declined.")
+        const declined = slackDesk.shown.get().drafts.find((one) => one.id === live.id)?.phase === "declined"
+        if (!declined) stillPending = true
+        notes.push(declined ? "Slack message declined." : "Slack could not confirm the decline.")
       }
       continue
     }
@@ -517,8 +520,10 @@ export effect function applyPendingReviewDecisions(
         if (!currentState.reviewing) try reviewRecordingSummary(target.offer)
         try saveRecordingSummary(target.offer, target.offer.words, "")
       }
-      const after = try target.offer.machine.get()
-      notes.push(after.settled ? "Saved the summary to Notes." : "Could not save the summary right now.")
+      const { save } = try target.offer.machine.get()
+      notes.push(save.outcome === "Confirmed" ? "Saved the summary to Notes."
+        : save.outcome === "Unknown" ? "The save could not be confirmed. Check Notes."
+        : "Could not save the summary right now.")
     }
   }
 

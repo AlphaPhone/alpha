@@ -527,9 +527,11 @@ public final class AlphaLocalChatTemplate {
     private static JSONObject parseGemmaArguments(String raw) {
         if (raw == null) return null;
         String trimmed = raw.trim();
-        try {
-            return new JSONObject(trimmed);
-        } catch (JSONException ignored) {
+        if (!trimmed.contains("<|\"|>")) {
+            try {
+                return new JSONObject(trimmed);
+            } catch (JSONException ignored) {
+            }
         }
         Matcher quoted = GEMMA_QUOTED_STRING.matcher(trimmed);
         StringBuffer normalized = new StringBuffer();

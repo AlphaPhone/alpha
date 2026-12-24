@@ -174,6 +174,9 @@ pure def nativeLost(s: Browser, tab: int): Step =
 
 ### A tab a page opens is as private as the page, is shown, and is closed again when eight are open or the tabs are not settled
 
+When the page in that tab closes it, or its link went to another app, the
+tab goes and the page that opened it shows again if it is still open.
+
 ```quint
 pure def canPopup(s: Browser, opener: int): bool = s.native.contains(opener)
 

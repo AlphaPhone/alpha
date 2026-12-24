@@ -58,18 +58,23 @@ effect function freshEditor(kind: Fields["kind"], available: boolean, folder: nu
   if (opened !== undefined) try content.showDraft(newWords(owner, opened.made, folder, kind))
 }
 
+/** The open note as the store holds it, in the same editor as the `draft` of it already shown. */
+function readAgain(saved: StickyNote, owner: string, base: number, draft: DraftWords | undefined): DraftWords {
+  const words = fromSaved(saved, owner, base)
+  return draft?.id === saved.id ? { ...words, creation: draft.creation } : words
+}
+
 effect function oldEditor() {
   const editor = try Editor.Machine
   const content = try NoteContent
   const list = try List.Machine
   const owner = ownerAt() catch () => ""
   if (owner === "" || (try content.collection()).owner !== owner) return
-  const latest = try content.collection()
   const draft = try content.draft()
   const state = (editor.send({ type: "takeSaved" }, From.owner) catch () => undefined)?.state
   if (state === undefined) return
-  const saved = latest.noteByNumber.get(state.note)
-  if (saved !== undefined) try content.showDraft(fromSaved(saved, owner, state.draft.base))
+  const saved = try content.newest(state.note)
+  if (saved !== undefined) try content.showDraft(readAgain(saved, owner, state.draft.base, draft))
   else try content.showDraft(draft)
   try ignore(content.dropDraft(owner))
   try ignore(list.send({ type: "storeChanged" }, phone))
@@ -186,7 +191,7 @@ const typing = Layer.effect(NoteEditor, effect {
         try read.showDraft(undefined)
         return
       }
-      if (!Editor.waiting(active) && saved !== undefined) try read.showDraft(fromSaved(saved, owner, latest))
+      if (!Editor.waiting(active) && saved !== undefined) try read.showDraft(readAgain(saved, owner, latest, try read.draft()))
     }),
     takeSaved: () => turn.withPermit(oldEditor()),
     keepMine: () => turn.withPermit(effect {
@@ -262,10 +267,13 @@ effect function savedRequest(fx: Extract<Editor.Effect, { readonly tag: "Saves" 
   if (initial === undefined || !hasContent(initial) || (note === 0 ? initial.made !== made : numberOf("note", initial.id) !== note)) return failed
   const identity = ownerAt() catch () => ""
   if (identity !== initial.owner || numberOf("owner", identity) !== owner) return failed
-  const collection = try content.collection()
-  const stored = note === 0 ? undefined : collection.noteByNumber.get(note)
-  const folderOf = folder > 0 ? collection.folderByNumber.get(folder) : undefined
-  const format = formatOf(initial, stored, folderOf)
+  const known = note === 0 ? undefined : try content.newest(note)
+  const unread = note > 0 && known === undefined ? store.read() catch () => undefined : undefined
+  if (note > 0 && known === undefined && unread === undefined) return failed
+  const stored = known ?? unread?.notes.find((row) => row.id === initial.id)
+  const folders = folder > 0 ? try content.folderList(identity) : []
+  if (folders === undefined) return failed
+  const format = formatOf(initial, stored, folders.find((one) => numberOf("folder", one.id) === folder))
   const words = wordsOf(initial)
   const result = (note === 0
     ? store.create({ content: words, format, creationId: initial.creation })
@@ -277,12 +285,15 @@ effect function savedRequest(fx: Extract<Editor.Effect, { readonly tag: "Saves" 
     if (latest === undefined || note === 0) return failed
     try ignore((try List.Machine).send({ type: "storeChanged" }, phone))
     const revision = latest.revision + 1
-    if (!latest.notes.some((row) => row.id === initial.id)) return { type: "saved", ticket, verdict: "Gone", revision, id: note }
+    const other = latest.notes.find((row) => row.id === initial.id)
+    if (other === undefined) return { type: "saved", ticket, verdict: "Gone", revision, id: note }
+    try content.answered(identity, revision, other)
     return revision > base ? { type: "saved", ticket, verdict: "Collided", revision, id: note } : failed
   }
   const id = numberOf("note", result.note.id)
   const revision = result.state.revision + 1
   if (revision <= base) return failed
+  try content.answered(identity, revision, result.note)
   try (try NoteEditor).settled(initial, result.note.id, revision)
   try ignore((try List.Machine).send({ type: "storeChanged" }, phone))
   return { type: "saved", ticket, verdict: "Landed", revision, id }

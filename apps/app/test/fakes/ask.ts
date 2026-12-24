@@ -439,6 +439,5 @@ export function askRoutes(scene: AskScene): Route[] {
       scene.warmUps.push(Object.fromEntries([...request.headers].filter(([name]) => name.startsWith("x-eliza-"))));
       return scene.warmUpFails ? Response.json({ error: "warm_up_failed" }, { status: 500 }) : Response.json({ started: true }, { status: 202 });
     },
-    (request, url) => (request.method === "GET" && url.pathname === "/api/agents" ? Response.json({ agents: [{ id: "agent-owner", name: "Alpha", status: "running" }] }) : undefined),
   ];
 }

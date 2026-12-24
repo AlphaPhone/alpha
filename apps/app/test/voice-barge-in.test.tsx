@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"
 import { Effect } from "effect";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import * as Voice from "../gen/app__voice.effect.vibe";
 import type { Mount } from "../src/areas.ts";
@@ -316,6 +316,19 @@ describe("Interrupting Alpha with admitted speech (spec/app/voice/index.md, \"On
     hear.final("Um, yeah.", { turnId: "filler" });
     await settle();
     expect(world.ask.said).toEqual(["Tell me a story"]);
+
+    // spec/app/voice/index.md, "Story: Hold a spoken conversation": on iOS the engine closes the capture at each final and quiet end, and Alpha still hears what comes next.
+    const host = (globalThis as { Capacitor?: { __alphaIOS?: boolean } }).Capacitor ??= {};
+    host.__alphaIOS = true;
+    onTestFinished(() => { delete host.__alphaIOS; });
+    const capture = world.voice.activeMicSession;
+    for (const closes of [
+      () => hear.final("Um."),
+      () => world.voice.emitLocal?.("liveCaptureEnded", { captureId: capture }),
+    ]) {
+      await drawn(() => { closes(); world.voice.activeMicSession = undefined; });
+      await drawn(() => vi.waitFor(() => expect(world.voice.activeMicSession).toBe(capture)));
+    }
 
     await expectNextTurn(talk, "What time is it");
   });

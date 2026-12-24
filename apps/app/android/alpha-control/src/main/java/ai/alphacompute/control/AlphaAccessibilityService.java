@@ -3,6 +3,7 @@ package ai.alphacompute.control;
 
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
+import android.annotation.TargetApi;
 import android.app.KeyguardManager;
 import android.content.ComponentName;
 import android.content.Context;
@@ -33,13 +34,16 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -157,16 +161,21 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         private final CapturedObservation observation;
         private final AccessibilityNodeInfo primaryRoot;
         private final Map<String, CachedNode> nodes;
+        private final CompletableFuture<Boolean> secure;
 
         private PreparedObservation(AlphaAccessibilityService service, CapturedObservation observation,
-            AccessibilityNodeInfo primaryRoot, Map<String, CachedNode> nodes) {
+            AccessibilityNodeInfo primaryRoot, Map<String, CachedNode> nodes, CompletableFuture<Boolean> secure) {
             this.service = service;
             this.observation = observation;
             this.primaryRoot = primaryRoot;
             this.nodes = Map.copyOf(nodes);
+            this.secure = secure;
         }
 
         public CapturedObservation observation() { return observation; }
+
+        /** Waits off the main thread for Android's answer, asked at the read, that the window was not secure. */
+        public boolean isClear() { return awaitAnswer(secure) && !secure.join(); }
 
         public boolean isCurrent() { return service.preparedOwnerCurrent(this); }
 
@@ -197,9 +206,10 @@ public final class AlphaAccessibilityService extends AccessibilityService {
 
         private PreparedObservation refreshFocused(BooleanSupplier current, int maxNodes, boolean waitForVisibleNodes) {
             if (maxNodes <= 0 || !awaitFocusedCurrent(current)) return null;
+            var secureNow = service.refreshSecureWindow();
             long deadline = SystemClock.elapsedRealtime() + OWNER_SCREEN_SETTLE_LIMIT_MS;
             while (!Thread.currentThread().isInterrupted() && current.getAsBoolean()) {
-                OwnerCapture sample = service.sampleOwnerObservation(maxNodes, this);
+                OwnerCapture sample = service.sampleOwnerObservation(maxNodes, this, secureNow);
                 if (sample instanceof ObservedOwnerWindow visible) {
                     PreparedObservation fresh = visible.prepared();
                     return fresh.isFocusedCurrent() && !Thread.currentThread().isInterrupted() && current.getAsBoolean() ? fresh : null;
@@ -241,6 +251,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
     private static final String TAG_SERVICE = "AlphaAccessibilityService";
     private static final String TAG_POLICY = "AlphaControlPolicy";
     private static final String SELF_PACKAGE = "ai.alphacompute.alphaphone";
+    private static final Set<String> OWN_SCREENS = Set.of(SELF_PACKAGE + ".MainActivity", SELF_PACKAGE + ".AlphaViewTaskActivity");
     private static final String CALENDAR_PACKAGE = "ai.alphacompute.native.calendar";
     private static final String SHEET_PACKAGE = "ai.alphacompute.os.overlay";
     private static final String SYSTEM_UI_PACKAGE = "com.android.systemui";
@@ -250,6 +261,8 @@ public final class AlphaAccessibilityService extends AccessibilityService {
     private static final int MAX_SYSTEM_SHEET_SCAN_NODES = 64;
     private static final long RETRY_OBSERVE_INTERVAL_MS = 400L;
     private static final long OVERLAY_ENV_POLL_INTERVAL_MS = 150L;
+    private static final long WINDOW_CAPTURE_INTERVAL_MS = 350L;
+    private static final long SECURE_WINDOW_ANSWER_LIMIT_MS = WINDOW_CAPTURE_INTERVAL_MS + 500L;
     private static final long ACTION_FOCUS_LIMIT_MS = 500L;
     private static final long OWNER_SCREEN_SETTLE_LIMIT_MS = 150L;
     private static final long TEXT_READBACK_LIMIT_MS = 350L;
@@ -264,6 +277,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
     }
     private static final AtomicReference<AssistWebUri> ASSIST_WEB_URI = new AtomicReference<>();
     private static final AtomicBoolean ACTUATION_IN_PROGRESS = new AtomicBoolean(false);
+    private static final AtomicReference<TouchSpan> OWN_TOUCH = new AtomicReference<>(new TouchSpan(0L, 0L));
     private static final Executor SCREENSHOT_EXECUTOR = Executors.newSingleThreadExecutor((runnable) -> {
         Thread thread = new Thread(runnable, "alpha-control-screenshot");
         thread.setDaemon(true);
@@ -348,8 +362,10 @@ public final class AlphaAccessibilityService extends AccessibilityService {
     private volatile String activePackage = "";
     private volatile String activeActivity = "";
     private volatile ActivityWindow restrictedWindow;
+    private volatile int ownScreenWindow = -1;
     private volatile String lastObservedPackage = "";
-    private volatile boolean activeWindowFlagSecure;
+    private volatile int secureWindow = -1;
+    private long lastWindowCaptureElapsedMs;
     private volatile boolean lastEnvInitialized;
     private volatile boolean lastEnvSystemOverlayHidden;
     private volatile VolumeRail lastEnvVolumeRail;
@@ -574,6 +590,34 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         ACTUATION_IN_PROGRESS.set(active);
     }
 
+    private record TouchSpan(long from, long until) {
+        boolean covers(long eventTime) {
+            return eventTime >= from && eventTime <= until;
+        }
+    }
+
+    /** Performs one of the executor's own touches, so the pointer it puts down is not taken for the owner's. */
+    static boolean performOwnTouch(BooleanSupplier touch) {
+        long from = SystemClock.uptimeMillis();
+        OWN_TOUCH.set(new TouchSpan(from, Long.MAX_VALUE));
+        try {
+            return touch.getAsBoolean();
+        } finally {
+            OWN_TOUCH.set(new TouchSpan(from, SystemClock.uptimeMillis()));
+        }
+    }
+
+    /** Reports a touch that went down outside Alpha's overlay, at its uptime. */
+    public static void onTouchOutsideOverlay(long eventTime) {
+        if (!OWN_TOUCH.get().covers(eventTime)) preemptForOwnerTouch();
+    }
+
+    private static void preemptForOwnerTouch() {
+        ControlListener listener = LISTENER.get();
+        AlphaAccessibilityService service = LIVE.get();
+        if (listener != null && service != null && ACTUATION_IN_PROGRESS.get()) listener.onPhysicalPreemption(service.activePackage);
+    }
+
     private void ensureOverlayRunners() {
         synchronized (overlayEnvExecutorLock) {
             if (serviceDestroyed.get()) return;
@@ -631,6 +675,12 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             if (overlayEnvTrailingPending.compareAndSet(false, true)) {
                 overlayEnvHandler.postDelayed(overlayEnvTrailingCheck, OVERLAY_ENV_POLL_INTERVAL_MS);
             }
+            if (!activePackage.isEmpty() && ownScreenInFront()) leaveTrackedApp();
+        }
+        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && SELF_PACKAGE.equals(nodeText(rawEventPkg))
+            && OWN_SCREENS.contains(String.valueOf(event.getClassName()))) {
+            ownScreenWindow = event.getWindowId();
+            leaveTrackedApp();
         }
         if (rawEventPkg != null && isOverlayPackage(rawEventPkg.toString())) {
             return;
@@ -669,7 +719,6 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             );
             boolean packageChanged = !activePackage.equals(previousPackage);
             if (packageChanged) {
-                activeWindowFlagSecure = false;
                 lastObservedNodes.set(0);
                 lastRetryObserveElapsedMs.set(0L);
             }
@@ -710,7 +759,8 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             if (activePackage.isEmpty()
                 && !eventPkg.isEmpty()
                 && !ANDROID_SYSTEM_PACKAGE.equals(eventPkg)
-                && !AlphaControlPolicy.isBlockedTarget(eventPkg, null)) {
+                && !AlphaControlPolicy.isBlockedTarget(eventPkg, null)
+                && !ownScreenInFront()) {
                 activePackage = eventPkg;
             }
             refreshOverlayEnvironmentIfNeeded(ANDROID_SYSTEM_PACKAGE.equals(eventPkg));
@@ -732,6 +782,31 @@ public final class AlphaAccessibilityService extends AccessibilityService {
                 }
             }
         }
+    }
+
+    private boolean ownScreenInFront() {
+        List<AccessibilityWindowInfo> windows = getWindows();
+        if (windows == null || findPrimaryAppWindow(windows) != null) return false;
+        for (AccessibilityWindowInfo window : windows) {
+            if (window.getId() == ownScreenWindow && window.isActive()) return true;
+        }
+        return false;
+    }
+
+    // spec/app/control/index.md, "The agent dispatches one operation at a time only under an active reconciled lease on a clear unblocked screen with no takeover pause, binding the exact live snapshot for every UI operation"
+    private void leaveTrackedApp() {
+        String previousPackage = activePackage;
+        String previousActivity = activeActivity;
+        foregroundEventEpoch.incrementAndGet();
+        clearAssistWebUri();
+        restrictedWindow = null;
+        activePackage = "";
+        activeActivity = "";
+        lastObservedNodes.set(0);
+        lastRetryObserveElapsedMs.set(0L);
+        boolean moved = windowChangeWaiters.onWindowEvent(
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED, previousPackage, "", previousActivity, "");
+        if (moved && LIVE.get() == this) SCREENSHOT_WINDOW.retire();
     }
 
     private void scheduleSystemUiForegroundUpdate(String className) {
@@ -780,7 +855,6 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         );
         boolean packageChanged = !activePackage.equals(previousPackage);
         if (packageChanged) {
-            activeWindowFlagSecure = false;
             lastObservedNodes.set(0);
             lastRetryObserveElapsedMs.set(0L);
         }
@@ -887,11 +961,11 @@ public final class AlphaAccessibilityService extends AccessibilityService {
 
     /** Capture only the current visible external application without replacing any native observation. */
     public PreparedObservation prepareOwnerObservation(int maxNodes) {
-        OwnerCapture sample = sampleOwnerObservation(maxNodes, null);
+        OwnerCapture sample = sampleOwnerObservation(maxNodes, null, refreshSecureWindow());
         return sample instanceof ObservedOwnerWindow visible ? visible.prepared() : null;
     }
 
-    private OwnerCapture sampleOwnerObservation(int maxNodes, PreparedObservation original) {
+    private OwnerCapture sampleOwnerObservation(int maxNodes, PreparedObservation original, CompletableFuture<Boolean> secure) {
         if (maxNodes <= 0 || LIVE.get() != this || !interactiveOwner(this)) return UnavailableOwnerWindow.REFUSED;
         List<AccessibilityWindowInfo> windows = getWindows();
         AccessibilityWindowInfo primary = findPrimaryAppWindow(windows);
@@ -927,7 +1001,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         var observation = new CapturedObservation(0, pkg, activity, null, AlphaControlPolicy.ScreenProtection.ScreenClear,
             windows.size(), primary.getId(), List.copyOf(visible));
         Log.d(TAG_SERVICE, "event=owner_screen_capture status=available");
-        return new ObservedOwnerWindow(new PreparedObservation(this, observation, root, nodes));
+        return new ObservedOwnerWindow(new PreparedObservation(this, observation, root, nodes, secure));
     }
 
     private static UnavailableOwnerWindow ownerObservationUnavailable(String status) {
@@ -1010,6 +1084,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
                 0, -1, Collections.emptyList());
         }
 
+        refreshSecureWindow();
         List<AccessibilityWindowInfo> windows = getWindows();
         int windowCount = windows == null ? 0 : windows.size();
         AccessibilityWindowInfo primaryAppWindow = findPrimaryAppWindow(windows);
@@ -1018,7 +1093,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         AccessibilityNodeInfo sourceRoot = rootOf(eventSource);
         String pkg = captureTargetOnly ? "" : activePackage;
         String windowTitle = "";
-        boolean flagSecure = activeWindowFlagSecure;
+        boolean flagSecure = primaryAppWindow != null && primaryWindowId == secureWindow;
 
         AccessibilityNodeInfo actionRoot = primaryAppWindow != null ? primaryAppWindow.getRoot() : null;
         AccessibilityNodeInfo primaryRoot = actionRoot;
@@ -1620,7 +1695,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         };
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                takeScreenshotOfWindow(target.id(), SCREENSHOT_EXECUTOR, received);
+                captureWindow(target.id(), received);
             } else {
                 takeScreenshot(Display.DEFAULT_DISPLAY, SCREENSHOT_EXECUTOR, received);
             }
@@ -1759,17 +1834,59 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         AccessibilityNodeInfo primaryRoot, String pkg) {
         if (findSystemSecurityOverlayPackage(windows) != null) return true;
         String title = primary != null && primary.getTitle() != null ? primary.getTitle().toString() : "";
-        boolean privateTab = AlphaControlPolicy.isPrivateBrowserWindow(pkg, title, activeWindowFlagSecure);
+        boolean flagSecure = primary != null && primary.getId() == secureWindow;
+        boolean privateTab = AlphaControlPolicy.isPrivateBrowserWindow(pkg, title, flagSecure);
         boolean sensitiveFocused = isSensitiveViewActive(windows, primaryRoot);
         AlphaControlPolicy.ScreenProtection protection = AlphaControlPolicy.classifyUnlockedScreen(
-            activeWindowFlagSecure, privateTab, sensitiveFocused
+            flagSecure, privateTab, sensitiveFocused
         );
         return protection != AlphaControlPolicy.ScreenProtection.ScreenClear;
     }
 
-    /** Record whether WindowManager reported FLAG_SECURE on the foreground window. */
-    public void setActiveWindowFlagSecure(boolean secure) {
-        this.activeWindowFlagSecure = secure;
+    // spec/app/control/index.md, "No operation is ever active on a protected screen, while killed, unreconciled, paused for takeover, or without a live control tier"
+    /** Asks Android whether the app window in front is secure, which its window info does not say. */
+    CompletableFuture<Boolean> refreshSecureWindow() {
+        AccessibilityWindowInfo primary = Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+            ? null : findPrimaryAppWindow(getWindows());
+        if (primary == null) return CompletableFuture.completedFuture(false);
+        int id = primary.getId();
+        CompletableFuture<Boolean> secure = new CompletableFuture<>();
+        CompletableFuture.runAsync(() -> captureWindow(id, new TakeScreenshotCallback() {
+            @Override
+            public void onSuccess(ScreenshotResult result) {
+                result.getHardwareBuffer().close();
+                if (secureWindow == id) secureWindow = -1;
+                secure.complete(false);
+            }
+
+            @Override
+            public void onFailure(int errorCode) {
+                if (errorCode == ERROR_TAKE_SCREENSHOT_SECURE_WINDOW) secureWindow = id;
+                secure.complete(secureWindow == id);
+            }
+        }), SCREENSHOT_EXECUTOR);
+        if (Looper.myLooper() != Looper.getMainLooper()) awaitAnswer(secure);
+        return secure;
+    }
+
+    private static boolean awaitAnswer(CompletableFuture<Boolean> secure) {
+        try {
+            secure.get(SECURE_WINDOW_ANSWER_LIMIT_MS, TimeUnit.MILLISECONDS);
+            return true;
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return false;
+        } catch (ExecutionException | TimeoutException unanswered) {
+            return false;
+        }
+    }
+
+    @TargetApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    private synchronized void captureWindow(int id, TakeScreenshotCallback received) {
+        long wait = lastWindowCaptureElapsedMs + WINDOW_CAPTURE_INTERVAL_MS - SystemClock.elapsedRealtime();
+        if (wait > 0) SystemClock.sleep(wait);
+        lastWindowCaptureElapsedMs = SystemClock.elapsedRealtime();
+        takeScreenshotOfWindow(id, SCREENSHOT_EXECUTOR, received);
     }
 
     private ActionTarget lookupActionTarget(String nodeId, int expectedRevision) {
@@ -1805,23 +1922,26 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         builder.addStroke(new GestureDescription.StrokeDescription(path, 0L, durationMs));
         CompletableFuture<Boolean> done = new CompletableFuture<>();
         if (!current.getAsBoolean()) return false;
-        boolean accepted = dispatchGesture(builder.build(), new GestureResultCallback() {
-            @Override
-            public void onCompleted(GestureDescription gestureDescription) {
-                done.complete(true);
-            }
+        return performOwnTouch(() -> {
+            boolean accepted = dispatchGesture(builder.build(), new GestureResultCallback() {
+                @Override
+                public void onCompleted(GestureDescription gestureDescription) {
+                    done.complete(true);
+                }
 
-            @Override
-            public void onCancelled(GestureDescription gestureDescription) {
-                done.complete(false);
+                @Override
+                public void onCancelled(GestureDescription gestureDescription) {
+                    preemptForOwnerTouch();
+                    done.complete(false);
+                }
+            }, null);
+            if (!accepted) return false;
+            try {
+                return done.get(durationMs + 1_500L, TimeUnit.MILLISECONDS);
+            } catch (Exception failed) {
+                return false;
             }
-        }, null);
-        if (!accepted) return false;
-        try {
-            return done.get(durationMs + 1_500L, TimeUnit.MILLISECONDS);
-        } catch (Exception failed) {
-            return false;
-        }
+        });
     }
 
     /** Recheck the visible window after connecting or waking without trusting a cached app alone. */
@@ -1869,15 +1989,15 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             String effectivePkg = target.packageName;
             String effectiveActivity = activityOnWindow(effectivePkg, target.activityName, restrictedWindow,
                 primary == null ? -1 : primary.getId());
-            if (activePackage.isEmpty() && !effectivePkg.isEmpty() && !securityOverlay && !SYSTEM_UI_PACKAGE.equals(effectivePkg)) {
+            if (activePackage.isEmpty() && pkg.isEmpty() && !effectivePkg.isEmpty() && !securityOverlay && !SYSTEM_UI_PACKAGE.equals(effectivePkg)) {
                 activePackage = effectivePkg;
             }
             boolean privateTab = AlphaControlPolicy.isPrivateBrowserWindow(
                 effectivePkg,
                 primary != null && primary.getTitle() != null ? primary.getTitle().toString() : "",
-                activeWindowFlagSecure
+                false
             );
-            boolean protectedScreen = locked || activeWindowFlagSecure || privateTab || sensitive || securityOverlay
+            boolean protectedScreen = locked || privateTab || sensitive || securityOverlay
                 || AlphaControlPolicy.isEmergencySurface(effectivePkg, effectiveActivity);
             boolean blockedTarget = !effectivePkg.isEmpty() && AlphaControlPolicy.isBlockedObservation(effectivePkg, effectiveActivity);
             overlayEnvHandler.post(() -> {

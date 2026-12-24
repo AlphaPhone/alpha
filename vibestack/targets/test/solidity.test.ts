@@ -21,6 +21,7 @@ import {
   fixtureCitation,
   makeTestMemory,
   makeTestOwnerConfig,
+  writeTestFiles,
 } from "./_helpers.ts";
 
 const temps = createTempTracker();
@@ -486,6 +487,10 @@ describe("Mode-2 EVM/Solidity emitter and TargetBackend", () => {
     const webDir = path.join(root, "apps", "web");
     fs.mkdirSync(path.join(contractsDir, "out", "Vault.sol"), { recursive: true });
     fs.mkdirSync(path.join(webDir, "src", "gen"), { recursive: true });
+    fs.mkdirSync(path.join(contractsDir, "src"), { recursive: true });
+    fs.writeFileSync(path.join(contractsDir, "src", "Vault.sol"), "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.28;\ncontract Vault {}\n", "utf8");
+    fs.mkdirSync(path.join(contractsDir, "out", "Vault.t.sol"), { recursive: true });
+    fs.writeFileSync(path.join(contractsDir, "out", "Vault.t.sol", "VaultTest.abi.json"), JSON.stringify([{ type: "function", name: "test_deposit", inputs: [] }]), "utf8");
 
     fs.writeFileSync(
       path.join(contractsDir, "out", "Vault.sol", "Vault.abi.json"),
@@ -531,7 +536,6 @@ describe("Mode-2 EVM/Solidity emitter and TargetBackend", () => {
     );
     expect(checkWagmiAbiSync(root, contractsDir).ok).toBe(true);
 
-    fs.mkdirSync(path.join(contractsDir, "src"), { recursive: true });
     fs.writeFileSync(path.join(contractsDir, "foundry.toml"), '[profile.default]\nsrc = "src"\n', "utf8");
     fs.writeFileSync(
       path.join(contractsDir, "src", "Bad.sol"),
@@ -582,6 +586,15 @@ describe("Mode-2 EVM/Solidity emitter and TargetBackend", () => {
 
     const fp = await solidityTarget.fingerprint(contractsDir);
     expect(fp.id).toBe("solidity");
+    for (const dependency of ["lib/dep/src/D.sol", "foundry.lock"]) {
+      const inputs = () => [
+        solidityTarget.inputFingerprint?.(contractsDir, "tests", "normal"),
+        JSON.stringify(solidityTarget.fastStamps?.(root, contractsDir)),
+      ];
+      const before = inputs();
+      writeTestFiles(contractsDir, { [dependency]: "changed\n" });
+      expect(inputs().map((value, i) => value === before[i]), dependency).toEqual([false, false]);
+    }
 
     const prevCi = process.env.CI;
     try {
@@ -880,6 +893,17 @@ describe("Mode-2 EVM/Solidity emitter and TargetBackend", () => {
       expect(slitherFail?.ok).toBe(false);
       expect(slitherFail?.detail).toContain("reentrancy-eth");
       expect(await runVerify("slither", "skip")).toBeUndefined();
+
+      expect((await runVerify("aderyn"))?.ok).toBe(true);
+      fs.writeFileSync(
+        path.join(fakeBin, "aderyn"),
+        '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "aderyn 0.6.0"; exit 0; fi\necho "parse failure" >&2\nexit 101\n',
+        { mode: 0o755 },
+      );
+      fs.appendFileSync(path.join(contractsDir, "src", "Vault.sol"), "\ncontract Unaudited {}\n", "utf8");
+      const aderynCrash = await runVerify("aderyn");
+      expect(aderynCrash?.ok).toBe(false);
+      expect(aderynCrash?.detail).toContain("parse failure");
     } finally {
       process.env.PATH = prevPath;
     }

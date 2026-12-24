@@ -113,15 +113,17 @@ internal object CalendarAgentDelete {
             if (before.draft != null || before.pendingDeletion != null || before.selectedReminder != null) {
                 return refuse()
             }
-            val state = withTimeoutOrNull(syncTimeoutMs) { store.refreshForEdit(day, zone, ::current) }
+            // spec/app/calendar/sharing.md, "A change or deletion of an event the owner named is asked only for the open event, and only when its title is that name"
+            fun named(open: CalendarEvent) = matchesEvent(open, request, CalendarDateMath.startDate(open, zone), zone)
+            val openEvent = before.selectedEvent
+            if (openEvent != null && !named(openEvent)) return refuse()
+            val shownDay = if (openEvent == null) day else before.selectedDate
+            val state = withTimeoutOrNull(syncTimeoutMs) { store.refreshForEdit(shownDay, zone, ::current) }
                 ?: return refuse()
             if (!current() || !store.canReadCalendar(state)) return refuse()
 
-            // spec/app/calendar/sharing.md, "A change or deletion of an event the owner named is asked only for the open event, and only when its title is that name"
-            val openEvent = state.selectedEvent
             val target = if (openEvent != null) {
-                if (!matchesEvent(openEvent, request, today, zone)) return refuse()
-                openEvent
+                state.selectedEvent?.takeIf(::named) ?: return refuse()
             } else {
                 val found = findMatches(state.events, request, today, zone)
                 if (found.isEmpty()) {

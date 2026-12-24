@@ -45,7 +45,7 @@ struct AlphaMacWebView: NSViewRepresentable {
         }
         context.coordinator.webView = webView
 
-        webView.load(URLRequest(url: DistSchemeHandler.entryURL))
+        DistSchemeHandler.loadEntry(in: webView)
         return webView
     }
 

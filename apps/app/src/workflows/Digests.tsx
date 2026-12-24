@@ -2,7 +2,7 @@
 import { Effect, Exit } from "effect";
 import { type RefObject, useRef, useState, useSyncExternalStore } from "react";
 import { digestSourceState, digestStatusLabel, digestSummaryText, digestTemplateName, missedRunNowOffers } from "@elizaos/plugin-workflow-client";
-import { Alert, Button, ConfirmDialog, EmptyState, Input, ListRow, Spinner, StatusDot, Switch } from "@repo/ui";
+import { Alert, Button, ConfirmDialog, EmptyState, Input, ListRow, Spinner, StatusDot, Switch, dateFormat } from "@repo/ui";
 import { CalendarDays, ChevronRight, Plus, Sparkles, Sun } from "lucide-react";
 import { useMachine as useDigestDelivery } from "../../gen/app__digests.react.ts";
 import { useMachine } from "../../gen/app__digests__schedules.react.ts";
@@ -40,8 +40,8 @@ export function readyDigest(state: Schedules): boolean {
   return free(state) && state.row === 0 && canFile(state.runNow);
 }
 
-const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
-const shortDate = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
+const dateTime = dateFormat({ dateStyle: "medium", timeStyle: "short" });
+const shortDate = dateFormat({ dateStyle: "medium" });
 const formatAt = (value: string | number) => {
   const ms = typeof value === "number" ? value : Date.parse(value);
   return Number.isFinite(ms) ? dateTime.format(ms) : "";

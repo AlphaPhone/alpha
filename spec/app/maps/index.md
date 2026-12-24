@@ -843,8 +843,9 @@ The hours are shown on the card, and a provider's place is subtitled with
 its most specific category, with no category line where the provider names
 none; a saved place reads "Saved on this device", the phone's position
 "Your location" and a dropped pin "Selected location". Only the place on the
-card is handed on, and an arrival time only with a route, as the time of
-arrival. A place with a dialable number is called through the phone's
+card is handed on, and an arrival time only with a route and until the
+arrival, as the time of arrival: during guidance, from what is left of the
+route. A place with a dialable number is called through the phone's
 dialer, on the build that has Phone: Phone opens with the number filled in
 and nothing dials until the owner does it there. The card accepts one
 main line with 3 to 15 digits, an optional leading plus and ordinary
@@ -891,7 +892,7 @@ pure def lawSettledPlaceStillNeedsItsOwnCloseButton(samePlace: bool, closeVisibl
   placeArrived(true, true, 0, samePlace, closeVisible) iff (samePlace and closeVisible)
 
 pure def canHandOn(m: Maps, kind: HandOff): bool =
-  m.place > 0 and onScreen(m) and (kind == EtaShare implies (m.trip.route != 0 and (mode(m) == Directions or mode(m) == Navigating)))
+  m.place > 0 and onScreen(m) and (kind == EtaShare implies (m.trip.route != 0 and m.trip.guidance != N::Arrived and (mode(m) == Directions or mode(m) == Navigating)))
     and ((kind == SharePlace or kind == EmailPlace or kind == CopyLink or kind == CopyNumber) implies (not(googleShown(m)) and not(m.restricted)))
     and (kind == Call implies m.dialer)
     and (kind == CopyNumber implies not(m.copying))

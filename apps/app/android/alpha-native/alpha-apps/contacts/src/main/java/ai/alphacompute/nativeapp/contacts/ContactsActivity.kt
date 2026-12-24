@@ -18,10 +18,12 @@ import android.app.Application
 import android.content.ClipData
 import android.content.Intent
 import android.database.ContentObserver
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.Bundle
 import android.provider.ContactsContract
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -34,6 +36,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.window.Dialog
+import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
@@ -52,6 +55,7 @@ internal class ContactsTask(application: Application) : AndroidViewModel(applica
     var writing by mutableStateOf(false)
     var opened = false
     var returnToCaller = false
+    var awaitingAccess: Intent? = null
 }
 
 class ContactsActivity : ScreenActionActivity<ContactsScreenFrame>() {
@@ -61,6 +65,7 @@ class ContactsActivity : ScreenActionActivity<ContactsScreenFrame>() {
     private lateinit var contextPublisher: AlphaContextPublisher
     private val store get() = task.store
     private var isActivityResumed by mutableStateOf(false)
+    private var accessAsked by mutableStateOf(false)
     private val writing get() = task.writing
     private var pendingIntent: Intent? = null
     private val refreshes = Channel<Unit>(Channel.CONFLATED)
@@ -86,6 +91,22 @@ class ContactsActivity : ScreenActionActivity<ContactsScreenFrame>() {
     ) {
         contactPhotoLoader.clearAll()
         requestRefresh()
+    }
+
+    // spec/app/contacts/index.md, "After asking, the control opens Android's Settings"
+    private fun requestAccess() {
+        if (accessAsked) {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+            return
+        }
+        accessAsked = true
+        getPreferences(MODE_PRIVATE).edit { putBoolean(ACCESS_ASKED, true) }
+        permissionLauncher.launch(
+            arrayOf(
+                Manifest.permission.READ_CONTACTS,
+                Manifest.permission.WRITE_CONTACTS,
+            ),
+        )
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -187,19 +208,21 @@ class ContactsActivity : ScreenActionActivity<ContactsScreenFrame>() {
                         },
                         onSelectDisambiguation = { store.selectDisambiguatedContact(it) },
                         onDismissDisambiguation = store::dismissDisambiguation,
-                        onCallNumber = { number -> ContactsActionLauncher.dialNumber(this, number) },
-                        onMessageNumber = { number -> ContactsActionLauncher.messageNumber(this, number) },
-                        onEmailAddress = { email -> ContactsActionLauncher.sendEmail(this, email) },
+                        onCallNumber = { number ->
+                            if (!ContactsActionLauncher.dialNumber(this, number)) store.showStatusBanner(UNOPENED_NUMBER)
+                        },
+                        onMessageNumber = { number ->
+                            if (!ContactsActionLauncher.messageNumber(this, number)) store.showStatusBanner(UNOPENED_NUMBER)
+                        },
+                        onEmailAddress = { email ->
+                            if (!ContactsActionLauncher.sendEmail(this, email)) {
+                                store.showStatusBanner("Couldn’t open an email app for this address.")
+                            }
+                        },
                         onShareContact = { contact -> ContactsActionLauncher.shareContact(this, contact) },
                         onAskAlpha = { prompt -> AlphaCrossAppIntents.launchAskAlpha(this, initialPrompt = prompt) },
-                        onRequestPermissions = {
-                            permissionLauncher.launch(
-                                arrayOf(
-                                    Manifest.permission.READ_CONTACTS,
-                                    Manifest.permission.WRITE_CONTACTS,
-                                ),
-                            )
-                        },
+                        accessAsked = accessAsked,
+                        onRequestPermissions = ::requestAccess,
                         onDismissStatusBanner = store::clearStatusBanner,
                     )
 
@@ -224,6 +247,8 @@ class ContactsActivity : ScreenActionActivity<ContactsScreenFrame>() {
 
     override fun onResume() {
         super.onResume()
+        accessAsked = getPreferences(MODE_PRIVATE).getBoolean(ACCESS_ASKED, false) ||
+            shouldShowRequestPermissionRationale(Manifest.permission.READ_CONTACTS)
         isActivityResumed = true
         contactPhotoLoader.clearAll()
         requestRefresh()
@@ -231,8 +256,11 @@ class ContactsActivity : ScreenActionActivity<ContactsScreenFrame>() {
             for (request in refreshes) {
                 withContext(task.providerDispatcher) { store.refreshFromSystemProvider() }
                 if (writing) continue
-                val launch = pendingIntent ?: continue
+                val launch = pendingIntent
+                    ?: task.awaitingAccess?.takeIf { store.uiState.value.permissions.readContacts }
+                    ?: continue
                 pendingIntent = null
+                task.awaitingAccess = null
                 task.opened = true
                 handleIntent(launch)
                 currentScreen()
@@ -345,6 +373,13 @@ class ContactsActivity : ScreenActionActivity<ContactsScreenFrame>() {
         }
 
         if (!store.acceptsExternalNavigation()) return
+        val opensSavedContact = parsed.mode == ParsedContactsIntent.Mode.VIEW_CONTACT ||
+            parsed.mode == ParsedContactsIntent.Mode.SHOW_OR_CREATE_CONTACT
+        if (opensSavedContact && !store.uiState.value.permissions.readContacts) {
+            task.returnToCaller = false
+            task.awaitingAccess = intent
+            return
+        }
         val shouldReturn = intent.getBooleanExtra(ContactsIntentParser.EXTRA_FINISH_ON_SAVE_COMPLETED, false)
         when (parsed.mode) {
             ParsedContactsIntent.Mode.PICK_CONTACT -> {
@@ -369,10 +404,6 @@ class ContactsActivity : ScreenActionActivity<ContactsScreenFrame>() {
             }
             ParsedContactsIntent.Mode.SHOW_OR_CREATE_CONTACT -> {
                 store.setPickerMode(false)
-                if (!store.uiState.value.permissions.readContacts) {
-                    task.returnToCaller = false
-                    return
-                }
                 val matchedId = store.findContactIdByPhone(parsed.prefillPhone)
                 val opened = if (matchedId != null) {
                     store.openContact(matchedId)
@@ -406,5 +437,10 @@ class ContactsActivity : ScreenActionActivity<ContactsScreenFrame>() {
         }
         setResult(Activity.RESULT_OK, result)
         finish()
+    }
+
+    private companion object {
+        const val ACCESS_ASKED = "asked_contacts"
+        const val UNOPENED_NUMBER = "Couldn’t open this number. Check it and try again."
     }
 }

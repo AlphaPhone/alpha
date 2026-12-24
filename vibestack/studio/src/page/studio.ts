@@ -4,7 +4,7 @@
 import { useRef, useSyncExternalStore } from "react";
 import { enabled as allowed, type Event as SessionEvent, type Session } from "../../gen/index.ts";
 import { enabled, step, type Event as Edit, type Outline, type Rule, type Story } from "../../gen/outline.ts";
-import { bodyOf, itemsOf, nodeId, nodesOfOutline, specOrder, textBody, textOf, type Item } from "../markdown.ts";
+import { bodyOf, itemsOf, nodeId, nodesOfOutline, outlineOf, specOrder, textBody, textOf, type Item } from "../markdown.ts";
 import type { Result } from "../../../pipeline.ts";
 import type { DeviceView } from "../device.ts";
 import type { Snapshot, SpecView } from "../project.ts";
@@ -604,14 +604,19 @@ function once<T>(key: () => unknown, work: () => T): () => T {
   let at: unknown = once, value: T;
   return () => { const k = key(); if (k !== at) { at = k; value = work(); } return value; };
 }
-/** An outline's text, as it is and tidied, written once: every edit makes another outline (gen/outline.ts, `step`). */
-const written = new WeakMap<Outline, { raw: string; tidy?: string }>();
+/** An outline's published text over `orig`, written once: every edit makes another outline (gen/outline.ts, `step`). */
+const written = new WeakMap<Outline, { orig: string | null; text: string }>();
 /** The text a spec would be published as: as it was if nothing changed, tidied if something did. */
 export const publishedText = (spec: Working) => {
   if (spec.deleted) return null;
-  const text = written.get(spec.outline) ?? { raw: textOf(spec.outline) };
-  written.set(spec.outline, text);
-  return text.raw === spec.orig ? text.raw : (text.tidy ??= textOf(spec.outline, true));
+  const { file, orig, outline } = spec;
+  const known = written.get(outline);
+  if (known && known.orig === orig) return known.text;
+  const raw = textOf(outline);
+  const unedited = orig !== null && (raw === orig || raw === textOf(outlineOf(file, orig)));
+  const text = unedited ? orig : textOf(outline, true);
+  written.set(outline, { orig, text });
+  return text;
 };
 export const isDirty = (spec: Working) => spec.deleted || spec.orig === null || publishedText(spec) !== spec.orig;
 export const dirtySpecs = () => S.specs.filter(isDirty);
@@ -886,6 +891,22 @@ export function find(id: string) {
     if (r >= 0) return { spec, s, story, r, rule: story.rules[r] };
   }
 }
+const drafting = new Set<string>();
+/** Draw a spec's graph from its outline as it is now, again if it changes before the answer. */
+function draftGraph(spec: Working) {
+  const { file, outline } = spec;
+  const text = publishedText(spec);
+  if (text === null || drafting.has(file)) return;
+  drafting.add(file);
+  postGraph(file, text).finally(() => drafting.delete(file)).then((graph) => {
+    const now = S.specs.find((s) => s.file === file);
+    if (!now || !isDirty(now)) return;
+    if (now.outline !== outline) return draftGraph(now);
+    S.draftGraphs.set(file, graph);
+    redraw();
+  }).catch(() => { S.draftGraphs.delete(file); redraw(); });
+}
+const redrawGraphs = (...specs: Working[]) => { for (const spec of specs) if (S.draftGraphs.has(spec.file)) draftGraph(spec); };
 /** Apply events to a spec's outline, all or none: false, and nothing changed, if the outline refuses one. */
 export function apply(spec: Working, ...events: Edit[]) {
   let o = spec.outline;
@@ -894,6 +915,7 @@ export function apply(spec: Working, ...events: Edit[]) {
     o = step(o, e);
   }
   spec.outline = o;
+  redrawGraphs(spec);
   if (events.some((e) => e.type !== "editRule")) structureVer++;
   redraw();
   return true;
@@ -918,11 +940,10 @@ export function change(fn: () => boolean | void, message?: string) {
 export function undo() {
   const was = S.history.pop();
   if (!was) return;
-  S.specs = was;
+  S.specs = merge(S.snap!, was);
   S.editing.clear();
   S.items.clear();
-  S.draftGraphs.clear();
-  structureVer++;
+  redrawGraphs(...S.specs);
   redraw();
 }
 
@@ -1006,10 +1027,7 @@ export function addRuleFromGraph(spec: Working, storyTitle: string, heading: str
     }
     return ok;
   }, `Added “${ruleTitle}”`);
-  if (ok) {
-    const text = publishedText(spec);
-    if (text !== null) void postGraph(spec.file, text).then((g) => { S.draftGraphs.set(spec.file, g); redraw(); }).catch(() => undefined);
-  }
+  if (ok) draftGraph(spec);
   return ok;
 }
 export function removeNode(id: string) {
@@ -1049,6 +1067,7 @@ function applyPair(firstSpec: Working, firstEvents: Edit[], secondSpec: Working,
   }
   firstSpec.outline = first;
   secondSpec.outline = second;
+  redrawGraphs(firstSpec, secondSpec);
   structureVer++;
   redraw();
   return true;

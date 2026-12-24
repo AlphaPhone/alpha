@@ -76,10 +76,10 @@ internal object CalendarAgentEdit {
         val clock = edit.changeTime() ?: LocalTime.of(base.startHour, base.startMinute)
         val wall = date.atTime(clock)
         val offset = zone.rules.getValidOffsets(wall).singleOrNull() ?: return null
-        val length = edit.changeDurationMinutes()?.times(60_000L) ?: (event.endEpochMs - event.startEpochMs)
+        val length = edit.changeDurationMinutes()?.times(60_000L) ?: (event.storedEndMs - event.startEpochMs)
         val from = wall.toInstant(offset).toEpochMilli()
         val until = from + length
-        if (length <= 0 || !CalendarDateMath.supportsEpoch(from) || !CalendarDateMath.supportsEpoch(until)) return null
+        if (length < 0 || !CalendarDateMath.supportsEpoch(from) || !CalendarDateMath.supportsEpoch(until)) return null
         if (edit.changeTime() == null && edit.changeDate() == null && from != event.startEpochMs) return null
         val end = Instant.ofEpochMilli(until).atZone(zone)
         if (zone.rules.getValidOffsets(end.toLocalDateTime()).size != 1) return null
@@ -125,7 +125,8 @@ internal object CalendarAgentEdit {
                 .put("timeZone", if (zone.id == "Z") "UTC" else zone.id).put("events", events)
             if (shown != null) {
                 val (start, end) = CalendarDateMath.computeDraftEpochRange(shown, zone) ?: return refuse()
-                result.put("shown", summary(shown.title, start, end, shown.isAllDay))
+                val displayEnd = shown.editingEvent?.takeIf { end <= start }?.endEpochMs ?: end
+                result.put("shown", summary(shown.title, start, displayEnd, shown.isAllDay))
             }
             if (!current()) return refuse()
             return verified.reply(true, result.toString(), null)

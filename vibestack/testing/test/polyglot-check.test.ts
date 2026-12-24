@@ -277,6 +277,102 @@ describe("Python static story evidence", () => {
   });
 });
 
+describe("Kotlin and Swift story evidence", () => {
+  const moves = `// ${cite("spec/index.md", "Story: Move player")}`;
+
+  it("binds citations through expression bodies, body-less classes and annotations over several lines", () => {
+    const root = makeProject({
+      "src/test/kotlin/MoveTest.kt": [
+        "package game",
+        "class Row(val a: Int)",
+        "class Grid(",
+        "  val rows: List<Row>,",
+        ")",
+        "class MoveTest {",
+        "  @Test fun suspends() = runTest {",
+        `    ${moves}`,
+        "    check(move(listOf(1).map { it }))",
+        `    ${moves}`,
+        "  }",
+        '  @Test fun compares() = assertEquals(1, move(name.replace(""""url"""", """"tint":"MIST"""")))',
+        "  @Test fun other(): Unit = check(move(2))",
+        `  ${moves}`,
+        "  @Config(",
+        "    sdk = [1], shadows = arrayOf(Row::class),",
+        "  )",
+        "  @Test",
+        "  fun configured() { check(move(3)) }",
+        `  ${moves}`,
+        "  @Test",
+        "  @Config(",
+        "    sdk = [1],",
+        "  )",
+        "  fun configuredLast() { check(move(4)) }",
+        '  @Test fun closes() { println("${list.joinToString(")") { "${it}]" }}") }',
+        `  ${moves}`,
+        '  @Test fun opens() { println("${list.joinToString("(")}") }',
+        "  @Test fun `is sad :(`() { check(move(5)) }",
+        `  ${moves}`,
+        "  @Test fun last() { check(move(6)) }",
+        "}",
+      ].join("\n"),
+    });
+    expect(polyglotTestNames(path.join(root, "src/test/kotlin/MoveTest.kt"), "spec")).toEqual(new Map([
+      [8, ["game.MoveTest.suspends"]],
+      [10, ["game.MoveTest.suspends"]],
+      [14, ["game.MoveTest.configured"]],
+      [20, ["game.MoveTest.configuredLast"]],
+      [27, ["game.MoveTest.opens"]],
+      [30, ["game.MoveTest.last"]],
+    ]));
+  });
+
+  it("finds Swift tests whose @Test shares a line with the function or spans several", () => {
+    const root = makeProject({
+      "Package.swift": "// swift-tools-version: 6.0\n",
+      "spec/index.md": SPEC_INDEX,
+      "Sources/Game/Move.swift": "public func move(_ by: Int) -> Int { by }\n",
+      "Tests/GameTests/MoveTests.swift": [
+        "import Testing",
+        "import Game",
+        "struct MoveTests {",
+        "  let origin = 0",
+        `  ${moves}`,
+        '  @Test("moves (once)") func moves() { #expect(move(1) == 1) }',
+        "  @Test func uncited() { #expect(move(2) == 2) }",
+        "  @Test(",
+        "    arguments: [1, 2]",
+        "  )",
+        "  func uncitedArguments(by: Int) { #expect(move(by) == by) }",
+        "}",
+      ].join("\n"),
+      "Tests/GameTests/HeaderTests.swift": [
+        "@testable import Game",
+        moves,
+        "import XCTest",
+        "final class HeaderTests: XCTestCase {",
+        "  func testOne() { XCTAssertEqual(move(1), 1) }",
+        "  func testTwo() { XCTAssertEqual(move(2), 2) }",
+        "}",
+      ].join("\n"),
+      "Tests/GameTests/SuiteTests.swift": [
+        "import Testing",
+        "import Game",
+        "let origin = 0",
+        moves,
+        "@Suite struct SuiteTests {",
+        "  @Test func first() { #expect(move(1) == 1) }",
+        "  @Test func uncitedSecond() { #expect(move(2) == 2) }",
+        "}",
+      ].join("\n"),
+    });
+    const { problems, notes, details } = inspectProject(root);
+    expect(problems).toHaveLength(1);
+    expect(details.match(/\w+Tests\.swift:\d+/g)).toEqual(["MoveTests.swift:7", "MoveTests.swift:11", "SuiteTests.swift:7"]);
+    expect(notes).toEqual([]);
+  });
+});
+
 describe("Rust story evidence", () => {
   const citation = "// " + cite("spec/index.md", "Story: Move player");
   const base = {

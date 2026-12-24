@@ -390,6 +390,10 @@ class PhotosLogicTest {
         assertEquals("12.2 MP", PhotosOrganizer.formatMegapixels(4032, 3024))
         assertEquals("1/125 s", PhotosOrganizer.formatShutterSpeed("0.008"))
         assertEquals("2.0 s", PhotosOrganizer.formatShutterSpeed("2.0"))
+        assertEquals(
+            listOf("1/4 s", "0.3 s", "1/3 s", "0.4 s", "1/2 s", "0.6 s", "0.8 s", "1.0 s"),
+            listOf("0.25", "0.3", "0.3333", "0.4", "0.5", "0.6", "0.8", "1").map(PhotosOrganizer::formatShutterSpeed),
+        )
 
         val exif = PhotoExifMetadata(cameraMake = "Alpha", cameraModel = "Alpha Phone 1")
         assertEquals("Alpha Phone 1", exif.cameraSummary)
@@ -868,7 +872,7 @@ class PhotosLogicTest {
             replySink = { _, _, json, _ -> response = json },
         )
         assertTrue(PhotosAgentOpenHandler.apply(store, filterQuery))
-        assertEquals("""{"view":"photos","tab":"all"}""", response)
+        assertEquals("""{"view":"photos","tab":"all","count":1}""", response)
         assertTrue(store.uiState.value.searchExpanded)
         assertEquals("Screenshot", store.uiState.value.searchQuery)
         assertEquals(listOf(3L), store.uiState.value.visibleItems.map { it.id })
@@ -883,7 +887,7 @@ class PhotosLogicTest {
             replySink = { _, _, json, _ -> response = json },
         )
         assertTrue(PhotosAgentOpenHandler.apply(store, filterVideos))
-        assertEquals("""{"view":"photos","tab":"videos"}""", response)
+        assertEquals("""{"view":"photos","tab":"videos","count":1}""", response)
         assertEquals(PhotosTab.VIDEOS, store.uiState.value.selectedTab)
         assertEquals("", store.uiState.value.searchQuery)
         assertFalse(store.uiState.value.searchExpanded)
@@ -899,8 +903,26 @@ class PhotosLogicTest {
             replySink = { _, _, json, _ -> response = json },
         )
         assertTrue(PhotosAgentOpenHandler.apply(store, clearAll))
-        assertEquals("""{"view":"photos","tab":"all"}""", response)
+        assertEquals("""{"view":"photos","tab":"all","count":3}""", response)
         assertEquals(PhotosTab.ALL, store.uiState.value.selectedTab)
         assertEquals(3, store.uiState.value.visibleItems.size)
+
+        for ((route, album) in listOf("albums" to null, "album/Camera" to "camera")) {
+            store.setSearchExpanded(true)
+            store.updateSearch("Screenshot")
+            val open = VerifiedAgentOpen(
+                uri = "alpha://photos/$route",
+                claimId = "p-$route",
+                ticket = 4,
+                nonce = "n-$route",
+                payload = null,
+                replySink = { _, _, json, _ -> response = json },
+            )
+            assertTrue(PhotosAgentOpenHandler.apply(store, open))
+            assertEquals("""{"view":"photos","tab":"albums","count":${store.uiState.value.visibleItems.size}}""", response)
+            assertEquals(album, store.uiState.value.selectedAlbumId)
+            assertEquals("", store.uiState.value.searchQuery)
+            assertEquals(2, store.uiState.value.albums.size)
+        }
     }
 }

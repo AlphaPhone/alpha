@@ -1,5 +1,5 @@
 // spec/app/photos/index.md, "Story: Browse the library"; spec/app/photos/index.md, "Story: Give Photos access"; spec/app/photos/index.md, "Story: Change albums from what I am looking at"; spec/app/photos/index.md, "Story: Select photos"
-import { MediaId as MediaIdSchema, type AlbumChange, type LibraryAccess, type MediaId, type MediaItem, type MediaPage, type OwnedAlbum, type PhotosClient } from "@elizaos/os-bridges"
+import { MediaId as MediaIdSchema, type AlbumChange, type LibraryAccess, type MediaId, type MediaItem, type MediaPage, type OwnedAlbum, type PhotosClient, type Reviewed } from "@elizaos/os-bridges"
 import * as Library from "../../gen/app__photos.effect.vibe"
 import type { Actor } from "../../gen/app__photos__actor.effect.vibe"
 import * as Viewer from "../../gen/app__photos__viewer.effect.vibe"
@@ -158,9 +158,21 @@ export effect function imageScanScope(origin: Library.Photos): boolean!!PhotosPo
 
 type Fetch = Extract<Library.Effect, { readonly tag: "Fetch" }>
 
+/** Every item of an album the owner made: the phone pages it by its items' ids, not by when they were taken. */
+async function wholeAlbum(phone: PhotosClient, album: ListedAlbum["target"]): Promise<MediaPage> {
+  let page = await phone.list({ album, limit: pageLimit, thumbnails: false })
+  const items = [...page.items]
+  while (page.next !== null) {
+    page = await phone.list({ before: page.next, album, limit: pageLimit, thumbnails: false })
+    items.push(...page.items)
+  }
+  return { ...page, items }
+}
+
 /** A native page as requested, with ownership independently enforced where Android did not grant library access. */
 async function phonePage(phone: PhotosClient, request: Fetch, cursor: MediaPage["next"], album?: ListedAlbum): Promise<MediaPage> {
   const before = cursor ?? undefined
+  if (album?.target.startsWith("custom:")) return wholeAlbum(phone, album.target)
   if (album !== undefined) return phone.list({ before, album: album.target, limit: pageLimit, thumbnails: false })
   // spec/app/photos/index.md, "Story: See what Alpha took without library access"
   if (request.own) return phone.list({ before, limit: pageLimit, thumbnails: false })
@@ -219,7 +231,8 @@ function sameCameraContent(before: MediaItem, after: MediaItem): boolean {
       : after.contentRevision === before.contentRevision)
 }
 
-function errorCode(cause: unknown): string | undefined {
+/** The code the phone refused a call with, if it gave one. */
+export function errorCode(cause: unknown): string | undefined {
   const inner = typeof cause === "object" && cause !== null && "cause" in cause ? cause.cause : cause
   return typeof inner === "object" && inner !== null && "code" in inner && typeof inner.code === "string" ? inner.code : undefined
 }
@@ -569,6 +582,15 @@ export effect function openCameraAlbum(photo: number, revision: number, ticket: 
 
 type WriteAlbum = Extract<Library.Effect, { readonly tag: "WriteAlbum" }>
 
+/** The phone starts an album around its first item, so one made without a selection is started around the newest item, which is then taken out. */
+type AlbumStart = Extract<AlbumChange, { readonly operation: "create" }> & { readonly mediaId: MediaId; readonly mediaRevision: MediaItem["revision"] }
+
+effect function newestItem(client: PhotosClient): (Reviewed | undefined)!! {
+  const page = tryPromise(() => client.list({ limit: 1, thumbnails: false })) catch () => undefined
+  const item = page?.items[0]
+  return item === undefined ? undefined : reviewed({ kind: "phone", item })
+}
+
 effect function albumWritten(request: WriteAlbum): Library.Event!!(PhotosPort | Catalog) {
   const { phone, browser } = try PhotosPort
   const cache = try Catalog
@@ -583,8 +605,12 @@ effect function albumWritten(request: WriteAlbum): Library.Event!!(PhotosPort | 
     const album = owned !== undefined && "kind" in owned ? owned : undefined
     const written = tryPromise(() => local.writeAlbum({ change: request.change, album, name: request.name, items })) catch () => undefined
     if (written) {
-      if (existing !== undefined && album !== undefined && request.change === "Rename") {
-        try cache.updateAlbum(request.album, { ...existing, title: request.name, owned: { ...album, name: request.name } })
+      if (existing !== undefined && album !== undefined && request.change !== "Delete") {
+        const current = (tryPromise(() => local.albums()) catch () => undefined)?.find((one) => one.id === album.id)
+        if (current !== undefined) {
+          const count = existing.count + current.memberIds.length - album.memberIds.length
+          try cache.updateAlbum(request.album, { ...existing, title: current.name, owned: current, count })
+        }
       }
       try cache.changed()
     }
@@ -593,8 +619,9 @@ effect function albumWritten(request: WriteAlbum): Library.Event!!(PhotosPort | 
   const album = owned !== undefined && !("kind" in owned) ? owned : undefined
   const rows = try targets(request.items)
   if (Option.isNone(phone) || rows.length !== request.items.length) return refusal
-  let update: AlbumChange | undefined
-  if (request.change === "Create") update = { operation: "create", name: request.name }
+  const first = request.change === "Create" ? rows[0]?.item ?? (try newestItem(phone.value)) : undefined
+  let update: AlbumChange | AlbumStart | undefined
+  if (first !== undefined) update = { operation: "create", name: request.name, mediaId: first.id, mediaRevision: first.revision }
   else if (album !== undefined && request.change === "Rename") update = { operation: "rename", id: album.id, revision: album.revision, name: request.name }
   else if (album !== undefined && request.change === "Delete") update = { operation: "delete", id: album.id, revision: album.revision }
   if (update === undefined && album === undefined) return refusal
@@ -612,8 +639,10 @@ effect function albumWritten(request: WriteAlbum): Library.Event!!(PhotosPort | 
   }
   if (current === undefined) return refusal
   let latest: Pick<OwnedAlbum, "id" | "revision"> = current
-  for (const { item } of request.change === "Create" || request.change === "Add" || request.change === "Remove" ? rows : []) {
-    const operation = request.change === "Remove" ? "remove" : "add"
+  const chosen = request.change === "Rename" || request.change === "Delete" ? [] : rows.map((row) => row.item)
+  const members = first === undefined ? chosen : chosen.length === 0 ? [first] : chosen.slice(1)
+  const operation = request.change === "Remove" || (first !== undefined && chosen.length === 0) ? "remove" : "add"
+  for (const item of members) {
     const { id, revision } = latest
     const attempted = try exit(tryPromise(() => phone.value.changeAlbum({ operation, id, revision, mediaId: item.id, mediaRevision: item.revision })))
     if (Exit.isFailure(attempted)) {

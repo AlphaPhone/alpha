@@ -4,6 +4,8 @@ import ai.alphacompute.ipc.HostedInference
 import ai.alphacompute.nativeapp.common.ipc.AgentConnectionState
 import ai.alphacompute.nativeapp.common.ui.ComposerInput
 import ai.alphacompute.nativeapp.common.ui.rememberComposerInput
+import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.os.Looper
 import android.view.View
 import androidx.activity.ComponentActivity
@@ -39,6 +41,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
@@ -325,6 +328,17 @@ class AssistantAccessibilityTest {
         }
     }
 
+    // spec/app/assistant/composer.md, "A shared result adds its file and leaves the owner's draft as written"
+    @Test
+    fun everyShareReachesTheAssistantAlreadyOpenInsteadOfASecondOneOnTheSameDatabase() {
+        val app = RuntimeEnvironment.getApplication()
+        for (action in listOf(Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE, AssistantScreenshotCodec.ACTION_ADD_SCREENSHOT_TO_CHAT)) {
+            val modes = app.packageManager.queryIntentActivities(Intent(action).setType("image/png").setPackage(app.packageName), 0)
+                .map { it.activityInfo.launchMode }
+            assertEquals(action, setOf(ActivityInfo.LAUNCH_SINGLE_TASK), modes.toSet())
+        }
+    }
+
     @Test
     fun openThreadsRequestOpensDrawerToSettledThreadsPanelBeforeConsumingNonce() {
         for (coldStart in listOf(false, true)) {
@@ -337,12 +351,17 @@ class AssistantAccessibilityTest {
                     val screen = ComposeView(controller.get())
                     screen.setParentCompositionContext(recomposer)
                     controller.get().setContentView(screen)
+                    val lastUsed = System.currentTimeMillis() / 1_000L - Duration.ofDays(3).seconds
                     val state = mutableStateOf(
                         AssistantUiState(
+                            threads = (1..40).map {
+                                AssistantThread("thread-$it", "Chat $it", "Now", emptyList(), updatedEpochSec = lastUsed)
+                            },
                             openThreadsRequestNonce = if (coldStart) 1L else 0L,
                         ),
                     )
                     val handled = mutableListOf<Long>()
+                    val selected = mutableListOf<String>()
                     val navigation = AssistantScreenNavigation(
                         { state.value },
                         {},
@@ -358,10 +377,11 @@ class AssistantAccessibilityTest {
                             inferenceProvider = HostedInference.CLOUD,
                             navigation = navigation,
                             keyboardViewportBottom = { 640 },
-                            onSelectThread = {},
+                            onSelectThread = { selected.add(it) },
                             onNewThread = {},
                             onComposerChange = {},
                             onSendPrompt = {},
+                            onCancelEditing = { state.value = state.value.copy(editingTurn = null) },
                             onOpenVoice = {},
                             onCloseVoice = { _, _ -> true },
                             onStopVoice = {},
@@ -407,6 +427,17 @@ class AssistantAccessibilityTest {
                     if (!coldStart) {
                         assertEquals(AssistantPanel.CHAT, navigation.current()?.panel)
                         assertProviderAbsent()
+                        // spec/app/assistant/composer.md, "Back, or removing the mark, leaves an edit as an ordinary draft"
+                        state.value = state.value.copy(
+                            composerText = "Edited",
+                            editingTurn = AssistantTurn("sent", TurnAuthor.USER, "Sent", "Now"),
+                        )
+                        pump(5)
+                        controller.get().onBackPressedDispatcher.onBackPressed()
+                        assertEquals(null, state.value.editingTurn)
+                        assertEquals("Edited", state.value.composerText)
+                        assertEquals(false, controller.get().isFinishing)
+                        pump(5)
                         state.value = state.value.copy(openThreadsRequestNonce = 1L)
                     }
                     pump(45)
@@ -414,6 +445,21 @@ class AssistantAccessibilityTest {
                     assertEquals("coldStart=$coldStart", 0L, state.value.openThreadsRequestNonce)
                     assertEquals("coldStart=$coldStart", AssistantPanel.THREADS, navigation.current()?.panel)
                     assertProviderAbsent()
+                    if (coldStart) {
+                        // spec/app/assistant/chats.md, "Story: Find my conversations"
+                        val list = root.semanticsOwner.rootSemanticsNode.walk().single {
+                            it.config.contains(SemanticsActions.ScrollToIndex)
+                        }
+                        assertTrue(list.config[SemanticsActions.ScrollToIndex].action!!.invoke(39))
+                        pump(5)
+                        val oldest = root.semanticsOwner.rootSemanticsNode.walk().single { node ->
+                            node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == "Chat 40" } == true
+                        }
+                        assertTrue(oldest.boundsInRoot.height >= 48f)
+                        assertTrue(oldest.config[SemanticsProperties.Text].none { it.text == "Now" })
+                        assertTrue(oldest.config[SemanticsActions.OnClick].action!!.invoke())
+                        assertEquals(listOf("thread-40"), selected)
+                    }
                 } finally {
                     recomposer.cancel()
                     scope.cancel()

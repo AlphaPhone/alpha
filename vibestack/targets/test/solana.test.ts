@@ -25,6 +25,7 @@ import {
   makeTestMemory,
   makeTestOwnerConfig,
   writeEmittedFiles,
+  writeTestFiles,
 } from "./_helpers.ts";
 
 const temps = createTempTracker();
@@ -152,6 +153,35 @@ pure val initial: State = { counter: 0 }
 \`\`\`quint
 pure def increment(s: State, delta: int, by: Pubkey): State =
   { counter: s.counter + delta }
+\`\`\`
+`;
+
+const counterSpecMd = (title: string, transition: string) => `# ${title}
+
+## Types
+
+### Counter state
+
+\`\`\`quint
+import num.* from "./num"
+
+type State = { count: U64 }
+\`\`\`
+
+## Initial state
+
+### Starts at zero
+
+\`\`\`quint
+pure val initial: State = { count: 0 }
+\`\`\`
+
+## Transitions
+
+### Bump
+
+\`\`\`quint
+pure def ${transition}(s: State, delta: U64): State = { count: s.count + delta }
 \`\`\`
 `;
 
@@ -464,7 +494,39 @@ describe("Solana Codama IDL parity and TargetBackend", () => {
     const fp = await solanaTarget.fingerprint(ownerDir);
     expect(fp.id).toBe("solana");
     expect(solanaTarget.fastStamps?.(root, ownerDir).length).toBeGreaterThan(0);
-    expect(solanaTarget.inputFingerprint?.(ownerDir, "types", "normal")).toBeTruthy();
+    for (const config of ["clippy.toml", "rustfmt.toml"]) {
+      const before = solanaTarget.inputFingerprint?.(ownerDir, "types", "normal");
+      fs.writeFileSync(path.join(ownerDir, config), "# changed\n", "utf8");
+      expect(solanaTarget.inputFingerprint?.(ownerDir, "types", "normal"), config).not.toBe(before);
+    }
+  });
+
+  it.concurrent("checks an owner of two spec modules against one IDL or one IDL per program", async () => {
+    const one = await compileSpecMd("one", counterSpecMd("One", "bumpA"));
+    const two = await compileSpecMd("two", counterSpecMd("Two", "bumpB"));
+    const specs = [...one.specs, ...two.specs.filter((s) => s.name === "two")];
+    const models = new Map([...one.models, ...two.models]);
+    const root = makeTempDir("vs-solana-two-");
+    const ownerDir = path.join(root, "programs", "pair");
+    const owner = makeSolanaOwnerConfig({ stages: { types: "anchor", tests: "cargo", explore: "skip", verify: "none", audit: "skip" } });
+    const emitted = await solanaTarget.emitOwner({ root, ownerDir, namespace: "pair", owner, specs, models, needed: ["one", "two", "num"] });
+    writeEmittedFiles(path.join(ownerDir, "gen"), emitted.files);
+    const instruction = (name: string) => ({ name, accounts: [], args: [{ name: "delta", type: "u64" }] });
+    const idl = (name: string, instructions: string[]) => JSON.stringify({ metadata: { name }, instructions: instructions.map(instruction) });
+    const check = async (idls: Record<string, string>) => {
+      fs.rmSync(path.join(ownerDir, "target"), { recursive: true, force: true });
+      writeTestFiles(ownerDir, { "codama.json": "{}\n", ...idls });
+      const base = { root, ownerDir, dirPrefix: "programs/pair", owner, memory: makeMemory(root) };
+      const outcomes = [await solanaTarget.typecheck(base), await solanaTarget.verify?.({ ...base, specs, models })];
+      return outcomes.map((outcome) => (outcome?.detail ?? "").match(/\[[a-z-]+\] \w+ \w+ "\w+"/g) ?? []);
+    };
+
+    expect(await check({ "target/idl/pair.json": idl("pair", ["bump_a", "bump_b"]) })).toEqual([[], []]);
+    expect(await check({ "target/idl/one.json": idl("one", ["bump_a"]), "target/idl/other.json": idl("other", ["bump_b"]) })).toEqual([[], []]);
+    const drained = ['[instruction-undocumented] Codama instruction "drain"'];
+    expect(await check({ "target/idl/pair.json": idl("pair", ["bump_a", "bump_b", "drain"]) })).toEqual([drained, drained]);
+    const missing = ['[instruction-missing] Quint transition "bumpB"'];
+    expect(await check({ "target/idl/one.json": idl("one", ["bump_a"]) })).toEqual([missing, missing]);
   });
 
   it.skipIf(!rust || !hasCargo("clippy") || !hasCargo("fmt"))("enforces single-pass strict clippy, cargo fmt --check, and nightly Trident verification on Solana owners", async () => {

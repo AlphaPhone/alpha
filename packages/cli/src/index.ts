@@ -41,8 +41,6 @@ export {
   type GcpMachineProfile,
 } from "./commands/suite-gcp-aosp.ts";
 export {
-  CORE_AUTH_BACKUP_DIR,
-  CORE_AUTH_DEVICE_DIR,
   CORE_PACKAGE,
   DEFAULT_EMBEDDING_MODEL_ID,
   DEFAULT_LOCAL_MODEL_ID,

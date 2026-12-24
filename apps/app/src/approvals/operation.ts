@@ -1,7 +1,7 @@
 // spec/app/approvals/operation.md, "Story: Know what the agent is asking for"; spec/app/approvals/proposal.md, "Story: Be asked before Alpha acts"
 import type { Operation, Preference } from "../../gen/app__approvals__operation.ts";
 import { emergency, provable } from "../../gen/app__approvals__operation.ts";
-import type { Result } from "../../gen/app__approvals__proposal.ts";
+import type { Claim, Result } from "../../gen/app__approvals__proposal.ts";
 
 /** Display details and execution hooks for one agent proposal held beside the approvals machine. */
 export interface ProposalDetail {
@@ -12,6 +12,8 @@ export interface ProposalDetail {
   readonly operation: Operation;
   readonly available: boolean;
   readonly lines?: readonly string[];
+  /** Answers the claim of a proposal made on this phone, which the agent does not know. */
+  readonly claim?: () => Promise<Claim>;
   readonly execute?: () => Promise<Result>;
   readonly readBack?: () => Promise<Result>;
 }

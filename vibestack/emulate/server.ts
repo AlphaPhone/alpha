@@ -1325,8 +1325,12 @@ function armFaultsFromParams(
   faults: FaultArmory,
   explicitNamespace?: string,
 ): void {
+  const targetNamespace = (value: unknown): string | undefined => {
+    const candidate = asString(value);
+    return candidate === "*" ? undefined : (sanitizeNamespace(candidate) ?? explicitNamespace);
+  };
   if (asBoolean(params.clear) === true) {
-    faults.clear(sanitizeNamespace(asString(params.namespace)) ?? explicitNamespace);
+    faults.clear(targetNamespace(params.namespace));
     return;
   }
   const rulesRaw = Array.isArray(params.rules) ? params.rules : [params];
@@ -1350,7 +1354,7 @@ function armFaultsFromParams(
     faults.arm({
       method: asString(rec.method),
       path: faultPath,
-      namespace: sanitizeNamespace(asString(rec.namespace)) ?? explicitNamespace,
+      namespace: targetNamespace(rec.namespace),
       status,
       retryAfter: asNumber(rec.retryAfter ?? rec.retry_after),
       ...(headers ? { headers } : {}),

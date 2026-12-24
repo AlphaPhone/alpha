@@ -43,7 +43,7 @@ function nativeWalletScreen(S) {
   const crypto = W.tab === "crypto";
   const passes = W.tab === "passes";
   const account = crypto && ["Ready", "Unavailable"].includes(W.custody) &&
-    !["signed-out", "offline", "empty", "loading"].includes(S.scenario) && W.holdings.some(h => h.address);
+    !["signed-out", "offline", "loading"].includes(S.scenario) && W.holdings.some(h => h.address);
   if (W.receiveOpen) return { receive: account };
   if (W.sendOpen) return { send: crypto && W.sendDraft.to === "" && W.sendDraft.amount === "" };
   if (W.passDetailId) return { detail: passes };
@@ -176,9 +176,9 @@ function createWalletState() {
       },
     ],
     holdings: [
-      { id: "h-eth", network: "Base", symbol: "ETH", amount: "0.4200", status: "ok", address: "0x71C9482a9E104bF38D72A19F8801C3E94A2" },
-      { id: "h-usdc", network: "Base", symbol: "USDC", amount: "312.50", status: "ok", address: "0x71C9482a9E104bF38D72A19F8801C3E94A2" },
-      { id: "h-sol", network: "Solana", symbol: "SOL", amount: "4.850", status: "ok", address: "7xKp9Qm2vR8nT4wL6yB1zN3cF5jH8dG2mX9s" },
+      { id: "h-eth", network: "Base", symbol: "ETH", decimals: 18, amount: "0.4200", status: "ok", address: "0x71C9482a9E104bF38D72A19F8801C3E94A2" },
+      { id: "h-usdc", network: "Base", symbol: "USDC", decimals: 6, amount: "312.50", status: "ok", address: "0x71C9482a9E104bF38D72A19F8801C3E94A2" },
+      { id: "h-sol", network: "Solana", symbol: "SOL", decimals: 9, amount: "4.850", status: "ok", address: "7xKp9Qm2vR8nT4wL6yB1zN3cF5jH8dG2mX9s" },
     ],
     transfers: [
       { id: "tx-1", to: "0x91B4…2C10", amount: "0.05 ETH", network: "Base", date: "Dec 1 · 3:14 PM", fate: "Confirmed" },
@@ -340,7 +340,6 @@ function renderCryptoTab(S, screen) {
   const W = S.wallet;
   const custody = S.scenario === "signed-out" ? "SignInRequired"
     : S.scenario === "offline" ? "Unreachable"
-    : S.scenario === "empty" ? "NoWallet"
     : W.custody;
 
   if (S.scenario === "loading") {
@@ -412,7 +411,7 @@ function renderCryptoTab(S, screen) {
     }) : ""}
 
     <div class="wallet-actions-row" data-proto-id="wallet-primary-actions">
-      ${ui.button({ label: "Send", icon: "arrowUp", variant: "primary", act: "wallet-open-send", disabled: keysUnavailable, id: "wallet-send-btn" })}
+      ${ui.button({ label: "Send", icon: "arrowUp", variant: "primary", act: "wallet-open-send", disabled: keysUnavailable || !holdings.length, id: "wallet-send-btn" })}
       ${ui.button({ label: "Receive", icon: "qrCode", variant: "secondary", act: "wallet-open-receive", disabled: P.nativeSuite && screen.sections && !screen.account, attrs: ui.native(screen.account && "Receive"), id: "wallet-receive-btn" })}
     </div>
 
@@ -857,6 +856,7 @@ P.registerDomain("wallet", {
   },
 
   onBack: (S) => {
+    if (S.view !== "Wallet" || S.assistantDetent !== "Bar") return false;
     const W = S.wallet;
     if (W.reviewId) { W.reviewId = null; return true; }
     if (W.sendOpen) { W.sendOpen = false; return true; }
@@ -943,10 +943,10 @@ P.registerDomain("wallet", {
     "wallet-submit-send": (S) => {
       const d = S.wallet.sendDraft;
       const to = d.to.trim();
-      const amt = Number.parseFloat(d.amount.trim());
-      if (!to) { d.error = "Enter a recipient address."; return; }
-      if (!Number.isFinite(amt) || amt <= 0) { d.error = "Enter a valid decimal amount."; return; }
+      const amt = d.amount.trim();
       const h = S.wallet.holdings.find((x) => x.id === d.holdingId) || S.wallet.holdings[0];
+      if (!to) { d.error = "Enter a recipient address."; return; }
+      if (!/^\d+(\.\d+)?$/.test(amt) || !/[1-9]/.test(amt) || (amt.split(".")[1] || "").length > h.decimals) { d.error = "Enter a valid decimal amount."; return; }
       const reqId = `wreq-${Date.now()}`;
       S.wallet.desk.push({
         id: reqId,
@@ -1090,6 +1090,7 @@ P.registerDomain("wallet", {
     },
     "wallet-save-pass": (S, _el, ctx) => {
       const d = S.wallet.addPassDraft;
+      S.wallet.passesNotice = null;
       if (S.wallet.addPassMode === "bank") {
         const combined = `${d.bankName} ${d.bankUrl}`;
         if (looksLikePaymentCard(combined)) {

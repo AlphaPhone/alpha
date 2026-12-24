@@ -65,6 +65,12 @@ class AssistantScreenshotPromptTest {
         assertEquals("", addToChat.draftText)
         assertEquals("Screenshot from Settings", addToChat.suggestedDisplayName)
 
+        // spec/app/assistant/attachments.md, "Story: Choose files to attach"
+        val six = (1..6).map { "content://media/external/images/media/$it" }
+        assertEquals(six, AssistantShareIntentParser.extractSharePayload(
+            "android.intent.action.SEND_MULTIPLE", "image/*", null, null, six,
+        )?.imageUris)
+
         val selfBlocked = AssistantShareIntentParser.extractSharePayload(
             action = AssistantScreenshotCodec.ACTION_ADD_SCREENSHOT_TO_CHAT,
             mimeType = "image/png",
@@ -396,7 +402,7 @@ class AssistantScreenshotPromptTest {
         store.updateComposer("Local scratch")
         store.attachScreenshots(listOf(sampleShot("private")))
         val ticket = requireNotNull(store.beginAttachmentRead())
-        val conversation = AssistantThread("saved", "Private", "Now", emptyList(), "resident")
+        val conversation = AssistantThread("saved", "Private", "Now", emptyList(), "resident", updatedEpochSec = 1L)
         owner.value = resident()
         store.replaceOwner(InMemoryAssistantPersistence().apply { saveThreadHeader(conversation, 1) })
         val current = store.uiState.value
@@ -467,7 +473,7 @@ class AssistantScreenshotPromptTest {
 
     // spec/app/assistant/composer.md, "Text another area hands to Ask Alpha goes only into an empty composer, as a draft the owner sends"
     @Test
-    fun aWarmShareRequiresTheCurrentSessionAndAnEmptyDestination() {
+    fun aWarmShareRequiresTheCurrentSessionAndAnEmptyDestination() = runTest {
         val owner = MutableStateFlow<ResidentSession?>(null)
         val store = attachmentStore(owner)
         val share = requireNotNull(AssistantShareIntentParser.extractSharePayload(
@@ -484,6 +490,14 @@ class AssistantScreenshotPromptTest {
         assertFalse(store.stageShare(share.copy(draftText = "Other"), 14L, coldStart = false))
         assertEquals("For review", store.uiState.value.composerText)
         assertTrue(store.uiState.value.visibleTurns.isEmpty())
+        store.submitPrompt()
+        assertNotNull(store.uiState.value.lastError)
+        assertEquals("For review", store.uiState.value.retryablePrompt)
+        val afterFailure = share.copy(draftText = "After a failed send")
+        assertTrue(store.stageShare(afterFailure, 15L, coldStart = false))
+        assertEquals(afterFailure, store.takeShare(16L, unlocked = true))
+        assertEquals("After a failed send", store.uiState.value.composerText)
+        assertNull(store.uiState.value.attachmentNotice)
     }
 
     @Test

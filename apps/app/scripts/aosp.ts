@@ -2675,31 +2675,16 @@ function writeAlphaRolesOverlay(
   }
 }
 
-/** Rewrites Launcher3 partner_default_layout.xml in place for native-suite images, replacing skipped suite icons and ensuring AlphaAssistant is placed on page 0. */
-export function renderNativePartnerDefaultLayout(baseXml: string): string {
-  let updated = baseXml;
-  for (const spec of NATIVE_SUITE_APKS) {
-    if (spec.replacesSuitePackage === null || spec.launcherActivity === null) continue;
-    const escapedSuitePkg = spec.replacesSuitePackage.replaceAll(".", "\\.");
-    const pattern = new RegExp(
-      `(<favorite\\s+className=")ai\\.alphacompute\\.suiteapp\\.SuiteAppActivity("\\s+packageName=")${escapedSuitePkg}(")`,
-      "g",
-    );
-    updated = updated.replace(pattern, `$1${spec.launcherActivity}$2${spec.applicationId}$3`);
-  }
-  const assistant = NATIVE_SUITE_APKS.find((spec) => spec.moduleName === "AlphaAssistant");
-  if (assistant !== undefined && assistant.launcherActivity !== null && !updated.includes(`packageName="${assistant.applicationId}"`)) {
-    const pinnedAssistant = [
-      "    <favorite",
-      `        className="${assistant.launcherActivity}"`,
-      `        packageName="${assistant.applicationId}"`,
-      '        screen="0"',
-      '        x="2"',
-      '        y="3" />',
-    ].join("\n");
-    updated = updated.replace("</favorites>", `${pinnedAssistant}\n</favorites>`);
-  }
-  return updated;
+/** Renders the native Launcher3 partner_default_layout.xml for images without the native UI: each icon names the suite app its native app replaces, and native apps with no suite counterpart are left out. */
+function renderSuitePartnerDefaultLayout(nativeXml: string): string {
+  return nativeXml.replace(
+    /( *<favorite\s+className=")[^"]+("\s+packageName=")([^"]+)("[^>]*\/>\n)/g,
+    (favorite, start: string, middle: string, applicationId: string, end: string) => {
+      const native = NATIVE_SUITE_APKS.find((spec) => spec.applicationId === applicationId);
+      if (native === undefined) return favorite;
+      return native.replacesSuitePackage === null ? "" : `${start}ai.alphacompute.suiteapp.SuiteAppActivity${middle}${native.replacesSuitePackage}${end}`;
+    },
+  );
 }
 
 function stageBrandingDirectory(output: string, withNativeUi: boolean): boolean {
@@ -3237,12 +3222,9 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
         }
         if (checked.modules.launcher3.enabled && existsSync(place(SUITE_LAUNCHER3_DIR))) {
           copyDirectoryTreeClean(place(SUITE_LAUNCHER3_DIR), join(output, "launcher3"));
-          if (withNativeUi) {
+          if (!withNativeUi) {
             const partnerLayoutPath = join(output, "launcher3/partner/res/xml/partner_default_layout.xml");
-            if (existsSync(partnerLayoutPath)) {
-              const baseLayout = readFileSync(partnerLayoutPath, "utf8");
-              writeFileSync(partnerLayoutPath, renderNativePartnerDefaultLayout(baseLayout));
-            }
+            writeFileSync(partnerLayoutPath, renderSuitePartnerDefaultLayout(readFileSync(partnerLayoutPath, "utf8")));
           }
           stagedDirs.push("launcher3");
         }

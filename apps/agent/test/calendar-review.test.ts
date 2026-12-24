@@ -5,7 +5,7 @@ import {
   type CalendarApprovalRow, type CalendarCache, type CalendarEvent, type CalendarProviderPort,
 } from "@elizaos/plugin-calendar";
 import { Effect } from "effect";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { calendarConfirmationLimit, calendarDeleteAllowed } from "../gen/agent.effect.vibe";
 import { withCalendarReviews } from "../src/plugins/calendar-review.vibe";
 
@@ -31,6 +31,14 @@ async function calendar(connected = false) {
   }));
   const account = await Effect.runPromise(host.active());
   if (!account) throw new Error("missing resident account");
+  async function add(named: string, from: string, to: string): Promise<string> {
+    const created = await Effect.runPromise(runCalendarAction(host, { by: owner, id: "create-" + named, text: "", ownerZone: "UTC" }, {
+      subaction: "create_event", title: named, startAt: from, endAt: to, timeZone: "UTC", reviewBeforeCreate: false, statedClock: "none",
+    }));
+    const id = created.effectReceipts?.[0]?.resource.id;
+    if (!id) throw new Error("missing local calendar fixture");
+    return id;
+  }
   let eventId: string;
   if (connected) {
     const source = {
@@ -55,12 +63,7 @@ async function calendar(connected = false) {
     await Effect.runPromise(host.register(port));
     eventId = event.id;
   } else {
-    const created = await Effect.runPromise(runCalendarAction(host, { by: owner, id: "create", text: "", ownerZone: "UTC" }, {
-      subaction: "create_event", title, startAt, endAt, timeZone: "UTC", reviewBeforeCreate: false, statedClock: "none",
-    }));
-    const id = created.effectReceipts?.[0]?.resource.id;
-    if (!id) throw new Error("missing local calendar fixture");
-    eventId = id;
+    eventId = await add(title, startAt, endAt);
   }
 
   const runtime = new AgentRuntime({
@@ -99,7 +102,7 @@ async function calendar(connected = false) {
     expect(filed).toHaveLength(0);
     say(result.text!, agent);
   }
-  return { account, host, eventId, filed, ask, request, say, dispatch, action, find: () => Effect.runPromise(host.find(eventId)) };
+  return { account, host, eventId, filed, add, ask, request, say, dispatch, action, find: () => Effect.runPromise(host.find(eventId)) };
 }
 
 describe('Delete only after I said yes (spec/app/calendar/sharing.md, "Story: Delete only after I said yes")', () => {
@@ -166,6 +169,29 @@ describe('Delete only after I said yes (spec/app/calendar/sharing.md, "Story: De
     expect((await turn.request("yes")).success).toBe(false);
     expect(await turn.find()).toBeDefined();
     expect(calendarDeleteAllowed(calendarConfirmationLimit, true, "Yes", true)).toBe(false);
+  });
+
+  it("asks about the next event the owner names after an earlier question was declined, expired or passed over", async () => {
+    const turn = await calendar();
+    const dentist = await turn.add("Dentist", "2030-03-05T09:00:00Z", "2030-03-05T10:00:00Z");
+    const asksAboutDentist = async () => {
+      const result = await turn.request("Delete Dentist", dentist);
+      expect([result.data?.requiresInput, result.data?.eventId]).toEqual([true, dentist]);
+    };
+    await turn.ask();
+    turn.say("No, keep it");
+    await asksAboutDentist();
+    await turn.ask();
+    await asksAboutDentist();
+    await turn.ask();
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + calendarConfirmationLimit });
+    try {
+      await asksAboutDentist();
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(await turn.find()).toBeDefined();
+    expect(turn.filed).toHaveLength(0);
   });
 
   it("requires an independent connected-calendar approval even after the owner's yes", async () => {

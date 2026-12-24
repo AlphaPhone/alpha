@@ -37,7 +37,7 @@ internal suspend fun changeFromCalendar(
     val list = first?.lists?.singleOrNull { it.id == before.listId }
     if (before.revision != request.revision || before.alertMinutes?.let { it !in 0..1440 } == true ||
         before.completed != (before.completedAtMs != null) || before.dueDate == null ||
-        first != null && (first.version < known.version || before.agentTaskId in first.deletedAgentTaskIds ||
+        first != null && (first.version < persistence.revisionsBefore(first).version || before.agentTaskId in first.deletedAgentTaskIds ||
             before.listId != DEFAULT_REMINDER_LIST_ID && list == null)
     ) return null
     if (!live() || !persistence.atomic {
@@ -95,7 +95,7 @@ internal suspend fun changeFromCalendar(
     val held = if (target == null && request.undo == null && receipt.undo != null && saved.revision < Int.MAX_VALUE &&
         offer.live(now(), elapsed())
     ) CompletionUndo.create(offer, before, saved, request.owner, request.epoch, receipt.undo) else null
-    if (!persistence.commitCalendarRow(local, list, saved, receipt.version, ::live, held) ||
+    if (!persistence.commitCalendarRow(local, first, saved, receipt.version, ::live, held) ||
         !live() || persistence.selected(id) != saved) return null
     if (saved.notifiedAtMs != null) scheduler.cancel(saved)
     else scheduler.sync(saved, now(), request.zone)

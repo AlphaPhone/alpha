@@ -925,6 +925,17 @@ describe("Honest Ask before Alpha acts gating for destructive local actions", ()
     expect(movedOut?.success).toBe(true);
     const snapOut = await readSnapshot();
     expect(noteFolderId(snapOut.notes[0]?.format)).toBeUndefined();
+
+    for (const title of ["Wait...", "Notes (note-taking)  tips"]) {
+      const titled = await createAct.handler(
+        fakeRuntime as never,
+        turnMessage({ id: `e2e-create-${title}`, text: `Create a note titled ${JSON.stringify(title)}`, metadata: foldersMeta }),
+        emptyState,
+        { parameters: { content: title, body: "title kept as saved" } },
+      );
+      expect(titled?.userFacingText).toBe(`Created note ${JSON.stringify(title)}.`);
+      expect(titled?.data?.id).toBe(titled?.data?.noteId);
+    }
   });
 
   async function createNotesTurnHarness(runtimeSeed: string, now?: () => number) {

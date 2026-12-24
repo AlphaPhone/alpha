@@ -8,7 +8,7 @@ import { pipeline } from "node:stream";
 import { Effect } from "effect";
 import { PayloadTooLargeError } from "vibestack/emulate";
 import { type DevTrajectoryStore, handleTrajectoryRoute } from "../dev-trajectories.ts";
-import type { googleGmailFake } from "./google-gmail.ts";
+import { GOOGLE_MAX_BODY_BYTES, type googleGmailFake } from "./google-gmail.ts";
 import type { googleMapsFake } from "./google-maps.ts";
 
 /** What the model answers next: the pieces of a reply, or one piece and then nothing until the caller gives up. */
@@ -151,6 +151,7 @@ function noted(
   let said = "";
   let pending = "";
   let streamed = false;
+  const decoder = new TextDecoder();
   const read = (json: string) => {
     let body: { choices?: Choice[]; usage?: unknown };
     try { body = JSON.parse(json) as typeof body; } catch { return; }
@@ -173,8 +174,8 @@ function noted(
     for (const line of done) if (line.startsWith("data:") && line.slice(5).trim() !== "[DONE]") read(line.slice(5).trim());
   };
   const write = () => {
-    if (streamed) lines("\n");
-    else read(pending);
+    if (streamed) lines(`${decoder.decode()}\n`);
+    else read(pending + decoder.decode());
     const messages = Array.isArray(input.messages) ? input.messages.length : 0;
     const tools = Array.isArray(input.tools) ? input.tools.length : 0;
     const row: CallTiming = { kind: "model", startedAt, headersMs, firstMs, ms: Date.now() - startedAt, status: answer?.statusCode, complete: answer?.complete ?? false, messages, tools, required: input.tool_choice === "required", called: [...called], answered: answeredBefore(input.messages), said: said.slice(0, 600), args: [...args.values()], usage };
@@ -203,8 +204,9 @@ function noted(
     headersMs = Date.now() - startedAt;
     streamed = String(heard.headers["content-type"] ?? "").includes("text/event-stream");
     heard.on("data", (part: Buffer) => {
-      if (streamed) lines(part.toString("utf8"));
-      else pending += part.toString("utf8");
+      const text = decoder.decode(part, { stream: true });
+      if (streamed) lines(text);
+      else pending += text;
     });
     heard.on("close", write);
   };
@@ -486,10 +488,10 @@ export async function startProvider(
       return void outgoing.writeHead(answer.status, { "content-type": answer.type }).end(answer.body);
     }
     if (gmail !== undefined && url.pathname.startsWith("/google/")) {
-      const text = await readText(incoming);
-      const answer = gmail(method, new URL(url.pathname.slice("/google".length) + url.search, url), incoming.headers, text);
+      const bytes = await readBoundedBytes(incoming, GOOGLE_MAX_BODY_BYTES);
+      const answer = gmail(method, new URL(url.pathname.slice("/google".length) + url.search, url), { ...incoming.headers, "x-forwarded-prefix": "/google" }, bytes.toString("utf8"), bytes);
       if (answer === undefined) return json(outgoing, 404, { error: { code: 404, status: "NOT_FOUND" } });
-      return void outgoing.writeHead(answer.status, { "content-type": answer.type, ...(answer.location === undefined ? {} : { location: answer.location }) }).end(answer.body);
+      return void outgoing.writeHead(answer.status, { "content-type": answer.type, ...answer.headers, ...(answer.location === undefined ? {} : { location: answer.location }) }).end(answer.body);
     }
     if (trajectories !== undefined && (url.pathname === "/api/trajectories" || url.pathname.startsWith("/api/trajectories/"))) {
       if (!key || incoming.headers.authorization !== `Bearer ${key}`) return json(outgoing, 401, { error: "unauthorized" });

@@ -616,11 +616,11 @@ export effect function retainScanExport(id: SelectionId) {
   const description = tryPromise(() => client.describe(id)) catch () => undefined
   if (description?.status === "selected" && description.name) {
     const recent = try Recent.Machine
-    const key = (try recent.get()).issued + 1
+    const grant = (try recent.get()).issued + 1
     const opened = try Opened
-    try opened.give(key, { selection: id, key, name: description.name, mimeType: "application/pdf", revision: Math.max(0, Math.trunc(description.modified ?? 0)) })
-    if (try contained(recent.send({ type: "exported", key }, From.phone), "listing the exported file")) return
-    try opened.take(key)
+    try opened.give(grant, { selection: id, key: -grant, name: description.name, mimeType: "application/pdf", revision: Math.max(0, Math.trunc(description.modified ?? 0)) })
+    if (try contained(recent.send({ type: "exported", key: -grant }, From.phone), "listing the exported file")) return
+    try opened.take(grant)
   }
   try ignore(tryPromise(() => client.forget(id)))
 }
@@ -665,9 +665,16 @@ function carry(fx: Scan.Effect): Job<Scan.Event, Needs, SentBy<Scan.Actor>> {
   }
 }
 
+/** The edits a save is for, and the visit it is made in: one that failed is tried again on its own only once either changes. */
+function savingOf(state: Scan.Scan): string {
+  const { edits, base } = state.keeping.draft
+  return JSON.stringify([state.open, edits, base])
+}
+
 const edits = started(effect {
   const model = try Scan.Machine
   const held = try ScanAssets
+  let tried: string | undefined
   try Stream.runForEach(model.changes, effect (state) => {
     const live = new Set([...state.pages, ...state.keeping.carrying, ...state.keeping.saved].map((page) => page.image))
     try Semaphore.withPermit(held.turn, held.keep(live))
@@ -678,7 +685,11 @@ const edits = started(effect {
     }
     const search = (try model.get()).search
     try held.retireReview(search.ticket, search.stage === "SearchClosed")
-    if (Scan.canSaveDraft(state, "Phone")) try contained(model.send({ type: "saveDraft" }, From.phone), "keeping the scan draft")
+    const saving = savingOf(state)
+    if (Scan.canSaveDraft(state, "Phone") && saving !== tried) {
+      tried = saving
+      try contained(model.send({ type: "saveDraft" }, From.phone), "keeping the scan draft")
+    }
   })
 }, "keeping scan pages")
 

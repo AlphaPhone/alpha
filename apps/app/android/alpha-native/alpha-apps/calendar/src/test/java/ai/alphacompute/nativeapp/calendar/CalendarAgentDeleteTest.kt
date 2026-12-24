@@ -29,7 +29,7 @@ class CalendarAgentDeleteTest {
         override fun permissionsSnapshot(): CalendarPermissionsSnapshot = perms
         override fun readCalendars(): List<CalendarAccount>? = if (perms.readCalendar) calendars.toList() else null
         override fun readEvents(windowStartMs: Long, windowEndMs: Long, calendars: List<CalendarAccount>): List<CalendarEvent>? =
-            if (perms.readCalendar) events.toList() else null
+            if (perms.readCalendar) events.filter { it.startEpochMs < windowEndMs && it.endEpochMs > windowStartMs } else null
 
         override fun insertEvent(event: CalendarEvent, zone: ZoneId): String? = null
         override suspend fun updateEvent(original: CalendarEvent, event: CalendarEvent, zone: ZoneId): Boolean = false
@@ -251,6 +251,34 @@ class CalendarAgentDeleteTest {
         assertEquals(false, replyOk)
         assertEquals("dev-108", store.uiState.value.selectedEventId)
         assertNull(store.uiState.value.pendingDeletion)
+    }
+
+    // spec/app/calendar/sharing.md, "An event the owner named with nothing open is the one event Calendar shows under that title, opened before it is changed or deleted"
+    @Test
+    fun openEventInAnotherMonthOrAlreadyPastIsTheOneDeleted() = runTest {
+        for (date in listOf(LocalDate.of(2027, 3, 15), fixedToday.minusDays(3))) {
+            val open = phoneEvent("dev-110", "Dentist", date)
+            val upcoming = phoneEvent("dev-111", "Dentist", fixedToday.plusDays(1))
+            val rows = mutableListOf(open, upcoming)
+            val store = newStore(rows)
+            store.selectDate(date)
+            store.refreshLocalCalendar()
+            assertTrue(store.openEvent(open.id))
+
+            val verified = deleteRequest(
+                "claim-del-open-$date",
+                """{"type":"calendar_named","action":"delete","name":"Dentist"}""",
+            ) { _, _, _ -> }
+            val job = async(start = CoroutineStart.UNDISPATCHED) {
+                CalendarAgentDelete.openAndAwaitConfirmation(store, verified, zone, 5_000L, 5_000L) { true }
+            }
+            val review = requireNotNull(store.uiState.value.pendingDeletion)
+            assertEquals(open, review.event)
+            assertEquals(date, store.uiState.value.selectedDate)
+            assertTrue(store.confirmDeleteEvent(open.id, review))
+            assertTrue(job.await())
+            assertEquals(listOf(upcoming), rows)
+        }
     }
 
     @Test

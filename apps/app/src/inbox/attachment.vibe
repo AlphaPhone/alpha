@@ -94,7 +94,7 @@ effect function custody(request: Omit<Request, "tag">, expected: "Sent" | "Confi
   const id = ledger.gmailId(message, account)
   const grant = ledger.grant(account)
   if (!id || body?.message.id !== id || grant === undefined) return undefined
-  const history = body.message.metadata.historyId
+  const history = ledger.history(account, id) ?? body.message.metadata.historyId
   const part = body.attachments.at(attachment - 1)
   if (!history || reader.revision <= 0 || reader.revision !== revisionOf(body.message) || !part || attachment <= 0) return undefined
   return { id, grant, history, ticket: reader.body.ticket, generation: ledger.generation(account), part }
@@ -119,7 +119,7 @@ export effect function handleAttachment(request: Request): Message.Event!!(Cloud
   const { grant, id, history, part } = owner
   const current = effect {
     const now = try custody(request, "Sent")
-    return now !== undefined && now.id === id && now.grant === grant && now.history === history && now.ticket === owner.ticket &&
+    return now !== undefined && now.id === id && now.grant === grant && now.ticket === owner.ticket &&
       now.generation === owner.generation && now.part === part
   }
   if (handling === "Opening") {

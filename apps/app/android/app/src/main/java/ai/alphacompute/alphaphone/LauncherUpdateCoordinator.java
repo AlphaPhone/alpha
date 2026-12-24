@@ -982,11 +982,11 @@ final class LauncherUpdateCoordinator {
    } catch (Exception unavailable) {
     failInstall(headless, request, replied, new JSObject().put("status", "failed"), null, reject);
    } finally {
+    activeForegroundThread = null;
     try {
      finishPreparation(preparation, pauseOwned);
     } finally {
      activeForegroundOwner = null;
-     activeForegroundThread = null;
      activeForegroundConnection = null;
      if (headless) headlessInstalling.set(false);
      updating.set(false);
@@ -1152,8 +1152,8 @@ final class LauncherUpdateCoordinator {
   } catch (Exception unavailable) {
    return BackgroundOutcome.DEFERRED_RETRYABLE;
   } finally {
-   finishPreparation(preparation, pauseOwned);
    activeBackgroundThread = null;
+   finishPreparation(preparation, pauseOwned);
    activeBackgroundConnection = null;
    updating.set(false);
   }
@@ -1178,19 +1178,24 @@ final class LauncherUpdateCoordinator {
 
  private void finishPreparation(UpdateBarrier.Preparation<BridgeClient> preparation, boolean pauseOwned) {
   if (preparation == null) return;
-  if (preparation.id.equals(UpdatePause.liveOwner)) UpdatePause.liveOwner = null;
-  if (pauseOwned) {
-   boolean settled = reconcileUpdate();
-   try {
-    if (!settled && UpdatePause.store().read() == null && UpdatePause.heldCode < 0) {
-     settleUpdate(preparation.id, "failed");
-    }
-   } catch (Exception unknown) {}
-  } else {
-   settleUpdate(preparation.id, "failed");
+  boolean interrupted = Thread.interrupted();
+  try {
+   if (preparation.id.equals(UpdatePause.liveOwner)) UpdatePause.liveOwner = null;
+   if (pauseOwned) {
+    boolean settled = reconcileUpdate();
+    try {
+     if (!settled && UpdatePause.store().read() == null && UpdatePause.heldCode < 0) {
+      settleUpdate(preparation.id, "failed");
+     }
+    } catch (Exception unknown) {}
+   } else {
+    settleUpdate(preparation.id, "failed");
+   }
+   BARRIER.clearActivationIf(preparation);
+   if (pauseOwned) UpdatePause.resumeLocalAgent();
+  } finally {
+   if (interrupted) Thread.currentThread().interrupt();
   }
-  BARRIER.clearActivationIf(preparation);
-  if (pauseOwned) UpdatePause.resumeLocalAgent();
  }
 
  private LauncherApkVariant installedVariant() throws Exception {

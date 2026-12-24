@@ -137,14 +137,14 @@ export function snoozeTargetMs(nowMs: number, preset: "10m" | "15m" | "1h" | "to
   return new Date(tomorrow.year, tomorrow.month - 1, tomorrow.day, 9, 0, 0, 0).getTime();
 }
 
-const localeTimeFormatter = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+const localeTimeFormatter = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit", timeZone: "UTC" });
 
 /** Format a minute-of-day (`0..1439`) using the owner's locale clock preference. @throws {never} */
 export function formatMinuteOfDay(minute: number): string {
   const clamped = Math.max(0, Math.min(1439, Math.floor(minute)));
   const hour24 = Math.floor(clamped / 60);
   const mins = clamped % 60;
-  return localeTimeFormatter.format(new Date(2000, 0, 1, hour24, mins, 0, 0));
+  return localeTimeFormatter.format(Date.UTC(2000, 0, 1, hour24, mins));
 }
 
 /** Format a minute-of-day as `HH:MM` for time inputs. */

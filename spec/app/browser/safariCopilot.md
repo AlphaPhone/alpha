@@ -116,6 +116,20 @@ pure def setPolicy(s: SafariCopilot, passiveCapture: bool, overlayPill: bool, by
   }
 ```
 
+### The policy shown is the one the extension has saved
+
+The extension keeps the policy through a restart of Alpha. When the phone
+reports a saved policy other than the one held, Co-Pilot takes it over and
+saves nothing.
+
+```quint
+pure def canReportPolicy(s: SafariCopilot, passiveCapture: bool, overlayPill: bool, by: Actor): bool =
+  by == Phone and s.available and (s.passiveCapture != passiveCapture or s.overlayPill != overlayPill)
+
+pure def reportPolicy(s: SafariCopilot, passiveCapture: bool, overlayPill: bool, by: Actor): SafariCopilot =
+  { ...s, passiveCapture: passiveCapture, overlayPill: overlayPill }
+```
+
 ### Changing or losing the active page clears its analysis and pending or approved actions
 
 The extension reports the active page's URL and availability. A different URL,

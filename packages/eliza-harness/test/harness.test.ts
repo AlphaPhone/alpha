@@ -67,7 +67,8 @@ async function withCloud<A>(real: RealModel | undefined, use: (cloud: Cloud, sta
  * A model provider in place of Cerebras: what each call it was sent carried, and a tool call for an answer, streamed
  * where asked; a rate limit for the owner who says "busy", a stream cut off after its first piece for one who says "cut",
  * a stream held open after its first piece until its caller leaves for one who says "held", whose leaving `left` keeps,
- * and a connection dropped before any answer for one who says "refuse".
+ * a text answer sent one byte at a time for one who says "bytes", and a connection dropped before any answer for one who
+ * says "refuse".
  */
 async function startUpstream() {
   const heard: { authorization?: string; body: { model: string; stream?: boolean; messages: { content: string }[]; tools?: { function: { strict?: boolean } }[] } }[] = [];
@@ -82,6 +83,14 @@ async function startUpstream() {
       const said = body.messages.at(-1)?.content;
       if (said === "refuse") return void incoming.socket.destroy();
       if (said === "busy") return void outgoing.writeHead(429, { "content-type": "application/json", "retry-after": "7" }).end(JSON.stringify({ message: "Too many requests", type: "too_many_requests_error", code: "request_quota_exceeded" }));
+      if (said === "bytes") {
+        const [type, answer] = body.stream === true
+          ? ["text/event-stream", `data: ${JSON.stringify({ ...named, choices: [{ index: 0, delta: { content: "café ☕" } }] })}\n\n`]
+          : ["application/json", JSON.stringify({ ...named, choices: [{ index: 0, message: { content: "café ☕" } }] })];
+        outgoing.writeHead(200, { "content-type": type });
+        const send = Effect.forEach(Buffer.from(answer, "utf8"), (byte) => Effect.sync(() => outgoing.write(Buffer.of(byte))).pipe(Effect.delay("1 millis")));
+        return void Effect.runPromise(send).then(() => outgoing.end());
+      }
       if (body.stream !== true) {
         return void outgoing.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ...named, object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: null, tool_calls: [called] }, finish_reason: "tool_calls" }], usage }));
       }
@@ -352,6 +361,7 @@ describe("the eliza harness", () => {
       const held = (await asked(true, "held", true)).status;
       await upstream.left;
       const dropped = (await asked(false, "refuse")).status;
+      for (const stream of [false, true]) await asked(stream, "bytes");
       const rows = fs.readFileSync(log, "utf8").trimEnd().split("\n").map((line) => JSON.parse(line) as { status?: number; complete: boolean; said: string; called: string[] });
       expect({ whole, busy, held, dropped }).toEqual({ whole: [200, 200], busy: 429, held: 200, dropped: 502 });
       expect([200, "reset"]).toContain(cut);
@@ -363,6 +373,8 @@ describe("the eliza harness", () => {
         { status: 200, complete: false, said: "17", called: [] },
         { status: 200, complete: false, said: "17", called: [] },
         { status: undefined, complete: false, said: "", called: [] },
+        { status: 200, complete: true, said: "café ☕", called: [] },
+        { status: 200, complete: true, said: "café ☕", called: [] },
       ]);
     } finally {
       if (before === undefined) delete process.env.ALPHA_MODEL_TIMING_LOG;
@@ -536,6 +548,41 @@ describe("the eliza harness", () => {
       expect(value()).toBe(2);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('rebuilds a shared checkout whose agent bundle or cloud an interrupted build left missing (spec/agent/index.md, "Story: Build the pack only from the pinned eliza")', () => {
+    const dir = scratch();
+    try {
+      const write = (file: string, text: string) => {
+        fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+        fs.writeFileSync(path.join(dir, file), text);
+      };
+      const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@alpha.test", ...args], { cwd: path.join(dir, "eliza"), encoding: "utf8" }).trim();
+      const manifest = JSON.stringify({ type: "module", dependencies: { effect: "1.0.0" } });
+      write("eliza/packages/agent/package.json", manifest);
+      write("eliza/packages/agent-host/dist/src/bundle/build.js", 'import fs from "node:fs";\nexport const buildAgentBundle = async ({ outDir }) => {\n  fs.mkdirSync(outDir, { recursive: true });\n  fs.writeFileSync(`${outDir}/agent.mjs`, "");\n};\n');
+      git("init", "-q", "-b", "develop");
+      git("add", ".");
+      git("commit", "-q", "-m", "pin");
+      const commit = git("rev-parse", "HEAD");
+      write("alpha/eliza.lock.json", JSON.stringify({ remote: path.join(dir, "eliza"), branch: "develop", commit }));
+      write("alpha/package.json", manifest);
+      write("alpha/src/checkout.ts", fs.readFileSync(path.join(import.meta.dirname, "../src/checkout.ts"), "utf8"));
+      fs.symlinkSync(path.join(import.meta.dirname, "../node_modules"), path.join(dir, "alpha/node_modules"), "dir");
+      write("bin/pnpm", '#!/usr/bin/env node\nconst fs = require("node:fs");\nfor (const name of process.argv.filter((arg) => arg.startsWith("@elizaos/"))) {\n  const dist = `packages/${name.slice(9)}/dist/src`;\n  fs.mkdirSync(dist, { recursive: true });\n  for (const entry of ["index.js", "agent.js", "main.js"]) fs.writeFileSync(`${dist}/${entry}`, "");\n}\n');
+      fs.chmodSync(path.join(dir, "bin/pnpm"), 0o755);
+      const prepareAndCheck = () => execFileSync(process.execPath, ["--input-type=module", "-e", 'const { prepare, ready } = await import(process.env.CHECKOUT); await prepare(); process.stdout.write(`ready: ${ready()}`);'], {
+        encoding: "utf8",
+        env: { ...process.env, ALPHA_ELIZA_DIR: "", ALPHA_ELIZA_SOURCE: path.join(dir, "eliza"), XDG_CACHE_HOME: path.join(dir, "cache"), PATH: `${path.join(dir, "bin")}${path.delimiter}${process.env.PATH}`, CHECKOUT: pathToFileURL(path.join(dir, "alpha/src/checkout.ts")).href },
+      });
+      expect(prepareAndCheck()).toMatch(/ready: true$/);
+      for (const lost of [".alpha/agent/agent.mjs", "packages/cloud-worker/dist/src/main.js"]) {
+        fs.rmSync(path.join(dir, "cache/alpha/eliza-vibestack", commit.slice(0, 12), lost));
+        expect(prepareAndCheck()).toMatch(/ready: true$/);
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);
 

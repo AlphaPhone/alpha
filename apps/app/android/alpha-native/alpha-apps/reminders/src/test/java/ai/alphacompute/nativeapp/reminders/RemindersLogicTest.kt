@@ -17,6 +17,7 @@ import java.time.ZoneId
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -94,6 +95,7 @@ class RemindersLogicTest {
         assertNull(RemindersJsonCodec.parseItemResponse("""{"snapshot":{}}""").second)
     }
 
+    // spec/app/reminders/index.md, "Story: Sync with the resident agent and recover across restarts"
     @Test
     fun staleSnapshotsCannotReplaceOfflineCreationsOrResurrectLocalDeletesAfterRestart() = runTest {
         val persistence = InMemoryRemindersPersistence()
@@ -101,10 +103,15 @@ class RemindersLogicTest {
         val list = offline.createList("Waiting", "blue", "list")!!
         val local = offline.createReminder(title = "Created offline", listId = list.id)
         var version = 4
+        var storeCreatedAt = 5L
         var items = """[{"id":"known","title":"Confirmed","revision":3}]"""
         val probe = FakeRemindersProbe { frame ->
-            if (frame.method != "GET" || frame.path != RemindersApiRoutes.BASE) null
-            else BrokerResponseFrame(frame.callId, 200, """{"version":$version,"updatedAtMs":1999999999999,"lists":[],"items":$items}""")
+            when {
+                frame.path == RemindersApiRoutes.complete(local.id) ->
+                    BrokerResponseFrame(frame.callId, 404, """{"error":"reminder_not_found"}""")
+                frame.method != "GET" || frame.path != RemindersApiRoutes.BASE -> null
+                else -> BrokerResponseFrame(frame.callId, 200, """{"version":$version,"updatedAtMs":1999999999999,"lists":[{"id":"default","name":"Reminders","createdAtMs":$storeCreatedAt}],"items":$items}""")
+            }
         }
         val store = newStore(persistence, probe)
         assertTrue(store.syncWithAgent())
@@ -126,6 +133,99 @@ class RemindersLogicTest {
         items = "[]"
         reopened.syncWithAgent()
         assertEquals(listOf(local.id), reopened.uiState.value.items.map { it.id })
+        assertTrue(reopened.toggleComplete(local.id))
+        assertTrue(reopened.uiState.value.items.single().completed)
+        assertNull(reopened.uiState.value.completionProblem)
+        assertTrue(reopened.undoCompletion(requireNotNull(reopened.uiState.value.completionOffer)))
+        version = 1
+        storeCreatedAt = 9L
+        items = """[{"id":"after-reset","title":"From the new store","revision":1}]"""
+        reopened.syncWithAgent()
+        assertEquals(setOf(local.id, "after-reset"), reopened.uiState.value.items.map { it.id }.toSet())
+        assertEquals(1, persistence.loadRevisions().version)
+    }
+
+    // spec/app/reminders/index.md, "Story: Organize reminders across smart views and custom lists"
+    @Test
+    fun theOpenListRemovedByTheAgentReturnsToTheOverview() = runTest {
+        var version = 1
+        var lists = """[{"id":"default","name":"Reminders"},{"id":"groceries","name":"Groceries"}]"""
+        val store = newStore(probe = FakeRemindersProbe { frame ->
+            if (frame.path != RemindersApiRoutes.BASE) null
+            else BrokerResponseFrame(frame.callId, 200, """{"version":$version,"updatedAtMs":1,"lists":$lists,"items":[]}""")
+        })
+        assertTrue(store.syncWithAgent())
+        store.openCustomList("groceries")
+        version = 2
+        lists = """[{"id":"default","name":"Reminders"}]"""
+        assertTrue(store.syncWithAgent())
+        assertEquals(ReminderNavView.Overview, store.uiState.value.navView)
+        assertNull(store.uiState.value.selectedListId)
+        store.updateQuickTitle("Milk")
+        assertEquals(DEFAULT_REMINDER_LIST_ID, store.quickCreateFromInput()?.listId)
+    }
+
+    // spec/app/reminders/index.md, "Undo within five seconds restores a hidden deletion or reverts the completed reminder's exact prior state"
+    @Test
+    fun undoingADeleteTheAgentIsStillAnsweringKeepsTheReminderOnBothSides() = runTest {
+        val disk = bannerDisk()
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val probe = object : BinderBrokerProbe by FakeRemindersProbe() {
+            override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame {
+                if (frame.method == "DELETE") {
+                    started.complete(Unit)
+                    release.await()
+                    return BrokerResponseFrame(frame.callId, 200, """{"snapshot":{"version":3,"updatedAtMs":1,"lists":[],"items":[]}}""")
+                }
+                assertEquals(RemindersApiRoutes.restore(banner.id), frame.path)
+                return if (release.isCompleted) calendarReply(frame, banner.copy(revision = 5), version = 4)
+                else BrokerResponseFrame(frame.callId, 409, """{"error":"reminder_completion_changed"}""")
+            }
+        }
+        val store = newStore(disk, probe)
+        val deleting = async { store.deleteReminder(banner.id) }
+        started.await()
+        val undoing = async { store.undoDelete() }
+        yield()
+        assertEquals(listOf(banner), store.uiState.value.items)
+        release.complete(Unit)
+        assertTrue(deleting.await() && undoing.await())
+        assertEquals(listOf(banner.copy(revision = 5)), store.uiState.value.items)
+        assertEquals(store.uiState.value.items, disk.loadItems())
+        val unanswered = newStore(bannerDisk(), FakeRemindersProbe())
+        assertTrue(unanswered.deleteReminder(banner.id))
+        assertFalse(unanswered.undoDelete())
+        assertEquals(listOf(banner), unanswered.uiState.value.items)
+        assertNotNull(unanswered.uiState.value.completionProblem)
+    }
+
+    // spec/app/reminders/index.md, "Story: Sync with the resident agent and recover across restarts"
+    @Test
+    fun aCompletionRefusedForANewerAgentRowShowsThatRowAndTheNextTapCompletesIt() = runTest {
+        val disk = InMemoryRemindersPersistence()
+        var held = banner
+        val probe = FakeRemindersProbe { frame ->
+            when {
+                frame.path == RemindersApiRoutes.BASE -> calendarReply(frame, held, version = held.revision)
+                frame.path != RemindersApiRoutes.complete(banner.id) -> null
+                """"expectedRevision":${held.revision},""" !in frame.bodyJson.orEmpty() ->
+                    BrokerResponseFrame(frame.callId, 409, """{"error":"reminder_revision_changed"}""")
+                else -> {
+                    held = ReminderAlarmContract.complete(held, fixedNowMs, utcZone)
+                    calendarReply(frame, held, version = held.revision)
+                }
+            }
+        }
+        disk.upsertItem(banner)
+        held = banner.copy(revision = 5, agentTaskId = "linked")
+        val store = newStore(disk, probe)
+        assertFalse(store.toggleComplete(banner.id))
+        assertEquals(listOf(held), store.uiState.value.items)
+        assertNotNull(store.uiState.value.completionProblem)
+        assertTrue(store.toggleComplete(banner.id))
+        assertTrue(held.completed)
+        assertEquals(listOf(held), store.uiState.value.items)
     }
 
     @Test
@@ -1716,6 +1816,19 @@ class RemindersLogicTest {
             zone = utcZone,
         )
         assertEquals(listOf("Overdue", "Today", "Tomorrow"), grouped.map { it.heading })
+
+        val due = Instant.parse("2026-12-08T17:00:00Z").toEpochMilli()
+        val snoozedEarlyAlert = listOf(ReminderItem(
+            id = "early", title = "Call", dueDate = "2026-12-08", dueMinute = 17 * 60, alertMinutes = 60,
+            snoozedUntilMs = due - 45 * 60_000L,
+        ))
+        for ((at, overdue) in listOf(due - 44 * 60_000L to 0, due to 1)) {
+            assertEquals(overdue, RemindersOrganizer.computeSmartCounts(snoozedEarlyAlert, at, utcZone).overdue)
+            assertEquals(
+                RemindersTabCounts(today = 1 - overdue, overdue = overdue),
+                RemindersOrganizer.computeTabCounts(snoozedEarlyAlert, null, at, utcZone),
+            )
+        }
     }
 
     @Test
@@ -2280,10 +2393,13 @@ class RemindersLogicTest {
             alertMinutes = 10, recurrence = ReminderRecurrence.WEEKLY, revision = 2, agentTaskId = "bound",
             createdAtMs = fixedNowMs, updatedAtMs = fixedNowMs)
         val reads = listOf("checked", "missing", "detached", "message", "rootError", "snapshotError", "conflict")
-        for (outcome in reads + listOf("created", "replay", "error", "lost", "wrong", "changed", "local")) {
+        for (outcome in reads + listOf("created", "newStore", "replay", "error", "lost", "wrong", "changed", "local")) {
             val checking = outcome in reads
             val request = requireNotNull(CalendarCreateRequest.create(calendarOwner(), form, checking, fixedNowMs, 1_000L, utcZone))
             val disk = InMemoryRemindersPersistence()
+            if (outcome == "newStore") {
+                disk.commitSnapshot(listOf(RemindersDbSchema.defaultList(5L)), emptyList(), ReminderRevisions(90))
+            }
             val alarms = RecordingAlarmScheduler()
             var current = true
             val probe = FakeRemindersProbe { frame ->
@@ -2309,6 +2425,8 @@ class RemindersLogicTest {
                 val body = when (outcome) {
                     "rootError" -> reply.bodyJson.replaceFirst("{", "{\"error\":\"unavailable\",")
                     "snapshotError" -> reply.bodyJson.replace("\"snapshot\":{", "\"snapshot\":{\"error\":\"offline\",")
+                    "newStore" -> reply.bodyJson.replace("\"lists\":[]",
+                        "\"lists\":[{\"id\":\"default\",\"name\":\"Reminders\",\"createdAtMs\":9}]")
                     "conflict" -> reply.bodyJson.replaceFirst(form.title, "Another title")
                     else -> reply.bodyJson
                 }
@@ -2321,7 +2439,7 @@ class RemindersLogicTest {
             val raw = createFromCalendar(request, disk, RemindersAgentClient(probe), alarms,
                 { fixedNowMs }, { 1_000L }, { utcZone }, { current })
             assertEquals(1, probe.requests.size)
-            if (outcome == "created" || outcome == "checked") {
+            if (outcome in listOf("created", "newStore", "checked")) {
                 assertEquals(request.receipt, raw)
                 assertEquals(saved, disk.loadItems().single())
                 assertEquals(mapOf(form.id to fixedNowMs + 3_000_000L), alarms.scheduled)

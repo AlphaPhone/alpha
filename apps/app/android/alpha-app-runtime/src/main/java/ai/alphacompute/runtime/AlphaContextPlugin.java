@@ -24,8 +24,11 @@ public final class AlphaContextPlugin extends Plugin {
     private final Binder clientToken = new Binder();
     private final ExecutorService workers = PfdStreams.newBoundedDaemonPool(1, 64, "AlphaContextClient");
 
-    private CoreServiceConnector<IAlphaContextRegistry> connector;
+    private record Shown(String view, String route, String snapshotJson, boolean sensitive, long leaseMs) {}
+
+    CoreServiceConnector<IAlphaContextRegistry> connector;
     private volatile IBinder registeredBinder;
+    private volatile Shown shown;
 
     @Override public void load() {
         connector = new CoreServiceConnector<>(getContext(), AlphaIpcContract.ACTION_CONTEXT_REGISTRY, IAlphaContextRegistry.Stub::asInterface);
@@ -76,6 +79,29 @@ public final class AlphaContextPlugin extends Plugin {
         });
     }
 
+    /** Publishes again what the page still shows after a pause that never hid it, such as a permission dialog. */
+    void restoreViewContext() {
+        Shown current = shown;
+        if (current != null) executeSafely(() -> publish(current));
+    }
+
+    private boolean publish(Shown context) {
+        CoreServiceConnector<IAlphaContextRegistry> current = connector;
+        IAlphaContextRegistry registry = current == null ? null : current.connect();
+        if (registry == null) return false;
+        try {
+            ensureClientRegistered(current, registry);
+            registry.publishContext(context.view(), context.route(), context.snapshotJson(), context.sensitive(), context.leaseMs());
+            return true;
+        } catch (RemoteException | SecurityException failed) {
+            if (failed instanceof DeadObjectException) {
+                registeredBinder = null;
+                current.invalidate(registry);
+            }
+            return false;
+        }
+    }
+
     @PluginMethod public void publish(PluginCall call) {
         String view = call.getString("view", "");
         String route = call.getString("route", "");
@@ -92,31 +118,17 @@ public final class AlphaContextPlugin extends Plugin {
             call.reject("Context snapshot exceeds 32 KiB limit", AlphaIpcContract.FAIL_TOO_LARGE);
             return;
         }
-        if (!executeSafely(() -> {
-            CoreServiceConnector<IAlphaContextRegistry> current = connector;
-            IAlphaContextRegistry registry = current == null ? null : current.connect();
-            if (registry == null) {
-                call.resolve(new JSObject().put("published", false));
-                return;
-            }
-            try {
-                ensureClientRegistered(current, registry);
-                registry.publishContext(view, route, snapshotJson, sensitive, leaseMs);
-                call.resolve(new JSObject().put("published", true));
-            } catch (RemoteException | SecurityException failed) {
-                if (failed instanceof DeadObjectException) {
-                    registeredBinder = null;
-                    current.invalidate(registry);
-                }
-                call.resolve(new JSObject().put("published", false));
-            }
-        })) {
+        Shown context = new Shown(view, route, snapshotJson, sensitive, leaseMs);
+        shown = context;
+        if (!executeSafely(() -> call.resolve(new JSObject().put("published", publish(context))))) {
             call.resolve(new JSObject().put("published", false));
         }
     }
 
     @PluginMethod public void clear(PluginCall call) {
         String view = call.getString("view", "");
+        Shown last = shown;
+        if (last != null && last.view().equals(view)) shown = null;
         if (!executeSafely(() -> {
             CoreServiceConnector<IAlphaContextRegistry> current = connector;
             IAlphaContextRegistry registry = current == null ? null : current.peekConnected();

@@ -46,5 +46,11 @@ class FilesRenameTest {
         assertEquals(AndroidFilesRepository.fileToEntry(target), result.getOrThrow())
         assertEquals("original", target.readText())
         assertFalse(source.exists())
+        sandbox.newFile("other.pdf").writeText("other")
+        assertTrue(AndroidFilesRepository.renameEntry(RuntimeEnvironment.getApplication(), result.getOrThrow(), "other.pdf").isFailure)
+        assertEquals("other", sandbox.root.resolve("other.pdf").readText())
+        val recased = AndroidFilesRepository.renameEntry(RuntimeEnvironment.getApplication(), result.getOrThrow(), "Renamed.pdf")
+        assertEquals("Renamed.pdf", recased.getOrThrow().name)
+        assertEquals(setOf("Renamed.pdf", "other.pdf"), sandbox.root.list()?.toSet())
     }
 }

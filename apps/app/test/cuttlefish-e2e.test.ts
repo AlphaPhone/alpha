@@ -1,6 +1,9 @@
 // spec/app/image/index.md, "Story: Stage Alpha into an image"
 import { useInitialKeyboard } from "../gen/app__image.ts";
 import { nativeHostAtRest, visibleKeyboardFrame } from "@repo/cli";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { deflateSync } from "node:zlib";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -34,6 +37,7 @@ import {
   readAlphaInputWindow,
   renderContactSheetHtml,
   resolveOnboardingTapTarget,
+  runCuttlefishE2e,
 } from "../scripts/cuttlefish-e2e.ts";
 import { NATIVE_SUITE_APKS } from "../scripts/native-suite-apks.ts";
 
@@ -245,7 +249,32 @@ describe('Cuttlefish Alpha suite E2E runner helpers (spec/app/image/index.md, "S
     const plan = buildDryRunPlan(opts, apps);
     expect(plan.totalSuiteApps).toBe(19);
     expect((plan.standaloneApps as unknown[]).length).toBe(18);
+    // spec/app/image/index.md, "The image assigns Home and communication roles to the installed handlers and gives Core its service defaults"
+    expect(plan.expectedRoles).toEqual(expect.arrayContaining(["DIALER", "SMS"].map((label) =>
+      ({ label, role: `android.app.role.${label}`, holder: "ai.alphacompute.alphaphone" }))));
   });
+
+  it("reports a core crash from an early stage after later stages have cleared logcat", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "cuttlefish-e2e-"));
+    const adbPath = join(directory, "adb");
+    writeFileSync(adbPath, `#!/bin/sh
+case "$*" in
+  *"get-role-holders"*.HOME) printf 'E AndroidRuntime: FATAL EXCEPTION: main\\nE AndroidRuntime: Process: ai.alphacompute.alphaphone, PID: 1\\n' >> "$0.log" ;;
+  *"logcat -d") cat "$0.log" ;;
+  *"logcat -c"*) : > "$0.log"; echo cleared ;;
+esac
+`, { mode: 0o755 });
+    vi.useFakeTimers();
+    try {
+      const run = runCuttlefishE2e(parseCuttlefishCliArgs(["--serial", "127.0.0.1:16520", "--out", directory, "--adb", adbPath, "--skip-local-self-test"]));
+      await vi.runAllTimersAsync();
+      const audit = (await run).stages.at(-1);
+      expect(audit?.failures).toContain("1 FATAL EXCEPTION(s) found in logcat");
+    } finally {
+      vi.useRealTimers();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  }, 180_000);
 
   it("parses package facts, 0755 file mode, role holders, display size, and launcher components", () => {
     const facts = parsePackageFacts(

@@ -137,6 +137,8 @@ describe('Telegram signed-in UI cleanup (spec/app/telegram/index.md, "Story: Use
         found: undefined,
         chatFound: undefined,
         chatSearching: false,
+        destinations: [],
+        destinationsReading: false,
         person: undefined,
         missing: false,
         profile: undefined,
@@ -170,6 +172,7 @@ describe('Telegram signed-in UI cleanup (spec/app/telegram/index.md, "Story: Use
       searchChat: () => Effect.void,
       clearChatSearch: () => Effect.void,
       retireSearch: () => Effect.void,
+      findDestinations: () => Effect.void,
       findPerson: () => Effect.void,
       loadProfile: () => Effect.void,
       clearProfile: () => Effect.void,
@@ -181,7 +184,7 @@ describe('Telegram signed-in UI cleanup (spec/app/telegram/index.md, "Story: Use
       botCallback: () => Effect.succeed({ ok: false as const, message: "stub" }),
       requestWebApp: () => Effect.succeed({ ok: false as const, message: "stub" }),
       approve: () => Effect.void,
-      decline: () => Effect.void,
+      decline: () => Effect.succeed(true),
       look: () => Effect.void,
     };
     const runtime = ManagedRuntime.make(Layer.succeed(TelegramDesk, desk));

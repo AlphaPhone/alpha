@@ -245,7 +245,7 @@ effect function change(id: number, wanted: Change, template: Template, hour: num
   const confirmed = launchOwnerAt() catch () => undefined
   if (applied === undefined || !sameResidentOwner(identity, confirmed) ||
     !(try (try Rows).sameDigestOwner(identity, current.owner))) return { type: "changeUnanswered" }
-  try ignore(store.remove(key))
+  if (applied || !current.change.again) try ignore(store.remove(key))
   return { ...failed, applied }
 }
 

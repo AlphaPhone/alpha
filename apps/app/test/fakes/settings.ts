@@ -36,6 +36,8 @@ export interface SettingsScene {
   alarmMinimum: 0 | 1;
   ringerMode: "normal" | "vibrate" | "silent";
   notificationPolicyAccess: boolean;
+  /** The screen's brightness, with each level Alpha set, on a phone whose owner lets Alpha write Android's settings; unset, Alpha may not. */
+  screen?: { brightness: number; mode: "manual" | "automatic"; writes: readonly number[] };
   /** Each level Alpha asked Android for, oldest first. */
   readonly volumeAsks: Array<{ stream: string; volume: number }>;
   recovery?: RecoveryScene;
@@ -68,6 +70,8 @@ export interface SettingsScene {
   passwordsUnlocked: boolean;
   /** Android's screen-lock prompt is cancelled, so each unlock is refused. */
   refusesUnlock?: boolean;
+  /** Android's screen-lock prompt stays up until this settles, and a lock meanwhile refuses its answer. */
+  unlockPrompt?: Promise<void>;
   /** Android's password editor gives this instead of saving: the owner backed out of it, or it failed. */
   passwordEditorAnswer?: "cancelled" | "failed";
   readonly passwords: PasswordEntrySummary[];
@@ -218,6 +222,9 @@ export function elizaSystem(home: LauncherScene, scene: SettingsScene): Faked {
       held.current = Math.min(held.max, Math.max(stream === "alarm" ? scene.alarmMinimum : 0, volume));
       return Promise.resolve({ ...held });
     };
+    const deviceSettings = () => ({
+      brightness: scene.screen?.brightness ?? 128 / 255, brightnessMode: scene.screen?.mode ?? "manual" as const, canWriteSettings: scene.screen !== undefined, volumes: scene.volumes.map(readVolume),
+    });
     return {
       listLauncherApps: () => (home.unlisted ? Promise.reject(rejection("failed")) : Promise.resolve({ apps: home.apps })),
       launchApp(target) {
@@ -237,8 +244,12 @@ export function elizaSystem(home: LauncherScene, scene: SettingsScene): Faked {
       },
       openSettings: () => page(scene, "home"),
       openNetworkSettings: () => page(scene, "network"),
-      getDeviceSettings: () => Promise.resolve({ brightness: 128 / 255, brightnessMode: "manual", canWriteSettings: false, volumes: scene.volumes.map(readVolume) }),
-      setScreenBrightness: () => Promise.reject(rejection("unsupported")),
+      getDeviceSettings: () => Promise.resolve(deviceSettings()),
+      setScreenBrightness: ({ brightness }) => {
+        if (scene.screen === undefined) return Promise.reject(rejection("unsupported"));
+        scene.screen = { brightness, mode: "manual", writes: [...scene.screen.writes, brightness] };
+        return Promise.resolve(deviceSettings());
+      },
       setVolume: async (request) => readVolume(await setVolume(request)),
       async setStreamLevel(request) {
         const changed = await setVolume(request);
@@ -420,6 +431,7 @@ export function elizaSense(scene: SettingsScene, listener: ListenerScene): Faked
 
 /** Android's autofill status and provider picker through the native Passwords bridge. */
 export function elizaPasswords(scene: SettingsScene): Faked {
+  let locks = 0;
   const checkEditor = () => {
     if (!scene.passwordsUnlocked) throw rejection("locked");
     if (scene.passwordEditorAnswer === "failed") throw rejection("failed");
@@ -439,12 +451,15 @@ export function elizaPasswords(scene: SettingsScene): Faked {
   };
   return () => ({
     status: () => Promise.resolve<PasswordsStatus>({ available: true, locked: !scene.passwordsUnlocked, unlockRemainingMs: scene.passwordsUnlocked ? 60000 : 0, unlockSeconds: 60, biometric: false, autofill: { ...scene.autofill, selected: selected() } }),
-    unlock: (): ReturnType<ElizaPasswordsPlugin["unlock"]> => {
-      if (scene.refusesUnlock) return Promise.reject(rejection("cancelled"));
+    unlock: async (): ReturnType<ElizaPasswordsPlugin["unlock"]> => {
+      const before = locks;
+      await scene.unlockPrompt;
+      if (scene.refusesUnlock || locks !== before) throw rejection("cancelled");
       scene.passwordsUnlocked = true;
-      return Promise.resolve({ unlocked: true, unlockRemainingMs: 60000 });
+      return { unlocked: true, unlockRemainingMs: 60000 };
     },
     lock: (): ReturnType<ElizaPasswordsPlugin["lock"]> => {
+      locks += 1;
       scene.passwordsUnlocked = false;
       return Promise.resolve({ locked: true });
     },

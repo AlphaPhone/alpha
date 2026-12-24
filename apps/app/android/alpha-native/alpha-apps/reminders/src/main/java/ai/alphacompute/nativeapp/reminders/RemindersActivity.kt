@@ -45,6 +45,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewModelScope
+import java.time.ZoneId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -280,6 +281,7 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
             val today = store.editorToday()
             RemindersScreen(
                 editorToday = today,
+                zone = ZoneId.systemDefault(),
                 onSetSortMenuOpen = store::setSortMenuOpen,
                 onSetEditorPage = store::setEditorPage,
                 uiState = uiState,

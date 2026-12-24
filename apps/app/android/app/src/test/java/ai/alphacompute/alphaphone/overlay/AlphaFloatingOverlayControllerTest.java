@@ -750,6 +750,55 @@ public final class AlphaFloatingOverlayControllerTest {
         }
     }
 
+    // spec/app/assistant/composer.md, "Story: Keep what I am writing"
+    @Test public void unsentWordsReturnAfterThePhoneLocksOnlyToTheirOwnerWithoutReopeningTheSheet() {
+        org.junit.Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(java.time.Duration.ofMillis(16));
+        var app = org.robolectric.RuntimeEnvironment.getApplication();
+        shadowOf(app.getSystemService(android.os.UserManager.class)).setUserForeground(true);
+        var display = shadowOf(app.getSystemService(android.os.PowerManager.class));
+        var owner = new ai.alphacompute.alphaphone.AlphaAgentService.Session(5, "owner");
+        var serving = new AtomicReference<>(owner);
+        var overlay = new AlphaFloatingOverlayController(app, serving::get);
+        var handler = shadowOf(Looper.getMainLooper());
+        android.content.BroadcastReceiver screen = getField(overlay, "screenReceiver");
+        org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(true);
+        try {
+            overlay.onForegroundWindowChanged("ai.alphacompute.native.notes", "Notes", false, false);
+            overlay.attachFallbackService(app);
+            handler.idleFor(java.time.Duration.ofMillis(32));
+            overlay.expandFromAssist(null, AlphaFloatingOverlayController.PillAction.OPEN, null);
+            handler.idleFor(java.time.Duration.ofMillis(400));
+            EditText field = getField(overlay, "inputField");
+            field.setText("unsent words");
+            for (var next : List.of(owner, new ai.alphacompute.alphaphone.AlphaAgentService.Session(5, "other"))) {
+                display.setIsInteractive(false);
+                screen.onReceive(app, new Intent(Intent.ACTION_SCREEN_OFF));
+                handler.idleFor(java.time.Duration.ofMillis(400));
+                assertNull(getField(overlay, "inputField"));
+                display.setIsInteractive(true);
+                serving.set(next);
+                screen.onReceive(app, new Intent(Intent.ACTION_USER_PRESENT));
+                handler.idleFor(java.time.Duration.ofMillis(400));
+                assertFalse(overlay.isSheetExpanded());
+                overlay.expandFromAssist(null, AlphaFloatingOverlayController.PillAction.OPEN, null);
+                handler.idleFor(java.time.Duration.ofMillis(400));
+                assertTrue(overlay.isSheetExpanded());
+                field = getField(overlay, "inputField");
+                assertEquals(next.equals(owner) ? "unsent words" : "", field.getText().toString());
+                assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
+            }
+        } finally {
+            display.setIsInteractive(true);
+            overlay.detachFallbackService(app);
+            handler.idleFor(java.time.Duration.ofMillis(32));
+            org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(false);
+            overlay.chatClientForTest().close();
+            ShadowChoreographer.reset();
+        }
+    }
+
     @Test public void volumePanelYieldsTouchesAndReturnsTheSameListeningSheetAndDraft() {
         org.junit.Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         ShadowChoreographer.setPaused(true);

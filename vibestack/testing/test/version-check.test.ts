@@ -4,7 +4,8 @@ import path from "node:path";
 import js from "@eslint/js";
 import { ESLint } from "eslint";
 import tseslint from "typescript-eslint";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
+import { parseUpgradeArgs } from "../../commands.ts";
 import { checkAlchemy, checkVibestackVersion } from "../../doctor.ts";
 import { auditExternalServices, createEmulatorServer } from "../../emulate/index.ts";
 import { vibestackConfig } from "../../eslint.ts";
@@ -14,6 +15,7 @@ import { upgradeProject } from "../../upgrade.ts";
 import {
   classifyVersionDrift,
   compareSemver,
+  defaultVersionCachePath,
   detectProjectVibestack,
   parseSemver,
   readVersionCache,
@@ -312,10 +314,18 @@ ln -s "${newPkgDir}" "${dir}/node_modules/vibestack"
       expect(result.handedOff).toBe(true);
       expect(result.toVersion).toBe("0.3.9");
       const recorded = JSON.parse(fs.readFileSync(handoffLog, "utf8")) as { argv: string[]; bumped: string[] };
-      expect(recorded.argv).toEqual(["upgrade", "--finish", "--from-version", "0.3.5"]);
+      expect(recorded.argv).toEqual(["upgrade", "--finish", "--from-version", "0.3.5", "0.3.9"]);
       expect(recorded.bumped.some((entry) => entry.includes("vibestack-0.3.9.tgz"))).toBe(true);
+
+      vi.stubEnv("XDG_CACHE_HOME", makeTempDir("vs-upgrade-cache-"));
+      vi.stubEnv("VIBESTACK_SKIP_VERSION_CHECK", "1");
+      writeVersionCache(defaultVersionCachePath(), { latest: "0.4.0", checkedAt: 1 });
+      const finished = await upgradeProject(dir, { ...parseUpgradeArgs(recorded.argv.slice(1)), warn: () => {} });
+      expect(finished.toVersion).toBe("0.3.9");
+      expect(readVersionCache()).toEqual({ latest: "0.4.0", checkedAt: 1 });
     } finally {
       process.env.PATH = prevPath;
+      vi.unstubAllEnvs();
     }
   });
 });

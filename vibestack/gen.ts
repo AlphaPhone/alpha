@@ -195,10 +195,10 @@ export function generate(ir: Json, name: string, source: string, origin: (def: s
     const from = rel.startsWith("../") ? rel : `./${rel}`;
     const short = from.split("/").pop()!;
     if (dep.opaques.length) fail(`import of ${short}: it declares opaque functions (${dep.opaques.map((o) => o.name).join(", ")}), which only its own spec can simulate; move them into the spec that imports it`);
-    if (d.qualifiedName) return { module: dep.name, exports: dep.exports, alias: d.qualifiedName as string };
+    if (d.qualifiedName) return { module: dep.name, exports: dep.exports, ir: dep.ir, alias: d.qualifiedName as string };
     if (d.defName !== "*") fail(`import ${short}: write \`import ${short}.* from "${from}"\` or \`import ${short} as X from "${from}"\``);
     if (dep.stateType) fail(`import of ${short}: a spec with a state of its own is imported under a name, as in \`import ${short} as X from "${from}"\``);
-    return { module: dep.name, exports: dep.exports, alias: undefined as string | undefined };
+    return { module: dep.name, exports: dep.exports, ir: dep.ir, alias: undefined as string | undefined };
   });
   const imports = links.map((l) => l.module);
   const twice = imports.find((m, i) => imports.indexOf(m) !== i);

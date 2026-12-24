@@ -55,7 +55,7 @@ object AntiSlopPolicy {
 
     /**
      * Strips any leading canned acknowledgement phrase so upstream agent replies remain
-     * crisp, direct, and free of boilerplate filler.
+     * crisp, direct, and free of boilerplate filler. A text that is nothing else is kept.
      */
     fun stripCannedAckPrefix(text: String): String {
         var remaining = text.trim()
@@ -65,7 +65,7 @@ object AntiSlopPolicy {
             val lower = remaining.lowercase(Locale.ROOT)
             for (banned in BANNED_CANNED_ACKS) {
                 if (lower == banned) {
-                    return ""
+                    return text.trim()
                 }
                 if (lower.startsWith(banned)) {
                     val boundary = lower[banned.length]
@@ -81,7 +81,7 @@ object AntiSlopPolicy {
                 }
             }
         }
-        return remaining
+        return remaining.ifEmpty { text.trim() }
     }
 
     /** Returns true if [text] contains an unredacted 4-8 digit OTP-like code sequence. */

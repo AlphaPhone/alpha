@@ -588,6 +588,13 @@ class MapsGuidanceTest {
         store.onUserLocationUpdated(start, 12f)
         assertFalse(store.beginNetworkLookup(pending))
         assertFalse(state.canTryNetwork)
+        store.forgetVisit()
+        store.setLocationPermissionGranted(true)
+        store.recenterOnUserLocation()
+        store.onLocationWaitSlow()
+        assertTrue(store.beginNetworkLookup(state))
+        store.onUserLocationUpdated(start, 900f, isApproximate = true)
+        assertNull(state.statusMessage)
         store.onLocationPermissionDenied()
         assertFalse(store.beginNetworkLookup(shown))
     }

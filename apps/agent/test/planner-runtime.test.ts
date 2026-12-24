@@ -784,5 +784,12 @@ describe("Alpha planner configuration", () => {
       screenState: { view: "home" },
     });
     expect(readUnread ?? "").not.toContain("VIEWS");
+
+    const inheritedName = buildRetrievedToolsTurnNote({
+      runtime: fakeRuntime,
+      message: fakeMessage,
+      ownerText: "check the weather forecast for the F1 constructors championship",
+    });
+    expect(inheritedName).toContain("WEATHER_LOOKUP");
   });
 });

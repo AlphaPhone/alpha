@@ -115,6 +115,7 @@
 { "method": "POST", "path": "/api/scheduled-tasks/{id}/skip" }
 { "method": "POST", "path": "/api/scheduled-tasks/{id}/reopen" }
 { "method": "POST", "path": "/api/scheduled-tasks/{id}/fire" }
+{ "method": "POST", "path": "/api/scheduled-tasks/{id}/{verb}/receipt" }
 { "method": "GET", "path": "/api/wallet" }
 { "method": "POST", "path": "/api/wallet" }
 { "method": "POST", "path": "/api/wallet/switch" }
@@ -158,6 +159,8 @@
 { "method": "POST", "path": "/api/slack/drafts/{draftId}/approve" }
 { "method": "POST", "path": "/api/slack/drafts/{draftId}/decline" }
 { "method": "GET", "path": "/api/slack/activity", "query": [{ "key": "after", "accepts": { "kind": "pattern", "pattern": "0|[1-9][0-9]{0,14}" } }, { "key": "account", "accepts": { "kind": "any" } }, { "key": "channel", "accepts": { "kind": "any" } }] }
+{ "method": "GET", "path": "/api/slack/accounts/{accountId}/commands" }
+{ "method": "POST", "path": "/api/slack/accounts/{accountId}/commands" }
 { "method": "GET", "path": "/api/telegram/account/status" }
 { "method": "POST", "path": "/api/telegram/account/sign-in/phone", "maxBodyBytes": 1024 }
 { "method": "POST", "path": "/api/telegram/account/sign-in/resend", "maxBodyBytes": 1024 }
@@ -187,6 +190,9 @@
 { "method": "GET", "path": "/api/telegram/account/proposals" }
 { "method": "POST", "path": "/api/telegram/account/proposals/approve", "maxBodyBytes": 256 }
 { "method": "POST", "path": "/api/telegram/account/proposals/decline", "maxBodyBytes": 256 }
+{ "method": "GET", "path": "/api/telegram/account/bot-commands", "query": [{ "key": "chat", "accepts": { "kind": "pattern", "pattern": "(?:user|chat|channel):[1-9][0-9]{0,15}" } }] }
+{ "method": "POST", "path": "/api/telegram/account/bot-callback", "maxBodyBytes": 1024 }
+{ "method": "POST", "path": "/api/telegram/account/web-app", "maxBodyBytes": 2048 }
 { "method": "GET", "path": "/api/signal/account/status" }
 { "method": "POST", "path": "/api/signal/account/register/start", "maxBodyBytes": 1024 }
 { "method": "POST", "path": "/api/signal/account/register/captcha", "maxBodyBytes": 4096 }

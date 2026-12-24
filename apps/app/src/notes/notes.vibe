@@ -1,5 +1,5 @@
 // spec/app/notes/index.md, "Story: See my notes"; spec/app/notes/index.md, "Story: Open a note"; spec/app/notes/index.md, "Story: Organise my notes"; spec/app/notes/index.md, "Story: Select and delete notes"; spec/app/notes/index.md, "Story: Another owner never sees my notes"
-import type { NotesSnapshot } from "@elizaos/plugin-notes-client"
+import { sameJson, type NotesSnapshot, type StickyNote } from "@elizaos/plugin-notes-client"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import * as Actions from "../../gen/app__notes__actions.effect.vibe"
 import * as Notes from "../../gen/app__notes.effect.vibe"
@@ -160,9 +160,16 @@ effect function listed(owner: number, ticket: number): Notes.Event!!(Agent | Not
   return try publish(identity, snapshot, ticket)
 }
 
+/** Whether two readings of a note differ at most in its pin and its folder. */
+function sameWords(before: StickyNote | undefined, after: StickyNote | undefined): boolean {
+  const words = (note: StickyNote) => ({ ...note, updatedAt: "", format: formatChanged(note, { pinned: null, folderId: null }) })
+  return before !== undefined && after !== undefined && sameJson(words(before), words(after))
+}
+
 effect function publish(identity: string, snapshot: NotesSnapshot, ticket: number): Notes.Event!!(Editor.Machine | Link.Machine | NoteEditor | NoteContent) {
   const fail: Notes.Event = { type: "listed", ticket, ok: false, version: 0, rows: [], folders: [], shelf: 0 }
   const content = try NoteContent
+  const before = try content.collection()
   const read = content.publish(identity, snapshot) catch () => undefined
   if (read === undefined) return fail
   const active = try (try Editor.Machine).get()
@@ -173,8 +180,9 @@ effect function publish(identity: string, snapshot: NotesSnapshot, ticket: numbe
   }
   const link = try Link.Machine
   const linked = try link.get()
-  if (linked.showing && linked.note > 0 && Link.canNoteRead(linked, linked.note, read.version, phone)) {
-    try ignore(link.send({ type: "noteRead", note: linked.note, latest: read.version }, phone))
+  if (linked.showing && linked.note > 0) {
+    const same = before.version === linked.revision && sameWords(before.noteByNumber.get(linked.note), read.noteByNumber.get(linked.note))
+    if (Link.canNoteRead(linked, linked.note, read.version, same, phone)) try ignore(link.send({ type: "noteRead", note: linked.note, latest: read.version, same }, phone))
   }
   return { type: "listed", ticket, ok: true, version: read.version, rows: read.rows, folders: read.folders, shelf: read.shelf }
 }

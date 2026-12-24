@@ -17,10 +17,14 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.ResolveInfo
 import android.content.pm.ServiceInfo
+import android.graphics.Insets
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.speech.RecognitionService
+import android.view.MotionEvent
 import android.view.View
+import android.view.WindowInsets
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
@@ -46,6 +50,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import java.time.Duration
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -511,6 +516,90 @@ class VoiceDockAccessibilityTest {
                     else -> assertTrue(phase.name, "transfer" !in actions)
                 }
             }
+        }
+    }
+
+    // spec/app/assistant/dock.md, "While voice owns Ask Alpha, the sheet can still be dragged and a stowed pill stays stowed once voice ends"
+    @Test
+    @Config(qualifiers = "w900dp-h800dp-land-mdpi")
+    fun theSheetFollowsAFingerWhileItsKeyboardClosesAndWhileVoiceStarts() {
+        Robolectric.buildActivity(ComponentActivity::class.java).setup().use { controller ->
+            val frames = BroadcastFrameClock()
+            val context = Dispatchers.Main.immediate + frames
+            val recomposer = Recomposer(context)
+            val runner = CoroutineScope(context).launch { recomposer.runRecomposeAndApplyChanges() }
+            val screen = ComposeView(controller.get())
+            screen.setParentCompositionContext(recomposer)
+            controller.get().setContentView(screen)
+            val actions = mutableListOf<String>()
+            val state = mutableStateOf(AssistSheetState(brokerConnected = true))
+            screen.setContent {
+                AssistSheetScreen(
+                    state = state.value,
+                    onComposerChanged = {},
+                    onSubmitPrompt = { error("Drag sent a prompt") },
+                    onToggleVoice = { error("Drag opened the microphone") },
+                    onDismiss = { actions.add("dismiss") },
+                    onMinimizeCapture = { actions.add("transfer") },
+                )
+            }
+            val main = shadowOf(Looper.getMainLooper())
+            main.idle()
+            val root = screen.getChildAt(0) as ViewRootForTest
+            var frame = 0L
+            fun rest(millis: Int = 1_000) = repeat(millis / 16) {
+                Snapshot.sendApplyNotifications()
+                main.idleFor(Duration.ofMillis(16))
+                frames.sendFrame(++frame * 16_000_000L)
+                main.idle()
+                root.measureAndLayoutForTest()
+            }
+            rest()
+            fun control(name: String) = root.semanticsOwner.rootSemanticsNode.walk().single { it.label() == name }.boundsInRoot
+            fun handle() = control("Minimize chat").center.y
+            fun keyboard(height: Int) {
+                root.view.dispatchApplyWindowInsets(
+                    WindowInsets.Builder().setInsets(WindowInsets.Type.ime(), Insets.of(0, 0, 0, height)).build(),
+                )
+                rest(50)
+            }
+            var downAt = 0L
+            fun touch(action: Int, y: Float) {
+                if (action == MotionEvent.ACTION_DOWN) downAt = SystemClock.uptimeMillis()
+                val event = MotionEvent.obtain(downAt, SystemClock.uptimeMillis(), action, screen.width / 2f, y, 0)
+                screen.dispatchTouchEvent(event)
+                event.recycle()
+                rest(100)
+            }
+            fun drag(from: Float, to: Float, during: () -> Unit = {}) {
+                touch(MotionEvent.ACTION_DOWN, from)
+                touch(MotionEvent.ACTION_MOVE, from + (to - from) / 2)
+                during()
+                touch(MotionEvent.ACTION_MOVE, to)
+                assertEquals(to, handle(), 30f)
+                touch(MotionEvent.ACTION_UP, to)
+                rest()
+            }
+
+            assertTrue(control("Minimize chat").right <= 750f)
+            keyboard(300)
+            drag(handle(), 440f) { keyboard(0) }
+            assertEquals(440f, handle(), 30f)
+
+            keyboard(300)
+            drag(handle(), 170f) { keyboard(200) }
+            keyboard(0)
+            assertEquals(170f, handle(), 30f)
+
+            drag(handle(), 40f) { state.value = state.value.copy(voicePhase = OverlayVoiceUiPhase.LISTENING) }
+            assertTrue(root.semanticsOwner.rootSemanticsNode.walk().any { it.label() == "Shrink chat" })
+
+            drag(handle(), 760f)
+            assertEquals(listOf("transfer"), actions)
+            assertTrue(handle() < 60f)
+            screen.disposeComposition()
+            recomposer.cancel()
+            runner.cancel()
         }
     }
 

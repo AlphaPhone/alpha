@@ -63,6 +63,7 @@ public final class AlphaContactsBridge {
     private static final int SOCKET_TIMEOUT_MS = 15_000;
     private static final int TOKEN_BYTE_LENGTH = 32;
     private static final Pattern WORD_TOKEN_PATTERN = Pattern.compile("[\\p{L}\\p{N}]+");
+    private static final Pattern LETTER_OR_AT = Pattern.compile("[\\p{L}@]");
 
     /** Immutable snapshot of a started Contacts loopback bridge session. */
     public record Session(int port, String baseUrl, String bearerToken) {}
@@ -578,7 +579,7 @@ public final class AlphaContactsBridge {
 
             String normalizedQuery = normalizeText(query);
             List<String> queryTokens = wordTokens(normalizedQuery);
-            String queryDigits = canonicalDigits(query);
+            String queryDigits = LETTER_OR_AT.matcher(query).find() ? "" : canonicalDigits(query);
 
             List<ContactItem> matched = new ArrayList<>();
             int scanned = 0;

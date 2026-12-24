@@ -189,23 +189,6 @@ const editorOwner = started(effect {
 }, "synchronizing Editor owner after in-flight writes")
 
 // spec/app/calendar/index.md, "A switch of the Calendars sheet hides or shows one calendar"; spec/app/calendar/presentation.md, "A hidden calendar's rows show neither in Calendar nor on Home"
-/** Toggle a calendar's visibility from Settings (or the Calendars sheet), keeping storage and Home in sync per owner. */
-export effect function toggleCalendarVisibility(calendar: number): void!!(View.Machine | HiddenCalendars | KeyValueStore.KeyValueStore) {
-  if (calendar < 0) return
-  const view = try View.Machine
-  const state = try view.get()
-  if (View.canToggleCalendar(state, calendar)) {
-    try contained(view.send({ type: "toggleCalendar", calendar }), "toggling a calendar")
-    return
-  }
-  const hiddenStore = try HiddenCalendars
-  const next = hiddenStore.toggle(state.owner, calendar)
-  if (state.owner > 0 && !isolatedOwner(state.owner)) {
-    try ignore((try KeyValueStore.KeyValueStore).set(hiddenKey(state.owner), JSON.stringify(next)))
-  }
-  fromAreas.hidden(next)
-}
-
 /** Keep the calendars the owner hid in that owner's own slot, each time they change, and tell Home which they are. */
 const remembered = started(effect {
   const view = try View.Machine

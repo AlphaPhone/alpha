@@ -188,6 +188,22 @@ public final class DistSchemeHandler: NSObject, WKURLSchemeHandler {
         super.init()
     }
 
+    /// Load the app with this scheme closed to its frames: a website shown in one must not reach `/agent/*`,
+    /// where every request is given the owner's token.
+    public static func loadEntry(in webView: WKWebView) {
+        WKContentRuleListStore.default().compileContentRuleList(
+            forIdentifier: "alpha-frames",
+            encodedContentRuleList: #"[{"trigger":{"url-filter":"^\#(scheme):","load-context":["child-frame"]},"action":{"type":"block"}}]"#
+        ) { rules, error in
+            guard let rules else {
+                webView.loadHTMLString("Alpha could not start: \(error?.localizedDescription ?? "unknown error")", baseURL: nil)
+                return
+            }
+            webView.configuration.userContentController.add(rules)
+            webView.load(URLRequest(url: entryURL))
+        }
+    }
+
     public func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
         let key = ObjectIdentifier(urlSchemeTask)
         stoppedTasks.remove(key)
@@ -271,7 +287,7 @@ public final class DistSchemeHandler: NSObject, WKURLSchemeHandler {
         var upstreamReq = URLRequest(url: targetURL)
         upstreamReq.httpMethod = urlSchemeTask.request.httpMethod ?? "GET"
         upstreamReq.httpBody = urlSchemeTask.request.httpBody
-        upstreamReq.timeoutInterval = 120
+        upstreamReq.timeoutInterval = 300
 
         if let headers = urlSchemeTask.request.allHTTPHeaderFields {
             for (name, value) in headers {
@@ -287,6 +303,7 @@ public final class DistSchemeHandler: NSObject, WKURLSchemeHandler {
         }
 
         let task = Task { [weak self] in
+            var responded = false
             do {
                 let (bytes, response) = try await URLSession.shared.bytes(for: upstreamReq)
                 let httpResponse = response as? HTTPURLResponse
@@ -319,6 +336,7 @@ public final class DistSchemeHandler: NSObject, WKURLSchemeHandler {
                     return true
                 }
                 guard shouldContinue else { return }
+                responded = true
 
                 var buffer = Data()
                 buffer.reserveCapacity(4096)
@@ -357,11 +375,15 @@ public final class DistSchemeHandler: NSObject, WKURLSchemeHandler {
                     urlSchemeTask.didFinish()
                 }
             } catch {
-                await MainActor.run {
+                await MainActor.run { [responded] in
                     guard let self else { return }
                     self.activeTasks.removeValue(forKey: key)
                     guard !self.stoppedTasks.contains(key) else {
                         self.stoppedTasks.remove(key)
+                        return
+                    }
+                    guard !responded else {
+                        urlSchemeTask.didFailWithError(error)
                         return
                     }
                     self.respondJSON(

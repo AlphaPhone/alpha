@@ -581,7 +581,14 @@ class AccountBillingController(
                     if (!current.isSignedIn || current.loading || current.agentRecoveryStatus != AgentRecoveryStatus.NEEDS_RETRY) return@collectLatest
                     val result = probeAgentIdentity()
                     if (revalidateIdleAccount(current) && result.session === session && session === bridge.residentSession.value) {
-                        _state.update { it.copy(agentConnected = true, residentOwner = result.owner, agentRecoveryStatus = result.status) }
+                        _state.update {
+                            it.copy(
+                                agentConnected = true,
+                                residentOwner = result.owner,
+                                agentRecoveryStatus = result.status,
+                                errorMessage = it.errorMessage?.takeUnless { message -> message == RECONNECT_FAILED },
+                            )
+                        }
                     }
                 }
             }
@@ -1218,7 +1225,7 @@ class AccountBillingController(
                     _state.update {
                         it.copy(
                             awaitingSignInReturn = false,
-                            statusMessage = "Signed in to Alpha Cloud. Reconnecting Alpha…",
+                            statusMessage = null,
                             errorMessage = null,
                         )
                     }
@@ -1648,7 +1655,7 @@ class AccountBillingController(
                         else -> null
                     },
                     errorMessage = if (review == null && outcome.status == AgentRecoveryStatus.NEEDS_RETRY) {
-                        "Alpha did not respond yet. Try reconnecting again."
+                        RECONNECT_FAILED
                     } else {
                         null
                     },
@@ -2550,6 +2557,7 @@ class AccountBillingController(
         const val PATH_AUTH_ME = "/api/auth/me"
         private const val RECONNECTED = "Alpha reconnected."
         private const val VERIFIED = "Alpha reconnected and verified."
+        private const val RECONNECT_FAILED = "Alpha did not respond yet. Try reconnecting again."
         const val PATH_AGENT_STATUS = "/api/status"
         const val PATH_USER = "/api/v1/user"
         private const val AGENT_REHANDSHAKE_ATTEMPTS = 3

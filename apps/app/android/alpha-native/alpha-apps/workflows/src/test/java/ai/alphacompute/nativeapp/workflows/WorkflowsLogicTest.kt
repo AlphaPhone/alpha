@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.workflows
 
 import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
+import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
@@ -73,12 +74,14 @@ class WorkflowsLogicTest {
         private val responder: suspend (BrokerRequestFrame) -> BrokerResponseFrame?,
     ) : BinderBrokerProbe {
         val requests = mutableListOf<BrokerRequestFrame>()
+        val timeouts = mutableMapOf<String, Long>()
 
         override fun tryBind(onConnected: (String?) -> Unit, onDisconnected: () -> Unit): Boolean = isConnected
         override fun unbind() = Unit
 
         override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame? {
             requests += frame
+            timeouts[frame.path] = timeoutMs
             return responder(frame)
         }
     }
@@ -207,6 +210,7 @@ class WorkflowsLogicTest {
                               "description": "Summarize statements each month.",
                               "active": $workflowActive,
                               "removed": false,
+                              "metadata": {"elizaPhoneWorkflowSpec": "{\"trigger\":{\"kind\":\"time\",\"localTime\":\"08:05\",\"timeZone\":\"Europe/Zurich\",\"days\":[0,2,6]}}"},
                               "steps": [{"label": "Read inbox"}, {"label": "Draft brief"}]
                             }
                           ]
@@ -268,6 +272,33 @@ class WorkflowsLogicTest {
                               "finished": false,
                               "output": "",
                               "events": [{"type": "NodeStarted", "timestamp": "2026-12-08T07:00:01Z", "nodeId": "preview"}]
+                            },
+                            {
+                              "id": "run-done",
+                              "workflowId": "monthly-statement",
+                              "workflowVersionId": "monthly-statement-v3",
+                              "status": "finished",
+                              "startedAt": "2026-12-07T07:00:00Z",
+                              "finished": true,
+                              "output": [{"nodeId": "typed-steps", "runId": "run-done", "text": "Three bills are due.", "steps": []}]
+                            },
+                            {
+                              "id": "run-missed",
+                              "workflowId": "monthly-statement",
+                              "workflowVersionId": "monthly-statement-v3",
+                              "status": "finished",
+                              "startedAt": "2026-12-06T07:00:00Z",
+                              "finished": true,
+                              "output": {"status": "missed", "scheduledAt": "2026-12-06T07:00:00Z", "text": "This occurrence did not run."}
+                            },
+                            {
+                              "id": "run-failed",
+                              "workflowId": "monthly-statement",
+                              "workflowVersionId": "monthly-statement-v3",
+                              "status": "failed",
+                              "startedAt": "2026-12-05T07:00:00Z",
+                              "finished": true,
+                              "error": {"message": "The inbox could not be read"}
                             }
                           ]
                         }
@@ -324,8 +355,17 @@ class WorkflowsLogicTest {
         assertTrue(store.refreshAll())
         assertEquals(3, store.uiState.value.routines.size)
         assertEquals(2, store.uiState.value.approvals.size)
-        assertEquals(2, store.uiState.value.runLogs.size)
+        val reported = store.uiState.value.runLogs.associate { it.id to (it.error ?: it.output) }
+        assertEquals(5, reported.size)
+        assertEquals("Three bills are due.", reported["run-done"])
+        assertEquals("This occurrence did not run.", reported["run-missed"])
+        assertEquals("The inbox could not be read", reported["run-failed"])
         assertEquals(3, cache.loadRoutines().size)
+        assertEquals(
+            "Sun, Tue, Sat at 8:05 AM (Europe/Zurich)",
+            store.uiState.value.routines.single { it.id == "monthly-statement" }.scheduleSummary,
+        )
+        assertEquals("Weekdays at 8:00 AM", WorkflowScheduleCodec.describeTime("08:00", listOf(1, 2, 3, 4, 5)))
 
         assertTrue(store.reviewAndConfirm(RoutineAction.POWER, "monthly-statement"))
         assertTrue(probe.requests.any { it.method == "POST" && it.path == "/api/workflow/workflows/monthly-statement/activate" })
@@ -815,9 +855,17 @@ class WorkflowsLogicTest {
     @Test
     fun changingTheVisitDuringStopPreflightBlocksTheWriteAndARefusalAllowsRetry() = runTest {
         val ready = CompletableDeferred<Unit>()
+        val turn = CompletableDeferred<Unit>()
         var deny = true
         val probe = FakeWorkflowsProbe { frame ->
             when (frame.path) {
+                WorkflowsApiRoutes.TRIGGERS -> BrokerResponseFrame(frame.callId, 200,
+                    """{"triggers":[{"id":"brief","displayName":"Brief","instructions":"Summarize","revision":1,
+                        "enabled":true,"triggerType":"cron","cronExpression":"0 8 * * *","timezone":"UTC"}]}""")
+                WorkflowsApiRoutes.triggerExecute("brief") -> {
+                    turn.await()
+                    null
+                }
                 WorkflowsApiRoutes.WORKFLOWS -> BrokerResponseFrame(frame.callId, 200,
                     """{"workflows":[{"id":"monthly-statement","name":"Statement","active":true,"versionId":"monthly-statement-v3"}]}""")
                 WorkflowsApiRoutes.workflowExecutions("monthly-statement") -> BrokerResponseFrame(frame.callId, 200,
@@ -835,28 +883,46 @@ class WorkflowsLogicTest {
         }
         val store = WorkflowsStore(WorkflowsAgentClient(probe), InMemoryWorkflowsCachePersistence())
         assertTrue(store.refreshAll())
+        val prompt = async(start = CoroutineStart.UNDISPATCHED) { store.reviewAndConfirm(RoutineAction.RUN, "brief") }
+        assertFalse(store.reviewRoutine(store.uiState.value, RoutineAction.DELETE))
+        store.closeRoutineDetail()
         val shown = store.uiState.value
+        assertTrue(shown.readyForNotice())
+        assertTrue(shown.offersRoutineRows())
         val pending = async(start = CoroutineStart.UNDISPATCHED) {
             store.stopExecution(shown, "run-1", "monthly-statement")
         }
         assertFalse(pending.isCompleted)
+        assertFalse(store.uiState.value.readyForNotice())
         assertFalse(store.openReview(shown.approvals.single()))
         assertFalse(store.stopExecution(store.uiState.value, "run-1", "monthly-statement"))
         store.updateSearch("Other routine")
         ready.complete(Unit)
         assertFalse(pending.await())
         assertFalse(store.stopExecution(shown, "run-1", "monthly-statement"))
-        assertTrue(probe.requests.none { it.method == "POST" })
+        fun stops() = probe.requests.count { it.path == WorkflowsApiRoutes.executionCancel("run-1") }
+        assertEquals(0, stops())
         assertFalse(store.stopExecution(store.uiState.value, "run-1", "monthly-statement"))
         assertTrue(store.uiState.value.runLogs.single().canStop)
+        assertTrue(store.openRoutineDetail("monthly-statement"))
+        assertTrue(store.reviewRoutine(store.uiState.value, RoutineAction.RUN))
+        store.closeRoutineDetail()
         assertTrue(store.openReview(shown.approvals.single()))
+        val reading = store.uiState.value.review
+        turn.complete(Unit)
+        testScheduler.runCurrent()
+        assertTrue(store.uiState.value.busyItemIds.isEmpty())
+        assertTrue(reading === store.uiState.value.review)
+        val reads = probe.requests.size
         store.dismissReview()
+        assertFalse(prompt.await())
+        assertTrue(probe.requests.size > reads)
         deny = false
         assertTrue(store.stopExecution(store.uiState.value, "run-1", "monthly-statement"))
         assertFalse(store.uiState.value.runLogs.single().canStop)
         assertTrue(store.uiState.value.approvals.isEmpty())
         assertEquals("Cancellation requested", store.uiState.value.statusNotice)
-        assertEquals(2, probe.requests.count { it.method == "POST" })
+        assertEquals(2, stops())
     }
 
     @Test
@@ -1474,6 +1540,7 @@ class WorkflowsLogicTest {
                 frame.path == WorkflowsApiRoutes.TRIGGERS -> BrokerResponseFrame(
                     frame.callId, 200, """{"triggers":[$trigger]}""",
                 )
+                frame.path == WorkflowsApiRoutes.triggerExecute("row") -> null
                 else -> BrokerResponseFrame(frame.callId, 200, """{"runs":[]}""")
             }
         }
@@ -1489,7 +1556,13 @@ class WorkflowsLogicTest {
         assertFalse(store.confirmRoutine(stale))
         assertFalse(store.reviewRoutine(before, RoutineAction.RUN))
         assertTrue(probe.requests.all { it.method == "GET" })
+        assertFalse(store.reviewAndConfirm(RoutineAction.RUN))
+        assertEquals("Run unconfirmed. Check run history before trying again.", store.uiState.value.statusNotice)
+        assertEquals(AlphaBinderContract.CHAT_REQUEST_TIMEOUT_MS, probe.timeouts[WorkflowsApiRoutes.triggerExecute("row")])
+        assertEquals("GET", probe.requests.last().method)
+        store.showPanel(WorkflowsPanel.ROUTINE_MENU)
         assertTrue(store.reviewRoutine(store.uiState.value, RoutineAction.DELETE))
+        assertEquals(WorkflowsPanel.LIST, store.uiState.value.panel)
         val review = requireNotNull(store.uiState.value.routineReview)
         val deleting = async(start = CoroutineStart.UNDISPATCHED) { store.confirmRoutine(review) }
         assertFalse(store.confirmRoutine(review))

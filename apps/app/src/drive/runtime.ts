@@ -63,6 +63,20 @@ export function driveStoreOf(runtime: DriveRuntime) {
   return runtime.runSync(DriveStore);
 }
 
+/** The folders open in Files, outermost first, as the machine's stack holds them. */
+export function folderTrailOf(
+  d: Pick<DriveState, "folderStack">,
+  snapshot: DriveStoreSnapshot,
+  store: DriveStore.Shape,
+): readonly { readonly fileId: string; readonly name: string }[] {
+  return d.folderStack.flatMap((num) => {
+    const fileId = store.fileIdByNumber(num);
+    if (fileId === undefined) return [];
+    const name = store.fileById(fileId)?.name ?? snapshot.sharedDrives.find((drive) => drive.id === fileId)?.name ?? "Folder";
+    return [{ fileId, name }];
+  });
+}
+
 /** Build `@repo/ui` `DriveAccount[]` and active account from the store snapshot. */
 export function driveUiAccounts(snapshot: DriveStoreSnapshot, runtime: DriveRuntime): {
   readonly accounts: readonly DriveAccount[];

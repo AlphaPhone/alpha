@@ -1015,10 +1015,7 @@ private fun RoutineDetailView(
                                                 color = palette.foreground,
                                             )
                                         },
-                                        onClick = {
-                                            if (routine.taskState == null) onMenu(false)
-                                            onToggleEnabled()
-                                        },
+                                        onClick = onToggleEnabled,
                                     )
                                     if (routine.kind == AutomationKind.TRIGGER) {
                                         DropdownMenuItem(
@@ -1046,10 +1043,7 @@ private fun RoutineDetailView(
                                                     modifier = Modifier.size(18.dp),
                                                 )
                                             },
-                                            onClick = {
-                                                onMenu(false)
-                                                onDeleteTrigger()
-                                            },
+                                            onClick = onDeleteTrigger,
                                         )
                                     }
                                 }

@@ -886,6 +886,7 @@ describe("qa CLI commands", () => {
       "<div {...{ hidden: true }}>" + html + "</div>",
       "true ? null : " + html,
       "<div style={{ display: 'none' }}>" + html + "</div>",
+      "<template>" + html + "</template>",
     ]) {
       writeFile(root, "src/App.tsx", "export const App = () => " + inert + ";");
       expect(JSON.parse((await trace()).stdout).problems.join(" "), inert).toContain("rendered interface");
@@ -893,6 +894,8 @@ describe("qa CLI commands", () => {
     for (const visible of [
       "<div hidden {...{hidden:false}}>" + html + "</div>",
       "<div style={{display:'none', ...{display:'block'}}}>" + html + "</div>",
+      html.replaceAll("button", "Link"),
+      "<Template>" + html + "</Template>",
     ]) {
       writeFile(root, "src/App.tsx", "export const App = () => " + visible + ";");
       expect((await trace()).code, visible).toBe(0);

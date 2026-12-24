@@ -116,8 +116,9 @@ pure def lawTelegramAbsentOnlyForNoRoute(status: int): bool = not(telegramOffere
 
 The list and the open chat are read again while Telegram is open. When
 the chat's row then names a message newer than the newest the chat shows,
-the chat reads its newest page again; otherwise it is left as the owner
-sees it.
+the chat reads its newest page again, and the older pages the owner had
+loaded. If one of those fails to load, the chat is read again with the
+next read of the list. Otherwise it is left as the owner sees it.
 
 ```quint
 pure def telegramChatBehind(listed: int, shown: int): bool = listed > shown

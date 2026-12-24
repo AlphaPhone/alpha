@@ -271,6 +271,17 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     expect([await accuracy(), network.asked.length]).toEqual([3000, 7]);
     await minutes(1);
     expect(network.asked.length).toBe(7);
+    // spec/app/platform/index.md, "A network position is asked only when one is needed now, reused for fifteen minutes, and kept for an hour while the same networks are seen": a lookup whose caller left is not handed to a later caller
+    const answered = Promise.withResolvers<void>();
+    Object.assign(network, { accuracy: 40, seen: "cafe", answer: answered.promise });
+    await minutes(16);
+    const leaving = alpha.runtime.runFork(Effect.flatMap(NetworkLocation, (one) => one.locate()));
+    await vi.waitFor(() => expect(network.asked.length).toBe(8));
+    await alpha.runtime.runPromise(Fiber.interrupt(leaving));
+    answered.resolve();
+    Object.assign(network, { accuracy: 90, seen: "beef", answer: undefined });
+    await minutes(16);
+    expect([await accuracy(), network.asked.length]).toEqual([90, 9]);
   });
 
   // spec/app/platform/index.md, "A failed view request is recorded by its step and a fingerprint of its id, never by its path or body"

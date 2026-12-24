@@ -58,6 +58,7 @@ class AlphaAutofillAuthActivity : Activity() {
         val usernameId = readAutofillId(EXTRA_USERNAME_ID)
         val passwordId = readAutofillId(EXTRA_PASSWORD_ID)
         val confirmPasswordId = readAutofillId(EXTRA_CONFIRM_PASSWORD_ID)
+        val newPasswordId = readAutofillId(EXTRA_NEW_PASSWORD_ID)
         val isSignUpForm = intent.getBooleanExtra(EXTRA_IS_SIGN_UP, false)
 
         if (targetPackage.isBlank() || (usernameId == null && passwordId == null)) {
@@ -110,6 +111,7 @@ class AlphaAutofillAuthActivity : Activity() {
                                     usernameId = usernameId,
                                     passwordId = passwordId,
                                     confirmPasswordId = confirmPasswordId,
+                                    newPasswordId = newPasswordId,
                                     authenticatedForFill = true,
                                 )
                             },
@@ -136,6 +138,7 @@ class AlphaAutofillAuthActivity : Activity() {
                     }
 
                     override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
+                        if (signal.isCanceled || isFinishing || isDestroyed) return
                         setResult(RESULT_CANCELED)
                         finish()
                     }
@@ -169,6 +172,7 @@ class AlphaAutofillAuthActivity : Activity() {
         private const val EXTRA_USERNAME_ID = "alpha.autofill.USERNAME_ID"
         private const val EXTRA_PASSWORD_ID = "alpha.autofill.PASSWORD_ID"
         private const val EXTRA_CONFIRM_PASSWORD_ID = "alpha.autofill.CONFIRM_PASSWORD_ID"
+        private const val EXTRA_NEW_PASSWORD_ID = "alpha.autofill.NEW_PASSWORD_ID"
         private const val EXTRA_IS_SIGN_UP = "alpha.autofill.IS_SIGN_UP"
 
         fun createIntent(
@@ -179,6 +183,7 @@ class AlphaAutofillAuthActivity : Activity() {
             usernameId: AutofillId?,
             passwordId: AutofillId?,
             confirmPasswordId: AutofillId?,
+            newPasswordId: AutofillId?,
             isSignUpForm: Boolean,
         ): Intent = Intent(context, AlphaAutofillAuthActivity::class.java).apply {
             putExtra(EXTRA_PACKAGE_NAME, packageName)
@@ -187,6 +192,7 @@ class AlphaAutofillAuthActivity : Activity() {
             putExtra(EXTRA_USERNAME_ID, usernameId)
             putExtra(EXTRA_PASSWORD_ID, passwordId)
             putExtra(EXTRA_CONFIRM_PASSWORD_ID, confirmPasswordId)
+            putExtra(EXTRA_NEW_PASSWORD_ID, newPasswordId)
             putExtra(EXTRA_IS_SIGN_UP, isSignUpForm)
         }
     }

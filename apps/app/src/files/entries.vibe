@@ -4,6 +4,15 @@ import type { Kind } from "../../gen/app__files__shared.effect.vibe"
 /** The maximum note text length admitted by Notes when creating a note from scanned text. */
 export const scanNoteLimit = 20_241
 
+/** The phone's document types, `StorageCatalog.DOCUMENT_TYPES`, that neither start with "text/" nor name a document. */
+const documentTypes = new Set(["application/rtf", "application/vnd.ms-excel", "application/vnd.ms-powerpoint"])
+
+/** Whether two times the phone gave for one file are the same change: its media index keeps whole seconds, a folder's listing milliseconds. */
+export function sameChange(first: number, second: number): boolean {
+  const [one, other] = [Math.trunc(first), Math.trunc(second)]
+  return one === other || (Math.trunc(one / 1000) === Math.trunc(other / 1000) && (one % 1000 === 0 || other % 1000 === 0))
+}
+
 /** What a file is, from what the phone says of it. */
 export function kindOf(entry: { readonly directory: boolean; readonly mimeType: string }): Kind {
   if (entry.directory) return "Folder"
@@ -12,7 +21,7 @@ export function kindOf(entry: { readonly directory: boolean; readonly mimeType: 
   if (mimeType.startsWith("video/")) return "Video"
   if (mimeType.startsWith("audio/")) return "Audio"
   if (mimeType === "application/pdf") return "Pdf"
-  if (mimeType.startsWith("text/") || mimeType.includes("document") || mimeType.includes("msword")) return "Document"
+  if (mimeType.startsWith("text/") || mimeType.includes("document") || mimeType.includes("msword") || documentTypes.has(mimeType)) return "Document"
   return "Other"
 }
 
@@ -22,6 +31,7 @@ export function childrenOf(entry: { readonly directory: boolean; readonly childr
 }
 
 module presentation {
+  import { dateFormat } from "@repo/ui";
   import type * as FilesClient from "./filesClient.ts";
   let filesClientPromise: Promise<typeof FilesClient> | undefined;
 
@@ -64,9 +74,9 @@ module presentation {
     while (value >= 1024 && at < units.length - 1) { value /= 1024; at += 1; }
     return `${at === 0 || value >= 100 ? Math.round(value) : Math.round(value * 10) / 10} ${units[at]}`;
   }
-  const changedTime = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
-  const changedDay = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
-  const changedDate = new Intl.DateTimeFormat(undefined, { year: "numeric", month: "short", day: "numeric" });
+  const changedTime = dateFormat({ hour: "numeric", minute: "2-digit" });
+  const changedDay = dateFormat({ month: "short", day: "numeric" });
+  const changedDate = dateFormat({ year: "numeric", month: "short", day: "numeric" });
 
   /** A file's listing time today, its day this year, or its date with the year. @throws {never} */
   export function changedOn(revision: number, today: Date): string {

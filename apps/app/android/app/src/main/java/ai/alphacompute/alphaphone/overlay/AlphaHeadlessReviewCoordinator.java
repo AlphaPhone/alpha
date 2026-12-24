@@ -21,9 +21,16 @@ import android.util.Log;
 import androidx.core.content.ContextCompat;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.time.DateTimeException;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -37,6 +44,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
@@ -95,6 +103,14 @@ public final class AlphaHeadlessReviewCoordinator {
         Pattern.CASE_INSENSITIVE
     );
 
+    private static final Set<String> CALENDAR_CHANGE_KEYS = Set.of(
+        "action", "account", "source", "target", "scope", "fields", "recurrence", "response", "notifyAttendees");
+    private static final Set<String> CALENDAR_FIELD_KEYS = Set.of(
+        "title", "description", "location", "startAt", "endAt", "isAllDay", "timeZone", "attendees");
+    private static final Set<String> CALENDAR_RECURRENCE_KEYS = Set.of("rule", "until", "excluded");
+    private static final DateTimeFormatter CALENDAR_DATE = DateTimeFormatter.ofPattern("MMM d, uuuu", Locale.US);
+    private static final DateTimeFormatter CALENDAR_TIME = DateTimeFormatter.ofPattern("h:mm a", Locale.US);
+
     private static final Set<String> ALLOWED_PENDING_REVIEW_KINDS = Set.of(
         "sms",
         "email",
@@ -147,6 +163,14 @@ public final class AlphaHeadlessReviewCoordinator {
         default boolean mayOffer() { return isCurrent(); }
 
         default void dismissReview(String reviewId) {}
+
+        /** Tells the owner how something they approved ended, on a card with nothing left to approve. */
+        default void showOutcome(String reviewId, String title, String detail) {
+            showReview("outcome:" + reviewId, AlphaHeadlessDeviceActionClient.FILES_NOTICE, title, detail, "", "Close", closed -> {});
+        }
+
+        /** Holds while the owner signed in now stays signed in, whichever chat they are in. */
+        default BooleanSupplier ownerVisit() { return () -> true; }
 
         default void pruneInactiveReviews() {}
     }
@@ -222,10 +246,11 @@ public final class AlphaHeadlessReviewCoordinator {
         String id,
         String revision,
         String reviewId,
-        String kind,
-        String title,
-        String detail
+        JSONObject payload
     ) {}
+
+    /** What the owner sees of a Calendar change; one that is not {@code whole} can only be declined. */
+    private record CalendarCard(String title, String detail, boolean whole) {}
 
     /** Parsed open Slack send draft from {@code /api/slack/drafts}. */
     public record SlackDraftItem(
@@ -650,16 +675,18 @@ public final class AlphaHeadlessReviewCoordinator {
             for (ApprovalItem item : parsePendingApprovals(approvalsRoot.optJSONArray("approvals"), effectiveNow)) {
                 if (skip.contains(item.reviewId())) continue;
                 String revKey = item.reviewId() + "@" + item.revision();
-                if (recentlyDecidedKeys.contains(revKey)) continue;
+                if (recentlyDecidedKeys.contains(revKey) || awaitsDecision(item)) continue;
+                String feedRoute = calendarFeedRoute(item.payload());
+                CalendarCard card = calendarCard(item.payload(), feedRoute == null ? null : fetchJson(rpc, feedRoute));
                 ActiveReviewEntry entry = new ActiveReviewEntry(
                     item.reviewId(),
-                    item.kind(),
-                    item.revision(),
-                    item.title(),
-                    item.detail(),
+                    card.whole() ? "calendar" : AlphaHeadlessDeviceActionClient.FILES_NOTICE,
+                    card.whole() ? item.revision() : item.revision() + " incomplete",
+                    card.title(),
+                    card.detail(),
                     approved -> resolveApprovalAsync(rpc, item, approved, revKey)
                 );
-                if (registerAndPresent(entry, "Approve", "Decline", presenter)) {
+                if (registerAndPresent(entry, card.whole() ? "Approve" : "", "Decline", presenter)) {
                     presented++;
                 }
             }
@@ -678,7 +705,7 @@ public final class AlphaHeadlessReviewCoordinator {
                     String.valueOf(draft.revision()),
                     draft.title(),
                     draft.detail(),
-                    approved -> resolveSlackDraftAsync(rpc, draft, approved, revKey)
+                    approved -> resolveSlackDraftAsync(rpc, draft, approved, revKey, presenter)
                 );
                 if (registerAndPresent(entry, "Send", "Decline", presenter)) {
                     presented++;
@@ -699,7 +726,7 @@ public final class AlphaHeadlessReviewCoordinator {
                         String.valueOf(proposal.revision()),
                         proposal.title(),
                         proposal.detail(),
-                        approved -> resolveTelegramProposalAsync(rpc, proposal, approved, revKey)
+                        approved -> resolveTelegramProposalAsync(rpc, proposal, approved, revKey, presenter)
                     );
                     if (registerAndPresent(entry, "Send", "Decline", presenter)) {
                         presented++;
@@ -721,7 +748,7 @@ public final class AlphaHeadlessReviewCoordinator {
                         String.valueOf(proposal.revision()),
                         proposal.title(),
                         proposal.detail(),
-                        approved -> resolveSignalProposalAsync(rpc, proposal, approved, revKey)
+                        approved -> resolveSignalProposalAsync(rpc, proposal, approved, revKey, presenter)
                     );
                     String approveLabel = isSignalSendTitle(proposal.title())
                         ? "Send"
@@ -756,10 +783,8 @@ public final class AlphaHeadlessReviewCoordinator {
             JSONObject change = payload == null ? null : payload.optJSONObject("change");
             if (change == null || !isCalendarChangeAction(change.optString("action", ""))) continue;
             String reviewId = makeReviewId("calendar", id);
-            String title = formatCalendarApprovalTitle(change);
-            if (reviewId == null || title.isEmpty()) continue;
-            String detail = formatCalendarApprovalDetail(change, row.optString("reason", "").trim());
-            result.add(new ApprovalItem(id, revision, reviewId, "calendar", title, detail));
+            if (reviewId == null) continue;
+            result.add(new ApprovalItem(id, revision, reviewId, payload));
         }
         return Collections.unmodifiableList(result);
     }
@@ -781,7 +806,7 @@ public final class AlphaHeadlessReviewCoordinator {
             if (revision < 0) continue;
             String destination = normalizeSlackSystemLabel(firstNonBlank(row.optString("destination", ""), channel));
             String teamName = firstNonBlank(row.optString("teamName", ""), row.optString("accountId", ""));
-            String text = cleanMultiLine(row.optString("text", ""), MAX_DETAIL_CHARS);
+            String text = cleanMultiLine(row.optString("text", ""));
             String reviewId = makeReviewId("slack", id);
             if (reviewId == null) continue;
             String title = teamName.isEmpty()
@@ -798,7 +823,7 @@ public final class AlphaHeadlessReviewCoordinator {
         long id = pending.optLong("id", -1L);
         int revision = pending.optInt("revision", -1);
         String chat = pending.optString("chat", "").trim();
-        String text = cleanMultiLine(pending.optString("text", ""), MAX_DETAIL_CHARS);
+        String text = cleanMultiLine(pending.optString("text", ""));
         if (id < 0L || revision < 0 || chat.isEmpty() || text.isEmpty()) return null;
         String destination = firstNonBlank(pending.optString("title", ""), chat);
         String reviewId = makeReviewId("telegram", String.valueOf(id));
@@ -815,7 +840,7 @@ public final class AlphaHeadlessReviewCoordinator {
         String chatId = firstNonBlank(pending.optString("chat", ""), pending.optString("chatId", ""));
         String opKind = pending.optString("opKind", "").trim();
         long targetMsg = pending.optLong("targetMsg", 0L);
-        String text = cleanMultiLine(pending.optString("text", ""), MAX_DETAIL_CHARS);
+        String text = cleanMultiLine(pending.optString("text", ""));
         if (id < 0L || revision < 0 || !isSupportedSignalOpKind(opKind)) return null;
         boolean chatOptional = isSignalChatOptionalOp(opKind);
         if (!chatOptional && chatId.isEmpty()) return null;
@@ -971,7 +996,7 @@ public final class AlphaHeadlessReviewCoordinator {
                 presenter.showReview(reviewId, kind, title, detail, approveLabel, cancelLabel, choose);
                 return;
             }
-            String cleanDetail = cleanMultiLine(detail, MAX_DETAIL_CHARS);
+            String cleanDetail = cleanMultiLine(detail);
             ActiveReviewEntry entry = new ActiveReviewEntry(
                 reviewId,
                 kind,
@@ -1024,6 +1049,13 @@ public final class AlphaHeadlessReviewCoordinator {
         if (closed.compareAndSet(false, true)) {
             clearLocalTracking();
             executor.shutdownNow();
+        }
+    }
+
+    private boolean awaitsDecision(ApprovalItem item) {
+        synchronized (activeReviews) {
+            ActiveReviewEntry shown = activeReviews.get(item.reviewId());
+            return shown != null && !shown.settled.get() && shown.revisionKey.equals(item.revision()) && shown.presenter.isCurrent();
         }
     }
 
@@ -1094,7 +1126,9 @@ public final class AlphaHeadlessReviewCoordinator {
         submitResolution(work);
     }
 
-    private void resolveSlackDraftAsync(Rpc rpc, SlackDraftItem draft, boolean approved, String revKey) {
+    private void resolveSlackDraftAsync(
+        Rpc rpc, SlackDraftItem draft, boolean approved, String revKey, ReviewPresenter presenter
+    ) {
         recentlyDecidedKeys.add(revKey);
         Runnable work = () -> {
             try {
@@ -1112,15 +1146,43 @@ public final class AlphaHeadlessReviewCoordinator {
                 if (resp == null || resp.status() < 200 || resp.status() >= 300) {
                     recentlyDecidedKeys.remove(revKey);
                 }
+                if (approved) showSendOutcome(presenter, draft.reviewId(), draft.title(), resp);
             } catch (Exception failed) {
                 recentlyDecidedKeys.remove(revKey);
                 warnQuietly("Resolving Slack draft " + draft.id() + " failed: " + failed.getMessage());
+                if (approved) showSendOutcome(presenter, draft.reviewId(), draft.title(), null);
             }
         };
         submitResolution(work);
     }
 
-    private void resolveTelegramProposalAsync(Rpc rpc, TelegramProposalItem proposal, boolean approved, String revKey) {
+    /** Tells the owner when what they approved was not sent, or could not be confirmed. */
+    private static void showSendOutcome(ReviewPresenter presenter, String reviewId, String title, AgentChannel.Response reply) {
+        String ended = "";
+        if (reply != null && reply.status() >= 200 && reply.status() < 300) {
+            try {
+                JSONObject body = new JSONObject(new String(reply.body(), StandardCharsets.UTF_8));
+                ended = body.optString("phase", body.optString("told", ""));
+            } catch (JSONException unreadable) {
+                warnQuietly("The outcome of " + reviewId + " was unreadable");
+            }
+        } else if (reply != null && reply.status() >= 400 && reply.status() < 500) {
+            ended = "Stale";
+        }
+        String done = reviewId.startsWith("signal:") && !isSignalSendTitle(title) ? "done" : "sent";
+        switch (ended) {
+            case "sent", "Delivered" -> {}
+            case "not_sent", "NotDelivered" -> presenter.showOutcome(reviewId, title, "This was not " + done + ".");
+            case "Stale" -> presenter.showOutcome(reviewId, title,
+                "This changed or was already decided, so your approval did nothing. Check before trying again.");
+            default -> presenter.showOutcome(reviewId, title,
+                "Alpha couldn’t confirm this was " + done + ". Check before trying again.");
+        }
+    }
+
+    private void resolveTelegramProposalAsync(
+        Rpc rpc, TelegramProposalItem proposal, boolean approved, String revKey, ReviewPresenter presenter
+    ) {
         recentlyDecidedKeys.add(revKey);
         Runnable work = () -> {
             try {
@@ -1137,15 +1199,19 @@ public final class AlphaHeadlessReviewCoordinator {
                 if (resp == null || resp.status() < 200 || resp.status() >= 300) {
                     recentlyDecidedKeys.remove(revKey);
                 }
+                if (approved) showSendOutcome(presenter, proposal.reviewId(), proposal.title(), resp);
             } catch (Exception failed) {
                 recentlyDecidedKeys.remove(revKey);
                 warnQuietly("Resolving Telegram proposal " + proposal.id() + " failed: " + failed.getMessage());
+                if (approved) showSendOutcome(presenter, proposal.reviewId(), proposal.title(), null);
             }
         };
         submitResolution(work);
     }
 
-    private void resolveSignalProposalAsync(Rpc rpc, SignalProposalItem proposal, boolean approved, String revKey) {
+    private void resolveSignalProposalAsync(
+        Rpc rpc, SignalProposalItem proposal, boolean approved, String revKey, ReviewPresenter presenter
+    ) {
         recentlyDecidedKeys.add(revKey);
         Runnable work = () -> {
             try {
@@ -1162,9 +1228,11 @@ public final class AlphaHeadlessReviewCoordinator {
                 if (resp == null || resp.status() < 200 || resp.status() >= 300) {
                     recentlyDecidedKeys.remove(revKey);
                 }
+                if (approved) showSendOutcome(presenter, proposal.reviewId(), proposal.title(), resp);
             } catch (Exception failed) {
                 recentlyDecidedKeys.remove(revKey);
                 warnQuietly("Resolving Signal proposal " + proposal.id() + " failed: " + failed.getMessage());
+                if (approved) showSendOutcome(presenter, proposal.reviewId(), proposal.title(), null);
             }
         };
         submitResolution(work);
@@ -1247,46 +1315,191 @@ public final class AlphaHeadlessReviewCoordinator {
             || "respond_invitation".equals(action);
     }
 
-    private static String formatCalendarApprovalTitle(JSONObject change) {
+    /** The calendar feed of the days around the event a change names, or around the one it creates. */
+    private static String calendarFeedRoute(JSONObject payload) {
+        JSONObject fields = payload.optJSONObject("change").optJSONObject("fields");
+        String at = firstNonBlank(calendarText(payload, "targetStartAt"), calendarText(fields, "startAt"));
+        try {
+            LocalDate day = calendarDate(at);
+            return "/api/calendar/feed?timeMin=" + urlEncode(day.minusDays(1) + "T00:00:00.000Z")
+                + "&timeMax=" + urlEncode(day.plusDays(2) + "T00:00:00.000Z");
+        } catch (DateTimeException undated) {
+            return null;
+        }
+    }
+
+    // spec/app/calendar/agent.md, "A card that leaves out a field its change would set can be declined, never approved"
+    private static CalendarCard calendarCard(JSONObject payload, JSONObject feed) {
+        JSONObject change = payload.optJSONObject("change");
         String action = change.optString("action", "");
         JSONObject fields = change.optJSONObject("fields");
-        String eventTitle = fields == null ? "" : cleanSingleLine(fields.optString("title", ""), 80);
+        JSONObject target = change.optJSONObject("target");
+        JSONObject source = target == null ? change.optJSONObject("source") : target.optJSONObject("source");
+        JSONObject event = calendarEvent(feed, target, source);
+        boolean creates = "schedule_event".equals(action);
+        boolean modifies = "modify_event".equals(action);
+        JSONObject shown = creates || modifies ? fields : event;
+        String when = calendarWhen(shown);
+        String eventTitle = cleanSingleLine(
+            firstNonBlank(calendarText(shown, "title"), shown == null || shown == fields ? "" : "Untitled event"), Integer.MAX_VALUE);
         String prefix = switch (action) {
             case "schedule_event" -> "Create calendar event";
             case "modify_event" -> "Update calendar event";
             case "cancel_event" -> "Delete calendar event";
-            case "respond_invitation" -> "Respond to calendar invite";
-            default -> "Calendar change";
+            default -> "Respond to calendar invite";
         };
-        return eventTitle.isEmpty() ? prefix : cleanSingleLine(prefix + ": " + eventTitle, MAX_TITLE_CHARS);
+        boolean whole = !eventTitle.isEmpty() && when != null && (creates || event != null)
+            && names(change, CALENDAR_CHANGE_KEYS) && (fields == null || names(fields, CALENDAR_FIELD_KEYS));
+
+        List<String> lines = new ArrayList<>();
+        if (prefix.length() + 2 + eventTitle.length() > MAX_TITLE_CHARS) lines.add("Title: " + eventTitle);
+        if (modifies && event != null) {
+            lines.add("Now: " + calendarText(event, "title") + ", " + firstNonBlank(calendarWhen(event), calendarText(event, "startAt")));
+        }
+        String at = firstNonBlank(when, calendarText(fields, "startAt"), calendarText(payload, "targetStartAt"));
+        if (!at.isEmpty()) lines.add("When: " + at);
+        if (fields != null) {
+            addCalendarText(lines, "Location", fields, event, "location");
+            addCalendarText(lines, "Notes", fields, event, "description");
+        }
+        JSONArray attendees = fields == null ? null : fields.optJSONArray("attendees");
+        if (attendees != null) {
+            List<String> guests = new ArrayList<>();
+            for (int index = 0; index < attendees.length(); index++) guests.add(attendees.optString(index));
+            if (!guests.isEmpty() || modifies) lines.add("Guests: " + (guests.isEmpty() ? "none" : String.join(", ", guests)));
+        }
+        if (change.optBoolean("notifyAttendees", false)) {
+            lines.add("Guests are told about this change.");
+        } else if (attendees != null && attendees.length() > 0) {
+            lines.add("No invitations are sent.");
+        }
+        if (!change.isNull("recurrence")) {
+            String repeats = calendarRepeats(change.optJSONObject("recurrence"), calendarZone(fields));
+            if (repeats == null) whole = false;
+            else lines.add("Repeats: " + repeats);
+        }
+        if (target != null) {
+            String scope = switch (change.optString("scope", "")) {
+                case "instance" -> "Only this event";
+                case "this_and_following" -> "This and every following event of the series";
+                case "series" -> "Every event of the series";
+                default -> "";
+            };
+            if (scope.isEmpty()) whole = false;
+            else lines.add("Applies to: " + scope);
+        }
+        String response = calendarText(change, "response");
+        if (!response.isEmpty()) lines.add("Response: " + response);
+        String calendar = calendarName(feed, source);
+        if (!calendar.isEmpty()) lines.add("Calendar: " + calendar);
+        if (!whole) lines.add("Alpha can’t show this whole change, so it can only be declined.");
+        String title = eventTitle.isEmpty() ? prefix : cleanSingleLine(prefix + ": " + eventTitle, MAX_TITLE_CHARS);
+        return new CalendarCard(title, cleanMultiLine(String.join("\n", lines)), whole);
     }
 
-    private static String formatCalendarApprovalDetail(JSONObject change, String reason) {
-        List<String> lines = new ArrayList<>();
-        JSONObject fields = change.optJSONObject("fields");
-        if (fields != null) {
-            String startAt = fields.optString("startAt", "").trim();
-            String endAt = fields.optString("endAt", "").trim();
-            if (!startAt.isEmpty()) {
-                lines.add(endAt.isEmpty() ? "When: " + startAt : "When: " + startAt + " to " + endAt);
-            }
-            String location = fields.optString("location", "").trim();
-            if (!location.isEmpty()) {
-                lines.add("Location: " + location);
-            }
-            String description = fields.optString("description", "").trim();
-            if (!description.isEmpty()) {
-                lines.add(description);
-            }
+    /** The one event of the feed a change names, on the calendar it names. */
+    private static JSONObject calendarEvent(JSONObject feed, JSONObject target, JSONObject source) {
+        JSONArray events = feed == null || target == null || source == null ? null : feed.optJSONArray("events");
+        if (events == null) return null;
+        String eventId = calendarText(target, "eventId");
+        JSONObject found = null;
+        for (int index = 0; index < events.length(); index++) {
+            JSONObject event = events.optJSONObject(index);
+            if (event == null || eventId.isEmpty() || !eventId.equals(calendarText(event, "id"))
+                || !calendarText(source, "calendarId").equals(calendarText(event, "calendarId"))
+                || (!event.isNull("grantId") && !calendarText(source, "grantId").equals(calendarText(event, "grantId")))) continue;
+            if (found != null) return null;
+            found = event;
         }
-        String response = change.optString("response", "").trim();
-        if (!response.isEmpty()) {
-            lines.add("Response: " + response);
+        return found;
+    }
+
+    private static String calendarName(JSONObject feed, JSONObject source) {
+        String calendarId = calendarText(source, "calendarId");
+        JSONArray sources = feed == null ? null : feed.optJSONArray("sources");
+        for (int index = 0; sources != null && index < sources.length(); index++) {
+            JSONObject listed = sources.optJSONObject(index);
+            JSONObject key = listed == null ? null : listed.optJSONObject("key");
+            if (calendarId.equals(calendarText(key, "calendarId"))) return firstNonBlank(calendarText(listed, "summary"), calendarId);
         }
-        if (reason != null && !reason.isBlank() && lines.isEmpty()) {
-            lines.add(reason.trim());
+        return calendarId;
+    }
+
+    private static void addCalendarText(List<String> lines, String label, JSONObject fields, JSONObject event, String key) {
+        String value = calendarText(fields, key);
+        if (!value.isEmpty()) {
+            lines.add(label + ": " + value);
+        } else if (!calendarText(event, key).isEmpty()) {
+            lines.add(label + ": none");
         }
-        return cleanMultiLine(String.join("\n", lines), MAX_DETAIL_CHARS);
+    }
+
+    /** An event's days, or its times in its own time zone; null where it names no ordered span. */
+    private static String calendarWhen(JSONObject event) {
+        String startAt = calendarText(event, "startAt");
+        String endAt = calendarText(event, "endAt");
+        try {
+            if (event != null && event.optBoolean("isAllDay", false)) {
+                LocalDate first = calendarDate(startAt);
+                LocalDate last = calendarDate(endAt).minusDays(1);
+                if (last.isBefore(first)) return null;
+                return CALENDAR_DATE.format(first) + (last.equals(first) ? "" : " to " + CALENDAR_DATE.format(last)) + ", all day";
+            }
+            ZoneId zone = calendarZone(event);
+            ZonedDateTime start = OffsetDateTime.parse(startAt).atZoneSameInstant(zone);
+            ZonedDateTime end = OffsetDateTime.parse(endAt).atZoneSameInstant(zone);
+            if (end.isBefore(start)) return null;
+            boolean sameDay = start.toLocalDate().equals(end.toLocalDate());
+            return CALENDAR_DATE.format(start) + ", " + CALENDAR_TIME.format(start) + " to "
+                + (sameDay ? "" : CALENDAR_DATE.format(end) + ", ") + CALENDAR_TIME.format(end) + " (" + zone.getId() + ")";
+        } catch (DateTimeException undated) {
+            return null;
+        }
+    }
+
+    private static String calendarRepeats(JSONObject recurrence, ZoneId zone) {
+        String repeats = switch (calendarText(recurrence, "rule")) {
+            case "daily" -> "every day";
+            case "weekdays" -> "every weekday";
+            case "weekly" -> "every week";
+            default -> null;
+        };
+        if (repeats == null || !names(recurrence, CALENDAR_RECURRENCE_KEYS)) return null;
+        try {
+            String until = calendarText(recurrence, "until");
+            if (!until.isEmpty()) repeats += " until " + CALENDAR_DATE.format(OffsetDateTime.parse(until).atZoneSameInstant(zone));
+            JSONArray excluded = recurrence.optJSONArray("excluded");
+            for (int index = 0; excluded != null && index < excluded.length(); index++) {
+                repeats += (index == 0 ? ", except " : "; ")
+                    + CALENDAR_DATE.format(OffsetDateTime.parse(excluded.optString(index)).atZoneSameInstant(zone));
+            }
+            return repeats;
+        } catch (DateTimeException undated) {
+            return null;
+        }
+    }
+
+    private static ZoneId calendarZone(JSONObject event) {
+        try {
+            return ZoneId.of(firstNonBlank(calendarText(event, "timeZone"), calendarText(event, "timezone")));
+        } catch (DateTimeException unknown) {
+            return ZoneId.systemDefault();
+        }
+    }
+
+    private static LocalDate calendarDate(String value) {
+        return LocalDate.parse(value.substring(0, Math.min(10, value.length())));
+    }
+
+    private static String calendarText(JSONObject record, String key) {
+        return record == null || record.isNull(key) ? "" : record.optString(key, "").trim();
+    }
+
+    private static boolean names(JSONObject record, Set<String> known) {
+        for (Iterator<String> keys = record.keys(); keys.hasNext();) {
+            if (!known.contains(keys.next())) return false;
+        }
+        return true;
     }
 
     private static String buildEmailReviewDetail(
@@ -1308,7 +1521,7 @@ public final class AlphaHeadlessReviewCoordinator {
         if (body != null && !body.isBlank()) {
             parts.add(body.trim());
         }
-        return cleanMultiLine(String.join("\n", parts), MAX_DETAIL_CHARS);
+        return cleanMultiLine(String.join("\n", parts));
     }
 
     private static List<String> parseStringList(JSONArray arr, boolean requireEmailAt) {
@@ -1358,11 +1571,15 @@ public final class AlphaHeadlessReviewCoordinator {
         return cleaned.length() <= maxChars ? cleaned : cleaned.substring(0, maxChars);
     }
 
-    private static String cleanMultiLine(String raw, int maxChars) {
+    private static String cleanMultiLine(String raw) {
         if (raw == null) return "";
         String cleaned = raw.replace("\r\n", "\n").replace('\r', '\n')
             .replace('\u2028', '\n').replace('\u2029', '\n');
-        cleaned = CONTROL_MULTI_LINE.matcher(cleaned).replaceAll(" ").trim();
+        return CONTROL_MULTI_LINE.matcher(cleaned).replaceAll(" ").trim();
+    }
+
+    private static String cleanMultiLine(String raw, int maxChars) {
+        String cleaned = cleanMultiLine(raw);
         return cleaned.length() <= maxChars ? cleaned : cleaned.substring(0, maxChars);
     }
 

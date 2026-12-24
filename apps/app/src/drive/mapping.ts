@@ -14,7 +14,7 @@ import {
   type DriveSlidePresentation,
   type DriveSortOrder,
   type RgbColor,
-  extractDocPlainText,
+  classifyDriveError,
 } from "@elizaos/plugin-drive-client";
 import type {
   DriveAccessProposal,
@@ -65,6 +65,12 @@ const textMimes = new Set<string>([
   "application/javascript",
   "text/css",
 ]);
+
+/** Whether `error` says a change was not made. The cloud also answers that the service failed when Google did not answer it in time. @throws {never} */
+export function changeRefused(error: unknown): boolean {
+  const kind = classifyDriveError(error);
+  return kind !== "offline" && kind !== "service-unavailable";
+}
 
 /** Classify a Google Drive MIME type into Alpha's spec `FileKind`. @throws {never} */
 export function fileKindOfMime(mimeType: string): FileKind {
@@ -168,14 +174,19 @@ export function specSortKeyOf(key: DriveSortKey): SortKey {
   }
 }
 
+/** An ascending `orderBy` that the cloud's Drive list route accepts and the client's `DriveSortOrder` leaves out. */
+function ascendingOrder(order: "modifiedTime" | "modifiedByMeTime" | "viewedByMeTime" | "quotaBytesUsed"): DriveSortOrder {
+  return order as string as DriveSortOrder;
+}
+
 /** Map spec `(SortKey, SortDir)` to Google Drive API `orderBy`. @throws {never} */
 export function driveOrderByOf(key: SortKey, dir: SortDir): DriveSortOrder {
   switch (key) {
     case "SortName": return dir === "Asc" ? "folder,name" : "folder,name desc";
-    case "SortModified": return "folder,modifiedTime desc";
-    case "SortModifiedByMe": return "modifiedByMeTime desc";
-    case "SortOpenedByMe": return "viewedByMeTime desc";
-    case "SortStorageUsed": return "quotaBytesUsed desc";
+    case "SortModified": return dir === "Asc" ? ascendingOrder("modifiedTime") : "folder,modifiedTime desc";
+    case "SortModifiedByMe": return dir === "Asc" ? ascendingOrder("modifiedByMeTime") : "modifiedByMeTime desc";
+    case "SortOpenedByMe": return dir === "Asc" ? ascendingOrder("viewedByMeTime") : "viewedByMeTime desc";
+    case "SortStorageUsed": return dir === "Asc" ? ascendingOrder("quotaBytesUsed") : "quotaBytesUsed desc";
   }
 }
 
@@ -264,8 +275,8 @@ export function modifiedBoundsOf(
     };
   }
   if (preset === "custom") {
-    const after = customStart ? `${customStart}T00:00:00.000Z` : undefined;
-    const before = customEnd ? `${customEnd}T23:59:59.999Z` : undefined;
+    const after = customStart ? new Date(`${customStart}T00:00:00.000`).toISOString() : undefined;
+    const before = customEnd ? new Date(`${customEnd}T23:59:59.999`).toISOString() : undefined;
     return { ...(after ? { modifiedAfter: after } : {}), ...(before ? { modifiedBefore: before } : {}) };
   }
   return {};
@@ -360,7 +371,6 @@ export function formatDriveTime(iso: string | null | undefined): string {
 
 /** Compute an honest real-field reason line for a Drive file row. */
 function reasonLineOf(file: DriveFile): string | undefined {
-  if (file.trashed) return "Deletes forever in 30 days";
   if (file.viewedByMeTime) return `You opened · ${formatDriveTime(file.viewedByMeTime)}`;
   if (file.modifiedByMeTime) return `You edited · ${formatDriveTime(file.modifiedByMeTime)}`;
   if (file.lastModifyingUser?.displayName && file.modifiedTime) {
@@ -392,7 +402,6 @@ export function toItemSummary(
     shared: file.shared,
     offline,
     trashed: file.trashed,
-    ...(file.trashed ? { trashedDaysLeft: 30 } : {}),
     ...(file.thumbnailLink ? { thumbnailUrl: file.thumbnailLink } : {}),
     offlineUnavailable: !online && !offline && kind !== "folder",
   };
@@ -618,16 +627,95 @@ export function toFileDetails(
   };
 }
 
-/** Extract Docs tab metadata and per-tab body text from `DriveDocDocument`. @throws {never} */
-export function extractDocTabs(doc: DriveDocDocument): { readonly tabs: DriveDocTab[]; readonly bodies: Record<string, string> } {
+interface DocElement {
+  readonly paragraph?: { readonly elements?: readonly { readonly startIndex?: number; readonly textRun?: { readonly content?: string } }[] };
+  readonly table?: { readonly tableRows?: readonly { readonly tableCells?: readonly { readonly content?: readonly DocElement[] }[] }[] };
+}
+
+/** A tab's text without its last newline, and Google's index of each of its characters and then of that newline. */
+function docBodyOf(body: Readonly<Record<string, unknown>> | null): { readonly text: string; readonly places: number[] } {
+  let text = "";
+  const places: number[] = [];
+  const write = (elements: readonly DocElement[]) => {
+    for (const { paragraph, table } of elements) {
+      for (const { startIndex, textRun } of paragraph?.elements ?? []) {
+        const content = textRun?.content ?? "";
+        const from = startIndex ?? (places.at(-1) ?? 0) + 1;
+        for (let i = 0; i < content.length; i += 1) places.push(from + i);
+        text += content;
+      }
+      for (const { tableCells = [] } of table?.tableRows ?? []) {
+        tableCells.forEach((cell, col) => {
+          write(cell.content ?? []);
+          if (col < tableCells.length - 1) text = text.replace(/\n$/u, "\t");
+        });
+      }
+    }
+  };
+  write(Array.isArray(body?.content) ? body.content as readonly DocElement[] : []);
+  if (text.endsWith("\n")) return { text: text.slice(0, -1), places };
+  return { text, places: [...places, (places.at(-1) ?? 0) + 1] };
+}
+
+/** One change to a document's text: the characters from `start` up to `end` give way to `inserted`, put at Google's index `at`. */
+export interface DocChange {
+  readonly start: number;
+  readonly end: number;
+  readonly at: number;
+  readonly inserted: string;
+}
+
+/**
+ * The one change that turns `before` into `after`, where `places` holds Google's index of each character of `before`,
+ * or nothing where that change would take an image, a table or another item without text with it. @throws {never}
+ */
+export function docChange(before: string, after: string, places: readonly number[]): DocChange | undefined {
+  const shorter = Math.min(before.length, after.length);
+  let start = 0;
+  while (start < shorter && before[start] === after[start]) start += 1;
+  if (/[\uD800-\uDBFF]$/u.test(after.slice(0, start))) start -= 1;
+  let kept = 0;
+  while (kept < shorter - start && before.at(-1 - kept) === after.at(-1 - kept)) kept += 1;
+  if (kept > 0 && /^[\uDC00-\uDFFF]/u.test(after.slice(after.length - kept))) kept -= 1;
+  let end = before.length - kept;
+  let inserted = after.slice(start, after.length - kept);
+  const endsLine = (index: number) => before[index] === "\n" || before[index] === "\t";
+  const itemAfter = (index: number) => places[index + 1] !== places[index] + 1;
+  const takesItem = () => {
+    for (let i = start; i < end; i += 1) if (itemAfter(i) && (i < end - 1 || endsLine(i))) return true;
+    return false;
+  };
+  const sameOneEarlier = () => start > 0 && endsLine(start - 1)
+    && (start === end ? itemAfter(start - 1) && inserted.at(-1) === before[start - 1] : inserted === "" && takesItem() && before[end - 1] === before[start - 1]);
+  while (sameOneEarlier()) {
+    if (inserted) inserted = `${before[start - 1]}${inserted.slice(0, -1)}`;
+    start -= 1;
+    end -= 1;
+  }
+  if (takesItem()) return undefined;
+  const at = end > start || start === 0 || endsLine(start - 1) ? places[start] : places[start - 1] + 1;
+  return { start, end, at, inserted };
+}
+
+/** Google's index of each character once `change` was made to a text whose characters stood at `places`. @throws {never} */
+export function docPlacesAfter(places: readonly number[], { start, end, at, inserted }: DocChange): number[] {
+  const moved = inserted.length - (end - start);
+  return [...places.slice(0, start), ...Array.from({ length: inserted.length }, (_, i) => at + i), ...places.slice(end).map((place) => place + moved)];
+}
+
+/** Extract Docs tab metadata, per-tab body text and Google's index of each of its characters from `DriveDocDocument`. @throws {never} */
+export function extractDocTabs(doc: DriveDocDocument): {
+  readonly tabs: DriveDocTab[];
+  readonly bodies: Record<string, string>;
+  readonly places: Record<string, readonly number[]>;
+} {
   if (doc.tabs.length === 0) {
-    return {
-      tabs: [{ id: "main", title: doc.title || "Document" }],
-      bodies: { main: extractDocPlainText(doc) },
-    };
+    const { text, places } = docBodyOf(doc.body);
+    return { tabs: [{ id: "main", title: doc.title || "Document" }], bodies: { main: text }, places: { main: places } };
   }
   const tabs: DriveDocTab[] = [];
   const bodies: Record<string, string> = {};
+  const places: Record<string, readonly number[]> = {};
   doc.tabs.forEach((rawTab, index) => {
     const props = typeof rawTab.tabProperties === "object" && rawTab.tabProperties !== null
       ? (rawTab.tabProperties as Readonly<Record<string, unknown>>)
@@ -641,9 +729,11 @@ export function extractDocTabs(doc: DriveDocDocument): { readonly tabs: DriveDoc
     const body = typeof docTab?.body === "object" && docTab.body !== null
       ? (docTab.body as Readonly<Record<string, unknown>>)
       : null;
-    bodies[id] = extractDocPlainText({ ...doc, tabs: [], body });
+    const read = docBodyOf(body);
+    bodies[id] = read.text;
+    places[id] = read.places;
   });
-  return { tabs, bodies };
+  return { tabs, bodies, places };
 }
 
 function baseCommentFields(c: ClientComment) {
@@ -753,59 +843,98 @@ export function parseCsvToDisplayCells(csv: string): string[][] {
   return displayCells;
 }
 
-/** Build `DriveSheetData[]` from `DriveSheetSpreadsheet` and its bounded value ranges. @throws {never} */
+/** What one cell holds on Google: a formula, a number, a boolean or words. */
+export type SheetInput = string | number | boolean;
+
+/** A tab as the grid shows it, with what each cell was read to hold; a cell typed into since has none, and holds what it shows. */
+export interface DriveSheetView extends DriveSheetData {
+  readonly cellInputs?: readonly (readonly (SheetInput | null | undefined)[])[];
+}
+
+const isFormula = (input: SheetInput | null | undefined): input is string => typeof input === "string" && input.startsWith("=");
+
+/** The formula of a cell, or what it shows where it has none. @throws {never} */
+export function sheetCellText(sheet: DriveSheetView | undefined, row: number, col: number): string {
+  const input = sheet?.cellInputs?.[row]?.[col];
+  return isFormula(input) ? input : sheet?.displayCells[row]?.[col] ?? "";
+}
+
+/** What puts a cell's present content back once it is changed: `raw` where Google must take it as it is, not as typed. @throws {never} */
+export function sheetCellRestore(sheet: DriveSheetView, row: number, col: number): { readonly value: SheetInput; readonly raw: boolean } {
+  const input = sheet.cellInputs?.[row]?.[col] ?? undefined;
+  return input === undefined || isFormula(input) ? { value: sheetCellText(sheet, row, col), raw: false } : { value: input, raw: true };
+}
+
+/** Whether a tab has a formula, which Google may rewrite when lines or tabs change. @throws {never} */
+export function hasFormula(sheet: DriveSheetView): boolean {
+  return [...(sheet.cellInputs ?? []), ...sheet.displayCells].some((row) => row.some(isFormula));
+}
+
+/** Build each tab's grid from `DriveSheetSpreadsheet`, its bounded value ranges as shown and the same ranges as entered. @throws {never} */
 export function toUiSheets(
   spreadsheet: DriveSheetSpreadsheet,
   valuesBySheet: ReadonlyMap<string, DriveSheetValueRange>,
-): DriveSheetData[] {
+  inputsBySheet: ReadonlyMap<string, DriveSheetValueRange>,
+): DriveSheetView[] {
   if (spreadsheet.sheets.length === 0) {
     return [{ id: "0", name: "Sheet1", displayCells: [["", "", ""], ["", "", ""]] }];
   }
   return spreadsheet.sheets.map((sheet) => {
-    const range = valuesBySheet.get(sheet.title);
-    const rawRows = range?.values ?? [];
-    const rowCount = Math.max(8, rawRows.length);
-    const colCount = Math.max(5, ...rawRows.map((r) => r.length));
-    const displayCells: string[][] = [];
-    for (let r = 0; r < rowCount; r += 1) {
-      const src = rawRows[r] ?? [];
-      const row: string[] = [];
-      for (let c = 0; c < colCount; c += 1) {
-        const cell = src[c];
-        row.push(cell === null || cell === undefined ? "" : String(cell));
-      }
-      displayCells.push(row);
-    }
     return {
       id: String(sheet.sheetId),
       name: sheet.title,
-      displayCells,
+      displayCells: toDisplayCells(valuesBySheet.get(sheet.title)),
+      cellInputs: inputsBySheet.get(sheet.title)?.values,
     };
   });
 }
 
-function extractShapeTexts(elements: unknown): string[] {
+/** Build a tab's display cells from its bounded value range. @throws {never} */
+export function toDisplayCells(range: DriveSheetValueRange | undefined): string[][] {
+  const rawRows = range?.values ?? [];
+  const rowCount = Math.max(8, rawRows.length);
+  const colCount = Math.max(5, ...rawRows.map((r) => r.length));
+  const displayCells: string[][] = [];
+  for (let r = 0; r < rowCount; r += 1) {
+    const src = rawRows[r] ?? [];
+    const row: string[] = [];
+    for (let c = 0; c < colCount; c += 1) {
+      const cell = src[c];
+      row.push(cell === null || cell === undefined ? "" : String(cell));
+    }
+    displayCells.push(row);
+  }
+  return displayCells;
+}
+
+interface SlideTextBox {
+  readonly id: string | undefined;
+  readonly placeholder: string | undefined;
+  readonly text: string;
+}
+
+function extractTextBoxes(elements: unknown): SlideTextBox[] {
   if (!Array.isArray(elements)) return [];
-  const texts: string[] = [];
+  const boxes: SlideTextBox[] = [];
   for (const raw of elements) {
     if (typeof raw !== "object" || raw === null) continue;
-    const shape = (raw as { shape?: unknown }).shape;
+    const { objectId, shape } = raw as { objectId?: unknown; shape?: unknown };
     if (typeof shape !== "object" || shape === null) continue;
-    const text = (shape as { text?: unknown }).text;
-    if (typeof text !== "object" || text === null) continue;
-    const textElements = (text as { textElements?: unknown }).textElements;
-    if (!Array.isArray(textElements)) continue;
+    const { text, placeholder } = shape as { text?: { textElements?: unknown } | null; placeholder?: { type?: unknown } | null };
     const chunk: string[] = [];
-    for (const te of textElements) {
+    for (const te of Array.isArray(text?.textElements) ? text.textElements : []) {
       const run = typeof te === "object" && te !== null ? (te as { textRun?: unknown }).textRun : undefined;
       if (typeof run === "object" && run !== null && typeof (run as { content?: unknown }).content === "string") {
         chunk.push((run as { content: string }).content);
       }
     }
-    const joined = chunk.join("").trim();
-    if (joined !== "") texts.push(joined);
+    boxes.push({
+      id: typeof objectId === "string" ? objectId : undefined,
+      placeholder: typeof placeholder?.type === "string" ? placeholder.type : undefined,
+      text: chunk.join("").trim(),
+    });
   }
-  return texts;
+  return boxes;
 }
 
 /** Build `DriveSlideData[]` and `DriveSlideLayoutOption[]` from `DriveSlidePresentation`. @throws {never} */
@@ -814,17 +943,28 @@ export function toUiSlides(presentation: DriveSlidePresentation): {
   readonly layouts: DriveSlideLayoutOption[];
 } {
   const slides: DriveSlideData[] = presentation.slides.map((slide, idx) => {
-    const texts = extractShapeTexts(slide.raw.pageElements);
+    const boxes = extractTextBoxes(slide.raw.pageElements);
+    const written = boxes.filter((box) => box.text !== "");
+    const title = boxes.find((box) => box.placeholder === "TITLE" || box.placeholder === "CENTERED_TITLE") ?? written[0];
+    const rest = written.filter((box) => box !== title);
+    const body = rest.length > 0 ? rest : boxes.filter((box) => box !== title && (box.placeholder === "BODY" || box.placeholder === "SUBTITLE")).slice(0, 1);
     const props = typeof slide.raw.slideProperties === "object" && slide.raw.slideProperties !== null
-      ? (slide.raw.slideProperties as { notesPage?: { pageElements?: unknown } })
+      ? (slide.raw.slideProperties as { notesPage?: { pageElements?: unknown; notesProperties?: { speakerNotesObjectId?: unknown } } })
       : undefined;
-    const notesTexts = extractShapeTexts(props?.notesPage?.pageElements);
+    const notesPage = props?.notesPage;
+    const notesId = typeof notesPage?.notesProperties?.speakerNotesObjectId === "string" ? notesPage.notesProperties.speakerNotesObjectId : undefined;
+    const notes = extractTextBoxes(notesPage?.pageElements).filter((box) => box.text !== "" && (notesId === undefined || box.id === notesId));
     return {
       id: slide.objectId,
       theme: "paper",
-      title: texts[0] ?? `Slide ${idx + 1}`,
-      body: texts.slice(1).join("\n"),
-      notes: notesTexts.join("\n"),
+      title: title?.text ?? `Slide ${idx + 1}`,
+      body: body.map((box) => box.text).join("\n"),
+      notes: notes.map((box) => box.text).join("\n"),
+      textIds: {
+        ...(title?.id ? { title: title.id } : {}),
+        ...(body.length === 1 && body[0].id ? { body: body[0].id } : {}),
+        ...(notesId ? { notes: notesId } : {}),
+      },
     };
   });
   const layouts: DriveSlideLayoutOption[] = presentation.layouts.map((l) => ({
@@ -834,6 +974,66 @@ export function toUiSlides(presentation: DriveSlidePresentation): {
   return {
     slides: slides.length > 0 ? slides : [{ id: "slide-1", theme: "paper", title: presentation.title || "Untitled", body: "", notes: "" }],
     layouts: layouts.length > 0 ? layouts : [{ id: "TITLE_AND_BODY", displayName: "Title and body" }, { id: "BLANK", displayName: "Blank" }],
+  };
+}
+
+/** Every text of `slides` that can be edited, by the text box that holds it. @throws {never} */
+export function slideTextsOf(slides: readonly DriveSlideData[]): Record<string, string> {
+  return Object.fromEntries(slides.flatMap(({ textIds, title, body, notes }) => [
+    ...(textIds?.title ? [[textIds.title, title] as const] : []),
+    ...(textIds?.body ? [[textIds.body, body] as const] : []),
+    ...(textIds?.notes ? [[textIds.notes, notes] as const] : []),
+  ]));
+}
+
+/** Build a Google Slides request that duplicates a slide under a chosen id. */
+export function buildSlideDuplicateAs(objectId: string, newId: string): Readonly<Record<string, unknown>> {
+  return { duplicateObject: { objectId, objectIds: { [objectId]: newId } } };
+}
+
+/** Build a Google Sheets request that adds an empty tab under a chosen id. */
+export function buildSheetAddTabAs(sheetId: number, title: string): Readonly<Record<string, unknown>> {
+  return { addSheet: { properties: { sheetId, title } } };
+}
+
+/** Build a Google Sheets request that duplicates a tab under a chosen id. */
+export function buildSheetDuplicateTabAs(sourceSheetId: number, newSheetId: number, newSheetName: string): Readonly<Record<string, unknown>> {
+  return { duplicateSheet: { sourceSheetId, newSheetId, newSheetName } };
+}
+
+/** Build a Google Sheets request that sorts whole rows of a tab, from `startRow` to its last one. */
+export function buildSheetSortRows(sheetId: number, startRow: number, column: number, sortOrder: "ASCENDING" | "DESCENDING"): Readonly<Record<string, unknown>> {
+  return { sortRange: { range: { sheetId, startRowIndex: startRow }, sortSpecs: [{ dimensionIndex: column, sortOrder }] } };
+}
+
+/** Build the Google Slides request that gives a slide back the background it was read with; a picture cannot be given back. @throws {never} */
+export function buildSlideRestoreBackground(presentation: DriveSlidePresentation | undefined, slideId: string): Readonly<Record<string, unknown>> | undefined {
+  const slide = presentation?.slides.find((read) => read.objectId === slideId);
+  const props = slide?.raw.pageProperties as { readonly pageBackgroundFill?: { readonly propertyState?: string; readonly solidFill?: unknown; readonly stretchedPictureFill?: unknown } } | undefined;
+  const fill = props?.pageBackgroundFill;
+  if (!slide || fill?.stretchedPictureFill) return undefined;
+  const pageProperties = fill?.solidFill && fill.propertyState !== "INHERIT" ? { pageBackgroundFill: { solidFill: fill.solidFill } } : {};
+  return { updatePageProperties: { objectId: slideId, pageProperties, fields: "pageBackgroundFill" } };
+}
+
+/** Insert one blank row or column before index `at` of a sheet, moving what comes after it. */
+export function insertSheetLine(sheet: DriveSheetView, dimension: "ROWS" | "COLUMNS", at: number): DriveSheetView {
+  const withBlank = <T,>(line: readonly T[], blank: T) => [...line.slice(0, at), blank, ...line.slice(at)];
+  const moved = (index: number) => index >= at ? index + 1 : index;
+  return {
+    ...sheet,
+    displayCells: dimension === "ROWS"
+      ? withBlank<readonly string[]>(sheet.displayCells, sheet.displayCells[0]?.map(() => "") ?? [""])
+      : sheet.displayCells.map((row) => withBlank(row, "")),
+    cellInputs: dimension === "ROWS"
+      ? sheet.cellInputs && withBlank(sheet.cellInputs, [])
+      : sheet.cellInputs?.map((row) => withBlank(row, null)),
+    ...(sheet.cellFormats ? {
+      cellFormats: Object.fromEntries(Object.entries(sheet.cellFormats).map(([key, format]) => {
+        const [row, col] = key.split(",").map(Number);
+        return [dimension === "ROWS" ? `${moved(row)},${col}` : `${row},${moved(col)}`, format];
+      })),
+    } : {}),
   };
 }
 
@@ -907,6 +1107,15 @@ export function buildSheetRepeatCellFormat(
     if (rgb !== undefined) userEnteredFormat.backgroundColor = rgb;
     fields.push("userEnteredFormat.backgroundColor");
   }
+  if (patch.border !== undefined) {
+    const line = { style: "SOLID" };
+    if (patch.border) userEnteredFormat.borders = { top: line, bottom: line, left: line, right: line };
+    fields.push("userEnteredFormat.borders");
+  }
+  if (patch.numFmt !== undefined) {
+    if (patch.numFmt !== "") userEnteredFormat.numberFormat = { type: patch.numFmt.toUpperCase() };
+    fields.push("userEnteredFormat.numberFormat");
+  }
   return {
     repeatCell: {
       range: {
@@ -917,7 +1126,7 @@ export function buildSheetRepeatCellFormat(
         endColumnIndex: Math.max(0, col) + 1,
       },
       cell: { userEnteredFormat },
-      fields: fields.length > 0 ? fields.join(",") : "userEnteredFormat",
+      fields: fields.join(","),
     },
   };
 }

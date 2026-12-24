@@ -319,7 +319,10 @@ export function elizaLocation(scene: MapsScene, now: () => number): Faked {
         const rough = options?.accuracy === "low";
         if (rough && scene.networkAnswer !== undefined) await scene.networkAnswer;
         const found = rough ? scene.network : scene.here;
-        if (!found || scene.allowed !== "granted") throw rejection("TIMEOUT");
+        if (!found || scene.allowed !== "granted") {
+          emit("error", { code: "TIMEOUT", message: "Location request timed out" });
+          throw rejection("TIMEOUT");
+        }
         return { coords: { ...found, timestamp: now() }, cached: false };
       },
       watchPosition: async () => {

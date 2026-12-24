@@ -114,6 +114,7 @@ public final class AlphaNetworkLocationPluginTest {
   assertEquals(37.907539, fineFix[0], 1e-6);
   assertEquals(-121.603214, fineFix[1], 1e-6);
   assertEquals(100.0, fineFix[2], 1e-6);
+  assertEquals("a fix a minute old says so", System.currentTimeMillis() - 60_000d, fineFix[3], 5_000d);
 
   assertNull(AlphaNetworkLocationPlugin.lastKnownPreciseFix(withPermissions(Set.of(Manifest.permission.ACCESS_COARSE_LOCATION)), lm));
 
@@ -132,7 +133,7 @@ public final class AlphaNetworkLocationPluginTest {
   shadowLm.setLastKnownLocation(LocationManager.GPS_PROVIDER, gpsFix(37.907539, -121.603214, 1200f, 60_000L));
   assertNull(AlphaNetworkLocationPlugin.lastKnownPreciseFix(fine, lm));
 
-  shadowLm.setLastKnownLocation(LocationManager.GPS_PROVIDER, gpsFix(37.907539, -121.603214, 25f, AlphaNetworkLocationPlugin.LAST_KNOWN_MAX_AGE_MS + 60_000L));
+  shadowLm.setLastKnownLocation(LocationManager.GPS_PROVIDER, gpsFix(37.907539, -121.603214, 25f, Duration.ofHours(1).toMillis()));
   assertNull(AlphaNetworkLocationPlugin.lastKnownPreciseFix(fine, lm));
  }
 

@@ -260,6 +260,40 @@ function fmtBytes(b) {
 let mediaVisit = 0;
 const nextCameraTimer = { Off: "3s", "3s": "10s", "10s": "Off" };
 
+function finishRecording(S, ctx) {
+  const sec = S.camera.recordingSec;
+  S.camera.recording = false;
+  S.camera.recordingSec = 0;
+  S.camera.captureCount += 1;
+  const id = uid("ph-cap");
+  S.photos.items.unshift({
+    id,
+    title: `VID_CAM_${S.camera.captureCount}.MP4`,
+    scene: S.camera.lens === "Front" ? "camera" : "sunset",
+    day: "Today",
+    dateStr: "Just now",
+    size: `${Math.max(1.2, (sec * 0.8)).toFixed(1)} MB`,
+    dims: "1920 × 1080",
+    length: ui.fmtTime(Math.max(1, sec)),
+    kind: "video",
+    favorite: false,
+    album: "Camera",
+    folder: "DCIM/Camera",
+    ocr: "",
+    trashed: false,
+    daysLeft: 30,
+    memCat: "Places",
+    memNote: "Recorded with Alpha Camera",
+  });
+  S.camera.lastCaptureId = id;
+  ctx.showToast("Video saved to Photos");
+}
+
+function lastPhotoOf(S) {
+  const live = S.photos.items.filter((p) => !p.trashed);
+  return live.find((p) => p.id === S.camera.lastCaptureId) || live[0];
+}
+
 function renderCamera(S, ctx) {
   const C = S.camera;
   const isVideo = C.mode === "Video";
@@ -269,7 +303,7 @@ function renderCamera(S, ctx) {
   const timerLabel = live ? "Timer: " + C.timer : "";
   const flashLabel = isVideo ? (C.flash === "FlashOn" ? "Light off" : "Light on") : "Flash: " + C.flash.slice(5);
   const nextFlash = C.flash === "FlashOn" ? "FlashOff" : isVideo || C.flash === "FlashAuto" ? "FlashOn" : "FlashAuto";
-  const lastPhoto = S.photos.items.find((p) => p.id === C.lastCaptureId && !p.trashed) || S.photos.items.find((p) => !p.trashed);
+  const lastPhoto = lastPhotoOf(S);
 
   // Near-limit timer formatting: M:SS, switching to "4:05 · 0:55 left" within 1 min of 5:00 cap
   const capSec = 300;
@@ -441,6 +475,10 @@ function nativePhotosReady(Ph) {
     !Ph.selecting && !Ph.agentReview && !Ph.albumDialog && !Ph.stillEdit && !Ph.clipEdit &&
     !Ph.memory.detailId && ["Library", "Albums", "Videos"].includes(Ph.tab) &&
     Ph.activeAlbumId !== "trash" && !Ph.viewerFromCamera;
+}
+
+function albumSize(Ph, album) {
+  return Ph.items.filter((i) => !i.trashed && album.photoIds.includes(i.id)).length;
 }
 
 function visiblePhotosFor(Ph) {
@@ -797,7 +835,7 @@ function renderPhotos(S, ctx) {
       ...sysAlbums,
       ...Ph.albums.map((a) => {
         const cover = live.find((p) => a.photoIds.includes(p.id));
-        return { id: a.id, name: a.name, count: a.photoIds.length, scene: cover ? cover.scene : "mountain" };
+        return { id: a.id, name: a.name, count: albumSize(Ph, a), scene: cover ? cover.scene : "mountain" };
       }),
     ];
     const query = P.nativeSuite && Ph.searchOpen ? Ph.search.trim().toLowerCase() : "";
@@ -947,6 +985,10 @@ function renderPhotos(S, ctx) {
     </div>`;
   }
 
+  if (Ph.viewerId) {
+    subOverlay += renderPhotosViewer(S, ctx);
+  }
+
   if (Ph.albumDialog) {
     const dlg = Ph.albumDialog;
     if (dlg.mode === "add") {
@@ -960,7 +1002,7 @@ function renderPhotos(S, ctx) {
           rows: [
             ...Ph.albums.map((a) => ui.listRow({
               title: esc(a.name),
-              detail: `${a.photoIds.length} items`,
+              detail: `${albumSize(Ph, a)} items`,
               leading: icon("files", "ico-sm"),
               act: "ph-commit-add-album",
               attrs: { "data-album-id": a.id },
@@ -1003,10 +1045,6 @@ function renderPhotos(S, ctx) {
                   ${ui.button({ label: "View photo", variant: "primary", size: "sm", act: "ph-open-viewer", attrs: { "data-id": mi.id }, id: "ph-mem-view-btn" })}`,
       });
     }
-  }
-
-  if (Ph.viewerId) {
-    subOverlay += renderPhotosViewer(S, ctx);
   }
 
   return `<div class="view-layer" data-alpha-view="Photos" data-proto-id="view-photos"${browsing ? ` data-native-title="${galleryTitle}"` : ""}>
@@ -1883,13 +1921,13 @@ P.registerDomain("camera-photos-files", {
     Files: renderFiles,
   },
 
-  tick: (S) => {
+  tick: (S, ctx) => {
     let dirty = false;
     if (S.camera && S.camera.recording) {
       S.camera.recordingSec += 1;
       if (S.camera.recordingSec >= 300) {
-        S.camera.recording = false;
         S.camera.said = "5-minute limit reached";
+        finishRecording(S, ctx);
       }
       dirty = true;
     }
@@ -1981,9 +2019,10 @@ P.registerDomain("camera-photos-files", {
   },
 
   onBack: (S, ctx) => {
+    if (S.assistantDetent !== "Bar") return false;
     if (S.view === "Camera") {
       if (S.camera.agentRequest) { S.camera.agentRequest = null; return true; }
-      if (S.camera.recording) { S.camera.recording = false; return true; }
+      if (S.camera.recording) { finishRecording(S, ctx); return true; }
     }
     if (S.view === "Photos") {
       const Ph = S.photos;
@@ -1991,6 +2030,7 @@ P.registerDomain("camera-photos-files", {
       if (Ph.clipEdit) { Ph.clipEdit = null; return true; }
       if (Ph.viewerInfoOpen) { Ph.viewerInfoOpen = false; return true; }
       if (Ph.viewerMenuOpen) { Ph.viewerMenuOpen = false; return true; }
+      if (Ph.albumDialog) { Ph.albumDialog = null; return true; }
       if (Ph.viewerId) {
         const backCam = Ph.viewerFromCamera;
         Ph.viewerId = null;
@@ -1999,7 +2039,6 @@ P.registerDomain("camera-photos-files", {
         if (backCam) { ctx.navTo("Camera"); return true; }
         return true;
       }
-      if (Ph.albumDialog) { Ph.albumDialog = null; return true; }
       if (Ph.memory.detailId) { Ph.memory.detailId = null; return true; }
       if (Ph.toolsOpen) { Ph.toolsOpen = false; return true; }
       if (Ph.selecting) { Ph.selecting = false; Ph.selectedIds = []; return true; }
@@ -2093,32 +2132,7 @@ P.registerDomain("camera-photos-files", {
     "cam-shutter": (S, _el, ctx) => {
       if (S.camera.mode === "Video") {
         if (S.camera.recording) {
-          const sec = S.camera.recordingSec;
-          S.camera.recording = false;
-          S.camera.recordingSec = 0;
-          S.camera.captureCount += 1;
-          const id = uid("ph-cap");
-          S.photos.items.unshift({
-            id,
-            title: `VID_CAM_${S.camera.captureCount}.MP4`,
-            scene: S.camera.lens === "Front" ? "camera" : "sunset",
-            day: "Today",
-            dateStr: "Just now",
-            size: `${Math.max(1.2, (sec * 0.8)).toFixed(1)} MB`,
-            dims: "1920 × 1080",
-            length: ui.fmtTime(Math.max(1, sec)),
-            kind: "video",
-            favorite: false,
-            album: "Camera",
-            folder: "DCIM/Camera",
-            ocr: "",
-            trashed: false,
-            daysLeft: 30,
-            memCat: "Places",
-            memNote: "Recorded with Alpha Camera",
-          });
-          S.camera.lastCaptureId = id;
-          ctx.showToast("Video saved to Photos");
+          finishRecording(S, ctx);
         } else {
           S.camera.recording = true;
           S.camera.recordingSec = 0;
@@ -2150,8 +2164,9 @@ P.registerDomain("camera-photos-files", {
       ctx.showToast("Photo saved");
     },
     "cam-open-last": (S, _el, ctx) => {
-      if (!S.camera.lastCaptureId) return;
-      openMedia(S.photos, S.camera.lastCaptureId, true);
+      const last = lastPhotoOf(S);
+      if (!last) return;
+      openMedia(S.photos, last.id, true);
       ctx.navTo("Photos");
     },
     "cam-grant": (S) => { S.camera.status = "ready"; },
@@ -2616,7 +2631,11 @@ P.registerDomain("camera-photos-files", {
       const d = S.files.renameDialog;
       if (!d || !d.draft.trim()) return;
       const it = S.files.items.find((x) => x.id === d.id);
-      if (it) it.name = d.draft.trim();
+      if (it && itemNamed(S, it.path, d.draft.trim(), it)) {
+        ctx.showToast("That name is already used here");
+        return;
+      }
+      if (it) placeItem(S, it, it.path, d.draft.trim());
       S.files.renameDialog = null;
       S.files.selecting = false;
       S.files.selectedIds = [];
@@ -2630,6 +2649,10 @@ P.registerDomain("camera-photos-files", {
       const targetPath = d.inPicker && S.files.destPicker
         ? [...S.files.destPicker.path]
         : (S.files.location.kind === "Folder" ? [...S.files.location.path] : ["Internal storage"]);
+      if (itemNamed(S, targetPath, d.draft.trim())) {
+        ctx.showToast("That name is already used here");
+        return;
+      }
       S.files.items.push({
         id: uid("dir"), name: d.draft.trim(), kind: "Folder", path: targetPath, bytes: 0, modified: Date.now(), modifiedLabel: "Just now",
       });
@@ -2647,13 +2670,17 @@ P.registerDomain("camera-photos-files", {
       if (!dp) return;
       const destStr = dp.path.join("/");
       const picked = S.files.items.filter((i) => S.files.selectedIds.includes(i.id));
+      if (picked.some((p) => isWithin(p, dp.path))) {
+        ctx.showToast(`Can't ${dp.mode} a folder into itself`);
+        return;
+      }
       const existingNames = new Set(S.files.items.filter((i) => i.path.join("/") === destStr).map((i) => i.name.toLowerCase()));
       const clash = picked.find((p) => existingNames.has(p.name.toLowerCase()));
       if (clash) {
         S.files.conflictDialog = { mode: dp.mode, targetName: clash.name, destPath: [...dp.path], itemIds: [...S.files.selectedIds] };
         return;
       }
-      applyDestTransfer(S, dp.mode, dp.path, S.files.selectedIds, "replace", ctx);
+      applyDestTransfer(S, dp.mode, dp.path, S.files.selectedIds, "keep", ctx);
     },
     "fl-conflict-back": (S) => { S.files.conflictDialog = null; },
     "fl-conflict-keep": (S, _el, ctx) => {
@@ -2677,13 +2704,10 @@ P.registerDomain("camera-photos-files", {
         confirmLabel: "Move to Trash",
         danger: true,
         onConfirm: () => {
-          const moved = S.files.items.filter((i) => ids.includes(i.id));
-          S.files.items = S.files.items.filter((i) => !ids.includes(i.id));
-          const trashedEntries = moved.map((m) => ({ ...m, origPath: m.path.join("/"), daysLeft: 30 }));
-          S.files.trash = [...trashedEntries, ...S.files.trash];
+          const moved = trashItems(S, ids);
           S.files.selecting = false;
           S.files.selectedIds = [];
-          ctx.showToast(`${moved.length} item(s) moved to Trash`, "Undo", () => {
+          ctx.showToast(`${ids.length} item(s) moved to Trash`, "Undo", () => {
             S.files.trash = S.files.trash.filter((t) => !ids.includes(t.id));
             S.files.items = [...moved, ...S.files.items];
             ctx.showToast("Restored from Trash");
@@ -2704,10 +2728,9 @@ P.registerDomain("camera-photos-files", {
     "fl-trash-restore-one": (S, _el, ctx) => {
       const tr = S.files.trash.find((x) => x.id === S.files.trashItemCardId);
       if (!tr) return;
-      S.files.trash = S.files.trash.filter((x) => x.id !== tr.id);
-      S.files.items.unshift({ ...tr, path: tr.origPath.split("/"), modified: Date.now(), modifiedLabel: "Restored" });
+      const [name] = restoreFromTrash(S, [tr]);
       S.files.trashItemCardId = null;
-      ctx.showToast(`Restored ${tr.name}`);
+      ctx.showToast(`Restored ${name}`);
     },
     "fl-trash-delete-one": (S, _el, ctx) => {
       const id = S.files.trashItemCardId;
@@ -2716,11 +2739,10 @@ P.registerDomain("camera-photos-files", {
       ctx.showToast("Deleted permanently");
     },
     "fl-trash-restore-all": (S, _el, ctx) => {
-      const all = [...S.files.trash];
-      S.files.trash = [];
-      for (const tr of all) {
-        S.files.items.unshift({ ...tr, path: tr.origPath.split("/"), modified: Date.now(), modifiedLabel: "Restored" });
-      }
+      const all = S.files.trash;
+      restoreFromTrash(S, all);
+      S.files.trashSelecting = false;
+      S.files.trashSelectedIds = [];
       ctx.showToast(`Restored ${all.length} item(s)`);
     },
     "fl-trash-empty-confirm": (S, _el, ctx) => {
@@ -2736,8 +2758,7 @@ P.registerDomain("camera-photos-files", {
     "fl-trash-sel-restore": (S, _el, ctx) => {
       const ids = [...S.files.trashSelectedIds];
       const moving = S.files.trash.filter((x) => ids.includes(x.id));
-      S.files.trash = S.files.trash.filter((x) => !ids.includes(x.id));
-      for (const tr of moving) S.files.items.unshift({ ...tr, path: tr.origPath.split("/"), modified: Date.now(), modifiedLabel: "Restored" });
+      restoreFromTrash(S, moving);
       S.files.trashSelecting = false;
       S.files.trashSelectedIds = [];
       ctx.showToast(`Restored ${moving.length} item(s)`);
@@ -2786,6 +2807,10 @@ P.registerDomain("camera-photos-files", {
     "fl-pv-title-save": (S, _el, ctx) => {
       if (!S.files.preview) return;
       const it = S.files.items.find((x) => x.id === S.files.preview.id);
+      if (it && itemNamed(S, it.path, S.files.preview.titleDraft.trim(), it)) {
+        ctx.showToast("That name is already used here");
+        return;
+      }
       if (it && S.files.preview.titleDraft.trim()) {
         it.name = S.files.preview.titleDraft.trim();
         ctx.showToast("Renamed");
@@ -2984,25 +3009,79 @@ function makeNewScannerState() {
   };
 }
 
+function isWithin(folder, path) {
+  return folder.kind === "Folder" && [...folder.path, folder.name].every((part, depth) => path[depth] === part);
+}
+
+function folderContents(S, folder) {
+  return S.files.items.filter((i) => isWithin(folder, i.path));
+}
+
+function placeItem(S, it, path, name) {
+  const depth = it.path.length + 1;
+  for (const child of folderContents(S, it)) child.path = [...path, name, ...child.path.slice(depth)];
+  it.path = [...path];
+  it.name = name;
+}
+
+function trashItems(S, ids) {
+  const before = S.files.items;
+  for (const id of ids) {
+    const it = S.files.items.find((x) => x.id === id);
+    if (!it) continue;
+    const contents = folderContents(S, it);
+    S.files.items = S.files.items.filter((x) => x !== it && !contents.includes(x));
+    S.files.trash.unshift({ ...it, contents, origPath: it.path.join("/"), daysLeft: 30 });
+  }
+  return before.filter((x) => !S.files.items.includes(x));
+}
+
+function itemNamed(S, path, name, except) {
+  const folder = path.join("/");
+  return S.files.items.find((x) => x !== except && x.path.join("/") === folder && x.name.toLowerCase() === name.toLowerCase());
+}
+
+function nextFreeName(S, path, name, except) {
+  let next = name;
+  for (let n = 2; itemNamed(S, path, next, except); n++) next = name.replace(/(\.[^.]+)?$/, ` (${n})$1`);
+  return next;
+}
+
+function restoreFromTrash(S, entries) {
+  S.files.trash = S.files.trash.filter((x) => !entries.includes(x));
+  return entries.map(({ contents = [], ...tr }) => {
+    const path = tr.origPath.split("/");
+    const name = nextFreeName(S, path, tr.name);
+    S.files.items.unshift(
+      { ...tr, path, name, modified: Date.now(), modifiedLabel: "Restored" },
+      ...contents.map((x) => ({ ...x, path: [...path, name, ...x.path.slice(path.length + 1)] })),
+    );
+    return name;
+  });
+}
+
 function applyDestTransfer(S, mode, destPath, itemIds, conflictStrategy, ctx) {
-  const destStr = destPath.join("/");
   for (const id of itemIds) {
     const it = S.files.items.find((x) => x.id === id);
     if (!it) continue;
+    const contents = folderContents(S, it);
+    const moving = mode === "move" ? it : null;
     let nextName = it.name;
-    const clash = S.files.items.find((x) => x.id !== it.id && x.path.join("/") === destStr && x.name.toLowerCase() === nextName.toLowerCase());
-    if (clash) {
-      if (conflictStrategy === "replace") {
-        S.files.items = S.files.items.filter((x) => x.id !== clash.id);
-      } else {
-        nextName = nextName.replace(/(\.[^.]+)?$/, " (2)$1");
-      }
+    const clash = itemNamed(S, destPath, nextName, moving);
+    if (clash && conflictStrategy === "replace") {
+      if (clash === it) continue;
+      const replaced = [clash, ...folderContents(S, clash)].filter((x) => x !== it && !contents.includes(x));
+      S.files.items = S.files.items.filter((x) => !replaced.includes(x));
+    } else if (clash) {
+      nextName = nextFreeName(S, destPath, it.name, moving);
     }
     if (mode === "move") {
-      it.path = [...destPath];
-      it.name = nextName;
+      placeItem(S, it, destPath, nextName);
     } else {
-      S.files.items.push({ ...it, id: uid(`${it.id}-copy`), path: [...destPath], name: nextName, modified: Date.now(), modifiedLabel: "Just now" });
+      S.files.items.push(
+        { ...it, id: uid(`${it.id}-copy`), path: [...destPath], name: nextName, modified: Date.now(), modifiedLabel: "Just now" },
+        ...contents.map((x) => ({ ...x, id: uid(`${x.id}-copy`), path: [...destPath, nextName, ...x.path.slice(it.path.length + 1)] })),
+      );
     }
   }
   S.files.destPicker = null;

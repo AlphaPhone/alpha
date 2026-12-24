@@ -538,6 +538,7 @@ public final class AlphaBrokerTurnBridge {
         long offerTurn, BooleanSupplier currentTurn
     ) {
         if (reviewPresenter == null) return null;
+        BooleanSupplier sameOwner = reviewPresenter.ownerVisit();
         return new AlphaHeadlessReviewCoordinator.ReviewPresenter() {
             @Override public boolean isCurrent() {
                 return stillCurrent.getAsBoolean();
@@ -566,6 +567,10 @@ public final class AlphaBrokerTurnBridge {
 
             @Override public void dismissReview(String reviewId) {
                 reviewPresenter.dismissReview(reviewId);
+            }
+
+            @Override public void showOutcome(String reviewId, String title, String detail) {
+                if (sameOwner.getAsBoolean()) reviewPresenter.showOutcome(reviewId, title, detail);
             }
         };
     }

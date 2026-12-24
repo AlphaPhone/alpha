@@ -59,6 +59,8 @@ class SlackAppTest {
         var onSignOut: () -> Unit = {}
         var threadReply: suspend () -> String = { "Added dark mode slides" }
         var threadPage: String? = null
+        var lastThreadPage: String? = null
+        var conversationsFound: suspend (query: String) -> String? = { null }
         var activeState = "state_valid_1234567890abcdef"
         val postedMessages = mutableListOf<String>()
         val markedChannels = mutableListOf<String>()
@@ -120,7 +122,7 @@ class SlackAppTest {
                 "/api/slack/accounts/T1/conversations" -> BrokerResponseFrame(
                     frame.callId,
                     200,
-                    """
+                    conversationsFound(frame.path.substringAfter("query=", "")) ?: """
                     {
                       "conversations": [
                         {"id":"C1","kind":"channel","name":"design","title":"design","topic":"UI Reviews","latestTs":"1700000002.000100","unread":2,"mentions":1,"threadReplies":0,"muted":false},
@@ -144,7 +146,7 @@ class SlackAppTest {
                 "/api/slack/accounts/T1/conversations/C1/replies" -> BrokerResponseFrame(
                     frame.callId,
                     200,
-                    threadPage ?: """
+                    lastThreadPage?.takeIf { frame.path.endsWith("&cursor=next%3D") } ?: threadPage ?: """
                     {
                       "messages": [
                         {"ts":"1700000002.000100","user":"U2","userName":"ana","text":"Can you review mockups?","threadTs":"1700000002.000100","replyCount":1,"reactions":[],"edited":false,"own":false},
@@ -454,6 +456,23 @@ class SlackAppTest {
         assertFalse(SlackContextBuilder.fromState(list).toBoundedSnapshotJson().contains(credential))
     }
 
+    // spec/app/slack/index.md, "Story: See what changed in Slack while it is open"
+    @Test
+    fun conversationOpenedDuringABackgroundRefreshIsStillMarkedRead() = runTest {
+        val probe = FakeSlackProbe().apply { connectedWorkspace = true }
+        val store = SlackStore(SlackApiClient(BinderResidentAgentClient(probe, "overlap")))
+        store.refreshAll()
+        val history = kotlinx.coroutines.CompletableDeferred<Unit>()
+        probe.historyGate = history
+        val open = launch(start = CoroutineStart.UNDISPATCHED) { store.openConversation("C1") }
+        val poll = launch(start = CoroutineStart.UNDISPATCHED) { store.refreshAll(isBackgroundPoll = true) }
+        history.complete(Unit)
+        open.join()
+        poll.join()
+        assertEquals(listOf("C1@1700000002.000100"), probe.markedChannels)
+        assertEquals(0, store.uiState.value.activeConversation?.unread)
+    }
+
     @Test
     fun leavingSlackReleasesNoticesAndLateHistoryCannotMarkRead() = runTest {
         val probe = FakeSlackProbe().apply { connectedWorkspace = true }
@@ -505,6 +524,23 @@ class SlackAppTest {
         assertEquals(probe.activeState, store.uiState.value.oauthPendingState)
         assertEquals(probe.activeState, state.load()?.state)
         assertNull(store.uiState.value.activeAccount)
+    }
+
+    // spec/app/slack/index.md, "Story: Connect a Slack workspace from my phone"
+    @Test
+    fun leavingSlackDuringTheExchangeLeavesSignInAvailable() = runTest {
+        val probe = FakeSlackProbe()
+        val store = SlackStore(SlackApiClient(BinderResidentAgentClient(probe, "oauth")))
+        assertNotNull(store.startWorkspaceConnect())
+        probe.completeGate = kotlinx.coroutines.CompletableDeferred()
+        val exchange = launch(start = CoroutineStart.UNDISPATCHED) {
+            store.handleOAuthCallback(ParsedSlackIntent.OAuthCallback("code", probe.activeState, null))
+        }
+        assertTrue(store.uiState.value.completingOAuth)
+        exchange.cancel()
+        exchange.join()
+        assertFalse(store.uiState.value.isOAuthInProgress)
+        assertNotNull(store.startWorkspaceConnect())
     }
 
     @Test
@@ -702,8 +738,16 @@ class SlackAppTest {
         store.openThread("1700000002.000100")
         assertEquals(2, store.uiState.value.threadReplies.size)
         store.updateComposer("Thread reply")
+        fun threadRow(ts: String) =
+            """{"ts":"$ts","threadTs":"1700000002.000100","user":"U1","userName":"nubs","text":"Row $ts","replyCount":0,"reactions":[],"edited":false,"own":true}"""
+        probe.threadPage = """{"messages":[${threadRow("1700000002.000100")},${threadRow("1700000003.000100")}],"nextCursor":"next="}"""
+        probe.lastThreadPage = """{"messages":[${threadRow("1700000002.000100")},${threadRow("1700000009.000100")}]}"""
         assertTrue(store.sendMessage(userInitiatedTap = true))
         assertEquals("C1@1700000002.000100:Thread reply", probe.postedMessages.last())
+        assertEquals(
+            listOf("1700000002.000100", "1700000003.000100", "1700000009.000100"),
+            store.uiState.value.threadReplies.map { it.ts },
+        )
 
         store.updateSearchQuery("mockups")
         store.runSearch()
@@ -745,10 +789,56 @@ class SlackAppTest {
         assertFalse(older.await())
         assertEquals(2, probe.requestTimeouts.count { it.first.endsWith("/search") })
         assertEquals("design", store.uiState.value.searchMatches.single().channelName)
+        probe.conversationsFound = { query ->
+            when (query) {
+                "" -> null
+                "general" -> """{"conversations":[{"id":"C99","kind":"channel","name":"general","title":"general"}]}"""
+                else -> """{"conversations":[]}"""
+            }
+        }
+        fun channelsShown() = store.uiState.value.let {
+            SlackChannelGrouping.partition(it.conversations, it.section, it.searchQuery).channels.map { channel -> channel.id }
+        }
+        assertTrue(type("general").await())
+        assertEquals(listOf("C99"), channelsShown())
+        val byTopic = type("reviews")
+        assertEquals(listOf("C1"), channelsShown())
+        assertTrue(store.uiState.value.loadingConversations)
+        assertTrue(byTopic.await())
+        assertEquals(listOf("C1"), channelsShown())
+        assertFalse(store.uiState.value.loadingConversations)
+        probe.searchPage = { "{}" }
+        assertFalse(type("failed").await())
+        probe.searchPage = { null }
+        val listed = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val polling = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val polled = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var reads = 0
+        probe.conversationsFound = {
+            when (++reads) {
+                1 -> listed.await()
+                2 -> {
+                    polling.complete(Unit)
+                    polled.await()
+                }
+            }
+            null
+        }
+        val overlapped = type("design")
+        kotlinx.coroutines.delay(350)
+        val poll = launch { store.refreshAll(isBackgroundPoll = true) }
+        polling.await()
+        listed.complete(Unit)
+        assertTrue(overlapped.await())
+        assertNull(store.uiState.value.errorBanner)
+        polled.complete(Unit)
+        poll.join()
+        assertFalse(store.uiState.value.loadingConversations)
+        val searches = probe.requestTimeouts.count { it.first.endsWith("/search") }
         val interrupted = type("away")
         store.setResumed(false)
         assertFalse(interrupted.await())
-        assertEquals(2, probe.requestTimeouts.count { it.first.endsWith("/search") })
+        assertEquals(searches, probe.requestTimeouts.count { it.first.endsWith("/search") })
     }
 
     @Test

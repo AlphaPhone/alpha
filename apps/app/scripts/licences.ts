@@ -396,8 +396,9 @@ function deterministicUuid(seed: string): string {
 export function renderSbom(notices: readonly Notice[], serial?: string): string {
   const version = json<PackageManifest>(join(app, "package.json")).version
   const components = notices.flatMap((entry) => {
-    const parsed = alternatives(entry.license)
-    const licenses = parsed.length === 1 && parsed[0]?.length === 1 ? [{ license: { id: entry.license } }] : [{ expression: entry.license }]
+    const [id = "", ...others] = alternatives(entry.license).flat()
+    const licenses = others.length > 0 || id.includes(" WITH ") ? [{ expression: entry.license }]
+      : [{ license: familyOf(id) === "UnknownFamily" ? { name: entry.license } : { id } }]
     const externalReferences = entry.source.startsWith("http") ? { externalReferences: [{ type: "distribution", url: entry.source }] } : {}
     const properties = entry.flags.map((flag) => ({ name: "alpha:licence-flag", value: flag }))
     const lines = entry.version.split("\n").map((line) => line.trim()).filter(Boolean)

@@ -12,7 +12,7 @@ import * as Browser from "../../gen/app__files.effect.vibe"
 import * as Shown from "../../gen/app__files__preview.effect.vibe"
 import * as Recent from "../../gen/app__files__recent.effect.vibe"
 import type { Item, Kind } from "../../gen/app__files__shared.effect.vibe"
-import { kindOf as storageKind, loadFilesClient, parentPath } from "./entries.vibe"
+import { kindOf as storageKind, loadFilesClient, parentPath, sameChange } from "./entries.vibe"
 import { type MediaHandoff, attachToAlpha } from "../assistant/handoff.vibe"
 import * as Inbox from "../../gen/app__inbox.effect.vibe"
 import type { Machine as Adding } from "../../gen/app__inbox__adding.effect.vibe"
@@ -693,7 +693,7 @@ effect function offerPicture(viewer: number, item: number, revision: number): vo
     if (place !== undefined) {
       const listed = try called("storageList", (plugin) => plugin.storageList({ volume: place.volume, path: parentPath(place.path) }))
       if (listed.status !== "ready" || !listed.entries?.some((one) =>
-        one.path === place.path && !one.directory && one.name === file.value.name && one.size === size && Math.trunc(one.modified) === revision)) return false
+        one.path === place.path && !one.directory && one.name === file.value.name && one.size === size && sameChange(one.modified, revision))) return false
     }
     if (!(try samePreview(viewer, item, revision, grant))) return false
     const wireName = contentType === "image/png" ? "picture-1.png" : "picture-1.jpg"
@@ -779,10 +779,10 @@ effect function actOnViewed(viewer: number, item: number, revision: number, oper
     if (described.status !== "selected" || described.name !== document.value.name) return false
     const reply = try called("storageList", (plugin) => plugin.storageList({ volume, path: parent }))
     const listed = reply.status === "ready" ? reply.entries?.find((one) => one.path === path && !one.directory) : undefined
-    if (listed === undefined || listed.name !== described.name || Math.trunc(listed.modified) !== revision || !Browser.allowed(try files.get()) || !(try samePreview(viewer, item, revision, grant))) return false
+    if (listed === undefined || listed.name !== described.name || !sameChange(listed.modified, revision) || !Browser.allowed(try files.get()) || !(try samePreview(viewer, item, revision, grant))) return false
     if (described.size !== undefined && described.size !== listed.size) return false
     const root = try handle.of({ volume, path: "" })
-    const exact: Item = { id: item, volume: root, name: listed.name, revision, bytes: Math.max(0, Math.trunc(listed.size)), children: 0, kind: storageKind(listed) }
+    const exact: Item = { id: item, volume: root, name: listed.name, revision: Math.max(0, Math.trunc(listed.modified)), bytes: Math.max(0, Math.trunc(listed.size)), children: 0, kind: storageKind(listed) }
     if (operation === "RenameFile") {
       const ticket = (try files.get()).change.attempt.id + 1
       const siblings = (reply.entries ?? []).map((one) => one.name)
@@ -911,7 +911,7 @@ effect function picked(ticket: number): Recent.Event!!(Documents | Opened | Rece
     }
     const issued = s.issued + 1
     try (try Opened).give(issued, pickedFacts({
-      selection: selected.value, key: issued, name: choice.name, mimeType: "application/octet-stream",
+      selection: selected.value, key: -issued, name: choice.name, mimeType: "application/octet-stream",
     }, choice))
     return { ...canceled, chose: true, keep: true }
   } catch () => canceled
@@ -970,7 +970,7 @@ const revisions = started(effect {
       return
     }
     const listed = shown.items.find((item) => item.id === viewer.item) ?? shown.search.hits.find((item) => item.id === viewer.item)
-    if (listed !== undefined && Shown.canChanged(viewer, listed.revision, "Phone")) {
+    if (listed !== undefined && !sameChange(listed.revision, viewer.revision) && Shown.canChanged(viewer, listed.revision, "Phone")) {
       try ignore(machine.send({ type: "changed", revision: listed.revision }, From.phone))
     }
   })
@@ -987,7 +987,7 @@ const adopting = started(effect {
     },
     effect write(rows: ReadonlyArray<ReturnType<typeof importedRecentOf>[number]>) {
       try recent.send({ type: "adopt", kept: rows.map((row) => row.selection) }, From.phone)
-      for (const [at, row] of rows.entries()) try holder.give(at + 1, { selection: row.selection, key: at + 1, name: row.name, mimeType: row.mimeType, revision: row.at })
+      for (const [at, row] of rows.entries()) try holder.give(at + 1, { selection: row.selection, key: -(at + 1), name: row.name, mimeType: row.mimeType, revision: row.at })
     },
     clear: () => Effect.void,
   }

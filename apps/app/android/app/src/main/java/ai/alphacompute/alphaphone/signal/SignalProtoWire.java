@@ -248,6 +248,9 @@ public final class SignalProtoWire {
     /** Parsed Signal {@code SyncMessage.Read} receipt mirrored from another linked device. */
     public record SyncReadReceipt(String senderAci, long timestamp) {}
 
+    /** Parsed Signal {@code SyncMessage.Configuration} privacy choices; null fields were not sent. */
+    public record SyncConfiguration(Boolean readReceipts, Boolean typingIndicators) {}
+
     /** Parsed Signal {@code SyncMessage.Request} payload requesting sync data from the primary device. */
     public record SyncRequest(int type) {}
 
@@ -358,7 +361,9 @@ public final class SignalProtoWire {
         SyncContacts syncContacts,
         SyncGroups syncGroups,
         SyncKeys syncKeys,
-        int fetchLatestType
+        int fetchLatestType,
+        SyncConfiguration syncConfiguration,
+        byte[] senderKeyDistributionMessage
     ) {
         public DecodedContent {
             syncReadReceipts = syncReadReceipts == null ? List.of() : List.copyOf(syncReadReceipts);
@@ -379,7 +384,7 @@ public final class SignalProtoWire {
         ) {
             this(
                 dataMessage, syncSentMessage, syncReadReceipts, receiptMessage, typingMessage, editMessage,
-                hasContactsSync, hasGroupsSync, syncRequest, syncContacts, syncGroups, null, FETCH_LATEST_UNKNOWN
+                hasContactsSync, hasGroupsSync, syncRequest, syncContacts, syncGroups, null, FETCH_LATEST_UNKNOWN, null, null
             );
         }
 
@@ -790,14 +795,18 @@ public final class SignalProtoWire {
 
     /** Encodes a Signal {@code Content} protobuf containing an {@code EditMessage}. */
     public static byte[] encodeEditContent(long targetSentTimestamp, DataMessage updated) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        writeBytesField(out, 11, encodeEditMessage(targetSentTimestamp, updated));
+        return out.toByteArray();
+    }
+
+    private static byte[] encodeEditMessage(long targetSentTimestamp, DataMessage updated) {
         ByteArrayOutputStream edit = new ByteArrayOutputStream();
         if (targetSentTimestamp > 0L) {
             writeVarintField(edit, 1, targetSentTimestamp);
         }
         writeBytesField(edit, 2, encodeDataMessage(updated));
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        writeBytesField(out, 11, edit.toByteArray());
-        return out.toByteArray();
+        return edit.toByteArray();
     }
 
     /** Encodes a Signal {@code Content} protobuf containing a {@code ReceiptMessage}. */
@@ -889,13 +898,33 @@ public final class SignalProtoWire {
         long timestamp,
         DataMessage message
     ) {
-        byte[] dataMsg = encodeDataMessage(message);
+        return encodeSyncSent(destinationServiceId, destinationE164, timestamp, 3, encodeDataMessage(message));
+    }
+
+    /** Encodes a Signal {@code Content} protobuf containing a {@code SyncMessage.Sent} copy of an {@code EditMessage}. */
+    public static byte[] encodeSyncSentEditContent(
+        String destinationServiceId,
+        String destinationE164,
+        long targetSentTimestamp,
+        DataMessage updated
+    ) {
+        return encodeSyncSent(destinationServiceId, destinationE164, updated.timestamp(), 10,
+            encodeEditMessage(targetSentTimestamp, updated));
+    }
+
+    private static byte[] encodeSyncSent(
+        String destinationServiceId,
+        String destinationE164,
+        long timestamp,
+        int payloadField,
+        byte[] payload
+    ) {
         ByteArrayOutputStream sent = new ByteArrayOutputStream();
         if (destinationE164 != null && !destinationE164.isEmpty()) {
             writeStringField(sent, 1, destinationE164);
         }
         writeVarintField(sent, 2, timestamp);
-        writeBytesField(sent, 3, dataMsg);
+        writeBytesField(sent, payloadField, payload);
         if (destinationServiceId != null && !destinationServiceId.isEmpty()) {
             writeStringField(sent, 7, destinationServiceId);
         }
@@ -906,7 +935,7 @@ public final class SignalProtoWire {
         return content.toByteArray();
     }
 
-    /** Decodes a Signal {@code Content} protobuf (extracting Data, Sync, Receipt, Typing, and Edit payloads). */
+    /** Decodes a Signal {@code Content} protobuf (extracting Data, Sync, Receipt, Typing, Edit, and sender key payloads). */
     public static DecodedContent decodeContent(byte[] contentBytes) throws IOException {
         DataMessage dataMessage = null;
         SyncSentMessage syncSentMessage = null;
@@ -921,6 +950,8 @@ public final class SignalProtoWire {
         SyncGroups syncGroups = null;
         SyncKeys syncKeys = null;
         int fetchLatestType = FETCH_LATEST_UNKNOWN;
+        SyncConfiguration syncConfiguration = null;
+        byte[] senderKeyDistributionMessage = null;
 
         ProtoReader reader = new ProtoReader(contentBytes);
         while (reader.hasNext()) {
@@ -940,10 +971,13 @@ public final class SignalProtoWire {
                 if (sync.groups != null) syncGroups = sync.groups;
                 if (sync.keys != null) syncKeys = sync.keys;
                 if (sync.fetchLatestType != FETCH_LATEST_UNKNOWN) fetchLatestType = sync.fetchLatestType;
+                if (sync.configuration != null) syncConfiguration = sync.configuration;
             } else if (field == 5 && wire == WIRE_LENGTH_DELIMITED) {
                 receiptMessage = decodeReceiptMessage(reader.readBytes());
             } else if (field == 6 && wire == WIRE_LENGTH_DELIMITED) {
                 typingMessage = decodeTypingMessage(reader.readBytes());
+            } else if (field == 7 && wire == WIRE_LENGTH_DELIMITED) {
+                senderKeyDistributionMessage = reader.readBytes();
             } else if (field == 11 && wire == WIRE_LENGTH_DELIMITED) {
                 editMessage = decodeEditMessage(reader.readBytes());
             } else {
@@ -963,7 +997,9 @@ public final class SignalProtoWire {
             syncContacts,
             syncGroups,
             syncKeys,
-            fetchLatestType
+            fetchLatestType,
+            syncConfiguration,
+            senderKeyDistributionMessage
         );
     }
 
@@ -1317,6 +1353,7 @@ public final class SignalProtoWire {
         SyncGroups groups;
         SyncKeys keys;
         int fetchLatestType = FETCH_LATEST_UNKNOWN;
+        SyncConfiguration configuration;
     }
 
     private static SyncPayload decodeSyncMessage(byte[] syncBytes) throws IOException {
@@ -1339,6 +1376,8 @@ public final class SignalProtoWire {
             } else if (field == 5 && wire == WIRE_LENGTH_DELIMITED) {
                 SyncReadReceipt rr = decodeSyncReadReceipt(reader.readBytes());
                 if (rr != null) payload.reads.add(rr);
+            } else if (field == 9 && wire == WIRE_LENGTH_DELIMITED) {
+                payload.configuration = decodeSyncConfiguration(reader.readBytes());
             } else if (field == 12 && wire == WIRE_LENGTH_DELIMITED) {
                 payload.fetchLatestType = decodeSyncFetchLatest(reader.readBytes());
             } else if (field == 13 && wire == WIRE_LENGTH_DELIMITED) {
@@ -1348,6 +1387,25 @@ public final class SignalProtoWire {
             }
         }
         return payload;
+    }
+
+    private static SyncConfiguration decodeSyncConfiguration(byte[] bytes) throws IOException {
+        Boolean readReceipts = null;
+        Boolean typingIndicators = null;
+        ProtoReader reader = new ProtoReader(bytes);
+        while (reader.hasNext()) {
+            int tag = (int) reader.readVarint();
+            int field = tag >>> 3;
+            int wire = tag & 0x07;
+            if (field == 1 && wire == WIRE_VARINT) {
+                readReceipts = reader.readVarint() != 0L;
+            } else if (field == 3 && wire == WIRE_VARINT) {
+                typingIndicators = reader.readVarint() != 0L;
+            } else {
+                reader.skip(wire);
+            }
+        }
+        return new SyncConfiguration(readReceipts, typingIndicators);
     }
 
     private static int decodeSyncFetchLatest(byte[] bytes) throws IOException {

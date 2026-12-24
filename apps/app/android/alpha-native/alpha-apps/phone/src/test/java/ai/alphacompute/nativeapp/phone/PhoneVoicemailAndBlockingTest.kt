@@ -208,11 +208,18 @@ class PhoneVoicemailAndBlockingTest {
                 speakerOn = true,
             ),
         )
-        store.deleteVoicemail("vm-101")
-        assertEquals(listOf("vm-101"), provider.deletedIds)
-        assertTrue(store.uiState.value.voicemails.isEmpty())
+        // spec/app/phone/voicemail.md, "Delete asks first, stops playback, and Keep closes the question"; spec/app/phone/voicemail.md, "A voicemail is removed only by confirming, once"
+        val asked = store.uiState.value.voicemails.single()
+        store.askDeleteVoicemail(asked)
         assertNull(store.uiState.value.voicemailPlayback.voicemailId)
         assertFalse(store.uiState.value.voicemailPlayback.isPlaying)
+        store.keepVoicemail()
+        store.confirmDeleteVoicemail(asked)
+        assertEquals(listOf(asked) to emptyList<String>(), store.uiState.value.voicemails to provider.deletedIds)
+        store.askDeleteVoicemail(asked)
+        repeat(2) { store.confirmDeleteVoicemail(asked) }
+        assertEquals(listOf("vm-101"), provider.deletedIds)
+        assertTrue(store.uiState.value.voicemails.isEmpty())
 
         assertFalse(store.blockNumber("12"))
         assertTrue(store.blockNumber("+1 (415) 555-2211", "Spam Caller"))

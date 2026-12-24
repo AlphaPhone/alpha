@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -22,7 +23,7 @@ export const POLYGLOT_TARGET_MANIFESTS: Readonly<Partial<Record<TargetLang, read
 };
 
 const RUST_SKIP = new Set(["target", ".git", "node_modules", ".spec-cache", ".turbo"]);
-const RUST_CONFIG_FILES = new Set([
+export const RUST_CONFIG_FILES: ReadonlySet<string> = new Set([
   "Cargo.toml",
   "Cargo.lock",
   "clippy.toml",
@@ -85,7 +86,28 @@ export function inheritedPytestFiles(root: string, ownerDir: string): string[] {
   return inherited;
 }
 
-const SOLIDITY_SKIP = new Set(["out", "cache", "broadcast", "lib", ".git", "node_modules", ".spec-cache", ".turbo"]);
+const SOLIDITY_INPUT_FILES = new Set(["foundry.toml", "foundry.lock", "remappings.txt", ".gitmodules"]);
+
+export function isSolidityInput(name: string): boolean {
+  return name.endsWith(".sol") || SOLIDITY_INPUT_FILES.has(name);
+}
+
+export const SOLIDITY_INPUT_SKIP: ReadonlySet<string> = new Set(["out", "cache", "broadcast", ".git", "node_modules", ".spec-cache", ".turbo"]);
+
+const SWIFT_INPUT_FILES = new Set(["Package.resolved", ".swiftlint.yml", "module.modulemap"]);
+
+export function isSwiftInput(ownerDir: string, name: string, file: string): boolean {
+  return /\.(?:swift|[chmsS]|mm|cc|cpp|cxx|hh|hpp|hxx)$/.test(name) || SWIFT_INPUT_FILES.has(name)
+    || /^(?:Sources|Tests)[\\/]/.test(path.relative(ownerDir, file));
+}
+
+const KOTLIN_INPUT_FILES = new Set(["gradle.lockfile", "gradle.properties", "gradle-wrapper.properties", "detekt.yml"]);
+
+export function isKotlinInput(ownerDir: string, name: string, file: string): boolean {
+  return /\.(?:kts?|java|gradle|versions\.toml)$/.test(name) || KOTLIN_INPUT_FILES.has(name)
+    || /(?:^|[\\/])src[\\/]/.test(path.relative(ownerDir, file));
+}
+
 const SOLANA_SKIP = new Set(["target", ".anchor", "test-ledger", ".git", "node_modules", ".spec-cache", ".turbo"]);
 const SWIFT_SKIP = new Set([".build", ".swiftpm", "DerivedData", ".git", "node_modules"]);
 const KOTLIN_SKIP = new Set([".gradle", "build", ".git", "node_modules"]);
@@ -114,7 +136,7 @@ export function targetEnvironment(lang: TargetLang, tests = true): string {
       || (tests && /^(?:NEXTEST|PROPTEST|RUST_TEST)_/.test(key))).sort()]
     : lang === "python"
       ? [...PYTHON_ENV, ...(tests ? ["PYTEST_ADDOPTS", "HYPOTHESIS_PROFILE", "PYTEST_PLUGINS", "PYTEST_DISABLE_PLUGIN_AUTOLOAD"] : [])]
-      : [];
+      : lang === "kotlin" ? ["JAVA_HOME"] : [];
   if (tests) keys.push("VIBESTACK_NIGHTLY");
   return createHash("sha256").update(JSON.stringify(keys.map((key) => [key, process.env[key]]))).digest("hex");
 }
@@ -149,10 +171,20 @@ function locateExecutable(name: string, extraDirs: readonly string[] = [], prefe
   return preferExtra ? (fromExtra() ?? onPath(name)) : (onPath(name) ?? fromExtra());
 }
 
+/** The version of the JDK or Swift toolchain that a launcher picks, such as /usr/bin/java or /usr/bin/swift on macOS, whose own file stays the same when that toolchain changes. */
+export function launchedToolchain(exe: string | undefined, cwd: string): string | undefined {
+  if (!exe) return undefined;
+  const java = /^java(?:\.exe)?$/i.test(path.basename(exe));
+  const real = fs.realpathSync(exe);
+  if (java ? fs.existsSync(path.join(path.dirname(path.dirname(real)), "release")) : /^swift-/.test(path.basename(real))) return undefined;
+  const { stdout, stderr } = spawnSync(exe, [java ? "-version" : "--version"], { cwd, encoding: "utf8" });
+  return `${stdout}\n${stderr}`;
+}
+
 function walkMatchingFiles(
   rootDir: string,
   skipDirs: ReadonlySet<string>,
-  matchFile: (name: string) => boolean,
+  matchFile: (name: string, file: string) => boolean,
   skipHiddenDirs = false,
   links?: string[],
 ): string[] {
@@ -169,9 +201,9 @@ function walkMatchingFiles(
       if (item.isDirectory()) {
         if (skipDirs.has(item.name) || (skipHiddenDirs && item.name.startsWith("."))) continue;
         visit(path.join(dir, item.name));
-      } else if (item.isFile() && matchFile(item.name)) {
+      } else if (item.isFile() && matchFile(item.name, path.join(dir, item.name))) {
         collected.push(path.join(dir, item.name));
-      } else if (item.isSymbolicLink() && links && !skipDirs.has(item.name) && !(skipHiddenDirs && item.name.startsWith(".") && !matchFile(item.name))) {
+      } else if (item.isSymbolicLink() && links && !skipDirs.has(item.name) && !(skipHiddenDirs && item.name.startsWith(".") && !matchFile(item.name, path.join(dir, item.name)))) {
         links.push(path.join(dir, item.name));
       }
     }
@@ -306,7 +338,7 @@ export function collectTargetFastStamps(
         `${path.resolve(ownerDir, "src", "gen")}${path.sep}`,
         `${path.resolve(ownerDir, "test", "gen")}${path.sep}`,
       ];
-      const files = walkMatchingFiles(ownerDir, SOLIDITY_SKIP, (n) => n.endsWith(".sol") || n === "foundry.toml" || n === "remappings.txt" || n === ".gitmodules");
+      const files = walkMatchingFiles(ownerDir, SOLIDITY_INPUT_SKIP, isSolidityInput);
       return stampPaths(root, files, clock, solGenPrefixes, SOLIDITY_BINS.map((name) => ({ name, path: locateExecutable(name, extraDirs) })));
     }
     case "solana": {
@@ -323,12 +355,18 @@ export function collectTargetFastStamps(
       return stampPaths(root, files, clock, [genPrefix], SOLANA_BINS.map((name) => ({ name, path: locateExecutable(name, extraDirs) })));
     }
     case "swift": {
-      const files = walkMatchingFiles(ownerDir, SWIFT_SKIP, (n) => n.endsWith(".swift") || n === "Package.swift" || n === "Package.resolved" || n === ".swiftlint.yml");
-      return stampPaths(root, files, clock, [genPrefix], SWIFT_BINS.map((name) => ({ name, path: locateExecutable(name) })));
+      const files = walkMatchingFiles(ownerDir, SWIFT_SKIP, (name, file) => isSwiftInput(ownerDir, name, file));
+      return [
+        ...stampPaths(root, files, clock, [genPrefix], SWIFT_BINS.map((name) => ({ name, path: locateExecutable(name) }))),
+        ["toolchain:swift", launchedToolchain(locateExecutable("swift"), ownerDir) ?? ""],
+      ];
     }
     case "kotlin": {
-      const files = walkMatchingFiles(ownerDir, KOTLIN_SKIP, (n) => n.endsWith(".kt") || n.endsWith(".kts") || n === "build.gradle" || n === "settings.gradle" || n === "gradle.lockfile" || n === "detekt.yml");
-      return stampPaths(root, files, clock, [genPrefix], KOTLIN_BINS.map((name) => ({ name, path: locateExecutable(name) })));
+      const files = walkMatchingFiles(ownerDir, KOTLIN_SKIP, (name, file) => isKotlinInput(ownerDir, name, file));
+      return [
+        ...stampPaths(root, files, clock, [genPrefix], KOTLIN_BINS.map((name) => ({ name, path: locateExecutable(name) }))),
+        ["toolchain:java", launchedToolchain(locateExecutable("java"), ownerDir) ?? ""],
+      ];
     }
     case "vibelang":
     case "ts":

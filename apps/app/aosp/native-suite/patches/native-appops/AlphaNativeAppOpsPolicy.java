@@ -43,11 +43,6 @@ final class AlphaNativeAppOpsPolicy {
                 "android.permission.USE_FULL_SCREEN_INTENT",
                 "android:use_full_screen_intent",
                 "alpha_native_reminders_fsi_default_granted"),
-        new Grant(
-                "ai.alphacompute.os.settings",
-                "android.permission.WRITE_SETTINGS",
-                "android:write_settings",
-                "alpha_native_settings_write_settings_default_granted"),
     };
 
     private AlphaNativeAppOpsPolicy() {}

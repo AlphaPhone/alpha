@@ -4,6 +4,7 @@ import * as Resident from "../../gen/app__account.effect.vibe"
 import * as Session from "../../gen/app__account__session.effect.vibe"
 import * as SignIn from "../../gen/app__account__signIn.effect.vibe"
 import * as Layers from "../../gen/app__shell__layers.effect.vibe"
+import { Device, networkLost, networkRestored } from "../platform/index.vibe"
 import { contained, started, together } from "../runtime/index.vibe"
 import { Engagements } from "../update/activity.vibe"
 import { billingInFront, billingMachine, changeMachine, codesMachine, planMachine } from "./machines.vibe"
@@ -13,7 +14,7 @@ import { billingSession } from "./change-authority.vibe"
 import { accountAccess, codes, retireCodes } from "./codes.vibe"
 import { accountLayer, accountProfile, accountWrites, closeCatalog, openCatalog, profileLive, profileShelf } from "./profile.vibe"
 import { shownSection } from "./sections.vibe"
-import { accountShelfLive } from "./bridge.vibe"
+import { AccountShelf, accountShelfLive } from "./bridge.vibe"
 import { accountClock } from "./clock.vibe"
 import { accessMachine, googleMachine } from "./google.vibe"
 import { providerMachine } from "./provider.vibe"
@@ -39,6 +40,17 @@ const accountConnecting = started(effect {
   )
 }, "reporting account connection activity for updates")
 
+// spec/app/account/signIn.md, "Story: Choose how to sign in"; spec/app/account/records.md, "Story: Restart after a failure that kept records"
+const networkShown = started(effect {
+  const device = try Device
+  const shelf = try AccountShelf
+  const changes = Stream.mergeAll([Stream.as(device.visible, undefined), networkRestored, networkLost], { concurrency: "unbounded" })
+  try Stream.runForEach(Stream.merge(Stream.succeed(undefined), changes), effect () => {
+    const online = try shelf.online()
+    if (shelf.snapshot().online !== online) try shelf.update((now) => ({ ...now, online }))
+  })
+}, "showing whether the phone is online in Account")
+
 /** The agent, sign-in and Cloud account machines that act from launch, before a screen opens. */
 export const accountResident = together(
   accountClock,
@@ -49,6 +61,7 @@ export const accountResident = together(
   googleMachine,
   accessMachine,
   accountConnecting,
+  networkShown,
 )
 
 /** Account's full panel owns the invoice, plan change and referral flows. */

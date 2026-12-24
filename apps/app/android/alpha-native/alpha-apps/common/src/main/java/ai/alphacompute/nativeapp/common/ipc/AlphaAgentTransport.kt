@@ -526,10 +526,12 @@ object AntiSlopGuard {
         "i'd be happy to",
     )
 
+    /** True when [text] is a canned acknowledgement and nothing more. */
     fun containsCannedAck(text: String): Boolean {
         val normalized = text.trim().lowercase()
         return forbiddenPrefixes.any { prefix ->
-            normalized == prefix || normalized.startsWith("$prefix.") || normalized.startsWith("$prefix,") || normalized.startsWith("$prefix ")
+            (normalized == prefix || normalized.startsWith("$prefix.") || normalized.startsWith("$prefix,") || normalized.startsWith("$prefix ")) &&
+                normalized.drop(prefix.length).none(Char::isLetterOrDigit)
         }
     }
 }
@@ -1007,7 +1009,9 @@ class ResilientAlphaAgentTransport(
             throw AssistantSendFailure(reason, receipts)
         }
         val text = envelope.text
-        if (text.isNullOrBlank() || AntiSlopGuard.containsCannedAck(text)) throw AssistantSendFailure(AssistantSendProblem.UNKNOWN)
+        if (text.isNullOrBlank() || AntiSlopGuard.containsCannedAck(text)) {
+            throw AssistantSendFailure(AssistantSendProblem.UNKNOWN, receipts.filter { it.verified })
+        }
         val origin = if (response.status == 200 && session != null && session === ownerSession.value && clientMessageId != null) {
             CalendarOrigin.confirmed(session, conversationId, clientMessageId, terminal)
         } else null

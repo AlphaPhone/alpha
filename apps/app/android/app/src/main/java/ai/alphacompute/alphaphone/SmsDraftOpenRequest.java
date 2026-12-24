@@ -31,16 +31,19 @@ final class SmsDraftOpenRequest {
    if (data == null || !data.isOpaque() || data.getEncodedFragment() != null
      || (!"sms".equalsIgnoreCase(data.getScheme()) && !"smsto".equalsIgnoreCase(data.getScheme()))) return null;
    String target = data.getEncodedSchemeSpecificPart();
-   if (target == null || target.length() > 1024) return null;
+   if (target == null) return null;
    int query = target.indexOf('?');
-   String[] fields = Uri.decode(query < 0 ? target : target.substring(0, query)).split("[,;]", -1);
+   String to = query < 0 ? target : target.substring(0, query);
+   if (to.length() > 1024) return null;
+   String[] fields = Uri.decode(to).split("[,;]", -1);
    if (fields.length > SmsSendJournal.MAX_RECIPIENTS) return null;
    LinkedHashSet<String> recipients = new LinkedHashSet<>();
    for (String field : fields) {
     String number = field.replaceAll("[\\s().-]", "");
     if (!SmsSendJournal.NUMBER.matcher(number).matches() || !recipients.add(number)) return null;
    }
-   String body = intent.getStringExtra("sms_body");
+   String body = query < 0 ? null : Uri.parse("sms://?" + target.substring(query + 1)).getQueryParameter("body");
+   if (body == null || body.isEmpty()) body = intent.getStringExtra("sms_body");
    if (body == null) body = intent.getStringExtra(Intent.EXTRA_TEXT);
    if (body == null) body = "";
    if (body.length() > SmsSendJournal.MAX_BODY || body.indexOf('\0') >= 0) return null;

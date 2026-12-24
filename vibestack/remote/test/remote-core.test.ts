@@ -61,6 +61,63 @@ describe("snapshot", () => {
     expect(await tree()).toEqual(["a.txt", "kept.log"]);
   });
 
+  it("skips an untracked file that grew over the cap after an earlier snapshot took it", async () => {
+    const dir = repo({ "a.txt": "a\n" });
+    const index = path.join(dir, ".git", "vsr.index");
+    const taken = async () => {
+      const { commit, skipped } = await snapshot({ worktree: dir, indexFile: index }, opts);
+      return { files: git(dir, "ls-tree", "-r", "--name-only", commit).split("\n"), skipped };
+    };
+    write(dir, "debug.txt", "x");
+    expect(await taken()).toEqual({ files: ["a.txt", "debug.txt"], skipped: [] });
+    write(dir, "debug.txt", "x".repeat(2048));
+    expect(await taken()).toEqual({ files: ["a.txt"], skipped: ["debug.txt"] });
+    write(dir, "big.txt", "x".repeat(2048));
+    git(dir, "add", "big.txt");
+    git(dir, "commit", "-qm", "big");
+    expect(await taken()).toEqual({ files: ["a.txt", "big.txt"], skipped: ["debug.txt"] });
+    fs.rmSync(path.join(dir, ".git", "index"));
+    expect(await taken()).toEqual({ files: ["a.txt", "big.txt"], skipped: ["debug.txt"] });
+  });
+
+  it("keeps following an untracked directory an earlier snapshot took once it becomes a repository of its own", async () => {
+    const dir = repo({ "a.txt": "a\n" });
+    const index = path.join(dir, ".git", "vsr.index");
+    const taken = async () => {
+      const { commit, skipped } = await snapshot({ worktree: dir, indexFile: index }, opts);
+      return { files: git(dir, "ls-tree", "-r", "--name-only", commit).split("\n"), skipped, commit };
+    };
+    write(dir, "inner/x.txt", "one\n");
+    await taken();
+    git(path.join(dir, "inner"), "init", "-q");
+    write(dir, "inner/x.txt", "two\n");
+    write(dir, "inner/y.txt", "y\n");
+    const edited = await taken();
+    expect(edited).toMatchObject({ files: ["a.txt", "inner/x.txt", "inner/y.txt"], skipped: [] });
+    expect(git(dir, "show", `${edited.commit}:inner/x.txt`)).toBe("two");
+    git(path.join(dir, "inner"), "add", "-A");
+    git(path.join(dir, "inner"), "commit", "-qm", "inner");
+    fs.rmSync(path.join(dir, "inner/x.txt"));
+    expect(await taken()).toMatchObject({ files: ["a.txt", "inner/y.txt"], skipped: [] });
+    write(dir, "inner/y.txt", "y".repeat(2048));
+    expect(await taken()).toMatchObject({ files: ["a.txt"], skipped: ["inner/y.txt"] });
+  });
+
+  it("still captures an untracked file once git gc pruned what the last snapshot stored, with the worktree unchanged and edited since", async () => {
+    const dir = repo({ "a.txt": "a\n" });
+    const index = path.join(dir, ".git", "vsr.index");
+    write(dir, "notes.txt", "notes\n");
+    const written = new Date(Date.now() - 60_000);
+    fs.utimesSync(path.join(dir, "notes.txt"), written, written);
+    const notes = async () => git(dir, "show", `${(await snapshot({ worktree: dir, indexFile: index }, opts)).commit}:notes.txt`);
+    expect(await notes()).toBe("notes");
+    git(dir, "gc", "-q", "--prune=now");
+    expect(await notes()).toBe("notes");
+    git(dir, "gc", "-q", "--prune=now");
+    write(dir, "a.txt", "edited\n");
+    expect(await notes()).toBe("notes");
+  });
+
   it("records deletions of tracked files", async () => {
     const dir = repo({ "a.txt": "a\n", "b.txt": "b\n" });
     fs.rmSync(path.join(dir, "b.txt"));

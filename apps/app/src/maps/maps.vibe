@@ -20,7 +20,7 @@ import { readSignInStatus, signInBridge } from "../account/bridge.vibe"
 import { type CloudClient, Cloud, Device, Location, Navigation, NetworkLocation, type Sighting, allowedOf, roughPosition } from "../platform/index.vibe"
 import { type Job, Time, answer, due, following, reacting, run, started, stop, stream, together, untimed } from "../runtime/index.vibe"
 import { Atlas, type AtlasStore, type Coverage, type Spot, type FirstAnswer, type TileAnswer, type View, type Way, atlasLayer, withoutDetails } from "./atlas.vibe"
-import { type Point, coordinateOf, measured, meters, normalizeLng, openingOf, pointOf, tileUnder } from "./geometry.ts"
+import { type Point, coordinateOf, measured, meters, normalizeLng, openingOf, pointOf, remainingOf, tileUnder } from "./geometry.ts"
 import { dropHandedQuery, handedQuery, offerHandedQuery, placeNumber, watchHandoff } from "./handoff.ts"
 
 type CloudPlace = Awaited<ReturnType<CloudClient["mapsPlacesSearch"]>>["places"][number]
@@ -583,7 +583,8 @@ effect function handed(place: number, kind: HandOff): void!!(Screen.Machine | Ti
       const state = try (try Screen.Machine).get()
       const way = store.way(state.trip.route, state.chosen)
       if (state.place !== place || !Screen.canHandOn(state, "EtaShare") || way === undefined) return
-      const arrival = new Date((try (try Time).now()) + way.seconds * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+      const seconds = state.trip.guidance === "Stopped" ? way.seconds : remainingOf(way, state.trip.turn, store.snapshot().here?.at).secondsLeft
+      const arrival = new Date((try (try Time).now()) + seconds * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
       const title = spot.google ? "Arrival time" : spot.name
       const message = spot.google ? `Arriving around ${arrival}` : `On my way to ${spot.name}, arriving around ${arrival}`
       try tryPromise(() => shared(title, message))

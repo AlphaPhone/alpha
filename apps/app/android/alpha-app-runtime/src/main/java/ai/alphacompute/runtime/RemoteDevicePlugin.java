@@ -544,32 +544,6 @@ public final class RemoteDevicePlugin extends CorePluginProxy {
         });
     }
 
-    @PluginMethod public void setAgentGoogleConsent(PluginCall call) {
-        Boolean gmail = call.getBoolean("gmailChanges");
-        Boolean calendar = call.getBoolean("calendarEdits");
-        if (gmail == null || calendar == null) {
-            call.reject("Choose Gmail changes and Calendar edits.");
-            return;
-        }
-        runOnWorker(call, () -> {
-            IAlphaPlatformBroker broker = connectBroker();
-            if (broker == null) {
-                call.reject("The agent service is not configured");
-                return;
-            }
-            try {
-                if (broker.setAgentGoogleConsent(gmail, calendar)) {
-                    call.resolve();
-                } else {
-                    call.reject("Agent consent could not be saved");
-                }
-            } catch (RemoteException | SecurityException refused) {
-                if (refused instanceof DeadObjectException) invalidateBroker(broker);
-                call.reject("Agent consent could not be saved");
-            }
-        });
-    }
-
     @PluginMethod public void openAlphaOverlay(PluginCall call) {
         String entrySource = call.getString("entrySource", "suite-app");
         String initialQuery = call.getString("initialQuery", "");
@@ -654,6 +628,7 @@ public final class RemoteDevicePlugin extends CorePluginProxy {
         });
     }
 
+    @PluginMethod public void setAgentGoogleConsent(PluginCall call) { forwardToCore(call, "setAgentGoogleConsent"); }
     @PluginMethod public void imageProvisioning(PluginCall call) { forwardToCore(call, "imageProvisioning"); }
     @PluginMethod public void takeBillingReturn(PluginCall call) { forwardToCore(call, "takeBillingReturn"); }
     @PluginMethod public void checkForUpdate(PluginCall call) { forwardToCore(call, "checkForUpdate"); }

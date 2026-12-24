@@ -25,6 +25,7 @@ final class AlphaMacAppDelegate: NSObject, NSApplicationDelegate {
 struct AlphaMacApp: App {
     @NSApplicationDelegateAdaptor(AlphaMacAppDelegate.self) private var appDelegate
     @StateObject private var controller = AlphaMacController()
+    @Environment(\.openWindow) private var openWindow
 
     var body: some Scene {
         WindowGroup("Alpha", id: "main") {
@@ -44,6 +45,7 @@ struct AlphaMacApp: App {
                 .keyboardShortcut(" ", modifiers: [.option])
 
                 Button("Pair AlphaPhone iOS…") {
+                    controller.activateMainWindow { openWindow(id: "main") }
                     controller.refreshPairingInfo()
                     controller.showPairingSheet = true
                 }
@@ -59,6 +61,7 @@ struct AlphaMacApp: App {
 
 private struct AlphaMainWindowView: View {
     @ObservedObject var controller: AlphaMacController
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         Group {
@@ -71,11 +74,14 @@ private struct AlphaMainWindowView: View {
                     Text("Build alpha/apps/app/dist/ with `pnpm --filter @repo/app build` or launch AlphaMac.app built by build-app.sh.")
                 } actions: {
                     Button("Retry") {
-                        controller.bootstrapIfNeeded()
+                        controller.reloadDistRoot()
                     }
                     .buttonStyle(.borderedProminent)
                 }
             }
+        }
+        .onAppear {
+            controller.openMainWindow = { openWindow(id: "main") }
         }
         .toolbar {
             ToolbarItemGroup(placement: .navigation) {
@@ -92,7 +98,7 @@ private struct AlphaMainWindowView: View {
                     .padding(.horizontal, 6)
                 }
                 .popover(isPresented: $controller.showLogsPopover) {
-                    DaemonLogsPopoverView(daemon: controller.daemon)
+                    DaemonLogsPopoverView(daemon: controller.daemon, onRestart: controller.restartDaemon)
                 }
                 .help("Agent daemon status & live logs")
             }
@@ -156,8 +162,7 @@ private struct AlphaMenuBarContent: View {
         Divider()
 
         Button("Open Alpha Window") {
-            openWindow(id: "main")
-            controller.activateMainWindow()
+            controller.activateMainWindow { openWindow(id: "main") }
         }
 
         Button("Toggle Ask Alpha Pill (⌥Space)") {
@@ -165,8 +170,7 @@ private struct AlphaMenuBarContent: View {
         }
 
         Button("Pair AlphaPhone iOS (QR)…") {
-            openWindow(id: "main")
-            controller.activateMainWindow()
+            controller.activateMainWindow { openWindow(id: "main") }
             controller.refreshPairingInfo()
             controller.showPairingSheet = true
         }

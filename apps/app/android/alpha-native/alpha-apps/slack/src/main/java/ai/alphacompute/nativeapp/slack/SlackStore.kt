@@ -10,11 +10,14 @@ import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 
 data class SlackPendingOAuthSession(
     val state: String,
@@ -172,6 +175,7 @@ class SlackStore(
     private var searchRequest = 0L
     private val attemptedPeerLookups = mutableSetOf<String>()
     private var historyRequest = 0L
+    private var visitToMarkRead: Long? = null
     private var composerRevision = 0L
     private var replyDraftRequest = 0L
     private var replyRequest = 0L
@@ -440,7 +444,12 @@ class SlackStore(
         }
         _uiState.update { it.copy(completingOAuth = true, errorBanner = null, statusMessage = null) }
         val request = ++connectingRequest
-        val res = api.completeOAuth(callback.code, pendingState)
+        val res = try {
+            api.completeOAuth(callback.code, pendingState)
+        } catch (cancelled: CancellationException) {
+            if (request == connectingRequest) _uiState.update { it.copy(completingOAuth = false) }
+            throw cancelled
+        }
         if (request != connectingRequest) return false
         return when (res) {
             is SlackApiResult.Ok -> {
@@ -533,6 +542,7 @@ class SlackStore(
                 panelVisit = if (query == state.searchQuery) state.panelVisit else Any(),
                 searchQuery = query,
                 searchMatches = if (query == state.searchQuery) state.searchMatches else emptyList(),
+                loadingConversations = state.loadingConversations || query != state.searchQuery,
             )
         }
     }
@@ -556,14 +566,20 @@ class SlackStore(
         }
         delay(SEARCH_TYPING_PAUSE_MS)
         if (!current()) return false
-        val res = api.search(accountId, query)
-        if (!current()) return false
-        when (res) {
-            is SlackApiResult.Ok -> _uiState.update { it.copy(searchMatches = res.value, errorBanner = null) }
-            is SlackApiResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
-            is SlackApiResult.Unreachable -> _uiState.update { it.copy(unreachable = true, errorBanner = res.message) }
+        _uiState.update { it.copy(errorBanner = null) }
+        return coroutineScope {
+            val listing = launch(start = CoroutineStart.UNDISPATCHED) { refreshConversations() }
+            val res = api.search(accountId, query)
+            if (res is SlackApiResult.Ok && current()) _uiState.update { it.copy(searchMatches = res.value) }
+            listing.join()
+            if (!current()) return@coroutineScope false
+            when (res) {
+                is SlackApiResult.Ok -> {}
+                is SlackApiResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
+                is SlackApiResult.Unreachable -> _uiState.update { it.copy(unreachable = true, errorBanner = res.message) }
+            }
+            _uiState.value.errorBanner == null
         }
-        return res is SlackApiResult.Ok
     }
 
     suspend fun refreshConversations(isBackgroundPoll: Boolean = false) {
@@ -574,14 +590,18 @@ class SlackStore(
         }
         val request = ++listRequest
         val account = accountRevision
-        val res = api.listConversations(accountId, state.section, state.searchQuery)
+        val page = api.listConversations(accountId, state.section)
+        val res = if (page is SlackApiResult.Ok && state.searchQuery.isNotBlank()) {
+            when (val found = api.listConversations(accountId, state.section, state.searchQuery)) {
+                is SlackApiResult.Ok -> SlackApiResult.Ok((found.value + page.value).distinctBy { it.id })
+                else -> found
+            }
+        } else {
+            page
+        }
         if (request != listRequest || account != accountRevision) return
         val current = _uiState.value
-        if (current.activeAccount?.accountId != accountId || current.section != state.section) return
-        if (state.searchQuery != current.searchQuery) {
-            _uiState.update { it.copy(loadingConversations = false) }
-            return
-        }
+        if (current.activeAccount?.accountId != accountId || current.section != state.section || current.searchQuery != state.searchQuery) return
         when (res) {
             is SlackApiResult.Ok -> {
                 _uiState.update { current ->
@@ -741,8 +761,9 @@ class SlackStore(
     private fun currentMessage(ts: String): SlackMessage? {
         val state = _uiState.value
         if (state.checkingIdentity || state.activeChannelId == null) return null
-        if (state.activeThreadTs != null && ts != state.activeThreadTs) {
-            return state.threadReplies.singleOrNull { it.ts == ts }
+        if (state.activeThreadTs != null) {
+            val shown = state.threadReplies.singleOrNull { it.ts == ts }
+            if (shown != null || ts != state.activeThreadTs) return shown
         }
         return state.messages.singleOrNull { it.ts == ts }
     }
@@ -1503,6 +1524,7 @@ class SlackStore(
         if (!presence.isResumed || accountId != _uiState.value.activeAccountId || channelId != _uiState.value.activeChannelId) return
         val visit = chatVisit
         val request = ++historyRequest
+        if (markRead) visitToMarkRead = visit
         if (!isBackgroundPoll) {
             _uiState.update { it.copy(loadingMessages = true) }
         }
@@ -1522,7 +1544,8 @@ class SlackStore(
                     )
                 }
                 val newestTs = msgs.lastOrNull()?.ts
-                if (markRead && presence.isResumed && !newestTs.isNullOrBlank()) {
+                if (visitToMarkRead == visit && presence.isResumed && !newestTs.isNullOrBlank()) {
+                    visitToMarkRead = null
                     val list = listRequest
                     val marked = api.markRead(accountId, channelId, newestTs)
                     if (marked !is SlackApiResult.Ok || visit != chatVisit || request != historyRequest || list != listRequest) return

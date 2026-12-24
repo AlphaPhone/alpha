@@ -65,6 +65,7 @@ import {
   signalAvatarSrc,
   signalLinkFingerprint,
   signalPersonLabel,
+  signalRecipientOf,
   splitSafetyDigits,
 } from "./helpers.ts";
 import type { SignalDesk, SignalShown } from "./desk.vibe";
@@ -193,9 +194,9 @@ export function NewChatSheet({
   const [inviteLink, setInviteLink] = useState("");
 
   const submit = () => {
-    const trimmed = recipient.trim();
-    if (trimmed === "") return;
-    runDesk((desk) => desk.createChat(trimmed, title.trim() === "" ? undefined : title.trim()));
+    const typed = signalRecipientOf(recipient);
+    if (typed === "") return;
+    runDesk((desk) => desk.createChat(typed, title.trim() === "" ? undefined : title.trim()));
     setRecipient("");
     setTitle("");
     onOpenChange(false);
@@ -344,7 +345,7 @@ export function NewGroupSheet({
 
   const manualMembers = memberInput
     .split(/[\n,]+/u)
-    .map((item) => item.trim())
+    .map(signalRecipientOf)
     .filter((item) => item !== "");
   const members = [...new Set([...selectedIds, ...manualMembers])];
 
@@ -609,7 +610,7 @@ function GroupAdminSection({
               className="min-h-11 shrink-0 gap-1"
               disabled={newMember.trim() === ""}
               onClick={() => {
-                runDesk((desk) => desk.addGroupMembers(chat.chat, [newMember.trim()]));
+                runDesk((desk) => desk.addGroupMembers(chat.chat, [signalRecipientOf(newMember)]));
                 onNewMemberChange("");
               }}
             >

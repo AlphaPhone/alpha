@@ -228,7 +228,11 @@ data class CalendarEvent(
     val providerTitle: String? = null,
     val iCalUid: String? = null,
     val origin: CalendarOrigin? = null,
+    val providerEndMs: Long? = null,
 ) : CalendarEntry {
+    /** The end its calendar holds, which [endEpochMs] pads for display when it is not after the start. */
+    internal val storedEndMs: Long get() = providerEndMs ?: endEpochMs
+
     internal fun sameProviderEvent(other: CalendarEvent): Boolean =
         source == other.source && origin == other.origin && grantId == other.grantId &&
             calendarId == other.calendarId && eventId == other.eventId
@@ -249,7 +253,7 @@ data class CalendarEvent(
     internal fun wallTimes(zone: ZoneId): Pair<LocalDateTime, LocalDateTime>? {
         if (isAllDay) return null
         fun minute(ms: Long) = Instant.ofEpochMilli(ms).atZone(zone).toLocalDateTime().withSecond(0).withNano(0)
-        return minute(startEpochMs) to minute(endEpochMs)
+        return minute(startEpochMs) to minute(storedEndMs)
     }
 
     val numericEventId: Long?
@@ -746,7 +750,8 @@ object CalendarDateMath {
         if (draft.isAllDay) {
             if (draft.timingLocked) return null
             val startUtc = draft.startDate.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
-            val endDay = if (draft.endDate.isBefore(draft.startDate)) draft.startDate else draft.endDate
+            val endsAtMidnight = draft.endHour == 0 && draft.endMinute == 0
+            val endDay = maxOf(draft.startDate, if (endsAtMidnight) draft.endDate.minusDays(1) else draft.endDate)
             val endUtc = endDay.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
             return startUtc to endUtc
         }
@@ -756,7 +761,7 @@ object CalendarDateMath {
         val event = draft.editingEvent
         val original = draft.originalTimes
         if (event != null && !event.isAllDay && original != null && original.first == startDt && original.second == rawEndDt) {
-            return (event.startEpochMs to event.endEpochMs).takeIf { it.second > it.first }
+            return event.startEpochMs to event.storedEndMs
         }
         if (draft.timingLocked || rawEndDt <= startDt) return null
         val rules = zone.rules
@@ -968,6 +973,7 @@ class CalendarStore(
 
     private var deviceEventsCache: List<CalendarEvent> = emptyList()
     private var remoteEventsCache: List<CalendarEvent> = emptyList()
+    private var deviceMonth: YearMonth? = null
     private var deviceCalendarsCache: List<CalendarAccount> = emptyList()
     private var remoteCalendarsCache: List<CalendarAccount> = emptyList()
     private var nextDraftVisit = 1L
@@ -1061,7 +1067,12 @@ class CalendarStore(
         refreshLocalCalendar(_uiState.value.visibleMonth)
     }
 
+    private fun showDeviceMonth(month: YearMonth) {
+        if (deviceMonth != month) refreshLocalCalendar(month)
+    }
+
     private fun refreshLocalCalendar(month: YearMonth) {
+        deviceMonth = month
         val (start, end) = CalendarDateMath.queryWindowForMonth(month, zoneProvider())
         val local = localEventStore.readEvents(start, end)
         val granted = systemProvider.permissionsSnapshot().readCalendar
@@ -1532,7 +1543,8 @@ class CalendarStore(
                 pendingDeletion = null,
             )
         }
-        return true
+        if (eventDate != null) showDeviceMonth(YearMonth.from(eventDate))
+        return uiState.value.selectedEventId == target.id
     }
 
     internal fun stillOnPage(initial: CalendarUiState, allowExistingDraft: Boolean = false): Boolean {
@@ -1740,7 +1752,7 @@ class CalendarStore(
             visit = visit,
             editingEvent = event,
             originalTimes = original,
-            title = event.title,
+            title = (event.providerTitle ?: event.title).trim(),
             location = event.location,
             description = event.description,
             startDate = startDate,
@@ -2038,6 +2050,7 @@ class CalendarStore(
             }
         }
 
+        showDeviceMonth(_uiState.value.let { if (it.draft === current) YearMonth.from(current.startDate) else it.visibleMonth })
         val merged = CalendarDateMath.mergeEvents(deviceEventsCache, remoteEventsCache)
         updateScreen { state ->
             if (state.draft !== current) {

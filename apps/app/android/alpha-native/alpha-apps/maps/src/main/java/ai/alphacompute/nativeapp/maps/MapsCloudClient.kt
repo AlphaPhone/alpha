@@ -731,12 +731,13 @@ class HybridMapsRemoteService(
         }
 
         val started = visit
-        requestCloud(started, "maps-search", MapsCloudContract.PATH_PLACES_SEARCH, MapsJsonCodec.buildCloudSearchBody(cleaned, near))
-            ?.let { MapsJsonCodec.parseCloudSearchResponse(it) }?.let { cloud ->
-                if (area == null || cloud.places.isEmpty()) return cloud
-                val local = area.constrain(cloud)
-                if (local.places.isNotEmpty()) return local
-            }
+        val cloud = requestCloud(started, "maps-search", MapsCloudContract.PATH_PLACES_SEARCH, MapsJsonCodec.buildCloudSearchBody(cleaned, near))
+            ?.let { MapsJsonCodec.parseCloudSearchResponse(it) }
+        if (cloud != null) {
+            if (area == null || cloud.places.isEmpty()) return cloud
+            val local = area.constrain(cloud)
+            if (local.places.isNotEmpty()) return local
+        }
 
         val url = MapsJsonCodec.buildNominatimSearchUrl(cleaned, near, area)
         requireCurrent(started)
@@ -747,6 +748,7 @@ class HybridMapsRemoteService(
             val result = MapsSearchOutcome(places, MapsDataSource.OPENSTREETMAP, "OpenStreetMap Nominatim")
             return area?.constrain(result) ?: result
         }
+        if (cloud == null) throw IOException()
         return MapsSearchOutcome(emptyList(), MapsDataSource.OPENSTREETMAP, "OpenStreetMap Nominatim")
     }
 

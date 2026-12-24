@@ -1,6 +1,6 @@
 // spec/app/workflows/recap.md, "Story: Let a recap read my Phone Messages"
 import { Effect } from "effect";
-import { Alert, Button, Spinner } from "@repo/ui";
+import { Alert, Button, Spinner, dateFormat } from "@repo/ui";
 import { MessageSquareText } from "lucide-react";
 import { useMachine } from "../../gen/app__workflows__recap.react.ts";
 import { type Decision, type Outcome, confirmed, grantDays, inFlight } from "../../gen/app__workflows__recap.ts";
@@ -15,7 +15,7 @@ interface RecapProps extends Pick<Shown<Resident | Machine>, "runtime"> {
   readonly owner: number;
 }
 
-const until = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
+const until = dateFormat({ dateStyle: "medium" });
 
 const told: Readonly<Record<Exclude<Outcome, "NoOutcome" | "Allowed">, { readonly text: string; readonly warn: boolean }>> = {
   Stopped: { text: "This recap no longer reads Phone Messages", warn: false },

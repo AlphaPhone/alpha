@@ -29,6 +29,7 @@ function fmtClock(sec) {
 
 function syncCommsBadges(S) {
   if (!S.badges) return;
+  if (S.scenario === "empty") { S.badges.Phone = S.badges.Messages = null; return; }
   const unheard = S.comms.voicemailReady && S.comms.voicemails.some((v) => !v.heard);
   const unreadThreads = (S.comms.smsThreads || []).filter((t) => t.unread).length;
   S.badges.Phone = unheard ? { dot: true } : null;
@@ -196,6 +197,8 @@ function buildSampleContactRequest(kind = "ChangeContact") {
     name: "Daniel Park",
     number: "+1 (415) 555-0194",
     changedOnPhone: false,
+    phones: [{ number: "+1 (415) 555-0194", type: "Mobile" }, { number: "+1 (415) 555-0177", type: "Mobile" }],
+    emails: [{ address: "daniel.park@forma.design", type: "Work" }],
     diffLines: [
       { kind: "keep", text: "Keep +1 (415) 555-0194" },
       { kind: "remove", text: "Remove daniel@forma.studio" },
@@ -433,6 +436,15 @@ function renderPhoneTabs(S, activeTab, rightActions = "", offered = false) {
     </div>
     <div class="phone-tabs-end">${rightActions}</div>
   </header>`;
+}
+
+function askAlpha(S, field) {
+  const A = S.assistant;
+  const question = (S.comms[field] || "").trim();
+  S.assistantDetent = "Sheet";
+  if (!question || A.draftText || A.attachments.length || A.quotedMessage || A.editingMessageId) return;
+  A.draftText = question;
+  S.comms[field] = "";
 }
 
 function renderCommsBar(S, opts = {}) {
@@ -736,30 +748,32 @@ function nativeNewChat(C) {
 }
 
 function closeSmsPane(C) {
-  if (P.nativeSuite) {
-    C.smsVisit = ++smsVisit;
-    C.smsOptions = false;
-    C.smsNewQuery = C.smsNewNumber = C.smsNewBody = "";
-    if (C.smsPane === "Conversation" && C.smsOpenThreadId) {
-      C.smsSavedAttachments ??= {};
-      C.smsSavedAttachments[C.smsOpenThreadId] = C.smsAttachments;
-      C.smsAttachments = [];
-    }
-    C.smsOpenThreadId = null;
-    C.smsSendStatus = null;
+  C.smsVisit = ++smsVisit;
+  C.smsOptions = false;
+  C.smsNewQuery = C.smsNewNumber = C.smsNewBody = "";
+  if (C.smsPane === "Conversation" && C.smsOpenThreadId) {
+    C.smsSavedAttachments ??= {};
+    C.smsSavedAttachments[C.smsOpenThreadId] = C.smsAttachments;
+    C.smsAttachments = [];
   }
+  C.smsOpenThreadId = null;
+  C.smsSendStatus = null;
   C.smsPane = "Threads";
   C.smsPeopleSheetOpen = false;
   C.smsSelectedMsgId = null;
   C.smsDictating = false;
 }
 
+function findSmsThread(C, addresses) {
+  const plain = address => address.replace(/[\s().-]/g, "");
+  const wanted = new Set(addresses.map(plain));
+  return C.smsThreads.find(t => t.addresses.length === wanted.size && t.addresses.every(a => wanted.has(plain(a))));
+}
+
 function openSmsThread(S, thread) {
   const C = S.comms;
-  if (P.nativeSuite) {
-    closeSmsPane(C);
-    C.smsAttachments = C.smsSavedAttachments?.[thread.id] || [];
-  }
+  closeSmsPane(C);
+  C.smsAttachments = C.smsSavedAttachments?.[thread.id] || [];
   thread.unread = false;
   C.smsPane = "Conversation";
   C.smsOpenThreadId = thread.id;
@@ -771,23 +785,19 @@ function openAddressedSms(S, el, ctx) {
   const C = S.comms;
   const num = el.dataset.number || "";
   const existing = C.smsThreads.find(t => !t.group && t.addresses[0] === num);
-  if (P.nativeSuite) {
-    if (C.smsPane === "New" && C.smsNewBody) {
-      ctx.showToast("Finish or cancel your unsent draft first.");
-    } else if (existing) {
-      openSmsThread(S, existing);
-    } else {
-      closeSmsPane(C);
-      C.smsPane = "New";
+  const to = [{ label: el.dataset.name || num, number: num }];
+  if (C.smsPane === "New" && C.smsNewBody) {
+    if (P.nativeSuite || C.smsNewTo.length) ctx.showToast("Finish or cancel your unsent draft first.");
+    else C.smsNewTo = to;
+  } else if (existing) {
+    openSmsThread(S, existing);
+  } else {
+    closeSmsPane(C);
+    C.smsPane = "New";
+    if (P.nativeSuite) {
       C.smsNewQuery = el.dataset.name || "";
       C.smsNewNumber = num;
-    }
-  } else if (existing) {
-    C.smsPane = "Conversation";
-    C.smsOpenThreadId = existing.id;
-  } else {
-    C.smsPane = "New";
-    C.smsNewTo = [{ label: el.dataset.name || num, number: num }];
+    } else C.smsNewTo = to;
   }
   ctx.navTo("Messages");
   return false;
@@ -807,7 +817,7 @@ function renderMessages(S) {
     const q = C.smsNewQuery.trim().toLowerCase();
     const matches = C.contactsList.filter((c) => !q || c.name.toLowerCase().includes(q) || c.phones.some((p) => p.number.toLowerCase().includes(q)));
     const typedDigits = C.smsNewQuery.trim();
-    const canSend = C.smsNewTo.length > 0 && (C.smsNewBody.trim().length > 0 || C.smsAttachments.length > 0);
+    const canSend = C.smsNewTo.length > 0 && C.smsNewBody.trim().length > 0;
     return `<div class="view-layer" data-proto-id="view-messages-new">
       ${ui.header({ title: "New message", detail: true, back: true, backAct: "sms-close-sub", backLabel: "Back to messages", id: "sms-new-header" })}
       <div style="padding:0 1rem 0.5rem">
@@ -1404,8 +1414,7 @@ P.registerDomain("comms", {
       if (unread.length === 1) {
         openSmsThread(S, unread[0]);
       } else {
-        if (P.nativeSuite) closeSmsPane(S.comms);
-        S.comms.smsPane = "Threads";
+        closeSmsPane(S.comms);
         S.comms.smsFilter = "UnreadThreads";
       }
       syncCommsBadges(S);
@@ -1473,11 +1482,7 @@ P.registerDomain("comms", {
       C.phoneContactDraft = null;
       ctx.showToast("Contact saved");
     },
-    "phone-ask": (S) => {
-      S.assistantDraft = S.comms.phoneAsk || "";
-      S.comms.phoneAsk = "";
-      S.assistantDetent = "Sheet";
-    },
+    "phone-ask": (S) => { askAlpha(S, "phoneAsk"); },
     "phone-allow-log": (S) => {
       if (S.comms.phoneLogAccess === "ask") S.comms.phoneLogAccess = "prompt";
     },
@@ -1523,12 +1528,7 @@ P.registerDomain("comms", {
       const match = S.comms.contactsList.find((c) => c.phones.some((p) => p.number.replace(/\D/g, "") === digits));
       S.comms.call = { id: `c${Date.now()}`, name: match ? match.name : num, number: num, phase: "Dialing", seconds: 0, muted: false, speaker: false, expanded: true, emergency: false };
     },
-    "phone-bar-ask": (S) => {
-      const q = S.comms.phoneQuery.trim();
-      S.comms.phoneQuery = "";
-      S.assistantDetent = "Sheet";
-      if (q && typeof S.assistantDraft === "string") S.assistantDraft = q;
-    },
+    "phone-bar-ask": (S) => { askAlpha(S, "phoneQuery"); },
     "call-demo-incoming": (S) => {
       S.comms.call = { id: `c${Date.now()}`, name: "Maya Chen", number: "+1 (415) 555-0183", phase: "Incoming", seconds: 0, muted: false, speaker: false, expanded: true, emergency: false };
     },
@@ -1648,25 +1648,19 @@ P.registerDomain("comms", {
     "sms-close-search": (S) => { S.comms.smsSearchOpen = false; S.comms.smsQuery = ""; },
     "sms-clear-query": (S) => { S.comms.smsQuery = ""; },
     "sms-filter": (S, el) => { S.comms.smsFilter = el.dataset.filter; },
-    "sms-ask": (S) => {
-      S.assistantDraft = S.comms.smsAsk || "";
-      S.comms.smsAsk = "";
-      S.assistantDetent = "Sheet";
-    },
+    "sms-ask": (S) => { askAlpha(S, "smsAsk"); },
     "sms-open-new": (S) => {
       const C = S.comms;
-      if (P.nativeSuite) closeSmsPane(C);
+      closeSmsPane(C);
       C.smsPane = "New";
       C.smsNewTo = [];
-      C.smsNewQuery = C.smsNewBody = "";
     },
     "sms-start-draft": (S, el, ctx) => {
       const C = S.comms;
       const numbers = nativeSmsAddresses(C);
       if (!P.nativeSuite || C.smsPane !== "New" || !numbers.length) return;
       const body = C.smsNewBody;
-      let thread = C.smsThreads.find(t => t.addresses.length === numbers.length &&
-        t.addresses.every(a => numbers.includes(a.replace(/[\s().-]/g, ""))));
+      let thread = findSmsThread(C, numbers);
       if (thread && body && C.smsDrafts[thread.id] && C.smsDrafts[thread.id] !== body) {
         ctx.showToast("This conversation already has an unsent draft.");
         return;
@@ -1779,12 +1773,7 @@ P.registerDomain("comms", {
       S.comms.smsAlphaDraft = null;
       ctx.showToast("Sent");
     },
-    "sms-bar-ask": (S) => {
-      const q = S.comms.smsQuery.trim();
-      S.comms.smsQuery = "";
-      S.assistantDetent = "Sheet";
-      if (q && typeof S.assistantDraft === "string") S.assistantDraft = q;
-    },
+    "sms-bar-ask": (S) => { askAlpha(S, "smsQuery"); },
     "sms-new-pick-contact": (S, el) => {
       const ct = S.comms.contactsList.find((c) => c.id === el.dataset.id);
       if (!ct || !ct.phones[0]) return;
@@ -1801,18 +1790,20 @@ P.registerDomain("comms", {
     },
     "sms-new-rm-to": (S, el) => { S.comms.smsNewTo.splice(Number(el.dataset.idx), 1); },
     "sms-new-send": (S, el, ctx) => {
-      if (S.comms.smsNewTo.length === 0 || !S.comms.smsNewBody.trim()) return;
-      const name = S.comms.smsNewTo.map((r) => r.label).join(", ");
-      const id = `s${Date.now()}`;
-      S.comms.smsThreads.unshift({
-        id, name, addresses: S.comms.smsNewTo.map((r) => r.number), group: S.comms.smsNewTo.length > 1, hue: 240,
-        time: "Just now", unread: false,
-        messages: [{ id: `sm${Date.now()}`, dir: "out", sender: "You", body: S.comms.smsNewBody.trim(), time: "Just now", date: "Today", status: "delivered" }],
-      });
-      S.comms.smsPane = "Conversation";
-      S.comms.smsOpenThreadId = id;
-      S.comms.smsNewTo = [];
-      S.comms.smsNewBody = "";
+      const C = S.comms;
+      const body = C.smsNewBody.trim();
+      if (C.smsNewTo.length === 0 || !body) return;
+      const name = C.smsNewTo.map((r) => r.label).join(", ");
+      const addresses = C.smsNewTo.map((r) => r.number);
+      let thread = findSmsThread(C, addresses);
+      if (!thread) {
+        thread = { id: `s${Date.now()}`, name, addresses, group: addresses.length > 1, hue: 240, messages: [] };
+        C.smsThreads.unshift(thread);
+      }
+      thread.time = "Just now";
+      thread.messages.push({ id: `sm${Date.now()}`, dir: "out", sender: "You", body, time: "Just now", date: "Today", status: "delivered" });
+      openSmsThread(S, thread);
+      C.smsNewTo = [];
       ctx.showToast(`Sent to ${name}`);
     },
 
@@ -1831,10 +1822,7 @@ P.registerDomain("comms", {
     },
     "ct-reach-message": openAddressedSms,
     "ct-reach-email": (S, el, ctx) => {
-      if (S.inbox) {
-        S.inbox.composeOpen = true;
-        S.inbox.draft.to = el.dataset.email ? [el.dataset.email] : [];
-      }
+      P.composeMail(S, el.dataset.email ? [el.dataset.email] : []);
       ctx.navTo("Inbox");
       return false;
     },
@@ -1858,6 +1846,7 @@ P.registerDomain("comms", {
           company: ct.company, jobTitle: ct.jobTitle, address: ct.address, favorite: ct.favorite,
           phoneKind: ct.phones[0]?.type, emailKind: ct.emails[0]?.type,
         } : {}),
+        kinds: { phones: ct.phones.map((p) => p.type), emails: ct.emails.map((e) => e.type) },
         phones: ct.phones.length ? ct.phones.map((p) => p.number) : [""],
         emails: ct.emails.length ? ct.emails.map((e) => e.address) : [""],
         notes: ct.notes || "", notable: true, problem: null,
@@ -1883,17 +1872,17 @@ P.registerDomain("comms", {
       const f = el.dataset.field;
       if (!ed || (f !== "phones" && f !== "emails")) return;
       ed[f].splice(Number(el.dataset.slot), 1);
+      ed.kinds?.[f].splice(Number(el.dataset.slot), 1);
       if (ed[f].length === 0) ed[f].push("");
     },
     "ct-save": (S, el, ctx) => {
       const ed = S.comms.contactsEditor;
       if (!ed) return;
-      const original = P.nativeSuite ? S.comms.contactsList.find(c => c.id === ed.id) : null;
       const phones = ed.phones.map((v, index) => ({
-        number: v.trim(), type: (index === 0 ? ed.phoneKind : original?.phones[index]?.type) || "Mobile",
+        number: v.trim(), type: (index === 0 && ed.phoneKind) || ed.kinds?.phones[index] || "Mobile",
       })).filter(p => p.number);
       const emails = ed.emails.map((v, index) => ({
-        address: v.trim(), type: (index === 0 ? ed.emailKind : original?.emails[index]?.type) || (P.nativeSuite ? "Personal" : "Home"),
+        address: v.trim(), type: (index === 0 && ed.emailKind) || ed.kinds?.emails[index] || (P.nativeSuite ? "Personal" : "Home"),
       })).filter(e => e.address);
       const name = `${ed.givenName.trim()} ${ed.familyName.trim()}`.trim() || phones[0]?.number || emails[0]?.address || "";
       if (!name) { ed.problem = "Add a name, number, or email."; return; }
@@ -1917,12 +1906,7 @@ P.registerDomain("comms", {
       S.comms.contactsEditor = null;
       ctx.showToast("Contact saved");
     },
-    "ct-bar-ask": (S) => {
-      const q = (S.comms.contactsOpenId ? S.comms.dockQuery : S.comms.contactsFilter).trim();
-      S.comms.dockQuery = "";
-      S.assistantDetent = "Sheet";
-      if (q && typeof S.assistantDraft === "string") S.assistantDraft = q;
-    },
+    "ct-bar-ask": (S) => { askAlpha(S, S.comms.contactsOpenId ? "dockQuery" : "contactsFilter"); },
 
     // Agent contact review actions
     "ct-review-choose": (S, el) => {
@@ -1947,7 +1931,7 @@ P.registerDomain("comms", {
       if (!req) return;
       if (req.ask === "ChangeContact") {
         const ct = S.comms.contactsList.find((c) => c.id === req.contactId);
-        if (ct) ct.emails = [{ address: "daniel.park@forma.design", type: "Work" }];
+        if (ct) Object.assign(ct, { phones: req.phones, emails: req.emails });
         ctx.showToast(`Saved changes to ${req.name}`);
       } else if (req.ask === "Text") {
         ctx.showToast(`Sent text to ${req.name}`);
@@ -2081,11 +2065,12 @@ P.registerDomain("comms", {
       return true;
     }
     if (P.nativeSuite && S.view === "Phone" && S.comms.call && S.assistantDetent !== "Bar") return false;
+    if (S.comms.contactRequest) { S.comms.contactRequest = null; return true; }
+    if (S.assistantDetent !== "Bar") return false;
     if (S.view === "Phone" && S.comms.phoneLogAccess === "prompt") {
       S.comms.phoneLogAccess = "settings";
       return true;
     }
-    if (S.comms.contactRequest) { S.comms.contactRequest = null; return true; }
     if (S.view === "Contacts") {
       if (S.comms.contactsEditor) { S.comms.contactsEditor = null; return true; }
       if (S.comms.contactsConfirmDelete) { S.comms.contactsConfirmDelete = false; return true; }
@@ -2095,8 +2080,7 @@ P.registerDomain("comms", {
       if (S.comms.smsPeopleSheetOpen) { S.comms.smsPeopleSheetOpen = false; return true; }
       if (P.nativeSuite && S.comms.smsOptions) { S.comms.smsOptions = false; return true; }
       if (S.comms.smsPane !== "Threads") {
-        if (P.nativeSuite) closeSmsPane(S.comms);
-        else { S.comms.smsPane = "Threads"; S.comms.smsSelectedMsgId = null; }
+        closeSmsPane(S.comms);
         return true;
       }
       if (S.comms.smsSearchOpen) { S.comms.smsSearchOpen = false; S.comms.smsQuery = ""; return true; }

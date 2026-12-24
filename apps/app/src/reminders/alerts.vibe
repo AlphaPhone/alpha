@@ -102,7 +102,7 @@ effect function cancelNative(item: ReminderItemRecord): void!!(PhoneReminders | 
     const operation: AndroidReminderOperation = { type: "reminder_cancel", target: alarm.target }
     const bindingHash = tryPromise(() => hash(operation)) catch () => undefined
     if (bindingHash === undefined) return
-    try ignore(phone.cancel({ id: item.id, target: alarm.target, operationId: `cancel-${item.id}-${item.revision}`, bindingHash }))
+    try ignore(phone.cancel({ id: item.id, target: alarm.target, operationId: `cancel-${alarm.target.occurrenceId}`, bindingHash }))
     return
   }
   if (list !== undefined || remembered === undefined) return
@@ -268,7 +268,7 @@ effect function syncDismiss(id: number, attemptId: number): Event!!(Agent | Time
   return try syncBannerAction(
     id,
     attemptId,
-    (row, now) => ({ ...row, notifiedAtMs: now, updatedAtMs: now }),
+    (row, now) => ({ ...row, notifiedAtMs: now, revision: row.revision + 1, updatedAtMs: now }),
     (updated, now, key) => HttpClientRequest.bodyJsonUnsafe(
       HttpClientRequest.patch(`/api/alpha/reminders/items/${encodeURIComponent(updated.id)}`),
       { notifiedAtMs: now, idempotencyKey: key },
@@ -324,6 +324,11 @@ function timers(state: Alerts.Alerts) {
 export effect function syncAlertsWithSnapshot(snapshot: RemindersSnapshot, nowMs: number): void!!(Alerts.Machine | AlertBannerShelf | RemindersShelf | PhoneReminders | RemindersLedger) {
   const alerts = try Alerts.Machine
   const store = (try RemindersShelf).store
+  const ledger = try RemindersLedger
+  const present = new Set(snapshot.items.map((item) => item.id))
+  const removed = ledger.reconciled.filter((item) => !present.has(item.id))
+  ledger.reconciled = snapshot.items
+  for (const item of removed) try cancelNative(item)
   const activeSpecIds = new Set<number>()
   for (const item of snapshot.items) {
     const specId = store.specIdForItem(item.id)
@@ -339,9 +344,8 @@ export effect function syncAlertsWithSnapshot(snapshot: RemindersSnapshot, nowMs
     activeSpecIds.add(specId)
     const state = try alerts.get()
     const existing = Alerts.hasEntry(state.entries, specId) ? Alerts.entryOf(state.entries, specId) : undefined
-    if (existing !== undefined && existing.phase === "Ringing") continue
-    if (existing !== undefined && existing.dueAt === triggerAt && Alerts.isWaiting(existing)) continue
-    if (existing !== undefined && existing.phase === "Dismissed" && existing.dueAt === triggerAt) continue
+    if (existing !== undefined && existing.dueAt === triggerAt
+      && (Alerts.isWaiting(existing) || existing.phase === "Ringing" || existing.phase === "Dismissed")) continue
     const nextRevision = existing === undefined ? Math.max(1, item.revision) : Math.max(existing.revision + 1, item.revision)
     if (Alerts.canSchedule(state, specId, triggerAt, nextRevision, nowMs)) {
       try contained(alerts.send({ type: "schedule", id: specId, dueAt: triggerAt, revision: nextRevision, now: nowMs }), "scheduling alert")

@@ -97,6 +97,8 @@ export type DriveSheetsEditorProps = DriveSheetOverlayActions & Pick<DriveEditor
   formulaDraft: string;
   /** Whether Row 1 is frozen sticky below the column letters. */
   freezeHeader: boolean;
+  /** Given when the tab has more rows than those shown; `onLoad` reads the next ones. */
+  moreRows?: { shown: number; total: number; onLoad?: () => void };
   /** Whether Undo is available. */
   canUndo: boolean;
   /** Whether Redo is available. */
@@ -117,8 +119,8 @@ export type DriveSheetsEditorProps = DriveSheetOverlayActions & Pick<DriveEditor
   saveStatus?: "saving" | "saved";
   /** Closes the spreadsheet editor. */
   onClose: () => void;
-  /** Opens rename dialog for the workbook title. */
-  onRenameWorkbook: () => void;
+  /** Opens rename dialog for the workbook title; given only when the workbook can be renamed. */
+  onRenameWorkbook?: () => void;
   /** Undoes the last workbook change. */
   onUndo: () => void;
   /** Redoes an undone change. */
@@ -379,6 +381,18 @@ function DriveSheetOverlays({
   return null;
 }
 
+/** How much of a long tab is shown, and the control that reads the next rows. */
+function MoreRows({ shown, total, onLoad }: NonNullable<DriveSheetsEditorProps["moreRows"]>) {
+  return (
+    <div className="sticky left-0 flex w-fit items-center gap-3 px-3 py-2 text-meta text-drive-muted">
+      <span>Rows 1–{shown} of {total}</span>
+      {onLoad ? (
+        <button type="button" onClick={onLoad} className={cn(focusRing, "h-9 rounded-full px-3 font-semibold text-drive-sheet-fg hover:bg-drive-sheet-fg/10")}>Load more rows</button>
+      ) : null}
+    </div>
+  );
+}
+
 /**
  * Full-screen Google Sheets mobile editor with scrollable grid, sticky Row 1 freeze, active cell selection,
  * `fx` formula bar, sheet tabs + All sheets picker, Format sheet, Insert sheet, Comments, and Sort/Export options.
@@ -391,6 +405,7 @@ export function DriveSheetsEditor({
   selectedCol,
   formulaDraft,
   freezeHeader,
+  moreRows,
   canUndo,
   canRedo,
   activeOverlay,
@@ -443,7 +458,7 @@ export function DriveSheetsEditor({
           <button type="button" onClick={onClose} aria-label="Back" className={barBtn}>
             <ArrowLeft aria-hidden className="size-5.5" />
           </button>
-          <button type="button" onClick={onRenameWorkbook} className={cn(focusRing, "min-w-0 flex-1 truncate rounded-md px-1.5 py-1 text-left text-md font-medium hover:bg-drive-fg/6")}>
+          <button type="button" disabled={!onRenameWorkbook} onClick={onRenameWorkbook} className={cn(focusRing, "min-w-0 flex-1 truncate rounded-md px-1.5 py-1 text-left text-md font-medium enabled:hover:bg-drive-fg/6")}>
             {title}
           </button>
           {saveStatus ? (
@@ -509,22 +524,16 @@ export function DriveSheetsEditor({
                       tabIndex={isActive ? 0 : -1}
                       onClick={() => onSelectCell(r, c)}
                       onKeyDown={(event) => {
-                        if (event.key === "Enter" || event.key === " ") {
+                        const moveTo = (row: number, col: number) => {
                           event.preventDefault();
-                          onSelectCell(r, c);
-                        } else if (event.key === "ArrowUp" && r > 0) {
-                          event.preventDefault();
-                          onSelectCell(r - 1, c);
-                        } else if (event.key === "ArrowDown" && r < rowCount - 1) {
-                          event.preventDefault();
-                          onSelectCell(r + 1, c);
-                        } else if (event.key === "ArrowLeft" && c > 0) {
-                          event.preventDefault();
-                          onSelectCell(r, c - 1);
-                        } else if (event.key === "ArrowRight" && c < colCount - 1) {
-                          event.preventDefault();
-                          onSelectCell(r, c + 1);
-                        }
+                          onSelectCell(row, col);
+                          event.currentTarget.closest("table")?.rows[row + 1]?.cells[col + 1]?.focus();
+                        };
+                        if (event.key === "Enter" || event.key === " ") moveTo(r, c);
+                        else if (event.key === "ArrowUp" && r > 0) moveTo(r - 1, c);
+                        else if (event.key === "ArrowDown" && r < rowCount - 1) moveTo(r + 1, c);
+                        else if (event.key === "ArrowLeft" && c > 0) moveTo(r, c - 1);
+                        else if (event.key === "ArrowRight" && c < colCount - 1) moveTo(r, c + 1);
                       }}
                       className={cn(
                         "h-8 max-w-34 min-w-18.5 cursor-pointer border border-drive-sheet-grid px-1.75 py-1.25 text-drive-fg",
@@ -540,7 +549,8 @@ export function DriveSheetsEditor({
                         fmt.align === "center" && "text-center",
                         fmt.align === "right" && "text-right",
                         fmt.border && "ring-1 ring-drive-fg ring-inset",
-                        isActive && "relative z-10 bg-drive-sheet-sel outline-2 -outline-offset-2 outline-drive-accent",
+                        isActive && !(freezeHeader && r === 0) && "relative",
+                        isActive && "z-10 bg-drive-sheet-sel outline-2 -outline-offset-2 outline-drive-accent",
                       )}
                     >
                       {display}
@@ -551,6 +561,7 @@ export function DriveSheetsEditor({
             ))}
           </tbody>
         </table>
+        {moreRows ? <MoreRows {...moreRows} /> : null}
       </div>
 
       <form

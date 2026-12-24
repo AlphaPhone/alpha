@@ -333,6 +333,63 @@ final class AgentDaemonDirectKeyTests: XCTestCase {
         XCTAssertEqual(filteredPlugins, ["@elizaos/plugin-notes", "@elizaos/agent/views"])
     }
 
+    @MainActor
+    func testOverlappingRestartsOfASlowAgentLeaveOneHealthyAgent() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("alpha-daemon-restart-test-\(UUID().uuidString)", isDirectory: true)
+        let bundleDir = root.appendingPathComponent("agent/dist/bundle", isDirectory: true)
+        try FileManager.default.createDirectory(at: bundleDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let agentDir = root.appendingPathComponent("agent", isDirectory: true)
+        let policyURL = root.appendingPathComponent("policy.json")
+        let pidsURL = root.appendingPathComponent("pids")
+        try "{}".write(to: agentDir.appendingPathComponent("package.json"), atomically: true, encoding: .utf8)
+        try #"{"actions":{"allowed":["REPLY"]},"plugins":{"load":[]}}"#.write(to: policyURL, atomically: true, encoding: .utf8)
+        try """
+        import { appendFileSync } from "node:fs";
+        import { createServer } from "node:http";
+        appendFileSync(\(String(reflecting: pidsURL.path)), `${process.pid}\\n`);
+        process.on("SIGTERM", () => {});
+        const [host, port] = process.argv.at(-1).split(":");
+        createServer((_, response) => response.end('{"ready":true}')).listen(Number(port), host);
+        """.write(to: bundleDir.appendingPathComponent("agent.mjs"), atomically: true, encoding: .utf8)
+
+        let probe = MockLoopbackBackend(expectedUpstreamToken: "")
+        let port = try await probe.start()
+        probe.stop()
+        let daemon = AgentDaemonManager(configuration: AgentDaemonConfiguration(
+            port: port,
+            agentDirectory: agentDir,
+            policyPath: policyURL,
+            stateDirectory: root.appendingPathComponent("state", isDirectory: true),
+            directKeyConfigFile: root.appendingPathComponent("no-direct-key.json"),
+            useKeychainForDirectKey: false
+        ))
+        defer { daemon.stopSynchronouslyForTermination() }
+        func settle() async throws {
+            let deadline = Date().addingTimeInterval(60)
+            while daemon.state == .starting && Date() < deadline {
+                try await Task.sleep(nanoseconds: 50_000_000)
+            }
+            XCTAssertEqual(daemon.state, .running)
+        }
+        func liveAgents() throws -> Int {
+            try String(contentsOf: pidsURL, encoding: .utf8).split(separator: "\n").compactMap { Int32($0) }.filter { kill($0, 0) == 0 }.count
+        }
+
+        daemon.start()
+        try await settle()
+        async let first: Void = daemon.restart()
+        try await Task.sleep(nanoseconds: 200_000_000)
+        async let second: Void = daemon.restart()
+        _ = await (first, second)
+        try await settle()
+        XCTAssertEqual(try liveAgents(), 1)
+
+        await daemon.stop()
+        XCTAssertEqual(try liveAgents(), 0)
+    }
+
     func testEnsurePrivateStateDirectoryCreatesAndTightensPermissionsTo0700() throws {
         let fm = FileManager.default
         let tempRoot = fm.temporaryDirectory

@@ -65,6 +65,7 @@ interface OobePreferences {
     fun isDeviceConfiguredFlag(): Boolean
     fun setDeviceConfiguredFlag(configured: Boolean)
     fun preferredEngineId(): String?
+    fun setPreferredEngineId(engineId: String)
     fun activeStepName(): String?
     fun setActiveStepName(stepName: String)
     fun preferredNavMode(): String? = null
@@ -105,6 +106,10 @@ class AndroidOobePreferences(context: Context) : OobePreferences {
 
     override fun preferredEngineId(): String? =
         prefs.getString(AlphaOobeContract.KEY_PREFERRED_ENGINE, null)
+
+    override fun setPreferredEngineId(engineId: String) {
+        prefs.edit { putString(AlphaOobeContract.KEY_PREFERRED_ENGINE, engineId) }
+    }
 
     override fun activeStepName(): String? =
         prefs.getString(AlphaOobeContract.KEY_ACTIVE_STEP, null)

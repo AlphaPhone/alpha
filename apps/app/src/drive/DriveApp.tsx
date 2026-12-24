@@ -34,11 +34,12 @@ import {
   type Drive as DriveState,
   canCancelUpload,
   canCopyItemLink,
-  canEnterFolder,
+  canNavigateUp,
   canStartUpload,
   canToggleOfflinePin,
   canToggleSelect,
   createAllowedHere,
+  createTargetFolder,
   readiness,
 } from "../../gen/app__drive.ts";
 import { maxUploadBytes } from "../../gen/app__drive__access.ts";
@@ -62,6 +63,7 @@ import { DriveOverlays } from "./DriveOverlays.tsx";
 import { DriveViewerHost } from "./DriveViewerHost.tsx";
 import {
   exportFormatOfExt,
+  exportOptionsFor,
   fileKindOfMime,
   specRoleOf,
   specTabOf,
@@ -71,8 +73,8 @@ import {
   uiSortKeyOf,
   uiTabOf,
 } from "./mapping.ts";
-import { type DriveLocalOverlay, type DriveRuntime, buildSharePanelEvent, dispatchProposalDecision, driveStoreOf, driveUiAccounts, openSettingsView, runWithDriveClient, stageDeleteForeverForFile, updateDriveStore, useDriveStore } from "./runtime.ts";
-import { clearDriveCache, requestDriveReadConsent, syncDriveAccounts } from "./shell.vibe";
+import { type DriveLocalOverlay, type DriveRuntime, buildSharePanelEvent, dispatchProposalDecision, driveStoreOf, driveUiAccounts, folderTrailOf, openSettingsView, runWithDriveClient, stageDeleteForeverForFile, updateDriveStore, useDriveStore } from "./runtime.ts";
+import { clearDriveCache, requestDriveReadConsent, setWifiOnly, showFolder, syncDriveAccounts } from "./shell.vibe";
 import { DriveStore } from "./store.vibe";
 
 const assistantAtBar = (shell: ShellState | undefined) => shell?.assistant === "Bar";
@@ -198,13 +200,8 @@ function DriveTopChrome({ runtime, d, listSummaries, selectedFileIds, leading, o
   if (inSubfolder) {
     return (
       <DriveSubfolderTopBar
-        title={snap.folderTrail.at(-1)?.name ?? "Folder"}
-        onBack={() => {
-          if (drive.can({ type: "navigateUp" }, "Owner")) {
-            updateDriveStore(runtime, (now) => ({ ...now, folderTrail: now.folderTrail.slice(0, -1) }));
-            void drive.send({ type: "navigateUp" }, From.owner);
-          }
-        }}
+        title={folderTrailOf(d, snap, store).at(-1)?.name ?? "Folder"}
+        onBack={() => { if (drive.can({ type: "navigateUp" }, "Owner")) void drive.send({ type: "navigateUp" }, From.owner); }}
         onOpenSearch={openSearch}
       />
     );
@@ -281,7 +278,7 @@ function DriveBodyContent({ runtime, d, listSummaries, selectedFileIds, onOpenFi
         account={active}
         wifiOnly={snap.wifiOnly}
         cacheMb={Math.round((snap.offlineCacheBytes / (1024 * 1024)) * 10) / 10}
-        onToggleWifiOnly={(next) => updateDriveStore(runtime, (now) => ({ ...now, wifiOnly: next }))}
+        onToggleWifiOnly={(next) => { void runtime.runPromise(setWifiOnly(next)); }}
         onClearCache={() => { void runtime.runPromise(clearDriveCache(snap, d.pinVisit)); }}
         onOpenAccountSettings={() => openSettingsView(runtime)}
       />
@@ -299,6 +296,18 @@ function DriveBodyContent({ runtime, d, listSummaries, selectedFileIds, onOpenFi
             void drive.send({ type: "selectDrawerView", view: "OfflineView" }, From.owner);
           }
         }}
+      />
+    );
+  }
+  const retryListing = drive.can({ type: "retryListing" }, "Owner") ? () => void drive.send({ type: "retryListing" }, From.owner) : undefined;
+  if (d.listing.status === "Failed" && d.pageCursor === 0) {
+    return (
+      <DriveEmptyView
+        icon={<CloudOff className="size-7" />}
+        title="Files didn’t load"
+        description={d.drawerView === "OfflineView" ? undefined : "Google Drive did not answer."}
+        actionLabel="Try again"
+        onAction={retryListing}
       />
     );
   }
@@ -417,6 +426,9 @@ function DriveBodyContent({ runtime, d, listSummaries, selectedFileIds, onOpenFi
       ) : (
         <DriveFileList {...sharedCollectionProps} showReasonLine={fromSuggested || d.tab === "SharedTab" || d.drawerView === "RecentView"} />
       )}
+      {retryListing ? (
+        <DriveBanner icon={<CloudOff className="size-4" />} message="More files didn’t load." actionLabel="Try again" onAction={retryListing} />
+      ) : null}
       {d.hasMore && drive.can({ type: "loadMore" }, "Owner") ? (
         <div className="flex justify-center py-3">
           <button
@@ -441,6 +453,7 @@ function DriveMiddleChrome({ runtime, d, hasItems, onOpenSort, onTriggerEmptyTra
 }) {
   const drive = useTimed(runtime, useDrive);
   const snap = useDriveStore(runtime);
+  const store = driveStoreOf(runtime);
   const stateReadiness = readiness(d);
   const inDrawerScreen = d.drawerView !== "NoDrawerView";
   const inSubfolder = d.tab === "FilesTab" && !inDrawerScreen && d.folderStack.length > 0;
@@ -484,7 +497,6 @@ function DriveMiddleChrome({ runtime, d, hasItems, onOpenSort, onTriggerEmptyTra
           onSelect={(root) => {
             const filesRoot = root === "sharedDrives" ? "SharedDrivesRoot" : "MyDriveRoot";
             if (drive.can({ type: "selectFilesRoot", root: filesRoot }, "Owner")) {
-              updateDriveStore(runtime, (now) => ({ ...now, folderTrail: [] }));
               void drive.send({ type: "selectFilesRoot", root: filesRoot }, From.owner);
             }
           }}
@@ -494,16 +506,19 @@ function DriveMiddleChrome({ runtime, d, hasItems, onOpenSort, onTriggerEmptyTra
         <DriveBreadcrumbs
           crumbs={[
             { id: "root", label: d.filesRoot === "SharedDrivesRoot" ? "Shared drives" : "My Drive" },
-            ...snap.folderTrail.map((seg) => ({ id: seg.fileId, label: seg.name })),
+            ...folderTrailOf(d, snap, store).map((seg) => ({ id: seg.fileId, label: seg.name })),
           ]}
           onNavigate={(depth) => {
-            if (depth === 0 && drive.can({ type: "navigateBreadcrumbRoot" }, "Owner")) {
-              updateDriveStore(runtime, (now) => ({ ...now, folderTrail: [] }));
-              void drive.send({ type: "navigateBreadcrumbRoot" }, From.owner);
-            } else if (depth < snap.folderTrail.length && drive.can({ type: "navigateUp" }, "Owner")) {
-              updateDriveStore(runtime, (now) => ({ ...now, folderTrail: now.folderTrail.slice(0, depth) }));
-              void drive.send({ type: "navigateUp" }, From.owner);
+            if (depth === 0) {
+              if (drive.can({ type: "navigateBreadcrumbRoot" }, "Owner")) void drive.send({ type: "navigateBreadcrumbRoot" }, From.owner);
+              return;
             }
+            void runtime.runPromise(Effect.gen(function* () {
+              const dm = yield* DriveMachine;
+              for (let cur = yield* dm.get(); cur.folderStack.length > depth && canNavigateUp(cur, "Owner"); cur = yield* dm.get()) {
+                yield* dm.send({ type: "navigateUp" }, From.owner);
+              }
+            }).pipe(Effect.ignore));
           }}
         />
       ) : null}
@@ -541,20 +556,8 @@ function useDriveAppActions(
     const kind = fileKindOfMime(file.mimeType);
     if (kind === "DriveFolder") {
       const folderNum = store.fileNumber(file.id);
-      if (d.tab !== "FilesTab" && drive.can({ type: "selectTab", tab: "FilesTab" }, "Owner")) {
-        void runtime.runPromise(Effect.gen(function* () {
-          const dm = yield* DriveMachine;
-          yield* dm.send({ type: "selectTab", tab: "FilesTab" }, From.owner);
-          yield* store.update((now) => ({ ...now, folderTrail: [{ numId: folderNum, fileId: file.id, name: file.name }] }));
-          const fresh = yield* dm.get();
-          if (canEnterFolder(fresh, folderNum, "Owner")) yield* dm.send({ type: "enterFolder", folderId: folderNum }, From.owner);
-        }).pipe(Effect.ignore));
-        return;
-      }
-      if (drive.can({ type: "enterFolder", folderId: folderNum }, "Owner")) {
-        updateDriveStore(runtime, (now) => ({ ...now, folderTrail: [...now.folderTrail, { numId: folderNum, fileId: file.id, name: file.name }] }));
-        void drive.send({ type: "enterFolder", folderId: folderNum }, From.owner);
-      }
+      if (drive.can({ type: "enterFolder", folderId: folderNum }, "Owner")) void drive.send({ type: "enterFolder", folderId: folderNum }, From.owner);
+      else void runtime.runPromise(showFolder(folderNum));
       return;
     }
     if (store.snapshot().readGeneration !== snap.readGeneration) return;
@@ -575,10 +578,15 @@ function useDriveAppActions(
   };
 
   const startDownload = (file: DriveFile, ext?: string) => {
+    const kind = fileKindOfMime(file.mimeType);
+    if (!ext && exportOptionsFor(kind).length > 0) {
+      setOverlay({ kind: "export", file });
+      return;
+    }
     const evt = {
       type: "startDownload" as const,
       itemId: store.fileNumber(file.id),
-      kind: fileKindOfMime(file.mimeType),
+      kind,
       format: ext ? exportFormatOfExt(ext) : ("ExportNative" as const),
       sizeBytes: file.size ?? 0,
     };
@@ -611,7 +619,7 @@ function useDriveAppActions(
           updateDriveStore(runtime, (now) => ({ ...now, lastNotice: "File exceeds the 512 MiB upload limit." }));
           return;
         }
-        const folderId = d.tab === "FilesTab" && d.drawerView === "NoDrawerView" ? snap.folderTrail.at(-1)?.fileId : undefined;
+        const folderId = store.fileIdByNumber(createTargetFolder(d));
         void runtime.runPromise(Effect.gen(function* () {
           const st = yield* DriveStore;
           const dm = yield* DriveMachine;
@@ -729,6 +737,8 @@ function DriveAccountSurface({ runtime, alpha }: { readonly runtime: DriveRuntim
 
   const stateReadiness = readiness(d);
   const clearDock = !standalone && dockBarVisible === true;
+  const retry = snap.failed?.notice === snap.lastNotice ? snap.failed?.retry : undefined;
+  const dismissNotice = () => updateDriveStore(runtime, (now) => ({ ...now, lastNotice: null }));
   const sensitive = v.secret || s.secret || overlay.kind === "details" || overlay.kind === "share";
   const publicPanel = !standalone && !sensitive && (overlay.kind === "sort" || overlay.kind === "accountSwitcher" || overlay.kind === "move"
     || (overlay.kind === "none" && (d.searching || d.drawerOpen || fabOpen)));
@@ -748,10 +758,7 @@ function DriveAccountSurface({ runtime, alpha }: { readonly runtime: DriveRuntim
     }
     if (item.kind === "sharedDrive") {
       const driveNum = store.fileNumber(item.id);
-      if (drive.can({ type: "enterFolder", folderId: driveNum }, "Owner")) {
-        updateDriveStore(runtime, (now) => ({ ...now, folderTrail: [{ numId: driveNum, fileId: item.id, name: item.name }] }));
-        void drive.send({ type: "enterFolder", folderId: driveNum }, From.owner);
-      }
+      if (drive.can({ type: "enterFolder", folderId: driveNum }, "Owner")) void drive.send({ type: "enterFolder", folderId: driveNum }, From.owner);
       return;
     }
     const file = store.fileById(item.id);
@@ -819,10 +826,12 @@ function DriveAccountSurface({ runtime, alpha }: { readonly runtime: DriveRuntim
         />
       </div>
 
-      {d.uploadStatus === "Uploading" && snap.activeUploadName ? (
+      {(d.uploadStatus === "Uploading" || d.uploadStatus === "UploadPaused") && snap.activeUploadName ? (
         <DriveUploadToast
           upload={{ name: snap.activeUploadName, percent: d.uploadProgress }}
+          paused={d.uploadStatus === "UploadPaused"}
           clearDock={clearDock}
+          onResume={drive.can({ type: "resumeUpload" }, "Owner") ? () => void drive.send({ type: "resumeUpload" }, From.owner) : undefined}
           onCancel={drive.can({ type: "cancelUpload" }, "Owner")
             ? () => {
                 void runtime.runPromise(Effect.gen(function* () {
@@ -847,9 +856,13 @@ function DriveAccountSurface({ runtime, alpha }: { readonly runtime: DriveRuntim
       ) : snap.lastNotice !== null ? (
         <DriveUndoToast
           message={snap.lastNotice}
-          undoLabel="Dismiss"
+          undoLabel="Retry"
           clearDock={clearDock}
-          onUndo={() => updateDriveStore(runtime, (now) => ({ ...now, lastNotice: null }))}
+          onUndo={retry && drive.can(retry, "Owner") ? () => {
+            dismissNotice();
+            void drive.send(retry, From.owner);
+          } : undefined}
+          onDismiss={dismissNotice}
         />
       ) : null}
       {showFab ? <DriveCreateFab open={fabOpen} onOpenChange={setFabOpen} onSelect={actions.handleCreateSelect} clearDock={clearDock} /> : null}
@@ -859,15 +872,12 @@ function DriveAccountSurface({ runtime, alpha }: { readonly runtime: DriveRuntim
           clearDock={clearDock}
           onSelectTab={(tab) => {
             const nextTab = specTabOf(tab);
-            if (drive.can({ type: "selectTab", tab: nextTab }, "Owner")) {
-              updateDriveStore(runtime, (now) => ({ ...now, folderTrail: [] }));
-              void drive.send({ type: "selectTab", tab: nextTab }, From.owner);
-            }
+            if (drive.can({ type: "selectTab", tab: nextTab }, "Owner")) void drive.send({ type: "selectTab", tab: nextTab }, From.owner);
           }}
         />
       ) : null}
 
-      <DriveViewerHost runtime={runtime} onOpenOverlay={setOverlay} onDownloadFile={(file) => actions.startDownload(file)} />
+      <DriveViewerHost runtime={runtime} onOpenOverlay={setOverlay} onShareFile={actions.openShareFromSelection} onDownloadFile={(file) => actions.startDownload(file)} />
       <DriveOverlays runtime={runtime} overlay={overlay} onOverlayChange={setOverlay} onOpenFile={actions.openFileOrFolder} onStartDownload={actions.startDownload} />
     </div>
   );

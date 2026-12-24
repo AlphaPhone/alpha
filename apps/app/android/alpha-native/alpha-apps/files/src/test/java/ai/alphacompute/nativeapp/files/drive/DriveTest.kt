@@ -2,11 +2,26 @@ package ai.alphacompute.nativeapp.files.drive
 
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
+import android.view.View
+import android.view.ViewGroup
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.text.AnnotatedString
+import androidx.core.view.children
+import androidx.lifecycle.lifecycleScope
 import java.security.MessageDigest
+import java.time.Duration
 import java.time.ZonedDateTime
 import java.util.Base64
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
@@ -23,6 +38,13 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowChoreographer
+import org.robolectric.shadows.ShadowLooper
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class DriveTest {
@@ -47,7 +69,7 @@ class DriveTest {
 
     private fun page(file: JSONObject = entry()) = JSONObject().put("files", JSONArray().put(file))
 
-    private inner class Cloud : DriveTransport {
+    internal inner class Cloud : DriveTransport {
         var roster = JSONArray().put(grant())
         var current = grant()
         var item = entry()
@@ -704,6 +726,10 @@ class DriveTest {
         assertTrue(runCatching { cloud.api.commit(review) }.isFailure)
         parent = "actual_root"
         assertEquals("new", cloud.api.commit(review).id)
+        root.put("name", "Drive").put("driveId", "actual_root")
+        val drive = DriveEntry("actual_root", "Marketing", FOLDER, drive = "actual_root")
+        assertEquals("new", cloud.api.commit(DriveReview(DriveAction.CREATE, account, cloud.api.destination(account, drive), "Folder")).id)
+        assertTrue(runCatching { cloud.api.destination(account, drive.copy(drive = "other")) }.isFailure)
     }
 
     // spec/app/drive/viewer.md, "Story: View PDF, media, images, text and sandboxed HTML safely"
@@ -908,5 +934,52 @@ class DriveTest {
         assertEquals(MAX_SELECTION, store.state.value.selection.size)
         assertTrue(cloud.writes.isEmpty())
         store.close()
+    }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35])
+class DriveSearchFieldTest {
+    private fun View.composeRoot(): ViewRootForTest? = this as? ViewRootForTest
+        ?: (this as? ViewGroup)?.children?.firstNotNullOfOrNull { it.composeRoot() }
+
+    private fun SemanticsNode.walk(): List<SemanticsNode> = listOf(this) + children.flatMap { it.walk() }
+
+    // spec/app/drive/index.md, "Search supports a query plus the three official filters (Type, People, Modified) and debounces reads through a typing pause"
+    @Test
+    fun aSearchSentInATypingPauseKeepsWhatWasTyped() {
+        ShadowChoreographer.setPaused(true)
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
+        Robolectric.buildActivity(ComponentActivity::class.java).setup().use { controller ->
+            val store = DriveStore(controller.get().lifecycleScope, DriveTest().Cloud().api, { true }, Dispatchers.Main)
+            store.connect()
+            controller.get().setContent { DriveScreen(store, false, {}, {}, false) }
+            fun <T : Any> await(read: () -> T?): T {
+                repeat(400) {
+                    Snapshot.sendApplyNotifications()
+                    ShadowLooper.idleMainLooper(16, TimeUnit.MILLISECONDS)
+                    read()?.let { return it }
+                    Thread.sleep(10)
+                }
+                error("Drive did not settle")
+            }
+            fun field() = await {
+                controller.get().window.decorView.composeRoot()?.also { it.measureAndLayoutForTest() }
+                    ?.semanticsOwner?.rootSemanticsNode?.walk()?.firstOrNull { SemanticsActions.SetText in it.config }?.config
+            }
+            fun type(text: String) {
+                val typed = field()[SemanticsProperties.EditableText].text + text
+                assertTrue(field()[SemanticsActions.SetText].action!!.invoke(AnnotatedString(typed)))
+            }
+            fun searched(text: String) = await { store.state.value.takeIf { it.location.search == text && !it.busy } }
+            type("annual ")
+            searched("annual")
+            type("report")
+            searched("annual report")
+            store.navigate(store.state.value, DriveLocation(DriveSection.STARRED))
+            await { Unit.takeIf { field()[SemanticsProperties.EditableText].text.isEmpty() } }
+            store.close()
+        }
     }
 }

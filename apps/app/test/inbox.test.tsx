@@ -289,7 +289,8 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     const world = { ...scene(), phone };
     if (phone) world.slots.add("inbox-saved-bodies");
     const attachmentText = '<strong data-attachment-fixture>Review agenda</strong>';
-    for (let at = 10; at <= 30; at += 1) world.inbox.mail.push(letter(at, `Newsletter ${at}`, ["INBOX"]));
+    const builtInNames = ["Bob <bob@constructor>", "Eve <eve@__proto__>"];
+    for (let at = 10; at <= 30; at += 1) world.inbox.mail.push(letter(at, `Newsletter ${at}`, ["INBOX"], undefined, builtInNames[30 - at]));
     const termSheet = world.inbox.mail.find(({ card }) => card.id === "g1");
     const dinner = world.inbox.mail.find(({ card }) => card.id === "g3");
     if (!termSheet || !dinner) throw new Error("Missing mailbox fixture");
@@ -810,15 +811,23 @@ it("Send a draft I reviewed (spec/app/inbox/sending.md, \"Story: Send a draft I 
   expect([world.inbox.changes, world.inbox.receiptReads.length, world.inbox.drafts.size]).toEqual([["draft-create Re: Standup notes"], 1, 1]);
 
   // spec/app/inbox/adding.md, "A file is attached to the draft open only once the picker gives one that fits within the room its account leaves; one too large, unreadable or without room is refused and said so"
-  await press("Attach file");
-  await drawn(() => {
-    const picker = document.querySelector("input[type=file]");
-    if (!(picker instanceof HTMLInputElement)) throw new Error("no file picker");
-    Object.defineProperty(picker, "files", { value: [new File(["the receipt"], "receipt.txt", { type: "text/plain" })] });
-    picker.dispatchEvent(new Event("change"));
-  });
+  const attach = async (file: File) => {
+    await press("Attach file");
+    await drawn(() => {
+      const picker = document.querySelector("input[type=file]");
+      if (!(picker instanceof HTMLInputElement)) throw new Error("no file picker");
+      Object.defineProperty(picker, "files", { value: [file] });
+      picker.dispatchEvent(new Event("change"));
+    });
+  };
+  await attach(new File(["the receipt"], "receipt.txt", { type: "text/plain" }));
   await until(alpha, runtime, Writing, (s) => s.letter.attachments === 1);
   expect(told()).toContain("receipt.txt");
+  for (const [added, name, type] of [["Gmail takes only", "notes.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"], ["Receipt (2).txt", "Receipt.txt", "text/plain"]] as const) {
+    await attach(new File(["the receipt"], name, { type }));
+    await afterDraw(() => expect(told()).toContain(added));
+  }
+  await until(alpha, runtime, Writing, (s) => s.letter.attachments === 2);
   await later(alpha, 2000);
   await until(alpha, runtime, Writing, (s) => s.stored && !s.pending && s.write.status === "Loaded");
 
@@ -837,7 +846,7 @@ it("Send a draft I reviewed (spec/app/inbox/sending.md, \"Story: Send a draft I 
   expect(world.inbox.changes).toEqual(["draft-create Re: Standup notes"]);
   await confirm("Send");
   await until(alpha, runtime, Changes, (s) => s.attempt.outcome === "Confirmed");
-  expect([world.inbox.changes.at(-1), world.inbox.attached]).toEqual(["send sam@okafor.example Re: Standup notes", ["receipt.txt"]]);
+  expect([world.inbox.changes.slice(1), world.inbox.attached, world.inbox.drafts.size]).toEqual([["send sam@okafor.example Re: Standup notes", "draft-delete d1"], ["receipt.txt", "Receipt (2).txt"], 0]);
 
   // spec/app/inbox/drafts.md, "Once its send is confirmed, a draft unchanged since the revision sent is forgotten; one edited after it, or whose write is in flight, is kept and marked as sent"
   await until(alpha, runtime, Writing, (s) => !s.open && s.shelf.shelved.length === 0);
@@ -856,7 +865,7 @@ it("Send a draft I reviewed (spec/app/inbox/sending.md, \"Story: Send a draft I 
   await press("Send email");
   await until(alpha, runtime, Changes, (s) => s.review.showing && s.kind === "Send");
   expect(document.querySelector("[role=dialog]")?.textContent).toContain("actions.txt");
-  expect(world.inbox.changes).toHaveLength(2);
+  expect(world.inbox.changes).toHaveLength(3);
   world.inbox.loseSendReply = true;
   await confirm("Send");
   await until(alpha, runtime, Writing, (s) => s.open && s.letter.doubt.attempt !== 0);
@@ -864,7 +873,7 @@ it("Send a draft I reviewed (spec/app/inbox/sending.md, \"Story: Send a draft I 
   await press("Check Sent");
   await until(alpha, runtime, Writing, (s) => !s.open);
   expect(new Set(world.inbox.receiptReads).size).toBe(2);
-  expect([world.inbox.changes.at(-1), world.inbox.attached]).toEqual(["send reader@example.test Fwd: Standup notes", ["receipt.txt", "actions.txt"]]);
+  expect([world.inbox.changes.at(-1), world.inbox.attached]).toEqual(["send reader@example.test Fwd: Standup notes", ["receipt.txt", "Receipt (2).txt", "actions.txt"]]);
 
   // spec/app/inbox/drafts.md, "A draft is set aside only once it is wholly kept on the phone, and comes back exactly as it was set aside"
   await press("Back to the list");
@@ -876,6 +885,14 @@ it("Send a draft I reviewed (spec/app/inbox/sending.md, \"Story: Send a draft I 
   });
   await menu("Drafts", "More folders");
   await until(alpha, runtime, List, (s) => s.selected.folder === "DraftsFolder" && s.list.status === "Loaded");
+  world.inbox.offline = true;
+  await row("A remote draft");
+  await afterDraw(() => expect(told()).toContain("That draft could not be opened"));
+  await menu("Refresh", "Mail options");
+  await until(alpha, runtime, List, (s) => s.failure === "Offline");
+  world.inbox.offline = false;
+  await menu("Refresh", "Mail options");
+  await until(alpha, runtime, List, (s) => s.list.status === "Loaded");
   await row("A remote draft");
   await until(alpha, runtime, Writing, (s) => s.open && s.letter.kind === "Saved" && s.letter.recipients === 1 && s.stored);
   expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')?.value).toBe("Already in Gmail.");
@@ -921,7 +938,7 @@ it("Send a draft I reviewed (spec/app/inbox/sending.md, \"Story: Send a draft I 
     document.querySelector<HTMLInputElement>('input[aria-label="To"]')?.value,
     document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')?.value,
     world.inbox.changes.length,
-  ]).toEqual(["unfinished@", "Keep these words.", 4]);
+  ]).toEqual(["unfinished@", "Keep these words.", 5]);
 });
 
 // spec/app/home/cards.md, "The mail card shows the unread count, senders and subjects only, never a message body; marked not up to date when Inbox's page is not, and not drawn without an account or a row"
@@ -1397,26 +1414,77 @@ it(`Refuses a missing or replaced Gmail copy at dispatch (spec/app/inbox/sending
   }
 });
 
-it(`Sends a draft saved in Gmail with its draftId (spec/app/inbox/sending.md, "A draft's operation is reviewed as the draft is, on its From account, once it is wholly kept on the phone, while nothing else is under way and no unknown outcome is unseen")`, async () => {
-  const { alpha, runtime } = await openInboxWorld();
-  await saveReplyDraft(alpha, runtime, "Send with Gmail draft id");
-  const cloud = await runtime.runPromise(Cloud);
-  const sendProposals: Array<{ kind?: string; draftId?: string; expectedDigest?: string }> = [];
-  const prepare = cloud.client.gmailPrepare.bind(cloud.client);
-  const spy = vi.spyOn(cloud.client, "gmailPrepare").mockImplementation((args, opts) => {
-    if (args.proposal.kind === "send") sendProposals.push(args.proposal);
-    return prepare(args, opts);
-  });
-  try {
+it(`Sends a draft saved in Gmail and removes its copy there, a reply under another subject, and nothing too long (spec/app/inbox/sending.md, "A draft's operation is reviewed as the draft is, on its From account, once it is wholly kept on the phone, while nothing else is under way and no unknown outcome is unseen"; spec/app/inbox/index.md, "Only the newest read's answer is shown, and only while reading is allowed")`, async () => {
+  const world = scene();
+  const original = world.inbox.mail.find(({ card }) => card.id === "g4");
+  if (!original) throw new Error("Missing original mail fixture");
+  original.body = "Long notes. ".repeat(6000);
+  const { alpha, runtime } = await openInboxWorld(world);
+  await saveReplyDraft(alpha, runtime, "Send with a Gmail copy");
+  const send = async () => {
+    await flushDraft(alpha, runtime);
     await press("Send email");
     await until(alpha, runtime, Changes, (s) => s.review.showing && s.kind === "Send");
     await confirm("Send");
-    await until(alpha, runtime, Changes, (s) => s.kind === "Send" && s.attempt.outcome === "Confirmed");
     await until(alpha, runtime, Writing, (s) => !s.open);
-  } finally {
-    spy.mockRestore();
+  };
+  await send();
+  expect([world.inbox.changes.slice(1), world.inbox.drafts.size]).toEqual([["send sam@okafor.example Re: Standup notes", "draft-delete d1"], 0]);
+
+  await menu("Reply");
+  await until(alpha, runtime, Writing, (s) => s.open && s.letter.kind === "Reply");
+  await fill("Message", "Confirmed by Check Sent.");
+  await openSaveReview(alpha, runtime);
+  await confirm("Save");
+  await until(alpha, runtime, Writing, (s) => s.letter.gmail !== 0);
+  await flushDraft(alpha, runtime);
+  await press("Send email");
+  await until(alpha, runtime, Changes, (s) => s.review.showing && s.kind === "Send");
+  world.inbox.loseSendReply = true;
+  await confirm("Send");
+  await until(alpha, runtime, Writing, (s) => s.letter.doubt.attempt !== 0);
+  expect(world.inbox.drafts.size).toBe(1);
+  await press("Check Sent");
+  await until(alpha, runtime, Writing, (s) => !s.open);
+  await afterDraw(() => expect(world.inbox.drafts.size).toBe(0));
+
+  const letters = await alpha.runtime.runPromise(Letters);
+  const writing = await runtime.runPromise(Writing);
+  for (const [subject, keptBefore] of [["Standup follow-up", false], ["Kept by an earlier Alpha", true]] as const) {
+    await menu("Reply");
+    await until(alpha, runtime, Writing, (s) => s.open && s.letter.kind === "Reply");
+    if (keptBefore) {
+      const { id } = (await runtime.runPromise(writing.get())).letter;
+      const { answered: _, ...words } = letters.words(id);
+      await drawn(() => letters.set(id, words));
+    }
+    await fill("Subject", subject);
+    await fill("Message", "A new subject.");
+    await send();
+    expect(world.inbox.changes.at(-1)).toBe(`send sam@okafor.example ${subject}`);
   }
-  expect([Boolean(sendProposals[0]?.draftId), Boolean(sendProposals[0]?.expectedDigest)]).toEqual([true, true]);
+
+  // spec/app/inbox/letter.md, "A reply goes to the Reply-To address when the message has one, else to its sender; a reply to all adds everyone else on its To and Cc; a forward carries the original's attachments only where the account may forward them and they fit, and is otherwise text only and says so"
+  await menu("Forward");
+  await until(alpha, runtime, Writing, (s) => s.open && s.letter.kind === "Forward");
+  const text = document.querySelector<HTMLTextAreaElement>("textarea[aria-label=Message]")?.value ?? "";
+  expect([text.length > 50_000 && text.length < 64_000, text.includes("was left out")]).toEqual([true, true]);
+  await fill("To", "reader@example.test");
+  await drawn(() => document.querySelector<HTMLInputElement>('input[aria-label="Subject"]')?.focus());
+  await fill("Message", "x".repeat(64_001));
+  await flushDraft(alpha, runtime);
+  expect([told().includes("Too long to send"), button("Send email")?.disabled]).toEqual([true, true]);
+  await menu("Discard", "Draft actions");
+  await confirm("Discard");
+  await until(alpha, runtime, Writing, (s) => !s.open);
+  await press("Back to the list");
+  await until(alpha, runtime, Shown, (s) => s.message === 0);
+
+  await menu("Drafts", "More folders");
+  await until(alpha, runtime, List, (s) => s.selected.folder === "DraftsFolder" && s.list.status === "Loaded");
+  world.inbox.revoked = true;
+  await menu("Refresh", "Mail options");
+  await until(alpha, runtime, List, (s) => s.failure === "Revoked");
 });
 
 it(`Persists a suggestion inserted into a shelved draft across restart (spec/app/inbox/suggestion.md, "What goes in is the text shown, where it was aimed, as the owner confirmed it, once")`, async () => {
@@ -1867,9 +1935,22 @@ it(`Hides inline star toggle on read-only accounts (spec/app/inbox/sending.md, "
 });
 
 it(`Archives immediately on left swipe with Undo and no blocking confirmation modal (spec/app/inbox/sending.md, "Story: Archive or trash mail, with Undo")`, async () => {
-  const { world, alpha, runtime } = await openLoadedInbox();
+  const world = scene();
+  for (let at = 10; at <= 30; at += 1) world.inbox.mail.push(letter(at, `Newsletter ${at}`, ["INBOX"]));
+  const { alpha, runtime } = await openLoadedInbox(world);
 
   const targetSubject = "Standup notes";
+  // spec/app/inbox/sending.md, "Archive, Trash and restoring are reviewed for the messages chosen from a list read afresh, as the list's revision has them, on the list's account": opened at a newer revision than the list has, a message keeps it when more of the list is read.
+  const target = world.inbox.mail.find(({ card }) => card.subject === targetSubject);
+  if (!target) throw new Error(`missing mail ${targetSubject}`);
+  target.card = { ...target.card, metadata: { ...target.card.metadata, historyId: "900" } };
+  await row(targetSubject);
+  await until(alpha, runtime, Shown, (s) => s.body.status === "Loaded");
+  await press("Back to the list");
+  await until(alpha, runtime, Shown, (s) => s.message === 0);
+  await press("Load more");
+  await until(alpha, runtime, List, (s) => s.pages === 2);
+
   const swipeLeft = async () => {
     const target = opens().find((openBtn) => subjectOf(openBtn) === targetSubject);
     if (!target) throw new Error(`missing row ${targetSubject}`);
@@ -1897,6 +1978,14 @@ it(`Archives immediately on left swipe with Undo and no blocking confirmation mo
   await until(alpha, runtime, List, (s) => s.list.status === "Loaded");
   expect(rows()).not.toContain(targetSubject);
   expect(world.inbox.changes.at(-1)).toBe("archive g4");
+
+  // spec/app/inbox/sending.md, "A restore is reviewed for messages chosen in Archived or Trash, or right after the change went out, bound to the message's history revision; Gmail refuses it as out of date when the message changed since"
+  await press("Restore");
+  await until(alpha, runtime, Changes, (s) => s.kind === "Unarchive" && s.review.showing);
+  await confirm("Yes");
+  await until(alpha, runtime, Changes, (s) => s.kind === "Unarchive" && s.attempt.outcome === "Confirmed");
+  await afterDraw(() => expect(rows()).toContain(targetSubject));
+  expect(world.inbox.changes.at(-1)).toBe("unarchive g4");
 });
 
 it(`Renders deterministic sender brand/domain avatar palette and initials in the list (spec/app/inbox/index.md, "Story: See my mail")`, async () => {

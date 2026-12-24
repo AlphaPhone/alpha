@@ -79,29 +79,12 @@ function stripThinkBlocks(text: string, streaming: boolean): string {
   let unclosedLine = -1;
   let unclosedPrefix = "";
 
-  const restoreUnclosed = (upTo: number) => {
-    if (unclosedLine < 0) return;
-    out.push(unclosedPrefix);
-    for (let back = unclosedLine + 1; back < upTo; back++) out.push(rawLines[back] ?? "");
-    unclosedLine = -1;
-    unclosedPrefix = "";
-    openBefore = "";
-  };
-
   for (let lineIdx = 0; lineIdx < rawLines.length; lineIdx++) {
     let line = rawLines[lineIdx] ?? "";
-    if (fence.test(line)) {
-      if (inThink) {
-        if (streaming) break;
-        inThink = false;
-        restoreUnclosed(lineIdx);
-      }
-      fenced = !fenced;
-      emittedVisible = true;
-      out.push(line);
-      continue;
-    }
-    if (fenced) {
+    const fenceMark = fence.test(line);
+    if (fenceMark) fenced = !fenced;
+    if (fenced || (fenceMark && !inThink)) {
+      if (inThink) continue;
       emittedVisible = true;
       out.push(line);
       continue;
@@ -163,6 +146,7 @@ function stripThinkBlocks(text: string, streaming: boolean): string {
       if (before.trim() !== "") emittedVisible = true;
       else if (!emittedVisible) strippedLeading = true;
       inThink = true;
+      fenced = fence.test(after);
       openBefore = before;
       unclosedLine = lineIdx;
       unclosedPrefix = joinAroundTag(before, after);
@@ -185,7 +169,7 @@ function stripThinkBlocks(text: string, streaming: boolean): string {
     if (streaming) {
       if (openBefore !== "") out.push(openBefore);
     } else {
-      restoreUnclosed(rawLines.length);
+      out.push(unclosedPrefix, ...rawLines.slice(unclosedLine + 1));
     }
   }
   return out.join("\n");
@@ -221,6 +205,15 @@ export function withoutTurnTags(text: string, streaming = false): string {
     if (fenceMark) fenced = !fenced;
     return fenceMark || fenced ? line : line.split(inlineCode).map((piece, at) => (at % 2 === 0 ? piece.replace(turnTag, "") : piece)).join("");
   }).join("\n");
+}
+
+/** The lines with one blank line where several follow each other, except inside a code block. @throws {never} */
+function withoutBlankRuns(lines: readonly string[]): readonly string[] {
+  let fenced = false;
+  return lines.filter((line, at) => {
+    if (fence.test(line)) fenced = !fenced;
+    return fenced || line !== "" || lines[at - 1] !== "";
+  });
 }
 
 /**
@@ -315,7 +308,7 @@ export function replyBlocks(text: string, streaming = false): Blocks {
     }
     at = end;
   }
-  return { words: kept.join("\n").replace(/\n{3,}/g, "\n\n").trim(), choices: streaming ? [] : [...choices.values()].filter((one) => one !== null) };
+  return { words: withoutBlankRuns(kept).join("\n").trim(), choices: streaming ? [] : [...choices.values()].filter((one) => one !== null) };
 }
 
 /**

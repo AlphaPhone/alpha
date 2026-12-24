@@ -6,8 +6,8 @@ import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.ImageDecoder
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.Build
@@ -20,6 +20,7 @@ import android.provider.OpenableColumns
 import android.system.Os
 import android.system.OsConstants
 import android.system.StructStat
+import android.util.Size
 import androidx.core.content.FileProvider
 import androidx.core.graphics.createBitmap
 import androidx.core.net.toUri
@@ -31,7 +32,9 @@ import java.io.FileDescriptor
 import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 data class PdfRenderedPage(
@@ -55,6 +58,7 @@ internal class FilesPreviewChanged : IllegalStateException("File changed. Reopen
 
 object AndroidFilesRepository {
     internal const val MAX_TEXT_PREVIEW_BYTES = 256 * 1024
+    private const val SEARCH_READ_LIMIT = 50_000
     private val credentialAssignment = Regex("""(?i)(?:\b|_)(?:password|passcode|pin|token|secret|(?:api|secret|private)[_-]?key)["']?\s*[:=]|\bbearer\s+\S+""")
 
     fun externalRootPath(): String =
@@ -70,29 +74,23 @@ object AndroidFilesRepository {
         )
     }.getOrNull()
 
-    suspend fun loadHomeOverview(context: Context): FilesHomeOverview = withContext(Dispatchers.IO) {
-        val downloads = runCatching { loadDownloads(context) }.getOrDefault(emptyList())
-        val images = runCatching {
-            queryMediaCollection(context, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, limit = 500)
-        }.getOrDefault(emptyList())
-        val videos = runCatching {
-            queryMediaCollection(context, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, limit = 500)
-        }.getOrDefault(emptyList())
-        val audio = runCatching {
-            queryMediaCollection(context, MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, limit = 500)
-        }.getOrDefault(emptyList())
-        val documents = runCatching { loadDocuments(context) }.getOrDefault(emptyList())
-        val recents = runCatching { loadRecents(context).take(8) }.getOrDefault(emptyList())
+    suspend fun loadHomeOverview(context: Context, current: () -> Boolean): FilesHomeOverview = withContext(Dispatchers.IO) {
+        fun count(read: () -> List<FileEntry>) = runCatching { read().size }.getOrDefault(0)
         FilesHomeOverview(
             categoryCounts = mapOf(
-                FilesSection.DOWNLOADS to downloads.size,
-                FilesSection.IMAGES to images.size,
-                FilesSection.VIDEOS to videos.size,
-                FilesSection.AUDIO to audio.size,
-                FilesSection.DOCUMENTS to documents.size,
+                FilesSection.DOWNLOADS to count { loadDownloads(context) },
+                FilesSection.IMAGES to count { queryMediaCollection(context, MediaStore.Images.Media.EXTERNAL_CONTENT_URI) },
+                FilesSection.VIDEOS to count { queryMediaCollection(context, MediaStore.Video.Media.EXTERNAL_CONTENT_URI) },
+                FilesSection.AUDIO to count { queryMediaCollection(context, MediaStore.Audio.Media.EXTERNAL_CONTENT_URI) },
+                FilesSection.DOCUMENTS to count { loadDocuments(context) },
             ),
-            recentFiles = recents,
+            recentFiles = runCatching { loadRecents(context).take(8) }.getOrDefault(emptyList()),
+            trashCount = runCatching { loadTrash(context, current).size }.getOrDefault(0),
         )
+    }
+
+    private suspend fun loadTrash(context: Context, current: () -> Boolean) = FilesTrash.access(context, current) {
+        list(System.currentTimeMillis()) + queryTrashedFiles(context).filter(FilesTrashActions::canManage)
     }
 
     suspend fun loadSection(
@@ -109,10 +107,7 @@ object AndroidFilesRepository {
             FilesSection.AUDIO -> queryMediaCollection(context, MediaStore.Audio.Media.EXTERNAL_CONTENT_URI)
             FilesSection.DOCUMENTS -> loadDocuments(context)
             FilesSection.BROWSE -> listDirectory(File(directoryPath))
-            FilesSection.TRASH -> FilesTrash.access(context, current) {
-                val files = list(System.currentTimeMillis())
-                files + queryTrashedFiles(context).filter(FilesTrashActions::canManage)
-            }
+            FilesSection.TRASH -> loadTrash(context, current)
         }
         if (section == FilesSection.BROWSE || section == FilesSection.TRASH ||
             (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !runCatching { Environment.isExternalStorageManager() }.getOrDefault(false))
@@ -313,21 +308,30 @@ object AndroidFilesRepository {
     ): ImagePreviewLoaded? = withContext(Dispatchers.IO) {
         runCatching {
             require(maxEdgePx > 0)
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            openInputStream(context, entry)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-            val w = bounds.outWidth
-            val h = bounds.outHeight
-            if (w <= 0 || h <= 0) return@runCatching null
-            var sample = 1
-            while (maxOf(w, h) / sample > maxEdgePx && sample <= Int.MAX_VALUE / 2) {
-                sample *= 2
-            }
-            val bitmap = openInputStream(context, entry)?.use {
-                BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
-            } ?: return@runCatching null
-            ImagePreviewLoaded(bitmap = bitmap, width = w, height = h).takeIf { bitmap.matchesPreview(entry) }
+            val indexed = entry.uriString?.takeIf { it.startsWith("content://", ignoreCase = true) }
+                ?.let { ImageDecoder.createSource(context.contentResolver, it.toUri()) }
+            val local = entry.path?.let(::File)?.takeIf { it.isFile && it.canRead() }?.let(ImageDecoder::createSource)
+            listOfNotNull(indexed, local).firstNotNullOfOrNull { source ->
+                runCatching {
+                    var shown = Size(0, 0)
+                    val bitmap = decodeUpright(source, maxEdgePx) { shown = it }
+                    ImagePreviewLoaded(bitmap, shown.width, shown.height)
+                }.getOrNull()
+            }?.takeIf { it.bitmap.matchesPreview(entry) }
         }.getOrNull()
     }
+
+    internal fun decodeUpright(source: ImageDecoder.Source, maxEdgePx: Int, inspect: (Size) -> Unit): Bitmap =
+        ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+            inspect(info.size)
+            var sample = 1
+            while (maxOf(info.size.width, info.size.height) / sample > maxEdgePx && sample <= Int.MAX_VALUE / 2) {
+                sample *= 2
+            }
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            decoder.setOnPartialImageListener { true }
+            decoder.setTargetSampleSize(sample)
+        }
 
     suspend fun renderPdfPage(
         context: Context,
@@ -370,7 +374,7 @@ object AndroidFilesRepository {
             val parent = source.parentFile
             if (source.exists() && parent != null) {
                 val target = File(parent, cleanName)
-                if (target.exists()) {
+                if (target.exists() && !Files.isSameFile(source.toPath(), target.toPath())) {
                     return@withContext Result.failure(IllegalStateException("A file with that name already exists"))
                 }
                 // spec/app/files/preview.md, "Rename, Move to and Move to Trash act on the storage-backed preview still showing"
@@ -460,7 +464,7 @@ object AndroidFilesRepository {
 
     private fun loadDownloads(context: Context): List<FileEntry> {
         val merged = LinkedHashMap<String, FileEntry>()
-        for (entry in queryMediaCollection(context, MediaStore.Downloads.EXTERNAL_CONTENT_URI, limit = 200)) {
+        for (entry in queryMediaCollection(context, MediaStore.Downloads.EXTERNAL_CONTENT_URI)) {
             merged[entry.path ?: entry.id] = entry
         }
         for (entry in listDirectFiles(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS))) {
@@ -471,7 +475,7 @@ object AndroidFilesRepository {
 
     private fun loadDocuments(context: Context): List<FileEntry> {
         val merged = LinkedHashMap<String, FileEntry>()
-        for (entry in queryDocumentFiles(context, limit = 250)) {
+        for (entry in queryDocumentFiles(context)) {
             merged[entry.path ?: entry.id] = entry
         }
         for (entry in listDirectFiles(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS))) {
@@ -562,14 +566,45 @@ object AndroidFilesRepository {
     }
 
     // spec/app/files/index.md, "A place is called empty only after the phone read all of it; a reading cut short keeps what it read"
-    internal fun listDirectory(dir: File): List<FileEntry> {
+    internal fun listDirectory(dir: File): List<FileEntry> = visibleChildren(dir).map(::fileToEntry)
+
+    private fun visibleChildren(dir: File): List<File> {
         val children = dir.listFiles() ?: run {
             if (Files.notExists(dir.toPath()) || (dir.exists() && !dir.isDirectory)) throw NoSuchFileException(dir)
             throw IOException("Unable to read folder")
         }
-        return children
-            .filterNot { it.name.startsWith(".") }
-            .map(::fileToEntry)
+        return children.filterNot { it.name.startsWith(".") }
+    }
+
+    // spec/app/files/search.md, "A filter is looking, found nothing, found files, found nothing in what the phone could search, or could not finish"
+    internal suspend fun search(folder: File, text: String, kind: FileKind?): FilesFound = withContext(Dispatchers.IO) {
+        val appPrivate = setOf("Android/data", "Android/obb").map { File(externalRootPath(), it) }
+        val found = mutableListOf<FileEntry>()
+        val folders = ArrayDeque(listOf(folder))
+        var remaining = SEARCH_READ_LIMIT
+        var complete = true
+        while (folders.isNotEmpty()) {
+            ensureActive()
+            val next = folders.removeFirst()
+            val children = try {
+                visibleChildren(next)
+            } catch (unreadable: IOException) {
+                if (next === folder) throw unreadable
+                complete = false
+                continue
+            }
+            for (child in children) {
+                ensureActive()
+                if (remaining-- == 0) return@withContext FilesFound(found, complete = false)
+                val isFolder = Files.isDirectory(child.toPath(), LinkOption.NOFOLLOW_LINKS)
+                if (isFolder && child !in appPrivate) folders += child
+                if (!child.name.contains(text, ignoreCase = true) || (kind != null &&
+                        kind != FilesOrganizer.classifyKind(child.name, FilesOrganizer.inferMimeType(child.name), isFolder))
+                ) continue
+                found += fileToEntry(child)
+            }
+        }
+        FilesFound(found, complete)
     }
 
     private fun listDirectFiles(directory: File?): List<FileEntry> {
@@ -585,7 +620,7 @@ object AndroidFilesRepository {
         val mime = if (isDir) "inode/directory" else FilesOrganizer.inferMimeType(file.name)
         val kind = FilesOrganizer.classifyKind(file.name, mime, isDir)
         val identity = if (kind == FileKind.IMAGE || kind == FileKind.PDF) previewIdentity(file.absolutePath) else null
-        val count = if (isDir) runCatching { file.list()?.size }.getOrNull() else null
+        val count = if (isDir) runCatching { file.list()?.count { !it.startsWith(".") } }.getOrNull() else null
         val entry = FileEntry(
             id = "file:${file.absolutePath}",
             name = file.name,
@@ -606,16 +641,15 @@ object AndroidFilesRepository {
         return entry.copy(previewIdentity = listed)
     }
 
-    private fun queryDocumentFiles(context: Context, limit: Int): List<FileEntry> {
-        val all = queryMediaCollection(context, MediaStore.Files.getContentUri("external"), limit = limit * 2)
-        return all.filter { !it.isDirectory && FilesOrganizer.isDocumentCandidate(it.name, it.mimeType) }.take(limit)
-    }
+    private fun queryDocumentFiles(context: Context, limit: Int = Int.MAX_VALUE): List<FileEntry> =
+        queryMediaCollection(context, MediaStore.Files.getContentUri("external"), limit, FilesOrganizer::isDocumentCandidate)
 
     @Suppress("DEPRECATION")
     private fun queryMediaCollection(
         context: Context,
         collection: Uri,
-        limit: Int = 300,
+        limit: Int = Int.MAX_VALUE,
+        accepts: (name: String, mimeType: String) -> Boolean = { _, _ -> true },
     ): List<FileEntry> {
         val projection = arrayOf(
             MediaStore.MediaColumns._ID,
@@ -651,6 +685,7 @@ object AndroidFilesRepository {
                     ) continue
                     val rawMime = if (mimeIdx >= 0) cursor.getString(mimeIdx) else null
                     val mime = FilesOrganizer.inferMimeType(name, rawMime)
+                    if (!accepts(name, mime)) continue
                     val contentUri = ContentUris.withAppendedId(collection, id)
 
                     results += FileEntry(

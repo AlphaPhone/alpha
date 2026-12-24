@@ -224,8 +224,16 @@ effect function rendered(revision: number, edit: Viewer.Edit, cropSource: boolea
   return try open.rendering.withPermits(1)(Effect.uninterruptible(rendering(revision, edit, cropSource)))
 }
 
+/** The refusals the phone's editors give only as a message, with no code. */
+const editRefusalMessages = new Map<unknown, Viewer.Refusal>([
+  ["Animated images cannot be edited here", "Animated"],
+  ["Free at least 400 MB to edit a video", "NoRoom"],
+])
+
 function editRefusalFromCause(cause: unknown): Viewer.Refusal {
   const inner = typeof cause === "object" && cause !== null && "cause" in cause ? cause.cause : cause
+  const known = typeof inner === "object" && inner !== null && "message" in inner ? editRefusalMessages.get(inner.message) : undefined
+  if (known !== undefined) return known
   const code = typeof inner === "object" && inner !== null && "code" in inner && typeof inner.code === "string" ? inner.code.toUpperCase() : ""
   if (code.includes("ANIMATED")) return "Animated"
   if (code.includes("NO_SPACE") || code.includes("ENOSPC") || code.includes("NO_ROOM")) return "NoRoom"
@@ -272,7 +280,7 @@ effect function rendering(revision: number, edit: Viewer.Edit, cropSource: boole
   const still = session.kind === "still" ? session.value : undefined
   const preview = still === undefined ? undefined : (tryPromise(() => phone.value.previewEdit({ sessionId: still.sessionId, rotation: edit.turns * 90, filter: looks[edit.look], cropRect: cropSource ? undefined : cropRect(edit.bounds) })) catch () => undefined)
   const ready = session.kind === "clip" || preview !== undefined
-  if (ready && Viewer.canPreviewed(try model.get(), revision, "Phone")) try open.holdPreview({ revision, image: preview?.image ?? current.uri, width: preview?.width ?? session.value.width, height: preview?.height ?? session.value.height, canReplace: preview?.canReplace === true })
+  if (ready && Viewer.canPreviewed(try model.get(), revision, "Phone")) try open.holdPreview({ revision, image: preview?.image ?? current.uri, width: preview?.width ?? session.value.width, height: preview?.height ?? session.value.height, canReplace: still?.canReplace === true })
   return { type: "previewed", revision, ok: ready }
 }
 
@@ -527,9 +535,10 @@ function carry(fx: Viewer.Effect): Job<Viewer.Event, Needs, SentBy<Actor>> {
     when { tag: "Render", let revision, let edit, let cropSource }: answer("preview", rendered(revision, edit, cropSource), { type: "previewed", revision, ok: false }, From.phone);
     when { tag: "WriteCopy", let attempt }: answer(`write ${attempt}`, written(fx), { type: "saved", attempt, known: false, confirmed: false }, From.phone);
     when { tag: "FindCopy", let ticket, let attempt }: answer("check", located(ticket, attempt), { type: "copyFound", ticket, ok: false, found: false }, From.phone);
-    when { tag: "Request", let change, let photo, let revision }: run("change", ignore(effect {
-      try (try Library.Machine).send({ type: "requested", change, photo, revision }, From.owner)
-    }), From.phone);
+    when { tag: "Request", let change, let photo, let revision }: run("change", effect {
+      const asked = try exit((try Library.Machine).send({ type: "requested", change, photo, revision }, From.owner))
+      if (Exit.isFailure(asked)) try say("Couldn’t apply the photo change.", true)
+    }, From.phone);
     when { tag: "AskAbout", let photo, let revision, let ticket }: run("ask", askAboutPhoto(photo, revision, ticket), From.phone);
     when { tag: "Compose", let photo, let revision, let ticket }: run("offer picture", offerPhoto(photo, revision, ticket, "email"), From.phone);
     when { tag: "TextPicture", let photo, let revision, let ticket }: run("offer picture", offerPhoto(photo, revision, ticket, "message"), From.phone);

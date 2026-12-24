@@ -19,6 +19,20 @@ module node {
     return randomUUID()
   }
 
+  /** Bytes no text encoding holds, whole and in two chunks: the 256 KiB Drive asks of a chunk that is not the last, and eight more. */
+  export function binaryFile(): { whole: string; chunks: { offset: number; dataBase64: string }[]; totalBytes: number } {
+    const chunkBytes = 256 * 1024
+    const bytes = Buffer.alloc(chunkBytes + 8, Buffer.from("89504e47fffe0080", "hex"))
+    return {
+      whole: bytes.toString("base64"),
+      chunks: [
+        { offset: 0, dataBase64: bytes.subarray(0, chunkBytes).toString("base64") },
+        { offset: chunkBytes, dataBase64: bytes.subarray(chunkBytes).toString("base64") },
+      ],
+      totalBytes: bytes.byteLength,
+    }
+  }
+
   /** @throws {never} */
   export function driveQaBroker(): string | undefined {
     return process.env.ALPHA_QA_DRIVE_BROKER
@@ -127,7 +141,7 @@ module node {
       : { kind: "refused", status: response.status, body }
   }
 }
-import { cloudForward, connectDriveCapabilities, driveQaBroker, driveQaModel, makePlace, newReviewTurn, readJson, removeTree, reviewDeadline, reviewDigest, signInSession } from node
+import { binaryFile, cloudForward, connectDriveCapabilities, driveQaBroker, driveQaModel, makePlace, newReviewTurn, readJson, removeTree, reviewDeadline, reviewDigest, signInSession } from node
 
 const ownerEmail = "owner@alpha.test"
 const here = import.meta.dirname
@@ -560,6 +574,25 @@ describe("Google Drive agent providers, consent gating, and emulator execution",
       expect(afterCreate?.data?.count).toBe(1)
       expect(afterCreate?.text).toContain("Alpha Agent Folder")
     })
+
+    const { whole, chunks, totalBytes } = try Effect.try(() => binaryFile())
+    const kept = try tryPromise(async () => {
+      const drive = async (route: string, body: object) => {
+        const reply = await link.request({ method: "POST", path: `/api/v1/eliza/google/drive/${route}`, body: { side: "owner", ...body } })
+        expect(reply).toMatchObject({ kind: "answered", status: 200 })
+        return (reply as { body: unknown }).body
+      }
+      const content = async (body: unknown) => {
+        const { file } = body as { file: { id: string } }
+        return ((await drive(`files/${file.id}/download`, {})) as { dataBase64: string }).dataBase64
+      }
+      const image = { name: "Photo.png", mimeType: "image/png" }
+      const { sessionToken } = (await drive("uploads/sessions", { ...image, totalBytes })) as { sessionToken: string }
+      const [first, last] = [await drive("uploads/chunks", { sessionToken, ...chunks[0] }), await drive("uploads/chunks", { sessionToken, ...chunks[1] })]
+      expect(first).toEqual({ complete: false, uploadedBytes: chunks[1]?.offset })
+      return [await content(await drive("files/upload", { ...image, dataBase64: whole })), await content(last)]
+    })
+    try Effect.try(() => expect(kept.map((bytes) => bytes === whole)).toEqual([true, true]))
   }), 300_000)
 
   it.live('checks permission update receipts and the reviewed recipient against Drive (spec/app/drive/agent.md, "Story: Execute approved Drive actions with phone-verified cards, live revocation, untrusted-data framing and strict bounds")', () => scoped(effect {

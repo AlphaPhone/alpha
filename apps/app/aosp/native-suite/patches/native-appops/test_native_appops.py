@@ -74,8 +74,8 @@ import java.util.HashSet;
 import java.util.Set;
 public class NativeAppOpsProbe {
     public static void main(String[] args) {
-        if (AlphaNativeAppOpsPolicy.GRANTS.length != 6) {
-            throw new AssertionError("expected 6 grants");
+        if (AlphaNativeAppOpsPolicy.GRANTS.length != 5) {
+            throw new AssertionError("expected 5 grants");
         }
         Set<String> keys = new HashSet<>();
         Set<String> settings = new HashSet<>();
@@ -133,6 +133,11 @@ public class NativeAppOpsProbe {
                 "android:write_settings", true, true, true, true, false)) {
             throw new AssertionError("mismatched package/op pair must be refused");
         }
+        if (AlphaNativeAppOpsPolicy.shouldGrant(
+                0, "ai.alphacompute.os.settings", "android.permission.WRITE_SETTINGS",
+                "android:write_settings", true, true, true, true, false)) {
+            throw new AssertionError("a UID-wide WRITE_SETTINGS grant would override the owner's package-level choice");
+        }
         System.out.println("PASS native appops policy " + checks);
     }
 }
@@ -154,7 +159,7 @@ public class NativeAppOpsProbe {
                 [java_binary("java"), "-cp", str(d), "com.android.server.pm.permission.NativeAppOpsProbe"],
                 text=True,
             )
-            self.assertIn("PASS native appops policy 384", output)
+            self.assertIn("PASS native appops policy 320", output)
 
 
 if __name__ == "__main__":

@@ -638,6 +638,7 @@ interface PolyglotTestFn {
 
 const POLYGLOT_EXT_RE = /\.(?:rs|py|sol|swift|kt)$/;
 const POLYGLOT_DRIVER_FILE_RE = /(?:^|\/)(?:tests?\/drivers\/|src\/bin\/driver[^/]*(?:\/main)?\.rs$|driver_[^/]+\.(?:rs|py)$)/;
+const ANNOTATED_EXT_RE = /^\.(?:kt|java|swift)$/;
 const SOLIDITY_GEN_BASE_RE = /(?:^|\/)test\/gen\/[^/]*ConformanceBase\.t\.sol$/;
 
 const RUST_STD_AND_TEST_CRATES = new Set([
@@ -661,7 +662,7 @@ const SWIFT_STD_AND_TEST_MODS = new Set(["XCTest", "Testing", "Foundation", "Com
 const readCargoPkgNameFromDir = (dir: string): string | undefined => readCargoPackageName(path.join(dir, "Cargo.toml"));
 
 function stripLineCommentsByExt(lines: readonly string[], ext: string): string[] {
-  if (ext === ".java" || ext === ".kt") return jvmSource(lines.join("\n")).code.split("\n");
+  if (ANNOTATED_EXT_RE.test(ext)) return jvmSource(lines.join("\n")).code.split("\n");
   if (ext === ".rs") return rustCodeLines(lines.join("\n"));
   if (ext === ".py") return scanPythonLines(lines).code;
   const out: string[] = [];
@@ -687,7 +688,29 @@ function stripLineCommentsByExt(lines: readonly string[], ext: string): string[]
   return out;
 }
 
-function parsePolyglotTestFunctions(lines: readonly string[], ext: string, code: readonly string[]): PolyglotTestFn[] {
+/** The code with each `@Annotation(…)` blanked, over as many lines as its arguments take. */
+function blankAnnotations(code: readonly string[]): string[] {
+  return code.join("\n")
+    .replace(/(?<!\w)@(?:\w+:)?[\w.]+(?:\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))?/g, (annotation) => annotation.replace(/[^\n]/g, " "))
+    .split("\n");
+}
+
+/** The 1-based last line of the Kotlin or Java declaration starting at 0-based `start`, whether its body is a block, an expression or absent. */
+function jvmDeclarationEnd(code: readonly string[], start: number): number {
+  let depth = 0;
+  for (let i = start; i < code.length; i++) {
+    for (const ch of code[i]!.replace(/`[^`]*`/g, "")) {
+      if ("([{".includes(ch)) depth++;
+      else if (")]}".includes(ch)) depth--;
+    }
+    if (depth > 0 || !code[i]!.trim()) continue;
+    const next = code.slice(i + 1).find((line) => line.trim()) ?? "";
+    if (depth < 0 || !/[=:,]\n|[^}]\n\{|\n(?:[:=.]|\?[.:]|(?:constructor|extends|implements|throws|where|else)\b)/.test(code[i]!.trimEnd() + "\n" + next.trimStart())) return i + 1;
+  }
+  return code.length;
+}
+
+function parsePolyglotTestFunctions(lines: readonly string[], ext: string, code: readonly string[], bare: readonly string[]): PolyglotTestFn[] {
   const fns: PolyglotTestFn[] = [];
   if (ext === ".rs") {
     for (const span of scanRustTestFns(lines, code)) fns.push({ ...span, line: span.startLine });
@@ -708,24 +731,19 @@ function parsePolyglotTestFunctions(lines: readonly string[], ext: string, code:
     let disabled = false;
     let test = false;
     let owner: { name: string; end: number; disabled: boolean } | undefined;
-    for (const [i, raw] of code.entries()) {
-      const line = raw.trim();
-      if (!line) continue;
-      const declaration = line.replace(/^(?:@[\w.]+(?:\([^)]*\))?\s*)+/, (annotations) => {
-        test ||= /@(?:[\w.]+\.)?Test\b/.test(annotations);
-        disabled ||= /@(?:[\w.]+\.)?(?:Disabled|Ignore)\b/.test(annotations);
-        return "";
-      });
+    for (const [i, line] of bare.entries()) {
+      test ||= /@(?:[\w.]+\.)?Test\b/.test(code[i]!);
+      disabled ||= /@(?:[\w.]+\.)?(?:Disabled|Ignore)\b/.test(code[i]!);
+      const declaration = line.trim();
       if (!declaration) continue;
       const cls = /^(?:(?:public|internal|open|final|abstract)\s+)*class\s+(\w+)/.exec(declaration);
       if (cls && (!owner || i >= owner.end)) {
-        owner = { name: pkg ? pkg + "." + cls[1] : cls[1]!, end: findCodeBraceBlockEnd(code, i, ext), disabled };
+        owner = { name: pkg ? pkg + "." + cls[1] : cls[1]!, end: jvmDeclarationEnd(bare, i), disabled };
       } else if (owner && i < owner.end && test) {
         const fn = /^(?:(?:public|internal|override|suspend|final)\s+)*(?:fun|void)\s+([A-Za-z_]\w*|`[^`]+`)\s*\(/.exec(declaration);
         if (fn) {
           const name = fn[1]!.replaceAll("`", "");
-          const endLine = /\)\s*=/.test(declaration) ? i + 1 : findCodeBraceBlockEnd(code, i, ext);
-          fns.push({ name: owner.name + "." + name, line: i + 1, endLine, inactive: disabled || owner.disabled });
+          fns.push({ name: owner.name + "." + name, line: i + 1, endLine: jvmDeclarationEnd(bare, i), inactive: disabled || owner.disabled });
         }
       }
       test = disabled = false;
@@ -736,16 +754,13 @@ function parsePolyglotTestFunctions(lines: readonly string[], ext: string, code:
     const annotatedRe = /^(?:(?:public|internal|private|override|async)\s+)*func\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/;
     const unannotatedRe = /^(?:(?:public|internal|private|override|async)\s+)*func\s+(test[A-Za-z0-9_]*)\s*\(/;
     let sawTestAttr = false;
-    for (let i = 0; i < lines.length; i += 1) {
-      const trimmed = lines[i]!.trim();
-      if (/^@Test\b/.test(trimmed)) { sawTestAttr = true; continue; }
-      const m = sawTestAttr ? annotatedRe.exec(trimmed) : unannotatedRe?.exec(trimmed);
-      if (m) {
-        fns.push({ name: m[1]!, line: i + 1, endLine: findCodeBraceBlockEnd(lines, i, ext) });
-        sawTestAttr = false;
-      } else if (trimmed && !trimmed.startsWith("@") && !trimmed.startsWith("//")) {
-        sawTestAttr = false;
-      }
+    for (const [i, line] of bare.entries()) {
+      sawTestAttr ||= /@Test\b/.test(code[i]!);
+      const declaration = line.trim();
+      if (!declaration) continue;
+      const m = (sawTestAttr ? annotatedRe : unannotatedRe).exec(declaration);
+      if (m) fns.push({ name: m[1]!, line: i + 1, endLine: findCodeBraceBlockEnd(bare, i, ext) });
+      sawTestAttr = false;
     }
   }
   return fns;
@@ -840,7 +855,6 @@ function classifyPolyglotImports(
 
 function isSkippableLeadingLine(trimmed: string, ext: string): boolean {
   if (!trimmed) return true;
-  if ((ext === ".kt" || ext === ".java") && trimmed.startsWith("@")) return /^(?:@[\w.]+(?:\([^)]*\))?\s*)+$/.test(trimmed);
   if (ext === ".py") return trimmed.startsWith("#") || trimmed.startsWith("@");
   if (ext === ".rs") return trimmed.startsWith("//") || trimmed.startsWith("/*") || trimmed.startsWith("*") || /^#\s*\[[^\]]*\]\s*$/.test(trimmed);
   return trimmed.startsWith("//") || trimmed.startsWith("/*") || trimmed.startsWith("*") || trimmed.startsWith("@");
@@ -981,7 +995,11 @@ function analyzeTestCitations(
   genCrateName: string | undefined,
   appCrateNames: ReadonlySet<string>,
 ) {
-  const fns = parsePolyglotTestFunctions(lines, ext, code);
+  const annotated = ANNOTATED_EXT_RE.test(ext);
+  const bare = annotated ? blankAnnotations(code) : code;
+  const fns = parsePolyglotTestFunctions(lines, ext, code, bare);
+  const skippable = (line: number) => !annotated ? isSkippableLeadingLine(lines[line - 1]!.trim(), ext)
+    : !bare[line - 1]!.trim() || (ext === ".swift" && /^\s*@/.test(code[line - 1]!) && !fns.some((fn) => fn.line === line));
   const modules = inline ? rustInlineModules(code) : [];
   const { hasGen, hasOutside } = classifyPolyglotImports(code, ext, genCrateName, appCrateNames);
   const fileGenerated = hasGen && !hasOutside && !inline;
@@ -996,11 +1014,11 @@ function analyzeTestCitations(
   const uncited: number[] = [];
   const inactive: number[] = [];
   const leading = (line: number) => {
-    while (line > 1 && isSkippableLeadingLine(lines[line - 2]!.trim(), ext)) line--;
+    while (line > 1 && skippable(line - 1)) line--;
     return line;
   };
   const headerEnd = (at: number) => {
-    while (at <= lines.length && isSkippableLeadingLine(lines[at - 1]!.trim(), ext)) at++;
+    while (at <= lines.length && skippable(at)) at++;
     return at;
   };
   const fileHeader = !inline && fns.length ? Math.min(headerEnd(1), leading(fns[0]!.attrLine ?? fns[0]!.line)) : 1;

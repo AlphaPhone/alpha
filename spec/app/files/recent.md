@@ -21,7 +21,10 @@ Files tells Recent of each file it opens, and Files and the
 A row is a document picked through the system picker, a file opened from
 a folder, or a PDF this phone exported. A row with access names it by its
 number; a row without access can only be selected again. Access is
-numbered as it is given, and pickers as they are opened.
+numbered as it is given, and pickers as they are opened. A file from a
+folder keeps the number Files gave it, above zero; a picked or exported
+document has none, and takes the number of its access below zero, so that
+no row is mistaken for another.
 
 ```quint
 import read as R from "../../kit/read"
@@ -49,13 +52,13 @@ pure val limit = 24
 
 ```quint
 pure val ticketValues = Set(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20)
-pure val keyValues = Set(0, 1, 2)
-pure val replacingValues = Set(0, 1, 2)
+pure val keyValues = Set(-2, 1, 2)
+pure val replacingValues = Set(-1, 0, 1)
 pure val rowValues =
-  Set({ origin: Picked, key: 1, grant: 1 })
+  Set({ origin: Picked, key: -1, grant: 1 })
     .union(Set({ origin: InFolder, key: 1, grant: 1 }))
     .union(Set({ origin: InFolder, key: 2, grant: 2 }))
-    .union(Set({ origin: Exported, key: 2, grant: 2 }))
+    .union(Set({ origin: Exported, key: -2, grant: 2 }))
     .union(Set({ origin: InFolder, key: 1, grant: 0 }))
 ```
 
@@ -137,7 +140,7 @@ pure def listedFirst(row: Row, rows: List[Row]): List[Row] =
 
 pure def given(origin: Origin, key: int, s: Recent): Recent =
   val grant = s.issued + 1
-  { ...s, issued: grant, rows: listedFirst({ origin: origin, key: if (origin == Picked) grant else key, grant: grant }, s.rows) }
+  { ...s, issued: grant, rows: listedFirst({ origin: origin, key: if (origin == Picked) -grant else key, grant: grant }, s.rows) }
 
 pure def canRemember(s: Recent, key: int, by: Actor): bool = by == Phone and key > 0
 
@@ -176,7 +179,7 @@ pure def alwaysRecentIsBounded(s: Recent): bool = s.rows.length() <= limit
 ### A PDF this phone exported is listed first with the access its save gave
 
 ```quint
-pure def canExported(s: Recent, key: int, by: Actor): bool = by == Phone and key > 0
+pure def canExported(s: Recent, key: int, by: Actor): bool = by == Phone and key < 0
 
 pure def exported(s: Recent, key: int, by: Actor): Moved =
   val updated = given(Exported, key, s)
@@ -237,7 +240,7 @@ pure def stepAForgottenRowIsGone(before: Recent, via: str, after: Recent): bool 
 ### The viewer closing gives up the access no row holds
 
 ```quint
-pure def canViewerClosed(s: Recent, key: int, by: Actor): bool = by == Phone and key > 0 and s.shown.key == key
+pure def canViewerClosed(s: Recent, key: int, by: Actor): bool = by == Phone and key != 0 and s.shown.key == key
 
 pure def viewerClosed(s: Recent, key: int, by: Actor): Moved =
   val updated = { ...s, shown: nobody }
@@ -251,7 +254,7 @@ the preview finds a file's access gone, the row stays without access and
 the document open no longer holds it.
 
 ```quint
-pure def canLapsed(s: Recent, key: int, by: Actor): bool = by == Phone and key > 0
+pure def canLapsed(s: Recent, key: int, by: Actor): bool = by == Phone and key != 0
 
 pure def lapsed(s: Recent, key: int, by: Actor): Moved =
   val updated = { ...lapse(key, s), shown: if (s.shown.key == key) nobody else s.shown }
@@ -350,10 +353,10 @@ pure def pickerClosed(s: Recent, ticket: int, chose: bool, keep: bool, by: Actor
     replacing: if (ticket == s.live) 0 else s.replacing }
   val listed = delivers and (keep or s.replacing != 0)
   val cleared = if (delivers and s.replacing != 0) { ...closed, rows: closed.rows.select(r => not(r.key == s.replacing and r.grant == 0)) } else closed
-  val updated = if (listed) { ...given(Picked, 0, cleared), shown: { origin: Picked, key: s.issued + 1, grant: s.issued + 1 } }
+  val updated = if (listed) { ...given(Picked, 0, cleared), shown: { origin: Picked, key: -(s.issued + 1), grant: s.issued + 1 } }
     else if (delivers) { ...cleared, issued: s.issued + 1, shown: nobody } else cleared
   { state: updated,
-    out: dropped(s, updated).concat(if (delivers) List(Open({ key: s.issued + 1, grant: if (listed) s.issued + 1 else 0 })) else List()) }
+    out: dropped(s, updated).concat(if (delivers) List(Open({ key: -(s.issued + 1), grant: if (listed) s.issued + 1 else 0 })) else List()) }
 ```
 
 ### A picker is closed once: only an open one closes, and it leaves the open pickers

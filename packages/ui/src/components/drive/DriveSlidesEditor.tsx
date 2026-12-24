@@ -57,8 +57,8 @@ export type DriveSlidesEditorProps = DriveEditorCommentHandlers & DriveEditorFoo
   conflictMessage?: string;
   /** Closes the Slides editor. */
   onClose: () => void;
-  /** Opens rename dialog for the presentation title. */
-  onRenameTitle: () => void;
+  /** Opens rename dialog for the presentation title; given only when the presentation can be renamed. */
+  onRenameTitle?: () => void;
   /** Selects a slide thumbnail by index. */
   onSelectSlide: (index: number) => void;
   /** Updates the active slide's title. */
@@ -347,7 +347,7 @@ export function DriveSlidesEditor({
       header={(
         <>
           <button type="button" onClick={onClose} aria-label="Back" className={barBtn}><ArrowLeft aria-hidden className="size-5.5" /></button>
-          <button type="button" onClick={onRenameTitle} className={cn(focusRing, "min-w-0 flex-1 truncate rounded-md px-1.5 py-1 text-left text-md font-medium hover:bg-drive-fg/6")}>
+          <button type="button" disabled={!onRenameTitle} onClick={onRenameTitle} className={cn(focusRing, "min-w-0 flex-1 truncate rounded-md px-1.5 py-1 text-left text-md font-medium enabled:hover:bg-drive-fg/6")}>
             {title}
           </button>
           <button type="button" onClick={() => onPresentModeChange(true)} aria-label="Present" className={barBtn}><Presentation aria-hidden className="size-4.5" /></button>
@@ -361,12 +361,14 @@ export function DriveSlidesEditor({
           <input
             type="text"
             aria-label="Slide title"
+            readOnly={!slide.textIds?.title}
             value={slide.title}
             onChange={(event) => onSlideTitleChange(event.target.value)}
             className="w-full rounded-box border border-dashed border-transparent bg-transparent px-1 py-0.5 text-lead font-bold outline-none focus:border-drive-slide"
           />
           <textarea
             aria-label="Slide body"
+            readOnly={!slide.textIds?.body}
             value={slide.body}
             onChange={(event) => onSlideBodyChange(event.target.value)}
             className="w-full flex-1 resize-none rounded-box border border-dashed border-transparent bg-transparent p-1 text-meta leading-details opacity-90 outline-none focus:border-drive-slide"
@@ -382,6 +384,7 @@ export function DriveSlidesEditor({
           <textarea
             id="drive-speaker-notes"
             placeholder="Add speaker notes..."
+            readOnly={!slide.textIds?.notes}
             value={slide.notes}
             onChange={(event) => onSlideNotesChange(event.target.value)}
             className="min-h-13 w-full resize-none rounded-md border border-drive-border bg-drive-surface-low px-2 py-1.5 text-meta text-drive-fg outline-none focus:border-drive-accent"

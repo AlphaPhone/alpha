@@ -14,8 +14,6 @@ import {
 import { installedAgentIpcProblem } from "./suite-ipc.ts";
 import {
   ACCESSIBILITY_SERVICE_COMPONENT,
-  CORE_AUTH_BACKUP_DIR,
-  CORE_AUTH_DEVICE_DIR,
   CORE_PACKAGE,
   DEFAULT_LOCAL_MODEL_ID,
   LOCAL_MODELS_DEVICE_ROOT,
@@ -92,7 +90,6 @@ async function waitForDeviceBoot(adbPath: string, serial: string, timeoutMs = 18
 }
 
 function captureDevicePng(adbPath: string, serial: string, outPath: string): string {
-  fs.mkdirSync(path.dirname(outPath), { recursive: true });
   const png = execFileSync(adbPath, ["-s", serial, "exec-out", "screencap", "-p"], {
     maxBuffer: 25 * 1024 * 1024,
     stdio: ["ignore", "pipe", "pipe"],
@@ -367,50 +364,23 @@ async function runSingleSelfTestStage(
 async function runOnDeviceSelfTest(
   adbPath: string,
   serial: string,
-  coreUid: number,
 ): Promise<{ readonly stage: PixelDeployStageResult; readonly result: LocalSelfTestResult }> {
-  const authExists = adbShell(adbPath, serial, `test -d "${CORE_AUTH_DEVICE_DIR}" && echo yes || echo no`).trim() === "yes";
-  let authMovedAside = false;
-  if (authExists) {
-    adbShell(
-      adbPath,
-      serial,
-      `test -d "${CORE_AUTH_BACKUP_DIR}" || cp -a "${CORE_AUTH_DEVICE_DIR}" "${CORE_AUTH_BACKUP_DIR}"`,
-    );
-    adbShell(adbPath, serial, `rm -rf "${CORE_AUTH_DEVICE_DIR}" && am force-stop ${CORE_PACKAGE}`);
-    authMovedAside = true;
-  }
+  adbShell(adbPath, serial, `am start -W -n ${CORE_PACKAGE}/.MainActivity || true`);
+  await sleepMs(2500);
 
-  try {
-    adbShell(adbPath, serial, `am start -W -n ${CORE_PACKAGE}/.MainActivity || true`);
-    await sleepMs(2500);
+  const voice = await runSingleSelfTestStage(adbPath, serial, "voice", 60_000);
+  const llm = await runSingleSelfTestStage(adbPath, serial, "llm", 240_000);
+  const agent = await runSingleSelfTestStage(adbPath, serial, "agent", 180_000);
+  const merged = mergeLocalSelfTestStages({ voice, llm, agent });
 
-    const voice = await runSingleSelfTestStage(adbPath, serial, "voice", 60_000);
-    const llm = await runSingleSelfTestStage(adbPath, serial, "llm", 240_000);
-    const agent = await runSingleSelfTestStage(adbPath, serial, "agent", 180_000);
-    const merged = mergeLocalSelfTestStages({ voice, llm, agent });
-
-    return {
-      result: merged,
-      stage: {
-        stage: "local-self-test",
-        status: merged.passed ? "passed" : "failed",
-        detail: `completed=${String(merged.completed)} llmOk=${String(merged.llmOk)} voiceOk=${String(merged.voiceOk)} agentOk=${String(merged.agentOk)} authCleared=${String(authMovedAside)}${merged.summary ? ` ${merged.summary}` : ""}`,
-      },
-    };
-  } finally {
-    if (authMovedAside) {
-      try {
-        adbShell(
-          adbPath,
-          serial,
-          `test -d "${CORE_AUTH_BACKUP_DIR}" && rm -rf "${CORE_AUTH_DEVICE_DIR}" && cp -a "${CORE_AUTH_BACKUP_DIR}" "${CORE_AUTH_DEVICE_DIR}" && chown -R ${String(coreUid)}:${String(coreUid)} "${CORE_AUTH_DEVICE_DIR}" && restorecon -R "${CORE_AUTH_DEVICE_DIR}" || true`,
-        );
-      } catch {
-        adbShell(adbPath, serial, "true");
-      }
-    }
-  }
+  return {
+    result: merged,
+    stage: {
+      stage: "local-self-test",
+      status: merged.passed ? "passed" : "failed",
+      detail: `completed=${String(merged.completed)} llmOk=${String(merged.llmOk)} voiceOk=${String(merged.voiceOk)} agentOk=${String(merged.agentOk)}${merged.summary ? ` ${merged.summary}` : ""}${merged.zeroCloudCredentials === false ? " Sign out of Eliza Cloud on the phone and run again." : ""}`,
+    },
+  };
 }
 
 async function verifyAllSuiteAppsOnPixel(
@@ -557,6 +527,7 @@ export async function executePixelDeploy(options: {
   const stages: PixelDeployStageResult[] = [];
   const backupPaths = resolveBackupPaths(device.installedCore.versionCode);
 
+  fs.mkdirSync(screenshotDir, { recursive: true });
   adbRun(adbPath, serial, ["root"], 30_000);
   adbRun(adbPath, serial, ["wait-for-device"], 30_000);
 
@@ -605,7 +576,7 @@ export async function executePixelDeploy(options: {
 
   stages.push(configureRolesAndAccessibility(adbPath, serial));
 
-  const selfTestOut = await runOnDeviceSelfTest(adbPath, serial, modelOut.coreUid);
+  const selfTestOut = await runOnDeviceSelfTest(adbPath, serial);
   selfTest = selfTestOut.result;
   stages.push(selfTestOut.stage);
 

@@ -72,7 +72,9 @@ pure def lawAttachingStaysWithinTheLimit(attachments: int, mib: int, policy: Pol
 ### A reply goes to the Reply-To address when the message has one, else to its sender; a reply to all adds everyone else on its To and Cc; a forward carries the original's attachments only where the account may forward them and they fit, and is otherwise text only and says so
 
 A new message starts empty. `others` counts the addresses on To and Cc
-other than the owner and the one replied to.
+other than the owner and the one replied to. A forward quotes the
+original's text; one too long to send with room for the owner's words is
+cut at the end, and the draft says so there.
 A forwarded file stays tied to its original message, revision and part.
 Gmail must confirm the names, types and sizes of those same parts before
 Alpha dispatches a send or a save.

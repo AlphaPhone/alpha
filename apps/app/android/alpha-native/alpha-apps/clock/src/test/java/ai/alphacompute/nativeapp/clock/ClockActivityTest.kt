@@ -6,8 +6,23 @@ import android.content.Intent
 import android.os.Bundle
 import android.os.Looper
 import android.provider.AlarmClock
+import android.view.View
+import android.view.ViewGroup
+import androidx.compose.runtime.BroadcastFrameClock
+import androidx.compose.runtime.Recomposer
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.platform.compositionContext
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.lifecycle.ViewModelProvider
 import java.time.Duration
+import java.time.ZoneId
+import java.util.TimeZone
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -143,6 +158,63 @@ class ClockActivityTest {
             assertFalse(controller.get().clockTask().beginRingtone(previous.store, visit))
         }
     }
+
+    // spec/app/clock/world.md, "Story: Track times around the world"
+    @Test
+    fun worldClockFollowsThePhoneIntoANewZoneWhileItStaysOpen() {
+        val home = TimeZone.getDefault()
+        val frames = BroadcastFrameClock()
+        val context = Dispatchers.Main.immediate + frames
+        val recomposer = Recomposer(context)
+        val runner = CoroutineScope(context).launch { recomposer.runRecomposeAndApplyChanges() }
+        try {
+            TimeZone.setDefault(TimeZone.getTimeZone("America/New_York"))
+            Robolectric.buildActivity(ClockActivity::class.java).create().use { controller ->
+                val root = controller.get().window.decorView
+                root.compositionContext = recomposer
+                controller.start().postCreate(null).resume().visible()
+                val store = controller.get().clockTask().storage.value.store
+                store.selectTab(ClockTab.WORLD)
+                val main = shadowOf(Looper.getMainLooper())
+                var nanos = 0L
+                fun assertLocalLineIn(zone: String) {
+                    store.tick()
+                    repeat(3) {
+                        Snapshot.sendApplyNotifications()
+                        main.idle()
+                        nanos += 16_666_667L
+                        frames.sendFrame(nanos)
+                        main.idle()
+                        root.composedTexts()
+                    }
+                    val line = AlarmScheduleCalculator.formatLocalHeroDateAndZone(store.uiState.value.nowEpochMs, ZoneId.of(zone))
+                    val shown = root.composedTexts()
+                    assertTrue("$line in $shown", line in shown)
+                }
+                assertLocalLineIn("America/New_York")
+                controller.pause().stop()
+                TimeZone.setDefault(TimeZone.getTimeZone("Asia/Tokyo"))
+                controller.restart().start().resume().postResume()
+                assertLocalLineIn("Asia/Tokyo")
+            }
+        } finally {
+            recomposer.cancel()
+            runner.cancel()
+            TimeZone.setDefault(home)
+        }
+    }
+
+    private fun View.composedTexts(): List<String> = when (this) {
+        is ViewRootForTest -> {
+            measureAndLayoutForTest()
+            semanticsOwner.unmergedRootSemanticsNode.texts()
+        }
+        is ViewGroup -> (0 until childCount).flatMap { getChildAt(it).composedTexts() }
+        else -> emptyList()
+    }
+
+    private fun SemanticsNode.texts(): List<String> =
+        config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } + children.flatMap { it.texts() }
 
     // spec/app/clock/index.md, "Story: Hear and prioritize ringing alerts"
     @Test

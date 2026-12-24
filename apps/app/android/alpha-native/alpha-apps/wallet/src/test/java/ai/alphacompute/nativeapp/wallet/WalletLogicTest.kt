@@ -16,12 +16,19 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.InspectableValue
 import androidx.compose.ui.platform.isDebugInspectorInfoEnabled
+import com.google.zxing.BinaryBitmap
+import com.google.zxing.RGBLuminanceSource
+import com.google.zxing.common.HybridBinarizer
+import com.google.zxing.qrcode.QRCodeReader
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -175,6 +182,25 @@ class WalletLogicTest {
         assertTrue(solQr.version in 3..5)
     }
 
+    // spec/app/wallet/index.md, "Story: Receive"
+    @Test
+    fun anotherPhoneCanScanTheReceiveCode() {
+        for (address in listOf("0x52908400098527886E0F7030069857D2E4169EE7", "7EcDhSYGxXyscszYEp35KHN8vvw3svAuLKTzXwCFLtV")) {
+            val matrix = WalletQrGenerator.encode(address)
+            val scale = 6
+            val quiet = 2
+            val side = (matrix.size + quiet * 2) * scale
+            val pixels = IntArray(side * side) { index ->
+                val row = index / side / scale - quiet
+                val column = index % side / scale - quiet
+                val dark = row in 0 until matrix.size && column in 0 until matrix.size && matrix.isDark(row, column)
+                if (dark) 0xFF000000.toInt() else -1
+            }
+            val scanned = QRCodeReader().decode(BinaryBitmap(HybridBinarizer(RGBLuminanceSource(side, side, pixels))))
+            assertEquals(address, scanned.text)
+        }
+    }
+
     @Test
     fun unlinkedAndSetupStatesDegradeGracefullyWithoutDummyBalances() = runTest {
         val disconnectedProbe = FakeWalletAgentBroker(connected = false)
@@ -281,10 +307,12 @@ class WalletLogicTest {
     }
 
     // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
+    // spec/app/wallet/index.md, "The agent's requests are shown first, then the owner's own, each exactly as it was asked"
     @Test
     fun agentApprovalsEndpointAndScreenActionsProtectReviewFromBypass() = runTest {
         val probe = FakeWalletAgentBroker(connected = true, custody = "ready").apply {
             approvalsJson = """[{"id":"appr-1","state":"pending","action":"wallet_transfer","revision":"r1","summary":"Send 10 USDC","expiresAt":"2099-01-01T00:00:00Z"},{"id":"appr-cal","state":"pending","action":"schedule_event","revision":"r1","summary":"Lunch"}]"""
+            pendingRequestsJson = """[{"id":7,"family":"evm","symbol":"ETH","recipient":"0x52908400098527886E0F7030069857D2E4169EE7","amount":"1","asker":"owner"},{"id":8,"family":"evm","symbol":"ETH","recipient":"0x52908400098527886E0F7030069857D2E4169EE7","amount":"2","asker":"agent"}]"""
         }
         val bio = FakeBiometric(available = true, outcome = BiometricGateOutcome.AUTHENTICATED)
         val store = WalletStore(
@@ -295,6 +323,7 @@ class WalletLogicTest {
         store.refresh()
         assertEquals(1, store.uiState.value.pendingAgentApprovals.size)
         assertEquals("appr-1", store.uiState.value.pendingAgentApprovals.single().id)
+        assertEquals(listOf(8L, 7L), store.uiState.value.pendingRequests.map { it.id })
 
         bio.outcome = BiometricGateOutcome.UNAVAILABLE
         assertFalse(store.resolveAgentApproval(store.uiState.value.pendingAgentApprovals.single(), approve = true))
@@ -637,7 +666,119 @@ class WalletLogicTest {
         }
         assertFalse(store.approveActiveReview())
         assertFalse(store.uiState.value.isDeciding)
-        assertNull(store.uiState.value.noticeMessage)
+        assertFalse(store.uiState.value.noticeMessage.orEmpty().contains("submitted"))
+        assertTrue(store.uiState.value.operations.isEmpty())
+    }
+
+    // spec/app/wallet/transfer.md, "A request the agent took is opened for review at once; one it turned down leaves the form open, and an unknown answer closes it"
+    // spec/app/wallet/transfer.md, "A decision ends as the agent says: submitted, signed but unresolved, declined, turned down, or unknown"
+    @Test
+    fun slowTransferAnswersAreAwaitedAndLostOnesAreNeverAskedAgain() = runTest {
+        val agent = FakeWalletAgentBroker()
+        var answering: suspend () -> Unit = {}
+        val probe = object : BinderBrokerProbe by agent {
+            override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long) = withTimeoutOrNull(timeoutMs) {
+                agent.request(frame, timeoutMs).also { if (frame.method == "POST") answering() }
+            }
+        }
+        suspend fun opened() = WalletStore(BinderWalletApiClient(probe), FakeBiometric()).apply { refresh() }
+        fun WalletStore.draft() {
+            openSendSheet()
+            updateSendRecipient("0x52908400098527886E0F7030069857D2E4169EE7")
+            updateSendAmount("0.5")
+        }
+        fun WalletStore.waiting() = uiState.value.pendingRequests.map { it.id }
+
+        answering = { delay(40_000) }
+        val slow = opened()
+        slow.draft()
+        assertTrue(slow.submitSendForReview())
+        slow.closeSheet()
+        assertEquals(listOf(42L), slow.waiting())
+        assertTrue(slow.openTransferReview(42L))
+        assertTrue(slow.approveActiveReview())
+        assertEquals(1, slow.uiState.value.operations.size)
+
+        agent.operationsJson = "[]"
+        val lost = opened()
+        lost.draft()
+        agent.pendingRequestsJson =
+            """[{"id":42,"family":"evm","asset":"native","symbol":"ETH","recipient":"0x52908400098527886E0F7030069857D2E4169EE7","amount":"0.5","asker":"owner"}]"""
+        answering = { awaitCancellation() }
+        assertFalse(lost.submitSendForReview())
+        assertEquals(WalletSheet.NONE, lost.uiState.value.activeSheet)
+        assertEquals(listOf(42L), lost.waiting())
+        val asked = agent.recordedCalls.count { it == "POST" to WalletApiPaths.REQUESTS }
+        assertFalse(lost.submitSendForReview())
+        assertEquals(asked, agent.recordedCalls.count { it == "POST" to WalletApiPaths.REQUESTS })
+
+        answering = {}
+        assertTrue(lost.openTransferReview(42L))
+        answering = { awaitCancellation() }
+        assertFalse(lost.approveActiveReview())
+        assertEquals(WalletSheet.NONE, lost.uiState.value.activeSheet)
+        assertNull(lost.uiState.value.activeReview)
+        assertNotNull(lost.uiState.value.unsureMessage)
+        assertNull(lost.uiState.value.errorMessage)
+        assertEquals(1, lost.uiState.value.operations.size)
+        agent.intercept = { frame ->
+            if (frame.path == WalletApiPaths.ACTIVITY) BrokerResponseFrame(frame.callId, 503, "{}") else null
+        }
+        lost.refresh()
+        assertNotNull(lost.uiState.value.unsureMessage)
+        assertNotNull(lost.uiState.value.errorMessage)
+        assertTrue(lost.uiState.value.operationsUnread)
+        agent.intercept = { null }
+        answering = {}
+        assertFalse(lost.openTransferReview(42L))
+        assertTrue(lost.declineTransferRequest(42L))
+        assertNull(lost.uiState.value.unsureMessage)
+
+        answering = { delay(15_000) }
+        val resumed = opened()
+        resumed.draft()
+        agent.intercept = { frame ->
+            if (frame.path == WalletApiPaths.HOLDINGS) delay(5_000)
+            null
+        }
+        val asking = async { resumed.submitSendForReview() }
+        delay(12_000)
+        val duringAsk = launch { resumed.refresh() }
+        delay(15_000)
+        val duringReview = launch { resumed.refresh() }
+        assertTrue(asking.await())
+        duringAsk.join()
+        duringReview.join()
+        assertNotNull(resumed.uiState.value.activeReview)
+    }
+
+    // spec/app/wallet/transfer.md, "When Alpha opens again, the form and any review are closed, and an asking or a decision that was sent is unknown"
+    @Test
+    fun anApprovalCutShortByRotationOrALostSessionIsToldAsUnsureAndSpent() = runTest {
+        val probe = FakeWalletAgentBroker()
+        probe.pendingRequestsJson =
+            """[{"id":42,"family":"evm","asset":"native","symbol":"ETH","recipient":"0x52908400098527886E0F7030069857D2E4169EE7","amount":"0.5","asker":"owner"}]"""
+        val store = WalletStore(BinderWalletApiClient(probe), FakeBiometric())
+        store.refresh()
+        assertTrue(store.openTransferReview(42L))
+        probe.intercept = { frame ->
+            if (frame.path == WalletApiPaths.decideRequest(42L)) awaitCancellation() else null
+        }
+        val approving = launch(start = CoroutineStart.UNDISPATCHED) { store.approveActiveReview() }
+        assertNull(store.uiState.value.unsureMessage)
+        approving.cancel()
+        store.detachCrypto()
+        approving.join()
+
+        val rebound = WalletStore(BinderWalletApiClient(probe), FakeBiometric(), before = store.uiState.value)
+        for (reopened in listOf(store, rebound)) {
+            reopened.refresh()
+            assertNotNull(reopened.uiState.value.unsureMessage)
+            assertEquals(setOf(42L), reopened.uiState.value.spentRequests)
+            assertFalse(reopened.openTransferReview(42L))
+        }
+        rebound.dismissNotice()
+        assertNull(rebound.uiState.value.unsureMessage)
     }
 
     @Test

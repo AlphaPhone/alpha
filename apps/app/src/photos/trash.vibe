@@ -1,5 +1,5 @@
 // spec/app/photos/trash.md, "Story: See what I deleted"; spec/app/photos/trash.md, "Story: Recover photos"; spec/app/photos/trash.md, "Story: Delete photos forever"
-import type { TrashConfirmation } from "@elizaos/os-bridges"
+import type { Reviewed } from "@elizaos/os-bridges"
 import * as Trash from "../../gen/app__photos__trash.effect.vibe"
 import * as Library from "../../gen/app__photos.effect.vibe"
 import * as Changes from "../../gen/app__photos__changes.effect.vibe"
@@ -11,13 +11,15 @@ import { say } from "../notices/index.vibe"
 import { answer, applying, following, reacting, started, together, type Job, type SentBy } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
 import { Catalog, hasUniqueMediaIds, type Row } from "./catalog.vibe"
-import { browserTargets, changedItems, targets } from "./photos.vibe"
+import { browserTargets, changedItems, errorCode, targets } from "./photos.vibe"
 import { From } from "../runtime/index.vibe"
 
 const confirmationWindowMs = 5 * 60_000
+/** The most items the phone deletes forever under one of Android's consents. */
+const removalLimit = 20
 
 type Review =
-  | { readonly kind: "phone"; readonly confirmation: TrashConfirmation; readonly rows: readonly number[]; readonly expiresAt: number }
+  | { readonly kind: "phone"; readonly reviewed: readonly Reviewed[]; readonly rows: readonly number[]; readonly expiresAt: number }
   | { readonly kind: "browser"; readonly entire: boolean; readonly captures: readonly BrowserCapture[]; readonly rows: readonly number[]; readonly expiresAt: number }
 
 service Prepared {
@@ -79,18 +81,9 @@ effect function ready(ticket: number, items: readonly number[]): Trash.Event!!(P
     try (try Prepared).hold({ kind: "browser", entire: false, rows: items, captures, expiresAt: (try time.now()) + confirmationWindowMs })
     return { type: "readied", ticket, ok: true }
   }
-  const rows = try targets(items)
-  if (Option.isNone(phone) || rows.length !== items.length) return { type: "readied", ticket, ok: false }
-  const reply = tryPromise(() => phone.value.prepareDeleteTrash({ items: rows.map((row) => row.item) })) catch () => undefined
-  if (reply === undefined) return { type: "readied", ticket, ok: false }
-  if (reply.count !== items.length || !Trash.canReadied(try (try Trash.Machine).get(), ticket, "Phone")) {
-    try ignore(tryPromise(() => phone.value.cancelDeleteTrash(reply.confirmation)))
-    return { type: "readied", ticket, ok: false }
-  }
-  const expiresAt = "expiresAt" in reply && typeof reply.expiresAt === "number" && Number.isFinite(reply.expiresAt)
-    ? reply.expiresAt
-    : (try time.now()) + confirmationWindowMs
-  try (try Prepared).hold({ kind: "phone", rows: items, confirmation: reply.confirmation, expiresAt })
+  const chosen = try targets(items)
+  if (Option.isNone(phone) || chosen.length !== items.length || !Trash.canReadied(try (try Trash.Machine).get(), ticket, "Phone")) return { type: "readied", ticket, ok: false }
+  try (try Prepared).hold({ kind: "phone", rows: items, reviewed: chosen.map((row) => row.item), expiresAt: (try time.now()) + confirmationWindowMs })
   return { type: "readied", ticket, ok: true }
 }
 
@@ -128,9 +121,25 @@ effect function deleted(attempt: number, items: readonly number[]): Trash.Event!
     return { ...refused, known: receipt !== undefined && !partial && !receipt.some((row) => row.status === "unverified"), confirmed }
   }
   if (prepared.kind !== "phone" || Option.isNone(phone)) return refused
-  const receipt = tryPromise(() => phone.value.deletePreparedTrash(prepared.confirmation)) catch () => undefined
-  if ((receipt?.deletedIds.length ?? 0) > 0) try (try Catalog).changed()
-  return { type: "deletedForever", attempt, known: receipt !== undefined, confirmed: receipt?.status === "deleted" && receipt.deletedIds.length === items.length }
+  let removed = 0
+  let known = true
+  for (let start = 0; start < prepared.reviewed.length; start += removalLimit) {
+    const asked = prepared.reviewed.slice(start, start + removalLimit)
+    const attempted = try exit(tryPromise(() => phone.value.deletePermittedTrash(asked)))
+    if (Exit.isFailure(attempted)) {
+      const code = errorCode(Cause.squash(attempted.cause))
+      known = code === "LIBRARY_DECLINED" || code === "LIBRARY_STALE" || code === "LIBRARY_BUSY"
+      break
+    }
+    const { outcomes } = attempted.value
+    const gone = outcomes.filter((row) => row.status === "deleted").length
+    removed += gone
+    known = !outcomes.some((row) => row.status === "unverified")
+    if (gone < asked.length) break
+  }
+  if (removed > 0) try (try Catalog).changed()
+  const confirmed = removed === items.length
+  return { ...refused, known: known && (confirmed || removed === 0), confirmed }
 }
 
 type Needs = PhotosPort | Catalog | Trash.Machine | Prepared | Library.Machine | Device | Shell | Time | Effect.Services<ReturnType<typeof say>>
@@ -166,14 +175,7 @@ const expiring = started(effect {
 }, "Photos trash confirmation expiry")
 
 const release = applying(Trash.Machine, (state) => state.scope === "Chosen" && state.prepared.length === 0 && state.forever.outcome !== "Sent", (clear) => effect {
-  if (!clear) return
-  const { phone } = try PhotosPort
-  const stored = try Prepared
-  const review = try stored.get()
-  if (review !== undefined) {
-    try stored.hold(undefined)
-    if (review.kind === "phone" && Option.isSome(phone)) try ignore(tryPromise(() => phone.value.cancelDeleteTrash(review.confirmation)))
-  }
+  if (clear) try (try Prepared).hold(undefined)
 })
 
 const refreshing = started(effect {

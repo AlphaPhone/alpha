@@ -768,11 +768,6 @@ class TelegramApiClient(
             val text = json.stringOrNull("text").orEmpty()
             val mediaObj = json.objectOrNull("media") ?: json.objectOrNull("webPage")?.objectOrNull("photo")
             val media = mediaObj?.let(::parseMedia)
-            val fallbackCaption = if (text.isEmpty() && media != null && !media.isInlineImage) {
-                "[${media.displayLabel}]"
-            } else {
-                ""
-            }
             val reactions = json.arrayOrNull("reactions")?.objects()?.mapNotNull { item ->
                 val emoji = item.nonBlankStringOrNull("emoji") ?: return@mapNotNull null
                 TelegramReaction(
@@ -785,7 +780,7 @@ class TelegramApiClient(
                 id = id,
                 chat = chat,
                 dateSec = json.longOrNull("date") ?: 0L,
-                text = text.ifEmpty { fallbackCaption },
+                text = text,
                 out = json.boolOrNull("out") ?: false,
                 from = json.nonBlankStringOrNull("from"),
                 fromName = json.nonBlankStringOrNull("fromName"),

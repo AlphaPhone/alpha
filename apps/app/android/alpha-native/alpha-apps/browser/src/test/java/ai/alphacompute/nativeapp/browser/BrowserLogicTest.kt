@@ -714,6 +714,7 @@ class BrowserLogicTest {
         val load = requireNotNull(store.onWebPageStarted(first.id, first.url, command.seq))
         assertTrue(store.onWebPageFinished(load, first.url, "Wiki", false, false, true))
         store.completeSiteSearch(first.id, command.seq, "https://other.test/", "search")
+        store.completeSiteSearch(first.id, command.seq, "https://my_shop.test/", "search")
         store.completeSiteSearch(first.id, command.seq, first.url, "email")
         assertEquals(first.url, store.uiState.value.activeTab?.url)
         store.completeSiteSearch(first.id, command.seq, first.url, "search")
@@ -870,6 +871,46 @@ class BrowserLogicTest {
         assertTrue(BrowserUrlEngine.resolveOmniboxInput("content://media/external/images/1") is OmniboxResolution.Rejected)
         assertTrue(BrowserUrlEngine.resolveOmniboxInput("https://user:secret@example.com/") is OmniboxResolution.Rejected)
         assertTrue(BrowserUrlEngine.resolveOmniboxInput("   ") is OmniboxResolution.Rejected)
+
+        // spec/app/browser/address.md, "A name or a password in what was typed is never sent to search, nor opened"
+        for (typed in listOf(
+            "alice:secret@example.com", "alice:secret@example.com/login", "alice:secret@example.com/a b", "alice@example.com/x",
+        )) assertTrue(typed, BrowserUrlEngine.resolveOmniboxInput(typed) is OmniboxResolution.Rejected)
+
+        // spec/app/browser/address.md, "A query with a colon in it is still a query"; spec/app/browser/address.md, "Text with a space in it, numbers and an email address are searched, never opened"
+        for (typed in listOf(
+            "data: privacy laws", "intent: meaning", "http: status codes", "1.2.3.4", "10:30", "alice@example.com", "@alice",
+        )) assertEquals(typed, true, (BrowserUrlEngine.resolveOmniboxInput(typed) as? OmniboxResolution.Navigate)?.isSearch)
+        for (typed in listOf("1.2.3.4/admin", "https://1.2.3.4")) {
+            assertEquals(typed, false, (BrowserUrlEngine.resolveOmniboxInput(typed) as? OmniboxResolution.Navigate)?.isSearch)
+        }
+    }
+
+    // spec/app/browser/address.md, "Text that is too long, or names a user or a password, is refused; an http or https address opens when it has a host; anything else is a search unless it reads as a host"
+    @Test
+    fun webAddressesOpenWithTheCharactersAPageLeavesUnescaped() {
+        for ((url, loaded) in listOf(
+            "https://example.com/list?ids=1|2&q={a}^`" to "https://example.com/list?ids=1%7C2&q=%7Ba%7D%5E%60",
+            "https://example.com/?d=100%&e=%2F" to "https://example.com/?d=100%25&e=%2F",
+            "https://example.com/a[1]|b?c[]=1" to "https://example.com/a%5B1%5D%7Cb?c[]=1",
+            "https://example.com/p#a#b" to "https://example.com/p#a%23b",
+            "https://my_shop.example.com:8443/x" to "https://my_shop.example.com:8443/x",
+        )) {
+            assertEquals(url, WebNavigationPolicy.ALLOW_IN_WEBVIEW, BrowserUrlEngine.classifyNavigationUrl(url))
+            assertEquals(OmniboxResolution.Navigate(loaded, isSearch = false), BrowserUrlEngine.resolveOmniboxInput(url))
+            assertEquals(loaded, BrowserIntentParser.parse(BrowserIntentParser.ACTION_VIEW, url, null)?.url)
+            assertEquals(loaded, BrowserUrlEngine.sanitizeWebUrl(loaded))
+        }
+        assertEquals("my_shop.example.com", BrowserUrlEngine.displayHost("https://my_shop.example.com:8443/x"))
+        assertFalse(BrowserUrlEngine.sameOrigin("https://my_shop.example.com/", "https://my_shop.example.com:8443/"))
+        assertEquals(
+            listOf("my_shop.example.com:8443"),
+            browserRecentSites(false, emptyList(), listOf(HistoryEntry("1", "https://my_shop.example.com:8443/x", "Shop", 1L))).map { it.first },
+        )
+        for (url in listOf(
+            "https://user@my_shop.example.com/", "https://user:pw@example.com/a|b", "https://my_shop.example.com:99999/",
+            "https://good.example\\@evil.example/", "https://example.com/a b", "https:///x", "https://1.2.3.400/",
+        )) assertEquals(url, WebNavigationPolicy.BLOCK, BrowserUrlEngine.classifyNavigationUrl(url))
     }
 
     @Test

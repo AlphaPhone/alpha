@@ -1412,6 +1412,7 @@ matching thread. Changing the account, chat or thread invalidates
 the previous controls. Inbox can search, filter and navigate folders,
 including Drafts and Trash. Forward and Reply open local drafts. The
 owner reviews edits to To, Cc, Subject and the message body in a draft.
+A native reply keeps its subject, and Bcc stays with the owner.
 Restore to Inbox requires review of a change to the same open message.
 Undo requires review while the same notice is visible on the list.
 If the notice disappears or changes, that approval expires. Moving a

@@ -464,9 +464,14 @@ function positional(script: string, args: string[]): string {
 /** What `echo` or `printf` prints for the shell it is piped into to run. */
 const printed = (words: string[] | undefined) => words?.[0] === "echo" || words?.[0] === "printf" ? [operands(words.slice(1)).join(" ")] : [];
 
-/** A `find -name` pattern or a glob as a regular expression: `*`, `?` and brackets, every other character itself. */
-function globPattern(pattern: string, flags = ""): RegExp {
-  const literal = (c: string) => c.replace(/[$()*+.?[\\\]^{|}/-]/g, "\\$&");
+const compiles = (source: string) => { try { return Boolean(new RegExp(source)); } catch { return false; } };
+
+/**
+ * A `find -name` pattern or a glob as a regular expression: `*`, `?` and brackets, every other character itself. A
+ * bracket whose range runs backwards, as in a route named `[post-id]`, throws, or with `wide` is its own text or any one character.
+ */
+function globPattern(pattern: string, flags = "", wide = false): RegExp {
+  const literal = (text: string) => text.replace(/[$()*+.?[\\\]^{|}/-]/g, "\\$&");
   let out = "";
   for (let i = 0; i < pattern.length; i++) {
     const c = pattern[i]!;
@@ -474,7 +479,11 @@ function globPattern(pattern: string, flags = ""): RegExp {
     if (c === "\\" && i + 1 < pattern.length) out += literal(pattern[++i]!);
     else if (c === "*") out += "[^]*";
     else if (c === "?") out += "[^]";
-    else if (close !== -1) { out += `[${pattern.slice(i + 1, close).replace(/^!/, "^").replaceAll("\\", "\\\\")}]`; i = close; }
+    else if (close !== -1) {
+      const set = `[${pattern.slice(i + 1, close).replace(/^!/, "^").replaceAll("\\", "\\\\")}]`;
+      out += wide && !compiles(set) ? `(?:${literal(pattern.slice(i, close + 1))}|[^])` : set;
+      i = close;
+    }
     else out += literal(c);
   }
   return new RegExp(`^${out}$`, flags);
@@ -528,7 +537,7 @@ function globbed(dir: string, word: string): string[] {
   let found = [word.startsWith("/") ? "/" : ""];
   for (const part of word.split("/").filter(Boolean)) {
     if (!/[*?[]/.test(part)) { found = found.map((prefix) => join(prefix, part)); continue; }
-    const pattern = globPattern(part);
+    const pattern = globPattern(part, "", true);
     found = found.flatMap((prefix) => {
       let names: string[];
       try { names = fs.readdirSync(resolveWord(dir, prefix || ".")); } catch { return []; }

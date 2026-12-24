@@ -114,14 +114,14 @@ async function startedServices(root: string, said: (line: string) => void): Prom
     });
     child.unref();
     fs.closeSync(out);
-    while (child.exitCode === null) {
+    while (child.exitCode === null && child.signalCode === null) {
       await sleepMs(500);
       const ready = read(file);
       if (ready !== undefined && ready.pid === child.pid && await asked(ready, "GET", "/health")) return { ...ready, startedMs: Date.now() - started };
       if (Date.now() - started > 420_000) throw new Error(`the QA services did not start in 7 minutes: see ${log}`);
     }
     const why = fs.readFileSync(log, "utf8").split("\n").filter((line) => /Error|error/u.test(line)).slice(0, 3).join(" | ").slice(0, 600);
-    if (attempt === 2) throw new Error(`the QA services stopped while starting, twice (${child.exitCode}): ${why}; see ${log}`);
+    if (attempt === 2) throw new Error(`the QA services stopped while starting, twice (${child.exitCode ?? child.signalCode}): ${why}; see ${log}`);
     said(`[qa] the services stopped while starting (${why.slice(0, 200)}): starting them once more`);
   }
 }

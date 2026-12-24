@@ -107,8 +107,7 @@ interface Kept { readonly id: string; name: string; revision: string; memberIds:
 
 /**
  * The phone's library answers each change Photos sends as the page's `photosAnswer` says, at a new revision; it runs in the page. Its albums answer as
- * eliza's `OwnedAlbums.change` through `AlphaPhotosPlugin.changeAlbum`: a new one without a photo is refused, which is all Alpha sends
- * (`photos.vibe`, `albumWritten`), and no refusal has a code.
+ * eliza's `OwnedAlbums.change` through `AlphaPhotosPlugin.changeAlbum`: a new one is made around its first photo and refused without one.
  */
 function answering(world: PhoneWorld) {
   const page = globalThis as unknown as { photosAnswer?: Answer; photosGate?: Promise<void>; photosAlbums?: Kept[] };
@@ -135,18 +134,27 @@ function answering(world: PhoneWorld) {
   const changeMany = world.photos.changeMany;
   world.photos.changeMany = (input) => gate().then(() => changeMany(input));
   const kept = (): Kept[] => (page.photosAlbums ??= []);
-  const refused = (why: string) => Promise.reject(new Error(why));
+  const refused = (why: string) => Promise.reject(Object.assign(new Error(why), { code: "INVALID_ARGUMENT" }));
+  const unsaved = () => Promise.reject(new Error("Album could not be saved. Reload albums before trying again"));
   world.photos.albumMembers = (id) => kept().find((one) => one.id === id)?.memberIds ?? [];
   world.photos.albumList = () => Promise.resolve({ items: kept().map((album) => {
     const listed = album.memberIds.filter((id) => world.photos.rows.some((row) => row.id === id && row.trashed !== true));
     return { ...album, memberIds: listed, count: listed.length };
   }) });
   const changeAlbum: NonNullable<typeof world.photos.changeAlbum> = (change) => {
-    if (change.operation === "create") return refused(kept().length >= 24 ? "At most 24 custom albums are supported" : "Select owned media first");
+    if (change.operation === "create") {
+      if (kept().length >= 24) return refused("At most 24 custom albums are supported");
+      const first = "mediaId" in change ? String(change.mediaId) : undefined;
+      if (first === undefined || !world.photos.rows.some((row) => row.id === first)) return refused("Select owned media first");
+      const made = { id: `album-${crypto.randomUUID()}`, name: change.name, revision: "album-rev-1", memberIds: [first] };
+      kept().push(made);
+      world.photos.changed();
+      return Promise.resolve({ status: "saved", id: made.id, revision: made.revision });
+    }
     const album = kept().find((one) => one.id === change.id);
     if (album === undefined) return refused("Album is no longer available");
     if (album.revision !== change.revision) return refused("Album changed. Reopen it before trying again");
-    if (change.operation === "add" && !world.photos.rows.some((row) => row.id === change.mediaId && (row.mutationRevision ?? row.revision) === change.mediaRevision)) return refused("Album could not be saved. Reload albums before trying again");
+    if (change.operation === "add" && !world.photos.rows.some((row) => row.id === change.mediaId && (row.mutationRevision ?? row.revision) === change.mediaRevision)) return unsaved();
     if (change.operation === "remove" && !album.memberIds.includes(change.mediaId)) return refused("Media is no longer in this album");
     album.revision = `album-rev-${String(Number(album.revision.split("-").at(-1)) + 1)}`;
     if (change.operation === "delete") kept().splice(kept().indexOf(album), 1);
@@ -157,7 +165,7 @@ function answering(world: PhoneWorld) {
     return Promise.resolve({ status: change.operation === "delete" ? "deleted" : "saved", id: album.id, revision: album.revision });
   };
   world.photos.changeAlbum = (change) => gate().then(() => page.photosAnswer === "unknown"
-    ? refused("Album could not be saved. Reload albums before trying again") : changeAlbum(change));
+    ? unsaved() : changeAlbum(change));
 }
 
 /**
@@ -511,15 +519,11 @@ async function previewed(capture: Capture, ok: boolean) {
   }, ok);
 }
 
-/**
- * Delete pressed on what is chosen in Recently deleted, as the phone answers it. While Photos has access, `AlphaPhotosPlugin.list` names every item,
- * one Alpha saved too, by its library key (eliza's `PermittedMediaCatalog.metadata`), and `AlphaPhotosPlugin.prepareDeleteTrash` takes only the keys of
- * `OwnedMediaLibrary` (eliza's `TrashDeleteRequest.named`), so it refuses what Photos names. `left` items are still in the trash.
- */
-async function foreverRefused({ page }: Capture, left: number) {
-  await tap(page, "Delete");
+/** Delete forever confirmed in its review, which leaves `left` items in Recently deleted. */
+async function deletedForever({ page }: Capture, left: number) {
+  await onTop(page, "Delete forever");
   await page.waitForTimeout(4000);
-  if ((await tiles(page).count()) !== left) throw new Error("the phone deleted what it refuses");
+  if ((await tiles(page).count()) !== left) throw new Error(`${String(left)} items should be left in Recently deleted`);
 }
 
 /** The open item's Photo actions menu, and `name` chosen from it. */
@@ -1093,8 +1097,11 @@ export const photos: AreaFlows = {
         await left.nth(0).click();
         await shot("one chosen to delete forever on the phone");
         await tap(page, "Delete");
-        await page.waitForTimeout(4000);
-        await shot("Delete pressed on the phone: no review opens and nothing is said");
+        await topmost(page).waitFor();
+        await page.waitForTimeout(800);
+        await shot("Delete pressed on the phone: the review before it goes forever");
+        await onTop(page, "Cancel");
+        await page.waitForTimeout(1200);
         await left.nth(0).click();
         await button(page, "Back from photo").waitFor();
         await page.waitForTimeout(1200);
@@ -1125,20 +1132,21 @@ export const photos: AreaFlows = {
         await shot("Recently deleted on the phone: Keys, which Alpha saved, and Archive, which it did not");
         await picked(page, "Keys.webp");
         await shot("the photo Alpha saved chosen");
-        await foreverRefused(capture, 2);
-        await shot("Delete pressed on the photo Alpha saved: refused, no review, nothing said");
-        if (await button(page, "Cancel selection").isVisible()) await tap(page, "Cancel selection");
-        await picked(page, "Archive.webp");
-        await shot("the photo Alpha did not save chosen");
-        await foreverRefused(capture, 2);
-        await shot("Delete pressed on the photo Alpha did not save: refused, no review, nothing said");
-        if (await button(page, "Cancel selection").isVisible()) await tap(page, "Cancel selection");
-        await tap(page, "Keys.webp");
+        await tap(page, "Delete");
+        await topmost(page).waitFor();
+        await page.waitForTimeout(800);
+        await shot("Delete pressed on the photo Alpha saved: its review");
+        await deletedForever(capture, 1);
+        await shot("the photo Alpha saved deleted forever");
+        await tap(page, "Archive.webp");
         await button(page, "Back from photo").waitFor();
         await page.waitForTimeout(1200);
         await action(page, "Delete this item forever");
-        await page.waitForTimeout(3000);
-        await shot("Delete forever from the menu of the photo Alpha saved");
+        await topmost(page).waitFor();
+        await page.waitForTimeout(800);
+        await shot("Delete forever from the menu of the photo Alpha did not save: its review");
+        await deletedForever(capture, 0);
+        await shot("the photo Alpha did not save deleted forever: Recently deleted is empty");
       },
     },
     {
@@ -1646,8 +1654,8 @@ export const photos: AreaFlows = {
           for (const row of world.photos.rows) if (row.id === "m:external_primary:v:7") Object.assign(row, { size: 240_000 });
           world.photos.changed();
         });
-        await reopenVideoEditRefused(page, "Dinner clip.mp4", "This item cannot be edited here.");
-        await shot("the phone has too little room, and says so: the app says it cannot be edited here");
+        await reopenVideoEditRefused(page, "Dinner clip.mp4", "Not enough storage");
+        await shot("the phone has too little room, and the app says so");
       },
     },
     {
@@ -1997,8 +2005,8 @@ export const photos: AreaFlows = {
         await tiles(page).nth(0).click();
         await shot("one of them chosen: Remove from album offered");
         await tap(page, "Remove from album");
-        await page.waitForTimeout(4000);
-        await shot((await tiles(page).count()) > 1 ? "one taken out of the album, yet the album still shows both" : "one photo taken out of the album");
+        await tiles(page).nth(1).waitFor({ state: "detached" });
+        await shot("one photo taken out of the album");
         if (await button(page, "Cancel selection").isVisible()) await tap(page, "Cancel selection");
         await tap(page, "Back to albums");
         await tap(page, "Library");
@@ -2112,7 +2120,7 @@ export const photos: AreaFlows = {
     },
     {
       id: "albums-phone",
-      title: "Albums on the phone: a new one the phone refuses, and a stored album changed and deleted",
+      title: "Albums on the phone: a new one, and a stored album changed and deleted",
       stories: [
         'spec/app/photos/albums.md, "Story: Keep albums"',
         'spec/app/photos/index.md, "Story: Change albums from what I am looking at"',
@@ -2135,7 +2143,7 @@ export const photos: AreaFlows = {
         await letGo(capture);
         await page.getByLabel("Album name").waitFor({ state: "hidden" });
         await page.waitForTimeout(1500);
-        await shot("the phone refused it, an album needs a photo: the dialog closed, no album made, nothing said");
+        await shot("the new album listed, with nothing in it yet");
         await tap(page, "Library");
         await relist(page);
         await picked(page, "Harbour at dusk.webp", "Nopa.webp");
@@ -2194,16 +2202,16 @@ export const photos: AreaFlows = {
         await tap(page, "Add to album");
         await topmost(page).getByRole("button", { name: "New album" }).waitFor();
         await page.waitForTimeout(800);
-        await shot("Add to album with no album of my own yet");
+        await shot("Add to album beside the album made before");
         await topmost(page).getByRole("button", { name: "New album" }).click();
         await page.getByLabel("Album name").fill("From a selection");
         await onTop(page, "Save");
         await page.getByLabel("Album name").waitFor({ state: "hidden" });
         await page.waitForTimeout(2000);
-        await shot("a new album for the selection refused: the dialog closed and the selection ended, nothing said");
+        await shot("a new album for the selection: the dialog closed and the selection ended");
         await tap(page, "Albums");
         await page.waitForTimeout(1500);
-        await shot("no album made from the selection");
+        await shot("the album made from the selection counts one");
       },
     },
     ...([
@@ -2358,8 +2366,8 @@ export const photos: AreaFlows = {
         await page.waitForTimeout(2500);
         await tap(page, "Photo info");
         await page.waitForTimeout(1200);
-        if (await page.getByText(/From the Camera/).isVisible()) throw new Error("the phone made an album without a photo");
-        await shot("the phone refused it: the dialog closed, its info names only Harbour walks, nothing said");
+        await page.getByText(/From the Camera/).waitFor();
+        await shot("the album made: its info names it beside Harbour walks");
         await capture.press("back");
         await page.waitForTimeout(800);
         await action(page, "Add to album");

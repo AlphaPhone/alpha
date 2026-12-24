@@ -609,6 +609,18 @@ public final class AlphaOverlayErrorUxTest {
             drainFrame();
             retry = findByContentDescription(root, "Try again");
             assertNotNull(retry);
+            assertTrue(retry.performClick());
+            assertTrue(findTextView(root, "Earlier message").performClick());
+            assertTrue(findByContentDescription(root, "Edit and resend").performClick());
+            input.setText("Edited message");
+            assertTrue(send.performClick());
+            assertTrue(controller.isTurnInFlight());
+            assertNotNull(findTextView(root, "Edited message"));
+            controller.cancelChatClientTurnForTest();
+            controller.onAssistantError(AlphaOverlayChatClient.PROVIDER_ISSUE_ERROR);
+            drainFrame();
+            retry = findByContentDescription(root, "Try again");
+            assertNotNull(retry);
             client.adoptConversation("another-chat");
             retry.performClick();
             assertEquals("", controller.currentQuotedText());

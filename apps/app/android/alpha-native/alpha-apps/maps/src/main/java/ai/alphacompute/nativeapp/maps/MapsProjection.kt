@@ -45,6 +45,33 @@ data class VisibleTilePlacement(
     val tileSizePx: Float,
 )
 
+// spec/app/maps/credits.md, "When the camera settles outside the area the shown copyright covers, the copyright is asked for that view, and within it nothing changes"
+internal data class MapsViewport(
+    val zoom: Int,
+    val north: Double,
+    val south: Double,
+    val east: Double,
+    val west: Double,
+) {
+    /** The view with one view of margin on each side: the area a copyright is asked for. */
+    fun grown(): MapsViewport {
+        val tall = north - south
+        val wide = east - west
+        val wraps = wide < 0.0 || wide * 3.0 >= 360.0
+        return MapsViewport(
+            zoom = zoom,
+            north = (north + tall).coerceAtMost(90.0),
+            south = (south - tall).coerceAtLeast(-90.0),
+            east = if (wraps) 180.0 else (east + wide).coerceAtMost(180.0),
+            west = if (wraps) -180.0 else (west - wide).coerceAtLeast(-180.0),
+        )
+    }
+
+    fun covers(view: MapsViewport): Boolean =
+        view.zoom == zoom && view.north <= north && view.south >= south &&
+            (west == -180.0 && east == 180.0 || view.east >= view.west && view.east <= east && view.west >= west)
+}
+
 enum class TravelMode(
     val wireName: String,
     val osrmProfile: String,
@@ -282,7 +309,7 @@ object MapsIntentParser {
         val coordPart = (if (qIdx >= 0) body.substring(0, qIdx) else body).trim()
         val queryPart = if (qIdx >= 0) body.substring(qIdx + 1) else ""
         val params = parseQueryParams(queryPart)
-        val zoom = params["z"]?.toDoubleOrNull()?.let { MapsProjection.clampZoom(it) }
+        val zoom = params["z"]?.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { MapsProjection.clampZoom(it) }
 
         val basePoint = parseLatLngPair(coordPart)
         if (coordPart.isNotEmpty() && basePoint == null) return null

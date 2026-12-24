@@ -809,11 +809,13 @@ effect function sendAgent(attempt: number, kind: "Update" | "Remove" | "Reply", 
   const maybe = try readKept(try owner())
   if (Option.isNone(maybe)) return refused
   const fields = maybe.value
+  const { description: notes, ...changed } = agentFields(fields)
   const sent = try attemptedWith(Agent, (key) => HttpClientRequest.patch(event) |> HttpClientRequest.bodyJsonUnsafe(%, {
-    ...agentFields(fields), ...scoped, expectedProviderVersion: row.version, idempotencyKey: key,
+    ...changed, notes, ...scoped, expectedProviderVersion: row.version, idempotencyKey: key,
   }), attempt)
   if (filed(sent.body)) return waiting
-  return sent.confirmed ? try readBackAgent(row, "ChangeKind", "", fields) : { confirmed: sent.confirmed, known: sent.known }
+  const saved = Option.getOrUndefined(Schema.decodeUnknownOption(CreatedEvent)(sent.body))?.event.id ?? row.key
+  return sent.confirmed ? try readBackAgent({ ...row, key: saved }, "ChangeKind", "", fields) : { confirmed: sent.confirmed, known: sent.known }
 }
 
 effect function readEventDraft(owning: number) {
@@ -858,7 +860,7 @@ effect function send(attempt: number, kind: Exclude<Write, "CreateReminder" | "U
   const row = shown.find(id) ?? (kind === "Remove" ? shown.lastSeen(id) : undefined)
   if (row === undefined) return refused
   if (kind === "Remove" && row.revision !== base) {
-    if (phone.cancel) try phone.cancel(row.key)
+    if (phone.cancel) try phone.cancel(pickOf(row))
     return changedSince
   }
   if (kind === "Update") {
@@ -883,7 +885,7 @@ effect function send(attempt: number, kind: Exclude<Write, "CreateReminder" | "U
   if (staged.kind !== "ready") return refused
   const time = try Time
   try time.until((try time.now()) + staged.window)
-  return try phone.dispatch(row.key)
+  return try phone.dispatch(pickOf(row))
 }
 
 effect function keepSavedCreation(id: string): boolean!!KeyValueStore.KeyValueStore {

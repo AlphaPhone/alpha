@@ -82,8 +82,8 @@ const operationNames = {
 type Change = keyof typeof operationNames;
 const isChange = (kind: Kind): kind is Change => kind in operationNames;
 
-const mailTime = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
-const mailDate = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+const mailTime = dateFormat({ hour: "numeric", minute: "2-digit" });
+const mailDate = dateFormat({ month: "short", day: "numeric" });
 
 /** When a message arrived, as the list words it: a time on Alpha's day, else a date. */
 function arrived(receivedAt: string, today: string): string {
@@ -155,9 +155,16 @@ interface RowActions {
   readonly unstar: () => void;
 }
 
+/** A draft of Gmail's Drafts that did not open, why, and the revision of the list it was chosen from. */
+interface UnopenedDraft {
+  readonly account: number;
+  readonly revision: number;
+  readonly why: "NotEditable" | "Unread";
+}
+
 /** A letter's row actions, each building its event from the machines as they are when it is pressed. */
 function useRowActions({ runtime, remote, openingRowRef, onUnopened, list: { can, send }, shown, changes }: {
-  runtime: Runtime; remote: boolean; openingRowRef: RefObject<number | undefined>; onUnopened: (account: number | undefined) => void;
+  runtime: Runtime; remote: boolean; openingRowRef: RefObject<number | undefined>; onUnopened: (draft: UnopenedDraft | undefined) => void;
   list: Pick<ReturnType<typeof useList>, "can" | "send">; shown: Pick<ReturnType<typeof useMessage>, "can" | "send">; changes: Pick<ReturnType<typeof useChanges>, "can" | "send">;
 }) {
   const { can: openable, send: show } = shown;
@@ -189,8 +196,8 @@ function useRowActions({ runtime, remote, openingRowRef, onUnopened, list: { can
         if (draftId === undefined) return;
         const account = listed().selected.account;
         onUnopened(undefined);
-        void runtime.runPromise(openGmailDraft(account, draftId)).then((opened) => {
-          if (!opened) onUnopened(account);
+        void runtime.runPromise(openGmailDraft(account, draftId)).then((why) => {
+          if (why !== "Opened") onUnopened({ account, revision: listed().revision, why });
         });
       },
       choose: (chosen) => {
@@ -1098,7 +1105,7 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
   const firstPageBack = !standalone && shell && (canvas.launcher ? shell.launcherBack : shell.back) ? () => void alpha.back() : undefined;
   const remote = useRemote(runtime);
   const [selection, setSelection] = useState<string>();
-  const [unopenedDraft, setUnopenedDraft] = useState<number>();
+  const [unopenedDraft, setUnopenedDraft] = useState<UnopenedDraft>();
   const composingNow = drafts.state?.open === true;
   const openMessage = message.state?.account === state?.selected.account ? message.state?.message ?? 0 : 0;
   const readerOpen = !composingNow && openMessage !== 0;
@@ -1150,7 +1157,7 @@ function InboxReady({
   readonly remote: boolean;
   readonly selection: string | undefined;
   readonly setSelection: (value: string | undefined) => void;
-  readonly unopenedDraft: number | undefined;
+  readonly unopenedDraft: UnopenedDraft | undefined;
   readonly openMessage: number;
   readonly readerOpen: boolean;
   readonly split: boolean;
@@ -1365,8 +1372,9 @@ function InboxReady({
         gmailCopy={shelf.picks.some(({ draft }) => held(composing.shelf, draft).gmail !== 0)}
         onDiscard={drafts.can(deleteDrafts, "Owner") ? () => void drafts.send(deleteDrafts, From.owner) : undefined}
         onKeep={() => void drafts.send({ type: "closeShelfReview" }, From.owner)} />
-      {draftsFolder && unopenedDraft === account && draftsState.notice === "NotEditable" ? (
-        <InboxNotice kind="notEditable" onAction={() => {
+      {draftsFolder && unopenedDraft?.account === account
+        && (unopenedDraft.why === "NotEditable" ? draftsState.notice === "NotEditable" : unopenedDraft.revision === state.revision) ? (
+        <InboxNotice kind={unopenedDraft.why === "NotEditable" ? "notEditable" : "draftUnread"} onAction={() => {
           const email = mail.email(account);
           window.open(`https://mail.google.com/mail/?authuser=${encodeURIComponent(email)}#drafts`, "_blank", "noopener,noreferrer");
         }} />

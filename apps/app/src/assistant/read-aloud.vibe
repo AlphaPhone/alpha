@@ -140,7 +140,7 @@ function prepare(ticket: number, text: Speaker.Text, item: number): Stream.Strea
     }
     const bridge = try VoiceBridge
     const audio = words === undefined ? Stream.succeed<Speaker.Event>({ type: "ready", ticket, ok: false })
-      : Stream.map(bridge.readAloud(ticket, words, stillCurrent), (event): Speaker.Event => {
+      : Stream.map(bridge.readAloud(ticket, words, stillCurrent, text !== "Message"), (event): Speaker.Event => {
         if (event.kind === "ended" && event.ok) completed = true
         return { type: event.kind, ticket, ok: event.ok }
       })

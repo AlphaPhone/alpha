@@ -47,6 +47,8 @@ export interface FilesScene {
   /** The most rows a listing and a search give, as `StorageBrowser.LIST_MAX` and `StorageCatalog.QUERY_MAX` are. */
   listMost: number;
   queryMost: number;
+  /** The most paths or ids one call takes, as `StorageBrowser.BATCH_MAX` is; a call with more is `invalid`. */
+  batchMost: number;
   /** Tell the page the storage changed, as the plugin's `storageChanged` event does: only while it watches a place, as `storageWatch` registers one. */
   changed: () => void;
   /** The place the page asked the phone to watch, if any: a folder as `volume:path`, or a category. */
@@ -97,7 +99,7 @@ export function filesScene(): FilesScene {
       folder("primary", "Documents/Old"),
       file("card", "song.mp3", "audio/mpeg", 4_000, 2),
     ],
-    trash: [], shared: [], opened: [], calls: [], gate: Promise.resolve(), now: 10, listMost: 5_000, queryMost: 500, changed: () => {}, watching: undefined, refusing: [], forgotten: [], texts: {}, selectedByPicker: undefined, pickerRenameNeedsReselection: false, selections: new Map(), drawsPages: false,
+    trash: [], shared: [], opened: [], calls: [], gate: Promise.resolve(), now: 10, listMost: 5_000, queryMost: 500, batchMost: 500, changed: () => {}, watching: undefined, refusing: [], forgotten: [], texts: {}, selectedByPicker: undefined, pickerRenameNeedsReselection: false, selections: new Map(), drawsPages: false,
   };
 }
 
@@ -114,6 +116,18 @@ function freeName(name: string, siblings: readonly Stored[], directory: boolean)
   return free;
 }
 const join = (folder: string, name: string) => (folder === "" ? name : `${folder}/${name}`);
+
+/** The types of eliza's `StorageCatalog.DOCUMENT_TYPES`. */
+const documentTypes = new Set([
+  "application/pdf", "application/msword", "application/rtf", "text/plain", "text/csv", "text/markdown", "application/vnd.ms-excel", "application/vnd.ms-powerpoint",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation", "application/vnd.oasis.opendocument.text", "application/vnd.oasis.opendocument.spreadsheet",
+  "application/vnd.oasis.opendocument.presentation",
+]);
+/** A time as the phone's media index keeps it, in whole seconds, where a folder's listing gives milliseconds; a fixture's time within the first second stays as it is. */
+const indexedTime = (time: number) => (time < 1_000 ? time : time - time % 1_000);
+/** A number as `FilesPlugin.storageQuery` reads it, by Capacitor's `getDouble`: nothing for a whole number JSON parses as a long. */
+const doubleOf = (value: number | undefined) => (value === undefined || (Number.isInteger(value) && Math.abs(value) > 2_147_483_647) ? undefined : Math.trunc(value));
 
 function authorize(scene: FilesScene, { volume, path }: Stored, canRename: boolean): string {
   const id = crypto.randomUUID();
@@ -147,6 +161,7 @@ export function elizaFiles(scene: FilesScene): Faked {
     const later = <T,>(work: () => Promise<T>): Promise<T> => (scene.hold === undefined ? work() : scene.hold.then(work));
     const entry = (one: Stored): StorageEntry => ({ path: one.path, name: leaf(one.path), directory: one.directory, mimeType: one.mimeType, size: one.size, modified: one.modified,
       ...(one.directory ? { children: scene.stored.filter((other) => other.volume === one.volume && other.path !== one.path && parent(other.path) === one.path).length } : {}) });
+    const indexedEntry = (one: Stored): StorageEntry => ({ ...entry(one), modified: indexedTime(one.modified) });
     const identity = (one: Stored) => `${one.path}@${one.modified}:${one.size}`.padEnd(43, "_").slice(0, 43).replace(/[^A-Za-z0-9_-]/g, "_");
     const unchanged = (volume: string, paths: readonly string[], reviewed: readonly string[] | undefined) =>
       (path: string) => { const found = find(volume, path); return reviewed === undefined || (found !== undefined && reviewed[paths.indexOf(path)] === identity(found)); };
@@ -191,28 +206,30 @@ export function elizaFiles(scene: FilesScene): Faked {
         called("storageCategory");
         if (denied()) return Promise.resolve(refused());
         const of = (one: Stored) => category === "downloads" ? parent(one.path) === "Download"
-          : category === "documents" ? one.mimeType === "application/pdf" || one.mimeType.startsWith("text/")
+          : category === "documents" ? documentTypes.has(one.mimeType)
           : one.mimeType.startsWith(`${category.replace(/s$/, "")}/`);
         const entries = scene.stored.filter((one) => one.volume === "primary" && !one.directory
-          && (category === "downloads" || one.indexed !== false) && of(one)).map(entry);
+          && (category === "downloads" || one.indexed !== false) && of(one)).map(category === "downloads" ? entry : indexedEntry);
         return Promise.resolve({ status: "ready", entries, count: entries.length, bytes: entries.reduce((sum, one) => sum + one.size, 0), truncated: false });
       },
       storageQuery({ text, mimePrefix, documents, folders, folder, from, to }) {
         called("storageQuery");
         if (denied()) return Promise.resolve(refused());
+        const [first, last] = [doubleOf(from), doubleOf(to)];
         const entries = scene.stored.filter((one) => one.volume === "primary" && one.directory === (folders === true)
           && (folders === true || one.indexed !== false)
-          && (from === undefined || one.modified >= from)
-          && (to === undefined || one.modified <= to)
+          && (first === undefined || one.modified >= first)
+          && (last === undefined || one.modified <= last)
           && (!folder || one.path.startsWith(`${folder}/`))
           && (text === undefined || leaf(one.path).toLowerCase().includes(text.toLowerCase()))
           && (mimePrefix === undefined || one.mimeType.startsWith(mimePrefix))
-          && (!documents || one.mimeType === "application/pdf" || one.mimeType.startsWith("text/"))).map(entry);
+          && (!documents || documentTypes.has(one.mimeType))).map(indexedEntry);
         return later(() => (lost("storageQuery") ? Promise.reject<never>(new Error("The search stopped"))
           : Promise.resolve({ status: "ready" as const, entries: entries.slice(0, scene.queryMost), ...(entries.length > scene.queryMost ? { truncated: true } : {}) })));
       },
       storageReviewedIdentities({ volume, paths }) {
         called("reviewed");
+        if (paths.length > scene.batchMost) return Promise.resolve({ status: "invalid" });
         const found = paths.map((path) => find(on(volume), path)).filter((one): one is Stored => one !== undefined);
         return Promise.resolve(found.length === paths.length ? { status: "ready", reviewed: found.map((one) => identity(one)) } : { status: "missing" });
       },
@@ -290,6 +307,7 @@ export function elizaFiles(scene: FilesScene): Faked {
       },
       storageEmptyTrash({ ids }) {
         called("erase");
+        if (ids.length > scene.batchMost) return Promise.resolve({ status: "invalid" });
         const gone = scene.trash.filter((one) => ids.includes(one.id));
         for (const one of gone) scene.trash.splice(scene.trash.indexOf(one), 1);
         return Promise.resolve({ status: "ready", count: gone.length });

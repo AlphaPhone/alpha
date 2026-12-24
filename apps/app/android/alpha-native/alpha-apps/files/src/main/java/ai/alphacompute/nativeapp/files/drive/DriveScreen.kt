@@ -269,7 +269,8 @@ private fun DriveHeader(state: DriveState, store: DriveStore, settings: () -> Un
 private fun DriveBrowser(state: DriveState, store: DriveStore) {
     val location = state.location
     val focus = LocalFocusManager.current
-    var search by remember(location.section, location.search) { mutableStateOf(location.search) }
+    var search by remember { mutableStateOf(location.search) }
+    LaunchedEffect(location.section, location.search) { if (search.trim() != location.search) search = location.search }
     var editing by remember(location) { mutableStateOf(false) }
     var filtersOpen by remember(location) { mutableStateOf(false) }
     var grid by remember { mutableStateOf(false) }

@@ -877,6 +877,41 @@ describe("Google OAuth + Gmail QA fake", () => {
       expect(workSentList.messages.map((m) => m.id)).toEqual([directSent.json.id]);
       const personalSentList = (await (await fetch(`${origin}/gmail/v1/users/me/messages?q=in:sent`, { headers: personalAuth })).json()) as { messages: { id: string }[] };
       expect(personalSentList.messages.map((m) => m.id)).toEqual([sentDraft.json.id]);
+
+      const base64 = (text: string) => Buffer.from(text, "utf8").toString("base64");
+      const plain = ["Content-Type: text/plain; charset=UTF-8", "Content-Transfer-Encoding: base64", "", base64("See you at noon, José.")];
+      const composed = (content: readonly string[]) => Buffer.from([
+        "From: work@alpha.test",
+        "To: a@x.example,\r\n b@y.example",
+        `Subject: =?UTF-8?B?${base64("Lunch ")}?=\r\n =?UTF-8?B?${base64("Friday ☕")}?=`,
+        "MIME-Version: 1.0",
+        ...content,
+      ].join("\r\n"), "utf8").toString("base64url");
+      const attached = composed([
+        'Content-Type: multipart/mixed;\r\n boundary="eliza-1"', "",
+        "--eliza-1", ...plain,
+        "--eliza-1", "Content-Type: text/plain", "Content-Disposition: attachment; filename*=UTF-8''menu.txt", "Content-Transfer-Encoding: base64", "", base64("Tacos"),
+        "--eliza-1--",
+      ]);
+      const cloudSent = await postJson<{ id: string }>(`${origin}/gmail/v1/users/me/messages/send`, { raw: composed(plain) }, workAuth);
+      const cloudDraft = await postJson<{ id: string }>(`${origin}/gmail/v1/users/me/drafts`, { message: { raw: attached } }, workAuth);
+      type Shown = { snippet: string; payload: { headers: { name: string; value: string }[]; parts: { parts: { mimeType: string; body: { data: string } }[] }[] } };
+      const readBack = async (route: string) => (await (await fetch(`${origin}/gmail/v1/users/me/${route}`, { headers: workAuth })).json()) as unknown;
+      const shown = [
+        (await readBack(`messages/${cloudSent.json.id}`)) as Shown,
+        ((await readBack(`drafts/${cloudDraft.json.id}`)) as { message: Shown }).message,
+      ].map(({ snippet, payload }) => ({
+        snippet,
+        to: payload.headers.find(({ name }) => name === "To")?.value,
+        subject: payload.headers.find(({ name }) => name === "Subject")?.value,
+        bodies: payload.parts[0]?.parts.map(({ mimeType, body }) => [mimeType, Buffer.from(body.data, "base64url").toString("utf8")]),
+      }));
+      const written = { snippet: "See you at noon, José.", to: "a@x.example, b@y.example", subject: "Lunch Friday ☕", bodies: [["text/plain", "See you at noon, José."]] };
+      expect(shown).toEqual([written, written]);
+      for (const query of ["subject:lunch", "noon", "to:b@y.example"]) {
+        const { messages } = (await readBack(`messages?q=${encodeURIComponent(query)}`)) as { messages: { id: string }[] };
+        expect(messages.map(({ id }) => id)).toEqual([cloudSent.json.id]);
+      }
     });
   });
 
@@ -949,6 +984,14 @@ describe("Google OAuth + Gmail QA fake", () => {
         { start: "2026-12-04T20:00:00.000Z", end: "2026-12-04T21:00:00.000Z" },
       ]);
       expect(freeBusy.json.calendars["missing@work.example"]?.errors?.[0]?.reason).toBe("notFound");
+
+      await postJson(`${origin}/calendar/v3/calendars/primary/events`, { summary: "Holiday", start: { date: "2027-01-05" }, end: { date: "2027-01-06" } }, workAuth);
+      const days = await Promise.all([["2027-01-05T00:00:00.000Z", "2027-01-06T00:00:00.000Z"], ["2027-01-06T00:00:00.000Z", "2027-01-07T00:00:00.000Z"]].map(async ([timeMin = "", timeMax = ""]) => {
+        const listed = (await (await fetch(`${origin}/calendar/v3/calendars/primary/events?${new URLSearchParams({ timeMin, timeMax })}`, { headers: workAuth })).json()) as { items: { summary: string }[] };
+        const free = await postJson<{ calendars: Record<string, { busy: unknown[] }> }>(`${origin}/calendar/v3/freeBusy`, { timeMin, timeMax, items: [{ id: "primary" }] }, workAuth);
+        return { listed: listed.items.map(({ summary }) => summary), busy: free.json.calendars["primary"]?.busy.length };
+      }));
+      expect(days).toEqual([{ listed: ["Holiday"], busy: 1 }, { listed: [], busy: 0 }]);
 
       const deleted = await fetch(`${origin}/calendar/v3/calendars/primary/events/work-evt-deploy`, {
         method: "DELETE",

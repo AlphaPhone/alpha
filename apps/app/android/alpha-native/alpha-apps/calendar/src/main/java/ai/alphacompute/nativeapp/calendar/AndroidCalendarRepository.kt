@@ -53,7 +53,7 @@ object CalendarProviderMappers {
         if (!event.fromProvider || !event.editable || revision.isBlank() || sourceRevision.isBlank() ||
             evidence.opt("sourceCurrent") != true || evidence.opt("bounded") != true ||
             evidence.opt("instances") != 1 || evidence.optLong("begin", -1) != event.startEpochMs ||
-            evidence.optLong("finish", -1) != event.endEpochMs
+            evidence.optLong("finish", -1) != event.storedEndMs
         ) return null
         val parent = when (evidence.optString("selectedRow")) {
             "ParentRow" -> true
@@ -136,6 +136,7 @@ object CalendarProviderMappers {
                 recurrenceRule = row.rrule?.takeIf { detailsVisible && it.isNotBlank() },
                 editable = cal.writable && detailsVisible && row.accessLevel >= ACCESS_CONTRIBUTOR,
                 providerTitle = row.title.takeIf { detailsVisible },
+                providerEndMs = row.endMs.takeIf { it != safeEnd },
                 repeating = detailsVisible && row.repeating,
             )
         }
@@ -353,7 +354,7 @@ class AndroidCalendarSystemProvider(context: Context) : CalendarSystemProvider {
                 "COALESCE(title,'')=? AND COALESCE(description,'')=? AND COALESCE(eventLocation,'')=? AND " +
                 "COALESCE(rrule,'')='' AND COALESCE(rdate,'')='' AND original_id IS NULL AND original_sync_id IS NULL"
             val args = arrayOf(
-                original.calendarId, original.startEpochMs.toString(), original.endEpochMs.toString(),
+                original.calendarId, original.startEpochMs.toString(), original.storedEndMs.toString(),
                 if (original.isAllDay) "1" else "0", original.providerTitle ?: original.title, original.description,
                 original.location,
             )
@@ -380,7 +381,9 @@ class AndroidCalendarSystemProvider(context: Context) : CalendarSystemProvider {
         val expected = JSONObject().put("title", event.providerTitle ?: event.title)
             .put("body", event.description).put("location", event.location)
         if (!snapshot.writable() || !snapshot.matches(expected)) return null
-        val evidence = snapshot.evidence(resolver, event.startEpochMs, event.endEpochMs)
+        val evidence = snapshot.evidence(resolver, event.startEpochMs, event.storedEndMs)
+        val guardCannotCount = event.storedEndMs <= event.startEpochMs
+        if (guardCannotCount && readEventById(event.id) == event) evidence.put("instances", 1)
         val review = CalendarProviderMappers.deletionReview(
             event, snapshot.revision, snapshot.sourceRevision, snapshot.recurrence(), evidence,
         ) ?: return null

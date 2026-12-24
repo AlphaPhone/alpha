@@ -1,5 +1,7 @@
 import { execFile, execFileSync } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -604,6 +606,18 @@ describe("initProject and upgradeProject on non-Node / polyglot repos", () => {
     const upgraded = await upgradeProject(dir, { version: tgzPath, dryRun: true, warn: () => {} });
     expect(upgraded.toVersion).toBe("9.8.7");
     expect(upgraded.bumped).toContain("vibestack -> 9.8.7");
+
+    const companion = { name: "companion", private: true };
+    writeJson(path.join(dir, "vibestack.json"), { defaults: { lang: "python" } });
+    writeJson(path.join(dir, "package.json"), companion);
+    const withCompanion = await upgradeProject(dir, { version: tgzPath, dryRun: true, warn: () => {} });
+    expect(withCompanion).toMatchObject({ toVersion: "9.8.7", bumped: ["vibestack -> 9.8.7"] });
+    expect(JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"))).toEqual(companion);
+
+    fs.writeFileSync(path.join(dir, "pnpm-workspace.yaml"), "packages:\n  - apps/*\n", "utf8");
+    writeJson(path.join(dir, "apps/web/package.json"), { name: "web", devDependencies: { vibestack: "0.4.0" } });
+    const withMember = await upgradeProject(dir, { version: tgzPath, dryRun: true, warn: () => {} });
+    expect(withMember.toVersion).toBe("9.8.7");
   });
 });
 
@@ -915,7 +929,72 @@ describe("init --lang, target-aware .gitignore, doctor polyglot --install, devic
     expect(reusedResult.port).toBe(8000);
     expect(androidSteps.some((s) => s.includes("reverse tcp:8000 tcp:8000"))).toBe(true);
     expect(androidSteps.some((s) => s.includes("android.intent.action.VIEW"))).toBe(true);
-  });
+
+    const ownPortDir = makeTempDir("vs-web-own-port-");
+    writeJson(path.join(ownPortDir, "vibestack.json"), { studio: { dev: "node serve.mjs" } });
+    fs.writeFileSync(path.join(ownPortDir, "serve.mjs"), [
+      'import http from "node:http";',
+      'const server = http.createServer((_, res) => res.end("THIS APP"));',
+      'server.listen(0, "127.0.0.1", () => console.log(`Local: http://localhost:${server.address().port}/`));',
+    ].join("\n"), "utf8");
+    const otherApp = http.createServer((_, res) => res.end("OTHER APP"));
+    await new Promise<void>((resolve) => { otherApp.listen(0, "127.0.0.1", () => { resolve(); }); });
+    const askedPort = (otherApp.address() as AddressInfo).port;
+    const openOnDevice = async () => {
+      const opened = await runWebDevice({
+        appDir: ownPortDir,
+        platform: "android",
+        host: "0.0.0.0",
+        port: askedPort,
+        lanIps: ["192.168.1.50"],
+        adbBin: "adb",
+        executor: () => Promise.resolve({ ok: true, exitCode: 0, stdout: "", stderr: "" }),
+      });
+      try {
+        expect(await (await fetch(opened.localUrl)).text()).toBe("THIS APP");
+      } finally {
+        opened.child?.kill("SIGTERM");
+      }
+      const served = new URL(opened.localUrl).port;
+      expect(served).not.toBe(String(askedPort));
+      expect({ port: opened.port, networkUrls: opened.networkUrls, steps: opened.steps.map(({ step }) => step.args) }).toEqual({
+        port: Number(served),
+        networkUrls: [`http://192.168.1.50:${served}`],
+        steps: [
+          ["reverse", `tcp:${served}`, `tcp:${served}`],
+          ["shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", `http://localhost:${served}`],
+        ],
+      });
+    };
+    await openOnDevice();
+    await new Promise<void>((resolve) => { otherApp.close(() => { resolve(); }); });
+    await openOnDevice();
+
+    const proxyDir = makeTempDir("vs-web-proxy-");
+    writeJson(path.join(proxyDir, "vibestack.json"), { studio: { dev: `node serve.mjs --port ${String(askedPort)}` } });
+    fs.writeFileSync(path.join(proxyDir, "serve.mjs"), [
+      'import http from "node:http";',
+      'console.log("proxying /api to http://localhost:9");',
+      `setTimeout(() => http.createServer((_, res) => res.end("APP")).listen(${String(askedPort)}, "127.0.0.1"), 600);`,
+    ].join("\n"), "utf8");
+    const behindProxyLine = await runWebDevice({
+      appDir: proxyDir,
+      platform: "android",
+      adbBin: "adb",
+      executor: () => Promise.resolve({ ok: true, exitCode: 0, stdout: "", stderr: "" }),
+    });
+    behindProxyLine.child?.kill("SIGTERM");
+    expect({ port: behindProxyLine.port, reverse: behindProxyLine.steps[0]?.step.args }).toEqual({
+      port: askedPort,
+      reverse: ["reverse", `tcp:${String(askedPort)}`, `tcp:${String(askedPort)}`],
+    });
+
+    const missingBinDir = makeTempDir("vs-web-missing-bin-");
+    writeJson(path.join(missingBinDir, "vibestack.json"), { studio: { dev: `vs-no-such-server --port ${String(askedPort)}` } });
+    const missingBin = await runSpecCli(["device", "--json"], missingBinDir);
+    expect(missingBin.code).toBe(1);
+    expect(JSON.parse(missingBin.stdout)).toMatchObject({ ok: false, code: "COMMAND_FAILED" });
+  }, 60_000);
 
   it("plans and executes vibestack package --dry-run --json across polyglot targets and Dockerfiles", async () => {
     const hybridDir = makeTempDir("vs-pkg-hybrid-");
@@ -1023,6 +1102,36 @@ describe("init --lang, target-aware .gitignore, doctor polyglot --install, devic
       readVersion: () => Promise.resolve(undefined),
     });
     expect(solAuditExtras.map((c) => c.name)).toEqual(expect.arrayContaining(["slither", "aderyn"]));
+
+    const pyAuditOnly = makeTempDir("vs-py-audit-only-");
+    writeJson(path.join(pyAuditOnly, "vibestack.json"), {
+      spec: {
+        owners: {
+          api: { dir: "api", lang: "python", verify: "audit" },
+          core: { dir: "core", lang: "rust" },
+          vault: { dir: "vault", lang: "solidity" },
+        },
+      },
+    });
+    const pyAuditExtras = await checkPolyglotToolchainExtras(pyAuditOnly, {
+      findBinary: () => undefined,
+      readVersion: () => Promise.resolve(undefined),
+    });
+    expect(pyAuditExtras.map((c) => c.name).filter((name) => ["cargo-audit", "cargo-deny", "slither", "aderyn"].includes(name))).toEqual([]);
+
+    const rootAudit = makeTempDir("vs-root-audit-");
+    writeJson(path.join(rootAudit, "vibestack.json"), {
+      defaults: { lang: "rust" },
+      stages: { verify: "audit" },
+      spec: { owners: { core: { dir: "core", lang: "rust", verify: "none" } } },
+    });
+    const rootAuditStatus = async () => (await checkPolyglotToolchainExtras(rootAudit, {
+      findBinary: () => undefined,
+      readVersion: () => Promise.resolve(undefined),
+    })).find((c) => c.name === "cargo-audit")?.status;
+    expect(await rootAuditStatus()).toBeUndefined();
+    fs.writeFileSync(path.join(rootAudit, "Cargo.toml"), '[package]\nname = "root"\n', "utf8");
+    expect(await rootAuditStatus()).toBe("fail");
 
     const solanaTrident = makeTempDir("vs-sol-trident-");
     writeJson(path.join(solanaTrident, "vibestack.json"), { defaults: { lang: "solana" } });

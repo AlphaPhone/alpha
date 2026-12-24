@@ -192,9 +192,10 @@ export interface LaptopFixtureOptions {
   readonly machine?: Record<string, unknown>;
   readonly box?: string;
   readonly prepared?: boolean;
+  readonly stdin?: "ignore" | "pipe";
 }
 
-export function laptopFixture({ files, remote, machine = POOL, box = "b", prepared = true }: LaptopFixtureOptions) {
+export function laptopFixture({ files, remote, machine = POOL, box = "b", prepared = true, stdin = "ignore" }: LaptopFixtureOptions) {
   const laptop = fs.mkdtempSync(path.join(os.tmpdir(), "vsr-laptop-"));
   const home = fs.mkdtempSync("/tmp/vsb-");
   dirs.push(laptop, home);
@@ -215,19 +216,19 @@ export function laptopFixture({ files, remote, machine = POOL, box = "b", prepar
     delete baseEnv.VIBESTACK_REMOTE_RUN;
     delete baseEnv.BOAT_ID;
     const child = spawn(process.execPath, [path.join(import.meta.dirname, "..", "cli.ts"), ...args], {
-      cwd, stdio: ["ignore", "pipe", "pipe"],
+      cwd, stdio: [stdin, "pipe", "pipe"],
       env: { ...baseEnv, HOME: laptop, XDG_CONFIG_HOME: "", XDG_CACHE_HOME: "", VIBESTACK_REMOTE: "", PATH: `${path.join(laptop, "bin")}:${process.env.PATH}`, ...env },
     });
     const said = { out: "", err: "" };
-    child.stdout.on("data", (chunk: Buffer) => { said.out += chunk.toString(); });
-    child.stderr.on("data", (chunk: Buffer) => { said.err += chunk.toString(); });
+    child.stdout!.on("data", (chunk: Buffer) => { said.out += chunk.toString(); });
+    child.stderr!.on("data", (chunk: Buffer) => { said.err += chunk.toString(); });
     return { child, said, code: new Promise<number | null>((resolve) => child.on("close", resolve)) };
   };
   return { laptop, home, dir, startCli };
 }
 
-export function laptopFor(files: Record<string, string>, { remote = {}, prepared = true, control = "", before = "", boxEnv = "" }: { remote?: Record<string, unknown>; prepared?: boolean; control?: string; before?: string; boxEnv?: string } = {}) {
-  const { laptop, home, dir, startCli } = laptopFixture({ files, remote, prepared });
+export function laptopFor(files: Record<string, string>, { remote = {}, prepared = true, stdin, control = "", before = "", boxEnv = "" }: { remote?: Record<string, unknown>; prepared?: boolean; stdin?: "ignore" | "pipe"; control?: string; before?: string; boxEnv?: string } = {}) {
+  const { laptop, home, dir, startCli } = laptopFixture({ files, remote, prepared, stdin });
   write(laptop, "bin/ssh", `#!/bin/sh
 BOX="${home}"
 while [ $# -gt 0 ]; do

@@ -23,9 +23,10 @@ interface SavedRename {
   readonly release: void!!
 }
 
-interface RecoveredRename {
+interface RecoveredChange {
   readonly owner: number
   readonly ticket: number
+  readonly change: Change
   readonly name: string
   readonly version: string
   readonly record: SavedRename
@@ -48,7 +49,7 @@ const emptyDefinition: DefinitionSnapshot = { toggling: new Set() }
 
 export service DefinitionWords {
   read(row: number): (Definition | undefined)!!
-  store(row: number, workflow: RemoteWorkflow, recovered?: RecoveredRename): number!!
+  store(row: number, workflow: RemoteWorkflow, recovered?: RecoveredChange): number!!
   restore(state: Model.Workflows): Model.Workflows!!
   rename(row: number, name: string, record?: SavedRename): void!!
   name(row: number): string!!
@@ -59,19 +60,19 @@ export service DefinitionWords {
 
 const words = Layer.sync(DefinitionWords, () => {
   const shelf = createShelf<DefinitionSnapshot>(emptyDefinition)
-  let recovery: RecoveredRename | undefined
+  let recovery: RecoveredChange | undefined
   return {
     read: (row: number) => sync(() => {
       const seen = shelf.get().seen
       return seen?.row === row ? seen : undefined
     }),
-    store: (row: number, workflow: RemoteWorkflow, recovered?: RecoveredRename) => sync(() => {
+    store: (row: number, workflow: RemoteWorkflow, recovered?: RecoveredChange) => sync(() => {
       const current = shelf.get()
       const seen = current.seen
       const next = seen?.row !== row ? 1 : seen.workflow.versionId === workflow.versionId ? seen.version : seen.version + 1
       const version = recovered && recovered.version !== workflow.versionId ? Math.max(2, next) : next
       recovery = recovered
-      const edit = recovered ? { row, name: recovered.name, record: recovered.record } : current.edit
+      const edit = recovered?.change === "Rename" ? { row, name: recovered.name, record: recovered.record } : current.edit
       shelf.set({ ...current, seen: { row, workflow, version }, edit })
       return version
     }),
@@ -81,7 +82,7 @@ const words = Layer.sync(DefinitionWords, () => {
       if (!kept || !seen || !state.open || state.owner !== kept.owner || state.target !== seen.row
         || state.detail.status !== "Loading" || state.detail.ticket !== kept.ticket || !canFile(state.change)) return state
       const named = kept.version === seen.workflow.versionId ? seen.version : seen.version - 1
-      const restored = { ...state, version: seen.version, named, changing: "Rename" as const, newName: Math.max(1, kept.name.length), change: kept.request }
+      const restored = { ...state, version: seen.version, named, changing: kept.change, newName: kept.change === "Rename" ? Math.max(1, kept.name.length) : 0, change: kept.request }
       return Model.inv(restored) ? restored : state
     }),
     rename: (row: number, name: string, record?: SavedRename) => sync(() => {
@@ -129,7 +130,7 @@ effect function read(ticket: number, owner: number): Event!!Needs {
   const { workflow } = try WorkflowsApi
   const result = (workflow.detail(selected.id) catch () => undefined)
   const recovered = result?.id === selected.id && canFile(state.change)
-    ? try pendingRename(scope, selected.id, owner, ticket) : undefined
+    ? try pendingChange(scope, selected.id, owner, ticket) : undefined
   const reaffirmed = ownerAt() catch () => ""
   const live = try machine.get()
   if (result?.id !== selected.id || recovered === "unavailable" || scope !== reaffirmed || live.target !== target || live.owner !== owner
@@ -164,7 +165,16 @@ function savedRename(store: KeyValueStore.KeyValueStore, key: string, ownerKey: 
   return { id, bytes, ownerKey, unscoped: key !== ownerKey, release }
 }
 
-effect function pendingRename(scope: string, workflowId: string, owner: number, ticket: number): (RecoveredRename | "unavailable" | undefined)!!(KeyValueStore.KeyValueStore | Agent | Rows) {
+const isPower = (change: Change | undefined) => change === "TurnOn" || change === "TurnOff"
+
+/** Whether a kept record stands in the way of another change: turning on or off again only sets the state asked for, so its record never does. */
+effect function holdsChange(raw: string | undefined): boolean!! {
+  if (raw === undefined) return false
+  const kept = Schema.decodeUnknownEffect(HeldChange)(raw) catch () => undefined
+  return !isPower(kept?.change)
+}
+
+effect function pendingChange(scope: string, workflowId: string, owner: number, ticket: number): (RecoveredChange | "unavailable" | undefined)!!(KeyValueStore.KeyValueStore | Agent | Rows) {
   const ownerKey = try renameKey(scope, owner, workflowId)
   if (!ownerKey) return "unavailable"
   const store = try KeyValueStore.KeyValueStore
@@ -174,18 +184,18 @@ effect function pendingRename(scope: string, workflowId: string, owner: number, 
   if (raw === undefined) return undefined
   if (raw === null) return "unavailable"
   const kept = Schema.decodeUnknownEffect(HeldChange)(raw) catch () => undefined
-  if (key !== ownerKey && kept && kept.change !== "Rename") return undefined
-  if (!kept || kept.workflowId !== workflowId || kept.change !== "Rename" || !kept.mutation || !Number.isSafeInteger(kept.id) || kept.id <= 0) return "unavailable"
+  if (key !== ownerKey && isPower(kept?.change)) return undefined
+  if (!kept || kept.workflowId !== workflowId || (key === ownerKey && kept.change !== "Rename") || !kept.mutation || !Number.isSafeInteger(kept.id) || kept.id <= 0) return "unavailable"
   const record = savedRename(store, key, ownerKey, raw, kept.id)
   if (record.unscoped && kept.rename === undefined) {
     const request = restartRequest(sentRequest(file(numbered(kept.id - 1))))
-    return { owner, ticket, name: "", version: kept.version, record, request }
+    return { owner, ticket, change: kept.change, name: "", version: kept.version, record, request }
   }
   if (record.unscoped || !kept.rename) return "unavailable"
   const { name, request } = kept.rename
   if (!name.trim() || name.trim() !== name || name.length > Model.maxName || request.attempt.id !== kept.id
     || !sound(request) || !unsettled(request)) return "unavailable"
-  return { owner, ticket, name, version: kept.version, record, request }
+  return { owner, ticket, change: kept.change, name, version: kept.version, record, request }
 }
 
 // spec/app/workflows/index.md, "A restart forgets what was on screen and keeps the change"
@@ -229,15 +239,15 @@ effect function changed(id: number, change: Change, version: number, name: numbe
     return { type: "changeAnswered", id, applied: false }
   }
   const key = change === "Rename" ? nameKey : unscopedKey
-  if (key !== unscopedKey && (store.get(unscopedKey) catch () => "unavailable") !== undefined) return { type: "changeUnanswered" }
+  if (key !== unscopedKey && (try holdsChange(store.get(unscopedKey) catch () => "unavailable"))) return { type: "changeUnanswered" }
   const previous = store.get(key) catch () => "unreachable"
   const kept = previous === undefined || previous === "unreachable" ? undefined : (Schema.decodeUnknownEffect(HeldChange)(previous) catch () => undefined)
   if (previous === "unreachable") return { type: "changeUnanswered" }
   if (state.change.again) {
-    if (change !== "TurnOn" && change !== "TurnOff" && (kept === undefined || kept.id !== id || kept.workflowId !== current.id || kept.version !== current.versionId || kept.change !== change)) {
+    if (!isPower(change) && (kept === undefined || kept.id !== id || kept.workflowId !== current.id || kept.version !== current.versionId || kept.change !== change)) {
       return { type: "changeUnanswered" }
     }
-  } else if (previous !== undefined && (change === "Rename" || kept === undefined || kept.id >= id)) {
+  } else if ((try holdsChange(previous)) && (change === "Rename" || kept === undefined || kept.id >= id)) {
     return { type: "changeUnanswered" }
   }
   const reviewed = change === "Rename" ? try definition.name(state.target) : undefined
@@ -396,9 +406,12 @@ export effect function toggleListRow(owner: number, row: WorkflowRow): void!!(Ne
   const rows = try Rows
   const scope = ownerAt() catch () => ""
   if (!(try rows.sameOwner(scope, owner))) return
-  if (row.kind === "Routine" && !row.on && scheduled(row.record)) {
+  const openDetail = effect {
     const open: Listing.Event = { type: "openRow", row: row.number }
     if (Listing.canOpenRow(listState, row.number)) try ignore(listing.send(open))
+  }
+  if (row.kind === "Routine" && !row.on && scheduled(row.record)) {
+    try openDetail
     return
   }
   const definition = try DefinitionWords
@@ -418,9 +431,12 @@ export effect function toggleListRow(owner: number, row: WorkflowRow): void!!(Ne
       const store = try KeyValueStore.KeyValueStore
       const key = changeKey(scope, row.id)
       const change: Change = row.on ? "TurnOff" : "TurnOn"
-      if ((store.get(key) catch () => "unreachable") !== undefined) return
       const nameKey = try renameKey(scope, owner, row.id)
-      if (!nameKey || (store.get(nameKey) catch () => "unreachable") !== undefined) return
+      if (!nameKey) return
+      if ((try holdsChange(store.get(key) catch () => "unreachable")) || (store.get(nameKey) catch () => "unreachable") !== undefined) {
+        try openDetail
+        return
+      }
       const stored = effect {
         try store.set(key, JSON.stringify({ id: 0, mutation: "", workflowId: row.id, version: row.record.versionId, change }))
         return true

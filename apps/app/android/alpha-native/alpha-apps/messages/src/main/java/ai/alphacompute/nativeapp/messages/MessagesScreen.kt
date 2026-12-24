@@ -150,6 +150,7 @@ internal fun MessagesScreen(
     onRetry: () -> Unit,
     onEarlier: () -> Unit,
     visible: Boolean,
+    newChatVisible: Boolean,
     onShown: suspend (Set<String>) -> Unit,
     onComposerChange: (String) -> Unit,
     canSend: () -> Boolean,
@@ -161,6 +162,7 @@ internal fun MessagesScreen(
     onNewChatDraftChange: (NewChatField, String) -> NewChatDraft?,
     onAttachSheetChange: (Boolean) -> Unit,
     onStartChat: (name: String, phone: String, initialMessage: String) -> Boolean,
+    onOpenDraft: (String) -> Unit,
     onRequestPermissions: () -> Unit = {},
 ) {
     var handoff by remember(uiState.draftOwner) { mutableStateOf<NewChatHandoff?>(null) }
@@ -174,7 +176,7 @@ internal fun MessagesScreen(
             onOpenThread = onOpenThread,
             onEarlier = onEarlier,
             onRetry = onRetry,
-            onOpenDraft = { if (it.isEmpty()) onNewChatDialogChange(true) else onStartChat("", it, "") },
+            onOpenDraft = { if (it.isEmpty()) onNewChatDialogChange(true) else onOpenDraft(it) },
             onNewChatClick = { onNewChatDialogChange(true) },
             onRequestPermissions = onRequestPermissions,
         )
@@ -214,7 +216,7 @@ internal fun MessagesScreen(
         NewChatDialog(
             owner = requireNotNull(uiState.draftOwner),
             draft = draft,
-            visible = visible,
+            visible = newChatVisible,
             recipientError = uiState.lastSendError,
             mounts = mounts,
             onDraftChange = onNewChatDraftChange,

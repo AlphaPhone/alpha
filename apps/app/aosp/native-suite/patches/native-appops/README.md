@@ -22,7 +22,11 @@ permission:
 - `ai.alphacompute.native.files`: `OPSTR_MANAGE_EXTERNAL_STORAGE`
 - `ai.alphacompute.native.clock`: `OPSTR_SCHEDULE_EXACT_ALARM`, `OPSTR_USE_FULL_SCREEN_INTENT`
 - `ai.alphacompute.native.reminders`: `OPSTR_SCHEDULE_EXACT_ALARM`, `OPSTR_USE_FULL_SCREEN_INTENT`
-- `ai.alphacompute.os.settings`: `OPSTR_WRITE_SETTINGS`
+
+`ai.alphacompute.os.settings` gets no `OPSTR_WRITE_SETTINGS` grant. As a
+preinstalled app it already holds `WRITE_SETTINGS` while the op is
+`MODE_DEFAULT`, and Android's "Modify system settings" switch writes only the
+package mode, which a UID mode of `MODE_ALLOWED` would override.
 
 ## Policy invariants
 

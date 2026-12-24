@@ -853,13 +853,15 @@ describe("emulate/registry", () => {
         "export { OpenAI, Stripe, wsUrl, slackKey, local };",
       ].join("\n"),
     );
+    fs.mkdirSync(path.join(srcDir, "lib"));
+    fs.writeFileSync(path.join(srcDir, "lib", "complete.ts"), 'export const complete = "https://api.anthropic.com/v1/messages";\n');
 
     const before = auditExternalServices(root);
     expect(before.ok).toBe(false);
     const uncoveredNames = before.uncovered.map((s) => s.service).sort();
-    expect(uncoveredNames).toEqual(["cartesia", "openai", "slack", "stripe"]);
+    expect(uncoveredNames).toEqual(["anthropic", "cartesia", "openai", "slack", "stripe"]);
 
-    // Register all 4 services in manifest
+    // Register all 5 services in manifest
     saveManifest(root, {
       version: 1,
       entries: uncoveredNames.map((service) => ({
@@ -876,7 +878,7 @@ describe("emulate/registry", () => {
     const after = auditExternalServices(root);
     expect(after.ok).toBe(true);
     expect(after.uncovered).toHaveLength(0);
-    expect(after.covered).toHaveLength(4);
+    expect(after.covered).toHaveLength(5);
   });
 
   it("wraps a Fetch-compatible (@emulators/core style) handler with control plane and fault injection", async () => {
@@ -1340,12 +1342,14 @@ describe("emulate/verifier-regressions", () => {
       note: "Basic dXNlcjpwYXNz and https://alice:s3cr3t@api.example.com/v1?token=abc#access_token=frag123",
       signed_url: "https://storage.example.com/file.png?X-Amz-Signature=deadbeef&ok=1",
       rel: "/v1/callback?api_key=relsecret#id_token=fragsecret",
+      connection_uri: "postgres://dbuser:dbpass@db.example.com/main",
     };
 
     expect(() => assertNoSecrets({ cookies: ["sid=raw"] })).toThrow(SecretLeakError);
     expect(() => assertNoSecrets({ api_keys: ["raw"] })).toThrow(SecretLeakError);
     expect(() => assertNoSecrets({ note: "Basic dXNlcjpwYXNz" })).toThrow(SecretLeakError);
     expect(() => assertNoSecrets({ note: "https://alice:s3cr3t@api.example.com/v1" })).toThrow(SecretLeakError);
+    expect(() => assertNoSecrets({ url: `postgres://alice:${REDACTED}@db.example.com/main` })).toThrow(SecretLeakError);
     expect(() => assertNoSecrets({ url: "/v1?api_key=raw" })).toThrow(SecretLeakError);
     expect(() => assertNoSecrets({ url: "https://app.test/cb#access_token=fragraw" })).toThrow(SecretLeakError);
     expect(() => assertNoSecrets({ headers: { "set-cookie": ["sid=raw"] } })).toThrow(SecretLeakError);
@@ -1362,6 +1366,7 @@ describe("emulate/verifier-regressions", () => {
     expect(clean.signed_url).not.toContain("deadbeef");
     expect(clean.rel).not.toContain("relsecret");
     expect(clean.rel).not.toContain("fragsecret");
+    expect(clean.connection_uri).not.toMatch(/dbuser|dbpass/);
     expect(() => assertNoSecrets(clean)).not.toThrow();
 
     expect(redactUrl("/v1?api_key=raw#access_token=frag")).not.toContain("raw");
@@ -1379,12 +1384,13 @@ describe("emulate/verifier-regressions", () => {
           res,
           200,
           { signed_url: "https://cdn.test/img.png?signature=sig123&size=lg", ok: true },
-          { location: "https://app.test/cb?code=abc#access_token=xyz" },
+          { location: "https://carol:s3cr3t@app.test/cb?code=abc#access_token=xyz" },
         );
       },
     });
     runningServers.push(srv);
     const cap = await captureExchange({ url: `${srv.origin}/signed` });
+    expect(cap.response.headers.location).not.toMatch(/carol|s3cr3t/);
     expect(cap.response.headers.location).not.toContain("abc");
     expect(cap.response.headers.location).not.toContain("xyz");
     expect((cap.response.body as { signed_url: string }).signed_url).not.toContain("sig123");
@@ -1797,6 +1803,18 @@ describe("emulate/hardening", () => {
     // DELETE /__control/fault returns only targetNs armed rules
     const clearedB = await nsB.clearFaults();
     expect(clearedB).toHaveLength(0);
+
+    // namespace "*" arms and clears every namespace
+    const everyNs = createEmulatorControlClient(srv.origin, "*");
+    await everyNs.armFault({ path: "/v1/ping", status: 503, namespace: "*", remaining: 2 });
+    expect((await fetch(`${srv.origin}/v1/ping`)).status).toBe(503);
+    const clearedAll = await fetch(`${srv.origin}/__control/fault`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ clear: true, namespace: "*" }),
+    });
+    expect(await clearedAll.json()).toEqual({ ok: true, armed: [] });
+    expect((await fetch(`${srv.origin}/v1/ping`)).status).toBe(200);
 
     // dropConnection terminates the TCP connection without HTTP response
     await nsA.armFault({ path: "/v1/drop", dropConnection: true, remaining: 1 });

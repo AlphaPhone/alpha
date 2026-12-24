@@ -9,6 +9,7 @@ import { json } from "node:stream/consumers";
 import { DateTime, Effect, Schema } from "effect";
 import type { RuntimeJsonBridge, RuntimeStatus, RuntimeStreamFrame } from "@elizaos/agent";
 import { type Cloud, type DeviceKey, packagedWorkflowWorker, said, scratch, startCloud } from "@repo/eliza-harness";
+import { createServer as createViteServer } from "vite";
 
 /** The owner every journey of the pack signs in. */
 const owner = "owner@alpha.test";
@@ -24,6 +25,52 @@ export async function startRun() {
     return directory;
   };
   return { cloud, key, place, stop: async () => { await cloud.stop(); fs.rmSync(state, { recursive: true, force: true }); } };
+}
+
+/** Whether something answers at each origin. */
+export const answering = (origins: readonly string[]) => Promise.all(origins.map((origin) => fetch(origin).then(() => true, () => false)));
+
+/** The bytes at `url` for the holder of `token`, as base64. */
+export const bytesAt = async (url: string, token: string) =>
+  Buffer.from(await (await fetch(url, { headers: { authorization: `Bearer ${token}` } })).arrayBuffer()).toString("base64");
+
+/**
+ * A dev server over eliza's agent and cloud as `pnpm dev` starts it: its configuration is a file, so a restart makes the
+ * plugin afresh. It keeps its state in a directory of the run until `forget`; `leftovers` are the state directories of
+ * runs that keep none, and `processes` the origins its agent and cloud answer at.
+ */
+export async function startDevServer() {
+  const place = scratch();
+  const temporary = path.join(place, "tmp");
+  fs.mkdirSync(temporary);
+  fs.symlinkSync(path.join(import.meta.dirname, "../node_modules"), path.join(place, "node_modules"), "dir");
+  const configFile = path.join(place, "vite.config.mjs");
+  fs.writeFileSync(configFile, 'import { eliza } from "@repo/eliza-harness";\nexport default { plugins: [eliza()] };\n');
+  const before = { ALPHA_ELIZA_STATE: process.env.ALPHA_ELIZA_STATE, TMPDIR: process.env.TMPDIR };
+  const restore = () => {
+    for (const [name, value] of Object.entries(before)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    fs.rmSync(place, { recursive: true, force: true });
+  };
+  process.env.ALPHA_ELIZA_STATE = path.join(place, "kept");
+  process.env.TMPDIR = temporary;
+  try {
+    const server = await createViteServer({ configFile, root: place, logLevel: "silent", server: { host: "127.0.0.1", port: 0 } });
+    await server.listen();
+    return {
+      server,
+      url: () => server.resolvedUrls?.local[0] ?? "",
+      processes: () => ["/agent", "/cloud"].map((route) => String((server.config.server.proxy?.[route] as { target: string }).target)),
+      forget: () => { delete process.env.ALPHA_ELIZA_STATE; },
+      leftovers: () => fs.readdirSync(temporary).filter((name) => name.startsWith("alpha-eliza-")),
+      stop: async () => { await server.close(); restore(); },
+    };
+  } catch (cause) {
+    restore();
+    throw cause;
+  }
 }
 
 /** The pack `pnpm --filter @repo/agent build` wrote: eliza's bundle and the three files eliza's agent service reads. */

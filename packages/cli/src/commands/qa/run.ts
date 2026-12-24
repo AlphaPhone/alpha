@@ -140,6 +140,9 @@ export function computePackHash(root: string): string {
   ]);
 }
 
+/** The directories a case's page loads whole: the app, its generated code, its components, and the run file with its fakes. */
+const pageDirs = ["apps/app/src", "apps/app/gen", "apps/app/test/eliza", "apps/app/test/fakes", "packages/ui/src"];
+
 export function computeHarnessHash(root: string): string {
   const harnessDir = path.join(root, "packages/eliza-harness/src");
   const emulateDir = path.join(root, "vibestack/emulate");
@@ -153,8 +156,9 @@ export function computeHarnessHash(root: string): string {
       abs: entry.abs,
     })),
     { rel: "vibestack/redact.ts", abs: path.join(root, "vibestack/redact.ts") },
-    { rel: "apps/app/test/eliza/qa.run.tsx", abs: path.join(root, "apps/app/test/eliza/qa.run.tsx") },
-    { rel: "apps/app/test/eliza/qa.config.ts", abs: path.join(root, "apps/app/test/eliza/qa.config.ts") },
+    ...pageDirs.flatMap((dir) => collectMatchingFiles(path.join(root, dir), () => true).map((entry) => ({ rel: `${dir}/${entry.rel}`, abs: entry.abs }))),
+    { rel: "apps/app/test/alpha.tsx", abs: path.join(root, "apps/app/test/alpha.tsx") },
+    { rel: "apps/app/test/review-support.tsx", abs: path.join(root, "apps/app/test/review-support.tsx") },
   ]);
 }
 

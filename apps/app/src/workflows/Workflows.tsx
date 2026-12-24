@@ -1,5 +1,5 @@
 // spec/app/workflows/list.md, "Story: Find a workflow"; spec/app/workflows/index.md, "Story: Open a workflow"; spec/app/shell/index.md, "On the launcher the first page of Settings and of Workflows draws no Back, and Android's Back still leaves it"
-import { Button, EmptyState, Input, ListRow, Screen, Spinner, StatusDot, Switch, WorkflowChoice, WorkflowRow as WorkflowRowView, cn, focusRing } from "@repo/ui";
+import { Button, EmptyState, Input, ListRow, Screen, Spinner, StatusDot, Switch, WorkflowChoice, WorkflowRow as WorkflowRowView, cn, dateFormat, focusRing } from "@repo/ui";
 import { Effect, Exit } from "effect";
 import { AlertCircle, Bell, Calendar, ChevronDown, ChevronRight, Clock as ClockIcon, Info, Phone, Plus, Repeat, Search, Sparkles, Sun, Workflow, X } from "lucide-react";
 import { type MouseEvent, type RefCallback, type RefObject, memo, use, useCallback, useMemo, useRef, useState } from "react";
@@ -81,7 +81,7 @@ const launcherHeader = {
 };
 /** The body of a page inside Workflows, with 24px horizontal padding. */
 const inset = "-mx-4 -mt-1 flex flex-col px-6 pt-2";
-const fullDate = new Intl.DateTimeFormat(undefined, { dateStyle: "full", timeStyle: "short" });
+const fullDate = dateFormat({ dateStyle: "full", timeStyle: "short" });
 
 function listLabel(kind: keyof typeof kinds, status: keyof typeof statuses) {
   const type = kind === "AllKinds" ? "All workflows" : kinds[kind];

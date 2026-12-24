@@ -24,8 +24,10 @@ import android.Manifest
 import android.app.Application
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.provider.CalendarContract
+import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -43,6 +45,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
+import androidx.core.content.edit
 import androidx.core.net.toUri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.lifecycleScope
@@ -136,11 +139,24 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
     private val placedEventRows = mutableMapOf<Int, PlacedEventRow>()
     private var placedEventDetail: Pair<CalendarUiState, LayoutCoordinates>? = null
 
+    private var refusedBefore = false
+
+    // spec/app/calendar/index.md, "After asking, "Open Calendar settings" sends the owner to Android's settings"
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
-    ) {
+    ) { answers ->
         store.refreshLocalCalendar()
         refreshRemote()
+        if (refusedBefore && answers.containsValue(false) && answers.keys.none(::shouldShowRequestPermissionRationale)) {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+        }
+    }
+
+    private fun requestAccess(permissions: Array<String>) {
+        val asked = getPreferences(MODE_PRIVATE)
+        refusedBefore = asked.getBoolean(ACCESS_ASKED, false) && permissions.none(::shouldShowRequestPermissionRationale)
+        asked.edit { putBoolean(ACCESS_ASKED, true) }
+        permissionLauncher.launch(permissions)
     }
 
     // spec/app/calendar/sharing.md, "A check is asked only on Home or Calendar, while Alpha can be seen, on a screen that is not sensitive"
@@ -427,7 +443,7 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
                         }
                     },
                     onRequestPermissions = {
-                        permissionLauncher.launch(
+                        requestAccess(
                             arrayOf(
                                 Manifest.permission.READ_CALENDAR,
                                 Manifest.permission.WRITE_CALENDAR,
@@ -649,7 +665,7 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
             checkSelfPermission(it) != android.content.pm.PackageManager.PERMISSION_GRANTED
         }
         if (missing.isNotEmpty()) {
-            permissionLauncher.launch(missing.toTypedArray())
+            requestAccess(missing.toTypedArray())
             return false
         }
         return true
@@ -850,6 +866,7 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
             ParsedCalendarIntent.Mode.VIEW_DATE -> {
                 parsed.epochMs?.let { epoch ->
                     val date = Instant.ofEpochMilli(epoch).atZone(zone).toLocalDate()
+                    store.closeEventDetail()
                     store.selectDate(date)
                     store.selectViewMode(CalendarViewMode.DAY)
                 }
@@ -860,5 +877,6 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
 
     private companion object {
         const val CALENDAR_PANEL_STATE = "calendar_panel"
+        const val ACCESS_ASKED = "access_asked"
     }
 }

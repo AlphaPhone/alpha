@@ -3,7 +3,6 @@ import {
   DRIVE_MIME_TYPES,
   DriveProtocolFailed,
   buildDocInsertText,
-  classifyDriveError,
   extractDocPlainText,
   extractSlideTextAndNotes,
   isDriveRevisionConflict,
@@ -17,8 +16,9 @@ import * as Viewer from "../../gen/app__drive__viewer.effect.vibe"
 import * as Prefs from "../../gen/app__settings__preferences.effect.vibe"
 import { Cloud, cloudDriveClient, decodeUtf8Base64 } from "../platform/index.vibe"
 import { From, type Job, type SentBy, answer, contained, reacting, run, started, together } from "../runtime/index.vibe"
-import { canonicalDriveApprovalDigest, fileKindOfMime, frameUntrustedDriveData, isExternalEmailForAccount } from "./mapping.ts"
+import { canonicalDriveApprovalDigest, changeRefused, fileKindOfMime, frameUntrustedDriveData, isExternalEmailForAccount } from "./mapping.ts"
 import { ownerDriveScope as scopeOf } from "./sharing-shell.vibe"
+import { showFolder } from "./shell.vibe"
 import { DriveStore, driveStoreFor, type StagedAgentAction } from "./store.vibe"
 
 error MissingAgentTarget { readonly detail: string }
@@ -55,19 +55,7 @@ export effect function openDriveTarget(target: { readonly fileId?: string; reado
     const folderNum = store.fileNumber(target.folderId)
     const cur = try drive.get()
     if (!store.isCurrent() || cur.account !== dState.account) return false
-    if (cur.tab !== "FilesTab" && Drive.canSelectTab(cur, "FilesTab", "Owner")) {
-      try contained(drive.send({ type: "selectTab", tab: "FilesTab" }, From.owner), "switch to Files for folder deep link")
-    }
-    const afterTab = try drive.get()
-    if (!store.isCurrent() || afterTab.account !== dState.account) return false
-    if (Drive.canEnterFolder(afterTab, folderNum, "Owner")) {
-      const folderId = target.folderId
-      const folderName = store.fileById(folderId)?.name ?? "Folder"
-      try store.update((now) => ({ ...now, folderTrail: [...now.folderTrail, { numId: folderNum, fileId: folderId, name: folderName }] }))
-      if (!store.isCurrent()) return false
-      return try contained(drive.send({ type: "enterFolder", folderId: folderNum }, From.owner), "enter deep linked folder")
-    }
-    return false
+    return try showFolder(folderNum)
   }
   if (target.fileId !== undefined && target.fileId !== "") {
     const offlineAvail = store.snapshot().offlineFileIds.includes(target.fileId)
@@ -433,7 +421,7 @@ effect function runAgentWriteEffect(
   if (isDriveRevisionConflict(res.failure) && (act === "ActEditDoc" || act === "ActEditSlide")) {
     return { type: "writeConflicted", attemptId }
   }
-  return { type: "writeAnswered", attemptId, confirmed: false, known: classifyDriveError(res.failure) !== "offline" }
+  return { type: "writeAnswered", attemptId, confirmed: false, known: changeRefused(res.failure) }
 }
 
 effect function runAgentReadBackEffect(ticket: number, accountNum: number, act: DriveAction, targetItem: number): Event!!AgentPorts {

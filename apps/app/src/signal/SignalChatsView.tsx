@@ -351,10 +351,12 @@ export function SignalChatsView({
   const machineQuery = shown.list.state.selected.query;
   const [prevMachineQuery, setPrevMachineQuery] = useState(machineQuery);
   const [searchText, setSearchText] = useState(machineQuery);
+  const [clearedHere, setClearedHere] = useState(false);
 
   if (machineQuery !== prevMachineQuery) {
     setPrevMachineQuery(machineQuery);
-    setSearchText(machineQuery);
+    setClearedHere(false);
+    if (machineQuery === "" && !clearedHere) setSearchText("");
   }
 
   const activeTab = shown.list.state.selected.tab;
@@ -382,6 +384,7 @@ export function SignalChatsView({
 
   const handleSearchChange = (next: string) => {
     setSearchText(next);
+    if (next.trim() === "") setClearedHere(true);
     runDesk((desk) => desk.search(next));
   };
 

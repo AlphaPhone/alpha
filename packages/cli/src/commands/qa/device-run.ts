@@ -178,13 +178,15 @@ function needsSetup(qa: QaCase, reason: string): DeviceCaseResult {
   return { id: qa.id, area: qa.area, prompt: qa.prompt, status: "needs-setup", checks: [{ name: "setup", verdict: "unchecked", reason }], skipped: `Not asked: ${reason}` };
 }
 
+const outcomes: ReadonlyMap<string, string> = new Map([["ReportedApplied", "applied"], ["ReportedNothingRan", "failed"], ["ReportedUnknown", "unknown"]]);
+
 /** The receipt the phone handed back for each operation of `turn` it ran, as the agent stored it. */
-function receiptsOf(turn: StoreTurn | undefined): Receipt[] {
+export function receiptsOf(turn: StoreTurn | undefined): Receipt[] {
   return (turn?.operations ?? []).flatMap((operation) => {
-    const reported = /Reported(\w+)/.exec(operation.phase)?.[1];
+    const reported = /Reported\w+/.exec(operation.phase)?.[0];
     const status = record(operation.result).status;
     if (reported === undefined && (operation.result === null || operation.result === undefined)) return [];
-    return [{ operation: operation.type, outcome: (reported ?? "unknown").toLowerCase(), ...(typeof status === "string" ? { status } : {}) }];
+    return [{ operation: operation.type, outcome: outcomes.get(reported ?? "") ?? "unknown", ...(typeof status === "string" ? { status } : {}) }];
   });
 }
 

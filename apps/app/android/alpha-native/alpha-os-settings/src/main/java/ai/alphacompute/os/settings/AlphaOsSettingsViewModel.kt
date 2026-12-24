@@ -206,7 +206,7 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
             initialTheme = if (oobePreferences.isOobeCompleted()) {
                 client.state.value.themes.activeThemeMode
             } else {
-                AlphaThemeMode.InkDark
+                AlphaThemeProvider.resolvePersistedThemeMode(settingsPrefs, fallback = AlphaThemeMode.InkDark)
             },
         )
         providerKeysController.start(initialMode = client.state.value.localAi.mode)
@@ -362,6 +362,7 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun onSettingsResumed() {
         client.refreshAppearance()
+        client.refreshProfile()
         _seeScreenEnabled.value = AlphaThemeProvider.resolvePersistedSeeScreenEnabled(settingsPrefs)
         viewModelScope.launch(Dispatchers.IO) {
             _askBeforeActingEnabled.value = AlphaAskFirstChoice.resolve(choicesStore)

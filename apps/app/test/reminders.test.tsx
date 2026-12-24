@@ -3,7 +3,7 @@
 import type { AndroidReminderCancelInput, AndroidReminderTarget } from "@elizaos/os-bridges";
 import type { ReminderItemRecord, ReminderListRecord, RemindersSnapshot } from "@repo/launcher-records";
 import { HttpClient, HttpClientResponse } from "effect/http";
-import { Effect, Layer, Schema } from "effect";
+import { Clock, Effect, Layer, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Machine as Home } from "../gen/app__home.effect.vibe";
@@ -33,6 +33,7 @@ import {
   deleteReminderItem,
   deleteReminderList,
   saveReminderDraft,
+  snoozeReminderItem,
   syncRemindersNow,
   toggleReminderComplete,
   updateReminderList,
@@ -66,6 +67,7 @@ interface AgentRecorder {
   snapshot: RemindersSnapshot;
   refuseWrites?: number;
   readsOffline?: boolean;
+  completionAnswers?: Promise<void>;
   readonly calls: { readonly method: string; readonly path: string; readonly query: string; readonly key: string | undefined; readonly body: Record<string, unknown> }[];
 }
 
@@ -88,7 +90,10 @@ function makeFakeAgentReminders(initialNowMs: number, held: readonly ReminderIte
   };
   const layer = Layer.succeed(
     HttpClient.HttpClient,
-    HttpClient.make((request, url) => Effect.sync(() => {
+    HttpClient.make((request, url) => Effect.andThen(Effect.suspend(() => {
+      const waiting = url.pathname.endsWith("/complete") ? recorder.completionAnswers : undefined;
+      return waiting === undefined ? Effect.void : Effect.promise(() => waiting);
+    }), Effect.sync(() => {
       const path = url.pathname;
       const method = request.method;
       const rawBody = request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : "";
@@ -145,7 +150,7 @@ function makeFakeAgentReminders(initialNowMs: number, held: readonly ReminderIte
         recorder.snapshot = {
           ...recorder.snapshot,
           version: recorder.snapshot.version + 1,
-          items: recorder.snapshot.items.map((i) => (i.id === id ? { ...i, ...parsed } : i)),
+          items: recorder.snapshot.items.map((i) => (i.id === id ? { ...i, ...parsed, revision: i.revision + 1 } : i)),
         };
         return HttpClientResponse.fromWeb(request, new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "content-type": "application/json" } }));
       }
@@ -163,13 +168,13 @@ function makeFakeAgentReminders(initialNowMs: number, held: readonly ReminderIte
           recorder.snapshot = {
             ...recorder.snapshot,
             version: recorder.snapshot.version + 1,
-            items: recorder.snapshot.items.map((i) => (i.id === id ? (item ?? { ...i, completed: true }) : i)),
+            items: recorder.snapshot.items.map((i) => (i.id === id ? { ...(item ?? { ...i, completed: true }), revision: i.revision + 1 } : i)),
           };
         } else if (action === "reopen") {
           recorder.snapshot = {
             ...recorder.snapshot,
             version: recorder.snapshot.version + 1,
-            items: recorder.snapshot.items.map((i) => (i.id === id ? { ...i, completed: false, completedAtMs: null } : i)),
+            items: recorder.snapshot.items.map((i) => (i.id === id ? { ...i, completed: false, completedAtMs: null, revision: i.revision + 1 } : i)),
           };
         } else if (action === "restore") {
           const prior = parsed.item as ReminderItemRecord | undefined;
@@ -190,13 +195,13 @@ function makeFakeAgentReminders(initialNowMs: number, held: readonly ReminderIte
           recorder.snapshot = {
             ...recorder.snapshot,
             version: recorder.snapshot.version + 1,
-            items: recorder.snapshot.items.map((i) => (i.id === id ? { ...i, snoozedUntilMs: untilMs } : i)),
+            items: recorder.snapshot.items.map((i) => (i.id === id ? { ...i, snoozedUntilMs: untilMs, notifiedAtMs: null, revision: i.revision + 1 } : i)),
           };
         }
         return HttpClientResponse.fromWeb(request, new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "content-type": "application/json" } }));
       }
       return HttpClientResponse.fromWeb(request, new Response(JSON.stringify({}), { status: 200, headers: { "content-type": "application/json" } }));
-    })),
+    }))),
   );
   return { recorder, layer };
 }
@@ -210,6 +215,7 @@ const withReminders = [
 interface ArmedCall {
   readonly id: string;
   readonly at: number;
+  readonly occurrenceId: string;
 }
 
 function makePlatform(nowMs: number, agentHttp: Layer.Layer<HttpClient.HttpClient>, armed?: ArmedCall[]) {
@@ -220,14 +226,28 @@ function makePlatform(nowMs: number, agentHttp: Layer.Layer<HttpClient.HttpClien
   );
   const withClock = Layer.provideMerge(base, clock);
   if (!armed) return withClock;
+  const receipts = new Map<string, string>();
   const fakePhoneReminders = Layer.succeed(PhoneReminders, {
     present: true,
     schedule: (input) => Effect.sync(() => {
-      armed.push({ id: input.id, at: input.at });
+      armed.push({ id: input.id, at: input.at, occurrenceId: crypto.randomUUID() });
       return { id: input.id, status: "scheduled", at: input.at, mode: "inexact", message: "" };
     }),
-    cancel: (input) => Effect.succeed({ id: input.id, status: "cancelled", mode: "inexact", message: "" }),
-    list: () => Effect.succeed({ reminders: [], notificationsEnabled: true }),
+    cancel: (input) => Effect.suspend(() => {
+      const bound = receipts.get(input.operationId);
+      if (bound !== undefined && bound !== input.bindingHash) return Effect.fail(new RemindersUnread({ cause: "Reminder operation binding changed" }));
+      receipts.set(input.operationId, input.bindingHash);
+      armed.splice(0, armed.length, ...armed.filter(({ occurrenceId }) => occurrenceId !== input.target.occurrenceId));
+      return Effect.succeed({ id: input.id, status: "cancelled" as const, mode: "inexact" as const, message: "" });
+    }),
+    list: () => Effect.sync(() => ({
+      notificationsEnabled: true,
+      reminders: armed.map(({ id, at: ringsAt, occurrenceId }) => ({
+        id, title: id, body: "", occurrenceId, createdAt: nowMs, at: ringsAt, dueAt: ringsAt, alertMinutes: 0,
+        target: { sourceId: id, sourceRevision: "1", reminderId: id, occurrenceId, revision: "1" },
+        status: "scheduled" as const, mode: "inexact" as const, history: [],
+      })),
+    })),
     operate: () => Effect.succeed({ status: "unknown" as const }),
     pendingTap: () => Effect.succeed({}),
     consumeTap: () => Effect.void,
@@ -462,6 +482,18 @@ describe("Reminders full journeys", () => {
     expect(storeView().snapshot.items.find((i) => i.id === recurring!.id)).toMatchObject({
       dueDate: today, revision: restored.revision + 2, agentTaskId: "restored-task",
     });
+
+    // spec/app/reminders/index.md, "Undo within five seconds restores a hidden deletion or reverts the completed reminder's exact prior state": an Undo tapped before the agent has answered the completion waits for the answer
+    let answerCompletion = () => {};
+    recorder.completionAnswers = new Promise((resolve) => { answerCompletion = resolve; });
+    prev = await writeId();
+    await drawn(() => runtime.runPromise(toggleReminderComplete(recurring!.id)));
+    await press("Undo");
+    expect(storeView().snapshot.items.find((i) => i.id === recurring!.id)?.dueDate).toBe(expectedNext);
+    recorder.completionAnswers = undefined;
+    await drawn(answerCompletion);
+    await until(alpha, runtime, RemindersMachine.Machine, (s) => s.undo.holding === "Undone" && s.write.id === prev + 2 && s.write.outcome === "Confirmed");
+    expect(storeView().snapshot.items.find((i) => i.id === recurring!.id)?.dueDate).toBe(today);
 
     // spec/app/reminders/index.md, "Creating, updating and moving a reminder validates its list, due time and recurrence and sends one write at a time"
     prev = await writeId();
@@ -735,6 +767,35 @@ describe("Reminders full journeys", () => {
     await until(alpha, runtime, RemindersMachine.Machine, (s) => s.sync.status === "Loaded" && !s.again && s.items.length >= 2);
     expect(storeView().snapshot.items.some((i) => i.id === "rem_chat_1")).toBe(true);
 
+    // spec/app/reminders/alerts.md, "Cancelling removes a scheduled or ringing alert and clears the banner if it was showing": deleting a reminder, alone or with its list, withdraws the phone's alarm for it and no other, also after a delete the agent refused put it back
+    armed.splice(0, armed.length, { id: "7", at: fireAt, occurrenceId: "7" });
+    const tomorrow = quickDatePresets(world.now).tomorrow;
+    prev = await writeId();
+    const ladder = await runtime.runPromise(createReminderItem({ listId: DEFAULT_LIST_ID, title: "Return ladder", dueDate: tomorrow }));
+    await waitConfirmedAfter(prev);
+    prev = await writeId();
+    const errands = await runtime.runPromise(createReminderList("Errands", "blue", "list"));
+    await waitConfirmedAfter(prev);
+    prev = await writeId();
+    const parcel = await runtime.runPromise(createReminderItem({ listId: errands!.id, title: "Post parcel", dueDate: tomorrow }));
+    await waitConfirmedAfter(prev);
+    await expect.poll(() => armed.map(({ id }) => id)).toEqual(["7", ladder!.id, parcel!.id]);
+    recorder.refuseWrites = 409;
+    await drawn(() => runtime.runPromise(deleteReminderItem(ladder!.id)));
+    await later(alpha, 5_100);
+    await until(alpha, runtime, RemindersMachine.Machine, (s) => s.write.outcome === "Refused" && s.sync.status === "Loaded");
+    await expect.poll(() => armed.map(({ id }) => id)).toEqual(["7", parcel!.id, ladder!.id]);
+    recorder.refuseWrites = undefined;
+    prev = await writeId();
+    await drawn(() => runtime.runPromise(deleteReminderItem(ladder!.id)));
+    await later(alpha, 5_100);
+    await waitConfirmedAfter(prev);
+    await expect.poll(() => armed.map(({ id }) => id)).toEqual(["7", parcel!.id]);
+    prev = await writeId();
+    await drawn(() => runtime.runPromise(deleteReminderList(errands!.id, "CascadeItems", first.bulkReview())));
+    await waitConfirmedAfter(prev);
+    await expect.poll(() => armed.map(({ id }) => id)).toEqual(["7"]);
+
     // spec/app/reminders/editor.md, "Story: Create and edit a reminder safely": one way to add, a page of its own with Back and Save
     prev = await writeId();
     expect(offered("New reminder").length).toBe(1);
@@ -839,6 +900,15 @@ describe("Reminders full journeys", () => {
     await hardware("back");
     await until(alpha, runtime, RemindersMachine.Machine, (s) => s.view.tag === "Overview");
     expect((await alpha.runtime.runPromise(Shell.use((m) => m.get()))).trail).toEqual(["Reminders"]);
+    await fill("Search reminders", "oat");
+    await until(alpha, runtime, RemindersMachine.Machine, (s) => s.searchOpen);
+    expect(document.querySelector('section[aria-label="Smart lists"]')).toBeNull();
+    await hardware("back");
+    await until(alpha, runtime, RemindersMachine.Machine, (s) => !s.searchOpen);
+    expect({
+      trail: (await alpha.runtime.runPromise(Shell.use((m) => m.get()))).trail, query: input("Search reminders")?.value,
+      overview: document.querySelector('section[aria-label="Smart lists"]') !== null,
+    }).toEqual({ trail: ["Reminders"], query: "", overview: true });
 
     // spec/app/reminders/index.md, "Creating, updating and moving a reminder validates its list, due time and recurrence and sends one write at a time"
     let prev = await writeId();
@@ -990,7 +1060,7 @@ describe("Reminders full journeys", () => {
 
   // spec/app/reminders/alerts.md, "Story: Alert on due reminders and act from the banner"
   it("snoozes from a long-open banner using click time and persists plus reschedules recurring banner completion", async () => {
-    const { world, recorder, alpha, runtime } = await launchReminders(baseNow);
+    const { world, recorder, alpha, runtime, storeView, writeId, waitConfirmedAfter } = await launchReminders(baseNow);
     const scheduledAt = new Date(world.now + 10 * 60_000);
     const fireDate = formatCivilDate(civilDateAt(scheduledAt.getTime()));
     const item = await runtime.runPromise(createReminderItem({
@@ -1019,6 +1089,47 @@ describe("Reminders full journeys", () => {
     const persistedRaw = localStorage.getItem("alpha.reminders.snapshot@1");
     expect(persistedRaw).not.toBeNull();
     expect((JSON.parse(persistedRaw!) as RemindersSnapshot).items.find((one) => one.id === item!.id)?.dueDate).toBe(expectedNext);
+
+    // spec/app/reminders/alerts.md, "Scheduling arms a reminder for its due time (including already-due overdue reminders) and replaces any earlier schedule for that reminder": a ringing reminder completed or snoozed in the list stops ringing and waits for its new time
+    const held = (id: string) => storeView().snapshot.items.find((one) => one.id === id);
+    const ringing = async (title: string, recurrence: "none" | "daily", minutesAhead: number) => {
+      const dueAt = new Date((await runtime.runPromise(Clock.currentTimeMillis)) + minutesAhead * 60_000);
+      const prev = await writeId();
+      const made = await runtime.runPromise(createReminderItem({
+        listId: DEFAULT_LIST_ID, title, dueDate: formatCivilDate(civilDateAt(dueAt.getTime())),
+        dueMinute: dueAt.getHours() * 60 + dueAt.getMinutes(), alertMinutes: 0, recurrence,
+      }));
+      await waitConfirmedAfter(prev);
+      await later(alpha, minutesAhead * 60_000);
+      await until(alpha, runtime, AlertsMachine.Machine, (s) => s.bannerId > 0);
+      return made!;
+    };
+    const plants = await ringing("Water plants", "daily", 10);
+    let prev = await writeId();
+    await drawn(() => runtime.runPromise(toggleReminderComplete(plants.id)));
+    await waitConfirmedAfter(prev);
+    await until(alpha, runtime, AlertsMachine.Machine, (s) => s.bannerId === 0 && s.entries.every((entry) => entry.phase === "Scheduled"));
+    expect(document.querySelector("[role=alertdialog]")).toBeNull();
+    expect(held(plants.id)).toMatchObject({ dueDate: advanceDueDate(plants.dueDate!, "daily"), history: [{}] });
+
+    const oven = await ringing("Check oven", "none", 10);
+    prev = await writeId();
+    await drawn(() => runtime.runPromise(snoozeReminderItem(oven.id, "1h")));
+    await waitConfirmedAfter(prev);
+    await until(alpha, runtime, AlertsMachine.Machine, (s) => s.bannerId === 0);
+    await later(alpha, 60 * 60_000);
+    await until(alpha, runtime, AlertsMachine.Machine, (s) => s.bannerId > 0);
+
+    // spec/app/reminders/alerts.md, "Dismissing from the banner silences the exact ringing revision, clears the banner and syncs once": the reminder then checked off in the list can still be undone
+    await press("Dismiss reminder alert");
+    await until(alpha, runtime, AlertsMachine.Machine, (s) => s.bannerId === 0 && s.entries.every((entry) => entry.attempt.outcome !== "Sent"));
+    prev = await writeId();
+    await drawn(() => runtime.runPromise(toggleReminderComplete(oven.id)));
+    await waitConfirmedAfter(prev);
+    prev = await writeId();
+    await press("Undo");
+    await until(alpha, runtime, RemindersMachine.Machine, (s) => s.write.id > prev && s.write.outcome !== "Sent");
+    expect([held(oven.id)?.completed, recorder.snapshot.items.find((one) => one.id === oven.id)?.completed]).toEqual([false, false]);
   });
 
   // spec/app/reminders/alerts.md, "Story: Alert on due reminders and act from the banner"
@@ -1093,7 +1204,7 @@ describe("Reminders full journeys", () => {
     expect(cancelled).toEqual([{
       id: item.id,
       target: liveTarget,
-      operationId: `cancel-${item.id}-${item.revision}`,
+      operationId: `cancel-${liveTarget.occurrenceId}`,
       bindingHash: expectedHash,
     }]);
 
@@ -1321,7 +1432,7 @@ describe("Reminders full journeys", () => {
 
   // spec/app/reminders/editor.md, "Story: Create and edit a reminder safely"
   it("populates due date and time via 1-tap preset chips in the reminder editor and saves cleanly", async () => {
-    const { storeView, writeId, waitConfirmedAfter } = await launchReminders(baseNow);
+    const { alpha, runtime, storeView, writeId, waitConfirmedAfter } = await launchReminders(baseNow);
     const presets = quickDatePresets(baseNow);
 
     await press("New reminder");
@@ -1361,6 +1472,17 @@ describe("Reminders full journeys", () => {
     expect(saved).toBeDefined();
     expect(saved?.dueDate).toBe(presets.tomorrow);
     expect(saved?.dueMinute).toBe(9 * 60);
+
+    // spec/app/reminders/editor.md, "Story: Create and edit a reminder safely": moving the day keeps an explicit choice of no alert
+    await drawn(() => runtime.runPromise(beginEditReminder(saved!)));
+    await press(/^Alert/);
+    await press("No alert");
+    await until(alpha, runtime, Editor, (e) => e.page === "FormPage");
+    await press("Next week");
+    const movedWrite = await writeId();
+    await press("Save");
+    await waitConfirmedAfter(movedWrite);
+    expect(storeView().snapshot.items.find((item) => item.id === saved?.id)).toMatchObject({ dueDate: presets.nextWeek, alertMinutes: null });
   });
 
   // spec/app/reminders/index.md, "Story: Create, update, move, complete and delete reminders with Undo"

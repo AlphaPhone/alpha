@@ -34,7 +34,7 @@ import { DriveStore, driveOwnerFor, driveStoreFor } from "../src/drive/store.vib
 import home from "../src/home/index.tsx";
 import { cloudDriveClient, readOfflinePin, removeOfflinePin, saveOfflinePin } from "../src/platform/drive.vibe";
 import { From, untimed } from "../src/runtime/index.vibe";
-import { closeAll, drawn, later, only, open, openOver, press, underAct, until } from "./alpha.tsx";
+import { choose, closeAll, drawn, fill, hardware, later, only, open, openOver, press, typeInto, underAct, until } from "./alpha.tsx";
 import type { FakeDriveAccount } from "./fakes/drive.ts";
 import { type Scene, scene } from "./fakes/scene.ts";
 import { fakeWorld } from "./fakes/world.vibe";
@@ -231,7 +231,17 @@ describe("Alpha Phone Google Drive app", () => {
   });
 
   it(`Browses Home Suggested & Activity, Starred, Shared, Files (My Drive & Shared drives), breadcrumbs, sort, grid/list and multi-select (spec/app/drive/index.md, "Story: Browse my Google Drive")`, async () => {
-    const { world, alpha, rt } = await openDriveWorld();
+    const { world, alpha, rt } = await openDriveWorld((w) => {
+      const projects = w.drive.files.find((f) => f.id === "folder-projects");
+      if (!projects) throw new Error("Missing Projects folder");
+      w.drive.files.push(
+        { ...projects, id: "folder-plans", name: "Plans", parents: ["folder-projects"], starred: false },
+        { ...projects, id: "folder-drafts", name: "Drafts", parents: ["folder-plans"], starred: false },
+      );
+      const budget = w.drive.files.find((f) => f.id === "sheet-budget");
+      if (!budget) throw new Error("Missing Budget sheet");
+      Object.assign(budget, { modifiedTime: "2026-10-01T12:00:00Z", modifiedByMeTime: "2026-10-01T12:00:00Z", viewedByMeTime: "2026-10-01T12:00:00Z" });
+    });
 
     await afterDraw(() => {
       expect(document.body.textContent).toContain("Q4 Strategy Plan");
@@ -263,18 +273,73 @@ describe("Alpha Phone Google Drive app", () => {
     await until(alpha, rt, Drive, (d) => d.folderStack.length === 1 && d.listing.status === "Loaded");
     await afterDraw(() => expect(document.body.textContent).toContain("Handbook.pdf"));
 
-    await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "navigateBreadcrumbRoot" }, From.owner)));
-    await until(alpha, rt, Drive, (d) => d.folderStack.length === 0 && d.listing.status === "Loaded");
+    const folderPath = () => [...document.querySelectorAll("nav[aria-label='Folder path'] button")].map((crumb) => crumb.textContent);
+    const inFolders = (depth: number) => until(alpha, rt, Drive, (d) => d.folderStack.length === depth && d.listing.status === "Loaded");
+    await clickByText("Plans");
+    await inFolders(2);
+    await clickByText("Drafts");
+    await inFolders(3);
+    await afterDraw(() => expect(folderPath()).toEqual(["My Drive", "Projects", "Plans", "Drafts"]));
+    await clickByText("Projects");
+    await inFolders(1);
+    await afterDraw(() => {
+      expect(folderPath()).toEqual(["My Drive", "Projects"]);
+      expect(document.body.textContent).toContain("Handbook.pdf");
+    });
+
+    await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "selectDrawerView", view: "RecentView" }, From.owner)));
+    await until(alpha, rt, Drive, (d) => d.drawerView === "RecentView" && d.listing.status === "Loaded");
+    await clickByText("Back");
+    await until(alpha, rt, Drive, (d) => d.drawerView === "NoDrawerView" && d.listing.status === "Loaded");
+    await press("Search in Drive", "openSearch");
+    await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "updateSearch", query: "Plans", filters: BrowserModel.defaultFilters, now: untimed }, From.owner)));
+    await later(alpha, 350);
+    await until(alpha, rt, Drive, (d) => d.listing.status === "Loaded" && d.searchPause.ticket === 0);
+    await clickByText("Plans", document.querySelector("[role=search]")?.parentElement ?? document);
+    await inFolders(1);
+    await afterDraw(() => expect(folderPath()).toEqual(["My Drive", "Plans"]));
+
+    world.drive.offline = true;
+    await clickByText("My Drive");
+    await until(alpha, rt, Drive, (d) => d.folderStack.length === 0 && d.listing.status === "Failed");
+    await afterDraw(() => {
+      expect(document.body.textContent).toContain("Files didn’t load");
+      expect(document.body.textContent).not.toContain("Drafts");
+    });
+    world.drive.offline = false;
+    await clickByText("Try again");
+    await inFolders(0);
+    await afterDraw(() => expect(document.body.textContent).toContain("2026 Budget"));
 
     await clickByText("Shared drives");
     await until(alpha, rt, Drive, (d) => d.filesRoot === "SharedDrivesRoot" && d.listing.status === "Loaded");
     await afterDraw(() => expect(document.body.textContent).toContain("Engineering Team"));
+
+    await clickByText("Home");
+    await until(alpha, rt, Drive, (d) => d.tab === "HomeTab" && d.listing.status === "Loaded");
+    await clickByText("Projects");
+    await inFolders(1);
+    await afterDraw(() => {
+      expect(folderPath()).toEqual(["My Drive", "Projects"]);
+      expect(document.body.textContent).toContain("Handbook.pdf");
+    });
 
     await clickByText("My Drive");
     await until(alpha, rt, Drive, (d) => d.filesRoot === "MyDriveRoot" && d.listing.status === "Loaded");
 
     await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "setSort", key: "SortName" }, From.owner)));
     await until(alpha, rt, Drive, (d) => d.sortKey === "SortName" && d.listing.status === "Loaded");
+    // spec/app/drive/index.md, "The owner sorts by any of the five official Drive sort keys, toggles direction and switches between list and grid views"
+    for (const [key, field] of [["SortModified", "modifiedTime"], ["SortModifiedByMe", "modifiedByMeTime"], ["SortOpenedByMe", "viewedByMeTime"], ["SortStorageUsed", "quotaBytesUsed"]] as const) {
+      for (const sortDir of ["Desc", "Asc"]) {
+        await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "setSort", key }, From.owner)));
+        await until(alpha, rt, Drive, (d) => d.sortKey === key && d.sortDir === sortDir && d.listing.status === "Loaded");
+        const shown = store.snapshot().files.map((file) => file[field] ?? "");
+        const least = shown.reduce((a, b) => (b < a ? b : a));
+        expect(new Set(shown).size).toBeGreaterThan(1);
+        expect(shown.at(sortDir === "Asc" ? 0 : -1)).toBe(least);
+      }
+    }
     await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "toggleViewMode" }, From.owner)));
     await until(alpha, rt, Drive, (d) => d.viewMode === "GridView");
 
@@ -288,6 +353,9 @@ describe("Alpha Phone Google Drive app", () => {
       expect(exitBtn).not.toBeNull();
       expect(exitBtn?.parentElement?.querySelector("h2")?.textContent?.trim()).toBe("2");
     });
+    await choose("More selection options", "Download");
+    await clickDialogButton("PDF Document (.pdf)");
+    await until(alpha, rt, Drive, (d) => d.transferStatus === "TransferDone");
 
     await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "batchMutation", kind: "ToggleStar", dest: 0 }, From.owner)));
     await until(alpha, rt, Drive, (d) => d.selectedIds.length === 0 && !inFlight(d.mutation));
@@ -376,13 +444,22 @@ describe("Alpha Phone Google Drive app", () => {
 
     await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "stageTrash", itemId: imgNum, now: untimed }, From.owner)));
     await waitState("trashHeld2", getD, (d) => d.trashUndo.holding === "Held");
+    world.drive.refuseOnceIds.add("img-diagram");
+    await later(alpha, 5_500);
+    await waitState("trashRefused", getD, (d) => d.trashAttempt.outcome === "Refused");
+    expect(world.drive.files.find((f) => f.id === "img-diagram")?.trashed).toBe(false);
+    await afterDraw(() => clickByText("Retry"));
+    await waitState("trashHeld3", getD, (d) => d.trashUndo.holding === "Held");
     await later(alpha, 5_500);
     await waitState("trashReleased", getD, (d) => d.trashUndo.holding === "Released" && !inFlight(d.trashAttempt));
     expect(world.drive.files.find((f) => f.id === "img-diagram")?.trashed).toBe(true);
 
     await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "selectDrawerView", view: "TrashView" }, From.owner)));
     await waitState("TrashView", getD, (d) => d.drawerView === "TrashView" && d.listing.status === "Loaded");
-    await afterDraw(() => expect(document.body.textContent).toContain("Old Draft"));
+    await afterDraw(() => {
+      expect(document.body.textContent).toContain("Old Draft");
+      expect(document.body.textContent).not.toMatch(/Deletes forever in \d+ days/u);
+    });
 
     const oldNum = store.fileNumber("doc-old");
     await rt.runPromise(Effect.flatMap(Sharing, (m) => m.send({
@@ -414,7 +491,7 @@ describe("Alpha Phone Google Drive app", () => {
   });
 
   it(`Supports Search with Type, People and Modified filters plus debounce (spec/app/drive/index.md, "Story: Browse my Google Drive")`, async () => {
-    const { alpha, rt } = await openDriveWorld();
+    const { world, alpha, rt } = await openDriveWorld();
     const store = rt.runSync(DriveStore);
 
     const browse = driveScreen();
@@ -467,6 +544,138 @@ describe("Alpha Phone Google Drive app", () => {
     expect(screenRunNow(back, false, searchVisit)).toBe("ControlNotRun");
     expect(screenRunNow(openSearch, false, browseVisit)).toBe("ControlNotRun");
     expect(screenRunNow(openSearch, false, screenVisit(driveScreen(), "Press Search in Drive"))).toBe("ControlRunsNow");
+
+    await rt.runPromise(store.update((now) => ({ ...now, files: now.files.map((f) => ({ ...f, modifiedTime: "2023-05-01T10:00:00Z" })) })));
+    await press("Search in Drive", "openSearch");
+    await clickByText("Modified");
+    await afterDraw(() => expect(document.body.textContent).toContain(`Last year (${new Date(world.now).getFullYear() - 1})`));
+    await clickDialogButton("Close Modified filter");
+    const personFiltered = () => document.querySelector("[aria-label='Clear people filter']") !== null;
+    await clickByText("People");
+    await clickByText("Alex Owner");
+    await afterDraw(() => expect(personFiltered()).toBe(true));
+    await clickByText(back.label);
+    await until(alpha, rt, Drive, (d) => !d.searching);
+    await press("Search in Drive", "openSearch");
+    await until(alpha, rt, Drive, (d) => d.searching);
+    await afterDraw(() => expect(document.querySelector("[role=search]")).not.toBeNull());
+    expect(personFiltered()).toBe(false);
+
+    const [plan, picture, report] = ["doc-q4", "img-diagram", "html-report"].map((id) => world.drive.files.find((f) => f.id === id));
+    if (!plan || !picture || !report) throw new Error("Missing seeded files");
+    world.drive.files.unshift(...Array.from({ length: 60 }, (_, n) => ({ ...plan, id: `filler-${n}`, name: `Filler ${n}` })));
+    const found = async () => {
+      await later(alpha, 350);
+      await until(alpha, rt, Drive, (d) => d.listing.status === "Loaded" && d.searchPause.ticket === 0);
+      return store.snapshot().files.map((f) => f.id);
+    };
+    await clickByText("Type");
+    await clickByText("Photos & images");
+    expect(await found()).toEqual(["img-diagram"]);
+    await clickByText("Clear type filter");
+
+    vi.stubEnv("TZ", "America/Los_Angeles");
+    try {
+      picture.modifiedTime = "2026-06-06T02:00:00Z";
+      report.modifiedTime = "2026-06-05T02:00:00Z";
+      await clickByText("Modified");
+      await fill("Start date", "2026-06-05");
+      await fill("End date", "2026-06-05");
+      await clickByText("Apply range");
+      expect(await found()).toEqual(["img-diagram"]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    await clickByText("Clear modified filter");
+
+    await fill("Search in Drive", "Filler");
+    expect(await found()).toHaveLength(50);
+    await clickByText("Load more");
+    await until(alpha, rt, Drive, (d) => d.pageCursor === 1 && d.listing.status === "Loaded");
+    expect(store.snapshot().files).toHaveLength(60);
+  });
+
+  it(`Keeps a comment, reply or description that Drive refused, resolves comments through replies, and offers Rename only where it is allowed (spec/app/drive/viewer.md, "Story: Edit Docs, Sheets, Slides and Plain Text with conflict safety"; spec/app/drive/index.md, "Remote file mutations require write consent, enforce file-kind rules and valid write roots, and include shortcuts")`, async () => {
+    const { world, alpha, rt } = await openDriveWorld();
+    const store = rt.runSync(DriveStore);
+    const noticed = (notice: string) => afterDraw(() => expect(store.snapshot().lastNotice).toBe(notice));
+    const field = (label: string) => document.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)?.value;
+    const titleControl = (title = "Q4 Strategy Plan") => [...document.querySelectorAll<HTMLButtonElement>("header button")].find((el) => el.textContent === title);
+
+    await press("Search in Drive", "openSearch");
+    await openTestViewer(rt, store.fileNumber("doc-q4"), "GoogleDoc", 12_000, { account: store.snapshot().activeAccountNum });
+    await until(alpha, rt, Viewer, (v) => isOpen(v) && v.content.status === "Loaded");
+    await afterDraw(() => expect(titleControl()?.disabled).toBe(true));
+    await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "closeSearch" }, From.owner)));
+    await afterDraw(() => expect(titleControl()?.disabled).toBe(false));
+
+    for (const [before, after] of [["Q4 Strategy Plan", "Board Plan"], ["Board Plan", "Q4 Strategy Plan"]]) {
+      await drawn(() => titleControl(before)?.click());
+      expect(field("Name")).toBe(before);
+      await fill("Name", after);
+      await clickDialogButton("Rename");
+      await afterDraw(() => expect(titleControl(after)?.disabled).toBe(false));
+    }
+
+    world.drive.refuseOnceIds.add("doc-q4");
+    await drawn(() => titleControl()?.click());
+    await fill("Name", "Final Plan");
+    await clickDialogButton("Rename");
+    await noticed('Could not rename "Q4 Strategy Plan"');
+    expect(titleControl()?.disabled).toBe(false);
+    await clickByText("Retry");
+    await afterDraw(() => expect(titleControl("Final Plan")?.disabled).toBe(false));
+    expect(world.drive.files.find((f) => f.id === "doc-q4")?.name).toBe("Final Plan");
+    await drawn(() => titleControl("Final Plan")?.click());
+    await fill("Name", "Q4 Strategy Plan");
+    await clickDialogButton("Rename");
+    await afterDraw(() => expect(titleControl()?.disabled).toBe(false));
+
+    world.drive.unansweredCopyIds.add("doc-q4");
+    await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "beginMutation", kind: "CopyItem", target: store.fileNumber("doc-q4"), targetKind: "GoogleDoc", dest: 0 }, From.owner)));
+    await until(alpha, rt, Drive, (d) => d.mutation.outcome === "Unknown");
+    await afterDraw(() => expect(document.body.textContent).toContain("Google Drive did not answer"));
+    expect([...document.querySelectorAll("button")].some((el) => el.textContent === "Retry")).toBe(false);
+
+    // spec/app/drive/sharing.md, "Story: Share files, resolve access proposals and manage permissions safely"
+    await clickByText("Share");
+    await afterDraw(() => expect(document.body.textContent).toContain("maya@alpha.test"));
+    await hardware("back");
+    await afterDraw(() => expect(document.body.textContent).not.toContain("maya@alpha.test"));
+
+    await clickByText("Comments (1)");
+    world.drive.offline = true;
+    await fill("Add a comment", "Ship on Friday");
+    await clickByText("Post");
+    await noticed("Could not send comment");
+    await fill("Reply to Maya Lin", "Confirmed");
+    await clickByText("Reply");
+    await noticed("Could not send reply");
+    expect([field("Add a comment"), field("Reply to Maya Lin")]).toEqual(["Ship on Friday", "Confirmed"]);
+    world.drive.offline = false;
+    await clickByText("Resolve");
+    await afterDraw(() => expect(store.snapshot().viewer?.comments[0]?.resolved).toBe(true));
+    expect(world.drive.comments.get("doc-q4")?.[0]?.resolved).toBe(true);
+    await clickByText("Reopen");
+    await afterDraw(() => expect(world.drive.comments.get("doc-q4")?.[0]?.resolved).toBe(false));
+    await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({ type: "closeViewer" }, From.owner)));
+
+    await clickByText("More actions for Q4 Strategy Plan");
+    await clickByText("Details & activity");
+    const description = () => {
+      const found = document.querySelector<HTMLInputElement>("#drive-details-description");
+      if (!found) throw new Error("Missing description field");
+      return found;
+    };
+    world.drive.offline = true;
+    await drawn(() => typeInto(description(), "Board draft"));
+    await drawn(() => { description().dispatchEvent(new FocusEvent("focusout", { bubbles: true })); });
+    await noticed("Could not save description");
+    world.drive.offline = false;
+    await clickByText("Back", description().closest("[data-alpha-covers-assistant]") ?? undefined);
+    await noticed("Description saved");
+    expect(world.drive.files.find((f) => f.id === "doc-q4")?.description).toBe("Board draft");
+    await afterDraw(() => expect(document.querySelector("#drive-details-description")).toBeNull());
   });
 
   it("Does not invent resumable upload progress when the server acknowledges zero bytes (spec/app/drive/index.md)", async () => {
@@ -495,7 +704,7 @@ describe("Alpha Phone Google Drive app", () => {
     expect(world.drive.recordedRequests.some((r) => r.method === "POST" && r.path === "/files/upload")).toBe(true);
     expect(world.drive.files.some((f) => f.name === "notes-upload.txt")).toBe(true);
 
-    const largeBytes = new Uint8Array(5_400_000);
+    const largeBytes = new Uint8Array(120 * 1024 * 1024);
     largeBytes[0] = 42;
     await rt.runPromise(store.setStagedUpload({ name: "large-video.bin", mimeType: "application/octet-stream", bytes: largeBytes, uploadedBytes: 0, cancelled: false }));
     await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "startUpload", source: "UploadLocalFile", sizeBytes: largeBytes.byteLength }, From.owner)));
@@ -509,6 +718,14 @@ describe("Alpha Phone Google Drive app", () => {
     await until(alpha, rt, Drive, (d) => d.transferStatus === "ExportLimitHit");
     await afterDraw(() => expect(document.body.textContent).toContain("Export exceeds 10 MiB limit"));
     expect(driveScreen()).toBeUndefined();
+    for (const cancel of [() => clickDialogButton("Cancel"), () => hardware("back")]) {
+      await cancel();
+      await until(alpha, rt, Drive, (d) => d.transferStatus === "NoTransfer");
+      await afterDraw(() => expect(document.querySelector("[role=alertdialog], [role=dialog]")).toBeNull());
+      await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "startDownload", itemId: docNum, kind: "GoogleDoc", format: "ExportPdf", sizeBytes: 12_000_000 }, From.owner)));
+      await afterDraw(() => expect(document.body.textContent).toContain("Export exceeds 10 MiB limit"));
+    }
+    expect(world.drive.recordedRequests.some((r) => r.path === "/files/doc-q4/download")).toBe(false);
     await clickDialogButton("Use long download");
     await until(alpha, rt, Drive, (d) => d.transferStatus === "TransferDone");
     expect(world.drive.recordedRequests.some((r) => r.method === "POST" && r.path === "/files/doc-q4/download")).toBe(true);
@@ -521,6 +738,101 @@ describe("Alpha Phone Google Drive app", () => {
     await clickDialogButton("Download anyway");
     await until(alpha, rt, Drive, (d) => d.transferStatus === "TransferDone");
     expect(world.drive.recordedRequests.some((r) => r.method === "GET" && r.path.includes("/files/bin-flagged/content") && r.path.includes("acknowledgeAbuse=true"))).toBe(true);
+
+    world.drive.refuseOnceIds.add("txt-notes");
+    await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "startDownload", itemId: store.fileNumber("txt-notes"), kind: "PlainTextFile", format: "ExportNative", sizeBytes: 512 }, From.owner)));
+    await until(alpha, rt, Drive, (d) => d.transferStatus === "TransferFailed");
+    await afterDraw(() => clickByText("Retry"));
+    await until(alpha, rt, Drive, (d) => d.transferStatus === "TransferDone");
+  });
+
+  it(`Keeps transfers to Wi-Fi when asked, across restarts, and resumes an upload that lost its connection (spec/app/drive/index.md, "Uploads enforce the 512 MiB cap, use resumable 256 KiB sessions above 5 MiB bound to their original folder, support Scan-to-PDF, and pause or resume cleanly")`, async () => {
+    const onPhone = (w: Scene) => { w.phone = true; };
+    const { world, alpha, rt, close } = await openDriveWorld(onPhone);
+    const store = rt.runSync(DriveStore);
+    const wifiSwitch = () => document.querySelector<HTMLButtonElement>("[aria-label='Transfer files only over Wi-Fi']");
+    const send = (event: BrowserModel.Event) => rt.runPromise(Effect.flatMap(Drive, (m) => m.send(event, From.owner)));
+    const upload = async (name: string, size: number) => {
+      await rt.runPromise(store.setStagedUpload({ name, mimeType: "application/octet-stream", bytes: new Uint8Array(size), uploadedBytes: 0, cancelled: false }));
+      await send({ type: "startUpload", source: "UploadLocalFile", sizeBytes: size });
+    };
+    const uploadIs = (status: BrowserModel.UploadStatus) => until(alpha, rt, Drive, (d) => d.uploadStatus === status);
+    const transfers = () => world.drive.recordedRequests.filter((r) => /upload|\/content/u.test(r.path));
+
+    await send({ type: "selectDrawerView", view: "SettingsView" });
+    await afterDraw(() => expect(wifiSwitch()).not.toBeNull());
+    await drawn(() => wifiSwitch()?.click());
+    await afterDraw(() => expect(wifiSwitch()?.getAttribute("aria-checked")).toBe("true"));
+    await send({ type: "selectTab", tab: "FilesTab" });
+    await until(alpha, rt, Drive, (d) => d.listing.status === "Loaded");
+
+    world.settings.facts.wifiActive = false;
+    await send({ type: "startDownload", itemId: store.fileNumber("txt-notes"), kind: "PlainTextFile", format: "ExportNative", sizeBytes: 512 });
+    await until(alpha, rt, Drive, (d) => d.transferStatus === "TransferFailed");
+    await upload("small.bin", 1024);
+    await uploadIs("UploadFailed");
+    await upload("large.bin", 5_400_000);
+    await uploadIs("UploadPaused");
+    await afterDraw(() => expect(document.body.textContent).toContain("Paused large.bin"));
+    expect(transfers()).toEqual([]);
+
+    world.settings.facts.wifiActive = true;
+    await clickByText("Resume");
+    await uploadIs("UploadDone");
+
+    world.drive.dropNextChunk = true;
+    await upload("dropped.bin", 5_400_000);
+    await uploadIs("UploadPaused");
+    await afterDraw(() => expect(document.body.textContent).toContain("Paused dropped.bin"));
+    await clickByText("Resume");
+    await uploadIs("UploadDone");
+    expect(world.drive.files.map((f) => f.name)).toEqual(expect.arrayContaining(["large.bin", "dropped.bin"]));
+
+    await close();
+    const reopened = await openDriveWorld(onPhone);
+    await reopened.rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "selectDrawerView", view: "SettingsView" }, From.owner)));
+    await afterDraw(() => expect(wifiSwitch()?.getAttribute("aria-checked")).toBe("true"));
+  });
+
+  it(`Says a file was downloaded on the phone only once Android's save picker kept it (spec/app/drive/index.md, "Story: Create, organize, upload, download and trash files safely")`, async () => {
+    const { world, alpha, rt } = await openDriveWorld((w) => {
+      w.phone = true;
+      w.inbox.pickerCancels = 1;
+    });
+    const store = rt.runSync(DriveStore);
+    const download = async () => {
+      await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "startDownload", itemId: store.fileNumber("txt-notes"), kind: "PlainTextFile", format: "ExportNative", sizeBytes: 512 }, From.owner)));
+      await until(alpha, rt, Drive, (d) => d.transferStatus === "TransferDone" || d.transferStatus === "TransferFailed");
+      return (await rt.runPromise(Effect.flatMap(Drive, (m) => m.get()))).transferStatus;
+    };
+    expect([await download(), world.inbox.savedAttachments.size]).toEqual(["TransferFailed", 0]);
+    expect([await download(), [...world.inbox.savedAttachments]]).toEqual(["TransferDone", [["README.txt", "Alpha Drive plain text readme\nLine two for search"]]]);
+  });
+
+  it(`Prints the chosen file itself, never Alpha's own page (spec/app/drive/index.md, "Long-pressing enters multi-select mode, and device-local offline pinning, Copy link, Send a copy and Print work without write consent")`, async () => {
+    const { rt } = await openDriveWorld();
+    const store = rt.runSync(DriveStore);
+    const pagePrint = vi.fn();
+    vi.stubGlobal("print", pagePrint);
+    const held = vi.spyOn(URL, "createObjectURL");
+    try {
+      await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({ type: "sendCopyOrPrint", itemId: store.fileNumber("doc-q4"), targetKind: "GoogleDoc", printMode: true }, From.owner)));
+      const frame = await vi.waitFor(() => {
+        const found = document.querySelector<HTMLIFrameElement>("iframe[src^='blob:']");
+        if (!found) throw new Error("No document was handed to print");
+        return found;
+      }, { timeout: 3_000 });
+      const documentPrint = vi.fn();
+      Object.defineProperty(frame, "contentWindow", { value: { focus: () => undefined, print: documentPrint } });
+      await drawn(() => { frame.dispatchEvent(new Event("load")); });
+      await afterDraw(() => expect(store.snapshot().lastNotice).toBe("Opened print dialog"));
+      const printed = held.mock.calls.at(-1)?.[0];
+      expect(printed instanceof Blob ? await printed.text() : undefined).toBe("exported:doc-q4:application/pdf");
+      expect([documentPrint.mock.calls.length, pagePrint.mock.calls.length]).toEqual([1, 0]);
+    } finally {
+      held.mockRestore();
+      vi.unstubAllGlobals();
+    }
   });
 
   const openTestViewer = async (
@@ -579,7 +891,7 @@ describe("Alpha Phone Google Drive app", () => {
     await afterDraw(() => expect(document.body.textContent).toContain("Executive summary for Q4 goals."));
 
     await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({ type: "enterEdit" }, From.owner)));
-    await rt.runPromise(store.setViewerDocBody("main", "Updated Q4 goals.", { insertText: { location: { index: 1 }, text: "Updated " } }));
+    await rt.runPromise(store.setViewerDocBody("main", "Updated Q4 goals."));
     await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({ type: "applyDocEdit", docAct: "DocEditText" }, From.owner)));
     await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({ type: "saveDraft" }, From.owner)));
     await until(alpha, rt, Viewer, (v) => v.draft.sync === "Kept" && !inFlight(v.saveAttempt));
@@ -587,7 +899,7 @@ describe("Alpha Phone Google Drive app", () => {
 
     const fakeDoc = world.drive.docs.get("doc-q4");
     if (fakeDoc) fakeDoc.revisionId = "rev-remote-99";
-    await rt.runPromise(store.setViewerDocBody("main", "Conflicting local edit", { insertText: { location: { index: 1 }, text: "Conflict " } }));
+    await rt.runPromise(store.setViewerDocBody("main", "Conflicting local edit"));
     await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({ type: "applyDocEdit", docAct: "DocEditText" }, From.owner)));
     await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({ type: "saveDraft" }, From.owner)));
     await until(alpha, rt, Viewer, (v) => v.mode === "ConflictRefresh");
@@ -606,6 +918,9 @@ describe("Alpha Phone Google Drive app", () => {
     await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({ type: "saveDraft" }, From.owner)));
     await until(alpha, rt, Viewer, (v) => v.rateLimitBackoffMs > 0);
     expect((await rt.runPromise(Viewer.use((m) => m.get()))).draft.sync).toBe("Edited");
+    await later(alpha, 5_000);
+    await until(alpha, rt, Viewer, (v) => v.draft.sync === "Kept" && !inFlight(v.saveAttempt));
+    expect(world.drive.sheets.get("sheet-budget")?.tabs[0]?.values[1]?.[1]).toBe("125000");
     await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({ type: "closeViewer" }, From.owner)));
     await until(alpha, rt, Viewer, (v) => !isOpen(v));
 
@@ -618,6 +933,141 @@ describe("Alpha Phone Google Drive app", () => {
     await until(alpha, rt, Viewer, (v) => v.activeSlide === 2 && v.notesOpen && v.presenting);
     await rt.runPromise(Effect.flatMap(Viewer, (m) => m.send({ type: "closeViewer" }, From.owner)));
     await until(alpha, rt, Viewer, (v) => !isOpen(v));
+  });
+
+  it(`Saves each Docs, Sheets and Slides edit to the file once and where it was made (spec/app/drive/viewer.md, "Story: Edit Docs, Sheets, Slides and Plain Text with conflict safety")`, async () => {
+    const { world, alpha, rt } = await openDriveWorld();
+    const store = rt.runSync(DriveStore);
+    const opened = async (fileId: string, kind: "GoogleDoc" | "GoogleSheet" | "GoogleSlide") => {
+      await openTestViewer(rt, store.fileNumber(fileId), kind, 8_000, { account: store.snapshot().activeAccountNum });
+      await until(alpha, rt, Viewer, (v) => isOpen(v) && v.content.status === "Loaded" && v.kind === kind);
+    };
+    const saved = () => until(alpha, rt, Viewer, (v) => v.draft.sync === "Kept" && v.mode === "Editing" && !inFlight(v.saveAttempt));
+    const leave = async () => {
+      await clickByText("Back");
+      await until(alpha, rt, Viewer, (v) => !isOpen(v));
+    };
+
+    await opened("doc-q4", "GoogleDoc");
+    await clickByText("Edit document");
+    await until(alpha, rt, Viewer, (v) => v.mode === "Editing");
+    await clickByText("More options");
+    await clickByText("Find and replace");
+    await fill("Find in document", "goals");
+    await fill("Replace with", "goals and goals");
+    await clickByText("All");
+    await clickByText("Insert");
+    await clickByText("Page break");
+    await clickByText("Link");
+    await clickByText("Done editing");
+    await until(alpha, rt, Viewer, (v) => v.mode === "Viewing");
+    await leave();
+    expect(world.drive.docs.get("doc-q4")?.text).toBe("Executive summary for Q4 goals and goals.\f\n https://");
+
+    const planDoc = world.drive.docs.get("doc-q4");
+    const budgetTab = world.drive.sheets.get("sheet-budget")?.tabs[0];
+    if (!planDoc || !budgetTab) throw new Error("Missing fake files");
+    planDoc.text = "\n\nIntro\n\uFFFCAfter image";
+    await opened("doc-q4", "GoogleDoc");
+    await clickByText("Edit document");
+    await until(alpha, rt, Viewer, (v) => v.mode === "Editing");
+    await setDocumentBody((store.snapshot().viewer?.docBodies.main ?? "").replace("After", "Below"));
+    await clickByText("Done editing");
+    await until(alpha, rt, Viewer, (v) => v.mode === "Viewing");
+    await leave();
+    expect(planDoc.text).toBe("\n\nIntro\n\uFFFCBelow image");
+
+    budgetTab.values.push(["Total", "=SUM(B2:B3)", ""], ...Array.from({ length: 246 }, (_, row) => [`Item ${row + 5}`, "", ""]));
+    budgetTab.results = { "=SUM(B2:B3)": "165000" };
+    await opened("sheet-budget", "GoogleSheet");
+    const selectCell = (text: string) => drawn(() => {
+      const cell = [...document.querySelectorAll<HTMLElement>("[role=gridcell]")].find((el) => el.textContent === text);
+      if (!cell) throw new Error(`No cell ${text}`);
+      (cell.querySelector("button") ?? cell).click();
+    });
+    const tab = (title: string) => world.drive.sheets.get("sheet-budget")?.tabs.find((one) => one.title === title)?.values;
+    world.drive.unreadSheetIds.add("sheet-budget");
+    await clickByText("Load more rows");
+    await afterDraw(() => expect(store.snapshot().lastNotice).toContain("Could not load more rows"));
+    await afterDraw(() => selectCell("Item 200"));
+    await clickByText("Load more rows");
+    await afterDraw(() => selectCell("Item 250"));
+    await selectCell("165000");
+    expect(document.querySelector<HTMLInputElement>("input[aria-label='Formula bar']")?.value).toBe("=SUM(B2:B3)");
+    await clickByText("Confirm formula");
+    await selectCell("Design");
+    await confirmSheetFormula(alpha, rt, "Artwork");
+    await saved();
+    expect(budgetTab.values[2]?.[0]).toBe("Artwork");
+    await clickByText("Undo");
+    await afterDraw(() => expect(tab("Summary")?.slice(2, 4)).toEqual([["Design", "45000", "48000"], ["Total", "=SUM(B2:B3)", ""]]));
+    await saved();
+    await leave();
+    budgetTab.values.splice(3);
+    await opened("sheet-budget", "GoogleSheet");
+    await selectCell("Engineering");
+    await clickByText("Insert");
+    await clickByText("Row above");
+    await saved();
+    await selectCell("Engineering");
+    await confirmSheetFormula(alpha, rt, "Research");
+    await afterDraw(() => expect(tab("Summary")).toEqual([["Category", "Q1", "Q2"], [], ["Research", "120000", "130000"], ["Design", "45000", "48000"]]));
+    await clickByText("More options");
+    await clickByText("Sort column A Z → A");
+    await afterDraw(() => expect(store.snapshot().viewer?.sheets[0]?.displayCells.slice(1, 3).map((row) => row[0])).toEqual(["Research", "Design"]));
+    await saved();
+    await selectCell("Design");
+    await confirmSheetFormula(alpha, rt, "Brand");
+    await afterDraw(() => expect(tab("Summary")?.map((row) => row[0])).toEqual(["Category", "Research", "Brand", undefined]));
+    await clickByText("Format");
+    await clickByText("Bold");
+    await clickByText("Cell");
+    await clickByText("Borders");
+    await clickByText("Currency ($)");
+    await clickByText("Format");
+    const solid = { style: "SOLID" };
+    await afterDraw(() => expect(world.drive.sheets.get("sheet-budget")?.tabs[0]?.formats).toEqual({
+      "2,0": {
+        "userEnteredFormat.textFormat.bold": true,
+        "userEnteredFormat.borders": { top: solid, bottom: solid, left: solid, right: solid },
+        "userEnteredFormat.numberFormat": { type: "CURRENCY" },
+      },
+    }));
+    const tabsBecome = (...names: string[]) => afterDraw(() => expect(world.drive.sheets.get("sheet-budget")?.tabs.map((one) => one.title)).toEqual(names));
+    await clickByText("Add sheet");
+    await tabsBecome("Summary", "Details", "Sheet3");
+    await clickByText("Details");
+    await clickByText("Details");
+    await clickByText("Delete sheet");
+    await tabsBecome("Summary", "Sheet3");
+    await clickByText("Add sheet");
+    await tabsBecome("Summary", "Sheet3", "Sheet4");
+    await clickByText("Sheet3");
+    await clickByText("Sheet3");
+    await fill("Sheet name", "Plan");
+    await clickByText("Rename");
+    await tabsBecome("Summary", "Plan", "Sheet4");
+    await leave();
+
+    await opened("slide-pitch", "GoogleSlide");
+    const deckBecomes = (...slides: [title: string, body: string][]) =>
+      afterDraw(() => expect(world.drive.slides.get("slide-pitch")?.slides.map(({ title, body }) => [title, body])).toEqual(slides));
+    const [drive, alphaSlide]: [string, string][] = [["Google Drive", "Native Docs, Sheets, Slides"], ["Alpha", "Personal agent phone"]];
+    await fill("Slide title", "Alpha");
+    await deckBecomes(alphaSlide, drive);
+    await clickByText("Slide 1 Alpha");
+    await clickByText("Move right");
+    await deckBecomes(drive, alphaSlide);
+    await clickByText("Duplicate slide");
+    await deckBecomes(drive, alphaSlide, drive);
+    await clickByText("Slide 3");
+    await afterDraw(() => expect(document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Slide body']")?.readOnly).toBe(false));
+    await fill("Slide body", "The copy");
+    await deckBecomes(drive, alphaSlide, ["Google Drive", "The copy"]);
+    await clickByText("Slide 3");
+    await clickByText("Delete slide");
+    await deckBecomes(drive, alphaSlide);
+    await leave();
   });
 
   it(`Renders PDF, Video, Audio, Image (with blob URL revocation), PlainText, sandboxed sanitized HTML, and oversized fallback viewer safely (spec/app/drive/viewer.md, "Story: View PDF, media, images, text and sandboxed HTML safely")`, async () => {
@@ -1327,13 +1777,26 @@ describe("Alpha Phone Google Drive app", () => {
     const docNumFull = store.fileNumber("doc-q4");
     await openTestViewer(rt, docNumFull, "GoogleDoc", 12_000, { account: store.snapshot().activeAccountNum, writable: true });
     await until(alpha, rt, Viewer, (v) => isOpen(v) && v.content.status === "Loaded" && v.kind === "GoogleDoc" && v.mode === "Viewing");
+    // spec/app/drive/viewer.md, "Entering edit mode requires a loaded writable editable file; edits and discarding keep Draft and undo/redo in sync": the find bar offers Replace and All only while the document is being edited
+    const offeredReplaces = () => [...document.querySelectorAll<HTMLButtonElement>("[data-alpha-drive] button")]
+      .filter((el) => (el.textContent === "Replace" || el.textContent === "All") && !el.disabled).length;
+    await clickByText("More options");
+    await clickByText("Find and replace");
+    await fill("Find in document", "executive");
+    await fill("Replace with", "Edited");
+    expect(document.body.textContent).toContain("1 found");
+    expect(offeredReplaces()).toBe(0);
     await clickByText("Edit document");
     await until(alpha, rt, Viewer, (v) => v.mode === "Editing");
     await afterDraw(() => {
       const textarea = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Document body"]');
       expect(textarea).not.toBeNull();
       expect(document.activeElement).toBe(textarea);
+      expect(offeredReplaces()).toBe(2);
     });
+    await clickByText("Replace");
+    await afterDraw(() => expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Document body"]')?.value).toMatch(/^Edited summary/));
+    await clickByText("Close find and replace");
     await setDocumentBody("Edited via lower-right FAB");
     await clickByText("Done editing");
     await until(alpha, rt, Viewer, (v) => v.mode === "Viewing" && v.draft.sync === "Kept" && !inFlight(v.saveAttempt));
@@ -1348,6 +1811,13 @@ describe("Alpha Phone Google Drive app", () => {
       expect(header?.querySelector('button[aria-label="Back"]')).not.toBeNull();
       expect(header?.querySelector('button[aria-label="Done"]')).toBeNull();
     });
+    // spec/app/drive/viewer.md, "Sheets manages tabs, cell selection, duplicate/freeze/sort/filter/format mutations and bounded range windowing without clobbering unsaved edits": each arrow key moves on from the cell the last one reached
+    await drawn(() => document.querySelector<HTMLElement>("[role=gridcell]")?.focus());
+    for (const key of ["ArrowDown", "ArrowDown", "ArrowRight"]) {
+      await drawn(() => { document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })); });
+    }
+    await until(alpha, rt, Viewer, (v) => v.activeRow === 3 && v.activeCol === 2);
+    expect(document.activeElement?.getAttribute("aria-selected")).toBe("true");
     await confirmSheetFormula(alpha, rt, "42000");
     await afterDraw(() => {
       const header = document.querySelector('[data-alpha-covers-assistant] header');
@@ -1446,6 +1916,18 @@ describe("Alpha Phone Google Drive app", () => {
       expect(document.body.textContent).toContain("Could not save changes");
       expect(document.body.textContent).not.toContain("Unable to load preview right now");
     });
+
+    const editorStays = async () => {
+      await afterDraw(() => expect(document.querySelector("[role=alertdialog]")?.getAttribute("aria-label")).toBe("Discard changes?"));
+      expect(store.snapshot().viewer?.docBodies.main).toBe("Unsaved draft before failure");
+    };
+    await hardware("back");
+    await editorStays();
+    await hardware("back");
+    await afterDraw(() => expect(document.querySelector("[role=alertdialog]")).toBeNull());
+    await hardware("back");
+    await editorStays();
+    await clickDialogButton("Keep editing");
 
     if (savedDoc) world.drive.docs.set("doc-q4", savedDoc);
     await clickByText("Done editing");

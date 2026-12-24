@@ -3,7 +3,8 @@ import type { Result as ApprovalResult } from "../../gen/app__approvals__proposa
 import * as Copilot from "../../gen/app__browser__safariCopilot.effect.vibe"
 import type { Actor, Effect as Out, Event } from "../../gen/app__browser__safariCopilot.effect.vibe"
 import type { Sender } from "../../gen/_machine.ts"
-import { Machine as Approvals } from "../../gen/app__approvals.effect.vibe"
+import { Machine as Approvals, entry } from "../../gen/app__approvals.effect.vibe"
+import { decided } from "../../gen/app__approvals__proposal.effect.vibe"
 import { submitProposal } from "../approvals/approvals.vibe"
 import {
   SafariExtension,
@@ -99,6 +100,9 @@ effect function observePage(): void!!CopilotWorld {
   if (Copilot.canBind(state, available, "Phone")) {
     try contained(machine.send({ type: "bind", present: available }, From.phone), "binding Safari extension")
   }
+  if (status !== undefined && Copilot.canReportPolicy(try machine.get(), status.passiveCaptureEnabled, status.overlayPillEnabled, "Phone")) {
+    try contained(machine.send({ type: "reportPolicy", passiveCapture: status.passiveCaptureEnabled, overlayPill: status.overlayPillEnabled }, From.phone), "following the saved Safari capture policy")
+  }
   if (available && Copilot.canSyncTab(try machine.get(), hasTab, sensitive, changed, "Phone")) {
     try contained(machine.send({ type: "syncTab", hasTab, sensitive, changed }, From.phone), "syncing active Safari tab")
   }
@@ -123,11 +127,10 @@ effect function syncFromExtension(): void!!CopilotWorld {
 effect function savePolicy(passiveCapture: boolean, overlayPill: boolean): void!!CopilotWorld {
   const service = try SafariExtension
   const shelf = try SafariCopilotShelf
-  const ok = service.updatePolicy({ passiveCaptureEnabled: passiveCapture, overlayPillEnabled: overlayPill }) catch () => false
-  const prev = shelf.snapshot().status
-  if (ok && prev !== undefined) {
-    shelf.set({ status: { ...prev, passiveCaptureEnabled: passiveCapture, overlayPillEnabled: overlayPill } })
-  }
+  try Semaphore.withPermit(shelf.observations, effect {
+    try ignore(service.updatePolicy({ passiveCaptureEnabled: passiveCapture, overlayPillEnabled: overlayPill }))
+    try observePage()
+  })
 }
 
 effect function runTabAnalysis(ticket: number): void!!CopilotWorld {
@@ -247,6 +250,7 @@ export const proposeSafariAction = (
       detail: payload.reason,
       operation: "Change",
       available: service.present,
+      claim: () => Promise.resolve("Granted"),
       execute: async (): Promise<ApprovalResult> => {
         const current = await Effect.runPromise(machine.get())
         if (!Copilot.canApproveAction(current, actionId, "Owner")) return "Failed"
@@ -257,14 +261,32 @@ export const proposeSafariAction = (
     expires,
     { presentNow: true },
   )
-  if (!queued) try Semaphore.withPermit(shelf.observations, effect {
-    if (shelf.takeAction(actionId) !== undefined) shelf.set({ pendingAction: undefined })
-    if (Copilot.canDeclineAction(try machine.get(), actionId, "Owner")) {
-      try contained(machine.send({ type: "declineAction", actionId }, From.owner), "clearing unqueued Safari action")
-    }
-  })
+  if (!queued) try dropAction(actionId)
   return queued
 }
+
+/** Let go of a proposed action that will not run, so that another can be proposed. */
+effect function dropAction(actionId: number): void!!CopilotWorld {
+  const machine = try Copilot.Machine
+  const shelf = try SafariCopilotShelf
+  try Semaphore.withPermit(shelf.observations, effect {
+    if (!Copilot.canDeclineAction(try machine.get(), actionId, "Owner")) return
+    const held = shelf.takeAction(actionId)
+    shelf.set({ pendingAction: undefined })
+    try contained(machine.send({ type: "declineAction", actionId }, From.owner), "clearing a Safari action that will not run")
+    if (held !== undefined) try Deferred.succeed(held.result, "Failed")
+  })
+}
+
+// spec/app/approvals/proposal.md, "A proposal is decided once it is forbidden, declined, lapsed, unavailable, cancelled, not recorded, or its effect ended"
+const refusedActions = started(effect {
+  const machine = try Copilot.Machine
+  try Stream.runForEach((try Approvals).changes, effect (approvals) => {
+    const { pendingAction } = try machine.get()
+    const proposal = entry(approvals, pendingAction)
+    if (decided(proposal) && proposal.stage !== "Unrecorded") try dropAction(pendingAction)
+  })
+}, "following a proposed Safari action")
 
 /** Safari Co-Pilot state machine, reactive shelf, and host binder for the Browser area. */
 export const safariCopilot = together(
@@ -272,4 +294,5 @@ export const safariCopilot = together(
   reacting(Copilot, { carry }),
   bindOnStart,
   watchMemoryChanged,
+  refusedActions,
 )

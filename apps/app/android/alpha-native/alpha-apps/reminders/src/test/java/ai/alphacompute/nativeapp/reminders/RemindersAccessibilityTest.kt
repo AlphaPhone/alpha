@@ -18,7 +18,12 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.lifecycle.ViewModelProvider
+import java.time.Instant
+import java.time.ZoneId
+import java.util.TimeZone
 import java.util.concurrent.TimeUnit
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -39,6 +44,9 @@ class RemindersAccessibilityTest {
     private val updates = mutableListOf<ReminderEditorDraft>()
     private val listUpdates = mutableListOf<ReminderListDraft>()
     private val today = "2026-12-13"
+
+    @After
+    fun finishFrames() = shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.SECONDS)
 
     // spec/app/reminders/index.md, "Undo within five seconds restores a hidden deletion or reverts the completed reminder's exact prior state"
     @Test
@@ -78,7 +86,7 @@ class RemindersAccessibilityTest {
             controller.get().setContentView(view)
             val content: @Composable () -> Unit = {
                 RemindersScreen(
-                    editorToday = today, uiState = state,
+                    editorToday = today, zone = ZoneId.systemDefault(), uiState = state,
                     onOpenSmartView = {}, onOpenCustomList = {}, onNavigateToOverview = {},
                     onSetSortMenuOpen = {}, onSetSortKey = {}, onToggleShowCompleted = {},
                     onSetPriorityFilter = {}, onSearchChange = {}, onQuickTitleChange = {},
@@ -227,6 +235,55 @@ class RemindersAccessibilityTest {
             date.press()
             time.press()
             assertEquals(listOf(draft.copy(dueDate = null, alertMinutes = null), draft.copy(dueMinute = 540)), updates)
+        }
+    }
+
+    // spec/app/reminders/index.md, "Story: Create, update, move, complete and delete reminders with Undo"
+    @Test
+    fun theKeyboardsNextKeyMovesFromTheTitleToTheNotes() {
+        screen(RemindersUiState(editorDraft = ReminderEditorDraft(visit = 1, title = "Pack"))) { nodes ->
+            fun field(name: String) = nodes.first().walk().single {
+                it.config.getOrNull(SemanticsProperties.ContentDescription) == listOf(name) &&
+                    SemanticsActions.OnImeAction in it.config
+            }
+            assertTrue(field(REMINDERS_TITLE_LABEL).config[SemanticsActions.RequestFocus].action!!.invoke())
+            assertTrue(field(REMINDERS_TITLE_LABEL).config[SemanticsActions.OnImeAction].action!!.invoke())
+            assertTrue(field(REMINDERS_NOTES_LABEL).config[SemanticsProperties.Focused])
+        }
+    }
+
+    // spec/app/reminders/index.md, "Story: Create, update, move, complete and delete reminders with Undo"
+    @Test
+    fun snoozeTimesFollowThePhonesTimeZoneAfterReturningToTheApp() {
+        val before = TimeZone.getDefault()
+        try {
+            TimeZone.setDefault(TimeZone.getTimeZone("America/New_York"))
+            Robolectric.buildActivity(RemindersActivity::class.java).setup().use { controller ->
+                val task = ViewModelProvider(controller.get())[RemindersTask::class.java]
+                val snoozed = ReminderItem(
+                    id = "trip", title = "Board", dueDate = "2098-12-08",
+                    snoozedUntilMs = Instant.parse("2098-12-08T21:15:00Z").toEpochMilli(),
+                )
+                AlphaRemindersDatabase(task.getApplication()).use { SqliteRemindersPersistence(it).upsertItem(snoozed) }
+                task.storage.value.store.reloadLocal()
+                task.storage.value.store.openSmartView(ReminderSmartView.SCHEDULED)
+                fun shown(): List<String?> {
+                    Snapshot.sendApplyNotifications()
+                    shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.SECONDS)
+                    val root = requireNotNull(controller.get().window.decorView.composeRoot())
+                    root.measureAndLayoutForTest()
+                    return root.semanticsOwner.rootSemanticsNode.walk().flatMap { node ->
+                        node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
+                    }
+                }
+                assertTrue(shown().toString(), "Snoozed Mon, Dec 8 4:15 PM" in shown())
+                controller.pause()
+                TimeZone.setDefault(TimeZone.getTimeZone("America/Los_Angeles"))
+                controller.resume()
+                assertTrue(shown().toString(), "Snoozed Mon, Dec 8 1:15 PM" in shown())
+            }
+        } finally {
+            TimeZone.setDefault(before)
         }
     }
 

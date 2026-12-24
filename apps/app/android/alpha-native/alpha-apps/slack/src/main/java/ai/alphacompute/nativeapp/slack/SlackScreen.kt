@@ -1542,7 +1542,7 @@ private fun SlackConversationScreen(
                     avatarLoader = avatarLoader,
                     groupedWithPrev = groupedPrev,
                     isThread = isThread,
-                    onOpenThread = if (!isThread) ({ onOpenThread(msg.ts) }) else null,
+                    onOpenThread = if (!isThread) ({ onOpenThread(msg.threadRootTs) }) else null,
                     threadPlacement = {
                         Modifier.screenPlacement(mounts.controls, panel, msg.threadAnchor) { listState.showsGroup(msg.ts) }
                     },
@@ -1602,7 +1602,7 @@ private fun SlackConversationScreen(
                         headlineContent = { Text("Reply in thread") },
                         modifier = Modifier.clickable {
                             onMessageActionTargetChange(null)
-                            onOpenThread(target.ts)
+                            onOpenThread(target.threadRootTs)
                         },
                     )
                 }

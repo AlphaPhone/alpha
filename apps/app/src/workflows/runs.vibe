@@ -90,7 +90,10 @@ effect function start(id: number, version: number, owner: number): Event!!Needs 
   const previous = (store.get(key) catch () => "")
   const kept = previous === undefined || previous === "" ? undefined : (Schema.decodeUnknownEffect(Retained)(previous) catch () => undefined)
   if (state.request.again && (kept === undefined || kept.id !== id || kept.version !== target.versionId || kept.workflow !== target.id)) return lost
-  if (!state.request.again && previous !== undefined && (kept === undefined || kept.id >= id)) return lost
+  if (!state.request.again && previous !== undefined && (kept === undefined || kept.id >= id)) {
+    if (kept !== undefined) try ignore(store.set(key, JSON.stringify({ ...kept, id })))
+    return lost
+  }
   let dispatched = state.request.again
   const hold = effect (submission: string) => {
     store.set(key, JSON.stringify({ id, submission, workflow: target.id, version: target.versionId }))

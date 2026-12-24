@@ -2385,9 +2385,13 @@ class AccountBillingControllerTest {
         controller.reconnectResidentAgent()
         advanceUntilIdle()
         assertEquals(AgentRecoveryStatus.NEEDS_RETRY, controller.state.value.agentRecoveryStatus)
+        assertNotNull(controller.state.value.errorMessage)
 
         agentOffline = false
         bridge.residentSession.value = bridge.session(2)
+        advanceUntilIdle()
+        assertEquals(AgentRecoveryStatus.VERIFIED, controller.state.value.agentRecoveryStatus)
+        assertNull(controller.state.value.errorMessage)
         controller.reconnectResidentAgent()
         advanceUntilIdle()
         assertEquals(AgentRecoveryStatus.VERIFIED, controller.state.value.agentRecoveryStatus)
@@ -4066,6 +4070,33 @@ class AccountBillingControllerTest {
             assertFalse(controller.state.value.emailSignIn.active)
             controller.close()
         }
+    }
+
+    // spec/app/account/signIn.md, "Story: Sign in with Google"
+    @Test
+    fun aFinishedGoogleSignInLeavesNoReconnectingMessageOnceTheAgentIsVerified() = runTest {
+        val bridge = populatedAccountBridge()
+        val signedInReply = bridge.signInHandler
+        var signedIn = false
+        bridge.signInHandler = { method, args ->
+            when {
+                method == "startGoogle" -> {
+                    signedIn = true
+                    """{"attempt":5,"verdict":"signed-in-as"}"""
+                }
+                signedIn -> signedInReply(method, args)
+                else -> """{"account":{"signedIn":false},"methodsKnown":true,"google":true}"""
+            }
+        }
+        val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+        controller.start()
+        advanceUntilIdle()
+        controller.startGoogleSignIn()
+        advanceUntilIdle()
+        assertTrue(controller.state.value.isSignedIn)
+        assertEquals(AgentRecoveryStatus.VERIFIED, controller.state.value.agentRecoveryStatus)
+        assertNull(controller.state.value.statusMessage)
+        controller.close()
     }
 
     // spec/app/account/signIn.md, "Story: Sign in with Google"

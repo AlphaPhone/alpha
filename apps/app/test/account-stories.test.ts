@@ -1361,8 +1361,26 @@ describe("Account story specifications", () => {
     );
     const smsStep = await smsRun.wait(SignIn.Machine, (s) => s.step === "Second" && s.work === "Resting");
     expect(smsStep.factor).toBe("Sms");
+    expect(smsRun.scene.factorTexts).toEqual([1]);
     expect(SignIn.canCancel(smsStep)).toBe(true);
     const cancelled = await smsRun.runtime.runPromise(Effect.exit(SignIn.Machine.use((m) => m.send({ type: "cancel" }))));
     expect(Exit.isSuccess(cancelled)).toBe(true);
+
+    const returnFromGoogle = async (attempt: number) => {
+      await smsRun.wait(SignIn.Machine, (s) => s.step === "Choose" && s.work === "Resting");
+      const visits = smsRun.scene.googleVisits;
+      await smsRun.runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "chooseGoogle", now: untimed, online: true })));
+      await vi.waitFor(() => expect(smsRun.scene.googleVisits).toBe(visits + 1));
+      smsRun.scene.emitSignInSettled?.({ request: attempt, attempt, verdict: "factor-asked", factors: ["sms"], expiresAt: smsRun.scene.now + 600_000 });
+    };
+    smsRun.scene.factorTextFails = true;
+    await returnFromGoogle(50);
+    await smsRun.wait(SignIn.Machine, (s) => s.step === "Choose" && s.trouble === "NotSignedIn");
+    expect(smsRun.scene.signInCancelledAttempts).toContain(50);
+
+    smsRun.scene.factorTextFails = false;
+    await returnFromGoogle(51);
+    await smsRun.wait(SignIn.Machine, (s) => s.step === "Second" && s.factor === "Sms");
+    expect(smsRun.scene.factorTexts).toEqual([1, 50, 51]);
   });
 });

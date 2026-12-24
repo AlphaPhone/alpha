@@ -120,6 +120,7 @@ export effect function takeBillingReturn(): (string | null)!! {
 /** The host received a return while it already had an activity. */
 export const billReturned = Stream.suspend(() => Stream.as(Stream.fromEventListener(page(), "alpha-billing-return"), true))
 export const networkRestored = Stream.suspend(() => Stream.as(Stream.fromEventListener(page(), "online"), undefined))
+export const networkLost = Stream.suspend(() => Stream.as(Stream.fromEventListener(page(), "offline"), undefined))
 
 // spec/app/account/session.md, "A sign-in or sign-out the phone made outside Alpha is read back only while nothing is under way"
 export function accountInvalidations(key: string): Stream.Stream<void> {

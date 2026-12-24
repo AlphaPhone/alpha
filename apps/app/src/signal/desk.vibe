@@ -7,6 +7,7 @@ import {
   SignalAccountUnreachable,
   readSignalAccountEvent,
   signalAccountClient,
+  signalAccountFeed,
   signalChatListScreen,
   signalConversationScreen,
   type OpKind,
@@ -112,7 +113,11 @@ export interface SignalShown {
   readonly allChats: readonly SignalChat[]
   readonly conversation: SignalConversationView
   readonly chatUnreadAnchor: number
+  /** When the newest message the anchor counted was sent; what arrives later is not among the unread it marks. */
+  readonly chatUnreadThrough: number
   readonly proposal: SignalProposal | undefined
+  /** The proposal the owner declined last, whose `NotDelivered` is what they asked for and no failure. */
+  readonly declining: number | undefined
   readonly decided: Told | undefined
   readonly decidedOpKind: OpKind | undefined
   readonly undoableSend: SignalUndoableSend | undefined
@@ -495,8 +500,12 @@ function makeMediaAndTypingActions(deps: SignalCoreDeps & {
         const row = knownSignalChatOf(live, chat)
         return gen === getGeneration() && visit === deps.getVisit() && row !== undefined && signalCanPost(live, row)
       }
-      const interrupted = { outcome: "not-delivered" as const, reason: "The chat changed. Open it again to send the attachment." }
-      if (!active()) return interrupted
+      const interrupted = effect {
+        const reason = "The chat changed. Open it again to send the attachment."
+        if (gen === getGeneration()) try show({ actionError: reason })
+        return { outcome: "not-delivered" as const, reason }
+      }
+      if (!active()) return try interrupted
       const trimmedCaption = caption.trim()
       const uploaded = client.uploadAttachment({
         ...input,
@@ -504,7 +513,7 @@ function makeMediaAndTypingActions(deps: SignalCoreDeps & {
       }) catch (failure) => ({
         failed: refusalMessage(failure, "Couldn't upload attachment."),
       })
-      if (!active()) return interrupted
+      if (!active()) return try interrupted
       if ("failed" in uploaded) {
         try show({ actionError: uploaded.failed })
         return { outcome: "not-delivered", reason: uploaded.failed }
@@ -514,20 +523,21 @@ function makeMediaAndTypingActions(deps: SignalCoreDeps & {
         failure instanceof SignalAccountRefused
           ? { outcome: "not-delivered", reason: refusalMessage(failure, "Couldn't send attachment.") }
           : { outcome: "unknown" }
-      if (!active()) return sent
-      if (sent.outcome === "delivered") {
-        try show({
-          actionError: undefined,
-          chatUnreadAnchor: 0,
-          attachments: { ...shown.get().attachments, [uploaded.id]: uploaded },
-        })
-        try look()
-        if (!active()) return sent
-        try reopenCurrentChat(chat)
-        try show({})
-      } else {
+      if (gen !== getGeneration()) return sent
+      if (sent.outcome !== "delivered") {
         try show({ actionError: changeFailureMessage(sent, "Couldn't send attachment.") })
+        return sent
       }
+      if (!active()) return sent
+      try show({
+        actionError: undefined,
+        chatUnreadAnchor: 0,
+        attachments: { ...shown.get().attachments, [uploaded.id]: uploaded },
+      })
+      try look()
+      if (!active()) return sent
+      try reopenCurrentChat(chat)
+      try show({})
       return sent
     },
     effect getAttachment(id) {
@@ -730,8 +740,8 @@ function makeChatAndGroupActions(deps: SignalCoreDeps, getGeneration: () => numb
     },
     effect leaveGroup(id) {
       if (!(try runChatMutation(() => client.leaveGroup(id), "Couldn't leave group."))) return
-      try closeAndDropChat(id)
       try look()
+      try closeAndDropChat(id)
     },
     effect respondRequest(chat, decision) {
       if (!(try runChatMutation(() => client.respondRequest(chat, decision), "Couldn't update message request."))) return
@@ -770,14 +780,15 @@ function makeChatAndGroupActions(deps: SignalCoreDeps, getGeneration: () => numb
     },
     effect clearChat(chat) {
       if (!(try runChatMutation(() => client.clearChat(chat), "Couldn't clear chat."))) return
+      if ((try chats.view()).state.chat === chat) try chats.send({ type: "clearReply" })
       try look()
       try reopenCurrentChat(chat)
       try show({ chatUnreadAnchor: 0 })
     },
     effect deleteChat(chat) {
       if (!(try runChatMutation(() => client.deleteChat(chat), "Couldn't delete chat."))) return
-      try closeAndDropChat(chat)
       try look()
+      try closeAndDropChat(chat)
     },
     effect pinMessage(chat, message, pinnedUntil) {
       if (!(try runChatMutation(() => client.pinMessage(chat, message, pinnedUntil), "Couldn't update pinned message."))) return
@@ -1012,6 +1023,7 @@ function makeSearchAndPolicyActions(deps: SignalCoreDeps & {
     if (pending === undefined || !signalMayAnswer(pending === rendered, answering === gen)) return
     answering = gen
     try Effect.ensuring(effect {
+      try show({ declining: approving ? undefined : pending.id })
       let failureInfo: { readonly told: Told; readonly error: string } | undefined
       const reply = action(pending) catch (failure) => {
         failureInfo = proposalFailureOutcome(failure, fallbackError)
@@ -1021,7 +1033,7 @@ function makeSearchAndPolicyActions(deps: SignalCoreDeps & {
       if (gen !== getGeneration() || current?.id !== pending.id || current.revision !== pending.revision) return
       const confirmed = reply !== undefined && signalAnswerConfirmed(reply.id === pending.id, approving, reply.told)
       try show({
-        decided: confirmed ? reply.told : failureInfo?.told ?? "Unsure",
+        decided: confirmed ? (approving ? reply.told : undefined) : failureInfo?.told ?? "Unsure",
         decidedOpKind: pending.opKind,
         proposal: undefined,
         actionError: confirmed ? undefined : failureInfo?.error ?? "Signal could not confirm that action.",
@@ -1279,6 +1291,7 @@ function makeAuthAndDeviceActions(deps: {
 > {
   const { client, shown, getGeneration, show, took } = deps
 
+  let recoveryPhone: string | undefined
   effect function runAuthCall(run: () => (SignalStatus | undefined)!unknown, fallbackError: string): (SignalStatus | undefined)!! {
     if (shown.get().asking) return undefined
     const gen = getGeneration()
@@ -1328,12 +1341,15 @@ function makeAuthAndDeviceActions(deps: {
       return try runAuthCall(() => effect {
         if (input.method === "EncryptedBackupImport" && stage !== "MigrateBackupImport") {
           try client.migrateStart({ method: "EncryptedBackupImport" })
-        } else if (input.method === "Svr2PinRecovery" && stage !== "MigrateSvrPin") {
+        } else if (input.method === "Svr2PinRecovery") {
           const startPhone = input.phone?.trim()
-          try client.migrateStart({
-            method: "Svr2PinRecovery",
-            ...(startPhone ? { phone: startPhone } : {}),
-          })
+          if (stage !== "MigrateSvrPin" || (startPhone && startPhone !== recoveryPhone)) {
+            try client.migrateStart({
+              method: "Svr2PinRecovery",
+              ...(startPhone ? { phone: startPhone } : {}),
+            })
+            recoveryPhone = startPhone
+          }
         }
         if (getGeneration() !== gen || (accepting && !matchingTransfer())) return undefined
         const { phone: _ignoredPhone, displayedCode: _reviewedCode, ...verifyInput } = input
@@ -1368,13 +1384,15 @@ effect function caughtUpView(lists: SignalChatListScreen, chats: SignalConversat
   })
 }
 
+/** Reads the open chat's newest page again under the reply the owner chose, then as many older pages as were loaded. */
 effect function reopenChatView(lists: SignalChatListScreen, chats: SignalConversationScreen, chat: string, patch?: ReopenPatch): void!! {
   const current = try chats.view()
   if (current.state.chat !== chat) return
   const row = (try lists.view()).chats.find((one) => one.chat === chat)
-  const { kind, isMember, isAdmin, adminOnly, requestState, safetyState, disappearingSeconds, front } = current.state
-  if (try chats.send({ type: "closeChat" })) {
-    try chats.send({
+  const { kind, isMember, isAdmin, adminOnly, requestState, safetyState, disappearingSeconds, front, replyTo, pages } = current.state
+  if (!(try chats.send({ type: "closeChat" }))) return
+  try Effect.all([
+    chats.send({
       type: "openChat",
       opening: {
         chat,
@@ -1387,9 +1405,16 @@ effect function reopenChatView(lists: SignalChatListScreen, chats: SignalConvers
         seconds: patch?.seconds ?? row?.disappearingSeconds ?? disappearingSeconds,
         front,
       },
-    })
+    }),
+    chats.send({ type: "setReply", msg: replyTo }),
+  ], { concurrency: "unbounded", discard: true })
+  for (let now = (try chats.view()).state; now.chat === chat && now.pages < pages; now = (try chats.view()).state) {
+    if (!(try chats.send({ type: "loadOlder" }))) return
   }
 }
+
+const sameListing = (one: ChatListMachine.ChatList, other: ChatListMachine.ChatList) =>
+  one.credentialRev === other.credentialRev && one.selected.tab === other.selected.tab && one.selected.query === other.selected.query
 
 function initialSignalShown(
   list: SignalChatListView,
@@ -1406,7 +1431,9 @@ function initialSignalShown(
     allChats: [],
     conversation,
     chatUnreadAnchor: 0,
+    chatUnreadThrough: 0,
     proposal: undefined,
+    declining: undefined,
     decided: undefined,
     decidedOpKind: undefined,
     undoableSend: undefined,
@@ -1447,34 +1474,43 @@ function makeConversationControls(deps: Omit<SignalCoreDeps, "client"> & {
   readonly onChatSwitch: () => void
 }): Pick<SignalDesk.Shape, "listCan" | "list" | "chatCan" | "chat" | "setSurface" | "clearError"> {
   const { lists, chats, shown, show, look, reopenCurrentChat, sendTyping, onListFilterChange, onChatSwitch } = deps
+
+  /** Waits for the change going out, and tells whether the open chat has nothing about it left to say. */
+  effect function changeLanded(): boolean!! {
+    if ((try chats.view()).state.op.outcome !== "Sent") return true
+    try show({})
+    try Stream.runDrain(Stream.takeUntil(shelfChanges(shown), (now) => now.conversation.state.op.outcome !== "Sent"))
+    return shown.get().conversation.state.op.outcome === "Confirmed"
+  }
+
   return {
     listCan: (event) => ChatListMachine.enabled(shown.get().list.state, event, "Owner"),
     effect list(event) {
-      if (event.type === "search" || event.type === "chooseFilter") onListFilterChange()
+      const retiresSearch = event.type === "search" || event.type === "chooseFilter"
+      if (retiresSearch) onListFilterChange()
       try lists.send(event)
-      try show({})
+      try show(retiresSearch ? { found: undefined } : {})
     },
     chatCan: (event) => ConversationMachine.enabled(shown.get().conversation.state, event, "Owner"),
     effect chat(event) {
+      if (event.type === "closeChat" && !(try changeLanded())) return false
       const beforeView = try chats.view()
       const owner = accountSessionKey(shown.get().status)
       const prevChat = beforeView.state.chat
       const prevTold = beforeView.told
       if (event.type === "closeChat" || event.type === "openChat") {
+        if (!ConversationMachine.enabled(beforeView.state, event, "Owner")) return false
         onChatSwitch()
       }
       const visit = deps.getVisit()
       const active = () => visit === deps.getVisit() && owner === accountSessionKey(shown.get().status)
-      if ((event.type === "send" || event.type === "closeChat" || event.type === "openChat") && prevChat !== "") {
-        try sendTyping(prevChat, false)
-      }
-      if (!active()) return false
       if (event.type === "send") {
         const row = knownSignalChatOf(shown.get(), prevChat)
         if (row === undefined || !signalCanPost(shown.get(), row)) return false
       }
       const openedFrom = event.type === "openChat" ? listedChatOf(shown.get(), event.opening.chat) : undefined
-      const accepted = try chats.send(event)
+      const stopsTyping = (event.type === "send" || event.type === "closeChat" || event.type === "openChat") && prevChat !== ""
+      const [accepted] = try Effect.all([chats.send(event), stopsTyping ? sendTyping(prevChat, false) : Effect.void], { concurrency: "unbounded" })
       const afterView = try chats.view()
       if (!active()) return false
       const toldChanged = afterView.told !== prevTold && afterView.told !== undefined
@@ -1486,6 +1522,8 @@ function makeConversationControls(deps: Omit<SignalCoreDeps, "client"> & {
         && afterView.told?.outcome === "delivered"
         && prevChat !== ""
       if (deliveredDelete) {
+        const deleted = event.type === "deleteForMe" ? event.msg : beforeView.state.pendingDelete
+        if (afterView.state.replyTo === deleted) try chats.send({ type: "clearReply" })
         try reopenCurrentChat(prevChat)
         try look()
       }
@@ -1494,7 +1532,14 @@ function makeConversationControls(deps: Omit<SignalCoreDeps, "client"> & {
         ...(event.type === "closeChat"
           ? { chatFound: undefined, chatSearching: false, openedFrom: undefined, safetyNumber: undefined, chatUnreadAnchor: 0 }
           : event.type === "openChat"
-            ? { chatFound: undefined, chatSearching: false, openedFrom, safetyNumber: undefined, chatUnreadAnchor: openedFrom?.unread ?? 0 }
+            ? {
+                chatFound: undefined,
+                chatSearching: false,
+                openedFrom,
+                safetyNumber: undefined,
+                chatUnreadAnchor: openedFrom?.unread ?? 0,
+                chatUnreadThrough: openedFrom?.lastMessage?.timestamp ?? afterView.messages[0]?.timestamp ?? 0,
+              }
             : clearUnread
               ? { chatUnreadAnchor: 0 }
               : {}),
@@ -1598,9 +1643,9 @@ function makeSyncActions(deps: {
   const { agent, time, shown, getGeneration, show, look } = deps
   return {
     effect syncFromPhone() {
+      const now = try time.now()
       const cur = shown.get()
       if (cur.syncing) return
-      const now = try time.latest()
       const effectiveNow = now > 0 ? now : cur.now
       if (cur.syncCooldownUntil > effectiveNow) {
         const waitSec = Math.max(1, Math.ceil((cur.syncCooldownUntil - effectiveNow) / 1000))
@@ -1785,8 +1830,22 @@ const made = effect {
     })
   }
 
+  const relisting = try Semaphore.make(1)
+  let paged = (try lists.view()).state
+
+  /** Refreshes the list once a refresh under way has ended, then reads the later pages the owner had loaded again, as a refresh reads only the first. */
+  const relist = relisting.withPermits(1)(effect {
+    const before = (try lists.view()).state
+    if (!sameListing(before, paged) || before.pages > paged.pages) paged = before
+    if (!(try lists.send({ type: "refresh" }))) return
+    for (let now = (try lists.view()).state; now.pages < paged.pages && sameListing(now, paged); now = (try lists.view()).state) {
+      if (!(try lists.send({ type: "loadMore" }))) return
+    }
+  })
+
   // spec/app/signal/index.md, "Signal says it is not on the phone while the agent answers that it has no Signal, instead of waiting for a link"
   effect function look(): void!! {
+    try time.now()
     const gen = generation
     const status = client.status() catch effect (failure) => {
       if (gen !== generation) return undefined
@@ -1801,11 +1860,7 @@ const made = effect {
     if (gen !== generation) return
     const prevRev = (try lists.view()).state.credentialRev
     if (status !== undefined) try took(status)
-    const listState = (try lists.view()).state
-    const justLoadedSession = listState.credentialRev !== prevRev
-    if (!justLoadedSession && listState.pages <= 1 && ChatListMachine.enabled(listState, { type: "refresh" }, "Owner")) {
-      try lists.send({ type: "refresh" })
-    }
+    if ((try lists.view()).state.credentialRev === prevRev) try relist
     try caughtUpView(lists, chats)
     try show({})
   }
@@ -1908,7 +1963,11 @@ const reading = started(effect {
 const worthReading = (shown: SignalShown) =>
   shown.status === undefined ? !shown.absent : signalShowsChats(shown.status.auth.stage)
 
-function signalWatchCadence(activeView: boolean, snapshot: SignalShown): "Linking" | "Foreground" | "Background" | "Paused" {
+/** The list without a filter or search, which Home's counts are read from. */
+const everyChat = { type: "chooseFilter", tab: "AllChats" } as const
+
+function signalWatchCadence(seen: boolean, activeView: boolean, snapshot: SignalShown): "Hidden" | "Linking" | "Foreground" | "Background" | "Paused" {
+  if (!seen) return "Hidden"
   const stage = snapshot.status?.auth.stage
   if (activeView && (stage === "LinkSecondaryQr" || stage === "LinkSecondaryNaming")) return "Linking"
   if (activeView) return "Foreground"
@@ -1917,34 +1976,38 @@ function signalWatchCadence(activeView: boolean, snapshot: SignalShown): "Linkin
 
 /**
  * While Signal is on top, polls status, chats, and open chat every few seconds (2s during QR linking);
- * otherwise polls slowly for Home cards while authenticated.
+ * otherwise lists every chat and polls slowly for Home cards while authenticated. While the phone does not show Alpha,
+ * the open chat is not in front and nothing is polled.
  */
 const watching = started(effect {
   const desk = try SignalDesk
   const shell = try Shell
   const device = try Device
+  const visible = Stream.concat(Stream.fromEffect(device.showing()), device.visible)
   const modeStream = Stream.changes(
     Stream.map(
-      Stream.zipLatest(shell.changes, shelfChanges(desk.shown)),
-      ([location, snapshot]) => signalWatchCadence(showing(location, "Signal"), snapshot),
+      Stream.zipLatest(Stream.zipLatest(shell.changes, visible), shelfChanges(desk.shown)),
+      ([[location, seen], snapshot]) => signalWatchCadence(seen, showing(location, "Signal"), snapshot),
     ),
   )
   const pollStream = Stream.switchMap(modeStream, (cadence) => {
-    if (cadence === "Paused") return Stream.succeed(false)
-    const isFront = cadence === "Foreground" || cadence === "Linking"
+    if (cadence === "Hidden" || cadence === "Paused") return Stream.succeed(cadence)
     const interval = cadence === "Linking" ? "2 seconds" : cadence === "Foreground" ? "5 seconds" : "3 minutes"
     return Stream.concat(
-      Stream.succeed(isFront),
-      Stream.as(Stream.fromSchedule(Schedule.spaced(interval)), isFront),
+      Stream.succeed(cadence),
+      Stream.as(Stream.fromSchedule(Schedule.spaced(interval)), cadence),
     )
   })
-  try Stream.runForEach(pollStream, effect (inFront) => {
-    if (!inFront) try desk.retireSearch()
-    const visible = try device.showing()
-    if (!visible) return
+  try Stream.runForEach(pollStream, effect (cadence) => {
+    const behind = cadence === "Background" || cadence === "Paused"
+    if (behind) try desk.retireSearch()
+    const seen = try device.showing()
+    const front = seen && (cadence === "Foreground" || cadence === "Linking")
     const latestId = desk.shown.get().conversation.messages[0]?.id ?? 0
-    const visibilityEvent = { type: "visibilityChanged", front: inFront, upTo: latestId } as const
+    const visibilityEvent = { type: "visibilityChanged", front, upTo: latestId } as const
     if (desk.chatCan(visibilityEvent)) try desk.chat(visibilityEvent)
+    if (!seen) return
+    if (behind && desk.listCan(everyChat)) try desk.list(everyChat)
     try desk.look()
   })
 }, "watching Signal")
@@ -1980,7 +2043,7 @@ const ticking = started(effect {
 function signalEventStream(agent: Reached, attempt: number): Stream.Stream<unknown> {
   const delayMs = Math.min(30_000, 1000 * (2 ** Math.min(attempt, 5)))
   const live = Stream.catch(
-    agent.events(HttpClientRequest.get("/api/events?topic=module")),
+    agent.events(HttpClientRequest.get(`/api/events?streams=${signalAccountFeed}`)),
     () => Stream.empty,
   )
   return Stream.concat(
@@ -1994,7 +2057,10 @@ function signalEventStream(agent: Reached, attempt: number): Stream.Stream<unkno
   )
 }
 
-/** Live SSE event feed from `/api/events?topic=module` with bounded reconnect backoff, undo window detection, and safety-change dispatch. */
+/** What the agent's event feed wraps each published event in. */
+const feedFrameOf = Schema.decodeUnknownOption(Schema.Struct({ event: Schema.Struct({ payload: Schema.Unknown }) }))
+
+/** Live SSE event feed from `/api/events?streams=module` with bounded reconnect backoff, undo window detection, and safety-change dispatch. */
 const listening = started(effect {
   const desk = try SignalDesk
   const agent = try Agent
@@ -2031,7 +2097,10 @@ const listening = started(effect {
           now: liveNow,
           proposal: event.pending,
           undoableSend,
-          ...(event.decided === undefined ? {} : { decided: event.decided.told, decidedOpKind: cur.proposal?.opKind }),
+          ...(event.decided === undefined ? {} : {
+            decided: event.decided.id === cur.declining && event.decided.told === "NotDelivered" ? undefined : event.decided.told,
+            decidedOpKind: cur.proposal?.opKind,
+          }),
         })
         break
       }
@@ -2063,7 +2132,8 @@ const listening = started(effect {
   try Stream.runDrain(Stream.switchMap(onSignal, (active) => {
     if (!active) return Stream.empty
     return Stream.mapEffect(signalEventStream(agent, 0), effect (frame) => {
-      const decoded = readSignalAccountEvent(frame)
+      const fed = feedFrameOf(frame)
+      const decoded = Option.isSome(fed) ? readSignalAccountEvent(fed.value.event.payload) : undefined
       if (decoded !== undefined) try applyEvent(decoded)
     })
   }))
@@ -2132,7 +2202,7 @@ effect function openNotice(desk: SignalDesk.Shape, link: NoticeLinkFor<"Signal">
     row !== undefined,
   )
   const closing = { type: "closeChat" } as const
-  if (conversation.state.chat !== "" && (opens !== "SignalOpensChat" || conversation.state.chat !== row?.chat) && desk.chatCan(closing)) {
+  if (conversation.state.chat !== "" && (opens !== "SignalOpensChat" || conversation.state.chat !== row?.chat)) {
     try desk.chat(closing)
   }
   if (opens === "SignalOpensChat" && row !== undefined) {
@@ -2163,9 +2233,8 @@ const opening = started(effect {
 /** Signal's own step back: closes the open conversation first, then clears an active search. */
 export const signalBack = effect {
   const desk = try SignalDesk
-  const closeEvent = { type: "closeChat" } as const
-  if (desk.chatCan(closeEvent)) {
-    try desk.chat(closeEvent)
+  if (desk.shown.get().conversation.state.chat !== "") {
+    try desk.chat({ type: "closeChat" })
     return true
   }
   const activeQuery = desk.shown.get().list.state.selected.query

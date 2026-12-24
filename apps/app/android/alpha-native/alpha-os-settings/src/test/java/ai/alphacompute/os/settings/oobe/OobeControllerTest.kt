@@ -107,6 +107,10 @@ class OobeControllerTest {
 
         override fun preferredEngineId(): String? = engine
 
+        override fun setPreferredEngineId(engineId: String) {
+            engine = engineId
+        }
+
         var activeStep: String? = null
 
         override fun activeStepName(): String? = activeStep
@@ -954,10 +958,12 @@ class OobeControllerTest {
         beforeBrowser.skipScreenLock()
         beforeBrowser.nextStep()
         assertEquals(OobeStep.POWER_AI, beforeBrowser.state.value.step)
+        beforeBrowser.selectAiOption(OobeAiOption.BYOK)
 
         val afterProcessDeath = OobeController(prefs, FakeOobeSystemAdapter())
         afterProcessDeath.start()
         assertEquals(OobeStep.POWER_AI, afterProcessDeath.state.value.step)
+        assertEquals(OobeAiOption.BYOK, afterProcessDeath.state.value.selectedAiOption)
 
         afterProcessDeath.resetToWelcomePreview()
         val nextLaunch = OobeController(prefs, FakeOobeSystemAdapter())

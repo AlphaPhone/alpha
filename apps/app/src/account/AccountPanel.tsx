@@ -10,6 +10,7 @@ import { type AiMode, iosOnDeviceEngine, isIOS } from "../platform/index.vibe";
 import { untimed } from "../runtime/index.vibe";
 import { useStore, useTimed } from "../runtime/ui.tsx";
 import { BillingView } from "./BillingView.tsx";
+import { AccountShelf } from "./bridge.vibe";
 import { openBillingOffers } from "./machines.vibe";
 import { GoogleView } from "./GoogleView.tsx";
 import type { Profile } from "./profile.vibe";
@@ -244,7 +245,7 @@ export function AccountPanel({
         cancelLabel="Keep signed in"
         destructive
         onConfirm={() => {
-          void session.send({ type: "confirmSignOut", busy: false, now: untimed });
+          void session.send({ type: "confirmSignOut", busy: runtime.runSync(AccountShelf).replying.get()(), now: untimed });
         }}
         onCancel={() => { void session.send({ type: "keepSignedIn" }); }}
       >

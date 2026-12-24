@@ -1,4 +1,4 @@
-import { ArrowLeft, Check, ChevronDown, History, Search, X } from "lucide-react";
+import { ArrowLeft, Check, ChevronDown, CloudOff, History, Search, X } from "lucide-react";
 import { cn, focusRing } from "../../lib/cn.ts";
 import { DriveEmptyView, DriveFileList } from "./DriveCollection.tsx";
 import { DriveFileTypeIcon } from "./DriveIcons.tsx";
@@ -50,6 +50,10 @@ export type DriveSearchScreenProps = DriveSearchFilterActions & {
   recentFiles: readonly DriveItemSummary[];
   /** Filtered search results shown when a query or filter is active. */
   results: readonly DriveItemSummary[];
+  /** Adds the next results; given only when Drive has more. */
+  onLoadMore?: () => void;
+  /** Runs the search again; given only when it failed, which then shows in place of the results. */
+  onRetry?: () => void;
   /** Closes the full-screen search overlay. */
   onClose: () => void;
   /** Updates the search query draft. */
@@ -203,6 +207,8 @@ export function DriveSearchScreen({
   recentSearches,
   recentFiles,
   results,
+  onLoadMore,
+  onRetry,
   onClose,
   onQueryChange,
   onCommitQuery,
@@ -344,14 +350,29 @@ export function DriveSearchScreen({
               </>
             ) : null}
           </div>
+        ) : onRetry ? (
+          <DriveEmptyView icon={<CloudOff />} title="Search didn’t finish" description="Google Drive did not answer." actionLabel="Try again" onAction={onRetry} />
         ) : results.length === 0 ? (
           <DriveEmptyView icon={<Search />} title="No matching files" description="Try another keyword or clear filters." />
         ) : (
-          <DriveFileList
-            items={results}
-            onItemPress={onOpenItem}
-            onOpenActions={onOpenActions ? (item) => onOpenActions(item) : undefined}
-          />
+          <>
+            <DriveFileList
+              items={results}
+              onItemPress={onOpenItem}
+              onOpenActions={onOpenActions ? (item) => onOpenActions(item) : undefined}
+            />
+            {onLoadMore ? (
+              <div className="flex justify-center py-3">
+                <button
+                  type="button"
+                  onClick={onLoadMore}
+                  className={cn(focusRing, "rounded-full border border-drive-border bg-drive-surface px-4 py-2 text-sm font-medium text-drive-fg")}
+                >
+                  Load more
+                </button>
+              </div>
+            ) : null}
+          </>
         )}
       </div>
 

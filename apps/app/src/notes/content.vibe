@@ -189,6 +189,10 @@ export service NoteContent {
   collection(): Collection!!
   folderList(owner: string): (readonly NoteFolder[] | undefined)!!
   publish(owner: string, state: NotesSnapshot): Collection!UnreadableNotes
+  /** Hold `note` as the store answered it for `owner` at `version`, which the collection may not have read yet. */
+  answered(owner: string, version: number, note: StickyNote): void!!
+  /** The newest the store has said of the note `id`, in the collection or in a later answer. */
+  newest(id: number): (StickyNote | undefined)!!
   bindOwner(owner: string): void!!
   draft(): (DraftWords | undefined)!!
   showDraft(draft: DraftWords | undefined): void!!
@@ -214,6 +218,7 @@ export const noteContent = Layer.effect(NoteContent, effect {
   const fallbackDraft = new Map<string, DraftWords>()
   const saves = new Map<number, DraftWords>()
   let written: DraftWords | undefined
+  let answer: { readonly version: number; readonly note: StickyNote } | undefined
   const subscribers = new Set<() => void>()
   const gate = try Semaphore.make(1)
   const emit = () => { for (const listener of [...subscribers]) listener() }
@@ -270,9 +275,13 @@ export const noteContent = Layer.effect(NoteContent, effect {
       emit()
       return collection
     },
+    answered: (owner: string, version: number, note: StickyNote) => sync(() => { if (session?.owner === owner) answer = { version, note } }),
+    newest: (id: number) => sync(() => answer !== undefined && answer.version > state.collection.version && numberOf("note", answer.note.id) === id
+      ? answer.note : state.collection.noteByNumber.get(id)),
     bindOwner: (owner: string) => sync(() => {
       if (session?.owner === owner) return
       session = { owner }
+      answer = undefined
       state = { collection: owner === "" ? { ...empty(), ownerUnavailable: true } : empty(), draft: undefined }
       saves.clear()
       written = undefined

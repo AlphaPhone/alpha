@@ -10,7 +10,7 @@ import type { Item, Kind } from "../../gen/app__files__shared.effect.vibe"
 import type { Outcome } from "../../gen/kit__attempt.effect.vibe"
 import { Files, called, Device } from "../platform/index.vibe"
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
-import { childrenOf, filterTimeOf, kindOf, parentPath, validFileName } from "./entries.vibe"
+import { childrenOf, filterTimeOf, kindOf, parentPath, sameChange, validFileName } from "./entries.vibe"
 import { Handles, type Spot } from "./handles.vibe"
 import { From } from "../runtime/index.vibe"
 import type { Sender } from "../../gen/_machine.ts"
@@ -299,7 +299,7 @@ export effect function reviewFileAction(operation: DeviceOperation): (FileReview
     const item = items[at]
     const token = tokens[at]
     const one = snapshot?.[at]?.item
-    if (item === undefined || token === undefined || (one !== undefined && (one.id !== item.id || one.revision !== item.revision || one.bytes !== item.bytes))) return undefined
+    if (item === undefined || token === undefined || (one !== undefined && (one.id !== item.id || !sameChange(one.revision, item.revision) || one.bytes !== item.bytes))) return undefined
     if (operation.type === "files_share" && item.kind === "Folder") return undefined
     targets.push({ path, token, item })
   }

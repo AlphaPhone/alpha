@@ -38,6 +38,8 @@ import android.provider.ContactsContract;
 import android.telecom.Call;
 import android.telecom.CallAudioState;
 import android.telecom.PhoneAccount;
+import android.telecom.PhoneAccountHandle;
+import android.telecom.TelecomManager;
 import android.telecom.VideoProfile;
 import android.telephony.PhoneNumberUtils;
 import android.text.TextUtils;
@@ -56,6 +58,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -258,14 +261,39 @@ public final class AlphaCallActivity extends Activity {
             chips[i] = AlphaCallPresentation.chipLabel(caller(other, otherCall.getDetails()).shown(), otherCall.getState());
             shown.append('\n').append(other).append('\n').append(chips[i]);
         }
+        Map<PhoneAccountHandle, String> sims = state == Call.STATE_SELECT_PHONE_ACCOUNT ? sims(details) : Map.of();
+        shown.append('\n').append(sims);
         if (!shown.toString().equals(built)) {
             built = shown.toString();
-            build(id, state, caller, controls, audio, phoneRoutes, ids, chips);
+            build(id, state, caller, controls, audio, phoneRoutes, ids, chips, sims);
         }
         numberWhenNamed = caller.name == null ? null : caller.number;
         showSecondary(state, details);
         if (started && state == Call.STATE_ACTIVE) schedule(details);
         else stopClock();
+    }
+
+    /** The accounts Telecom waits for the owner to choose between, in its order, each with what names it. */
+    @SuppressWarnings("deprecation")
+    private Map<PhoneAccountHandle, String> sims(Call.Details details) {
+        Bundle extras = details == null ? null : details.getIntentExtras();
+        List<PhoneAccountHandle> accounts = extras == null ? null : extras.getParcelableArrayList(Call.AVAILABLE_PHONE_ACCOUNTS);
+        Map<PhoneAccountHandle, String> sims = new LinkedHashMap<>();
+        if (accounts == null) return sims;
+        TelecomManager telecom = getSystemService(TelecomManager.class);
+        for (PhoneAccountHandle handle : accounts) {
+            PhoneAccount account = null;
+            try {
+                if (telecom != null) account = telecom.getPhoneAccount(handle);
+            } catch (SecurityException e) {
+                Log.w(TAG, "SIM name unavailable", e);
+            }
+            String label = account == null || account.getLabel() == null ? null : clean(account.getLabel().toString());
+            String number = account == null || account.getAddress() == null ? null : clean(account.getAddress().getSchemeSpecificPart());
+            String name = label == null ? "SIM " + (sims.size() + 1) : label;
+            sims.put(handle, number == null ? name : name + " · " + number);
+        }
+        return sims;
     }
 
     private void leave() {
@@ -425,7 +453,7 @@ public final class AlphaCallActivity extends Activity {
     }
 
     private void build(String id, int state, Caller caller, AlphaCallPresentation.Controls controls,
-            CallAudioState audio, int phoneRoutes, List<String> ids, String[] chips) {
+            CallAudioState audio, int phoneRoutes, List<String> ids, String[] chips, Map<PhoneAccountHandle, String> sims) {
         content.removeAllViews();
         content.setPadding(dp(24), dp(keypadOpen ? 32 : 96), dp(24), dp(48));
         secondary = line(17, SECONDARY);
@@ -457,9 +485,16 @@ public final class AlphaCallActivity extends Activity {
             name.setText(caller.shown());
             content.addView(name, below(MATCH, WRAP, dp(20)));
             content.addView(secondary, below(MATCH, WRAP, dp(6)));
+            sims.forEach((account, label) -> content.addView(
+                chip(label, label, () -> AlphaInCallService.chooseAccount(id, account)), below(WRAP, dp(48), dp(16))));
             LinearLayout others = new LinearLayout(this);
             for (int i = 0; i < chips.length; i++) {
-                if (chips[i] != null) others.addView(chip(ids.get(i), chips[i]));
+                if (chips[i] == null) continue;
+                String other = ids.get(i);
+                others.addView(chip(chips[i], AlphaCallPresentation.chipDescription(chips[i]), () -> {
+                    selected = other;
+                    render();
+                }));
             }
             if (others.getChildCount() > 0) {
                 HorizontalScrollView strip = new HorizontalScrollView(this);
@@ -537,21 +572,18 @@ public final class AlphaCallActivity extends Activity {
         return key;
     }
 
-    /** Another call, as a pill the owner taps to show it. The pill is 44dp inside a 48dp target. */
-    private TextView chip(String other, String label) {
+    /** Another call to show or a SIM to call from, as a pill the owner taps. The pill is 44dp inside a 48dp target. */
+    private TextView chip(String label, String description, Runnable action) {
         TextView chip = line(15, Color.WHITE);
         chip.setFilterTouchesWhenObscured(true);
         chip.setText(label);
         chip.setMaxWidth(dp(260));
         chip.setPadding(dp(16), 0, dp(16), 0);
         chip.setBackground(new InsetDrawable(pressable(GradientDrawable.RECTANGLE, NEUTRAL, dp(22)), 0, dp(2), 0, dp(2)));
-        chip.setContentDescription(AlphaCallPresentation.chipDescription(label));
+        chip.setContentDescription(description);
         chip.setClickable(true);
         chip.setFocusable(true);
-        chip.setOnClickListener(view -> {
-            selected = other;
-            render();
-        });
+        chip.setOnClickListener(view -> action.run());
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(WRAP, dp(48));
         params.leftMargin = params.rightMargin = dp(4);
         chip.setLayoutParams(params);

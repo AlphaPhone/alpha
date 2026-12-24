@@ -41,10 +41,10 @@ const deletionMeta = Layer.effect(DeletionMeta, effect {
 /** Undo the waiting deletion if its window or shown notice still permits it, and drop what the phone reviewed of it. */
 effect function undoWaiting(): void!!(Held.Machine | Shown | PhoneCalendar) {
   const held = try Held.Machine
-  const key = (try Shown).lastSeen((try held.get()).waiting)?.key
+  const row = (try Shown).lastSeen((try held.get()).waiting)
   if (!(try contained(held.send({ type: "undo", now: untimed }), "undoing a deletion"))) try contained(held.send({ type: "undoShown" }), "undoing a shown deletion")
   const phone = try PhoneCalendar
-  if (key !== undefined && phone.cancel && (try held.get()).waiting === 0) try phone.cancel(key)
+  if (row !== undefined && phone.cancel && (try held.get()).waiting === 0) try phone.cancel(pickOf(row))
 }
 
 /** The Undo a deletion's notice offers, over this Calendar's deletions, rows and phone, wherever the notice runs it. */

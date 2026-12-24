@@ -327,6 +327,37 @@ describe("The Browser on a phone", () => {
     expect(world.browser.saved.history).toEqual([kept]);
   });
 
+  it('Replaces a damaged bookmark list when I ask, and then saves bookmarks again (spec/app/browser/library.md, "The damaged list is replaced, when the owner asks, by an empty one"; spec/app/browser/library.md, "The latest read gives the bookmarks and history, says it could not read them, or finds the bookmark list damaged and offers once to replace it")', async () => {
+    const { alpha, runtime, world } = await openHydratedPhoneBrowser();
+    await goSecure(alpha, runtime, "news.example/on-device-agents");
+    const openLibrary = async () => {
+      await press("Menu");
+      await press("Library, bookmarks and history");
+    };
+    world.browser.refusing = ["bookmarks"];
+    await openLibrary();
+    await until(alpha, runtime, Library, (s) => s.read.status === "Failed" && !s.damaged);
+    expect(button("Replace bookmarks")).toBeUndefined();
+    world.browser.refusing = ["bookmarks:damaged", "replaceBookmarks"];
+    await press("Retry");
+    await until(alpha, runtime, Library, (s) => s.damaged);
+    await press("Replace bookmarks");
+    await pressOnTop("Replace bookmarks");
+    await until(alpha, runtime, Library, (s) => s.damaged && s.notice === "Failed");
+    world.browser.refusing = ["bookmarks:damaged"];
+    await press("Replace bookmarks");
+    await press("Cancel");
+    expect(world.browser.refusing).toEqual(["bookmarks:damaged"]);
+    await press("Replace bookmarks");
+    await pressOnTop("Replace bookmarks");
+    await until(alpha, runtime, Library, (s) => s.read.status === "Loaded" && s.marks === 0 && s.history > 0);
+    await press("Back to page");
+    await press("Menu");
+    await press("Bookmark");
+    await until(alpha, runtime, Library, (s) => s.job === "Idle" && s.marks === 1);
+    expect(world.browser.bookmarks.map((one) => one.url)).toEqual(["https://news.example/on-device-agents"]);
+  });
+
   it("Open a page and watch it load (spec/app/browser/address.md, \"Story: Go where I typed\"; spec/app/browser/address.md, \"Story: Watch a page load\"; spec/app/browser/address.md, \"Story: Find in page\"; spec/app/browser/share.md, \"Story: Share the page\")", async () => {
     const { alpha, runtime, world } = await onBrowser();
     // spec/app/browser/index.md, "A launch reads the saved session, and may ask again after a failed read"
@@ -530,6 +561,9 @@ describe("The Browser on a phone", () => {
     await runtime.runPromise(reviewPage(selectedTab(runtime), "OnPhone"));
     await until(alpha, runtime, Reader, (state) => state.phase === "Unavailable");
     expect(world.voice.spokenPages).toEqual([]);
+    // spec/app/browser/reading.md, "Cancel, Back, Alpha going to the background and the page loading something else all end the reading, and sending nothing"
+    await goSecure(alpha, runtime, "news.example/on-device-agents");
+    await until(alpha, runtime, Reader, (state) => state.phase === "Idle");
   });
 
   it.each(["normal", "private"] as const)("Reads the selected page aloud through the phone's opaque approval (spec/app/browser/reading.md, \"Story: Hear the page read aloud\") on a %s tab", async (kind) => {
@@ -746,7 +780,7 @@ describe("The Browser on a phone", () => {
   });
 
   it("Open, pick and close tabs (spec/app/browser/index.md, \"Story: Open, pick and close tabs\"; spec/app/browser/index.md, \"Story: Clear all browsing data\")", async () => {
-    const { alpha, runtime, world } = await onBrowser();
+    const { alpha, runtime, world } = await onBrowser(undefined, true);
     await until(alpha, runtime, Tabs, (s) => s.hydrated);
     await go("news.example/on-device-agents");
     // spec/app/browser/index.md, "A new tab, normal or private, opens on top while fewer than eight are open"
@@ -802,6 +836,39 @@ describe("The Browser on a phone", () => {
     await askResetBrowserData(alpha, runtime);
     await press("Clear data");
     await until(alpha, runtime, Tabs, (s) => s.erasing === "Kept" && s.privates.length === 1 && s.kept.length === 0);
+    // spec/app/browser/index.md, "A tab a page opens is as private as the page, is shown, and is closed again when eight are open or the tabs are not settled"; spec/app/browser/address.md, "A tab a page opened shows that page's first load, which the phone has already started"
+    await press("Menu");
+    await press("New tab");
+    layOutNativePage((node) => node.hasAttribute("data-alpha-browser-page") ? new DOMRect(0, 104, 390, 650) : undefined);
+    const { tab: opener } = await goSecure(alpha, runtime, "news.example/on-device-agents");
+    await drawn(() => vi.waitFor(() => expect(world.browser.shown?.id).toBe(`tab${opener}`)));
+    const opened ="p0123456789abcdef0123456789abcdef";
+    const openLink = async () => {
+      await drawn(() => world.browser.openFromPage?.(`tab${opener}`, opened, "https://tables.example/nopa"));
+      await until(alpha, runtime, Tabs, (s) => s.open.length === 3 && s.selected === s.issued && !s.privates.includes(s.selected));
+      await until(alpha, selectedPage(runtime), Page, (p) => p.phase === "Shown" && p.secure);
+    };
+    const presented = new Set<string | null>();
+    world.browser.holdPresentation = (id) => { presented.add(id); return undefined; };
+    await openLink();
+    world.browser.holdPresentation = undefined;
+    expect([...presented].filter((id) => id !== `tab${opener}`)).toEqual([opened]);
+    expect(world.browser.tabs.get(opened)?.history).toEqual(["https://tables.example/nopa"]);
+    await drawn(() => world.browser.closeFromPage?.(opened));
+    await until(alpha, runtime, Tabs, (s) => s.open.length === 2 && s.selected === opener);
+    await openLink();
+    await press(/^Tabs\b/);
+    await until(alpha, runtime, Tabs, (s) => s.layer === "Switcher");
+    await press("Close current tab");
+    await until(alpha, runtime, Tabs, (s) => s.open.length === 2);
+    await drawn(() => vi.waitFor(() => expect(world.browser.tabs.has(opened)).toBe(false)));
+    // spec/app/browser/index.md, "A tab a page opens is as private as the page, is shown, and is closed again when eight are open or the tabs are not settled": the host's reason reaches the owner, never one of another launch
+    await drawn(() => {
+      world.browser.emitNotice?.("An earlier launch's notice.", "another-session");
+      world.browser.emitNotice?.("Close a tab to open this link in a new tab.");
+    });
+    await drawn(() => vi.waitFor(() => expect(document.body.textContent).toContain("Close a tab to open this link in a new tab.")));
+    expect(document.body.textContent).not.toContain("An earlier launch's notice.");
   });
 
   it('Keeps WebView links out of device actions while allowing the owner to navigate (spec/app/browser/reading.md, "Story: Ask Alpha about the page")', async () => {
@@ -851,6 +918,27 @@ describe("The Browser on a phone", () => {
     await press("Open in browser");
     await until(alpha, page, Page, () => world.browser.elsewhere.length === 1);
     expect(world.browser.elsewhere).toEqual(["https://down.example/today"]);
+
+    // spec/app/browser/share.md, "Only an unreachable HTTPS address makes a failed page leave, and only from a normal tab": the way out is still there after another tab was in front.
+    const failed = selectedTab(runtime);
+    const pickTab = async (name: RegExp) => {
+      await press(/^Tabs\b/);
+      await until(alpha, runtime, Tabs, (s) => s.layer === "Switcher");
+      const card = [...document.querySelectorAll("button")].find((control) => name.test(control.textContent ?? ""));
+      if (!card) throw new Error(`no tab card ${String(name)}`);
+      await drawn(() => card.click());
+      await until(alpha, runtime, Tabs, (s) => s.layer === "Uncovered");
+    };
+    await press("Menu");
+    await press("New tab");
+    await goSecure(alpha, runtime, "enclave.example/keys-in-hardware");
+    expect(button("Open in browser")).toBeUndefined();
+    await pickTab(/down\.example/);
+    expect(selectedTab(runtime)).toBe(failed);
+    await drawn(() => vi.waitFor(() => expect(button("Open in browser")).toBeDefined()));
+    await press("Open in browser");
+    await until(alpha, page, Page, () => world.browser.elsewhere.length === 2);
+    expect(world.browser.elsewhere).toEqual(["https://down.example/today", "https://down.example/today"]);
 
     // spec/app/browser/share.md, "The next load of the page ends the offer for a failed page"
     world.browser.failing.clear();
@@ -975,6 +1063,44 @@ describe("The Browser on a phone", () => {
     const again = await onBrowser(first.world);
     await until(again.alpha, again.runtime, Tabs, (s) => s.hydrated);
     expect(again.runtime.runSync(Effect.flatMap(Pages, (pages) => pages.history())).map((row) => row.url)).toEqual(kept);
+  });
+
+  it('Keeps the tabs not opened since a restart (spec/app/browser/index.md, "Story: Keep my tabs through a restart")', async () => {
+    const addresses = ["https://enclave.example/keys-in-hardware", "https://news.example/on-device-agents", "https://tables.example/nopa"];
+    const first = await onHydratedBrowser();
+    for (const [at, address] of addresses.entries()) {
+      if (at > 0) {
+        await press("Menu");
+        await press("New tab");
+      }
+      await goSecure(first.alpha, first.runtime, address);
+    }
+    const { browser: phone } = first.world;
+    const savedTabs = () => phone.saved.tabs.map((one) => one.url);
+    await until(first.alpha, first.runtime, Tabs, (s) => !s.stale && !s.writing);
+    expect(savedTabs()).toEqual(addresses);
+
+    await first.close();
+    phone.tabs.clear();
+    const { alpha } = await open(first.world, only("home", "view:Browser"));
+    const runtime = browser.runtime(alpha);
+    await until(alpha, runtime, Tabs, (s) => s.hydrated);
+    await until(alpha, selectedPage(runtime), Page, (p) => p.phase === "Shown");
+    const saves = () => phone.calls.filter((call) => call === "saveBrowsingState").length;
+    const saved = saves();
+    await goSecure(alpha, runtime, "https://down.example/today");
+    await later(alpha, 2000);
+    await until(alpha, runtime, Tabs, (s) => !s.stale && !s.writing);
+    expect(saves()).toBeGreaterThan(saved);
+    expect(phone.tabs.size).toBe(1);
+    expect(savedTabs()).toEqual([addresses[0], addresses[1], "https://down.example/today"]);
+    await press(/^Tabs\b/);
+    await until(alpha, runtime, Tabs, (s) => s.layer === "Switcher");
+    const unopened = [...document.querySelectorAll("button")].find((control) => control.textContent?.includes("news.example"));
+    if (!unopened) throw new Error("the restored tab has no address");
+    await drawn(() => unopened.click());
+    await until(alpha, selectedPage(runtime), Page, (p) => p.phase === "Shown");
+    expect([...phone.tabs.values()].map((one) => one.history[one.at])).toContain(addresses[1]);
   });
 
   it(`The agent's page opens only on my Open on the Browser's card, even an address I typed, and a card left from an earlier request never opens (spec/app/browser/index.md, "Story: Let the agent open a page"; spec/app/browser/index.md, "When the agent opens a new tab, it opens one normal tab at a time for an HTTPS address without a user name or password"; spec/app/browser/index.md, "The agent gives its tab up when it is done"; spec/app/assistant/index.md, "A complete reply may open one view, once, while the screen it was asked from still shows")`, async () => {

@@ -6,13 +6,20 @@ import { phoneSystem } from "./launcher.vibe"
 
 module held {
   import type { PluginListenerHandle } from "@capacitor/core"
-  import { type LocationClient, type LocationPlugin, type LocationResult, locationClient } from "@elizaos/os-bridges"
+  import { type LocationClient, type LocationOptions, type LocationPlugin, type LocationReading, type LocationResult, locationClient } from "@elizaos/os-bridges"
   import { plugin as capacitorPlugin, subscribePluginListener } from "./capacitor.ts"
 
   let made: LocationClient | undefined
   /** eliza's client of the phone's `ElizaLocation` plugin, made once: Capacitor registers a plugin a single time. @throws {never} */
   export function client(): LocationClient {
     return (made ??= locationClient(capacitorPlugin<LocationPlugin>("ElizaLocation")))
+  }
+
+  let reading = 0
+  /** One position from the phone. Its refusal also reaches every `error` listener, so watches ignore errors while one is read. @throws {never} */
+  export function readOnce(native: LocationClient, options: LocationOptions): Promise<LocationReading> {
+    reading += 1
+    return native.getCurrentPosition(options).finally(() => { reading -= 1 })
   }
 
   /** Each stream owns its listeners and watch ID even when Android answers after retirement. @throws {never} */
@@ -26,7 +33,7 @@ module held {
     const start = async () => {
       await own(native.onLocation((result) => { if (active) receive(result) }))
       if (!active) return
-      await own(native.onError((error) => { if (active) failed(error) }))
+      await own(native.onError((error) => { if (active && reading === 0) failed(error) }))
       if (!active) return
       await own(native.watchPosition({ accuracy: "high", minInterval: 1000, maxAge: 30_000 })
         .then(({ watchId }) => ({ remove: () => native.clearWatch({ watchId }) })))
@@ -39,7 +46,7 @@ module held {
     }
   }
 }
-import { client, subscribe } from held
+import { client, readOnce, subscribe } from held
 
 /** What Android answers about location: allowed precisely, allowed only roughly, refused, or not yet asked. */
 export type Grant = "precise" | "approximate" | "denied" | "prompt"
@@ -107,13 +114,13 @@ export const phoneLocation = Layer.sync(Location, () => {
         )),
         (retire) => sync(retire),
       )),
-    rough: () => native === undefined ? succeed(Option.none<Sighting>()) : tryPromise(() => native.getCurrentPosition({ accuracy: "low", timeout: 5_000, maxAge: 300_000 }))
+    rough: () => native === undefined ? succeed(Option.none<Sighting>()) : tryPromise(() => readOnce(native, { accuracy: "low", timeout: 5_000, maxAge: 300_000 }))
       |> Effect.map(%, (read) => (read.kind === "fix"
         ? Option.some<Sighting>({ lat: Math.round(read.coords.latitude * 1e6), lng: Math.round(read.coords.longitude * 1e6), accuracy: Math.round(read.coords.accuracy), precise: false, taken: read.coords.timestamp })
         : Option.none<Sighting>()))
       |> Effect.orElseSucceed(%, () => Option.none<Sighting>()),
     openSettings: () => tryPromise(() => phoneSystem().then((sys) => sys.openSettingsPage({ page: "location" }))) |> Effect.as(%, true) |> Effect.orElseSucceed(%, () => false),
-    fix: () => native === undefined ? succeed(Option.none<Sighting>()) : tryPromise(() => native.getCurrentPosition({ accuracy: "medium", timeout: 3_000, maxAge: 300_000 }))
+    fix: () => native === undefined ? succeed(Option.none<Sighting>()) : tryPromise(() => readOnce(native, { accuracy: "medium", timeout: 3_000, maxAge: 300_000 }))
       |> Effect.map(%, (reading) => (reading.kind === "fix" ? Option.some(sightingOf(reading)) : Option.none<Sighting>()))
       |> Effect.orElseSucceed(%, () => Option.none<Sighting>()),
   }

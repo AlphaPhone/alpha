@@ -102,8 +102,16 @@ pure def ongoing(s: Operations): bool =
 
 ### A draft's operation is reviewed as the draft is, on its From account, once it is wholly kept on the phone, while nothing else is under way and no unknown outcome is unseen
 
-A send of a draft saved in Gmail sends that Gmail draft, and Gmail removes
-its copy as it sends it. Saving to Gmail creates a copy where there is
+A draft saved in Gmail is sent as the owner has it on the phone, and once
+the send is confirmed Alpha deletes Gmail's copy where it is still as
+Alpha last saw it; a copy it cannot delete stays in Gmail's Drafts. A
+check of Sent that confirms the send does the same, unless the draft was
+edited since and is kept. A reply stays in its thread while it keeps the subject it began with and
+the address it answers; with another subject, or without that address,
+Gmail takes it only as a new message, so it goes and is saved as one. A
+draft whose text is over 64,000 characters or whose subject is over 500
+is neither sent nor saved to Gmail, and the owner is told to shorten it.
+Saving to Gmail creates a copy where there is
 none, and otherwise replaces the copy read unchanged just before; a
 replacement and a deletion say they cannot be undone. A send with no
 recipient, or with an address Gmail does not accept, is shown asking for
@@ -139,7 +147,9 @@ pure def prepare(s: Operations, kind: Kind, access: Access, letter: L::Letter, k
 ### Archive, Trash and restoring are reviewed for the messages chosen from a list read afresh, as the list's revision has them, on the list's account
 
 A restore names the message's history revision, and Gmail refuses it as
-out of date if the message changed since.
+out of date if the message changed since. Alpha's own change moves that
+revision too, so once one is confirmed Alpha holds the message at the
+revision it moved to.
 
 ```quint
 pure def canPrepareChange(s: Operations, kind: Kind, access: Access, account: int, messages: Set[int], revision: int, history: int, fresh: bool, by: Actor): bool =

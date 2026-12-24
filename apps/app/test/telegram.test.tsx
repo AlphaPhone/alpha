@@ -13,7 +13,7 @@ import { MessagingBridge } from "../src/messaging/bridge.vibe";
 import { type TimelineRuntime, useChatScroll } from "../src/messaging/timeline.tsx";
 import { mountsFor } from "../src/surface.ts";
 import { TelegramDesk, telegramSession } from "../src/telegram/desk.vibe";
-import { button, choose, closeAll, drawn, fill, goHome, hardware, later, only, open, openOver, pick, press, pressOnTop, shownText, underAct, until } from "./alpha.tsx";
+import { button, choose, closeAll, drawn, fill, goHome, hardware, later, only, open, openOver, pick, press, pressOnTop, seen, shownText, underAct, until } from "./alpha.tsx";
 import { signInTelegram, tapNotice } from "./fakes/messaging.ts";
 import { scene, services } from "./fakes/scene.ts";
 import { fakeWorld } from "./fakes/world.vibe";
@@ -358,6 +358,7 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     await vi.waitFor(() => expect(world.telegram.proposal).toBeUndefined());
     await vi.waitFor(() => expect(document.querySelector('[data-alpha-review="telegram-proposal-11"]')).toBeNull());
     expect(shownText()).toContain("Hi!");
+    expect(shownText()).not.toContain("Not sent");
   });
 
   // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"
@@ -832,11 +833,12 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     expect(document.querySelector("h1")?.textContent).toBe("Nub Catch Bot");
     expect(shownText()).toContain("@nubcatchbot");
 
+    const listed = () => alpha.runtime.runSync(Effect.map(TelegramDesk, (d) => d.shown.get().list.chats.map((one) => one.chat)));
     await desk((one) => one.look());
-    await vi.waitFor(() => {
-      const current = alpha.runtime.runSync(Effect.map(TelegramDesk, (d) => d.shown.get()));
-      expect(current.list.chats.map((one) => one.chat)).toEqual(["user:2"]);
-    });
+    expect(listed()).toEqual(["user:2", "channel:2143108337"]);
+    world.telegram.chats = world.telegram.chats.slice(0, 1);
+    await desk((one) => one.look());
+    await vi.waitFor(() => expect(listed()).toEqual(["user:2"]));
 
     expect(document.querySelector("h1")?.textContent).toBe("Nub Catch Bot");
     expect(document.querySelector("h1")?.textContent).not.toContain("channel:2143108337");
@@ -947,6 +949,18 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
 
     await press(/^Nub Catch Bot/);
     await vi.waitFor(() => expect(mediaStatus(104)).toBe("ready"));
+
+    const more = Array.from({ length: 48 }, (_, index) => 105 + index);
+    for (const id of [...more, 153]) world.telegram.media.set(`channel:2143108337:${id}@${id + 700}`, { mime: "image/png", base64: tinyPng });
+    for (const id of more) deliverChannelPhoto(id, `Photo ${id}`, String(id + 700), 2000 + id);
+    await desk((one) => one.look());
+    await vi.waitFor(() => expect(mediaStatus(152)).toBe("ready"));
+    for (const id of more) await desk((one) => one.readMedia("channel:2143108337", id, String(id + 700)));
+    await vi.waitFor(() => expect(mediaStatus(105)).toBe("ready"));
+    deliverChannelPhoto(153, "Newest photo", "853", 2200);
+    await desk((one) => one.look());
+    await vi.waitFor(() => expect(mediaStatus(153)).toBe("ready"));
+    expect([152, 151, 150].map(mediaStatus)).toEqual(["ready", "ready", "ready"]);
   });
 
   // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"
@@ -1203,6 +1217,169 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     expect(document.querySelector('[data-telegram-inline-keyboard="401"]')).toBeNull();
     expect(world.telegram.botCommandReads).not.toContain("user:777000");
     expect(world.telegram.mediaReads.some((key) => key.startsWith("user:777000:"))).toBe(false);
+  });
+
+  // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"; spec/app/telegram/index.md, "A search goes to the agent once typing pauses, and clearing it shows the chats at once"
+  it("opens a search result, reaches older messages and photos, forwards to any chat, takes back a reaction, keeps a refused message and returns to the same search", async () => {
+    const tinyPng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aU6sAAAAASUVORK5CYII=";
+    const world = signedInWorld(1_700_001_100_000);
+    const photo = (id: string) => ({ media: { kind: "photo" as const, id, mime: "image/png" as const, size: 68, width: 1, height: 1 } });
+    const patches: Record<number, Partial<TelegramMessage>> = {
+      60: { reactions: [{ emoji: "👍", count: 1, chosen: true }] },
+      59: { text: "Ask @durov", entities: [{ type: "mention", offset: 4, length: 6 }] },
+      36: photo("936"),
+      3: { text: "The invoice" },
+      1: photo("901"),
+    };
+    world.telegram.historyPageSize = 25;
+    world.telegram.chats = [chat("user:2", "Alex"), chat("user:3", "Bea")];
+    world.telegram.messages.set("user:2", Array.from({ length: 60 }, (_, index) => message(60 - index, "user:2", `Line ${60 - index}`, patches[60 - index])));
+    for (const key of ["user:2:36@936", "user:2:1@901"]) world.telegram.media.set(key, { mime: "image/png", base64: tinyPng });
+    const { agent } = services(world);
+    let refusing = false;
+    const { alpha } = await openOver(fakeWorld(world, { agent: (request) => refusing && new URL(request.url).pathname === "/api/telegram/account/send"
+      ? Promise.resolve(Response.json({ outcome: "not-delivered", reason: "USER_BANNED_IN_CHANNEL" }))
+      : agent(request) }), only("home", "view:Telegram"), world);
+    const mediaStatus = (id: number) => alpha.runtime.runSync(TelegramDesk).media.get().get(`user:2:${id}`)?.status;
+    const searchField = () => document.querySelector<HTMLInputElement>('input[aria-label="Search Telegram"]')?.value;
+    const composer = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')?.value;
+    const messageAction = async (id: number, item: string) => {
+      await drawn(() => document.querySelector<HTMLElement>(`[data-message-id="${id}"] [data-alpha-bubble="incoming"]`)?.click());
+      await drawn(() => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((one) => one.textContent === item)?.click());
+    };
+    await enterTelegram(alpha);
+    await vi.waitFor(() => expect(shownText()).toContain("Bea"));
+
+    await fill("Search Telegram", "invoice");
+    await later(alpha, 300);
+    await vi.waitFor(() => expect(document.querySelector('ul[aria-label="Messages"] button')).not.toBeNull());
+    await drawn(() => document.querySelector<HTMLButtonElement>('ul[aria-label="Messages"] button')?.click());
+    await vi.waitFor(() => expect(mediaStatus(36)).toBe("ready"));
+
+    await choose("Chat options", "Search in chat");
+    await fill("Search in chat", "invoice");
+    await seen(false);
+    await vi.waitFor(() => expect(world.telegram.fronts.at(-1)).toBe(""));
+    await seen(true);
+    await later(alpha, 300);
+    await vi.waitFor(() => expect(document.querySelector('[aria-label="Chat search results"] button')).not.toBeNull());
+    expect(document.querySelector('[data-message-id="3"]')).toBeNull();
+    await drawn(() => document.querySelector<HTMLButtonElement>('[aria-label="Chat search results"] button')?.click());
+    await vi.waitFor(() => expect(document.querySelector('[data-message-id="3"]')?.getAttribute("data-highlighted")).toBe("true"));
+    expect(document.querySelector('input[aria-label="Search in chat"]')).toBeNull();
+    await vi.waitFor(() => expect(mediaStatus(1)).toBe("ready"));
+
+    await messageAction(3, "Forward");
+    await vi.waitFor(() => expect(document.querySelector('[aria-label="Forward destinations"]')?.textContent).toContain("Bea"));
+    await pressOnTop("Close forward picker");
+
+    await press("👍, 1");
+    await vi.waitFor(() => expect(world.telegram.messages.get("user:2")?.[0]?.reactions).toEqual([]));
+    await vi.waitFor(() => expect(button("👍, 1")).toBeUndefined());
+    for (const [offered, emoji] of [["👍", "👍"], ["❤️", "\u2764"], ["🤣", "🤣"], ["🔥", "🔥"], ["👀", "👀"], ["🎉", "🎉"]] as const) {
+      await messageAction(60, offered);
+      await vi.waitFor(() => expect(world.telegram.messages.get("user:2")?.[0]?.reactions).toEqual([{ emoji, count: 1, chosen: true }]));
+      await vi.waitFor(() => expect(button(`${emoji}, 1`)).toBeDefined());
+    }
+
+    await messageAction(60, "Reply");
+    await vi.waitFor(() => expect(button("Cancel reply")).toBeDefined());
+    refusing = true;
+    await fill("Message", "Paid today");
+    await press("Send");
+    await vi.waitFor(() => expect({ composer: composer(), replying: button("Cancel reply") !== undefined }).toEqual({ composer: "Paid today", replying: true }));
+    expect(world.telegram.sent).toEqual([]);
+
+    await press("@durov");
+    await vi.waitFor(() => expect(document.querySelector("[data-alpha-telegram-conversation]")?.textContent).toContain("Couldn’t open @durov"));
+
+    await press("Back to chats");
+    await vi.waitFor(() => expect(searchField()).toBe("invoice"));
+    expect(shownText()).not.toContain("No one by that name on Telegram.");
+    await hardware("back");
+    await vi.waitFor(() => expect({ field: searchField(), listed: button(/^Bea/) !== undefined }).toEqual({ field: "", listed: true }));
+  });
+
+  // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"; spec/app/telegram/index.md, "The open chat is read again when its row in the list names a newer message than the chat shows"; spec/app/home/cards.md, "Telegram, Slack and Signal show unread counts and up to two previews only for connected accounts with unread rows, and label stale data"
+  it("keeps the reply while messages arrive, sends one message after another, reports the chat in front and counts every chat behind a filter", async () => {
+    const world = signedInWorld(1_700_001_200_000);
+    world.telegram.historyPageSize = 3;
+    world.telegram.chats = [chat("user:2", "Alex"), chat("user:3", "Bea")];
+    world.telegram.messages.set("user:2", [5, 4, 3, 2, 1].map((id) => message(id, "user:2", `Line ${id}`)));
+    const { agent } = services(world);
+    let held: PromiseWithResolvers<void> | undefined;
+    const failing = new Set<string>();
+    const { alpha } = await openOver(fakeWorld(world, { agent: async (request) => {
+      const { pathname, searchParams } = new URL(request.url);
+      if (pathname === "/api/telegram/account/send") await held?.promise;
+      if (searchParams.get("cursor") && failing.delete(pathname)) return new Response(null, { status: 503 });
+      return agent(request);
+    } }), only("home", "view:Telegram"), world);
+    const release = () => drawn(() => held?.resolve());
+    const composer = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')?.value;
+    world.telegram.chatsPageSize = 1;
+    await enterTelegram(alpha);
+    await press("Load more");
+    await vi.waitFor(() => expect(button(/^Bea/)).toBeDefined());
+    failing.add("/api/telegram/account/chats");
+    await later(alpha, 5000);
+    await vi.waitFor(() => expect(failing.size).toBe(0));
+    await later(alpha, 5000);
+    await vi.waitFor(() => expect([button(/^Alex/), button(/^Bea/)]).not.toContain(undefined));
+    delete world.telegram.chatsPageSize;
+    await press(/^Alex/);
+    await press("Load older messages");
+    await vi.waitFor(() => expect(shownText()).toContain("Line 1"));
+    await drawn(() => document.querySelector<HTMLElement>('[data-message-id="1"] [data-alpha-bubble="incoming"]')?.click());
+    await drawn(() => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((one) => one.textContent === "Reply")?.click());
+    await vi.waitFor(() => expect(button("Cancel reply")).toBeDefined());
+
+    const arrived = message(6, "user:2", "Line 6");
+    world.telegram.messages.set("user:2", [arrived, ...(world.telegram.messages.get("user:2") ?? [])]);
+    world.telegram.chats = world.telegram.chats.map((one) => one.chat === "user:2" ? { ...one, lastMessage: arrived } : one);
+    failing.add("/api/telegram/account/history");
+    await later(alpha, 5000);
+    await vi.waitFor(() => expect(shownText()).toContain("Line 6"));
+    expect(failing.size).toBe(0);
+    await later(alpha, 5000);
+    await vi.waitFor(() => expect({ replying: button("Cancel reply") !== undefined, older: shownText().includes("Line 1") }).toEqual({ replying: true, older: true }));
+
+    held = Promise.withResolvers();
+    await fill("Message", "one");
+    await press("Send");
+    await fill("Message", "two");
+    expect({ draft: composer(), disabled: button("Send")?.disabled }).toEqual({ draft: "two", disabled: true });
+    await release();
+    await vi.waitFor(() => expect(button("Send")?.disabled).toBe(false));
+    held = Promise.withResolvers();
+    await press("Send");
+    await press("Back to chats");
+    expect(document.querySelector("[data-alpha-telegram-conversation]")).not.toBeNull();
+    await hardware("back");
+    await hardware("home");
+    await until(alpha, alpha.runtime, Shell, (state) => state.trail.length === 0);
+    await release();
+    await enterTelegram(alpha);
+    await vi.waitFor(() => expect(document.querySelector("[data-alpha-telegram-conversation]")).toBeNull());
+    expect(world.telegram.messages.get("user:2")?.slice(0, 2).map((one) => [one.text, one.replyTo])).toEqual([["two", undefined], ["one", 1]]);
+
+    await press(/^Alex/);
+    await vi.waitFor(() => expect(world.telegram.fronts.at(-1)).toBe("user:2"));
+    const reported = world.telegram.fronts.length;
+    await later(alpha, 5000);
+    await vi.waitFor(() => expect(world.telegram.fronts.slice(reported)).toContain("user:2"));
+    await seen(false);
+    await vi.waitFor(() => expect(world.telegram.fronts.at(-1)).toBe(""));
+    await seen(true);
+    await vi.waitFor(() => expect(world.telegram.fronts.at(-1)).toBe("user:2"));
+    await press("Back to chats");
+
+    await press("Archived");
+    await vi.waitFor(() => expect(shownText()).toContain("No chats"));
+    world.telegram.chats = world.telegram.chats.map((one) => one.chat === "user:3" ? { ...one, unread: 3, lastMessage: message(9, "user:3", "Lunch?") } : one);
+    await goHome(alpha);
+    await vi.waitFor(() => expect(alpha.runtime.runSync(Effect.map(MessagingBridge, (bridge) => bridge.snapshot().cards.Telegram)))
+      .toEqual({ connected: true, unread: 3, mentions: 0, rows: [{ title: "Bea", detail: "Lunch?" }], current: true }));
   });
 
   it("exits the loading spinner with a retry state when the agent is unreachable and hides the dead root back button in standalone mode", async () => {

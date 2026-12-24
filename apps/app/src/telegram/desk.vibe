@@ -33,6 +33,9 @@ export interface TelegramShown {
   readonly found: SearchPage | undefined
   readonly chatFound: SearchPage | undefined
   readonly chatSearching: boolean
+  /** The chats the agent offers for a forward, whatever the list is filtered to. */
+  readonly destinations: readonly TelegramChat[]
+  readonly destinationsReading: boolean
   readonly person: Person | undefined
   readonly missing: boolean
   readonly profile: TelegramPeerProfile | undefined
@@ -81,6 +84,7 @@ export service TelegramDesk {
   listCan(event: ChatListMachine.Event): boolean
   list(event: ChatListMachine.Event, read?: TelegramListRead): void!!
   chatCan(event: ConversationMachine.Event): boolean
+  /** Carry out what the owner does in the open chat; closing it waits for a change going out, and stays where that change did not arrive. */
   chat(event: ConversationMachine.Event): void!!
   step(step: TelegramStep): void!!
   signOut(session: string): void!!
@@ -92,6 +96,8 @@ export service TelegramDesk {
   clearChatSearch(): void!!
   /** Drops a search still waiting for typing to pause, so it never goes out once Telegram has left the front. */
   retireSearch(): void!!
+  /** Read the chats a message can be forwarded to, whatever the list is filtered to, once typing pauses. */
+  findDestinations(text: string): void!!
   findPerson(name: string, session: string): void!!
   /** Load peer profile bio, counts, and paginated group members for `chat`. */
   loadProfile(chat: string, options?: { readonly append?: boolean; readonly offset?: number; readonly limit?: number }): void!!
@@ -112,7 +118,8 @@ export service TelegramDesk {
   /** Request an HTTPS-only Telegram Mini App URL via `POST /api/telegram/account/web-app`. */
   requestWebApp(input: RequestWebAppInput): TelegramWebAppOutcome!!
   approve(): void!!
-  decline(): void!!
+  /** Decline the waiting proposal; true once the agent took the decline. */
+  decline(): boolean!!
   /** Read the sign-in, the list and the open chat again, and show what changed. */
   look(): void!!
 }
@@ -213,11 +220,11 @@ function messageMediaIdOf(shown: TelegramShown, chat: string, message: number): 
 function wantedInlineMedia(shown: TelegramShown): ReadonlyArray<readonly [string, number, string]> {
   const chat = shown.conversation.state.chat
   if (chat === "" || chat === telegramServiceAccount) return []
-  return shown.conversation.messages.slice(0, 24).flatMap((message): Array<[string, number, string]> => {
+  return shown.conversation.messages.flatMap((message): Array<[string, number, string]> => {
     if (message.from === telegramServiceAccount) return []
     const candidate = message.media ?? message.webPage?.photo
     return candidate !== undefined && isInlineImageMedia(candidate) ? [[chat, message.id, candidate.id]] : []
-  })
+  }).slice(0, maxMediaEntries / 2)
 }
 
 /** What Ask Alpha may be told of Telegram as it shows now: nothing secret, and only that it is sensitive while signing in. */
@@ -254,9 +261,10 @@ function makeDeskMediaActions(deps: {
   readonly currentProfileTicket: () => number
   readonly nextUploadKey: (chat: string) => string
   readonly show: (patch: Partial<TelegramShown>) => void!!
+  readonly readAgain: () => void!!
   readonly look: () => void!!
 }): Pick<TelegramDesk.Shape, "clearProfile" | "loadProfile" | "updateMeProfile" | "forward" | "pin" | "sendMedia"> {
-  const { client, shown, chats, getPhotoGeneration, bumpProfileTicket, currentProfileTicket, nextUploadKey, show, look } = deps
+  const { client, shown, chats, getPhotoGeneration, bumpProfileTicket, currentProfileTicket, nextUploadKey, show, readAgain, look } = deps
   return {
     effect clearProfile() {
       bumpProfileTicket()
@@ -337,10 +345,7 @@ function makeDeskMediaActions(deps: {
           if (input.replyTo !== undefined && ConversationMachine.enabled(current.state, { type: "clearReply" })) {
             try chats.send({ type: "clearReply" })
           }
-          const { kind, canPost, front } = current.state
-          if (try chats.send({ type: "closeChat" })) {
-            try chats.send({ type: "openChat", chat: input.chat, kind, canPost, front })
-          }
+          try readAgain()
         }
         try look()
       }
@@ -417,10 +422,10 @@ function makeMediaReaders(deps: {
   function setMediaEntry(key: string, entry: TelegramMediaEntry): void {
     const next = new Map(media.get())
     next.delete(key)
-    while (next.size >= maxMediaEntries) {
-      const oldest = next.keys().next()
-      if (oldest.done) break
-      next.delete(oldest.value)
+    if (next.size >= maxMediaEntries) {
+      const wanted = new Set(wantedInlineMedia(shown.get()).map(([chat, message]) => mediaKey(chat, message)))
+      const oldest = [...next.keys()].find((one) => !wanted.has(one))
+      if (oldest !== undefined) next.delete(oldest)
     }
     next.set(key, entry)
     media.set(next)
@@ -511,13 +516,94 @@ effect function startTelegramListRead(
   return true
 }
 
+/** Waits for the change going out, and tells whether the open chat has nothing about it left to say. */
+effect function changeLanded(shown: Shelf<TelegramShown>): boolean!! {
+  if (shown.get().conversation.state.op.outcome !== "Sent") return true
+  try Stream.runDrain(Stream.takeUntil(shelfChanges(shown), (now) => now.conversation.state.op.outcome !== "Sent"))
+  return shown.get().conversation.state.op.outcome === "Confirmed"
+}
+
+function makeFindDestinations(deps: {
+  readonly time: Time.Shape
+  readonly client: TelegramAccountClient
+  readonly shown: Shelf<TelegramShown>
+  readonly getPhotoGeneration: () => number
+  readonly show: (patch: Partial<TelegramShown>) => void!!
+}): TelegramDesk.Shape["findDestinations"] {
+  const { time, client, shown, getPhotoGeneration, show } = deps
+  let newest = 0
+  return effect (text) => {
+    newest += 1
+    const mine = newest
+    const generation = getPhotoGeneration()
+    const query = text.trim()
+    try show({ destinationsReading: true })
+    const wait = telegramSearchWait(query)
+    if (wait > 0) try time.until((try time.now()) + wait)
+    if (mine !== newest || generation !== getPhotoGeneration()) return
+    const page = client.chats({ filter: "all", query }) catch () => undefined
+    if (mine !== newest || generation !== getPhotoGeneration()) return
+    const known = page !== undefined && query === "" ? [] : shown.get().destinations
+    const read = page?.chats.filter((one) => !known.some((held) => held.chat === one.chat)) ?? []
+    try show({ destinations: [...known, ...read], destinationsReading: false })
+  }
+}
+
+function makeRereads(lists: ChatListScreen, chats: ConversationScreen) {
+  let listed = { list: "", pages: 0 }
+  let dropped = { chat: "", pages: 0 }
+  const listOf = ({ credentialRev, selected }: ChatListMachine.ChatList) => JSON.stringify([credentialRev, selected])
+
+  /** Reads the open chat's newest page again under the reply the owner chose, then as many older pages as were loaded, keeping how many a failed read left out for the next look; a delete under review waits for the next read. */
+  effect function readAgain(): void!! {
+    const { state } = try chats.view()
+    const { chat, kind, canPost, front, replyTo } = state
+    if (state.deleteReview.showing) return
+    const pages = dropped.chat === chat ? Math.max(dropped.pages, state.pages) : state.pages
+    try Effect.all([
+      chats.send({ type: "closeChat" }),
+      chats.send({ type: "openChat", chat, kind, canPost, front }),
+      chats.send({ type: "setReply", msg: replyTo }),
+    ], { concurrency: "unbounded", discard: true })
+    let now = (try chats.view()).state
+    while (now.chat === chat && now.pages < pages && (try chats.send({ type: "loadOlder" }))) now = (try chats.view()).state
+    dropped = now.chat === chat && now.pages < pages && now.read.status === "Failed" ? { chat, pages } : { chat: "", pages: 0 }
+  }
+
+  // spec/app/telegram/index.md, "The open chat is read again when its row in the list names a newer message than the chat shows"
+  effect function caughtUp(): void!! {
+    const conversation = try chats.view()
+    const chat = conversation.state.chat
+    if (chat === "") return
+    const list = try lists.view()
+    const row = list.chats.find((one) => one.chat === chat)
+    const newest = conversation.messages[0]?.id ?? 0
+    const restoring = dropped.chat === chat && list.state.list.status === "Loaded"
+    if (!restoring && (row?.lastMessage === undefined || !telegramChatBehind(row.lastMessage.id, newest))) return
+    try readAgain()
+  }
+
+  /** Reads the list's first page again, then as many later pages as the owner had loaded, a page an earlier read failed on included. */
+  effect function listAgain(): void!! {
+    const before = (try lists.view()).state
+    const list = listOf(before)
+    listed = { list, pages: listed.list === list ? Math.max(listed.pages, before.pages) : before.pages }
+    if (!(try lists.send({ type: "refresh" }))) return
+    for (let now = (try lists.view()).state; now.pages < listed.pages && listOf(now) === listed.list; now = (try lists.view()).state) {
+      if (!(try lists.send({ type: "loadMore" }))) return
+    }
+  }
+
+  return { readAgain, caughtUp, listAgain }
+}
+
 const made = effect {
   const time = try Time
   const client = clientOver(try Agent)
   const lists: ChatListScreen = try chatListScreen(client)
   const chats: ConversationScreen = try conversationScreen(client)
   const shown = createShelf<TelegramShown>({
-    status: undefined, absent: false, unreachable: false, asking: false, list: try lists.view(), conversation: try chats.view(), proposal: undefined, decided: undefined, found: undefined, chatFound: undefined, chatSearching: false, person: undefined, missing: false,
+    status: undefined, absent: false, unreachable: false, asking: false, list: try lists.view(), conversation: try chats.view(), proposal: undefined, decided: undefined, found: undefined, chatFound: undefined, chatSearching: false, destinations: [], destinationsReading: false, person: undefined, missing: false,
     profile: undefined, profileLoading: false, profileError: undefined, meAbout: undefined, pinnedByChat: {}, openedFrom: undefined, botCommands: [],
   })
   const photos = createShelf<TelegramPhotos>(new Map())
@@ -530,6 +616,7 @@ const made = effect {
   let profileTicket = 0
   let botCommandTicket = 0
   let uploadCounter = 0
+  const { readAgain, caughtUp, listAgain } = makeRereads(lists, chats)
   const uploadSession = (try Random.nextIntBetween(0, 2 ** 31)).toString(36)
 
   effect function show(patch: Partial<TelegramShown>): void!! {
@@ -578,22 +665,9 @@ const made = effect {
       status,
       absent: false,
       unreachable: false,
-      ...(changedAccount ? { found: undefined, chatFound: undefined, chatSearching: false, person: undefined, missing: false, profile: undefined, profileLoading: false, profileError: undefined, meAbout: undefined, pinnedByChat: {}, openedFrom: undefined, botCommands: [] } : {}),
+      ...(changedAccount ? { decided: undefined, found: undefined, chatFound: undefined, chatSearching: false, destinations: [], destinationsReading: false, person: undefined, missing: false, profile: undefined, profileLoading: false, profileError: undefined, meAbout: undefined, pinnedByChat: {}, openedFrom: undefined, botCommands: [] } : {}),
       proposal: proposals === undefined ? (signedIn && !changedAccount ? shown.get().proposal : undefined) : proposals.pending,
     })
-  }
-
-  // spec/app/telegram/index.md, "The open chat is read again when its row in the list names a newer message than the chat shows"
-  effect function caughtUp(): void!! {
-    const conversation = try chats.view()
-    const chat = conversation.state.chat
-    if (chat === "") return
-    const row = (try lists.view()).chats.find((one) => one.chat === chat)
-    const newest = conversation.messages[0]?.id ?? 0
-    if (row?.lastMessage === undefined || !telegramChatBehind(row.lastMessage.id, newest)) return
-    const { kind, canPost, front } = conversation.state
-    if (!(try chats.send({ type: "closeChat" }))) return
-    try chats.send({ type: "openChat", chat, kind, canPost, front })
   }
 
   // spec/app/telegram/index.md, "Telegram says it is not on the phone while the agent answers that it has no Telegram, instead of waiting for a sign-in"
@@ -611,10 +685,11 @@ const made = effect {
     }
     if (generation !== photoGeneration) return
     if (status !== undefined) try took(status)
-    const list = (try lists.view()).state
-    if (ChatListMachine.enabled(list, { type: "refresh" })) try lists.send({ type: "refresh" })
+    try listAgain()
     try caughtUp()
     try show({})
+    const { chat, front } = (try chats.view()).state
+    if (front && chat !== "") client.front(chat) catch () => undefined
   }
 
   const storedSlot: MessagingSlot = "messaging-sessions:telegram:v2"
@@ -634,6 +709,7 @@ const made = effect {
       return `${uploadSession}:${chat}:${uploadCounter}`
     },
     show,
+    readAgain,
     look,
   })
   const botActions = makeBotDeskActions({
@@ -662,13 +738,17 @@ const made = effect {
     },
     chatCan: (event) => ConversationMachine.enabled(shown.get().conversation.state, event),
     effect chat(event) {
+      if (event.type === "closeChat" && !(try changeLanded(shown))) return
       if (event.type === "closeChat" || event.type === "openChat") {
         chatSearchTicket += 1
         botCommandTicket += 1
       }
       const openedFrom = event.type === "openChat" ? listedChatOf(shown.get(), event.chat) : undefined
-      try chats.send(event)
-      try show(event.type === "closeChat" ? { person: undefined, chatFound: undefined, chatSearching: false, openedFrom: undefined, botCommands: [] } : event.type === "openChat" ? { chatFound: undefined, chatSearching: false, openedFrom, botCommands: [] } : {})
+      const goingOut = effect {
+        if ((try chats.view()).state.op.outcome === "Sent") try show({})
+      }
+      try Effect.all([chats.send(event), goingOut], { concurrency: "unbounded", discard: true })
+      try show(event.type === "closeChat" ? { person: undefined, missing: false, decided: undefined, chatFound: undefined, chatSearching: false, openedFrom: undefined, botCommands: [] } : event.type === "openChat" ? { decided: undefined, chatFound: undefined, chatSearching: false, openedFrom, botCommands: [] } : {})
     },
     effect step(step) {
       if (shown.get().asking) return
@@ -693,6 +773,7 @@ const made = effect {
     effect retireSearch() {
       typed += 1
       chatSearchTicket += 1
+      if (shown.get().chatSearching) try show({ chatSearching: false })
     },
     effect clearChatSearch() {
       chatSearchTicket += 1
@@ -715,6 +796,7 @@ const made = effect {
       const chatFound = client.search(query, chat) catch () => undefined
       if (current()) try show({ chatFound, chatSearching: false })
     },
+    findDestinations: makeFindDestinations({ time, client, shown, getPhotoGeneration: () => photoGeneration, show }),
     // spec/app/telegram/index.md, "A search goes to the agent once typing pauses, and clearing it shows the chats at once"
     effect search(text, read) {
       if (read?.current() === false) return
@@ -725,7 +807,7 @@ const made = effect {
       if (wait > 0) try time.until((try time.now()) + wait)
       if (!telegramSearchGoesOut(mine, typed) || read?.current() === false) return
       const searching = { type: "search", query } as const
-      const enabled = ChatListMachine.enabled(shown.get().list.state, searching)
+      const enabled = ChatListMachine.enabled((try lists.view()).state, searching)
       if (read !== undefined && (!enabled || !(try startTelegramListRead(lists, shown, searching, read)))) return
       const listed = effect {
         if (enabled) try lists.send(searching)
@@ -740,9 +822,10 @@ const made = effect {
     effect findPerson(name, session) {
       if (session === "" || session !== photoSession) return
       const generation = photoGeneration
+      const from = shown.get().conversation.state.chat
       const person = name.trim() === "" ? undefined : client.resolve(name.trim()) catch () => undefined
       if (generation !== photoGeneration) return
-      try show({ person, missing: name.trim() !== "" && person === undefined })
+      try show({ person, missing: name.trim() !== "" && person === undefined && shown.get().conversation.state.chat === from })
       if (person === undefined) return
       const chat = `user:${person.id}`
       if (ConversationMachine.enabled(shown.get().conversation.state, { type: "openChat", chat, kind: "DirectMessage", canPost: true, front: true })) {
@@ -761,9 +844,10 @@ const made = effect {
     },
     effect decline() {
       const pending = shown.get().proposal
-      if (pending === undefined) return
-      const decided = client.decline(pending.id) catch () => undefined
-      try show({ decided: decided?.told, proposal: undefined })
+      if (pending === undefined) return false
+      const declined = client.decline(pending.id) catch () => undefined
+      try show({ decided: undefined, proposal: undefined })
+      return declined !== undefined
     },
     look,
   }
@@ -780,27 +864,33 @@ const reading = started(effect {
 /** Whether Home may learn something from Telegram while it is closed: an account the agent has signed in, or no answer from the agent yet. */
 const worthReading = (shown: TelegramShown) => shown.status === undefined ? !shown.absent : telegramShowsChats(shown.status.auth.stage)
 
+/** The list without a filter or search, which Home's counts and a chat's notice are read from. */
+const everyChat = { type: "chooseFilter", tab: "AllChats", folderId: 0 } as const
+
 /**
  * While Telegram is the app on top, the sign-in, the list and the open chat are read every few seconds, and the open
- * chat counts as in front; otherwise the open chat is not in front, and they are read every few minutes for Home while
- * the agent has the account signed in.
+ * chat counts as in front; otherwise, or while the phone does not show Alpha, the open chat is not in front. While
+ * another app is on top, every chat is listed and read every few minutes for Home while the agent has the account signed in.
  */
 const watching = started(effect {
   const desk = try TelegramDesk
   const shell = try Shell
   const device = try Device
-  const place = Stream.changes(Stream.map(Stream.zipLatest(shell.changes, shelfChanges(desk.shown)), ([where, shown]) =>
-    showing(where, "Telegram") ? "Front" as const : worthReading(shown) ? "Behind" as const : "Idle" as const))
+  const visible = Stream.concat(Stream.fromEffect(device.showing()), device.visible)
+  const place = Stream.changes(Stream.map(Stream.zipLatest(Stream.zipLatest(shell.changes, visible), shelfChanges(desk.shown)), ([[where, seen], shown]) =>
+    !seen ? "Idle" as const : showing(where, "Telegram") ? "Front" as const : worthReading(shown) ? "Behind" as const : "Idle" as const))
   const ticks = Stream.switchMap(place, (now) => now === "Idle"
     ? Stream.succeed(false)
     : Stream.concat(Stream.succeed(now === "Front"), Stream.as(Stream.fromSchedule(Schedule.spaced(now === "Front" ? "5 seconds" : "3 minutes")), now === "Front")))
   try Stream.runForEach(ticks, effect (open) => {
-    if (!open) try desk.retireSearch()
-    if (!(try device.showing())) return
+    if (!open && !showing(try shell.get(), "Telegram")) try desk.retireSearch()
+    const seen = try device.showing()
     const conversation = desk.shown.get().conversation
     const upTo = conversation.messages[0]?.id ?? 0
-    const facing = { type: "visibilityChanged", front: open, upTo } as const
+    const facing = { type: "visibilityChanged", front: open && seen, upTo } as const
     if (desk.chatCan(facing)) try desk.chat(facing)
+    if (!seen) return
+    if (!open && desk.listCan(everyChat)) try desk.list(everyChat)
     try desk.look()
   })
 }, "watching Telegram")
@@ -875,12 +965,13 @@ const telling = started(effect {
 // spec/app/telegram/index.md, "A Telegram notice opens its chat while the account is signed in and the list holds the chat; any other opens the chats, above which the agent's proposal waits"
 /** Show what the Telegram notice the owner tapped is about, as the owner would open it. */
 effect function openNotice(desk: TelegramDesk.Shape, link: NoticeLinkFor<"Telegram">): void!! {
+  if (link.kind === "chat" && desk.listCan(everyChat)) try desk.list(everyChat)
   try desk.look()
   const { status, list, conversation } = desk.shown.get()
   const row = link.kind === "chat" ? list.chats.find((one) => one.chat === link.chat) : undefined
   const opens = telegramNoticeOpens(status !== undefined && telegramShowsChats(status.auth.stage), link.kind === "chat", row !== undefined)
   const closing = { type: "closeChat" } as const
-  if (conversation.state.chat !== "" && conversation.state.chat !== row?.chat && desk.chatCan(closing)) try desk.chat(closing)
+  if (conversation.state.chat !== "" && conversation.state.chat !== row?.chat) try desk.chat(closing)
   const opening = row === undefined ? undefined : { type: "openChat", chat: row.chat, kind: row.kind, canPost: row.canPost, front: true } as const
   if (opens === "TelegramOpensChat" && opening !== undefined && desk.chatCan(opening)) try desk.chat(opening)
 }
@@ -894,8 +985,10 @@ const opening = started(effect {
 /** Telegram's own step back: an open chat closes first, then a search. */
 export const telegramBack = effect {
   const desk = try TelegramDesk
-  if (desk.chatCan({ type: "closeChat" })) {
-    try desk.chat({ type: "closeChat" })
+  const closing = { type: "closeChat" } as const
+  if (desk.shown.get().conversation.state.chat !== "") {
+    if (desk.chatCan(closing)) try desk.chat(closing)
+    else fork.detached desk.chat(closing)
     return true
   }
   const clearing = { type: "search", query: "" } as const

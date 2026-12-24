@@ -13,8 +13,8 @@ import { type Said, say } from "../notices/index.vibe"
 import { TabHost, hosted } from "../platform/index.vibe"
 import { type FrameRequest } from "../platform/index.vibe"
 import { Device } from "../platform/index.vibe"
-import { type Job, answer, contained, following, reacting, started, together } from "../runtime/index.vibe"
-import { type Pages, browserInFront, idOf, leaving, pageOf, presentForAction } from "./browser.vibe"
+import { type Job, answer, contained, reacting, started, together } from "../runtime/index.vibe"
+import { type Pages, browserInFront, idOf, leaving, pageOf, presentForAction, strandedAt } from "./browser.vibe"
 
 module page {
   /** Whether the Browser's document is in the foreground. @throws {never} */
@@ -252,7 +252,17 @@ const leftBrowser = started(effect {
   })
 }, "Browser sharing visibility")
 
-const changedTab = following(Tabs, (tabs) => tabs.selected, Share.Machine, () => ({ type: "pageChanged" } as const))
+// spec/app/browser/share.md, "Only an unreachable HTTPS address makes a failed page leave, and only from a normal tab"
+const changedTab = started(effect {
+  const share = try Share.Machine
+  try Stream.runForEach(Stream.changes(Stream.map((try Tabs).changes, (tabs) => tabs.selected)), effect (tab) => {
+    try contained(share.send({ type: "pageChanged" }), "following the tab in front")
+    const failedAt = strandedAt(tab)
+    if (failedAt !== undefined && (try pageOf(tab)).phase === "Failed") {
+      try contained(share.send({ type: "pageFailed", failure: "Unreachable", https: try sync(() => isSecureWebAddress(failedAt)) }), "offering another browser for the failed page in front")
+    }
+  })
+}, "the page in front to share")
 
 /** Delivery receipts arrive through the Share machine and each tap can dispatch its held page once. */
 export const sharing = Layer.provideMerge(together(sharingPage, leftBrowser, changedTab), choices)

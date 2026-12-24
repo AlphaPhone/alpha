@@ -173,9 +173,12 @@ class AlphaThemeProvider : ContentProvider() {
             return normalized == PATH_CURRENT
         }
 
-        fun resolvePersistedThemeMode(prefs: SettingsPreferenceStore): AlphaThemeMode {
-            val rawId = prefs.getString(SettingsPreferenceStore.KEY_THEME_MODE, AlphaThemeMode.Default.id)
-            return AlphaThemeContract.parseThemeMode(rawId, AlphaThemeMode.Default)
+        fun resolvePersistedThemeMode(
+            prefs: SettingsPreferenceStore,
+            fallback: AlphaThemeMode = AlphaThemeMode.Default,
+        ): AlphaThemeMode {
+            val rawId = prefs.getString(SettingsPreferenceStore.KEY_THEME_MODE, fallback.id)
+            return AlphaThemeContract.parseThemeMode(rawId, fallback)
         }
 
         fun resolvePersistedSeeScreenEnabled(prefs: SettingsPreferenceStore?): Boolean =

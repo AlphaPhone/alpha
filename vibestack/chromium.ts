@@ -119,9 +119,9 @@ export function chromiumVerificationFiles(mode: BrowserInstall, fullExecutable?:
     const baseDir = located?.baseDir ?? (fullExecutable ? path.dirname(path.dirname(path.dirname(fullExecutable))) : undefined);
     if (baseDir && fs.existsSync(baseDir)) {
       const entries = fs.readdirSync(baseDir);
-      const preferred = located?.revision ? `chromium_headless_shell-${located.revision}` : undefined;
-      const headlessDir = (preferred && entries.includes(preferred) ? preferred : undefined)
-        ?? entries.filter((name) => name.startsWith("chromium_headless_shell-")).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))[0];
+      const headlessDir = located?.revision
+        ? entries.find((name) => name === `chromium_headless_shell-${located.revision}`)
+        : entries.filter((name) => name.startsWith("chromium_headless_shell-")).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))[0];
       if (headlessDir) {
         const shellRoot = path.join(baseDir, headlessDir);
         const candidates = [

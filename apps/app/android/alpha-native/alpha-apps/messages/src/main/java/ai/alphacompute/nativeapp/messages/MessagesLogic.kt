@@ -222,8 +222,9 @@ object SmsIntentParser {
                     continue
                 }
             }
-            out.write(ch.toString().toByteArray(Charsets.UTF_8))
-            i += 1
+            val next = normalized.offsetByCodePoints(i, 1)
+            out.write(normalized.substring(i, next).toByteArray(Charsets.UTF_8))
+            i = next
         }
         return out.toString(Charsets.UTF_8.name())
     }
@@ -368,6 +369,23 @@ private fun List<MessageThread>.forAddress(address: String, navigationOnly: Bool
     return if (key.isEmpty()) null else singleOrNull { MessagesNotificationContract.canonicalAddressKey(it.phoneNumber) == key }
 }
 
+// spec/app/messages/index.md, "Two numbers are one recipient when all their digits agree, or their last ten where at most one names its country"
+private fun sameNumber(first: String, second: String): Boolean {
+    if (MessagesNotificationContract.canonicalAddressKey(first) == MessagesNotificationContract.canonicalAddressKey(second)) return true
+    val a = SmsSendGate.destination(first) ?: return false
+    val b = SmsSendGate.destination(second) ?: return false
+    return !(a.startsWith('+') && b.startsWith('+')) && minOf(a.count(Char::isDigit), b.count(Char::isDigit)) >= 10 &&
+        a.takeLast(10) == b.takeLast(10)
+}
+
+/** The provider names a thread by its newest row, so one conversation can come back with its numbers written another way. */
+private fun MessageThread.continues(before: MessageThread): Boolean {
+    if (id != before.id) return false
+    val people = conversationRecipients(phoneNumber)
+    val previous = conversationRecipients(before.phoneNumber)
+    return people.size == previous.size && people.all { person -> previous.any { sameNumber(person, it) } }
+}
+
 class MessagesStore(
     private val smsProvider: SmsSystemProvider = NoOpSmsSystemProvider(),
     initialThreads: List<MessageThread> = emptyList(),
@@ -509,8 +527,11 @@ class MessagesStore(
                     moreThreads = false, earlierMessages = false, unreadTotal = null,
                 )
             } else {
-                val sysThreads = page.threads
-                val activeLocal = state.activeThread?.takeIf { it.id.startsWith("msg-") }
+                val previous = state.activeThread
+                val sysThreads = page.threads.map {
+                    if (previous != null && it.continues(previous)) it.copy(phoneNumber = previous.phoneNumber) else it
+                }
+                val activeLocal = previous?.takeIf { it.id.startsWith("msg-") }
                 val matchedSys = activeLocal?.let { local ->
                     sysThreads.forAddress(local.phoneNumber)
                 }
@@ -521,12 +542,7 @@ class MessagesStore(
                 }
                 val nextActiveId = when {
                     matchedSys != null -> matchedSys.id
-                    state.activeThread?.let { previous ->
-                        mergedThreads.any { candidate ->
-                            candidate.id == previous.id && (candidate.phoneNumber == previous.phoneNumber ||
-                                SmsSendGate.sameRecipient(candidate.phoneNumber, previous.phoneNumber))
-                        }
-                    } == true -> state.activeThreadId
+                    previous != null && mergedThreads.any { it.continues(previous) } -> previous.id
                     else -> null
                 }
                 val before = if (state.activeThreadId != null && nextActiveId == null) state.enterThread(null) else state
@@ -745,6 +761,15 @@ class MessagesStore(
         replaceComposer(text)
     }
 
+    /** A new visit loads the text already typed as the saved draft, so the owner chooses which one to keep. */
+    private fun offerDraft(text: String) {
+        _uiState.update { state ->
+            if (state.composerText.isBlank() || state.composerText == text) state
+            else state.enterThread(state.activeThreadId).copy(earlierMessages = state.earlierMessages, composerText = text)
+        }
+        updateComposer(text)
+    }
+
     internal fun replaceComposer(
         text: String,
         expected: MessagesUiState? = null,
@@ -918,13 +943,15 @@ class MessagesStore(
     /**
      * Opens or creates a conversation. Only dispatches `initialMessage` when `userInitiatedSend`
      * is explicitly true (e.g., tapping Start inside the New Conversation dialog); intent launches
-     * (`ACTION_SENDTO`) only pre-fill the composer and NEVER auto-send.
+     * (`ACTION_SENDTO`) only pre-fill the composer and NEVER auto-send. A saved draft belongs to the
+     * exact number it was written for, so `savedDraft` never opens a country-code alias instead.
      */
     fun startOrOpenChat(
         recipientName: String,
         phoneNumber: String,
         initialMessage: String = "",
         userInitiatedSend: Boolean = false,
+        savedDraft: Boolean = false,
     ) {
         val rawName = recipientName.trim()
         val cleanPhone = phoneNumber.trim().ifEmpty { rawName }
@@ -933,7 +960,7 @@ class MessagesStore(
         val existing = if (byName) {
             threads.singleOrNull { it.senderName.equals(rawName, ignoreCase = true) }
         } else {
-            threads.forAddress(cleanPhone, navigationOnly = !userInitiatedSend && initialMessage.isBlank())
+            threads.forAddress(cleanPhone, navigationOnly = !savedDraft && !userInitiatedSend && initialMessage.isBlank())
         }
         if (userInitiatedSend && SmsSendGate.destination(cleanPhone) == null) {
             _uiState.update { state ->
@@ -959,7 +986,7 @@ class MessagesStore(
                 if (userInitiatedSend) {
                     sendMessage(explicitBody = initialMessage, userInitiatedTap = true)
                 } else {
-                    updateComposer(initialMessage.trim())
+                    offerDraft(initialMessage.trim())
                 }
             }
             return
@@ -1011,7 +1038,7 @@ private fun MessagePage.includesEarlierConversations(before: List<MessageThread>
     var expanded = next.size > before.size
     for (thread in before) {
         val current = next[thread.id] ?: return false
-        if (current.phoneNumber != thread.phoneNumber || current.transport != thread.transport ||
+        if (!current.continues(thread) || current.transport != thread.transport ||
             current.messages.takeLast(thread.messages.size) != thread.messages) return false
         if (current.messages.size > thread.messages.size) expanded = true
     }
@@ -1019,7 +1046,7 @@ private fun MessagePage.includesEarlierConversations(before: List<MessageThread>
 }
 
 private fun MessageThread.includesEarlierHistoryOf(before: MessageThread): Boolean {
-    if (id != before.id || phoneNumber != before.phoneNumber || transport != before.transport ||
+    if (!continues(before) || transport != before.transport ||
         messages.size <= before.messages.size || !canLoadHistory) return false
     return messages.takeLast(before.messages.size) == before.messages
 }

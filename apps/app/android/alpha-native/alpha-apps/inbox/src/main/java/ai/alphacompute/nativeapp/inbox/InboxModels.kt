@@ -88,7 +88,9 @@ data class MailSummary(
     val historyId: String? = null,
     val draftId: String? = null,
     val replyAddress: String? = MailTextUtils.extractEmailAddress(from),
-)
+) {
+    val shownSubject: String get() = subject.ifBlank { "(No subject)" }
+}
 
 data class MailFullMessage(
     val summary: MailSummary,
@@ -102,7 +104,10 @@ enum class ComposeMode(val wire: String, val title: String) {
     COMPOSE("compose", "New message"),
     REPLY("reply", "Reply"),
     REPLY_ALL("reply-all", "Reply all"),
-    FORWARD("forward", "Forward"),
+    FORWARD("forward", "Forward");
+
+    /** Gmail keeps a reply in its thread only under the original's subject, so the cloud refuses any other. */
+    val keepsSubject: Boolean get() = this == REPLY || this == REPLY_ALL
 }
 
 data class ComposeDraft(
@@ -161,6 +166,10 @@ data class InboxUiState(
     val searchOpen: Boolean = false,
     val menuOpen: Boolean = false,
     val messages: List<MailSummary> = emptyList(),
+    /** The search Gmail answered with [messages], blank when they are the folder's own list. */
+    val listedQuery: String = "",
+    /** The folder still needs a first page: its read has not ended, or was cancelled before it did. */
+    val listOwed: Boolean = false,
     val nextPageToken: String? = null,
     val selectedMessageId: String? = null,
     val threadMessages: List<MailFullMessage> = emptyList(),
@@ -188,6 +197,9 @@ data class InboxUiState(
 
     internal val hasPrivatePrompt: Boolean
         get() = discarding || pendingComposeDraft != null || pendingAuthUrl != null || pendingConnects != 0 || unconfirmedSend != null
+
+    internal val awaitsListRead: Boolean
+        get() = listOwed && !isLoadingList && !isOperating && selectedMessageId == null && composeDraft == null
 
     val showsSearch: Boolean get() = searchOpen || searchQuery.isNotBlank()
     val disconnected: Boolean get() = (connectionStatus == InboxConnectionStatus.UNLINKED ||
@@ -228,9 +240,10 @@ data class InboxUiState(
     val visibleMessages: List<MailSummary>
         get() {
             val query = searchQuery.trim().lowercase(Locale.ROOT)
+            val answered = searchQuery.trim() == listedQuery
             return messages.filter { msg ->
                 if (unreadOnly && !msg.isUnread) return@filter false
-                if (query.isEmpty()) return@filter true
+                if (query.isEmpty() || answered) return@filter true
                 msg.subject.lowercase(Locale.ROOT).contains(query) ||
                     msg.from.lowercase(Locale.ROOT).contains(query) ||
                     msg.snippet.lowercase(Locale.ROOT).contains(query)
@@ -271,10 +284,14 @@ object MailTextUtils {
         return trimmed.takeIf { emailRegex.matches(it) }
     }
 
-    fun parseAddressList(raw: String): List<String> = raw
-        .split(',', ';', '\n')
-        .mapNotNull { token -> extractEmailAddress(token) ?: token.trim().takeIf { emailRegex.matches(it) } }
-        .distinct()
+    private val addressEntryRegex = Regex("""(?:"[^"]*"|[^,;\n"]+|")+""")
+
+    private fun addressEntries(raw: String): List<String> =
+        addressEntryRegex.findAll(raw).map { it.value.trim() }.filter { it.isNotEmpty() }.toList()
+
+    fun parseAddressList(raw: String): List<String> = addressEntries(raw).mapNotNull(::extractEmailAddress).distinct()
+
+    fun unusableAddresses(raw: String): List<String> = addressEntries(raw).filter { extractEmailAddress(it) == null }
 
     fun isValidEmail(raw: String): Boolean = emailRegex.matches(raw.trim())
 
@@ -369,7 +386,7 @@ object MailTextUtils {
             add("From: ${decodeHtmlEntities(message.from)}")
             val formattedDate = formatFullTimestamp(message.receivedAt).trim()
             if (formattedDate.isNotEmpty()) add("Date: $formattedDate")
-            add("Subject: ${decodeHtmlEntities(message.subject)}")
+            add("Subject: ${decodeHtmlEntities(message.shownSubject)}")
             if (message.to.isNotEmpty()) add("To: ${message.to.joinToString(", ")}")
         }.joinToString("\n")
         val cleanedBody = bodyText.trim()

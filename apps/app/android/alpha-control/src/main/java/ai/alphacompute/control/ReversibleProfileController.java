@@ -3,7 +3,6 @@ package ai.alphacompute.control;
 
 import android.app.NotificationManager;
 import android.content.Context;
-import android.content.SharedPreferences;
 import android.media.AudioManager;
 import android.provider.Settings;
 import java.util.ArrayList;
@@ -15,7 +14,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicInteger;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -32,9 +30,7 @@ public final class ReversibleProfileController {
     /** Typed OS settings eligible for reversible profile management. */
     public enum SettingKey {
         DO_NOT_DISTURB("dnd_mode"),
-        NOTIFICATION_SILENCE("notification_silence"),
         SCREEN_TIMEOUT_SECONDS("screen_timeout_seconds"),
-        HOME_SHORTCUTS("home_shortcuts"),
         MEDIA_VOLUME("media_volume"),
         AUTO_BRIGHTNESS("auto_brightness");
 
@@ -44,8 +40,16 @@ public final class ReversibleProfileController {
             this.wireName = wireName;
         }
 
-        private boolean readable(String value) {
-            return value != null || this == NOTIFICATION_SILENCE || this == HOME_SHORTCUTS;
+        /** The word a store reads back after {@code value} is written, or {@code value} itself when no store accepts it. */
+        private String canonical(String value) {
+            String read = switch (this) {
+                case DO_NOT_DISTURB -> AndroidSettingStore.interruptionFilterToWire(AndroidSettingStore.wireToInterruptionFilter(value));
+                case SCREEN_TIMEOUT_SECONDS -> AndroidSettingStore.timeoutMsToSecondsWire(AndroidSettingStore.secondsWireToTimeoutMs(value));
+                case MEDIA_VOLUME -> AndroidSettingStore.volumeIndexToWire(
+                    AndroidSettingStore.wireToVolumeIndex(value, Integer.MAX_VALUE), Integer.MAX_VALUE);
+                case AUTO_BRIGHTNESS -> AndroidSettingStore.brightnessModeToWire(AndroidSettingStore.wireToBrightnessMode(value));
+            };
+            return read == null ? value : read;
         }
 
         /** Resolve a wire name into a typed {@link SettingKey}, or null if unknown. */
@@ -65,6 +69,13 @@ public final class ReversibleProfileController {
     public interface SettingStore {
         String read(SettingKey key);
         boolean write(SettingKey key, String value);
+    }
+
+    /** Where open receipts outlive the process that applied them. */
+    public interface ReceiptStore {
+        /** The text last saved, or null. Throws while device storage is locked. */
+        String loadReceipts();
+        boolean saveReceipts(String receipts);
     }
 
     /** Deterministic in-memory setting store for unit tests and local dry-runs. */
@@ -106,8 +117,9 @@ public final class ReversibleProfileController {
      * Android permission ({@code isNotificationPolicyAccessGranted()} or {@code Settings.System.canWrite()})
      * is absent or when a value is out of bounds.
      */
-    public static final class AndroidSettingStore implements SettingStore {
+    public static final class AndroidSettingStore implements SettingStore, ReceiptStore {
         public static final String PREFS_NAME = "alpha_reversible_profiles";
+        private static final String KEY_OPEN_RECEIPTS = "open_receipts";
         static final int MIN_TIMEOUT_SECONDS = 15;
         static final int MAX_TIMEOUT_SECONDS = 3600;
 
@@ -133,9 +145,6 @@ public final class ReversibleProfileController {
                     return readScreenTimeoutSeconds();
                 case AUTO_BRIGHTNESS:
                     return readAutoBrightness();
-                case NOTIFICATION_SILENCE:
-                case HOME_SHORTCUTS:
-                    return readAlphaPref(key);
                 default:
                     return null;
             }
@@ -153,9 +162,6 @@ public final class ReversibleProfileController {
                     return writeScreenTimeoutSeconds(value);
                 case AUTO_BRIGHTNESS:
                     return writeAutoBrightness(value);
-                case NOTIFICATION_SILENCE:
-                case HOME_SHORTCUTS:
-                    return writeAlphaPref(key, value);
                 default:
                     return false;
             }
@@ -274,26 +280,16 @@ public final class ReversibleProfileController {
             }
         }
 
-        private String readAlphaPref(SettingKey key) {
-            try {
-                SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-                return prefs == null ? null : prefs.getString(key.wireName, null);
-            } catch (RuntimeException failed) {
-                return null;
-            }
+        @Override
+        public String loadReceipts() {
+            return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getString(KEY_OPEN_RECEIPTS, null);
         }
 
-        private boolean writeAlphaPref(SettingKey key, String value) {
+        @Override
+        public boolean saveReceipts(String receipts) {
             try {
-                SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-                if (prefs == null) return false;
-                SharedPreferences.Editor editor = prefs.edit();
-                if (value == null) {
-                    editor.remove(key.wireName);
-                } else {
-                    editor.putString(key.wireName, value);
-                }
-                return editor.commit();
+                return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit().putString(KEY_OPEN_RECEIPTS, receipts).commit();
             } catch (RuntimeException failed) {
                 return false;
             }
@@ -412,7 +408,7 @@ public final class ReversibleProfileController {
             this.displayName = displayName == null ? this.profileId : displayName.trim();
             Map<SettingKey, String> copy = new EnumMap<>(SettingKey.class);
             if (targetValues != null) {
-                copy.putAll(targetValues);
+                targetValues.forEach((key, value) -> copy.put(key, key.canonical(value)));
             }
             this.targetValues = Collections.unmodifiableMap(copy);
         }
@@ -565,6 +561,31 @@ public final class ReversibleProfileController {
             obj.put("failedKeys", failed);
             return obj;
         }
+
+        private static ProfileReceipt fromJson(JSONObject obj) throws JSONException {
+            Map<SettingKey, ReceiptEntry> entries = new EnumMap<>(SettingKey.class);
+            JSONArray applied = obj.getJSONArray("entries");
+            for (int i = 0; i < applied.length(); i++) {
+                JSONObject row = applied.getJSONObject(i);
+                SettingKey key = SettingKey.fromWireName(row.getString("key"));
+                if (key != null) entries.put(key, new ReceiptEntry(key, row.getString("baseline"), row.getString("applied")));
+            }
+            List<SettingKey> failedKeys = new ArrayList<>();
+            JSONArray failed = obj.getJSONArray("failedKeys");
+            for (int i = 0; i < failed.length(); i++) {
+                SettingKey key = SettingKey.fromWireName(failed.getString(i));
+                if (key != null) failedKeys.add(key);
+            }
+            return new ProfileReceipt(
+                obj.getString("receiptId"),
+                obj.getString("profileId"),
+                obj.getLong("appliedAtMs"),
+                obj.getLong("expiresAtMs"),
+                entries,
+                failedKeys,
+                false
+            );
+        }
     }
 
     /** Result returned by {@link #restore(String)}, detailing restored, failed, and preserved manual edits. */
@@ -640,34 +661,83 @@ public final class ReversibleProfileController {
     }
 
     private final SettingStore store;
-    private final AtomicInteger nextReceiptSeq = new AtomicInteger(0);
+    private final ReceiptStore receiptStore;
+    private int lastReceiptSeq;
+    private boolean receiptsLoaded;
     private final Object lock = new Object();
     private final Map<String, ProfileReceipt> receipts = new LinkedHashMap<>();
     private final Map<String, RestoreResult> restoreHistory = new LinkedHashMap<>();
 
-    /** Create a controller over the supplied OS setting store. */
+    /** Create a controller over the supplied OS setting store, whose receipts last as long as the controller. */
     public ReversibleProfileController(SettingStore store) {
+        this(store, null);
+    }
+
+    /** Create a controller whose open receipts, and the numbering of receipts, are kept in {@code receiptStore}. */
+    public ReversibleProfileController(SettingStore store, ReceiptStore receiptStore) {
         if (store == null) {
             throw new IllegalArgumentException("SettingStore is required");
         }
         this.store = store;
+        this.receiptStore = receiptStore;
     }
 
-    /** Built-in Focus Mode preset (DND priority + notification silence). */
+    private void loadReceipts() {
+        if (receiptsLoaded || receiptStore == null) return;
+        try {
+            String text = receiptStore.loadReceipts();
+            receiptsLoaded = true;
+            if (text == null) return;
+            JSONObject saved = new JSONObject(text);
+            lastReceiptSeq = saved.getInt("lastReceiptSeq");
+            JSONArray open = saved.getJSONArray("open");
+            for (int i = 0; i < open.length(); i++) {
+                ProfileReceipt receipt = ProfileReceipt.fromJson(open.getJSONObject(i));
+                receipts.put(receipt.receiptId, receipt);
+            }
+        } catch (JSONException | RuntimeException unavailable) {
+            return;
+        }
+    }
+
+    private boolean saveReceipts() {
+        if (receiptStore == null) return true;
+        if (!receiptsLoaded) return false;
+        try {
+            JSONArray open = new JSONArray();
+            for (ProfileReceipt receipt : receipts.values()) {
+                if (!receipt.restored) open.put(receipt.toJson());
+            }
+            return receiptStore.saveReceipts(
+                new JSONObject().put("lastReceiptSeq", lastReceiptSeq).put("open", open).toString());
+        } catch (JSONException impossible) {
+            return false;
+        }
+    }
+
+    /** The profile that is applied and not yet fully restored, or null. */
+    public ProfileReceipt activeReceipt() {
+        synchronized (lock) {
+            loadReceipts();
+            for (ProfileReceipt receipt : receipts.values()) {
+                if (!receipt.restored) return receipt;
+            }
+            return null;
+        }
+    }
+
+    /** Built-in Focus Mode preset (DND priority). */
     public static ProfileSpec focusProfile() {
         Map<SettingKey, String> targets = new EnumMap<>(SettingKey.class);
         targets.put(SettingKey.DO_NOT_DISTURB, "priority");
-        targets.put(SettingKey.NOTIFICATION_SILENCE, "enabled");
         return new ProfileSpec("focus", "Focus Mode", targets);
     }
 
-    /** Built-in Recording Mode preset (DND alarms-only + silence + extended timeout + recording shortcuts). */
+    /** Built-in Recording Mode preset (DND alarms-only + extended timeout). */
     public static ProfileSpec recordingProfile() {
         Map<SettingKey, String> targets = new EnumMap<>(SettingKey.class);
         targets.put(SettingKey.DO_NOT_DISTURB, "alarms_only");
-        targets.put(SettingKey.NOTIFICATION_SILENCE, "enabled");
         targets.put(SettingKey.SCREEN_TIMEOUT_SECONDS, "600");
-        targets.put(SettingKey.HOME_SHORTCUTS, "recording_pack");
         return new ProfileSpec("recording", "Recording Mode", targets);
     }
 
@@ -719,8 +789,10 @@ public final class ReversibleProfileController {
 
     /**
      * Stage 3 (Apply): Write only changed settings and record an immutable attribution receipt.
-     * Only a setting actually changed by this profile earns a receipt.
+     * Only a setting actually changed by this profile earns a receipt. Returns null, changing nothing,
+     * while another profile is still applied.
      */
+    // spec/app/control/profile.md, "Applying a profile records the baseline and profile-written target for each changed setting"
     public ProfileReceipt apply(ProfileSpec spec, long nowMs, long ttlMs) {
         if (spec == null) {
             throw new IllegalArgumentException("ProfileSpec is required");
@@ -729,23 +801,40 @@ public final class ReversibleProfileController {
             ? (nowMs > 0L && ttlMs > Long.MAX_VALUE - nowMs ? Long.MAX_VALUE : nowMs + ttlMs)
             : 0L;
         synchronized (lock) {
-            Map<SettingKey, ReceiptEntry> entries = new EnumMap<>(SettingKey.class);
+            if (activeReceipt() != null) return null;
+            Map<SettingKey, ReceiptEntry> planned = new EnumMap<>(SettingKey.class);
             List<SettingKey> failedKeys = new ArrayList<>();
             for (Map.Entry<SettingKey, String> target : spec.targetValues.entrySet()) {
                 SettingKey key = target.getKey();
                 String baseline = store.read(key);
                 String desired = target.getValue();
                 if (Objects.equals(baseline, desired)) continue;
-                if (key.readable(baseline) && store.write(key, desired)) {
-                    entries.put(key, new ReceiptEntry(key, baseline, desired));
-                } else {
+                if (baseline == null || desired == null) {
                     failedKeys.add(key);
+                } else {
+                    planned.put(key, new ReceiptEntry(key, baseline, desired));
+                }
+            }
+            if (planned.isEmpty()) {
+                return new ProfileReceipt("", spec.profileId, nowMs, expiresAtMs, planned, failedKeys, false);
+            }
+            String receiptId = "profile-" + ++lastReceiptSeq;
+            receipts.put(receiptId, new ProfileReceipt(
+                receiptId, spec.profileId, nowMs, expiresAtMs, planned, failedKeys, false));
+            boolean recorded = saveReceipts();
+            Map<SettingKey, ReceiptEntry> entries = new EnumMap<>(SettingKey.class);
+            for (ReceiptEntry entry : planned.values()) {
+                if (recorded && store.write(entry.key, entry.appliedValue)) {
+                    entries.put(entry.key, entry);
+                } else {
+                    failedKeys.add(entry.key);
                 }
             }
             if (entries.isEmpty()) {
+                receipts.remove(receiptId);
+                saveReceipts();
                 return new ProfileReceipt("", spec.profileId, nowMs, expiresAtMs, entries, failedKeys, false);
             }
-            String receiptId = "profile-" + nextReceiptSeq.incrementAndGet();
             ProfileReceipt receipt = new ProfileReceipt(
                 receiptId,
                 spec.profileId,
@@ -756,6 +845,7 @@ public final class ReversibleProfileController {
                 false
             );
             receipts.put(receiptId, receipt);
+            saveReceipts();
             return receipt;
         }
     }
@@ -771,6 +861,7 @@ public final class ReversibleProfileController {
         }
         String id = receiptId.trim();
         synchronized (lock) {
+            loadReceipts();
             ProfileReceipt receipt = receipts.get(id);
             if (receipt == null) {
                 return new RestoreResult(false, id, "", false, Collections.emptyList(), Collections.emptyList());
@@ -792,15 +883,14 @@ public final class ReversibleProfileController {
             Map<SettingKey, ReceiptEntry> remainingEntries = new EnumMap<>(SettingKey.class);
             for (ReceiptEntry entry : receipt.entries.values()) {
                 String liveValue = store.read(entry.key);
-                boolean readable = entry.key.readable(liveValue);
-                if (readable && !Objects.equals(liveValue, entry.appliedValue)) {
+                if (liveValue != null && !Objects.equals(liveValue, entry.appliedValue)) {
                     preservedEdits.add(new PreservedManualEdit(
                         entry.key,
                         entry.baselineValue,
                         entry.appliedValue,
                         liveValue
                     ));
-                } else if (readable && store.write(entry.key, entry.baselineValue)) {
+                } else if (liveValue != null && store.write(entry.key, entry.baselineValue)) {
                     restoredKeys.add(entry.key);
                 } else {
                     failedRestoreKeys.add(entry.key);
@@ -818,6 +908,7 @@ public final class ReversibleProfileController {
                     false
                 );
                 receipts.put(id, partial);
+                saveReceipts();
                 return new RestoreResult(
                     false,
                     id,
@@ -838,6 +929,7 @@ public final class ReversibleProfileController {
                 true
             );
             receipts.put(id, closed);
+            saveReceipts();
             RestoreResult result = new RestoreResult(
                 true,
                 id,
@@ -856,6 +948,7 @@ public final class ReversibleProfileController {
     public List<RestoreResult> restoreExpired(long nowMs) {
         List<String> dueIds = new ArrayList<>();
         synchronized (lock) {
+            loadReceipts();
             for (ProfileReceipt receipt : receipts.values()) {
                 if (!receipt.restored && receipt.expiresAtMs > 0L && nowMs >= receipt.expiresAtMs) {
                     dueIds.add(receipt.receiptId);
@@ -872,6 +965,7 @@ public final class ReversibleProfileController {
     /** Retrieve a stored receipt by id, or null if absent. */
     public ProfileReceipt getReceipt(String receiptId) {
         synchronized (lock) {
+            loadReceipts();
             return receipts.get(receiptId);
         }
     }

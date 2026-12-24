@@ -40,7 +40,7 @@ public final class RemoteAgentPlugin extends Plugin {
     private final Set<String> activeSubscriptions = ConcurrentHashMap.newKeySet();
     private final ExecutorService workers = PfdStreams.newBoundedDaemonPool(MAX_WORKERS, MAX_QUEUED_WORK, "AlphaRemoteAgent");
 
-    private CoreServiceConnector<IAlphaAgentBroker> connector;
+    CoreServiceConnector<IAlphaAgentBroker> connector;
     private volatile boolean destroyed;
     private final AgentStatusSubscription status = new AgentStatusSubscription(this::connectedBroker);
 
@@ -108,12 +108,15 @@ public final class RemoteAgentPlugin extends Plugin {
         }
     }
 
+    // spec/app/account/index.md, "Only the owner can start the agent from Account when a retry needs their decision"
     @PluginMethod public void start(PluginCall call) {
-        runLifecycle(call, "start");
+        boolean resident = Boolean.TRUE.equals(call.getData().opt("resident"));
+        boolean explicit = Boolean.TRUE.equals(call.getData().opt("explicit"));
+        runLifecycle(call, !resident ? "startTransport" : explicit ? "start" : "startAutomatic");
     }
 
     @PluginMethod public void stop(PluginCall call) {
-        runLifecycle(call, "stop");
+        runLifecycle(call, Boolean.TRUE.equals(call.getData().opt("temporary")) ? "stopTemporary" : "stop");
     }
 
     @PluginMethod public void restart(PluginCall call) {
@@ -165,14 +168,19 @@ public final class RemoteAgentPlugin extends Plugin {
         byte[] bodyBytes = serializeBody(call.getData().opt("body"));
         String headersJson = serializeHeaders(call.getData().opt("headers"));
 
+        activeCalls.add(id);
         if (!executeOrFallback(() -> {
             IAlphaAgentBroker broker = connectBroker();
             if (broker == null) {
+                activeCalls.remove(id);
                 reject(call, AlphaIpcContract.FAIL_NOT_READY);
                 return;
             }
             ensureStatusSubscription();
-            activeCalls.add(id);
+            if (!activeCalls.contains(id)) {
+                reject(call, AlphaIpcContract.FAIL_BROKEN);
+                return;
+            }
             try (PfdStreams.Payload payload = PfdStreams.pack(bodyBytes)) {
                 broker.request(id, method, path, payload.inlineBody(), payload.bodyFd(), headersJson, new IAlphaRequestCallback.Stub() {
                     @Override public void onResponse(String callId, int status, byte[] inlineBody, ParcelFileDescriptor bodyFd) {
@@ -204,6 +212,7 @@ public final class RemoteAgentPlugin extends Plugin {
                         reject(call, failCode == null || failCode.isEmpty() ? AlphaIpcContract.FAIL_BROKEN : failCode);
                     }
                 });
+                if (!activeCalls.contains(id)) broker.abort(id);
             } catch (PfdStreams.PayloadTooLargeException tooLarge) {
                 activeCalls.remove(id);
                 reject(call, AlphaIpcContract.FAIL_TOO_LARGE);
@@ -213,6 +222,7 @@ public final class RemoteAgentPlugin extends Plugin {
                 reject(call, failed instanceof SecurityException ? AlphaIpcContract.FAIL_ROUTE_REFUSED : AlphaIpcContract.FAIL_BROKEN);
             }
         })) {
+            activeCalls.remove(id);
             reject(call, AlphaIpcContract.FAIL_NOT_READY);
         }
     }
@@ -228,14 +238,19 @@ public final class RemoteAgentPlugin extends Plugin {
         byte[] bodyBytes = serializeBody(call.getData().opt("body"));
         String headersJson = serializeHeaders(call.getData().opt("headers"));
 
+        activeCalls.add(id);
         if (!executeOrFallback(() -> {
             IAlphaAgentBroker broker = connectBroker();
             if (broker == null) {
+                activeCalls.remove(id);
                 reject(call, AlphaIpcContract.FAIL_NOT_READY);
                 return;
             }
             ensureStatusSubscription();
-            activeCalls.add(id);
+            if (!activeCalls.contains(id)) {
+                reject(call, AlphaIpcContract.FAIL_BROKEN);
+                return;
+            }
             try (PfdStreams.Payload payload = PfdStreams.pack(bodyBytes)) {
                 broker.requestStream(id, method, path, payload.inlineBody(), payload.bodyFd(), headersJson, new IAlphaStreamCallback.Stub() {
                     @Override public void onHead(String callId, long index, int status, String responseHeadersJson) {
@@ -270,6 +285,7 @@ public final class RemoteAgentPlugin extends Plugin {
                     }
                 });
                 call.resolve(new JSObject().put("id", id));
+                if (!activeCalls.contains(id)) broker.abort(id);
             } catch (PfdStreams.PayloadTooLargeException tooLarge) {
                 activeCalls.remove(id);
                 reject(call, AlphaIpcContract.FAIL_TOO_LARGE);
@@ -279,6 +295,7 @@ public final class RemoteAgentPlugin extends Plugin {
                 reject(call, failed instanceof SecurityException ? AlphaIpcContract.FAIL_ROUTE_REFUSED : AlphaIpcContract.FAIL_BROKEN);
             }
         })) {
+            activeCalls.remove(id);
             reject(call, AlphaIpcContract.FAIL_NOT_READY);
         }
     }
@@ -286,9 +303,9 @@ public final class RemoteAgentPlugin extends Plugin {
     @PluginMethod public void abort(PluginCall call) {
         String id = call.getString("id", "");
         if (!executeOrFallback(() -> {
-            activeCalls.remove(id);
+            boolean waiting = activeCalls.remove(id);
             IAlphaAgentBroker broker = connector == null ? null : connector.peekConnected();
-            boolean aborted = false;
+            boolean aborted = broker == null && waiting;
             if (broker != null && !id.isEmpty()) {
                 try {
                     aborted = broker.abort(id);
@@ -429,7 +446,7 @@ public final class RemoteAgentPlugin extends Plugin {
             }
             try {
                 call.resolve(parseObject(broker.lifecycleCommand(command), unavailableStatus()));
-            } catch (RemoteException | SecurityException refused) {
+            } catch (RemoteException | RuntimeException refused) {
                 if (refused instanceof DeadObjectException) invalidateBroker(broker);
                 call.reject(refused.getMessage() == null ? AlphaIpcContract.FAIL_ROUTE_REFUSED : refused.getMessage(), AlphaIpcContract.FAIL_ROUTE_REFUSED);
             }

@@ -299,6 +299,7 @@ final class SignalStorageService {
         }
     }
 
+    /** The whole current state of a group; an empty description means it has none, a null one that it could not be read. */
     record GroupV2Details(
         byte[] masterKey,
         String title,
@@ -580,11 +581,13 @@ final class SignalStorageService {
         if (raw.titleCiphertext() != null && raw.titleCiphertext().length > 0) {
             title = trimToNull(decodeGroupAttributeBlob(cipher.decryptBlob(raw.titleCiphertext())).title());
         }
-        String description = null;
+        String description = "";
         if (raw.descriptionCiphertext() != null && raw.descriptionCiphertext().length > 0) {
             try {
-                description = trimToNull(decodeGroupAttributeBlob(cipher.decryptBlob(raw.descriptionCiphertext())).description());
-            } catch (VerificationFailedException | IOException ignored) {
+                String text = decodeGroupAttributeBlob(cipher.decryptBlob(raw.descriptionCiphertext())).description();
+                if (text != null) description = text.trim();
+            } catch (VerificationFailedException | IOException unreadable) {
+                description = null;
             }
         }
         int disappearingSeconds = 0;

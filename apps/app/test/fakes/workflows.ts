@@ -248,6 +248,13 @@ export interface WorkflowsScene {
   beforePromptList?: () => Promise<void>;
   beforeTaskRead?: () => Promise<void>;
   failTaskFire?: string;
+  /** Each task change the agent applied, by its task, its verb and the body that names its idempotency key. */
+  readonly taskReceipts: Set<string>;
+  /** Each prompt the agent was told to run now, and the runs it has finished. */
+  readonly promptExecutions: string[];
+  readonly promptRuns: Array<{ startedAt: number; finishedAt: number; status: string }>;
+  /** Prompt edits, prompt runs, task changes and digest schedule changes are never answered: lost on the way, or lost after the agent took them. */
+  unanswered?: "Request" | "Answer";
   readonly promptEdits: Record<string, unknown>[];
   readonly admissions: Array<{ submission: string; version: string }>;
   /** Each lifecycle change the agent applied, in order: what it did and the version it was asked on. */
@@ -297,7 +304,7 @@ export const workflowsScene = (): WorkflowsScene => ({
     taskId: "weekly", kind: "recap", ownerVisible: true, promptInstructions: "Weekly review",
     state: { status: "scheduled" }, trigger: { kind: "cron", expression: "0 8 * * *", tz: "UTC" }, metadata: { recordKey: "weekly-review" },
   }],
-  taskActions: [],
+  taskActions: [], taskReceipts: new Set(), promptExecutions: [], promptRuns: [],
   promptEdits: [],
   phoneWrites: [], admissions: [], changes: [], stops: [], statement: { ...record }, created: [], saves: new Map(), decisions: [], run: false, stage: "Done", executionListReads: 0, receiptReads: 0, approvalTitle: "Review the statement preview", failingPrompts: false,
 });
@@ -342,7 +349,7 @@ export function workflowRoutes(world: WorkflowsScene): Route[] {
     (request, url) => {
       if (request.method !== "GET") return;
       const runs = /^\/api\/triggers\/([^/]+)\/runs$/.exec(url.pathname);
-      if (runs && world.prompts.has(decodeURIComponent(runs[1] ?? ""))) return Response.json({ runs: [] });
+      if (runs && world.prompts.has(decodeURIComponent(runs[1] ?? ""))) return Response.json({ runs: world.promptRuns });
       const task = world.tasks.find((one) => url.pathname === `/api/scheduled-tasks/${one.taskId}`);
       if (task !== undefined) {
         const reply = Response.json({ task });
@@ -421,6 +428,7 @@ export function workflowRoutes(world: WorkflowsScene): Route[] {
       const current = world.prompts.get(id);
       if (!current) return Response.json({}, { status: 404 });
       return readJsonBody(request).then((body) => {
+        if (world.unanswered === "Request") return Response.json({}, { status: 503 });
         world.promptEdits.push(body);
         if (current.revision !== body.expectedRevision) return Response.json({}, { status: 409 });
         if (typeof body.enabled === "boolean" && Object.keys(body).length === 2) {
@@ -454,10 +462,16 @@ export function workflowRoutes(world: WorkflowsScene): Route[] {
         world.stage = "Stopped";
         return Response.json({ execution: { ...execution(world), cancellationRequested: true } }, { status: 202 });
       }
-      const taskHit = /^\/api\/scheduled-tasks\/([^/]+)\/(fire|reopen|snooze|complete|dismiss|skip)$/.exec(url.pathname);
-      if (taskHit !== null) {
-        const id = decodeURIComponent(taskHit[1] ?? "");
-        const verb = taskHit[2] ?? "";
+      const execute = /^\/api\/triggers\/([^/]+)\/execute$/.exec(url.pathname);
+      if (execute !== null) {
+        world.promptExecutions.push(decodeURIComponent(execute[1] ?? ""));
+        return world.unanswered === undefined ? Response.json({ ok: true, result: { status: "success" } }) : Response.json({}, { status: 503 });
+      }
+      const receiptOf = /^\/api\/scheduled-tasks\/([^/]+\/[a-z]+)\/receipt$/.exec(url.pathname);
+      if (receiptOf !== null) {
+        return readJsonBody(request).then((body) => Response.json({ recorded: world.taskReceipts.has(`${receiptOf[1]}/${JSON.stringify(body)}`) }));
+      }
+      const applyTask = (id: string, verb: string) => {
         const task = world.tasks.find((one) => one.taskId === id);
         if (task === undefined) return Response.json({ error: "not_found" }, { status: 404 });
         world.taskActions.push({ taskId: id, verb });
@@ -482,6 +496,16 @@ export function workflowRoutes(world: WorkflowsScene): Route[] {
         const next = verb === "complete" ? "completed" : verb === "dismiss" ? "dismissed" : "skipped";
         task.state = { status: next, lastDecisionLog: next };
         return Response.json({ task });
+      };
+      const taskHit = /^\/api\/scheduled-tasks\/([^/]+)\/(fire|reopen|snooze|complete|dismiss|skip)$/.exec(url.pathname);
+      if (taskHit !== null) {
+        const [, id = "", verb = ""] = taskHit;
+        return readJsonBody(request).then((body) => {
+          if (world.unanswered === "Request") return Response.json({}, { status: 503 });
+          const applied = applyTask(decodeURIComponent(id), verb);
+          if (applied.ok) world.taskReceipts.add(`${id}/${verb}/${JSON.stringify(body)}`);
+          return world.unanswered === undefined ? applied : Response.json({}, { status: 503 });
+        });
       }
       if (url.pathname === "/api/workflow/hosted/results/ack" && world.hosted !== undefined) {
         const hosted = world.hosted;
@@ -496,6 +520,7 @@ export function workflowRoutes(world: WorkflowsScene): Route[] {
       if (url.pathname === "/api/workflow/hosted/loops" && loops !== undefined) {
         return readJsonBody(request).then((body) => {
           if (typeof body.mutationId !== "string" || body.confirmed !== true || typeof body.spec !== "object" || body.spec === null) return Response.json({}, { status: 400 });
+          if (world.unanswered === "Request") return Response.json({}, { status: 503 });
           const at = loops.findIndex((loop) => loop.id === body.id);
           if (body.id !== undefined && (at < 0 || loops[at]?.versionId !== body.expectedVersionId)) return Response.json({}, { status: 409 });
           const spec = body.spec as { enabled?: unknown };
@@ -574,6 +599,18 @@ export function workflowRoutes(world: WorkflowsScene): Route[] {
         world.admissions.push({ submission: body.submissionId, version: body.expectedVersionId });
         world.run = true;
         return Response.json({ submissionId: body.submissionId, execution: execution(world) });
+      });
+    },
+    (request, url) => {
+      const [path, mutationId] = url.pathname.split("/lifecycle-mutations/");
+      if (request.method === "GET" && mutationId !== undefined && path === `/api/workflow/workflows/${record.id}`) return Response.json({ mutationId, receipt: null });
+      const active = path === `/api/workflow/workflows/${record.id}/activate`;
+      if (request.method !== "POST" || (!active && path !== `/api/workflow/workflows/${record.id}/deactivate`)) return;
+      return readJsonBody(request).then((body) => {
+        if (body.expectedVersionId !== world.statement.versionId || world.statement.removed) return Response.json({}, { status: 409 });
+        world.changes.push({ operation: active ? "activate" : "deactivate", version: world.statement.versionId });
+        world.statement = { ...world.statement, active };
+        return Response.json(world.statement);
       });
     },
     (request, url) => {

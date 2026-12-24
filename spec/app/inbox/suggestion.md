@@ -96,6 +96,9 @@ pure def review(s: Offer, revision: int, by: Actor): Offer =
 
 ### Only the owner puts it in, once, as it was last shown, into the draft as it still is, adding or replacing as the owner chooses; text that does not fit is refused whole and the offer stays
 
+Text fits while the draft with it is one Gmail takes: at most 64,000
+characters.
+
 ```quint
 pure def canUse(s: Offer, revision: int, by: Actor): bool =
   by == Owner and s.text != 0 and V::canConfirm({ ...s.review, revision: if (s.target == ToDraft) revision else 0 })

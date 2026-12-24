@@ -47,6 +47,10 @@ android {
     buildFeatures {
         compose = true
     }
+
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+    }
 }
 
 tasks.named("preBuild") { dependsOn(stageMmsCodec) }
@@ -64,6 +68,7 @@ dependencies {
     implementation(project(":alpha-notifications"))
 
     testImplementation(libs.junit)
+    testImplementation(libs.robolectric)
     testImplementation(libs.json)
     testImplementation(libs.coroutines.test)
 }

@@ -21,8 +21,12 @@ export const driveSheetRow = cn(
   "flex min-h-12 w-full items-center gap-4 px-5 text-left text-base text-drive-fg hover:bg-drive-surface",
 );
 
-/** Highlights every case-insensitive match of `query` in `text` with a Drive mark span. */
-export function renderHighlightedText(text: string, query: string): ReactNode {
+function scrollToMatch(mark: HTMLElement | null) {
+  mark?.scrollIntoView({ block: "center" });
+}
+
+/** Highlights every case-insensitive match of `query` in `text` with a Drive mark span; the one numbered `current` from zero is marked as such and scrolled into view. */
+export function renderHighlightedText(text: string, query: string, current?: number): ReactNode {
   const trimmed = query.trim();
   if (!trimmed) return text;
   const escaped = trimmed.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -32,9 +36,15 @@ export function renderHighlightedText(text: string, query: string): ReactNode {
     segments.push({ key: `${cursor}:${part.length}`, part, hit: part.toLowerCase() === trimmed.toLowerCase() });
     cursor += part.length;
   }
+  const currentHit = current === undefined ? undefined : segments.filter((segment) => segment.hit)[current];
   return segments.map((segment) =>
     segment.hit ? (
-      <mark key={segment.key} className="rounded-clip bg-drive-mark-bg px-0.5 text-drive-mark-fg">
+      <mark
+        key={segment.key}
+        ref={segment === currentHit ? scrollToMatch : undefined}
+        aria-current={segment === currentHit ? "true" : undefined}
+        className={cn("rounded-clip bg-drive-mark-bg px-0.5 text-drive-mark-fg", segment === currentHit && "outline-2 outline-drive-accent")}
+      >
         {segment.part}
       </mark>
     ) : (

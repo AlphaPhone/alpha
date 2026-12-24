@@ -15,6 +15,7 @@ public final class AlphaPageContextTest {
  @Test public void theAgentSeesOnlyAPublicHttpsAddressAndAOneLineTitle() throws Exception {
   assertEquals("https://Example.com/a/b?q=1", AlphaPageContext.address("https://Example.com/a/b?q=1#frag"));
   assertEquals("https://example.com/", AlphaPageContext.address("HTTPS://example.com/"));
+  assertEquals("https://example.com/S%C3%A3o%20Paulo?q=a|b{c}", AlphaPageContext.address("https://example.com/S%C3%A3o%20Paulo?q=a|b{c}#top"));
   for (String refused : new String[] {"http://example.com/", "https://user:pass@example.com/", "javascript:alert(1)", "file:///etc/passwd", "about:blank", "", null, "https://example.com/" + "a".repeat(2100)})
    assertNull(String.valueOf(refused), AlphaPageContext.address(refused));
   assertEquals("https://accounts.example", AlphaPageContext.origin("https://accounts.example/signin/reset-token?token=abc#x"));
@@ -24,10 +25,10 @@ public final class AlphaPageContextTest {
  }
 
  @Test public void onlyAWellFormedReadOfThePageIsAccepted() throws Exception {
-  JSONObject read = AlphaPageContext.accept(new JSONObject("{\"text\":\"# Story\\nBody\",\"truncated\":false,\"selection\":\"Body\",\"links\":[{\"text\":\"More\",\"url\":\"https://example.com/more\"}]}"));
+  JSONObject read = AlphaPageContext.accept(new JSONObject("{\"text\":\"# Story\\nBody\",\"truncated\":false,\"selection\":\"Body\",\"links\":[{\"text\":\"More\",\"url\":\"https://example.com/S%C3%A3o?q=a|b\"}]}"));
   assertNotNull(read);
   assertEquals("# Story\nBody", read.getString("text"));
-  assertEquals("https://example.com/more", read.getJSONArray("links").getJSONObject(0).getString("url"));
+  assertEquals("https://example.com/S%C3%A3o?q=a|b", read.getJSONArray("links").getJSONObject(0).getString("url"));
   assertEquals("{\"withheld\":\"sensitive-page\"}", AlphaPageContext.accept(new JSONObject("{\"withheld\":\"sensitive-page\"}")).toString());
   String[] refused = {
    "{\"text\":\"x\",\"truncated\":false,\"cookies\":\"a=b\"}",

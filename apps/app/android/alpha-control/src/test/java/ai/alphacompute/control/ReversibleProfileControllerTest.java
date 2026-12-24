@@ -23,9 +23,7 @@ public final class ReversibleProfileControllerTest {
     public void testReadPreviewApplyRestorePreservesManualEditsIdempotently() {
         Map<ReversibleProfileController.SettingKey, String> initial = new EnumMap<>(ReversibleProfileController.SettingKey.class);
         initial.put(ReversibleProfileController.SettingKey.DO_NOT_DISTURB, "off");
-        initial.put(ReversibleProfileController.SettingKey.NOTIFICATION_SILENCE, "disabled");
         initial.put(ReversibleProfileController.SettingKey.SCREEN_TIMEOUT_SECONDS, "60");
-        initial.put(ReversibleProfileController.SettingKey.HOME_SHORTCUTS, "default_pack");
 
         ReversibleProfileController.InMemorySettingStore store = new ReversibleProfileController.InMemorySettingStore(initial);
         ReversibleProfileController controller = new ReversibleProfileController(store);
@@ -39,25 +37,24 @@ public final class ReversibleProfileControllerTest {
 
         ReversibleProfileController.ProfileSpec recording = ReversibleProfileController.recordingProfile();
         ReversibleProfileController.ProfilePreview preview = controller.preview(recording);
-        check(preview.changes.size() == 4, "preview lists all 4 changes for recording profile");
+        check(preview.changes.size() == 2, "preview lists both changes for recording profile");
         check(store.snapshot().equals(initial), "preview must NEVER mutate live settings");
 
         long startMs = 10_000L;
         long ttlMs = 45 * 60_000L;
         ReversibleProfileController.ProfileReceipt receipt = controller.apply(recording, startMs, ttlMs);
-        check(!receipt.restored && receipt.entries.size() == 4, "apply emits receipt with 4 attributed entries");
+        check(!receipt.restored && receipt.entries.size() == 2, "apply emits receipt with 2 attributed entries");
         check("alarms_only".equals(store.read(ReversibleProfileController.SettingKey.DO_NOT_DISTURB)), "DND updated");
         check("600".equals(store.read(ReversibleProfileController.SettingKey.SCREEN_TIMEOUT_SECONDS)), "timeout updated");
-        ReversibleProfileController.ProfileReceipt unchanged = controller.apply(recording, startMs, ttlMs);
-        check(unchanged.receiptId.isEmpty() && unchanged.entries.isEmpty() && !unchanged.writeDenied(), "unchanged settings earn no receipt");
-        check("recording_pack".equals(store.read(ReversibleProfileController.SettingKey.HOME_SHORTCUTS)), "shortcuts updated");
+        check(controller.apply(ReversibleProfileController.focusProfile(), startMs, ttlMs) == null
+            && "alarms_only".equals(store.read(ReversibleProfileController.SettingKey.DO_NOT_DISTURB)), "a second profile waits until the first is restored");
 
         // Owner manually changes screen timeout to 120s mid-profile!
         store.write(ReversibleProfileController.SettingKey.SCREEN_TIMEOUT_SECONDS, "120");
 
         ReversibleProfileController.RestoreResult restored = controller.restore(receipt.receiptId);
         check(restored.ok && !restored.alreadyRestored, "first restore succeeds");
-        check(restored.restoredKeys.size() == 3, "restores the 3 keys still attributable to profile");
+        check(restored.restoredKeys.size() == 1, "restores the key still attributable to profile");
         check(restored.preservedManualEdits.size() == 1, "preserves the 1 manually edited key");
         check(
             restored.preservedManualEdits.get(0).key == ReversibleProfileController.SettingKey.SCREEN_TIMEOUT_SECONDS
@@ -66,8 +63,6 @@ public final class ReversibleProfileControllerTest {
         );
 
         check("off".equals(store.read(ReversibleProfileController.SettingKey.DO_NOT_DISTURB)), "DND restored to baseline");
-        check("disabled".equals(store.read(ReversibleProfileController.SettingKey.NOTIFICATION_SILENCE)), "silence restored");
-        check("default_pack".equals(store.read(ReversibleProfileController.SettingKey.HOME_SHORTCUTS)), "shortcuts restored");
         check("120".equals(store.read(ReversibleProfileController.SettingKey.SCREEN_TIMEOUT_SECONDS)), "manual 120s timeout preserved!");
 
         // Owner later edits DND manually; repeating restore MUST be a safe no-op!
@@ -75,13 +70,16 @@ public final class ReversibleProfileControllerTest {
         ReversibleProfileController.RestoreResult second = controller.restore(receipt.receiptId);
         check(second.ok && second.alreadyRestored, "repeated restore is idempotent");
         check("total_silence".equals(store.read(ReversibleProfileController.SettingKey.DO_NOT_DISTURB)), "idempotent restore never overwrites subsequent edits");
+
+        store.write(ReversibleProfileController.SettingKey.DO_NOT_DISTURB, "priority");
+        var unchanged = controller.apply(ReversibleProfileController.focusProfile(), startMs, ttlMs);
+        check(unchanged.receiptId.isEmpty() && unchanged.entries.isEmpty() && !unchanged.writeDenied(), "unchanged settings earn no receipt");
     }
 
     @Test
     public void testAutoExpiryAndExecutorProfileRouting() throws Exception {
         Map<ReversibleProfileController.SettingKey, String> initial = new EnumMap<>(ReversibleProfileController.SettingKey.class);
         initial.put(ReversibleProfileController.SettingKey.DO_NOT_DISTURB, "off");
-        initial.put(ReversibleProfileController.SettingKey.NOTIFICATION_SILENCE, "disabled");
         ReversibleProfileController.InMemorySettingStore store = new ReversibleProfileController.InMemorySettingStore(initial);
         ReversibleProfileController controller = new ReversibleProfileController(store);
 
@@ -109,7 +107,7 @@ public final class ReversibleProfileControllerTest {
             0,
             ""
         );
-        check("done".equals(preview.outcome) && preview.result.getJSONArray("changes").length() == 2, "executor previews focus profile");
+        check("done".equals(preview.outcome) && preview.result.getJSONArray("changes").length() == 1, "executor previews focus profile");
 
         AlphaUiControlExecutor.StepOutcome applied = executor.executeOperation(
             new JSONObject().put("type", "profile_apply").put("profileId", "focus").put("durationMs", 60_000),
@@ -118,7 +116,11 @@ public final class ReversibleProfileControllerTest {
         );
         check("done".equals(applied.outcome), "executor applies focus profile");
         String receiptId = applied.result.getString("receiptId");
-        store.write(ReversibleProfileController.SettingKey.NOTIFICATION_SILENCE, "custom_vip_only");
+        for (String type : List.of("profile_preview", "profile_apply")) {
+            var refused = executor.executeOperation(new JSONObject().put("type", type).put("profileId", "recording"), 0, "");
+            check("PROFILE_ACTIVE".equals(refused.refusalCode) && receiptId.equals(refused.result.getString("receiptId")),
+                type + " names the applied profile to restore first");
+        }
 
         AlphaUiControlExecutor.StepOutcome restored = executor.executeOperation(
             new JSONObject().put("type", "profile_restore").put("receiptId", receiptId),
@@ -127,8 +129,7 @@ public final class ReversibleProfileControllerTest {
         );
         check("done".equals(restored.outcome), "executor restores focus profile");
         check(restored.result.getJSONArray("restoredKeys").length() == 1, "restored DND only");
-        check(restored.result.getJSONArray("preservedManualEdits").length() == 1, "preserved manual notification silence edit");
-        check("custom_vip_only".equals(store.read(ReversibleProfileController.SettingKey.NOTIFICATION_SILENCE)), "manual edit intact");
+        check("off".equals(store.read(ReversibleProfileController.SettingKey.DO_NOT_DISTURB)), "Do Not Disturb is off again");
 
         ReversibleProfileController.SettingStore readOnlyStore = new ReversibleProfileController.SettingStore() {
             @Override
@@ -159,7 +160,7 @@ public final class ReversibleProfileControllerTest {
         );
         check("refused".equals(denied.outcome), "denied writes refuse instead of reporting done");
         check("PROFILE_WRITE_DENIED".equals(denied.refusalCode), "denied writes report PROFILE_WRITE_DENIED");
-        check(denied.result != null && denied.result.getJSONArray("failedKeys").length() == 2, "failedKeys lists both refused keys");
+        check(denied.result != null && denied.result.getJSONArray("failedKeys").length() == 1, "failedKeys lists the refused key");
         check(!denied.result.has("receiptId"), "denied writes carry no receipt id");
         AlphaUiControlExecutor.StepOutcome noReceipt = deniedExecutor.executeOperation(
             new JSONObject().put("type", "profile_restore").put("receiptId", "profile-1"),
@@ -223,7 +224,7 @@ public final class ReversibleProfileControllerTest {
     public void testPartialRestoreFailureRemainsRetryableWithoutOverwritingManualEditsAndTtlClampsOverflow() throws Exception {
         Map<ReversibleProfileController.SettingKey, String> backing = new EnumMap<>(ReversibleProfileController.SettingKey.class);
         backing.put(ReversibleProfileController.SettingKey.DO_NOT_DISTURB, "off");
-        backing.put(ReversibleProfileController.SettingKey.NOTIFICATION_SILENCE, "disabled");
+        backing.put(ReversibleProfileController.SettingKey.SCREEN_TIMEOUT_SECONDS, "60");
         java.util.concurrent.atomic.AtomicBoolean failDndRestore = new java.util.concurrent.atomic.AtomicBoolean(false);
         ReversibleProfileController.SettingStore flakyStore = new ReversibleProfileController.SettingStore() {
             @Override
@@ -243,7 +244,7 @@ public final class ReversibleProfileControllerTest {
         ReversibleProfileController controller = new ReversibleProfileController(flakyStore);
 
         ReversibleProfileController.ProfileReceipt overflowSafe = controller.apply(
-            ReversibleProfileController.focusProfile(),
+            ReversibleProfileController.recordingProfile(),
             10_000L,
             Long.MAX_VALUE
         );
@@ -260,9 +261,9 @@ public final class ReversibleProfileControllerTest {
         check("PROFILE_RESTORE_FAILED".equals(partialFail.refusalCode), "partial restore failure reports PROFILE_RESTORE_FAILED");
         check(partialFail.result != null && partialFail.result.getJSONArray("failedKeys").length() == 1, "failedKeys records failed DND restore");
         check(!controller.getReceipt(overflowSafe.receiptId).restored, "receipt remains open until failed keys restore");
-        check("disabled".equals(backing.get(ReversibleProfileController.SettingKey.NOTIFICATION_SILENCE)), "already-restored key wrote baseline");
+        check("60".equals(backing.get(ReversibleProfileController.SettingKey.SCREEN_TIMEOUT_SECONDS)), "already-restored key wrote baseline");
 
-        backing.put(ReversibleProfileController.SettingKey.NOTIFICATION_SILENCE, "user_manual_choice");
+        backing.put(ReversibleProfileController.SettingKey.SCREEN_TIMEOUT_SECONDS, "120");
         failDndRestore.set(false);
         AlphaUiControlExecutor.StepOutcome retried = executor.executeOperation(
             new JSONObject().put("type", "profile_restore").put("receiptId", overflowSafe.receiptId),
@@ -271,7 +272,78 @@ public final class ReversibleProfileControllerTest {
         );
         check("done".equals(retried.outcome), "retry succeeds once permission is restored");
         check("off".equals(backing.get(ReversibleProfileController.SettingKey.DO_NOT_DISTURB)), "retried DND restored to baseline");
-        check("user_manual_choice".equals(backing.get(ReversibleProfileController.SettingKey.NOTIFICATION_SILENCE)), "retry never overwrites user edits on previously restored key");
+        check("120".equals(backing.get(ReversibleProfileController.SettingKey.SCREEN_TIMEOUT_SECONDS)), "retry never overwrites user edits on previously restored key");
         check(controller.getReceipt(overflowSafe.receiptId).restored, "receipt closes after all remaining keys restore");
+    }
+
+    // spec/app/control/profile.md, "Restoring writes back only values still attributable to the active profile receipt, preserving manual edits idempotently"
+    @Test
+    public void anotherWordForASettingIsStillRestored() {
+        var dnd = ReversibleProfileController.SettingKey.DO_NOT_DISTURB;
+        var brightness = ReversibleProfileController.SettingKey.AUTO_BRIGHTNESS;
+        var baseline = Map.of(dnd, "off", brightness, "enabled");
+        var store = new ReversibleProfileController.InMemorySettingStore(baseline);
+        var controller = new ReversibleProfileController(store);
+        for (var asked : List.of(Map.of(dnd, "none", brightness, "off"), Map.of(dnd, " Alarms ", brightness, "manual"))) {
+            var receipt = controller.apply(new ReversibleProfileController.ProfileSpec("quiet", "Quiet", asked), 1L, 0L);
+            check(Set.of("total_silence", "alarms_only").contains(store.read(dnd)) && "disabled".equals(store.read(brightness)),
+                "the phone's own words are recorded");
+            var restored = controller.restore(receipt.receiptId);
+            check(restored.restoredKeys.size() == 2 && restored.preservedManualEdits.isEmpty() && store.snapshot().equals(baseline),
+                "both settings return to their baseline");
+        }
+        var same = new ReversibleProfileController.ProfileSpec("quiet", "Quiet", Map.of(dnd, "all", brightness, "on"));
+        check(controller.preview(same).changes.isEmpty() && controller.apply(same, 1L, 0L).entries.isEmpty(), "nothing to change");
+    }
+
+    // spec/app/control/profile.md, "Story: Apply and restore reversible OS profiles while preserving manual edits"
+    @Test
+    public void anAppliedProfileOutlivesTheProcessThatAppliedIt() {
+        var dnd = ReversibleProfileController.SettingKey.DO_NOT_DISTURB;
+        var saved = new java.util.concurrent.atomic.AtomicReference<String>();
+        var unlocked = new java.util.concurrent.atomic.AtomicBoolean(true);
+        var receipts = new ReversibleProfileController.ReceiptStore() {
+            @Override
+            public String loadReceipts() {
+                if (!unlocked.get()) throw new IllegalStateException("device storage is locked");
+                return saved.get();
+            }
+
+            @Override
+            public boolean saveReceipts(String next) {
+                if (!unlocked.get()) return false;
+                saved.set(next);
+                return true;
+            }
+        };
+        var recorded = new java.util.ArrayList<Boolean>();
+        var phone = new ReversibleProfileController.InMemorySettingStore(Map.of(dnd, "off"));
+        ReversibleProfileController.SettingStore store = new ReversibleProfileController.SettingStore() {
+            @Override
+            public String read(ReversibleProfileController.SettingKey key) {
+                return phone.read(key);
+            }
+
+            @Override
+            public boolean write(ReversibleProfileController.SettingKey key, String value) {
+                recorded.add(saved.get().contains("\"profile-1\""));
+                return phone.write(key, value);
+            }
+        };
+        var first = new ReversibleProfileController(store, receipts).apply(ReversibleProfileController.focusProfile(), 1_000L, 5_000L);
+        check(recorded.equals(List.of(true)), "the receipt is kept before the phone changes");
+
+        unlocked.set(false);
+        var restarted = new ReversibleProfileController(store, receipts);
+        check(restarted.restoreExpired(9_000L).isEmpty()
+            && restarted.apply(ReversibleProfileController.recordingProfile(), 9_000L, 0L).writeDenied()
+            && "priority".equals(phone.read(dnd)), "nothing changes before the receipts can be read");
+        unlocked.set(true);
+        check(restarted.restoreExpired(9_000L).size() == 1 && "off".equals(phone.read(dnd)), "the deadline still ends the profile");
+
+        var later = new ReversibleProfileController(store, receipts);
+        check(later.activeReceipt() == null
+            && !later.apply(ReversibleProfileController.focusProfile(), 10_000L, 0L).receiptId.equals(first.receiptId),
+            "a receipt number is never given twice");
     }
 }

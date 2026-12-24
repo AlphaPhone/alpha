@@ -144,11 +144,12 @@ effect function checkCloudPlan(ticket: number, verified: (pending: PendingPlan) 
 }
 
 // spec/app/account/plan.md, "Cloud refusing the sign-in ends it"
-effect function endSignInFromPlan(owner: RefusedSignIn | undefined): void!!Session.Machine {
+effect function endSignInFromPlan(owner: RefusedSignIn | undefined): void!!(AccountShelf | Session.Machine) {
   if (owner === undefined) return
   const session = try Session.Machine
   if (Session.canCloudRefused(try session.get(), "CloudSignIn")) {
-    try contained(session.send({ type: "cloudRefused", source: "CloudSignIn", busy: false, now: untimed }, (live) =>
+    const busy = (try AccountShelf).replying.get()()
+    try contained(session.send({ type: "cloudRefused", source: "CloudSignIn", busy, now: untimed }, (live) =>
       Session.currentSignIn(live) === owner.signIn && live.authority === owner.authority), "plan end sign-in")
   }
 }
@@ -202,21 +203,22 @@ const autoRefreshPlan = started(effect {
   const visible = Stream.changes(Stream.concat(Stream.fromEffect(device.showing()), device.visible))
   const open = Stream.changes(Stream.map(layers.changes, (state) => Layers.top(state).id === accountLayer))
   const owners = Stream.changes(Stream.map(session.changes, (state) => Session.currentSignIn(state)))
-  const facts = Stream.zipLatestAll(plan.changes, owners, visible, open)
-  let renewed: { signIn: number; until: number } | undefined
-  const deadlines = Stream.switchMap(facts, ([state, signIn, showing, account]) => {
+  const networkReturns = Stream.scan(networkRestored, () => 0, (count) => count + 1)
+  const facts = Stream.zipLatestAll(plan.changes, owners, visible, open, networkReturns)
+  let renewed: { signIn: number; until: number; networkReturn: number } | undefined
+  const attempted = (signIn: number, until: number, networkReturn: number) =>
+    renewed?.signIn === signIn && renewed.until === until && renewed.networkReturn === networkReturn
+  const deadlines = Stream.switchMap(facts, ([state, signIn, showing, account, networkReturn]) => {
     if (signIn <= 0 || state.check.status === "Loading") return Stream.empty
     const active = state.standing === "Member" || state.standing === "Funded"
-    const attempted = renewed?.signIn === signIn && renewed.until === state.until
-    const renewal = active && !attempted ? state.until - Plan.renewMargin : Infinity
+    const renewal = active && !attempted(signIn, state.until, networkReturn) ? state.until - Plan.renewMargin : Infinity
     const due = Plan.matters(state, signIn, showing, account) ? state.checkedAt + Plan.recheckGap : Infinity
     const ready = Plan.canReconnected(state, signIn, showing) || (showing && state.standing === "Lapsed")
     const at = ready ? state.seen : Math.min(renewal, due)
     if (!Number.isFinite(at)) return Stream.empty
-    return Stream.fromEffect(Effect.as(time.until(at), { signIn, ticket: state.check.ticket }))
+    return Stream.fromEffect(Effect.as(time.until(at), { signIn, ticket: state.check.ticket, networkReturn }))
   })
-  const automatic = Stream.mapEffect(deadlines, effect ({ signIn, ticket }) => {
-    if (!(try shelf.online())) return
+  const automatic = Stream.mapEffect(deadlines, effect ({ signIn, ticket, networkReturn }) => {
     const showing = try device.showing()
     const account = Layers.top(try layers.get()).id === accountLayer
     const now = try time.now()
@@ -225,8 +227,8 @@ const autoRefreshPlan = started(effect {
     const same = (live: Plan.Plan) => live.check.ticket === ticket
     if (Plan.canReconnected(current, signIn, showing)) {
       try contained(plan.send({ type: "reconnected", signIn, visible: showing }, same), "rechecking the plan online")
-    } else if (Plan.canRenew(current, now, signIn) && (renewed?.signIn !== signIn || renewed.until !== current.until)) {
-      renewed = { signIn, until: current.until }
+    } else if (Plan.canRenew(current, now, signIn) && !attempted(signIn, current.until, networkReturn)) {
+      renewed = { signIn, until: current.until, networkReturn }
       try contained(plan.send({ type: "renew", now: untimed, signIn }, same), "renewing the plan")
     } else if (Plan.canRecheck(current, now, signIn, showing, account)) {
       try contained(plan.send({ type: "recheck", now: untimed, signIn, visible: showing, open: account }, same), "rechecking the plan")

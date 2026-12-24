@@ -228,7 +228,7 @@ internal object MmsTransfer {
     private fun promote(context: Context, media: MessageMedia, notice: MmsNotification, message: MmsPdu.Message) {
         val row = media.rowId
         val resolver = context.contentResolver
-        val sender = notice.sender ?: message.from?.let(SmsSendGate::destination)
+        val sender = notice.sender ?: message.from?.let { SmsSendGate.destination(it) ?: it }
         val addresses = MmsAddresses(sender, message.to + message.cc)
         val members = if (addresses.group) {
             addresses.conversation(SmsSubscriptions.ownNumber(context, media.subscription))

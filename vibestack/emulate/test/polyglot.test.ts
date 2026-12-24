@@ -530,6 +530,16 @@ describe("redact/polyglot & web3 secret redaction", () => {
       return { code, stdout, stderr };
     };
 
+    // A port another process answers on is refused, and nothing is recorded as started
+    const http = await import("node:http");
+    const occupant = http.createServer((_req, res) => { res.end("ok"); });
+    await new Promise<void>((resolve) => { occupant.listen(freePort, "127.0.0.1", resolve); });
+    const occupied = await runCli(["start", "telemetry", "--json"]);
+    const psOccupied = await runCli(["ps", "--json"]);
+    await new Promise<void>((resolve) => { occupant.close(() => resolve()); occupant.closeAllConnections(); });
+    expect(occupied.code).toBe(1);
+    expect((JSON.parse(psOccupied.stdout) as { total: number }).total).toBe(0);
+
     const startRes = await runCli(["start", "telemetry", "--json"]);
     expect(startRes.code, startRes.stderr).toBe(0);
     const startJson = JSON.parse(startRes.stdout) as { ok: boolean; started: Array<{ service: string; pid: number; healthy: boolean; alreadyRunning: boolean; url: string }> };

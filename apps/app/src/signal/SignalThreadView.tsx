@@ -6,7 +6,7 @@ import type {
   SignalMessage,
   SignalProposal,
 } from "@elizaos/plugin-signal-client";
-import type { Effect, ManagedRuntime } from "effect";
+import { Effect, type ManagedRuntime } from "effect";
 import {
   AppHeader,
   AssistantPhotoPreview,
@@ -47,6 +47,7 @@ import {
   X,
 } from "lucide-react";
 import { Fragment, type ReactNode, useCallback, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { JumpToLatestButton, type TimelineRuntime, useChatScroll, useReplyJump } from "../messaging/timeline.tsx";
 import { saveBrowserCopy } from "../platform/index.vibe";
 import { ForwardMessageSheet } from "./AccountSheets.tsx";
@@ -775,7 +776,10 @@ function SignalMessageTimeline({
               reactions={!deleted && msg.reactions.length > 0 ? (
                 <ReactionBar
                   reactions={msg.reactions.map((r) => ({ emoji: r.emoji, count: r.count, reacted: r.chosen }))}
-                  onToggle={!composerLocked ? (emoji) => runDesk((target) => target.chat({ type: "react", msg: msg.id, emoji })) : undefined}
+                  onToggle={!composerLocked ? (emoji) => {
+                    const chosen = msg.reactions.some((r) => r.chosen && r.emoji === emoji);
+                    runDesk((target) => target.chat({ type: "react", msg: msg.id, emoji: chosen ? "" : emoji }));
+                  } : undefined}
                   onAdd={!composerLocked ? () => onOpenMessageActions(msg.id) : undefined}
                 />
               ) : undefined}
@@ -971,7 +975,7 @@ function SignalThreadOverlays({
 
       <SignalDeleteChoiceSheet
         open={deleteTarget !== undefined}
-        own={deleteTarget?.out === true}
+        forEveryone={deleteTarget?.out === true && desk.chatCan({ type: "askDeleteForEveryone", msg: deleteTarget.id })}
         onClose={onCloseDelete}
         onDeleteForMe={() => {
           if (deleteTarget !== undefined) {
@@ -1119,6 +1123,47 @@ function useSignalInChatSearch(
   return { open, query, matches, matchIndex, toggle, close, setSearchQuery, stepMatch };
 }
 
+/** Jumps to a message of the open chat, loading earlier pages until it is there. */
+function useSignalMessageJump({
+  runtime,
+  desk,
+  chatId,
+  jumpTo,
+  onNotify,
+}: {
+  readonly runtime: ThreadRuntime;
+  readonly desk: SignalDesk.Shape;
+  readonly chatId: string;
+  readonly jumpTo: (id: number, sender: string, justLoaded?: boolean) => void;
+  readonly onNotify: (label: string) => void;
+}) {
+  const [seeking, setSeeking] = useState(false);
+  const seekRef = useRef(0);
+  const openMessage = useCallback((id: number, sender: string) => {
+    const seek = ++seekRef.current;
+    const older = { type: "loadOlder" } as const;
+    const loaded = () => desk.shown.get().conversation.messages.some((message) => message.id === id);
+    const current = () => seekRef.current === seek && desk.shown.get().conversation.state.chat === chatId;
+    if (loaded()) {
+      setSeeking(false);
+      jumpTo(id, sender);
+      return;
+    }
+    setSeeking(true);
+    void runtime.runPromise(Effect.gen(function* () {
+      while (current() && !loaded() && desk.chatCan(older)) yield* desk.chat(older);
+    })).then(() => {
+      if (seekRef.current !== seek) return;
+      // eslint-disable-next-line @eslint-react/dom-no-flush-sync -- the jump finds its message in the page, so the loaded one must be drawn first
+      flushSync(() => setSeeking(false));
+      if (!current()) return;
+      if (loaded()) jumpTo(id, sender, true);
+      else onNotify("Couldn’t load that message");
+    });
+  }, [chatId, desk, jumpTo, onNotify, runtime]);
+  return { seeking, openMessage };
+}
+
 function useSignalThreadActions({
   runtime,
   desk,
@@ -1198,6 +1243,7 @@ interface SignalThreadProps {
   readonly onOpenInfo: () => void;
   readonly onOpenSafety: () => void;
   readonly onCopy: (text: string, label?: string) => void;
+  readonly onNotify: (label: string) => void;
   readonly runDesk: RunDesk;
 }
 
@@ -1213,10 +1259,11 @@ export function SignalThreadView({
   onOpenInfo,
   onOpenSafety,
   onCopy,
+  onNotify,
   runDesk,
 }: SignalThreadProps) {
   const desk = useMemo(() => runtime.runSync(SignalDesk), [runtime]);
-  const [editingMsgId, setEditingMsgId] = useState<number | undefined>(undefined);
+  const [editing, setEditing] = useState<SignalMessage | undefined>(undefined);
   const [attachOpen, setAttachOpen] = useState(false);
   const [actionMsgId, setActionMsgId] = useState<number | undefined>(undefined);
   const [forwardMsgId, setForwardMsgId] = useState<number | undefined>(undefined);
@@ -1238,10 +1285,11 @@ export function SignalThreadView({
     () => new Map(orderedMessages.map((m) => [m.id, m])),
     [orderedMessages],
   );
-  const search = useSignalInChatSearch(chat, orderedMessages, shown.chatFound?.messages, jumpTo, runDesk);
+  const { seeking, openMessage } = useSignalMessageJump({ runtime, desk, chatId: chat.chat, jumpTo, onNotify });
+  const search = useSignalInChatSearch(chat, orderedMessages, shown.chatFound?.messages, openMessage, runDesk);
 
   const replyTarget = convState.replyTo > 0 ? messageById.get(convState.replyTo) : undefined;
-  const editTarget = editingMsgId !== undefined ? messageById.get(editingMsgId) : undefined;
+  const editTarget = editing !== undefined ? messageById.get(editing.id) ?? editing : undefined;
   const actionTarget = actionMsgId !== undefined ? messageById.get(actionMsgId) : undefined;
   const forwardTarget = forwardMsgId !== undefined ? messageById.get(forwardMsgId) : undefined;
   const infoTarget = infoMsgId !== undefined ? messageById.get(infoMsgId) : undefined;
@@ -1258,10 +1306,11 @@ export function SignalThreadView({
 
   const disappearingSec = convState.chat === chat.chat ? convState.disappearingSeconds : chat.disappearingSeconds;
   const subtitle = threadSubtitle(chat, typing, disappearingSec);
-  const candidateUnreadIndex = shown.chatUnreadAnchor > 0 && orderedMessages.length >= shown.chatUnreadAnchor
-    ? orderedMessages.length - shown.chatUnreadAnchor
+  const newestUnreadIndex = shown.chatUnreadAnchor > 0
+    ? orderedMessages.findLastIndex((message) => message.timestamp <= shown.chatUnreadThrough)
     : -1;
-  const unreadDividerIndex = candidateUnreadIndex >= 0 && orderedMessages[candidateUnreadIndex]?.out !== true
+  const candidateUnreadIndex = newestUnreadIndex + 1 - shown.chatUnreadAnchor;
+  const unreadDividerIndex = newestUnreadIndex >= 0 && candidateUnreadIndex >= 0 && orderedMessages[candidateUnreadIndex]?.out !== true
     ? candidateUnreadIndex
     : -1;
 
@@ -1272,9 +1321,15 @@ export function SignalThreadView({
     composerLocked,
     editTarget,
     onComposerDraftChange,
-    onClearEditing: () => setEditingMsgId(undefined),
+    onClearEditing: () => setEditing(undefined),
     onCancelVoice: voice.handleCancelVoice,
   });
+
+  const discardEdit = () => {
+    if (editing === undefined) return;
+    setEditing(undefined);
+    onComposerDraftChange("");
+  };
 
   const bindCombinedScroll = useCallback((element: HTMLElement | null) => {
     const cleanScroll = bindScroll(element);
@@ -1313,14 +1368,14 @@ export function SignalThreadView({
         <SignalInChatSearchBar
           chat={chat}
           query={search.query}
-          searching={shown.chatSearching}
+          searching={shown.chatSearching || seeking}
           matches={search.matches}
           matchIndex={search.matchIndex}
           now={shown.now}
           onQueryChange={search.setSearchQuery}
           onStepMatch={search.stepMatch}
           onClose={search.close}
-          onJump={jumpTo}
+          onJump={openMessage}
         />
       ) : null}
 
@@ -1328,7 +1383,7 @@ export function SignalThreadView({
         chat={chat}
         pinnedMessage={pinnedMessage}
         canUnpin={!composerLocked}
-        onJump={jumpTo}
+        onJump={openMessage}
         onUnpin={() => runDesk((target) => target.pinMessage(chat.chat, null))}
       />
 
@@ -1381,7 +1436,7 @@ export function SignalThreadView({
           inChatQuery={search.query}
           typing={typing}
           isRequestPending={isRequestPending}
-          onJumpToQuote={jumpTo}
+          onJumpToQuote={openMessage}
           onOpenMessageActions={(id) => { voice.handleCancelVoice(); setActionMsgId(id); }}
           onOpenLightbox={(src, name) => { voice.handleCancelVoice(); setLightbox({ src, name }); }}
           onDownloadAttachment={handleDownloadAttachment}
@@ -1413,7 +1468,7 @@ export function SignalThreadView({
           runDesk((target) => target.sendTyping(chat.chat, next.trim() !== ""));
         }}
         onCancelContext={() => {
-          setEditingMsgId(undefined);
+          discardEdit();
           runDesk((target) => target.chat({ type: "clearReply" }));
         }}
         onAttach={() => setAttachOpen(true)}
@@ -1445,7 +1500,7 @@ export function SignalThreadView({
         onOpenInfo={setInfoMsgId}
         onStartEdit={(msg) => {
           runDesk((target) => target.chat({ type: "clearReply" }));
-          setEditingMsgId(msg.id);
+          setEditing(msg);
           onComposerDraftChange(msg.text);
         }}
         onOpenDelete={setDeleteTargetId}
@@ -1453,7 +1508,7 @@ export function SignalThreadView({
         onCloseDelete={() => setDeleteTargetId(undefined)}
         onCloseLightbox={() => setLightbox(undefined)}
         onCopy={onCopy}
-        onClearEditing={() => setEditingMsgId(undefined)}
+        onClearEditing={discardEdit}
         runDesk={runDesk}
       />
     </div>

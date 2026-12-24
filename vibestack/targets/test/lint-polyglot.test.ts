@@ -176,6 +176,21 @@ describe("lintPolyglotOwner (Python AST linter)", () => {
     expect(safetyIssues.some((i) => i.message.includes("yaml.load"))).toBe(true);
     expect(safetyIssues.some((i) => i.message.includes("marshal.load"))).toBe(true);
     expect(safetyIssues.some((i) => i.message.includes("ctypes"))).toBe(true);
+
+    const unreadable = makeProject("vs-lint-py-unreadable-", {
+      "src/dedent.py": "def f():\n        a = 1\n    b = 2\n",
+      "src/other.py": "eval('1')\n",
+    });
+    const latin1 = (rel: string, text: string) => { fs.writeFileSync(path.join(unreadable, rel), text, "latin1"); };
+    latin1("src/bytes.py", "a = 1\nb = 2\nc = '\u00e9'\n");
+    latin1("src/cookie.py", "# -*- coding: latin-1 -*-\na = '\u00e9'\neval('1')\n");
+    const partly = await lintPolyglotOwner(unreadable, "python");
+    expect(partly.issues.filter((i) => i.rule !== "python/comments").map((i) => [i.file, i.line, i.rule])).toEqual([
+      ["src/bytes.py", 3, "python/syntax"],
+      ["src/cookie.py", 3, "python/safety"],
+      ["src/dedent.py", 3, "python/syntax"],
+      ["src/other.py", 1, "python/safety"],
+    ]);
   });
 
   it("guards dataclasses.replace, __new__, __dict__, shelve/dynamic imports, and expanded egress sinks without false positives on os.replace", async () => {
@@ -432,6 +447,12 @@ describe("lintPolyglotOwner (Rust & Solana lexer linter)", () => {
     const solanaRes = await lintPolyglotOwner(dir, "solana");
     expect(solanaRes.ok).toBe(false);
     expect(solanaRes.issues.length).toBe(rustRes.issues.length);
+
+    const continued = makeProject("vs-lint-rs-continued-", {
+      "Cargo.toml": '[package]\nname = "continued"\nversion = "0.1.0"\n',
+      "src/lib.rs": '#![forbid(unsafe_code)]\npub fn text() -> &\'static str {\n    "one \\\n     two \\\n     three"\n}\npub fn later() { todo!() }\n',
+    });
+    expect((await lintPolyglotOwner(continued, "rust")).issues.map((i) => [i.rule, i.line])).toEqual([["rust/hygiene", 7]]);
   });
 
   it("passes cleanly on compliant Rust crate with #![forbid(unsafe_code)]", async () => {
@@ -703,6 +724,32 @@ describe("lintPolyglotOwner (Solidity linter)", () => {
         "        (bool sent, ) = target.call{value: 1}(\"\");",
         "        require(sent);",
         "    }",
+        "    /**",
+        "      @notice Pays the target.",
+        "    */",
+        "    function wrapped(address payable target, Factory factory) external {",
+        "        (bool sent, bytes memory data) =",
+        "            target.call{value: 1}(\"\");",
+        "        require(sent);",
+        "        (bool made, ) =",
+        "            factory.make{value: 1}(Args({id: 1})).call(data);",
+        "        require(",
+        "            made && address(this).balance > 0 && target.send(1)",
+        "        );",
+        "        target.call{",
+        "            value: 1",
+        "        }(\"\");",
+        "        if (made)",
+        "            target.send(1);",
+        "        if (made) (sent, ) = target.call{value: 1}(\"\");",
+        "        require(sent);",
+        "        if (made) sent = payable(target).send(1);",
+        "        require(sent);",
+        "        (bool nested, ) = factory.make(Args({id: Id({value: 1})})).call(data);",
+        "        require(nested);",
+        "        if (made) (, data) = target.call(\"\");",
+        "        for (uint256 i = 0; i < 2; i = next(i)) target.send(1);",
+        "    }",
         "}",
       ].join("\n"),
       "script/Deploy.s.sol": [
@@ -727,7 +774,7 @@ describe("lintPolyglotOwner (Solidity linter)", () => {
     expect(res.issues.filter((i) => i.rule === "solidity/disable-directives").length).toBe(4);
     expect(res.issues.filter((i) => i.rule === "solidity/assembly").length).toBe(1);
     expect(res.issues.filter((i) => i.rule === "solidity/unchecked").length).toBe(1);
-    expect(res.issues.filter((i) => i.rule === "solidity/unchecked-call").length).toBe(1);
+    expect(res.issues.filter((i) => i.rule === "solidity/unchecked-call").map((i) => i.line)).toEqual([14, 34, 38, 45, 46]);
     expect(res.issues.filter((i) => i.rule === "solidity/hardcoded-private-key").length).toBe(1);
     expect(res.issues.filter((i) => i.file === "test/Vault.t.sol" && i.rule === "solidity/hygiene").length).toBe(1);
   });
@@ -787,6 +834,11 @@ describe("lintPolyglotOwner (Swift & Kotlin policy linters)", () => {
       "Sources/App.swift": [
         `// ${fixtureCitation("spec/app.md", "Story: Run")}`,
         "/// Clean Swift helper.",
+        "/**",
+        " Adds two numbers.",
+        "",
+        " - Parameter a: the first",
+        " */",
         "// swiftlint:disable line_length -- wire protocol constant",
         "func ok(a: Int, b: Int) -> Int {",
         "    if a != b { return a + b }",
@@ -804,6 +856,8 @@ describe("lintPolyglotOwner (Swift & Kotlin policy linters)", () => {
       "src/main/kotlin/App.kt": [
         `// ${fixtureCitation("spec/app.md", "Story: Run")}`,
         "// stray comment",
+        "/* stray block",
+        "   comment */",
         "// detekt:disable",
         '@Suppress("UNCHECKED_CAST")',
         '@Suppress("MagicNumber")',
@@ -847,11 +901,16 @@ describe("lintPolyglotOwner (Swift & Kotlin policy linters)", () => {
     ]) {
       expect(badRes.issues.some((i) => i.rule === rule), `missing ${rule}`).toBe(true);
     }
+    expect(badRes.issues.filter((i) => i.rule === "kotlin/comments").map((i) => i.line)).toEqual([2, 3, 4]);
 
     const okDir = makeProject("vs-lint-kt-ok-", {
       "src/main/kotlin/App.kt": [
         `// ${fixtureCitation("spec/app.md", "Story: Run")}`,
-        "/** Clean Kotlin helper. */",
+        "/**",
+        "  Clean Kotlin helper.",
+        "",
+        "  Adds two numbers.",
+        "*/",
         '@Suppress("MagicNumber") // -- protocol header size',
         "suspend fun ok(a: Int, b: Int): Int {",
         "    delay(0)",

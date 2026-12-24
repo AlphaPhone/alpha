@@ -144,8 +144,7 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
                     state.qrScanEnabled &&
                     state.mode == CameraMode.PHOTO &&
                     !state.launchMode.isSecure &&
-                    !state.isCapturingPhoto &&
-                    state.countdownRemainingSec == null
+                    !state.isCapturingPhoto
             },
             onCodeDetected = { detected ->
                 runOnUiThread {
@@ -661,17 +660,17 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
 
     private fun executeDetectedCodeAction(code: DetectedCode): Boolean {
         if (!isActivityResumed || store.uiState.value.detectedCode?.rawValue != code.rawValue) return false
-        store.dismissDetectedCode()
+        if (code.isSignalPairing) store.dismissDetectedCode() else store.clearDetectedCode()
         return when (code.kind) {
             DetectedCodeKind.URL -> launchPreferringPackage(
                 preferredPackage = NATIVE_BROWSER_PACKAGE,
-                intentFactory = { Intent(Intent.ACTION_VIEW, code.rawValue.toUri()) },
+                intentFactory = { Intent(Intent.ACTION_VIEW, code.uri) },
             )
             DetectedCodeKind.SIGNAL_LINK -> {
                 if (code.isSignalPairing) return true
                 val opened = runCatching {
                     check(packageManager.checkSignatures(packageName, NATIVE_SIGNAL_PACKAGE) == PackageManager.SIGNATURE_MATCH)
-                    startActivity(Intent(Intent.ACTION_VIEW, code.rawValue.toUri()).setPackage(NATIVE_SIGNAL_PACKAGE))
+                    startActivity(Intent(Intent.ACTION_VIEW, code.uri).setPackage(NATIVE_SIGNAL_PACKAGE))
                 }.isSuccess
                 if (!opened) store.setStatusMessage("Alpha Signal is unavailable.")
                 opened
@@ -684,19 +683,19 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
             }
             DetectedCodeKind.PHONE -> launchPreferringPackage(
                 preferredPackage = NATIVE_PHONE_PACKAGE,
-                intentFactory = { Intent(Intent.ACTION_DIAL, code.rawValue.toUri()) },
+                intentFactory = { Intent(Intent.ACTION_DIAL, code.uri) },
             )
             DetectedCodeKind.SMS -> launchPreferringPackage(
                 preferredPackage = NATIVE_MESSAGES_PACKAGE,
-                intentFactory = { Intent(Intent.ACTION_SENDTO, code.rawValue.toUri()) },
+                intentFactory = { Intent(Intent.ACTION_SENDTO, code.uri).putExtra("sms_body", code.message) },
             )
             DetectedCodeKind.EMAIL -> launchPreferringPackage(
                 preferredPackage = NATIVE_INBOX_PACKAGE,
-                intentFactory = { Intent(Intent.ACTION_SENDTO, code.rawValue.toUri()) },
+                intentFactory = { Intent(Intent.ACTION_SENDTO, code.uri) },
             )
             DetectedCodeKind.GEO -> launchPreferringPackage(
                 preferredPackage = NATIVE_MAPS_PACKAGE,
-                intentFactory = { Intent(Intent.ACTION_VIEW, code.rawValue.toUri()) },
+                intentFactory = { Intent(Intent.ACTION_VIEW, code.uri) },
             )
             DetectedCodeKind.BARCODE, DetectedCodeKind.TEXT -> copyCodeToClipboard(code)
         }

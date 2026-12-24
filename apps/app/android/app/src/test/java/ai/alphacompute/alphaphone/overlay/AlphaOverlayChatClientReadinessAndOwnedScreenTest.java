@@ -5,11 +5,13 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.robolectric.Shadows.shadowOf;
 
 import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService;
 import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
+import ai.alphacompute.control.AlphaAccessibilityScreenPrivacyTest;
 import ai.alphacompute.control.AlphaAccessibilityService;
 import ai.alphacompute.control.AlphaControlPolicy;
 import ai.alphacompute.ipc.AlphaIpcContract;
@@ -52,6 +54,7 @@ import org.json.JSONObject;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
@@ -343,6 +346,41 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
             assertEquals(2, requests.size());
         } finally {
             ReflectionHelpers.setStaticField(AlphaContextRegistryService.class, "currentContext", previous);
+        }
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test @Config(shadows = AlphaAccessibilityScreenPrivacyTest.SecureWindows.class)
+    public void aSecureScreenReadWhileAskAlphaOpensStaysOutOfTheQuestion() throws Exception {
+        AtomicReference<AlphaAccessibilityService> live = ReflectionHelpers.getStaticField(AlphaAccessibilityService.class, "LIVE");
+        var service = Robolectric.buildService(AlphaAccessibilityService.class).create().get();
+        live.set(service);
+        var requests = new CopyOnWriteArrayList<JSONObject>();
+        var channel = newTestChannel("Done", requests);
+        assertTrue(channel.open(1L, "screen-token", Path.of("/tmp/screen.sock")));
+        var listener = new RecordingListener();
+        try (var client = new AlphaOverlayChatClient(app, listener)) {
+            client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 3_000L, 30L);
+            for (boolean secure : new boolean[] {false, true}) {
+                var read = new CountDownLatch(1);
+                AlphaAccessibilityScreenPrivacyTest.SecureWindows.secure = secure;
+                AlphaAccessibilityScreenPrivacyTest.SecureWindows.read = read;
+                shadowOf(service).setWindows(List.of(
+                    AlphaAccessibilityScreenPrivacyTest.appWindow(4, "com.example.reader", "Chapter one")));
+                AlphaAccessibilityScreenPrivacyTest.opened(service, "com.example.reader", "com.example.reader.Main", 4);
+                var screen = client.captureUnderlyingScreen(true);
+                read.countDown();
+                assertTrue(screen.summary.contains("Chapter one"));
+                shadowOf(service).setWindows(List.of());
+                var settled = new CountDownLatch(1);
+                listener.nextSettled.set(settled);
+                client.sendPrompt("Tell me a story", screen, true, false, null, null, () -> true, null);
+                assertTrue(settled.await(10, TimeUnit.SECONDS));
+                assertEquals(!secure, requests.get(requests.size() - 1).toString().contains("Chapter one"));
+            }
+            assertEquals(2, requests.size());
+        } finally {
+            live.set(null);
         }
     }
 

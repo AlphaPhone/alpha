@@ -1,11 +1,11 @@
 // @vitest-environment happy-dom
 import { NOT_DISPATCHED } from "@elizaos/agent";
-import { MMS_MAX_BODY } from "@elizaos/os-bridges";
+import { MMS_MAX_BODY, MMS_MAX_TOTAL_BYTES, type MmsReview, mmsBinding } from "@elizaos/os-bridges";
 import { type Context, Effect, type ManagedRuntime, Stream } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
-import { Machine as Messages } from "../gen/app__messages.effect.vibe";
+import { Machine as Messages, smsNeeded } from "../gen/app__messages.effect.vibe";
 import { typingPause } from "../gen/kit__read.ts";
 import { Machine as Composer, agentDrafted, canSuggest, suggested } from "../gen/app__messages__composer.effect.vibe";
 import { Machine as Contacts } from "../gen/app__contacts.effect.vibe";
@@ -172,6 +172,17 @@ async function composeAction(name: string) {
     const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((one) => one.textContent === name);
     if (!item) throw new Error(`Message action ${name} was not shown`);
     item.click();
+  });
+}
+
+/** Choose `files` in the picker the composer's Add media opens. */
+async function choosePictures(files: readonly File[]) {
+  await composeAction("Add media");
+  await drawn(() => {
+    const picker = document.querySelector<HTMLInputElement>('input[type="file"][aria-label="Attach a picture"]');
+    if (!picker || picker.disabled) throw new Error("No usable picture picker");
+    Object.defineProperty(picker, "files", { configurable: true, value: files });
+    picker.dispatchEvent(new Event("change", { bubbles: true }));
   });
 }
 
@@ -706,6 +717,29 @@ describe("Messages on an Alpha image", () => {
     await fill("Message", "A separate new message");
     await press("Maya Chen");
     await vi.waitFor(() => expect(button("Send")?.disabled).toBe(false));
+    // spec/app/messages/composer.md, "The owner attaches up to five pictures, and removes them one by one"
+    await press("Back");
+    await ready(alpha.runtime, Messages, "The contacts closed over New", (s) => s.pane === "New" && !s.newDraft.picking);
+    const toldBefore = await toastsIssued(alpha);
+    const photo = (byte: number) => new File([new Uint8Array([byte])], "photo.jpg", { type: "image/jpeg" });
+    await choosePictures([new File([new Uint8Array(MMS_MAX_TOTAL_BYTES + 1)], "large.jpg", { type: "image/jpeg" }), photo(1), photo(2)]);
+    const chips = () => [...document.querySelectorAll<HTMLButtonElement>('button[aria-label^="Remove photo"]')];
+    await vi.waitFor(async () => {
+      await drawn(() => undefined);
+      expect([chips().length, await toastsIssued(alpha) - toldBefore]).toEqual([2, 1]);
+    }, { timeout: 12_000 });
+    for (const left of [1, 0]) {
+      await vi.waitFor(async () => {
+        await drawn(() => undefined);
+        expect(chips()[0]?.disabled).toBe(false);
+      }, { timeout: 12_000 });
+      await drawn(() => chips()[0]?.click());
+      await vi.waitFor(async () => {
+        await drawn(() => undefined);
+        expect(chips()).toHaveLength(left);
+      }, { timeout: 12_000 });
+    }
+    await vi.waitFor(() => expect(button("Send")?.disabled).toBe(false));
     await press("Send");
     await ready(alpha.runtime, Messages, "New completed in Maya's conversation", (s) => s.pane === "Conversation" && s.page.status === "Loaded");
     expect(world.telephony.sent).toMatchObject([{ recipients: ["+14155550100"], body: "A separate new message" }]);
@@ -777,14 +811,8 @@ describe("Messages on an Alpha image", () => {
     await ready(first.alpha.runtime, Messages, "conversation list", (state) => state.list.status === "Loaded" && state.threads === 1);
     await press("Maya Chen");
     await ready(first.alpha.runtime, Composer, "picture composer", (state) => state.thread > 0 && state.sending.grant === "Granted");
-    await composeAction("Add media");
-    await drawn(() => {
-      const picker = document.querySelector<HTMLInputElement>('input[type="file"][aria-label="Attach a picture"]');
-      if (!picker || picker.disabled) throw new Error("No usable picture picker");
-      Object.defineProperty(picker, "files", { value: [new File([Uint8Array.from(atob("R0lGODlhAQABAAAAACwAAAAAAQABAAA="), (byte) => byte.charCodeAt(0))], "photo.gif", { type: "image/gif" })] });
-      picker.dispatchEvent(new Event("change", { bubbles: true }));
-    });
-    await ready(first.alpha.runtime, Composer, "picture draft saved", (state) => state.pictures === 1 && state.slot.draft.sync === "Kept");
+    await choosePictures(["photo.gif", "фото (1).gif"].map((name) => new File([Uint8Array.from(atob("R0lGODlhAQABAAAAACwAAAAAAQABAAA="), (byte) => byte.charCodeAt(0))], name, { type: "image/gif" })));
+    await ready(first.alpha.runtime, Composer, "picture draft saved", (state) => state.pictures === 2 && state.slot.draft.sync === "Kept");
     await press("Send");
     await ready(first.alpha.runtime, Composer, "picture send awaiting receipt", (state) => state.outgoing.op.outcome === "Unknown");
     const operation = world.telephony.mmsAttempts[0];
@@ -798,7 +826,7 @@ describe("Messages on an Alpha image", () => {
     await ready(restarted.alpha.runtime, Shell, "Messages returns after restart", (state) => state.trail.at(-1) === "Messages");
     await ready(restarted.alpha.runtime, Messages, "conversation list after restart", (state) => state.list.status === "Loaded" && state.threads === 1);
     await press("Maya Chen");
-    await ready(restarted.alpha.runtime, Composer, "picture restored while waiting for the original receipt", (state) => state.thread === state.outgoing.thread && state.pictures === 1 && state.outgoing.op.outcome === "Unknown");
+    await ready(restarted.alpha.runtime, Composer, "picture restored while waiting for the original receipt", (state) => state.thread === state.outgoing.thread && state.pictures === 2 && state.outgoing.op.outcome === "Unknown");
     expect(button("Remove photo.gif")?.disabled).toBe(true);
     // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": a picture's Remove is consequential, unlike a filter's clear.
     expect(seeScreen(document)?.controls.find(({ control }) => control.label === "Remove photo.gif")?.control.consequence).toBe("destructive");
@@ -816,6 +844,24 @@ describe("Messages on an Alpha image", () => {
       state.outgoing.op.id > 1 && state.outgoing.op.outcome === "Confirmed" && state.pendingClear.id === 0);
     expect(world.telephony.journal.get(operation)?.status).toBe("sent");
     expect(world.telephony.sent.map((send) => send.body)).toEqual(["", "The next message"]);
+
+    // spec/app/messages/sending.md, "The journal read back settles an unknown outcome: sent, or never sent": a send kept with a longer picture name than the phone takes never reached its journal
+    const picture = { contentType: "image/gif" as const, bytes: Uint8Array.from([1]) };
+    await choosePictures([new File([picture.bytes], "last.gif", { type: picture.contentType })]);
+    await ready(restarted.alpha.runtime, Composer, "last picture saved", (state) => state.pictures === 1 && state.slot.draft.sync === "Kept");
+    await press("Send");
+    await ready(restarted.alpha.runtime, Composer, "last picture awaiting receipt", (state) => state.outgoing.op.outcome === "Unknown");
+    await restarted.close();
+    const kept = JSON.parse(JSON.parse(world.secrets.get("sms-outgoing:v2:device") ?? "") as string) as { operation: string; to: MmsReview["recipients"]; body: string; sim: number };
+    world.telephony.journal.delete(kept.operation);
+    const { hash, binding } = await mmsBinding({ recipients: kept.to, body: kept.body, subscriptionId: kept.sim, attachments: [{ ...picture, name: `${"p".repeat(70)}.gif` }] });
+    world.secrets.set("sms-outgoing:v2:device", JSON.stringify(JSON.stringify({ ...kept, mms: { hash, attachments: binding.attachments } })));
+    const updated = await openImage(world);
+    await ready(updated.alpha.runtime, Messages, "conversation list after the update", (state) => state.list.status === "Loaded" && state.threads === 1);
+    await press("Maya Chen");
+    await ready(updated.alpha.runtime, Composer, "last picture restored", (state) => state.thread === state.outgoing.thread && state.pictures === 1 && state.outgoing.op.outcome === "Unknown");
+    await press("Check send status");
+    await ready(updated.alpha.runtime, Composer, "last picture never sent", (state) => state.outgoing.op.outcome === "Refused" && state.pictures === 1);
   });
 
   it('Shares only the reviewed open conversation (spec/app/contacts/agent.md, "The agent reads only the conversation, voicemail or contact open on screen, as the phone last read it")', async () => {
@@ -1475,6 +1521,10 @@ describe("Messages on an Alpha image", () => {
     await ready(messageView, Voice, "Messages recording", (state) => state.recorder.field === "MessagesBar" && state.recorder.stage === "Recording");
     await drawn(() => undefined);
     expect([shownWords(bar()), bar()?.querySelector("[role=status]")?.textContent]).toEqual(["", "Recording"]);
+    // spec/app/messages/index.md, "A new message, or one sent, reads the list or the open conversation again": a text that arrives does not end the dictation
+    world.telephony.texts.push({ id: 2, thread: 1, address: "+14155550100", box: "inbox", date: 1_700_000_900_000, body: "Running late", read: false });
+    await drawn(world.telephony.changed);
+    await ready(alpha.runtime, Messages, "The new text is shown", (state) => state.page.status === "Loaded" && state.shown.rows === 2);
     await press("Stop recording");
     await ready(messageView, Voice, "Messages transcription failed", (state) => state.recorder.stage === "Recorded");
     await drawn(() => undefined);
@@ -1539,9 +1589,14 @@ describe("Messages on an Alpha image", () => {
   it(`Clears stale Messages search filter when opening Unread from Home (spec/app/messages/index.md, "One tap on Home's unread card opens the conversation when exactly one is unread, and the list filtered to the unread ones when several are")`, async () => {
     const world = image();
     world.telephony.texts.push({ id: 2, thread: 2, address: "+14155550122", box: "inbox", date: 1_700_000_060_000, body: "Lunch?", read: false });
+    world.telephony.people = world.telephony.people.map((one) => one.displayName === "Ben Ortiz" ? { ...one, displayName: "❤️Ben O'Brien", familyName: "O'Brien" } : one);
     const { alpha } = await openImage(world);
     await openMessages(alpha);
     await ready(alpha.runtime, Messages, "two unread threads", (s) => s.list.status === "Loaded" && s.threads === 2);
+    // spec/app/messages/index.md, "The filter chip starts a new list at once, the search once typing pauses, and Retry reads it again"
+    await fill("Search or ask", "Ben O'Brien");
+    await later(alpha, typingPause);
+    await ready(alpha.runtime, Messages, "found by the name as it is written", (s) => s.sought && s.list.status === "Loaded" && s.threads === 1);
     await fill("Search or ask", "Maya");
     await later(alpha, typingPause);
     await ready(alpha.runtime, Messages, "filtered to Maya", (s) => s.sought && s.list.status === "Loaded" && s.threads === 1);
@@ -1576,6 +1631,58 @@ describe("Messages on an Alpha image", () => {
       { target: { thread: mayaThread, ticket: pageTicket }, current: () => Promise.resolve(true) },
     );
     expect([leftover, reply]).toEqual(["", { kind: "applied", result: { kind: "sms-reply", status: "drafted" } }]);
+  });
+
+  it(`Sends again what never reached the phone's journal, and still hears new texts while a send waits for the radio (spec/app/messages/sending.md, "The journal read back settles an unknown outcome: sent, or never sent"; spec/app/messages/index.md, "A new message, or one sent, reads the list or the open conversation again")`, async () => {
+    const world = image();
+    world.telephony.texts.push({ id: 2, thread: 1, address: "+14155550100", box: "inbox", date: 1_700_000_060_000, body: "Bring coffee", read: false });
+    world.telephony.messagePageLimit = 1;
+    // spec/app/messages/index.md, "Access that arrives reads the pane again, and access that goes forgets what it showed": the phone reports no messages before the owner allows it
+    world.telephony.sms = "denied";
+    const { alpha } = await openImage(world);
+    await openMessages(alpha);
+    await ready(alpha.runtime, Messages, "Messages without SMS access", (s) => smsNeeded(s) && s.list.status === "Failed");
+    await press("Allow SMS read access");
+    await ready(alpha.runtime, Messages, "Maya listed once allowed", (s) => s.list.status === "Loaded" && s.threads === 1);
+    await press("Maya Chen");
+    await ready(alpha.runtime, Composer, "Composer ready", (s) => s.thread > 0 && s.slot.author === "Nobody");
+    await ready(alpha.runtime, Messages, "The newest message", (s) => s.page.status === "Loaded" && s.shown.rows === 1);
+    await press("Older messages");
+    await ready(alpha.runtime, Messages, "An earlier message loaded", (s) => s.page.status === "Loaded" && s.shown.rows === 2);
+
+    world.telephony.refusesSmsJournal = true;
+    await fill("Text Maya", "On my way");
+    await ready(alpha.runtime, Composer, "The draft is saved", (s) => s.slot.author === "OwnerWrote" && s.slot.draft.sync === "Kept");
+    await press("Send");
+    await ready(alpha.runtime, Composer, "No answer names the send", (s) => s.outgoing.op.outcome === "Unknown");
+    world.telephony.refusesSmsJournal = false;
+    await press("Check send status");
+    await ready(alpha.runtime, Composer, "The journal holds no such send", (s) => s.outgoing.op.outcome === "Refused" && s.slot.author === "OwnerWrote");
+
+    world.telephony.holdSmsSubmission = true;
+    await press("Send");
+    await vi.waitFor(async () => {
+      await later(alpha, 100);
+      expect((await alpha.runtime.runPromise(Effect.flatMap(Composer, (machine) => machine.get()))).outgoing.op).toMatchObject({ id: 2, outcome: "Unknown" });
+    }, { timeout: 12_000 });
+    world.telephony.texts.push({ id: 9, thread: 1, address: "+14155550100", box: "inbox", date: 1_700_000_900_000, body: "Running late", read: false });
+    await drawn(world.telephony.changed);
+    await vi.waitFor(async () => {
+      await drawn(() => undefined);
+      expect([...document.querySelectorAll("[role=log] [data-alpha-message-id]")].map((row) => ["On my way", "Running late"].find((body) => row.textContent?.includes(body)))).toEqual(["On my way", "Running late"]);
+    }, { timeout: 12_000 });
+    world.telephony.settle(world.telephony.sent[0].operationId, true);
+    await ready(alpha.runtime, Composer, "The radio's answer ends the send", (s) => s.outgoing.op.outcome === "Confirmed" && s.slot.author === "Nobody");
+    expect(world.telephony.sent.map(({ body }) => body)).toEqual(["On my way"]);
+
+    // spec/app/messages/index.md, "Story: Read a conversation": a sender with no number has no draft to open and nobody to call
+    world.telephony.texts.push({ id: 10, thread: 2, address: "AMAZON", box: "inbox", date: 1_700_000_950_000, body: "Your parcel arrived", read: false });
+    await press("Back");
+    await ready(alpha.runtime, Messages, "Both conversations", (s) => s.pane === "Threads" && s.list.status === "Loaded" && s.threads === 2);
+    await press("AMAZON");
+    await ready(alpha.runtime, Messages, "The parcel's message", (s) => s.pane === "Conversation" && s.page.status === "Loaded" && s.shown.rows === 1);
+    await ready(alpha.runtime, Composer, "Maya's composer closed", (s) => s.thread === 0);
+    expect([button("Call AMAZON"), button("Open saved draft")]).toEqual([undefined, undefined]);
   });
 
   it(`Does not carry a delete-refused banner into another conversation (spec/app/messages/index.md, "The phone's answer ends the removal it names, and the conversation is read again unless it was refused")`, async () => {

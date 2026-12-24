@@ -722,6 +722,9 @@ async function runLiveProbes(options: AuditProbeOptions): Promise<AuditProbeRepo
   const model = options.model ?? process.env.ALPHA_DEV_MODEL ?? "live";
 
   if (options.agentOrigin !== undefined) {
+    if (options.providerOrigin === undefined && options.stateDir === undefined) {
+      throw new Error("--agent-origin needs --provider-origin or --state, where the harness records the agent's model calls");
+    }
     const startProbe = async (probeId: string) => {
       if (options.providerOrigin !== undefined) {
         await startNamedTrajectory(options.providerOrigin, `probe-${probeId}`, options.providerToken);
@@ -792,8 +795,8 @@ async function runLiveProbes(options: AuditProbeOptions): Promise<AuditProbeRepo
 
   if (options.providerOrigin !== undefined) {
     trajectories = await fetchTrajectories(options.providerOrigin, options.providerToken);
-  } else if (trajectories.length === 0 && options.agentOrigin !== undefined) {
-    trajectories = await fetchTrajectories(options.agentOrigin, options.agentToken);
+  } else if (rows.length === 0 && trajectories.length === 0 && options.agentOrigin !== undefined) {
+    throw new Error(`No model calls were recorded in ${options.stateDir}`);
   }
 
   return analyzeDeviceLogRecords(rows, trajectories, {

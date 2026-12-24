@@ -266,6 +266,9 @@ async function startSingleEmulator(
   if (!parsed) {
     throw new Error(`Emulator "${entry.service}" has an invalid startCommand: ${entry.startCommand}`);
   }
+  if (entry.port !== undefined && await probeTcpPort(entry.port)) {
+    throw new Error(`Cannot start emulator "${entry.service}": port ${entry.port} is already in use by another process`);
+  }
 
   fs.mkdirSync(pidsDir(resolvedRoot), { recursive: true });
   fs.mkdirSync(logsDir(resolvedRoot), { recursive: true });

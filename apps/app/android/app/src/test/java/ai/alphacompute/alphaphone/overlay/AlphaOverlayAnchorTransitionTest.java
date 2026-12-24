@@ -6,9 +6,11 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.robolectric.util.ReflectionHelpers.getField;
+import static org.robolectric.util.ReflectionHelpers.getStaticField;
 
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService;
+import ai.alphacompute.control.AlphaAccessibilityService;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.IAlphaActionCallback;
 import ai.alphacompute.ipc.IAlphaBrowserPageReply;
@@ -29,9 +31,12 @@ import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.DisplayMetrics;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.widget.FrameLayout;
 import java.time.Duration;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.After;
 import org.junit.Assume;
 import org.junit.Before;
@@ -359,6 +364,33 @@ public final class AlphaOverlayAnchorTransitionTest {
         advanceMs(200);
         assertEquals(View.VISIBLE, root.getVisibility());
         assertFalse(controller.isSystemOverlayHidden());
+    }
+
+    // spec/agent/index.md, "Only Android's native control executor can post UI observations, poll queued operations, submit receipts, or fire native interrupts"
+    @Test public void theRestingDockHearsAnOwnerTouchDuringAPhoneControlStep() {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        AtomicReference<AlphaAccessibilityService> live = getStaticField(AlphaAccessibilityService.class, "LIVE");
+        var touches = new AtomicInteger();
+        controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
+        advanceMs(200);
+        live.set(Robolectric.buildService(AlphaAccessibilityService.class).create().get());
+        AlphaAccessibilityService.setControlListener(new AlphaAccessibilityService.ControlListener() {
+            @Override public void onServiceStateChanged(boolean connected) {}
+            @Override public void onForegroundChanged(String packageName, String activityName) {}
+            @Override public void onPhysicalPreemption(String packageName) { touches.incrementAndGet(); }
+            @Override public void onScreenOff() {}
+        });
+        try {
+            assertTrue((controller.currentWindowFlags() & android.view.WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH) != 0);
+            AlphaAccessibilityService.setActuationInProgress(true);
+            long now = SystemClock.uptimeMillis();
+            controller.debugRootView().dispatchTouchEvent(MotionEvent.obtain(now, now, MotionEvent.ACTION_OUTSIDE, 0f, 0f, 0));
+            assertEquals(1, touches.get());
+        } finally {
+            AlphaAccessibilityService.setActuationInProgress(false);
+            AlphaAccessibilityService.setControlListener(null);
+            live.set(null);
+        }
     }
 
     @Test public void overviewViewportAndShadeBoundsRejectDiscoveryBounceAndEdgeGestureWindows() {

@@ -46,13 +46,10 @@ public final class AlphaHeadlessActionsTest {
         final List<String> calls = new ArrayList<>();
         ActionOpenReceipt cameraResult = new ActionOpenReceipt(true,
             "{\"mediaId\":\"media-42\",\"width\":1920,\"height\":1080,\"mime\":\"image/jpeg\"}", null);
-        AlphaHeadlessDeviceActionClient.PhotosFilterResult photosFilterResult =
-            new AlphaHeadlessDeviceActionClient.PhotosFilterResult(true, 7, false);
         boolean allowFiles = true;
         boolean listingLive = true;
         AlphaHeadlessDeviceActionClient.ExecutionOutcome filesResult = AlphaHeadlessDeviceActionClient.ExecutionOutcome.APPLIED;
-        boolean allowPhotosOpen = true;
-        boolean allowNotes = true;
+        ActionOpenReceipt openResult = new ActionOpenReceipt(true, "{\"count\":7}", null);
 
         @Override public boolean isAppInstalled(String appKey) {
             return installedApps.contains(appKey);
@@ -91,31 +88,31 @@ public final class AlphaHeadlessActionsTest {
             };
         }
 
-        @Override public AlphaHeadlessDeviceActionClient.PhotosFilterResult filterPhotos(
+        @Override public ActionOpenReceipt filterPhotos(
             AlphaHeadlessDeviceActionClient.PhotosFilterOperation op
         ) {
             calls.add("photos_filter:" + op.text() + ":" + op.kind());
-            return photosFilterResult;
+            return openResult;
         }
 
-        @Override public boolean openPhoto(AlphaHeadlessDeviceActionClient.PhotosOpenOperation op) {
+        @Override public ActionOpenReceipt openPhoto(AlphaHeadlessDeviceActionClient.PhotosOpenOperation op) {
             calls.add("photos_open:" + op.newest() + ":" + op.kind() + ":" + op.id());
-            return allowPhotosOpen;
+            return openResult;
         }
 
-        @Override public boolean createNotesFolder(AlphaHeadlessDeviceActionClient.NotesFolderCreateOperation op) {
+        @Override public ActionOpenReceipt createNotesFolder(AlphaHeadlessDeviceActionClient.NotesFolderCreateOperation op) {
             calls.add("notes_folder_create:" + op.name());
-            return allowNotes;
+            return openResult;
         }
 
-        @Override public boolean moveNote(AlphaHeadlessDeviceActionClient.NotesMoveOperation op) {
+        @Override public ActionOpenReceipt moveNote(AlphaHeadlessDeviceActionClient.NotesMoveOperation op) {
             calls.add("notes_move:" + op.noteId() + ":" + op.title() + ":" + op.folder());
-            return allowNotes;
+            return openResult;
         }
 
-        @Override public boolean restoreNote(AlphaHeadlessDeviceActionClient.NotesRestoreOperation op) {
+        @Override public ActionOpenReceipt restoreNote(AlphaHeadlessDeviceActionClient.NotesRestoreOperation op) {
             calls.add("notes_restore:" + op.noteId() + ":" + op.title());
-            return allowNotes;
+            return openResult;
         }
 
         @Override public AlphaHeadlessDeviceActionClient.SystemVolumeResult applySystemVolume(
@@ -392,7 +389,7 @@ public final class AlphaHeadlessActionsTest {
             .put(proposal("prop-f-filter", new JSONObject().put("type", "files_filter").put("text", "tax").put("kind", "pdf").put("folder", "Downloads")))
             .put(proposal("prop-f-open", new JSONObject().put("type", "files_open").put("shown", 2)))
             .put(proposal("prop-f-mkdir", new JSONObject().put("type", "files_folder_create").put("parent", "Documents").put("name", "Receipts")))
-            .put(proposal("prop-p-filter", new JSONObject().put("type", "photos_filter").put("text", "beach").put("kind", "image")))
+            .put(proposal("prop-p-filter", new JSONObject().put("type", "photos_filter").put("text", "beach").put("kind", "video")))
             .put(proposal("prop-p-open", new JSONObject().put("type", "photos_open").put("newest", true).put("kind", "video")))
             .put(proposal("prop-n-mkdir", new JSONObject().put("type", "notes_folder_create").put("name", "Work")))
             .put(proposal("prop-n-move", new JSONObject().put("type", "notes_move").put("title", "Grocery List").put("folder", "Work")))
@@ -417,7 +414,7 @@ public final class AlphaHeadlessActionsTest {
         assertTrue(exec.calls.contains("files_filter:tax:pdf:Downloads"));
         assertTrue(exec.calls.contains("files_open:null:2"));
         assertTrue(exec.calls.contains("files_folder_create:Documents:Receipts"));
-        assertTrue(exec.calls.contains("photos_filter:beach:image"));
+        assertTrue(exec.calls.contains("photos_filter:beach:video"));
         assertTrue(exec.calls.contains("photos_open:true:video:null"));
         assertTrue(exec.calls.contains("notes_folder_create:Work"));
         assertTrue(exec.calls.contains("notes_move:null:Grocery List:Work"));
@@ -449,6 +446,24 @@ public final class AlphaHeadlessActionsTest {
         JSONObject textSizeReceipt = findReceiptBody(recorded, "prop-s-text");
         assertNotNull(textSizeReceipt);
         assertEquals(115, textSizeReceipt.getJSONObject("result").getInt("percent"));
+
+        for (String code : List.of("Timeout", "NotFound")) {
+            exec.openResult = new ActionOpenReceipt(false, null, code);
+            var unapplied = new JSONArray()
+                .put(proposal("photo-" + code, new JSONObject().put("type", "photos_open").put("newest", true)))
+                .put(proposal("folder-" + code, new JSONObject().put("type", "notes_folder_create").put("name", "Work")))
+                .put(proposal("move-" + code, new JSONObject().put("type", "notes_move").put("title", "Grocery List").put("folder", "Work")))
+                .put(proposal("restore-" + code, new JSONObject().put("type", "notes_restore").put("title", "Old Note")));
+            for (var future : client.pollAndReviewPendingProposals(createRpc(recorded, unapplied), 1L,
+                (id, kind, title, detail, approveLabel, cancelLabel, choose) -> choose.accept(true), filesTurn(unapplied))) {
+                future.get(5, TimeUnit.SECONDS);
+            }
+            for (String id : List.of("photo-", "folder-", "move-", "restore-")) {
+                var receipt = findReceiptBody(recorded, id + code);
+                assertEquals(code.equals("Timeout") ? "unknown" : "failed", receipt.getString("outcome"));
+                assertEquals(code.equals("Timeout") ? "" : "DEVICE_NOT_DISPATCHED", receipt.optString("code"));
+            }
+        }
     }
 
     // spec/app/settings/preferences.md, "The owner changes a preference, the agent only the appearance and the text size, and the phone none"

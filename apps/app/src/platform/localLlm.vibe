@@ -635,7 +635,7 @@ export effect function downloadLocalModel(
     return { ok: false, meteredRequired: false, error: "On-device model downloads require an Android Alpha phone." }
   }
   return effect {
-    try timeout(tryPromise(() => localLlmPlugin().download({ modelId, allowMetered })), "10 seconds")
+    try timeout(tryPromise({ try: () => localLlmPlugin().download({ modelId, allowMetered }), catch: (cause) => cause }), "10 seconds")
     return { ok: true, meteredRequired: false }
   } catch (err) => {
     const { code, message } = readRejection(err)

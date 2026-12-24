@@ -236,13 +236,15 @@ fun AssistSheetScreen(
     }
 
     val input = rememberComposerInput(state.composerText, onComposerChanged, editorVisit)
-    val keyboard = WindowInsets.ime.getBottom(density) > 0
+    val keyboardDp = WindowInsets.ime.getBottom(density) / density.density
+    val keyboard = keyboardDp > 0
     BoxWithConstraints(modifier = modifier.fillMaxSize().imePadding()) {
         val viewportDp = maxHeight.value
         val bounds = remember(viewportDp) { ChatSheetDragPhysics.sheetBounds(viewportDp) }
         var position by remember { mutableStateOf(ChatSheetPosition()) }
-        val sheetHeightAnim = remember(constraints, bounds, keyboard, voiceActive) {
-            Animatable(position.height(bounds, keyboard))
+        var dragTopDp by remember { mutableStateOf<Float?>(null) }
+        val sheetHeightAnim = remember(constraints, bounds, keyboard) {
+            Animatable(dragTopDp?.let { (bounds.fullDp - it).coerceAtLeast(0f) } ?: position.height(bounds, keyboard))
         }
         var dismissed by remember { mutableStateOf(false) }
         val statusBarTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
@@ -267,6 +269,7 @@ fun AssistSheetScreen(
 
         fun settle(next: ChatSheetPosition) {
             position = next
+            dragTopDp = null
             val targetHeightDp = next.height(bounds, keyboard)
             coroutineScope.launch {
                 val duration = AlphaOverlayMotion.resolveDurationMs(
@@ -339,18 +342,31 @@ fun AssistSheetScreen(
             }
         }
 
-        val dragZoneModifier = if (voiceActive) Modifier else Modifier.pointerInput(sheetHeightAnim, reducedMotion) {
+        fun minimize() {
+            val recording = state.voicePhase == OverlayVoiceUiPhase.LISTENING ||
+                state.voicePhase == OverlayVoiceUiPhase.TRANSCRIBING
+            if (recording && onMinimizeCapture != null) onMinimizeCapture() else dismissSmoothly()
+        }
+
+        val currentBounds by rememberUpdatedState(bounds)
+        val currentBoundsWithoutKeyboard by rememberUpdatedState(ChatSheetDragPhysics.sheetBounds(viewportDp + keyboardDp))
+        val currentSheetHeightAnim by rememberUpdatedState(sheetHeightAnim)
+        val currentSettle by rememberUpdatedState { next: ChatSheetPosition -> settle(next) }
+        val currentMinimize by rememberUpdatedState { minimize() }
+
+        val dragZoneModifier = Modifier.pointerInput(density) {
             val dragSamples = ArrayDeque<ChatDragSample>(ChatSheetDragPhysics.KEPT_SAMPLES)
-            var startHeightDp = bounds.halfDp
-            var dragHeightDp = bounds.halfDp
+            var startTopDp = 0f
+            var topDp = 0f
             detectVerticalDragGestures(
                 onDragStart = {
-                    startHeightDp = sheetHeightAnim.value
-                    dragHeightDp = startHeightDp
+                    startTopDp = currentBounds.fullDp - currentSheetHeightAnim.value
+                    topDp = startTopDp
+                    dragTopDp = topDp
                     dragSamples.clear()
                     dragSamples.addLast(
                         ChatDragSample(
-                            yDp = -startHeightDp,
+                            yDp = topDp,
                             timeMs = SystemClock.uptimeMillis(),
                         ),
                     )
@@ -360,34 +376,37 @@ fun AssistSheetScreen(
                 onVerticalDrag = { change, dragAmountPx ->
                     change.consume()
                     val dragDp = dragAmountPx / density.density
-                    dragHeightDp = (dragHeightDp - dragDp).coerceIn(0f, bounds.fullDp)
-                    val snappedHeight = dragHeightDp
+                    topDp = (topDp + dragDp).coerceIn(0f, currentBounds.fullDp)
+                    dragTopDp = topDp
+                    val snappedHeight = currentBounds.fullDp - topDp
                     val nowMs = SystemClock.uptimeMillis()
                     if (dragSamples.size >= ChatSheetDragPhysics.KEPT_SAMPLES) {
                         dragSamples.removeFirst()
                     }
-                    dragSamples.addLast(ChatDragSample(yDp = -snappedHeight, timeMs = nowMs))
+                    dragSamples.addLast(ChatDragSample(yDp = topDp, timeMs = nowMs))
                     coroutineScope.launch {
-                        sheetHeightAnim.snapTo(snappedHeight)
+                        currentSheetHeightAnim.snapTo(snappedHeight)
                     }
                 },
                 onDragEnd = {
+                    val landingBounds = currentBoundsWithoutKeyboard
                     val decision = ChatSheetDragPhysics.resolveRelease(
-                        currentHeightDp = dragHeightDp,
-                        startHeightDp = startHeightDp,
-                        bounds = bounds,
+                        currentHeightDp = landingBounds.fullDp - topDp,
+                        startHeightDp = landingBounds.fullDp - startTopDp,
+                        bounds = landingBounds,
                         samples = dragSamples.toList(),
                         releaseTimeMs = SystemClock.uptimeMillis(),
                     )
                     when (decision) {
-                        ChatSheetRelease.ExpandFull -> settle(position.copy(expanded = true))
-                        is ChatSheetRelease.SettleSheet -> settle(ChatSheetPosition(share = decision.keptShare))
-                        ChatSheetRelease.Dismiss -> dismissSmoothly()
+                        ChatSheetRelease.ExpandFull -> currentSettle(position.copy(expanded = true))
+                        is ChatSheetRelease.SettleSheet -> currentSettle(ChatSheetPosition(share = decision.keptShare))
+                        ChatSheetRelease.Dismiss -> {
+                            currentMinimize()
+                            if (!dismissed) currentSettle(position)
+                        }
                     }
                 },
-                onDragCancel = {
-                    coroutineScope.launch { sheetHeightAnim.snapTo(position.height(bounds, keyboard)) }
-                },
+                onDragCancel = { currentSettle(position) },
             )
         }
 
@@ -404,8 +423,8 @@ fun AssistSheetScreen(
         ) {
             Surface(
                 modifier = Modifier
-                    .fillMaxWidth()
                     .widthIn(max = 600.dp)
+                    .fillMaxWidth()
                     .height(currentHeightDp.coerceAtLeast(1f).dp)
                     .graphicsLayer {
                         translationY = (1f - riseProgress.value) * risePx
@@ -442,11 +461,7 @@ fun AssistSheetScreen(
                         isSensitiveScreen = state.activeContext?.isSensitive == true,
                         onReturnToOriginal = onReturnToOriginal.takeIf { state.hasOriginal && state.canSwitchChat },
                         onToggleExpand = { settle(position.copy(expanded = !position.expanded)) },
-                        onMinimize = {
-                            val recording = state.voicePhase == OverlayVoiceUiPhase.LISTENING ||
-                                state.voicePhase == OverlayVoiceUiPhase.TRANSCRIBING
-                            if (recording && onMinimizeCapture != null) onMinimizeCapture() else dismissSmoothly()
-                        },
+                        onMinimize = { minimize() },
                         modifier = dragZoneModifier,
                     )
 
@@ -523,7 +538,7 @@ fun AssistSheetScreen(
                                                 onQuote = onQuoteMessage,
                                                 onCopy = onCopyMessage,
                                                 onCopied = onDismissMessageActions,
-                                                onEdit = onEditMessage,
+                                                onEdit = onEditMessage.takeIf { state.composerText.isEmpty() },
                                                 onReadAloud = onReadAloudTurn.takeIf { state.canReadAloud },
                                                 onFork = onForkFromTurn.takeIf { state.canSwitchChat && !turn.isError && !turn.isLocal && !turn.isPending },
                                                 onOpenCard = onOpenCard,
@@ -1054,7 +1069,7 @@ private fun AssistTurnSection(
     onQuote: (String) -> Unit,
     onCopy: (String) -> Boolean,
     onCopied: () -> Unit,
-    onEdit: (Int) -> Unit,
+    onEdit: ((Int) -> Unit)?,
     onReadAloud: ((Int) -> Unit)?,
     onFork: ((turnId: Int, includeAssistantReply: Boolean) -> Unit)?,
     onOpenCard: (OverlayCardSpec) -> Unit,
@@ -1151,7 +1166,7 @@ private fun AssistTurnSection(
                     copyText = turn.userPrompt,
                     onCopy = onCopy,
                     onCopied = onCopied,
-                    onEdit = { onEdit(turn.id) },
+                    onEdit = onEdit?.let { edit -> { edit(turn.id) } },
                     onFork = onFork?.let { fork -> { fork(turn.id, false) } },
                     onReadAloud = null,
                 )

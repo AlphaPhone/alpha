@@ -282,7 +282,11 @@ module documents {
   }
 
   function readList(row: unknown, sidecar: unknown): Entry[] {
-    return distinct(withTitles(addresses(content(readEnvelope(row))), sidecar))
+    try {
+      return distinct(withTitles(addresses(content(readEnvelope(row))), sidecar))
+    } catch (cause) {
+      throw Object.assign(new Error("Saved bookmarks are damaged", { cause }), { code: "bookmarks-damaged" })
+    }
   }
 
   function receipt(entries: Entry[]): BrowserBookmarkList {
@@ -293,10 +297,18 @@ module documents {
     return transaction("readonly", bookmarkKeys, (_store, [row, sidecar]) => receipt(readList(row, sidecar)))
   }
 
+  export function replaceBookmarks(): Promise<BrowserBookmarkList> {
+    return transaction("readwrite", bookmarkKeys, (store) => {
+      put(store, bookmarkKey, blank, [])
+      put(store, titlesKey, blank, { addresses: [], titles: [] })
+      return receipt([])
+    })
+  }
+
   export function writeBookmark(intent: BookmarkEdit): Promise<BrowserBookmarkList> {
     const write = () => transaction("readwrite", bookmarkKeys, (store, [row, sidecar]) => {
-      const before = readEnvelope(row)
       const entries = readList(row, sidecar)
+      const before = readEnvelope(row)
       const known = entries.find(({ url }) => url === intent.url)
       if (!bookmarkBrowserUrl(intent.url) || !identical(entries.map(({ url }) => url), intent.before) ||
         Boolean(known) === intent.saved || (intent.saved && entries.length >= intent.limit)) {
@@ -317,7 +329,7 @@ module documents {
     return navigator.locks?.request("alpha.browser.bookmark-save", write) ?? write()
   }
 }
-import { readBookmarks, readSession, writeBookmark, writeSession, type BookmarkEdit } from documents
+import { readBookmarks, readSession, replaceBookmarks, writeBookmark, writeSession, type BookmarkEdit } from documents
 export { type BookmarkEdit }
 
 /** Web storage refused a Browser session operation. */
@@ -334,6 +346,11 @@ export effect function saveWebBrowsing(saved: unknown): void!WebBrowsingStoreFai
 /** Web Library uses the installed bookmark and optional title records shared with previous builds. */
 export effect function readWebBookmarks(): BrowserBookmarkList!WebBrowsingStoreFailed {
   return try tryPromise({ try: readBookmarks, catch: (cause) => new WebBrowsingStoreFailed({ operation: "read bookmarks", cause }) })
+}
+
+/** Put an empty list in place of a saved one that cannot be read. */
+export effect function replaceWebBookmarks(): BrowserBookmarkList!WebBrowsingStoreFailed {
+  return try tryPromise({ try: replaceBookmarks, catch: (cause) => new WebBrowsingStoreFailed({ operation: "replace bookmarks", cause }) })
 }
 
 /** Write an exact reviewed bookmark after checking that the persisted list still matches its read. */

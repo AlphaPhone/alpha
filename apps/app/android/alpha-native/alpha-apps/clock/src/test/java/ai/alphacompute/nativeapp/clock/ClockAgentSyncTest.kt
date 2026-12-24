@@ -89,6 +89,58 @@ class ClockAgentSyncTest {
         assertFalse(disk.loadAlarms().single().enabled)
     }
 
+    // spec/app/clock/index.md, "Story: Hear and prioritize ringing alerts"
+    @Test
+    fun agentReadsKeepASnoozedAlarmAndAFinishedTimerOnTheRingThePhoneStarted() = runTest {
+        var now = Instant.parse("2026-07-01T06:00:00Z").toEpochMilli()
+        val due = now + 60_000L
+        var alarm = """"revision":3,"phase":"snoozed","fireAtMs":$due,"snoozeUntilMs":$due"""
+        var timer = """"revision":5,"status":"running","remainingMs":60000,"startedAtMs":$now,"endAtMs":$due"""
+        val probe = FakeClockBrokerProbe { frame ->
+            BrokerResponseFrame(frame.callId, 200, """{"version":3,"alarms":[{"id":"wake","hour":5,"minute":50,"daysMask":127,$alarm}],"timers":[{"id":"tea","durationMs":60000,$timer}],"world":[]}""")
+        }
+        val disk = InMemoryClockPersistence()
+        val scheduler = TrackingScheduler()
+        fun open() = ClockStore(
+            disk, scheduler, wallClockMs = { now }, zoneProvider = { ZoneOffset.UTC }, agentClient = ClockAgentClient(probe),
+        )
+        val store = open()
+        assertTrue(store.syncWithAgent())
+        now = due
+        disk.upsertAlarm(disk.loadAlarms().single().copy(isRinging = true))
+        store.tick()
+        scheduler.canceledAlarms.clear()
+        timer = """"revision":6,"status":"ringing","remainingMs":0,"ringStartedAtMs":${due + 4_000L}"""
+        repeat(2) {
+            now += 4_000L
+            assertTrue(store.syncWithAgent())
+            assertEquals(due to true, disk.loadAlarms().single().let { it.nextTriggerEpochMs to it.isRinging })
+            assertEquals(due, store.uiState.value.ringingAlert?.occurrenceMs)
+            assertEquals(due, disk.loadTimers().single().endEpochMs)
+            assertEquals(disk.loadTimers(), store.uiState.value.timers)
+        }
+        assertTrue(scheduler.canceledAlarms.isEmpty())
+
+        val again = now + 60_000L
+        now = again
+        alarm = """"revision":4,"phase":"idle","fireAtMs":${due + 86_400_000L}"""
+        timer = """"revision":8,"status":"ringing","remainingMs":0,"ringStartedAtMs":$again"""
+        assertTrue(store.syncWithAgent())
+        assertFalse(disk.loadAlarms().single().isRinging)
+        assertEquals(listOf("wake"), scheduler.canceledAlarms)
+        assertEquals(again, store.uiState.value.ringingAlert?.occurrenceMs)
+
+        now += 60_000L
+        timer = """"revision":8,"status":"ringing","remainingMs":0,"ringStartedAtMs":${again + 4_000L}"""
+        val reopened = open()
+        assertTrue(reopened.syncWithAgent())
+        assertEquals(again, reopened.uiState.value.ringingAlert?.occurrenceMs)
+        timer = """"revision":11,"status":"ringing","remainingMs":0,"ringStartedAtMs":$now"""
+        val reopenedForTheNextRun = open()
+        assertTrue(reopenedForTheNextRun.syncWithAgent())
+        assertEquals(now, reopenedForTheNextRun.uiState.value.ringingAlert?.occurrenceMs)
+    }
+
     @Test
     fun accountItemsRemainReachableWithoutMixingOrModifyingMatchingDeviceIds() {
         val device = InMemoryClockPersistence()
@@ -1509,6 +1561,24 @@ class ClockAgentSyncTest {
             assertEquals("Unsaved", store.uiState.value.alarmDraft?.label)
         }
         assertEquals(now + 600_000L, store.uiState.value.alarms.single().nextTriggerEpochMs)
+    }
+
+    // spec/app/clock/index.md, "Story: Hear and prioritize ringing alerts"
+    @Test
+    fun anAlarmFiringWhileClockIsOpenShowsItsRingAndCanBeDismissed() {
+        var now = 1_765_000_000_000L
+        val due = now + 60_000L
+        val waiting = AlarmRecord("wake", 6, 0, nextTriggerEpochMs = due)
+        val persistence = InMemoryClockPersistence().apply { upsertAlarm(waiting) }
+        val store = ClockStore(persistence, wallClockMs = { now }, zoneProvider = { ZoneOffset.UTC })
+        now = due
+        store.tick()
+        assertNull(store.uiState.value.ringingAlert)
+        persistence.upsertAlarm(waiting.copy(isRinging = true))
+        store.tick()
+        assertEquals(due, store.uiState.value.ringingAlert?.occurrenceMs)
+        assertTrue(store.dismissAlarm("wake"))
+        assertFalse(persistence.loadAlarms().single().enabled)
     }
 
     // spec/app/clock/alarms.md, "Story: Ring, snooze, dismiss, and recover alarms"

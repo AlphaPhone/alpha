@@ -324,27 +324,25 @@ object ReminderTimeMath {
         return due - item.alertMinutes.coerceIn(0, 1440) * 60_000L
     }
 
+    // spec/app/reminders/index.md, "Smart-list counts stay mathematically consistent across Overdue, Today, Scheduled, All and Completed"
     fun isOverdue(item: ReminderItem, nowMs: Long, zone: ZoneId = ZoneId.systemDefault()): Boolean {
         if (item.completed) return false
         val snoozed = item.snoozedUntilMs
-        if (snoozed != null) return isValidSnooze(snoozed) && snoozed < nowMs
+        if (snoozed != null && snoozed > nowMs) return false
         val dueDate = parseCivilDate(item.dueDate)?.toString() ?: return false
         val today = todayCivilDate(nowMs, zone)
         if (dueDate < today) return true
         if (dueDate > today) return false
         if (item.dueMinute == null) return false
-        val dueMs = dueEpochMs(item, zone) ?: return false
-        return dueMs < nowMs
+        val dueMs = dueEpochMs(item.copy(snoozedUntilMs = null), zone) ?: return false
+        return dueMs <= nowMs
     }
 
     fun isDueToday(item: ReminderItem, nowMs: Long, zone: ZoneId = ZoneId.systemDefault()): Boolean {
         if (item.completed) return false
         val today = todayCivilDate(nowMs, zone)
         val snoozed = item.snoozedUntilMs
-        if (snoozed != null) {
-            val snoozedDay = todayCivilDate(snoozed, zone)
-            return snoozedDay == today && snoozed >= nowMs
-        }
+        if (snoozed != null && snoozed > nowMs) return todayCivilDate(snoozed, zone) == today
         val dueDate = item.dueDate ?: return false
         return dueDate == today && !isOverdue(item, nowMs, zone)
     }
@@ -588,18 +586,7 @@ object RemindersOrganizer {
         item: ReminderItem,
         nowMs: Long,
         zone: ZoneId = ZoneId.systemDefault(),
-    ): Boolean {
-        if (item.completed) return false
-        val snoozed = item.snoozedUntilMs
-        if (snoozed != null && snoozed > nowMs) return false
-        val dueDate = item.dueDate ?: return false
-        val today = ReminderTimeMath.todayCivilDate(nowMs, zone)
-        if (dueDate < today) return true
-        if (dueDate > today) return false
-        if (item.dueMinute == null) return false
-        val dueMs = ReminderTimeMath.dueEpochMs(item, zone) ?: return false
-        return dueMs <= nowMs
-    }
+    ): Boolean = ReminderTimeMath.isOverdue(item, nowMs, zone)
 
     fun inSmartView(
         item: ReminderItem,

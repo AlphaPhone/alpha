@@ -462,6 +462,9 @@ pure def sometimesANoteIsMade(s: Scan): bool = s.text.note.outcome == A::Confirm
 
 ### The phone saves the pages when there are edits, and so may the owner; each save names its number
 
+A save that failed is tried again at the next edit, when the scan is next
+opened or closed, or when the owner saves, never over and over.
+
 ```quint
 pure def canSaveDraft(s: Scan, by: Actor): bool = s.origin == Document and K::canSave(s.keeping, s.pages)
 

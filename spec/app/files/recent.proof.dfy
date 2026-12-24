@@ -97,18 +97,18 @@ lemma ListedFirstMembers(row: Row, rows: seq<Row>)
 }
 
 lemma PickerClosedShape(s: Recent, ticket: int, chose: bool, keep: bool, by_: Actor)
-  ensures var delivers := chose && ticket == s.live; var closed := s.(pickers := ProofLib.Filter((t: int) => (t != ticket), s.pickers), live := (if (ticket == s.live) then 0 else s.live), replacing := (if (ticket == s.live) then 0 else s.replacing)); var listed := delivers && (keep || s.replacing != 0); var cleared := (if (delivers && (s.replacing != 0)) then closed.(rows := ProofLib.Filter((r: Row) => !(((r.key == s.replacing) && (r.grant == 0))), closed.rows)) else closed); pickerClosed(s, ticket, chose, keep, by_).state == (if listed then given(Origin.Picked, 0, cleared).(shown := Row(Origin.Picked, (s.issued + 1), (s.issued + 1))) else (if delivers then cleared.(issued := (s.issued + 1), shown := nobody) else cleared)) && pickerClosed(s, ticket, chose, keep, by_).out == dropped(s, pickerClosed(s, ticket, chose, keep, by_).state) + (if delivers then [Open((s.issued + 1), (if listed then (s.issued + 1) else 0))] else [])
+  ensures var delivers := chose && ticket == s.live; var closed := s.(pickers := ProofLib.Filter((t: int) => (t != ticket), s.pickers), live := (if (ticket == s.live) then 0 else s.live), replacing := (if (ticket == s.live) then 0 else s.replacing)); var listed := delivers && (keep || s.replacing != 0); var cleared := (if (delivers && (s.replacing != 0)) then closed.(rows := ProofLib.Filter((r: Row) => !(((r.key == s.replacing) && (r.grant == 0))), closed.rows)) else closed); pickerClosed(s, ticket, chose, keep, by_).state == (if listed then given(Origin.Picked, 0, cleared).(shown := Row(Origin.Picked, -(s.issued + 1), (s.issued + 1))) else (if delivers then cleared.(issued := (s.issued + 1), shown := nobody) else cleared)) && pickerClosed(s, ticket, chose, keep, by_).out == dropped(s, pickerClosed(s, ticket, chose, keep, by_).state) + (if delivers then [Open(-(s.issued + 1), (if listed then (s.issued + 1) else 0))] else [])
 {
 }
 
 lemma GivenFacts(origin: Origin, key: int, s: Recent)
-  ensures var row := Row(origin, (if origin.Picked? then (s.issued + 1) else key), (s.issued + 1)); forall r :: r in given(origin, key, s).rows ==> r in s.rows || r == row
-  ensures |given(origin, key, s).rows| > 0 && given(origin, key, s).rows[0] == Row(origin, (if origin.Picked? then (s.issued + 1) else key), (s.issued + 1))
+  ensures var row := Row(origin, (if origin.Picked? then -(s.issued + 1) else key), (s.issued + 1)); forall r :: r in given(origin, key, s).rows ==> r in s.rows || r == row
+  ensures |given(origin, key, s).rows| > 0 && given(origin, key, s).rows[0] == Row(origin, (if origin.Picked? then -(s.issued + 1) else key), (s.issued + 1))
   ensures given(origin, key, s).issued == s.issued + 1
   ensures |s.rows| <= limit ==> |given(origin, key, s).rows| <= limit
-  ensures exists r :: r in given(origin, key, s).rows && r.grant == s.issued + 1 && r.key == (if origin.Picked? then s.issued + 1 else key)
+  ensures exists r :: r in given(origin, key, s).rows && r.grant == s.issued + 1 && r.key == (if origin.Picked? then -(s.issued + 1) else key)
 {
-  var row := Row(origin, (if origin.Picked? then (s.issued + 1) else key), (s.issued + 1));
+  var row := Row(origin, (if origin.Picked? then -(s.issued + 1) else key), (s.issued + 1));
   ListedFirstMembers(row, s.rows);
 }
 
@@ -441,6 +441,6 @@ lemma pickerClosed_ensures(s: Recent, ticket: int, chose: bool, keep: bool, by_:
         assert named(s, r.grant);
       }
     }
-    DroppedSound(s, after, (if delivers then [Open((s.issued + 1), (if listed then (s.issued + 1) else 0))] else []));
+    DroppedSound(s, after, (if delivers then [Open(-(s.issued + 1), (if listed then (s.issued + 1) else 0))] else []));
   }
 }

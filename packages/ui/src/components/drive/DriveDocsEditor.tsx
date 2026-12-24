@@ -118,8 +118,8 @@ export type DriveDocsEditorProps = DriveEditorCommentHandlers & DriveEditorFoote
   onStartEdit: () => void;
   /** Finishes editing and saves. */
   onDoneEdit: () => void;
-  /** Opens rename dialog from the document title. */
-  onRenameTitle: () => void;
+  /** Opens rename dialog from the document title; given only when the document can be renamed. */
+  onRenameTitle?: () => void;
   /** Updates document body text. */
   onBodyChange: (body: string) => void;
   /** Undoes the last change. */
@@ -465,6 +465,7 @@ function DriveDocOverlays({
 }
 
 function DriveDocFindBar({
+  editing,
   findQuery,
   replaceQuery,
   query,
@@ -475,6 +476,7 @@ function DriveDocFindBar({
   onReplaceAll,
   onClose,
 }: {
+  editing: boolean;
   findQuery: string;
   replaceQuery: string;
   query: string;
@@ -510,10 +512,10 @@ function DriveDocFindBar({
           onChange={(event) => onReplaceQueryChange(event.target.value)}
           className="h-8.5 min-w-0 flex-1 rounded-md border border-drive-border bg-drive-bg px-2.5 text-snippet text-drive-fg outline-none focus:border-drive-accent"
         />
-        <button type="button" disabled={!query || matchCount === 0} onClick={onReplaceOne} className={cn(focusRing, "min-h-8 rounded-full px-2.5 text-meta font-semibold text-drive-accent disabled:opacity-40")}>
+        <button type="button" disabled={!editing || !query || matchCount === 0} onClick={onReplaceOne} className={cn(focusRing, "min-h-8 rounded-full px-2.5 text-meta font-semibold text-drive-accent disabled:opacity-40")}>
           Replace
         </button>
-        <button type="button" disabled={!query || matchCount === 0} onClick={onReplaceAll} className={cn(focusRing, "min-h-8 rounded-full px-2.5 text-meta font-semibold text-drive-accent disabled:opacity-40")}>
+        <button type="button" disabled={!editing || !query || matchCount === 0} onClick={onReplaceAll} className={cn(focusRing, "min-h-8 rounded-full px-2.5 text-meta font-semibold text-drive-accent disabled:opacity-40")}>
           All
         </button>
       </div>
@@ -683,7 +685,7 @@ export function DriveDocsEditor({
             <button type="button" onClick={onClose} aria-label="Back" className={barBtn}>
               <ArrowLeft aria-hidden className="size-5.5" />
             </button>
-            <button type="button" onClick={onRenameTitle} className={cn(focusRing, "min-w-0 flex-1 truncate rounded-md px-1.5 py-1 text-left text-md font-medium text-drive-fg hover:bg-drive-fg/6")}>
+            <button type="button" disabled={!onRenameTitle} onClick={onRenameTitle} className={cn(focusRing, "min-w-0 flex-1 truncate rounded-md px-1.5 py-1 text-left text-md font-medium text-drive-fg enabled:hover:bg-drive-fg/6")}>
               {title}
             </button>
             <button type="button" onClick={() => onOverlayChange("comments")} aria-label={`Comments (${openCommentsCount})`} className={barBtn}>
@@ -727,6 +729,7 @@ export function DriveDocsEditor({
 
       {findOpen ? (
         <DriveDocFindBar
+          editing={editing}
           findQuery={findQuery}
           replaceQuery={replaceQuery}
           query={query}

@@ -378,6 +378,11 @@ class SqliteClockPersistence private constructor(
                 "${ClockDbSchema.COL_ID} = ?",
                 arrayOf(timerId),
             )
+            dbHelper.writableDatabase.delete(
+                ClockDbSchema.TABLE_SYNC_META,
+                "${ClockDbSchema.COL_META_KEY} = ?",
+                arrayOf(timerRevisionKey(timerId)),
+            )
         }
     }
 

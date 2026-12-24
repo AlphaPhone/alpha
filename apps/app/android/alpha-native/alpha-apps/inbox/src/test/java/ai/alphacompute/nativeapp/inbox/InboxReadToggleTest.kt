@@ -1,7 +1,13 @@
 package ai.alphacompute.nativeapp.inbox
 
+import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
+import android.content.Intent
+import android.net.Uri
+import android.text.SpannableString
 import android.view.View
 import androidx.activity.ComponentActivity
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.Role
@@ -9,6 +15,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.AnnotatedString
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -78,5 +85,49 @@ class InboxReadToggleTest {
         assertNull(state.copy(selectedMessageId = "missing").readTarget)
         assertNull(state.copy(connectionStatus = InboxConnectionStatus.OFFLINE_CACHE).readTarget)
         assertNull(state.copy(accounts = listOf(account.copy(capabilities = listOf("google.gmail.triage")))).readTarget)
+    }
+
+    // spec/app/inbox/drafts.md, "Story: Write a message"
+    @Test
+    fun anEmailLinkFillsTheDraftFromItsAddressAndExtrasAndShowsEveryRecipient() {
+        fun link(uri: String) = Intent(Intent.ACTION_SENDTO, Uri.parse(uri))
+            .putExtra(Intent.EXTRA_EMAIL, arrayOf("a@example.org", "b@example.org"))
+            .putExtra(Intent.EXTRA_SUBJECT, "Note")
+            .putExtra(Intent.EXTRA_TEXT, SpannableString("Shared text"))
+        assertEquals(
+            ComposeDraft(toText = "a@example.org, b@example.org", subject = "Note", bodyText = "Shared text"),
+            link("mailto:").composeDraft(),
+        )
+        assertEquals(ComposeDraft(), Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:")).composeDraft())
+        assertNull(Intent(Intent.ACTION_MAIN).composeDraft())
+
+        var draft = requireNotNull(link("mailto:shop@example.org?subject=Order&bcc=hidden@example.org").composeDraft())
+        assertEquals(
+            ComposeDraft(toText = "shop@example.org", bccText = "hidden@example.org", subject = "Order", bodyText = "Shared text"),
+            draft,
+        )
+        Robolectric.buildActivity(ComponentActivity::class.java).setup().use { controller ->
+            val view = ComposeView(controller.get())
+            controller.get().setContentView(view)
+            view.setContent {
+                CompositionLocalProvider(LocalInboxPlacements provides ScreenPlacements(InboxGroup.MAIN) {}) {
+                    InboxComposeView(
+                        draft = draft, pendingReplacement = null, unconfirmedSend = null, canReplace = true,
+                        fromEmail = "me@example.org", senderChoices = emptyList(), isSending = false, canSend = true,
+                        snackbarHostState = SnackbarHostState(), onSelectSender = {}, onUpdateDraft = { draft = it(draft) },
+                        onSend = {}, onClose = {}, onDiscard = null, onConfirmReplaceDraft = {}, onDismissPendingDraft = {},
+                    )
+                }
+            }
+            view.measure(
+                View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(640, View.MeasureSpec.EXACTLY),
+            )
+            view.layout(0, 0, 320, 640)
+            val nodes = (view.getChildAt(0) as ViewRootForTest).semanticsOwner.rootSemanticsNode.walk()
+            val hidden = nodes.single { it.config.getOrNull(SemanticsProperties.EditableText)?.text == "hidden@example.org" }
+            assertTrue(hidden.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("")))
+            assertEquals("", draft.bccText)
+        }
     }
 }

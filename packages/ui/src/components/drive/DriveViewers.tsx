@@ -1,4 +1,4 @@
-import { type ReactNode, type Ref, useCallback } from "react";
+import { type ReactNode, type Ref, type SyntheticEvent, useCallback, useRef } from "react";
 import { ArrowLeft, Captions, Download, ExternalLink, Gauge, Info, Maximize2, Minimize2, MoreVertical, Pause, Play, RotateCcw, RotateCw, Search, UserPlus } from "lucide-react";
 import { cn, focusRing } from "../../lib/cn.ts";
 import { DriveFilePreviewThumb, DriveFileTypeIcon } from "./DriveIcons.tsx";
@@ -71,6 +71,28 @@ export function DrivePdfViewer({
   onSelectPage,
 }: DrivePdfViewerProps) {
   const query = searchOpen ? searchQuery.trim() : "";
+  const chosenByRef = useRef<"step" | "tap" | null>(null);
+  const scrollToStep = useCallback((scroller: HTMLDivElement | null) => {
+    const page = scroller?.children[currentPage - 1];
+    if (chosenByRef.current !== "step" || !scroller || !(page instanceof HTMLElement)) return;
+    scroller.scrollTop = Math.min(page.offsetTop, page.offsetTop + (page.offsetHeight - scroller.clientHeight) / 2);
+  }, [currentPage]);
+  const selectPage = onSelectPage && ((pageNumber: number) => {
+    chosenByRef.current = "tap";
+    onSelectPage(pageNumber);
+  });
+  const releaseChosen = () => {
+    chosenByRef.current = null;
+  };
+  const selectPageInView = ({ currentTarget: scroller }: SyntheticEvent<HTMLDivElement>) => {
+    const { scrollTop, clientHeight, scrollHeight } = scroller;
+    const chosen = chosenByRef.current && scroller.children[currentPage - 1];
+    if (chosen instanceof HTMLElement && chosen.offsetTop < scrollTop + clientHeight && chosen.offsetTop + chosen.offsetHeight > scrollTop) return;
+    releaseChosen();
+    const atMiddle = [...scroller.children].findIndex((page) => page instanceof HTMLElement && page.offsetTop + page.offsetHeight >= scrollTop + clientHeight / 2);
+    const inView = pages.at(scrollTop <= 0 ? 0 : scrollTop + clientHeight >= scrollHeight - 1 ? -1 : atMiddle);
+    if (inView && inView.pageNumber !== currentPage) onSelectPage?.(inView.pageNumber);
+  };
 
   return (
     <DriveLightViewerShell
@@ -90,36 +112,49 @@ export function DrivePdfViewer({
           matchIndex={matchIndex}
           matchCount={matchCount}
           onQueryChange={onSearchQueryChange}
-          onStepMatch={onStepMatch}
+          onStepMatch={onStepMatch && ((delta) => {
+            chosenByRef.current = "step";
+            onStepMatch(delta);
+          })}
           onClose={onToggleSearch}
         />
       ) : null}
 
-      <div className="relative flex min-h-0 flex-1 flex-col items-center gap-3.5 overflow-y-auto bg-drive-surface-high px-3.5 pt-3.5 pb-19">
+      <div
+        ref={scrollToStep}
+        onPointerDown={releaseChosen}
+        onWheel={releaseChosen}
+        onScroll={selectPageInView}
+        onLoad={(event) => {
+          scrollToStep(event.currentTarget);
+          selectPageInView(event);
+        }}
+        className="relative flex min-h-0 flex-1 flex-col items-center gap-3.5 overflow-y-auto bg-drive-surface-high px-3.5 pt-3.5 pb-19"
+      >
         {pages.map((page) => {
           const active = page.pageNumber === currentPage;
           return (
             <article
               key={page.pageNumber}
-              tabIndex={onSelectPage ? 0 : undefined}
+              tabIndex={selectPage ? 0 : undefined}
               aria-current={active ? "page" : undefined}
-              onClick={() => onSelectPage?.(page.pageNumber)}
-              onKeyDown={onSelectPage ? (event) => {
+              onClick={() => selectPage?.(page.pageNumber)}
+              onKeyDown={selectPage ? (event) => {
                 if (event.key === "Enter" || event.key === " ") {
                   event.preventDefault();
-                  onSelectPage(page.pageNumber);
+                  selectPage(page.pageNumber);
                 }
               } : undefined}
               className={cn(
                 focusRing,
-                "flex w-full flex-col gap-2.5 overflow-hidden rounded-sm bg-drive-icon-fg text-drive-mark-fg shadow-sm",
+                "flex w-full shrink-0 flex-col gap-2.5 overflow-hidden rounded-sm bg-drive-icon-fg text-drive-mark-fg shadow-sm",
                 active && "ring-2 ring-drive-accent",
               )}
             >
               {page.imageUrl ? (
-                <img src={page.imageUrl} alt={`${fileName} page ${page.pageNumber}`} className="block w-full" />
+                <img src={page.imageUrl} alt={`${fileName} page ${page.pageNumber}`} className="block aspect-[auto_3/4] w-full" />
               ) : (
-                <div className="flex flex-col gap-2.5 p-5 text-sm">
+                <div className="flex aspect-3/4 flex-col gap-2.5 p-5 text-sm">
                   {page.title ? <div className="text-md font-bold">{highlightQuery(page.title, query)}</div> : null}
                   {page.body ? <div className="leading-message whitespace-pre-line">{highlightQuery(page.body, query)}</div> : null}
                   <div className="text-right text-2xs text-drive-mark-fg/65">
@@ -574,11 +609,13 @@ export function DriveTextViewer({
   onOpenMore,
 }: DriveTextViewerProps) {
   const query = findOpen ? findQuery.trim() : "";
-  const lines: { key: string; text: string }[] = [];
+  const lines: { key: string; text: string; matchesBefore: number }[] = [];
   let lineOffset = 0;
+  let matchesBefore = 0;
   for (const line of content.split("\n")) {
-    lines.push({ key: `${lineOffset}:${line.length}`, text: line });
+    lines.push({ key: `${lineOffset}:${line.length}`, text: line, matchesBefore });
     lineOffset += line.length + 1;
+    if (query) matchesBefore += line.toLowerCase().split(query.toLowerCase()).length - 1;
   }
 
   return (
@@ -614,7 +651,7 @@ export function DriveTextViewer({
       <div className="min-h-0 flex-1 overflow-auto bg-drive-bg py-3 font-mono text-meta leading-relaxed">
         {lines.map((line) => (
           <div key={line.key} className="px-3.5 whitespace-pre-wrap wrap-anywhere">
-            {line.text ? highlightQuery(line.text, query) : " "}
+            {line.text ? highlightQuery(line.text, query, matchIndex - line.matchesBefore) : " "}
           </div>
         ))}
       </div>

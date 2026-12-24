@@ -1,5 +1,5 @@
 // spec/app/files/index.md, "Story: Browse my storage"; spec/app/files/index.md, "Story: Arrange and filter what I see"; spec/app/files/index.md, "Story: Change my files"; spec/app/files/index.md, "Folders come before files in every sort: by name in the phone's order of names, by date the newest first, by size the largest first; choosing the sort again turns the order within the folders and within the files"; spec/app/files/index.md, "The owner sees a listed item's details: what it is, how big it is, when it last changed and where it is; they close when the owner closes them or moves, or when the item is no longer listed"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
-import { Alert, AppHeader, Button, Checkbox, Chip, cn, Dialog, DialogContent, DialogTitle, dockClearance, EmptyState, FilesCard, filesCardCancel, FilesRow, FilesSelectionBar, focusRing, Input, ListGroup, ListRow, Menu, MenuContent, MenuItem, MenuTrigger, Progress, SearchField, Sheet, SheetContent, Spinner } from "@repo/ui";
+import { Alert, AppHeader, Button, Checkbox, Chip, cn, dateFormat, Dialog, DialogContent, DialogTitle, dockClearance, EmptyState, FilesCard, filesCardCancel, FilesRow, FilesSelectionBar, focusRing, Input, ListGroup, ListRow, Menu, MenuContent, MenuItem, MenuTrigger, Progress, SearchField, Sheet, SheetContent, Spinner } from "@repo/ui";
 import { Effect, Exit, Option, type Layer, type ManagedRuntime } from "effect";
 import { ArrowDown, ArrowUp, AudioLines, Calendar, Check, ChevronLeft, Copy, Download, Ellipsis, File, FileArchive, FileText, Folder, FolderInput, FolderLock, HardDrive, Image, Info, LayoutGrid, Menu as Rows, Pencil, Plus, RefreshCw, Search, Share2, Trash2, Type, Video, X, type LucideIcon } from "lucide-react";
 import { createElement, Fragment, memo, useCallback, useMemo, useRef, useState, type ComponentProps, type Dispatch, type ReactNode, type RefCallback, type RefObject, type SetStateAction } from "react";
@@ -78,7 +78,7 @@ function kindOf(item: Item): { name: string; icon: LucideIcon } {
 }
 /** Empty folder state: a large muted icon over one line, well below the header. */
 const filesEmpty = "gap-3 px-4 pt-24 pb-4 [&_svg]:size-11";
-const changedFully = new Intl.DateTimeFormat(undefined, { year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+const changedFully = dateFormat({ year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 /** What details call an item's type: by its extension where one names it, else by its kind. */
 const types: readonly [RegExp, string][] = [
   [/\.pdf$/i, "PDF"], [/\.(jpe?g|png|gif|webp|heic)$/i, "Image"], [/\.(mp4|mov|webm|mkv)$/i, "Video"], [/\.(mp3|m4a|wav|ogg|aac)$/i, "Audio"], [/\.(txt|md|csv|log)$/i, "Text"],

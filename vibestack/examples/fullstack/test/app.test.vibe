@@ -212,6 +212,16 @@ it.live("two tabs, one of them offline for a while, end up with the server's lis
         agree: [view(ours), view(ours)],
         list: [["oat milk", true], ["eggs", true]],
       }))
+
+      // spec/client.md, "An answer takes its edit out of the queue": an edit too long for the server is refused, and the next ones go out.
+      // spec/client.md, "Story: Hear back from the server": b still hears of every change to a long list.
+      for (const length of [70_000, 60_000, 60_000, 60_000, 60_000, 60_000]) {
+        try a.edit(create(newId("a", try a.get()), "x".repeat(length)))
+      }
+      const grown = (try server.get()).version
+      try until(b, (c) => c.seen === grown)
+      const { pending, refusals } = try a.get()
+      try Effect.try(() => assert.deepStrictEqual([pending.length, refusals, grown - version], [0, 1, 5]))
     })
   }
 })

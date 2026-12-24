@@ -22,6 +22,7 @@ import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.ToolCallReceipt
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import android.text.format.DateUtils
 import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
@@ -77,7 +78,16 @@ data class AssistantThread(
     val turns: List<AssistantTurn>,
     val conversationId: String? = null,
     val originalThreadId: String? = null,
-)
+    val updatedEpochSec: Long = 0L,
+) {
+    internal fun updatedLabelAt(nowMs: Long): String {
+        val updatedMs = updatedEpochSec * 1_000L
+        return if (updatedLabel.isEmpty() || nowMs - updatedMs < DateUtils.MINUTE_IN_MILLIS) updatedLabel
+        else DateUtils.getRelativeTimeSpanString(updatedMs, nowMs, DateUtils.MINUTE_IN_MILLIS).toString()
+    }
+}
+
+private fun String.takeWholeCharacters(max: Int): String = take(max).dropLastWhile { it.isHighSurrogate() }
 
 data class AssistantVoiceInput(val mode: VoiceCaptureMode, val transcript: String = "", internal val inputVisit: Any? = null)
 
@@ -321,7 +331,6 @@ object AssistantShareIntentParser {
             .map { it.trim() }
             .filter { AssistantScreenshotCodec.isAllowedAttachmentUri(it) }
             .distinct()
-            .take(AssistantScreenshotCodec.MAX_ATTACHMENTS)
         val imageUris = mutableListOf<String>()
         val nonImageUris = mutableListOf<String>()
         for (uri in validUris) {
@@ -420,6 +429,10 @@ class AssistantStore(
 
     private var playback: Playback = Playback.Idle
     internal val playbackVisit: Any get() = playback
+
+    private fun advanceClock() {
+        epochClock = maxOf(epochClock + 1L, System.currentTimeMillis() / 1_000L)
+    }
 
     private fun selectedThreadId(loaded: List<AssistantThread>): String {
         val selected = persistence.selectedThreadId
@@ -545,7 +558,7 @@ class AssistantStore(
             setAttachmentNotice("Reconnect to Alpha, then share again.")
             return false
         }
-        if (!state.canStartEmptyThread || state.isAttachSheetOpen) {
+        if (!state.canChangeThread || state.isRuntimeSheetOpen || state.isAttachSheetOpen) {
             setAttachmentNotice("Finish the current message before starting another.")
             return false
         }
@@ -570,7 +583,7 @@ class AssistantStore(
         val share = incomingShare ?: return null
         val session = activeSession ?: return null
         discardShare()
-        if (share.session !== session || share.destination !== currentScreenState() || !share.destination.canStartEmptyThread) return null
+        if (share.session !== session || share.destination !== currentScreenState()) return null
         applySharedDraft(share.payload.draftText)
         return share.payload
     }
@@ -731,7 +744,7 @@ class AssistantStore(
         val index = currentState.visibleTurns.indexOfFirst { it.id == turnId }
         if (index < 0) return null
         stopReadAloud()
-        epochClock += 1L
+        advanceClock()
         val newThreadId = "thread-${UUID.randomUUID()}"
         val forkedTurns = currentState.visibleTurns.take(index + 1).map { source ->
             source.forked()
@@ -740,10 +753,11 @@ class AssistantStore(
             ?: active.title
         val forkedThread = AssistantThread(
             id = newThreadId,
-            title = titleSource.trim().ifEmpty { "Forked conversation" }.take(32),
+            title = titleSource.trim().ifEmpty { "Forked conversation" }.takeWholeCharacters(32),
             updatedLabel = "Now",
             turns = forkedTurns,
             originalThreadId = active.id,
+            updatedEpochSec = epochClock,
         )
         persistence.saveThreadHeader(forkedThread, epochClock)
         persistence.replaceThreadTurns(newThreadId, forkedTurns)
@@ -904,13 +918,14 @@ class AssistantStore(
     private fun createThread(): AssistantThread {
         retireReadReply()
         stopReadAloud()
-        epochClock += 1L
+        advanceClock()
         val newId = "thread-${UUID.randomUUID()}"
         val fresh = AssistantThread(
             id = newId,
             title = "New conversation",
             updatedLabel = "Now",
             turns = emptyList(),
+            updatedEpochSec = epochClock,
         )
         persistence.saveThreadHeader(fresh, epochClock)
         persistence.selectedThreadId = newId
@@ -1290,7 +1305,7 @@ class AssistantStore(
         }
         val editingTurn = if (explicitPrompt == null) currentState.editingTurn else null
         val quotedPrompt = if (!activeQuote.isNullOrBlank()) {
-            "Quoting: \"${activeQuote.take(280)}\"\n\n$prompt"
+            "Quoting: \"${activeQuote.takeWholeCharacters(280)}\"\n\n$prompt"
         } else {
             prompt
         }
@@ -1305,14 +1320,15 @@ class AssistantStore(
         val currentThread = if (existingThread != null && !forkNotice) {
             existingThread
         } else {
-            epochClock += 1L
+            advanceClock()
             val createdId = "thread-${UUID.randomUUID()}"
             val created = AssistantThread(
                 id = createdId,
-                title = prompt.take(32),
+                title = prompt.takeWholeCharacters(32),
                 updatedLabel = "Now",
                 turns = emptyList(),
                 originalThreadId = existingThread?.id,
+                updatedEpochSec = epochClock,
             )
             persistence.saveThreadHeader(created, epochClock)
             persistence.selectedThreadId = createdId
@@ -1350,7 +1366,7 @@ class AssistantStore(
         if (!keepVoiceOpen) voiceAutoSubmitCallback = null
         val userSeq = baseTurns.size
         val assistantSeq = userSeq + 1
-        val updatedTitle = if (baseTurns.isEmpty()) prompt.take(32) else currentThread.title
+        val updatedTitle = if (baseTurns.isEmpty()) prompt.takeWholeCharacters(32) else currentThread.title
         val durable = sendingPersistence as? SqliteAssistantPersistence
         val request = if (durable != null && sendingSession != null) UUID.randomUUID().toString() else null
         val userTurn = recalled?.copy(clientMessageId = request) ?: AssistantTurn(
@@ -1366,7 +1382,7 @@ class AssistantStore(
         if (recalled != null) {
             if (request != null) persistence.appendTurn(threadId, userTurn, userSeq)
         } else {
-            epochClock += 1L
+            advanceClock()
             persistence.saveThreadHeader(
                 currentThread.copy(title = updatedTitle, updatedLabel = "Now", conversationId = residentId),
                 epochClock,
@@ -1386,6 +1402,7 @@ class AssistantStore(
                         updatedLabel = "Now",
                         turns = nextTurns,
                         conversationId = residentId,
+                        updatedEpochSec = epochClock,
                     )
                 } else {
                     thread
@@ -1465,6 +1482,13 @@ class AssistantStore(
                 runCatching { sendingPersistence.appendTurn(threadId, interrupted, assistantSeq) }
                 if (!isCurrent()) return
             }
+            val refusedHistory = route is ConversationRoute.New && route.earlierTurns.isNotBlank() &&
+                (problem == AssistantSendProblem.REFUSED || problem == AssistantSendProblem.BUSY)
+            if (refusedHistory) _uiState.value.threads.firstOrNull { it.id == threadId }?.let { pinned ->
+                val unpinned = pinned.copy(conversationId = null)
+                runCatching { sendingPersistence.saveThreadHeader(unpinned, epochClock) }
+                _uiState.update { state -> state.copy(threads = state.threads.map { if (it.id == threadId) unpinned else it }) }
+            }
             val review = interrupted == null && problem.canReview
             _uiState.update { state ->
                 state.stopSending().copy(
@@ -1484,7 +1508,7 @@ class AssistantStore(
             reply.reviewedRead?.complete(null)
             return
         }
-        epochClock += 1L
+        advanceClock()
         val origin = reply.calendarOrigin?.takeIf {
             sendingSession != null && it.matches(sendingSession) && it.requestId == request &&
                 it.conversationId == reply.conversationId && it.conversationId == _uiState.value.activeThread?.conversationId
@@ -1516,6 +1540,7 @@ class AssistantStore(
                         updatedLabel = "Now",
                         turns = thread.turns + assistantTurn,
                         conversationId = reply.conversationId ?: residentId,
+                        updatedEpochSec = epochClock,
                     )
                 } else {
                     thread
@@ -1637,7 +1662,7 @@ class AssistantStore(
             val author = if (turn.author == TurnAuthor.USER) "User" else "Alpha"
             val text = if (turn.author == TurnAuthor.USER) turn.text else AssistantRichTextParser.toPlainText(turn.text)
             if (text.isBlank()) continue
-            val line = author + ": " + text.trim().take(2_000)
+            val line = author + ": " + text.trim().takeWholeCharacters(2_000)
             if (line.length > remaining) break
             lines.addFirst(line)
             remaining -= line.length + 1
@@ -1998,7 +2023,7 @@ object AssistantAgentOpenHandler {
             decodeTurns(get(address)?.getJSONArray("messages") ?: return null, thread) ?: return null
         } else turns
         val title = (chat.opt("title") as? String)?.trim().orEmpty().ifBlank { "Ask Alpha" }
-        val header = known ?: AssistantThread(thread, title.take(80), "", saved, conversation)
+        val header = known ?: AssistantThread(thread, title.takeWholeCharacters(80), "", saved, conversation)
         val prior = expected.noticePage?.takeIf { later != null && known?.id == expected.activeThreadId }
         return Loaded(header, AssistantNoticePage(turns, anchor, prior?.localSize ?: header.turns.size, earlier, later))
     }

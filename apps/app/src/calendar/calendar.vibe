@@ -63,9 +63,9 @@ const providers: Readonly<Record<string, Provider>> = {
   eliza: "AgentProvider", google: "GoogleProvider", device: "PhoneProvider", microsoft: "MicrosoftProvider", apple_calendar: "AppleProvider", ics: "IcsProvider",
 }
 
-/** The calendar the agent manages for the owner, whose answers and deletions are the owner's to make in Google Calendar. */
+/** An event of the managed Google calendar, the agent's only way to Google (plugin-calendar host.vibe), whose answers and deletions are the owner's to make in Google Calendar. */
 function managed(event: FeedEvent): boolean {
-  return event.metadata["managed"] === true
+  return event.provider === "google"
 }
 
 // spec/app/calendar/presentation.md, "An event's page is offered only for a Google event at a plain HTTPS address without credentials"; spec/app/calendar/writing.md, "An invitee answers Going or Maybe from the invitation; Decline stays the deletion's decline"

@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.maps
 
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import android.Manifest
 import android.app.Application
 import android.app.Notification
@@ -8,10 +9,17 @@ import android.app.Service
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.location.Location
 import android.location.LocationManager
 import android.os.Looper
+import android.os.SystemClock
+import androidx.core.net.toUri
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
@@ -29,6 +37,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.util.ReflectionHelpers
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -101,6 +110,148 @@ class MapsNavigationServiceTest {
         }
         withTimeout(5_000) {
             while (locations.locationUpdateListeners.isNotEmpty()) yield()
+        }
+    }
+
+    private suspend fun settleUntil(done: () -> Boolean) = withTimeout(30_000) {
+        while (!done()) {
+            shadowOf(Looper.getMainLooper()).idle()
+            yield()
+        }
+    }
+
+    // spec/app/maps/connection.md, ""Use my location" gives up after 15 seconds without a fix"
+    @Test
+    fun theNetworkStandsInOnlyWhileGpsHasSaidNothingForFourSeconds() = runBlocking {
+        val locations = shadowOf(requireNotNull(app.getSystemService(LocationManager::class.java)))
+        locations.setLocationEnabled(true)
+        locations.setProviderEnabled(LocationManager.GPS_PROVIDER, true)
+        locations.setProviderEnabled(LocationManager.NETWORK_PROVIDER, true)
+        val fixes = mutableListOf<Pair<Double, Boolean>>()
+        val tracker = AndroidMapsLocationTracker(app, { fixes += it.point.latitude to it.isApproximate }, {})
+        fun report(provider: String, latitude: Double, laterMs: Long) {
+            SystemClock.sleep(laterMs)
+            locations.simulateLocation(Location(provider).apply {
+                this.latitude = latitude
+                longitude = 0.0
+                accuracy = 5f
+                time = System.currentTimeMillis()
+                elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos()
+            })
+        }
+        try {
+            tracker.start()
+            settleUntil { tracker.watching(true) }
+            report(LocationManager.GPS_PROVIDER, 1.0, 0)
+            settleUntil { fixes.size == 1 }
+            report(LocationManager.NETWORK_PROVIDER, 2.0, 500)
+            report(LocationManager.GPS_PROVIDER, 3.0, 1_500)
+            settleUntil { 3.0 to false in fixes }
+            report(LocationManager.NETWORK_PROVIDER, 4.0, 4_000)
+            settleUntil { 4.0 to true in fixes }
+            report(LocationManager.GPS_PROVIDER, 5.0, 1_000)
+            settleUntil { 5.0 to false in fixes }
+            assertEquals(listOf(1.0 to false, 3.0 to false, 4.0 to true, 5.0 to false), fixes)
+        } finally {
+            tracker.close()
+        }
+    }
+
+    // spec/app/maps/index.md, ""Use my location" locates once when allowed, asks when it may, and otherwise opens Settings"
+    @Test
+    fun locatingAgainAfterLocationIsTurnedOnOverMapsLocatesThePhone() = runBlocking {
+        val locations = shadowOf(requireNotNull(app.getSystemService(LocationManager::class.java)))
+        locations.setLocationEnabled(false)
+        val visit = ViewModelStore()
+        val task = ViewModelProvider(visit, ViewModelProvider.AndroidViewModelFactory(app))[MapsTask::class.java]
+        try {
+            task.start()
+            task.resume()
+            settleUntil { !task.checkingLocation }
+            task.recenter()
+            settleUntil { task.store.uiState.value.statusMessage == MapsStore.DEVICE_LOCATION_OFF_MESSAGE }
+            locations.setLocationEnabled(true)
+            locations.setProviderEnabled(LocationManager.GPS_PROVIDER, true)
+            task.recenter()
+            settleUntil { task.store.uiState.value.statusMessage == MapsStore.FINDING_LOCATION_MESSAGE }
+            assertTrue(task.store.uiState.value.isLocatingUser)
+        } finally {
+            visit.clear()
+        }
+    }
+
+    // spec/app/maps/index.md, "A query another app hands to Maps opens as a search, never over navigation"
+    // spec/app/maps/credits.md, "When the camera settles outside the area the shown copyright covers, the copyright is asked for that view, and within it nothing changes"
+    @Test
+    fun aPlaceChosenWhileCoverageLoadsDropsTheSearchAndNearbyViewsShareOneCopyright() = runBlocking {
+        val asks = listOf<(MapsTask) -> Unit>(
+            { it.store.updateSearchQuery("Harbour"); it.search() },
+            { it.offer(Intent(Intent.ACTION_VIEW, "geo:0,0?q=Harbour".toUri())); it.consumeIntent() },
+        )
+        for (ask in asks) {
+            val coverage = CompletableDeferred<Unit>()
+            val requests = mutableListOf<CloudProxyRequest>()
+            val cloud = object : MapsCloudBrokerProbe {
+                override val isConnected = true
+                override fun connect() = Unit
+                override fun disconnect() = Unit
+                override suspend fun request(request: CloudProxyRequest, timeoutMs: Long): CloudProxyResponse {
+                    requests += request
+                    val body = when (request.path) {
+                        MapsCloudContract.PATH_CAPABILITIES -> {
+                            coverage.await()
+                            """{"available":true,"providerId":"google","attribution":"Google Maps",
+                                "capabilities":{"map":true,"search":true,"modes":["drive"]},"tiles":{"tileSize":256}}"""
+                        }
+                        MapsCloudContract.PATH_TILES_VIEWPORT -> """{"providerId":"google","copyright":"Map data"}"""
+                        else -> """{"places":[]}"""
+                    }
+                    return CloudProxyResponse(request.callId, 200, body)
+                }
+            }
+            val owner = ViewModelStore()
+            val task = ViewModelProvider(owner, ViewModelProvider.AndroidViewModelFactory(app))[MapsTask::class.java]
+            val state = { task.store.uiState.value }
+            fun asked(path: String) = requests.filter { it.path == path }
+            try {
+                ReflectionHelpers.setField(ReflectionHelpers.getField(task, "remote"), "cloudProbe", cloud)
+                val sessions = ReflectionHelpers.getField<Any>(ReflectionHelpers.getField(task, "probe"), "sessions")
+                ReflectionHelpers.getField<MutableStateFlow<ResidentSession?>>(sessions, "current").value =
+                    ResidentSession.read("""{"state":"running","ownerScope":"${"a".repeat(64)}","epoch":1}""")
+                task.start()
+                task.resume()
+                ask(task)
+                settleUntil { asked(MapsCloudContract.PATH_CAPABILITIES).isNotEmpty() }
+                task.store.dropPin(GeoPoint(37.5, -122.1))
+                coverage.complete(Unit)
+                settleUntil { state().cloudSurface != null }
+                shadowOf(Looper.getMainLooper()).idle()
+                assertEquals(MapsSheet.PLACE_DETAIL, state().activeSheet)
+                assertTrue(asked(MapsCloudContract.PATH_PLACES_SEARCH).isEmpty())
+                task.store.setActiveSheet(MapsSheet.NONE)
+                ask(task)
+                settleUntil { asked(MapsCloudContract.PATH_PLACES_SEARCH).size == 1 }
+
+                val visit = task.visits.current.value
+                fun moveTo(latitude: Double) {
+                    val view = MapsViewport(15, latitude + 0.01, latitude - 0.01, -122.09, -122.11)
+                    task.leaveViewport(visit, view)
+                    task.refreshViewportCopyright(visit, view)
+                }
+                moveTo(37.5)
+                settleUntil { state().viewportCopyright == "Map data" }
+                for (latitude in listOf(37.505, 37.51, 37.515, 37.49)) {
+                    moveTo(latitude)
+                    assertEquals("Map data", state().viewportCopyright)
+                }
+                assertEquals(1, asked(MapsCloudContract.PATH_TILES_VIEWPORT).size)
+                task.leaveViewport(visit, MapsViewport(15, 37.55, 37.53, -122.09, -122.11))
+                assertEquals("", state().viewportCopyright)
+                moveTo(37.54)
+                settleUntil { asked(MapsCloudContract.PATH_TILES_VIEWPORT).size == 2 }
+            } finally {
+                owner.clear()
+            }
         }
     }
 

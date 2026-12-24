@@ -49,13 +49,15 @@ public final class BrowserNativeCopyTest {
   equal(LinkHandoff.decide(true, true, false, false, true, false), Action.LAUNCH, "a shown fresh pop-up from a normal page opens");
   equal(LinkHandoff.decide(true, false, false, true, true, true), Action.CLOSE_POPUP,
       "a fresh pop-up whose tab and opener are hidden closes without asking");
-  check(LinkHandoff.answerStillValid(true, true, 7, 7, 3, 3, false, false), "an unchanged page opens the app");
-  check(!LinkHandoff.answerStillValid(true, true, 7, 8, 3, 3, false, false), "a page that moved on opens nothing");
-  check(!LinkHandoff.answerStillValid(true, true, 7, 7, 3, 4, false, false), "another tab shown since opens nothing");
-  check(!LinkHandoff.answerStillValid(false, true, 7, 7, 3, 3, false, false), "a paused Browser opens nothing");
-  check(!LinkHandoff.answerStillValid(true, false, 7, 7, 3, 3, false, false), "a closed tab opens nothing");
-  check(!LinkHandoff.answerStillValid(true, true, 7, 7, 3, 3, true, false), "a closed pop-up opens nothing");
-  check(LinkHandoff.answerStillValid(true, true, 7, 7, 3, 3, true, true), "an open pop-up still shown opens the app");
+  check(LinkHandoff.answerStillValid(true, true, 7, 7, 3, 3, false, false, false), "an unchanged page opens the app");
+  check(!LinkHandoff.answerStillValid(true, true, 7, 8, 3, 3, false, false, false), "a page that moved on opens nothing");
+  check(!LinkHandoff.answerStillValid(true, true, 7, 7, 3, 4, false, false, false), "another tab shown since opens nothing");
+  check(!LinkHandoff.answerStillValid(false, true, 7, 7, 3, 3, false, false, false), "a paused Browser opens nothing");
+  check(!LinkHandoff.answerStillValid(true, false, 7, 7, 3, 3, false, false, false), "a closed tab opens nothing");
+  check(!LinkHandoff.answerStillValid(true, true, 7, 7, 3, 3, true, false, false), "a closed pop-up opens nothing");
+  check(LinkHandoff.answerStillValid(true, true, 7, 7, 3, 3, true, true, false), "an open pop-up behind its opener opens the app");
+  check(LinkHandoff.answerStillValid(true, true, 7, 7, 3, 4, true, true, true), "a pop-up shown since it asked opens the app");
+  check(!LinkHandoff.answerStillValid(true, true, 7, 7, 3, 4, true, true, false), "a tab other than the pop-up shown since opens nothing");
  }
 
  @Test public void websiteSignInPrompt() {
@@ -85,7 +87,8 @@ public final class BrowserNativeCopyTest {
   equal(TabNavigation.httpsUpgrade("http://localhost/", false, false), "https://localhost/", "without loopback the device's address is upgraded too");
   equal(TabNavigation.httpsUpgrade("mailto:a@example.test", false, false), null, "another scheme is not an HTTP address");
   equal(TabNavigation.httpsUpgrade("not a url", false, false), null, "an unparsable address is left alone");
-  equal(TabNavigation.httpHost("http://Example.TEST/x"), "example.test", "the HTTP host, lower case");
+  equal(TabNavigation.httpsUpgrade("http://example.test?q=a|b{c}", false, false), "https://example.test?q=a|b{c}", "a query keeps the characters a web address leaves unescaped");
+  equal(TabNavigation.httpHost("http://Example.TEST/x|y"), "example.test", "the HTTP host, lower case");
   equal(TabNavigation.httpHost("https://example.test/"), null, "an HTTPS address has no HTTP host");
  }
 

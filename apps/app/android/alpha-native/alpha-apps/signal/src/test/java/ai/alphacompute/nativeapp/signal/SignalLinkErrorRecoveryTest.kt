@@ -137,8 +137,12 @@ class SignalLinkErrorRecoveryTest {
             override fun unbind() {}
             override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame {
                 val path = frame.path.substringBefore('?')
+                if (path == "/api/signal/account/onboarding/cancel") {
+                    stage = "ModeChoice"
+                    qrExpiresAt = 0L
+                }
                 return when (path) {
-                    "/api/signal/account/status" -> BrokerResponseFrame(
+                    "/api/signal/account/status", "/api/signal/account/onboarding/cancel" -> BrokerResponseFrame(
                         frame.callId,
                         200,
                         """{"configured":true,"now":$nowMs,"auth":{"stage":"$stage","mode":"LinkedDevice","deviceId":0,"qrExpiresAt":$qrExpiresAt,"trouble":"$trouble"}""" +
@@ -185,5 +189,15 @@ class SignalLinkErrorRecoveryTest {
         assertEquals("LinkSecondaryQr", store.uiState.value.status?.authStage)
         assertEquals(nextExpiresAt, store.uiState.value.status?.qrExpiresAt)
         assertEquals("sgnl://linkdevice?uuid=u-new&pub_key=k-new", store.uiState.value.activeProvisioningUri)
+
+        store.cancelOnboarding()
+        assertEquals("ModeChoice", store.uiState.value.status?.authStage)
+        val reopened = SignalStore(SignalApiClient(client))
+        reopened.refreshStatusAndData()
+        for (state in listOf(store.uiState.value, reopened.uiState.value)) {
+            assertEquals(SignalOnboardingChoice.HUB, state.onboardingChoice)
+            assertNull(state.activeProvisioningUri)
+            assertFalse(state.isLinkingFlow)
+        }
     }
 }

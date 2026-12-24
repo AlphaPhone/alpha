@@ -151,10 +151,13 @@ private final class TestOnceFlag: @unchecked Sendable {
     }
 }
 
-private final class MockLoopbackBackend: @unchecked Sendable {
+final class MockLoopbackBackend: @unchecked Sendable {
     private let expectedUpstreamToken: String
     private let queue = DispatchQueue(label: "ai.alphacompute.alphamac.tests.mock-backend")
     private var listener: NWListener?
+    private var received: [String] = []
+
+    var requestedPaths: [String] { queue.sync { received } }
 
     init(expectedUpstreamToken: String) {
         self.expectedUpstreamToken = expectedUpstreamToken
@@ -255,6 +258,15 @@ private final class MockLoopbackBackend: @unchecked Sendable {
     ) {
         let authHeader = headers["authorization"] ?? ""
         let upstreamAuthValid = authHeader == "Bearer \(expectedUpstreamToken)"
+        received.append(path)
+
+        if path == "/api/cut-stream" {
+            let cut = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 1000\r\n\r\ndata: first\n\n"
+            connection.send(content: Data(cut.utf8), completion: .contentProcessed { [queue] _ in
+                queue.asyncAfter(deadline: .now() + 0.5) { connection.cancel() }
+            })
+            return
+        }
 
         if method == "GET" && path == "/api/health" {
             let json = #"{"ready":true,"upstreamAuthValid":\#(upstreamAuthValid ? "true" : "false")}"#

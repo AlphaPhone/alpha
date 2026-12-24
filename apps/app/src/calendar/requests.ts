@@ -1,5 +1,5 @@
 // spec/app/calendar/agent.md, "The agent proposes one change at a time, for the revision of the event it selected, and the card shows it"; spec/app/calendar/agent.md, "A card is complete only with known fields, a valid time and, for a change, a verified target"
-import { deviceTimeZone, knownTimeZone } from "@elizaos/plugin-calendar-client";
+import { RecurrenceRecord, deviceTimeZone, knownTimeZone } from "@elizaos/plugin-calendar-client";
 import { Option, Schema } from "effect";
 import type { Change, Reply, RequestState, Result } from "../../gen/app__calendar__agent.ts";
 import { cardComplete, targetVerified } from "../../gen/app__calendar__agent.ts";
@@ -36,6 +36,8 @@ export interface Request {
   readonly reply: Reply;
   readonly fields: RequestFields | undefined;
   readonly occurrences: Occurrences;
+  /** How a new event repeats; none for one that does not. */
+  readonly recurrence?: typeof RecurrenceRecord.Type;
   /** The event a change names, the calendar it is on, its expected start time, and the version the agent selected; "" for a new event. */
   readonly eventId: string;
   readonly calendarId: string;
@@ -70,6 +72,7 @@ export const RequestSchema = Schema.Struct({
   reply: Schemas.Reply,
   fields: Schema.optionalKey(RequestFieldsSchema),
   occurrences: Schema.Literals(["instance", "this_and_following", "series", ""]),
+  recurrence: Schema.optionalKey(RecurrenceRecord),
   eventId: Schema.String,
   calendarId: Schema.String,
   targetStartAt: Schema.optionalKey(Schema.String),
@@ -81,6 +84,7 @@ export const RequestSchema = Schema.Struct({
 });
 
 const decodeStored = Schema.decodeUnknownOption(Schema.fromJsonString(RequestSchema));
+const decodeRecurrence = Schema.decodeUnknownOption(RecurrenceRecord, { onExcessProperty: "error" });
 
 /** Decode a persisted Calendar request from JSON without unsafe type assertions. @throws {never} */
 export function decodeRequest(raw: string): Request | undefined {
@@ -134,6 +138,24 @@ export function reviewedTimes({ startAt, endAt, isAllDay, timeZone }: RequestFie
   if (isAllDay) return { kind: "all-day", start, end };
   if (timeZone !== "" && !knownTimeZone(timeZone)) return undefined;
   return { kind: "timed", start, end, timeZone: timeZone || deviceTimeZone() };
+}
+
+const repeatRules = { daily: "Repeats daily", weekdays: "Repeats every weekday", weekly: "Repeats weekly" } as const;
+
+/** How the new event of a request repeats, with its last start and the starts it skips on the event's own clock; "" for one that does not. @throws {never} */
+export function repeatsShown({ fields, recurrence }: Request): string {
+  if (recurrence === undefined) return "";
+  const times = fields === undefined ? undefined : reviewedTimes(fields);
+  const start = new Intl.DateTimeFormat(undefined, {
+    weekday: "short", month: "short", day: "numeric", year: "numeric",
+    ...(times?.kind === "timed" ? { hour: "numeric", minute: "2-digit", timeZone: times.timeZone } : { timeZone: "UTC" }),
+  });
+  const { rule, until, excluded = [] } = recurrence;
+  return [
+    repeatRules[rule],
+    ...(until === undefined ? [] : [`until ${start.format(Date.parse(until))}`]),
+    ...(excluded.length === 0 ? [] : [`except ${excluded.map((one) => start.format(Date.parse(one))).join("; ")}`]),
+  ].join(" ");
 }
 
 /** Whether a request's times, where it sets them, can be shown for review. @throws {never} */
@@ -236,15 +258,18 @@ export function createRequestsStore(): RequestsStore {
       const source = record(target?.source ?? change.source);
       const { fields, known } = fieldsOf(change.fields);
       const scope = text(change.scope);
+      const recurrence = decodeRecurrence(change.recurrence);
       const expiresAt = text(wire.expiresAt);
       const expiredAt = now !== undefined && Date.parse(expiresAt) <= now;
       return {
         filing: counted.filing, id, revision, changes: counted.changes, change: kind,
         reply: kind === "Respond" ? (answers[text(change.response)] ?? "NoReply") : "NoReply",
         fields, occurrences: scope === "instance" || scope === "this_and_following" || scope === "series" ? scope : "",
-        eventId: text(target?.eventId), calendarId: text(source?.calendarId), targetStartAt: text(target?.startAt),
+        ...(Option.isSome(recurrence) ? { recurrence: recurrence.value } : {}),
+        eventId: text(target?.eventId), calendarId: text(source?.calendarId), targetStartAt: text(payload?.targetStartAt),
         expectedVersion: text(target?.expectedVersion),
-        notify: change.notifyAttendees === true, known: known && Object.keys(change).every((key) => changeKeys.has(key)),
+        notify: change.notifyAttendees === true,
+        known: known && (change.recurrence == null || Option.isSome(recurrence)) && Object.keys(change).every((key) => changeKeys.has(key)),
         expiresAt,
         state: expiredAt ? "RequestExpired" : (states[text(wire.state)] ?? "RequestFailed"),
       };

@@ -18,6 +18,7 @@ import type {
   NotesInteractResult,
   NotesSnapshot,
   NotesTrashErase,
+  NotesTrashRecordingCleanup,
   StickyColor,
   StickyNote,
   TrashedNote,
@@ -34,6 +35,8 @@ import type {
   RemindersSnapshot,
   WorldCityRecord,
 } from "@repo/launcher-records";
+import { remembered, supersedes } from "../../gen/kit__merge.ts";
+import { completeReminderOccurrence } from "../reminders/store.ts";
 import { plugin as capacitorPlugin, isNativePluginAvailable } from "./capacitor.ts";
 
 const STORAGE_PREFIX = "alpha.ios.eliza.v1.";
@@ -1040,37 +1043,59 @@ function splitNoteContent(content: string, fallbackTitle?: string): { readonly t
   return { title, body: normalized.slice(idx + 1) };
 }
 
+function recordingOf(note: StickyNote): string | undefined {
+  const data = note.format?.data;
+  if (typeof data?.audioId === "string") return data.audioId || undefined;
+  const audio = data?.audio;
+  return typeof audio === "object" && audio !== null && "audioId" in audio && typeof audio.audioId === "string" ? audio.audioId || undefined : undefined;
+}
+
+interface SavedNotes {
+  readonly notes?: StickyNote[];
+  readonly trash?: TrashedNote[];
+  readonly revision?: number;
+  readonly recordingCleanup?: NotesTrashRecordingCleanup[];
+}
+
 /** Persistent Notes store matching `@elizaos/plugin-notes-client` exact wire contracts. */
 export class IosNotesStore {
   private notes: StickyNote[];
   private trash: TrashedNote[];
   private revision: number;
+  private recordingCleanup: NotesTrashRecordingCleanup[];
   private nativeStore: ElizaNativeStorePlugin | undefined;
 
   constructor(nativeStore?: ElizaNativeStorePlugin) {
     this.nativeStore = nativeStore;
-    const saved = readStorageJson<{ notes?: StickyNote[]; trash?: TrashedNote[]; revision?: number }>("notes", {}, nativeStore !== undefined);
+    const saved = readStorageJson<SavedNotes>("notes", {}, nativeStore !== undefined);
     this.notes = Array.isArray(saved.notes) ? saved.notes : [];
     this.trash = Array.isArray(saved.trash) ? saved.trash : [];
     this.revision = typeof saved.revision === "number" && Number.isFinite(saved.revision) ? saved.revision : 0;
+    this.recordingCleanup = Array.isArray(saved.recordingCleanup) ? saved.recordingCleanup : [];
   }
 
   /** Hydrate Notes state from native SQLite (`ElizaNativeStore`), migrating local data on first run. */
   async hydrateFromNativeStore(overrideStore?: ElizaNativeStorePlugin): Promise<{ readonly hydrated: boolean; readonly migrated: boolean }> {
     if (overrideStore !== undefined) this.nativeStore = overrideStore;
-    const outcome = await hydrateStorageKey<{ notes?: StickyNote[]; trash?: TrashedNote[]; revision?: number }>(
+    const outcome = await hydrateStorageKey<SavedNotes>(
       "notes",
       this.nativeStore,
       () => (this.notes.length > 0 || this.trash.length > 0 || this.revision > 0
-        ? { notes: this.notes, trash: this.trash, revision: this.revision }
+        ? this.saved()
         : undefined),
     );
     if (outcome.hydrated && outcome.value) {
       this.notes = Array.isArray(outcome.value.notes) ? outcome.value.notes : [];
       this.trash = Array.isArray(outcome.value.trash) ? outcome.value.trash : [];
       this.revision = typeof outcome.value.revision === "number" && Number.isFinite(outcome.value.revision) ? outcome.value.revision : 0;
+      this.recordingCleanup = Array.isArray(outcome.value.recordingCleanup) ? outcome.value.recordingCleanup : [];
     }
     return { hydrated: outcome.hydrated, migrated: outcome.migrated };
+  }
+
+  /** Whether a change prepared at `expectedRevision` was prepared from other Notes than the ones kept now. */
+  isStale(expectedRevision: unknown): boolean {
+    return expectedRevision !== undefined && expectedRevision !== this.revision;
   }
 
   /** Return the current `NotesSnapshot`. */
@@ -1154,23 +1179,43 @@ export class IosNotesStore {
     return { success: true, text: "OK", state: this.snapshot() };
   }
 
-  /** Permanently erase one or all trashed notes. */
-  eraseTrash(review: Partial<NotesTrashErase>): { readonly erased: number; readonly recordingCleanup: readonly []; readonly state: NotesSnapshot } {
-    if (review.scope === "entry" && typeof review.id === "string") {
-      const before = this.trash.length;
-      this.trash = this.trash.filter((entry) => entry.note.id !== review.id);
-      if (this.trash.length !== before) this.bump();
-      return { erased: before - this.trash.length, recordingCleanup: [], state: this.snapshot() };
+  /** Permanently erase one or all trashed notes, leaving each recording to be cleaned up by the device that holds it. */
+  eraseTrash(review: Partial<NotesTrashErase>): { readonly erased: number; readonly recordingCleanup: readonly NotesTrashRecordingCleanup[]; readonly state: NotesSnapshot } {
+    const erased = this.trash.filter((entry) => review.scope !== "entry" || entry.note.id === review.id);
+    const recordingCleanup = erased.flatMap(({ note, deletedAt }) => {
+      const audioId = recordingOf(note);
+      return audioId === undefined ? [] : [{ operationId: makeUuid(), noteId: note.id, audioId, deletedAt }];
+    });
+    if (erased.length > 0) {
+      this.trash = this.trash.filter((entry) => !erased.includes(entry));
+      this.recordingCleanup = [...this.recordingCleanup, ...recordingCleanup];
+      this.bump();
     }
-    const count = this.trash.length;
-    this.trash = [];
-    if (count > 0) this.bump();
-    return { erased: count, recordingCleanup: [], state: this.snapshot() };
+    return { erased: erased.length, recordingCleanup, state: this.snapshot() };
+  }
+
+  /** The recordings of erased notes whose audio the device has not yet confirmed gone. */
+  pendingRecordingCleanup(): readonly NotesTrashRecordingCleanup[] {
+    return this.recordingCleanup;
+  }
+
+  /** Forget a recording whose audio the device confirmed gone. */
+  completeRecordingCleanup(operationId: unknown): void {
+    this.recordingCleanup = this.recordingCleanup.filter((entry) => entry.operationId !== operationId);
+    this.persist();
   }
 
   private bump(): void {
     this.revision += 1;
-    writeStorageJson("notes", { notes: this.notes, trash: this.trash, revision: this.revision }, this.nativeStore);
+    this.persist();
+  }
+
+  private saved(): SavedNotes {
+    return { notes: this.notes, trash: this.trash, revision: this.revision, recordingCleanup: this.recordingCleanup };
+  }
+
+  private persist(): void {
+    writeStorageJson("notes", this.saved(), this.nativeStore);
   }
 }
 
@@ -1220,6 +1265,15 @@ function clockFromSaved(saved: Partial<ClockSnapshot>): ClockSnapshot {
   };
 }
 
+function mergeClockRows<T extends ClockAlarmRecord | ClockTimerRecord>(kept: readonly T[], incoming: readonly T[], deletedIds: readonly string[]): T[] {
+  const rows = new Map(kept.map((row) => [row.id, row]));
+  for (const row of incoming) {
+    const current = rows.get(row.id);
+    if (current === undefined || supersedes(row, current)) rows.set(row.id, row);
+  }
+  return [...rows.values()].filter((row) => !deletedIds.includes(row.id));
+}
+
 /** Persistent Clock store matching `@repo/launcher-records` `ClockSnapshot`. */
 export class IosClockStore extends IosSnapshotStore<ClockSnapshot> {
   constructor(nativeStore?: ElizaNativeStorePlugin) {
@@ -1230,16 +1284,18 @@ export class IosClockStore extends IosSnapshotStore<ClockSnapshot> {
     return this.state.alarms.length > 0 || this.state.timers.length > 0 || this.state.world.length > 0 || this.state.version > 0;
   }
 
-  /** Replace the synchronized clock state from a `PUT /api/alpha/clock` payload. */
+  /** Merge a `PUT /api/alpha/clock` payload: the newer of each alarm and timer stays, and only an id listed as deleted goes. */
   sync(payload: Partial<ClockSnapshot>): ClockSnapshot {
+    const deletedAlarmIds = [...this.state.deletedAlarmIds, ...(payload.deletedAlarmIds ?? [])];
+    const deletedTimerIds = [...this.state.deletedTimerIds, ...(payload.deletedTimerIds ?? [])];
     this.state = {
-      version: this.state.version + 1,
+      version: Math.max(this.state.version, payload.version ?? 0) + 1,
       updatedAtMs: Date.now(),
-      alarms: Array.isArray(payload.alarms) ? payload.alarms : this.state.alarms,
-      timers: Array.isArray(payload.timers) ? payload.timers : this.state.timers,
+      alarms: mergeClockRows(this.state.alarms, payload.alarms ?? [], deletedAlarmIds),
+      timers: mergeClockRows(this.state.timers, payload.timers ?? [], deletedTimerIds),
       world: Array.isArray(payload.world) ? payload.world : this.state.world,
-      deletedAlarmIds: Array.isArray(payload.deletedAlarmIds) ? payload.deletedAlarmIds : this.state.deletedAlarmIds,
-      deletedTimerIds: Array.isArray(payload.deletedTimerIds) ? payload.deletedTimerIds : this.state.deletedTimerIds,
+      deletedAlarmIds: remembered(deletedAlarmIds, []),
+      deletedTimerIds: remembered(deletedTimerIds, []),
     };
     this.persist();
     return this.state;
@@ -1280,7 +1336,7 @@ export class IosClockStore extends IosSnapshotStore<ClockSnapshot> {
       version: this.state.version + 1,
       updatedAtMs: now,
       alarms: this.state.alarms.filter((a) => a.id !== id),
-      deletedAlarmIds: [...this.state.deletedAlarmIds, id].slice(-64),
+      deletedAlarmIds: remembered([...this.state.deletedAlarmIds], [id]),
     };
     this.persist();
     return existing;
@@ -1318,7 +1374,7 @@ export class IosClockStore extends IosSnapshotStore<ClockSnapshot> {
       version: this.state.version + 1,
       updatedAtMs: now,
       timers: this.state.timers.filter((t) => t.id !== id),
-      deletedTimerIds: [...this.state.deletedTimerIds, id].slice(-64),
+      deletedTimerIds: remembered([...this.state.deletedTimerIds], [id]),
     };
     this.persist();
     return existing;
@@ -1507,9 +1563,14 @@ export class IosRemindersStore extends IosSnapshotStore<RemindersSnapshot> {
     return updated;
   }
 
-  /** Complete an existing reminder item by id. */
+  /** Complete an existing reminder item by id, moving a repeating one to its next date. */
   completeItem(id: string): ReminderItemRecord | undefined {
-    return this.updateItem(id, { completed: true, completedAtMs: Date.now(), snoozedUntilMs: null });
+    const existing = this.state.items.find((item) => item.id === id);
+    if (existing === undefined || existing.completed) return existing;
+    const now = Date.now();
+    const landed = completeReminderOccurrence(existing, now);
+    if (landed !== undefined) this.commitItems(now, this.state.items.map((item) => (item.id === id ? landed : item)));
+    return landed;
   }
 
   /** Reopen an existing reminder item by id. */
@@ -1525,7 +1586,7 @@ export class IosRemindersStore extends IosSnapshotStore<RemindersSnapshot> {
 
   /** Snooze an existing reminder item until a specific epoch millisecond timestamp (or clear snooze with `null`). */
   snoozeItem(id: string, snoozedUntilMs: number | null): ReminderItemRecord | undefined {
-    return this.updateItem(id, { snoozedUntilMs });
+    return this.updateItem(id, { snoozedUntilMs, notifiedAtMs: null });
   }
 
   /** Restore a previously completed or deleted reminder item back to its prior snapshot state. */
@@ -1537,9 +1598,9 @@ export class IosRemindersStore extends IosSnapshotStore<RemindersSnapshot> {
     );
     const existing = this.state.items.find((item) => item.id === id);
     if (existing) {
+      const { history: _history, ...beyondHistory } = existing;
       const restored: ReminderItemRecord = {
-        ...existing,
-        ...(prior ?? {}),
+        ...(prior === undefined ? existing : { ...beyondHistory, ...prior }),
         id: existing.id,
         listId: resolveListId(prior?.listId ?? existing.listId),
         title: typeof prior?.title === "string" && prior.title.trim() !== "" ? prior.title.trim() : existing.title,

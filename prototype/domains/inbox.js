@@ -44,7 +44,7 @@ function senderAddress(from) {
 function syncInboxBadge(S) {
   if (!S.badges) return;
   const I = S.inbox;
-  if (!I || S.scenario === "signed-out") { S.badges.Inbox = null; return; }
+  if (!I || S.scenario === "signed-out" || S.scenario === "empty") { S.badges.Inbox = null; return; }
   const unread = I.mails.filter((m) => m.account === I.selectedAccount && m.folder === "Incoming" && m.unread && !I.asideIds.includes(m.id)).length;
   S.badges.Inbox = unread > 0 ? { count: unread } : null;
 }
@@ -108,9 +108,10 @@ function createInboxState() {
         {
           id: "shelf-1",
           account: 1,
-          to: ["pilot-team@alphacompute.ai"],
+          to: ["pilot-team@alphacompute.ai"], cc: [], bcc: [],
           subject: "Pilot release checklist",
           body: "1. Verify OTA signature\n2. Confirm Pixel carrier bundle\n3. Notify early testers",
+          attachments: [],
           gmailCopy: true,
         },
       ],
@@ -215,6 +216,11 @@ function activeAccount(S) {
   return S.inbox.accounts.find((a) => a.id === S.inbox.selectedAccount) || null;
 }
 
+function untouchedDraft({ composeKind, draft: d }) {
+  return composeKind === "Fresh" && !d.subject && !d.body && !d.attachments.length
+    && !["to", "cc", "bcc"].some(field => d[field].length || d[field + "Input"]);
+}
+
 function renderComposer(S) {
   const I = S.inbox;
   const d = I.draft;
@@ -224,8 +230,7 @@ function renderComposer(S) {
   const hasInvalid = [...d.to, ...d.cc, ...d.bcc].some((a) => !validEmail(a));
   const canSubmit = d.to.length > 0 && !hasInvalid && canSendGrant;
 
-  const untouched = I.composeKind === "Fresh" && !d.subject && !d.body && !d.attachments.length
-    && !["to", "cc", "bcc"].some(field => d[field].length || d[field + "Input"]);
+  const untouched = untouchedDraft(I);
   const nativeDraft = P.nativeSuite && !I.draftReview && !I.discardConfirm && !I.sendOutcome && !I.contactsPickerOpen;
   const chipField = (field, label) => P.nativeSuite && field !== "bcc"
     ? `<input class="field" aria-label="${label}" placeholder="${label}" value="${esc(d[field + "Input"] || d[field].join(", "))}" data-native-control="${label}" data-input="inbox-recipient" data-field="${field}" data-proto-id="compose-${field}-input" />`
@@ -318,7 +323,7 @@ function renderComposer(S) {
     ${ui.header({
       title: titles[I.composeKind] || "New message",
       detail: true,
-      leading: ui.iconBtn({ icon: "chevronLeft", ariaLabel: P.nativeSuite && untouched ? "Close compose" : "Set aside draft", act: "inbox-set-aside", attrs: ui.native(untouched && "Close compose", true), id: "compose-set-aside" }),
+      leading: ui.iconBtn({ icon: "chevronLeft", ariaLabel: P.nativeSuite ? "Close compose" : "Set aside draft", act: "inbox-leave-compose", attrs: ui.native(untouched && "Close compose", true), id: "compose-set-aside" }),
       actions: [
         ui.iconBtn({ icon: "paperclip", ariaLabel: "Attach file", act: "inbox-draft-attach", id: "compose-attach-btn" }),
         ui.iconBtn({ icon: "trash", ariaLabel: "Discard draft", act: "inbox-ask-discard", id: "compose-discard-btn" }),
@@ -380,6 +385,44 @@ function threadMessage(I, mail) {
   const pos = Math.min(Math.max(0, I.threadPos), thread.length - 1);
   return { thread, pos, current: thread[pos] };
 }
+
+function shelveDraft(I) {
+  const d = I.draft;
+  const existing = I.shelf.find((x) => x.id === d.id);
+  const kept = {
+    id: d.id, account: d.account, to: [...d.to], cc: [...d.cc], bcc: [...d.bcc],
+    toInput: d.toInput, ccInput: d.ccInput, bccInput: d.bccInput,
+    subject: d.subject, body: d.body, attachments: [...d.attachments], gmailCopy: d.gmailSync === "saved",
+  };
+  if (existing) Object.assign(existing, kept);
+  else if ([d.to, d.cc, d.bcc, d.attachments].some((x) => x.length)
+    || [d.toInput, d.ccInput, d.bccInput, d.subject, d.body].some((x) => x.trim())) I.shelf.unshift(kept);
+}
+
+function setDraftAside(I, ctx) {
+  shelveDraft(I);
+  I.composeOpen = false;
+  if (I.shelf.some((x) => x.id === I.draft.id)) ctx.showToast("Draft set aside on phone");
+}
+
+function leaveComposer(I, ctx) {
+  if (!P.nativeSuite) setDraftAside(I, ctx);
+  else if (untouchedDraft(I)) I.composeOpen = false;
+  else I.discardConfirm = true;
+}
+
+P.composeMail = (S, to = []) => {
+  const I = S.inbox;
+  if (I.composeOpen) shelveDraft(I);
+  Object.assign(I, {
+    composeOpen: true, composeKind: "Fresh", optionsOpen: false, sendOutcome: null, draftReview: null, discardConfirm: false,
+    draft: {
+      id: `d-${Date.now()}`, account: I.selectedAccount || 1,
+      to, toInput: "", cc: [], ccInput: "", bcc: [], bccInput: "",
+      subject: "", body: "", attachments: [], keeping: "kept", gmailSync: "none", refusal: null,
+    },
+  });
+};
 
 P.selectedInboxMail = (S) => {
   const I = S.inbox;
@@ -530,7 +573,50 @@ function renderMessageView(S, mail) {
     </div>
     ${linkSheet}
     ${attSheet}
+    ${renderChangeReview(I)}
   </div>`;
+}
+
+function renderChangeReview(I) {
+  return I.changeReview ? ui.sheet({
+    id: "inbox-change-review",
+    title: `${OP_LABELS[I.changeReview.kind] || I.changeReview.kind}?`,
+    description: `${I.changeReview.ids.length} ${I.changeReview.ids.length === 1 ? "message" : "messages"} selected`,
+    closeAct: "inbox-change-cancel",
+    scrimAct: "inbox-change-cancel",
+    body: ui.listGroup({
+      rows: I.changeReview.ids.map((id) => {
+        const m = I.mails.find((x) => x.id === id);
+        return ui.listRow({ title: esc(m ? m.subject : id), detail: esc(m ? senderName(m.from) : ""), id: `inbox-rev-${id}` });
+      }),
+    }),
+    actions: [
+      ui.button({ label: "Cancel", variant: "secondary", act: "inbox-change-cancel", id: "inbox-change-cancel" }),
+      ui.button({
+        label: OP_LABELS[I.changeReview.kind] || "Confirm",
+        variant: I.changeReview.kind === "Trash" ? "destructive" : "primary",
+        act: "inbox-change-confirm",
+        id: "inbox-change-confirm",
+      }),
+    ].join(""),
+  }) : "";
+}
+
+function listedMails(S) {
+  const I = S.inbox;
+  const acc = activeAccount(S);
+  const spamOrTrashUnavailable = (I.folder === "Spam" || I.folder === "Trashed") && !I.searchableSpamTrash;
+  if (S.scenario === "empty" || S.scenario === "signed-out" || !S.account.signedIn || !acc || spamOrTrashUnavailable) return [];
+  const q = (I.submittedQuery || "").trim().toLowerCase();
+  return I.mails.filter((m) => {
+    if (m.account !== acc.id || I.asideIds.includes(m.id)) return false;
+    const folderOk = I.folder === "AllMail" ? m.folder !== "Trashed" && m.folder !== "Spam"
+      : I.folder === "Starred" ? m.starred && m.folder !== "Trashed"
+        : m.folder === I.folder;
+    if (!folderOk || (P.nativeSuite && I.unreadOnly && !m.unread)) return false;
+    if (q && !m.subject.toLowerCase().includes(q) && !m.from.toLowerCase().includes(q) && !m.snippet.toLowerCase().includes(q)) return false;
+    return true;
+  });
 }
 
 function openInboxAccount(S) {
@@ -559,15 +645,7 @@ function renderInbox(S) {
   const folders = P.nativeSuite ? FOLDERS : PRIMARY_FOLDERS;
   const unreadAction = I.unreadOnly ? "Show all mail" : "Unread only";
   const q = (I.submittedQuery || "").trim().toLowerCase();
-  const visibleMails = (isEmpty || signedOut || !acc || spamOrTrashUnavailable) ? [] : I.mails.filter((m) => {
-    if (m.account !== acc.id || I.asideIds.includes(m.id)) return false;
-    const folderOk = I.folder === "AllMail" ? m.folder !== "Trashed" && m.folder !== "Spam"
-      : I.folder === "Starred" ? m.starred && m.folder !== "Trashed"
-        : m.folder === I.folder;
-    if (!folderOk || (P.nativeSuite && I.unreadOnly && !m.unread)) return false;
-    if (q && !m.subject.toLowerCase().includes(q) && !m.from.toLowerCase().includes(q) && !m.snippet.toLowerCase().includes(q)) return false;
-    return true;
-  });
+  const visibleMails = listedMails(S);
 
   const shelfRows = draftsFolder && acc && !signedOut && !isEmpty
     ? I.shelf.filter((s) => s.account === acc.id)
@@ -760,29 +838,6 @@ function renderInbox(S) {
     }
   }
 
-  const changeReviewSheet = I.changeReview ? ui.sheet({
-    id: "inbox-change-review",
-    title: `${OP_LABELS[I.changeReview.kind] || I.changeReview.kind}?`,
-    description: `${I.changeReview.ids.length} ${I.changeReview.ids.length === 1 ? "message" : "messages"} selected`,
-    closeAct: "inbox-change-cancel",
-    scrimAct: "inbox-change-cancel",
-    body: ui.listGroup({
-      rows: I.changeReview.ids.map((id) => {
-        const m = I.mails.find((x) => x.id === id);
-        return ui.listRow({ title: esc(m ? m.subject : id), detail: esc(m ? senderName(m.from) : ""), id: `inbox-rev-${id}` });
-      }),
-    }),
-    actions: [
-      ui.button({ label: "Cancel", variant: "secondary", act: "inbox-change-cancel", id: "inbox-change-cancel" }),
-      ui.button({
-        label: OP_LABELS[I.changeReview.kind] || "Confirm",
-        variant: I.changeReview.kind === "Trash" ? "destructive" : "primary",
-        act: "inbox-change-confirm",
-        id: "inbox-change-confirm",
-      }),
-    ].join(""),
-  }) : "";
-
   const shelfDiscardDialog = I.shelfDiscardOpen ? ui.dialog({
     id: "inbox-shelf-discard-dialog",
     title: `Discard ${I.shelfChosenIds.length} ${I.shelfChosenIds.length === 1 ? "draft" : "drafts"}?`,
@@ -842,7 +897,7 @@ function renderInbox(S) {
         ${id === I.folder ? "data-screen-withheld" : ""} ${!I.searchableSpamTrash && ["Spam","Trashed"].includes(id) ? "disabled" : ""}>${label}</button>`).join("")}
     </div>` : ""}
     <div class="screen-scroll">${body}</div>
-    ${changeReviewSheet}
+    ${renderChangeReview(I)}
     ${shelfDiscardDialog}
     ${fileOfferSheet}
     ${suggestionSheet}
@@ -950,11 +1005,7 @@ P.registerDomain("inbox", {
       if (idx >= 0) S.inbox.chosenIds.splice(idx, 1);
       else S.inbox.chosenIds.push(id);
     },
-    "inbox-select-all": (S) => {
-      S.inbox.chosenIds = S.inbox.mails
-        .filter((m) => m.account === S.inbox.selectedAccount && (S.inbox.folder === "AllMail" ? m.folder !== "Trashed" : S.inbox.folder === "Starred" ? m.starred : m.folder === S.inbox.folder))
-        .map((m) => m.id);
-    },
+    "inbox-select-all": (S) => { S.inbox.chosenIds = listedMails(S).map((m) => m.id); },
     "inbox-select-clear": (S) => { S.inbox.chosenIds = []; },
     "inbox-open-msg": (S, el) => {
       const m = S.inbox.mails.find((x) => x.id === el.dataset.id);
@@ -1049,17 +1100,7 @@ P.registerDomain("inbox", {
     "inbox-dismiss-earlier": (S) => { S.inbox.earlierSend = null; },
 
     // Composer, Shelf & Handoffs
-    "inbox-open-compose": (S) => {
-      S.inbox.composeOpen = true;
-      S.inbox.composeKind = "Fresh";
-      S.inbox.optionsOpen = false;
-      S.inbox.sendOutcome = null;
-      S.inbox.draft = {
-        id: `d-${Date.now()}`, account: S.inbox.selectedAccount || 1,
-        to: [], toInput: "", cc: [], ccInput: "", bcc: [], bccInput: "",
-        subject: "", body: "", attachments: [], keeping: "kept", gmailSync: "none", refusal: null,
-      };
-    },
+    "inbox-open-compose": (S) => { P.composeMail(S); },
     "inbox-compose-reply": (S, el) => {
       const m = S.inbox.mails.find((x) => x.id === el.dataset.id);
       if (!m) return;
@@ -1068,10 +1109,15 @@ P.registerDomain("inbox", {
       S.inbox.composeKind = kind;
       S.inbox.sendOutcome = null;
       const toAddr = m.replyTo || senderAddress(m.from);
+      const covered = new Set([toAddr, S.inbox.accounts.find((a) => a.id === m.account)?.email || ""].map((x) => x.toLowerCase()));
+      const others = [...(m.to || []), ...(m.cc || [])].filter((x) => {
+        const key = x.toLowerCase();
+        return !covered.has(key) && covered.add(key);
+      });
       S.inbox.draft = {
         id: `d-${Date.now()}`, account: m.account,
         to: kind === "Forward" ? [] : [toAddr], toInput: "",
-        cc: kind === "ReplyAll" ? (m.cc || []) : [], ccInput: "", bcc: [], bccInput: "",
+        cc: kind === "ReplyAll" ? others : [], ccInput: "", bcc: [], bccInput: "",
         subject: kind === "Forward" ? `Fwd: ${m.subject}` : (m.subject.startsWith("Re:") ? m.subject : `Re: ${m.subject}`),
         body: kind === "Forward" ? `\n\n--- Forwarded message ---\n${m.body}` : "",
         attachments: [], keeping: "kept", gmailSync: "none", refusal: null,
@@ -1083,8 +1129,9 @@ P.registerDomain("inbox", {
       S.inbox.composeOpen = true;
       S.inbox.composeKind = "Saved";
       S.inbox.draft = {
-        id: s.id, account: s.account, to: [...s.to], toInput: "", cc: [], ccInput: "", bcc: [], bccInput: "",
-        subject: s.subject, body: s.body, attachments: [], keeping: "kept", gmailSync: s.gmailCopy ? "saved" : "none", refusal: null,
+        id: s.id, account: s.account,
+        to: [...s.to], toInput: s.toInput || "", cc: [...s.cc], ccInput: s.ccInput || "", bcc: [...s.bcc], bccInput: s.bccInput || "",
+        subject: s.subject, body: s.body, attachments: [...s.attachments], keeping: "kept", gmailSync: s.gmailCopy ? "saved" : "none", refusal: null,
       };
     },
     "inbox-shelf-toggle-pick": (S, el) => {
@@ -1102,17 +1149,8 @@ P.registerDomain("inbox", {
       S.inbox.selecting = false;
       ctx.showToast("Discarded selected drafts");
     },
-    "inbox-set-aside": (S, el, ctx) => {
-      const d = S.inbox.draft;
-      const existing = S.inbox.shelf.find((x) => x.id === d.id);
-      if (existing) {
-        existing.to = [...d.to]; existing.subject = d.subject; existing.body = d.body;
-      } else if (d.to.length || d.subject.trim() || d.body.trim()) {
-        S.inbox.shelf.unshift({ id: d.id, account: d.account, to: [...d.to], subject: d.subject, body: d.body, gmailCopy: d.gmailSync === "saved" });
-      }
-      S.inbox.composeOpen = false;
-      ctx.showToast("Draft set aside on phone");
-    },
+    "inbox-set-aside": (S, el, ctx) => { setDraftAside(S.inbox, ctx); },
+    "inbox-leave-compose": (S, el, ctx) => { leaveComposer(S.inbox, ctx); },
     "inbox-ask-discard": (S) => { S.inbox.discardConfirm = true; },
     "inbox-cancel-discard": (S) => { S.inbox.discardConfirm = false; },
     "inbox-confirm-discard": (S, el, ctx) => {
@@ -1241,8 +1279,8 @@ P.registerDomain("inbox", {
     "*": (S) => { S.inbox.optionsOpen = false; S.inbox.foldersOpen = false; syncInboxBadge(S); },
   },
 
-  onBack: (S) => {
-    if (S.view !== "Inbox" || S.account.sheetOpen) return false;
+  onBack: (S, ctx) => {
+    if (S.view !== "Inbox" || S.account.sheetOpen || S.assistantDetent !== "Bar") return false;
     const I = S.inbox;
     if (I.fileOffer) { I.fileOffer = null; return true; }
     if (I.suggestionOffer) { I.suggestionOffer = null; return true; }
@@ -1252,7 +1290,7 @@ P.registerDomain("inbox", {
     if (I.shelfDiscardOpen) { I.shelfDiscardOpen = false; return true; }
     if (I.linkReview) { I.linkReview = null; return true; }
     if (I.attachmentReview) { I.attachmentReview = null; return true; }
-    if (I.composeOpen) { I.composeOpen = false; return true; }
+    if (I.composeOpen) { leaveComposer(I, ctx); return true; }
     if (I.openId) { I.openId = null; return true; }
     if (I.optionsOpen) { I.optionsOpen = false; return true; }
     if (I.foldersOpen) { I.foldersOpen = false; return true; }

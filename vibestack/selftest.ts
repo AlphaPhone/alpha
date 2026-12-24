@@ -8950,6 +8950,15 @@ await win.close();
       ["mv gen /tmp/gen-before && pnpm gen && diff -r /tmp/gen-before gen", "allow"], ["mv .spec-cache /tmp/spec-cache-old", "allow"], ["mv test /tmp/old", "ask"],
     ];
     assert.deepEqual(judged(moves), moves, "a test moved where it is still a test is not deleted, and moving a directory the tools own aside is no edit of it");
+    for (const file of ["src/[post-id]/page.tsx", "tests/[post-id]/page.test.tsx", "tests/7.test.ts"]) {
+      fs.mkdirSync(path.dirname(path.join(shell, file)), { recursive: true });
+      fs.writeFileSync(path.join(shell, file), "");
+    }
+    const routes: [string, string][] = [
+      ["rm -rf 'src/[post-id]/page.tsx'", "allow"], ['cp src/x.ts "src/[user-id].ts"', "allow"], ["rm 'src/[post-id]'/*.tsx", "allow"],
+      ["rm 'tests/[post-id]/page.test.tsx'", "ask"], ["rm 'tests/[post-id]'/*.tsx", "ask"], ["rm tests/[z-0].test.ts", "ask"], ["cp src/x.ts [z-a]en/a.ts", "deny"],
+    ];
+    assert.deepEqual(judged(routes), routes, "a bracket whose range runs backwards is a route's own name or any one character, not an error");
     const unreadable: [string, string][] = [["rm -f x/old; echo {} > spec/lock.json", "deny"], ["mv x/lock.json spec", "deny"], ["rm -rf x/old", "allow"], ["cp src/x.ts x/old", "allow"]];
     assert.deepEqual(judged(unreadable), unreadable, "a path through a regular file is a path to nothing, not an error that lets the line through");
     const found: [string, string][] = [

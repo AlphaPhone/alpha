@@ -468,7 +468,7 @@ const IGNORED_URL_HOSTS = new Set([
   "schemas.xmlsoap.org",
 ]);
 
-const SKIP_DIR_NAMES = new Set([
+const SOURCE_SKIP_DIR_NAMES = new Set([
   "node_modules",
   "dist",
   "gen",
@@ -477,22 +477,19 @@ const SKIP_DIR_NAMES = new Set([
   ".spec-cache",
   ".studio",
   "coverage",
-  "target",
   ".venv",
   "venv",
   "__pycache__",
   ".pytest_cache",
   ".mypy_cache",
   ".ruff_cache",
-  "out",
-  "cache",
-  "broadcast",
-  "lib",
   ".build",
   "DerivedData",
   ".gradle",
-  "build",
 ]);
+/** Also skips the output and vendored directories a toolchain keeps beside its project file; under `src/` these names hold source. */
+const SKIP_DIR_NAMES = new Set([...SOURCE_SKIP_DIR_NAMES, "target", "out", "cache", "broadcast", "lib", "build"]);
+const PROJECT_FILE_RE = /^(?:package\.json|foundry\.toml|pyproject\.toml|setup\.py|Cargo\.toml)$/;
 const SOURCE_FILE_RE = /\.(?:[mc]?ts|tsx|[mc]?jsx?|vibex?|rs|py|sol|swift|kt)$/;
 const IMPORT_SPECIFIER_RE = /(?:from\s+|import\s*\(\s*|require\s*\(\s*)["']([^"']+)["']/g;
 const URL_LITERAL_RE = /["'`]((?:https?|wss?|grpcs?):\/\/[^\s"'`<>)]+)["'`]/g;
@@ -896,8 +893,10 @@ function walkSourceFiles(root: string, relDir: string, ignoreDirs: readonly stri
   if (isIgnoredDir(normDir, ignoreDirs)) return;
   const fullDir = path.resolve(root, normDir);
   if (!fs.existsSync(fullDir)) return;
-  for (const entry of fs.readdirSync(fullDir, { withFileTypes: true })) {
-    if (SKIP_DIR_NAMES.has(entry.name)) continue;
+  const entries = fs.readdirSync(fullDir, { withFileTypes: true });
+  const skipNames = entries.some((entry) => PROJECT_FILE_RE.test(entry.name)) ? SKIP_DIR_NAMES : SOURCE_SKIP_DIR_NAMES;
+  for (const entry of entries) {
+    if (skipNames.has(entry.name)) continue;
     const childRel = normalizeRelPosix(path.posix.join(normDir, entry.name));
     if (entry.isDirectory()) {
       if (entry.name === "test" || entry.name === "tests" || entry.name === "__tests__") continue;

@@ -600,8 +600,21 @@ module node {
       assert.strictEqual(stateAfterLocal.transcriptions.length, 0)
       assert.strictEqual(stateAfterLocal.syntheses.length, 0)
 
+      let spokenPcm = Buffer.alloc(0)
+      const fetchInOddPieces: typeof fetch = async (input, init) => {
+        const answer = await transport.fetch(input, init)
+        if (!String(input).endsWith("/tts/bytes")) return answer
+        const pcm = Buffer.from(await answer.arrayBuffer())
+        spokenPcm = Buffer.concat([spokenPcm, pcm])
+        return new Response(new ReadableStream<Uint8Array>({
+          start(controller) {
+            for (const [from, to] of [[0, 1], [1, 1370], [1370, 4001], [4001, pcm.byteLength]]) controller.enqueue(new Uint8Array(pcm.subarray(from, to)))
+            controller.close()
+          },
+        }))
+      }
       const fallbackWorker = alphaCloudWorker(profileText, {
-        fetch: transport.fetch,
+        fetch: fetchInOddPieces,
         verifyToken: async () => ({ userId: "usr-local", organizationId: "org-1" }),
         connectWebSocket: async () => {
           throw new Error("ws_blocked")
@@ -617,7 +630,10 @@ module node {
       )
       assert.strictEqual(withFallback.status, 200)
       const fallbackEvents = await readNdjson(withFallback)
-      assert.isTrue(fallbackEvents.some((e) => e.t === "audio_chunk"))
+      const heard = fallbackEvents.filter((e) => e.t === "audio_chunk").map((e) => Buffer.from(String(e.pcm16Base64), "base64"))
+      assert.isAbove(spokenPcm.byteLength, 4001)
+      assert.isTrue(heard.every((pcm) => pcm.byteLength > 0 && pcm.byteLength % 2 === 0))
+      assert.isTrue(Buffer.concat(heard).equals(spokenPcm))
       const stateAfterFallback = await cartesiaState(cartesia)
       assert.strictEqual(stateAfterFallback.transcriptions.length, 0)
       assert.isTrue(stateAfterFallback.syntheses.some((s) => s.endpoint === "/tts/bytes"))
@@ -635,9 +651,19 @@ module node {
     try {
       const { profileText, env, allowedOrigin, transport } = buildProfileAndEnv(cerebras.baseUrl, cartesia)
       const { pairs, createSocketPair } = makePairCollector()
+      const usages: VoiceTurnUsage[] = []
+      const meteredOnce = async (turnId: string) => {
+        for (let tries = 0; tries < 200 && !usages.some((usage) => usage.turnId === turnId); tries += 1) await Effect.runPromise(Effect.sleep("10 millis"))
+        const metered = usages.filter((usage) => usage.turnId === turnId)
+        assert.strictEqual(metered.length, 1)
+        return metered[0]
+      }
       const worker = alphaCloudWorker(profileText, {
         ...transport,
         verifyToken: async (token) => (token === "ws-token" ? { userId: "usr-ws", organizationId: "org-1" } : undefined),
+        reportUsage: async (usage) => {
+          usages.push(usage)
+        },
         createSocketPair,
       })
 
@@ -693,6 +719,8 @@ module node {
       const stateAfterCancel = await cartesiaState(cartesia)
       assert.strictEqual(stateAfterCancel.cancelledContexts.length, 1)
       assert.isTrue(cerebras.requests[cerebras.requests.length - 1].aborted)
+      const heardReply = { llmChars: "First spoken sentence right away. ".length, ttsChars: "First spoken sentence right away.".length }
+      assert.include(await meteredOnce("ws-barge-2"), { ...heardReply, sttBytes: 0, llmPromptChars: "Tell me a long story.".length })
 
       client.send(new Uint8Array([1, 2, 3]))
       await collected.waitFor(() => collected.jsonFrames.some((f) => f.t === "error" && f.code === "invalid_pcm16"))
@@ -704,7 +732,30 @@ module node {
       await collected.waitFor(() => collected.jsonFrames.some((f) => f.t === "turn_done" && f.turnId === "ws-turn-3"))
       const turn3Done = collected.jsonFrames.find((f) => f.t === "turn_done" && f.turnId === "ws-turn-3")
       assert.strictEqual(turn3Done?.text, "Back on track.")
+
+      cerebras.setChunks(["First spoken sentence right away. ", "Never heard."])
+      const hungUp = cerebras.pauseAfterFirstChunk()
+      client.send(makePcm16(1280))
+      client.send(JSON.stringify({ t: "commit", turnId: "ws-hang-up-4" }))
+      await collected.waitFor(() => collected.jsonFrames.some((f) => f.t === "llm_delta" && f.turnId === "ws-hang-up-4"))
       client.close(1000, "done")
+      await hungUp.requestAborted
+      hungUp.release()
+      assert.include(await meteredOnce("ws-hang-up-4"), { ...heardReply, sttBytes: 1280 })
+
+      const disconnected = cerebras.pauseAfterFirstChunk()
+      const turn = await worker.fetch(new Request(`https://api.alphaphone.dev${ALPHA_VOICE_TURN_PATH}`, {
+        method: "POST",
+        headers: { Authorization: "Bearer ws-token", "Content-Type": "application/json" },
+        body: JSON.stringify({ turnId: "http-hang-up-5", audio: { pcm16Base64: toBase64(makePcm16(3200)) }, tts: true }),
+      }), env)
+      const reader = turn.body?.getReader()
+      let received = ""
+      while (reader && !received.includes("llm_delta")) received += Buffer.from((await reader.read()).value ?? []).toString("utf8")
+      await reader?.cancel()
+      await disconnected.requestAborted
+      disconnected.release()
+      assert.include(await meteredOnce("http-hang-up-5"), { ...heardReply, sttBytes: 3200 })
     } finally {
       await cerebras.close()
       await cartesia.stop()
@@ -802,6 +853,30 @@ module node {
       await readNdjson(recovered)
       await Promise.all(waited)
       assert.strictEqual((await postTurn({ text: "After depletion", tts: false }, { Authorization: "Bearer good-token" })).status, 402)
+
+      const { pairs, createSocketPair } = makePairCollector()
+      let finishVerifying: (() => void) | undefined
+      const verified = new Promise<void>((resolve) => {
+        finishVerifying = resolve
+      })
+      const slowToVerify = alphaCloudWorker(profileText, {
+        ...transport,
+        createSocketPair,
+        verifyToken: async () => {
+          await verified
+          return { userId: "usr-leaver", organizationId: "org-1" }
+        },
+      })
+      for (let index = 0; index < VOICE_LIMITS.maxConcurrentSocketsPerKey; index += 1) {
+        await slowToVerify.fetch(new Request(`https://api.alphaphone.dev${ALPHA_VOICE_STREAM_PATH}`, { headers: { Upgrade: "websocket", Origin: allowedOrigin } }), env)
+        const leaver = pairs[index].client
+        leaver.send(JSON.stringify({ t: "hello", token: "leaver-token", tts: false }))
+        await Effect.runPromise(Effect.sleep("1 millis"))
+        leaver.close(1000, "gone")
+      }
+      finishVerifying?.()
+      const { client: returning } = await openWsTestClient(slowToVerify, env, allowedOrigin, pairs, "leaver-token")
+      returning.close(1000, "done")
     } finally {
       await cerebras.close()
       await cartesia.stop()
@@ -1576,20 +1651,31 @@ module node {
     try {
       const { profileText, env, allowedOrigin, transport } = buildProfileAndEnv(cerebras.baseUrl, cartesia)
       const pairs: Array<ReturnType<typeof createMemorySocketPair>> = []
-      let sttOpenAttempts = 0
-      const sttPair = createMemorySocketPair()
+      let clock = 1_000_000
+      const usages: VoiceTurnUsage[] = []
+      const recognisers: Array<{ readonly server: VoiceSocket; readonly heard: Uint8Array[] }> = []
       let sttOpenedResolve: (() => void) | undefined
       const sttOpened = new Promise<void>((resolve) => {
         sttOpenedResolve = resolve
       })
       const worker = alphaCloudWorker(profileText, {
         ...transport,
+        now: () => clock,
+        reportUsage: async (usage) => {
+          usages.push(usage)
+        },
         connectWebSocket: async (url, headers, signal) => {
           if (url.includes("/stt/turns/websocket")) {
-            sttOpenAttempts += 1
             assert.isFalse(url.includes("language="))
+            const pair = createMemorySocketPair()
+            const heard: Uint8Array[] = []
+            pair.server.binaryType = "arraybuffer"
+            pair.server.addEventListener("message", (event) => {
+              if (event.data instanceof ArrayBuffer) heard.push(new Uint8Array(event.data))
+            })
+            recognisers.push({ server: pair.server, heard })
             sttOpenedResolve?.()
-            return sttPair.client
+            return pair.client
           }
           return transport.connectWebSocket(url, headers, signal)
         },
@@ -1614,13 +1700,13 @@ module node {
       client.send(makePcm16(640))
       await sttOpened
       await Promise.resolve()
-      sttPair.server.send(JSON.stringify({ type: "error", message: "unsupported parameter" }))
+      recognisers[0].server.send(JSON.stringify({ type: "error", message: "unsupported parameter" }))
       await Promise.resolve()
       client.send(makePcm16(640))
       client.send(makePcm16(640))
       client.send(makePcm16(640))
       await Promise.resolve()
-      assert.strictEqual(sttOpenAttempts, 1)
+      assert.strictEqual(recognisers.length, 1)
 
       client.send(JSON.stringify({ t: "commit", turnId: "stt-fb-turn-1", tts: false }))
       await collected.waitFor(() => collected.jsonFrames.some((f) => f.t === "turn_done" && f.turnId === "stt-fb-turn-1"))
@@ -1629,6 +1715,45 @@ module node {
       assert.strictEqual(sttFinal?.text, "Fallback batch transcript worked.")
       assert.strictEqual(done?.transcript, "Fallback batch transcript worked.")
       assert.strictEqual(done?.text, "Four.")
+
+      const delivered = () => Effect.runPromise(Effect.sleep("10 millis"))
+      const [beforeError, duringRetryWait, afterRetryWait] = [1, 2, 3].map((value) => new Uint8Array(3200).fill(value))
+      client.send(JSON.stringify({ t: "context", turnId: "stt-lost-turn-2", messages: [{ role: "system", content: "Brief." }], tts: false }))
+      clock += 2_001
+      client.send(beforeError)
+      await delivered()
+      recognisers[1].server.send(JSON.stringify({ type: "error", message: "dropped" }))
+      await delivered()
+      client.send(duringRetryWait)
+      await delivered()
+      clock += 2_001
+      client.send(afterRetryWait)
+      await delivered()
+      assert.strictEqual(recognisers.length, 3)
+      assert.isTrue(Buffer.concat(recognisers[1].heard).equals(beforeError))
+      assert.isTrue(Buffer.concat(recognisers[2].heard).equals(Buffer.concat([beforeError, duringRetryWait, afterRetryWait])))
+      recognisers[2].server.send(JSON.stringify({ type: "turn.end", transcript: "Everything I said." }))
+      await collected.waitFor(() => collected.jsonFrames.some((f) => f.t === "turn_done" && f.turnId === "stt-lost-turn-2"))
+      assert.strictEqual(usages.find((usage) => usage.turnId === "stt-lost-turn-2")?.sttBytes, 9600)
+
+      await queueTranscript(cartesia, "Everything I said next.")
+      client.send(beforeError)
+      await delivered()
+      recognisers[2].server.send(JSON.stringify({ type: "error", message: "dropped" }))
+      await delivered()
+      client.send(duringRetryWait)
+      await delivered()
+      clock += 2_001
+      client.send(afterRetryWait)
+      await delivered()
+      recognisers[3].server.addEventListener("message", (event) => {
+        if (typeof event.data === "string") recognisers[3].server.send(JSON.stringify({ type: "turn.end", transcript: "next." }))
+      })
+      client.send(JSON.stringify({ t: "commit", turnId: "stt-lost-turn-3", messages: [{ role: "system", content: "Brief." }], tts: false }))
+      await collected.waitFor(() => collected.jsonFrames.some((f) => f.t === "turn_done" && f.turnId === "stt-lost-turn-3"))
+      assert.strictEqual(collected.jsonFrames.find((f) => f.t === "turn_done" && f.turnId === "stt-lost-turn-3")?.transcript, "Everything I said next.")
+      await delivered()
+      assert.strictEqual(usages.find((usage) => usage.turnId === "stt-lost-turn-3")?.sttBytes, 9600)
       client.close(1000, "done")
     } finally {
       await cerebras.close()

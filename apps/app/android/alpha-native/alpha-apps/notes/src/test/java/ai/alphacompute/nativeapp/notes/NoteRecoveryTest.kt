@@ -13,10 +13,10 @@ import org.junit.Test
 
 class NoteRecoveryTest {
     private val frame = byteArrayOf(-1, -15, 96, 64, 1, 31, -4, 42)
-    private fun store() = NotesStore(ResilientAlphaAgentTransport(probe = object : BinderBrokerProbe {
+    private fun store(disk: NotesPersistence = InMemoryNotesPersistence()) = NotesStore(ResilientAlphaAgentTransport(probe = object : BinderBrokerProbe {
         override fun tryBind(onConnected: (String?) -> Unit, onDisconnected: () -> Unit) = false
         override fun unbind() = Unit
-    }))
+    }), disk)
 
     private fun temp(block: (File) -> Unit) {
         val root = Files.createTempDirectory("notes-checkpoint").toFile()
@@ -95,6 +95,34 @@ class NoteRecoveryTest {
             assertTrue(store.confirmVoiceDiscard(checkNotNull(store.uiState.value.voiceRecording), recorder::discard))
             assertNull(NoteJournal(root).recover(emptyList()))
         }
+    }
+
+    // spec/app/notes/recording.md, "A recording can be recovered after a crash, and can be found damaged"
+    @Test
+    fun deletingARecordingThatCouldNotBeStoredLeavesNothingToPickUp() = temp { root ->
+        val disk = InMemoryNotesPersistence()
+        var full = false
+        val store = store(object : NotesPersistence by disk {
+            override fun upsert(note: NoteEntry) {
+                check(!full)
+                disk.upsert(note)
+            }
+        })
+        val recorder = NotesVoiceRecorder(root, { error("No microphone") }, { 0L }, NoteJournal(root))
+        store.voiceStored = recorder::stored
+        val id = store.createNote(initialTitle = "Talk")
+        NoteJournal(root).apply { begin("a", id, false).writeBytes(frame) }.checkpoint(true)
+        store.offerInterrupted(recorder)
+        full = true
+        store.keepInterrupted(checkNotNull(store.uiState.value.voiceRecording), recorder)
+        val clip = checkNotNull(store.pendingVoiceSave()).clips.single()
+        full = false
+        assertTrue(store.removeVoiceClip(id, "a"))
+        assertTrue(recorder.eraseDeleted(clip.filePath))
+        store.offerInterrupted(recorder)
+        assertNull(store.uiState.value.voiceRecording)
+        assertEquals(listOf(id), store.uiState.value.notes.map { it.id })
+        assertNull(NoteJournal(root).recover(emptyList()))
     }
 
     @Test

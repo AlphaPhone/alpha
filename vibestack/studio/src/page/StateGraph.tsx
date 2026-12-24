@@ -1111,12 +1111,12 @@ function NodeInspector({
 }) {
   const outgoing = graph.edges.filter((e) => e.from === node.id);
   const incoming = graph.edges.filter((e) => e.to === node.id && e.from !== node.id);
-  const stateParam = (graph.stateType ?? "s")[0].toLowerCase();
+  const stateParam = graph.statusField ? (graph.stateType ?? "s")[0].toLowerCase() : "s";
   const stateType = graph.stateType ?? "State";
   const defaultStory = spec.outline.stories.find((s) => s.title.startsWith("Story:"))?.title ?? spec.outline.stories[0]?.title ?? "Story: State rules";
   const stateCond = graph.statusField
     ? `${stateParam}.${graph.statusField} == ${node.id}`
-    : node.predicate?.replace(/&&/g, "and").replace(/!/g, "not ") ?? "true";
+    : node.condition ?? "true";
 
   const scaffoldInvariant = () => {
     const clean = node.id.replace(/[^A-Za-z0-9]/g, "");

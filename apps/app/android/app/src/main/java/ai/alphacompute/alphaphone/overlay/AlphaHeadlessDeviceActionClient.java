@@ -38,12 +38,14 @@ import android.provider.CallLog;
 import android.provider.CalendarContract;
 import android.provider.ContactsContract;
 import android.provider.Telephony;
+import android.telephony.PhoneNumberUtils;
 import android.util.Log;
 import android.widget.Toast;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.text.Normalizer;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -66,6 +68,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiPredicate;
 import java.util.function.BooleanSupplier;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -199,8 +202,73 @@ public final class AlphaHeadlessDeviceActionClient {
         String keyForSlot(String slot) throws Exception;
     }
 
-    /** Resolved contact phone lookup result for telephony contact targets. */
-    public record ResolvedContact(String displayName, String phoneNumber, boolean ambiguous) {}
+    /** The contact a query resolved to: a phone number for telephony targets, the saved contact for a change or deletion. */
+    public record ResolvedContact(String displayName, String phoneNumber, boolean ambiguous, SavedContact saved) {
+        public ResolvedContact(String displayName, String phoneNumber, boolean ambiguous) {
+            this(displayName, phoneNumber, ambiguous, null);
+        }
+    }
+
+    /** One number or address of a contact and the Data row that holds it. */
+    public record ContactValue(long rowId, String value) {}
+
+    /** The one contact the owner reviews, as the phone held it when it was shown. */
+    public record SavedContact(
+        long contactId,
+        long nameRawContactId,
+        String displayName,
+        List<ContactValue> phoneNumbers,
+        List<ContactValue> emailAddresses
+    ) {}
+
+    // spec/app/contacts/agent.md, "A change is shown line by line, and a removed value never reads as kept"
+    private record ContactValuesChange(List<ContactValue> removed, List<String> added, List<ContactValue> kept) {
+        static ContactValuesChange phones(SavedContact contact, ContactUpdateOperation op) {
+            return of(contact.phoneNumbers(), op.setPhoneNumbers(), op.addPhoneNumbers(), op.removePhoneNumbers(),
+                AlphaHeadlessDeviceActionClient::digitsOnly, AlphaHeadlessDeviceActionClient::phoneDigitsMatch);
+        }
+
+        static ContactValuesChange emails(SavedContact contact, ContactUpdateOperation op) {
+            return of(contact.emailAddresses(), op.setEmailAddresses(), op.addEmailAddresses(), op.removeEmailAddresses(),
+                email -> email.trim().toLowerCase(Locale.ROOT), String::equals);
+        }
+
+        private static ContactValuesChange of(
+            List<ContactValue> saved,
+            List<String> set,
+            List<String> add,
+            List<String> remove,
+            Function<String, String> key,
+            BiPredicate<String, String> same
+        ) {
+            List<String> wanted = set != null ? set : add == null ? List.of() : add;
+            List<ContactValue> removed = new ArrayList<>();
+            List<ContactValue> kept = new ArrayList<>();
+            for (ContactValue row : saved) {
+                String held = key.apply(row.value());
+                boolean drops = set != null
+                    ? set.stream().noneMatch(value -> key.apply(value).equals(held))
+                    : remove != null && remove.stream().anyMatch(value -> same.test(held, key.apply(value)));
+                (drops ? removed : kept).add(row);
+            }
+            List<String> added = wanted.stream()
+                .filter(value -> kept.stream().noneMatch(row -> key.apply(row.value()).equals(key.apply(value))))
+                .toList();
+            return new ContactValuesChange(removed, added, kept);
+        }
+
+        boolean isEmpty() {
+            return removed.isEmpty() && added.isEmpty();
+        }
+
+        void describe(StringBuilder lines, String label) {
+            removed.stream().map(ContactValue::value).distinct()
+                .forEach(value -> lines.append("\nRemove ").append(label).append(": ").append(value));
+            added.forEach(value -> lines.append("\nAdd ").append(label).append(": ").append(value));
+            kept.stream().map(ContactValue::value).distinct()
+                .forEach(value -> lines.append("\nKeep ").append(label).append(": ").append(value));
+        }
+    }
 
     /** Read-only contact resolver used to turn a contact query into a reviewable phone number. */
     @FunctionalInterface
@@ -659,12 +727,6 @@ public final class AlphaHeadlessDeviceActionClient {
         }
     }
 
-    public record PhotosFilterResult(boolean ok, int shown, boolean more) {
-        public static PhotosFilterResult unavailable() {
-            return new PhotosFilterResult(false, 0, false);
-        }
-    }
-
     public record SystemVolumeResult(boolean ok, String stream, int percent, boolean muted) {
         public static SystemVolumeResult unavailable(String stream) {
             return new SystemVolumeResult(false, stream, 0, false);
@@ -991,11 +1053,15 @@ public final class AlphaHeadlessDeviceActionClient {
             return false;
         }
 
-        default ContactWriteStatus updateContact(ContactUpdateOperation op) {
+        default ResolvedContact findContact(String query) {
+            return null;
+        }
+
+        default ContactWriteStatus updateContact(ContactUpdateOperation op, SavedContact contact) {
             return ContactWriteStatus.UNAVAILABLE;
         }
 
-        default ContactWriteStatus deleteContact(String query) {
+        default ContactWriteStatus deleteContact(SavedContact contact) {
             return ContactWriteStatus.UNAVAILABLE;
         }
 
@@ -1059,24 +1125,24 @@ public final class AlphaHeadlessDeviceActionClient {
             return null;
         }
 
-        default PhotosFilterResult filterPhotos(PhotosFilterOperation op) {
-            return PhotosFilterResult.unavailable();
+        default AlphaHeadlessViewOpenHandler.ActionOpenReceipt filterPhotos(PhotosFilterOperation op) {
+            return null;
         }
 
-        default boolean openPhoto(PhotosOpenOperation op) {
-            return false;
+        default AlphaHeadlessViewOpenHandler.ActionOpenReceipt openPhoto(PhotosOpenOperation op) {
+            return null;
         }
 
-        default boolean createNotesFolder(NotesFolderCreateOperation op) {
-            return false;
+        default AlphaHeadlessViewOpenHandler.ActionOpenReceipt createNotesFolder(NotesFolderCreateOperation op) {
+            return null;
         }
 
-        default boolean moveNote(NotesMoveOperation op) {
-            return false;
+        default AlphaHeadlessViewOpenHandler.ActionOpenReceipt moveNote(NotesMoveOperation op) {
+            return null;
         }
 
-        default boolean restoreNote(NotesRestoreOperation op) {
-            return false;
+        default AlphaHeadlessViewOpenHandler.ActionOpenReceipt restoreNote(NotesRestoreOperation op) {
+            return null;
         }
 
         default SystemVolumeResult applySystemVolume(SystemVolumeOperation op) {
@@ -1382,7 +1448,7 @@ public final class AlphaHeadlessDeviceActionClient {
     public AlphaHeadlessDeviceActionClient(Context context) {
         Context appContext = context.getApplicationContext();
         this.keyProvider = slot -> AlphaMediaEnrollmentPlugin.keyForSlot(appContext, slot);
-        this.contactResolver = query -> resolveAndroidContact(appContext, query);
+        this.contactResolver = query -> resolveAndroidContact(appContext, query, false);
         this.actionExecutor = createAndroidDeviceActionExecutor(appContext);
         this.askFirstSupplier = () -> AlphaOverlayChatClient.queryAskBeforeActingEnabled(appContext);
         this.calendarDelivery = (destination, origin, response) -> {
@@ -2726,7 +2792,8 @@ public final class AlphaHeadlessDeviceActionClient {
     private static PhotosFilterOperation parsePhotosFilterOperation(JSONObject operation) {
         String text = optTrimmedString(operation, "text");
         String kind = optTrimmedString(operation, "kind");
-        if (kind != null && !"image".equals(kind) && !"video".equals(kind)) return null;
+        if (operation.has("from") || operation.has("to") || operation.has("favorite") || operation.has("album")) return null;
+        if (kind != null && !"video".equals(kind)) return null;
         if (text != null && text.length() > 256) return null;
         return new PhotosFilterOperation(text, kind);
     }
@@ -3272,7 +3339,7 @@ public final class AlphaHeadlessDeviceActionClient {
         ReviewPrompt prompt = buildReviewPrompt(op, preResolved);
         reviewer.review(
             reviewIdForProposal(proposal.id()),
-            TRACKED_REVIEW_KIND,
+            prompt.approveLabel().isEmpty() ? FILES_NOTICE : TRACKED_REVIEW_KIND,
             prompt.title(),
             prompt.detail(),
             prompt.approveLabel(),
@@ -3309,6 +3376,12 @@ public final class AlphaHeadlessDeviceActionClient {
         if (op instanceof PhoneDialOperation dial) {
             return resolveRecipient(dial.isContactTarget(), dial.targetValue());
         }
+        if (op instanceof ContactUpdateOperation update) {
+            return actionExecutor.findContact(update.query());
+        }
+        if (op instanceof ContactDeleteOperation del) {
+            return actionExecutor.findContact(del.query());
+        }
         return null;
     }
 
@@ -3335,6 +3408,17 @@ public final class AlphaHeadlessDeviceActionClient {
         boolean sameOffset = from.getOffset().equals(until.getOffset());
         return date.format(from) + time.format(from) + (sameOffset ? "" : offset.format(from))
             + " to " + (sameDay ? "" : date.format(until)) + time.format(until) + offset.format(until);
+    }
+
+    // spec/app/contacts/agent.md, "A request is shown only for exactly one number or contact, and a choice is offered only when several or more matched"
+    private static ReviewPrompt unmatchedContact(String title, String query, ResolvedContact resolved) {
+        return new ReviewPrompt(title, resolved != null && resolved.ambiguous()
+            ? "Several contacts match \"" + query + "\". Ask again with the full name."
+            : "Couldn’t find a contact matching \"" + query + "\" on your phone.", "", "Cancel");
+    }
+
+    private static boolean renames(SavedContact contact, ContactUpdateOperation op) {
+        return op.setDisplayName() != null && !op.setDisplayName().equals(contact.displayName());
     }
 
     private ReviewPrompt buildReviewPrompt(DeviceOperation op, ResolvedContact resolved) {
@@ -3401,31 +3485,35 @@ public final class AlphaHeadlessDeviceActionClient {
             return new ReviewPrompt("Open new contact draft?", sb.toString(), "Open draft", "Cancel");
         }
         if (op instanceof ContactUpdateOperation update) {
-            StringBuilder sb = new StringBuilder("Update contact \"").append(update.query()).append("\":");
-            if (update.setDisplayName() != null) sb.append("\nSet name: ").append(update.setDisplayName());
-            if (update.setPhoneNumbers() != null) sb.append("\nSet phones: ").append(String.join(", ", update.setPhoneNumbers()));
-            if (update.setEmailAddresses() != null) sb.append("\nSet emails: ").append(String.join(", ", update.setEmailAddresses()));
-            if (update.addPhoneNumbers() != null && !update.addPhoneNumbers().isEmpty()) {
-                sb.append("\nAdd phones: ").append(String.join(", ", update.addPhoneNumbers()));
+            if (resolved == null || resolved.saved() == null) {
+                return unmatchedContact("Update contact?", update.query(), resolved);
             }
-            if (update.addEmailAddresses() != null && !update.addEmailAddresses().isEmpty()) {
-                sb.append("\nAdd emails: ").append(String.join(", ", update.addEmailAddresses()));
+            SavedContact contact = resolved.saved();
+            var phones = ContactValuesChange.phones(contact, update);
+            var emails = ContactValuesChange.emails(contact, update);
+            boolean renames = renames(contact, update);
+            if (!renames && phones.isEmpty() && emails.isEmpty()) {
+                return new ReviewPrompt("Update contact?",
+                    "\"" + contact.displayName() + "\" would stay as it is. Nothing to change.", "", "Cancel");
             }
-            if (update.removePhoneNumbers() != null && !update.removePhoneNumbers().isEmpty()) {
-                sb.append("\nRemove phones: ").append(String.join(", ", update.removePhoneNumbers()));
+            StringBuilder sb = new StringBuilder("Update contact \"").append(contact.displayName()).append("\":");
+            if (renames) {
+                sb.append("\nRename from: ").append(contact.displayName()).append("\nRename to: ").append(update.setDisplayName());
             }
-            if (update.removeEmailAddresses() != null && !update.removeEmailAddresses().isEmpty()) {
-                sb.append("\nRemove emails: ").append(String.join(", ", update.removeEmailAddresses()));
-            }
+            phones.describe(sb, "phone");
+            emails.describe(sb, "email");
             return new ReviewPrompt("Update contact?", sb.toString(), "Save changes", "Cancel");
         }
         if (op instanceof ContactDeleteOperation del) {
-            return new ReviewPrompt(
-                "Delete contact?",
-                "Permanently delete contact \"" + del.query() + "\" from your phone.",
-                "Delete contact",
-                "Cancel"
-            );
+            if (resolved == null || resolved.saved() == null) {
+                return unmatchedContact("Delete contact?", del.query(), resolved);
+            }
+            SavedContact contact = resolved.saved();
+            StringBuilder sb = new StringBuilder("Permanently delete contact \"").append(contact.displayName())
+                .append("\" from your phone.");
+            new ContactValuesChange(contact.phoneNumbers(), List.of(), List.of()).describe(sb, "phone");
+            new ContactValuesChange(contact.emailAddresses(), List.of(), List.of()).describe(sb, "email");
+            return new ReviewPrompt("Delete contact?", sb.toString(), "Delete contact", "Cancel");
         }
         if (op instanceof CalendarCreateLocalOperation cal) {
             StringBuilder sb = new StringBuilder("Open a new event draft in Calendar:");
@@ -3782,23 +3870,16 @@ public final class AlphaHeadlessDeviceActionClient {
             return ExecutionOutcome.APPLIED;
         }
         if (op instanceof ContactUpdateOperation update) {
-            return executeContactUpdate(rpc, state, id, digest, attemptId, update);
+            return executeContactUpdate(rpc, state, id, digest, attemptId, update, preResolved);
         }
-        if (op instanceof ContactDeleteOperation del) {
-            return executeContactDelete(rpc, state, id, digest, attemptId, del);
+        if (op instanceof ContactDeleteOperation) {
+            return executeContactDelete(rpc, state, id, digest, attemptId, preResolved);
         }
         if (op instanceof CalendarNamedDeleteOperation del) {
             var reply = actionExecutor.deleteLocalCalendarEvent(del.request(), state.servingEpoch());
-            if (openRefused(reply)) {
-                postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
-                return ExecutionOutcome.UNAVAILABLE;
-            }
             JSONObject result = reply != null && reply.switched() && reply.errorCode() == null
                 ? del.request().checkedResult(reply.resultJson()) : null;
-            if (result == null) {
-                postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
-                return ExecutionOutcome.UNAVAILABLE;
-            }
+            if (result == null) return settleUnapplied(rpc, state, id, digest, attemptId, reply);
             postResultReceipt(rpc, state, id, digest, attemptId, "applied", result);
             return ExecutionOutcome.APPLIED;
         }
@@ -3864,45 +3945,34 @@ public final class AlphaHeadlessDeviceActionClient {
             return ExecutionOutcome.APPLIED;
         }
         if (op instanceof PhotosFilterOperation filter) {
-            PhotosFilterResult res = actionExecutor.filterPhotos(filter);
-            if (res == null || !res.ok()) {
-                postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
-                return ExecutionOutcome.UNAVAILABLE;
-            }
+            var reply = actionExecutor.filterPhotos(filter);
+            if (reply == null || !reply.switched()) return settleUnapplied(rpc, state, id, digest, attemptId, reply);
             postResultReceipt(rpc, state, id, digest, attemptId, "applied",
-                new JSONObject().put("kind", "photos_filter").put("shown", res.shown()).put("more", res.more()));
+                new JSONObject().put("kind", "photos_filter").put("shown", shownPhotos(reply.resultJson())).put("more", false));
             return ExecutionOutcome.APPLIED;
         }
         if (op instanceof PhotosOpenOperation open) {
-            if (!actionExecutor.openPhoto(open)) {
-                postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
-                return ExecutionOutcome.UNAVAILABLE;
-            }
+            var reply = actionExecutor.openPhoto(open);
+            if (reply == null || !reply.switched()) return settleUnapplied(rpc, state, id, digest, attemptId, reply);
             postResultReceipt(rpc, state, id, digest, attemptId, "applied",
                 new JSONObject().put("kind", "photos_open").put("opened", true));
             return ExecutionOutcome.APPLIED;
         }
         if (op instanceof NotesFolderCreateOperation folder) {
-            if (!actionExecutor.createNotesFolder(folder)) {
-                postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
-                return ExecutionOutcome.UNAVAILABLE;
-            }
+            var reply = actionExecutor.createNotesFolder(folder);
+            if (reply == null || !reply.switched()) return settleUnapplied(rpc, state, id, digest, attemptId, reply);
             postNoResultAppliedReceipt(rpc, state, id, digest, attemptId);
             return ExecutionOutcome.APPLIED;
         }
         if (op instanceof NotesMoveOperation move) {
-            if (!actionExecutor.moveNote(move)) {
-                postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
-                return ExecutionOutcome.UNAVAILABLE;
-            }
+            var reply = actionExecutor.moveNote(move);
+            if (reply == null || !reply.switched()) return settleUnapplied(rpc, state, id, digest, attemptId, reply);
             postNoResultAppliedReceipt(rpc, state, id, digest, attemptId);
             return ExecutionOutcome.APPLIED;
         }
         if (op instanceof NotesRestoreOperation restore) {
-            if (!actionExecutor.restoreNote(restore)) {
-                postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
-                return ExecutionOutcome.UNAVAILABLE;
-            }
+            var reply = actionExecutor.restoreNote(restore);
+            if (reply == null || !reply.switched()) return settleUnapplied(rpc, state, id, digest, attemptId, reply);
             postNoResultAppliedReceipt(rpc, state, id, digest, attemptId);
             return ExecutionOutcome.APPLIED;
         }
@@ -3950,6 +4020,32 @@ public final class AlphaHeadlessDeviceActionClient {
         }
         postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
         return ExecutionOutcome.UNAVAILABLE;
+    }
+
+    /** Settles an open its app did not confirm: refused before anything ran, or unknown when it may still have happened. */
+    private ExecutionOutcome settleUnapplied(
+        Rpc rpc,
+        EnrollmentState state,
+        String id,
+        String digest,
+        String attemptId,
+        AlphaHeadlessViewOpenHandler.ActionOpenReceipt reply
+    ) throws Exception {
+        if (openRefused(reply)) {
+            postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
+            return ExecutionOutcome.UNAVAILABLE;
+        }
+        postReceiptBody(rpc, state, id, digest, attemptId,
+            new JSONObject().put("outcome", "unknown").put("operationId", id));
+        return ExecutionOutcome.UNKNOWN;
+    }
+
+    private static int shownPhotos(String resultJson) {
+        try {
+            return resultJson == null ? 0 : Math.max(0, new JSONObject(resultJson).optInt("count", 0));
+        } catch (JSONException malformed) {
+            return 0;
+        }
     }
 
     private ExecutionOutcome executeScreenControl(
@@ -4144,12 +4240,12 @@ public final class AlphaHeadlessDeviceActionClient {
         if ("not-found".equals(res.status()) && op.person() != null) {
             postResultReceipt(rpc, state, id, digest, attemptId, "applied",
                 new JSONObject().put("kind", "messages-recent").put("status", "not-found"));
-            return ExecutionOutcome.NOT_FOUND;
+            return ExecutionOutcome.APPLIED;
         }
         if ("ambiguous".equals(res.status()) && op.person() != null) {
             postResultReceipt(rpc, state, id, digest, attemptId, "applied",
                 new JSONObject().put("kind", "messages-recent").put("status", "ambiguous"));
-            return ExecutionOutcome.AMBIGUOUS;
+            return ExecutionOutcome.APPLIED;
         }
         if (!"read".equals(res.status())) {
             postResultReceipt(rpc, state, id, digest, attemptId, "failed",
@@ -4265,9 +4361,14 @@ public final class AlphaHeadlessDeviceActionClient {
         String id,
         String digest,
         String attemptId,
-        ContactUpdateOperation update
+        ContactUpdateOperation update,
+        ResolvedContact resolved
     ) throws Exception {
-        ContactWriteStatus status = actionExecutor.updateContact(update);
+        if (resolved == null || resolved.saved() == null) {
+            postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
+            return resolved != null && resolved.ambiguous() ? ExecutionOutcome.AMBIGUOUS : ExecutionOutcome.NOT_FOUND;
+        }
+        ContactWriteStatus status = actionExecutor.updateContact(update, resolved.saved());
         if (status == ContactWriteStatus.SAVED) {
             postResultReceipt(rpc, state, id, digest, attemptId, "applied",
                 new JSONObject().put("kind", "contact-write").put("status", "saved"));
@@ -4296,9 +4397,13 @@ public final class AlphaHeadlessDeviceActionClient {
         String id,
         String digest,
         String attemptId,
-        ContactDeleteOperation del
+        ResolvedContact resolved
     ) throws Exception {
-        ContactWriteStatus status = actionExecutor.deleteContact(del.query());
+        if (resolved == null || resolved.saved() == null) {
+            postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
+            return resolved != null && resolved.ambiguous() ? ExecutionOutcome.AMBIGUOUS : ExecutionOutcome.NOT_FOUND;
+        }
+        ContactWriteStatus status = actionExecutor.deleteContact(resolved.saved());
         if (status == ContactWriteStatus.DELETED) {
             postResultReceipt(rpc, state, id, digest, attemptId, "applied",
                 new JSONObject().put("kind", "contact-write").put("status", "deleted"));
@@ -4918,20 +5023,21 @@ public final class AlphaHeadlessDeviceActionClient {
             + urlEncode(query == null ? "" : query.trim());
     }
 
-    /** Builds the {@code alpha://contacts/new} draft URI targeting native Contacts. */
-    static String buildContactCreateUri(String displayName, String phone, String email) {
+    /** Builds the {@code alpha://contacts/new} draft URI targeting native Contacts: {@code phone}, {@code phone2}… and {@code email}, {@code email2}…. */
+    static String buildContactCreateUri(String displayName, List<String> phoneNumbers, List<String> emailAddresses) {
         StringBuilder uri = new StringBuilder(AlphaIpcContract.SCHEME_ALPHA).append("://contacts/new");
         char sep = '?';
         if (displayName != null && !displayName.isBlank()) {
             uri.append(sep).append("name=").append(urlEncode(displayName.trim()));
             sep = '&';
         }
-        if (phone != null && !phone.isBlank()) {
-            uri.append(sep).append("phone=").append(urlEncode(phone.trim()));
+        for (int i = 0; i < phoneNumbers.size(); i++) {
+            uri.append(sep).append(i == 0 ? "phone" : "phone" + (i + 1)).append('=').append(urlEncode(phoneNumbers.get(i).trim()));
             sep = '&';
         }
-        if (email != null && !email.isBlank()) {
-            uri.append(sep).append("email=").append(urlEncode(email.trim()));
+        for (int i = 0; i < emailAddresses.size(); i++) {
+            uri.append(sep).append(i == 0 ? "email" : "email" + (i + 1)).append('=').append(urlEncode(emailAddresses.get(i).trim()));
+            sep = '&';
         }
         return uri.toString();
     }
@@ -5346,18 +5452,20 @@ public final class AlphaHeadlessDeviceActionClient {
                 List<String> phoneNumbers,
                 List<String> emailAddresses
             ) {
-                String phone = (phoneNumbers == null || phoneNumbers.isEmpty()) ? null : phoneNumbers.get(0);
-                String email = (emailAddresses == null || emailAddresses.isEmpty()) ? null : emailAddresses.get(0);
-                String deepUri = buildContactCreateUri(displayName, phone, email);
-                return launchSignedAlphaUri(appContext, "contacts", deepUri, "") != null;
+                return launchSignedAlphaUri(appContext, "contacts",
+                    buildContactCreateUri(displayName, phoneNumbers, emailAddresses), "") != null;
             }
 
-            @Override public ContactWriteStatus updateContact(ContactUpdateOperation op) {
-                return updateAndroidContact(appContext, op);
+            @Override public ResolvedContact findContact(String query) {
+                return findAndroidContact(appContext, query);
             }
 
-            @Override public ContactWriteStatus deleteContact(String query) {
-                return deleteAndroidContact(appContext, query);
+            @Override public ContactWriteStatus updateContact(ContactUpdateOperation op, SavedContact contact) {
+                return updateAndroidContact(appContext, op, contact);
+            }
+
+            @Override public ContactWriteStatus deleteContact(SavedContact contact) {
+                return deleteAndroidContact(appContext, contact);
             }
 
             @Override public AlphaHeadlessViewOpenHandler.ActionOpenReceipt openCalendarCreateDraft(
@@ -5424,7 +5532,8 @@ public final class AlphaHeadlessDeviceActionClient {
                 if (calendar == null) return null;
                 var response = launchSignedAlphaUriWithReceipt(appContext, calendar.applicationId(), AlphaCalendarDelete.URI,
                     request.payload(), 31_000L, owner, true);
-                return AlphaIpcContract.isInteractiveAndUnlocked(appContext) ? response : null;
+                return response == null || AlphaIpcContract.isInteractiveAndUnlocked(appContext) ? response
+                    : new AlphaHeadlessViewOpenHandler.ActionOpenReceipt(false, null, "Stale");
             }
 
             @Override public AlphaHeadlessViewOpenHandler.ActionOpenReceipt openBrowserUrl(String url, boolean newTab, long epoch) {
@@ -5527,49 +5636,25 @@ public final class AlphaHeadlessDeviceActionClient {
                 };
             }
 
-            @Override public PhotosFilterResult filterPhotos(PhotosFilterOperation op) {
-                String uri = buildPhotosFilterUri(op);
-                AlphaHeadlessViewOpenHandler.ActionOpenReceipt receipt =
-                    launchSignedAlphaUriWithReceipt(appContext, "photos", uri, "", ACTION_RECEIPT_TIMEOUT_MS);
-                if (receipt == null || !receipt.switched()) {
-                    return PhotosFilterResult.unavailable();
-                }
-                int shown = 0;
-                if (receipt.resultJson() != null) {
-                    try {
-                        shown = Math.max(0, new JSONObject(receipt.resultJson()).optInt("count", 0));
-                    } catch (JSONException ignored) {
-                    }
-                }
-                return new PhotosFilterResult(true, shown, false);
+            @Override public AlphaHeadlessViewOpenHandler.ActionOpenReceipt filterPhotos(PhotosFilterOperation op) {
+                return launchSignedAlphaUriWithReceipt(appContext, "photos", buildPhotosFilterUri(op), "", ACTION_RECEIPT_TIMEOUT_MS);
             }
 
-            @Override public boolean openPhoto(PhotosOpenOperation op) {
-                String uri = buildPhotosOpenUri(op);
-                AlphaHeadlessViewOpenHandler.ActionOpenReceipt receipt =
-                    launchSignedAlphaUriWithReceipt(appContext, "photos", uri, "", ACTION_RECEIPT_TIMEOUT_MS);
-                return receipt != null && receipt.switched();
+            @Override public AlphaHeadlessViewOpenHandler.ActionOpenReceipt openPhoto(PhotosOpenOperation op) {
+                return launchSignedAlphaUriWithReceipt(appContext, "photos", buildPhotosOpenUri(op), "", ACTION_RECEIPT_TIMEOUT_MS);
             }
 
-            @Override public boolean createNotesFolder(NotesFolderCreateOperation op) {
+            @Override public AlphaHeadlessViewOpenHandler.ActionOpenReceipt createNotesFolder(NotesFolderCreateOperation op) {
                 String uri = AlphaIpcContract.SCHEME_ALPHA + "://notes/folder-create?name=" + encodeUriComponent(op.name());
-                AlphaHeadlessViewOpenHandler.ActionOpenReceipt receipt =
-                    launchSignedAlphaUriWithReceipt(appContext, "notes", uri, "", ACTION_RECEIPT_TIMEOUT_MS);
-                return receipt != null && receipt.switched();
+                return launchSignedAlphaUriWithReceipt(appContext, "notes", uri, "", ACTION_RECEIPT_TIMEOUT_MS);
             }
 
-            @Override public boolean moveNote(NotesMoveOperation op) {
-                String uri = buildNotesMoveUri(op);
-                AlphaHeadlessViewOpenHandler.ActionOpenReceipt receipt =
-                    launchSignedAlphaUriWithReceipt(appContext, "notes", uri, "", ACTION_RECEIPT_TIMEOUT_MS);
-                return receipt != null && receipt.switched();
+            @Override public AlphaHeadlessViewOpenHandler.ActionOpenReceipt moveNote(NotesMoveOperation op) {
+                return launchSignedAlphaUriWithReceipt(appContext, "notes", buildNotesMoveUri(op), "", ACTION_RECEIPT_TIMEOUT_MS);
             }
 
-            @Override public boolean restoreNote(NotesRestoreOperation op) {
-                String uri = buildNotesRestoreUri(op);
-                AlphaHeadlessViewOpenHandler.ActionOpenReceipt receipt =
-                    launchSignedAlphaUriWithReceipt(appContext, "notes", uri, "", ACTION_RECEIPT_TIMEOUT_MS);
-                return receipt != null && receipt.switched();
+            @Override public AlphaHeadlessViewOpenHandler.ActionOpenReceipt restoreNote(NotesRestoreOperation op) {
+                return launchSignedAlphaUriWithReceipt(appContext, "notes", buildNotesRestoreUri(op), "", ACTION_RECEIPT_TIMEOUT_MS);
             }
 
             @Override public SystemVolumeResult applySystemVolume(SystemVolumeOperation op) {
@@ -5980,11 +6065,14 @@ public final class AlphaHeadlessDeviceActionClient {
             int dateCol = cursor.getColumnIndex(CallLog.Calls.DATE);
             int durCol = cursor.getColumnIndex(CallLog.Calls.DURATION);
             int scanned = 0;
-            while (cursor.moveToNext() && scanned < 1_000) {
-                scanned++;
+            while (cursor.moveToNext()) {
                 if (typeCol < 0 || dateCol < 0) break;
                 long dateMs = Math.max(0L, cursor.getLong(dateCol));
                 if (startMs != null && dateMs < startMs) break;
+                if (++scanned > 1_000) {
+                    truncated = true;
+                    break;
+                }
                 if (endMs != null && dateMs >= endMs) continue;
                 String direction = mapCallType(cursor.getInt(typeCol));
                 if (missedOnly && !UNANSWERED_CALL_DIRECTIONS.contains(direction)) continue;
@@ -6025,7 +6113,7 @@ public final class AlphaHeadlessDeviceActionClient {
         };
     }
 
-    private static MessagesReadResult readAndroidRecentMessages(
+    static MessagesReadResult readAndroidRecentMessages(
         Context appContext,
         String window,
         boolean unreadOnly,
@@ -6044,7 +6132,7 @@ public final class AlphaHeadlessDeviceActionClient {
                 filterDigits = digitsOnly(directNum);
                 filterLabel = directNum;
             } else {
-                ResolvedContact resolved = resolveAndroidContact(appContext, person);
+                ResolvedContact resolved = resolveAndroidContact(appContext, person, true);
                 if (resolved == null || resolved.phoneNumber() == null || resolved.phoneNumber().isBlank()) {
                     if (resolved != null && resolved.ambiguous()) {
                         return MessagesReadResult.ambiguous();
@@ -6087,11 +6175,14 @@ public final class AlphaHeadlessDeviceActionClient {
             int readCol = cursor.getColumnIndex(Telephony.Sms.READ);
             int typeCol = cursor.getColumnIndex(Telephony.Sms.TYPE);
             int scanned = 0;
-            while (cursor.moveToNext() && scanned < 2_000) {
-                scanned++;
+            while (cursor.moveToNext()) {
                 if (dateCol < 0) break;
                 long dateMs = Math.max(0L, cursor.getLong(dateCol));
                 if (sinceMs != null && dateMs < sinceMs) break;
+                if (++scanned > 2_000) {
+                    moreConvs = true;
+                    break;
+                }
                 boolean unread = readCol >= 0 && cursor.getInt(readCol) == 0;
                 if (unreadOnly && !unread) continue;
                 String rawAddr = addrCol >= 0 ? cursor.getString(addrCol) : null;
@@ -6106,7 +6197,7 @@ public final class AlphaHeadlessDeviceActionClient {
                     }
                     texts = new ArrayList<>();
                     buckets.put(bucketKey, texts);
-                    String label = filterLabel != null ? filterLabel : sanitizeSafeText(rawAddr == null ? "Unknown" : rawAddr, 128);
+                    String label = filterLabel != null ? filterLabel : sanitizeSafeText(senderName(appContext, rawAddr), 128);
                     labels.put(bucketKey, label == null || label.isEmpty() ? "Unknown" : label);
                     bucketMore.put(bucketKey, false);
                 }
@@ -6125,6 +6216,7 @@ public final class AlphaHeadlessDeviceActionClient {
         List<RecentConversationItem> convs = new ArrayList<>(buckets.size());
         for (Map.Entry<String, List<RecentTextItem>> entry : buckets.entrySet()) {
             if (entry.getValue().isEmpty()) continue;
+            Collections.reverse(entry.getValue());
             convs.add(new RecentConversationItem(
                 labels.getOrDefault(entry.getKey(), "Unknown"),
                 entry.getValue(),
@@ -6133,6 +6225,26 @@ public final class AlphaHeadlessDeviceActionClient {
         }
         String sinceLabel = sinceMs == null ? null : formatLocalMinute(Instant.ofEpochMilli(sinceMs), zone);
         return MessagesReadResult.read(formatLocalMinute(now, zone), sinceLabel, convs, moreConvs);
+    }
+
+    // spec/app/messages/index.md, "The agent reads only the recent texts the owner asked about, and changes nothing"
+    private static String senderName(Context appContext, String address) {
+        if (address == null || address.isBlank()) return "Unknown";
+        if (normalizePhoneNumber(address) != null
+            && appContext.checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED) {
+            try (Cursor cursor = appContext.getContentResolver().query(
+                Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(address)),
+                new String[] { ContactsContract.PhoneLookup.DISPLAY_NAME }, null, null, null
+            )) {
+                if (cursor != null && cursor.moveToFirst() && cursor.getString(0) != null && !cursor.getString(0).isBlank()) {
+                    return cursor.getString(0);
+                }
+            } catch (RuntimeException unavailable) {
+                warnQuietly("Contact name lookup was unavailable");
+            }
+        }
+        String readable = PhoneNumberUtils.formatNumber(address, Locale.getDefault().getCountry());
+        return readable == null ? address : readable;
     }
 
     private static LatestSenderResult readAndroidLatestSmsSender(Context appContext, boolean includeAddress) {
@@ -6191,9 +6303,7 @@ public final class AlphaHeadlessDeviceActionClient {
             if (cursor == null) return new ContactIdMatch(0, -1L, "");
             int idCol = cursor.getColumnIndex(ContactsContract.Contacts._ID);
             int nameCol = cursor.getColumnIndex(ContactsContract.Contacts.DISPLAY_NAME);
-            int scanned = 0;
-            while (cursor.moveToNext() && scanned < 2_000) {
-                scanned++;
+            while (cursor.moveToNext()) {
                 if (idCol < 0 || nameCol < 0) break;
                 long contactId = cursor.getLong(idCol);
                 String name = cursor.getString(nameCol);
@@ -6220,19 +6330,67 @@ public final class AlphaHeadlessDeviceActionClient {
         return new ContactIdMatch(partial.size(), -1L, "");
     }
 
-    private static ContactWriteStatus updateAndroidContact(Context appContext, ContactUpdateOperation op) {
+    static ResolvedContact findAndroidContact(Context appContext, String query) {
+        ContactIdMatch match = findUniqueAndroidContact(appContext, query);
+        if (match.count() > 1) return new ResolvedContact("", "", true);
+        SavedContact saved = match.count() == 0 ? null : readAndroidContact(appContext, match.contactId());
+        return saved == null ? null : new ResolvedContact(saved.displayName(), null, false, saved);
+    }
+
+    private static SavedContact readAndroidContact(Context appContext, long contactId) {
+        String[] byContact = { String.valueOf(contactId) };
+        ContentResolver resolver = appContext.getContentResolver();
+        try (Cursor contact = resolver.query(ContactsContract.Contacts.CONTENT_URI,
+                new String[] { ContactsContract.Contacts.NAME_RAW_CONTACT_ID, ContactsContract.Contacts.DISPLAY_NAME },
+                ContactsContract.Contacts._ID + "=?", byContact, null);
+             Cursor rows = resolver.query(ContactsContract.Data.CONTENT_URI,
+                new String[] { ContactsContract.Data._ID, ContactsContract.Data.MIMETYPE, ContactsContract.Data.DATA1 },
+                ContactsContract.Data.CONTACT_ID + "=?", byContact, ContactsContract.Data._ID)) {
+            if (contact == null || rows == null || !contact.moveToFirst() || contact.isNull(0)) return null;
+            List<ContactValue> phones = new ArrayList<>();
+            List<ContactValue> emails = new ArrayList<>();
+            while (rows.moveToNext()) {
+                String value = rows.getString(2);
+                if (value == null || value.isBlank()) continue;
+                if (ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE.equals(rows.getString(1))) {
+                    phones.add(new ContactValue(rows.getLong(0), value.trim()));
+                } else if (ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE.equals(rows.getString(1))) {
+                    emails.add(new ContactValue(rows.getLong(0), value.trim()));
+                }
+            }
+            String name = contact.getString(1);
+            return new SavedContact(contactId, contact.getLong(0), name == null ? "" : name.trim(), phones, emails);
+        } catch (RuntimeException unavailable) {
+            return null;
+        }
+    }
+
+    private static void addValueChanges(
+        List<ContentProviderOperation> ops, ContactValuesChange change, long rawContactId, String mimeType, int valueType
+    ) {
+        for (ContactValue row : change.removed()) {
+            ops.add(ContentProviderOperation.newDelete(
+                ContentUris.withAppendedId(ContactsContract.Data.CONTENT_URI, row.rowId())).build());
+        }
+        for (String value : change.added()) {
+            ops.add(ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                .withValue(ContactsContract.Data.RAW_CONTACT_ID, rawContactId)
+                .withValue(ContactsContract.Data.MIMETYPE, mimeType)
+                .withValue(ContactsContract.Data.DATA1, value)
+                .withValue(ContactsContract.Data.DATA2, valueType)
+                .build());
+        }
+    }
+
+    static ContactWriteStatus updateAndroidContact(Context appContext, ContactUpdateOperation op, SavedContact contact) {
         if (appContext.checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED
-            || appContext.checkSelfPermission(Manifest.permission.WRITE_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+            || appContext.checkSelfPermission(Manifest.permission.WRITE_CONTACTS) != PackageManager.PERMISSION_GRANTED
+            || !contact.equals(readAndroidContact(appContext, contact.contactId()))) {
             return ContactWriteStatus.UNAVAILABLE;
         }
-        ContactIdMatch match = findUniqueAndroidContact(appContext, op.query());
-        if (match.count() == 0) return ContactWriteStatus.NOT_FOUND;
-        if (match.count() > 1) return ContactWriteStatus.FAILED;
-        long rawContactId = findPrimaryRawContactId(appContext.getContentResolver(), match.contactId());
-        if (rawContactId < 0) return ContactWriteStatus.NOT_FOUND;
-
+        long rawContactId = contact.nameRawContactId();
         ArrayList<ContentProviderOperation> ops = new ArrayList<>();
-        if (op.setDisplayName() != null && !op.setDisplayName().equals(match.displayName())) {
+        if (renames(contact, op)) {
             ops.add(ContentProviderOperation.newDelete(ContactsContract.Data.CONTENT_URI)
                 .withSelection(
                     ContactsContract.Data.RAW_CONTACT_ID + "=? AND " + ContactsContract.Data.MIMETYPE + "=?",
@@ -6244,78 +6402,10 @@ public final class AlphaHeadlessDeviceActionClient {
                 .withValue(ContactsContract.CommonDataKinds.StructuredName.DISPLAY_NAME, op.setDisplayName())
                 .build());
         }
-        if (op.setPhoneNumbers() != null) {
-            ops.add(ContentProviderOperation.newDelete(ContactsContract.Data.CONTENT_URI)
-                .withSelection(
-                    ContactsContract.Data.RAW_CONTACT_ID + "=? AND " + ContactsContract.Data.MIMETYPE + "=?",
-                    new String[] { String.valueOf(rawContactId), ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE }
-                ).build());
-            for (String phone : op.setPhoneNumbers()) {
-                ops.add(ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
-                    .withValue(ContactsContract.Data.RAW_CONTACT_ID, rawContactId)
-                    .withValue(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE)
-                    .withValue(ContactsContract.CommonDataKinds.Phone.NUMBER, phone)
-                    .withValue(ContactsContract.CommonDataKinds.Phone.TYPE, ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE)
-                    .build());
-            }
-        } else {
-            if (op.addPhoneNumbers() != null) {
-                for (String phone : op.addPhoneNumbers()) {
-                    ops.add(ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
-                        .withValue(ContactsContract.Data.RAW_CONTACT_ID, rawContactId)
-                        .withValue(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE)
-                        .withValue(ContactsContract.CommonDataKinds.Phone.NUMBER, phone)
-                        .withValue(ContactsContract.CommonDataKinds.Phone.TYPE, ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE)
-                        .build());
-                }
-            }
-            if (op.removePhoneNumbers() != null) {
-                for (String phone : op.removePhoneNumbers()) {
-                    ops.add(ContentProviderOperation.newDelete(ContactsContract.Data.CONTENT_URI)
-                        .withSelection(
-                            ContactsContract.Data.RAW_CONTACT_ID + "=? AND " + ContactsContract.Data.MIMETYPE + "=? AND "
-                                + ContactsContract.CommonDataKinds.Phone.NUMBER + "=?",
-                            new String[] { String.valueOf(rawContactId), ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE, phone }
-                        ).build());
-                }
-            }
-        }
-        if (op.setEmailAddresses() != null) {
-            ops.add(ContentProviderOperation.newDelete(ContactsContract.Data.CONTENT_URI)
-                .withSelection(
-                    ContactsContract.Data.RAW_CONTACT_ID + "=? AND " + ContactsContract.Data.MIMETYPE + "=?",
-                    new String[] { String.valueOf(rawContactId), ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE }
-                ).build());
-            for (String email : op.setEmailAddresses()) {
-                ops.add(ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
-                    .withValue(ContactsContract.Data.RAW_CONTACT_ID, rawContactId)
-                    .withValue(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE)
-                    .withValue(ContactsContract.CommonDataKinds.Email.ADDRESS, email)
-                    .withValue(ContactsContract.CommonDataKinds.Email.TYPE, ContactsContract.CommonDataKinds.Email.TYPE_OTHER)
-                    .build());
-            }
-        } else {
-            if (op.addEmailAddresses() != null) {
-                for (String email : op.addEmailAddresses()) {
-                    ops.add(ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
-                        .withValue(ContactsContract.Data.RAW_CONTACT_ID, rawContactId)
-                        .withValue(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE)
-                        .withValue(ContactsContract.CommonDataKinds.Email.ADDRESS, email)
-                        .withValue(ContactsContract.CommonDataKinds.Email.TYPE, ContactsContract.CommonDataKinds.Email.TYPE_OTHER)
-                        .build());
-                }
-            }
-            if (op.removeEmailAddresses() != null) {
-                for (String email : op.removeEmailAddresses()) {
-                    ops.add(ContentProviderOperation.newDelete(ContactsContract.Data.CONTENT_URI)
-                        .withSelection(
-                            ContactsContract.Data.RAW_CONTACT_ID + "=? AND " + ContactsContract.Data.MIMETYPE + "=? AND "
-                                + ContactsContract.CommonDataKinds.Email.ADDRESS + "=?",
-                            new String[] { String.valueOf(rawContactId), ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE, email }
-                        ).build());
-                }
-            }
-        }
+        addValueChanges(ops, ContactValuesChange.phones(contact, op), rawContactId,
+            ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE, ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE);
+        addValueChanges(ops, ContactValuesChange.emails(contact, op), rawContactId,
+            ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE, ContactsContract.CommonDataKinds.Email.TYPE_OTHER);
         if (ops.isEmpty()) return ContactWriteStatus.UNCHANGED;
         try {
             appContext.getContentResolver().applyBatch(ContactsContract.AUTHORITY, ops);
@@ -6325,40 +6415,22 @@ public final class AlphaHeadlessDeviceActionClient {
         }
     }
 
-    private static ContactWriteStatus deleteAndroidContact(Context appContext, String query) {
+    static ContactWriteStatus deleteAndroidContact(Context appContext, SavedContact contact) {
         if (appContext.checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED
-            || appContext.checkSelfPermission(Manifest.permission.WRITE_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+            || appContext.checkSelfPermission(Manifest.permission.WRITE_CONTACTS) != PackageManager.PERMISSION_GRANTED
+            || !contact.equals(readAndroidContact(appContext, contact.contactId()))) {
             return ContactWriteStatus.UNAVAILABLE;
         }
-        ContactIdMatch match = findUniqueAndroidContact(appContext, query);
-        if (match.count() == 0) return ContactWriteStatus.NOT_FOUND;
-        if (match.count() > 1) return ContactWriteStatus.FAILED;
         try {
             int deleted = appContext.getContentResolver().delete(
                 ContactsContract.RawContacts.CONTENT_URI,
                 ContactsContract.RawContacts.CONTACT_ID + "=?",
-                new String[] { String.valueOf(match.contactId()) }
+                new String[] { String.valueOf(contact.contactId()) }
             );
             return deleted > 0 ? ContactWriteStatus.DELETED : ContactWriteStatus.NOT_FOUND;
         } catch (RuntimeException failed) {
             return ContactWriteStatus.FAILED;
         }
-    }
-
-    private static long findPrimaryRawContactId(ContentResolver cr, long contactId) {
-        try (Cursor cursor = cr.query(
-            ContactsContract.RawContacts.CONTENT_URI,
-            new String[] { ContactsContract.RawContacts._ID },
-            ContactsContract.RawContacts.CONTACT_ID + "=? AND " + ContactsContract.RawContacts.DELETED + "=0",
-            new String[] { String.valueOf(contactId) },
-            null
-        )) {
-            if (cursor != null && cursor.moveToFirst()) {
-                return cursor.getLong(0);
-            }
-        } catch (RuntimeException ignored) {
-        }
-        return -1L;
     }
 
     // spec/app/calendar/sharing.md, "The days the owner asked about are read from the calendars Calendar shows, with titles and times alone"
@@ -6525,7 +6597,8 @@ public final class AlphaHeadlessDeviceActionClient {
         }
     }
 
-    private static ResolvedContact resolveAndroidContact(Context appContext, String rawQuery) {
+    /** The contact a name matches; with {@code onlyNumber}, one holding several numbers is ambiguous rather than its primary number. */
+    private static ResolvedContact resolveAndroidContact(Context appContext, String rawQuery, boolean onlyNumber) {
         if (appContext == null || rawQuery == null || rawQuery.isBlank()) return null;
         if (appContext.checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
             return null;
@@ -6554,9 +6627,7 @@ public final class AlphaHeadlessDeviceActionClient {
             int numCol = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER);
             int superCol = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.IS_SUPER_PRIMARY);
             int primCol = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.IS_PRIMARY);
-            int scanned = 0;
-            while (cursor.moveToNext() && scanned < 2_000) {
-                scanned++;
+            while (cursor.moveToNext()) {
                 if (idCol < 0 || nameCol < 0 || numCol < 0) break;
                 long contactId = cursor.getLong(idCol);
                 String name = cursor.getString(nameCol);
@@ -6575,24 +6646,15 @@ public final class AlphaHeadlessDeviceActionClient {
         } catch (RuntimeException unavailable) {
             return null;
         }
-        if (exact.size() == 1) {
-            ContactCandidate winner = exact.values().iterator().next();
-            return new ResolvedContact(winner.displayName, winner.phoneNumber, false);
-        }
-        if (exact.size() > 1) {
-            return new ResolvedContact("", "", true);
-        }
-        if (partial.size() == 1) {
-            ContactCandidate winner = partial.values().iterator().next();
-            return new ResolvedContact(winner.displayName, winner.phoneNumber, false);
-        }
-        if (partial.size() > 1) {
-            return new ResolvedContact("", "", true);
-        }
-        return null;
+        Map<Long, ContactCandidate> matches = exact.isEmpty() ? partial : exact;
+        if (matches.isEmpty()) return null;
+        ContactCandidate winner = matches.values().iterator().next();
+        return matches.size() > 1 || (onlyNumber && winner.severalNumbers())
+            ? new ResolvedContact("", "", true)
+            : new ResolvedContact(winner.displayName(), winner.phoneNumber(), false);
     }
 
-    private record ContactCandidate(String displayName, String phoneNumber, int rank) {}
+    private record ContactCandidate(String displayName, String phoneNumber, int rank, boolean severalNumbers) {}
 
     private static void recordContactCandidate(
         Map<Long, ContactCandidate> map,
@@ -6602,13 +6664,15 @@ public final class AlphaHeadlessDeviceActionClient {
         int rank
     ) {
         ContactCandidate existing = map.get(contactId);
-        if (existing == null || rank > existing.rank()) {
-            map.put(contactId, new ContactCandidate(displayName, phoneNumber, rank));
-        }
+        boolean severalNumbers = existing != null && (existing.severalNumbers()
+            || !phoneDigitsMatch(digitsOnly(existing.phoneNumber()), digitsOnly(phoneNumber)));
+        String number = existing == null || rank > existing.rank() ? phoneNumber : existing.phoneNumber();
+        map.put(contactId, new ContactCandidate(displayName, number, existing == null ? rank : Math.max(rank, existing.rank()), severalNumbers));
     }
 
     private static String normalizeName(String raw) {
-        return raw.trim().toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", " ").trim().replaceAll("\\s+", " ");
+        return Normalizer.normalize(raw, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT)
+            .replaceAll("[^\\p{L}\\p{M}\\p{N}]+", " ").trim();
     }
 
     private static boolean matchesNameQuery(String nameFold, String queryFold) {
@@ -6635,8 +6699,10 @@ public final class AlphaHeadlessDeviceActionClient {
     private static boolean phoneDigitsMatch(String a, String b) {
         if (a.isEmpty() || b.isEmpty()) return false;
         if (a.equals(b)) return true;
-        if (a.length() >= 7 && b.length() >= 7) {
-            return a.endsWith(b) || b.endsWith(a);
+        String withoutTrunkA = a.replaceFirst("^0+", "");
+        String withoutTrunkB = b.replaceFirst("^0+", "");
+        if (withoutTrunkA.length() >= 7 && withoutTrunkB.length() >= 7) {
+            return a.endsWith(withoutTrunkB) || b.endsWith(withoutTrunkA);
         }
         return false;
     }

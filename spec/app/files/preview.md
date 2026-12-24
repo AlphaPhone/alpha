@@ -163,7 +163,8 @@ pure val nameValues = Set("", "b", "c")
 ### Showing a file opens a new viewer, closing the one before, and reads it for that viewer
 
 The owner opens it from Files, from a search or from Recent; a picker or
-Recent hands over a file the owner chose.
+Recent hands over a file the owner chose, under the number of its
+[row](./recent.md).
 
 ```quint
 pure def closing(s: Preview): List[Effect] = if (showing(s)) List(Closed({ viewer: s.viewer, item: s.item })) else List()
@@ -172,7 +173,7 @@ pure def emptied(viewer: int, s: Preview): Preview =
   { ...s, viewer: viewer, reachable: false, content: R::drop(s.content), playing: false, secret: false,
     drawing: R::drop(s.drawing) }
 
-pure def canShow(s: Preview, file: int, kind: Kind, revision: int, siblings: List[str], by: Actor): bool = file > 0
+pure def canShow(s: Preview, file: int, kind: Kind, revision: int, siblings: List[str], by: Actor): bool = file != 0
 
 pure def show(s: Preview, file: int, kind: Kind, revision: int, siblings: List[str], by: Actor): Moved =
   val content = R::ask(s.content)

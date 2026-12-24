@@ -32,6 +32,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -112,6 +113,7 @@ class AssistantStateTest {
 
         val capturedPaths = mutableListOf<String>()
         var creates = 0
+        var refuseMessages = false
         val frames = mutableListOf<BrokerRequestFrame>()
         override val isConnected: Boolean = true
         override fun tryBind(onConnected: (String?) -> Unit, onDisconnected: () -> Unit): Boolean {
@@ -129,6 +131,7 @@ class AssistantStateTest {
                 creates++
                 return BrokerResponseFrame(frame.callId, 200, """{"conversation":{"id":"conversation-$creates"}}""")
             }
+            if (refuseMessages) return BrokerResponseFrame(frame.callId, 400, """{"error":"invalid_message"}""")
             return BrokerResponseFrame(
                 callId = frame.callId,
                 status = 200,
@@ -887,6 +890,7 @@ class AssistantStateTest {
         assertEquals(listOf(false, false, false), AssistantDbSchema.deserializeReceipts(partial).map { it.verified })
     }
 
+    // spec/app/assistant/chats.md, "Story: Start a conversation, or fork one"
     @Test
     fun newForkEditAndRestoredSelectionUseSeparateResidentConversations() = runTest {
         val database = InMemoryAssistantPersistence()
@@ -934,6 +938,31 @@ class AssistantStateTest {
         returned.selectThread(requireNotNull(returned.uiState.value.originalThreadId))
         assertEquals(ConversationRoute.Existing("conversation-4"), returned.uiState.value.conversationRoute)
         assertNull(returned.uiState.value.originalThreadId)
+
+        returned.forkConversationFromTurn(returned.uiState.value.visibleTurns.first().id)
+        broker.refuseMessages = true
+        returned.submitPrompt(explicitPrompt = "refused once")
+        assertEquals(ConversationRoute.New(), createStore(persistence = database, probe = broker).uiState.value.conversationRoute)
+        broker.refuseMessages = false
+        returned.retryLastPrompt()
+        returned.submitPrompt()
+        val resent = JSONObject(broker.frames.last().bodyJson.orEmpty()).getString("text")
+        assertTrue(resent, resent.startsWith("Earlier in this chat:\nUser: first only") && resent.endsWith("refused once"))
+        assertEquals(1, Regex("refused once").findAll(resent).count())
+        assertEquals(ConversationRoute.Existing("conversation-6"), returned.uiState.value.conversationRoute)
+
+        returned.startNewThread()
+        val emoji = "\uD83D\uDE00"
+        val long = "a".repeat(31) + emoji + "b".repeat(246) + emoji
+        returned.submitPrompt(explicitPrompt = long)
+        assertEquals("a".repeat(31), returned.uiState.value.activeThread!!.title)
+        returned.startReplyToTurn(returned.uiState.value.visibleTurns.first().id)
+        returned.updateComposer("Why?")
+        returned.submitPrompt()
+        assertEquals(
+            "Quoting: \"${long.dropLast(2)}\"\n\nWhy?",
+            JSONObject(broker.frames.last().bodyJson.orEmpty()).getString("text"),
+        )
     }
 
     @Test
@@ -1067,11 +1096,11 @@ class AssistantStateTest {
             val session = requireNotNull(ResidentSession.read("""{"state":"running","ownerScope":"$scope","epoch":1}"""))
             AlphaAssistantDatabase(context, session).use { helper ->
                 val db = SqliteAssistantPersistence(helper)
-                val before = AssistantThread("prior", "Prior", "", emptyList(), "original")
+                val before = AssistantThread("prior", "Prior", "", emptyList(), "original", updatedEpochSec = 1L)
                 db.saveThreadHeader(before, 1L)
                 db.selectedThreadId = before.id
                 val row = AssistantTurn("reply", TurnAuthor.ASSISTANT, "Scheduled", "")
-                val page = AssistantThread("next", "Next", "", listOf(row), "incoming")
+                val page = AssistantThread("next", "Next", "", listOf(row), "incoming", updatedEpochSec = 2L)
                 val sql = helper.writableDatabase
                 fun unchanged() {
                     assertEquals(before.id, db.selectedThreadId)
@@ -2072,7 +2101,7 @@ class AssistantStateTest {
                 override val ownerSession = MutableStateFlow<ResidentSession?>(owner)
             }
             val voice = FakeVoiceBridge()
-            val chat = AssistantThread("saved", "Private", "Now", emptyList(), "resident")
+            val chat = AssistantThread("saved", "Private", "Now", emptyList(), "resident", updatedEpochSec = 1L)
             val storage = InMemoryAssistantPersistence().apply { if (result != null) saveThreadHeader(chat, 1) }
             val store = createStore(persistence = storage, voiceBridge = voice, probe = probe)
             store.openVoiceSheet { _, _ -> error("A handoff must not submit locally") }

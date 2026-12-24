@@ -1,7 +1,9 @@
-/** What `dateFormat` gives: `format`, as an `Intl.DateTimeFormat` has it. */
+/** What `dateFormat` gives: `format`, `formatRange` and `formatToParts`, as an `Intl.DateTimeFormat` has them. */
 export interface DateFormat {
   /** @throws {never} */
   readonly format: (at: Date | number) => string;
+  readonly formatRange: (from: number, to: number) => string;
+  readonly formatToParts: (at: number) => Intl.DateTimeFormatPart[];
 }
 
 const made = new Map<string, Intl.DateTimeFormat>();
@@ -31,10 +33,13 @@ export function dateFormat(options: Intl.DateTimeFormatOptions, locale?: string)
   const namesZone = options.timeZoneName !== undefined || options.timeStyle === "long" || options.timeStyle === "full";
   if (namesZone) return cached(options, locale, zone());
   const utc = cached({ ...options, timeZone: "UTC" }, locale);
+  const moved = (ms: number) => ms - new Date(ms).getTimezoneOffset() * 60_000;
   return {
     format: (at) => {
       const ms = typeof at === "number" ? at : at.getTime();
-      return Number.isFinite(ms) ? utc.format(ms - new Date(ms).getTimezoneOffset() * 60_000) : "Invalid Date";
+      return Number.isFinite(ms) ? utc.format(moved(ms)) : "Invalid Date";
     },
+    formatRange: (from, to) => utc.formatRange(moved(from), moved(to)),
+    formatToParts: (at) => utc.formatToParts(moved(at)),
   };
 }

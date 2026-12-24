@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.workflows
 
+import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import java.net.URLEncoder
@@ -128,20 +129,35 @@ class WorkflowsAgentClient(
         return updated.id == workflow.id && updated.enabled == enable && !updated.removed
     }
 
-    suspend fun runWorkflowNow(workflow: RoutineItem): WorkflowExecutionLog? {
-        if (!probe.isConnected) return null
+    // spec/app/workflows/runs.md, "Story: Run a workflow now"
+    private suspend fun runNow(
+        frame: BrokerRequestFrame,
+        timeoutMs: Long = AlphaBinderContract.DEFAULT_REQUEST_TIMEOUT_MS,
+        answered: (String) -> RunNowResult,
+    ): RunNowResult {
+        if (!probe.isConnected) return RunNowResult.Refused
+        val resp = probe.request(frame, timeoutMs)
+        return when {
+            resp == null || resp.errorCode != null -> RunNowResult.Unconfirmed
+            resp.isSuccess -> answered(resp.bodyJson)
+            else -> RunNowResult.Refused
+        }
+    }
+
+    internal suspend fun runWorkflowNow(workflow: RoutineItem): RunNowResult {
         val submissionId = UUID.randomUUID().toString()
-        val resp = probe.request(
+        return runNow(
             BrokerRequestFrame(
                 callId = nextId("wf-run"),
                 method = "POST",
                 path = WorkflowsApiRoutes.workflowRun(workflow.id),
                 bodyJson = WorkflowsJsonCodec.encodeRunBody(submissionId, workflow.versionId),
             ),
-        ) ?: return null
-        if (!resp.isSuccess) return null
-        return WorkflowsJsonCodec.parseSingleExecution(resp.bodyJson, workflow.id, workflow.name, submissionId)
-            ?.takeIf { it.workflowVersionId == workflow.versionId }
+        ) { body ->
+            WorkflowsJsonCodec.parseSingleExecution(body, workflow.id, workflow.name, submissionId)
+                ?.takeIf { it.workflowVersionId == workflow.versionId }
+                ?.let { RunNowResult.Started(it) } ?: RunNowResult.Unconfirmed
+        }
     }
 
     // spec/app/workflows/runs.md, "Story: Stop a run"
@@ -210,18 +226,15 @@ class WorkflowsAgentClient(
         }
     }
 
-    suspend fun executeTriggerNow(triggerId: String): Boolean {
-        if (!probe.isConnected) return false
-        val resp = probe.request(
-            BrokerRequestFrame(
-                callId = nextId("tr-run"),
-                method = "POST",
-                path = WorkflowsApiRoutes.triggerExecute(triggerId),
-                bodyJson = "{}",
-            ),
-        )
-        return resp?.isSuccess == true && WorkflowsJsonCodec.confirmsTriggerRun(resp.bodyJson)
-    }
+    internal suspend fun executeTriggerNow(triggerId: String): RunNowResult = runNow(
+        BrokerRequestFrame(
+            callId = nextId("tr-run"),
+            method = "POST",
+            path = WorkflowsApiRoutes.triggerExecute(triggerId),
+            bodyJson = "{}",
+        ),
+        timeoutMs = AlphaBinderContract.CHAT_REQUEST_TIMEOUT_MS,
+    ) { if (WorkflowsJsonCodec.confirmsTriggerRun(it)) RunNowResult.Started() else RunNowResult.Refused }
 
     suspend fun fetchTriggerRuns(triggerId: String, triggerName: String): List<WorkflowExecutionLog>? =
         WorkflowsJsonCodec.parseTriggerRuns(read(WorkflowsApiRoutes.triggerRuns(triggerId)), triggerId, triggerName)
@@ -277,18 +290,14 @@ class WorkflowsAgentClient(
         return resp?.isSuccess == true && WorkflowsJsonCodec.confirmsRemoval(resp.bodyJson)
     }
 
-    suspend fun fireScheduledTask(taskId: String): Boolean {
-        if (!probe.isConnected) return false
-        val resp = probe.request(
-            BrokerRequestFrame(
-                callId = nextId("st-fire"),
-                method = "POST",
-                path = WorkflowsApiRoutes.taskFire(taskId),
-                bodyJson = "{}",
-            ),
-        )
-        return resp?.isSuccess == true && WorkflowsJsonCodec.taskFired(resp.bodyJson, taskId)
-    }
+    internal suspend fun fireScheduledTask(taskId: String): RunNowResult = runNow(
+        BrokerRequestFrame(
+            callId = nextId("st-fire"),
+            method = "POST",
+            path = WorkflowsApiRoutes.taskFire(taskId),
+            bodyJson = "{}",
+        ),
+    ) { if (WorkflowsJsonCodec.taskFired(it, taskId)) RunNowResult.Started() else RunNowResult.Refused }
 
     internal suspend fun applyScheduledTaskVerb(taskId: String, change: TaskChange): TaskChangeResult {
         if (!probe.isConnected) return TaskChangeResult.UNCONFIRMED

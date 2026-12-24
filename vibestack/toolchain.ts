@@ -463,7 +463,7 @@ const TARGET_TOOL_BINS: Partial<Record<TargetLang, readonly string[]>> = {
   solidity: ["forge", "anvil", "halmos"],
   solana: ["rustc", "cargo", "cargo-build-sbf", "anchor", "cargo-kani"],
   swift: ["swift", "swiftc"],
-  kotlin: ["kotlinc", "gradle"],
+  kotlin: ["kotlinc", "gradle", "java"],
 };
 
 const TARGET_EXTRA_MANIFESTS: Partial<Record<TargetLang, readonly string[]>> = {

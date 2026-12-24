@@ -1,6 +1,7 @@
 package ai.alphacompute.alphaphone.ipc;
 
 import ai.alphacompute.alphaphone.AlphaAgentService;
+import ai.alphacompute.alphaphone.AlphaAgentService.LauncherLifecycle;
 import ai.alphacompute.alphaphone.AlphaRecordsRecovery;
 import ai.alphacompute.alphaphone.AlphaLocalPiiChoice;
 import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
@@ -280,6 +281,7 @@ public final class AlphaAgentBrokerService extends Service {
             closeQuietly(bodyFd);
             closeResource(cleanup);
             if (abort && (kind == Kind.CALL || kind == Kind.FEED)) channel.abort(owner, id);
+            if (kind == Kind.STATUS) endAgentChange(owner);
             active.remove(key, this);
             return true;
         }
@@ -329,6 +331,8 @@ public final class AlphaAgentBrokerService extends Service {
     private volatile Function<AlphaAgentService.Session, SignalDeviceSync.Request> signalSync = AlphaAgentService::prepareSignalSync;
     private volatile Supplier<AlphaAgentService.Session> sessionSupplier = () -> AlphaAgentService.servingSession(this);
     private final Map<String, ActiveHandle> active = new ConcurrentHashMap<>();
+    /** The start and stop decisions of each suite page, whose temporary stop ends with that page. */
+    private final Map<String, LauncherLifecycle> agentChanges = new ConcurrentHashMap<>();
     private final AtomicBoolean wakePending = new AtomicBoolean();
     private final ExecutorService ioWorkers = PfdStreams.newBoundedDaemonPool(IO_MAX_THREADS, IO_QUEUE_CAPACITY, "AlphaAgentBrokerIo");
 
@@ -390,12 +394,21 @@ public final class AlphaAgentBrokerService extends Service {
                 String token = command.substring(ARCHIVE_RECOVERY_PREFIX.length());
                 return AlphaRecordsRecovery.archiveForApp(token).toString();
             }
+            String owner = ownerKey(callingPkg, Binder.getCallingPid());
             return switch (command) {
                 case "start" -> {
-                    AlphaAgentService.startAgent(AlphaAgentBrokerService.this);
-                    yield AlphaAgentService.suiteStatus(AlphaAgentBrokerService.this).toString();
+                    endAgentChange(owner);
+                    yield lifecycleReply(AlphaAgentService.startAgent(AlphaAgentBrokerService.this));
                 }
+                // spec/app/account/index.md, "Only the owner can start the agent from Account when a retry needs their decision"
+                case "startAutomatic" -> lifecycleReply(agentChange(owner)
+                    .start(AlphaAgentBrokerService.this, LauncherLifecycle.Start.AUTOMATIC));
+                case "startTransport" -> lifecycleReply(agentChange(owner)
+                    .start(AlphaAgentBrokerService.this, LauncherLifecycle.Start.TRANSPORT));
+                // spec/app/account/index.md, "Story: Change what the agent runs on"
+                case "stopTemporary" -> lifecycleReply(agentChange(owner).stop(AlphaAgentBrokerService.this, true));
                 case "stop" -> {
+                    endAgentChange(owner);
                     if (!AlphaAgentService.stopForOwner(AlphaAgentBrokerService.this)) {
                         throw new IllegalStateException("Could not save the agent stop");
                     }
@@ -623,6 +636,21 @@ public final class AlphaAgentBrokerService extends Service {
         }
     };
 
+    private String lifecycleReply(boolean accepted) {
+        return (accepted ? AlphaAgentService.suiteStatus(this) : LauncherLifecycle.refused()).toString();
+    }
+
+    private LauncherLifecycle agentChange(String owner) {
+        LauncherLifecycle change = agentChanges.computeIfAbsent(owner, page -> new LauncherLifecycle());
+        if (destroyed) endAgentChange(owner);
+        return change;
+    }
+
+    private void endAgentChange(String owner) {
+        LauncherLifecycle change = agentChanges.remove(owner);
+        if (change != null) change.close();
+    }
+
     @Override public void onCreate() {
         super.onCreate();
         policy = AlphaSuitePolicyLoader.load(this);
@@ -651,6 +679,7 @@ public final class AlphaAgentBrokerService extends Service {
         for (ActiveHandle handle : active.values()) {
             if (handle.finish(true)) handle.canceled.run();
         }
+        agentChanges.keySet().forEach(this::endAgentChange);
         PfdStreams.shutdownAndClosePending(ioWorkers);
         super.onDestroy();
     }

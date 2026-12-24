@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { Effect } from "effect";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { Machine as Home } from "../gen/app__home.effect.vibe";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
@@ -17,12 +17,15 @@ import { type Reading, answerReading, showReviewedContact } from "../src/contact
 import { Machine as Messages } from "../gen/app__messages.effect.vibe";
 import { Machine as MessageComposer } from "../gen/app__messages__composer.effect.vibe";
 import { at } from "../src/areas.ts";
+import { stageBrowserPage } from "../src/assistant/attachments.vibe";
 import assistant from "../src/assistant/index.tsx";
+import { Talk } from "../src/assistant/talk.vibe";
 import home from "../src/home/index.tsx";
 import { untimed } from "../src/runtime/reactor.vibe";
 import { placeOf } from "../src/voice/voice.vibe";
 import type { Alpha } from "../src/runtime/area.tsx";
 import { button, chatAction, closeAll, drawn, fill, filledPhoneKeypad, hardware, later, only, open as openAlpha, press, underAct, until } from "./alpha.tsx";
+import { memoryIndexedDB } from "./fakes/indexeddb.ts";
 import { prepared } from "./fakes/notes.ts";
 import { alphaImage as image, type Scene } from "./fakes/scene.ts";
 
@@ -210,6 +213,54 @@ describe("Contacts on an Alpha image", () => {
     expect(world.ask.said).toEqual([]);
   });
 
+  it('Sends Alpha a file about a contact with no words beside it (spec/app/assistant/index.md, "A selected Contact can send the files its owner reviewed for that Contact")', async () => {
+    vi.stubGlobal("indexedDB", memoryIndexedDB());
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    const world = image();
+    world.ask.spokenFiles = [];
+    world.files.texts["Documents/notes.txt"] = "Ten bytes.";
+    const { alpha } = await openAlpha(world, [...mounts, ...only("view:Files")]);
+    await until(alpha, home.runtime(alpha), Home, (state) => state.tiles.load.status === "Loaded");
+    const runtime = assistant.runtime(alpha);
+    await until(alpha, runtime, Conversation, (state) => state.ready && state.observing);
+    await contactsTab(alpha);
+    await until(alpha, alpha.runtime, Contacts, (state) => state.list.status === "Loaded");
+    await press("Maya Chen");
+    await until(alpha, alpha.runtime, Contacts, (state) => state.card.status === "Loaded");
+    await pressEnabled("Open Alpha");
+    await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Sheet");
+
+    await enabled("Chat actions");
+    chatAction("Attach media");
+    const chosen = async (find: () => HTMLButtonElement | null | undefined) => {
+      await vi.waitFor(async () => {
+        await drawn(() => undefined);
+        expect(find()?.disabled).toBe(false);
+      }, { timeout: 12_000, interval: 50 });
+      await drawn(() => find()?.click());
+    };
+    await chosen(() => [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Attachment sources"] button')].find((item) => item.textContent === "Files"));
+    await chosen(() => button("Documents"));
+    await chosen(() => button("notes.txt"));
+    await chosen(() => button("Attach selected files"));
+    await enabled("Remove notes.txt");
+    await pressEnabled("Send");
+    await until(alpha, runtime, Conversation, (state) => state.turn.send.id === 1 && state.turn.reply === "Complete");
+    expect(world.ask.spokenFiles.map(({ images }) => images?.map((one) => (one as { name?: string }).name))).toEqual([["notes.txt"]]);
+    expect(button("Remove notes.txt")).toBeUndefined();
+
+    // spec/app/phone/comms.md, "Each subject keeps one request to Alpha, separate from its draft": a page attached to the ordinary draft stays there
+    world.ask.metadata = [];
+    expect(await runtime.runPromise(stageBrowserPage({ url: "https://example.test/article", host: "example.test", label: "Example Article", content: { text: "An unrelated page.", truncated: false } }))).toBe(true);
+    await fill("Ask Alpha", "When did we last speak?");
+    await pressEnabled("Send");
+    await until(alpha, runtime, Conversation, (state) => state.turn.send.id === 2 && state.turn.reply === "Complete");
+    expect(world.ask.metadata).toHaveLength(1);
+    expect(world.ask.metadata[0]).toMatchObject({ observation: { view: "contacts" } });
+    expect(world.ask.metadata[0]).not.toHaveProperty("browserPage");
+    expect((await runtime.runPromise(Talk)).board.snapshot().page?.offered.label).toBe("Example Article");
+  });
+
   it("Browse my contacts, look at one, change it and delete it (spec/app/contacts/index.md, \"Story: Browse my contacts\"; spec/app/contacts/index.md, \"Story: Give Alpha access to my contacts\"; spec/app/contacts/index.md, \"Story: Know what happened to my change\"; spec/app/contacts/index.md, \"Story: Look at one contact\"; spec/app/contacts/index.md, \"Story: Add or change a contact\"; spec/app/contacts/index.md, \"Story: Delete a contact\"; spec/app/phone/comms.md, \"Story: Address the person or Alpha from one bar\")", async () => {
     const world = image();
     world.telephony.contacts = false;
@@ -333,6 +384,10 @@ describe("Contacts on an Alpha image", () => {
     const last = accented?.parentElement?.lastElementChild;
     expect([accented?.querySelector("h2")?.textContent, last?.querySelector("h2")?.textContent, last?.querySelector("button")?.getAttribute("aria-label")])
       .toEqual(["E", "#", "7 Studio"]);
+    // spec/app/contacts/index.md, "A refresh reads the list again and keeps the rows shown until it answers": the refresh each minute keeps the pages the owner loaded
+    const { ticket } = (await alpha.runtime.runPromise(Effect.flatMap(Contacts, (machine) => machine.get()))).list;
+    await later(alpha, 60_000);
+    await until(alpha, alpha.runtime, Contacts, (s) => s.list.ticket > ticket && s.list.status === "Loaded");
     await press("Émile Amari");
     await until(alpha, alpha.runtime, Contacts, (s) => s.opened && s.card.status === "Loaded" && s.contact === "60");
   });

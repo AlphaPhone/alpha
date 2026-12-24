@@ -203,6 +203,12 @@ describe('polyglot Studio deviceView (spec/index.md, "Story: Preview the app")',
       { device: "phone", command: "pnpm cli device" },
       { device: "android", command: "pnpm cli device --capacitor --android --host 127.0.0.1" },
     ]);
+
+    fs.rmSync(path.join(root, "packages/cli/src/commands/device.ts"));
+    expect((await deviceView(root, undefined, { platform: "darwin" })).commands).toEqual([
+      { device: "ios", command: "vibestack device --capacitor --ios --app apps/app" },
+      { device: "android", command: "vibestack device --capacitor --android --app apps/app" },
+    ]);
   });
 
   it("surfaces Tauri device commands without requiring package.json cli script", async () => {
@@ -313,7 +319,7 @@ describe('polyglot Studio deviceView (spec/index.md, "Story: Preview the app")',
       "package.json": JSON.stringify({ name: "web", devDependencies: { vite: "8.3.5" } }),
       "vite.config.ts": "export default {};\n",
     });
-    expect(candidatePortsFor(viteDir)).toEqual([5173, 5174, 5175, 5176, 5177, 5178, 5179, 5180]);
+    expect(candidatePortsFor(viteDir)).toEqual(Array.from({ length: 20 }, (_, offset) => 5173 + offset));
 
     const configuredDir = makeTempDir("studio-ports-cfg-");
     writeFiles(configuredDir, {

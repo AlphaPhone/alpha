@@ -38,6 +38,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -80,12 +81,19 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
     }
     private var isActivityResumed by mutableStateOf(false)
     private var callLogAsked by mutableStateOf(false)
+    private var contactsAsked by mutableStateOf(false)
+    private var minimizedCall: Long? = null
     private val pendingOpen by lazy(LazyThreadSafetyMode.NONE) { PendingPhoneOpen(store) }
 
     private fun requestRefresh() {
         if (!isActivityResumed) return
         store.discardRevokedRows()
         store.beginProviderRead()
+    }
+
+    private fun showCallOverLockScreen(call: ActiveCallState?) {
+        setShowWhenLocked(call != null && call.token != minimizedCall)
+        setTurnScreenOn(call?.isIncomingRinging == true)
     }
 
     private fun onCallLogAction(notice: RecentsNotice) {
@@ -103,11 +111,26 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
                 getPreferences(MODE_PRIVATE).edit { putBoolean(LOG_ASKED, true) }
                 permissionLauncher.launch(arrayOf(Manifest.permission.READ_CALL_LOG))
             }
-            RecentsNotice.SETTINGS -> startActivity(
-                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)),
-            )
+            RecentsNotice.SETTINGS -> openAppSettings()
             else -> Unit
         }
+    }
+
+    private fun openAppSettings() =
+        startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+
+    // spec/app/contacts/index.md, "After asking, the control opens Android's Settings"
+    private fun requestContactsAccess() {
+        if (contactsAsked) return openAppSettings()
+        contactsAsked = true
+        getPreferences(MODE_PRIVATE).edit { putBoolean(CONTACTS_ASKED, true) }
+        permissionLauncher.launch(
+            arrayOf(
+                Manifest.permission.READ_CONTACTS,
+                Manifest.permission.WRITE_CONTACTS,
+                Manifest.permission.CALL_PHONE,
+            ),
+        )
     }
 
     private val permissionLauncher = registerForActivityResult(
@@ -128,8 +151,11 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
         if (savedInstanceState == null) handleIntent(intent)
 
         lifecycleScope.launch {
-            TelecomCallBridge.liveCall.collect { call ->
+            TelecomCallBridge.liveCall.collectLatest { call ->
                 val previous = store.uiState.value.activeCall
+                if (call?.token != minimizedCall) minimizedCall = null
+                showCallOverLockScreen(call)
+                if (call == null && previous != null && isLocked) delay(LOCK_SCREEN_RETURN_MS)
                 store.onTelecomChanged(call)
                 if (call != null && previous == null) {
                     voicemailPlayer.stop()
@@ -238,22 +264,17 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
                         onToggleMute = { if (matchesLiveCall()) store.toggleMute() },
                         onToggleSpeaker = { if (matchesLiveCall()) store.toggleSpeaker() },
                         onAnswerCall = { if (matchesLiveCall()) store.answerCall() },
+                        onChooseLine = { if (matchesLiveCall()) store.chooseLine(it) },
                         onEndCall = { if (matchesLiveCall()) store.endCall() },
                         callLogAsked = callLogAsked,
                         onCallLogAction = ::onCallLogAction,
-                        onRequestPermissions = {
-                            permissionLauncher.launch(
-                                arrayOf(
-                                    Manifest.permission.READ_CONTACTS,
-                                    Manifest.permission.WRITE_CONTACTS,
-                                    Manifest.permission.CALL_PHONE,
-                                ),
-                            )
-                        },
+                        contactsAsked = contactsAsked,
+                        onRequestPermissions = ::requestContactsAccess,
                         onTogglePlayVoicemail = play@{ vm ->
                             val current = store.uiState.value
                             if (!isActivityResumed || current.selectedTab != PhoneTab.VOICEMAIL ||
-                                vm !in current.voicemails || !task.provider.canReadVoicemail()
+                                vm !in current.voicemails || !task.provider.canReadVoicemail() ||
+                                current.activeCall != null || TelecomCallBridge.liveCall.value != null
                             ) return@play
                             if (!vm.isRead) {
                                 lifecycleScope.launch(providerDispatcher) {
@@ -276,14 +297,13 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
                         onToggleVoicemailSpeaker = {
                             store.updateVoicemailPlayback(voicemailPlayer.toggleSpeaker())
                         },
-                        onDeleteVoicemail = { vmId ->
-                            if (store.uiState.value.voicemailPlayback.voicemailId == vmId) {
-                                voicemailPlayer.stop()
-                            }
-                            val selected = uiState.voicemails.firstOrNull { it.id == vmId }
-                            if (selected != null) {
-                                lifecycleScope.launch(providerDispatcher) { store.deleteVoicemail(vmId, selected) }
-                            }
+                        onAskDeleteVoicemail = { vm ->
+                            voicemailPlayer.stop()
+                            store.askDeleteVoicemail(vm)
+                        },
+                        onKeepVoicemail = store::keepVoicemail,
+                        onConfirmDeleteVoicemail = { vm ->
+                            lifecycleScope.launch(providerDispatcher) { store.confirmDeleteVoicemail(vm) }
                         },
                         onOpenBlockedNumbers = {
                             store.openBlockedNumbersSheet()
@@ -298,6 +318,10 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
                             lifecycleScope.launch(providerDispatcher) { store.unblockNumber(number) }
                         },
                         onDismissStatusMessage = store::clearStatusMessage,
+                        onCallMinimized = { token ->
+                            minimizedCall = token
+                            showCallOverLockScreen(TelecomCallBridge.liveCall.value)
+                        },
                     )
                     SideEffect {
                         renderedState = uiState
@@ -323,6 +347,8 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
         super.onResume()
         callLogAsked = getPreferences(MODE_PRIVATE).getBoolean(LOG_ASKED, false) ||
             shouldShowRequestPermissionRationale(Manifest.permission.READ_CALL_LOG)
+        contactsAsked = getPreferences(MODE_PRIVATE).getBoolean(CONTACTS_ASKED, false) ||
+            shouldShowRequestPermissionRationale(Manifest.permission.READ_CONTACTS)
         isActivityResumed = true
         if (task.provider.canReadVoicemail()) {
             runCatching {
@@ -402,6 +428,9 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
 
     companion object {
         private const val LOG_ASKED = "asked_call_log"
+        private const val CONTACTS_ASKED = "asked_contacts"
+        /** How long an ended call stays drawn while the lock screen covers it again, so no other Phone content shows there. */
+        private const val LOCK_SCREEN_RETURN_MS = 1_000L
         const val EXTRA_TAB = "tab"
     }
 }

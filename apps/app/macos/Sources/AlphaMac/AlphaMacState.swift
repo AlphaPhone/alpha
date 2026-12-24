@@ -24,6 +24,9 @@ public final class AlphaMacController: ObservableObject {
     @Published public private(set) var distRoot: URL?
     @Published public private(set) var isPillVisible = false
 
+    /// Opens a new main window for the pill; set by the first one, which also creates the pill, and still used after that window has closed.
+    var openMainWindow: (() -> Void)?
+
     private var hotKeyManager: GlobalHotKeyManager?
     private var pillController: FloatingAskPillController?
     private var cancellables = Set<AnyCancellable>()
@@ -75,7 +78,7 @@ public final class AlphaMacController: ObservableObject {
         let pill = FloatingAskPillController(
             daemon: daemon,
             onOpenMainWindow: { [weak self] in
-                self?.activateMainWindow()
+                self?.activateMainWindow { self?.openMainWindow?() }
             },
             onVisibilityChange: { [weak self] visible in
                 self?.isPillVisible = visible
@@ -142,11 +145,17 @@ public final class AlphaMacController: ObservableObject {
         pillController?.hide()
     }
 
-    public func activateMainWindow() {
+    public func activateMainWindow(orOpen openWindow: () -> Void) {
         NSApp.activate(ignoringOtherApps: true)
-        if let mainWindow = NSApp.windows.first(where: { !($0 is NSPanel) && $0.canBecomeMain }) {
+        if let mainWindow = NSApp.windows.first(where: { !($0 is NSPanel) && ($0.canBecomeMain || $0.isMiniaturized) }) {
             mainWindow.makeKeyAndOrderFront(nil)
+        } else {
+            openWindow()
         }
+    }
+
+    public func reloadDistRoot() {
+        distRoot = Self.resolveDistRoot()
     }
 
     public func shutdownForTermination() {

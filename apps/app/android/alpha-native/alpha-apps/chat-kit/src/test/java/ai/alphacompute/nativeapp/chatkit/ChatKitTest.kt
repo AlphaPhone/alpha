@@ -104,6 +104,7 @@ class ChatKitTest {
         val parsed = UrlQueryCodec.parseQueryParams("domain=alpha_dev&text=See+you+at+7%3A30")
         assertEquals("alpha_dev", parsed["domain"])
         assertEquals("See you at 7:30", parsed["text"])
+        assertEquals("Hi café 👍", UrlQueryCodec.parseQueryParams("text=Hi%20café+👍")["text"])
     }
 
     @Test

@@ -22,7 +22,7 @@ module page {
     if (target === null) return { role: "NotAControl", disabled: false, inert: false, checked: false, inDialog: false, destructive: false }
     const inputBox = target instanceof HTMLInputElement
     const roleAttr = target.getAttribute("role")
-    const role = inputBox || roleAttr === "checkbox" ? "CheckboxSwitch" : roleAttr === "switch" ? "ButtonSwitch" : "PlainButton"
+    const role = inputBox ? "CheckboxSwitch" : roleAttr === "switch" || roleAttr === "checkbox" ? "ButtonSwitch" : "PlainButton"
     return {
       role,
       disabled: target.hasAttribute("disabled") || target.getAttribute("aria-disabled") === "true",
@@ -50,8 +50,14 @@ export effect function feel(kind: Haptic): void!!(Haptics.Machine | Device) {
 const clicks = started(effect {
   const page = document_()
   if (page === undefined) return
-  try Stream.runForEach(Stream.fromEventListener<Event>(page, "click", { capture: true }), (event) => {
-    const control = clicked(event)
+  const controls = Stream.callback<ReturnType<typeof clicked>>((queue) => effect {
+    const read = (event: Event) => { Queue.offerUnsafe(queue, clicked(event)) }
+    try acquireRelease(
+      sync(() => page.addEventListener("click", read, { capture: true })),
+      () => sync(() => page.removeEventListener("click", read, { capture: true })),
+    )
+  })
+  try Stream.runForEach(controls, (control) => {
     const kind = Haptics.hapticForClick(control.role as Role, control.disabled, control.inert, control.checked, control.inDialog, control.destructive)
     return kind === "NoHaptic" ? Effect.void : feel(kind)
   })

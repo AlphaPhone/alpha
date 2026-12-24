@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.wallet
 
+import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
@@ -179,6 +180,9 @@ interface WalletApiClient {
     ): WalletApiResult<String>
 }
 
+/** How long an answer may take where the agent first calls the chain, several times over and up to 20 seconds each. */
+private const val CHAIN_REQUEST_TIMEOUT_MS = 90_000L
+
 class BinderWalletApiClient(
     private val probe: BinderBrokerProbe,
 ) : WalletApiClient {
@@ -223,12 +227,12 @@ class BinderWalletApiClient(
         amount: String,
     ): WalletApiResult<WalletPendingRequest> {
         val body = WalletJsonCodec.buildAskBody(family, asset, recipient, amount)
-        val resp = send("POST", WalletApiPaths.REQUESTS, body) ?: return unlinked()
+        val resp = send("POST", WalletApiPaths.REQUESTS, body, CHAIN_REQUEST_TIMEOUT_MS) ?: return unlinked()
         return parseResult(resp) { WalletJsonCodec.parseSingleRequest(it) }
     }
 
     override suspend fun openReview(requestId: Long): WalletApiResult<WalletReviewTerms> {
-        val resp = send("POST", WalletApiPaths.reviewRequest(requestId), "{}") ?: return unlinked()
+        val resp = send("POST", WalletApiPaths.reviewRequest(requestId), "{}", CHAIN_REQUEST_TIMEOUT_MS) ?: return unlinked()
         return parseResult(resp) { WalletJsonCodec.parseReviewTerms(it) }
     }
 
@@ -243,7 +247,7 @@ class BinderWalletApiClient(
         } else {
             """{"decision":"decline"}"""
         }
-        val resp = send("POST", WalletApiPaths.decideRequest(requestId), body) ?: return unlinked()
+        val resp = send("POST", WalletApiPaths.decideRequest(requestId), body, CHAIN_REQUEST_TIMEOUT_MS) ?: return unlinked()
         return parseResult(resp) { json ->
             val reply = runCatching { JSONObject(json) }.getOrNull() ?: return@parseResult null
             val status = reply.opt("status") as? String
@@ -267,7 +271,7 @@ class BinderWalletApiClient(
     ): WalletApiResult<String> {
         val decision = if (approve) "approve" else "reject"
         val body = WalletJsonCodec.buildAgentApprovalResolveBody(revision, approve)
-        val resp = send("POST", WalletApiPaths.resolveApproval(approvalId), body) ?: return unlinked()
+        val resp = send("POST", WalletApiPaths.resolveApproval(approvalId), body, CHAIN_REQUEST_TIMEOUT_MS) ?: return unlinked()
         return parseResult(resp) { json ->
             val reply = runCatching { JSONObject(json) }.getOrNull() ?: return@parseResult null
             val expected = if (approve) "succeeded" else "rejected"
@@ -278,7 +282,12 @@ class BinderWalletApiClient(
         }
     }
 
-    private suspend fun send(method: String, path: String, bodyJson: String? = null): BrokerResponseFrame? {
+    private suspend fun send(
+        method: String,
+        path: String,
+        bodyJson: String? = null,
+        timeoutMs: Long = AlphaBinderContract.DEFAULT_REQUEST_TIMEOUT_MS,
+    ): BrokerResponseFrame? {
         if (!isAgentLinked) return null
         val frame = BrokerRequestFrame(
             callId = "wallet-${UUID.randomUUID().toString().take(8)}",
@@ -287,7 +296,7 @@ class BinderWalletApiClient(
             bodyJson = bodyJson,
         )
         return try {
-            probe.request(frame)
+            probe.request(frame, timeoutMs)
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (_: RuntimeException) {

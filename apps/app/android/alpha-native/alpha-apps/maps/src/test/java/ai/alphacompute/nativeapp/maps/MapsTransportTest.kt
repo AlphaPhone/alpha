@@ -10,6 +10,7 @@ import ai.alphacompute.nativeapp.common.screen.SearchPillDrawing
 import ai.alphacompute.nativeapp.common.screen.SearchPillFrames
 import androidx.compose.ui.geometry.Rect
 import java.io.ByteArrayInputStream
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlinx.coroutines.CancellationException
@@ -1230,6 +1231,7 @@ class MapsTransportTest {
         }
     }
 
+    // spec/app/maps/index.md, "Only the newest search's answer is shown: results, none, or a failure"
     @Test
     fun mismatchedCloudCallCannotSupplySearchResults() = runTest {
         val fallback = Fallback()
@@ -1237,8 +1239,25 @@ class MapsTransportTest {
             {"id":"p","name":"Other","coordinate":{"latitude":36.0,"longitude":-122.0}}
         ]}"""
         val service = HybridMapsRemoteService(Probe { CloudProxyResponse("other", 200, response) }, fallback)
-        assertTrue(service.searchPlaces("pier", origin).places.isEmpty())
+        assertTrue(runCatching { service.searchPlaces("pier", origin) }.exceptionOrNull() is IOException)
         assertEquals(1, fallback.calls)
+
+        var answer: String? = null
+        val store = MapsStore(HybridMapsRemoteService(Probe { null }, object : MapsHttpGateway {
+            override suspend fun getText(url: String) = answer
+        }))
+        val errors = mutableListOf<String?>()
+        suspend fun ask(path: String) = MapsAgentOpenHandler.apply(store, VerifiedAgentOpen(
+            "alpha://maps/$path", "claim", 1, null, null, AgentOpenReplySink { _, _, _, error -> errors += error },
+        ))
+        assertFalse(ask("search?q=Harbour"))
+        assertEquals("Search failed. Check your connection.", store.uiState.value.statusMessage)
+        assertFalse(ask("directions?q=Harbour"))
+        answer = "[]"
+        assertTrue(ask("search?q=Harbour"))
+        assertEquals("No places found for \"Harbour\".", store.uiState.value.statusMessage)
+        assertFalse(ask("directions?q=Harbour"))
+        assertEquals(listOf("Unavailable", "Unavailable", null, "NotFound"), errors)
     }
 
     @Test
@@ -1350,7 +1369,7 @@ class MapsTransportTest {
         finish.complete(Unit)
         assertTrue(runCatching { result.await() }.exceptionOrNull() is CancellationException)
         assertEquals(0, fallback.calls)
-        service.searchPlaces("pier", origin)
+        assertTrue(runCatching { service.searchPlaces("pier", origin) }.exceptionOrNull() is IOException)
         assertEquals(1, fallback.calls)
     }
 
@@ -1580,7 +1599,8 @@ class MapsTransportTest {
         val googleRouteReply = """{"providerId":"eliza-cloud-google","attribution":"Google Maps","routes":[{
             "providerId":"eliza-cloud-google","attribution":"Google Maps","mode":"drive","from":$from,"to":$to,
             "distanceMeters":160000,"durationSeconds":5400,"geometry":[$from,$to],
-            "steps":[{"instruction":"Head north on US-101","coordinate":$from,"distanceMeters":160000}]}]}"""
+            "steps":[{"instruction":"Head north on US-101","coordinate":$from,"distanceMeters":160000},
+                {"instruction":"Arrive","coordinate":$to,"distanceMeters":0}]}]}"""
         val calls = mutableListOf<CloudProxyRequest>()
         val fallback = Fallback()
         val remote = HybridMapsRemoteService(Probe { request ->
@@ -1626,7 +1646,13 @@ class MapsTransportTest {
             assertTrue(state.supportsGuidance(route))
             assertTrue(store.startNavigation())
             assertTrue(store.uiState.value.isNavigating)
-            store.stopNavigation()
+            // spec/app/maps/navigation.md, "Each fix of this journey moves guidance on: past a turn, off the route, or arrived"
+            assertFalse(store.onUserLocationUpdated(origin, 8f))
+            assertEquals(1 to null, store.uiState.value.run { activeStepIndex to statusMessage })
+            assertTrue(store.onUserLocationUpdated(GeoPoint(38.0, -120.0), 8f))
+            assertFalse(store.onUserLocationUpdated(place.point, 8f))
+            assertEquals(false to "Arrived at ${place.name}.", store.uiState.value.run { isNavigating to statusMessage })
+            store.onUserLocationUpdated(origin, 8f)
         }
 
         // Viewport copyright only applies to the matching provider.

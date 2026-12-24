@@ -5,7 +5,7 @@ import {
   AgentRuntime, Service, stringToUuid,
   type ActionResult, type IAgentRuntime, type Memory, type UUID,
 } from "@elizaos/core";
-import { DRIVE_READ_CAPABILITY } from "@elizaos/plugin-drive";
+import { DRIVE_READ_CAPABILITY, drivePlugin } from "@elizaos/plugin-drive";
 import { describe, expect, it } from "vitest";
 import { driveReviewRoute, withDriveReviews } from "../src/plugins/drive-review.vibe";
 
@@ -43,7 +43,31 @@ class FakeDriveCloudLink extends Service implements CloudLinkService {
   }
 }
 
-function createRuntime(agentName: string): { runtime: IAgentRuntime; owner: Memory } {
+/** A Drive whose sheet reads back `held` and whose file ends in `parents` once changed. My Drive's folder is "0ARealRoot". */
+class WritableDriveCloudLink extends FakeDriveCloudLink {
+  held: unknown[][] = [];
+  parents: string[] = [];
+
+  override admitGoogle() {
+    return { kind: "admitted" as const };
+  }
+
+  override async request(req: CloudLinkRequest): Promise<CloudLinkReply> {
+    const { pathname } = new URL(req.path, "https://cloud.test");
+    const answered = (body: unknown) => ({ kind: "answered" as const, status: 200, body });
+    if (pathname.endsWith("/accounts")) {
+      const reply = await super.request(req);
+      const [account] = (reply as { body: { grantedCapabilities: string[] }[] }).body;
+      return answered([{ ...account, grantedCapabilities: [...account.grantedCapabilities, "google.drive.write"] }]);
+    }
+    if (pathname.endsWith("/values/update")) return answered({ spreadsheetId: "doc-1" });
+    if (pathname.endsWith("/values")) return answered({ range: "Sheet1!A1:B2", values: this.held });
+    const id = pathname.slice(pathname.lastIndexOf("/") + 1);
+    return answered({ file: { id: id === "root" ? "0ARealRoot" : id, name: id, mimeType: "text/plain", parents: this.parents } });
+  }
+}
+
+function createRuntime(agentName: string, link = new FakeDriveCloudLink()): { runtime: IAgentRuntime; owner: Memory } {
   const id = stringToUuid(agentName);
   const roomId = "7b2c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e" as UUID;
   const runtime = new AgentRuntime({ agentId: id, character: { name: "Alpha", bio: [] } });
@@ -59,7 +83,7 @@ function createRuntime(agentName: string): { runtime: IAgentRuntime; owner: Memo
     worldId: stringToUuid(`${agentName}-world`),
   });
   const services = (runtime as unknown as { services: Map<string, Service[]> }).services;
-  services.set("cloud", [new FakeDriveCloudLink()]);
+  services.set("cloud", [link]);
   const owner: Memory = {
     id: stringToUuid(`${agentName}-msg`),
     entityId: id,
@@ -189,6 +213,47 @@ describe("Drive review sequential multi-step turns and honest read refusal mappi
     expect(await read.handler(runtime, capMessage, undefined, { parameters: { fileId: "doc-cap-7" }, abortSignal: signal }))
       .toMatchObject({ success: false, data: { refusal: "unconfirmed" } });
     expect((await capPhone({ phase: "prepare" })).status).toBe(409);
+  });
+
+  it("confirms an approved sheet edit or move that Drive saved in its own form, and doubts one it did not save", async () => {
+    const link = new WritableDriveCloudLink();
+    const { runtime, owner } = createRuntime("alpha-drive-verify", link);
+    const route = driveReviewRoute(runtime);
+    const { actions } = withDriveReviews(drivePlugin);
+    const change = async (action: string, parameters: Record<string, string>) => {
+      const turn = randomUUID();
+      const signal = AbortSignal.timeout(15_000);
+      const phone = (body: object) => route.handler({
+        body: { turn, room: owner.roomId, action, ...body }, parameters: new Map(), query: new Map(), headers: new Map(), signal,
+      });
+      const message: Memory = { ...owner, content: { ...owner.content, metadata: { driveReviewTurn: turn } } };
+      const pending = actions!.find(({ name }) => name === action)!
+        .handler(runtime, message, undefined, { parameters: { fileId: "doc-1", ...parameters }, abortSignal: signal });
+      const { digest } = (await phone({ phase: "prepare" })).body as { digest: string };
+      await phone({ phase: "decide", digest, approved: true });
+      return (await pending).success;
+    };
+    const edit = (sent: unknown[][], held: unknown[][], valueInputOption = "USER_ENTERED") => {
+      link.held = held;
+      return change("DRIVE_EDIT_SHEET", { range: "Sheet1!A1:B2", valuesJson: JSON.stringify(sent), valueInputOption });
+    };
+    expect(await edit([["Rent", 5], ["=A1", true]], [["Rent", 5], ["=A1", true]])).toBe(true);
+    expect(await edit([["", ""]], [])).toBe(true);
+    expect(await edit([["Rent", null]], [["Rent", "kept"]])).toBe(true);
+    expect(await edit([["42", "$5"], ["12/22/2026", "true"]], [[42, 5], [46378, true]])).toBe(true);
+    expect(await edit([["42"]], [[42]], "RAW")).toBe(false);
+    expect(await edit([["42"]], [[43]])).toBe(false);
+    expect(await edit([["Rent"]], [["Food"]])).toBe(false);
+    expect(await edit([["Rent"]], [])).toBe(false);
+
+    const move = (parents: string[], addParentId: string, removeParentId: string) => {
+      link.parents = parents;
+      return change("DRIVE_MOVE_FILE", { addParentId, removeParentId });
+    };
+    expect(await move(["0ARealRoot"], "root", "folder-1")).toBe(true);
+    expect(await move(["folder-1"], "folder-1", "root")).toBe(true);
+    expect(await move(["folder-1"], "root", "folder-1")).toBe(false);
+    expect(await move(["folder-1", "0ARealRoot"], "folder-1", "root")).toBe(false);
   });
 
   it("surfaces honest static refusal reasons for Drive read failures without leaking raw text", async () => {

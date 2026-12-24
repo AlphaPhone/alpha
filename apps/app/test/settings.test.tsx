@@ -1071,7 +1071,14 @@ describe("Settings", () => {
     await seen(true);
     await vi.waitFor(() => expect(titled("Unlock")).toBeDefined());
     expect(titled("Updated account")).toBeUndefined();
+    // spec/app/settings/facts.md, "Leaving the page or hiding Alpha forgets the list and retires the visit": Android's own screen lock hides Alpha while it asks.
+    const prompt = Promise.withResolvers<void>();
+    world.settings.unlockPrompt = prompt.promise;
     await tap("Unlock");
+    await seen(false);
+    await drawn(() => alpha.runtime.runPromise(Effect.yieldNow));
+    await drawn(() => prompt.resolve());
+    await seen(true);
     await vi.waitFor(() => expect(titled("Updated account")).toBeDefined());
     await tap("Lock");
     await vi.waitFor(() => expect(titled("Unlock")).toBeDefined());
@@ -1550,6 +1557,17 @@ describe("Settings", () => {
     await press("Licenses");
     await until(alpha, machines, Licences.Machine, (s) => s.query === "" && s.shown === 3);
     expect(shipped).toHaveBeenCalledTimes(1);
+
+    // spec/app/settings/index.md, "Back shows the parent and forgets the page it closed": a licence left open behind another page takes no Back.
+    await tap("mediabunny");
+    await until(alpha, machines, Licences.Machine, (s) => s.licence >= 0);
+    await hardware("home");
+    await until(alpha, alpha.runtime, Shell, (s) => s.trail.at(-1) !== "Settings");
+    await press("Settings");
+    await press("General");
+    await until(alpha, machines, Pages.Machine, (s) => s.page === "General");
+    await hardware("back");
+    expect(await page(alpha)).toBe("Top");
   });
 
   it("Read the problem log (spec/app/settings/developer.md, \"Story: Read the problem log\")", async () => {

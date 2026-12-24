@@ -167,6 +167,8 @@ public class AlphaBrowserPlugin extends Plugin {
  /** One site prompt at a time: permission, HTTP authentication or camera choice. */
  private AlphaBottomSheet siteDialog;
  private Tab siteDialogTab;
+ /** The fresh pop-up the open prompt's app link came from: showing it keeps the prompt over it. */
+ private String siteDialogPopup;
  private Runnable siteDialogCancel;
  private View customView;
  private FrameLayout fullscreen;
@@ -403,6 +405,15 @@ public class AlphaBrowserPlugin extends Plugin {
   if(t.lastCommittedUrl.isEmpty()||!Objects.equals(t.lastCommittedUrl,t.web.getUrl()))return false;
   clearTimeout(t);t.loading=false;t.committed=true;t.url=t.lastCommittedUrl;hideStatus(t);t.web.setVisibility(View.VISIBLE);syncAutofill(t);emit(t);
   return true;
+ }
+ /** The owner stayed on the page a load would have left. Until that load is stopped the engine reports its address instead of the page's. */
+ private void keepPage(Tab t) {
+  long navigation=t.navigation;
+  navigationHandler.post(()->{
+   if(t.dead||tabs.get(t.id)!=t||t.navigation!=navigation||!t.loading||t.committed||t.documentStarted)return;
+   t.web.stopLoading();
+   if(!restoreCommitted(t))fail(t,"Loading stopped. Reload from the menu to try again.");
+  });
  }
  private void dispose(Tab t) {
   if(t.readingWorld!=null)t.readingWorld.close();
@@ -695,14 +706,16 @@ public class AlphaBrowserPlugin extends Plugin {
  private boolean promptable(Tab t){return !paused&&!destroyed&&!t.dead&&tabs.get(t.id)==t&&Objects.equals(presentedId,t.id)&&t.error.isEmpty();}
  private boolean jsDialog(Tab t, String url, String message, String defaultValue, JsResult result, JsPromptResult promptResult, boolean cancelable, boolean beforeUnload) {
   if (result == null) return true;
-  if (!promptable(t)) { result.cancel(); return true; }
+  Runnable cancel = () -> { result.cancel(); if (beforeUnload) keepPage(t); };
+  if (!promptable(t)) { cancel.run(); return true; }
+  if (beforeUnload) clearTimeout(t);
   String host = null;
   try { host = url == null ? null : Uri.parse(url).getHost(); } catch (Exception ignored) {}
   if (host == null || host.isBlank()) host = "This page";
   String body = message == null ? "" : message;
   if (body.length() > 1000) body = body.substring(0, 1000);
   boolean[] answered = {false};
-  Runnable resolveCancel = () -> { if (!answered[0]) { answered[0] = true; result.cancel(); } };
+  Runnable resolveCancel = () -> { if (!answered[0]) { answered[0] = true; cancel.run(); } };
   android.widget.EditText input = null;
   AlphaBottomSheet.Builder builder = new AlphaBottomSheet.Builder(getActivity())
    .setTitle(beforeUnload ? ("Leave " + host + "?") : (host + " says"))
@@ -720,6 +733,7 @@ public class AlphaBrowserPlugin extends Plugin {
    siteDialogCancel = null;
    if (promptResult != null) promptResult.confirm(promptField == null ? "" : promptField.getText().toString());
    else result.confirm();
+   if (beforeUnload) resumeTimeout(t);
   });
   if (cancelable) {
    builder.setNegativeButton(beforeUnload ? "Stay" : AlphaBrowserCopy.CANCEL, (d, w) -> {
@@ -731,7 +745,7 @@ public class AlphaBrowserPlugin extends Plugin {
   return true;
  }
  private void showSiteDialog(Tab t,AlphaBottomSheet dialog,Runnable cancel){
-  dismissSiteDialogs();siteDialog=dialog;siteDialogTab=t;siteDialogCancel=cancel;siteDialogAutofill=false;siteDialogRevoke=null;
+  dismissSiteDialogs();siteDialog=dialog;siteDialogTab=t;siteDialogPopup=null;siteDialogCancel=cancel;siteDialogAutofill=false;siteDialogRevoke=null;
   for(Tab tab:tabs.values())disableAutofill(tab);
   dialog.setOnDismissListener(d->{
    if(siteDialog==dialog){revokeSiteDialogAutofill();Runnable pending=siteDialogCancel;siteDialog=null;siteDialogTab=null;siteDialogCancel=null;siteDialogAutofill=false;if(pending!=null)pending.run();}
@@ -1094,10 +1108,11 @@ public class AlphaBrowserPlugin extends Plugin {
     long revision=report.navigation,shown=presentationRevision;
     AlphaBottomSheet dialog=new AlphaBottomSheet.Builder(getActivity()).setTitle(AlphaBrowserCopy.LEAVE_PRIVATE_TITLE).setMessage(AlphaBrowserCopy.LEAVE_PRIVATE_LINK)
      .setPositiveButton(AlphaBrowserCopy.OPEN_APP,(d,w)->{siteDialogCancel=null;
-      if(!LinkHandoff.answerStillValid(!paused&&!destroyed,!report.dead&&tabs.get(report.id)==report,revision,report.navigation,shown,presentationRevision,fresh,tabs.get(t.id)==t)){if(fresh)closePopup(t);return;}
+      if(!LinkHandoff.answerStillValid(!paused&&!destroyed,!report.dead&&tabs.get(report.id)==report,revision,report.navigation,shown,presentationRevision,fresh,tabs.get(t.id)==t,Objects.equals(presentedId,t.id))){if(fresh)closePopup(t);return;}
       launchHandoff(t,report,fresh,raw,intent);})
      .setNegativeButton(AlphaBrowserCopy.CANCEL,null).create();
     showSiteDialog(report,dialog,()->{if(fresh)closePopup(t);});
+    if(fresh)siteDialogPopup=t.id;
     return;
    }
    default:launchHandoff(t,report,fresh,raw,intent);
@@ -1234,7 +1249,7 @@ public class AlphaBrowserPlugin extends Plugin {
    }
   }
   selectPresentation(nextId);if(reading!=null)reading.check();
-  for(Tab old:tabs.values())if(!Objects.equals(old.id,presentedId)){clearTimeout(old);disableAutofill(old);clearFind(old);if(siteDialogTab==old)dismissSiteDialogs();if(fullscreenTab==old)exitFullscreen(true);old.frame.setVisibility(View.GONE);}
+  for(Tab old:tabs.values())if(!Objects.equals(old.id,presentedId)){clearTimeout(old);disableAutofill(old);clearFind(old);if(siteDialogTab==old&&(siteDialogPopup==null||!siteDialogPopup.equals(presentedId)))dismissSiteDialogs();if(fullscreenTab==old)exitFullscreen(true);old.frame.setVisibility(View.GONE);}
   Tab t=tabs.get(call.getString("id")); if(t!=null) { float d=getContext().getResources().getDisplayMetrics().density;
    presentLayer(t,layer,host,branch);
    FrameLayout.LayoutParams p=new FrameLayout.LayoutParams(Math.max(0,Math.round(width*d)),Math.max(0,Math.round(height*d)));p.leftMargin=Math.round(x*d);p.topMargin=Math.round(y*d);
@@ -1260,7 +1275,14 @@ public class AlphaBrowserPlugin extends Plugin {
  }
  @PluginMethod public void bookmarks(PluginCall call) { onUi(call,()->{
   if(!bookmarkSession(call))return;
-  try{call.resolve(bookmarkResult(bookmarks.entries()));}catch(Exception unavailable){call.reject("Saved bookmarks could not be read. Existing bookmarks were not changed.");}
+  try{call.resolve(bookmarkResult(bookmarks.entries()));}
+  catch(org.json.JSONException|IllegalStateException|IllegalArgumentException|javax.crypto.BadPaddingException damaged){call.reject("Saved bookmarks are damaged. They were not changed.","bookmarks-damaged");}
+  catch(Exception unavailable){call.reject("Saved bookmarks could not be read. Existing bookmarks were not changed.");}
+ }); }
+ @PluginMethod public void replaceBookmarks(PluginCall call) { onUi(call,()->{
+  if(!bookmarkSession(call))return;
+  if(AlphaBrowserStores.clearBookmarks(getContext()))call.resolve(bookmarkResult(List.of()));
+  else call.reject("Saved bookmarks could not be replaced.");
  }); }
  @PluginMethod public void setBookmark(PluginCall call) { onUi(call,()->{
   if(!bookmarkSession(call))return;

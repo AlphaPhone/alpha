@@ -176,12 +176,15 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         String displayName() { return name.text(); }
     }
 
+    /** The primary phone's choices for a chat when the Storage Service was last merged, apart from this phone's own. */
+    private record StorageFlags(boolean blocked, boolean archived) {
+        private static final StorageFlags NONE = new StorageFlags(false, false);
+    }
+
     /** Candidate peer whose Signal profile/avatar should be fetched via {@code AuthProfilesService}. */
     record ProfileRefreshCandidate(
         String aci,
         byte[] profileKey,
-        boolean needsName,
-        boolean needsAvatar,
         long lastFetchedAt
     ) {}
 
@@ -440,8 +443,13 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
             attachments = attachments == null ? List.of() : List.copyOf(attachments);
             reactions = reactions == null ? Map.of() : Map.copyOf(reactions);
             receiptStatus = (receiptStatus == null || receiptStatus.isBlank())
-                ? ("outbound".equals(direction) ? (read ? "read" : "sent") : "received")
+                ? ("outbound".equals(direction) ? "sent" : "received")
                 : receiptStatus;
+        }
+
+        /** The time Signal clients name this message by: its last edit, or its sending when it was never edited. */
+        long latestRevision() {
+            return editedAt > 0L ? editedAt : timestamp;
         }
 
         public MessageRecord(
@@ -458,7 +466,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
             this(
                 id, chatId, senderId, senderName, direction, text, timestamp, read, attachments,
                 0L, null, null, 0L, 0, false, false,
-                "outbound".equals(direction) ? (read ? "read" : "sent") : "received",
+                null,
                 Map.of(),
                 0
             );
@@ -520,11 +528,19 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                     .put("text", quoteText == null ? "" : quoteText));
             }
             if (!reactions.isEmpty()) {
-                JSONArray reactArr = new JSONArray();
+                AccountState owner = ownerStore == null ? null : ownerStore.account();
+                String ownerAci = owner == null ? null : contactAci(owner.aci());
+                Map<String, JSONObject> byEmoji = new LinkedHashMap<>();
                 for (Map.Entry<String, String> entry : reactions.entrySet()) {
-                    reactArr.put(new JSONObject().put("sender", entry.getKey()).put("emoji", entry.getValue()));
+                    JSONObject shown = byEmoji.get(entry.getValue());
+                    if (shown == null) {
+                        shown = new JSONObject().put("emoji", entry.getValue()).put("count", 0).put("chosen", false);
+                        byEmoji.put(entry.getValue(), shown);
+                    }
+                    shown.put("count", shown.getInt("count") + 1);
+                    if (ownerAci != null && ownerAci.equals(contactAci(entry.getKey()))) shown.put("chosen", true);
                 }
-                obj.put("reactions", reactArr);
+                obj.put("reactions", new JSONArray(byEmoji.values()));
             }
             if (!attachments.isEmpty()) {
                 JSONArray arr = new JSONArray();
@@ -592,6 +608,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
     private final Map<String, ChatRecord> chats = new LinkedHashMap<>();
     private final Map<String, SignalThumbnail> thumbnails = new LinkedHashMap<>();
     private final Map<String, String> thumbnailSources = new LinkedHashMap<>();
+    private final Map<String, StorageFlags> storageFlags = new LinkedHashMap<>();
     private final Map<String, ContactDirectoryEntry> contactDirectory = new LinkedHashMap<>();
     private static final int MAX_THUMBNAILS = 256;
     private static final int MAX_CONTACT_DIRECTORY = 1000;
@@ -907,7 +924,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 }
             }
             List<AttachmentRecord> safeAttachments = attachments == null ? List.of() : List.copyOf(attachments);
-            String initialReceipt = "outbound".equals(direction) ? (read ? "read" : "sent") : "received";
+            String initialReceipt = "outbound".equals(direction) ? "sent" : "received";
             String resolvedSenderName = (senderName == null || senderName.isBlank()) ? resolvedChatId : senderName;
             if ("inbound".equals(direction)
                 && isRawIdentifierTitle(resolvedSenderName, resolvedChatId, null, null, senderId, chatNumber, senderId)) {
@@ -1068,7 +1085,11 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 )
             );
             persistLocked();
-            appendEventLocked("message", resolvedChatId, record.id(), resolvedTs);
+            try {
+                appendEventLocked("message", resolvedChatId, record.id(), resolvedTs,
+                    new JSONObject().put("message", record.toPublicJson(this)));
+            } catch (JSONException ignored) {
+            }
             return record;
         }
     }
@@ -1076,6 +1097,24 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
     /** Formats a public JSON representation of {@code msg} with live attachment cache status. */
     public JSONObject toPublicMessageJson(MessageRecord msg) throws JSONException {
         return msg.toPublicJson(this);
+    }
+
+    /** Formats {@code chat} for the agent, naming each group member's role and whether the owner is an admin. */
+    public JSONObject toPublicChatJson(ChatRecord chat) throws JSONException {
+        JSONObject json = chat.toJson();
+        if (!"group".equals(chat.type())) return json;
+        synchronized (lock) {
+            String owner = account == null ? null : contactAci(account.aci());
+            JSONArray members = new JSONArray();
+            for (String member : chat.memberIds()) {
+                String name = resolveDirectoryDisplayNameLocked(contactAci(member));
+                members.put(new JSONObject()
+                    .put("aci", member)
+                    .put("name", name == null ? JSONObject.NULL : name)
+                    .put("role", chat.adminIds().contains(member) ? "admin" : "member"));
+            }
+            return json.put("members", members).put("isAdmin", owner != null && chat.adminIds().contains(owner));
+        }
     }
 
     /** Looks up stored attachment metadata by its validated attachment identifier, or null when absent. */
@@ -1130,7 +1169,9 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         }
     }
 
-    record ReadReceipt(int marked, int unread) {}
+    record ReadReceipt(List<Long> markedTimestamps, int unread) {
+        int marked() { return markedTimestamps.size(); }
+    }
 
     void applySyncedReads(AccountState expected, List<SignalProtoWire.SyncReadReceipt> reads) {
         if (reads == null || reads.isEmpty()) return;
@@ -1174,15 +1215,15 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
     }
 
     ReadReceipt markChatReadWithReceipt(String chatId, long upToTimestamp) {
-        if (chatId == null || chatId.isBlank()) return new ReadReceipt(0, 0);
+        if (chatId == null || chatId.isBlank()) return new ReadReceipt(List.of(), 0);
         synchronized (lock) {
             String key = chatId.trim();
             if (upToTimestamp <= 0L) {
                 ChatRecord chat = chats.get(key);
-                return new ReadReceipt(0, chat == null ? 0 : chat.unreadCount());
+                return new ReadReceipt(List.of(), chat == null ? 0 : chat.unreadCount());
             }
             List<MessageRecord> list = messagesByChat.get(key);
-            int marked = 0;
+            List<Long> marked = new ArrayList<>();
             int remainingUnread = 0;
             if (list != null) {
                 for (int i = 0; i < list.size(); i++) {
@@ -1196,7 +1237,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                                 m.editedAt(), m.editCount(), m.deletedForEveryone(), m.deletedForMe(),
                                 "read", m.reactions(), m.expiresInSeconds()
                             ));
-                            marked += 1;
+                            marked.add(m.timestamp());
                         } else {
                             remainingUnread += 1;
                         }
@@ -1204,7 +1245,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 }
             }
             ChatRecord prior = chats.get(key);
-            if (prior != null && (marked > 0 || prior.unreadCount() != remainingUnread)) {
+            if (prior != null && (!marked.isEmpty() || prior.unreadCount() != remainingUnread)) {
                 chats.put(key, copyChatWith(
                     prior, null, null, null, null, null, null, remainingUnread, null, null, null, null, null
                 ));
@@ -1295,6 +1336,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
             }
             thumbnails.remove(key);
             thumbnailSources.remove(key);
+            storageFlags.remove(key);
             boolean existed = chats.remove(key) != null || removed != null;
             if (existed) {
                 persistLocked();
@@ -2090,8 +2132,13 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                                 nextTitle = nextChatNum != null ? nextChatNum : chatKey;
                             }
                             String nextChatAci = chat.aci() != null ? chat.aci() : aci;
-                            boolean nextBlocked = c.blocked() || chat.blocked();
-                            boolean nextArchived = c.archived() || chat.archived();
+                            StorageFlags seen = storageFlags.getOrDefault(chatKey, StorageFlags.NONE);
+                            boolean nextBlocked = c.blocked() != seen.blocked() ? c.blocked() : chat.blocked();
+                            boolean nextArchived = c.archived() != seen.archived() ? c.archived() : chat.archived();
+                            if (c.blocked() != seen.blocked() || c.archived() != seen.archived()) {
+                                storageFlags.put(chatKey, new StorageFlags(c.blocked(), c.archived()));
+                                dirty = true;
+                            }
                             if (!Objects.equals(nextTitle, chat.title())
                                 || !Objects.equals(nextChatNum, chat.number())
                                 || !Objects.equals(nextChatAci, chat.aci())
@@ -2120,11 +2167,14 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                     String chatId = "group:" + Base64.getUrlEncoder().withoutPadding().encodeToString(g.masterKey());
                     ChatRecord prior = chats.get(chatId);
                     if (prior != null && "group".equals(prior.type())) {
-                        boolean nextBlocked = g.blocked() || prior.blocked();
-                        boolean nextArchived = g.archived() || prior.archived();
-                        if (nextBlocked != prior.blocked() || nextArchived != prior.archived()) {
+                        StorageFlags seen = storageFlags.getOrDefault(chatId, StorageFlags.NONE);
+                        if (g.blocked() != seen.blocked() || g.archived() != seen.archived()) {
+                            storageFlags.put(chatId, new StorageFlags(g.blocked(), g.archived()));
                             chats.put(chatId, copyChatWith(
-                                prior, null, null, null, nextArchived, nextBlocked, null, null, null, null, null, null, null
+                                prior, null, null, null,
+                                g.archived() != seen.archived() ? g.archived() : null,
+                                g.blocked() != seen.blocked() ? g.blocked() : null,
+                                null, null, null, null, null, null, null
                             ));
                             dirty = true;
                         }
@@ -2213,12 +2263,9 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
             String finalTitle = cleanTitle != null
                 ? cleanTitle
                 : (prior != null && prior.title() != null && !prior.title().isBlank() ? prior.title() : "Signal Group");
-            String finalDesc = details.description() != null
-                ? details.description()
-                : (prior != null ? prior.description() : null);
-            int finalTimer = details.disappearingSeconds() > 0
-                ? details.disappearingSeconds()
-                : (prior != null ? prior.disappearingSeconds() : 0);
+            String finalDesc = details.description() == null
+                ? (prior != null ? prior.description() : null)
+                : (details.description().isEmpty() ? null : details.description());
             List<String> finalMembers = !memberIds.isEmpty()
                 ? memberIds
                 : (prior != null ? prior.memberIds() : List.of());
@@ -2239,7 +2286,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 prior != null && prior.muted(),
                 prior != null && prior.archived(),
                 prior != null && prior.blocked(),
-                Math.max(0, finalTimer),
+                Math.max(0, details.disappearingSeconds()),
                 prior != null ? prior.safetyState() : "unverified",
                 finalMembers,
                 finalAdmins,
@@ -2273,7 +2320,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         }
     }
 
-    /** Lists peer ACIs with stored 32-byte profile keys that need profile name or avatar refresh. */
+    /** Lists peer ACIs with stored 32-byte profile keys whose profile was never read, or not within {@code refreshTtlMs}. */
     List<ProfileRefreshCandidate> listProfileRefreshCandidates(
         AccountState expected,
         int maxCount,
@@ -2311,12 +2358,8 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                     continue;
                 }
                 if (pk.length != SignalProtoWire.PROFILE_KEY_BYTES) continue;
-                boolean needsName = sanitizeDisplayName(entry.displayName()) == null;
-                boolean needsAvatar = entry.thumbnail() == null;
                 boolean stale = entry.profileFetchedAt() <= 0L || (nowMs - entry.profileFetchedAt()) >= refreshTtlMs;
-                if (needsName || needsAvatar || stale) {
-                    out.add(new ProfileRefreshCandidate(aci, pk, needsName, needsAvatar, entry.profileFetchedAt()));
-                }
+                if (stale) out.add(new ProfileRefreshCandidate(aci, pk, entry.profileFetchedAt()));
             }
             return out;
         }
@@ -2515,7 +2558,8 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
             Set<Long> targetSet = new LinkedHashSet<>(timestamps);
             for (int i = 0; i < list.size(); i++) {
                 MessageRecord m = list.get(i);
-                if ("outbound".equals(m.direction()) && targetSet.contains(m.timestamp())) {
+                if ("outbound".equals(m.direction())
+                    && (targetSet.contains(m.timestamp()) || targetSet.contains(m.latestRevision()))) {
                     boolean nextRead = m.read() || "read".equals(status);
                     String nextStatus = "read".equals(m.receiptStatus()) ? "read" : status;
                     list.set(i, new MessageRecord(
@@ -2543,7 +2587,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
             if (list == null) return null;
             MessageRecord found = null;
             for (MessageRecord m : list) {
-                if (m.timestamp() != timestamp) continue;
+                if (m.timestamp() != timestamp && m.latestRevision() != timestamp) continue;
                 if (found != null) return null;
                 found = m;
             }
@@ -2809,7 +2853,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
 
     /** For the signed Signal app's final Binder reply only. The runtime and chat JSON stay image-free. */
     byte[] nativeChatList(AccountState expected, byte[] original) {
-        if (original == null || original.length == 0 || original.length > 256 * 1024) return original;
+        if (original == null || original.length == 0 || original.length > 1024 * 1024) return original;
         try {
             JSONObject reply = new JSONObject(new String(original, java.nio.charset.StandardCharsets.UTF_8));
             JSONArray rows = reply.optJSONArray("chats");
@@ -3084,6 +3128,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
             chats.clear();
             thumbnails.clear();
             thumbnailSources.clear();
+            storageFlags.clear();
             contactDirectory.clear();
             messagesByChat.clear();
             attachmentsById.clear();
@@ -3565,6 +3610,9 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 // Older stores used zero for missing. Persist the distinction privately, leaving broker JSON alone.
                 JSONObject stored = chat.toJson();
                 if (chat.inboxPosition() == 0 && chat.hasInboxPosition()) stored.put("explicitInboxZero", true);
+                StorageFlags seen = storageFlags.getOrDefault(chat.id(), StorageFlags.NONE);
+                if (seen.blocked()) stored.put("storageBlocked", true);
+                if (seen.archived()) stored.put("storageArchived", true);
                 SignalThumbnail image = thumbnails.get(chat.id());
                 if (image != null) {
                     stored.put("contactThumbnail", image.encoded);
@@ -3760,6 +3808,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 String src = optNullableString(obj, "contactThumbnailSource");
                 thumbnailSources.put(id, THUMBNAIL_SOURCE_PROFILE.equals(src) ? THUMBNAIL_SOURCE_PROFILE : THUMBNAIL_SOURCE_SYNC);
             }
+            storageFlags.put(id, new StorageFlags(obj.optBoolean("storageBlocked", false), obj.optBoolean("storageArchived", false)));
             chats.put(
                 id,
                 new ChatRecord(

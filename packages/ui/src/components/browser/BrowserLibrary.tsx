@@ -51,6 +51,8 @@ export interface BrowserLibraryProps {
   /** Asks to clear every kind of browsing data; absent while that cannot be asked. */
   onResetData?: () => void;
   onRetry?: () => void;
+  /** Asks to replace a damaged bookmark list with an empty one; absent while the list is not damaged. */
+  onReplaceBookmarks?: () => void;
 }
 
 const sections = ["Bookmarks", "History"] as const;
@@ -64,7 +66,7 @@ export type BrowserLibrarySection = typeof sections[number];
  * The time range is the repo's `Select` and the actions its `Button`: a 44px white field with a 14px corner beside a
  * dark Clear history, and Reset browser data as quiet text under them.
  */
-export function BrowserLibrary({ section, onSection, bookmarks, history, loading, failed, onBack, thin, onDownloads, onOpen, onRemoveBookmark, onRemoveHistory, historyRanges = [], onClearHistory, onResetData, onRetry }: BrowserLibraryProps) {
+export function BrowserLibrary({ section, onSection, bookmarks, history, loading, failed, onBack, thin, onDownloads, onOpen, onRemoveBookmark, onRemoveHistory, historyRanges = [], onClearHistory, onResetData, onRetry, onReplaceBookmarks }: BrowserLibraryProps) {
   const [clearOpen, setClearOpen] = useState(false);
   const [range, setRange] = useState(historyRanges[0]?.id ?? "");
   const historyShown = section === "History";
@@ -109,7 +111,7 @@ export function BrowserLibrary({ section, onSection, bookmarks, history, loading
               </div>
             )}
             <LibraryList title={one} entries={one === "Bookmarks" ? bookmarks : history}
-              loading={loading} failed={failed} onRetry={onRetry} retry={retry} onOpen={onOpen}
+              loading={loading} failed={failed} onRetry={onRetry} onReplaceBookmarks={onReplaceBookmarks} retry={retry} onOpen={onOpen}
               onRemove={one === "Bookmarks" ? onRemoveBookmark : onRemoveHistory} />
           </div>
         </TabsContent>
@@ -118,18 +120,19 @@ export function BrowserLibrary({ section, onSection, bookmarks, history, loading
   );
 }
 
-type LibraryListProps = Pick<BrowserLibraryProps, "onOpen" | "onRetry" | "loading" | "failed"> & {
+type LibraryListProps = Pick<BrowserLibraryProps, "onOpen" | "onRetry" | "onReplaceBookmarks" | "loading" | "failed"> & {
   onRemove?: (entry: BrowserLibraryEntry) => void;
   title: typeof sections[number];
   entries: readonly BrowserLibraryEntry[];
   retry?: LibraryRetry;
 };
 
-function LibraryList({ title, entries, loading, failed, onRetry, retry, onOpen, onRemove }: LibraryListProps) {
+function LibraryList({ title, entries, loading, failed, onRetry, onReplaceBookmarks, retry, onOpen, onRemove }: LibraryListProps) {
   if (failed) return <div className="flex flex-col items-center gap-3 px-6 py-10" role="status">
     <p>Could not read the library</p>
     {onRetry && <Button variant="secondary" ref={retry?.ref} data-alpha-suite-control={retry === undefined ? undefined : "browser-library"}
       data-alpha-suite-ready={retry?.visit} onClick={onRetry}>Retry</Button>}
+    {onReplaceBookmarks && <Button variant="secondary" onClick={onReplaceBookmarks}>Replace bookmarks</Button>}
   </div>;
   if (loading) return <div className="flex justify-center py-10"><Spinner label={`Loading ${title.toLowerCase()}`} /></div>;
   if (entries.length === 0) return <div role="status" aria-label={`No ${title.toLowerCase()}`} className="flex flex-col items-center gap-2.5 px-6 py-15 text-center text-body text-muted-foreground"><Star aria-hidden className="size-7" />Empty</div>;

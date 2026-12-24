@@ -1,5 +1,5 @@
 // spec/app/drive/index.md, "Story: Browse my Google Drive"; spec/app/drive/viewer.md, "Story: Open, view and edit Drive files safely"; spec/app/drive/sharing.md, "Story: Share files, resolve access proposals and manage permissions safely"; spec/app/drive/agent.md, "Story: Execute approved Drive actions with phone-verified cards, live revocation, untrusted-data framing and strict bounds"
-import { driveAccountIsReadable, driveAccountIsWritable } from "@elizaos/plugin-drive-client"
+import { buildDocDeleteRange, buildDocInsertText, buildSlideDeleteText, buildSlideInsertText, driveAccountIsReadable, driveAccountIsWritable } from "@elizaos/plugin-drive-client"
 import type {
   DriveAbout,
   DriveAccessProposal as ClientAccessProposal,
@@ -15,7 +15,6 @@ import type {
 import type {
   DriveDocTab,
   DrivePdfPage,
-  DriveSheetData,
   DriveSlideData,
   DriveSlideLayoutOption,
   DriveSlideTheme,
@@ -23,9 +22,11 @@ import type {
 } from "@repo/ui"
 import type { ExportFormat, FileKind } from "../../gen/app__drive__access.ts"
 import type { DriveAction, AgentOutcome } from "../../gen/app__drive__agent.ts"
+import type * as Drive from "../../gen/app__drive.effect.vibe"
 import * as Session from "../../gen/app__account__session.effect.vibe"
 import { type AccountIdentity, accountShelfSnapshot, authorityOf } from "../account/bridge.vibe"
 import { revokeAllDriveBlobUrls } from "../platform/index.vibe"
+import { type DriveSheetView, type SheetInput, docChange, docPlacesAfter, sheetCellRestore, slideTextsOf } from "./mapping.ts"
 
 /** Pending mutation arguments staged for the next Drive.RunMutation attempt. */
 export interface StagedMutation {
@@ -37,6 +38,14 @@ export interface StagedMutation {
   readonly mimeType?: string
   readonly addParentId?: string
   readonly removeParentId?: string
+  /** Set once Drive refused the attempt: only a retry of that attempt uses these arguments again, on the targets not yet done. */
+  readonly refused?: { readonly attemptId: number; readonly done: readonly number[] }
+}
+
+/** The change or download that failed last, and the event that tries it again. */
+export interface FailedAction {
+  readonly notice: string
+  readonly retry?: Drive.Event
 }
 
 /** Pending upload payload staged for Drive.RunUpload / resumeUpload. */
@@ -89,10 +98,27 @@ export interface StagedAgentAction {
   readonly savedRevisionId?: string
 }
 
-/** Local editable content snapshot pushed onto the viewer's Undo/Redo stacks. */
+/** One change waiting to reach a Google Sheet; `read` fetches a tab's cells again after a change only Google can lay out. */
+export type SheetPendingEdit =
+  | { readonly kind: "cell"; readonly sheetName: string; readonly row: number; readonly col: number; readonly value: SheetInput; readonly raw?: boolean }
+  | { readonly kind: "request"; readonly request: Readonly<Record<string, unknown>> }
+  | { readonly kind: "read"; readonly sheetId: string; readonly sheetName: string }
+
+/**
+ * How taking a change back, or making it again, reaches Google: its text is compared at the next save, the queue it
+ * joined is put back while it is still unsent, `back` or `again` is sent, or it is `final` and cannot be taken back.
+ */
+export type ViewerEditStep =
+  | { readonly kind: "compare" | "requeue" | "final" }
+  | { readonly kind: "send"; readonly back: readonly SheetPendingEdit[]; readonly again: readonly SheetPendingEdit[] }
+
+/** What was on screen before one change, on the viewer's Undo/Redo stacks. */
 export interface ViewerEditSnapshot {
+  readonly step: ViewerEditStep
+  readonly docQueue: Pick<ViewerContent, "revisionId" | "docSavedBodies" | "docPlaces" | "docPendingRequests">
   readonly docBodies: Readonly<Record<string, string>>
-  readonly sheets: readonly DriveSheetData[]
+  readonly sheets: readonly DriveSheetView[]
+  readonly freezeHeader: boolean
   readonly slides: readonly DriveSlideData[]
   readonly textContent?: string
 }
@@ -106,21 +132,27 @@ export interface ViewerContent {
   readonly doc?: DriveDocDocument
   readonly docTabs: readonly DriveDocTab[]
   readonly docBodies: Readonly<Record<string, string>>
+  /** Each tab's text on Google once `docPendingRequests` have run. */
   readonly docSavedBodies: Readonly<Record<string, string>>
+  /** Google's index of each character of `docSavedBodies` and of the newline after it; a tab without them must be read again. */
+  readonly docPlaces: Readonly<Record<string, readonly number[]>>
   readonly docPendingRequests: readonly Readonly<Record<string, unknown>>[]
   readonly spreadsheet?: DriveSheetSpreadsheet
-  readonly sheets: readonly DriveSheetData[]
-  readonly sheetDirtyCells: ReadonlyArray<{ readonly sheetName: string; readonly row: number; readonly col: number; readonly value: string }>
-  readonly sheetPendingRequests: readonly Readonly<Record<string, unknown>>[]
+  readonly sheets: readonly DriveSheetView[]
+  readonly sheetPendingRequests: readonly SheetPendingEdit[]
   readonly freezeHeader: boolean
   readonly presentation?: DriveSlidePresentation
   readonly slides: readonly DriveSlideData[]
+  /** Each text box's text on Google once `slidePendingRequests` have run. */
+  readonly slideSavedTexts: Readonly<Record<string, string>>
   readonly slideLayouts: readonly DriveSlideLayoutOption[]
   readonly slideThumbUrls: Readonly<Record<string, string>>
   readonly slidePendingRequests: readonly Readonly<Record<string, unknown>>[]
   readonly comments: readonly ClientComment[]
   readonly pdfBytes?: Uint8Array<ArrayBuffer>
-  readonly pdfPages: readonly DrivePdfPage[]
+  readonly pdfPages: readonly (DrivePdfPage & { readonly text?: string })[]
+  /** Leaving was asked for while edits could not be saved: the owner decides whether to drop them. */
+  readonly leaveBlocked?: boolean
   readonly mediaUrl?: string
   readonly mediaDurationSec?: number
   readonly mediaPositionSec?: number
@@ -158,7 +190,6 @@ export interface DriveStoreSnapshot {
   readonly files: readonly DriveFile[]
   readonly sharedDrives: readonly DriveSharedDrive[]
   readonly nextPageToken: string | null
-  readonly folderTrail: readonly { readonly numId: number; readonly fileId: string; readonly name: string }[]
   readonly offlineFileIds: readonly string[]
   readonly offlineCacheBytes: number
   readonly proposalsByFile: ReadonlyMap<string, readonly ClientAccessProposal[]>
@@ -169,6 +200,7 @@ export interface DriveStoreSnapshot {
   readonly accessProposals: readonly ClientAccessProposal[]
   readonly viewer: ViewerContent | null
   readonly lastNotice: string | null
+  readonly failed: FailedAction | null
   readonly wifiOnly: boolean
   readonly recentSearches: readonly string[]
   readonly customStart: string
@@ -193,7 +225,6 @@ const emptySnapshot: DriveStoreSnapshot = {
   files: [],
   sharedDrives: [],
   nextPageToken: null,
-  folderTrail: [],
   offlineFileIds: [],
   offlineCacheBytes: 0,
   proposalsByFile: new Map(),
@@ -204,6 +235,7 @@ const emptySnapshot: DriveStoreSnapshot = {
   accessProposals: [],
   viewer: null,
   lastNotice: null,
+  failed: null,
   wifiOnly: false,
   recentSearches: [],
   customStart: "",
@@ -245,11 +277,12 @@ export service DriveStore {
   setStagedShare(next: StagedShareAction | undefined): void!!
   stagedDownload(): { readonly fileId: string; readonly format: ExportFormat } | undefined
   setStagedDownload(next: { readonly fileId: string; readonly format: ExportFormat } | undefined): void!!
-  setViewerDocBody(tabId: string, body: string, request?: Readonly<Record<string, unknown>>): void!!
+  /** Change a tab's text and queue `requestAt`, given Google's index of the tab's last newline; false where the text cannot be changed there. */
+  setViewerDocBody(tabId: string, body: string, requestAt?: (last: number) => Readonly<Record<string, unknown>>): boolean!!
   setViewerSheetCell(sheetIndex: number, row: number, col: number, value: string): void!!
-  setViewerSlideEdit(slideIndex: number, patch: { readonly title?: string; readonly body?: string; readonly notes?: string; readonly theme?: DriveSlideTheme }, request?: Readonly<Record<string, unknown>>): void!!
+  setViewerSlideEdit(slideIndex: number, patch: { readonly title?: string; readonly body?: string; readonly notes?: string; readonly theme?: DriveSlideTheme }, request?: Readonly<Record<string, unknown>>, back?: Readonly<Record<string, unknown>>): void!!
   setViewerText(text: string): void!!
-  pushViewerUndo(): void!!
+  pushViewerUndo(step: ViewerEditStep): void!!
   undoViewerContent(): void!!
   redoViewerContent(): void!!
   setLocalBackHandler(handler: (() => boolean) | null): void
@@ -282,12 +315,114 @@ export function driveStoreFor(store: DriveStore.Shape, accountNum: number, write
   }
 }
 
-function snapshotOfViewer(v: ViewerContent): ViewerEditSnapshot {
+function snapshotOfViewer(v: ViewerContent, step: ViewerEditStep): ViewerEditSnapshot {
   return {
+    step,
+    docQueue: { revisionId: v.revisionId, docSavedBodies: v.docSavedBodies, docPlaces: v.docPlaces, docPendingRequests: v.docPendingRequests },
+    freezeHeader: v.freezeHeader,
     docBodies: { ...v.docBodies },
     sheets: v.sheets.map((s) => ({ ...s, displayCells: s.displayCells.map((r) => [...r]), ...(s.cellFormats ? { cellFormats: { ...s.cellFormats } } : {}) })),
     slides: v.slides.map((s) => ({ ...s })),
     ...(v.textContent !== undefined ? { textContent: v.textContent } : {}),
+  }
+}
+
+/** Queue the document's typed text, so that Google applies it before what is queued next. */
+export function queueDocText(v: ViewerContent): ViewerContent {
+  const docPlaces: Record<string, readonly number[]> = { ...v.docPlaces }
+  const typed = v.docTabs.flatMap(({ id }) => {
+    const [before, after] = [v.docSavedBodies[id] ?? "", v.docBodies[id] ?? ""]
+    const places = docPlaces[id]
+    const change = before === after || places === undefined ? undefined : docChange(before, after, places)
+    if (change === undefined) return []
+    docPlaces[id] = docPlacesAfter(places, change)
+    const tabArg = id === "main" ? undefined : id
+    return [
+      ...(change.end > change.start ? [buildDocDeleteRange(places[change.start], places[change.end - 1] + 1, tabArg)] : []),
+      ...(change.inserted ? [buildDocInsertText(change.at, change.inserted, tabArg)] : []),
+    ]
+  })
+  return { ...v, docSavedBodies: v.docBodies, docPlaces, docPendingRequests: [...v.docPendingRequests, ...typed] }
+}
+
+/** The viewer with a tab's text changed, or nothing where Google could not make that change. */
+function withDocBody(v: ViewerContent, tabId: string, body: string): ViewerContent | undefined {
+  const saved = v.docSavedBodies[tabId] ?? ""
+  const places = v.docPlaces[tabId]
+  if (places === undefined) return undefined
+  if (body === saved || docChange(saved, body, places) !== undefined) return { ...v, docBodies: { ...v.docBodies, [tabId]: body } }
+  return v.docBodies[tabId] === saved ? undefined : withDocBody(queueDocText(v), tabId, body)
+}
+
+/**
+ * Queue a tab's typed text and then a request. A page break at the tab's end brings a newline of its own, which starts the
+ * next page. A new table, or a list made of indented lines, moves the text after it in ways only Google knows.
+ */
+function withDocRequest(v: ViewerContent, tabId: string, requestAt: (last: number) => Readonly<Record<string, unknown>>): ViewerContent {
+  const queued = queueDocText(v)
+  const { [tabId]: places = [1], ...others } = queued.docPlaces
+  const last = places[places.length - 1]
+  const request = requestAt(last)
+  const docPendingRequests = [...queued.docPendingRequests, request]
+  if ("insertPageBreak" in request) {
+    const docBodies = { ...queued.docBodies, [tabId]: `${queued.docBodies[tabId] ?? ""}\n` }
+    return { ...queued, docBodies, docSavedBodies: docBodies, docPlaces: { ...others, [tabId]: [...places.slice(0, -1), last + 1, last + 2] }, docPendingRequests }
+  }
+  const movesText = "insertTable" in request || ("createParagraphBullets" in request && /(^|[\n\t])\t/u.test(v.docBodies[tabId] ?? ""))
+  return { ...queued, docPlaces: movesText ? others : queued.docPlaces, docPendingRequests }
+}
+
+/** Queue the text typed into slides and then `requests`, so that Google applies them in the order the owner made them. */
+export function queueSlideRequests(v: ViewerContent, requests: readonly Readonly<Record<string, unknown>>[]): ViewerContent {
+  const texts = slideTextsOf(v.slides)
+  const typed = Object.entries(texts).flatMap(([boxId, text]) => {
+    const before = v.slideSavedTexts[boxId] ?? ""
+    if (before === text) return []
+    return [...(before ? [buildSlideDeleteText(boxId)] : []), ...(text ? [buildSlideInsertText(boxId, text)] : [])]
+  })
+  return { ...v, slideSavedTexts: { ...v.slideSavedTexts, ...texts }, slidePendingRequests: [...v.slidePendingRequests, ...typed, ...requests] }
+}
+
+/** Whether the last change can be taken back, or the last one taken back made again, in the file as well as on screen. */
+export function canStepEdit(v: ViewerContent, direction: "undo" | "redo", saving: boolean): boolean {
+  const last = (direction === "undo" ? v.undoStack : v.redoStack).at(-1)
+  if (last === undefined || last.step.kind === "final" || v.sheetPendingRequests.some((edit) => edit.kind === "read")) return false
+  if (last.step.kind === "requeue") return !saving && last.docQueue.revisionId === v.revisionId
+  return v.docTabs.every(({ id }) => last.docBodies[id] === v.docBodies[id] || v.docPlaces[id] !== undefined)
+}
+
+function steppedEdit(v: ViewerContent, direction: "undo" | "redo"): ViewerContent {
+  const last = (direction === "undo" ? v.undoStack : v.redoStack).at(-1)
+  if (last === undefined) return v
+  const { step, docQueue, docBodies, slides, ...shown } = last
+  const here = snapshotOfViewer(v, step)
+  const stacks = direction === "undo"
+    ? { undoStack: v.undoStack.slice(0, -1), redoStack: [...v.redoStack.slice(-49), here] }
+    : { undoStack: [...v.undoStack.slice(-49), here], redoStack: v.redoStack.slice(0, -1) }
+  const sent = step.kind !== "send" ? [] : direction === "undo" ? step.back : step.again
+  if (v.kind === "GoogleDoc") {
+    const edited = step.kind === "requeue"
+      ? { ...v, ...docQueue, docBodies }
+      : v.docTabs.reduce((now: ViewerContent, { id }) => now.docBodies[id] === docBodies[id] ? now : withDocBody(now, id, docBodies[id] ?? "") ?? now, v)
+    return { ...edited, ...stacks }
+  }
+  if (v.kind === "GoogleSlide") {
+    const requests = sent.flatMap((edit) => edit.kind === "request" ? [edit.request] : [])
+    return {
+      ...(requests.length > 0 ? queueSlideRequests(v, requests) : v),
+      slides: slides.map((slide) => slide.textIds === undefined ? v.slides.find((now) => now.id === slide.id) ?? slide : slide),
+      ...stacks,
+    }
+  }
+  return { ...v, ...shown, sheetPendingRequests: [...v.sheetPendingRequests, ...sent], ...stacks }
+}
+
+/** Show a changed file wherever it is on screen: in the list and in the open viewer. */
+export function withChangedFile(now: DriveStoreSnapshot, changed: DriveFile): DriveStoreSnapshot {
+  return {
+    ...now,
+    files: now.files.map((file) => file.id === changed.id ? changed : file),
+    viewer: now.viewer?.file.id === changed.id ? { ...now.viewer, file: changed } : now.viewer,
   }
 }
 
@@ -401,9 +536,9 @@ export const driveStoreLive = Layer.sync(DriveStore, () => {
     return assigned
   }
 
-  const pushUndo = (patch?: Partial<ViewerContent>) => sync(() => {
+  const pushUndo = (step: ViewerEditStep, patch?: Partial<ViewerContent>) => sync(() => {
     if (state.viewer === null) return
-    const prevSnap = snapshotOfViewer(state.viewer)
+    const prevSnap = snapshotOfViewer(state.viewer, step)
     mutate((now) => now.viewer === null ? now : ({
       ...now,
       viewer: {
@@ -462,26 +597,21 @@ export const driveStoreLive = Layer.sync(DriveStore, () => {
     setStagedShare: (next) => sync(() => { pendingShare = next }),
     stagedDownload: () => pendingDownload,
     setStagedDownload: (next) => sync(() => { pendingDownload = next }),
-    setViewerDocBody: (tabId, body, request) => sync(() => {
-      if (state.viewer === null) return
-      const prevSnap = snapshotOfViewer(state.viewer)
-      const docPendingRequests = request === undefined ? state.viewer.docPendingRequests : [...state.viewer.docPendingRequests, request]
-      mutate((now) => now.viewer === null ? now : ({
-        ...now,
-        viewer: {
-          ...now.viewer,
-          docBodies: { ...now.viewer.docBodies, [tabId]: body },
-          docPendingRequests,
-          undoStack: [...now.viewer.undoStack.slice(-49), prevSnap],
-          redoStack: [],
-        },
-      }))
+    setViewerDocBody: (tabId, body, requestAt) => sync(() => {
+      const v = state.viewer
+      const typed = v === null ? undefined : withDocBody(v, tabId, body)
+      if (v === null || typed === undefined) return false
+      const prevSnap = snapshotOfViewer(v, { kind: requestAt === undefined ? "compare" : "requeue" })
+      const edited = requestAt === undefined ? typed : withDocRequest(typed, tabId, requestAt)
+      mutate((now) => ({ ...now, viewer: { ...edited, undoStack: [...v.undoStack.slice(-49), prevSnap], redoStack: [] } }))
+      return true
     }),
     setViewerSheetCell: (sheetIndex, row, col, value) => sync(() => {
       if (state.viewer === null) return
       const target = state.viewer.sheets[sheetIndex]
       if (target === undefined) return
-      const prevSnap = snapshotOfViewer(state.viewer)
+      const edit = { kind: "cell" as const, sheetName: target.name, row, col, value }
+      const prevSnap = snapshotOfViewer(state.viewer, { kind: "send", back: [{ ...edit, ...sheetCellRestore(target, row, col) }], again: [edit] })
       const nextSheets = state.viewer.sheets.map((s, idx) => {
         if (idx !== sheetIndex) return s
         const nextRows = s.displayCells.map((r, rIdx) => {
@@ -491,57 +621,38 @@ export const driveStoreLive = Layer.sync(DriveStore, () => {
           copy[col] = value
           return copy
         })
-        return { ...s, displayCells: nextRows }
+        const cellInputs = s.cellInputs?.map((r, rIdx) => rIdx === row ? r.map((input, cIdx) => cIdx === col ? undefined : input) : r)
+        return { ...s, displayCells: nextRows, cellInputs }
       })
       mutate((now) => now.viewer === null ? now : ({
         ...now,
         viewer: {
           ...now.viewer,
           sheets: nextSheets,
-          sheetDirtyCells: [...now.viewer.sheetDirtyCells, { sheetName: target.name, row, col, value }],
+          sheetPendingRequests: [...now.viewer.sheetPendingRequests, edit],
           undoStack: [...now.viewer.undoStack.slice(-49), prevSnap],
           redoStack: [],
         },
       }))
     }),
-    setViewerSlideEdit: (slideIndex, patch, request) => sync(() => {
+    setViewerSlideEdit: (slideIndex, patch, request, back) => sync(() => {
       if (state.viewer === null) return
-      const prevSnap = snapshotOfViewer(state.viewer)
+      const prevSnap = snapshotOfViewer(state.viewer, request === undefined ? { kind: "compare" }
+        : back === undefined ? { kind: "final" }
+        : { kind: "send", back: [{ kind: "request", request: back }], again: [{ kind: "request", request }] })
       const nextSlides = state.viewer.slides.map((s, idx) => idx === slideIndex ? { ...s, ...patch } : s)
-      const slidePendingRequests = request === undefined ? state.viewer.slidePendingRequests : [...state.viewer.slidePendingRequests, request]
-      mutate((now) => now.viewer === null ? now : ({
-        ...now,
-        viewer: {
-          ...now.viewer,
-          slides: nextSlides,
-          slidePendingRequests,
-          undoStack: [...now.viewer.undoStack.slice(-49), prevSnap],
-          redoStack: [],
-        },
-      }))
+      const edited: ViewerContent = {
+        ...state.viewer,
+        slides: nextSlides,
+        undoStack: [...state.viewer.undoStack.slice(-49), prevSnap],
+        redoStack: [],
+      }
+      mutate((now) => ({ ...now, viewer: request === undefined ? edited : queueSlideRequests(edited, [request]) }))
     }),
-    setViewerText: (text) => pushUndo({ textContent: text }),
-    pushViewerUndo: () => pushUndo(),
-    undoViewerContent: () => sync(() => {
-      const v = state.viewer
-      if (v === null || v.undoStack.length === 0) return
-      const prev = v.undoStack[v.undoStack.length - 1]
-      const currentSnap = snapshotOfViewer(v)
-      mutate((now) => now.viewer === null ? now : ({
-        ...now,
-        viewer: { ...now.viewer, ...prev, undoStack: now.viewer.undoStack.slice(0, -1), redoStack: [...now.viewer.redoStack.slice(-49), currentSnap] },
-      }))
-    }),
-    redoViewerContent: () => sync(() => {
-      const v = state.viewer
-      if (v === null || v.redoStack.length === 0) return
-      const next = v.redoStack[v.redoStack.length - 1]
-      const currentSnap = snapshotOfViewer(v)
-      mutate((now) => now.viewer === null ? now : ({
-        ...now,
-        viewer: { ...now.viewer, ...next, undoStack: [...now.viewer.undoStack.slice(-49), currentSnap], redoStack: now.viewer.redoStack.slice(0, -1) },
-      }))
-    }),
+    setViewerText: (text) => pushUndo({ kind: "compare" }, { textContent: text }),
+    pushViewerUndo: (step) => pushUndo(step),
+    undoViewerContent: () => sync(() => mutate((now) => now.viewer === null ? now : ({ ...now, viewer: steppedEdit(now.viewer, "undo") }))),
+    redoViewerContent: () => sync(() => mutate((now) => now.viewer === null ? now : ({ ...now, viewer: steppedEdit(now.viewer, "redo") }))),
     setLocalBackHandler: (handler) => {
       localBackHandler = handler
     },

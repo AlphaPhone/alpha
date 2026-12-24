@@ -19,7 +19,7 @@ import type { Session, Verdict } from "../gen/index.ts";
 import type { Outline } from "../gen/outline.ts";
 import { manifestOf, nodesOf, type Ids, type Manifest } from "./doc.ts";
 import { graphOfSpec, specDirOf, type SpecModelGraph } from "./graph.ts";
-import { outlineOf, specOrder } from "./markdown.ts";
+import { nodeId, outlineOf, specOrder } from "./markdown.ts";
 import { closePreview, ensurePreview, hasReactOwner, readStudioConfig, type PreviewInfo, type StudioOverrides } from "./preview.ts";
 export { hasReactOwner, readStudioConfig, type StudioOverrides };
 import type { ComponentIndex } from "../../stories/emit.ts";
@@ -986,8 +986,13 @@ export const planPublish = trusted(function planPublish(root: string, body: Publ
   }
   const origins = new Map(body.origins);
   for (const f of body.files) if (f.text !== null) {
-    const stray = nodesOf(f.file, f.text).find((n) => !origins.has(n.id));
+    const nodes = nodesOf(f.file, f.text);
+    const stray = nodes.find((n) => !origins.has(n.id));
     if (stray) return { status: 400, body: { error: `${f.file}: "${stray.heading}" would be a heading; a line of prose may not start with ## or ###` } };
+    const read = new Set(nodes.map((n) => n.id));
+    const own = nodeId(f.file, "");
+    const lost = [...origins.keys()].find((id) => id.startsWith(own) && !read.has(id));
+    if (lost) return { status: 400, body: { error: `${f.file}: "${lost.slice(own.length)}" would not be a heading; a code fence before it is not closed` } };
   }
   const state = readJson<State>(stateFile(root)) ?? { baseline: disk, ids: {} };
   const inBaseline = new Set(Object.entries(state.baseline).flatMap(([f, t]) => nodesOf(f, t).map((n) => n.id)));

@@ -8,11 +8,15 @@ import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.robolectric.Shadows.shadowOf;
 
+import ai.alphacompute.alphaphone.browser.AlphaBottomSheet;
 import ai.alphacompute.alphaphone.browser.TabFrame;
 import ai.alphacompute.alphaphone.browser.TabLayer;
 import android.content.Context;
 import android.net.Uri;
 import android.os.Looper;
+import android.view.View;
+import android.webkit.JsPromptResult;
+import android.webkit.JsResult;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -20,6 +24,7 @@ import android.webkit.WebViewRenderProcess;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import androidx.appcompat.app.AppCompatActivity;
 import com.getcapacitor.JSObject;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -30,10 +35,14 @@ import java.util.Map;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.LooperMode;
+import org.robolectric.shadows.ShadowDialog;
+import org.robolectric.util.ReflectionHelpers;
+import org.robolectric.util.ReflectionHelpers.ClassParameter;
 
 /**
  * Facebook's hops through one Browser tab, as the Android WebView reports them to the tab's
@@ -57,15 +66,17 @@ public final class AlphaBrowserRedirectTest {
  private static final String SHIM = "https://l.facebook.com/l.php?u=https%3A%2F%2Fexample.com%2F&h=AT0";
  private static final String SITE = "https://example.com/";
 
- /** The WebView as a test drives it: the address it shows, its progress and a live renderer. */
+ /** The WebView as a test drives it: the address it shows, its progress and a live renderer. A load the host asked for is reported as the address until its document starts or it is stopped. */
  static final class Engine extends WebView {
   final List<String> loaded = new ArrayList<>();
   String shown;
+  String pending;
   int progress;
   Engine(Context context) { super(context); }
-  @Override public String getUrl() { return shown; }
+  @Override public String getUrl() { return pending == null ? shown : pending; }
   @Override public int getProgress() { return progress; }
-  @Override public void loadUrl(String url) { loaded.add(url); }
+  @Override public void loadUrl(String url) { loaded.add(url); pending = url; }
+  @Override public void stopLoading() { pending = null; }
   @Override public WebViewRenderProcess getWebViewRenderProcess() {
    return new WebViewRenderProcess() { @Override public boolean terminate() { return false; } };
   }
@@ -91,7 +102,10 @@ public final class AlphaBrowserRedirectTest {
  private WebViewClient client;
 
  @Before public void openOneTab() throws Exception {
+  AppCompatActivity activity = Robolectric.buildActivity(AppCompatActivity.class).get();
+  activity.setTheme(androidx.appcompat.R.style.Theme_AppCompat);
   plugin = new AlphaBrowserPlugin() {
+   @Override public AppCompatActivity getActivity() { return activity; }
    @Override protected void notifyListeners(String event, JSObject data) {
     if ("notice".equals(event)) notices.add(data.getString("message"));
     if ("stateChanged".equals(event)) states.add(data);
@@ -143,6 +157,7 @@ public final class AlphaBrowserRedirectTest {
 
  /** A new document starts at {@code url}. */
  private void started(String url) {
+  engine.pending = null;
   engine.shown = url;
   engine.progress = 10;
   client.onPageStarted(engine, url, null);
@@ -303,5 +318,27 @@ public final class AlphaBrowserRedirectTest {
   assertEquals(List.of("Blocked a link to another app that opened without a tap."), notices);
   assertShown(REPLACED);
   assertEquals(page, tab.navigation);
+ }
+
+ // spec/app/browser/address.md, "Story: Watch a page load"
+ @Test public void stayingOnAPagesLeaveWarningShowsThatPageAgain() throws Exception {
+  facebookShown();
+  present();
+  Method asks = AlphaBrowserPlugin.class.getDeclaredMethod("jsDialog", AlphaBrowserPlugin.Tab.class, String.class, String.class,
+   String.class, JsResult.class, JsPromptResult.class, boolean.class, boolean.class);
+  asks.setAccessible(true);
+  for (boolean stay : new boolean[] {true, false}) {
+   typed(SITE);
+   Class<?> receiver = Class.forName("android.webkit.JsResult$ResultReceiver");
+   JsResult answer = ReflectionHelpers.callConstructor(JsResult.class, new ClassParameter(receiver, ReflectionHelpers.createNullProxy(receiver)));
+   asks.invoke(plugin, tab, REPLACED, "", null, answer, null, true, true);
+   AlphaBottomSheet sheet = (AlphaBottomSheet) ShadowDialog.getLatestDialog();
+   (stay ? sheet.getNegativeButton() : sheet.getPositiveButton()).performClick();
+   shadowOf(Looper.getMainLooper()).idle();
+   assertEquals(stay, shadowOf(answer).wasCancelled());
+   assertEquals(stay ? View.VISIBLE : View.INVISIBLE, engine.getVisibility());
+   if (stay) assertShown(REPLACED);
+   else assertTrue("the site still loads", tab.loading && !tab.committed);
+  }
  }
 }

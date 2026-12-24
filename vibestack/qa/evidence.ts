@@ -167,11 +167,11 @@ export const OVERFLOW_CHECK_SCRIPT = `(() => {
     for (const node of chain) scrollerCache.set(node, found);
     return found;
   };
-  const skipTags = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "SVG", "PATH", "META", "LINK", "HEAD"]);
+  const skipTags = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "META", "LINK", "HEAD"]);
   const elements = document.querySelectorAll("body *");
   for (const el of elements) {
     if (findings.length >= 50) break;
-    if (skipTags.has(el.tagName)) continue;
+    if (skipTags.has(el.tagName) || el instanceof SVGElement) continue;
     const style = window.getComputedStyle(el);
     if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") continue;
     const rect = el.getBoundingClientRect();

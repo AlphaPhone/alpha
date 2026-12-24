@@ -19,7 +19,7 @@ import {
   isFormatSkipped,
   probeToolVersion,
 } from "./shared.ts";
-import { collectTargetFastStamps } from "./stamps.ts";
+import { collectTargetFastStamps, isSolidityInput, SOLIDITY_INPUT_SKIP } from "./stamps.ts";
 import type {
   ModuleIR,
   ReplayRequest,
@@ -92,11 +92,8 @@ function foundryExtraDirs(): string[] {
   ];
 }
 
-const isSolidityFile = (name: string): boolean =>
-  name.endsWith(".sol") || name === "foundry.toml" || name === "remappings.txt" || name === ".gitmodules";
-
 function collectSolidityFiles(dir: string): string[] {
-  return collectOwnerFiles(dir, SKIP_DIRS, isSolidityFile);
+  return collectOwnerFiles(dir, SKIP_DIRS, isSolidityInput);
 }
 
 function solidityFastStamps(root: string, ownerDir: string, clock?: { maxCtimeMs: number }): readonly [string, string][] {
@@ -104,7 +101,7 @@ function solidityFastStamps(root: string, ownerDir: string, clock?: { maxCtimeMs
 }
 
 function solidityInputFingerprint(ownerDir: string, kind: "types" | "tests" | "driver", mode: TestProfile): string | undefined {
-  return computeOwnerFingerprint(ownerDir, collectSolidityFiles(ownerDir), "solidity-v1", kind, mode);
+  return computeOwnerFingerprint(ownerDir, collectOwnerFiles(ownerDir, SOLIDITY_INPUT_SKIP, isSolidityInput), "solidity-v1", kind, mode);
 }
 
 function toolVersion(name: string, args: string[], cwd: string): Promise<string | undefined> {
@@ -277,7 +274,7 @@ export function checkWagmiAbiSync(root: string, ownerDir: string): WagmiSyncResu
     return { checked: false, ok: true };
   }
 
-  const abiFiles: { name: string; abi: unknown[] }[] = [];
+  const abiFiles: { name: string; source: string; abi: unknown[] }[] = [];
   const walkOut = (dir: string) => {
     for (const item of fs.readdirSync(dir, { withFileTypes: true })) {
       const full = path.join(dir, item.name);
@@ -287,7 +284,7 @@ export function checkWagmiAbiSync(root: string, ownerDir: string): WagmiSyncResu
         try {
           const parsed = JSON.parse(fs.readFileSync(full, "utf8")) as unknown;
           if (Array.isArray(parsed)) {
-            abiFiles.push({ name: item.name.replace(/\.abi\.json$/, ""), abi: parsed });
+            abiFiles.push({ name: item.name.replace(/\.abi\.json$/, ""), source: path.basename(dir), abi: parsed });
           }
         } catch {
           continue;
@@ -306,6 +303,10 @@ export function checkWagmiAbiSync(root: string, ownerDir: string): WagmiSyncResu
     }
     return { checked: false, ok: true };
   }
+  const contractSources = new Set(collectUserSolidityFiles(ownerDir)
+    .filter((rel) => !/^(?:test|script)\/|\.[ts]\.sol$/.test(rel))
+    .map((rel) => path.posix.basename(rel)));
+  const contractAbis = abiFiles.filter((artifact) => contractSources.has(artifact.source));
 
   for (const configFile of configs) {
     const configDir = path.dirname(configFile);
@@ -324,7 +325,7 @@ export function checkWagmiAbiSync(root: string, ownerDir: string): WagmiSyncResu
       const canonicalGeneratedAbis = new Set(extractedAbis.map((arr) => canonicalizeAbi(arr)));
       const allGeneratedKeys = new Set(extractedAbis.flatMap((arr) => canonicalizeAbiEntries(arr).map((e) => e.key)));
 
-      for (const artifact of abiFiles) {
+      for (const artifact of contractAbis) {
         const expectedCanon = canonicalizeAbi(artifact.abi);
         if (!expectedCanon || expectedCanon === "[]") continue;
         if (canonicalGeneratedAbis.has(expectedCanon)) continue;
@@ -1111,6 +1112,7 @@ export async function runSolidityStaticAudit(
   const cacheDir = cacheDirectory(req.root);
   fs.mkdirSync(cacheDir, { recursive: true });
   const reportPath = path.join(cacheDir, `aderyn-${digest(req.ownerDir).slice(0, 8)}.json`);
+  fs.rmSync(reportPath, { force: true });
   const r = await exec(
     exe,
     [".", "--src", "src", "--path-excludes", "gen/", "--skip-build", "--skip-cloc", "--skip-update-check", "--highs-only", "-o", reportPath],
@@ -1119,7 +1121,7 @@ export async function runSolidityStaticAudit(
     undefined,
     req.memory.actionSignal,
   );
-  if (r.stopped || (r.status !== 0 && !fs.existsSync(reportPath))) {
+  if (r.stopped || !fs.existsSync(reportPath)) {
     const out = `${r.stdout}\n${r.stderr}`.trim();
     return {
       ok: false,
@@ -1128,8 +1130,7 @@ export async function runSolidityStaticAudit(
       cacheable: false,
     };
   }
-  const reportText = fs.existsSync(reportPath) ? fs.readFileSync(reportPath, "utf8") : "{}";
-  const parsed = parseAderynJson(reportText);
+  const parsed = parseAderynJson(fs.readFileSync(reportPath, "utf8"));
   if (!parsed.ok) {
     return {
       ok: false,

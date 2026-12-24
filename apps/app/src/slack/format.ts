@@ -8,6 +8,7 @@ const QUICK_REACTION_CODES: ReadonlyMap<string, string> = new Map(Object.entries
   "😂": "joy",
   "🔥": "fire",
   "👀": "eyes",
+  "🎉": "tada",
 }));
 
 const SKIN_TONE_MODIFIERS: ReadonlyMap<string, string> = new Map(Object.entries({
@@ -184,10 +185,11 @@ export function slackSender({ user, userName }: Pick<SlackMessageView, "user" | 
 
 const labelOrMember: SlackMentionText = (member, label) => slackMentionLabel(member, label) ?? "member";
 
-/** A Slack message as text between the members it mentions, each with the label Slack wrote for it. */
-export type SlackTextPart =
-  | { readonly kind: "text"; readonly text: string }
-  | { readonly kind: "mention"; readonly member: string; readonly label: string | undefined; readonly token: string };
+/** A Slack token in an edited message: where it stands in the draft, how it reads there, and what it is saved as. */
+interface SlackDraftToken { readonly at: number; readonly reads: string; readonly token: string }
+
+/** A Slack message as its owner edits it: the draft, the tokens that stand in it, and those the edits took out. */
+export interface SlackEdit { readonly draft: string; readonly kept: readonly SlackDraftToken[]; readonly removed: readonly SlackDraftToken[] }
 
 function splitSkinTone(name: string): { readonly base: string; readonly tone: string | undefined } {
   const parts = name.split("::skin-tone-");
@@ -217,6 +219,10 @@ export function slackReactionLabel(name: string): string {
 
 function decodeSlackEntities(text: string): string {
   return text.replace(/&(lt|gt|amp);/g, (_match, entity: string) => (entity === "lt" ? "<" : entity === "gt" ? ">" : "&"));
+}
+
+function encodeSlackEntities(text: string): string {
+  return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
 
 function normalizeUrlForCompare(value: string): string {
@@ -350,19 +356,71 @@ export function slackMessageSummary(message: SlackMessageView, mention: SlackMen
   return "";
 }
 
-/** Splits a Slack message at the members it mentions, so each can be drawn as that person rather than as text. */
-export function slackTextParts(text: string): readonly SlackTextPart[] {
-  const parts: SlackTextPart[] = [];
+/** Starts an edit of a stored Slack message, with each mention written as it reads and every other token as Slack writes it. */
+export function slackEditOf(text: string, mention: SlackMentionText): SlackEdit {
+  const kept: SlackDraftToken[] = [];
+  let draft = "";
   let cursor = 0;
-  for (const hit of text.matchAll(SLACK_MENTION)) {
-    const member = hit[1];
-    if (member === undefined) continue;
-    if (hit.index > cursor) parts.push({ kind: "text", text: text.slice(cursor, hit.index) });
-    parts.push({ kind: "mention", member, label: hit[2] === undefined || hit[2] === "" ? undefined : decodeSlackEntities(hit[2]), token: hit[0] });
-    cursor = hit.index + hit[0].length;
+  for (const hit of text.matchAll(SLACK_TOKEN)) {
+    const token = hit[0];
+    draft += decodeSlackEntities(text.slice(cursor, hit.index));
+    const reads = token.startsWith("<@") ? formatSlackText(token, mention) : decodeSlackEntities(token);
+    kept.push({ at: draft.length, reads, token });
+    draft += reads;
+    cursor = hit.index + token.length;
   }
-  if (cursor < text.length) parts.push({ kind: "text", text: text.slice(cursor) });
-  return parts;
+  return { draft: draft + decodeSlackEntities(text.slice(cursor)), kept, removed: [] };
+}
+
+/** The edit once its draft reads `draft` with the caret at `caret`: a mention that was changed is taken out, and a link stays one with its new text. */
+export function slackRetyped(edit: SlackEdit, draft: string, caret: number): SlackEdit {
+  if (draft === edit.draft) return edit;
+  const shorter = Math.min(edit.draft.length, draft.length);
+  let before = 0;
+  while (before < shorter && edit.draft[before] === draft[before]) before += 1;
+  let after = 0;
+  while (after < shorter && edit.draft.at(-1 - after) === draft.at(-1 - after)) after += 1;
+  after = Math.min(after, Math.max(draft.length - caret, shorter - before));
+  const from = Math.min(before, shorter - after);
+  const to = edit.draft.length - after;
+  const grown = draft.length - edit.draft.length;
+  const kept: SlackDraftToken[] = [];
+  const removed = [...edit.removed];
+  for (const one of edit.kept) {
+    const end = one.at + one.reads.length;
+    if (end <= from) kept.push(one);
+    else if (one.at >= to) kept.push({ ...one, at: one.at + grown });
+    else if (one.reads.startsWith("<") && one.at < from && to < end) {
+      const reads = draft.slice(one.at, end + grown);
+      kept.push({ at: one.at, reads, token: `<${encodeSlackEntities(reads.slice(1, -1))}>` });
+    } else removed.push(one);
+  }
+  return { draft, kept, removed };
+}
+
+/** Where `reads` stands whole in `draft`, clear of the tokens already placed there. */
+function placeOf(draft: string, reads: string, placed: readonly SlackDraftToken[]): number | undefined {
+  for (let at = draft.indexOf(reads); at !== -1; at = draft.indexOf(reads, at + 1)) {
+    const end = at + reads.length;
+    if (!/^[\p{L}\p{N}_-]/u.test(draft.slice(end)) && placed.every((one) => end <= one.at || at >= one.at + one.reads.length)) return at;
+  }
+  return undefined;
+}
+
+/** The text an edit is saved as: its tokens, with one that was taken out and written again whole, among the rest as plain text. */
+export function slackEditedText({ draft, kept, removed }: SlackEdit): string {
+  const placed = [...kept];
+  for (const one of removed.toSorted((a, b) => b.reads.length - a.reads.length)) {
+    const at = placeOf(draft, one.reads, placed);
+    if (at !== undefined) placed.push({ ...one, at });
+  }
+  let text = "";
+  let cursor = 0;
+  for (const one of placed.toSorted((a, b) => a.at - b.at)) {
+    text += encodeSlackEntities(draft.slice(cursor, one.at)) + one.token;
+    cursor = one.at + one.reads.length;
+  }
+  return `${text}${encodeSlackEntities(draft.slice(cursor))}`.trim();
 }
 
 const SLACK_CODE_FENCE = /```(?:\n)?([\s\S]*?)```/gu;

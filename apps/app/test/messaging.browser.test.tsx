@@ -316,6 +316,11 @@ describe("Messaging E2E", () => {
 
     await page.viewport(320, 640);
     await expect.poll(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth).toBe(true);
+
+    world.slack.refusesPosts = true;
+    await slackInput.fill("Only admins may post");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await expect.element(page.getByText("Not sent", { exact: true })).toBeInViewport();
   });
 
   // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"

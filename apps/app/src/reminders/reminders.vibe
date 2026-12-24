@@ -29,6 +29,7 @@ import {
 } from "./recurrence.ts"
 import { numbersKey, pushToHomeAgenda, snapshotKey } from "./snapshot.vibe"
 import {
+  type ActiveUndo,
   AlertBannerShelf,
   EditorDraftShelf,
   type PendingRequest,
@@ -312,7 +313,7 @@ function buildWriteRequest(req: Exclude<PendingRequest, { readonly kind: "clearC
     case "createItem":
       return HttpClientRequest.bodyJsonUnsafe(HttpClientRequest.post("/api/alpha/reminders/items"), { ...req.item, ...(req.createOnly ? { createOnly: true } : {}), idempotencyKey: key })
     case "updateItem":
-      return HttpClientRequest.bodyJsonUnsafe(HttpClientRequest.patch(`/api/alpha/reminders/items/${encodeURIComponent(req.item.id)}`), { ...req.item, idempotencyKey: key })
+      return HttpClientRequest.bodyJsonUnsafe(HttpClientRequest.patch(`/api/alpha/reminders/items/${encodeURIComponent(req.item.id)}`), { ...req.item, completed: undefined, completedAtMs: undefined, idempotencyKey: key })
     case "completeItem":
       return HttpClientRequest.bodyJsonUnsafe(HttpClientRequest.post(`/api/alpha/reminders/items/${encodeURIComponent(req.id)}/complete`), { item: req.item, idempotencyKey: key })
     case "reopenItem":
@@ -501,14 +502,22 @@ effect function settlePendingUndoBeforeWrite(): void!!RemindersEnv {
 }
 
 effect function undoHeldAction(): void!!RemindersEnv {
+  const held = (try RemindersLedger).getActiveUndo()
+  if (held === undefined) return
+  const tappedAt = try (try Time).now()
+  try inTurn(undoHeldActionNow(held, tappedAt))
+}
+
+effect function undoHeldActionNow(held: ActiveUndo, now: number): void!!RemindersEnv {
   const machine = try Reminders.Machine
   const ledger = try RemindersLedger
   const store = (try RemindersShelf).store
-  const held = ledger.getActiveUndo()
-  if (held === undefined) return
-  const now = try (try Time).now()
+  try writeAnswered()
   const state = try machine.get()
-  if (!Reminders.canUndoAction(state, now)) return
+  if (ledger.getActiveUndo() !== held || !Reminders.canUndoAction(state, now)) {
+    if (store.findItem(held.itemId)?.revision !== held.prior.revision) try say(`Couldn't undo “${held.prior.title}”`, true)
+    return
+  }
   if (held.kind === "delete") {
     const ok = try sendChecked({ type: "undoAction", now })
     if (!ok) return

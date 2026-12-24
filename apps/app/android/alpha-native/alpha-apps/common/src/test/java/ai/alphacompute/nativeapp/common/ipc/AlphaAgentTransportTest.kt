@@ -393,8 +393,10 @@ class AlphaAgentTransportTest {
         }
     }
 
+    // spec/app/assistant/reply.md, "Story: Hear a brief acknowledgment and still get the whole answer"
     @Test
     fun binderRequestRejectsCannedAckWithoutInventingAToolReceipt() = runTest {
+        var body = """{"reply":"On it."}"""
         val probe = FakeBinderProbe(
             bindSucceeds = true,
             statusJson = """{"model":"Gemma 4 E2B"}""",
@@ -403,16 +405,25 @@ class AlphaAgentTransportTest {
                 else BrokerResponseFrame(
                     callId = frame.callId,
                     status = 200,
-                    bodyJson = """{"reply":"On it. Checking right now!"}""",
+                    bodyJson = body,
                 )
             },
         )
         val transport = ResilientAlphaAgentTransport(probe)
         transport.connect()
 
-        val failure = runCatching { transport.sendAssistantPrompt("Check my calendar") }
-        assertTrue(failure.exceptionOrNull() is IllegalStateException)
+        suspend fun refusal() = runCatching { transport.sendAssistantPrompt("Check my calendar") }.exceptionOrNull() as AssistantSendFailure
+        assertTrue(refusal().receipts.isEmpty())
         assertEquals(1, probe.capturedRequests.count { it.path == "/api/conversations/today/messages" })
+
+        val receipts = """"receipts":[{"id":"r1","title":"Bluetooth","detail":"Off","verified":true,"readbackSnapId":3}]"""
+        body = """{"reply":"On it.",$receipts}"""
+        assertEquals(listOf("r1"), refusal().receipts.map { it.id })
+        for (answer in listOf("On it. Bluetooth is now off.", "Sure! Your meeting is at 3 PM.", "I'd be happy to help. Which day?")) {
+            body = """{"reply":"$answer",$receipts}"""
+            val reply = transport.sendAssistantPrompt("Check my calendar")
+            assertEquals(answer to listOf("r1"), reply.text to reply.receipts.map { it.id })
+        }
     }
 
     @Test

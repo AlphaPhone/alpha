@@ -111,8 +111,14 @@ pure def lawSignalChatsOrderPinnedThenNewest(pinnedA: bool, archivedA: bool, las
 ### The open chat is read again when its row in the list names a newer message than the chat shows
 
 While Signal is open, refreshing the chat list compares each row's newest
-message timestamp against the open chat's newest shown timestamp, reading the
-open chat again only when a newer message arrived.
+message timestamp against the open chat's newest shown timestamp. By that
+comparison, the open chat is read again only when a newer message arrived.
+
+The native app also reads the open chat again after each confirmed send, and on
+each refresh while its last read failed, its accepted row still counts unread
+messages, or the chosen filter leaves its row out of the list. A message sent
+just before the owner's own can arrive after it, and a chat opened from search
+need not match the filter.
 
 ```quint
 pure def signalChatBehind(listed: int, shown: int): bool = listed > shown

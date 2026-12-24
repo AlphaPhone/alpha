@@ -249,6 +249,9 @@ async function playThen(session: VoiceSession, qa: VoiceCase, then: ThenStimulus
   return { anchoredAt, stimulus, placed, untilMs: session.recorder.phoneNow() };
 }
 
+/** The verdict of a paired trial whose second words were never played, from the verdict of its first. */
+export const secondUnplayed = (first: Verdict): Verdict => ({ outcome: "fail", reasons: [...first.reasons.map((one) => `first words: ${one}`), "the first words' turn or the reply to it never came, so the second words were not played"], always: first.always });
+
 /** Runs one trial of `qa` and grades it. */
 export async function runTrial(session: VoiceSession, qa: VoiceCase, trial: VoiceTrial, rep: number, at: number): Promise<TrialResult> {
   await checkPhone(session);
@@ -277,7 +280,7 @@ export async function runTrial(session: VoiceSession, qa: VoiceCase, trial: Voic
     return { stimulus: then.stimulus.id, ...(then.stimulus.script === undefined ? {} : { script: then.stimulus.script }), window: thenWindow, heard: then.placed.heard, observation: thenSeen, verdict: grade(thenSeen, { expect: trial.then.expect, placement: "MidSentence", quiet: false, host: then.placed.heard }) };
   })();
   const verdict = trial.then === undefined ? firstVerdict
-    : second === undefined ? { outcome: "fail" as const, reasons: [...firstVerdict.reasons.map((one) => `first words: ${one}`), "the first words' turn or the reply to it never came, so the second words were not played"], always: firstVerdict.always }
+    : second === undefined ? secondUnplayed(firstVerdict)
     : gradePair(firstVerdict, second.verdict, second.observation, { first: script ?? "", second: second.script ?? "" }, !talkEndedBetween(seen, placed.onsetMs, second.window.onsetMs));
   session.log(`[voice] ${qa.id} rep ${String(rep)} ${trial.stimulus.id}: ${verdict.outcome}${verdict.reasons.length > 0 ? ` (${verdict.reasons.join("; ")})` : ""}; hush ${observation.hushAt === undefined ? "none" : `${String(observation.hushAt)} ms`}, heard ${JSON.stringify(observation.finals.map((one) => one.text))}, sent ${JSON.stringify(observation.sent)}`);
   const anySent = observation.sent.length > 0 || (second?.observation.sent.length ?? 0) > 0;

@@ -17,6 +17,16 @@ class Request<T> {
 
 const later = (work: () => void) => void Effect.runFork(Effect.andThen(Effect.yieldNow, Effect.sync(work)));
 
+/** A structured clone that keeps each Blob, as a WebView's does: Node's own makes happy-dom's a bare object. */
+function cloned(value: unknown): unknown {
+  if (value instanceof Blob) return value;
+  if (Array.isArray(value)) return value.map(cloned);
+  if (value !== null && typeof value === "object" && Object.getPrototypeOf(value) === Object.prototype) {
+    return Object.fromEntries(Object.entries(value).map(([key, held]) => [key, cloned(held)]));
+  }
+  return structuredClone(value);
+}
+
 export function memoryIndexedDB() {
   const databases = new Map<string, Map<string, Map<IDBValidKey, unknown>>>();
   const database = (stores: Map<string, Map<IDBValidKey, unknown>>) => ({
@@ -35,8 +45,8 @@ export function memoryIndexedDB() {
         };
         const writing = () => { if (mode !== "readwrite") throw new DOMException("readonly", "ReadOnlyError"); };
         return {
-          get: (key: IDBValidKey) => answer(() => structuredClone(store.get(key))),
-          put: (value: unknown, key: IDBValidKey) => { writing(); const kept = structuredClone(value); return answer(() => { store.set(key, kept); return key; }); },
+          get: (key: IDBValidKey) => answer(() => cloned(store.get(key))),
+          put: (value: unknown, key: IDBValidKey) => { writing(); const kept = cloned(value); return answer(() => { store.set(key, kept); return key; }); },
           delete: (key: IDBValidKey) => { writing(); return answer(() => { store.delete(key); }); },
         };
       }

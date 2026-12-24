@@ -159,6 +159,12 @@ public final class AlphaTalkTransportTest {
         return out;
     }
 
+    private static byte[] joined(byte[] first, byte[] second) {
+        byte[] out = java.util.Arrays.copyOf(first, first.length + second.length);
+        System.arraycopy(second, 0, out, first.length, second.length);
+        return out;
+    }
+
     @Test public void quietRoomNoiseSegmentIsGatedWithoutCallingResidentAsr() throws Exception {
         AtomicInteger residentCalls = new AtomicInteger();
         AlphaLocalSpeechGate gate = new AlphaLocalSpeechGate(() -> false);
@@ -258,6 +264,35 @@ public final class AlphaTalkTransportTest {
         JSONObject endResponse = gate.post(endBatch, sender);
         assertEquals(3, forwarded.size());
         assertEquals("Open notes", new JSONObject(endResponse.getString("body")).getJSONObject("final").getString("text"));
+    }
+
+    @Test public void speechAfterALongHumInTheSameSegmentStillReachesResidentAsrFromItsFirstWord() throws Exception {
+        byte[] hum = synthesizeSine(2_880, 150.0d, 0.12f);
+        byte[] risingHum = joined(hum, synthesizeSine(960, 196.0d, 0.12f));
+        byte[] heard = joined(hum, AlphaDebugAudioFeed.synthesizeSpeechBurst(960, 0.35f));
+        for (byte[] audio : new byte[][] {hum, risingHum, heard}) {
+            List<JSONObject> forwarded = new ArrayList<>();
+            AlphaLocalSpeechGate gate = new AlphaLocalSpeechGate(() -> false);
+            JSONArray frames = pcmFrames(audio, 0L);
+            for (int at = 0; at < frames.length(); at += 3) {
+                JSONArray batch = new JSONArray();
+                for (int i = at; i < at + 3; i++) batch.put(frames.getJSONObject(i));
+                JSONArray vad = new JSONArray();
+                if (at == 0) vad.put(new JSONObject().put("type", "speech-start").put("timestampMs", 0L));
+                if (at + 3 >= frames.length()) vad.put(new JSONObject().put("type", "speech-end").put("timestampMs", at * 32L));
+                gate.post(new JSONObject().put("sessionId", SESSION).put("frames", batch).put("vad", vad), body -> {
+                    forwarded.add(body);
+                    return new JSONObject().put("status", 200).put("body", "{\"ok\":true}");
+                });
+            }
+            assertEquals(audio != heard, forwarded.isEmpty());
+            if (audio != heard) continue;
+            JSONObject first = forwarded.get(0);
+            assertTrue(first.getJSONArray("vad").toString().contains("speech-start"));
+            assertTrue(first.getJSONArray("frames").getJSONObject(0).getLong("timestamp") < 2_880L);
+            assertEquals(1, forwarded.stream().filter(body -> body.optJSONArray("vad").toString().contains("speech-start")).count());
+            assertTrue(forwarded.get(forwarded.size() - 1).getJSONArray("vad").toString().contains("speech-end"));
+        }
     }
 
     @Test public void playbackBargeInBypassesIdleEnergyFloor() throws Exception {

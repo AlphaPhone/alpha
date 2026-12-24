@@ -358,6 +358,7 @@ public final class AgentDaemonManager: ObservableObject {
     private var stdoutPipe: Pipe?
     private var stderrPipe: Pipe?
     private var healthPollTask: Task<Void, Never>?
+    private var stopTask: Task<Void, Never>?
     private var quickAskConversationId: String?
 
     public var loopbackBaseURL: URL {
@@ -539,7 +540,18 @@ public final class AgentDaemonManager: ObservableObject {
     }
 
     /// Send clean `SIGTERM` to the agent daemon and wait up to 3 seconds before escalating to `SIGKILL`.
+    /// A call made while the daemon is already stopping waits for that same stop.
     public func stop() async {
+        if stopTask == nil {
+            stopTask = Task {
+                await stopProcess()
+                stopTask = nil
+            }
+        }
+        await stopTask?.value
+    }
+
+    private func stopProcess() async {
         healthPollTask?.cancel()
         healthPollTask = nil
 
@@ -547,7 +559,6 @@ public final class AgentDaemonManager: ObservableObject {
             state = .stopped
             return
         }
-        process = nil
 
         appendLog(.system, "Sending SIGTERM to agent daemon (pid \(proc.processIdentifier))…")
         if proc.isRunning {
@@ -559,9 +570,13 @@ public final class AgentDaemonManager: ObservableObject {
             if proc.isRunning {
                 appendLog(.system, "Daemon did not exit after SIGTERM; escalating to SIGKILL.")
                 kill(proc.processIdentifier, SIGKILL)
+                while proc.isRunning {
+                    try? await Task.sleep(nanoseconds: 50_000_000)
+                }
             }
         }
 
+        process = nil
         teardownPipes()
         state = .stopped
     }
@@ -625,7 +640,7 @@ public final class AgentDaemonManager: ObservableObject {
 
                     var req = URLRequest(url: baseURL.appendingPathComponent("api/conversations/\(convId)/messages/stream"))
                     req.httpMethod = "POST"
-                    req.timeoutInterval = 120
+                    req.timeoutInterval = 300
                     req.setValue("application/json", forHTTPHeaderField: "Content-Type")
                     req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
                     req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
@@ -881,20 +896,18 @@ public final class AgentDaemonManager: ObservableObject {
             let code = terminated.terminationStatus
             let reason = terminated.terminationReason
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, self.process === terminated, self.stopTask == nil else { return }
+                self.process = nil
                 self.teardownPipes()
                 self.healthPollTask?.cancel()
                 self.healthPollTask = nil
-                if self.process === terminated {
-                    self.process = nil
-                    if reason == .exit && code == 0 {
-                        self.state = .stopped
-                        self.appendLog(.system, "Agent daemon exited cleanly (code 0).")
-                    } else {
-                        let msg = "Agent daemon exited (status \(code))."
-                        self.state = .failed(msg)
-                        self.appendLog(.system, msg)
-                    }
+                if reason == .exit && code == 0 {
+                    self.state = .stopped
+                    self.appendLog(.system, "Agent daemon exited cleanly (code 0).")
+                } else {
+                    let msg = "Agent daemon exited (status \(code))."
+                    self.state = .failed(msg)
+                    self.appendLog(.system, msg)
                 }
             }
         }

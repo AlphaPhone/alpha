@@ -1,7 +1,7 @@
 // spec/cloud/local.md, "Story: Check Alpha's contract on my computer"; spec/cloud/index.md, "Story: Operate Alpha's own cloud"; spec/cloud/index.md, "Story: Reach my account's services from the app"; spec/cloud/rollout.md, "Story: Deploy an environment without reading a secret into the repository"; spec/cloud/index.md, "Story: Register Alpha's app with the cloud"; spec/cloud/index.md, "Story: Come back to Alpha after authorizing a connection in my browser"
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { createCloudClient, parseProfile } from "@elizaos/cloud"
+import { createCloudClient, parseProfile, routesByName } from "@elizaos/cloud"
 import { deployment } from "@repo/deployment"
 import { Store, storeLayer, type Tx } from "@elizaos/cloud-worker"
 import { dispatchSlackEvents, slackRelay } from "../src/slack-events.vibe"
@@ -302,21 +302,26 @@ describe(`Alpha Cloud at its hosted origins (spec/cloud/index.md, "Story: Operat
 })
 
 describe(`Alpha's screens reach the cloud through eliza's policy (spec/cloud/index.md, "Story: Reach my account's services from the app")`, () => {
-  it.effect("loads every route of Alpha's table, refuses a sign-in or fresh-session route, and covers eliza's managed Gmail client", () => effect {
+  it.effect("loads every route of Alpha's table, refuses a sign-in or stepped-up route, and covers the plan and billing screens and eliza's managed Gmail client", () => effect {
     try holds(() => assert.deepStrictEqual(tableProblems(), []))
     const [group] = elizaCloudRoutes
     try holds(() => assert.deepStrictEqual(group?.routes.find((route) => route.path === "/api/v1/maps/geocode"), { method: "POST", path: "/api/v1/maps/geocode" }))
     try holds(() => assert.deepStrictEqual(group?.routes.find((route) => route.path === "/api/v1/eliza/google/status"), { method: "GET", path: "/api/v1/eliza/google/status", query: [{ key: "side", accepts: { kind: "any" } }, { key: "grantId", accepts: { kind: "any" } }] }))
     const refused = tableProblems([
       { verb: "Get", path: "/api/public/service", query: [] },
-      { verb: "Post", path: "/api/v1/subscriptions/cancel", query: [] },
+      { verb: "Delete", path: "/api/v1/user/methods/{methodId}", query: [] },
       { verb: "Get", path: "/api/v1/nowhere", query: [] },
     ])
     try holds(() => assert.deepStrictEqual(refused, [
       "GET /api/public/service: belongs to sign-in",
-      "POST /api/v1/subscriptions/cancel: needs a fresh or stepped-up session",
+      "DELETE /api/v1/user/methods/{methodId}: needs a stepped-up session",
       "GET /api/v1/nowhere: matches 0 of eliza's device routes",
     ]))
+    const { portal, cancel, cancelUndo, cancelUndoReview, upgradeReview, upgradeConfirm, upgradePayment, downgradeReview, downgradeConfirm } = routesByName
+    const changes = [portal, cancel, cancelUndo, cancelUndoReview, upgradeReview, upgradeConfirm, upgradePayment, downgradeReview, downgradeConfirm]
+      .map((route) => `${route.method.toUpperCase()} /${route.path.map((piece) => piece.tag === "Param" ? `{${piece.name}}` : piece.text).join("/")}`)
+    try holds(() => assert.includeMembers((group?.routes ?? []).map((route) => `${route.method} ${route.path}`), changes))
+    try holds(() => assert.deepStrictEqual(group?.routes.find((route) => route.path === "/api/v1/subscriptions/commands"), { method: "GET", path: "/api/v1/subscriptions/commands", query: [{ key: "limit", accepts: { kind: "any" } }, { key: "cursor", accepts: { kind: "any" } }] }))
     const files = try FileSystem.FileSystem
     const client = try files.readFileString(`${(try Effect.try(() => prepared())).root}/packages/plugin-inbox-client/src/client/index.vibe`)
     const google = "/api/v1/eliza/google"

@@ -1,6 +1,6 @@
 // spec/app/calendar/index.md, "Story: See reminders among my events"; spec/app/reminders/index.md, "Story: Create, update, move, complete and delete reminders with Undo"
 import type { ReminderCompletion, ReminderItemRecord } from "@repo/launcher-records";
-import { Button, CalendarEventMenu, CalendarEventPage, CalendarEventRow, CalendarEventRows, cn } from "@repo/ui";
+import { Button, CalendarEventMenu, CalendarEventPage, CalendarEventRow, CalendarEventRows, cn, dateFormat } from "@repo/ui";
 import { Effect } from "effect";
 import { Bell, Repeat } from "lucide-react";
 import { useCallback, useRef } from "react";
@@ -23,8 +23,8 @@ import { confirmReopening, reviewReopening } from "./reopen.vibe";
 import type { DatedReminder } from "./reminders.ts";
 import { zone } from "./time.ts";
 
-const hour = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
-const date = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "short", day: "numeric" });
+const hour = dateFormat({ hour: "numeric", minute: "2-digit" });
+const date = dateFormat({ weekday: "long", month: "short", day: "numeric" });
 
 function noteFor(item: ReminderItemRecord): string {
   if (item.completed) return "Completed";

@@ -529,7 +529,7 @@ def check_comments_and_directives(source, rel, issues):
                 "line": lineno,
                 "message": "stray comment is forbidden; only spec citations and governed tool directives are allowed",
             })
-    except tokenize.TokenError:
+    except (tokenize.TokenError, SyntaxError):
         pass
 
 def local_module_exists(owner_dir, parts):
@@ -595,9 +595,17 @@ def check_file(owner_dir, rel, own_machines, local_pkgs):
     abs_path = os.path.join(owner_dir, rel)
     issues = []
     try:
-        with open(abs_path, "r", encoding="utf-8") as fh:
+        with tokenize.open(abs_path) as fh:
             source = fh.read()
     except OSError:
+        return issues
+    except (UnicodeDecodeError, SyntaxError) as exc:
+        issues.append({
+            "rule": "python/syntax",
+            "file": rel,
+            "line": exc.object.count(b"\n", 0, exc.start) + 1 if isinstance(exc, UnicodeDecodeError) else 1,
+            "message": f"Python syntax error: {exc}",
+        })
         return issues
 
     lines = source.splitlines()
@@ -1420,6 +1428,7 @@ function tokenizeRust(source: string): RustToken[] {
       while (i < source.length) {
         if (source[i] === "\n") line += 1;
         if (source[i] === "\\") {
+          if (source[i + 1] === "\n") line += 1;
           i += 2;
           continue;
         }
@@ -2255,6 +2264,8 @@ function lintRustOwner(ownerDir: string, lang: "rust" | "solana"): PolyglotLintR
 interface CStyleTokenized {
   readonly codeLines: string[];
   readonly commentLines: Map<number, string[]>;
+  /** The lines that begin inside a doc comment opened on an earlier line. */
+  readonly docLines: Set<number>;
   readonly rawLines: string[];
 }
 
@@ -2262,12 +2273,14 @@ function tokenizeCStyle(source: string): CStyleTokenized {
   const rawLines = source.split(/\r?\n/);
   const codeLines: string[] = [];
   const commentLines = new Map<number, string[]>();
+  const docLines = new Set<number>();
   const addComment = (lineNo: number, text: string) => {
     const list = commentLines.get(lineNo) ?? [];
     list.push(text);
     commentLines.set(lineNo, list);
   };
   let inBlock = false;
+  let inDoc = false;
   let inTriple = false;
   for (let idx = 0; idx < rawLines.length; idx += 1) {
     const lineNo = idx + 1;
@@ -2276,6 +2289,7 @@ function tokenizeCStyle(source: string): CStyleTokenized {
     let quote: '"' | "'" | undefined;
     let escaped = false;
     let blockStart = inBlock ? 0 : -1;
+    if (inBlock && inDoc) docLines.add(lineNo);
 
     for (let i = 0; i < raw.length; i += 1) {
       const ch = raw[i]!;
@@ -2309,6 +2323,7 @@ function tokenizeCStyle(source: string): CStyleTokenized {
       }
       if (ch === "/" && next === "*") {
         inBlock = true;
+        inDoc = raw[i + 2] === "*";
         blockStart = i;
         i += 1;
         out += " ";
@@ -2332,7 +2347,7 @@ function tokenizeCStyle(source: string): CStyleTokenized {
     }
     codeLines.push(out);
   }
-  return { codeLines, commentLines, rawLines };
+  return { codeLines, commentLines, docLines, rawLines };
 }
 
 function checkCStyleFunctionLengths(
@@ -2384,13 +2399,13 @@ interface CStyleCommentRules {
 }
 
 function checkCStyleComments(
-  commentLines: ReadonlyMap<number, string[]>,
+  { commentLines, docLines }: CStyleTokenized,
   rel: string,
   cfg: CStyleCommentRules,
   issues: PolyglotLintIssue[],
 ): void {
   for (const [lineNo, list] of commentLines) {
-    for (const c of list) {
+    for (const [position, c] of list.entries()) {
       if (WARN_COMMENT_RE.test(c)) {
         issues.push({ rule: cfg.warnRule, file: rel, line: lineNo, message: "TODO/FIXME/LEGACY/DEPRECATED comments are forbidden" });
         continue;
@@ -2410,7 +2425,8 @@ function checkCStyleComments(
         }
         continue;
       }
-      if (!cfg.allowedRe.test(c)) {
+      const continuesDoc = position === 0 && docLines.has(lineNo);
+      if (!continuesDoc && !cfg.allowedRe.test(c)) {
         issues.push({ rule: cfg.commentRule, file: rel, line: lineNo, message: cfg.strayMessage });
       }
     }
@@ -2476,11 +2492,40 @@ const SOL_COMMENT_RULES: CStyleCommentRules = {
 const SOL_PRIVKEY_ASSIGN_RE = /\b(?:key|priv|private_?key|secret|signer)\w*\s*=\s*0x[0-9a-fA-F]{64}\b/i;
 const SOL_VM_PRIVKEY_RE = /\bvm\.(?:startBroadcast|addr)\s*\(\s*0x[0-9a-fA-F]{64}\b/;
 
+/** Whether the statement text that leads to a call assigns its result, or is still inside a condition's parentheses. */
+function capturesCallResult(lead: string): boolean {
+  if (/\(\s*bool\b[^=]*=|\bbool\s+\w+\s*=/.test(lead)) return true;
+  let open = lead;
+  while (/\([^()]*\)/.test(open)) {
+    open = open.replace(/\(\s*\w[^()]*\)(?=\s*=(?!=))/g, "captured").replace(/\([^()]*\)/g, ",");
+  }
+  return /\b(?:require|if|assert)\s*\(|[\w\]]\s*=(?!=)[^()]*$/.test(open);
+}
+
+function checkSolidityLowLevelCalls(code: string, rel: string, issues: PolyglotLintIssue[]): void {
+  const innerOptions = /\{[^{};]*\}(?=\s*[(),])/g;
+  let withoutInnerOptions = code;
+  while (withoutInnerOptions.search(innerOptions) >= 0) {
+    withoutInnerOptions = withoutInnerOptions.replace(innerOptions, (options) => options.replace(/\S/g, " "));
+  }
+  for (const call of code.matchAll(/\.\s*(?:call|send)\s*(?:\{[^}]*\}\s*)?\(/g)) {
+    const lead = withoutInnerOptions.slice(0, call.index).split(/[;{}]/).at(-1)!;
+    if (capturesCallResult(lead)) continue;
+    issues.push({
+      rule: "solidity/unchecked-call",
+      file: rel,
+      line: code.slice(0, call.index).split("\n").length,
+      message: "low-level .call()/.send() must capture and check its boolean return value",
+    });
+  }
+}
+
 function lintSolidityFile(rel: string, source: string, issues: PolyglotLintIssue[]): void {
-  const { codeLines, commentLines, rawLines } = tokenizeCStyle(source);
+  const tokenized = tokenizeCStyle(source);
+  const { codeLines, commentLines, rawLines } = tokenized;
   const isSrc = rel.startsWith("src/");
   const isScript = rel.startsWith("script/");
-  checkCStyleComments(commentLines, rel, SOL_COMMENT_RULES, issues);
+  checkCStyleComments(tokenized, rel, SOL_COMMENT_RULES, issues);
 
   for (let i = 0; i < codeLines.length; i += 1) {
     const lineNo = i + 1;
@@ -2546,20 +2591,10 @@ function lintSolidityFile(rel: string, source: string, issues: PolyglotLintIssue
         message: "unchecked arithmetic block requires an explicit @audit annotation comment",
       });
     }
-    if (/\.\s*(?:call|send)\s*(?:\{[^}]*\}\s*)?\(/.test(line)) {
-      const checked = /\(\s*bool\b[^=]*=|\bbool\s+\w+\s*=|\b(?:require|if|assert)\s*\(/.test(line);
-      if (!checked) {
-        issues.push({
-          rule: "solidity/unchecked-call",
-          file: rel,
-          line: lineNo,
-          message: "low-level .call()/.send() must capture and check its boolean return value",
-        });
-      }
-    }
   }
 
   if (isSrc) {
+    checkSolidityLowLevelCalls(codeLines.join("\n"), rel, issues);
     checkCStyleFunctionLengths(codeLines, /\bfunction\s+([A-Za-z_]\w*)\s*\(/, "solidity/max-lines", rel, issues);
   }
 }
@@ -2594,9 +2629,10 @@ const SWIFT_COMMENT_RULES: CStyleCommentRules = {
 };
 
 function lintSwiftFile(rel: string, source: string, issues: PolyglotLintIssue[]): void {
-  const { codeLines, commentLines, rawLines } = tokenizeCStyle(source);
+  const tokenized = tokenizeCStyle(source);
+  const { codeLines, rawLines } = tokenized;
   const isTest = SWIFT_TEST_FILE_RE.test(rel);
-  checkCStyleComments(commentLines, rel, SWIFT_COMMENT_RULES, issues);
+  checkCStyleComments(tokenized, rel, SWIFT_COMMENT_RULES, issues);
   const secretVars = collectTypedSecretVars(codeLines, /\b(?:let|var)\s+([A-Za-z_]\w*)\s*:\s*Secret\w*/);
 
   for (let i = 0; i < codeLines.length; i += 1) {
@@ -2658,9 +2694,10 @@ const KOTLIN_COMMENT_RULES: CStyleCommentRules = {
 };
 
 function lintKotlinFile(rel: string, source: string, issues: PolyglotLintIssue[]): void {
-  const { codeLines, commentLines, rawLines } = tokenizeCStyle(source);
+  const tokenized = tokenizeCStyle(source);
+  const { codeLines, commentLines, rawLines } = tokenized;
   const isTest = KOTLIN_TEST_FILE_RE.test(rel);
-  checkCStyleComments(commentLines, rel, KOTLIN_COMMENT_RULES, issues);
+  checkCStyleComments(tokenized, rel, KOTLIN_COMMENT_RULES, issues);
   const secretVars = collectTypedSecretVars(codeLines, /\b(?:val|var)\s+([A-Za-z_]\w*)\s*:\s*Secret\w*/);
 
   for (let i = 0; i < codeLines.length; i += 1) {

@@ -415,24 +415,43 @@ function carry(fx: Reader.Effect): Job<Reader.Event, Inputs, []> {
   }
 }
 
+/** Each state of the page in front, with its tab. */
+const pagesInFront = effect {
+  const pages = try Pages
+  const tab = Stream.changes(Stream.map((try Tabs).changes, (state) => state.selected))
+  return Stream.switchMap(tab, (selected) => Stream.unwrap(effect {
+    const runtime = try pages.of(selected)
+    const changes = try promise(() => runtime.runPromise(Address.use((machine) => succeed(machine.changes))))
+    return Stream.map(changes, (page) => ({ tab: selected, page }))
+  }))
+}
+
 const retired = started(effect {
   const shell = try Shell
   const tabs = try Tabs
-  const pages = try Pages
   const holder = (try PageReading).review
   const device = try Device
-  const tab = Stream.changes(Stream.map(tabs.changes, (state) => state.selected))
-  const navigation = Stream.switchMap(tab, (selected) => Stream.unwrap(effect {
-    const runtime = try pages.of(selected)
-    return try promise(() => runtime.runPromise(Address.use((machine) => succeed(machine.changes))))
-  }))
-  const changes = Stream.merge(Stream.merge(shell.changes, tabs.changes), Stream.merge(navigation, device.visible))
+  const changes = Stream.merge(Stream.merge(shell.changes, tabs.changes), Stream.merge(Stream.unwrap(pagesInFront), device.visible))
   try Stream.runForEach(changes, effect () => {
     const question = holder.held
     if (question === undefined || (try current(question))) return
     try cancelReading()
   })
 }, "following the page under review")
+
+// spec/app/browser/reading.md, "Cancel, Back, Alpha going to the background and the page loading something else all end the reading, and sending nothing"
+const refusalOver = started(effect {
+  const reader = try Reader.Machine
+  const holder = (try PageReading).review
+  const loads = Stream.changes(Stream.map(Stream.unwrap(pagesInFront), ({ tab, page }) => `${tab}:${page.load}:${page.phase}`))
+  try Stream.runForEach(loads, effect () => {
+    const { phase } = try reader.get()
+    if ((phase !== "Blocked" && phase !== "Unavailable") || (try cancelReading())) return
+    const refused = holder.held
+    const over = try contained(reader.send({ type: "pageChanged" }, (state) => state.phase === phase), "ending what was said of the page before")
+    if (over && holder.held === refused) holder.held = undefined
+  })
+}, "following the page that could not be read")
 
 const phoneApproval = started(effect {
   const reader = try Reader.Machine
@@ -538,6 +557,6 @@ const overlayEvents = started(effect {
 }, "bridging native Browser reading overlays")
 
 /** Owns the single reviewed excerpt and its accepted text. */
-export const reading = Layer.provideMerge(together(reacting(Reader, { carry }), retired, phoneApproval, supportInView, overlayEvents), pageReading)
+export const reading = Layer.provideMerge(together(reacting(Reader, { carry }), retired, refusalOver, phoneApproval, supportInView, overlayEvents), pageReading)
 
 export { SENSITIVE_READING_MESSAGE }

@@ -850,9 +850,9 @@ public final class AlphaLinuxLoopbackBridge {
                 if (accessibility != null) {
                     String fgPkg = accessibility.currentForegroundPackage();
                     String fgAct = accessibility.currentForegroundActivity();
-                    blockedForeground = AlphaControlPolicy.isBlockedTarget(fgPkg, fgAct);
+                    blockedForeground = !fgPkg.isEmpty() && AlphaControlPolicy.isBlockedTarget(fgPkg, fgAct);
                     out.put("protectedScreen", blockedForeground);
-                    out.put("foregroundPackage", blockedForeground ? JSONObject.NULL : (fgPkg == null ? "" : fgPkg));
+                    out.put("foregroundPackage", blockedForeground ? JSONObject.NULL : fgPkg);
                     out.put("foregroundActivity", blockedForeground ? JSONObject.NULL : (fgAct == null ? "" : fgAct));
                 }
                 if (activeContextRaw != null && !activeContextRaw.isBlank()) {

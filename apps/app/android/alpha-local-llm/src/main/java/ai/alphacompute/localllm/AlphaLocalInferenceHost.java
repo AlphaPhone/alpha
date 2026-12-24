@@ -1686,7 +1686,7 @@ public final class AlphaLocalInferenceHost {
                 err.put("event", "error");
             }
             writeLine(writer, err);
-        } catch (IOException failed) {
+        } catch (IOException | RuntimeException failed) {
             JSONObject err = errorJson("GENERATE_FAILED", failed.getMessage() == null ? "Local generation failed" : failed.getMessage())
                 .put("id", id);
             if (stream) {
@@ -1711,7 +1711,7 @@ public final class AlphaLocalInferenceHost {
                 .put("text", description));
         } catch (InsufficientMemoryException lowMemory) {
             writeLine(writer, errorJson(ERROR_INSUFFICIENT_MEMORY, lowMemory.getMessage()).put("id", id));
-        } catch (IllegalArgumentException | IOException failed) {
+        } catch (IOException | RuntimeException failed) {
             writeLine(writer, errorJson(
                 "VISION_FAILED",
                 failed.getMessage() == null ? "Local vision failed" : failed.getMessage()
@@ -1738,7 +1738,7 @@ public final class AlphaLocalInferenceHost {
                 .put("embedding", embedding));
         } catch (InsufficientMemoryException lowMemory) {
             writeLine(writer, errorJson(ERROR_INSUFFICIENT_MEMORY, lowMemory.getMessage()).put("id", id));
-        } catch (IOException failed) {
+        } catch (IOException | RuntimeException failed) {
             writeLine(writer, errorJson(
                 "EMBED_FAILED",
                 failed.getMessage() == null ? "Local embedding failed" : failed.getMessage()

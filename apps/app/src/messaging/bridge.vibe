@@ -65,11 +65,11 @@ export function boundedMessagingContext(snapshot: MessagingContextSnapshot | und
   const tail = snapshot.recentMessages.slice(-messagingContextMessages)
   const boundedMessages: MessagingContextMessage[] = []
   let remaining = messagingContextChars
-  for (const msg of tail) {
+  for (const msg of tail.toReversed()) {
     if (remaining <= 0) break
     const text = clip(msg.text, remaining)
     remaining -= text.length
-    boundedMessages.push({
+    boundedMessages.unshift({
       id: msg.id,
       sender: msg.sender,
       at: msg.at,

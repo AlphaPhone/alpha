@@ -810,7 +810,10 @@ class DevicePrivacyController(
 
     suspend fun refresh() {
         val snap = withContext(settings) { adapter.readSnapshot() }
-        _state.update { it.withSnapshot(snap) }
+        _state.update {
+            val granted = snap.canWriteSystemSettings && !it.canWriteSystemSettings
+            it.withSnapshot(snap, statusNote = if (granted) null else it.statusNote)
+        }
     }
 
     // spec/app/settings/preferences.md, "Story: Check which device settings took effect"

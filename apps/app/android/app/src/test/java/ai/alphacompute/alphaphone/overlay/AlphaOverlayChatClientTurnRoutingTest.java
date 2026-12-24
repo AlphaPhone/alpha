@@ -470,10 +470,11 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
     @Test
     public void unusedBargeInCaptureRetiresOnPlaybackEndAndFinishedTranscriptInterruptsSpeaking() throws Exception {
         var channel = newStreamChannel(200, prompt ->
-            "data: {\"type\":\"done\",\"fullText\":\"Here is a spoken answer.\"}\n\n", null);
+            "data: {\"type\":\"done\",\"fullText\":\"[answer] Here is a **spoken** [answer](https://example.org/a).\"}\n\n", null);
         assertTrue(channel.open(1, "fixture-token", Path.of("/tmp/voice-barge-lifecycle.sock")));
         var listener = new RecordingListener();
         var started = new CopyOnWriteArrayList<String>();
+        var spoken = new CopyOnWriteArrayList<String>();
         var playbackIds = new CopyOnWriteArrayList<String>();
         var events = new CopyOnWriteArrayList<String>();
         var owner = new AlphaAgentService.Session(1L, "fixture");
@@ -481,6 +482,7 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
             events.add(method);
             switch (method) {
                 case "synthesizeLocal" -> {
+                    spoken.add(options.optString("text"));
                     playbackIds.add(id);
                     resolve.accept(new JSONObject(Map.of("playbackId", id)));
                 }
@@ -514,6 +516,8 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
             client.sendPrompt("first question", null, false, true, null, null);
             assertTrue(listener.settled.get().await(5, TimeUnit.SECONDS));
             ShadowLooper.shadowMainLooper().idle();
+            // spec/app/assistant/reply.md, "Copy, quote, read aloud, use in email and Talk take the reply's plain words, without its marks"
+            assertEquals(List.of("Here is a spoken answer."), spoken);
             assertEquals(2, started.size());
             assertTrue(client.recorderStarted());
             assertFalse("Expected bargeInOnly capture not to flash Listening status while speaking",

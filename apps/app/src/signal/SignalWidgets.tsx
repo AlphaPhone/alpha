@@ -550,16 +550,16 @@ export function SignalMessageInfoSheet({
   );
 }
 
-/** Delete choice sheet letting owners choose "Delete for me" or "Delete for everyone" on their own messages. */
+/** Delete choice sheet offering "Delete for me", and "Delete for everyone" where the open chat allows it. */
 export function SignalDeleteChoiceSheet({
   open,
-  own,
+  forEveryone,
   onClose,
   onDeleteForMe,
   onDeleteForEveryone,
 }: {
   readonly open: boolean;
-  readonly own: boolean;
+  readonly forEveryone: boolean;
   readonly onClose: () => void;
   readonly onDeleteForMe: () => void;
   readonly onDeleteForEveryone: () => void;
@@ -568,7 +568,7 @@ export function SignalDeleteChoiceSheet({
     <Sheet open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
       <SheetContent title="Delete message?" closeLabel="Cancel delete" className="bottom-0" data-signal-delete-sheet="">
         <div className="flex flex-col gap-2.5 pb-1">
-          {own ? (
+          {forEveryone ? (
             <Button
               variant="destructive"
               className="min-h-12 w-full"
@@ -581,7 +581,7 @@ export function SignalDeleteChoiceSheet({
             </Button>
           ) : null}
           <Button
-            variant={own ? "secondary" : "destructive"}
+            variant={forEveryone ? "secondary" : "destructive"}
             className="min-h-12 w-full"
             onClick={() => {
               onClose();

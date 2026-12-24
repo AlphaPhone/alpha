@@ -7,15 +7,16 @@ import {
   calendarReopenLimit, calendarReopenPath, calendarReopenTime,
   reminderAttemptPattern, reminderBinding, reminderDueToday, statedReminderMinute, taskSteps,
 } from "../../gen/agent.ts";
-import { type ScheduledTasksApi, type VerbRequest, readTurnContext, scheduledTasksServiceType, showsApp } from "@elizaos/agent-host";
-import { extractUserText, incomingMessagePersistenceSnapshot, unwrapUserMessageText, type Memory } from "@elizaos/core";
-import { windowWordsOf, wordsGiveAClock, zoneNamedIn } from "@elizaos/plugin-calendar-client";
+import { type ScheduledTaskView, type ScheduledTasksApi, type VerbRequest, readTurnContext, scheduledTasksServiceType, showsApp } from "@elizaos/agent-host";
+import { computeNextCronRunAtMs, extractUserText, incomingMessagePersistenceSnapshot, unwrapUserMessageText, type Memory } from "@elizaos/core";
+import { clockSpelledInWords, windowWordsOf, wordsGiveAClock, zoneNamedIn } from "@elizaos/plugin-calendar-client";
 import {
-  type AlphaAppsStore, DEFAULT_LIST_ID, addCivilDays, civilToEpochMs, normalizeListColor,
+  type AlphaAppsStore, type RepeatingTrigger, DEFAULT_LIST_ID, addCivilDays, civilToEpochMs, normalizeListColor,
   normalizeListIcon, normalizePriority, normalizeRecurrence, parseCivilDate, parseListColor,
-  parseListIcon, parsePriority, parseRecurrence, todayCivilDate,
+  isSettledTask, isTaskMirror, parseListIcon, parsePriority, parseRecurrence, reminderTitle, todayCivilDate,
 } from "./store.ts";
 import { DestructiveActionGate, askFirstConfirmedParam } from "./ask-first.ts";
+import { clockTimeZone } from "./clock.ts";
 import {
   type AgentAction, type AgentProvider, type AgentRoute, type AgentRuntimeLike,
   type NotificationServiceLike,
@@ -37,6 +38,16 @@ function notificationsOf(runtime: AgentRuntimeLike | undefined): NotificationSer
 }
 
 const dismissingTasks = new WeakMap<AlphaAppsStore, Set<string>>();
+const lastTurnZones = new WeakMap<AlphaAppsStore, string>();
+
+/** The owner's zone: the one this turn gives, else the last one a turn gave, else the agent's launch zone. */
+function remindersTimeZone(store: AlphaAppsStore, launchZone: string, message?: Memory): string {
+  const last = lastTurnZones.get(store) ?? launchZone;
+  if (message === undefined) return last;
+  const timeZone = clockTimeZone(message, last);
+  lastTurnZones.set(store, timeZone);
+  return timeZone;
+}
 
 async function reconcileScheduledTasks(store: AlphaAppsStore, runtime: AgentRuntimeLike | undefined, timeZone: string): Promise<void> {
   const tasksApi = scheduledTasksOf(runtime);
@@ -73,8 +84,12 @@ async function answered(tasksApi: ScheduledTasksApi, taskId: string, request: Ve
     if (task.taskId !== taskId) return "unknown";
     if (task.status === "Dismissed") return "gone";
     if (result.kind !== "applied" && request.kind === "verb" && request.verb.tag === "SnoozeUntil") return "refused";
-    if (request.kind === "edit" && request.edit.trigger?.kind === "once" &&
-      (task.trigger.kind !== "once" || Date.parse(task.trigger.atIso) !== Date.parse(request.edit.trigger.atIso))) return "refused";
+    if (request.kind === "edit") {
+      const { promptInstructions = task.promptInstructions, trigger } = request.edit;
+      if (task.promptInstructions !== promptInstructions) return "refused";
+      if (trigger?.kind !== "once") return trigger === undefined || result.kind === "applied" ? "applied" : "refused";
+      if (task.trigger.kind !== "once" || Date.parse(task.trigger.atIso) !== Date.parse(trigger.atIso)) return "refused";
+    }
     return task.status === restsAt ? "applied" : "refused";
   } catch {
     return "unknown";
@@ -135,6 +150,60 @@ async function dismissTask(store: AlphaAppsStore, tasksApi: ScheduledTasksApi, t
   }
 }
 
+const lastCompletedAt = (item: ReminderItemRecord) => item.history?.at(-1)?.completedAtMs ?? 0;
+
+const completeTask: VerbRequest = { kind: "verb", verb: { tag: "Complete" } };
+const reopenTask: VerbRequest = { kind: "verb", verb: { tag: "Reopen" } };
+
+/** What makes an open task wait for `dueMs`, or for its schedule's next occurrence when that is no later occurrence. */
+function waitFor(trigger: RepeatingTrigger, dueMs: number | null, nowMs: number): VerbRequest {
+  const next = computeNextCronRunAtMs(trigger.expression, nowMs, trigger.tz);
+  return dueMs === null || next === null || dueMs <= next ? { kind: "edit", edit: { trigger } } : { kind: "verb", verb: { tag: "SnoozeUntil", until: dueMs } };
+}
+
+/** What a change that keeps a repeating reminder's schedule asks of its task, or undefined when the schedule must give way to a new time. */
+function repeatRequests(
+  task: ScheduledTaskView, trigger: RepeatingTrigger, before: ReminderItemRecord, after: ReminderItemRecord, timeZone: string, nowMs: number, restoredSnooze: number | undefined,
+): VerbRequest[] | undefined {
+  const completions = lastCompletedAt(after) - lastCompletedAt(before);
+  const reopened = isSettledTask(task) ? [reopenTask] : [];
+  if (completions > 0 || (after.completed && !before.completed)) {
+    const dueMs = dueInstant(before, timeZone);
+    if (dueMs !== null && dueMs > nowMs) return [...reopened, waitFor(trigger, dueMs, nowMs), completeTask];
+    return isSettledTask(task) ? [] : [completeTask, waitFor(trigger, null, nowMs)];
+  }
+  if (completions === 0 && (after.recurrence !== before.recurrence || dueInstant(after, timeZone) !== dueInstant(before, timeZone))) return undefined;
+  if (completions === 0 && before.completed === after.completed) return [];
+  return [
+    ...reopened,
+    restoredSnooze === undefined ? waitFor(trigger, dueInstant(after, timeZone), nowMs) : { kind: "verb", verb: { tag: "SnoozeUntil", until: restoredSnooze } },
+  ];
+}
+
+/**
+ * Bring the repeating task behind a reminder asked for in chat in line with a change that keeps its schedule: whether it
+ * followed or refused, or that its schedule gives way to a one-time task (`replaced`), or that its task does not repeat (`oneTime`).
+ */
+async function followRepeat(
+  store: AlphaAppsStore, tasksApi: ScheduledTasksApi, taskId: string, before: ReminderItemRecord, after: ReminderItemRecord, timeZone: string,
+  schedule: boolean, restoredSnooze: number | undefined,
+): Promise<"followed" | "refused" | "replaced" | "oneTime"> {
+  const task = await tasksApi.get(taskId);
+  if (task === undefined || task.trigger.kind !== "cron" || task.status === "Dismissed") return "oneTime";
+  if (!schedule) return "refused";
+  const requests = repeatRequests(task, task.trigger, before, after, timeZone, store.now(), restoredSnooze);
+  const unfollowed = before.recurrence === "none" && after.recurrence === "none" ? "refused" : "replaced";
+  if (requests === undefined) return unfollowed;
+  const renamed: VerbRequest[] = after.title === before.title ? [] : [{ kind: "edit", edit: { promptInstructions: after.title } }];
+  for (const request of [...renamed, ...requests]) {
+    if (itemNamed(store, after.id) !== after) return "refused";
+    const answer = await answered(tasksApi, taskId, request, request === completeTask ? "Completed" : "Scheduled");
+    if (answer !== "applied") return request === reopenTask && answer === "refused" ? unfollowed : "refused";
+  }
+  if (requests.includes(completeTask)) await answered(tasksApi, taskId, reopenTask, "Scheduled");
+  return "followed";
+}
+
 /** Bring the reminder's scheduled task in line with what was done to it, from `before` to `after` (undefined once deleted). */
 async function followTask(
   store: AlphaAppsStore, runtime: AgentRuntimeLike | undefined, before: ReminderItemRecord | undefined, after: ReminderItemRecord | undefined, timeZone: string,
@@ -145,10 +214,25 @@ async function followTask(
   const target = after ?? before;
   const failed = { item: after, followed: false };
   if (target === undefined || itemNamed(store, target.id) !== target) return failed;
+  let repeat: Awaited<ReturnType<typeof followRepeat>> = "oneTime";
+  if (tasksApi !== undefined && taskId !== null && before !== undefined && after !== undefined && after.dueDate !== null && isTaskMirror(after)) {
+    try {
+      repeat = await followRepeat(store, tasksApi, taskId, before, after, timeZone, schedule, restoredSnooze);
+    } catch {
+      return failed;
+    }
+    if (repeat === "refused" || itemNamed(store, after.id) !== after) return failed;
+    if (repeat === "followed") return { item: after, followed: true };
+  }
   const fireAtMs = schedule ? restoredSnooze ?? dueInstant(after, timeZone) : null;
   const steps = taskSteps(after !== undefined, fireAtMs !== null, after?.completed ?? false, before?.completed ?? false,
-    before !== undefined && fireAtMs !== dueInstant(before, timeZone), taskId !== null);
-  if (tasksApi === undefined) return { item: after, followed: steps.length === 0 || (runtime === undefined && taskId === null) };
+    before !== undefined && (repeat === "replaced" || fireAtMs !== dueInstant(before, timeZone)), taskId !== null);
+  const renamed = taskId !== null && before !== undefined && after !== undefined && after.title !== before.title ? { promptInstructions: after.title } : undefined;
+  if (tasksApi === undefined) return { item: after, followed: (steps.length === 0 && renamed === undefined) || (runtime === undefined && taskId === null) };
+  if (renamed !== undefined && taskId !== null && !steps.includes("DismissTask") && !steps.includes("MoveTask")) {
+    const answer = await answered(tasksApi, taskId, { kind: "edit", edit: renamed }, "Scheduled");
+    if ((answer !== "applied" && answer !== "gone") || itemNamed(store, target.id) !== target) return failed;
+  }
   for (const step of steps) {
     if (step === "MakeTask" && after !== undefined && fireAtMs !== null) return makeTask(store, tasksApi, after, fireAtMs);
     if (taskId === null) return failed;
@@ -164,7 +248,7 @@ async function followTask(
     }
     const request: VerbRequest = step === "ReopenTask"
       ? { kind: "verb", verb: { tag: "Reopen" } }
-      : { kind: "edit", edit: { trigger: { kind: "once", atIso: new Date(fireAtMs ?? 0).toISOString() } } };
+      : { kind: "edit", edit: { ...renamed, trigger: { kind: "once", atIso: new Date(fireAtMs ?? 0).toISOString() } } };
     const answer = await answered(tasksApi, taskId, request, "Scheduled");
     if (answer === "unknown" || itemNamed(store, target.id) !== target) return failed;
     if (answer !== "applied" && after !== undefined && fireAtMs !== null) {
@@ -334,15 +418,41 @@ function parseDueMinuteParam(params: Record<string, unknown>, timeZone?: string)
   return undefined;
 }
 
-function groundedDueMinute(message: Memory, title: string, proposed: number | null | undefined): number | null | undefined {
+/** A length of time said to come before or after something, or to move a reminder by: "an hour before", "back 30 minutes". */
+const offsetWords = (() => {
+  const unit = String.raw`(?:(?:\b|(?<=\d))(?:minutes?|mins?|hours?|hrs?)|(?<=\d)[mh])\b`;
+  const more = String.raw`(?:[\s-]+(?:and|a|half|quarter|or|so|two|\d+|minutes?|mins?))*`;
+  const turned = String.raw`(?:before|after|prior|ahead|earlier|later|early|sooner|back|forward|in\s+advance|notice|warning)\b`;
+  const count = String.raw`(?:(?:an?|another|half|quarter|couple|few|of|one|two|three|four|five|ten|fifteen|twenty|thirty|forty|\d+(?:\.\d+)?(?!\d))[\s-]*)+`;
+  return new RegExp(String.raw`${unit}['’]?${more}[\s-]+${turned}|\b(?:by|back|forward)\s+${count}${unit}`, "iu");
+})();
+
+/** Where a change names its new time, after the day it may name first: "to 5 pm", "to be at 17:00", "for tomorrow at 5pm". */
+const newTimeWords = (() => {
+  const month = String.raw`(?:${[...monthNumbers.keys()].join("|")})\.?`;
+  const nth = String.raw`\d{1,2}(?:st|nd|rd|th)`;
+  const date = String.raw`${month}\s+(?:${nth}|\d{1,2})|(?:${nth}|\d{1,2})\s+(?:of\s+)?${month}|${nth}|\d{1,4}[/-]\d{1,2}(?:[/-]\d{1,4})?`;
+  const day = String.raw`(?:be|at|for|on|this|next|the|after|today|tonight|tomorrow|day|morning|afternoon|evening|night|week|${[...weekdayNumbers.keys()].join("|")}|${date})`;
+  return new RegExp(String.raw`\b(to|for)\s+(?:${day}[\s,]+)*(\S+(?:\s+[ap]\.?m\b)?)`, "giu");
+})();
+
+/** Whether the owner's words give `clock` as a reminder's new time, and not only as the one it has. */
+function givesNewTime(words: string, clock: Parameters<typeof clockSpelledInWords>[0]): boolean {
+  return [...words.matchAll(newTimeWords)].some(({ 0: said, 1: lead, 2: newTime, index }) => newTime !== undefined && clockSpelledInWords(clock, newTime)
+    && (lead?.toLowerCase() === "to" || !/\bto\b/iu.test(words.slice(index + said.length))));
+}
+
+// spec/agent/index.md, "A timed reminder uses the single clock time the owner said"
+function groundedDueMinute(message: Memory, title: string, proposed: number | null | undefined, current?: number | null): number | null | undefined {
   if (typeof proposed !== "number" || wordsGiveAClock(title)) return proposed;
   const stored = incomingMessagePersistenceSnapshot(message);
   const words = stored === undefined ? extractUserText(unwrapUserMessageText(message)) : unwrapUserMessageText(stored);
-  if (zoneNamedIn(words).kind !== "none") return proposed;
+  if (zoneNamedIn(words).kind !== "none" || offsetWords.test(words)) return proposed;
   const timing = windowWordsOf(words);
   const [statement] = timing.starts;
   const clock = timing.read && timing.starts.length === 1 && timing.ends.length === 0 && statement?.clocks.length === 1 ? statement.clocks[0] : undefined;
-  return statedReminderMinute(proposed, clock === undefined ? { tag: "NoReminderClock" } : { tag: "ExactReminderClock", hour: clock.hour, minute: clock.minute });
+  const namesCurrent = clock !== undefined && clock.hour * 60 + clock.minute === current && !givesNewTime(words, clock);
+  return statedReminderMinute(proposed, clock === undefined || namesCurrent ? { tag: "NoReminderClock" } : { tag: "ExactReminderClock", hour: clock.hour, minute: clock.minute });
 }
 
 function availableListNames(store: AlphaAppsStore): string {
@@ -741,7 +851,7 @@ async function handleRemindersManage(
   if (hasListParam && targetListId === undefined) return { success: false, text: `Reminder list not found. Available lists: ${availableListNames(store)}.` };
   const unread = unreadDueDate(params, store.now(), timeZone);
   if (unread !== undefined) return unreadDate(unread);
-  const dueMinute = groundedDueMinute(message, readString(params, "newTitle") ?? target.title, parseDueMinuteParam(params, timeZone));
+  const dueMinute = groundedDueMinute(message, readString(params, "newTitle") ?? target.title, parseDueMinuteParam(params, timeZone), target.dueMinute);
   const named = parseDueDateParam(params, store.now(), timeZone);
   const dueDate = named === undefined && target.dueDate === null && typeof dueMinute === "number" ? nextDayAt(dueMinute, store.now(), timeZone) : named;
   const nextDueDate = dueDate === undefined ? target.dueDate : dueDate;
@@ -780,7 +890,7 @@ async function handleRemindersManage(
 /** Alpha Reminders umbrella action (`REMINDERS_MANAGE`) bound to the shared store and runtime services. */
 export function remindersAction(
   store: AlphaAppsStore,
-  timeZone: string,
+  launchZone: string,
   gate: DestructiveActionGate = new DestructiveActionGate(),
 ): AgentAction {
   const action: AgentAction = {
@@ -818,7 +928,7 @@ export function remindersAction(
     validate: () => Promise.resolve(true),
     handler: async (runtime, message, _state, options) => {
       const params = asRecord(asRecord(options).parameters ?? asRecord(options));
-      return withReceipt(await handleRemindersManage(store, runtime, timeZone, params, message, gate), store.now());
+      return withReceipt(await handleRemindersManage(store, runtime, remindersTimeZone(store, launchZone, message), params, message, gate), store.now());
     },
   };
   showsApp(action, "reminders");
@@ -826,12 +936,13 @@ export function remindersAction(
 }
 
 /** Alpha Reminders context provider injecting overdue, today, flagged, custom list counts, and selected reminder context. */
-export function remindersProvider(store: AlphaAppsStore, timeZone: string): AgentProvider {
+export function remindersProvider(store: AlphaAppsStore, launchZone: string): AgentProvider {
   return {
     name: "ALPHA_REMINDERS_SUMMARY",
     description: "Overdue and due-today reminders, flagged items, custom reminder lists, and currently selected reminder context.",
     dynamic: true,
     get: async (runtime, message) => {
+      const timeZone = remindersTimeZone(store, launchZone, message);
       await reconcileScheduledTasks(store, runtime, timeZone);
       const nowMs = store.now();
       const today = todayCivilDate(nowMs, timeZone);
@@ -889,11 +1000,12 @@ export function remindersProvider(store: AlphaAppsStore, timeZone: string): Agen
   };
 }
 
-function completeReminderRoute(store: AlphaAppsStore, runtime: AgentRuntimeLike | undefined, timeZone: string): AgentRoute {
+function completeReminderRoute(store: AlphaAppsStore, runtime: AgentRuntimeLike | undefined, launchZone: string): AgentRoute {
   return {
     method: "POST",
     path: "/api/alpha/reminders/items/{id}/complete",
     handler: async (input) => {
+      const timeZone = remindersTimeZone(store, launchZone);
       const id = input.parameters.get("id") ?? "";
       const before = itemNamed(store, id);
       const body = asRecord(input.body);
@@ -995,10 +1107,11 @@ const readCalendarReopen = Schema.decodeUnknownOption(Schema.Struct({
   dueMinute: calendarMinute, dueAtMs: calendarInstant.check(Schema.isGreaterThan(0)),
 }), { onExcessProperty: "error" });
 
-function calendarReopenRoute(store: AlphaAppsStore, runtime: AgentRuntimeLike | undefined, timeZone: string): AgentRoute {
+function calendarReopenRoute(store: AlphaAppsStore, runtime: AgentRuntimeLike | undefined, launchZone: string): AgentRoute {
   return {
     method: "POST", path: calendarReopenPath, maxBodyBytes: calendarReopenLimit,
     handler: async ({ parameters, query, body, rawBodyBytes, signal }) => {
+      const timeZone = remindersTimeZone(store, launchZone);
       if ((rawBodyBytes ?? 0) > calendarReopenLimit) return { status: 413, body: { error: "reminder_reopen_too_large" } };
       const invalid = { status: 400, body: { error: "invalid_reminder_reopen" } };
       const refused = { status: 409, body: { error: "reminder_reopen_unconfirmed" } };
@@ -1038,10 +1151,12 @@ function calendarReopenRoute(store: AlphaAppsStore, runtime: AgentRuntimeLike | 
 }
 
 // spec/agent/index.md, "Standalone Reminders can undo only its exact confirmed completion within five seconds"
-function restoreReminderRoute(store: AlphaAppsStore, runtime: AgentRuntimeLike | undefined, timeZone: string): AgentRoute {
+function restoreReminderRoute(
+  store: AlphaAppsStore, runtime: AgentRuntimeLike | undefined, launchZone: string, deletions: ReadonlyMap<string, Promise<unknown>>,
+): AgentRoute {
   const finishRestore = async (before: ReminderItemRecord | undefined, restored: ReminderItemRecord) => {
     const until = restored.snoozedUntilMs;
-    return taskAnswer(store, await followTask(store, runtime, before, restored, timeZone, true,
+    return taskAnswer(store, await followTask(store, runtime, before, restored, remindersTimeZone(store, launchZone), true,
       until !== null && until > store.now() ? until : undefined));
   };
   return {
@@ -1068,6 +1183,7 @@ function restoreReminderRoute(store: AlphaAppsStore, runtime: AgentRuntimeLike |
       if (rawItem.id !== undefined && (typeof rawItem.id !== "string" || rawItem.id.trim() !== id)) {
         return { status: 400, body: { error: "invalid_reminder_item" } };
       }
+      await deletions.get(id);
       const before = itemNamed(store, id);
       if (before?.agentTaskId && scheduledTasksOf(runtime) === undefined) {
         return { status: 409, body: { error: "scheduled_task_unavailable" } };
@@ -1086,16 +1202,17 @@ function restoreReminderRoute(store: AlphaAppsStore, runtime: AgentRuntimeLike |
 }
 
 /** HTTP routes under `/api/alpha/reminders` for bidirectional sync between Alpha Reminders UI and the resident agent. */
-export function remindersRoutes(store: AlphaAppsStore, runtime: AgentRuntimeLike | undefined, timeZone: string): AgentRoute[] {
+export function remindersRoutes(store: AlphaAppsStore, runtime: AgentRuntimeLike | undefined, launchZone: string): AgentRoute[] {
   const deleteAttempt = { key: "idempotencyKey", accepts: { kind: "pattern", pattern: reminderAttemptPattern } } as const;
+  const deletions = new Map<string, Promise<unknown>>();
   return [
     calendarReminderRoute(store),
-    calendarReopenRoute(store, runtime, timeZone),
+    calendarReopenRoute(store, runtime, launchZone),
     {
       method: "GET",
       path: "/api/alpha/reminders",
       handler: async () => {
-        await reconcileScheduledTasks(store, runtime, timeZone);
+        await reconcileScheduledTasks(store, runtime, remindersTimeZone(store, launchZone));
         return { status: 200, body: store.getReminders() };
       },
     },
@@ -1135,7 +1252,7 @@ export function remindersRoutes(store: AlphaAppsStore, runtime: AgentRuntimeLike
       query: [{ key: "mode", accepts: { kind: "pattern", pattern: "reassign|cascade" } }, deleteAttempt],
       handler: async (input) => {
         const mode = input.query.get("mode") === "cascade" || readString(asRecord(input.body), "mode") === "cascade" ? "cascade" : "reassign";
-        const { removed, followed } = await deleteListFollowingTasks(store, runtime, input.parameters.get("id") ?? "", mode, timeZone);
+        const { removed, followed } = await deleteListFollowingTasks(store, runtime, input.parameters.get("id") ?? "", mode, remindersTimeZone(store, launchZone));
         if (!followed) return { status: 409, body: { error: "scheduled_task_kept" } };
         if (removed === undefined) return { status: 404, body: { error: "reminder_list_not_found" } };
         return { status: 200, body: { list: removed, snapshot: store.getReminders() } };
@@ -1145,6 +1262,7 @@ export function remindersRoutes(store: AlphaAppsStore, runtime: AgentRuntimeLike
       method: "POST",
       path: "/api/alpha/reminders/items",
       handler: async (input) => {
+        const timeZone = remindersTimeZone(store, launchZone);
         const body = asRecord(input.body);
         const title = readString(body, "title");
         if (title === undefined) return { status: 400, body: { error: "invalid_reminder_title" } };
@@ -1156,7 +1274,7 @@ export function remindersRoutes(store: AlphaAppsStore, runtime: AgentRuntimeLike
           if (existing !== undefined) {
             if (body.createOnly !== true) return { status: 409, body: { error: "reminder_already_exists" } };
             if (existing.revision === 1 && existing.dueDate !== null && existing.agentTaskId === null && !existing.completed) {
-              if (existing.title !== title.slice(0, 240) || existing.dueDate !== parseDueDateParam(body, store.now(), timeZone) ||
+              if (existing.title !== reminderTitle(title) || existing.dueDate !== parseDueDateParam(body, store.now(), timeZone) ||
                 existing.dueMinute !== (parseDueMinuteParam(body) ?? null)) return { status: 409, body: { error: "reminder_revision_changed" } };
               return taskAnswer(store, await followTask(store, runtime, undefined, existing, timeZone));
             }
@@ -1184,6 +1302,7 @@ export function remindersRoutes(store: AlphaAppsStore, runtime: AgentRuntimeLike
       method: "PATCH",
       path: "/api/alpha/reminders/items/{id}",
       handler: async (input) => {
+        const timeZone = remindersTimeZone(store, launchZone);
         const body = asRecord(input.body);
         const id = input.parameters.get("id") ?? "";
         let before = itemNamed(store, id);
@@ -1251,17 +1370,25 @@ export function remindersRoutes(store: AlphaAppsStore, runtime: AgentRuntimeLike
       handler: async (input) => {
         const target = itemNamed(store, input.parameters.get("id"));
         if (target === undefined) return { status: 404, body: { error: "reminder_not_found" } };
-        if (!(await followTask(store, runtime, target, undefined, timeZone)).followed || itemNamed(store, target.id) !== target) {
-          return taskAnswer(store, { item: target, followed: false });
+        const deletion = Promise.withResolvers<undefined>();
+        if (!deletions.has(target.id)) deletions.set(target.id, deletion.promise);
+        try {
+          if (!(await followTask(store, runtime, target, undefined, remindersTimeZone(store, launchZone))).followed || itemNamed(store, target.id) !== target) {
+            return taskAnswer(store, { item: target, followed: false });
+          }
+          return { status: 200, body: { item: store.deleteItem(target.id), snapshot: store.getReminders() } };
+        } finally {
+          if (deletions.get(target.id) === deletion.promise) deletions.delete(target.id);
+          deletion.resolve(undefined);
         }
-        return { status: 200, body: { item: store.deleteItem(target.id), snapshot: store.getReminders() } };
       },
     },
-    completeReminderRoute(store, runtime, timeZone),
+    completeReminderRoute(store, runtime, launchZone),
     {
       method: "POST",
       path: "/api/alpha/reminders/items/{id}/reopen",
       handler: async (input) => {
+        const timeZone = remindersTimeZone(store, launchZone);
         const id = input.parameters.get("id") ?? "";
         const before = itemNamed(store, id);
         const body = asRecord(input.body);
@@ -1309,6 +1436,6 @@ export function remindersRoutes(store: AlphaAppsStore, runtime: AgentRuntimeLike
         return { status: 200, body: { item, snapshot: store.getReminders() } };
       },
     },
-    restoreReminderRoute(store, runtime, timeZone),
+    restoreReminderRoute(store, runtime, launchZone, deletions),
   ];
 }

@@ -11,9 +11,9 @@ import type { MailMessage } from "@elizaos/cloud"
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import { Cloud } from "../platform/index.vibe"
 import { Device } from "../platform/index.vibe"
-import type { Install } from "../runtime/index.vibe"
-import { type Job, answer, contained, due, reacting, run, started, together, untimed, migratedStore, type SentBy } from "../runtime/index.vibe"
-import { Mail, operationReceipt } from "./gmail.vibe"
+import { Attempts, type Install } from "../runtime/index.vibe"
+import { type Job, answer, contained, due, keptAttempts, reacting, run, started, stream, together, untimed, migratedStore, type SentBy } from "../runtime/index.vibe"
+import { Mail, deleteSentCopy, operationReceipt, operationStoreVersion } from "./gmail.vibe"
 import { ownerChanges } from "./mailbox.vibe"
 import { provider } from "./provider.vibe"
 import { From } from "../runtime/index.vibe"
@@ -40,6 +40,8 @@ module pure {
     readonly files: ReadonlyArray<Attached>
     /** The Gmail message a reply or a forward answers. */
     readonly answers: string | undefined
+    /** The address and subject a reply began with, which Gmail requires of a reply. */
+    readonly answered?: { readonly to: string; readonly subject: string }
     /** How Gmail is asked to send it. */
     readonly mode: "compose" | "reply" | "reply-all" | "forward"
     /** Imported draft key (`<grant>/<id>`) carried over from stored drafts. */
@@ -100,6 +102,18 @@ export const nothing: Words = { to: [], cc: [], bcc: [], subject: "", text: "", 
 
 /** What an account may attach until the cloud reports its own limits: ten files, five MiB in all. */
 export const policy: Policy = { files: 10, mib: 5 }
+
+/** The longest text and subject Gmail's route takes, in characters. */
+export const longestText = 64_000
+export const longestSubject = 500
+
+const shortened = "\n\n[The rest of the forwarded message was left out: it is too long to send.]"
+
+/** The original as a forward quotes it, cut and saying so where it would leave the owner no room to write. */
+function quoted(original: string): string {
+  const room = longestText - 4_000
+  return original.length <= room ? original : `${original.slice(0, room - shortened.length).replace(/[\uD800-\uDBFF]$/u, "")}${shortened}`
+}
 
 const key = "alpha/inbox/letters"
 const draftKeyPrefix = "alpha/inbox/letter/"
@@ -293,7 +307,7 @@ const copyFailed = (ticket: number): Event => ({ type: "copyRead", ticket, ok: f
 
 /** A draft Alpha can reproduce exactly in its text editor. */
 function editableCopy(content: GmailDraftContent): typeof SavedWords.Type | undefined {
-  if (content.threaded || !content.plainText || content.attachmentCount > 0 || content.subject.length > 500 || content.bodyText.length > 64_000) return undefined
+  if (content.threaded || !content.plainText || content.attachmentCount > 0 || content.subject.length > longestSubject || content.bodyText.length > longestText) return undefined
   const { to, cc, bcc, subject, bodyText } = content
   return { to, cc, bcc, subject, text: bodyText }
 }
@@ -392,8 +406,8 @@ export effect function chooseLatestSavedDraft(): void!!(Drafts.Machine | Letters
 }
 
 // spec/app/inbox/drafts.md, "A draft from Gmail's Drafts opens only with no draft open and none set aside that holds it, and only when Alpha can open it whole; otherwise the owner is offered Open in Gmail"
-/** Open the provider draft from the active account and Drafts view. */
-export effect function openGmailDraft(account: number, id: string): boolean!!(Cloud | Mail | Letters | Inbox.Machine | Drafts.Machine | Shell) {
+/** Open the provider draft from the active account and Drafts view; else why not: Alpha cannot edit it whole, or it could not be read. */
+export effect function openGmailDraft(account: number, id: string): ("Opened" | "NotEditable" | "Unread")!!(Cloud | Mail | Letters | Inbox.Machine | Drafts.Machine | Shell) {
   const ledger = try Mail
   const letters = try Letters
   const composer = try Drafts.Machine
@@ -404,10 +418,10 @@ export effect function openGmailDraft(account: number, id: string): boolean!!(Cl
   const access = Inbox.accessOf(before, account)
   const grant = ledger.grant(account)
   if (before.selected.account !== account || before.selected.folder !== "DraftsFolder" || before.saved || !access.grant.read ||
-    grant === undefined || !Drafts.free(draft) || !showing(try shell.get(), "Inbox")) return false
+    grant === undefined || !Drafts.free(draft) || !showing(try shell.get(), "Inbox")) return "Unread"
   const known = letters.knownCopy(account, id)
   const aside = known === 0 ? undefined : draft.shelf.shelved.find((number) => Drafts.letterNamed(draft, number).gmail === known)
-  if (aside !== undefined) return Exit.isSuccess(try exit(composer.send({ type: "resume", draft: aside }, From.owner)))
+  if (aside !== undefined) return Exit.isSuccess(try exit(composer.send({ type: "resume", draft: aside }, From.owner))) ? "Opened" : "Unread"
 
   const generation = ledger.generation(account)
   const found = provider(try Cloud).gmailDraftContent(grant, id) catch () => undefined
@@ -415,18 +429,20 @@ export effect function openGmailDraft(account: number, id: string): boolean!!(Cl
   const state = try composer.get()
   if (found === undefined || generation !== ledger.generation(account) || before.revision !== now.revision ||
     now.selected.account !== account || now.selected.folder !== "DraftsFolder" || state.session !== draft.session ||
-    !Drafts.free(state) || !showing(try shell.get(), "Inbox")) return false
+    !Drafts.free(state) || !showing(try shell.get(), "Inbox")) return "Unread"
 
   const content = editableCopy(found)
   const gmail = letters.copied(account, id, found.providerDigest)
   const event = { type: "editSaved", access: Inbox.accessOf(now, account), account, gmail, held: 1, intact: content !== undefined, ...addressCounts(content ?? nothing) } as const
-  if (!Drafts.canEditSaved(state, event.access, account, gmail, event.held, event.recipients, event.invalid)) return false
+  if (!Drafts.canEditSaved(state, event.access, account, gmail, event.held, event.recipients, event.invalid)) return "Unread"
   if (content !== undefined) letters.set(state.made + 1, { ...nothing, ...content })
-  return Exit.isSuccess(try exit(composer.send(event, From.owner))) && content !== undefined
+  if (!Exit.isSuccess(try exit(composer.send(event, From.owner)))) return "Unread"
+  return content === undefined ? "NotEditable" : "Opened"
 }
 
 // spec/app/inbox/drafts.md, "An unknown send is checked once by reading its own Gmail operation receipt, while its account may be read and no new send of the draft is handed over"
-effect function inSent(ticket: number, draft: number, account: number, attempt: number): Event!!(Cloud | Mail | Install | KeyValueStore.KeyValueStore | Changes | Drafts.Machine | Inbox.Machine) {
+/** What the receipt of the send says, and, once the composer took a confirmation of it, the deletion of Gmail's copy of a draft not edited since. */
+effect function inSent(ticket: number, draft: number, account: number, attempt: number): Stream.Stream<Event, never, Cloud | Mail>!!(Cloud | Mail | Letters | Install | KeyValueStore.KeyValueStore | Changes | Drafts.Machine | Inbox.Machine) {
   const composer = try Drafts.Machine
   const list = try Inbox.Machine
   const current = effect {
@@ -436,13 +452,19 @@ effect function inSent(ticket: number, draft: number, account: number, attempt: 
       && Inbox.accessOf(try list.get(), account).grant.read
   }
   const unknown = { type: "checkedSent", ticket, ok: false, found: false } as const
-  if (!(try current)) return unknown
+  if (!(try current)) return Stream.succeed(unknown)
   const receipt = try operationReceipt(account, attempt, "send")
-  if ((receipt?.state !== "succeeded" && receipt?.state !== "rejected") || !(try current)) return unknown
+  if ((receipt?.state !== "succeeded" && receipt?.state !== "rejected") || !(try current)) return Stream.succeed(unknown)
   const found = receipt.state === "succeeded"
   // spec/app/inbox/letter.md, "Story: Know what was sent"
   try ignore((try Changes).send({ type: "reconciledDraft", kind: "Send", draft, attempt, done: found }, From.world))
-  return { ...unknown, ok: true, found }
+  const { gmail, revision, doubt } = Drafts.letterNamed(try composer.get(), draft)
+  const copy = found && revision === doubt.revision ? (try Letters).copy(gmail) : undefined
+  const told = Stream.succeed<Event>({ ...unknown, ok: true, found })
+  if (copy?.account !== account) return told
+  // spec/app/inbox/sending.md, "A draft's operation is reviewed as the draft is, on its From account, once it is wholly kept on the phone, while nothing else is under way and no unknown outcome is unseen"
+  const sends = try keptAttempts(Changes, operationStoreVersion)
+  return Stream.concat(told, Stream.fromEffectDrain(Effect.provideService(deleteSentCopy(attempt, account, copy), Attempts, sends)))
 }
 
 effect function written(ticket: number, draft: number): Event!!Letters {
@@ -470,7 +492,7 @@ function carry(fx: Out): Job<Event, Cloud | Mail | Letters | Install | KeyValueS
     when { tag: "ReadCopy", let ticket, let draft, let account, let gmail, let attempt }:
       answer("copy", lookedUp(ticket, draft, account, gmail, attempt), copyFailed(ticket), From.world);
     when { tag: "ReadSent", let ticket, let draft, let account, let attempt }:
-      answer("sent", inSent(ticket, draft, account, attempt), { type: "checkedSent", ticket, ok: false, found: false }, From.world);
+      stream("sent", Stream.unwrap(inSent(ticket, draft, account, attempt)), { type: "checkedSent", ticket, ok: false, found: false }, From.world);
     when { tag: "Forget", let draft }: run("forget", forgotten([draft]), From.world);
     // spec/app/inbox/drafts.md, "The owner can review and delete selected local drafts on the shelf, at the revisions shown"
     when { tag: "ForgetSelected", let drafts }: run("forget", forgotten(drafts), From.world);
@@ -519,7 +541,7 @@ export interface Beginning {
   readonly message?: { readonly id: string; readonly from: string; readonly replyTo?: string; readonly others: ReadonlyArray<string>; readonly subject: string; readonly body: string; readonly historyId: string | null; readonly files: MailMessage["attachments"] }
 }
 
-const addressOf = (from: string) => /<([^>]+)>/u.exec(from)?.[1] ?? from.trim()
+export const addressOf = (from: string) => /<([^>]+)>/u.exec(from)?.[1] ?? from.trim()
 
 // spec/app/inbox/drafts.md, "A new message, a reply, a reply to all or a forward begins as [one draft](./letter.md) says; a reply to a message with no usable address is refused and the owner told"
 /** Begin a draft as `beginning` says, and give it the words it starts with: its recipients and subject. */
@@ -558,13 +580,14 @@ export effect function begin(beginning: Beginning): boolean!!(Drafts.Machine | L
   // spec/app/inbox/letter.md, "Story: Begin a draft"
   const nextId = (try composer.get()).made + 1
   const prefix = replying ? "Re: " : kind === "Forward" ? "Fwd: " : ""
-  const subject = message === undefined || message.subject.toLowerCase().startsWith(prefix.toLowerCase()) ? message?.subject ?? "" : `${prefix}${message.subject}`
-  const text = forward === undefined ? "" : `\n\nForwarded message from ${forward.from}\nSubject: ${forward.subject}\n\n${forward.body}`
+  const subject = message === undefined || message.subject.toLowerCase().startsWith(prefix.trim().toLowerCase()) ? message?.subject ?? "" : `${prefix}${message.subject}`
+  const text = forward === undefined ? "" : quoted(`\n\nForwarded message from ${forward.from}\nSubject: ${forward.subject}\n\n${forward.body}`)
   const carried: readonly Attached[] = !forwardable || forward === undefined || historyId == null ? []
     : files.map(({ name, mimeType, size, partId }) => ({ name, mimeType: mimeType.toLowerCase(), size, original: { messageId: forward.id, historyId, partId } }))
   const prepared: Words = {
     ...nothing, subject, text, answers: replying ? message?.id : undefined, mode: kind === "Reply" ? "reply" : kind === "ReplyAll" ? "reply-all" : kind === "Forward" ? "forward" : "compose",
     to: replying ? [sender] : [], cc: kind === "ReplyAll" ? others : [], files: carried,
+    ...(replying ? { answered: { to: sender, subject } } : {}),
   }
   words.set(nextId, prepared)
   const sent = try exit(composer.send(event, From.owner))

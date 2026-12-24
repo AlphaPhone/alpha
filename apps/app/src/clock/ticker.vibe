@@ -7,6 +7,7 @@ import * as Shell from "../../gen/app__shell.effect.vibe"
 import { Device } from "../platform/index.vibe"
 import { started, together } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
+import { nextUpcomingAlarm } from "./alarms.vibe"
 import { activeClockTicks } from "./shelf.vibe"
 
 /** The next whole second or minute after `now`, so a tick lands as the clock's second or minute turns over. */
@@ -42,30 +43,35 @@ effect function visibilityStream(): Stream.Stream<boolean>!!Device {
   return Stream.concat(Stream.succeed(initial), device.visible)
 }
 
-const runningTimerTick = started(effect {
+const countdownTick = started(effect {
   const time = try Time
   const timers = try Timers.Machine
+  const alarms = try Alarms.Machine
   const ticks = try activeClockTicks()
   const shellStream = try optionalShellChanges()
   const visibleStream = try visibilityStream()
   ticks.clockNow.set(try time.now())
-  const active = Stream.changes(
+  const mode = Stream.changes(
     Stream.map(
-      Stream.zipLatest(Stream.zipLatest(visibleStream, shellStream), timers.changes),
-      ([[visible, shellState], state]) => visible && clockOrHomeVisible(shellState) && state.items.some((item) => item.status === "Running"),
+      Stream.zipLatest(Stream.zipLatest(visibleStream, shellStream), Stream.zipLatest(timers.changes, alarms.changes)),
+      ([[visible, shellState], [timerState, alarmState]]) => {
+        if (!visible || !clockOrHomeVisible(shellState)) return "off" as const
+        if (timerState.items.some((item) => item.status === "Running")) return "timer" as const
+        return nextUpcomingAlarm(alarmState.items) === undefined ? ("off" as const) : ("alarm" as const)
+      },
     ),
   )
-  try Stream.runDrain(Stream.switchMap(active, (running) => {
-    if (!running) return Stream.fromEffect(effect { ticks.clockNow.set(try time.now()) })
+  try Stream.runDrain(Stream.switchMap(mode, (current) => {
+    if (current === "off") return Stream.fromEffect(effect { ticks.clockNow.set(try time.now()) })
     return Stream.fromEffectDrain(effect {
       for (;;) {
         const now = try time.now()
         ticks.clockNow.set(now)
-        try time.until(nextTimerSecond(now, (try timers.get()).items))
+        try time.until(current === "timer" ? nextTimerSecond(now, (try timers.get()).items) : nextBoundary(now, 60_000))
       }
     })
   }))
-}, "Clock running timer ticks")
+}, "Clock countdown ticks")
 
 const alarmChangeTick = started(effect {
   const time = try Time
@@ -76,8 +82,8 @@ const alarmChangeTick = started(effect {
   })
 }, "Clock alarm timestamp refresh")
 
-/** Resident lightweight clock tick layer (ticks every second only while visible on Clock or Home with a running timer). */
-export const residentClockTick = together(runningTimerTick, alarmChangeTick)
+/** Resident lightweight clock tick layer (ticks only while visible on Clock or Home: every second with a running timer, otherwise every minute with an alarm ahead). */
+export const residentClockTick = together(countdownTick, alarmChangeTick)
 
 const screenSecondTick = started(effect {
   const time = try Time

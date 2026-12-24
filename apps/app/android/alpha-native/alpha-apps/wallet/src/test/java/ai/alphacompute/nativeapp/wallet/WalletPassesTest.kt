@@ -393,6 +393,27 @@ class WalletPassesTest {
         }
     }
 
+    // spec/app/wallet/passes.md, "Story: Add or import a pass while rejecting raw payment card numbers"
+    @Test
+    fun displayTextCutAtItsLimitIsSavedAndReadBack() = runTest {
+        val dir = Files.createTempDirectory("wallet-passes-limit-test").toFile()
+        try {
+            val file = File(dir, "passes.json")
+            val store = newStore(repo = FileWalletPassRepository(file))
+            val raw = """{"organizationName":"${"o".repeat(99)} hall","logoText":"${"t".repeat(119)}🎟","serialNumber":"${"s".repeat(79)} end",""" +
+                """"eventTicket":{"secondaryFields":[{"key":"loc","value":"${"v".repeat(200)}"}]},""" +
+                """"barcode":{"format":"PKBarcodeFormatQR","message":"T-1","altText":"${"a".repeat(119)} end"}}"""
+            assertTrue(store.importPkpass(buildZip(listOf("pass.json" to raw.toByteArray()))) is PassSaveResult.Saved)
+            assertTrue(store.addBankLink("b".repeat(120), "https://app.mercury.com") is PassSaveResult.Saved)
+            assertTrue(store.addManualPass(ManualPassDraft(title = "m".repeat(119) + "🎟")) is PassSaveResult.Saved)
+            val saved = FileWalletPassRepository(file).load()
+            assertEquals(store.uiState.value.passes, saved)
+            assertEquals(listOf("t".repeat(119), "b".repeat(120), "m".repeat(119)), saved.map { it.title })
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     @Test
     fun jsonCodecAndFileRepositoryPersistSafelyAndSanitizeCorruptEntries() = runTest {
         val dir = Files.createTempDirectory("wallet-passes-test").toFile()

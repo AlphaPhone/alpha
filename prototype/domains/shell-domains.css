@@ -1076,7 +1076,7 @@
   justify-content: flex-end;
 }
 
-.phone-main:is([data-native-suite], :has(.modal-sheet, .dialog-box, .apps-drawer-layer, [role="menu"], [role="dialog"])) > :is(.asst-sheet-scrim, .asst-typing-scrim) {
+.phone-main:is([data-native-suite], :has(.modal-sheet, .dialog-box, .apps-drawer-layer, .mw-full-overlay, .mail-options-menu, .drv-drawer-scrim, .drv-present, [role="menu"], [role="dialog"])) > :is(.asst-sheet-scrim, .asst-typing-scrim) {
   z-index: var(--z-alert);
 }
 

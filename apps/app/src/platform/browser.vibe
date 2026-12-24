@@ -6,7 +6,7 @@ import { registered } from "./device.vibe"
 import { WebFrames, type FrameEvent } from "./browserWeb.vibe"
 
 module held {
-  import type { BrowserPageGuard, BrowserTabHostListener, BrowserTabHostPlugin, BrowserTabPresentation } from "@elizaos/os-bridges"
+  import type { BrowserBookmarkList, BrowserPageGuard, BrowserTabHostListener, BrowserTabHostPlugin, BrowserTabPresentation } from "@elizaos/os-bridges"
   import { BrowserTabSession } from "@elizaos/os-bridges"
   import { plugin as capacitorPlugin } from "./capacitor.ts"
 
@@ -36,6 +36,8 @@ module held {
     present(options: BrowserTabPresentation | (Extract<BrowserTabPresentation, { readonly id: string }> & { readonly layer: "below-host"; readonly hostRects: readonly HostRect[] })): Promise<void>
     pageContext(options: BrowserPageGuard): Promise<unknown>
     openFailedPage(options: BrowserPageGuard): Promise<void>
+    /** Replaces a saved bookmark list that `bookmarks` refused as `bookmarks-damaged` with an empty one (`AlphaBrowserPlugin.replaceBookmarks`). */
+    replaceBookmarks(options: { readonly session: string }): Promise<BrowserBookmarkList>
     stepFind?(options: BrowserFindStep & { readonly session: string }): Promise<unknown>
     setDesktopSite(options: { readonly session: string; readonly id: string; readonly enabled: boolean }): Promise<unknown>
     /** Puts `query` in the search field of the page tab `id` shows and submits it (`AlphaBrowserPlugin.searchSite`): whether it did, and whether the page's document had finished loading. */
@@ -111,6 +113,7 @@ export type Told =
   | { readonly kind: "found"; readonly raw: unknown }
   | { readonly kind: "showDownloads"; readonly raw: unknown }
   | { readonly kind: "readingOverlay"; readonly raw: unknown }
+  | { readonly kind: "notice"; readonly raw: unknown }
   | FrameEvent
 
 /**
@@ -228,6 +231,7 @@ export const phoneTabHost = Layer.effect(TabHost, effect {
     attach(() => plugin.addListener("findResult", emit("found")), false),
     attach(() => plugin.addListener("showDownloads", emit("showDownloads")), false),
     attach(() => plugin.addListener("readingOverlay", emit("readingOverlay")), false),
+    attach(() => plugin.addListener("notice", emit("notice")), false),
     attach(() => plugin.addListener("openWebLink", (raw) => {
       const link = readWebLink(raw)
       if (Option.isSome(link)) Queue.offerUnsafe(webLinks, link.value.url)

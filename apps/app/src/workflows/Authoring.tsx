@@ -308,7 +308,7 @@ function StepInput({ standalone, options, prior, notes, calendars, list, calenda
       ) : asksForNoText ? (selected === "selected_reminders" && <p className="text-caption text-muted-foreground">Due &amp; completed today · up to 50</p>)
         : <label className="grid gap-1 text-sm">{selected === "compose_draft" ? "Prefix" : selected === "model_draft" ? "Instructions" : selected === "save_note" ? "Note title" : selected === "app_notification" ? "Notification title" : "Text"}
           <Textarea data-alpha-suite-control={suppliedText || compose ? "" : undefined} data-screen-value-withheld={compose ? "" : undefined}
-            value={text} maxLength={selected === "save_note" ? 256 : selected === "app_notification" ? 120 : 4000}
+            value={text} maxLength={selected === "save_note" ? 256 : selected === "app_notification" ? 120 : selected === "contains" ? 1000 : 4000}
             onChange={(event) => { setText(event.currentTarget.value); revised(); }} />
         </label>}
       {selected === "compose_draft" && <label className="grid gap-1 text-sm">Suffix

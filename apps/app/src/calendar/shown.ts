@@ -198,12 +198,13 @@ export interface ShownStore {
  * The numbers events were given, kept on the phone so that an event keeps its number across a restart and no other
  * event is given it: the last number given, each event's `source:key` with its number, and in `seen`, which a build that
  * reads only numbers leaves alone, the start each was last seen at. A third place in a number, which one build wrote,
- * is read as that start too.
+ * is read as that start too. In `calendars`, the numbers calendars were given, which the owner's hidden calendars name.
  */
 export interface KeptNumbers {
   readonly last: number;
   readonly numbers: ReadonlyArray<readonly [name: string, id: number, begin?: number]>;
   readonly seen?: ReadonlyArray<readonly [name: string, begin: number]>;
+  readonly calendars?: ReadonlyArray<readonly [name: string, calendar: number]>;
 }
 
 /** How far numbering moves on at each start past the last number kept, so a number given after the last one kept is never given again. */
@@ -230,7 +231,8 @@ function timeFloor(now: number): number {
 export function exactNumbers(read: KeptNumbers): KeptNumbers | undefined {
   const exact = Number.isSafeInteger(read.last) && read.last > 0
     && read.numbers.every(([, id, begin]) => Number.isSafeInteger(id) && id > 0 && id <= read.last && (begin === undefined || Number.isFinite(begin)))
-    && (read.seen ?? []).every(([, begin]) => Number.isFinite(begin));
+    && (read.seen ?? []).every(([, begin]) => Number.isFinite(begin))
+    && (read.calendars ?? []).every(([, calendar]) => Number.isSafeInteger(calendar) && calendar > 0);
   return exact ? read : undefined;
 }
 
@@ -249,11 +251,13 @@ export function unreadAt(now: number): KeptNumbers {
 /**
  * What numbering starts from at `now`, given the numbers `read` kept before, if any: on from them and from `timeFloor`;
  * where that would pass the `ceiling`, afresh from the floor, holding none of them, whose numbers then name no event.
+ * The numbers of calendars are kept either way.
  * @throws {never}
  */
 export function startAt(read: KeptNumbers | undefined, now: number): KeptNumbers {
   const from = Math.max(read?.last ?? 0, timeFloor(now));
-  return from + startGap <= ceiling ? { last: from, numbers: read?.numbers ?? [], seen: read?.seen ?? [] } : { last: restartFloor, numbers: [] };
+  const calendars = read?.calendars ?? [];
+  return from + startGap <= ceiling ? { last: from, numbers: read?.numbers ?? [], seen: read?.seen ?? [], calendars } : { last: restartFloor, numbers: [], calendars };
 }
 
 /** How many events' numbers are kept: those seen least lately go first, and a deletion or form that named one then names no event. */
@@ -313,8 +317,7 @@ function makeShownStore(onReset?: () => void, kept?: KeptNumbers, keepNumbers?: 
   const named = new Map<number, string>([...numbers].map(([name, id]) => [id, name] as const));
   const given = new Set(numbers.values());
   const trusted = keepNumbers !== undefined;
-  const calendars = new Map<string, number>();
-  const googleCalendars = new Map<string, number>();
+  const calendars = new Map<string, number>(kept?.calendars ?? []);
   const seen = new Map<string, { readonly content: string; readonly revision: number }>();
   const windows = new Map<Source, ReadonlyArray<Row>>();
   const last = new Map<number, Row>();
@@ -347,6 +350,7 @@ function makeShownStore(onReset?: () => void, kept?: KeptNumbers, keepNumbers?: 
         const begin = begins.get(name);
         return begin === undefined ? [] : [[name, begin] as const];
       }),
+      calendars: [...calendars],
     });
   }
 
@@ -377,19 +381,20 @@ function makeShownStore(onReset?: () => void, kept?: KeptNumbers, keepNumbers?: 
       if (provider === "eliza" || grantId === "resident") return 0;
       const scope = (grantId && grantId.trim() !== "" ? grantId.trim() : accountEmail?.trim().toLowerCase()) ?? "";
       if (scope === "") return 0;
-      const key = `${scope}:${calendarId}`;
-      const known = googleCalendars.get(key);
-      if (known !== undefined) return known;
-      const made = 2_000_000 + googleCalendars.size;
-      googleCalendars.set(key, made);
-      return made;
+      return keptCalendar(`Google:${scope}:${calendarId}`, 2_000_000);
     }
     const own = Number(calendarId);
     if (Number.isInteger(own) && own > 0) return own;
-    const known = calendars.get(calendarId);
+    return keptCalendar(`Phone:${calendarId}`, 1_000_000);
+  }
+
+  /** @throws {never} */
+  function keptCalendar(name: string, base: number): number {
+    const known = calendars.get(name);
     if (known !== undefined) return known;
-    const made = 1_000_000 + calendars.size;
-    calendars.set(calendarId, made);
+    const made = base + calendars.size;
+    calendars.set(name, made);
+    unkept = trusted;
     return made;
   }
 
@@ -475,7 +480,6 @@ function makeShownStore(onReset?: () => void, kept?: KeptNumbers, keepNumbers?: 
       const prefix = `${source}:`;
       for (const [id, row] of [...last]) if (row.source === source) last.delete(id);
       for (const key of [...seen.keys()]) if (key.startsWith(prefix)) seen.delete(key);
-      if (source === "Phone") calendars.clear();
       told();
     },
     present: () => present,
@@ -512,7 +516,6 @@ function makeShownStore(onReset?: () => void, kept?: KeptNumbers, keepNumbers?: 
     // spec/app/calendar/presentation.md, "The agent's calendar goes by the name the agent lists for it"
     listed(list) {
       names.clear();
-      if (list.length === 0) googleCalendars.clear();
       listedEntries = list.map((one) => ({ ...one, summary: one.summary?.trim() ?? "" }));
       const named = listedEntries.filter((one) => (one.summary ?? "") !== "");
       for (const one of named) names.set(one.calendarId, one.summary ?? "");
@@ -523,7 +526,11 @@ function makeShownStore(onReset?: () => void, kept?: KeptNumbers, keepNumbers?: 
       told();
     },
     listedCalendars: () => listedEntries,
-    calendarNumberFor: (source, calendarId, grantId, accountEmail, provider) => calendarNumber(source, calendarId, grantId, accountEmail, provider),
+    calendarNumberFor(source, calendarId, grantId, accountEmail, provider) {
+      const calendar = calendarNumber(source, calendarId, grantId, accountEmail, provider);
+      keepGiven();
+      return calendar;
+    },
     calendarLabel: (calendarId, grantId, accountEmail, calendarSummary) =>
       formatCalendarLabel(listedEntries, windows.get("Google") ?? [], names, ownName, calendarId, grantId, accountEmail, calendarSummary),
     listedName: (calendarId) => names.get(calendarId) ?? ownName,
@@ -532,7 +539,6 @@ function makeShownStore(onReset?: () => void, kept?: KeptNumbers, keepNumbers?: 
       open = false;
       names.clear();
       listedEntries = [];
-      googleCalendars.clear();
       ownName = "";
       numbers.clear();
       begins.clear();

@@ -16,6 +16,8 @@ type Choice = {
   email: boolean;
   phone: boolean;
   previous?: { method: Method; address: string };
+  /** Whole seconds until another code may go to this address, 0 when one may go now. */
+  sendIn?: (method: Method, address: string) => number;
   onSend?: (method: Method, address: string) => void;
   onGoogle?: () => void;
   onRetry?: () => void;
@@ -35,7 +37,7 @@ type Challenge = {
 );
 
 type Connection = { message: string; onOpen: () => Promise<boolean> };
-export type StartupSignInProps = (Choice | Challenge | { stage: "Browser"; message?: string }) & { connection?: Connection };
+export type StartupSignInProps = (Choice | Challenge | { stage: "Browser"; message?: string; onBack?: () => void }) & { connection?: Connection };
 
 const mainAction = "min-h-13 w-full rounded-list-icon text-base leading-tight font-medium";
 const textAction = "h-11 w-full text-base font-medium";
@@ -89,9 +91,10 @@ function Chooser(props: Choice) {
     focusInputRef.current = true;
     setMethod(usingPhone ? "email" : "phone");
   };
+  const sendIn = props.sendIn?.(method, draft[method].trim()) ?? 0;
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (enabled && online && !busy) onSend?.(method, draft[method].trim());
+    if (enabled && online && !busy && !sendIn) onSend?.(method, draft[method].trim());
   };
   return (
     <>
@@ -121,7 +124,7 @@ function Chooser(props: Choice) {
               />
             </label>
             {usingPhone ? <p id={phoneNoteId} className="text-sm">Include your country code.</p> : null}
-            <Button type="submit" className={mainAction} disabled={!online || !onSend} loading={busy}>Send code</Button>
+            <Button type="submit" className={mainAction} disabled={!online || !onSend || !!sendIn} loading={busy}>{sendIn ? `Send code · ${sendIn}s` : "Send code"}</Button>
           </form>
         ) : null}
         {canSwitch ? (
@@ -139,6 +142,10 @@ function Chooser(props: Choice) {
       ) : null}
     </>
   );
+}
+
+function LeaveStep({ onBack }: { onBack: () => void }) {
+  return <Button variant="ghost" className={cn(textAction, "mt-5 text-muted-foreground")} onClick={onBack}>Back</Button>;
 }
 
 function EnterCode(props: Challenge) {
@@ -197,7 +204,7 @@ function EnterCode(props: Challenge) {
           </Button>
         ) : null}
       </form>
-      {onBack ? <Button variant="ghost" className={cn(textAction, "mt-5 text-muted-foreground")} onClick={onBack}>Back</Button> : null}
+      {onBack ? <LeaveStep onBack={onBack} /> : null}
     </>
   );
 }
@@ -217,6 +224,7 @@ export function StartupSignIn(props: StartupSignInProps) {
             <div className="flex flex-col items-center gap-4">
               <Spinner className="size-7 text-alpha" label="Waiting for Google sign-in" />
               {props.message ? <p role="status">{props.message}</p> : null}
+              {props.onBack ? <LeaveStep onBack={props.onBack} /> : null}
             </div>
           ) : <EnterCode key={`${props.stage}:${props.attempt}`} {...props} />}
         </div>

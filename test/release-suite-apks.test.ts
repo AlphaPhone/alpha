@@ -53,6 +53,19 @@ describe('Suite version codes (spec/app/image/index.md, "The native Pixel build 
     expect(step("Verify unsigned suite APK versions").getIn(["env", "RESOLVED_VERSION"])).toBe(resolved);
   });
 
+  it("signs the APKs of the attempt that built them when only the sign job runs again", () => {
+    const artifactName = (job: string, action: string) => {
+      const steps = workflow.getIn(["jobs", job, "steps"]);
+      if (!isSeq(steps)) throw new Error(`Missing ${job} steps`);
+      const found = steps.items.find((row) => isMap(row) && String(row.get("uses")).startsWith(`actions/${action}-artifact@`));
+      return isMap(found) ? found.getIn(["with", "name"]) : undefined;
+    };
+    const inAttempt = (value: unknown, attempt: string) => String(value).replace("${{ github.run_attempt }}", attempt);
+    const built = inAttempt(workflow.getIn(["jobs", "build", "outputs", "artifact-attempt"]), "1");
+    expect(inAttempt(artifactName("sign", "download"), "2").replace("${{ needs.build.outputs.artifact-attempt }}", built))
+      .toBe(inAttempt(artifactName("build", "upload"), "1"));
+  });
+
   it("rejects a retained signed suite with inconsistent versions before Pixel publication", () => {
     const pixel = parseDocument(readFileSync(join(import.meta.dirname, "../.github/workflows/release-pixel.yml"), "utf8"));
     const admission = step("Verify signed suite versions before production", pixel, "admit");

@@ -160,6 +160,11 @@ export function normalizeSignalPhone(value: string): string {
   return value.trim().replace(/[\s()-]/gu, "");
 }
 
+/** The Signal recipient the owner typed: a phone number without its formatting, or the username as written. */
+export function signalRecipientOf(value: string): string {
+  return isValidSignalPhone(value) ? normalizeSignalPhone(value) : value.trim();
+}
+
 /** Validates a Signal companion linking URI (`sgnl://linkdevice?uuid=...&pub_key=...`). */
 export function isValidSignalLinkUri(value: string): boolean {
   return /^sgnl:\/\/linkdevice\?uuid=[A-Za-z0-9._~%-]+&pub_key=[A-Za-z0-9._~%+=/%-]+$/u.test(value.trim());

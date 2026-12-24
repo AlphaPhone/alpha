@@ -218,6 +218,9 @@ sealed interface PassSaveResult {
     data class Rejected(val message: String, val isPanRejection: Boolean = false) : PassSaveResult
 }
 
+/** At most [max] characters, ending in neither a space nor half an emoji: the form a saved pass reads back in. */
+internal fun String.shortened(max: Int): String = take(max).dropLastWhile { it.isHighSurrogate() }.trimEnd()
+
 object WalletPassSecurity {
     const val MAX_TITLE_LENGTH = 120
     const val MAX_ORG_LENGTH = 100

@@ -274,7 +274,7 @@ export effect function dismissAlarm(id: number): boolean!!(Alarms.Machine | Time
   const { machine, now, current } = try loadAlarm(id)
   if (current === undefined) return false
   const records = try activeClockRecords()
-  const nextFireAt = current.daysMask > 0 ? nextAlarmFireAt(current.hour, current.minute, current.daysMask, now) : 0
+  const nextFireAt = current.daysMask > 0 ? nextAlarmFireAt(current.hour, current.minute, current.daysMask, now, current.fireAt) : 0
   const sent = try contained(machine.send({ type: "dismiss", id, nextFireAt, now: untimed }), "dismissing an alarm")
   if (!sent) return false
   records.setAlarm(id, { updatedAtMs: now })
@@ -318,7 +318,7 @@ const autoSilenceWatch = started(Effect.scoped(effect {
       const now = try time.now()
       const latest = (try machine.get()).items.find((item) => item.id === id)
       if (latest === undefined || latest.phase !== "Ringing") return
-      const nextFireAt = latest.daysMask > 0 ? nextAlarmFireAt(latest.hour, latest.minute, latest.daysMask, now) : 0
+      const nextFireAt = latest.daysMask > 0 ? nextAlarmFireAt(latest.hour, latest.minute, latest.daysMask, now, latest.fireAt) : 0
       const sent = try contained(
         machine.send({ type: "autoSilence", id, nextFireAt, now: untimed }),
         `auto-silencing alarm ${id}`,

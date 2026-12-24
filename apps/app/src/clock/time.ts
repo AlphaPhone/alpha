@@ -117,10 +117,10 @@ function resolveDayAlarmInstants(year: number, month: number, day: number, hour:
 /**
  * Compute the next UTC epoch millisecond instant an alarm at `hour:minute` with `daysMask` fires strictly after `nowMs`.
  * A wall time a spring-forward gap skips rings the gap's length later, as Android's alarm scheduler and the resident
- * agent ring it, and a fall-back repeated hour rings once.
+ * agent ring it, and a fall-back repeated hour rings once, also when the ring due at `rangAtMs` ends in the second pass.
  * @throws {never}
  */
-export function nextAlarmFireAt(hour: number, minute: number, daysMask: number, nowMs: number): number {
+export function nextAlarmFireAt(hour: number, minute: number, daysMask: number, nowMs: number, rangAtMs = 0): number {
   const base = new Date(nowMs);
   const nowOffset = base.getTimezoneOffset();
   const startYear = base.getFullYear();
@@ -135,7 +135,7 @@ export function nextAlarmFireAt(hour: number, minute: number, daysMask: number, 
     if (mask !== 0 && (mask & (1 << noon.getDay())) === 0) continue;
     const instants = resolveDayAlarmInstants(y, m, d, hour, minute);
     if (instants[0] > nowMs) return instants[0];
-    if (instants.length > 1 && instants[1] > nowMs && new Date(instants[1]).getTimezoneOffset() === nowOffset) {
+    if (instants.length > 1 && instants[1] > nowMs && rangAtMs < instants[0] && new Date(instants[1]).getTimezoneOffset() === nowOffset) {
       return instants[1];
     }
   }

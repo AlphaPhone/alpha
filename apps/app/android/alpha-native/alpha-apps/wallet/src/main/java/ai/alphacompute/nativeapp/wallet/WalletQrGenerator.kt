@@ -188,7 +188,7 @@ object WalletQrGenerator {
         drawFinderPattern(size, 0, size - 7, modules, isFunction)
         drawFinderPattern(size, size - 7, 0, modules, isFunction)
 
-        for (i in 0 until size) {
+        for (i in 8 until size - 8) {
             setFunctionModule(size, 6, i, i % 2 == 0, modules, isFunction)
             setFunctionModule(size, i, 6, i % 2 == 0, modules, isFunction)
         }

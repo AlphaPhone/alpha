@@ -98,6 +98,8 @@ function scrollToBottomAsync(
 /**
  * Jumps to a quoted message in a scrollable timeline, waits for the programmatic scroll to settle, then highlights
  * and focuses the target without triggering a competing scroll. Superseded jumps abort cleanly via a request token.
+ * A message just loaded is jumped to at once: `useChatScroll` answers the timeline's growth by pinning it to the
+ * bottom, which would cancel a smooth scroll that has not left the bottom yet.
  */
 export function useReplyJump(runtime: TimelineRuntime, conversationKey: string) {
   const [seen, setSeen] = useState(conversationKey);
@@ -132,14 +134,14 @@ export function useReplyJump(runtime: TimelineRuntime, conversationKey: string) 
     };
   }, [stopPending]);
 
-  const jumpTo = useCallback((id: number, sender: string) => {
+  const jumpTo = useCallback((id: number, sender: string, justLoaded = false) => {
     const scroller = scrollerRef.current;
     const target = scroller?.querySelector<HTMLElement>(`[data-message-id="${id}"]`) ?? null;
     if (!target) return;
     const token = ++scrollTokenRef.current;
     stopPending();
     setHighlightedId(undefined);
-    const behavior: ScrollBehavior = reducedMotion() ? "auto" : "smooth";
+    const behavior: ScrollBehavior = justLoaded || reducedMotion() ? "auto" : "smooth";
     void scrollIntoViewAsync(target, { behavior, block: "center" }, scroller, runtime, (cancel) => { cancelScrollRef.current = cancel; }).then(() => {
       if (token !== scrollTokenRef.current || !target.isConnected) return;
       setHighlightedId(id);

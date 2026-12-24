@@ -18,6 +18,7 @@ import ai.alphacompute.os.overlay.model.ExecutionSurface
 import ai.alphacompute.os.overlay.model.HudLifecycleState
 import ai.alphacompute.os.overlay.model.NotificationDigestEntry
 import ai.alphacompute.os.overlay.model.NotificationPrivacyState
+import ai.alphacompute.os.overlay.model.PhoneUseHudReducer
 import ai.alphacompute.os.overlay.model.PhoneUseHudState
 import ai.alphacompute.os.overlay.model.PhoneUseStep
 import ai.alphacompute.os.overlay.model.StepReadbackStatus
@@ -62,7 +63,7 @@ object AlphaOverlayBrokerProtocol {
 
     const val DEFAULT_STOP_REASON: String = "kill_switch"
     const val DEFAULT_TIMEOUT_MS: Long = 2_000L
-    const val CHAT_TIMEOUT_MS: Long = 30_000L
+    const val CHAT_TIMEOUT_MS: Long = 180_000L
     const val INLINE_BODY_LIMIT_BYTES: Int = 65_536
     const val MAX_PFD_BODY_BYTES: Int = 16 * 1024 * 1024
     const val MAX_METADATA_BYTES: Int = 64 * 1024
@@ -892,8 +893,7 @@ object AlphaOverlayBrokerProtocol {
                     val threadTitle = cleanDisplayText(rawTitle).ifEmpty { appName }
                     val summarySource = firstNonBlank(rawBody, rawBigText, rawTitle)
                     val cleanSummary = truncateText(
-                        AntiSlopPolicy.stripCannedAckPrefix(cleanDisplayText(summarySource))
-                            .ifEmpty { cleanDisplayText(summarySource) },
+                        AntiSlopPolicy.stripCannedAckPrefix(cleanDisplayText(summarySource)),
                         MAX_DIGEST_SUMMARY_CHARS,
                     )
                     val groupKey = if (decision.smartBundles) {
@@ -968,6 +968,8 @@ object AlphaOverlayBrokerProtocol {
         val sameLease = nextSessionId > 0 && nextSessionId == current.sessionId && targetPackage == current.targetPackage
         val samePause = paused && sameLease && snapshot.takeoverId != null &&
             snapshot.takeoverId == current.takeoverId && snapshot.takeoverTrigger == current.takeoverTrigger
+        val errorStands = sameLease &&
+            (paused || (lifecycle == HudLifecycleState.RUNNING && current.lifecycle == HudLifecycleState.RUNNING))
         val nextSteps = when {
             idle -> emptyList()
             snapshot.hasStepData -> snapshot.steps
@@ -998,7 +1000,7 @@ object AlphaOverlayBrokerProtocol {
             ownerInControl = samePause && current.ownerInControl,
             steps = nextSteps,
             brokerConnected = true,
-            actionError = null,
+            actionError = current.actionError.takeIf { errorStands && it != PhoneUseHudReducer.REFRESH_ERROR },
         )
     }
 
@@ -1266,7 +1268,7 @@ object AlphaOverlayBrokerProtocol {
                     if (refusalCode.isNotEmpty()) "Step #$opId refused ($refusalCode)" else "",
                     "Step #$opId (${outcome.ifEmpty { "completed" }})",
                 )
-                val summary = AntiSlopPolicy.stripCannedAckPrefix(rawSummary).ifEmpty { "Step #$opId" }
+                val summary = AntiSlopPolicy.stripCannedAckPrefix(rawSummary)
                 val stepTier = if (resultObj != null && resultObj.optString("functionId", "").isNotBlank()) {
                     ControlLadderTier.APP_FUNCTIONS
                 } else {

@@ -25,8 +25,6 @@ const DAYS_21 = [
   { iso: "2026-12-23", dow: "Wed", num: 23, label: "Wed, Dec 23" },
 ];
 
-const WEEK_DAYS = DAYS_21.slice(0, 7);
-
 function initialCalendarState() {
   return {
     layout: "Timeline", // "Timeline" | "Agenda"
@@ -325,12 +323,20 @@ function nativeStep(f, which, delta) {
 }
 
 function monthTitle(offset) {
-  if (P.nativeSuite) return new Date(Date.UTC(2026, 11 + offset, 1)).toLocaleDateString("en-US", {
+  if (!P.nativeSuite && offset === 0) return "December";
+  return new Date(Date.UTC(2026, 11 + offset, 1)).toLocaleDateString("en-US", {
     timeZone: "UTC", month: "long", year: "numeric",
   });
-  if (offset === -1) return "November 2026";
-  if (offset === 1) return "January 2027";
-  return "December";
+}
+
+function monthOffsetOf(iso) {
+  const date = new Date(iso + "T00:00:00Z");
+  return (date.getUTCFullYear() - 2026) * 12 + date.getUTCMonth() - 11;
+}
+
+function goToDay(cal, iso) {
+  cal.anchorDay = iso;
+  cal.monthOffset = monthOffsetOf(iso);
 }
 
 function visibleEvents(cal) {
@@ -535,7 +541,7 @@ function renderAgenda(cal) {
           return ui.listRow({
             id: `cal-ag-ev-${e.id}`,
             title: esc(e.title),
-            detail: `${when}${e.location ? ` · ${e.location}` : ""} · ${e.origin}`,
+            detail: `${when}${e.location ? ` · ${esc(e.location)}` : ""} · ${e.origin}`,
             leading: `<span class="list-row-icon">${ui.icon("calendar", "ico-sm")}</span>`,
             trailing: e.awaitingAnswer ? `<span class="prod-pill warn">Invited</span>` : ui.icon("chevronRight", "ico-sm"),
             act: "cal-open-event",
@@ -590,7 +596,7 @@ function renderEventDetail(cal, ev) {
             ui.listRow({ title: esc(calendar ? calendar.name : ev.origin), detail: esc(calendar ? calendar.account : ev.origin), leading: ui.icon("calendar", "ico-sm"), id: "cal-ev-origin" }),
             ev.location ? ui.listRow({
               title: esc(ev.location),
-              detail: `Open ${ev.location} in Maps`,
+              detail: `Open ${esc(ev.location)} in Maps`,
               leading: ui.icon("maps", "ico-sm"),
               trailing: ui.icon("chevronRight", "ico-sm"),
               act: "cal-open-maps",
@@ -1292,7 +1298,7 @@ function renderFormPage(cal) {
 
 function renderMonthDialog(cal) {
   const days = [];
-  const month = 11 + (P.nativeSuite ? cal.monthOffset : 0);
+  const month = 11 + cal.monthOffset;
   const day = d => new Date(Date.UTC(2026, month, d));
   for (let i = day(1).getUTCDay(); i > 0; i--) days.push({ num: day(1 - i).getUTCDate(), muted: true, iso: "" });
   const evDays = new Set([...visibleEvents(cal), ...(P.nativeSuite ? cal.calReminders : [])].map(e => e.day));
@@ -1483,15 +1489,15 @@ function renderCalendarView(S) {
     });
   })();
   const evDays = new Set([...visibleEvents(cal), ...(P.nativeSuite ? cal.calReminders : [])].map(e => e.day));
-  const weekday = new Date(cal.anchorDay + "T00:00:00Z").getUTCDay() || 7;
-  const week = P.nativeSuite ? calendarStrip(calendarDay(cal.anchorDay, 1 - weekday), 7) : WEEK_DAYS;
+  const weekday = new Date(cal.anchorDay + "T00:00:00Z").getUTCDay();
+  const week = calendarStrip(calendarDay(cal.anchorDay, P.nativeSuite ? 1 - (weekday || 7) : -weekday), 7);
 
   return `<div class="view-layer" data-alpha-view="Calendar" data-proto-id="view-calendar"${P.nativeSuite ? ` data-native-title="${cal.layout === "Timeline" ? "Calendar day" : "Calendar schedule"}"` : ""}>
     ${ui.header({
-      title: monthTitle(cal.monthOffset),
+      title: monthTitle(monthOffsetOf(cal.anchorDay)),
       view: "Calendar",
       id: "cal-header",
-      titleControl: `<button type="button" class="cal-month-btn" data-act="cal-month-open"${P.nativeSuite ? ' data-native-control="Open month picker"' : ""} data-proto-id="cal-month-trigger" aria-label="Open month picker">${esc(monthTitle(cal.monthOffset))}${ui.icon("chevronDown", "ico-sm")}</button>`,
+      titleControl: `<button type="button" class="cal-month-btn" data-act="cal-month-open"${P.nativeSuite ? ' data-native-control="Open month picker"' : ""} data-proto-id="cal-month-trigger" aria-label="Open month picker">${esc(monthTitle(monthOffsetOf(cal.anchorDay)))}${ui.icon("chevronDown", "ico-sm")}</button>`,
       actions: [
         cal.anchorDay !== TODAY ? ui.iconBtn({ icon: "calendarDays", ariaLabel: P.nativeSuite ? "Today" : "Jump to today", act: "cal-jump-today", attrs: ui.native("Today"), id: "cal-today-btn" }) : "",
         ui.iconBtn({ icon: "search", ariaLabel: "Search events", act: "cal-search-open", attrs: ui.native("Search events"), id: "cal-search-btn" }),
@@ -1891,39 +1897,32 @@ P.registerDomain("calendar", {
   actions: {
     "cal-month-open": (S) => {
       if (P.nativeSuite) S.cal.searchOpen = false;
+      S.cal.monthOffset = monthOffsetOf(S.cal.anchorDay);
       S.cal.monthDialogOpen = true;
     },
     "cal-month-close": (S) => { S.cal.monthDialogOpen = false; },
     "cal-month-shift": (S, el) => {
-      if (P.nativeSuite) {
-        const offset = S.cal.monthOffset + Number(el.dataset.delta);
-        const last = new Date(Date.UTC(2026, 12 + offset, 0)).getUTCDate();
-        const day = Math.min(last, Number(S.cal.anchorDay.slice(-2)));
-        S.cal.anchorDay = new Date(Date.UTC(2026, 11 + offset, day)).toISOString().slice(0, 10);
-        S.cal.monthOffset = offset;
+      const offset = S.cal.monthOffset + Number(el.dataset.delta);
+      if (!P.nativeSuite) {
+        S.cal.monthOffset = Math.max(-1, Math.min(1, offset));
         return;
       }
-      S.cal.monthOffset = Math.max(-1, Math.min(1, S.cal.monthOffset + Number(el.dataset.delta || 0)));
+      const last = new Date(Date.UTC(2026, 12 + offset, 0)).getUTCDate();
+      const day = Math.min(last, Number(S.cal.anchorDay.slice(-2)));
+      goToDay(S.cal, new Date(Date.UTC(2026, 11 + offset, day)).toISOString().slice(0, 10));
     },
     "cal-set-layout": (S, el) => {
-      if (P.nativeSuite && el.dataset.layout === "Agenda" && S.cal.layout !== "Agenda") {
-        S.cal.anchorDay = TODAY;
-        S.cal.monthOffset = 0;
-      }
+      if (el.dataset.layout === "Agenda" && S.cal.layout !== "Agenda") goToDay(S.cal, TODAY);
       S.cal.layout = el.dataset.layout || "Timeline";
       S.cal.monthDialogOpen = false;
     },
     "cal-pick-day": (S, el) => {
-      S.cal.anchorDay = el.dataset.day || TODAY;
-      if (P.nativeSuite) {
-        const date = new Date(S.cal.anchorDay + "T00:00:00Z");
-        S.cal.monthOffset = (date.getUTCFullYear() - 2026) * 12 + date.getUTCMonth() - 11;
-      }
+      goToDay(S.cal, el.dataset.day || TODAY);
       S.cal.monthDialogOpen = false;
     },
     "cal-jump-today": (S) => {
-      S.cal.anchorDay = TODAY;
-      if (P.nativeSuite) { S.cal.monthDialogOpen = false; S.cal.monthOffset = 0; }
+      goToDay(S.cal, TODAY);
+      if (P.nativeSuite) S.cal.monthDialogOpen = false;
     },
     "cal-search-open": (S) => {
       if (P.nativeSuite) { S.cal.monthDialogOpen = false; S.cal.searchQuery = ""; }
@@ -1985,7 +1984,10 @@ P.registerDomain("calendar", {
     "cal-event-menu-toggle": (S) => { S.cal.eventMenuOpen = !S.cal.eventMenuOpen; },
     "cal-open-maps": (S, el, ctx) => {
       ctx.showToast(`Opening ${el.dataset.place} in Maps`);
-      ctx.navTo("Maps");
+      ctx.navTo("Maps", {
+        query: el.dataset.place,
+        fromEvent: S.cal.events.find((e) => e.id === S.cal.selectedEventId)?.title,
+      });
     },
     "cal-join-video": (S, el, ctx) => {
       ctx.showToast(`Joining ${el.dataset.link}`);
@@ -2038,7 +2040,7 @@ P.registerDomain("calendar", {
           S.cal.selectedEventId = null;
           ctx.showToast(`Deleted "${snapshot.title}"`, guestless ? "Undo" : null, guestless ? () => {
             S.cal.events = [...S.cal.events, snapshot];
-          } : null);
+          } : null, guestless ? 10000 : undefined);
         },
       });
       return false;
@@ -2051,10 +2053,11 @@ P.registerDomain("calendar", {
       }
       const r = S.cal.calReminders.find((x) => x.id === el.dataset.id);
       if (!r) return;
+      const { overdue, history } = r;
       r.done = true;
       r.overdue = false;
-      r.history = [`Completed Today at 9:48 AM`, ...r.history];
-      ctx.showToast(`Completed "${r.title}"`, "Undo", () => { r.done = false; r.overdue = true; });
+      r.history = [`Completed Today at 9:48 AM`, ...history];
+      ctx.showToast(`Completed "${r.title}"`, "Undo", () => { Object.assign(r, { done: false, overdue, history }); });
     },
     "cal-rem-snooze": (S, el, ctx) => {
       if (P.nativeSuite) {
@@ -2066,6 +2069,7 @@ P.registerDomain("calendar", {
       }
       const r = S.cal.calReminders.find((x) => x.id === el.dataset.id);
       if (!r) return;
+      if (r.day < TODAY || (r.day === TODAY && r.dueMin < 588)) Object.assign(r, { day: TODAY, dueMin: 588 });
       r.dueMin += 10;
       r.snoozed = true;
       r.overdue = false;
@@ -2248,7 +2252,7 @@ P.registerDomain("calendar", {
       } else {
         S.cal.events = [...S.cal.events, record];
       }
-      S.cal.anchorDay = record.day;
+      goToDay(S.cal, record.day);
       S.cal.form = null;
       ctx.showToast(f.editingId ? "Event updated" : "Event saved");
     },
@@ -2428,7 +2432,7 @@ P.registerDomain("calendar", {
   onBack: (S) => {
     const cal = S.cal;
     if (cal.availability) { closeAvailability(S); return true; }
-    if (S.view !== "Calendar") return false;
+    if (S.view !== "Calendar" || S.assistantDetent !== "Bar") return false;
     if (cal.quick) { quickBack(cal); return true; }
     if (cal.reminderReview) { cancelReminderReview(cal); return true; }
     if (cal.monthDialogOpen) { cal.monthDialogOpen = false; return true; }

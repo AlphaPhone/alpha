@@ -73,7 +73,7 @@ export interface WalkthroughReport {
   readonly render?: WalkthroughRenderReport;
 }
 
-const DEFAULT_WALKTHROUGH_OUT = "/home/shaw/.gemini/antigravity-cli/brain/240cfcd2-998f-4931-9d15-b9f86c648ec5/walkthrough";
+const DEFAULT_WALKTHROUGH_OUT = "captures/walkthrough";
 const DEFAULT_WALKTHROUGH_PORT = 4179;
 const DEFAULT_BOOT_TIMEOUT_SECONDS = 180;
 const ACCESSIBILITY_COMPONENT = "ai.alphacompute.alphaphone/ai.alphacompute.control.AlphaAccessibilityService";
@@ -104,7 +104,7 @@ export function findBinary(name: string): string | null {
 
 /** Build the walkthrough capture/render toolchain plan without booting emulators or writing files. */
 export function buildWalkthroughPlan(flags: WalkthroughFlags, ctx: CliContext): WalkthroughPlan {
-  const outDir = flags.out ? path.resolve(ctx.cwd, flags.out) : DEFAULT_WALKTHROUGH_OUT;
+  const outDir = flags.out ? path.resolve(ctx.cwd, flags.out) : path.join(ctx.rootDir, DEFAULT_WALKTHROUGH_OUT);
   const ffmpegPath = findBinary("ffmpeg");
   const ffprobePath = findBinary("ffprobe");
   const magickPath = findBinary("magick");
@@ -213,7 +213,12 @@ async function startInProcessVite(
         hmr: false,
       },
     });
-    await server.listen();
+    try {
+      await server.listen();
+    } catch (error: unknown) {
+      await server.close();
+      throw error;
+    }
     return { server, restore };
   } catch (error: unknown) {
     restore();
@@ -232,14 +237,14 @@ async function captureWebViews(
   const baseUrl = plan.url ?? `http://127.0.0.1:${String(DEFAULT_WALKTHROUGH_PORT)}`;
   if (!plan.url) {
     inProcessVite = await startInProcessVite(rootDir, DEFAULT_WALKTHROUGH_PORT);
-    await waitForHttpReady(baseUrl, 90_000);
   }
 
   const captures: CapturedArtifact[] = [];
   const pageErrors: string[] = [];
-  const playwrightMod = await import("playwright");
-  const browser = await playwrightMod.chromium.launch({ headless: true });
   try {
+    if (inProcessVite) await waitForHttpReady(baseUrl, 90_000);
+    const playwrightMod = await import("playwright");
+    await using browser = await playwrightMod.chromium.launch({ headless: true });
     const context = await browser.newContext({
       viewport: { width: 412, height: 915 },
       deviceScaleFactor: 2,
@@ -430,7 +435,6 @@ async function captureWebViews(
     });
     await integratedContext.close();
   } finally {
-    await browser.close();
     if (inProcessVite) {
       await inProcessVite.server.close().catch(() => undefined);
       inProcessVite.restore();

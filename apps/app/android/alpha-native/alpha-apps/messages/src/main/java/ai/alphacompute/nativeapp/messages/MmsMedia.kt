@@ -2,7 +2,7 @@ package ai.alphacompute.nativeapp.messages
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import androidx.core.net.toUri
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
@@ -35,17 +35,14 @@ internal fun mmsSampleSize(width: Int, height: Int, maxSide: Int): Int {
     return sample
 }
 
-private fun loadMmsImage(context: Context, part: Long, maxSide: Int): Bitmap? = runCatching {
-    val uri = "content://mms/part/$part".toUri()
-    val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    fun decode() = checkNotNull(context.contentResolver.openInputStream(uri)).use {
-        BitmapFactory.decodeStream(it, null, options)
+internal fun loadMmsImage(context: Context, part: Long, maxSide: Int): Bitmap? = runCatching {
+    val source = ImageDecoder.createSource(context.contentResolver, "content://mms/part/$part".toUri())
+    ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+        require(info.mimeType in MmsInbox.imageTypes)
+        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        decoder.setTargetSampleSize(mmsSampleSize(info.size.width, info.size.height, maxSide))
+        decoder.setOnPartialImageListener { true }
     }
-    decode()
-    require(options.outMimeType in MmsInbox.imageTypes)
-    options.inSampleSize = mmsSampleSize(options.outWidth, options.outHeight, maxSide)
-    options.inJustDecodeBounds = false
-    decode()
 }.getOrNull()
 
 @Composable

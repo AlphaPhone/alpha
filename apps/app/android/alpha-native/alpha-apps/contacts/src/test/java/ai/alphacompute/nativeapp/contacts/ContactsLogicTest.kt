@@ -215,6 +215,7 @@ class ContactsLogicTest {
 
         val grouped = ContactsOrganizer.groupAlphabetically(records)
         assertEquals(listOf('M', 'Z', '#'), ContactsOrganizer.availableIndexLetters(grouped))
+        assertEquals(listOf('E', 'O', '#'), listOf("Élodie", "öztürk", "911 Dispatch").map(ContactsOrganizer::sectionLetter))
 
         val byDigits = ContactsOrganizer.filterContacts(records, ContactsFilter.ALL, "5550142")
         assertEquals(listOf("Maya Lin"), byDigits.map { it.displayName })
@@ -803,6 +804,19 @@ class ContactsLogicTest {
         }
         store.closeDraft(visit)
         assertTrue(store.acceptsExternalNavigation())
+        val everyValue = VerifiedAgentOpen(
+            uri = "alpha://contacts/new?name=Ari&phone=111&phone2=222&phone3=333&phone4=444&email=a%40x.test&email2=b%40x.test&notes=Met%20today",
+            claimId = "every-value",
+            ticket = 2,
+            nonce = "test",
+            payload = null,
+            replySink = AgentOpenReplySink { _, _, _, _ -> },
+        )
+        assertTrue(ContactsAgentOpenHandler.apply(store, everyValue))
+        val filled = requireNotNull(store.uiState.value.draft)
+        assertEquals(listOf("111", "222", "a@x.test"), listOf(filled.phoneNumber, filled.secondaryPhoneNumber, filled.email))
+        assertEquals("Met today\nPhone: 333\nPhone: 444\nEmail: b@x.test", filled.notes)
+        store.closeDraft()
         store.setPickerMode(true)
         assertFalse(store.acceptsExternalNavigation())
     }

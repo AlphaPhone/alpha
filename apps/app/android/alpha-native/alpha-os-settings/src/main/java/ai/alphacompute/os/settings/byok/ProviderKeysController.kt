@@ -384,8 +384,19 @@ class ProviderKeysController(
 
     fun syncExternalMode(mode: LocalAiMode) {
         if (_state.value.activeMode == mode) return
-        engineVisit = Any()
+        val visit = Any()
+        engineVisit = visit
         _state.update { it.copy(activeMode = mode, coreBridgeSynced = false) }
+        if (mode == LocalAiMode.OWN_KEY) scope.launch { restoreConfirmedKey(visit) }
+    }
+
+    // spec/app/account/provider.md, "Story: See where my requests go"
+    private suspend fun restoreConfirmedKey(visit: Any) {
+        fun stored() = runCatching { keyStore.load().confirmedTextKey() }.getOrNull()
+        val confirmed = stored() ?: return
+        val reply = bridge.corePluginCall("ElizaDirectLlm", "getConfig", "{}")
+        if (!reply.ok || !confirmed.matches(reply.result) || engineVisit !== visit || stored() != confirmed) return
+        _state.update { if (it.activeMode == LocalAiMode.OWN_KEY) it.copy(coreBridgeSynced = true) else it }
     }
 
     // spec/app/account/provider.md, "The agent answers with the owner's key, with Cloud while the plan allows, or not at all"

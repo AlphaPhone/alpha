@@ -1047,8 +1047,8 @@ internal fun browserRecentSites(
             val safe = BrowserUrlEngine.sanitizeWebUrl(url) ?: return@mapNotNull null
             val parsed = URI(safe)
             val secure = parsed.scheme.equals("https", ignoreCase = true)
-            val port = parsed.port.takeIf { it >= 0 && it != (if (secure) 443 else 80) }
-            val label = (if (secure) "" else "http://") + parsed.host.lowercase() + (port?.let { ":$it" } ?: "")
+            val port = BrowserUrlEngine.portOf(parsed).takeIf { it >= 0 && it != (if (secure) 443 else 80) }
+            val label = (if (secure) "" else "http://") + BrowserUrlEngine.hostOf(parsed).lowercase() + (port?.let { ":$it" } ?: "")
             label to safe
         }
         .distinctBy { it.first }

@@ -24,7 +24,7 @@ function isTrashFull(cause: unknown): boolean {
   return false
 }
 
-effect function listed(owner: number, ticket: number): Trash.Event!!(Agent | NoteStore | NoteContent | Trash.Machine) {
+effect function listed(owner: number, ticket: number): Trash.Event!!(Agent | NoteStore | NoteContent | Trash.Machine | Notes) {
   const failed: Trash.Event = { type: "listed", ticket, ok: false, entries: [] }
   const identity = ownerAt() catch () => ""
   if (identity === "" || numberOf("owner", identity) !== owner) return failed
@@ -32,7 +32,11 @@ effect function listed(owner: number, ticket: number): Trash.Event!!(Agent | Not
   if (snapshot?.trash === undefined || (ownerAt() catch () => "") !== identity) return failed
   const bin = try (try Trash.Machine).get()
   if (bin.owner !== owner || !Trash.canListed(bin, ticket, phone)) return failed
-  try ignore((try NoteContent).publish(identity, snapshot))
+  const read = (try NoteContent).publish(identity, snapshot) catch () => undefined
+  const list = try Notes
+  const shown = try list.get()
+  // spec/app/notes/index.md, "The store says when it changed, and the list reads it again, once, when it is free"
+  if (read !== undefined && shown.read.status === "Loaded" && shown.version < read.version) try ignore(list.send({ type: "storeChanged" }, phone))
   const entries = snapshot.trash.map(({ note, deletedAt }) => ({
     id: numberOf("note", note.id),
     revision: snapshot.revision + 1,
@@ -81,7 +85,7 @@ effect function action(fx: Extract<Trash.Effect, { readonly tag: "Does" }>): Tra
       }
       case "Recover": {
         if (entry === undefined || (ownerAt() catch () => "") !== identity) return failed
-        const saved = try store.recover(entry.note.id, snapshot.revision)
+        const saved = try store.recover(entry.note.id, entry.deletedAt, snapshot.revision)
         if ((ownerAt() catch () => "") !== identity || saved.target?.id !== entry.note.id ||
           saved.state.revision !== revision || saved.state.trash?.some((row) => row.note.id === entry.note.id) ||
           !saved.state.notes.some((row) => row.id === entry.note.id)) return lost

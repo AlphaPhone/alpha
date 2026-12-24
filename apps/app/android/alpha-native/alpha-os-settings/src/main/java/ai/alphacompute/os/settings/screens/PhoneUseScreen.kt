@@ -82,8 +82,8 @@ private const val EXECUTION_DISPLAY = "surface_group"
 private const val PROFILES = "profiles_group"
 
 private enum class ProfilePreview(val id: String, val title: String, val label: String, val summary: String) {
-    FOCUS("focus", "Focus Mode", NativeSettingsScreen.PREVIEW_FOCUS, "Priority Do Not Disturb and silenced notification banners"),
-    RECORDING("recording", "Recording Mode", NativeSettingsScreen.PREVIEW_RECORDING, "Alarms only, 10 min screen timeout, and recording shortcuts"),
+    FOCUS("focus", "Focus Mode", NativeSettingsScreen.PREVIEW_FOCUS, "Priority Do Not Disturb"),
+    RECORDING("recording", "Recording Mode", NativeSettingsScreen.PREVIEW_RECORDING, "Alarms only and 10 min screen timeout"),
 }
 
 /**

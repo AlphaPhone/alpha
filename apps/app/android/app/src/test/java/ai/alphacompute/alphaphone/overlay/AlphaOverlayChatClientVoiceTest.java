@@ -2820,24 +2820,37 @@ public final class AlphaOverlayChatClientVoiceTest {
         }
     }
 
+    // spec/app/voice/index.md, "When the whole reply has been heard, Alpha listens for the next turn"
     @Test
-    public void speakTextTruncatesWithinLocalBridgeMaxLength() {
+    public void aLongReplyIsSpokenWholeInPartsWithinTheLocalBridgeMaxLength() {
         assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_VOICE_MODE, "local"));
-        AtomicReference<String> spokenText = new AtomicReference<>("");
-        RecordingListener listener = new RecordingListener();
-        AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener, (plugin, method, callId, options, resolve, reject) -> {
-            if ("synthesizeLocal".equals(method)) {
-                spokenText.set(options.optString("text", ""));
-                resolve.accept(new JSONObject());
+        String sentences = "The meeting moved to noon. ".repeat(50).trim();
+        for (String text : List.of("x".repeat(750), sentences)) {
+            for (String ending : List.of("playbackEnded", "playbackStopped", "stop")) {
+                var parts = new ArrayList<String>();
+                var listener = new RecordingListener();
+                try (var client = new AlphaOverlayChatClient(app, listener, (plugin, method, callId, options, resolve, reject) -> {
+                    if ("synthesizeLocal".equals(method)) {
+                        parts.add(options.optString("text"));
+                        resolve.accept(new JSONObject(java.util.Map.of("playbackId", "part-" + parts.size())));
+                    }
+                    return true;
+                })) {
+                    assertTrue(client.readMessageAloud(text));
+                    assertEquals(1, parts.size());
+                    if ("stop".equals(ending)) client.stopSpeakingOnly();
+                    for (int heard = 1; heard <= parts.size(); heard++) {
+                        client.handleSpeechEvent("stop".equals(ending) ? "playbackEnded" : ending,
+                            new JSONObject(java.util.Map.of("playbackId", "part-" + heard)), 0L);
+                    }
+                    assertEquals(List.of(true, false), listener.playbackStates);
+                    assertFalse(client.isVoiceActivityActive());
+                    for (String part : parts) assertTrue(part.length() <= 500);
+                    if ("playbackEnded".equals(ending)) assertEquals(text, String.join("", parts));
+                    else assertEquals(1, parts.size());
+                    if (text.equals(sentences)) assertTrue(parts.get(0).endsWith("noon. "));
+                }
             }
-            return true;
-        });
-
-        try {
-            client.speakText("x".repeat(750));
-            assertEquals(500, spokenText.get().length());
-        } finally {
-            client.close();
         }
     }
 

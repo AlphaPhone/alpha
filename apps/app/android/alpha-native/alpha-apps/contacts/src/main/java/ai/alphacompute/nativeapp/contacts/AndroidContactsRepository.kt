@@ -78,6 +78,7 @@ object ContactsProviderMappers {
                     number = formatted,
                     label = mapPhoneLabel(row.phoneType, row.customLabel),
                     type = PhoneKind.fromAndroidType(row.phoneType),
+                    androidType = row.phoneType,
                 )
             }
         }
@@ -92,6 +93,7 @@ object ContactsProviderMappers {
                     address = addr,
                     label = mapEmailLabel(row.emailType, row.customLabel),
                     type = EmailKind.fromAndroidType(row.emailType),
+                    androidType = row.emailType,
                 )
             }
         }
@@ -319,7 +321,9 @@ class AndroidContactsSystemProvider(context: Context) : ContactsSystemProvider {
         val rawContactId = lookupRawContactIdForContact(numericContactId) ?: return false
         val ops = ArrayList<ContentProviderOperation>()
         val changes = buildMap {
-            if (contact.displayName != original.displayName) put(ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE, 1)
+            if (contact.displayName != original.displayName) {
+                put(ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE, if (hasNameRow(rawContactId)) 1 else 0)
+            }
             if (contact.phones != original.phones) put(ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE, original.phones.size)
             if (contact.emails != original.emails) put(ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE, original.emails.size)
             if (contact.company != original.company || contact.jobTitle != original.jobTitle) {
@@ -358,8 +362,11 @@ class AndroidContactsSystemProvider(context: Context) : ContactsSystemProvider {
                         ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE,
                     )
                     .withValue(ContactsContract.CommonDataKinds.Phone.NUMBER, phone.number)
-                    .withValue(ContactsContract.CommonDataKinds.Phone.TYPE, if (phone.label == phone.type.label) phone.type.androidType else 0)
-                    .withValue(ContactsContract.CommonDataKinds.Phone.LABEL, phone.label.takeUnless { it == phone.type.label })
+                    .withValue(ContactsContract.CommonDataKinds.Phone.TYPE, phone.androidType)
+                    .withValue(
+                        ContactsContract.CommonDataKinds.Phone.LABEL,
+                        phone.label.takeIf { phone.androidType == CommonDataKinds.Phone.TYPE_CUSTOM || it != phone.type.label },
+                    )
                     .build(),
             )
         }
@@ -372,8 +379,11 @@ class AndroidContactsSystemProvider(context: Context) : ContactsSystemProvider {
                         ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE,
                     )
                     .withValue(ContactsContract.CommonDataKinds.Email.ADDRESS, email.address)
-                    .withValue(ContactsContract.CommonDataKinds.Email.TYPE, if (email.label == email.type.label) email.type.androidType else 0)
-                    .withValue(ContactsContract.CommonDataKinds.Email.LABEL, email.label.takeUnless { it == email.type.label })
+                    .withValue(ContactsContract.CommonDataKinds.Email.TYPE, email.androidType)
+                    .withValue(
+                        ContactsContract.CommonDataKinds.Email.LABEL,
+                        email.label.takeIf { email.androidType == CommonDataKinds.Email.TYPE_CUSTOM || it != email.type.label },
+                    )
                     .build(),
             )
         }
@@ -507,6 +517,16 @@ class AndroidContactsSystemProvider(context: Context) : ContactsSystemProvider {
             }
         }.getOrNull()
     }
+
+    private fun hasNameRow(rawContactId: Long): Boolean = runCatching {
+        appContext.contentResolver.query(
+            Data.CONTENT_URI,
+            arrayOf(Data._ID),
+            "${Data.RAW_CONTACT_ID} = ? AND ${Data.MIMETYPE} = ?",
+            arrayOf(rawContactId.toString(), CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE),
+            null,
+        )?.use { it.count > 0 }
+    }.getOrNull() ?: true
 
     private fun readBaseContacts(): List<RawContactBaseRow> {
         val cursor = appContext.contentResolver.query(

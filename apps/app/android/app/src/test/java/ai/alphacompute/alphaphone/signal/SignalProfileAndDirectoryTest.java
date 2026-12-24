@@ -16,6 +16,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -591,6 +592,73 @@ public class SignalProfileAndDirectoryTest {
         assertEquals(List.of(selfUuid.toString()), upgraded.adminIds());
         assertNotNull(store.lookupContactDirectory(peerUuid.toString()));
         assertEquals(Base64.getEncoder().encodeToString(peerPkBytes), store.lookupContactDirectory(peerUuid.toString()).profileKeyBase64());
+
+        ByteArrayOutputStream unreadableDescription = new ByteArrayOutputStream();
+        writeBytes(unreadableDescription, 7, m1.toByteArray());
+        writeBytes(unreadableDescription, 11, new byte[64]);
+        assertTrue(store.applyGroupV2Metadata(acct, readGroup(groupMasterKeyBytes, unreadableDescription), null, false));
+        assertEquals("Hardware & OS launch", store.findChat(groupId).description());
+        assertEquals(0, store.findChat(groupId).disappearingSeconds());
+        assertTrue(store.applyGroupV2Metadata(acct, changed, null, false));
+        assertNull(store.findChat(groupId).description());
+    }
+
+    // spec/app/signal/index.md, "Story: Link and use my Signal account on my phone"
+    @Test
+    public void primaryArchiveAndBlockChoicesFollowBothWaysAndLeaveThisPhonesOwn() throws Exception {
+        var file = temp.getRoot().toPath().resolve("storage-flags.enc");
+        var cipher = SignalEncryptedStore.aesGcmCipher(new byte[32]);
+        var store = new SignalEncryptedStore(file, cipher);
+        var acct = testAccount(UUID.randomUUID().toString(), null, null);
+        store.saveAccount(acct);
+        String peer = UUID.randomUUID().toString();
+        byte[] groupKey = fixedBytes(32, 9);
+        String group = "group:" + Base64.getUrlEncoder().withoutPadding().encodeToString(groupKey);
+        store.recordMessage(peer, "direct", "River", null, peer, "m1", peer, "River", "inbound", "Hi", 1000L, false);
+        store.recordMessage(group, "group", "Club", null, null, "m2", peer, "River", "inbound", "Hi", 1000L, false);
+        for (boolean chosen : new boolean[] { true, false }) {
+            var contact = new SignalStorageService.StorageContact(
+                peer, null, null, null, null, null, null, null, null, null, null, null, null, chosen, chosen, false);
+            store.upsertStorageContactsAndGroups(acct, List.of(contact),
+                List.of(new SignalStorageService.StorageGroup(groupKey, chosen, chosen)), chosen ? 1L : 2L);
+            store = new SignalEncryptedStore(file, cipher);
+            for (String chat : List.of(peer, group)) {
+                assertEquals(chosen, store.findChat(chat).blocked());
+                assertEquals(chosen, store.findChat(chat).archived());
+            }
+        }
+        store.updateChatSettings(peer, null, null, true, true, null);
+        store.upsertStorageContactsAndGroups(acct, List.of(new SignalStorageService.StorageContact(
+            peer, null, null, null, null, null, null, null, null, null, null, null, null, false, false, false)), List.of(), 3L);
+        assertTrue(store.findChat(peer).archived());
+        assertTrue(store.findChat(peer).blocked());
+    }
+
+    // spec/app/signal/index.md, "Story: Link and use my Signal account on my phone"
+    @Test
+    public void everyContactGetsItsProfileNameEvenBehindManyWithoutAPhotoOrProfile() throws Exception {
+        var store = new SignalEncryptedStore(temp.getRoot().toPath().resolve("many-profiles.enc"), SignalEncryptedStore.aesGcmCipher(new byte[32]));
+        var acct = testAccount(UUID.randomUUID().toString(), null, null);
+        store.saveAccount(acct);
+        List<String> peers = new ArrayList<>();
+        for (int i = 0; i < 40; i++) {
+            peers.add(UUID.randomUUID().toString());
+            store.recordPeerProfileKey(acct, peers.get(i), fixedBytes(32, i + 1), null);
+        }
+        var engine = new SignalClientEngine.LibSignalClientEngine(
+            store, new SignalAttachmentCdnClient.HttpSignalAttachmentCdnClient(), ignored -> {},
+            (aci, key) -> peers.indexOf(aci.toServiceIdString()) < 24 && peers.indexOf(aci.toServiceIdString()) % 2 == 0
+                ? null
+                : new SignalClientEngine.LibSignalClientEngine.FetchedPeerProfile("Peer", null, null),
+            new SignalStorageService.HttpStorageClient()
+        );
+        try {
+            assertEquals(12, engine.refreshPendingPeerProfilesNow(acct, 24));
+            assertEquals(16, engine.refreshPendingPeerProfilesNow(acct, 24));
+            assertEquals("Peer", store.resolveContactDisplayName(peers.get(39)));
+        } finally {
+            engine.close();
+        }
     }
 
     private static SignalStorageService.StorageContact storedContact(String peer, String nickname, String systemName) {
@@ -748,7 +816,7 @@ public class SignalProfileAndDirectoryTest {
             }, new SignalStorageService.HttpStorageClient());
         try {
             var latest = new SignalProtoWire.DecodedContent(null, null, List.of(), null, null, null,
-                false, false, null, null, null, null, SignalProtoWire.FETCH_LATEST_STORAGE_MANIFEST);
+                false, false, null, null, null, null, SignalProtoWire.FETCH_LATEST_STORAGE_MANIFEST, null, null);
             engine.ingestDecodedContent(acct, latest, acct.aci(), null, "start", 1000L);
             assertTrue(fetching.await(10, TimeUnit.SECONDS));
             store.recordPeerProfileKey(acct, second, fixedBytes(32, 2), null);

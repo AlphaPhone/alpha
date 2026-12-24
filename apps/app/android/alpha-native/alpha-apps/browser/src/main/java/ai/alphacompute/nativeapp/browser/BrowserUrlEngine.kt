@@ -90,6 +90,11 @@ object BrowserUrlEngine {
         "^(localhost|\\[[0-9a-fA-F:.]+\\]|(?:[A-Za-z0-9-]+\\.)+[A-Za-z]{2,63}|(?:\\d{1,3}\\.){3}\\d{1,3})(?::\\d{1,5})?(?:[/?#].*)?$",
     )
     private val EMAIL_PATTERN = Regex("^[^\\s/@:?#%]+@[^\\s/@:?#%]+\\.[^\\s/@:?#%]+$")
+    private val NUMERIC_PATTERN = Regex("^[\\d.:]+$")
+    private val USER_INFO_PATTERN = Regex("^[^\\s/?#]+@[^\\s/?#]*(?:[/?#][\\s\\S]*)?$")
+    private val WEB_URL_PARTS = Regex("^([Hh][Tt][Tt][Pp][Ss]?://[^/?#]*)([^?#]*)((?:\\?[^#]*)?)((?:#[\\s\\S]*)?)$")
+    private val UNESCAPED_URL_CHARACTER = Regex("%(?![0-9A-Fa-f]{2})|[\"<>\\\\^`{|}]")
+    private val UNDERSCORE_AUTHORITY = Regex("^((?:[A-Za-z0-9_-]+\\.)*[A-Za-z_][A-Za-z0-9_-]*\\.?)(?::(\\d{1,5}))?$")
     private val ALLOWED_EXTERNAL_SCHEMES = setOf("mailto", "tel", "sms", "geo", "alphaphone", "slack")
     private val ALPHA_APP_LINK_HOSTS = setOf(
         "cloud.alphaphone.dev",
@@ -178,8 +183,13 @@ object BrowserUrlEngine {
             return OmniboxResolution.Rejected("Address is too long.")
         }
 
+        if (USER_INFO_PATTERN.matches(trimmed) && !EMAIL_PATTERN.matches(trimmed)) {
+            return OmniboxResolution.Rejected("Address contains disallowed credentials or syntax.")
+        }
+
+        val hasWhitespace = trimmed.any { it.isWhitespace() }
         val schemeMatch = SCHEME_PREFIX.matchEntire(trimmed)
-        if (schemeMatch != null) {
+        if (schemeMatch != null && (!hasWhitespace || WEB_URL_PARTS.matches(trimmed))) {
             val scheme = schemeMatch.groupValues[1].lowercase(Locale.ROOT)
             val rest = schemeMatch.groupValues[2]
             if (scheme == "http" || scheme == "https") {
@@ -198,8 +208,9 @@ object BrowserUrlEngine {
             }
         }
 
-        val hasWhitespace = trimmed.any { it.isWhitespace() }
-        if (!hasWhitespace && !EMAIL_PATTERN.matches(trimmed) && HOST_PATTERN.matches(trimmed)) {
+        if (!hasWhitespace && !NUMERIC_PATTERN.matches(trimmed) && !EMAIL_PATTERN.matches(trimmed) &&
+            HOST_PATTERN.matches(trimmed)
+        ) {
             val candidate = "https://$trimmed"
             val validated = sanitizeWebUrl(candidate)
             if (validated != null) {
@@ -217,18 +228,33 @@ object BrowserUrlEngine {
         val trimmed = rawUrl?.trim().orEmpty()
         if (trimmed.isEmpty() || trimmed.length > MAX_INPUT_LENGTH) return null
         if (trimmed.any { it.code < 0x20 || it.code == 0x7F }) return null
-        val parsed = runCatching { URI(trimmed) }.getOrNull() ?: return null
-        val scheme = parsed.scheme?.lowercase(Locale.ROOT) ?: return null
-        if (scheme != "http" && scheme != "https") return null
+        val parsed = parseWebUrl(trimmed) ?: return null
         if (!parsed.rawUserInfo.isNullOrEmpty()) return null
         val authority = parsed.rawAuthority.orEmpty()
         if (authority.isEmpty() || authority.contains('@')) return null
-        val host = parsed.host?.trim().orEmpty()
-        if (host.isEmpty()) return null
-        if (parsed.port != -1 && (parsed.port < 1 || parsed.port > 65_535)) return null
+        if (hostOf(parsed).isEmpty()) return null
+        val port = portOf(parsed)
+        if (port != -1 && (port < 1 || port > 65_535)) return null
         // The WebView and restored tabs both revalidate this encoded address before loading.
         return parsed.toASCIIString().takeIf { it.length <= MAX_INPUT_LENGTH }
     }
+
+    /** The web address with every character Chromium leaves raw but [URI] refuses percent-encoded. */
+    private fun parseWebUrl(url: String): URI? {
+        val (origin, path, query, fragment) = WEB_URL_PARTS.matchEntire(url)?.destructured ?: return null
+        val rest = path.replace("[", "%5B").replace("]", "%5D") + query +
+            fragment.take(1) + fragment.drop(1).replace("#", "%23")
+        val encoded = UNESCAPED_URL_CHARACTER.replace(rest) { "%%%02X".format(Locale.ROOT, it.value.single().code) }
+        return runCatching { URI(origin + encoded) }.getOrNull()
+    }
+
+    /** The host of a parsed web address, also when it holds an underscore, for which [URI.host] is null. */
+    internal fun hostOf(address: URI): String =
+        address.host ?: UNDERSCORE_AUTHORITY.matchEntire(address.rawAuthority.orEmpty())?.groupValues?.get(1).orEmpty()
+
+    /** The explicit port of a parsed web address, or -1. */
+    internal fun portOf(address: URI): Int = if (address.host != null) address.port else
+        UNDERSCORE_AUTHORITY.matchEntire(address.rawAuthority.orEmpty())?.groupValues?.get(2)?.toIntOrNull() ?: -1
 
     fun sanitizeMobileUserAgent(rawUserAgent: String?): String {
         val trimmed = rawUserAgent?.trim().orEmpty()
@@ -266,17 +292,13 @@ object BrowserUrlEngine {
         val trimmed = rawUrl?.trim().orEmpty()
         if (trimmed.isEmpty() || trimmed.length > MAX_INPUT_LENGTH) return WebNavigationPolicy.BLOCK
         if (trimmed.any { it.code < 0x20 || it.code == 0x7F }) return WebNavigationPolicy.BLOCK
+        val clean = sanitizeWebUrl(trimmed)
+        if (clean != null) {
+            return if (isAlphaAppLinkCallback(clean)) WebNavigationPolicy.EXTERNAL_HANDOFF else WebNavigationPolicy.ALLOW_IN_WEBVIEW
+        }
         val parsed = runCatching { URI(trimmed) }.getOrNull() ?: return WebNavigationPolicy.BLOCK
         val scheme = parsed.scheme?.lowercase(Locale.ROOT) ?: return WebNavigationPolicy.BLOCK
         return when {
-            scheme == "http" || scheme == "https" -> {
-                val clean = sanitizeWebUrl(trimmed) ?: return WebNavigationPolicy.BLOCK
-                if (isAlphaAppLinkCallback(clean)) {
-                    WebNavigationPolicy.EXTERNAL_HANDOFF
-                } else {
-                    WebNavigationPolicy.ALLOW_IN_WEBVIEW
-                }
-            }
             scheme in ALLOWED_EXTERNAL_SCHEMES -> {
                 if (parsed.rawSchemeSpecificPart.isNullOrBlank()) return WebNavigationPolicy.BLOCK
                 if ((scheme == "alphaphone" || scheme == "slack") && !parsed.rawUserInfo.isNullOrEmpty()) {
@@ -302,11 +324,11 @@ object BrowserUrlEngine {
         val schemeA = a.scheme?.lowercase(Locale.ROOT) ?: return false
         val schemeB = b.scheme?.lowercase(Locale.ROOT) ?: return false
         if (schemeA != schemeB) return false
-        val hostA = a.host?.lowercase(Locale.ROOT).orEmpty()
-        val hostB = b.host?.lowercase(Locale.ROOT).orEmpty()
+        val hostA = hostOf(a).lowercase(Locale.ROOT)
+        val hostB = hostOf(b).lowercase(Locale.ROOT)
         if (hostA.isEmpty() || hostA != hostB) return false
         fun effectivePort(uri: URI, scheme: String): Int =
-            if (uri.port != -1) uri.port else if (scheme == "https") 443 else 80
+            portOf(uri).takeIf { it != -1 } ?: if (scheme == "https") 443 else 80
         return effectivePort(a, schemeA) == effectivePort(b, schemeB)
     }
 
@@ -316,7 +338,7 @@ object BrowserUrlEngine {
         val parsed = runCatching { URI(clean) }.getOrNull() ?: return true
         val scheme = parsed.scheme?.lowercase(Locale.ROOT) ?: return true
         if (scheme != "http" && scheme != "https") return true
-        val host = parsed.host?.lowercase(Locale.ROOT).orEmpty()
+        val host = hostOf(parsed).lowercase(Locale.ROOT)
         if (host.isEmpty()) return true
         if (SENSITIVE_EXACT_DOMAINS.any { domain -> host == domain || host.endsWith(".$domain") }) return true
         if (SENSITIVE_HOST_TOKENS.any { token -> host.contains(token) }) return true
@@ -342,7 +364,7 @@ object BrowserUrlEngine {
 
     fun displayHost(rawUrl: String?): String {
         val clean = sanitizeWebUrl(rawUrl) ?: return ""
-        val host = runCatching { URI(clean).host }.getOrNull().orEmpty()
+        val host = runCatching { hostOf(URI(clean)) }.getOrDefault("")
         return host.removePrefix("www.")
     }
 

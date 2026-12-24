@@ -6,7 +6,7 @@ import path from "node:path";
 import { sleepMs } from "../../lib/sleep.ts";
 import { type CliContext, type CommandResult, defineCommand } from "../../runner.ts";
 import { type Adb, adbFor, ALPHA_PACKAGE, isSerial, readySerials } from "../qa/device-adb.ts";
-import { list, record, text } from "../qa/device-data.ts";
+import { count, list, record, text } from "../qa/device-data.ts";
 import { inHeavySlot, insideHeavy, ran } from "../qa/shell.ts";
 import { alphaPid, type Devtools, type DevtoolsEvent, evaluate, openDevtools, shown } from "./devtools.ts";
 import { gesturesFrom, pan } from "./pan.ts";
@@ -23,14 +23,15 @@ interface ConsoleLine {
 /** How the page took a pushed page: reloaded it, switched to it, or not at all because Alpha was not running. */
 type PageTaken = "reloaded" | "switched" | "not running";
 
-function consoleLine({ method, params }: DevtoolsEvent): ConsoleLine | undefined {
+/** The line `event` says, at its 1-based line of the source: DevTools counts lines from 0. */
+export function consoleLine({ method, params }: DevtoolsEvent): ConsoleLine | undefined {
   if (method === "Runtime.consoleAPICalled") {
     const frame = record(list(record(params.stackTrace).callFrames)[0]);
-    return { kind: "console", level: text(params.type), text: list(params.args).map(shown).join(" "), source: frame.url === undefined ? "" : `${text(frame.url)}:${String(frame.lineNumber)}` };
+    return { kind: "console", level: text(params.type), text: list(params.args).map(shown).join(" "), source: frame.url === undefined ? "" : `${text(frame.url)}:${String(count(frame.lineNumber) + 1)}` };
   }
   if (method === "Runtime.exceptionThrown") {
     const details = record(params.exceptionDetails);
-    return { kind: "exception", level: "error", text: shown(details.exception) || text(details.text), source: `${text(details.url)}:${String(details.lineNumber)}` };
+    return { kind: "exception", level: "error", text: shown(details.exception) || text(details.text), source: `${text(details.url)}:${String(count(details.lineNumber) + 1)}` };
   }
   if (method === "Log.entryAdded") {
     const entry = record(params.entry);

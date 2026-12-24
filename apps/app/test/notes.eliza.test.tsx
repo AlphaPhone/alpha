@@ -212,6 +212,21 @@ it('Open Notes, write two notes, and organize a named note with the resident age
   expect(removed?.id).toBe(saved?.id);
   expect(noteFolderId(removed?.format)).toBeUndefined();
   await onScreen(() => expect(button(`Open ${title}`)).toBeUndefined());
+
+  // spec/app/notes/trash.md, "Story: Delete a note and get it back"
+  await hardware("back");
+  await onScreen(async () => expect((await shell()).assistant).toBe("Bar"), 60_000);
+  await runtime.runPromise(NoteStore.use((store) => Effect.flatMap(store.read(), ({ revision }) => store.discard(saved?.id ?? "", revision))));
+  expect(await findNote()).toBeUndefined();
+  await drawn(() => button("Notes options")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+  const recentlyDeleted = () => [...document.querySelectorAll<HTMLElement>("[role=menuitem]")].find((item) => item.textContent?.trim() === "Recently deleted");
+  await onScreen(() => expect(recentlyDeleted()).toBeDefined());
+  await drawn(() => recentlyDeleted()?.click());
+  await onScreen(() => expect(button(title)).toBeDefined());
+  await press(title);
+  await onScreen(() => expect(button("Recover")?.disabled).toBe(false));
+  await press("Recover");
+  await onScreen(async () => expect((await findNote())?.id).toBe(saved?.id));
 }, 300_000);
 
 // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front"

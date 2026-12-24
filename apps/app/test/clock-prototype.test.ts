@@ -21,6 +21,17 @@ it.each(["native", "launcher"])('Saves an edited disabled alarm without scheduli
   expect(await phone.getByRole("switch", { name: "Toggle Vitamins" }).getAttribute("aria-checked")).toBe("false");
 });
 
+it.each(["native", "launcher"])('Names the alarm that rings first in Clock and on Home in %s (spec/app/clock/alarms.md, "Story: Manage my alarms"; spec/app/home/cards.md, "Story: Open my day from a card")', async build => {
+  const { page, phone, control } = await clock(build);
+  await phone.getByRole("tab", { name: "Alarms" }).click();
+  await control("clk-alarm-sw-al-1").click();
+  expect(await control("clk-next-alarm-pill").innerText()).toMatch(/8:00 AM.*in 1d 22h/);
+  await control("clk-alarm-sw-al-3").click();
+  expect(await control("clk-next-alarm-pill").innerText()).toContain("9:30 AM");
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Home");
+  expect(await control("home-widget-clock").or(control("home-card-alarm")).innerText()).toContain("9:30 AM");
+});
+
 it('Snoozes only a ringing alarm and protects the changed occurrence from an open editor (spec/app/clock/alarms.md, "Story: Ring, snooze, dismiss, and recover alarms")', async () => {
   const { page, control, ring, action } = await clock();
   await page.getByRole("combobox", { name: "State scenario" }).selectOption("ringing");

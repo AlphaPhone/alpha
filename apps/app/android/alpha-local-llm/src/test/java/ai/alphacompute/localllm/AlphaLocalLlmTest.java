@@ -761,9 +761,13 @@ public final class AlphaLocalLlmTest {
         List<String> seenDrafters = new ArrayList<>();
         List<String> seenMmprojs = new ArrayList<>();
         AtomicInteger closedContexts = new AtomicInteger(0);
+        AtomicBoolean nativeFails = new AtomicBoolean(false);
 
         AlphaLocalInferenceHost.NativeLlmEngine fakeEngine = new AlphaLocalInferenceHost.NativeLlmEngine() {
             private long nextHandle = 100L;
+            private void decode() {
+                if (nativeFails.get()) throw new IllegalStateException("native decode failed");
+            }
             @Override public boolean isAvailable() { return true; }
             @Override public boolean isVisionAvailable() { return true; }
             @Override public boolean isEmbedAvailable() { return true; }
@@ -779,15 +783,18 @@ public final class AlphaLocalLlmTest {
             }
             @Override public void prefill(long streamHandle, int[] tokens) {}
             @Override public String nextStep(long streamHandle, int maxStepTokens) {
+                decode();
                 return "{\"text\":\"Ready<end_of_turn>\",\"done\":true,\"nout\":1}";
             }
             @Override public void resetStream(long streamHandle) {}
             @Override public void closeStream(long streamHandle) {}
             @Override public String describeImage(long contextHandle, byte[] imageBytes, String mmprojPath, String prompt) {
+                decode();
                 seenMmprojs.add(mmprojPath);
                 return "A Pixel 10a home screen (" + imageBytes.length + " bytes)";
             }
             @Override public float[] embed(long contextHandle, byte[] textUtf8, int pooling) {
+                decode();
                 assertEquals(AlphaLocalInferenceHost.POOLING_CLS, pooling);
                 return new float[] { 0.25f, -0.5f, 0.75f };
             }
@@ -844,6 +851,22 @@ public final class AlphaLocalLlmTest {
                 assertEquals(3, embResp.getJSONArray("embedding").length());
                 assertEquals(0, closedContexts.get());
                 assertEquals(2, openedBundles.size());
+
+                nativeFails.set(true);
+                List<String> answers = new ArrayList<>();
+                for (String op : List.of("generate", "generate_stream", "describe_image", "embed", "status")) {
+                    out.write(new JSONObject().put("id", op).put("op", op).put("text", "Hi").put("imageBase64", "CQgH")
+                        .put("messages", new JSONArray().put(new JSONObject().put("role", "user").put("content", "Hi")))
+                        .toString());
+                    out.write('\n');
+                    out.flush();
+                    var answer = new JSONObject(in.readLine());
+                    answers.add(answer.getString("id") + " " + answer.optString("code") + answer.optString("event"));
+                }
+                nativeFails.set(false);
+                assertEquals(List.of("generate GENERATE_FAILED", "generate_stream GENERATE_FAILEDerror",
+                    "describe_image VISION_FAILED", "embed EMBED_FAILED", "status "), answers);
+                seenDrafters.subList(1, seenDrafters.size()).clear();
             }
 
             for (var companion : gemma.optionalArtifacts()) {

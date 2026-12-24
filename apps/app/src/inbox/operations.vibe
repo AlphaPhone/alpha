@@ -12,8 +12,8 @@ import { Cloud, importedSlot } from "../platform/index.vibe"
 import { type Attempts, Time, type Job, answer, contained, hearing, reacting, run, started, stop, together, untimed, type SentBy } from "../runtime/index.vibe"
 import * as Drafts from "../../gen/app__inbox__drafts.effect.vibe"
 import type { Event as DraftEvent } from "../../gen/app__inbox__drafts.effect.vibe"
-import { type Attached, Letters } from "./composer.vibe"
-import { Mail, type Proposal, asked, operate, operationStoreVersion, recorded, relabel } from "./gmail.vibe"
+import { type Attached, Letters, type Words, acceptable, addressOf } from "./composer.vibe"
+import { Mail, type Proposal, asked, bodyAt, deleteSentCopy, operate, operationStoreVersion, recorded, relabel } from "./gmail.vibe"
 import { ownerChanges } from "./mailbox.vibe"
 import { From } from "../runtime/index.vibe"
 
@@ -42,7 +42,25 @@ const labels = {
 
 type Files = Pick<Extract<Proposal, { mode: string }>, "attachments" | "forwardAttachments">
 
-function filesOf(files: readonly Attached[]): { readonly fields: Files; readonly matches: (review: MailOperation["review"]) => boolean } | undefined {
+// spec/app/inbox/sending.md, "A draft's operation is reviewed as the draft is, on its From account, once it is wholly kept on the phone, while nothing else is under way and no unknown outcome is unseen"
+/** The address and subject the reply to message `id` begins with, read from Gmail for a draft kept without them. */
+effect function answeredFrom(account: number, id: string): Words["answered"]!!(Cloud | Mail) {
+  return Effect.map(bodyAt(account, id), ({ message: { from, replyTo, subject } }) => ({
+    to: replyTo && acceptable(replyTo) ? replyTo : addressOf(from),
+    subject: subject.toLowerCase().startsWith("re:") ? subject : `Re: ${subject}`,
+  })) catch () => undefined
+}
+
+/** How Gmail is asked for `words`: as a reply while it still is one, under the subject and to the address it began with, else as a new message. */
+effect function threadOf(account: number, { mode, answers, answered, subject, to }: Words): Pick<Extract<Proposal, { mode: string }>, "mode" | "replyMessageId">!!(Cloud | Mail) {
+  if (answers === undefined) return { mode }
+  const began = answered ?? (try answeredFrom(account, answers))
+  const replies = began === undefined || (subject === began.subject && to.some((one) => one.toLowerCase() === began.to.toLowerCase()))
+  return replies ? { mode, replyMessageId: answers } : { mode: "compose" }
+}
+
+/** The files of a draft as Gmail is sent them: those picked, and the parts of a forwarded message at the revision `revisionOf` gives it now. */
+function filesOf(files: readonly Attached[], revisionOf: (id: string) => string | undefined): { readonly fields: Files; readonly matches: (review: MailOperation["review"]) => boolean } | undefined {
   const picked = files.flatMap((file) => file.data === undefined ? [] : [{ name: file.name, mimeType: file.mimeType, dataBase64: file.data }])
   const carried = files.flatMap((file) => file.original === undefined ? [] : [{ file, source: file.original }])
   const source = carried[0]?.source
@@ -50,7 +68,7 @@ function filesOf(files: readonly Attached[]): { readonly fields: Files; readonly
   return {
     fields: {
       ...(picked.length === 0 ? {} : { attachments: picked }),
-      ...(source === undefined ? {} : { forwardAttachments: { messageId: source.messageId, historyId: source.historyId, partIds: carried.map((part) => part.source.partId) } }),
+      ...(source === undefined ? {} : { forwardAttachments: { messageId: source.messageId, historyId: revisionOf(source.messageId) ?? source.historyId, partIds: carried.map((part) => part.source.partId) } }),
     },
     matches: (review) => carried.length === 0 || (review !== undefined && "forwardedAttachments" in review
       && carried.length === review.forwardedAttachments.length && carried.every(({ file, source }, index) => {
@@ -88,7 +106,10 @@ effect function changed(attempt: number, kind: Kind, account: number, messages: 
 }
 
 // spec/app/inbox/sending.md, "A recorded operation sends its one request, for its own account under that account's grant now, exactly as reviewed: a draft while it is at the revision shown and its hand-over is written to the phone, archive and Trash once the undo window has passed"
-/** The draft `draft` sent from `account` exactly as the owner wrote it, once, under the attempt's own key. */
+/**
+ * The draft `draft` sent from `account` exactly as the owner wrote it, once, under the attempt's own key. Gmail sends
+ * no saved draft, so the copy it holds is deleted once the send is confirmed, where it is as Alpha saved it.
+ */
 effect function sent(attempt: number, account: number, draft: number, gmail: number): Event!!(Attempts | Cloud | Mail | Letters) {
   const letters = try Letters
   const words = letters.words(draft)
@@ -96,14 +117,14 @@ effect function sent(attempt: number, account: number, draft: number, gmail: num
   if (gmail !== 0 && (copy === undefined || copy.account !== account || !copy.id.trim() || !copy.digest.trim())) {
     return { type: "answered", attempt, done: false, matches: true, gmail: 0 }
   }
-  const files = filesOf(words.files)
+  const ledger = try Mail
+  const files = filesOf(words.files, (id) => ledger.history(account, id))
   if (files === undefined) return { type: "answered", attempt, done: false, matches: true, gmail: 0 }
   const ended = try operate(attempt, account, {
-    kind: "send", mode: words.mode, to: words.to, cc: words.cc, bcc: words.bcc, subject: words.subject, bodyText: words.text,
-    ...(words.answers === undefined ? {} : { replyMessageId: words.answers }),
-    ...(copy === undefined ? {} : { draftId: copy.id, expectedDigest: copy.digest }),
+    kind: "send", ...(try threadOf(account, words)), to: words.to, cc: words.cc, bcc: words.bcc, subject: words.subject, bodyText: words.text,
     ...files.fields,
   }, { matches: files.matches })
+  if (ended.done && copy !== undefined) try deleteSentCopy(attempt, account, copy)
   return { type: "answered", attempt, done: ended.done, matches: ended.known, gmail: 0 }
 }
 
@@ -113,14 +134,14 @@ effect function drafted(attempt: number, kind: Kind, account: number, draft: num
   const letters = try Letters
   const words = letters.words(draft)
   const copy = letters.copy(gmail)
-  const files = filesOf(words.files)
+  const ledger = try Mail
+  const files = filesOf(words.files, (id) => ledger.history(account, id))
   if (files === undefined) return { type: "answered", attempt, done: false, matches: true, gmail: 0 }
   if (kind !== "SaveDraft" && copy?.account !== account) return { type: "answered", attempt, done: false, matches: true, gmail: 0 }
   const ended = kind === "DeleteDraft"
     ? try operate(attempt, account, { kind: "draft-delete", draftId: copy?.id ?? "", expectedDigest: copy?.digest ?? "", confirmPermanentDelete: true })
     : try operate(attempt, account, {
-      kind: kind === "SaveDraft" ? "draft-create" : "draft-replace", mode: words.mode, to: words.to, cc: words.cc, bcc: words.bcc, subject: words.subject, bodyText: words.text,
-      ...(words.answers === undefined ? {} : { replyMessageId: words.answers }),
+      kind: kind === "SaveDraft" ? "draft-create" : "draft-replace", ...(try threadOf(account, words)), to: words.to, cc: words.cc, bcc: words.bcc, subject: words.subject, bodyText: words.text,
       ...(copy === undefined || kind === "SaveDraft" ? {} : { draftId: copy.id, expectedDigest: copy.digest }),
       ...files.fields,
     }, { matches: files.matches })

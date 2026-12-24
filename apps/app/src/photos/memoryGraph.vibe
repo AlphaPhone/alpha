@@ -14,6 +14,8 @@ import { type Job, answer, contained, createShelf, reacting, run, started, toget
 
 /** Snapshot of indexed Photo Graph records, live scan progress, places, deadlines, and latest on-device answer. */
 export interface PhotoGraphSnapshot {
+  /** What the owner searches for, which `records` answers; empty lists every record. */
+  readonly query: string
   readonly records: readonly PhotoGraphRecord[]
   readonly places: readonly PhotoGraphRecord[]
   readonly deadlines: readonly PhotoGraphRecord[]
@@ -34,6 +36,7 @@ export interface PhotoGraphSnapshot {
 const scanAllBatchSize = 0
 
 const emptySnapshot: PhotoGraphSnapshot = {
+  query: "",
   records: [],
   places: [],
   deadlines: [],
@@ -80,7 +83,7 @@ function upsertRecord(list: readonly PhotoGraphRecord[], record: PhotoGraphRecor
   return [record, ...list.filter((item) => item.id !== record.id)].slice(0, cap)
 }
 
-effect function refreshSnapshot(searchQuery = ""): {
+effect function refreshSnapshot(): {
   readonly records: readonly PhotoGraphRecord[]
   readonly places: readonly PhotoGraphRecord[]
   readonly deadlines: readonly PhotoGraphRecord[]
@@ -92,7 +95,7 @@ effect function refreshSnapshot(searchQuery = ""): {
   const prev = shelf.snapshot()
   const screenshotsOnly = prev.screenshotsOnly
   const status = service.status(screenshotsOnly) catch () => undefined
-  const page = service.searchMemory(searchQuery, 400, screenshotsOnly) catch () => ({
+  const page = service.searchMemory(prev.query, 400, screenshotsOnly) catch () => ({
     records: [] as readonly PhotoGraphRecord[],
     totalCount: 0,
     remainingUnindexed: prev.remainingUnindexed,
@@ -107,7 +110,7 @@ effect function refreshSnapshot(searchQuery = ""): {
   const photoAccess = status?.photoAccess ?? prev.photoAccess
   const nativeIdle = status !== undefined && !status.isScanning
   shelf.set({
-    records: page.records,
+    ...(shelf.snapshot().query === prev.query ? { records: page.records } : {}),
     places,
     deadlines,
     totalIndexed,
@@ -245,7 +248,8 @@ const watchMemoryChanged = started(effect {
   try Stream.runForEach(service.memoryChanged, effect (change) => {
     const prev = shelf.snapshot()
     if (change.record !== undefined) {
-      const nextRecords = upsertRecord(prev.records, change.record)
+      const { record } = change
+      const nextRecords = prev.query === "" ? upsertRecord(prev.records, record) : prev.records.map((item) => item.id === record.id ? record : item)
       const nextPlaces = isPlaceRecord(change.record) ? upsertRecord(prev.places, change.record) : prev.places
       const nextDeadlines = isDeadlineRecord(change.record) ? upsertRecord(prev.deadlines, change.record) : prev.deadlines
       shelf.set({
@@ -300,8 +304,10 @@ export const searchPhotoGraphMemory = (query: string) => effect {
   const service = try PhotoGraph
   const shelf = try PhotoGraphShelf
   const prev = shelf.snapshot()
-  const page = service.searchMemory(query.trim(), 400, prev.screenshotsOnly) catch () => undefined
-  if (page === undefined) return false
+  const wanted = query.trim()
+  shelf.set({ query: wanted })
+  const page = service.searchMemory(wanted, 400, prev.screenshotsOnly) catch () => undefined
+  if (page === undefined || shelf.snapshot().query !== wanted) return false
   shelf.set({
     records: page.records,
     totalIndexed: Math.max(page.records.length, page.totalCount, prev.totalIndexed),
@@ -450,13 +456,12 @@ export function appleMapsUrlForRecord(record: PhotoGraphRecord): string | null {
   return null
 }
 
-/** Filter Photo Graph records by the verified machine's selected category and optional keyword search. */
+/** Filter Photo Graph records by the verified machine's selected category. */
 export function filterPhotoGraphRecords(
   records: readonly PhotoGraphRecord[],
   category: MemoryFilter,
-  query = "",
 ): readonly PhotoGraphRecord[] {
-  const byCategory = category === "AllMemories"
+  return category === "AllMemories"
     ? records
     : category === "Places"
       ? records.filter(isPlaceRecord)
@@ -465,20 +470,6 @@ export function filterPhotoGraphRecords(
         : category === "Receipts"
           ? records.filter((r) => r.kind === "receipt")
           : records.filter((r) => r.source === "safari_page" || r.source === "safariPage")
-  const needle = query.trim().toLowerCase()
-  if (needle === "") return byCategory
-  return byCategory.filter((record) => {
-    const haystack = [
-      record.title,
-      record.summary,
-      record.placeName ?? "",
-      record.merchant ?? "",
-      record.amountText ?? "",
-      record.rawText ?? "",
-      record.url ?? "",
-    ].join(" ").toLowerCase()
-    return haystack.includes(needle)
-  })
 }
 
 /** Photo Graph state machine, reactive shelf, live event watchers, and host binder for the Photos area. */

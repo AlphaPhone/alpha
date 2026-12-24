@@ -42,8 +42,8 @@ export interface PhotosScene {
   changeMany?: PhotosPlugin["changeMany"];
   /** The albums the owner made on this phone. */
   readonly albums: { id: string; name: string; revision: string; count: number; memberIds: string[] }[];
-  /** The deletions from the trash the phone prepared and has not yet carried out or cancelled, by confirmation. */
-  readonly preparedTrash: Map<string, string[]>;
+  /** The ids of each request to delete from the trash forever that the phone carried out. */
+  readonly trashDeletions: string[][];
   /** Whether the phone is locked, as the reviewed library's scope tells it. */
   locked?: boolean;
   /** The picture an edit previews, in place of a single pixel: turned, cropped and coloured as asked where the page can draw, as `OwnedPhotoEdits.java` does. */
@@ -62,7 +62,7 @@ export interface PhotosScene {
   /** The phone's own albums and their changes, in place of `albums`; while unset, `albums` is listed and a new album is made in it. */
   albumList?: PhotosPlugin["albums"];
   changeAlbum?: PhotosPlugin["changeAlbum"];
-  /** The items of one of the phone's own albums, by the album's id; every item while unset. */
+  /** The items of one of the phone's own albums, by the album's id; as `albums` keeps them while unset. */
   albumMembers?: (id: string) => readonly string[];
   /** The library comes 24 rows a page, the first included, as `PermittedMediaCatalog.java` (`PAGE_SIZE`) lists it; unset, two rows and then every other. */
   catalogPages?: boolean;
@@ -83,6 +83,8 @@ export interface PhotosScene {
   previewGate?: () => Promise<void> | undefined;
   /** Awaited before a save's outcome is looked up. */
   lookupGate?: () => Promise<void> | undefined;
+  /** The phone opening its photo editor, in place of any listed photo. */
+  beginEdit?: PhotosPlugin["beginEdit"];
   /** The phone's video editor; unimplemented while unset. */
   beginVideoEdit?: PhotosPlugin["beginVideoEdit"];
   saveVideoEdit?: PhotosPlugin["saveVideoEdit"];
@@ -93,7 +95,7 @@ export function photosScene(): PhotosScene {
   return {
     access: { scope: "denied", images: "denied", videos: "denied" },
     rows: [row(3, "Park.jpg", false), row(2, "Camera.jpg", true, `data:image/jpeg;base64,${boardingPass}`), row(1, "Original.jpg", false)],
-    watching: false, changed: () => {}, promptCount: 0, settingsOpens: 0, readCount: 0, saves: [], editLookups: [], albums: [], preparedTrash: new Map(),
+    watching: false, changed: () => {}, promptCount: 0, settingsOpens: 0, readCount: 0, saves: [], editLookups: [], albums: [], trashDeletions: [],
   };
 }
 
@@ -137,7 +139,7 @@ export function alphaPhotos(scene: PhotosScene): Faked {
   type Used = "libraryAccess" | "requestLibraryAccess" | "watchLibrary" | "list" | "listPermitted" | "read" | "readPermitted"
     | "thumbnails" | "beginEdit" | "previewEdit" | "saveEdit" | "editResult" | "cancelEdit" | "albums" | "openLibrarySettings" | "changeMany"
     | "share" | "shareMany" | "changeAlbum" | "keepCapture" | "summary" | "beginVideoEdit" | "saveVideoEdit" | "cancelVideoEdit"
-    | "prepareDeleteTrash" | "cancelDeleteTrash" | "deletePreparedTrash";
+    | "deletePermittedTrash";
   const unimplemented = (method: string) => Promise.reject(rejection(`AlphaPhotos.${method} is not implemented`, "UNIMPLEMENTED"));
   type Originals = { readMessagePicture(input: Reviewed): Promise<FixturePicture>; readEmailPicture(input: Reviewed): Promise<FixturePicture> };
   return plugin<Pick<PhotosPlugin, Used> & Originals, { libraryChanged: undefined }>((emit) => {
@@ -159,7 +161,7 @@ export function alphaPhotos(scene: PhotosScene): Faked {
       return item && scene.selectedPicture ? scene.selectedPicture(input) : Promise.reject(new Error("This picture is unavailable"));
     };
     const session = "alpha-test-photo-edit";
-    const preview = { sessionId: session, operationId: session, image: photo, width: 1, height: 1, reduced: false, maxEdge: 1024, filter: "none", canReplace: true };
+    const preview = { sessionId: session, operationId: session, image: photo, width: 1, height: 1, reduced: false, maxEdge: 1024, filter: "none" };
     let nextRowId = Math.max(0, ...scene.rows.map((item) => Number(ownedKey(item).replace(/^v:/, "")) || 0));
     let changes = 0;
     const statuses = { favorite: "favorited", unfavorite: "unfavorited", trash: "trashed", restore: "restored" } as const;
@@ -176,7 +178,7 @@ export function alphaPhotos(scene: PhotosScene): Faked {
       return { status: outcomes.every(({ status }) => status !== "stale") ? "complete" : "partial", outcomes };
     };
     let activeSession: string | undefined;
-    let confirmations = 0;
+    let editing: FixtureRow | undefined;
     let beganEdit = false;
     const savedEdits = new Map<string, { id: string; revision: string; replaced: boolean }>();
     return {
@@ -187,13 +189,18 @@ export function alphaPhotos(scene: PhotosScene): Faked {
       },
       async list({ album, before, limit, thumbnails, trashed = false }) {
         const binned = (item: { trashed?: boolean }) => (item.trashed === true) === trashed;
-        const members = album?.startsWith("custom:") ? scene.albumMembers?.(album.slice("custom:".length)) : undefined;
+        const custom = album?.startsWith("custom:") ? album.slice("custom:".length) : undefined;
+        const members = custom === undefined ? undefined : scene.albumMembers?.(custom) ?? scene.albums.find(({ id }) => id === custom)?.memberIds;
         const inAlbum = (item: FixtureRow) => album === "camera" ? item.owned : album === "favorites" ? item.favorite === true : album === "videos" ? item.kind === "video" : members === undefined || members.includes(item.id);
         if (trashed) await scene.trashGate?.();
         const permittable = permitted().filter(inAlbum).filter(binned);
         const availableOwned = album === "camera" ? owned().filter(binned).slice(0, limit) : owned().filter(binned);
         if (scene.listGate !== undefined) await scene.listGate();
         if (scene.access.scope === "denied") return { items: listed(availableOwned, thumbnails), next: "" };
+        if (custom !== undefined) {
+          const part = page(permittable.sort((a, b) => a.id < b.id ? -1 : 1), before, 24, 24);
+          return { items: listed(part.rows, thumbnails), next: part.next, access: scene.access };
+        }
         const size = (trashed ? scene.trashPage : undefined) ?? Number.POSITIVE_INFINITY;
         const part = page(permittable.slice(0, trashed ? undefined : limit), before, size, size);
         return { items: listed(part.rows, thumbnails), next: part.next, access: scene.access };
@@ -229,23 +236,32 @@ export function alphaPhotos(scene: PhotosScene): Faked {
         });
       },
       beginEdit: ({ id, revision }) => {
-        if (!scene.rows.some((item) => item.id === id && item.revision === revision)) return Promise.reject(new Error("This item changed"));
+        if (scene.beginEdit !== undefined) return scene.beginEdit({ id, revision });
+        editing = scene.rows.find((item) => item.id === id && item.revision === revision);
+        if (editing === undefined) return Promise.reject(new Error("This item changed"));
         activeSession = session;
         beganEdit = true;
         savedEdits.delete(session);
-        return Promise.resolve({ ...preview, ...scene.editPreview });
+        return Promise.resolve({ ...preview, ...scene.editPreview, canReplace: true });
       },
       async previewEdit({ sessionId, ...edit }) {
         await scene.previewGate?.();
         if (activeSession !== session || sessionId !== session) throw new Error("The session closed");
         return { ...preview, ...(scene.editPreview && (await scene.drawsEdit?.(scene.editPreview, edit) ?? scene.editPreview)), filter: edit.filter ?? "none" };
       },
-      async saveEdit({ sessionId, filter, rotation, cropRect }) {
+      async saveEdit({ sessionId, filter, rotation, cropRect, replace }) {
         if (activeSession !== session || sessionId !== session) throw new Error("The session closed");
         const instead = await scene.saveGate?.();
         if (instead !== undefined) return instead;
         nextRowId = Math.max(nextRowId, ...scene.rows.map((item) => Number(ownedKey(item).replace(/^v:/, "")) || 0)) + 1;
         const picture = scene.editPreview && (await scene.drawsEdit?.(scene.editPreview, { rotation, filter, cropRect }) ?? scene.editPreview);
+        if (replace === true && editing !== undefined) {
+          Object.assign(editing, picture, { revision: `${editing.revision}-replaced` });
+          const replaced = { id: editing.id, revision: editing.revision, replaced: true };
+          scene.saves.push(filter);
+          savedEdits.set(session, replaced);
+          return { status: "saved", operationId: session, ...replaced };
+        }
         const copy = { ...row(nextRowId, `Alpha-edit-${crypto.randomUUID()}.png`, true), ...picture };
         scene.rows.unshift(copy);
         scene.saves.push(filter);
@@ -278,34 +294,34 @@ export function alphaPhotos(scene: PhotosScene): Faked {
       beginVideoEdit: (item) => scene.beginVideoEdit?.(item) ?? unimplemented("beginVideoEdit"),
       saveVideoEdit: (edit) => scene.saveVideoEdit?.(edit) ?? unimplemented("saveVideoEdit"),
       cancelVideoEdit: (session) => scene.cancelVideoEdit?.(session) ?? Promise.resolve(),
-      prepareDeleteTrash: (selection) => {
+      deletePermittedTrash: ({ items }) => {
+        if (items.length < 1 || items.length > 20) return Promise.reject(rejection("Choose up to 20 items", "INVALID_ARGUMENT"));
+        const ids = items.map(({ id }) => String(id));
         const binned = scene.rows.filter((item) => item.trashed === true);
-        const asked = "items" in selection ? selection.items : binned.map((item) => ({ id: item.id, revision: item.mutationRevision ?? item.revision }));
-        const found = asked.flatMap(({ id, revision }) => binned.filter((item) => item.id === id && (item.mutationRevision ?? item.revision) === revision));
-        if (found.length !== asked.length) return Promise.reject(rejection("The trash changed", "LIBRARY_STALE"));
-        const confirmation = `trash-${++confirmations}`;
-        scene.preparedTrash.set(confirmation, found.map((item) => item.id));
-        return Promise.resolve({ confirmation, count: found.length });
-      },
-      cancelDeleteTrash: ({ confirmation }) => {
-        scene.preparedTrash.delete(confirmation);
-        return Promise.resolve();
-      },
-      deletePreparedTrash: ({ confirmation }) => {
-        const ids = scene.preparedTrash.get(confirmation);
-        if (ids === undefined) return Promise.reject(rejection("No deletion is prepared", "INVALID_ARGUMENT"));
-        scene.preparedTrash.delete(confirmation);
+        if (items.some(({ id, revision }) => !binned.some((item) => item.id === id && (item.mutationRevision ?? item.revision) === revision))) return Promise.reject(rejection("The trash changed", "LIBRARY_STALE"));
+        scene.trashDeletions.push(ids);
         scene.rows.splice(0, scene.rows.length, ...scene.rows.filter((item) => !ids.includes(item.id)));
-        return Promise.resolve({ status: "deleted", deletedIds: ids, skippedIds: [], failedIds: [] });
+        return Promise.resolve({ status: "complete", outcomes: ids.map((id) => ({ id, status: "deleted" })) });
       },
       albums: () => scene.albumList?.() ?? Promise.resolve({ items: scene.albums }),
       changeAlbum: (change) => {
         if (scene.changeAlbum !== undefined) return scene.changeAlbum(change);
-        if (change.operation !== "create") return Promise.reject(rejection("No matching album change", "INVALID_ARGUMENT"));
-        if (scene.albums.some((album) => album.name === change.name)) return Promise.reject(rejection("An album has this name", "ALBUM_EXISTS"));
-        const made = { id: `album-${scene.albums.length + 1}`, name: change.name, revision: "1", count: 0, memberIds: [] };
-        scene.albums.push(made);
-        return Promise.resolve({ status: "saved", id: made.id, revision: made.revision });
+        const refused = (why: string) => Promise.reject(rejection(why, "INVALID_ARGUMENT"));
+        const held = "mediaId" in change && scene.rows.some((item) => item.id === change.mediaId) ? [String(change.mediaId)] : [];
+        if (change.operation === "create") {
+          if (scene.albums.some((album) => album.name === change.name)) return refused("An album has this name");
+          if (held.length === 0) return refused("Select owned media first");
+          const made = { id: `album-${scene.albums.length + 1}`, name: change.name, revision: "1", count: 1, memberIds: held };
+          scene.albums.push(made);
+          return Promise.resolve({ status: "saved", id: made.id, revision: made.revision });
+        }
+        const album = scene.albums.find((one) => one.id === change.id && one.revision === change.revision);
+        if (album === undefined || held.length === 0) return refused("Album changed. Reopen it before trying again");
+        const others = album.memberIds.filter((id) => !held.includes(id));
+        album.memberIds = change.operation === "add" ? [...others, ...held] : others;
+        album.count = album.memberIds.length;
+        album.revision = String(Number(album.revision) + 1);
+        return Promise.resolve({ status: "saved", id: album.id, revision: album.revision });
       },
       share: (item) => scene.share?.(item) ?? unimplemented("share"),
       shareMany: (input) => scene.shareMany?.(input) ?? unimplemented("shareMany"),

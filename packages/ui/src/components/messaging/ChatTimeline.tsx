@@ -1,6 +1,6 @@
 import { type ComponentProps, Fragment, type ReactNode, memo, useState } from "react";
 import { cn } from "../../lib/cn.ts";
-import { type MessageBodyPart, type MessageDeliveryStatus, MessageItem } from "./MessageItem.tsx";
+import { type MessageBodyPart, type MessageDeliveryStatus, MessageItem, type QuickReaction } from "./MessageItem.tsx";
 import { type MessageReaction, ReactionBar } from "./ReactionBar.tsx";
 
 /** One message of a chat timeline, already projected from its app's wire shape, with what may be done to it. */
@@ -108,11 +108,13 @@ export type ChatTimelineProps = Omit<ComponentProps<"div">, "children" | "onCopy
   actionPresentation?: "menu" | "sheet";
   /** Label for the reply action (`Reply` by default; e.g. `Reply in thread` for Slack). */
   replyLabel?: string;
+  /** The quick reactions every message offers, when the app's service does not take the usual six; pass a stable list. */
+  quickReactions?: readonly QuickReaction[];
   /** Messages in display order. */
   messages: ReadonlyArray<ChatTimelineMessage>;
 };
 
-type ItemProps = ChatTimelineMessage & ChatTimelineHandlers & {
+type ItemProps = ChatTimelineMessage & ChatTimelineHandlers & Pick<ChatTimelineProps, "quickReactions"> & {
   layout: "bubble" | "compact" | "channel";
   actionPresentation: "menu" | "sheet";
   replyLabel?: string;
@@ -145,6 +147,7 @@ const ChatTimelineItem = memo(function ChatTimelineItem({
   layout,
   actionPresentation,
   replyLabel,
+  quickReactions,
   id,
   sender,
   avatarSrc,
@@ -232,6 +235,7 @@ const ChatTimelineItem = memo(function ChatTimelineItem({
       onForward={canForward && onForward ? () => { onForward(id); } : undefined}
       onPin={canPin && onPin ? () => { onPin(id, pinned === true); } : undefined}
       onReact={canReact ? react : undefined}
+      quickReactions={quickReactions}
       onEdit={canEdit ? () => { onEdit(id); } : undefined}
       onDelete={canRemove ? () => { onDelete(id); } : undefined}
       thread={replyCount === undefined || onOpenThread === undefined
@@ -257,6 +261,7 @@ export const ChatTimeline = memo(function ChatTimeline({
   layout,
   actionPresentation = "menu",
   replyLabel,
+  quickReactions,
   messages,
   onReply,
   onCopy,
@@ -290,6 +295,7 @@ export const ChatTimeline = memo(function ChatTimeline({
               layout={layout}
               actionPresentation={actionPresentation}
               replyLabel={replyLabel}
+              quickReactions={quickReactions}
               onReply={onReply}
               onCopy={onCopy}
               onForward={onForward}

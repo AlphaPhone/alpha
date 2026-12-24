@@ -785,6 +785,9 @@ export function githubCredConfig(token: string | null, rootDir = ROOT): { readon
 
 // ------------------------------------------------------------- setup
 
+/** Setup and provision run cargo without the run's RUSTC_WRAPPER: provision may be what installs it, and cargo fails under a missing one. */
+const NO_COMPILER_CACHE = { RUSTC_WRAPPER: "" };
+
 /** Setup, provision and start commands get the run's limit, so an install cannot take the box down either. */
 function runShell(session: Session, command: string, cwd: string, env: NodeJS.ProcessEnv, limit: number): Promise<number> {
   return new Promise((resolve) => {
@@ -1482,7 +1485,7 @@ async function serve(session: Session) {
   if (session.cancelled) return stop();
   const seeded = seedPool(depotPaths(depot, run.repoKey).pool, wt, depot.store);
   // No terminal here: installers must not stop to ask (pnpm's "remove node_modules?").
-  const setupEnv = { ...env, CI: env.CI ?? "true" };
+  const setupEnv = { ...env, ...NO_COMPILER_CACHE, CI: env.CI ?? "true" };
   // Setup serves every command, so it gets the largest command's limit (an install's builds outgrow a small command's);
   // older clients send no such field.
   const setupLimit = Math.max(limit, Math.min(ceiling(), run.needs.setupMemoryBytes ?? limit));
@@ -1650,7 +1653,8 @@ async function serve(session: Session) {
     // returnsToLaptop, decides both what that base holds and what the result brings: a lazy output is in neither.
     const delivered = at.delivered && hasCommit(bare, at.delivered) ? at.delivered : at.state;
     const laptop = await withAdded(bare, at.state, delivered, (file) => isOutput(run.needs, file) && returnsToLaptop(run.needs, file));
-    const back = await overlay(bare, laptop.commit, result.commit, (d) => returnsToLaptop(run.needs, d.path));
+    const tooBigToReturn = new Set(result.skipped);
+    const back = await overlay(bare, laptop.commit, result.commit, (d) => returnsToLaptop(run.needs, d.path) && !(d.target === null && tooBigToReturn.has(d.path)));
     await sayStayed(run.needs, bare, wt, stateDir, back.left);
     if (!back.taken.length) return;
     // A child of its base, so a client that fetches the result has the base to check and to apply from.

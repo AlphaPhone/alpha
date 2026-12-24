@@ -66,7 +66,6 @@ engine for browsing web pages).
   - `ai.alphacompute.native.files`: `OPSTR_MANAGE_EXTERNAL_STORAGE`
   - `ai.alphacompute.native.clock`: `OPSTR_SCHEDULE_EXACT_ALARM`, `OPSTR_USE_FULL_SCREEN_INTENT`
   - `ai.alphacompute.native.reminders`: `OPSTR_SCHEDULE_EXACT_ALARM`, `OPSTR_USE_FULL_SCREEN_INTENT`
-  - `ai.alphacompute.os.settings`: `OPSTR_WRITE_SETTINGS`
   Each grant checks `mode == MODE_DEFAULT` and records its own `Settings.Secure` one-time marker so
   explicit owner allow/deny decisions and later revocations are always preserved. `REQUEST_INSTALL_PACKAGES`
   is never pre-granted (`ownersChoices`).

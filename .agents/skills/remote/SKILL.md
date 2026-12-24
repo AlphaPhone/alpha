@@ -127,12 +127,12 @@ it runs:
     `lazyOutputs: ["target/**", "**/target/**"]`, `sccache` +
     `rustup component add clippy rustfmt` provisioning,
     `env: ["RUSTC_WRAPPER=sccache", "CARGO_INCREMENTAL=0"]`, `memoryGb: 8`.
-  - **Python (`pyproject.toml` / `lang: "python"`):** `uv sync --frozen` when
-    `uv.lock` exists (otherwise `uv sync`),
+  - **Python (`pyproject.toml` / `lang: "python"`):** `uv` installed if missing, then
+    `uv sync --frozen` when `uv.lock` exists (otherwise `uv sync`),
     `lazyOutputs: [".venv/**", "**/.venv/**", "**/__pycache__/**"]`, `uv` +
     `ruff` + `pyright` provisioning, `memoryGb: 6`.
   - **EVM / Foundry (`foundry.toml` / `lang: "solidity"`):**
-    `forge install --no-commit`, `lazyOutputs: ["out/**", "cache/**"]`,
+    `forge` installed if missing, then `forge install`, `lazyOutputs: ["out/**", "cache/**"]`,
     `foundryup`/`halmos` provisioning, `memoryGb: 8`.
   - **Solana (`Anchor.toml` / `lang: "solana"`):** `cargo fetch --locked` when
     `Cargo.lock` exists (otherwise `cargo fetch`),

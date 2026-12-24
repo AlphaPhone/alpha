@@ -144,6 +144,11 @@ class ControlBridgePlanTest(unittest.TestCase):
         queried_packages = {node.attrib[ANDROID_NS + 'name'] for node in queries.findall('package')}
         self.assertIn('ai.alphacompute.alphaphone', queried_packages)
         self.assertIn('ai.alphacompute.os.settings', queried_packages)
+        queried_intents = [{(node.tag, node.attrib[ANDROID_NS + 'name']) for node in intent} for intent in queries.findall('intent')]
+        self.assertIn({
+            ('action', 'android.intent.action.MAIN'),
+            ('category', 'android.intent.category.LAUNCHER'),
+        }, queried_intents)
 
         privapp = ET.fromstring((ROOT / 'privapp-permissions-alpha-control.xml').read_text())
         blocks = privapp.findall('privapp-permissions')

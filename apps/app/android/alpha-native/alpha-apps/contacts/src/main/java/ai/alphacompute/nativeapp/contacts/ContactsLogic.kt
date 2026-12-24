@@ -7,6 +7,7 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import java.text.Normalizer
 import java.util.Locale
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -59,12 +60,14 @@ data class ContactPhone(
     val number: String,
     val label: String = PhoneKind.MOBILE.label,
     val type: PhoneKind = PhoneKind.MOBILE,
+    val androidType: Int = type.androidType,
 )
 
 data class ContactEmail(
     val address: String,
     val label: String = EmailKind.PERSONAL.label,
     val type: EmailKind = EmailKind.PERSONAL,
+    val androidType: Int = type.androidType,
 )
 
 data class ContactRecord(
@@ -327,7 +330,8 @@ object ContactsOrganizer {
     }
 
     fun sectionLetter(displayName: String): Char {
-        val first = displayName.trim().firstOrNull()?.uppercaseChar() ?: return '#'
+        val initial = Normalizer.normalize(displayName.trim().take(1), Normalizer.Form.NFD)
+        val first = initial.firstOrNull()?.uppercaseChar() ?: return '#'
         return if (first in 'A'..'Z') first else '#'
     }
 
@@ -685,6 +689,7 @@ class ContactsStore(
     fun openNewContactDraft(
         prefillName: String = "",
         prefillPhone: String = "",
+        prefillSecondaryPhone: String = "",
         prefillEmail: String = "",
         prefillCompany: String = "",
         prefillNotes: String = "",
@@ -696,6 +701,7 @@ class ContactsStore(
                     visit = visit,
                     displayName = prefillName,
                     phoneNumber = prefillPhone,
+                    secondaryPhoneNumber = prefillSecondaryPhone,
                     email = prefillEmail,
                     company = prefillCompany,
                     notes = prefillNotes,
@@ -928,6 +934,10 @@ class ContactsStore(
         return true
     }
 
+    fun showStatusBanner(message: String) {
+        _uiState.update { it.copy(statusBanner = message) }
+    }
+
     fun clearStatusBanner() {
         _uiState.update { it.copy(statusBanner = null) }
     }
@@ -1015,12 +1025,16 @@ object ContactsAgentOpenHandler {
                 true
             }
             "new", "create" -> {
+                fun numbered(key: String, from: Int) =
+                    generateSequence(from) { it + 1 }.map { target.queryOrPayload("$key$it") }.takeWhile { it != null }.filterNotNull().toList()
+                val unshown = numbered("phone", 3).map { "Phone: $it" } + numbered("email", 2).map { "Email: $it" }
                 store.openNewContactDraft(
                     prefillName = target.queryOrPayload("name", "displayName").orEmpty(),
                     prefillPhone = target.queryOrPayload("phone", "number").orEmpty(),
+                    prefillSecondaryPhone = target.queryOrPayload("phone2").orEmpty(),
                     prefillEmail = target.queryOrPayload("email").orEmpty(),
                     prefillCompany = target.queryOrPayload("company").orEmpty(),
-                    prefillNotes = target.queryOrPayload("notes").orEmpty(),
+                    prefillNotes = (listOfNotNull(target.queryOrPayload("notes")) + unshown).joinToString("\n"),
                 )
                 true
             }

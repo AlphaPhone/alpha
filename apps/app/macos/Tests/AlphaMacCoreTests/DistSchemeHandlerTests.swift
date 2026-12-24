@@ -1,4 +1,5 @@
 import Foundation
+import WebKit
 import XCTest
 @testable import AlphaMacCore
 
@@ -103,6 +104,45 @@ final class DistSchemeHandlerTests: XCTestCase {
 
         let missingAsset = try XCTUnwrap(URL(string: "alpha://localhost/assets/does-not-exist.js"))
         XCTAssertEqual(resolver.resolve(url: missingAsset), .notFound)
+    }
+
+    @MainActor
+    func testPageReachesTheAgentAndItsFramesDoNot() async throws {
+        let backend = MockLoopbackBackend(expectedUpstreamToken: "internal-daemon-secret")
+        let port = try await backend.start()
+        defer { backend.stop() }
+
+        try #"""
+        <!doctype html><script>
+        addEventListener("message", async () => {
+          let text = "";
+          try {
+            const reader = (await fetch("/agent/api/cut-stream", { method: "POST" })).body.getReader();
+            for (let part = await reader.read(); !part.done; part = await reader.read()) text += new TextDecoder().decode(part.value);
+            document.title = text.trim() + " ended";
+          } catch { document.title = text.trim() + " failed"; }
+        });
+        </script>
+        <iframe sandbox="allow-scripts" srcdoc="<script>
+          fetch('alpha://localhost/agent/api/echo', { mode: 'no-cors', method: 'POST', body: '{}' }).catch(() => {}).finally(() => parent.postMessage('sent', '*'));
+        </script>"></iframe>
+        """#.write(to: distDir.appendingPathComponent("index.html"), atomically: true, encoding: .utf8)
+
+        let handler = DistSchemeHandler(distRoot: distDir) {
+            LocalAgentUpstream(baseURL: URL(string: "http://127.0.0.1:\(port)")!, bearerToken: "internal-daemon-secret")
+        }
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        configuration.setURLSchemeHandler(handler, forURLScheme: DistSchemeHandler.scheme)
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        DistSchemeHandler.loadEntry(in: webView)
+
+        let deadline = Date().addingTimeInterval(60)
+        while (webView.title ?? "").isEmpty && Date() < deadline {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertEqual(webView.title, "data: first failed")
+        XCTAssertEqual(backend.requestedPaths, ["/api/cut-stream"])
     }
 
     func testPathTraversalAndSymlinkEscapeBlocked() throws {

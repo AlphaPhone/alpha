@@ -121,6 +121,7 @@ const TaskReply = Schema.Struct({ task: ScheduledTask })
 const RemovedReply = Schema.Struct({ ok: Schema.Literal(true) })
 const TriggerExecution = Schema.Struct({ ok: Schema.Boolean, result: Schema.Struct({ status: Schema.String }) })
 const TaskFire = Schema.Struct({ fire: Schema.Struct({ kind: Schema.String }) })
+const TaskVerbReceipt = Schema.Struct({ recorded: Schema.Boolean })
 
 const sourceKind = (row: WorkflowRow): Kind => row.kind === "Prompt" ? "PromptTask" : row.kind === "Reminder" ? "ReminderTask" : "WorkflowTask"
 const post = (path: string, body: unknown) => HttpClientRequest.bodyJsonUnsafe(HttpClientRequest.post(path), body)
@@ -178,6 +179,7 @@ const HeldAutomationChange = Schema.fromJsonString(Schema.Struct({
   existingIds: Schema.optionalKey(Schema.Array(Schema.String)),
   startedAfter: Schema.optionalKey(Schema.Int),
   previousFiredAt: Schema.optionalKey(Schema.String),
+  taskVerb: Schema.optionalKey(Schema.Struct({ idempotencyKey: Schema.String, minutes: Schema.optionalKey(Schema.Int) })),
 }))
 
 const automationChangeKey = (owner: string) => `alpha/workflows/automation-change/${encodeURIComponent(owner)}`
@@ -378,15 +380,16 @@ effect function change(id: number, wanted: Change, when: When, minutes: number):
     }
     const verb = verbOf[wanted]
     if (verb === undefined) return failed
-    try persistHeld({ id, wanted, targetKind: "Task", targetId: selected.id })
-    const { task } = try ask(Agent, post(`${path}/${verb}`, { idempotencyKey: key, ...(wanted === "Snooze" ? { minutes } : {}) }), TaskReply)
+    const taskVerb = { idempotencyKey: key, ...(wanted === "Snooze" ? { minutes } : {}) }
+    try persistHeld({ id, wanted, targetKind: "Task", targetId: selected.id, taskVerb })
+    const { task } = try ask(Agent, post(`${path}/${verb}`, taskVerb), TaskReply)
     return { ...failed, applied: task.taskId === selected.id }
   } catch (error) => {
     const outcome = outcomeOf(error)
     return outcome.known && !(error instanceof Garbled) ? failed : unanswered
   }
   if ((ownerAt() catch () => "") !== scope) return unanswered
-  if (resolved.type === "changeAnswered") try ignore(store.remove(heldKey))
+  if (resolved.type === "changeAnswered" && (resolved.applied || !state.change.again)) try ignore(store.remove(heldKey))
   try refresh()
   return resolved
 }
@@ -418,7 +421,7 @@ effect function checkAutomationChange(ticket: number, id: number): Event!!Needs 
       if (held.wanted === "Fire") {
         const runs = try readPromptRuns(held.targetId)
         const after = held.startedAfter ?? 0
-        return runs.some((run) => run.startedAt >= after)
+        return runs.some((run) => run.startedAt >= after) || undefined
       }
       const existing: Prompt | null | undefined = effect {
         const { trigger } = try ask(Agent, HttpClientRequest.get(promptPath(held.targetId)), TriggerReply)
@@ -439,14 +442,14 @@ effect function checkAutomationChange(ticket: number, id: number): Event!!Needs 
       }
       return false
     }
-    const { task } = try ask(Agent, HttpClientRequest.get(taskPath(held.targetId)), TaskReply)
-    if (task.taskId !== held.targetId) return false
-    if (held.wanted === "Fire") return task.state.firedAt !== undefined && task.state.firedAt !== held.previousFiredAt
-    const expected: Partial<Record<Change, Status>> = {
-      Complete: "Completed", Dismiss: "Dismissed", Skip: "Skipped", Reopen: "Scheduled", Snooze: "Scheduled",
+    const path = taskPath(held.targetId)
+    if (held.wanted === "Fire") {
+      const { task } = try ask(Agent, HttpClientRequest.get(path), TaskReply)
+      return (task.taskId === held.targetId && task.state.firedAt !== undefined && task.state.firedAt !== held.previousFiredAt) || undefined
     }
-    const want = expected[held.wanted]
-    return want !== undefined && taskStatus(task.state.status) === want
+    const verb = verbOf[held.wanted]
+    if (verb === undefined || held.taskVerb === undefined) return undefined
+    return (try ask(Agent, post(`${path}/${verb}/receipt`, held.taskVerb), TaskVerbReceipt)).recorded
   } catch () => undefined
   const confirmed = ownerAt() catch () => ""
   const live = try machine.get()

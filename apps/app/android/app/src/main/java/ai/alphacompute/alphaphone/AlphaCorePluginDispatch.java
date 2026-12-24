@@ -10,6 +10,7 @@ import ai.alphacompute.ipc.IAlphaActionCallback;
 import ai.alphacompute.ipc.IAlphaCameraCaptureSource;
 import ai.alphacompute.localllm.AlphaLocalLlmPlugin;
 import ai.alphacompute.localllm.AlphaLocalModelManager;
+import ai.alphacompute.ipc.SavedNoteSpeech;
 import ai.alphacompute.ipc.SystemAudioControls;
 import ai.eliza.plugins.actionjournal.ActionJournal;
 import ai.eliza.plugins.actionjournal.ActionJournalPlugin;
@@ -593,6 +594,14 @@ public final class AlphaCorePluginDispatch {
                     handleInboxNotices(appContext, method, args, resolve, reject, false);
                 } else {
                     reject.accept("UNAUTHORIZED", "Inbox notices require the Inbox app");
+                }
+                return true;
+            }
+            case "AlphaNotes" -> {
+                if (SavedNoteSpeech.PACKAGE.equals(callingPackage)) {
+                    handleRecordingCleanup(appContext, method, args, resolve, reject);
+                } else {
+                    reject.accept("UNAUTHORIZED", "Recording cleanup requires the Notes app");
                 }
                 return true;
             }
@@ -1284,6 +1293,18 @@ public final class AlphaCorePluginDispatch {
                     }
                     resolve.accept(jsonPair("opened", opened));
                 }
+                case "openChannelSettings" -> {
+                    String channelId = options != null ? options.optString("id", "") : "";
+                    if (manager.getNotificationChannel(channelId) == null) {
+                        reject.accept("NOT_FOUND", "This notification channel is no longer available");
+                        return;
+                    }
+                    context.startActivity(new Intent(android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                        .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.getPackageName())
+                        .putExtra(android.provider.Settings.EXTRA_CHANNEL_ID, channelId)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                    resolve.accept(jsonPair("status", "opened"));
+                }
                 default -> reject.accept("UNIMPLEMENTED", "Unsupported ElizaNotifications method: " + method);
             }
         } catch (Exception failed) {
@@ -1609,6 +1630,33 @@ public final class AlphaCorePluginDispatch {
             }
         } catch (Exception unavailable) {
             reject.accept("UNAVAILABLE", "Inbox notices are unavailable");
+        }
+    }
+
+    // spec/agent/index.md, "Only the phone's native channel can verify that a reviewed recording was erased"
+    private static void handleRecordingCleanup(
+        Context context,
+        String method,
+        JSONObject options,
+        Consumer<JSONObject> resolve,
+        BiConsumer<String, String> reject
+    ) {
+        try {
+            var receipt = new ResidentDigestChannel.RecordingCleanup(options.getString("audioId"), options.getString("noteId"),
+                options.getString("operationId"), options.getString("deletedAt"));
+            switch (method) {
+                case "prepareRecordingCleanup" -> ResidentDigestChannel.openAccount(context).prepareRecordingCleanup(receipt);
+                case "confirmRecordingCleanup" -> ResidentDigestChannel.openAccount(context).confirmRecordingCleanup(receipt);
+                default -> {
+                    reject.accept("UNIMPLEMENTED", "Unsupported AlphaNotes method: " + method);
+                    return;
+                }
+            }
+            resolve.accept(new JSONObject());
+        } catch (JSONException invalid) {
+            reject.accept("INVALID", "Invalid recording cleanup receipt");
+        } catch (Exception unavailable) {
+            reject.accept("UNAVAILABLE", "Recording cleanup could not be confirmed");
         }
     }
 

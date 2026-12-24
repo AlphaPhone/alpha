@@ -42,6 +42,8 @@ data class ParsedAutofillForm(
     val usernameValue: String,
     val passwordValue: String,
     val isSignUpForm: Boolean,
+    val newPasswordNodeId: String? = null,
+    val replacedPasswordValue: String = "",
 ) {
     val hasCredentialFields: Boolean
         get() = passwordNodeId != null || usernameNodeId != null
@@ -240,19 +242,31 @@ object AlphaAutofillEngine {
     private val BLOCKED_HTML_TYPES = setOf("hidden", "submit", "button", "checkbox", "radio", "file", "search", "date", "number", "tel")
     private val BLOCKED_HINTS = setOf("one-time-code", "off", "cc-number", "cc-csc", "cc-exp", "postal-code", "street-address")
 
-    private val NEW_PASSWORD_TOKENS = listOf(
-        "new_password",
-        "newpassword",
-        "new-password",
+    private val CONFIRM_PASSWORD_TOKENS = listOf(
         "confirm_password",
         "confirmpassword",
         "confirm-password",
         "repeat_password",
         "repeatpassword",
-        "create_password",
-        "createpassword",
         "retype_password",
         "verify_password",
+    )
+
+    private val NEW_PASSWORD_TOKENS = CONFIRM_PASSWORD_TOKENS + listOf(
+        "new_password",
+        "newpassword",
+        "new-password",
+        "create_password",
+        "createpassword",
+    )
+
+    private val CURRENT_PASSWORD_TOKENS = listOf(
+        "current_password",
+        "currentpassword",
+        "current-password",
+        "old_password",
+        "oldpassword",
+        "old-password",
     )
 
     private val EMAIL_TOKENS = listOf(
@@ -401,16 +415,7 @@ object AlphaAutofillEngine {
             }
         }
 
-        val metadata = listOf(
-            node.idEntry,
-            node.hint,
-            node.contentDescription,
-            node.htmlAttrs["name"].orEmpty(),
-            node.htmlAttrs["id"].orEmpty(),
-            node.htmlAttrs["placeholder"].orEmpty(),
-            node.htmlAttrs["aria-label"].orEmpty(),
-        ).joinToString(" ").lowercase(Locale.ROOT)
-
+        val metadata = fieldMetadata(node)
         val isPasswordInputType = isPasswordInputType(node.inputType)
         if (htmlType == "password" || isPasswordInputType) {
             return if (NEW_PASSWORD_TOKENS.any { metadata.contains(it) }) {
@@ -441,6 +446,26 @@ object AlphaAutofillEngine {
             return AutofillFieldKind.USERNAME
         }
         return null
+    }
+
+    private fun fieldMetadata(node: AutofillNodeSnapshot): String = listOf(
+        node.idEntry,
+        node.hint,
+        node.contentDescription,
+        node.htmlAttrs["name"].orEmpty(),
+        node.htmlAttrs["id"].orEmpty(),
+        node.htmlAttrs["placeholder"].orEmpty(),
+        node.htmlAttrs["aria-label"].orEmpty(),
+    ).joinToString(" ").lowercase(Locale.ROOT)
+
+    private fun confirmsPassword(node: AutofillNodeSnapshot): Boolean {
+        val metadata = fieldMetadata(node)
+        return CONFIRM_PASSWORD_TOKENS.any { metadata.contains(it) }
+    }
+
+    private fun namesCurrentPassword(node: AutofillNodeSnapshot): Boolean {
+        val metadata = fieldMetadata(node)
+        return CURRENT_PASSWORD_TOKENS.any { metadata.contains(it) }
     }
 
     fun parseForm(
@@ -482,16 +507,33 @@ object AlphaAutofillEngine {
             it.kind == AutofillFieldKind.PASSWORD || it.kind == AutofillFieldKind.NEW_PASSWORD
         }
         val visiblePasswords = passwordCandidates.filter { it.node.isVisible }.ifEmpty { passwordCandidates }
-        val primaryPassword = visiblePasswords.firstOrNull { it.node.isFocused }
-            ?: visiblePasswords.firstOrNull()
-        val confirmPassword = visiblePasswords.firstOrNull {
-            primaryPassword != null && it.node.nodeId != primaryPassword.node.nodeId
-        }
-
         val userCandidates = candidates.filter {
             it.kind == AutofillFieldKind.EMAIL || it.kind == AutofillFieldKind.USERNAME
         }
         val visibleUsers = userCandidates.filter { it.node.isVisible }.ifEmpty { userCandidates }
+
+        val startingPassword = visiblePasswords.firstOrNull { it.node.isFocused }
+            ?: visiblePasswords.firstOrNull()
+        val formPasswords = visiblePasswords.filter { password ->
+            startingPassword != null && visibleUsers.none {
+                it.index in minOf(password.index, startingPassword.index)..maxOf(password.index, startingPassword.index)
+            }
+        }
+        val firstNewPassword = formPasswords.firstOrNull {
+            it.kind == AutofillFieldKind.NEW_PASSWORD && !confirmsPassword(it.node)
+        }
+        val currentPassword = formPasswords.firstOrNull {
+            it.kind == AutofillFieldKind.PASSWORD && (
+                firstNewPassword == null || it.index < firstNewPassword.index ||
+                    it.explicitHint || namesCurrentPassword(it.node)
+                )
+        }
+        val newPassword = if (currentPassword != null) firstNewPassword else null
+        val primaryPassword = if (newPassword != null) currentPassword else startingPassword
+        val confirmPassword = if (newPassword != null) null else formPasswords.firstOrNull {
+            it.node.nodeId != primaryPassword?.node?.nodeId
+        }
+
         val primaryUser = when {
             visibleUsers.isEmpty() -> null
             primaryPassword != null -> {
@@ -519,8 +561,11 @@ object AlphaAutofillEngine {
             passwordNodeId = primaryPassword?.node?.nodeId,
             confirmPasswordNodeId = confirmPassword?.node?.nodeId,
             usernameValue = primaryUser?.node?.textValue?.trim().orEmpty(),
-            passwordValue = primaryPassword?.node?.textValue.orEmpty(),
+            passwordValue = newPassword?.node?.textValue.orEmpty()
+                .ifEmpty { primaryPassword?.node?.textValue.orEmpty() },
             isSignUpForm = isSignUp,
+            newPasswordNodeId = newPassword?.node?.nodeId,
+            replacedPasswordValue = if (newPassword != null) currentPassword?.node?.textValue.orEmpty() else "",
         )
     }
 
@@ -613,15 +658,13 @@ object AlphaAutofillEngine {
         }
         val canonicalWebsite = target(form) ?: return AutofillSaveDecision.Skip
         val cleanUser = form.usernameValue.trim()
-        val existing = existingRecords.firstOrNull { rec ->
-            val sameSite = matchesTarget(rec.website, canonicalWebsite)
-            if (!sameSite) {
-                false
-            } else if (cleanUser.isNotEmpty()) {
-                rec.username.trim().equals(cleanUser, ignoreCase = true)
-            } else {
-                rec.username.isBlank()
-            }
+        val sameSite = existingRecords.filter { matchesTarget(it.website, canonicalWebsite) }
+        val existing = if (cleanUser.isNotEmpty()) {
+            sameSite.firstOrNull { it.username.trim().equals(cleanUser, ignoreCase = true) }
+        } else {
+            sameSite.singleOrNull {
+                form.replacedPasswordValue.isNotEmpty() && it.password == form.replacedPasswordValue
+            } ?: sameSite.firstOrNull { it.username.isBlank() }
         }
 
         if (existing != null) {
@@ -710,15 +753,15 @@ object AlphaAutofillEngine {
         return node.autofillType == View.AUTOFILL_TYPE_TEXT && (node.isFocusable || node.inputType != 0)
     }
 
-    private fun matchesToken(haystack: String, token: String): Boolean {
-        if (!haystack.contains(token)) return false
-        val idx = haystack.indexOf(token)
-        if (idx < 0) return false
-        val beforeOk = idx == 0 || !haystack[idx - 1].isLetter()
-        val afterIdx = idx + token.length
-        val afterOk = afterIdx >= haystack.length || !haystack[afterIdx].isLetter()
-        return beforeOk && afterOk
-    }
+    private fun matchesToken(haystack: String, token: String): Boolean =
+        generateSequence(haystack.indexOf(token)) { haystack.indexOf(token, it + 1) }
+            .takeWhile { it >= 0 }
+            .any { idx ->
+                val beforeOk = idx == 0 || !haystack[idx - 1].isLetter()
+                val afterIdx = idx + token.length
+                val afterOk = afterIdx >= haystack.length || !haystack[afterIdx].isLetter()
+                beforeOk && afterOk
+            }
 
     private fun extractPackageTokens(packageName: String): Set<String> =
         packageName

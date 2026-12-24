@@ -164,8 +164,8 @@ internal fun PhoneUseHudScreen(
                 shrinkVertically(shrinkTowards = Alignment.Bottom),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .widthIn(max = 600.dp),
+                .widthIn(max = 600.dp)
+                .fillMaxWidth(),
         ) {
             DisposableEffect(Unit) {
                 onDispose { tabsPlaced = false }

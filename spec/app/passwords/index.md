@@ -6,8 +6,9 @@ while, when Alpha leaves the foreground and when the pages are left.
 Secrets stay in the vault and in the open form ([Password
 entry](./entry.md)); the pages themselves see only names, user names and
 websites. While a password page is open the agent observes nothing.
-Settings opens and leaves these pages; the [Browser](../browser/)'s
-sign-in fields ask the vault to fill them.
+Settings' own Password manager page keeps its visits to the vault in its
+[facts](../settings/facts.md); the [Browser](../browser/)'s sign-in
+fields ask the vault to fill them.
 
 The phone keeps Alpha's installed Autofill component and the native vault
 identity across an app update. The browser may fill only fields whose

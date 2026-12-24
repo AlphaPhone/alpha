@@ -41,4 +41,5 @@ interface IAlphaPlatformBroker {
     boolean setAgentGoogleConsentForAccount(String expectedCredentialId, boolean gmailChanges, boolean calendarEdits, boolean driveChanges);
     String workflowNoticeCall(String method, String argsJson, long expectedEpoch, IAlphaWorkflowNoticeVisit visit);
     String readCarrierSetup(boolean eidOnly, IAlphaCarrierVisit visit);
+    boolean cancelCloudRequest(String callId);
 }

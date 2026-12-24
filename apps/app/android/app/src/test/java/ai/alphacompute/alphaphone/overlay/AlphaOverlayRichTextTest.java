@@ -14,10 +14,12 @@ import android.graphics.Typeface;
 import android.provider.Settings;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
+import android.text.style.ClickableSpan;
 import android.text.style.StrikethroughSpan;
 import android.text.style.StyleSpan;
 import android.text.style.TypefaceSpan;
 import android.text.style.UnderlineSpan;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.LinearLayout;
@@ -64,6 +66,18 @@ public final class AlphaOverlayRichTextTest {
             }
         }
         return out;
+    }
+
+    private static void tap(TextView view, int offset) {
+        var layout = view.getLayout();
+        int line = layout.getLineForOffset(offset);
+        float x = view.getTotalPaddingLeft() + layout.getPrimaryHorizontal(offset);
+        float y = view.getTotalPaddingTop() + (layout.getLineTop(line) + layout.getLineBottom(line)) / 2f;
+        for (int action : List.of(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+            var event = MotionEvent.obtain(0L, 10L, action, x, y, 0);
+            view.dispatchTouchEvent(event);
+            event.recycle();
+        }
     }
 
     private static View findByContentDescription(View root, String description) {
@@ -229,13 +243,17 @@ public final class AlphaOverlayRichTextTest {
     @Test
     public void formatsMarkdownIntoSpannablesWithoutRawSyntaxAndPreservesSnakeCase() {
         String md = "## Top Spots\n- **Blue Bottle** with *pour over* and `espresso`\n- Visit [Alpha](https://alphacompute.ai) [Plain](http://insecure.test) https://status.alphacompute.ai. and ~~old~~ `my_var_name` snake_case_id\n> Fresh roast daily";
+        List<String> opened = new ArrayList<>();
         SpannableStringBuilder rendered = AlphaOverlayRichText.formatMarkdown(
             md,
             0xFF151515,
             0xFFFFFFFF,
             0xFF8F8F8F,
-            0xFF8A93FF
+            0xFF8A93FF,
+            opened::add
         );
+        for (ClickableSpan link : rendered.getSpans(0, rendered.length(), ClickableSpan.class)) link.onClick(new View(app));
+        assertEquals(List.of("https://alphacompute.ai", "https://status.alphacompute.ai"), opened);
         String text = rendered.toString();
         assertFalse(text.contains("**"));
         assertFalse(text.contains("~~"));
@@ -265,6 +283,55 @@ public final class AlphaOverlayRichTextTest {
         assertFalse(spoken.contains("MAPSCARD"));
         assertFalse(spoken.contains("*"));
         assertTrue(spoken.contains("First item"));
+    }
+
+    // spec/app/assistant/reply.md, "Copy, quote, read aloud, use in email and Talk take the reply's plain words, without its marks"
+    @Test
+    public void copiedLinksKeepTheirAddressAndSpokenLinksOnlyTheirWords() {
+        var linked = AlphaOverlayRichText.parse("[Booking](https://example.com/x_(y)) [Mail](http://a.test) "
+            + "https://docs.python.org/3/library/__future__.html https://example.com/_a_/b. [https://a.test](https://a.test)", false);
+        assertEquals("Booking (https://example.com/x_(y)) Mail https://docs.python.org/3/library/__future__.html "
+            + "https://example.com/_a_/b. https://a.test", linked.plainText());
+        assertEquals("Booking Mail https://docs.python.org/3/library/__future__.html https://example.com/_a_/b. https://a.test",
+            linked.spokenText());
+    }
+
+    // spec/app/assistant/reply.md, "A recognized tool block outside a fence becomes its card; inside a fence every line stays code"
+    // spec/app/assistant/reply.md, "The agent's turn tag is never drawn, copied, quoted, emailed or spoken, and a reply still being written holds back what may become one"
+    @Test
+    public void wordsAroundTagsCallsAndInlineCodeAreKept() {
+        for (var reply : List.of(
+            List.of("Sure, [answer] it is at noon. [promise]\nDone <answer>soon", "Sure, it is at noon.\nDone soon"),
+            List.of("[answer] Say `a [answer] b` now [promise]", "Say a [answer] b now"),
+            List.of("Write `<tool_call>` to open and `</tool_call>` to close.", "Write <tool_call> to open and </tool_call> to close."),
+            List.of("A form is ``[FORM]`` and ends with ``[/FORM]`` here", "A form is [FORM] and ends with [/FORM] here"),
+            List.of("Say `<tool_call>`. <tool_call>{\"name\":\"x\"}</tool_call>Done.", "Say <tool_call>. Done."),
+            List.of("Done.\n<tool_call>\n{\"name\":\"x\"}\n</tool_call>", "Done.")
+        )) {
+            for (boolean streaming : List.of(false, true)) {
+                var parsed = AlphaOverlayRichText.parse(reply.get(0), streaming);
+                assertEquals(reply.get(1), parsed.plainText());
+                assertEquals(reply.get(1), parsed.spokenText());
+                assertEquals(reply.get(1), drawn(parsed.displayMarkdown()));
+            }
+        }
+    }
+
+    // spec/app/assistant/reply.md, "Story: Read a reply with its cards"
+    @Test
+    public void shownAndCopiedRepliesKeepTheirParagraphsAndTheirCodeAsWritten() {
+        String code = "\n  def a():\n    pass\n\n\n  def b():";
+        String words = "First paragraph.\n\nSecond paragraph.\n\n" + code + "\n\nLast.";
+        var parsed = AlphaOverlayRichText.parse("First paragraph.\n\n\n\nSecond paragraph.\n\n```python\n" + code + "\n```\n\nLast.", false);
+        assertEquals(words, parsed.plainText());
+        assertEquals(words, drawn(parsed.displayMarkdown()));
+        var command = AlphaOverlayRichText.parse("Run this:\n```npm install```\nThen **restart**.\n[MAPSCARD]{\"kind\":\"locate\",\"query\":\"coffee\"}[/MAPSCARD]", false);
+        assertEquals("Run this:\nnpm install\nThen restart.", command.plainText());
+        assertEquals(1, command.cards().size());
+    }
+
+    private static String drawn(String markdown) {
+        return AlphaOverlayRichText.formatMarkdown(markdown, 0, 0, 0, 0, href -> {}).toString();
     }
 
     // spec/app/maps/index.md, "Story: Let the agent help with Maps"
@@ -342,7 +409,7 @@ public final class AlphaOverlayRichTextTest {
             assertTrue(controller.isTurnInFlight());
             controller.cancelChatClientTurnForTest();
 
-            String rawReply = "Try **Sightglass** for *espresso* nearby.\n\n[MAPSCARD]\n{\"kind\":\"locate\",\"intent\":\"place-near\",\"prompt\":\"Share your location to search coffee nearby.\",\"query\":\"coffee nearby\"}\n[/MAPSCARD]\n[CHOICE:maps-share id=loc1]\nShare my location for this request=Share once\nNo thanks=Not now\n[/CHOICE]";
+            String rawReply = "Try **Sightglass** for *espresso* nearby. [Its menu](https://example.com/menu)\n\n[MAPSCARD]\n{\"kind\":\"locate\",\"intent\":\"place-near\",\"prompt\":\"Share your location to search coffee nearby.\",\"query\":\"coffee nearby\"}\n[/MAPSCARD]\n[CHOICE:maps-share id=loc1]\nShare my location for this request=Share once\nNo thanks=Not now\n[/CHOICE]";
             controller.onAssistantDelta("Try **Sightglass** for *espresso* nearby.\n[MAPSCARD]\n{\"kind\":\"loc");
             drainUi();
 
@@ -402,11 +469,21 @@ public final class AlphaOverlayRichTextTest {
             assertNotNull(clipboard);
             assertNotNull(clipboard.getPrimaryClip());
             String copied = clipboard.getPrimaryClip().getItemAt(0).getText().toString();
-            assertEquals("Try Sightglass for espresso nearby.", copied);
+            assertEquals("Try Sightglass for espresso nearby. Its menu (https://example.com/menu)", copied);
             assertEquals("Copied", copyBtn.getContentDescription());
 
             View openMapsBtn = findByContentDescription(messagesList, "Open in Maps");
             assertNotNull(openMapsBtn);
+            tap(assistantBubble, assistantBubble.getText().toString().indexOf("Try") + 1);
+            drainUi();
+            assertEquals(null, Shadows.shadowOf(app).getNextStartedActivity());
+            tap(assistantBubble, assistantBubble.getText().toString().indexOf("Its menu") + 3);
+            drainUi();
+            Intent link = Shadows.shadowOf(app).getNextStartedActivity();
+            assertEquals(Intent.ACTION_VIEW, link.getAction());
+            assertEquals("https://example.com/menu", link.getDataString());
+            assertTrue((link.getFlags() & Intent.FLAG_ACTIVITY_NEW_TASK) != 0);
+
             openMapsBtn.performClick();
             drainUi();
 

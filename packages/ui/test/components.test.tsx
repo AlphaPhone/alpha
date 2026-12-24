@@ -92,6 +92,7 @@ import { AssistantChatActions, MessageAttachmentsMenu } from "../src/components/
 import { AssistantDeviceReceipt } from "../src/components/assistant/AssistantDeviceReceipt.tsx";
 import { AssistantGrabber, type AssistantRelease } from "../src/components/assistant/AssistantGrabber.tsx";
 import { AssistantMessage } from "../src/components/assistant/AssistantMessage.tsx";
+import { replyWords } from "../src/components/assistant/replyMarkdown.ts";
 import { AssistantSearchSheet } from "../src/components/assistant/AssistantSearchSheet.tsx";
 import { BrowserMenu } from "../src/components/browser/BrowserMenu.tsx";
 import { BrowserTabs } from "../src/components/browser/BrowserTabs.tsx";
@@ -547,6 +548,22 @@ describe("UI component contracts", () => {
 
     expect(streamingReply?.textContent).toBe("Checking Examp");
     expect([ownerReply?.querySelector("strong"), ownerReply?.textContent]).toEqual([null, "Keep **owner** text literal"]);
+
+    const steps = "1. Save this:\n\n   ```python\n   def a():\n       pass\n\n\n   def b():\n       pass\n   ```\n\n2. **Run it *now***\n\n***Then:** tell me* **a *b";
+    const stepsReply = render(<AssistantMessage author="alpha" text={steps} />).querySelector("article");
+    expect([
+      [...(stepsReply?.querySelectorAll("pre") ?? [])].map((el) => el.textContent),
+      stepsReply?.querySelectorAll("ol > li").length,
+      stepsReply?.querySelector("strong > em")?.textContent,
+      stepsReply?.querySelector("em > strong")?.textContent,
+      replyWords(steps),
+    ]).toEqual([
+      ["def a():\n    pass\n\n\ndef b():\n    pass"],
+      2,
+      "now",
+      "Then:",
+      "1. Save this:\n   def a():\n       pass\n   \n   \n   def b():\n       pass\n2. Run it now\n\nThen: tell me **a *b",
+    ]);
   });
 
   // spec/app/maps/credits.md, "The camera goes to what the owner picked, on every map"

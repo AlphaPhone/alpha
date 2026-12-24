@@ -1139,6 +1139,43 @@ class PhoneLogicTest {
         assertEquals("2m 5s", mappedLogs[1].durationLabel)
     }
 
+    // spec/app/phone/index.md, "Only the newest read of the log is shown, with what Android says about access"; spec/app/phone/index.md, "Tapping a keypad contact hands over the contact's full number"
+    @Test
+    fun everyNumberOfAContactNamesItsCallsVoicemailsAndKeypadMatch() {
+        val contacts = PhoneProviderMappers.mapContacts(
+            listOf(
+                RawContactPhoneRow("42", "Ada Lovelace", "4155550101", PhoneProviderMappers.PHONE_TYPE_MOBILE),
+                RawContactPhoneRow("42", "Ada Lovelace", "6505550202", PhoneProviderMappers.PHONE_TYPE_WORK),
+                RawContactPhoneRow("42", "Ada Lovelace", "+16505550202", PhoneProviderMappers.PHONE_TYPE_HOME),
+                RawContactPhoneRow("42", "Ada Lovelace", "7185550303", 7),
+            ),
+        )
+        val ada = contacts.single()
+        assertEquals(
+            listOf(
+                ContactNumber("(415) 555-0101", "Mobile"),
+                ContactNumber("(650) 555-0202", "Work"),
+                ContactNumber("(718) 555-0303", "Other"),
+            ),
+            ada.numbers,
+        )
+        val blocked = PhoneProviderMappers.mapCallLogs(
+            listOf(RawCallLogRow("1", null, "6505550202", PhoneProviderMappers.CALL_TYPE_BLOCKED, 0L, 0L)), contacts, 0L,
+        ).single()
+        assertEquals("Ada Lovelace" to CallDirection.BLOCKED, blocked.displayName to blocked.direction)
+        assertEquals("Work", ada.labelOf(blocked.phoneNumber))
+        val voicemail = RawVoicemailRow("1", "7185550303", 0L, 5L, null, null, false, false, null)
+        assertEquals("Ada Lovelace", PhoneProviderMappers.mapVoicemails(listOf(voicemail), contacts, 0L).single().displayName)
+        assertEquals(contacts, ContactsOrganizer.filterContacts(contacts, "650555"))
+
+        val store = createStore(initialContacts = contacts)
+        store.selectTab(PhoneTab.KEYPAD)
+        store.prefillDialFromIntent("6505550202")
+        assertEquals("(650) 555-0202", T9DialMatcher.matchContacts("6505550202", contacts).single().phoneNumber)
+        assertEquals(contacts, T9DialMatcher.matchContacts("2", contacts))
+        assertNull(store.startAddContactFromNumber(ContactDraftSource.Keypad(store.uiState.value.dialInput)))
+    }
+
     @Test
     fun loadsRealSystemContactsWhenPermissionGrantedAndInsertsBackToProvider() {
         val fakeProvider = FakePhoneSystemProvider(
@@ -1194,6 +1231,11 @@ class PhoneLogicTest {
 
         val grouped = ContactsOrganizer.groupAlphabetically(state.contacts)
         assertTrue(grouped.containsKey('B'))
+        val named = listOf("Zara", "Öztürk", "Élodie", "Ezra", "911 Dispatch").map { ContactEntry(id = it, name = it, phoneNumber = "4155550100") }
+        assertEquals(
+            listOf('E' to listOf("Ezra", "Élodie"), 'O' to listOf("Öztürk"), 'Z' to listOf("Zara"), '#' to listOf("911 Dispatch")),
+            ContactsOrganizer.groupAlphabetically(named).map { (letter, entries) -> letter to entries.map { it.name } },
+        )
     }
 
     @Test

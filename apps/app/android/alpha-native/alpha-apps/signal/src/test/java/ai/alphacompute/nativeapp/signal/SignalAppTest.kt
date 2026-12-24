@@ -299,7 +299,7 @@ class SignalAppTest {
                     """
                     {
                       "chats": [
-                        {"id":"aci:maya","type":"direct","title":"Maya Lin","number":"+14155550142","aci":"aci:maya","lastMessage":"Meet at the studio at 5?","lastMessageAt":1764750000000,"unreadCount":1},
+                        {"id":"aci:maya","type":"direct","title":"Maya Lin","number":"+14155550142","aci":"aci:maya","lastMessage":"Meet at the studio at 5?","lastMessageAt":1764750000000,"unreadCount":${if (readCalls.isEmpty()) 1 else 0}},
                         {"id":"grp:alpha","type":"group","title":"Alpha Core","number":null,"aci":null,"lastMessage":"Build is green","lastMessageAt":1764749000000,"unreadCount":0}
                       ],
                       "totalUnread": 1
@@ -557,12 +557,13 @@ class SignalAppTest {
         var revision = 1
         var history: String? = null
         var receipt: suspend (String, Long) -> String = { chat, id -> """{"chat":"$chat","unread":0,"readUpTo":$id}""" }
+        var serve: suspend (BrokerRequestFrame) -> String? = { null }
         val store: SignalStore
 
         init {
             val probe = FakeSignalProbe().apply { state = "connected" }
             probe.intercept = { frame ->
-                when (frame.path.substringBefore('?')) {
+                serve(frame)?.let { BrokerResponseFrame(frame.callId, 200, it) } ?: when (frame.path.substringBefore('?')) {
                     "/api/signal/account/status" -> BrokerResponseFrame(
                         frame.callId, 200,
                         """{"auth":{"stage":"Authenticated","deviceId":2,"credentialRev":$revision},"profile":{"aci":"aci:owner"}}""",
@@ -588,6 +589,140 @@ class SignalAppTest {
             store.setOverlay(SignalOverlay.LIST_OPTIONS)
             return store.uiState.value
         }
+    }
+
+    private fun historyOf(vararg messages: Triple<Int, Int, Boolean>): String =
+        """{"chat":"aci:maya","messages":[${messages.joinToString(",") { (id, at, out) ->
+            """{"id":$id,"chat":"aci:maya","text":"Message $id","timestamp":$at,"out":$out}"""
+        }}]}"""
+
+    // spec/app/signal/index.md, "The open chat is read again when its row in the list names a newer message than the chat shows"
+    @Test
+    fun messagesThatCrossTheOwnersSendAppearAndAreMarkedRead() = runTest {
+        val fixture = ListedSignal(listedRow("aci:maya", unread = 0))
+        val store = fixture.store
+        fun shown() = store.uiState.value.messages.map { it.id }
+        fixture.history = historyOf(Triple(1, 90, false))
+        fixture.serve = { frame ->
+            if (frame.path.endsWith("/send")) {
+                fixture.history = historyOf(Triple(1, 90, false), Triple(2, 100, false), Triple(3, 101, true))
+                """{"outcome":"delivered","message":{"id":3,"chat":"aci:maya","text":"Message 3","timestamp":101,"out":true}}"""
+            } else null
+        }
+        store.refreshStatusAndData()
+        store.openChat("aci:maya")
+        store.updateComposer("Message 3")
+        assertTrue(store.sendMessage())
+        assertEquals(listOf("1", "2", "3"), shown())
+        assertEquals(listOf(1L, 3L), fixture.calls.map { it.second })
+
+        fixture.history = historyOf(Triple(1, 90, false), Triple(2, 100, false), Triple(4, 100, false), Triple(3, 101, true))
+        fixture.rows = listedRow("aci:maya", unread = 1)
+        store.refreshStatusAndData(isBackgroundPoll = true)
+        assertEquals(listOf("1", "2", "4", "3"), shown())
+        assertEquals(listOf(1L, 3L, 3L), fixture.calls.map { it.second })
+
+        val firstRead = CompletableDeferred<Unit>()
+        val send = fixture.serve
+        var reads = 0
+        fixture.serve = { frame ->
+            if ("/history?" in frame.path && reads++ == 0) firstRead.await()
+            send(frame)
+        }
+        store.closeChat()
+        val opening = async(start = CoroutineStart.UNDISPATCHED) { store.openChat("aci:maya") }
+        store.updateComposer("Message 3")
+        assertTrue(store.sendMessage())
+        firstRead.complete(Unit)
+        opening.await()
+        assertEquals(listOf("1", "2", "3"), shown())
+    }
+
+    // spec/app/signal/index.md, "The open chat is read again when its row in the list names a newer message than the chat shows"
+    @Test
+    fun aChatOutsideTheChosenFilterKeepsReceivingMessagesAndShowsConfirmedChanges() = runTest {
+        val fixture = ListedSignal(listedRow("aci:maya", unread = 0) + "," + listedRow("aci:request", request = "PendingRequest"))
+        val store = fixture.store
+        fixture.history = historyOf(Triple(1, 90, false))
+        store.refreshStatusAndData()
+        store.openChat("aci:maya")
+        fixture.rows = ""
+        fixture.history = historyOf(Triple(1, 90, false), Triple(2, 100, false))
+        store.refreshStatusAndData(isBackgroundPoll = true)
+        assertEquals(listOf("1", "2"), store.uiState.value.messages.map { it.id })
+        assertEquals(listOf(1L, 2L), fixture.calls.map { it.second })
+
+        val changes = mutableListOf<String>()
+        fixture.serve = { frame ->
+            if (frame.path.startsWith("/api/signal/account/chats/") || frame.path.startsWith("/api/signal/account/groups/")) {
+                changes += frame.path.removePrefix("/api/signal/account/") + frame.bodyJson
+                """{"outcome":"delivered"}"""
+            } else null
+        }
+        fun open() = requireNotNull(store.uiState.value.activeChat)
+        assertTrue(store.toggleArchiveChat(open()))
+        assertTrue(open().archived)
+        assertTrue(store.toggleArchiveChat(open()))
+        assertFalse(open().archived)
+        store.closeChat()
+        store.openChat("aci:request")
+        assertFalse(open().canWrite)
+        assertTrue(store.respondToRequest("aci:request", "accept"))
+        assertTrue(open().canWrite)
+        store.closeChat()
+        assertTrue(store.togglePinChat(SignalChat("+14155550142", "direct", "Mina")))
+        assertTrue(store.leaveGroup("group:ref_x"))
+        assertEquals(
+            listOf(
+                """chats/aci:maya/archive{"archived":true}""",
+                """chats/aci:maya/archive{"archived":false}""",
+                """chats/aci:request/request{"decision":"accept"}""",
+                """chats/+14155550142/pin{"pinned":true}""",
+                "groups/group:ref_x/leave{}",
+            ),
+            changes,
+        )
+    }
+
+    // spec/app/signal/index.md, "Story: Link and use my Signal account on my phone"
+    @Test
+    fun startingAChatByNumberOpensTheConversationSignalAlreadyHas() = runTest {
+        fun person(id: String, phone: String) = """{"chat":"$id","title":"$id","phone":"$phone"}"""
+        val fixture = ListedSignal(person("aci:maya", "+14155550142"))
+        val store = fixture.store
+        val created = mutableListOf<String?>()
+        fixture.serve = { frame ->
+            when {
+                frame.path.endsWith("/chats/new") -> {
+                    created += JsonParser.parseObjectOrNull(frame.bodyJson)?.stringOrNull("recipient")
+                    """{"chat":"${created.last()}","title":"New"}"""
+                }
+                frame.path.endsWith("/send") ->
+                    """{"outcome":"delivered","message":{"id":3,"chat":"aci:ines","text":"Hello","timestamp":101,"out":true}}"""
+                "/chats?" !in frame.path -> null
+                "filter=archived" in frame.path -> """{"chats":[${person("aci:omar", "+12125550142")}]}"""
+                "filter=" in frame.path -> """{"chats":[]}"""
+                "cursor=" in frame.path -> """{"chats":[${person("aci:lena", "+13125550142")}]}"""
+                else -> """{"chats":[${fixture.rows}],"cursor":"${if (created.isEmpty()) "" else "p:50"}"}"""
+            }
+        }
+        store.refreshStatusAndData()
+        assertTrue(store.createNewChat("+1 (415) 555-0142"))
+        assertEquals("aci:maya", store.uiState.value.activeChatId)
+        store.closeChat()
+        assertTrue(store.createNewChat("+12125550142"))
+        assertEquals("aci:omar", store.uiState.value.activeChatId)
+        assertTrue(created.isEmpty())
+        store.closeChat()
+        assertTrue(store.createNewChat("+13125550142"))
+        assertEquals("aci:lena", store.uiState.value.activeChatId)
+        store.closeChat()
+        assertTrue(store.createNewChat("+1 718 555 0142"))
+        assertEquals("+17185550142", store.uiState.value.activeChatId)
+        assertEquals(listOf<String?>("+13125550142", "+17185550142"), created)
+        store.updateComposer("Hello")
+        assertTrue(store.sendMessage())
+        assertEquals("aci:ines" to "", store.uiState.value.run { activeChatId to composerText })
     }
 
     @Test
@@ -2629,12 +2764,12 @@ class SignalAppTest {
                         deleteCalled = true
                         BrokerResponseFrame(frame.callId, 200, """{"outcome":"delivered"}""")
                     }
-                    path == "/api/signal/account/safety-number/aci%3Ahidden" -> BrokerResponseFrame(
+                    path == "/api/signal/account/safety-number/aci:hidden" -> BrokerResponseFrame(
                         frame.callId,
                         200,
                         """{"chat":"aci:hidden","digits60":"$digits60","fingerprint":"$scannable","state":"${if (safetyVerified) "Verified" else "Unverified"}"}""",
                     )
-                    path == "/api/signal/account/safety-number/aci%3Ahidden/verify" -> {
+                    path == "/api/signal/account/safety-number/aci:hidden/verify" -> {
                         safetyVerified = true
                         BrokerResponseFrame(
                             frame.callId,

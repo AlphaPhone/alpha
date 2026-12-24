@@ -30,6 +30,7 @@ const TakeTable = Schema.fromJsonString(Schema.Array(TakeEntry))
 service TakeRegistry {
   bind(owner: number, take: number, recordingId: string): void!!
   recordingFor(owner: number, take: number): (string | undefined)!!
+  boundTake(owner: number, recordingId: string): (number | undefined)!!
   takeFor(owner: number, recordingId: string, minimum: number): number!!
   forget(owner: number, take: number): void!!
 }
@@ -52,6 +53,7 @@ const takeRegistry = Layer.effect(TakeRegistry, effect {
       try persist
     },
     recordingFor: (owner: number, take: number) => sync(() => entries.find((e) => e.owner === owner && e.take === take)?.recordingId),
+    boundTake: (owner: number, recordingId: string) => sync(() => entries.find((e) => e.owner === owner && e.recordingId === recordingId)?.take),
     effect takeFor(owner: number, recordingId: string, minimum: number) {
       const existing = entries.find((e) => e.owner === owner && e.recordingId === recordingId)
       if (existing !== undefined) return existing.take
@@ -106,6 +108,8 @@ type Tells = Extract<Rec.Effect, { readonly tag: "Tells" }>
 type CommandCompletion = { readonly request: Tells; readonly acknowledged: boolean }
 
 service RecordingCommands {
+  /** One capture starts at a time: a start the owner has already stopped is let go before the next one. */
+  readonly starting: Semaphore.Semaphore
   readonly completed: Stream.Stream<CommandCompletion | undefined>
   finish(request: Tells, acknowledged: boolean): void!!
 }
@@ -113,7 +117,7 @@ service RecordingCommands {
 const commands = Layer.effect(RecordingCommands, effect {
   const shelf = createShelf<CommandCompletion | undefined>(undefined, { reset: () => undefined })
   try Effect.addFinalizer(() => sync(() => { shelf.reset() }))
-  return { completed: shelfChanges(shelf), finish: (request: Tells, acknowledged: boolean) => sync(() => { shelf.set({ request, acknowledged }) }) }
+  return { starting: try Semaphore.make(1), completed: shelfChanges(shelf), finish: (request: Tells, acknowledged: boolean) => sync(() => { shelf.set({ request, acknowledged }) }) }
 })
 
 type Scope = Rec.Machine | Mic.Machine | Notes | Editor | Voice | Link | Trash | Shell | Device | NoteDevice | NoteContent | NoteStore | Agent | TakeRegistry
@@ -122,13 +126,28 @@ export function sameTake(state: Rec.Recorder, visit: RecorderVisit): boolean {
   return state.owner === visit.owner && state.take === visit.take && state.capture === visit.capture
 }
 
-effect function currentTape(expectedOwner?: number): (Tape | undefined)!!(NoteDevice | Agent) {
+/** The tape the phone holds for the current owner. It fails while the owner is not known or the phone does not answer. */
+effect function heldTape(expectedOwner?: number) {
   const device = try NoteDevice
-  const own = ownerAt() catch () => ""
+  const own = try ownerAt()
   if (own === "" || (expectedOwner !== undefined && numberOf("owner", own) !== expectedOwner)) return undefined
   const fingerprint = try promise(() => ownerDigest(own))
-  const tape = device.status(fingerprint) catch () => undefined
-  return tape?.binding?.ownerDigest === fingerprint ? tape : undefined
+  const tape = try device.status(fingerprint)
+  return tape.binding?.ownerDigest === fingerprint ? tape : undefined
+}
+
+effect function currentTape(expectedOwner?: number): (Tape | undefined)!!(NoteDevice | Agent) {
+  return heldTape(expectedOwner) catch () => undefined
+}
+
+/** The tape at Alpha's start. While a recording is at stake the phone is asked until it answers for the owner. */
+const tapeAtStart = effect {
+  const recorder = try Rec.Machine
+  const atStake = effect {
+    const state = try recorder.get()
+    return Rec.live(state) || state.phase === "Failed"
+  }
+  return Effect.retry(heldTape(), { while: () => atStake, schedule: Schedule.spaced("1 second") }) catch () => undefined
 }
 
 /** Live admission facts for recording, computed from microphone permission, device, shell visibility, and playback. */
@@ -260,11 +279,14 @@ effect function capture(fx: Extract<Rec.Effect, { readonly tag: "Captures" }>): 
     : existing.state === "recording" || overtaken ? existing
     : (device.command(mappedId, "Resume") catch () => undefined)
   if (taken?.recordingId !== undefined) {
-    try takes.bind(state.owner, fx.take, taken.recordingId)
+    const id = taken.recordingId
+    try takes.bind(state.owner, fx.take, id)
     const after = try recorder.get()
-    if ((after.owner !== state.owner || after.take !== fx.take) && (taken.state === "recording" || taken.state === "paused")) {
-      try ignore(device.command(taken.recordingId, "End"))
-    }
+    const left = after.owner !== state.owner || after.take !== fx.take || (!resumingOwned && after.capture !== fx.capture)
+    if (left && (taken.state === "recording" || taken.state === "paused")) {
+      try ignore(device.command(id, "End"))
+      if (!resumingOwned && after.owner === state.owner && (after.take !== fx.take || !Rec.unfinished(after))) try ignore(device.discard(id))
+    } else if (!left && !resumingOwned && after.phase === "Paused") try ignore(device.command(id, "Pause"))
   }
   if (taken === undefined) try ignore(recorder.send({ type: "broke", capture: fx.capture }, phone))
 }
@@ -322,12 +344,12 @@ effect function commitRecording(fx: Extract<Rec.Effect, { readonly tag: "Finishe
   }
   const segments = tape?.recordingId === id ? (tape.segments ?? []) : []
   const store = try NoteStore
-  const collection = try (try NoteContent).collection()
-  const folder = collection.folderByNumber.get(fx.folder)
+  const folders = fx.folder > 0 ? try (try NoteContent).folderList(identity) : []
+  const folder = folders?.find((one) => numberOf("folder", one.id) === fx.folder)
   const have = store.read() catch () => undefined
   if (have === undefined) return lost
   const capture = have.notes.find((note) => note.format?.kind === "voice" && audioIdOf(note) === id)
-  if (capture === undefined && segments.length === 0) return failed
+  if (capture === undefined && (segments.length === 0 || folders === undefined)) return failed
   const made = capture === undefined ? (store.create({
     content: "Voice note",
     format: { kind: "voice", data: { recordingId: id, audio: { audioId: id, durationMs: tape?.durationMs ?? 0 }, segments: segments.map((part) => ({ durationMs: part.durationMs })), ...(folder === undefined ? {} : { folderId: folder.id }) } },
@@ -409,7 +431,7 @@ effect function eraseRecording(fx: Extract<Rec.Effect, { readonly tag: "Erases" 
 
 function carry(fx: Rec.Effect, accepted: Rec.Moved): Job<Rec.Event, Scope | RecordingCommands | KeyValueStore.KeyValueStore, SentBy<Actor>> {
   return match (fx) {
-    when { tag: "Captures" }: run("capture", capture(fx), phone);
+    when { tag: "Captures" }: run(`capture ${fx.capture}`, effect { try (try RecordingCommands).starting.withPermit(capture(fx)) }, phone);
     when { tag: "Tells" }: run("command", command(fx, accepted.state), phone);
     when { tag: "Finishes" }: answer(`finish ${fx.ticket}`, commitRecording(fx), { type: "finished", ticket: fx.ticket, ok: false, known: false, note: 0 }, phone);
     when { tag: "Looks" }: answer("lookup", findRecording(fx), { type: "noteFound", ticket: fx.ticket, ok: false, note: 0 }, phone);
@@ -493,7 +515,8 @@ const updates = started(effect {
     const owner = numberOf("owner", identity)
     if (before.owner !== owner || before.take === 0 || tape.recordingId === undefined) return undefined
     const mapped = try takes.recordingFor(owner, before.take)
-    if (mapped !== undefined && tape.recordingId !== mapped) return undefined
+    const bound = try takes.boundTake(owner, tape.recordingId)
+    if ((mapped !== undefined && tape.recordingId !== mapped) || (bound !== undefined && bound !== before.take)) return undefined
     const peak = tape.state === "recording" && tape.peak !== undefined ? Math.max(0, Math.min(1, tape.peak)) : undefined
     try shown.tell(owner, before.take, tape.durationMs ?? 0, peak)
     return before
@@ -580,7 +603,7 @@ function storedMicrophone(key: string, start?: Mic.Microphone) {
 
 export const recording = Layer.provideMerge(together(
   reacting(Rec, { keep: 1, open: effect {
-    const tape = try currentTape()
+    const tape = try tapeAtStart
     return [{ type: "restart", intact: tape !== undefined, found: tape?.segments?.length ?? 0, going: tape?.state === "recording" }, phone] as const
   }, carry }),
   reacting({ ...Mic, stored: storedMicrophone }, { keep: 1, open: [{ type: "restart" }, phone], carry: microphone }),

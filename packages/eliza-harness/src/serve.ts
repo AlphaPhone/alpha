@@ -58,6 +58,12 @@ function realSpeech(): RealSpeech | undefined {
 
 /** What tells the page its `/cloud` relays speech (spec/app/voice/index.md, "What voice asks the phone and the voice service to do"). */
 const speechOffered = { tag: "meta", attrs: { name: "alpha-cloud-speech", content: "/cloud" }, injectTo: "head-prepend" as const };
+
+type RunningEliza = Awaited<ReturnType<typeof startEliza>>;
+
+/** What runs over each kept directory: a restarting dev server makes its next plugin before it closes, and only one may hold the directory's databases. */
+const kept = new Map<string, RunningEliza>();
+
 /**
  * eliza's agent and cloud at the dev server's `/agent` and `/cloud`: the processes the journeys start (services.ts), over
  * state of this run alone; the agent's and the cloud's are kept in the directory `ALPHA_ELIZA_STATE` names, where one is
@@ -66,7 +72,8 @@ const speechOffered = { tag: "meta", attrs: { name: "alpha-cloud-speech", conten
  * it out of every build.
  */
 export function eliza(): Plugin {
-  let running: Awaited<ReturnType<typeof startEliza>> | undefined;
+  let running: RunningEliza | undefined;
+  let interrupted: (() => void) | undefined;
   let speech: RealSpeech | undefined;
   return {
     name: "alpha-eliza",
@@ -74,7 +81,11 @@ export function eliza(): Plugin {
     async config() {
       try {
         speech = realSpeech();
-        running = await startEliza(process.env.ALPHA_ELIZA_STATE, realModel(), speech);
+        const model = realModel();
+        const keep = process.env.ALPHA_ELIZA_STATE;
+        if (keep !== undefined) await kept.get(keep)?.stop();
+        running = await startEliza(keep, model, speech);
+        if (keep !== undefined) kept.set(keep, running);
         const { agent, cloud, key } = running;
         const under = (prefix: string) => (route: string) => route.slice(prefix.length) || "/";
         return {
@@ -93,9 +104,12 @@ export function eliza(): Plugin {
     },
     transformIndexHtml: () => (speech === undefined ? [] : [speechOffered]),
     configureServer(server) {
-      server.httpServer?.once("close", () => {
-        void running?.stop();
-      });
+      interrupted = () => void server.close().finally(() => process.exit(130));
+      process.once("SIGINT", interrupted);
+    },
+    async closeServer() {
+      if (interrupted !== undefined) process.off("SIGINT", interrupted);
+      await running?.stop();
     },
   };
 }

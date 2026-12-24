@@ -576,14 +576,14 @@ export function PhotoGraphPanel({ runtime }: PhotoGraphPanelProps) {
   const shelf = runtime.runSync(PhotoGraphShelf);
   const snap = useSyncExternalStore(shelf.subscribe, shelf.snapshot, shelf.snapshot);
   const [question, setQuestion] = useState("");
-  const [searchQuery, setSearchQuery] = useState("");
+  const [searchQuery, setSearchQuery] = useState(snap.query);
   const [selectedRecord, setSelectedRecord] = useState<PhotoGraphRecord | null>(null);
   const [visibleLimit, setVisibleLimit] = useState(listPageSize);
   const state = graph.state;
   if (!state || !state.available) return null;
 
   const busy = state.scanning || snap.pickingPhotos || snap.scanProgress?.isScanning === true;
-  const visible = filterPhotoGraphRecords(snap.records, state.filter, searchQuery);
+  const visible = filterPhotoGraphRecords(snap.records, state.filter);
   const rendered = visible.slice(0, visibleLimit);
   const remainingRows = Math.max(0, visible.length - rendered.length);
   const activeDetail = selectedRecord === null

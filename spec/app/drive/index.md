@@ -332,7 +332,10 @@ pure def accountUpdated(d: Drive, signedIn: bool, account: int, grant: DriveGran
   val forget = switched or not(allowsDrive(grant, DriveRead))
   val canWriteNow = signedIn and online and account > 0 and allowsDrive(grant, DriveWrite)
   val narrowed = not(switched) and allowsDrive(d.grant, DriveWrite) and not(allowsDrive(grant, DriveWrite))
-  val nextMutation = if (canWriteNow and not(switched)) d.mutation else A::cutOff(d.mutation)
+  val nextMutation =
+    if (canWriteNow and not(switched)) d.mutation
+    else if (A::inFlight(d.mutation) or (not(switched) and allowsDrive(grant, DriveWrite))) A::cutOff(d.mutation)
+    else A::plan(d.mutation.id)
   val nextUpload = if (canWriteNow and not(switched)) d.upload else A::cutOff(d.upload)
   val nextUploadStatus =
     if (A::inFlight(d.upload) and not(A::inFlight(nextUpload)))
@@ -570,6 +573,20 @@ pure def listingAnswered(d: Drive, ticket: int, ok: bool, hasMore: bool, failure
   }
 ```
 
+### A listing that failed says so and can be asked for again as it was
+
+A failed listing never leaves an earlier folder's, tab's or search's files
+under the new heading, nor looks like an empty one. Trying again asks for the
+same view, search and page.
+
+```quint
+pure def canRetryListing(d: Drive, by: Actor): bool =
+  by == Owner and readableHere(d) and d.listing.status == R::Failed and d.drawerView != SettingsView
+
+pure def retryListing(d: Drive, by: Actor): Moved =
+  fetchCurrent(d.searching, d.pageCursor, d)
+```
+
 ### Long-pressing enters multi-select mode, and device-local offline pinning, Copy link, Send a copy and Print work without write consent
 
 ```quint
@@ -663,7 +680,10 @@ Shared. Copying requires a non-folder item; converting to Workspace requires
 an unconverted `OfficeFile`; `AddShortcut` creates a Drive shortcut
 (`application/vnd.google-apps.shortcut`) pointing to `target` in `dest`;
 Trash restore applies only in Trash; multi-select batch actions act on
-`selectedIds`.
+`selectedIds`. The owner may retry a change Drive refused, as it was asked for
+and under its own number, until the account changes, the write grant goes or
+the app restarts; one that may have happened is never retried. When the service
+fails rather than refuses, the change may have happened.
 
 ```quint
 pure def isCreateMutation(kind: MutationKind): bool =
@@ -717,13 +737,27 @@ pure def canMutationEnded(d: Drive, attemptId: int): bool =
 
 pure def mutationEnded(d: Drive, attemptId: int, confirmed: bool, known: bool): Drive =
   { ...d, mutation: A::conclude(d.mutation, confirmed, known) }
+
+pure def canRetryMutation(d: Drive, by: Actor): bool =
+  by == Owner and writableOnline(d) and d.mutation.outcome == A::Refused
+
+pure def retryMutation(d: Drive, by: Actor): Moved =
+  val att = A::dispatch(A::record(d.mutation))
+  {
+    state: { ...d, mutation: att },
+    out: List(RunMutation({ attempt: att.id, account: d.account, kind: d.mutationKind, targets: d.mutationTargets, dest: d.mutationDest })),
+  }
 ```
 
 ### Uploads enforce the 512 MiB cap, use resumable 256 KiB sessions above 5 MiB bound to their original folder, support Scan-to-PDF, and pause or resume cleanly
 
 The effect carries the 256 KiB quantum to the adapter. The managed client
 checks each non-final chunk against it. Progress may advance only to the
-offset acknowledged by the same upload session.
+offset acknowledged by the same upload session. A resumable upload that loses
+its connection pauses. A paused upload stays on screen with Resume and Cancel.
+While the owner keeps transfers to Wi-Fi and the phone is on another network,
+a resumable upload pauses, and a smaller upload, a download or an offline copy
+is refused with the reason; the choice is kept across restarts.
 
 ```quint
 pure def canStartUpload(d: Drive, source: UploadSource, sizeBytes: int, by: Actor): bool =
@@ -812,7 +846,8 @@ When a Workspace export exceeds the 10 MiB `files.export` limit (detected
 pre-flight or via async HTTP 403 `exportSizeLimitExceeded`), Drive enters
 `ExportLimitHit` and lets the owner fall back to Google Drive's long-running
 `files.download` operation (`startExportFallback` -> `RunLongDownload`,
-returning verified bytes through the managed client) or choose a smaller format. Initial binary
+returning verified bytes through the managed client) or choose a smaller format.
+Cancelling at the limit downloads nothing. Initial binary
 downloads always pass `acknowledgeAbuse: false`; only an explicit owner
 confirmation after Google's malware warning may retry with
 `acknowledgeAbuse: true`.
@@ -880,6 +915,12 @@ pure def startExportFallback(d: Drive, by: Actor): Moved =
       format: d.transferFormat,
     })),
   }
+
+pure def canDismissExportLimit(d: Drive, by: Actor): bool =
+  by == Owner and d.transferStatus == ExportLimitHit
+
+pure def dismissExportLimit(d: Drive, by: Actor): Drive =
+  { ...d, transferStatus: NoTransfer, failure: NoFailure }
 
 pure def canDownloadAbuseFlagged(d: Drive, attemptId: int): bool =
   A::canConclude(d.transfer, attemptId) and not(d.abuseAcknowledged) and not(d.transferViaDownloadOp) and not(isWorkspaceKind(d.transferKind))
@@ -952,6 +993,9 @@ pure def stepDownloadRespectsExportCapAndAbuseOptIn(before: Drive, via: str, aft
 
 ### Removing one or more selected items stages them in the same 5-second Undo window before committing to Trash
 
+Items Drive refused to trash are kept, and retrying them opens the Undo window
+again.
+
 ```quint
 pure def canStageTrash(d: Drive, itemId: int, now: int, by: Actor): bool =
   by == Owner and writableOnline(d) and inWritableList(d) and itemId > 0 and now >= 0
@@ -987,7 +1031,14 @@ pure def canTrashEnded(d: Drive, attemptId: int): bool =
   A::canConclude(d.trashAttempt, attemptId)
 
 pure def trashEnded(d: Drive, attemptId: int, confirmed: bool, known: bool): Drive =
-  { ...d, trashAttempt: A::conclude(d.trashAttempt, confirmed, known), trashTargets: Set() }
+  { ...d, trashAttempt: A::conclude(d.trashAttempt, confirmed, known), trashTargets: if (known and not(confirmed)) d.trashTargets else Set() }
+
+pure def canRetryTrash(d: Drive, now: int, by: Actor): bool =
+  by == Owner and writableOnline(d) and now >= 0 and d.trashAttempt.outcome == A::Refused
+    and d.trashTargets.size() > 0 and d.trashUndo.holding != U::Held
+
+pure def retryTrash(d: Drive, now: int, by: Actor): Drive =
+  { ...d, trashUndo: U::hold(now, trashWindowMs) }
 
 pure def stepTrashCommitsOnlyAfterUndoWindow(before: Drive, via: str, after: Drive, out: List[Effect]): bool =
   out.every(e => match e {
@@ -1008,7 +1059,7 @@ pure def restart(d: Drive): Drive =
     pinVisit: d.pinVisit + 1,
     searchPause: R::noTypingPause,
     listing: R::retire(d.listing),
-    mutation: A::cutOff(d.mutation),
+    mutation: if (A::inFlight(d.mutation)) A::cutOff(d.mutation) else A::plan(d.mutation.id),
     upload: A::cutOff(d.upload),
     uploadStatus: if (A::inFlight(d.upload) or d.uploadStatus == UploadPaused) UploadFailed else d.uploadStatus,
     transfer: A::cutOff(d.transfer),
@@ -1046,6 +1097,8 @@ pure def lawAgentCannotMutateTrashOrAckAbuse(d: Drive, kind: MutationKind, targe
     and not(canStartUpload(d, UploadLocalFile, 1024, Agent))
     and not(canStageTrash(d, itemId, now, Agent))
     and not(canStageBatchTrash(d, now, Agent))
+    and not(canRetryMutation(d, Agent))
+    and not(canRetryTrash(d, now, Agent))
     and not(canConfirmAbuseDownload(d, Agent))
     and not(canStartExportFallback(d, Agent))
     and not(canToggleOfflinePin(d, itemId, targetKind, Agent))
@@ -1058,6 +1111,8 @@ pure def lawAgentCannotMutateTrashOrAckAbuse(d: Drive, kind: MutationKind, targe
 pure val eval_refuse_canConfirmAbuseDownload = { by: Agent }
 pure val eval_refuse_canStageTrash = { itemId: 1, now: 1000, by: Agent }
 pure val eval_refuse_canStageBatchTrash = { now: 1000, by: Agent }
+pure val eval_refuse_canRetryMutation = { by: Agent }
+pure val eval_refuse_canRetryTrash = { now: 1000, by: Agent }
 pure val eval_refuse_canBeginMutation = { kind: CreateFolder, target: 0, targetKind: DriveFolder, dest: 0, by: Agent }
 pure val eval_refuse_canStartExportFallback = { by: Agent }
 ```
@@ -1144,6 +1199,21 @@ pure val eval_witness_canBatchMutation = (
   ("accountUpdated", true, 1, { read: true, write: true }, true, Owner),
   ("toggleSelect", 1, Owner),
   ("batchMutation", ToggleStar, 0, Owner),
+)
+
+pure val eval_witness_canRetryMutation = (
+  ("accountUpdated", true, 1, { read: true, write: true }, true, Owner),
+  ("beginMutation", RenameItem, 1, PdfFile, 0, Owner),
+  ("mutationEnded", 1, false, true, Owner),
+  ("retryMutation", Owner),
+)
+
+pure val eval_witness_canRetryTrash = (
+  ("accountUpdated", true, 1, { read: true, write: true }, true, Owner),
+  ("stageTrash", 1, 1000, Owner),
+  ("releaseTrash", 7000, Owner),
+  ("trashEnded", 1, false, true, Owner),
+  ("retryTrash", 8000, Owner),
 )
 
 pure val eval_witness_canStageBatchTrash = (

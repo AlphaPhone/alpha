@@ -1,6 +1,6 @@
 // The studio's page: 48px top pipeline bar, 224px left rail, active lens canvas (Stories, States, Layout, Split),
 // on-demand Activity Drawer, and ⌘K Command Palette. README, "Studio".
-import { Component, Suspense, lazy, useEffect, useState, type ReactNode } from "react";
+import { Component, Suspense, createElement, lazy, useEffect, useState, type ComponentType, type ReactNode } from "react";
 import { Alert, Button, EmptyState, Skeleton, Spinner, cn } from "@repo/ui";
 import {
   S, can, connect, current, dirtySpecs, doneEditing, focusLater, focusRow, graphOf, setCmdOpen,
@@ -9,13 +9,20 @@ import {
 import { TopBar } from "./TopBar.tsx";
 import { Rail } from "./Rail.tsx";
 import { Spec } from "./Spec.tsx";
-const Components = lazy(() => import("./Components.tsx").then((m) => ({ default: m.Components })));
-const StateGraph = lazy(() => import("./StateGraph.tsx").then((m) => ({ default: m.StateGraph })));
-const SplitView = lazy(() => import("./SplitView.tsx").then((m) => ({ default: m.SplitView })));
-const Prototypes = lazy(() => import("./Prototypes.tsx").then((m) => ({ default: m.Prototypes })));
-const BuildOverlays = lazy(() => import("./Build.tsx").then((m) => ({ default: m.BuildOverlays })));
 
-class ChunkErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+/** A view loaded when it is first shown. React keeps the error of a lazy view that did not load, so `reload` makes another. */
+function lazyView<P extends object>(load: () => Promise<ComponentType<P>>) {
+  const make = () => lazy(async () => ({ default: await load() }));
+  let Loaded = make();
+  return Object.assign((props: P) => createElement(Loaded as ComponentType<P>, props), { reload: () => { Loaded = make(); } });
+}
+const Components = lazyView(() => import("./Components.tsx").then((m) => m.Components));
+const StateGraph = lazyView(() => import("./StateGraph.tsx").then((m) => m.StateGraph));
+const SplitView = lazyView(() => import("./SplitView.tsx").then((m) => m.SplitView));
+const Prototypes = lazyView(() => import("./Prototypes.tsx").then((m) => m.Prototypes));
+const BuildOverlays = lazyView(() => import("./Build.tsx").then((m) => m.BuildOverlays));
+
+class ChunkErrorBoundary extends Component<{ view: { reload: () => void }; children: ReactNode }, { failed: boolean }> {
   override state = { failed: false };
   static getDerivedStateFromError() { return { failed: true }; }
   override render() {
@@ -24,7 +31,7 @@ class ChunkErrorBoundary extends Component<{ children: ReactNode }, { failed: bo
       <div className="mx-auto flex w-full max-w-160 flex-col gap-3 p-6">
         <Alert variant="destructive">Could not load this view. Studio may be offline or rebuilt — your unsaved edits are preserved.</Alert>
         <div className="flex gap-2">
-          <Button variant="outline" size="sm" onClick={() => this.setState({ failed: false })}>Retry</Button>
+          <Button variant="outline" size="sm" onClick={() => { this.props.view.reload(); this.setState({ failed: false }); }}>Retry</Button>
           <Button variant="outline" size="sm" onClick={() => location.reload()}>Reload page</Button>
         </div>
       </div>
@@ -100,7 +107,7 @@ export function App() {
             )}
             {S.view === "prototypes" ? (
               <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-                <ChunkErrorBoundary key={S.view}>
+                <ChunkErrorBoundary key={S.view} view={Prototypes}>
                   <Suspense fallback={<ViewFallback />}><Prototypes /></Suspense>
                 </ChunkErrorBoundary>
               </div>
@@ -108,16 +115,16 @@ export function App() {
               <div className="mx-auto flex w-full max-w-220 flex-col gap-4 px-8 pt-6"><Skeleton className="h-8 w-1/2" /><Skeleton className="h-24" /><Skeleton className="h-24" /></div>
             ) : S.view === "components" && S.components ? (
               <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-                <ChunkErrorBoundary key={S.view}>
+                <ChunkErrorBoundary key={S.view} view={Components}>
                   <Suspense fallback={<ViewFallback />}><Components index={S.components} /></Suspense>
                 </ChunkErrorBoundary>
               </div>
             ) : S.view === "split" && S.components ? (
-              <ChunkErrorBoundary key={S.view}>
+              <ChunkErrorBoundary key={S.view} view={SplitView}>
                 <Suspense fallback={<ViewFallback />}><SplitView spec={spec} graph={graph} index={S.components} /></Suspense>
               </ChunkErrorBoundary>
             ) : S.view === "states" && spec ? (
-              <ChunkErrorBoundary key={S.view}>
+              <ChunkErrorBoundary key={S.view} view={StateGraph}>
                 <Suspense fallback={<ViewFallback />}><StateGraph spec={spec} graph={graph} /></Suspense>
               </ChunkErrorBoundary>
             ) : spec ? (
@@ -131,7 +138,7 @@ export function App() {
         </div>
       </div>
       {hasOverlay && (
-        <ChunkErrorBoundary key={`${S.drawer}:${S.cmdOpen}:${publishing}:${discarding}:${S.reviewOpen}:${S.overwrite.length}`}>
+        <ChunkErrorBoundary view={BuildOverlays} key={`${S.drawer}:${S.cmdOpen}:${publishing}:${discarding}:${S.reviewOpen}:${S.overwrite.length}`}>
           <Suspense fallback={<div role="status" aria-label="Loading overlay" className="fixed inset-0 z-sheet flex items-center justify-center bg-background/20"><Spinner label="Loading" /></div>}>
             <BuildOverlays publishing={publishing} setPublishing={setPublishing} discarding={discarding} setDiscarding={setDiscarding} />
           </Suspense>

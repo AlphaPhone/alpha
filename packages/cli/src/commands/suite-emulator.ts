@@ -158,11 +158,11 @@ export interface EmulatorE2eReport {
   readonly stages: readonly EmulatorStageResult[];
 }
 
-const PLANNED_STAGES: readonly EmulatorStageResult[] = [
+const plannedStages = (plan: EmulatorToolchainPlan): readonly EmulatorStageResult[] => [
   {
     stage: "ensure-avd",
     status: "planned",
-    detail: `Ensure AVD ${DEFAULT_AVD_NAME} exists using ${DEFAULT_SYSTEM_IMAGE}`,
+    detail: `Ensure AVD ${plan.avdName} exists using ${plan.systemImage}`,
   },
   {
     stage: "boot-emulator",
@@ -233,6 +233,7 @@ function isCoreApkPath(apkPath: string): boolean {
     || base.includes("alpha-launcher")
     || base.includes("alpha-phone")
     || base.startsWith("launcher-")
+    || base.startsWith("core-")
     || base.startsWith("app-");
 }
 
@@ -713,8 +714,13 @@ export async function ensureAndBootEmulator(
     env: emulatorEnv,
   });
   bootedProcess.unref();
-  const serial = await waitForEmulatorBoot(plan.adbPath, priorSerials, timeoutSeconds, undefined, bootedProcess);
-  return { serial, bootedProcess, avdDetail };
+  try {
+    const serial = await waitForEmulatorBoot(plan.adbPath, priorSerials, timeoutSeconds, undefined, bootedProcess);
+    return { serial, bootedProcess, avdDetail };
+  } catch (error) {
+    await stopBootedEmulator(plan.adbPath, undefined, bootedProcess);
+    throw error;
+  }
 }
 
 /** Cleanly shut down a booted emulator process via `adb -s <serial> emu kill` and wait up to 15s for exit. */
@@ -998,7 +1004,7 @@ export async function runEmulatorE2e(flags: EmulatorE2eFlags, ctx: CliContext): 
       "boot-emulator": "Wait for Android to report boot completion",
       teardown: "Leave the attached device running",
     };
-    const stages = flags.serial === undefined ? PLANNED_STAGES : PLANNED_STAGES.map((stage) => ({
+    const stages = flags.serial === undefined ? plannedStages(plan) : plannedStages(plan).map((stage) => ({
       ...stage,
       detail: attachedSteps[stage.stage] ?? stage.detail,
     }));

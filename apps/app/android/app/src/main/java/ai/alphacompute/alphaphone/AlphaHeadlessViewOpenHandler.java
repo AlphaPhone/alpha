@@ -105,6 +105,8 @@ public final class AlphaHeadlessViewOpenHandler {
     private static final long ACTION_CALLBACK_TIMEOUT_MS = 1_500L;
     private static final long MAPS_ACTION_CALLBACK_TIMEOUT_MS = 8_000L;
     private static final long SAVED_NOTE_CALLBACK_TIMEOUT_MS = 3_000L;
+    /** Files answers once the place it opened is listed, within 4 seconds. */
+    private static final long FILES_CALLBACK_TIMEOUT_MS = 5_000L;
     private static final long TELEGRAM_SAVED_CALLBACK_TIMEOUT_MS = 4_000L;
     private static final long HANDOFF_DEDUP_WINDOW_MS = 3_000L;
     private static final long BACK_TRANSITION_TIMEOUT_MS = 1_000L;
@@ -3441,7 +3443,8 @@ public final class AlphaHeadlessViewOpenHandler {
                     return true;
                 }
                 Boolean confirmed = confirmation(callbackResult, executor,
-                    savedNote ? SAVED_NOTE_CALLBACK_TIMEOUT_MS : ACTION_CALLBACK_TIMEOUT_MS);
+                    savedNote ? SAVED_NOTE_CALLBACK_TIMEOUT_MS
+                        : "files".equals(route.appKey()) ? FILES_CALLBACK_TIMEOUT_MS : ACTION_CALLBACK_TIMEOUT_MS);
                 if (Boolean.TRUE.equals(confirmed)) return true;
                 if (!executor.isCurrent()) return false;
                 clearLastLaunchedView();

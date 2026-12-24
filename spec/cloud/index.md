@@ -218,7 +218,7 @@ only when every route is a device route the page may use"). The service
 document and a device's own sign-out belong to sign-in and go through
 eliza's sign-in plugin.
 
-### Each route of Alpha's cloud table is one of eliza's device routes by method and path, buffered, outside sign-in, and needs no fresh or stepped-up session
+### Each route of Alpha's cloud table is one of eliza's device routes by method and path, buffered, outside sign-in, and needs no stepped-up session
 
 The phone attaches the credential for each route. The page never holds
 it (`spec/os/signIn/cloudRequests.md`). Google status, accounts, browser
@@ -231,21 +231,23 @@ A missing mail lease prompts
 another sign-in for mail without ending the current account session. The
 phone distinguishes that refusal from a missing session and from a billing
 request that needs reauthentication (`spec/app/platform/index.md`).
-Alpha never asks for a fresh or stepped-up
-session, so a route that needs one, or the sign-in's own session family,
-could never be sent. Sign-in owns the routes under `/api/v1/auth/`,
+The billing portal and every change to a running plan need a recent sign-in
+(`FreshSession`). The phone sends them with that account session, and
+the cloud refuses one that is too old. Alpha never asks for a stepped-up
+session, so a route that needs one, or the sign-in's own session family
+(`NeverAsked`), could never be sent. Sign-in owns the routes under `/api/v1/auth/`,
 `/api/v1/app-auth/`, `/api/v1/api-keys/`, `/api/public/` and
 `/api/v1/voice/speech/`.
 
 ```quint
 type Verb = Get | Post | Patch | Delete
-type Auth = Public | KeyOrSession | Mail | Session | FreshOnly
+type Auth = Public | KeyOrSession | Mail | Session | FreshSession | NeverAsked
 type Listing = { matches: int, buffered: bool, auth: Auth }
 
 pure val signInPrefixes: List[str] = List("/api/v1/auth/", "/api/v1/app-auth/", "/api/v1/api-keys/", "/api/public/", "/api/v1/voice/speech/")
 
 pure def pageRoute(listing: Listing, underSignIn: bool): bool =
-  listing.matches == 1 and listing.buffered and not(underSignIn) and listing.auth != FreshOnly
+  listing.matches == 1 and listing.buffered and not(underSignIn) and listing.auth != NeverAsked
 ```
 
 ### The table lists every route Alpha's screens and eliza's managed mail client send, each with the query keys they send
@@ -268,6 +270,16 @@ pure val cloudTable: List[TableRoute] = List(
   { verb: Get, path: "/api/v1/subscriptions/plans", query: List() },
   { verb: Post, path: "/api/v1/subscriptions/checkout", query: List() },
   { verb: Post, path: "/api/v1/subscriptions/checkout/confirm", query: List() },
+  { verb: Post, path: "/api/v1/subscriptions/portal", query: List() },
+  { verb: Post, path: "/api/v1/subscriptions/cancel", query: List() },
+  { verb: Post, path: "/api/v1/subscriptions/cancel/undo", query: List() },
+  { verb: Get, path: "/api/v1/subscriptions/cancel/undo/review", query: List() },
+  { verb: Post, path: "/api/v1/subscriptions/upgrade/review", query: List() },
+  { verb: Post, path: "/api/v1/subscriptions/upgrade/confirm", query: List() },
+  { verb: Post, path: "/api/v1/subscriptions/upgrade/{commandId}/payment", query: List() },
+  { verb: Post, path: "/api/v1/subscriptions/downgrade/review", query: List() },
+  { verb: Post, path: "/api/v1/subscriptions/downgrade/confirm", query: List() },
+  { verb: Get, path: "/api/v1/subscriptions/commands", query: List("limit", "cursor") },
   { verb: Post, path: "/api/v1/subscription/redeem", query: List() },
   { verb: Get, path: "/api/v1/subscription/entitlement", query: List() },
   { verb: Get, path: "/api/v1/subscription/entitlement-keys", query: List() },

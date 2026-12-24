@@ -4,6 +4,10 @@ import type { CommandOverride, RemoteProject } from "./project.ts";
 
 export type TargetPresetId = "node" | "rust" | "python" | "foundry" | "solana" | "swift" | "kotlin";
 
+/** Setup runs before provision, so a tool a setup step uses is installed there too. Both land in ~/.local/bin, which is on a box's PATH. */
+const INSTALL_UV = "which uv || curl -LsSf https://astral.sh/uv/install.sh | sh";
+const INSTALL_FORGE = 'which forge || { mkdir -p "$HOME/.local/bin" && curl -fsSL https://raw.githubusercontent.com/foundry-rs/foundry/HEAD/foundryup/foundryup | FOUNDRY_DIR="$HOME/.local" bash; }';
+
 export const TARGET_PRESETS: Readonly<Record<TargetPresetId, RemoteProject>> = {
   node: {
     setup: ["pnpm install --frozen-lockfile --prefer-offline"],
@@ -27,7 +31,7 @@ export const TARGET_PRESETS: Readonly<Record<TargetPresetId, RemoteProject>> = {
     cpus: 4,
   },
   python: {
-    setup: ["uv sync --frozen"],
+    setup: [INSTALL_UV, "uv sync --frozen"],
     setupInputs: ["pyproject.toml", "uv.lock", ".python-version", "**/pyproject.toml", "**/uv.lock", "**/pyrightconfig.json", "**/ruff.toml", "**/.ruff.toml"],
     lazyOutputs: [
       ".venv/**", "**/.venv/**", "**/__pycache__/**",
@@ -39,16 +43,16 @@ export const TARGET_PRESETS: Readonly<Record<TargetPresetId, RemoteProject>> = {
       "gen/traces/**", "**/gen/traces/**",
     ],
     provision: [
-      "which uv || curl -LsSf https://astral.sh/uv/install.sh | sh",
+      INSTALL_UV,
       "which ruff || uv tool install ruff",
     ],
     memoryGb: 6,
   },
   foundry: {
-    setup: ["forge install --no-commit"],
+    setup: [INSTALL_FORGE, "forge install"],
     setupInputs: ["foundry.toml", "remappings.txt", ".gitmodules"],
     lazyOutputs: ["out/**", "cache/**", "**/out/**", "**/cache/**", "gen/traces/**", "**/gen/traces/**"],
-    provision: ["which forge || foundryup"],
+    provision: [INSTALL_FORGE],
     memoryGb: 8,
   },
   solana: {
@@ -227,6 +231,7 @@ export function detectTargetPresets(root: string): RemoteProject {
       } else {
         setup = [hasUvLock ? "uv sync --frozen" : "uv sync"];
       }
+      setup.unshift(INSTALL_UV);
       const wantsPyright = typesModes.has("pyright") || typesModes.has("auto") || typesModes.size === 0;
       const provision = [
         ...(base.provision ?? []),
@@ -242,6 +247,7 @@ export function detectTargetPresets(root: string): RemoteProject {
     if (id === "foundry") {
       const provision = [
         ...(base.provision ?? []),
+        ...(["halmos", "slither", "audit"].some((mode) => verifyModes.has(mode)) ? [INSTALL_UV] : []),
         ...(verifyModes.has("halmos") ? ["which halmos || uv tool install halmos"] : []),
         ...(verifyModes.has("slither") || verifyModes.has("audit") ? ["which slither || uv tool install slither-analyzer"] : []),
         ...(verifyModes.has("aderyn") || verifyModes.has("audit") ? ["which aderyn || cargo install aderyn --locked"] : []),

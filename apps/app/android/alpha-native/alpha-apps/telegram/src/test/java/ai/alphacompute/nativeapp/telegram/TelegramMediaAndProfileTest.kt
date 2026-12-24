@@ -93,6 +93,9 @@ class TelegramMediaAndProfileTest {
             if (basePath == "/api/telegram/account/history" && "1001" in frame.path) {
                 return BrokerResponseFrame(frame.callId, 200, savedHistory)
             }
+            if (basePath == "/api/telegram/account/history" && "user%3A43" in frame.path) {
+                return BrokerResponseFrame(frame.callId, 200, """{"messages":[]}""")
+            }
             val response = when (basePath) {
                 "/api/telegram/account/search" -> BrokerResponseFrame(frame.callId, 200, """{"chats":[],"messages":[]}""")
                 "/api/telegram/account/status" -> BrokerResponseFrame(
@@ -146,6 +149,12 @@ class TelegramMediaAndProfileTest {
                             200,
                             """{"chat":"user:1001","kind":"DirectMessage","title":"$meFirstName $meLastName","firstName":"$meFirstName","lastName":"$meLastName","username":"nubs","about":"$meAbout","photoVersion":"$mePhotoVersion"}""",
                         )
+                    } else if (frame.path.contains("user%3A43")) {
+                        BrokerResponseFrame(
+                            frame.callId,
+                            200,
+                            """{"chat":"user:43","kind":"DirectMessage","title":"Ben","username":"ben","photoVersion":"4301"}""",
+                        )
                     } else if (isPage2) {
                         BrokerResponseFrame(
                             frame.callId,
@@ -188,6 +197,11 @@ class TelegramMediaAndProfileTest {
                         """{"outcome":"delivered","chat":"user:42","message":$msgId,"pinned":${!unpin}}""",
                     )
                 }
+                "/api/telegram/account/send" -> BrokerResponseFrame(
+                    frame.callId,
+                    200,
+                    """{"outcome":"delivered","message":{"id":50,"chat":"${body?.stringOrNull("chat")}","date":1700000020,"text":"${body?.stringOrNull("text")}","out":true}}""",
+                )
                 "/api/telegram/account/proposals" -> BrokerResponseFrame(frame.callId, 200, """{}""")
                 "/api/telegram/account/front" -> BrokerResponseFrame(frame.callId, 200, """{"ok":true}""")
                 "/api/telegram/account/read" -> BrokerResponseFrame(
@@ -451,6 +465,7 @@ class TelegramMediaAndProfileTest {
         assertEquals(2, fetches.get())
     }
 
+    // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"
     @Test
     fun peerProfileEditMeProfileForwardAndPinWireExactPayloads() = runTest {
         val probe = MediaTelegramProbe(sampleJpegBytes, samplePngBytes)
@@ -469,12 +484,33 @@ class TelegramMediaAndProfileTest {
         assertNull(store.uiState.value.loadedProfile?.nextMembersOffset)
         store.closeProfile()
 
+        val ben = TelegramChat("user:43", "Ben", username = "ben", photoVersion = "4301")
+        store.openMember(requireNotNull(store.uiState.value.loadedProfile).members.single { it.id == "user:43" })
+        assertEquals(ben, store.uiState.value.activeChat)
+        store.updateComposer("Hi Ben")
+        assertTrue(store.sendMessage())
+        assertEquals("user:43", probe.calls.last { it.first.endsWith("/send") }.second?.stringOrNull("chat"))
+        store.closeChat()
+        val link = requireNotNull(TelegramIntentParser.parse("android.intent.action.VIEW", "tg://user?id=43&text=On+my+way"))
+        assertTrue(store.handleDeepLink(link) { true })
+        assertEquals(ben, store.uiState.value.activeChat)
+        assertEquals("On my way", store.uiState.value.composerText)
+        store.closeChat()
+
         store.openEditProfile()
         assertEquals("Building Alpha", store.uiState.value.meAbout)
         val (validPfp, pfpErr) = TelegramMediaPolicy.validateProfilePhoto(samplePngBytes, "me.png", "image/png")
         assertNull(pfpErr)
         assertNotNull(validPfp)
+        val typed = TelegramProfileEdits(lastName = "Prime", about = "Updated bio")
+        store.updateProfileEdits(typed)
+        store.setResumed(false)
+        assertTrue(store.uiState.value.checkingIdentity)
+        store.setResumed(true)
+        store.refreshStatusAndData()
         store.stageProfilePhoto(validPfp!!)
+        assertFalse(store.uiState.value.checkingIdentity)
+        assertEquals(typed, store.uiState.value.profileEdits)
         assertTrue(store.saveMeProfile("Nubs", "Prime", "Updated bio"))
 
         val meReq = probe.calls.lastOrNull { it.first == "/api/telegram/account/me/profile" }

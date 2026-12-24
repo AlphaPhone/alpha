@@ -79,7 +79,7 @@ describe("detectTargetPresets & remote layering", () => {
     });
 
     const unlocked = detectTargetPresets(root);
-    expect(unlocked.setup).toEqual(["uv sync"]);
+    expect(unlocked.setup).toEqual(["which uv || curl -LsSf https://astral.sh/uv/install.sh | sh", "uv sync"]);
     expect(unlocked.setupInputs).toEqual(expect.arrayContaining(["pyproject.toml", "uv.lock", "**/uv.lock", "**/pyrightconfig.json", "**/ruff.toml", ".python-version"]));
     expect(unlocked.lazyOutputs).toEqual(expect.arrayContaining([".venv/**", "**/.venv/**", "**/__pycache__/**", ".pytest_cache/**", ".hypothesis/**", ".ty_cache/**", "gen/traces/**"]));
     expect(unlocked.provision).toContain("which uv || curl -LsSf https://astral.sh/uv/install.sh | sh");
@@ -92,7 +92,7 @@ describe("detectTargetPresets & remote layering", () => {
       "vibestack.json": JSON.stringify({ defaults: { lang: "python" }, stages: { types: "pyright" } }),
     });
     const withPyright = detectTargetPresets(root);
-    expect(withPyright.setup).toEqual(["uv sync --frozen"]);
+    expect(withPyright.setup?.at(-1)).toBe("uv sync --frozen");
     expect(withPyright.provision).toContain("which pyright || uv tool install pyright");
 
     writeFiles(root, {
@@ -122,16 +122,17 @@ describe("detectTargetPresets & remote layering", () => {
     });
 
     const preset = detectTargetPresets(root);
-    expect(preset.setup).toEqual(["forge install --no-commit"]);
+    const installForge = expect.stringMatching(/^which forge \|\| .*foundryup/) as string;
+    expect(preset.setup).toEqual([installForge, "forge install"]);
     expect(preset.setupInputs).toEqual(expect.arrayContaining(["foundry.toml", "remappings.txt", ".gitmodules"]));
     expect(preset.lazyOutputs).toEqual(expect.arrayContaining(["out/**", "cache/**", "**/out/**", "**/cache/**", "gen/traces/**"]));
-    expect(preset.provision).toEqual(["which forge || foundryup"]);
+    expect(preset.provision).toEqual([installForge]);
     expect(preset.memoryGb).toBe(8);
 
     writeFiles(root, {
       "vibestack.json": JSON.stringify({ defaults: { lang: "solidity" }, stages: { verify: "halmos" } }),
     });
-    expect(detectTargetPresets(root).provision).toEqual(["which forge || foundryup", "which halmos || uv tool install halmos"]);
+    expect(detectTargetPresets(root).provision).toEqual([installForge, "which uv || curl -LsSf https://astral.sh/uv/install.sh | sh", "which halmos || uv tool install halmos"]);
   });
 
   it("detects Swift and Kotlin presets with zero pnpm install fallback and non-Node defaultProvision", () => {

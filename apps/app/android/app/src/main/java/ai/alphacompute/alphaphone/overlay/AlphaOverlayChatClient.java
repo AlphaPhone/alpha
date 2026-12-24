@@ -43,6 +43,7 @@ import java.io.IOException;
 import java.io.ByteArrayOutputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.text.BreakIterator;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -312,6 +313,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             onProposalReview(title, detail, approveLabel, cancelLabel, choose);
         }
         default void dismissTrackedProposalReview(String reviewId) {}
+        default void onReviewOutcome(String reviewId, String title, String detail) {}
         default BooleanSupplier readVisit() { return () -> true; }
         default BooleanSupplier filesDirectVisit() { return readVisit(); }
         default void onReadReply(String text, BooleanSupplier current) {}
@@ -490,7 +492,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
     private final AtomicReference<SpeechOrder> speechOrder = new AtomicReference<>(new SpeechOrder());
     private final AtomicReference<String> latestSpeechRequest = new AtomicReference<>();
-    private record Playback(String requestId, String playbackId) {
+    private record Playback(String requestId, String playbackId, Runnable rest) {
         boolean matches(JSONObject event) {
             return (event.has("playbackId") || event.has("requestId"))
                 && (!event.has("playbackId") || playbackId.equals(event.opt("playbackId")))
@@ -690,7 +692,20 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             @Override public void dismissReview(String reviewId) {
                 listener.dismissTrackedProposalReview(reviewId);
             }
+
+            @Override public void showOutcome(String reviewId, String title, String detail) {
+                listener.onReviewOutcome(reviewId, title, detail);
+            }
+
+            @Override public BooleanSupplier ownerVisit() {
+                return AlphaOverlayChatClient.this.ownerVisit();
+            }
         };
+    }
+
+    BooleanSupplier ownerVisit() {
+        Object owner = voiceOwner;
+        return () -> !closed.get() && owner == voiceOwner;
     }
 
     void setSpeechDispatchForTest(SpeechDispatch speechDispatchOverride) {
@@ -2765,7 +2780,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 BooleanSupplier visibleNow = () -> screen != null && leaseSourceCurrent.getAsBoolean()
                     && (screen.prepared == null || screen.prepared.isCurrent());
                 var visible = !browser && !hasUserAttachments && seeScreen && listener.isSeeScreenEnabled()
-                    && screen != null && screen.canShare() && !screen.ownedDirectActionApp && visibleNow.getAsBoolean() ? screen : null;
+                    && screen != null && screen.canShare() && !screen.ownedDirectActionApp && visibleNow.getAsBoolean()
+                    && (screen.prepared == null || screen.prepared.isClear()) ? screen : null;
                 payload = existingTurnPayload(prompt, visible, seeScreen, readingScreen, userAttachments, quotedText, forkContext);
                 if (visible != null) shared = new SharedScreen(epoch, visibleNow);
             }
@@ -4343,7 +4359,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             || "playbackStopped".equals(eventName)) && data != null) {
             Playback playing = sounding.get();
             if (playing != null && playing.matches(data)) {
-                onVoiceThread(() -> playbackEnded(playing));
+                onVoiceThread(() -> playbackEnded(playing, "playbackEnded".equals(eventName)));
             }
         } else if (("level".equals(eventName) || "rms".equals(eventName)) && data != null) {
             VoiceCapture capture = voiceCapture;
@@ -5038,7 +5054,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
 
     private void speakTurnReply(String text, BooleanSupplier current, BooleanSupplier screenCurrent) {
         var turn = spokenTurn.get();
-        if (turn != null) speakText(text, false,
+        if (turn != null) speakText(AlphaOverlayRichText.toSpokenText(text), false,
             () -> turn == spokenTurn.get() && !turn.interrupted && current.getAsBoolean(), turn, screenCurrent);
     }
 
@@ -5052,8 +5068,10 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         onVoiceThread(this::retireUnusedBargeInCapture);
     }
 
-    private void playbackEnded(Playback playing) {
-        if (sounding.compareAndSet(playing, null)) speechRequestEnded(playing.requestId());
+    private void playbackEnded(Playback playing, boolean heard) {
+        if (!sounding.compareAndSet(playing, null)) return;
+        if (heard && playing.rest() != null) playing.rest().run();
+        else speechRequestEnded(playing.requestId());
     }
 
     boolean speakText(String text) {
@@ -5119,16 +5137,28 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             order.requestId = requestId;
             latestSpeechRequest.set(requestId);
             speakerRequest.set(requestId);
-            bargeInGuard.recordSpokenText(truncate(text, MAX_LOCAL_TTS_CHARS));
             setSpeakingState(true);
         } finally {
             order.queued = false;
         }
-        if (speechOrder.get() != order || !requestId.equals(latestSpeechRequest.get())) return false;
+        return speakPart(text, order, requestId, dispatcher);
+    }
+
+    // spec/app/voice/index.md, "When the whole reply has been heard, Alpha listens for the next turn"
+    private boolean speakPart(String text, SpeechOrder order, String requestId, SpeechDispatch dispatcher) {
+        if (closed.get() || speechOrder.get() != order) {
+            speechRequestEnded(requestId);
+            return false;
+        }
+        if (!requestId.equals(latestSpeechRequest.get()) || !screenSpeechAllowed(order)) return false;
+        int end = speechPartEnd(text);
+        String part = text.substring(0, end);
+        String rest = text.substring(end);
+        bargeInGuard.recordSpokenText(part);
         JSONObject opts = new JSONObject();
         try {
             opts.put("requestId", requestId);
-            opts.put("text", truncate(text, MAX_LOCAL_TTS_CHARS));
+            opts.put("text", part);
             opts.put("replace", true);
         } catch (JSONException ignored) {
         }
@@ -5155,7 +5185,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                         playOpts.put("replace", true);
                     } catch (JSONException ignored) {
                     }
-                    var playing = new Playback(requestId, playbackId);
+                    var playing = new Playback(requestId, playbackId,
+                        rest.isBlank() ? null : () -> speakPart(rest, order, requestId, dispatcher));
                     sounding.set(playing);
                     boolean playAccepted;
                     try {
@@ -5167,12 +5198,12 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                             r -> onVoiceThread(() -> {
                                 if (sounding.get() == playing) startBargeInCaptureIfEchoCancelled(order, dispatcher);
                             }),
-                            (c, m) -> onVoiceThread(() -> playbackEnded(playing))
+                            (c, m) -> onVoiceThread(() -> playbackEnded(playing, false))
                         );
                     } catch (RuntimeException failed) {
                         playAccepted = false;
                     }
-                    if (!playAccepted) playbackEnded(playing);
+                    if (!playAccepted) playbackEnded(playing, false);
                 }),
                 (code, message) -> onVoiceThread(() -> {
                     if (settled.compareAndSet(false, true)) speechRequestEnded(requestId);
@@ -5183,6 +5214,16 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         }
         if (!accepted && settled.compareAndSet(false, true)) speechRequestEnded(requestId);
         return accepted;
+    }
+
+    private static int speechPartEnd(String text) {
+        if (text.length() <= MAX_LOCAL_TTS_CHARS) return text.length();
+        for (var breaks : List.of(BreakIterator.getSentenceInstance(), BreakIterator.getLineInstance(), BreakIterator.getCharacterInstance())) {
+            breaks.setText(text);
+            int end = breaks.preceding(MAX_LOCAL_TTS_CHARS + 1);
+            if (end > 0) return end;
+        }
+        return MAX_LOCAL_TTS_CHARS;
     }
 
     private static String extractNestedText(JSONObject obj) {

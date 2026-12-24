@@ -10,6 +10,9 @@ import ai.alphacompute.nativeapp.common.screen.ScreenInput
 import ai.alphacompute.nativeapp.common.screen.SearchPillDrawing
 import ai.alphacompute.nativeapp.common.ui.ContactPhotoQuery
 import ai.alphacompute.nativeapp.common.ui.ContactPhotoResolver
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.util.TimeZone
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -652,6 +655,27 @@ class MessagesLogicTest {
         assertNotNull(summary)
         assertFalse("OTP code must NEVER leak into summary", summary!!.contains("739104"))
         assertTrue(summary.contains("1 verification code redacted"))
+
+        val zone = TimeZone.getDefault()
+        TimeZone.setDefault(TimeZone.getTimeZone("America/New_York"))
+        try {
+            fun at(local: String) = LocalDateTime.parse(local).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+            fun label(sent: String, now: String) = SmsProviderMappers.groupRowsIntoThreads(
+                listOf(RawSmsRow("1", "t", "22000", "Hi", at(sent), SmsProviderMappers.MESSAGE_TYPE_INBOX, true)),
+                nowEpochMs = at(now),
+            ).single().timeLabel
+            assertEquals(
+                listOf("Sat", "Yesterday", "Tue", "Mar 8"),
+                listOf(
+                    label("2027-03-13T23:30", "2027-03-15T09:00"),
+                    label("2027-11-07T00:30", "2027-11-08T09:00"),
+                    label("2027-03-09T08:00", "2027-03-15T09:00"),
+                    label("2027-03-08T23:30", "2027-03-15T09:00"),
+                ),
+            )
+        } finally {
+            TimeZone.setDefault(zone)
+        }
     }
 
     @Test
@@ -1116,14 +1140,14 @@ class MessagesLogicTest {
         val viewIntent = requireNotNull(
             SmsIntentParser.parse(
                 action = "android.intent.action.VIEW",
-                dataUri = "sms:%2B14155550142?body=See%20you+at+5",
+                dataUri = "sms:%2B14155550142?body=See%20you+at+5+\uD83D\uDE00",
                 smsBodyExtra = null,
                 extraText = null,
             ),
         )
         assertEquals(listOf("+14155550142"), viewIntent.recipients)
         assertEquals("+14155550142", viewIntent.primaryRecipient)
-        assertEquals("See you at 5", viewIntent.body)
+        assertEquals("See you at 5 \uD83D\uDE00", viewIntent.body)
 
         val multiRecipient = requireNotNull(
             SmsIntentParser.parse(
@@ -1269,7 +1293,7 @@ class MessagesLogicTest {
         val assembled = IncomingSmsAssembler.assemble(
             listOf(
                 IncomingSmsPart("+14155550142", "Part one ", 1_764_750_000_000L),
-                IncomingSmsPart("+14155550142", "part two.", 1_764_750_000_000L),
+                IncomingSmsPart("+14155550142", "part two.", 1_764_750_001_000L),
                 IncomingSmsPart("   ", "ignored", 1_764_750_000_000L),
                 IncomingSmsPart("+14155550188", "Second sender", 1_764_750_001_000L),
             ),
@@ -1277,6 +1301,7 @@ class MessagesLogicTest {
         assertEquals(2, assembled.size)
         assertEquals("+14155550142", assembled[0].address)
         assertEquals("Part one part two.", assembled[0].body)
+        assertEquals(1_764_750_000_000L, assembled[0].timestampMs)
         assertEquals("+14155550188", assembled[1].address)
         assertEquals("Second sender", assembled[1].body)
     }

@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { validatePhoneWorkflowSpec, workflowSha } from "@elizaos/plugin-workflow-client";
+import { SELECTED_REMINDERS_WINDOW, validatePhoneWorkflowSpec, workflowSha } from "@elizaos/plugin-workflow-client";
 import { Effect } from "effect";
 import * as KeyValueStore from "effect/persistence/KeyValueStore";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -9,6 +9,7 @@ import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { Machine as Listing } from "../gen/app__workflows__list.effect.vibe";
 import { Machine as Definition } from "../gen/app__workflows.effect.vibe";
 import { Machine as Automations } from "../gen/app__workflows__automations.effect.vibe";
+import type { Request } from "../gen/app__workflows__request.ts";
 import { Machine as Builder } from "../gen/app__workflows__builder.effect.vibe";
 import { Machine as Generate } from "../gen/app__workflows__generate.effect.vibe";
 import { Machine as Runs } from "../gen/app__workflows__runs.effect.vibe";
@@ -22,8 +23,9 @@ import { Machine as Layers } from "../gen/app__shell__layers.effect.vibe";
 import { ownerAt } from "../src/platform/owner.vibe";
 import { Time } from "../src/runtime/index.vibe";
 import { AlarmLabel } from "../src/workflows/clock.vibe";
-import { DraftWords, resolveDraft } from "../src/workflows/authoring.vibe";
+import { DraftWords, appendDraft, resolveDraft } from "../src/workflows/authoring.vibe";
 import { refresh } from "../src/workflows/list.vibe";
+import { instant } from "../src/workflows/when.ts";
 import assistant from "../src/assistant/index.tsx";
 import { screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
 import { fillElement, seeScreen } from "../src/assistant/screen-dom.ts";
@@ -1354,6 +1356,85 @@ const openStepsBuilder = async (alpha: Alpha, area: ReturnType<typeof workflows.
     }
   });
 
+  it('Settles an unanswered run, edit and snooze only by what the agent recorded (spec/app/workflows/automations.md, "A change with no answer stays kept, locks the panel\'s changes, and is settled by the agent\'s record or let go by the owner once it was checked"; spec/app/workflows/request.md, "The answer to the request still awaited settles it, except a refusal of a request sent twice")', async () => {
+    const world = scene();
+    const { alpha, area } = await openDeskCheck(world);
+    const changed = (ready: (change: Request) => boolean) => until(alpha, area, Automations, (state) => ready(state.change) && state.list.status === "Loaded" && state.complete);
+    const unanswered = (change: Request) => change.attempt.outcome === "Sent" && !change.live;
+
+    world.workflows.unanswered = "Answer";
+    await press("Run now");
+    await press("Confirm Run now");
+    await changed(unanswered);
+    await press("Check change");
+    await changed((change) => change.record.status === "Failed");
+    expect(button("Send again")).toBeUndefined();
+    const { startedAfter } = await area.runPromise(Effect.gen(function* () {
+      const kept = yield* (yield* KeyValueStore.KeyValueStore).get(`alpha/workflows/automation-change/${encodeURIComponent(yield* ownerAt())}`);
+      return JSON.parse(kept ?? "{}") as { startedAfter: number };
+    }));
+    world.workflows.promptRuns.push({ startedAt: startedAfter, finishedAt: startedAfter + 60_000, status: "success" });
+    await press("Check change");
+    await changed((change) => change.attempt.outcome === "Confirmed");
+    expect(world.workflows.promptExecutions).toEqual(["desk-check"]);
+
+    world.workflows.unanswered = "Request";
+    await chooseMenu("More automation actions", "Edit prompt");
+    await fill("Instructions", "Check the desk and the shelf");
+    await press("Review");
+    await pressOnTop("Save changes");
+    await changed(unanswered);
+    await press("Check change");
+    await changed((change) => change.offered);
+    const prompt = world.workflows.prompts.get("desk-check");
+    if (prompt === undefined) throw new Error("No Desk check prompt");
+    world.workflows.prompts.set("desk-check", { ...prompt, instructions: "Check the desk and the shelf", revision: 2 });
+    delete world.workflows.unanswered;
+    await press("Send again");
+    await changed(unanswered);
+    await press("Check change");
+    await changed((change) => change.attempt.outcome === "Confirmed");
+    expect(world.workflows.promptEdits).toHaveLength(1);
+
+    await drawn(() => alpha.back());
+    await until(alpha, area, Listing, (state) => state.place.tag === "ListingRows");
+    await choose("Weekly review");
+    await until(alpha, area, Automations, (state) => state.present && state.list.status === "Loaded" && state.complete);
+    world.workflows.unanswered = "Request";
+    await chooseMenu("More automation actions", "10 min");
+    await changed(unanswered);
+    await press("Check change");
+    await changed((change) => change.offered);
+    world.workflows.unanswered = "Answer";
+    await press("Send again");
+    await changed(unanswered);
+    await press("Check change");
+    await changed((change) => change.attempt.outcome === "Confirmed");
+    expect(world.workflows.taskActions).toEqual([{ taskId: "weekly", verb: "snooze" }]);
+  });
+
+  it('Names the next run of a prompt in a zone changing its clocks and shows its newest runs first (spec/app/workflows/list.md, "Story: Find a workflow"; spec/app/workflows/sheet.md, "Story: See a workflow\'s history")', async () => {
+    const day = 86_400_000;
+    const { world, alpha, area } = await launchWorkflows((ready) => {
+      ready.now = Date.parse("2026-10-03T14:30:00.000Z");
+      ready.workflows.prompts.set("desk-check", {
+        id: "desk-check", displayName: "Desk check", instructions: "Check the desk", enabled: true, revision: 1,
+        triggerType: "cron", cronExpression: "0 1 * * *", timezone: "Australia/Sydney",
+      });
+      for (let age = 25; age > 0; age -= 1) ready.workflows.promptRuns.push({ startedAt: ready.now - age * day, finishedAt: ready.now - age * day, status: "success" });
+    }, true);
+    expect(rows().find((row) => row.textContent?.startsWith("Desk check"))?.textContent).toContain(instant.format(Date.parse("2026-10-03T15:00:00.000Z")));
+
+    await choose("Desk check");
+    await until(alpha, area, Sheet, (state) => state.history.status === "Loaded" && state.shown === 20);
+    const runsShown = () => [...document.querySelectorAll('[aria-label="Run history"] li')].map((row) => row.textContent ?? "");
+    const newestFirst = world.workflows.promptRuns.map((run) => expect.stringContaining(instant.format(run.startedAt)) as unknown).toReversed();
+    expect(runsShown()).toEqual(newestFirst.slice(0, 20));
+    await press("More history");
+    await until(alpha, area, Sheet, (state) => state.history.status === "Loaded" && state.shown === 25);
+    expect(runsShown()).toEqual(newestFirst);
+  });
+
   it('Computes unfinished draft state and exposes Conflicted recovery controls in Authoring (spec/app/workflows/builder.md, "Story: Keep the draft on the phone")', async () => {
     const { alpha, area } = await launchSteps();
     expect(button("Review workflow")).toBeUndefined();
@@ -1404,6 +1485,41 @@ const openStepsBuilder = async (alpha: Alpha, area: ReturnType<typeof workflows.
     expect(await area.runPromise(store.get(key))).toContain("Later local edit");
   });
 
+  // spec/app/workflows/builder.md, "Story: Keep the draft on the phone"; spec/app/workflows/steps.md, "Each operation keeps its own limits"
+  it("keeps a draft with phone steps readable while this phone's enrollment is unavailable, and refuses a match the agent would", async () => {
+    const world = scene();
+    const first = await onList(world);
+    const key = `alpha/workflows/draft/${encodeURIComponent(await first.area.runPromise(ownerAt()))}`;
+    const device = { installationId: "install-1", enrollmentId: "enrol-1" };
+    const reminders = {
+      id: "s1", kind: "Read", operation: "selected_reminders",
+      scope: { window: SELECTED_REMINDERS_WINDOW, timeZone: "UTC", maximumItems: 50 },
+    };
+    await first.area.runPromise(Effect.flatMap(KeyValueStore.KeyValueStore, (store) => store.set(key, JSON.stringify({
+      version: 1, held: 3, name: "Today", description: "", trigger: { kind: "manual" }, steps: [reminders], device,
+    }))));
+    await openStepsBuilder(first.alpha, first.area);
+    await until(first.alpha, first.area, Builder, (state) => state.offer.status === "Loaded" && state.steps.length === 1);
+    for (const name of ["Today, renamed", "Today, renamed twice"]) {
+      await write("Name", name);
+      await until(first.alpha, first.area, Builder, (state) => state.name === name.length && state.draft.sync !== "Saving" && state.draft.sync !== "Edited");
+      expect((await first.area.runPromise(Effect.flatMap(Builder, (machine) => machine.get()))).draft.sync).toBe("Kept");
+    }
+
+    const add = (text: string) => drawn(() => first.area.runPromise(appendDraft("contains", 1, text, "", [])));
+    await add("m".repeat(1001));
+    await add("m".repeat(1000));
+    await until(first.alpha, first.area, Builder, (state) => state.steps.length === 2 && state.draft.sync === "Kept");
+    const stored = await first.area.runPromise(Effect.flatMap(KeyValueStore.KeyValueStore, (store) => store.get(key)));
+    expect(JSON.parse(stored ?? "{}")).toMatchObject({ name: "Today, renamed twice", device, steps: [reminders, { operation: "contains", text: "m".repeat(1000) }] });
+    await first.close();
+    const { alpha: second } = await open(world, only("home", "view:Workflows", "notice"));
+    const secondArea = workflows.runtime(second);
+    await until(second, secondArea, Listing, (state) => state.list.status === "Loaded");
+    await openStepsBuilder(second, secondArea);
+    await until(second, secondArea, Builder, (state) => state.offer.status === "Loaded" && state.steps.length === 2 && state.name === "Today, renamed twice".length);
+  });
+
   // spec/app/workflows/request.md, "The owner can let go of a request only once its record was checked, and it is then never sent again"; spec/app/workflows/runs.md, "Story: Run a workflow now"; spec/app/workflows/index.md, "A change offered again is reviewed again before the same request is sent, or let go once its record was read"; spec/app/workflows/builder.md, "Story: Save a workflow on the agent once"
   it("letting go clears retained run, lifecycle, and authoring keys so a new request succeeds, and lifecycle offers resend", async () => {
     const world = scene();
@@ -1412,7 +1528,7 @@ const openStepsBuilder = async (alpha: Alpha, area: ReturnType<typeof workflows.
     const scope = await area.runPromise(ownerAt());
     const runKey = `alpha/workflows/run/${encodeURIComponent(scope)}/${encodeURIComponent("monthly-statement")}`;
     await area.runPromise(Effect.flatMap(KeyValueStore.KeyValueStore, (store) =>
-      store.set(runKey, JSON.stringify({ id: 1, submission: "s-old", workflow: "monthly-statement", version: "monthly-statement-v3" }))));
+      store.set(runKey, JSON.stringify({ id: 4, submission: "s-old", workflow: "monthly-statement", version: "monthly-statement-v3" }))));
 
     await press("Run now");
     await press("Confirm run");
@@ -1492,6 +1608,67 @@ const openStepsBuilder = async (alpha: Alpha, area: ReturnType<typeof workflows.
     expect(button("Allow a different save")).toBeDefined();
     await press("Allow a different save");
     await until(alpha, area, Builder, (state) => state.save.attempt.outcome === "Unknown");
+  });
+
+  it('Acts on the list switch past a change an earlier session left behind, and settles a removal it left (spec/app/workflows/index.md, "Story: Keep a workflow to its owner and through a restart"; spec/app/workflows/request.md, "Story: Ask the agent once")', async () => {
+    const { world, alpha, area } = await launchWorkflows();
+    const key = `alpha/workflows/change/${encodeURIComponent(await area.runPromise(ownerAt()))}/monthly-statement`;
+    const kept = () => area.runPromise(Effect.flatMap(KeyValueStore.KeyValueStore, (store) => store.get(key)));
+    const leaveBehind = (change: string, id: number) => area.runPromise(Effect.flatMap(KeyValueStore.KeyValueStore, (store) => store.set(key, JSON.stringify({
+      id, mutation: change === "Remove" ? "9e0058bc-a9b7-4281-abd4-6c94c69dc767" : "", workflowId: "monthly-statement", version: "monthly-statement-v3", change,
+    }))));
+
+    await leaveBehind("TurnOn", 0);
+    await press("Turn Monthly statement on");
+    await vi.waitFor(async () => {
+      await drawn(() => undefined);
+      expect(button("Turn Monthly statement off")).toBeDefined();
+    });
+    expect(world.workflows.statement.active).toBe(true);
+    expect(await kept()).toBeUndefined();
+
+    await leaveBehind("TurnOff", 3);
+    await choose("Monthly statement");
+    await until(alpha, area, Definition, (state) => state.detail.status === "Loaded");
+    await press("Turn Monthly statement on or off");
+    await until(alpha, area, Definition, (state) => state.change.attempt.outcome === "Confirmed" && state.detail.status === "Loaded" && !state.active);
+    expect(await kept()).toBeUndefined();
+
+    await drawn(() => alpha.back());
+    await until(alpha, area, Listing, (state) => state.place.tag === "ListingRows" && state.list.status === "Loaded");
+    await leaveBehind("Remove", 3);
+    await press("Turn Monthly statement on");
+    await until(alpha, area, Definition, (state) => state.open && state.detail.status === "Loaded" && state.changing === "Remove" && state.change.attempt.outcome === "Sent");
+    await press("Check change");
+    await until(alpha, area, Definition, (state) => state.change.offered);
+    await press("Allow a different change");
+    await vi.waitFor(async () => expect(await kept()).toBeUndefined());
+    expect(world.workflows.changes.map(({ operation }) => operation)).toEqual(["activate", "deactivate"]);
+  });
+
+  it('Settles a digest pause the agent took late, after its second copy was refused (spec/app/digests/schedules.md, "A change not saved is shown with Retry: sent if it never was, checked against the agent\'s record if its answer was lost, sent again under its own number if the agent never had it"; spec/app/workflows/request.md, "The answer to the request still awaited settles it, except a refusal of a request sent twice")', async () => {
+    const world = scene();
+    const loops: Record<string, unknown>[] = [structuredClone(morningLoop)];
+    world.workflows.hosted = { entries: [], reads: 0, acknowledgements: [], loops, sources: [phoneSource()] };
+    const { alpha, area } = await onList(world);
+    const changed = (ready: (change: Request) => boolean) => until(alpha, area, DigestSchedules, (state) => ready(state.change));
+    await press("Add to Workflows");
+    await press("Scheduled digest");
+    await until(alpha, area, DigestSchedules, (state) => state.open && state.schedules.status === "Loaded");
+    await drawn(() => document.querySelector<HTMLButtonElement>('ul[aria-label="Digest schedules"] li button')?.click());
+    await until(alpha, area, DigestSchedules, (state) => state.standing === "Active" && state.schedules.status === "Loaded");
+    world.workflows.unanswered = "Request";
+    await press("Pause");
+    await pressOnTop("Pause");
+    await changed((change) => change.attempt.outcome === "Sent" && !change.live);
+    await press("Check change");
+    await changed((change) => change.offered);
+    delete world.workflows.unanswered;
+    loops[0] = { ...morningLoop, versionId: "monthly-statement-v4", active: false, spec: { ...morningLoop.spec, enabled: false } };
+    await press("Try again");
+    await changed((change) => change.again && change.attempt.outcome === "Sent" && !change.live);
+    await press("Check change");
+    await changed((change) => change.attempt.outcome === "Confirmed");
   });
 
   it('Reviews the newest missed morning, offers it after refusal and runs only once (spec/app/digests/schedules.md, "Story: Run a missed digest")', async () => {

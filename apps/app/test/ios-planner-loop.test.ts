@@ -1,7 +1,8 @@
 // spec/app/platform/index.md, "Story: Talk to the resident agent"
 import type { ShownStep } from "@elizaos/agent";
+import type { ClockSnapshot } from "@repo/launcher-records";
 import { Effect, Stream } from "effect";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { delivery, preparedIn } from "../src/assistant/views.vibe";
 import {
   Agent,
@@ -533,9 +534,28 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
 
     const timerId = host.clock.snapshot().timers[0]?.id ?? "";
     const alarmId = host.clock.snapshot().alarms[0]?.id ?? "";
+
+    // spec/kit/merge.md, "Story: Keep one copy of what both sides change": Clock saves what it knows, then moves, stops and deletes what the agent made
+    const sync = async (body: Record<string, unknown>) => {
+      const { alarms, timers } = (await host.request({ method: "PUT", path: "/api/alpha/clock", body })).data as ClockSnapshot;
+      return { alarms: alarms.map(({ id }) => id), timers: timers.map(({ id }) => id) };
+    };
+    const [alarm] = host.clock.snapshot().alarms;
+    const movedTo = Date.now() + 3_600_000;
+    expect(await sync({ alarms: [], timers: [], deletedAlarmIds: [], deletedTimerIds: [] })).toEqual({ alarms: [alarmId], timers: [timerId] });
+    expect(await sync({ alarms: [{ ...alarm, fireAtMs: movedTo, revision: 2 }] })).toEqual({ alarms: [alarmId], timers: [timerId] });
+    await vi.waitFor(() => expect(scheduledNotifications.slice(2).map(({ id, fireAtMs }) => [id, fireAtMs])).toEqual([[`alarm-${alarmId}`, movedTo]]));
+    expect(cancelledNotifications).toEqual([]);
+
     await host.request({ method: "DELETE", path: `/api/alpha/clock/timers/${timerId}` });
     await host.request({ method: "DELETE", path: `/api/alpha/clock/alarms/${alarmId}` });
     expect(cancelledNotifications).toEqual([`timer-${timerId}`, `alarm-${alarmId}`]);
+
+    const later = host.clock.createAlarm({ hour: 7, minute: 30 });
+    const tea = host.clock.createTimer({ durationMs: 60_000 });
+    expect(await sync({ timers: [{ ...tea, status: "paused", endAtMs: null, revision: 2 }], deletedAlarmIds: [later.id] })).toEqual({ alarms: [], timers: [tea.id] });
+    await vi.waitFor(() => expect(cancelledNotifications.slice(2)).toEqual([`alarm-${later.id}`, `timer-${tea.id}`]));
+    expect(await sync({ deletedTimerIds: [tea.id] })).toEqual({ alarms: [], timers: [] });
 
     expect(createdEvents).toHaveLength(1);
     expect(createdEvents[0]?.title).toBe("Coffee Chat");
@@ -545,6 +565,51 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
     const calData = calHttp.data as { readonly available: boolean; readonly events: ReadonlyArray<{ readonly id: string; readonly title: string }> };
     expect(calData.available).toBe(true);
     expect(calData.events[0]).toMatchObject({ id: "evt-1", title: "Design Sync" });
+  });
+
+  it('keeps a JSON example in its answer and reads plain dates as the owner\'s own days (spec/app/platform/index.md, "Story: Talk to the resident agent")', async () => {
+    vi.stubEnv("TZ", "America/Los_Angeles");
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-23T01:30:00.000Z") });
+    try {
+      const answer = 'A JSON array looks like this:\n\n```json\n[{"name":"Alice","age":30},{"name":"Bob","age":25}]\n```\n\nEach entry is an object.';
+      const captured: CapturedLocalRequest[] = [];
+      const ranges: Array<{ readonly startMs: number; readonly endMs: number }> = [];
+      const host = new IosElizaAgentHost({
+        localLlm: createScriptedLocalLlm({
+          modelId: "qwen3.5-4b-q4",
+          captured,
+          steps: [
+            { text: answer },
+            { text: "", toolCalls: [{ id: "day", name: "CALENDAR_LIST", argumentsJSON: JSON.stringify({ startIso: "2026-12-25", endIso: "2026-12-26" }) }] },
+            { text: "Nothing on Christmas." },
+          ],
+        }),
+        calendar: {
+          listEvents: ({ startMs, endMs }) => {
+            ranges.push({ startMs, endMs });
+            return Promise.resolve({ available: true, events: [] });
+          },
+          createEvent: () => Promise.resolve({ ok: false }),
+        },
+        ...freshIosStores(),
+      });
+      const ask = async (text: string) => (await host.request({
+        method: "POST",
+        path: "/api/conversations/conv-plain-text/messages",
+        body: { text },
+      })).data as { readonly text: string; readonly actionResults?: readonly unknown[] };
+
+      const explained = await ask("Explain what a JSON array of people looks like");
+      expect(captured.map((request) => request.tools)).toEqual([undefined]);
+      expect(captured[0]?.systemPrompt).toContain("Date: 2026-12-22.");
+      expect({ text: explained.text, actions: explained.actionResults ?? [] }).toEqual({ text: answer, actions: [] });
+
+      await ask("What's on my calendar on Christmas?");
+      expect(ranges).toEqual([{ startMs: Date.parse("2026-12-25T08:00:00.000Z"), endMs: Date.parse("2026-12-26T08:00:00.000Z") }]);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+    }
   });
 
   it("supports Notes, Reminders, Clock delete, and unavailable Calendar tools cleanly via planner steps", async () => {

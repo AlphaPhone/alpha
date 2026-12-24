@@ -2,6 +2,7 @@ package ai.alphacompute.nativeapp.common.screen
 
 import ai.alphacompute.ipc.AlphaIpcContract
 import ai.alphacompute.ipc.ForegroundSystemSheet
+import ai.alphacompute.nativeapp.common.ipc.AlphaContextContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
 import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import android.app.DirectAction
@@ -21,6 +22,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -29,6 +31,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.function.Consumer
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -79,6 +82,22 @@ internal class TopResumedContext(
         }
     }
 
+    /** Publishes [snapshot] and renews it before its lease ends, for as long as [from] stays in front. */
+    suspend fun keepPublished(
+        from: Visit,
+        publisher: AlphaContextPublisher,
+        snapshot: ForegroundContextSnapshot?,
+        force: Boolean,
+        current: () -> Boolean,
+    ) {
+        publish(from, publisher, snapshot?.takeIf { current() }, force)
+        if (snapshot == null) return
+        while (from === visit) {
+            delay(AlphaContextContract.clampLeaseMs(snapshot.leaseMs) * 3 / 4)
+            publish(from, publisher, snapshot.takeIf { current() }, force = true)
+        }
+    }
+
     private fun release() {
         published?.clear(release = true)
         published = null
@@ -119,8 +138,9 @@ abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
         current: () -> Boolean = { true },
     ) {
         val visit = screenContext.visit ?: return
+        val latestCurrent by rememberUpdatedState(current)
         LaunchedEffect(visit, publisher, resumed, snapshot, source) {
-            screenContext.publish(visit, publisher, snapshot?.takeIf { resumed && current() }, force = force)
+            screenContext.keepPublished(visit, publisher, snapshot?.takeIf { resumed }, force) { latestCurrent() }
         }
     }
 

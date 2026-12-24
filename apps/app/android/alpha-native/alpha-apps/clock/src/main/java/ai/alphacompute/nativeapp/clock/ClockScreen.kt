@@ -820,7 +820,7 @@ private fun WorldClockTabContent(
     onRemoveCity: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val localZone = remember { ZoneId.systemDefault() }
+    val localZone = ZoneId.systemDefault()
     val (heroDigits, heroPeriod) = AlarmScheduleCalculator.formatLocalHeroTimeParts(uiState.nowEpochMs, localZone)
     val heroSubline = AlarmScheduleCalculator.formatLocalHeroDateAndZone(uiState.nowEpochMs, localZone)
     val list = rememberLazyListState()
@@ -2651,7 +2651,7 @@ private fun AddWorldCitySheetOverlay(
     onClose: () -> Unit,
 ) {
     val matches = remember(picker) { picker.results() }
-    val localZone = remember { ZoneId.systemDefault() }
+    val localZone = ZoneId.systemDefault()
     val screenMounts = LocalClockScreenMounts.current
 
     Box(

@@ -37,7 +37,13 @@ data class VoicemailEntry(
     val hasAudioContent: Boolean = false,
     val isRead: Boolean = false,
     val sourcePackage: String? = null,
-)
+) {
+    internal val title: String
+        get() = displayName ?: phoneNumber.ifBlank { UNKNOWN_CALLER }
+
+    internal fun isSameVoicemail(other: VoicemailEntry): Boolean =
+        id == other.id && contentUri == other.contentUri && phoneNumber == other.phoneNumber
+}
 
 data class VoicemailPlaybackState(
     val voicemailId: String? = null,

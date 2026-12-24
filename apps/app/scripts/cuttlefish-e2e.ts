@@ -228,8 +228,8 @@ const FORBIDDEN_LAUNCHER_LABELS = /^(Gallery|Messaging|Search|Alpha Phone|Thread
 const EXPECTED_ROLES: readonly { readonly role: string; readonly holder: string; readonly label: string }[] = [
   { role: "android.app.role.HOME", holder: "com.android.launcher3", label: "HOME" },
   { role: "android.app.role.ASSISTANT", holder: CORE_PACKAGE, label: "ASSISTANT" },
-  { role: "android.app.role.DIALER", holder: "ai.alphacompute.phone", label: "DIALER" },
-  { role: "android.app.role.SMS", holder: "ai.alphacompute.messages", label: "SMS" },
+  { role: "android.app.role.DIALER", holder: CORE_PACKAGE, label: "DIALER" },
+  { role: "android.app.role.SMS", holder: CORE_PACKAGE, label: "SMS" },
   { role: "android.app.role.BROWSER", holder: "ai.alphacompute.browser", label: "BROWSER" },
 ];
 
@@ -1028,6 +1028,12 @@ function createAdbClient(options: CuttlefishE2eOptions): AdbClient {
     return analyzePngBuffer(png, name, outPath);
   };
   return { run, shell, shellSafe, screencap };
+}
+
+/** Clears logcat, keeping what it held in `clearedLogs` for the run-wide crash audit. */
+function clearLogcat(adb: AdbClient, clearedLogs: string[]): boolean {
+  clearedLogs.push(adb.shellSafe("logcat -d", 45_000));
+  return adb.shellSafe("logcat -c && echo cleared").trim() === "cleared";
 }
 
 function dumpUiNodes(adb: Pick<AdbClient, "shellSafe">, allWindows = false): readonly UiNode[] {
@@ -1896,6 +1902,7 @@ async function runStage3AllStandaloneApps(
   uidByPkg: ReadonlyMap<string, number>,
   display: { readonly width: number; readonly height: number },
   screenshots: PngAnalysis[],
+  clearedLogs: string[],
 ): Promise<StageOutcome> {
   const start = Date.now();
   const failures: string[] = [];
@@ -1910,7 +1917,7 @@ async function runStage3AllStandaloneApps(
     const activity = launcherMap.get(app.applicationId) ?? `${app.applicationId}/ai.alphacompute.suiteapp.SuiteAppActivity`;
     const appUid = uidByPkg.get(app.applicationId) ?? null;
 
-    adb.shellSafe("logcat -c");
+    clearLogcat(adb, clearedLogs);
     adb.shellSafe(`am force-stop ${app.applicationId}`);
     adb.shellSafe(`am start -W -n ${activity}`, 30_000);
     await pauseMs(2200);
@@ -2380,6 +2387,7 @@ async function runStage6ThirdPartyControl(
   adb: AdbClient,
   display: { readonly width: number; readonly height: number },
   screenshots: PngAnalysis[],
+  clearedLogs: string[],
 ): Promise<StageOutcome> {
   const start = Date.now();
   const failures: string[] = [];
@@ -2400,7 +2408,7 @@ async function runStage6ThirdPartyControl(
   const targetPkg = chosen?.pkg ?? "com.android.documentsui";
   const launchCmd = chosen?.launchCmd ?? "monkey -p com.android.documentsui -c android.intent.category.LAUNCHER 1";
 
-  if (adb.shellSafe("logcat -c && echo cleared").trim() !== "cleared") failures.push("Could not clear stale control telemetry");
+  if (!clearLogcat(adb, clearedLogs)) failures.push("Could not clear stale control telemetry");
 
   const launchOut = adb.shellSafe(launchCmd, 30_000);
   if (/error:/i.test(launchOut) && chosen?.fallbackCmd) {
@@ -2490,12 +2498,13 @@ function runStage7CrashAuditAndContactSheet(
   options: CuttlefishE2eOptions,
   baselineTombstones: readonly string[],
   screenshots: readonly PngAnalysis[],
+  clearedLogs: readonly string[],
   priorStages: readonly StageOutcome[],
   startedAt: string,
 ): { readonly stage7: StageOutcome; readonly report: CuttlefishE2eReport } {
   const start = Date.now();
   const failures: string[] = [];
-  const fullLogcat = adb.shellSafe("logcat -d", 45_000);
+  const fullLogcat = [...clearedLogs, adb.shellSafe("logcat -d", 45_000)].join("\n");
   const finalTombstones = adb.shellSafe("ls -1 /data/tombstones 2>/dev/null").split(/\r?\n/).map((line) => line.trim()).filter((line) => line.length > 0);
   const audit = parseCrashAudit(fullLogcat, baselineTombstones, finalTombstones);
   const blankShots = screenshots.filter((shot) => !shot.nonBlank).map((shot) => shot.name);
@@ -2573,16 +2582,18 @@ export async function runCuttlefishE2e(options: CuttlefishE2eOptions): Promise<C
   const baselineTombstones = adb.shellSafe("ls -1 /data/tombstones 2>/dev/null").split(/\r?\n/).map((line) => line.trim()).filter((line) => line.length > 0);
   const display = parseDisplaySize(adb.shellSafe("wm size"));
   const screenshots: PngAnalysis[] = [];
+  const clearedLogs: string[] = [];
+  adb.shellSafe("logcat -c");
 
   const stage1 = runStage1OsInventory(adb, apps, options);
   const stage2 = await runStage2Launcher3(adb, apps, display, screenshots);
-  const stage3 = await runStage3AllStandaloneApps(adb, apps, stage1.coreUid, stage1.uidByPkg, display, screenshots);
+  const stage3 = await runStage3AllStandaloneApps(adb, apps, stage1.coreUid, stage1.uidByPkg, display, screenshots, clearedLogs);
   const stage4 = await runStage4VoiceOverlay(adb, screenshots);
   const stage5 = await runStage5LocalSelfTest(adb, options);
-  const stage6 = await runStage6ThirdPartyControl(adb, display, screenshots);
+  const stage6 = await runStage6ThirdPartyControl(adb, display, screenshots, clearedLogs);
 
   const priorStages = [stage1.outcome, stage2, stage3, stage4, stage5, stage6];
-  const { report } = runStage7CrashAuditAndContactSheet(adb, options, baselineTombstones, screenshots, priorStages, startedAt);
+  const { report } = runStage7CrashAuditAndContactSheet(adb, options, baselineTombstones, screenshots, clearedLogs, priorStages, startedAt);
   return report;
 }
 

@@ -156,4 +156,46 @@ class SlackAccessibilityTest {
             assertEquals(listOf(first.ts, reply.ts, first.ts, "thread"), actions)
         }
     }
+
+    // spec/app/slack/index.md, "Story: See what changed in Slack while it is open"
+    @Test
+    fun replyAlsoSentToTheChannelOpensTheThreadItBelongsTo() {
+        Robolectric.buildActivity(ComponentActivity::class.java).setup().use { controller ->
+            val view = ComposeView(controller.get())
+            controller.get().setContentView(view)
+            val opened = mutableListOf<String>()
+            val state = SlackUiState(
+                accounts = listOf(SlackAccount("T1", "T1", "Acme", "U1", "nubs")),
+                activeAccountId = "T1",
+                activeChannelId = "C1",
+                openedFromConversation = SlackConversation("C1", "channel", "design", "design"),
+                messages = listOf(SlackMessage("100.002", "u", "Alex", text = "Update", threadTs = "100.001")),
+                historyLoaded = true,
+            )
+            view.setContent {
+                SlackScreen(
+                    mounts = SlackMounts {}, uiState = state, onRetry = {}, onConnectWorkspace = {}, onCancelConnect = {},
+                    onSelectWorkspace = {}, onWorkspaceSwitcherChange = {}, onMenuChange = {},
+                    onToggleChannelsCollapsed = {}, onToggleDirectMessagesCollapsed = {}, onSectionChange = {},
+                    onSearchChange = {}, onRunSearch = {}, onOpenConversation = {}, onCloseConversation = {},
+                    onOpenThread = { opened.add(it) }, onCloseThread = {}, onComposerChange = {}, onSendMessage = {},
+                    onRequestAiDraft = {}, onMessageActionTargetChange = {}, onToggleMute = {},
+                    onToggleReaction = { _, _, _ -> }, onNewDmDialogChange = {}, onNewDmQueryChange = {}, onSelectDmUser = {},
+                    onMemberProfile = {}, onMessageProfile = {}, onApproveDraft = {}, onDeclineDraft = {},
+                    onSignOutConfirmChange = {}, onSignOut = {}, onDismissBanner = {},
+                )
+            }
+            view.measure(
+                View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(640, View.MeasureSpec.EXACTLY),
+            )
+            view.layout(0, 0, 320, 640)
+            val nodes = (view.getChildAt(0) as ViewRootForTest).semanticsOwner.rootSemanticsNode.walk()
+            val reply = nodes.single {
+                it.config.getOrNull(SemanticsProperties.ContentDescription) == listOf("Reply in thread")
+            }
+            assertTrue(reply.config[SemanticsActions.OnClick].action!!.invoke())
+            assertEquals(listOf("100.001"), opened)
+        }
+    }
 }

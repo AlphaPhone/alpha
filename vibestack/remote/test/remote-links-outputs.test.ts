@@ -5,7 +5,8 @@ import path from "node:path";
 import { zstdCompressSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { digest } from "../machine.ts";
-import { type Requirements } from "../project.ts";
+import { detectTargetPresets } from "../presets.ts";
+import { requirementsFor, type Requirements } from "../project.ts";
 import { BOX, boxFor, dirs, FAKE_NODE, fakeToolchain, finish, git, hasXz, jobKey, lines, read, registerCleanup, runsLeft, startRun, text, until, withServer, write } from "./helpers.ts";
 
 registerCleanup();
@@ -31,6 +32,49 @@ describe("run links: outputs and setup", () => {
     const outs = execFileSync("git", ["for-each-ref", "--format=%(refname)", "refs/vs/k/out/"], { cwd: bare, encoding: "utf8" }).trim().split("\n");
     expect(outs).toHaveLength(20);
     expect(outs).toContain(next!.ref);
+  }, 300_000);
+
+  it("never reports a file as deleted because a command grew it over the size cap", async () => {
+    const { dir, home, request, advance } = boxFor("head -c 52428801 /dev/zero > debug.txt");
+    write(dir, "debug.txt", "small\n");
+    git(dir, "add", "debug.txt");
+    const state = advance({ "a.txt": "b\n" });
+    const grown = await finish(home, "grown-1", { ...request, state, head: request.state });
+    expect([grown.record?.exitCode, grown.result]).toEqual([0, null]);
+  }, 300_000);
+
+  it("prepares a Rust, Python or Foundry project on a box that has none of the tools its preset names", async () => {
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), "vsr-bare-"));
+    dirs.push(bin);
+    const tool = (name: string, body: string) => { write(bin, name, `#!/bin/sh\n${body}\n`); fs.chmodSync(path.join(bin, name), 0o755); };
+    const installs = (file: string, body = "") => `printf '%s\\n' '#!/bin/sh' '${body}' > ${file} && chmod 755 ${file}`;
+    tool("rustup", "exit 0");
+    tool("cargo", `[ -z "$RUSTC_WRAPPER" ] || command -v "$RUSTC_WRAPPER" > /dev/null || exit 101\n[ "$1" != install ] || { ${installs(`"${bin}/$2"`)}; }`);
+    tool("curl", `case "$*" in
+  *astral.sh/uv*) cat <<'SH'
+mkdir -p "$HOME/.local/bin" && ${installs('"$HOME/.local/bin/uv"')}
+SH
+  ;;
+  *foundryup*) cat <<'SH'
+${installs('"${FOUNDRY_DIR:-$HOME/.foundry}/bin/forge"', 'case "$*" in *--no-commit*) exit 2 ;; esac')}
+SH
+  ;;
+esac`);
+    const prepared = async (id: string, script: string, files: Record<string, string>) => {
+      const { dir, home, request } = boxFor(script, [], files);
+      const needs = { ...requirementsFor([detectTargetPresets(dir)], null), node: process.versions.node };
+      const { record, out, err } = await finish(home, id, { ...request, needs, env: needs.envValues }, { PATH: `${bin}:/usr/bin:/bin` });
+      return { code: record?.exitCode, out, failed: err.split("\n").filter((line) => line.startsWith("[remote]") && line.includes("failed")) };
+    };
+    expect([
+      await prepared("bare-rust", 'echo "$RUSTC_WRAPPER" && command -v sccache > /dev/null', { "Cargo.toml": "[package]\n" }),
+      await prepared("bare-python", "uv run && echo uv", { "pyproject.toml": "[project]\n" }),
+      await prepared("bare-foundry", "forge build && echo forge", { "foundry.toml": "[profile.default]\n", "vibestack.json": JSON.stringify({ stages: { verify: "halmos" } }) }),
+    ]).toEqual([
+      { code: 0, out: "sccache\n", failed: [] },
+      { code: 0, out: "uv\n", failed: [] },
+      { code: 0, out: "forge\n", failed: [] },
+    ]);
   }, 300_000);
 
   it("leaves lazy outputs on the box, says once what stayed and how to pull it, and hands over on a pull only the ones asked for, also of a lazy glob outside outputs, and takes traces that once came back and are lazy now as not on the laptop", async () => {
@@ -354,16 +398,23 @@ describe("run links: outputs and setup", () => {
       const entryName = "simulate-0123456789abcdef01234567.json.zst";
       const payload = zstdCompressSync(Buffer.from(`${JSON.stringify({ stage: "simulate", parts: {} })}\n${JSON.stringify({ ok: true })}`)).toString("base64");
       const boxA = boxFor(`mkdir -p .spec-cache && printf '%s' '${payload}' | base64 -d > .spec-cache/${entryName}`);
+      // What the box computed before it shared anything is offered too.
+      const earlier = "simulate-fedcba9876543210fedcba98.json.zst";
+      const unshared = await finish(boxA.home, "pack-0", { ...boxA.request, argv: ["sh", "-c", `mkdir -p .spec-cache && printf '%s' '${payload}' | base64 -d > .spec-cache/${earlier}`] });
+      expect(unshared.record).toMatchObject({ exitCode: 0, warm: { harvested: 1, pushed: 0 } });
       const first = await finish(boxA.home, "pack-a", { ...boxA.request, packs: { apiUrl, token, mode: "rw" } }, { BOAT_ID: "box-a" });
-      expect(first.record).toMatchObject({ exitCode: 0, warm: { seeded: 0, harvested: 1 } });
+      expect(first.record).toMatchObject({ exitCode: 0, warm: { seeded: 1, harvested: 1, pushed: 1 } });
       await until(() => (runsLeft(boxA.home).length === 0 ? true : undefined), "box A owner to finish publishing packs");
 
-      const boxB = boxFor(`test -f .spec-cache/${entryName} && echo hit`);
+      const boxB = boxFor(`test -f .spec-cache/${entryName} && test -f .spec-cache/${earlier} && echo hit`);
       const second = await finish(boxB.home, "pack-b", { ...boxB.request, packs: { apiUrl, token, mode: "r" } }, { BOAT_ID: "box-b" });
       await until(() => (runsLeft(boxB.home).length === 0 ? true : undefined), "box B owner to exit");
       expect(second.out).toBe("hit\n");
-      expect(second.record).toMatchObject({ exitCode: 0, warm: { seeded: 1, pulled: 1 } });
-      expect([first.warm, second.warm]).toEqual([["[remote] warm: 0 spec results seeded, 1 new"], [expect.stringMatching(/^\[remote\] warm: 1 spec results seeded, 0 new; pulled 1 pack\(s\) \(.* MB, 1 new results\)$/)]]);
+      expect(second.record).toMatchObject({ exitCode: 0, warm: { seeded: 2, pulled: 2 } });
+      expect([first.warm, second.warm]).toEqual([
+        [expect.stringMatching(/^\[remote\] warm: 1 spec results seeded, 1 new; pushed 1 pack\(s\) \(.* MB\)$/)],
+        [expect.stringMatching(/^\[remote\] warm: 2 spec results seeded, 0 new; pulled 2 pack\(s\) \(.* MB, 2 new results\)$/)],
+      ]);
     });
   }, 300_000);
 });

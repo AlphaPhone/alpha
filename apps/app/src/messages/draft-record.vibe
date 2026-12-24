@@ -36,9 +36,11 @@ export const AndroidDraftToken = Schema.String.check(Schema.isPattern(/^[A-Za-z0
 const androidInbound = Schema.Struct({ token: AndroidDraftToken, admittedRevision: revision.check(Schema.isGreaterThanOrEqualTo(1)) })
 export type AndroidInboundDraft = typeof androidInbound.Type
 const addresses = Schema.Array(Schema.String.check(Schema.isMaxLength(64))).check(Schema.isMinLength(1), Schema.isMaxLength(maxThreadAddresses))
+/** A picture's file name as the phone's MMS takes it. */
+export const mmsFileName = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u
 const picture = Schema.Struct({
   name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255)),
-  wireName: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u))),
+  wireName: Schema.optionalKey(Schema.String.check(Schema.isPattern(mmsFileName))),
   contentType: Schema.Literals(MMS_ATTACHMENT_TYPES),
   bytes: Schema.Uint8ArrayFromBase64.check(Schema.isMinLength(1), Schema.isMaxLength(MMS_MAX_TOTAL_BYTES)),
 })

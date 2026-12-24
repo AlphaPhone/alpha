@@ -13,6 +13,7 @@ import {
   type PendingReviewSummary,
 } from "../src/assistant/pending-reviews.vibe";
 import { Talk } from "../src/assistant/talk.vibe";
+import { SlackDesk } from "../src/slack/desk.vibe";
 import { TelegramDesk } from "../src/telegram/desk.vibe";
 import { closeAll, drawn, later, only, type open, press, underAct, until } from "./alpha.tsx";
 import { agentRequest } from "./fakes/calendar.ts";
@@ -143,6 +144,41 @@ describe("Universal Voice Approvals across all inline embeds (Q5)", () => {
     expect(world.voice.spoken.slice(spokenBefore).some((s) => s.text.includes("Declined"))).toBe(true);
   });
 
+  it('never says a text decision was carried out once its review was lowered or its answer could not be read (spec/app/voice/index.md, "A reply that needs the owner\'s review in chat keeps voice listening with the microphone open")', async () => {
+    const world = { ...scene(), phone: true, image: true, signedIn: false };
+    const operation = { type: "sms_send", recipients: ["+14155550100"], body: "Meet upstairs.", subscriptionId: 1 } as const;
+    const review = textReview(world.notes.owner, "home-sms-lowered", operation);
+    world.telephony.textReview = review;
+    const { alpha, area } = await bootCompactTalk(world);
+    await speakAndAwaitReview(world, alpha, area, "Review the text to Maya.", () => [reviewProposal("home-sms-lowered")], "Text Maya to meet upstairs.", 1);
+
+    const answered = Promise.withResolvers<void>();
+    world.ask.holdDoneAfterReady = answered.promise;
+    world.ask.nextReplyChunks = ["Sending your text."];
+    world.ask.nextActions = () => [decide("media:home-sms-lowered", "approve")];
+    const beforeApproval = world.voice.spoken.length;
+    await drawn(() => speak(world, "Yes, send it."));
+    await vi.waitFor(() => expect(world.ask.said).toHaveLength(2));
+    await lowerToBar(alpha);
+    delete world.ask.holdDoneAfterReady;
+    await drawn(() => answered.resolve());
+    await until(alpha, area, Voice.Machine, (s) => s.sent === 2 && s.phase === "Listening" && s.mic === "On");
+    expect([review.decisions, world.telephony.sent, new Set(world.voice.spoken.slice(beforeApproval).map(({ text }) => /\bDone\b/.test(text)))]).toEqual([[], [], new Set([false])]);
+
+    alsoPending(review, "home-sms-unread", { ...operation, body: "Cancel dinner." });
+    await speakAndAwaitReview(world, alpha, area, "Review the text to Maya.", () => [reviewProposal("home-sms-unread")], "Text Maya to cancel dinner.", 3);
+    const unread = Promise.withResolvers<void>();
+    unread.promise.catch(() => undefined);
+    unread.reject(new Error("the agent went away"));
+    Object.defineProperty(review, "proposalsGate", { get: () => review.rejections.length > 0 ? unread.promise : undefined });
+    world.ask.nextReplyChunks = ["Okay, cancelled."];
+    world.ask.nextActions = () => [decide("media:home-sms-unread", "decline")];
+    const beforeDecline = world.voice.spoken.length;
+    await drawn(() => speak(world, "Never mind, cancel it."));
+    await until(alpha, area, Voice.Machine, (s) => s.sent === 4 && s.phase === "Listening" && s.mic === "On");
+    expect([review.rejections, world.telephony.sent, new Set(world.voice.spoken.slice(beforeDecline).map(({ text }) => text.includes("Declined")))]).toEqual([["home-sms-unread"], [], new Set([false])]);
+  });
+
   it("blocks same-turn LLM self-approval: DECIDE_PENDING_REVIEW for a proposal created in the same turn is strictly ignored", async () => {
     const world = { ...scene(), phone: true, image: true, signedIn: false };
     const operation = { type: "sms_send", recipients: ["+14155550100"], body: "Self approved?", subscriptionId: 1 } as const;
@@ -214,6 +250,7 @@ describe("Universal Voice Approvals across all inline embeds (Q5)", () => {
     const world = { ...scene(), phone: true, image: true, signedIn: false };
     const url = "https://www.alphacompute.ai/";
     const review = textReview(world.notes.owner, "spoken-browser-1", { type: "browser_navigate", url });
+    review.extraCapabilities.push("calendar.draft.v1");
     world.telephony.textReview = review;
     const { alpha, area } = await bootCompactTalk(world, true);
 
@@ -242,6 +279,26 @@ describe("Universal Voice Approvals across all inline embeds (Q5)", () => {
     expect(pendingReviewsOf(world)).toEqual([
       expect.objectContaining({ id: "media:spoken-browser-1", kind: "browser", status: "awaiting_decision" }),
     ]);
+
+    const start = new Date();
+    start.setHours(17, 0, 0, 0);
+    alsoPending(review, "spoken-event-1", { type: "calendar_create_local", fields: {
+      title: "Dinner", start: start.toISOString(), end: new Date(start.getTime() + 3_600_000).toISOString(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    } });
+    await speakAndAwaitReview(world, alpha, area, "Ready to open a new event.", () => {
+      const { conversationId, messageId, requestId } = lastOwnerTurn(world);
+      if (requestId === undefined) throw new Error("Alpha sent the owner turn without its request id");
+      review.readOrigin = { version: 1, requestId, conversationId, inReplyTo: messageId };
+      return [reviewProposal("spoken-event-1")];
+    }, "Add dinner at 5 pm.", 3);
+    world.ask.nextReplyChunks = ["Opening it."];
+    world.ask.nextActions = () => [decide("media:spoken-event-1", "approve")];
+    await drawn(() => speak(world, "Yes, go ahead."));
+    await until(alpha, alpha.runtime, Shell.Machine, (s) => s.trail.at(-1) === "Calendar");
+    await until(alpha, area, Voice.Machine, (s) => s.sent === 4 && !s.reviewPending && s.phase === "Listening");
+    expect(review.receipts.at(-1)).toMatchObject({ outcome: "applied", operationId: "spoken-event-1", result: { status: "opened" } });
+    const said = world.voice.spoken.map(({ text }) => text).join(" ");
+    expect([said.includes("could not be confirmed"), said.includes("Check the new event in Calendar")], said).toEqual([false, true]);
   });
 
   it("supports voice contact number choice then approval on multi-number sms_compose", async () => {
@@ -378,6 +435,30 @@ describe("Universal Voice Approvals across all inline embeds (Q5)", () => {
     expect(walletOutcome.note).toBeUndefined();
     expect(world.wallet.requests).toMatchObject([{ id: 1, asker: "agent", amount: "1" }]);
     expect([world.wallet.decisions, world.wallet.operations]).toEqual([[], []]);
+
+    // spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open": a decision the agent lost is never said to have been carried out
+    const slack = await alpha.runtime.runPromise(SlackDesk);
+    for (const [decision, lost] of [["approve", true], ["decline", true], ["decline", false]] as const) {
+      world.telegram.proposal = { ...proposal, id: 78 };
+      world.slack.drafts = [{
+        id: "slack-draft-10", accountId: workspace.accountId, teamName: workspace.teamName, channel: "C123",
+        destination: "#general", text: "Ship it again!", revision: 1, phase: "open",
+      }];
+      await drawn(() => alpha.runtime.runPromise(Effect.andThen(telegram.look(), slack.reload())));
+      const waiting = await area.runPromise(capturePendingReviews({
+        seen: board.snapshot(), lastSentId: board.lastSentId, conversation: 1, conversationId: "room-1", revision: 0, sensitive: false,
+      }));
+      expect([...waiting.targets.keys()]).toEqual(["telegram:78", "slack:slack-draft-10"]);
+      if (lost) {
+        delete world.telegram.proposal;
+        world.slack.drafts = [];
+      }
+      const decided = parsePendingReviewDecisions([decide("telegram:78", decision), decide("slack:slack-draft-10", decision)]);
+      const outcome = await area.runPromise(applyPendingReviewDecisions(decided, waiting, board, "Voice"));
+      expect(outcome.handled).toBe(true);
+      expect(outcome.note?.match(/Sent on Telegram|Posted to Slack|declined/g) ?? []).toHaveLength(lost ? 0 : 2);
+    }
+    expect([world.telegram.sent.length, world.slack.posted.length]).toEqual([1, 1]);
   });
 
   it("stacks a direct dark-mode action with two sms_send review cards in one Talk turn", async () => {

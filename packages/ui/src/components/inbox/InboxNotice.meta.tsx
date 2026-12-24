@@ -15,6 +15,8 @@ export const meta: ComponentMeta<InboxNoticeProps> = {
     Offline: { kind: "offline" },
     "Sending off": { kind: "sendingOff" },
     "Not editable": { kind: "notEditable" },
+    "Draft unread": { kind: "draftUnread" },
+    "Too long": { kind: "draftTooLong", onAction: undefined },
     Dismissable: { kind: "markUnconfirmed", onDismiss },
     "Select again": { kind: "selectAgain", onAction: undefined },
     "Open in Gmail": { kind: "openInGmail", onAction: undefined },

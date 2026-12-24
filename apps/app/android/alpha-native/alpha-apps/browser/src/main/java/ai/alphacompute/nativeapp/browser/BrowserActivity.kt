@@ -203,18 +203,19 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
             isCurrentTab = { store.uiState.value.activeTab === it },
             releaseBackgroundPage = store::releaseBackgroundPage,
             onAddressChanged = { pageSource?.addressChanged(it) },
-            onPageStarted = { tabId, url, seq ->
+            onPageStarted = { tabId, url, seq, requested ->
                 downloads.cancelReview(tabId)
                 httpAuthAttempts.clear()
                 if (activeSiteDialogTabId == tabId) dismissSiteDialog()
                 if (fullscreenTabId == tabId) exitFullscreen(tellPage = true)
                 if (pendingFileTabId == tabId) cancelPendingFileChooser()
-                store.onWebPageStarted(tabId, url, seq)
+                store.onWebPageStarted(tabId, url, seq, requested)
             },
             onProgressChanged = store::onWebProgressChanged,
             onTitleChanged = store::onWebTitleChanged,
             onPageFinished = store::onWebPageFinished,
             onNavigationError = store::onWebNavigationError,
+            onNavigationDeclined = store::onWebNavigationDeclined,
             onFindMatches = store::onFindMatchesUpdated,
             onExternalScheme = ::openExternalLink,
             onReleaseDownload = ::reviewReleaseDownload,
@@ -779,9 +780,13 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         result: JsResult,
         promptResult: JsPromptResult?,
     ): Boolean {
+        fun cancel() {
+            result.cancel()
+            if (kind == JsDialogKind.BEFORE_UNLOAD) webViewPool.navigationDeclined(tabId)
+        }
         val active = store.uiState.value.activeTab
         if (!isActivityResumed || isFinishing || isDestroyed || active == null || active.id != tabId) {
-            result.cancel()
+            cancel()
             return true
         }
         val host = BrowserUrlEngine.displayHost(url).ifBlank { "This page" }
@@ -790,7 +795,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         val cancelOnce: () -> Unit = {
             if (!answered) {
                 answered = true
-                result.cancel()
+                cancel()
             }
         }
         val builder = AlertDialog.Builder(this)
@@ -898,16 +903,20 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
     }
 
     private fun handleFormResubmission(tabId: String, dontResend: Message, resend: Message) {
+        fun cancel() {
+            dontResend.sendToTarget()
+            webViewPool.navigationDeclined(tabId)
+        }
         val active = store.uiState.value.activeTab
         if (!isActivityResumed || isFinishing || isDestroyed || active == null || active.id != tabId) {
-            dontResend.sendToTarget()
+            cancel()
             return
         }
         var answered = false
         val cancelOnce: () -> Unit = {
             if (!answered) {
                 answered = true
-                dontResend.sendToTarget()
+                cancel()
             }
         }
         val dialog = AlertDialog.Builder(this)

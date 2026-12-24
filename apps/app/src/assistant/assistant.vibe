@@ -1110,7 +1110,7 @@ effect function endRefused(queue: Queue.Queue<Conversation.Event, Cause.Done>, t
 
 // spec/app/phone/comms.md, "Each subject keeps one request to Alpha, separate from its draft"
 function sameRequest(state: Comms.Comms, request: CommsRequest): boolean {
-  return state.requests.some((one) => one.about === request.about && one.request === request.text)
+  return (state.requests.find((one) => one.about === request.about)?.request ?? "") === request.text
 }
 
 effect function clearAcceptedRequest(board: Board, request: CommsRequest): void!!Comms.Machine {
@@ -1303,7 +1303,7 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
       return try endRefused(queue, ticket, false)
     }
     const plainWords = choice === undefined && request === undefined && !held.mail && !held.transcript && files.length === 0 && quoted === undefined ? text : undefined
-    const attachedPage = sameBinding(board.snapshot().page?.binding, composer.binding) ? board.snapshot().page : undefined
+    const attachedPage = request === undefined && sameBinding(board.snapshot().page?.binding, composer.binding) ? board.snapshot().page : undefined
     const views = try Views
     const shownViews = try views.shown()
     if (!(try ownsSeat(board, seat))) return try endRefused(queue, ticket, false)

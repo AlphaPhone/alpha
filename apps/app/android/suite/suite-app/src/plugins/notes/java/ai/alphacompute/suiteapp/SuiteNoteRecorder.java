@@ -132,7 +132,10 @@ final class SuiteNoteRecorder {
                         segments.add(new Segment(Math.max(1L, item.getLong("d")), item.has("t") ? item.getString("t") : null));
                     }
                 }
-                if (segments.isEmpty()) throw new IOException("No finished audio");
+                if (segments.isEmpty()) {
+                    deleteTree(session);
+                    continue;
+                }
                 for (int i = 0; i < segments.size(); i++) {
                     if (!new File(session, String.format(Locale.ROOT, "%05d.m4a", i)).isFile()) {
                         throw new IOException("Segment missing");

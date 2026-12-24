@@ -33,7 +33,6 @@ export interface PhoneProps {
 }
 
 const keys = [["1", ""], ["2", "ABC"], ["3", "DEF"], ["4", "GHI"], ["5", "JKL"], ["6", "MNO"], ["7", "PQRS"], ["8", "TUV"], ["9", "WXYZ"], ["*", ""], ["0", "+"], ["#", ""]] as const;
-const missed = new Set(["missed", "rejected", "blocked"]);
 const contacts = { type: "openView", view: "Contacts" } as const;
 const stagedContacts = { type: "openCommsView", view: "Contacts" } as const;
 const shellOf = (shell: Shell | undefined) => shell && { sheet: shell.assistant === "Sheet", contacts: enabled(shell, contacts) };
@@ -83,7 +82,7 @@ const RecentRow = memo(function RecentRow({ row, date, enabled, call, first }: {
   first: boolean;
 }) {
   const title = callerTitle(row.number, row.cachedName);
-  const took = missed.has(row.type);
+  const took = row.type === "missed";
   const outgoing = row.type === "outgoing";
   const Icon = outgoing ? CallOut : CallIn;
   const direction = took ? "missed" : outgoing ? "outgoing" : "incoming";

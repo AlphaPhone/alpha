@@ -189,6 +189,19 @@ class ClockLogicTest {
         assertTrue(AlarmScheduleCalculator.matchesWall(2, 30, 1, gap, zone))
         assertFalse(AlarmScheduleCalculator.matchesWall(2, 30, 2, gap, zone))
         assertTrue(AlarmScheduleCalculator.matchesWall(1, 30, 1, fall.withLaterOffsetAtOverlap().toInstant().toEpochMilli(), zone))
+        val firstPass = fall.toInstant().toEpochMilli()
+        val secondPass = fall.withMinute(10).withLaterOffsetAtOverlap().toInstant().toEpochMilli()
+        val daily = AlarmRecord("daily", 1, 30, daysMask = AlarmScheduleCalculator.MASK_EVERY_DAY)
+        fun next(due: Long, finished: Long) = daily.copy(nextTriggerEpochMs = due, isRinging = true)
+            .finishOccurrence(finished, zone, missed = false).nextTriggerEpochMs
+        val nextDay = fall.plusDays(1).toInstant().toEpochMilli()
+        assertEquals(nextDay, next(firstPass, firstPass))
+        assertEquals(nextDay, next(firstPass, secondPass))
+        assertEquals(nextDay, next(secondPass - 60_000L, secondPass))
+        assertEquals(
+            fall.withLaterOffsetAtOverlap().toInstant().toEpochMilli(),
+            next(fall.minusDays(1).toInstant().toEpochMilli(), secondPass),
+        )
     }
 
     // spec/app/clock/alarms.md, "Story: Ring, snooze, dismiss, and recover alarms"
@@ -657,6 +670,10 @@ class ClockLogicTest {
         for (city in cities) requireNotNull(store.addWorldCity(city.city, city.region, city.timeZoneId))
         assertNull(store.addWorldCity(tokyoMatch.city, tokyoMatch.region, tokyoMatch.timeZoneId))
         assertEquals(cities.map { it.city }, store.uiState.value.worldCities.map { it.city })
+        for (removed in store.uiState.value.worldCities.take(2)) assertTrue(store.removeWorldCity(removed.id))
+        requireNotNull(store.addWorldCity(tokyoMatch.city, tokyoMatch.region, tokyoMatch.timeZoneId))
+        store.reloadFromPersistence()
+        assertEquals(cities.drop(2).map { it.city } + "Tokyo", store.uiState.value.worldCities.map { it.city })
     }
 
     // spec/app/clock/world.md, "Adding a city appends it once while under the limit"
@@ -1249,6 +1266,12 @@ class ClockLogicTest {
         assertFalse(afterDismiss.enabled)
         assertFalse(afterDismiss.isRinging)
         assertTrue(scheduler.canceledAlarmIds.contains(saved.id))
+
+        val muted = store.openNewAlarmDraft()
+        assertTrue(store.silenceAlarmDraft(muted))
+        val silenced = requireNotNull(store.saveAlarmDraft(muted))
+        val requested = requireNotNull(store.createAlarmDirectly(9, 0, ringtoneUri = "silent"))
+        assertEquals(silenced.ringtoneUri to silenced.ringtoneTitle, requested.ringtoneUri to requested.ringtoneTitle)
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"

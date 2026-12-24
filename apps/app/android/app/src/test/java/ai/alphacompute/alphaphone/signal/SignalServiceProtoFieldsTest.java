@@ -223,7 +223,13 @@ public class SignalServiceProtoFieldsTest {
             var edit = SignalProtoWire.decodeContent(SignalProtoWire.encodeEditContent(42L, data));
             String destination = group == null ? "+14155550100" : null;
             var sent = SignalProtoWire.decodeContent(SignalProtoWire.encodeSyncSentContent(null, destination, 43L, data));
-            for (var decoded : List.of(received.dataMessage(), edit.editMessage().dataMessage(), sent.syncSentMessage().message())) {
+            var sentEdit = SignalProtoWire.decodeContent(
+                SignalProtoWire.encodeSyncSentEditContent(null, destination, 42L, data)).syncSentMessage();
+            assertEquals(destination, sentEdit.destinationE164());
+            assertEquals(43L, sentEdit.timestamp());
+            assertEquals(42L, sentEdit.editMessage().targetSentTimestamp());
+            for (var decoded : List.of(received.dataMessage(), edit.editMessage().dataMessage(),
+                sent.syncSentMessage().message(), sentEdit.editMessage().dataMessage())) {
                 assertEquals("Hello", decoded.body());
                 assertArrayEquals(group, decoded.groupMasterKey());
                 assertEquals(revision, decoded.groupRevision());
@@ -462,7 +468,8 @@ public class SignalServiceProtoFieldsTest {
             String peer = UUID.randomUUID().toString();
             String alias = "ACI:" + peer.toUpperCase(java.util.Locale.ROOT);
             first.recordMessage(phone, "direct", "River", phone, null, "out", self.aci(), "You",
-                "outbound", "First", 1000L, false);
+                "outbound", "First", 1000L, true);
+            assertEquals("sent", first.findMessage(phone, 1000L).receiptStatus());
             assertEquals(1, first.upsertSyncedContacts(self, List.of(
                 new SignalProtoWire.ContactDetails(peer, phone, "River", 0, false, 0, false)), 1));
             var store = new SignalEncryptedStore(file, cipher);
@@ -478,13 +485,24 @@ public class SignalServiceProtoFieldsTest {
                 var text = new SignalProtoWire.DataMessage("Second", 2000L, null);
                 engine.ingestDecodedContent(self, new SignalProtoWire.DecodedContent(text, null), peer, null, "in", 2000L);
                 assertEquals(peer, store.findMessage(phone, 2000L).senderId());
+                var arrived = store.pollEvents(0L, 100).getJSONArray("events").getJSONObject(0).getJSONObject("message");
+                assertEquals("inbound", arrived.getString("direction"));
+                assertEquals("River", arrived.getString("senderName"));
+                assertEquals("Second", arrived.getString("text"));
+                assertEquals(2000L, arrived.getLong("id"));
                 var edit = new SignalProtoWire.EditMessage(2000L, new SignalProtoWire.DataMessage("Revised", 2100L, null));
                 engine.ingestDecodedContent(self, new SignalProtoWire.DecodedContent(
                     null, null, List.of(), null, null, edit, false, false), alias, null, "edit", 2100L);
                 assertEquals("Revised", store.findMessage(phone, 2000L).text());
                 assertEquals("Revised", store.findChat(phone).lastMessage());
                 assertNull(store.applyDelete(phone, 2000L, self.aci(), true));
+                var editAgain = new SignalProtoWire.EditMessage(2100L, new SignalProtoWire.DataMessage("Final", 2150L, null));
+                engine.ingestDecodedContent(self, new SignalProtoWire.DecodedContent(
+                    null, null, List.of(), null, null, editAgain, false, false), peer, null, "edit-again", 2150L);
+                assertEquals("Final", store.findMessage(phone, 2000L).text());
 
+                store.applyReceipt(phone, List.of(1000L), "delivered");
+                assertEquals("delivered", store.findMessage(phone, 1000L).receiptStatus());
                 var receipt = new SignalProtoWire.ReceiptMessage(SignalProtoWire.RECEIPT_TYPE_READ, List.of(1000L));
                 var typing = new SignalProtoWire.TypingMessage(2200L, SignalProtoWire.TYPING_ACTION_STARTED, null);
                 engine.ingestDecodedContent(self, new SignalProtoWire.DecodedContent(
@@ -503,13 +521,18 @@ public class SignalServiceProtoFieldsTest {
                     null, mirror, List.of(read), null, null, null, false, false), self.aci(), null, "sync", 2300L);
                 assertEquals("👍", store.findMessage(phone, 2000L).reactions().get(self.aci()));
                 assertTrue(store.findMessage(phone, 2000L).read());
+                store.applyReaction(phone, 2150L, peer, peer, "👍", false);
+                var shown = store.toPublicMessageJson(store.findMessage(phone, 2000L)).getJSONArray("reactions");
+                assertEquals(1, shown.length());
+                assertEquals(2, shown.getJSONObject(0).getInt("count"));
+                assertTrue(shown.getJSONObject(0).getBoolean("chosen"));
 
                 var timer = new SignalProtoWire.DataMessage(null, 2400L, null, List.of(),
                     SignalProtoWire.DATA_FLAG_EXPIRATION_TIMER_UPDATE, 60, null, null, null, 0);
                 engine.ingestDecodedContent(self, new SignalProtoWire.DecodedContent(timer, null), peer, null, "timer", 2400L);
                 assertEquals(60, store.findChat(phone).disappearingSeconds());
                 var remove = new SignalProtoWire.DataMessage(null, 2500L, null, List.of(), 0, 0, null,
-                    null, new SignalProtoWire.Delete(2000L), 0);
+                    null, new SignalProtoWire.Delete(2150L), 0);
                 engine.ingestDecodedContent(self, new SignalProtoWire.DecodedContent(remove, null), peer, null, "delete", 2500L);
                 assertTrue(store.findMessage(phone, 2000L).deletedForEveryone());
             } finally {

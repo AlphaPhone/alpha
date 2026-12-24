@@ -26,6 +26,7 @@ import {
   MenuContent,
   MenuItem,
   MenuTrigger,
+  type QuickReaction,
   Screen,
   SearchField,
   Select,
@@ -51,6 +52,7 @@ import { ConversationMachine, telegramMediaMaxBytes, type ChatKind, type Person,
 import { Effect, type ManagedRuntime } from "effect";
 import { Bell, BellOff, Ellipsis, FileText, Image, LogOut, MessageSquare, Search, SquarePen, Terminal, UserPen, X } from "lucide-react";
 import { type ReactNode, type Ref, type RefCallback, type RefObject, memo, use, useCallback, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { telegramShowsChats } from "../../gen/app__telegram.ts";
 import { bindScreenControlVisit, bindScreenFill, screenControlVisit } from "../assistant/screen-dom.ts";
 import { suiteScreenDestination, suiteScreenMenu, useChatSheet } from "../assistant/suite-web-screen.ts";
@@ -146,6 +148,15 @@ const kinds: Readonly<Record<ChatKind, ConversationKind>> = {
 };
 
 const QUICK_REACTION = "👍";
+/** Quick reactions out of the set Telegram takes, each sent as Telegram writes it. */
+const QUICK_REACTIONS: readonly QuickReaction[] = [
+  { emoji: QUICK_REACTION, label: "Thumbs up" },
+  { emoji: "❤️", value: "\u2764", label: "Heart" },
+  { emoji: "🤣", label: "Laugh" },
+  { emoji: "🔥", label: "Fire" },
+  { emoji: "👀", label: "Eyes" },
+  { emoji: "🎉", label: "Party" },
+];
 const GROUP_WINDOW_SECONDS = 300;
 const coversDock = pageMark("alpha-covers-dock");
 
@@ -232,7 +243,7 @@ function personName(person: Person): string {
   return [person.firstName, person.lastName].filter(Boolean).join(" ").trim() || person.username || "Telegram account";
 }
 
-function run(runtime: TelegramRuntime, work: (desk: Desk) => ReturnType<Desk["look"]>): void {
+function run(runtime: TelegramRuntime, work: (desk: Desk) => ReturnType<Desk["look" | "decline"]>): void {
   void runtime.runPromiseExit(work(runtime.runSync(TelegramDesk)));
 }
 
@@ -755,8 +766,14 @@ function Chats({ runtime, desk, shown, photos, onBack }: {
     listFrameRef.current = element;
     return bindList(element);
   }, [bindList]);
-  const [draftQuery, setDraftQuery] = useState<ChatSearch>({ query: "", revision: 0 });
+  const listQuery = shown.list.state.selected.query;
+  const [draftQuery, setDraftQuery] = useState<ChatSearch>({ query: listQuery, revision: 0 });
+  const [drawnListQuery, setDrawnListQuery] = useState(listQuery);
   const { query, revision: queryRevision } = draftQuery;
+  if (drawnListQuery !== listQuery) {
+    setDrawnListQuery(listQuery);
+    if (listQuery === "" && query.trim() === drawnListQuery) setDraftQuery({ query: "", revision: queryRevision + 1 });
+  }
   const [newChat, setNewChat] = useState<NewChatDraft>();
   const [editingMe, setEditingMe] = useState(false);
   const { toast, notify } = useCopyToast(runtime);
@@ -1007,7 +1024,7 @@ function MessageMediaView({ media, entry, own, onRetry, onOpenPhoto, onOpenDocum
         </button>
       );
     }
-    if (current?.status === "unavailable") {
+    if (current?.status !== "loading") {
       return (
         <button
           type="button"
@@ -1019,7 +1036,7 @@ function MessageMediaView({ media, entry, own, onRetry, onOpenPhoto, onOpenDocum
           )}
         >
           <Image aria-hidden className="size-4 shrink-0" />
-          <span>{label} unavailable - Tap to retry</span>
+          <span>{current === undefined ? `${label} - Tap to load` : `${label} unavailable - Tap to retry`}</span>
         </button>
       );
     }
@@ -1347,8 +1364,8 @@ const Timeline = memo(function Timeline({
     const target = messages.find((one) => one.id === msgId);
     if (target !== undefined) onPin(target, unpin);
   }, [messages, onPin]);
-  const react = useCallback((msg: number, emoji: string) => {
-    const event = { type: "react", msg, emoji } as const;
+  const react = useCallback((msg: number, emoji: string, add: boolean) => {
+    const event = { type: "react", msg, emoji: add ? emoji : "" } as const;
     if (desk.chatCan(event)) run(runtime, (d) => d.chat(event));
   }, [runtime, desk]);
   const remove = useCallback((msg: number) => run(runtime, (d) => d.chat({ type: "askDelete", msg })), [runtime]);
@@ -1362,6 +1379,7 @@ const Timeline = memo(function Timeline({
       aria-label="Telegram messages"
       layout={isChannel ? "channel" : "bubble"}
       actionPresentation="sheet"
+      quickReactions={QUICK_REACTIONS}
       messages={rows}
       onReply={reply}
       onCopy={copyMessage}
@@ -1527,6 +1545,8 @@ function resolveReplyPrompt(chatId: string, messages: readonly TelegramMessage[]
   return { messageId: undefined, keyboard: undefined, placeholder: undefined };
 }
 
+type ComposerSend = Extract<ConversationMachine.Event, { type: "send" | "edit" }>;
+
 function ChatFooter({
   runtime,
   desk,
@@ -1550,6 +1570,7 @@ function ChatFooter({
   onDismissReplyKeyboard,
   onDraftChange,
   onClearEdit,
+  onSend,
   onOpenAlpha,
   onOpenAttach,
 }: {
@@ -1575,6 +1596,7 @@ function ChatFooter({
   onDismissReplyKeyboard: () => void;
   onDraftChange: (value: string) => void;
   onClearEdit: () => void;
+  onSend: (sending: ComposerSend) => void;
   onOpenAlpha: () => void;
   onOpenAttach: () => void;
 }) {
@@ -1654,9 +1676,7 @@ function ChatFooter({
         sendLabel={editing ? "Save edit" : "Send"}
         onSend={desk.chatCan(sending) ? () => {
           onCommandsOpenChange(false);
-          onDraftChange("");
-          onClearEdit();
-          run(runtime, (d) => d.chat(sending));
+          onSend(sending);
         } : undefined}
       />
     </>
@@ -1762,9 +1782,11 @@ function ChatOverlays({
       <ForwardMessageSheet
         message={forwarding}
         senderName={forwardSender}
-        chats={list.chats}
+        chats={[...shown.destinations, ...list.chats.filter((one) => !shown.destinations.some((offered) => offered.chat === one.chat))]}
+        reading={shown.destinationsReading}
         photos={photos}
         selfUserId={selfUserId}
+        onSearch={(query) => run(runtime, (d) => d.findDestinations(query))}
         onForward={onForward}
         onClose={onCloseForward}
       />
@@ -1999,11 +2021,14 @@ function useChatExtendedActions({
     if (desk.chatCan(send)) run(runtime, (d) => d.chat(send));
   }, [desk, replyPrompt.messageId, runtime]);
   const entityHandlers = useMemo<TelegramEntityHandlers>(() => ({
-    onOpenMention: (username) => run(runtime, (d) => d.findPerson(username, session)),
+    onOpenMention: (username) => run(runtime, (d) => Effect.gen(function* () {
+      yield* d.findPerson(username, session);
+      if (d.shown.get().missing) notify(`Couldn’t open ${username}`);
+    })),
     onOpenUserId: (userId) => openPeerDm(`user:${userId}`),
     onSearchTag,
     onRunBotCommand: (command) => sendQuickText(command),
-  }), [onSearchTag, openPeerDm, runtime, sendQuickText, session]);
+  }), [notify, onSearchTag, openPeerDm, runtime, sendQuickText, session]);
 
   return {
     pendingBotActionKey,
@@ -2237,6 +2262,44 @@ function useTelegramChatThinBindings({
   return { chatRef, menuRef, searchRef, searchVisit, profileVisit, bindProfileClose, fileVisit, bindFileClose, bindSearchStage, bindChatQuery, bindClearChatQuery };
 }
 
+/** Opens the chat search's match, loading older messages until the chat holds it. */
+function useChatMatch({ runtime, desk, found, title, closeChatSearch, jumpTo, notify }: {
+  readonly runtime: TelegramRuntime;
+  readonly desk: Desk;
+  readonly found: TelegramShown["chatFound"];
+  readonly title: string;
+  readonly closeChatSearch: () => void;
+  readonly jumpTo: ReturnType<typeof useReplyJump>["jumpTo"];
+  readonly notify: (label: string) => void;
+}) {
+  const [seekingMatch, setSeekingMatch] = useState(false);
+  const openMatch = (match: TelegramMessage) => {
+    const sender = match.out ? "You" : match.fromName ?? title;
+    const loaded = () => desk.shown.get().conversation.messages.some((one) => one.id === match.id);
+    const reveal = () => {
+      closeChatSearch();
+      jumpTo(match.id, sender, true);
+    };
+    if (loaded()) {
+      reveal();
+      return;
+    }
+    const searchOpen = () => desk.shown.get().chatFound === found;
+    const older = { type: "loadOlder" } as const;
+    setSeekingMatch(true);
+    void runtime.runPromise(Effect.gen(function* () {
+      while (!loaded() && searchOpen() && desk.chatCan(older)) yield* desk.chat(older);
+    })).then(() => {
+      // eslint-disable-next-line @eslint-react/dom-no-flush-sync -- the jump finds its message in the page, so the loaded one must be drawn first
+      flushSync(() => setSeekingMatch(false));
+      if (!searchOpen()) return;
+      if (loaded()) reveal();
+      else notify("Couldn’t load that message");
+    });
+  };
+  return { seekingMatch, openMatch };
+}
+
 function Chat({ runtime, desk, shown, photos, media, thinList, standalone }: {
   runtime: TelegramRuntime; desk: Desk; shown: TelegramShown; photos: TelegramPhotos; media: TelegramMedia; thinList?: string; standalone: boolean;
 }) {
@@ -2290,6 +2353,10 @@ function Chat({ runtime, desk, shown, photos, media, thinList, standalone }: {
     setOpenedDocument({ chat: state.chat, messageId: message.id, media });
     run(runtime, (d) => d.readMedia(state.chat, message.id, media.id));
   }, [runtime, state.chat]);
+  const openForward = useCallback((message: TelegramMessage) => {
+    setForwarding(message);
+    run(runtime, (d) => d.findDestinations(""));
+  }, [runtime]);
   const closeChatSearch = useCallback(() => {
     setChatSearch(undefined);
     run(runtime, (d) => d.clearChatSearch());
@@ -2335,9 +2402,24 @@ function Chat({ runtime, desk, shown, photos, media, thinList, standalone }: {
     desk, shown, state, standalone, ordinaryChat, unobstructed, composable, saved,
     profile, openedDocument, draft, searchingInChat, chatSearch, pinBusy, searchChat,
   });
+  const sendComposed = (sending: ComposerSend) => {
+    const { replyTo } = state;
+    const toldBefore = conversation.told;
+    setDraft("");
+    setEditing(undefined);
+    run(runtime, (d) => Effect.gen(function* () {
+      yield* d.chat(sending);
+      const { told } = d.shown.get().conversation;
+      if (told === toldBefore || told?.outcome !== "not-delivered" || chatRef.current?.querySelector("textarea")?.value !== "") return;
+      setDraft(sending.text);
+      setEditing(editing);
+      const replyAgain = { type: "setReply", msg: replyTo } as const;
+      if (replyTo > 0 && d.shown.get().conversation.state.replyTo === 0 && d.chatCan(replyAgain)) yield* d.chat(replyAgain);
+    }));
+  };
+  const { seekingMatch, openMatch } = useChatMatch({ runtime, desk, found: shown.chatFound, title, closeChatSearch, jumpTo, notify });
   const close = { type: "closeChat" } as const;
-  const canClose = desk.chatCan(close);
-  const offersBack = thinList !== undefined && thinDraft && draft === "" && canClose && state.read.status === "Loaded"
+  const offersBack = thinList !== undefined && thinDraft && draft === "" && desk.chatCan(close) && state.read.status === "Loaded"
     && shown.openedFrom?.chat === state.chat && !shown.chatSearching && !pinBusy;
   const bindBack = bindTelegramBack(desk, state, close, thinList);
   const told = conversation.told;
@@ -2353,8 +2435,8 @@ function Chat({ runtime, desk, shown, photos, media, thinList, standalone }: {
       <AppHeader
         title={title}
         detail
-        leading={canClose ? backButton(() => run(runtime, (d) => d.chat(close)), "Back to chats",
-          offersBack ? { layer: "telegram-chat-filters", bind: bindBack } : undefined) : undefined}
+        leading={backButton(() => run(runtime, (d) => d.chat(close)), "Back to chats",
+          offersBack ? { layer: "telegram-chat-filters", bind: bindBack } : undefined)}
         titleControl={<ChatHeaderTitle title={title} subtitle={headerSubtitle} saved={saved} avatarSrc={avatarSrc} onOpenProfile={openChatProfile} />}
         className="mx-auto w-full max-w-(--breakpoint-md) shrink-0 border-b border-border/50"
       >
@@ -2380,15 +2462,12 @@ function Chat({ runtime, desk, shown, photos, media, thinList, standalone }: {
       {chatSearch !== undefined ? (
         <InChatSearchBar
           query={chatSearch.query}
-          searching={shown.chatSearching}
+          searching={shown.chatSearching || seekingMatch}
           matches={shown.chatFound?.messages}
           nowMs={nowMs}
           chatTitle={title}
           onQueryChange={searchChat}
-          onSelectMatch={(match) => {
-            closeChatSearch();
-            jumpTo(match.id, match.out ? "You" : match.fromName ?? title);
-          }}
+          onSelectMatch={openMatch}
           onClose={closeChatSearch}
           thin={searchVisit === undefined ? undefined : {
             panel: searchRef, query: bindChatQuery, clear: bindClearChatQuery, chatLayer, revision: chatSearch.revision,
@@ -2436,7 +2515,7 @@ function Chat({ runtime, desk, shown, photos, media, thinList, standalone }: {
             pendingBotActionKey={extended.pendingBotActionKey}
             entityHandlers={extended.entityHandlers}
             onCopy={copyMessage}
-            onForward={setForwarding}
+            onForward={openForward}
             onPin={handlePinMessage}
             onEdit={startEdit}
             onJump={jumpTo}
@@ -2456,7 +2535,7 @@ function Chat({ runtime, desk, shown, photos, media, thinList, standalone }: {
         botCommands={state.chat === TELEGRAM_SERVICE_ACCOUNT ? [] : shown.botCommands} replyKeyboard={extended.activeReplyKeyboard}
         replyPlaceholder={extended.replyPlaceholder} commandsOpen={extended.commandsOpen} onCommandsOpenChange={extended.setCommandsOpen}
         onSendQuickText={extended.sendQuickText} onDismissReplyKeyboard={extended.dismissReplyKeyboard} onDraftChange={setDraft}
-        onClearEdit={() => setEditing(undefined)} onOpenAlpha={openAlpha} onOpenAttach={attachments.onOpen}
+        onClearEdit={() => setEditing(undefined)} onSend={sendComposed} onOpenAlpha={openAlpha} onOpenAttach={attachments.onOpen}
         thinAttach={attachments.trigger} />
       <ChatOverlays runtime={runtime} desk={desk} shown={shown} photos={photos} media={media} title={title} selfUserId={selfUserId}
         ownerPeer={ownerPeer} muted={muted} muting={muting} profile={profile} canMessageProfile={canMessageProfile} forwarding={forwarding}

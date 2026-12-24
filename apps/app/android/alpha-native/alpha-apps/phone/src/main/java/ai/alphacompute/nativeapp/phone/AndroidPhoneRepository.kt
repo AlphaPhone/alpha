@@ -23,12 +23,14 @@ import android.telecom.CallEndpoint
 import android.telecom.CallEndpointException
 import android.os.OutcomeReceiver
 import android.telecom.InCallService
+import android.telecom.PhoneAccountHandle
 import android.telecom.TelecomManager
 import android.telecom.VideoProfile
 import android.telephony.ServiceState
 import android.telephony.SubscriptionManager
 import android.telephony.TelephonyManager
 import androidx.core.content.ContextCompat
+import androidx.core.os.BundleCompat
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -104,6 +106,7 @@ object PhoneProviderMappers {
     const val CALL_TYPE_MISSED = 3
     const val CALL_TYPE_VOICEMAIL = 4
     const val CALL_TYPE_REJECTED = 5
+    const val CALL_TYPE_BLOCKED = 6
 
     fun mapPhoneTypeLabel(phoneType: Int, customLabel: String?): String {
         if (!customLabel.isNullOrBlank()) return customLabel.trim()
@@ -111,7 +114,7 @@ object PhoneProviderMappers {
             PHONE_TYPE_HOME -> "Home"
             PHONE_TYPE_WORK -> "Work"
             PHONE_TYPE_MOBILE -> "Mobile"
-            else -> "Mobile"
+            else -> "Other"
         }
     }
 
@@ -136,7 +139,12 @@ object PhoneProviderMappers {
                     photoThumbnailUri = row.photoThumbnailUri?.trim()?.takeIf { it.isNotEmpty() },
                 )
             } else {
+                val another = ContactNumber(T9DialMatcher.formatDialNumber(cleanNumber), mapPhoneTypeLabel(row.phoneType, row.customLabel))
+                val known = another.number.isEmpty() || existing.numbers.any {
+                    it.number == another.number || PhoneBlockingUtils.numbersMatch(it.number, another.number)
+                }
                 deduped[key] = existing.copy(
+                    otherNumbers = if (known) existing.otherNumbers else existing.otherNumbers + another,
                     isFavorite = existing.isFavorite || row.starred,
                     email = existing.email ?: row.email?.trim()?.takeIf { it.isNotEmpty() },
                     role = existing.role ?: row.organization?.trim()?.takeIf { it.isNotEmpty() },
@@ -155,6 +163,7 @@ object PhoneProviderMappers {
         CALL_TYPE_VOICEMAIL -> CallDirection.VOICEMAIL
         CALL_TYPE_MISSED -> CallDirection.MISSED
         CALL_TYPE_REJECTED -> CallDirection.REJECTED
+        CALL_TYPE_BLOCKED -> CallDirection.BLOCKED
         else -> CallDirection.INCOMING
     }
 
@@ -711,7 +720,7 @@ class AndroidPhoneSystemProvider(private val context: Context) : PhoneSystemProv
             appContext.contentResolver.query(
                 VoicemailContract.Voicemails.CONTENT_URI,
                 projection,
-                null,
+                "${VoicemailContract.Voicemails.DELETED} = 0",
                 null,
                 "${VoicemailContract.Voicemails.DATE} DESC",
             )?.use { cursor ->
@@ -794,16 +803,20 @@ class AndroidPhoneSystemProvider(private val context: Context) : PhoneSystemProv
         val uri = Uri.fromParts("tel", number, null)
         if (route == CallRoute.DIALER) return openSystemDialer(telecom, uri, emergency == true)
         if (telecom == null) return CallPlaceOutcome.FAILED
-        return try {
-            telecom.placeCall(uri, Bundle())
-            CallPlaceOutcome.TELECOM_PLACED
-        } catch (_: SecurityException) {
-            openSystemDialer(telecom, uri, false)
-        } catch (_: IllegalArgumentException) {
-            CallPlaceOutcome.FAILED
-        } catch (_: RuntimeException) {
-            CallPlaceOutcome.UNKNOWN
-        }
+        return placeThroughTelecom(telecom, uri) ?: openSystemDialer(telecom, uri, false)
+    }
+
+    /** Null when Android does not let Phone place this call itself. */
+    @SuppressLint("MissingPermission")
+    private fun placeThroughTelecom(telecom: TelecomManager, uri: Uri): CallPlaceOutcome? = try {
+        telecom.placeCall(uri, Bundle())
+        CallPlaceOutcome.TELECOM_PLACED
+    } catch (_: SecurityException) {
+        null
+    } catch (_: IllegalArgumentException) {
+        CallPlaceOutcome.FAILED
+    } catch (_: RuntimeException) {
+        CallPlaceOutcome.UNKNOWN
     }
 
     @SuppressLint("MissingPermission")
@@ -826,10 +839,14 @@ class AndroidPhoneSystemProvider(private val context: Context) : PhoneSystemProv
     private fun openSystemDialer(telecom: TelecomManager?, uri: Uri, emergency: Boolean): CallPlaceOutcome {
         val system = runCatching { telecom?.systemDialerPackage }.getOrNull()
         val preferred = runCatching { telecom?.defaultDialerPackage }.getOrNull()
-        val target = externalDialer(appContext.packageName, system, preferred, emergency)
-            ?: return CallPlaceOutcome.FAILED
-        val dial = Intent(Intent.ACTION_DIAL, uri).setPackage(target)
         if (TelecomCallBridge.liveCall.value != null) return CallPlaceOutcome.FAILED
+        val target = externalDialer(appContext.packageName, system, preferred, emergency)
+        if (target == null) {
+            val isDialScreen = appContext.packageName == system || appContext.packageName == preferred
+            if (telecom == null || !isDialScreen) return CallPlaceOutcome.FAILED
+            return placeThroughTelecom(telecom, uri) ?: CallPlaceOutcome.FAILED
+        }
+        val dial = Intent(Intent.ACTION_DIAL, uri).setPackage(target)
         return try {
             appContext.startActivity(dial.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             CallPlaceOutcome.DIALER_OPENED
@@ -865,6 +882,7 @@ object TelecomCallBridge {
     private val calls = linkedMapOf<Call, TrackedCall>()
     private var nextToken = 0L
     private var currentCall: Call? = null
+    private var lineAccounts: List<PhoneAccountHandle> = emptyList()
     private var serviceRef: AlphaInCallService? = null
     private var muted = false
     private var speaker = false
@@ -876,7 +894,7 @@ object TelecomCallBridge {
             .maxByOrNull {
                 when (it.value) {
                     Call.STATE_RINGING -> 5
-                    Call.STATE_DIALING, Call.STATE_CONNECTING -> 4
+                    Call.STATE_DIALING, Call.STATE_CONNECTING, Call.STATE_SELECT_PHONE_ACCOUNT -> 4
                     Call.STATE_ACTIVE -> 3
                     Call.STATE_HOLDING -> 2
                     else -> 1
@@ -932,11 +950,14 @@ object TelecomCallBridge {
     private fun publish() {
         val call = selectCall(calls.mapValues { it.value.state })
         currentCall = call
+        lineAccounts = emptyList()
         if (call == null) {
             _liveCall.value = null
             return
         }
         val tracked = calls.getValue(call)
+        val telecom = serviceRef?.getSystemService(TelecomManager::class.java)
+        if (tracked.state == Call.STATE_SELECT_PHONE_ACCOUNT) lineAccounts = selectableAccounts(call, telecom)
         val number = T9DialMatcher.formatDialNumber(call.details?.handle?.schemeSpecificPart.orEmpty())
         val display = call.details?.callerDisplayName?.takeIf { it.isNotBlank() } ?: number.ifBlank { "Active call" }
         _liveCall.value = ActiveCallState(
@@ -948,7 +969,22 @@ object TelecomCallBridge {
             connectedAtMs = call.details?.connectTimeMillis?.takeIf { tracked.state == Call.STATE_ACTIVE && it > 0L },
             isMuted = muted,
             isSpeakerOn = speaker,
+            lines = lineAccounts.mapIndexed { index, account -> lineLabel(telecom, account) ?: "SIM ${index + 1}" },
         )
+    }
+
+    @Suppress("DEPRECATION")
+    @SuppressLint("MissingPermission")
+    private fun selectableAccounts(call: Call, telecom: TelecomManager?): List<PhoneAccountHandle> =
+        call.details?.intentExtras?.let {
+            BundleCompat.getParcelableArrayList(it, Call.AVAILABLE_PHONE_ACCOUNTS, PhoneAccountHandle::class.java)
+        }?.takeIf { it.isNotEmpty() }
+            ?: runCatching { telecom?.callCapablePhoneAccounts }.getOrNull().orEmpty()
+
+    private fun lineLabel(telecom: TelecomManager?, account: PhoneAccountHandle): String? {
+        val line = runCatching { telecom?.getPhoneAccount(account) }.getOrNull() ?: return null
+        val number = line.address?.schemeSpecificPart?.let(T9DialMatcher::formatDialNumber)
+        return listOfNotNull(line.label?.toString(), number).filter { it.isNotBlank() }.joinToString(" · ").ifEmpty { null }
     }
 
     @Suppress("DEPRECATION")
@@ -970,6 +1006,13 @@ object TelecomCallBridge {
             }
             true
         }.getOrDefault(false)
+    }
+
+    fun chooseLine(index: Int): Boolean {
+        val call = currentCall ?: return false
+        val account = lineAccounts.getOrNull(index) ?: return false
+        lineAccounts = emptyList()
+        return runCatching { call.phoneAccountSelected(account, false) }.isSuccess
     }
 
     fun endOrRejectActiveCall(): Boolean {

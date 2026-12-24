@@ -1,6 +1,9 @@
 package ai.alphacompute.suiteapp;
 
+import ai.alphacompute.ipc.AlphaIpcContract;
+import ai.alphacompute.ipc.IAlphaPlatformBroker;
 import ai.alphacompute.ipc.NotePlaybackGate;
+import ai.alphacompute.runtime.CoreServiceConnector;
 import ai.alphacompute.runtime.NativeSavedNoteAudio;
 import ai.eliza.plugins.media.RecordingStore;
 import ai.eliza.plugins.media.RecordingWindow;
@@ -373,6 +376,7 @@ public final class SuiteNotesPlugin extends Plugin implements NativeSavedNoteAud
             String audioId = RecordingStore.id(call.getString("audioId"));
             String noteId = RecordingStore.id(call.getString("noteId"));
             String operationId = call.getString("operationId");
+            recordingCleanup(call, "prepareRecordingCleanup");
             onMain(call, () -> {
                 if (audioId.equals(playingId)) endedPlayback(false);
                 onDisk(call, () -> {
@@ -383,10 +387,22 @@ public final class SuiteNotesPlugin extends Plugin implements NativeSavedNoteAud
                     current.run();
                     store.remove(audioId, noteId, operationId, current);
                     JSONObject purged = store.purge(audioId, noteId, operationId, current);
+                    if (!RecordingStore.PURGED.equals(purged.get("status"))) throw new IOException("Recording purge was not confirmed");
+                    recordingCleanup(call, "confirmRecordingCleanup");
                     call.resolve(JSObject.fromJSONObject(purged));
                 });
             });
         });
+    }
+
+    // spec/app/notes/voiceDeletion.md, "A pending note-deletion receipt can be taken up in this run"
+    private void recordingCleanup(PluginCall call, String phase) throws Exception {
+        try (var core = new CoreServiceConnector<>(getContext(), AlphaIpcContract.ACTION_PLATFORM_BROKER, IAlphaPlatformBroker.Stub::asInterface)) {
+            IAlphaPlatformBroker broker = core.connect();
+            if (broker == null || !new JSONObject(broker.corePluginCall("AlphaNotes", phase, call.getData().toString())).optBoolean("ok")) {
+                throw new IOException("Recording cleanup is unavailable");
+            }
+        }
     }
 
     @PluginMethod public void share(PluginCall call) {

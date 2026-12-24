@@ -99,6 +99,20 @@ class AlphaAutofillEngineTest {
                 ),
             ),
         )
+        assertEquals(
+            listOf(AutofillFieldKind.USERNAME, AutofillFieldKind.EMAIL),
+            listOf("usernameEditText" to "Username", "emailInput" to "Email address").map { (idEntry, hint) ->
+                AlphaAutofillEngine.classifyNode(
+                    AutofillNodeSnapshot(
+                        nodeId = idEntry,
+                        className = "android.widget.EditText",
+                        idEntry = idEntry,
+                        hint = hint,
+                        autofillType = View.AUTOFILL_TYPE_TEXT,
+                    ),
+                )
+            },
+        )
         assertNull(
             AlphaAutofillEngine.classifyNode(
                 AutofillNodeSnapshot(
@@ -187,6 +201,63 @@ class AlphaAutofillEngineTest {
             ),
         )
         assertFalse(selfForm.hasCredentialFields)
+    }
+
+    @Test
+    fun changePasswordFormFillsOnlyTheCurrentPasswordAndSavesTheNewOne() {
+        fun field(id: String, autocomplete: String, value: String) = AutofillNodeSnapshot(
+            nodeId = id,
+            webDomain = "login.github.com",
+            webScheme = "https",
+            htmlTag = "input",
+            htmlAttrs = mapOf("type" to "password", "autocomplete" to autocomplete),
+            textValue = value,
+        )
+        val user = field("user", "username", "nubs@alpha.test").copy(htmlAttrs = mapOf("type" to "text", "autocomplete" to "username"))
+        val current = field("current", "current-password", "OldPass!1")
+        val new = field("new", "new-password", "NewPass!2")
+        val repeat = field("repeat", "new-password", "NewPass!2")
+        fun parse(vararg nodes: AutofillNodeSnapshot) =
+            AlphaAutofillEngine.parseForm("ai.alphacompute.native.browser", nodes.toList(), forSave = true)
+
+        val stored = VaultCredentialRecord(
+            id = "1", label = "GitHub", username = "nubs@alpha.test", password = "OldPass!1",
+            website = "login.github.com", createdAtMs = 100L, updatedAtMs = 200L,
+        )
+        val otherLogin = stored.copy(id = "2", username = "work@alpha.test", password = "Other!3")
+        fun named(node: AutofillNodeSnapshot, name: String) =
+            node.copy(htmlAttrs = mapOf("type" to "password", "name" to name))
+        val layouts = listOf(
+            listOf(user, current, new, repeat),
+            listOf(user, new, repeat, current),
+            listOf(user, named(new, "new_password"), named(repeat, "confirm_password"), named(current, "current_password")),
+            listOf(current, new, repeat),
+            listOf(new, repeat, current),
+        )
+        for (layout in layouts) for (focused in layout.map { it.nodeId }) {
+            val form = parse(*layout.map { it.copy(isFocused = it.nodeId == focused) }.toTypedArray())
+            assertEquals(listOf("user", "current").filter { id -> layout.any { it.nodeId == id } }, form.autofillTargetNodeIds)
+            assertEquals("new", form.newPasswordNodeId)
+            val outcome = AlphaAutofillEngine.evaluateSaveRequest(true, listOf(form), { listOf(otherLogin, stored) })
+            assertTrue(outcome is AutofillSaveOutcome.Upsert)
+            val upsert = outcome as AutofillSaveOutcome.Upsert
+            assertTrue(upsert.isUpdate)
+            assertEquals("1", upsert.draft.editingId)
+            assertEquals("nubs@alpha.test", upsert.draft.username)
+            assertEquals("NewPass!2", upsert.draft.password)
+        }
+
+        val unlabelledRepeat = parse(user, new, named(repeat, "password_confirmation"))
+        assertEquals(listOf("user", "new", "repeat"), unlabelledRepeat.autofillTargetNodeIds)
+        assertEquals("NewPass!2", unlabelledRepeat.passwordValue)
+
+        val email = user.copy(nodeId = "email", textValue = "new@alpha.test")
+        val signIn = parse(user, current.copy(isFocused = true), email, new, repeat)
+        assertEquals(listOf("user", "current"), signIn.autofillTargetNodeIds)
+        assertEquals("OldPass!1", signIn.passwordValue)
+        val signUp = parse(user, current, email, new.copy(isFocused = true), repeat)
+        assertEquals(listOf("email", "new", "repeat"), signUp.autofillTargetNodeIds)
+        assertEquals("NewPass!2", signUp.passwordValue)
     }
 
     @Test

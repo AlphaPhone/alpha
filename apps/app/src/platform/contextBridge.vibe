@@ -789,7 +789,7 @@ export function watchOverlaySurface(root: HTMLElement): () => void {
   }
 }
 
-/** Wire foreground context publishing and signed `alpha-intent` reception for a standalone app view. */
+/** Publish a standalone app view's first context, clear it while the page is hidden, and receive its signed `alpha-intent`s; the surface publishes again on its return. */
 export function watchAppSurface(
   view: View,
   onIntent: (detail: AlphaIntentDetail) => Promise<AlphaIntentResult | void> | AlphaIntentResult | void,
@@ -812,8 +812,7 @@ export function watchAppSurface(
   }
   publish()
   const stopListeners = attachAppListeners((visible) => {
-    if (visible) publish()
-    else clear()
+    if (!visible) clear()
   }, (detail) => {
     void Promise.resolve()
       .then(() => onIntent(detail))

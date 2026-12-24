@@ -1304,7 +1304,7 @@ function PhotosReady({
       </div>
       <MediaViewer runtime={runtime} onBack={() => { void alpha.back(); }}
         onBorrowedBack={(photo, ticket, nonce) => runtime.runPromise(closeBorrowedCameraCapture(photo, ticket, nonce))}
-        backToCamera={backToCamera} gridBack={gridBack} stillScreenAllowed={!state.secure && !state.locked} privateScreenDetails={origin?.privateDetails}
+        backToCamera={backToCamera} canRequest={owner({ type: "requested", change: "Trash", photo: opened, revision: viewer.state?.revision ?? 0 })} gridBack={gridBack} stillScreenAllowed={!state.secure && !state.locked} privateScreenDetails={origin?.privateDetails}
         albumNamesFor={(id) => [...content.albums.values()].filter((entry) => entry.owned?.memberIds.some((member) => member === id) === true).map((entry) => entry.title)}
         row={content.rows.get(opened)} before={index > 0 ? ids[index - 1] : undefined} after={index >= 0 ? ids[index + 1] : undefined} inTrash={inTrash}
         onAddToAlbum={!inTrash && state.shelf.write.outcome !== "Sent" && (offPageCamera ? canAddCamera && owner(cameraAlbum) : canStart && ids.includes(opened))

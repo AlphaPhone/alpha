@@ -126,6 +126,14 @@ interface RemindersPersistence {
     fun deleteCurrentItem(before: ReminderItem): Boolean
 }
 
+/** The agent creates its default list with its store, so another creation time is a new store, whose versions start again. */
+internal fun RemindersPersistence.revisionsBefore(snapshot: RemindersSnapshot?): ReminderRevisions {
+    fun created(lists: List<ReminderList>) = lists.firstOrNull { it.id == DEFAULT_REMINDER_LIST_ID }?.createdAtMs
+    val known = loadRevisions()
+    val store = created(snapshot?.lists.orEmpty()) ?: return known
+    return if (created(loadLists()) == store) known else known.copy(version = -1)
+}
+
 class InMemoryRemindersPersistence : RemindersPersistence {
     override fun <T> atomic(change: () -> T): T = synchronized(this, change)
     private val held = mutableMapOf<UndoSource, CompletionUndo>()

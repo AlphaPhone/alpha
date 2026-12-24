@@ -2,7 +2,7 @@
 import type { RemoteWorkflow, WorkflowRun } from "@elizaos/plugin-workflow-client";
 import { Effect, Exit } from "effect";
 import { type ReactNode, type RefCallback, use, useMemo, useRef, useSyncExternalStore } from "react";
-import { Alert, Button, Spinner, cn, focusRing } from "@repo/ui";
+import { Alert, Button, Spinner, cn, dateFormat, focusRing } from "@repo/ui";
 import { Check, ChevronRight, CircleAlert, Clock, Minus, Play, Sparkles, Square, Volume2, VolumeX, X } from "lucide-react";
 import { type Event, type Sheet, canRefreshRun, maxPage, newerVersion, openRun, readMore, refreshRun } from "../../gen/app__workflows__sheet.ts";
 import { useMachine } from "../../gen/app__workflows__sheet.react.ts";
@@ -45,7 +45,7 @@ function StatusBadge({ status, waits, className }: { readonly status: Status; re
   return <span aria-hidden className={cn("grid shrink-0 place-items-center rounded-full bg-secondary", waits ? "text-warn" : statusTone[status], className)}><Icon /></span>;
 }
 const icons = { NoRun: Minus, Running: Play, Done: Check, Failed: X, Stopped: Square, Missed: Clock, Skipped: Minus, Interrupted: CircleAlert };
-const dates = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+const dates = dateFormat({ dateStyle: "medium", timeStyle: "short" });
 const shownDate = (value: number) => Number.isFinite(value) ? dates.format(value) : "";
 
 const eventLabels = new Map([

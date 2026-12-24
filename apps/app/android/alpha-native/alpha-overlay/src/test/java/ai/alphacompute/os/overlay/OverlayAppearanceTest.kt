@@ -337,9 +337,12 @@ class OverlayAppearanceTest {
         assertEquals("First question", editing.composerText)
         assertEquals(1, editing.editingTurnId)
         assertNull(editing.replyQuoteText)
-        val cancelledEdit = AssistSheetReducer.cancelEditing(editing)
+        // spec/app/assistant/composer.md, "Back, or removing the mark, leaves an edit as an ordinary draft"
+        val cancelledEdit = AssistSheetReducer.cancelEditing(editing.copy(composerText = "Rewritten question"))
         assertNull(cancelledEdit.editingTurnId)
-        assertEquals("", cancelledEdit.composerText)
+        assertEquals("Rewritten question", cancelledEdit.composerText)
+        // spec/app/assistant/composer.md, "Edit and resend puts a message the owner sent in an empty composer, to be sent as a new message"
+        assertEquals(cancelledEdit, AssistSheetReducer.startEditingTurn(cancelledEdit, 1))
 
         val editedSubmit = AssistSheetReducer.executeChatTurn(editing, transport, "Updated first question")
         assertEquals(turnTwo.conversationVisit + 1, editedSubmit.conversationVisit)

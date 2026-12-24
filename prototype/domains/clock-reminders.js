@@ -250,17 +250,34 @@ function fmtAlarmDays(days) {
   return [...days].sort().map((d) => ALARM_DAYS[d].slice(0, 3)).join(", ");
 }
 
-function alarmCountdown(a, nowSec) {
-  if (a.status === "Snoozed") return `in ${Math.ceil((a.snoozeUntilSec - nowSec) / 60)}m`;
+function alarmDelay(a, nowSec) {
+  if (a.status === "Snoozed") return a.snoozeUntilSec - nowSec;
   let h24 = a.hour % 12;
   if (a.ampm === "PM") h24 += 12;
   const target = h24 * 3600 + a.minute * 60;
   const cur = nowSec % 86400;
-  const diff = target > cur ? target - cur : 86400 - cur + target;
-  const hrs = Math.floor(diff / 3600);
+  let diff = target > cur ? target - cur : 86400 - cur + target;
+  const weekday = () => new Date(Date.UTC(2026, 11, 9) + (nowSec + diff) * 1000).getUTCDay();
+  while (a.days.length > 0 && !a.days.includes(weekday())) diff += 86400;
+  return diff;
+}
+
+function alarmCountdown(a, nowSec) {
+  const diff = alarmDelay(a, nowSec);
+  if (a.status === "Snoozed") return `in ${Math.ceil(diff / 60)}m`;
+  const days = Math.floor(diff / 86400);
+  const hrs = Math.floor((diff % 86400) / 3600);
   const mins = Math.floor((diff % 3600) / 60);
+  if (days > 0) return `in ${days}d ${hrs}h ${mins}m`;
   return hrs > 0 ? `in ${hrs}h ${mins}m` : `in ${Math.max(1, mins)}m`;
 }
+
+function nextAlarm(clk) {
+  return clk.alarms
+    .filter((a) => a.enabled && a.status !== "Ringing")
+    .sort((a, b) => alarmDelay(a, clk.nowSec) - alarmDelay(b, clk.nowSec))[0];
+}
+P.nextAlarm = nextAlarm;
 
 function activeTimerForHome(clk) {
   return clk.timers.find((t) => t.status === "Ringing") || clk.timers.find((t) => t.status === "Running") || null;
@@ -355,7 +372,7 @@ function clockRows(clk) {
 P.clockRows = clockRows;
 
 function renderAlarmsTab(clk) {
-  const next = clk.alarms.find((a) => a.enabled && a.status !== "Ringing");
+  const next = nextAlarm(clk);
   const rows = clockRows(clk);
   return `<div class="prod-stack" data-proto-id="clk-alarms-tab">
     <div class="prod-row-between">
@@ -1376,7 +1393,7 @@ P.registerDomain("clock-reminders", {
       if (S.scenario === "empty") return "";
       // Strict spec mutual exclusion: AlarmCard MUST be hidden whenever TimerCard is active!
       if (activeTimerForHome(S.clk)) return "";
-      const next = S.clk.alarms.find((a) => a.enabled);
+      const next = nextAlarm(S.clk);
       if (!next) return "";
       const time = fmtAlarmTime(next);
       const detail = [next.label || "", alarmCountdown(next, S.clk.nowSec)].filter(Boolean).join(" · ") || "Alarm";
@@ -1639,18 +1656,7 @@ P.registerDomain("clock-reminders", {
     },
     "rem-toggle-done": (S, el, ctx) => {
       const item = S.rem.items.find((i) => i.id === el.dataset.id);
-      if (!item) return;
-      if (P.nativeSuite) return toggleReminder(S, item, ctx);
-      const prev = { ...item };
-      if (!item.done && item.repeat !== "None") {
-        item.dueDate = "2026-12-16";
-        item.overdue = false;
-        ctx.showToast(`Completed "${item.title}" · Next due Dec 16`, "Undo", () => { Object.assign(item, prev); });
-      } else {
-        item.done = !item.done;
-        if (item.done) item.overdue = false;
-        ctx.showToast(item.done ? `Completed "${item.title}"` : `Reopened "${item.title}"`, "Undo", () => { Object.assign(item, prev); });
-      }
+      if (item) toggleReminder(S, item, ctx);
     },
     "rem-clear-completed": (S, _el, ctx) => {
       ctx.openConfirm({
@@ -1719,12 +1725,16 @@ P.registerDomain("clock-reminders", {
     "rem-ed-save": (S, _el, ctx) => {
       const ed = S.rem.editor;
       if (!ed || !ed.title.trim()) return;
+      const item = S.rem.items.find(i => i.id === ed.id);
+      const dueDate = ed.hasDate ? ed.date : "";
+      const dueTime = ed.hasDate && ed.hasTime ? ed.time : "";
+      const dueChanged = item?.dueDate !== dueDate || item.dueTime !== dueTime;
       const rec = {
-        ...(P.nativeSuite && { revision: nextRevision(S, S.rem.items.find(i => i.id === ed.id)), snoozedUntil: null }),
+        ...(P.nativeSuite && { revision: nextRevision(S, item) }),
         id: ed.id || `r-${Date.now()}`, title: ed.title.trim(), notes: ed.notes.trim(), listId: ed.listId,
-        dueDate: ed.hasDate ? ed.date : "", dueTime: ed.hasDate && ed.hasTime ? ed.time : "",
-        overdue: false, repeat: ed.repeat, alert: ed.alert, priority: ed.priority, flagged: ed.flagged,
-        done: false, snoozed: false, createdOrder: S.rem.items.length + 1,
+        dueDate, dueTime, repeat: ed.repeat, alert: ed.alert, priority: ed.priority, flagged: ed.flagged,
+        ...(dueChanged && { overdue: false, snoozed: false, snoozedUntil: null }),
+        ...(!item && { done: false, createdOrder: S.rem.items.length + 1 }),
       };
       if (ed.id) S.rem.items = S.rem.items.map((i) => (i.id === ed.id ? { ...i, ...rec } : i));
       else S.rem.items = [rec, ...S.rem.items];
@@ -1787,14 +1797,8 @@ P.registerDomain("clock-reminders", {
     "rem-alert-dismiss": (S) => { S.rem.dueAlertId = null; },
     "rem-alert-done": (S, el, ctx) => {
       const item = S.rem.items.find((i) => i.id === el.dataset.id);
-      if (P.nativeSuite) {
-        S.rem.dueAlertId = null;
-        if (item && !item.done) toggleReminder(S, item, ctx);
-        return;
-      }
-      if (item) { item.done = true; item.overdue = false; }
       S.rem.dueAlertId = null;
-      ctx.showToast("Reminder completed", "Undo", () => { if (item) { item.done = false; item.overdue = true; } });
+      if (item && !item.done) toggleReminder(S, item, ctx);
     },
     "rem-alert-snooze": (S, el, ctx) => {
       const item = S.rem.items.find((i) => i.id === el.dataset.id);
@@ -1907,6 +1911,7 @@ P.registerDomain("clock-reminders", {
     // Block Back while a ringing alarm/timer alert is active
     if (S.clk.alarms.some((a) => a.status === "Ringing") || S.clk.timers.some((t) => t.status === "Ringing")) return true;
     if (S.rem.dueAlertId) { S.rem.dueAlertId = null; return true; }
+    if (S.assistantDetent !== "Bar") return false;
     if (S.view === "Clock") {
       if (S.clk.alarmEditor?.picker) { delete S.clk.alarmEditor.picker; return true; }
       if (S.clk.alarmEditor) { S.clk.alarmEditor = null; return true; }

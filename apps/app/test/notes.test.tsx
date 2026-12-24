@@ -23,6 +23,8 @@ import { Machine as Talk } from "../gen/app__voice.effect.vibe";
 import { Machine as UpdatePage } from "../gen/app__update__page.effect.vibe";
 import { Machine as Shell, showing } from "../gen/app__shell.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
+import { applyPendingReviewDecisions, capturePendingReviews, parsePendingReviewDecisions } from "../src/assistant/pending-reviews.vibe";
+import { Talk as AskTalk } from "../src/assistant/talk.vibe";
 import { screenPanelCommand, screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
 import { seeScreen } from "../src/assistant/screen-dom.ts";
 import { Views } from "../src/assistant/views.vibe";
@@ -119,6 +121,17 @@ async function startFreshNote(world: Scene) {
   await press("New note");
   await until(opened.alpha, opened.runtime, Editor, (state) => state.showing && state.fresh && state.note === 0);
   return opened;
+}
+
+/** The identifier of a new folder Work, once the list shown is narrowed to it. */
+async function narrowedToWork({ alpha, runtime }: Pick<Awaited<ReturnType<typeof openLoadedNotes>>, "alpha" | "runtime">) {
+  const collection = () => runtime.runSync(NoteContent).snapshot().collection;
+  await until(alpha, runtime, List, (state) => state.read.status === "Loaded" && !listWriting(state));
+  await drawn(() => runtime.runPromise(List.use((list) => list.send({ type: "change", c: { ...nothing, op: "AddFolder", folder: 0, name: "Work", base: collection().shelf }, covered: false }, From.owner))));
+  await until(alpha, runtime, List, (state) => state.folders.length === 1 && state.read.status === "Loaded" && !listWriting(state));
+  const [folder, { id }] = [...collection().folderByNumber][0];
+  await drawn(() => runtime.runPromise(List.use((list) => list.send({ type: "filterBy", folder }, From.owner))));
+  return id;
 }
 
 /** Notes opened from Home on `world`, once its list is read, choosing notes to delete. */
@@ -783,6 +796,23 @@ describe("Notes", () => {
     await until(alpha, runtime, List, (state) => state.read.status === "Loaded" && state.version === world.notes.revision + 1);
     await chooseNotesOption("More", "Unpin", true);
     await rendered(() => expect(pinned()).toBe(false));
+
+    // spec/app/notes/editor.md, "Story: Write a note": an item typed and not yet added stays while the note just made is pinned
+    await until(alpha, runtime, List, (state) => state.read.status === "Loaded" && state.version === world.notes.revision + 1);
+    await press("Back to notes");
+    await control("New note");
+    await press("New note");
+    await until(alpha, runtime, Editor, (state) => state.showing && state.fresh);
+    await fill("Title", "Errands");
+    await press("Turn into checklist");
+    await later(alpha, 800);
+    await until(alpha, runtime, Editor, (state) => state.note > 0 && state.draft.sync === "Kept");
+    await until(alpha, runtime, List, (state) => state.read.status === "Loaded" && state.version === world.notes.revision + 1);
+    await fill("New item", "Oat milk");
+    const revision = world.notes.revision;
+    await chooseNotesOption("More", "Pin", true);
+    await until(alpha, runtime, Editor, (state) => state.draft.base === revision + 2);
+    expect(document.querySelector<HTMLInputElement>("input[aria-label='New item']")?.value).toBe("Oat milk");
   });
 
   it('Copies only the exact saved voice note after choosing Copy text (spec/app/notes/voice.md, "Story: Share the text of a saved voice note")', async () => {
@@ -1150,6 +1180,37 @@ describe("Notes", () => {
     });
     expect(world.notes.revision).toBe(revision + 2);
     expect(button("Save recording summary")).toBeUndefined();
+
+    // spec/app/assistant/cards.md, "Notes says whether the summary was saved, or nobody can tell"
+    const { board } = await ask.runPromise(AskTalk);
+    for (const changedFirst of [false, true]) {
+      const offered = board.snapshot().recordingSummary;
+      await drawn(() => runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "goBack" }))));
+      await press("Back to notes");
+      await until(alpha, runtime, Voice, (state) => !state.showing);
+      await control("Open Field recording");
+      await press("Open Field recording");
+      await until(alpha, runtime, Voice, (state) => state.showing && state.added === 2);
+      await press("Ask Alpha about this transcript");
+      await until(alpha, runtime, Shell, (state) => state.assistant === "Sheet");
+      await until(alpha, ask, Conversation, (state) => state.ready && state.context.selected && state.observing);
+      world.ask.nextReplyChunks = ["The door closes at noon."];
+      await press("Send");
+      await rendered(() => expect([undefined, offered]).not.toContain(board.snapshot().recordingSummary));
+      const offer = board.snapshot().recordingSummary;
+      if (offer === undefined) throw new Error("no recording summary was offered");
+      const awaiting = () => ask.runPromise(capturePendingReviews({
+        seen: board.snapshot(), lastSentId: board.lastSentId, conversation: offer.conversation, conversationId: offer.conversationId, revision: 0, sensitive: false,
+      }));
+      const waiting = await awaiting();
+      if (changedFirst) world.notes.revision += 1;
+      const stood = world.notes.revision;
+      const approved = parsePendingReviewDecisions([{ action: "DECIDE_PENDING_REVIEW", data: { reviewId: `summary:${offer.message}`, decision: "approve" } }]);
+      const outcome = await ask.runPromise(applyPendingReviewDecisions(approved, waiting, board, "Voice"));
+      expect([world.notes.revision - stood, outcome.note?.startsWith("Saved")]).toEqual(changedFirst ? [0, false] : [1, true]);
+      // spec/app/assistant/cards.md, "A summary saved, or perhaps saved, is never saved again": the agent is not told it still waits
+      expect([waiting.summaries.length, (await awaiting()).summaries]).toEqual([1, []]);
+    }
   });
 
   async function openShoppingChat() {
@@ -1526,6 +1587,7 @@ describe("Notes", () => {
     await until(first.alpha, first.runtime, Recorder, (state) => state.phase === "Idle");
     await rendered(() => expect(world.notes.tape.state).toBe("idle"));
 
+    const folderId = await narrowedToWork(first);
     await record();
     await drawn(() => {
       const active = world.notes.tape;
@@ -1591,6 +1653,8 @@ describe("Notes", () => {
     await follows(third, "recording", "Recording");
     await notified(third, "Pause");
 
+    const listing = Promise.withResolvers<void>();
+    world.notes.stateGate = listing.promise;
     const fourth = await restart(third);
     await until(fourth.alpha, fourth.runtime, Recorder, (state) => state.recovered && state.phase === "Paused" && state.kept === 2);
     // spec/app/notes/recording.md, "A recording cut off waits, paused and without the microphone, holding exactly the segments the phone found, until the owner goes on, keeps or discards it": Resume after the restart holds while the phone's status still reads paused
@@ -1608,6 +1672,9 @@ describe("Notes", () => {
     expect(world.notes.notes.some((one) => one.format?.kind === "voice" && one.id.startsWith("fake-note-"))).toBe(false);
     await rendered(() => expect(button(/^Save recording$/)?.disabled).toBe(false));
     await press(/^Save recording$/);
+    await later(fourth.alpha, 1000);
+    delete world.notes.stateGate;
+    listing.resolve();
     await rendered(async () => {
       const state = await fourth.runtime.runPromise(Recorder.use((machine) => machine.get()));
       expect(state.phase).toBe("Kept");
@@ -1616,6 +1683,8 @@ describe("Notes", () => {
     const kept = world.notes.notes.filter((one) => one.format?.kind === "voice" && one.id.startsWith("fake-note-"));
     expect([world.notes.told, kept.length, world.notes.audio.get("recording-2")])
       .toEqual([["Start", "Start", "Pause", "Resume", "Pause", "Resume", "End"], 1, { noteId: kept[0]?.id, durationMs: 31_000 }]);
+    // spec/app/notes/recording.md, "Keeping a recording sends what was written, for the owner it was recorded for, once, into its folder, and never a damaged one or one whose keeping is unknown or done": also while the list is still being read after a restart
+    expect(kept[0]?.format?.data.folderId).toBe(folderId);
 
     // spec/app/notes/recording.md, "A new recording starts only when no recording is unfinished, and is made in the folder the list is narrowed to": a kept voice note leaves the phone free for the next one
     await rendered(() => expect(world.notes.tape.state).toBe("idle"));
@@ -1890,6 +1959,8 @@ describe("Notes", () => {
     await sendTurn("Delete that note", "Done.", [{ action: "NOTES_DELETE", data: { noteId: removed.id } }]);
     await until(alpha, notesRuntime, Trash, (state) => state.read.ticket > trashTicketBefore && state.read.status === "Loaded");
     expect((await notesRuntime.runPromise(Effect.flatMap(Trash, (machine) => machine.get()))).entries.length).toBeGreaterThanOrEqual(1);
+    // spec/app/notes/index.md, "The store says when it changed, and the list reads it again, once, when it is free": the notes under Recently deleted are read again too, so one opens at once
+    await until(alpha, notesRuntime, List, (state) => state.read.status === "Loaded" && state.version === world.notes.revision + 1);
   });
 
   async function switchNotesOwner(
@@ -1949,6 +2020,10 @@ describe("Notes", () => {
     await press("Open The case for on-device agents");
     // spec/app/notes/linkNote.md, "Story: Open a link note"
     await until(alpha, runtime, LinkNote, (state) => state.showing);
+    // spec/app/notes/linkNote.md, "The store says the note changed or was removed, and the dialog over it accepts nothing more": the owner's own Pin leaves the dialog as it was
+    await chooseNotesOption("More", "Pin", true);
+    await until(alpha, runtime, List, (state) => state.read.status === "Loaded" && state.version === world.notes.revision + 1 && !listWriting(state));
+    await until(alpha, runtime, LinkNote, (state) => state.revision === world.notes.revision + 1 && !state.changed);
     await chooseNotesOption("More", "Remove source");
     await until(alpha, runtime, LinkNote, (state) => state.showing && state.review.showing);
     await control("Remove");
@@ -2017,6 +2092,185 @@ describe("Notes", () => {
     await drawn(() => leftWorld.notes.microphone?.answer?.("granted"));
     await until(alpha, runtime, Microphone, (state) => !state.asking);
     expect([leftWorld.notes.tape.state, leftWorld.notes.told]).toEqual(["idle", []]);
+  });
+
+  it('Lets go of a recording stopped or paused while its microphone still opens (spec/app/notes/recording.md, "Story: Record a voice note")', async () => {
+    const world: Scene = { ...scene(), phone: true };
+    const opens = Promise.withResolvers<void>();
+    const microphone: NonNullable<Scene["notes"]["microphone"]> = { grant: "granted", prompts: 0, settings: 0, startGate: opens.promise };
+    world.notes.microphone = microphone;
+    const { alpha, runtime } = await openLoadedNotes(world);
+    const record = async () => {
+      await control("Record voice note");
+      await press("Record voice note");
+      await until(alpha, runtime, Recorder, (state) => state.phase === "Recording");
+    };
+    await record();
+    await press(/^Stop recording$/);
+    await until(alpha, runtime, Recorder, (state) => state.phase === "Idle");
+    await drawn(() => opens.resolve());
+    // spec/app/notes/recording.md, "The microphone is on only while recording, paused or stopping, always while recording or stopping, and never records during a call"
+    await rendered(() => expect(microphone.tape).toBeUndefined());
+
+    const again = Promise.withResolvers<void>();
+    microphone.startGate = again.promise;
+    await record();
+    await press(/^Stop recording$/);
+    await until(alpha, runtime, Recorder, (state) => state.phase === "Idle");
+    await record();
+    const { take } = await runtime.runPromise(Recorder.use((machine) => machine.get()));
+    await drawn(() => again.resolve());
+    await rendered(async () => {
+      await later(alpha, 1000);
+      const state = await runtime.runPromise(Recorder.use((machine) => machine.get()));
+      expect([state.take, state.phase, state.unsaved > 0, microphone.tape?.state]).toEqual([take, "Recording", true, "recording"]);
+    });
+    await press(/^Stop recording$/);
+    await until(alpha, runtime, Recorder, (state) => state.phase === "Kept" && state.note > 0);
+
+    const paused = Promise.withResolvers<void>();
+    microphone.startGate = paused.promise;
+    await rendered(() => expect(microphone.tape).toBeUndefined());
+    await record();
+    await press(/^Pause$/);
+    await until(alpha, runtime, Recorder, (state) => state.phase === "Paused");
+    await drawn(() => paused.resolve());
+    await rendered(() => expect(microphone.tape?.state).toBe("paused"));
+  });
+
+  it('Waits for the agent to name me before it says what is left of a recording cut off (spec/app/notes/recording.md, "Story: Pick up a recording a crash cut off")', async () => {
+    const world = alphaImage();
+    const first = await openLoadedNotes(world);
+    await press("Record voice note");
+    await rendered(() => expect(world.notes.tape.state).toBe("recording"));
+    await drawn(() => world.notes.rollover(27_000));
+    await until(first.alpha, first.runtime, Recorder, (state) => state.kept === 1);
+    await goHome(first.alpha);
+    await first.close();
+    world.notes.notification("Pause");
+    world.notes.authMeFailures = 100;
+    const { alpha } = await open(world, only("home", "view:Notes", "notice"));
+    const runtime = notes.runtime(alpha);
+    await rendered(() => expect(world.notes.authMeFailures).toBeLessThan(100));
+    await later(alpha, 1000);
+    // spec/app/notes/recording.md, "A recording cut off waits, paused and without the microphone, holding exactly the segments the phone found, until the owner goes on, keeps or discards it"
+    expect(await runtime.runPromise(Recorder.use((machine) => machine.get()))).toMatchObject({ kept: 1, damaged: false });
+    delete world.notes.authMeFailures;
+    await later(alpha, 1000);
+    await until(alpha, runtime, Recorder, (state) => state.recovered && state.phase === "Paused" && state.kept === 1 && !state.damaged);
+  });
+
+  it('Takes the note another window saved, and keeps the folder and pin of a new one, while the list is still being read (spec/app/notes/editor.md, "Story: Write a note")', async () => {
+    const world: Scene = { ...scene(), phone: true };
+    const { alpha, runtime, close } = await openLoadedNotes(world);
+    await press("Open Enclave launch");
+    await until(alpha, runtime, Editor, (state) => state.showing && state.draft.sync === "Kept");
+    world.notes.notes = world.notes.notes.map((row) => row.id === "enclave" ? { ...row, body: "\nThe other window's words" } : row);
+    world.notes.revision += 1;
+    const listing = Promise.withResolvers<void>();
+    const body = () => document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Note']")?.value;
+    let reads = 0;
+    Object.defineProperty(world.notes, "stateGate", { configurable: true, get: () => (reads++ === 0 ? undefined : listing.promise) });
+    try {
+      await fill("Note", "My words");
+      await later(alpha, 700);
+      await until(alpha, runtime, Editor, (state) => state.draft.sync === "Conflicted");
+      // spec/app/notes/editor.md, "When a save found a newer revision, only the owner chooses whose to keep"
+      await press("Use saved note");
+      await rendered(() => expect(body()).toBe("The other window's words"));
+    } finally {
+      delete world.notes.stateGate;
+      listing.resolve();
+    }
+    await until(alpha, runtime, List, (state) => state.read.status === "Loaded" && state.version === world.notes.revision + 1);
+    await press("Back to notes");
+
+    await control("New note");
+    await press("New note");
+    await until(alpha, runtime, Editor, (state) => state.showing && state.fresh);
+    await fill("Title", "Packing");
+    const relisting = Promise.withResolvers<void>();
+    world.notes.stateGate = relisting.promise;
+    try {
+      await chooseNotesOption("More", "Pin", true);
+      await until(alpha, runtime, Editor, (state) => state.note > 0 && state.draft.sync === "Kept");
+      await fill("Note", "Passport");
+      await later(alpha, 700);
+      await rendered(() => expect(world.notes.notes.find((row) => row.title === "Packing")).toMatchObject({ body: "\nPassport", format: { data: { pinned: true } } }));
+    } finally {
+      delete world.notes.stateGate;
+      relisting.resolve();
+    }
+
+    // spec/app/notes/editor.md, "Story: Keep my draft through a restart"
+    await fill("Note", "Passport, tickets");
+    await hardware("home");
+    await until(alpha, runtime, Editor, (state) => !state.showing && waiting(state));
+    await close();
+    const reopening = Promise.withResolvers<void>();
+    world.notes.stateGate = reopening.promise;
+    const reopened = await openNotesFromHome(world);
+    try {
+      await control("Reopen");
+      await press("Reopen");
+      await later(reopened.alpha, 700);
+    } finally {
+      delete world.notes.stateGate;
+      reopening.resolve();
+    }
+    await rendered(() => expect(world.notes.notes.find((row) => row.title === "Packing")).toMatchObject({ body: "\nPassport, tickets", format: { data: { pinned: true } } }));
+    await until(reopened.alpha, reopened.runtime, Editor, (state) => state.draft.sync === "Kept");
+    await press("Back to notes");
+
+    // spec/app/notes/editor.md, "A save in flight carries the draft's revision, creation number and folder, for the owner it was written by, and is the next save"
+    const folderId = await narrowedToWork(reopened);
+    await control("New note");
+    await press("New note");
+    await until(reopened.alpha, reopened.runtime, Editor, (state) => state.showing && state.fresh && state.folder > 0);
+    await fill("Title", "Filed");
+    await hardware("home");
+    await until(reopened.alpha, reopened.runtime, Editor, (state) => !state.showing && waiting(state));
+    await reopened.close();
+    const refiling = Promise.withResolvers<void>();
+    world.notes.stateGate = refiling.promise;
+    const refiled = await openNotesFromHome(world);
+    try {
+      await control("Reopen");
+      await press("Reopen");
+      await later(refiled.alpha, 700);
+      await rendered(() => expect(world.notes.notes.find((row) => row.title === "Filed")?.format?.data.folderId).toBe(folderId));
+    } finally {
+      delete world.notes.stateGate;
+      refiling.resolve();
+    }
+  });
+
+  it('Saves a checklist draft that could not be kept out with its items (spec/app/notes/transfer.md, "Story: Import and export a text file")', async () => {
+    const world: Scene = { ...scene(), phone: true };
+    world.notes.refusing = true;
+    const first = await startFreshNote(world);
+    await fill("Title", "Errands");
+    await press("Turn into checklist");
+    await fill("New item", "Oat milk");
+    await press("Add item");
+    await hardware("home");
+    await until(first.alpha, first.runtime, Editor, (state) => !state.showing && waiting(state) && !state.full);
+    await drawn(() => first.alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Notes" }))));
+    await control("Reopen");
+    await press("Reopen");
+    const storing = vi.spyOn(world.secrets, "set").mockImplementation(() => { throw new Error("Secure storage is full"); });
+    await fill("New item", "Lemons");
+    await press("Add item");
+    await later(first.alpha, 1000);
+    await until(first.alpha, first.runtime, Editor, (state) => state.full);
+    await first.close();
+    storing.mockRestore();
+
+    await open(world, only("home", "view:Notes", "notice"));
+    await control("Save out draft");
+    // spec/app/notes/transfer.md, "The owner imports a text file, exports the note open, or saves out the draft that could not be read back, only when no other operation runs"
+    await press("Save out draft");
+    await rendered(() => expect(world.notes.saved.map(({ text }) => text)).toEqual(["Errands\n[ ] Oat milk"]));
   });
 
   it('Keeps an active voice recording alive across Back on discard and leaving Notes, and clears it for another owner (spec/app/notes/recording.md, "Story: Leave Notes while recording"; spec/app/notes/recording.md, "Story: Another owner never hears my recording")', async () => {
@@ -2210,11 +2464,17 @@ describe("Notes", () => {
 
   // spec/app/notes/editor.md, "Story: Write a note"
   it('Clears completed checklist items through the real note-edit save path without losing unchecked items (spec/app/notes/editor.md, "Story: Write a note")', async () => {
-    const world = scene();
+    const world = { ...scene(), phone: true };
     const { alpha, runtime } = await openLoadedNotes(world);
 
     await press("Open Groceries");
     await until(alpha, runtime, Editor, (state) => state.showing && state.kind === "Checklist");
+
+    // spec/app/shell/haptics.md, "A click earns feedback only from a control that takes it: a switch, or a dialog's button that removes or overwrites something": ticking an item feels like turning on, unticking it like turning off.
+    await press("Check Lemons");
+    await vi.waitFor(() => expect(world.settings.haptics).toEqual(["toggle-on"]));
+    await press("Uncheck Lemons");
+    await vi.waitFor(() => expect(world.settings.haptics).toEqual(["toggle-on", "toggle-off"]));
 
     await rendered(() => {
       expect(button("Clear completed")).toBeDefined();

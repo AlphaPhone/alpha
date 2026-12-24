@@ -121,7 +121,9 @@ export effect function threadMessage(account: number, anchor: MailCard, position
   const known = newest ? undefined : cache.get(source)
   const established = known?.pages[0]
   if (!newest && established === undefined) throw new RejectedThread({ fault: "Moved" })
-  const initial = established ?? (try client.gmailThread(grant, source.threadId))
+  const initial = established ?? (client.gmailThread(grant, source.threadId) catch effect (cause) => {
+    throw protocolFailure(cause)?.status === 409 ? new RejectedThread({ fault: "Revoked" }) : cause
+  })
   if (initial.total === 0) throw new RejectedThread({ fault: "Gone" })
   const target = newest ? initial.total - 1 : position
   if (target < 0 || target >= initial.total) throw new RejectedThread({ fault: "Moved" })

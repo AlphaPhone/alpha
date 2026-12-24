@@ -439,7 +439,7 @@ final class AlphaDistSchemeHandler: NSObject, WKURLSchemeHandler {
 }
 
 @MainActor
-final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate, UIScrollViewDelegate {
+final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate, UIScrollViewDelegate {
     weak var webView: WKWebView?
     private weak var appearance: AlphaAppearanceStore?
 
@@ -580,6 +580,9 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
     private var lastProgressEmitAt: TimeInterval = 0
     private var lastRecordEmitAt: TimeInterval = 0
     private var cachedOverview: (screenshotsOnly: Bool, overview: ScreenshotLibraryOverview, fetchedAt: TimeInterval)?
+    private static let cloudAgentProxy = Result {
+        try ElizaCloudAgentProxy(baseURL: URL(string: "https://api.alphaphone.dev")!)
+    }
     private static let hostModeDefaultsKey = "alpha.ios.remoteAgent.mode"
     private static let hostUrlDefaultsKey = "alpha.ios.remoteAgent.url"
     private static let hostTokenDefaultsKey = "alpha.ios.remoteAgent.token"
@@ -1035,6 +1038,20 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
         ElizaDiagnosticsLog.record("WKWebView didFailProvisional: \(error.localizedDescription)")
     }
 
+    func webView(
+        _ webView: WKWebView,
+        createWebViewWith configuration: WKWebViewConfiguration,
+        for navigationAction: WKNavigationAction,
+        windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        if let url = navigationAction.request.url,
+           let scheme = url.scheme?.lowercased(),
+           ["http", "https", "mailto", "tel"].contains(scheme) {
+            UIApplication.shared.open(url)
+        }
+        return nil
+    }
+
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         webViewLogger.error("WKWebView WebContent process terminated — cancelling active scan and reloading")
         ElizaDiagnosticsLog.record("WKWebView WebContent terminated — cancelling scan and reloading")
@@ -1270,13 +1287,13 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
         ]
     }
 
-    private func buildRemoteURLRequest(baseUrl: String, token: String, method: String, path: String, options: [String: Any]) -> URLRequest? {
+    private func buildRemoteURLRequest(baseUrl: String, token: String, method: String, path: String, options: [String: Any], timeout: TimeInterval = 30) -> URLRequest? {
         let cleanBase = baseUrl.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let normalizedPath = path.hasPrefix("/") ? path : "/\(path)"
         guard let url = URL(string: "\(cleanBase)\(normalizedPath)") else { return nil }
         var req = URLRequest(url: url)
         req.httpMethod = method.uppercased()
-        req.timeoutInterval = 30
+        req.timeoutInterval = timeout
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         if let headers = options["headers"] as? [String: String] {
             for (k, v) in headers {
@@ -1343,7 +1360,7 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
     private func startRemoteAgentStream(streamId: String, method: String, path: String, options: [String: Any]) {
         let cfg = readRemoteHostConfig()
         guard cfg.mode == "remote", !cfg.remoteUrl.isEmpty,
-              let req = buildRemoteURLRequest(baseUrl: cfg.remoteUrl, token: cfg.token, method: method, path: path, options: options) else {
+              let req = buildRemoteURLRequest(baseUrl: cfg.remoteUrl, token: cfg.token, method: method, path: path, options: options, timeout: 300) else {
             emitEvent(plugin: "ElizaAgent", event: "streamEnd", payload: ["id": streamId, "kind": "failed"])
             return
         }
@@ -2324,19 +2341,19 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
     private func dispatch(plugin: String, method: String, options: [String: Any]) async throws -> Any {
         switch (plugin, method) {
         case ("AlphaDevice", "haptic"):
-            AlphaDeviceCore.triggerHaptic(kind: (options["kind"] as? String) ?? "light")
+            ElizaDeviceCore.triggerHaptic(kind: (options["kind"] as? String) ?? "light")
             return ["ok": true]
         case ("AlphaDevice", "copyText"):
-            AlphaDeviceCore.copyText((options["text"] as? String) ?? "")
+            ElizaDeviceCore.copyText((options["text"] as? String) ?? "")
             return ["ok": true]
         case ("AlphaDevice", "shareText"):
-            let opened = AlphaDeviceCore.shareText(
+            let opened = ElizaDeviceCore.shareText(
                 title: (options["title"] as? String) ?? "",
                 text: (options["text"] as? String) ?? ""
             )
             return ["status": opened ? "opened" : "cancelled"]
         case ("AlphaDevice", "diagnosticsFacts"):
-            return AlphaDeviceCore.diagnosticsFacts()
+            return ElizaDeviceCore.diagnosticsFacts()
         case ("AlphaDevice", "recommendedTimeout"):
             let base = (options["baseMs"] as? Int) ?? 5000
             return ["timeoutMs": base]
@@ -2560,7 +2577,9 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
                 reason: (options["reason"] as? String) ?? "Owner-approved Safari action",
                 approvedByOwner: true
             )
-            SafariBridgeStore.enqueueAction(req)
+            guard (try? SafariBridgeStore.enqueueAction(req)) != nil else {
+                return ["ok": false, "id": ""]
+            }
             return ["ok": true, "id": req.id]
         case ("ElizaSafariExtension", "analyzeActiveTab"):
             guard let tab = SafariBridgeStore.loadActiveTab() else {
@@ -2852,7 +2871,7 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
             let httpMethod = (options["method"] as? String) ?? "GET"
             let headers = (options["headers"] as? [String: String]) ?? [:]
             let bodyStr = options["body"] as? String
-            let res = try await ElizaCloudAgentProxy.shared.forward(ElizaAgentRequest(
+            let res = try await Self.cloudAgentProxy.get().forward(ElizaAgentRequest(
                 path: path,
                 method: httpMethod,
                 headers: headers,

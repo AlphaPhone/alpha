@@ -25,12 +25,13 @@ import { type Drawn, Settings } from "./Settings.tsx";
 const machines = together(facts, about, activity, recovery, phone, resetting, mediaReview, calendarAccount, listenerControls, localPiiControls, paymentCardControls);
 
 /** Back inside Settings: an open licence closes to its search; otherwise the page showing closes and its parent shows, until the first page, where Back leaves the app. */
-const pageBack = Licensing.Machine.use((licences) =>
-  Effect.flatMap(licences.get(), (open) =>
-    open.licence >= 0
-      ? Effect.as(Effect.orElseSucceed(licences.send({ type: "closeLicence" }), () => undefined), true)
-      : Pages.Machine.use((pages) =>
-        Effect.flatMap(pages.get(), (state) => (state.page === "Top" ? Effect.succeed(false) : Effect.as(Effect.orElseSucceed(pages.send({ type: "goBack" }), () => undefined), true))))));
+const pageBack = Pages.Machine.use((pages) =>
+  Effect.flatMap(pages.get(), ({ page }) => page === "Top" ? Effect.succeed(false)
+    : Licensing.Machine.use((licences) =>
+      Effect.flatMap(licences.get(), ({ licence }) =>
+        page === "Licences" && licence >= 0
+          ? Effect.as(Effect.orElseSucceed(licences.send({ type: "closeLicence" }), () => undefined), true)
+          : Effect.as(Effect.orElseSucceed(pages.send({ type: "goBack" }), () => undefined), true)))));
 
 const back = Effect.flatMap(reviewBack, (closed) => closed ? Effect.succeed(true)
   : Effect.flatMap(recoveryBack, (closedRecovery) => closedRecovery ? Effect.succeed(true) : pageBack));

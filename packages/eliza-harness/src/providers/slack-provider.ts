@@ -1456,7 +1456,9 @@ function extractUploadBytes(req: ParsedRequest): { readonly bytes: Buffer; reado
   return { bytes: req.rawBytes };
 }
 
+/** Where the caller reaches this provider's files: Slack's own file host for a client `slackNetwork` routes here, which takes no other, and this listener for a direct one. */
 function requestOrigin(req: ParsedRequest): string {
+  if (req.headers["x-forwarded-host"] === "slack.com") return "https://files.slack.com";
   const host = req.headers.host;
   if (host !== undefined && host.trim() !== "") return `http://${host.trim()}`;
   return req.url.origin;
@@ -1889,7 +1891,11 @@ export function slackNetwork(origin: string): string {
       const url = new URL(input instanceof Request ? input.url : input);
       const slack = url.origin === "https://slack.com" && url.pathname.startsWith("/api/");
       const broker = url.origin === "https://api.alphaphone.dev" && ["/.well-known/alpha-slack", "/api/slack/oauth", "/api/slack/events/read"].includes(url.pathname);
-      return upstream(slack || broker ? new URL(url.pathname + url.search, ${JSON.stringify(origin)}) : input, init);
+      const files = url.origin === "https://files.slack.com" && ["/__upload/", "/__files/"].some((prefix) => url.pathname.startsWith(prefix));
+      if (!slack && !broker && !files) return upstream(input, init);
+      const headers = new Headers(init?.headers);
+      headers.set("x-forwarded-host", url.host);
+      return upstream(new URL(url.pathname + url.search, ${JSON.stringify(origin)}), { ...init, headers });
     };
   `;
   return `data:text/javascript;base64,${Buffer.from(preload).toString("base64")}`;

@@ -426,7 +426,7 @@ function parseOptionalBounded(raw: unknown, maxLen: number, field: string, statu
   }
   const trimmed = raw.trim();
   if (trimmed.length === 0) return undefined;
-  if (trimmed.length > maxLen) {
+  if (Array.from(trimmed).length > maxLen) {
     throw new PrototypeError(status, `${field} must be at most ${maxLen} characters`);
   }
   return trimmed;
@@ -882,7 +882,7 @@ window.addEventListener("mousemove",function(ev){
   hoverBox.style.width=r.width+"px";
   hoverBox.style.height=r.height+"px";
 },true);
-window.addEventListener("mouseleave",function(){hoverBox.style.display="none";});
+document.documentElement.addEventListener("mouseleave",function(){hoverBox.style.display="none";});
 window.addEventListener("click",function(ev){
   if(mode!=="comment"||isOverlayEvent(ev))return;
   ev.preventDefault();

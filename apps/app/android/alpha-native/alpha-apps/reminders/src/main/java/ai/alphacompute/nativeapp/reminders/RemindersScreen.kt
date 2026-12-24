@@ -267,6 +267,7 @@ private fun smartViewBadge(view: ReminderSmartView, palette: RemindersPalette): 
 @Composable
 internal fun RemindersScreen(
     editorToday: String,
+    zone: ZoneId,
     uiState: RemindersUiState,
     onOpenSmartView: (ReminderSmartView) -> Unit,
     onOpenCustomList: (String) -> Unit,
@@ -312,8 +313,7 @@ internal fun RemindersScreen(
 ) {
     val isDark = LocalAlphaDarkTheme.current ?: isSystemInDarkTheme()
     val palette = remember(isDark) { remindersPalette(isDark) }
-    val nowMs = remember(uiState.items, uiState.navView, uiState.smartCounts) { System.currentTimeMillis() }
-    val zone = remember { ZoneId.systemDefault() }
+    val nowMs = remember(uiState.items, uiState.navView, uiState.smartCounts, zone) { System.currentTimeMillis() }
 
     var deletingList by remember { mutableStateOf<ReminderList?>(null) }
     var confirmClearCompleted by remember { mutableStateOf(false) }
@@ -2379,10 +2379,7 @@ private fun InsetTextField(
                 ),
                 cursorBrush = SolidColor(palette.alphaBlue),
                 keyboardOptions = KeyboardOptions(imeAction = imeAction),
-                keyboardActions = KeyboardActions(
-                    onDone = { onImeAction() },
-                    onNext = { onImeAction() },
-                ),
+                keyboardActions = KeyboardActions(onDone = { onImeAction() }),
                 modifier = Modifier
                     .fillMaxWidth()
                     .semantics { contentDescription = placeholder },

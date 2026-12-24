@@ -175,8 +175,8 @@ internal fun MapsScreen(
     onOpenWebsite: (String) -> Unit = {},
     onDismissStatus: () -> Unit,
     onTryNetwork: () -> Unit,
-    onViewportCleared: (() -> Unit)? = null,
-    onViewportChanged: ((zoom: Int, north: Double, south: Double, east: Double, west: Double) -> Unit)? = null,
+    onViewportMoved: (MapsViewport?) -> Unit,
+    onViewportSettled: (MapsViewport) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val isDark = LocalAlphaDarkTheme.current ?: isSystemInDarkTheme()
@@ -237,8 +237,8 @@ internal fun MapsScreen(
             onPanAndZoom = { dx, dy, zoomFactor -> onPanAndZoom(dx, dy, zoomFactor, renderTileSize) },
             onZoomIn = onZoomIn,
             onLongPressMap = onLongPressMap,
-            onViewportCleared = onViewportCleared,
-            onViewportChanged = onViewportChanged,
+            onViewportMoved = onViewportMoved,
+            onViewportSettled = onViewportSettled,
             // Resize the canvas itself so drawing and long presses agree about the visible center.
             modifier = Modifier.fillMaxSize().padding(bottom = bottomInset).trackMapsPlacement(placements, MapsPlacement.Canvas),
         )
@@ -543,14 +543,14 @@ private fun MapsSlippyCanvas(
     onPanAndZoom: (dx: Float, dy: Float, zoomFactor: Float) -> Unit,
     onZoomIn: () -> Unit,
     onLongPressMap: (GeoPoint) -> Unit,
+    onViewportMoved: (MapsViewport?) -> Unit,
+    onViewportSettled: (MapsViewport) -> Unit,
     modifier: Modifier = Modifier,
-    onViewportCleared: (() -> Unit)? = null,
-    onViewportChanged: ((zoom: Int, north: Double, south: Double, east: Double, west: Double) -> Unit)? = null,
 ) {
     val tileRevision by tileLoader.revision.collectAsState()
     val holdMap by rememberUpdatedState(onLongPressMap)
-    val viewportClearedCallback by rememberUpdatedState(onViewportCleared)
-    val viewportCallback by rememberUpdatedState(onViewportChanged)
+    val viewportMoved by rememberUpdatedState(onViewportMoved)
+    val viewportSettled by rememberUpdatedState(onViewportSettled)
     val useCloudTiles = uiState.usesCloudRasterMap
     val cloudTiles = uiState.cloudSurface?.tiles
     val colors = MaterialTheme.colorScheme
@@ -577,11 +577,10 @@ private fun MapsSlippyCanvas(
         canvasWidthPx,
         canvasHeightPx,
     ) {
-        // spec/app/maps/credits.md: clear previous area copyright immediately when the camera moves.
-        viewportClearedCallback?.invoke()
-        if (!useCloudTiles || canvasWidthPx <= 0f || canvasHeightPx <= 0f) return@LaunchedEffect
-        val callback = viewportCallback ?: return@LaunchedEffect
-        delay(300L)
+        if (!useCloudTiles || canvasWidthPx <= 0f || canvasHeightPx <= 0f) {
+            viewportMoved(null)
+            return@LaunchedEffect
+        }
         val tileConfig = uiState.cloudSurface?.tiles
         val tileZoom = floor(MapsProjection.clampZoom(uiState.zoom)).toInt()
             .coerceIn(tileConfig?.minZoom ?: 0, tileConfig?.maxZoom ?: 22)
@@ -591,13 +590,11 @@ private fun MapsSlippyCanvas(
         val bottomRight = MapsProjection.screenOffsetToLatLng(
             canvasWidthPx, canvasHeightPx, uiState.cameraCenter, uiState.zoom, canvasWidthPx, canvasHeightPx, renderTileSize,
         )
-        val north = topLeft.latitude.coerceIn(-90.0, 90.0)
-        val south = bottomRight.latitude.coerceIn(-90.0, 90.0)
-        val east = bottomRight.longitude.coerceIn(-180.0, 180.0)
-        val west = topLeft.longitude.coerceIn(-180.0, 180.0)
-        if (north.isFinite() && south.isFinite() && east.isFinite() && west.isFinite() && north > south) {
-            callback(tileZoom, north, south, east, west)
-        }
+        val view = MapsViewport(tileZoom, topLeft.latitude, bottomRight.latitude, bottomRight.longitude, topLeft.longitude)
+        viewportMoved(view)
+        if (!(view.north > view.south)) return@LaunchedEffect
+        delay(300L)
+        viewportSettled(view)
     }
 
     Canvas(

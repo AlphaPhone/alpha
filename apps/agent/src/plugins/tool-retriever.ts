@@ -234,7 +234,7 @@ const TEMPORAL_ONLY_WORDS = new Set([
   "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
 ]);
 
-const IRREGULAR_LEMMAS: Readonly<Record<string, string>> = {
+const IRREGULAR_LEMMAS: ReadonlyMap<string, string> = new Map(Object.entries({
   called: "call", calls: "call", calling: "call", rang: "ring", ringing: "ring",
   sent: "send", sending: "send", wrote: "write", written: "write", writing: "write",
   took: "take", taken: "take", taking: "take", found: "find", finding: "find",
@@ -276,9 +276,11 @@ const IRREGULAR_LEMMAS: Readonly<Record<string, string>> = {
   newest: "new", latest: "new", larger: "large", bigger: "large", smaller: "small",
   encrypted: "encrypt", favorites: "favorite", starred: "star", trashed: "trash",
   permanently: "permanent", missed: "miss",
-};
+}));
 
-const GENERAL_SYNONYMS: Readonly<Record<string, readonly (readonly [string, number])[]>> = {
+type WeightedTerms = readonly (readonly [string, number])[];
+
+const GENERAL_SYNONYMS: ReadonlyMap<string, WeightedTerms> = new Map(Object.entries<WeightedTerms>({
   check: [["read", 0.75], ["list", 0.45]],
   spot: [["place", 0.9], ["nearby", 0.6]],
   ring: [["call", 0.9], ["phone", 0.7], ["dial", 0.7]],
@@ -410,10 +412,10 @@ const GENERAL_SYNONYMS: Readonly<Record<string, readonly (readonly [string, numb
   airline: [["flight", 0.9]],
   gate: [["flight", 0.7]],
   delay: [["flight", 0.65], ["status", 0.55]],
-};
+}));
 
 /** Direct cross-lingual lexical equivalents mapping non-English content words to canonical English tool concepts. */
-const MULTILINGUAL_EQUIVALENTS: Readonly<Record<string, readonly (readonly [string, number])[]>> = {
+const MULTILINGUAL_EQUIVALENTS: ReadonlyMap<string, WeightedTerms> = new Map(Object.entries<WeightedTerms>({
   alarma: [["alarm", 1.0], ["clock", 0.85]],
   alarmas: [["alarm", 1.0], ["clock", 0.85]],
   despertador: [["alarm", 1.0], ["clock", 0.85]],
@@ -541,7 +543,7 @@ const MULTILINGUAL_EQUIVALENTS: Readonly<Record<string, readonly (readonly [stri
   編集: [["edit", 0.95], ["update", 0.9]],
   開始: [["start", 1.0]],
   停止: [["stop", 1.0]],
-};
+}));
 
 const CANONICAL_TYPO_WORDS = [
   "calendar", "weather", "reminder", "reminders", "telegram", "bluetooth", "slack", "search",
@@ -780,7 +782,7 @@ let cachedDeviceOpIndex: IndexedCatalog | undefined;
 
 /** Light morphological lemmatizer shared across pre-turn retrieval and benchmarks. */
 export function lemmatizeWord(word: string): string {
-  const irregular = IRREGULAR_LEMMAS[word];
+  const irregular = IRREGULAR_LEMMAS.get(word);
   if (irregular !== undefined) return irregular;
   if (word.length <= 3) return word;
   if (word.endsWith("ies") && word.length > 4) return `${word.slice(0, -3)}y`;
@@ -823,7 +825,7 @@ export function tokenizeLexical(
 function expandMultilingualTerms(text: string): Map<string, number> {
   const expanded = new Map<string, number>();
   for (const rawWord of tokenizeRaw(text, MAX_TOKENS_PER_CLAUSE)) {
-    const entries = MULTILINGUAL_EQUIVALENTS[rawWord] ?? MULTILINGUAL_EQUIVALENTS[lemmatize(rawWord)];
+    const entries = MULTILINGUAL_EQUIVALENTS.get(rawWord) ?? MULTILINGUAL_EQUIVALENTS.get(lemmatize(rawWord));
     if (entries === undefined) continue;
     for (const [term, weight] of entries) {
       if ((expanded.get(term) ?? 0) < weight) expanded.set(term, weight);
@@ -964,7 +966,7 @@ function buildIndexedCatalog(catalog: readonly FastRetrieverCatalogEntry[]): Ind
 
   const domains = new Map<string, DomainBucket>();
   const knownExactVocab = new Set<string>([
-    ...Object.keys(GENERAL_SYNONYMS),
+    ...GENERAL_SYNONYMS.keys(),
     ...KNOWN_EXTERNAL_APPS.keys(),
   ]);
   const typoVocabSet = new Set<string>(CANONICAL_TYPO_WORDS);
@@ -2259,7 +2261,7 @@ function scoreBm25f(
     if ((qWeights.get(term) ?? 0) < boosted) qWeights.set(term, boosted);
   }
   for (const tok of primary) {
-    for (const [syn, weight] of GENERAL_SYNONYMS[tok] ?? []) {
+    for (const [syn, weight] of GENERAL_SYNONYMS.get(tok) ?? []) {
       if ((qWeights.get(syn) ?? 0) < weight * 0.6) qWeights.set(syn, weight * 0.6);
     }
   }

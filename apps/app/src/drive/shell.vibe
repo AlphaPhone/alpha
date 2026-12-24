@@ -13,7 +13,7 @@ import {
   isDriveAbuseWarning,
   isDriveExportTooLarge,
 } from "@elizaos/plugin-drive-client"
-import type * as KeyValueStore from "effect/persistence/KeyValueStore"
+import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import * as GoogleLinks from "../../gen/app__account__google.effect.vibe"
 import * as Session from "../../gen/app__account__session.effect.vibe"
 import * as Drive from "../../gen/app__drive.effect.vibe"
@@ -26,6 +26,7 @@ import { accountShelfSnapshot, accountShelfUpdates } from "../account/bridge.vib
 import {
   Cloud,
   Device,
+  type InboxAttachmentFiles,
   type OfflinePinnedEntry,
   WiFi,
   base64ToBytes,
@@ -37,20 +38,23 @@ import {
   native,
   openGoogleAuthorization,
   parseGoogleAuthUrl,
+  printDriveCopy,
   removeOfflinePin,
+  saveDriveCopy,
   saveOfflinePin,
-  triggerBrowserDownload,
   uploadDriveBytes,
 } from "../platform/index.vibe"
 import { type Due, From, type Job, type SentBy, Time, answer, contained, due, reacting, run, started, stream, together, untimed } from "../runtime/index.vibe"
 import {
+  changeRefused,
   driveOrderByOf,
   exportMimeAndExt,
   fileKindOfMime,
   mimeForTypeFilter,
   modifiedBoundsOf,
 } from "./mapping.ts"
-import { DriveStore, type DriveStoreSnapshot, driveOwnerFor, driveStoreFor } from "./store.vibe"
+import { DriveStore, type DriveStoreSnapshot, driveOwnerFor, driveStoreFor, withChangedFile } from "./store.vibe"
+import { leaveViewer } from "./viewer-shell.vibe"
 
 module web {
   /** Whether the browser reports network connectivity when WiFi bridge is unavailable. @throws {never} */
@@ -72,7 +76,7 @@ import { browserOnline, openBrowserConsent } from web
 
 error MissingTarget { readonly detail: string }
 type DriveActor = "Owner" | "Agent"
-type DrivePorts = Cloud | Device | KeyValueStore.KeyValueStore | Time | DriveStore | Drive.Machine | Session.Machine
+type DrivePorts = Cloud | Device | InboxAttachmentFiles | KeyValueStore.KeyValueStore | Time | WiFi | DriveStore | Drive.Machine | Session.Machine
 
 function scopeOf(account: ClientDriveAccount | undefined): DriveScopeContext {
   return account?.connectionId ? { grantId: account.connectionId, side: "owner" } : { side: "owner" }
@@ -206,6 +210,53 @@ effect function commitListingFiles(
   return { type: "listingAnswered", ticket: fx.ticket, ok: true, hasMore: nextPageToken !== null, failure: "NoFailure" }
 }
 
+/** A first page that failed leaves no earlier view's files behind; a later page keeps those it was adding to. */
+effect function listingFailed(fx: Extract<Out, { tag: "FetchListing" }>, store: DriveStore.Shape, failure: SpecFailure): Event!!DrivePorts {
+  if (fx.cursor === 0 && (try listingStillCurrent(fx.account, fx.ticket))) try store.update((now) => ({ ...now, files: [] }))
+  return { type: "listingAnswered", ticket: fx.ticket, ok: false, hasMore: false, failure }
+}
+
+/** Open a folder found outside the open path, by a search, another tab or a link, directly under Files. */
+export effect function showFolder(folderNum: number): boolean!!(Drive.Machine | DriveStore) {
+  const drive = try Drive.Machine
+  const root = (try DriveStore).fileByNumber(folderNum)?.driveId ? "SharedDrivesRoot" : "MyDriveRoot"
+  if (Drive.canSelectTab(try drive.get(), "FilesTab", "Owner")) {
+    try contained(drive.send({ type: "selectTab", tab: "FilesTab" }, From.owner), "switch to Files for a folder")
+  }
+  if (Drive.canSelectFilesRoot(try drive.get(), root, "Owner")) {
+    try contained(drive.send({ type: "selectFilesRoot", root }, From.owner), "show the root a folder is under")
+  }
+  if (Drive.canNavigateBreadcrumbRoot(try drive.get(), "Owner")) {
+    try contained(drive.send({ type: "navigateBreadcrumbRoot" }, From.owner), "leave the open path for a folder")
+  }
+  if (!Drive.canEnterFolder(try drive.get(), folderNum, "Owner")) return false
+  return try contained(drive.send({ type: "enterFolder", folderId: folderNum }, From.owner), "enter a folder")
+}
+
+const wifiOnlyKey = "alpha/drive/wifi-only"
+
+/** Keep the owner's choice to transfer files only over Wi-Fi, across restarts. */
+export effect function setWifiOnly(wifiOnly: boolean): void!!(KeyValueStore.KeyValueStore | DriveStore) {
+  const store = try DriveStore
+  const storage = try KeyValueStore.KeyValueStore
+  try store.update((now) => ({ ...now, wifiOnly }))
+  storage.set(wifiOnlyKey, String(wifiOnly)) catch () => undefined
+}
+
+effect function restoreWifiOnly(): void!!(KeyValueStore.KeyValueStore | DriveStore) {
+  const store = try DriveStore
+  const storage = try KeyValueStore.KeyValueStore
+  const kept = storage.get(wifiOnlyKey) catch () => undefined
+  if (kept === "true") try store.update((now) => ({ ...now, wifiOnly: true }))
+}
+
+/** Whether the owner keeps transfers to Wi-Fi and the phone says its network is another. */
+effect function awaitsWifi(store: DriveStore.Shape, wifi: WiFi.Shape): boolean!! {
+  if (!store.snapshot().wifiOnly) return false
+  const active = try wifi.usingWifi()
+  return Option.isSome(active) && !active.value
+}
+
 /** A cache removal belongs to the Google grant and uninterrupted owner visit shown in Settings. */
 export effect function clearDriveCache(reviewed: DriveStoreSnapshot, visit: number): void!!(KeyValueStore.KeyValueStore | DriveStore | Drive.Machine) {
   const store = driveStoreFor(try DriveStore, reviewed.activeAccountNum)
@@ -297,7 +348,7 @@ effect function fetchListingEffect(fx: Extract<Out, { tag: "FetchListing" }>): E
     return try store.pinWrites.withPermits(1)(effect {
       const pins = cacheKey === null ? undefined : try listOfflinePins(cacheKey)
       if (!pins || !store.isCurrent()) {
-        return { type: "listingAnswered", ticket: fx.ticket, ok: false, hasMore: false, failure: "ServerError" } as const
+        return try listingFailed(fx, store, "ServerError")
       }
       return try commitListingFiles(fx, store, pins.map((p) => p.file), null, { sharedDrives: [] })
     })
@@ -317,17 +368,13 @@ effect function fetchListingEffect(fx: Extract<Out, { tag: "FetchListing" }>): E
       pageSize: fx.pageSize,
       ...(pageToken ? { pageToken } : {}),
     }, scope) catch (error) => ({ error })
-    if ("error" in page) {
-      return { type: "listingAnswered", ticket: fx.ticket, ok: false, hasMore: false, failure: failureOfError(page.error) }
-    }
+    if ("error" in page) return try listingFailed(fx, store, failureOfError(page.error))
     return try commitListingFiles(fx, store, page.files, page.nextPageToken, { about: about ?? store.snapshot().about })
   }
 
   if (fx.drawerView === "NoDrawerView" && fx.tab === "FilesTab" && fx.filesRoot === "SharedDrivesRoot" && fx.folder === 0 && !filtering) {
     const drivesPage = client.listDrives({ pageSize: fx.pageSize, ...(pageToken ? { pageToken } : {}) }, scope) catch (error) => ({ error })
-    if ("error" in drivesPage) {
-      return { type: "listingAnswered", ticket: fx.ticket, ok: false, hasMore: false, failure: failureOfError(drivesPage.error) }
-    }
+    if ("error" in drivesPage) return try listingFailed(fx, store, failureOfError(drivesPage.error))
     const nextDrives = fx.cursor > 0 ? [...store.snapshot().sharedDrives, ...drivesPage.drives] : [...drivesPage.drives]
     if (store.isCurrent()) for (const d of nextDrives) store.fileNumber(d.id)
     return try commitListingFiles(fx, store, [], drivesPage.nextPageToken, { sharedDrives: nextDrives })
@@ -335,10 +382,14 @@ effect function fetchListingEffect(fx: Extract<Out, { tag: "FetchListing" }>): E
 
   const nowMs = try (try Time).now()
   const filter = buildFilterFor(fx, store, nowMs)
-  const page = client.listFiles(filter, scope) catch (error) => ({ error })
-  if ("error" in page) {
-    return { type: "listingAnswered", ticket: fx.ticket, ok: false, hasMore: false, failure: failureOfError(page.error) }
+  const mime = mimeForTypeFilter(fx.filters.typeFilter)
+  const matching = (files: readonly DriveFile[]) => mime?.endsWith("/") ? files.filter((f) => f.mimeType.startsWith(mime)) : files
+  let page = client.listFiles(filter, scope) catch (error) => ({ error })
+  while (!("error" in page) && page.nextPageToken !== null && matching(page.files).length === 0 && (try listingStillCurrent(fx.account, fx.ticket))) {
+    const next = { ...filter, pageToken: page.nextPageToken }
+    page = client.listFiles(next, scope) catch (error) => ({ error })
   }
+  if ("error" in page) return try listingFailed(fx, store, failureOfError(page.error))
 
   let about = snap.about
   if (about === null) {
@@ -357,9 +408,7 @@ effect function fetchListingEffect(fx: Extract<Out, { tag: "FetchListing" }>): E
     }
   }
 
-  const mime = mimeForTypeFilter(fx.filters.typeFilter)
-  const matches = mime?.endsWith("/") ? page.files.filter((f) => f.mimeType.startsWith(mime)) : page.files
-  return try commitListingFiles(fx, store, matches, page.nextPageToken, { about, proposalsByFile, commentsByFile })
+  return try commitListingFiles(fx, store, matching(page.files), page.nextPageToken, { about, proposalsByFile, commentsByFile })
 }
 
 function buildFilterFor(fx: Extract<Out, { tag: "FetchListing" }>, store: DriveStore.Shape, nowMs: number): DriveListFilter {
@@ -402,11 +451,12 @@ function buildFilterFor(fx: Extract<Out, { tag: "FetchListing" }>, store: DriveS
   }
   if (fx.tab === "FilesTab") {
     const folderFileId = fx.folder > 0 ? store.fileIdByNumber(fx.folder) : undefined
-    const sharedDrive = fx.filesRoot === "SharedDrivesRoot" && snap.folderTrail.length > 0 ? snap.folderTrail[0]?.fileId : undefined
+    const driveId = folderFileId === undefined ? undefined : store.fileById(folderFileId)?.driveId ?? folderFileId
+    const sharedDrive = snap.sharedDrives.find((shared) => shared.id === driveId)
     return {
       trashed: false,
       parentId: folderFileId ?? (fx.filesRoot === "MyDriveRoot" ? "root" : undefined),
-      ...(sharedDrive ? { corpora: "drive" as const, driveId: sharedDrive } : {}),
+      ...(sharedDrive ? { corpora: "drive" as const, driveId: sharedDrive.id } : {}),
       orderBy: driveOrderByOf(fx.sortKey, fx.sortDir),
       pageSize: fx.pageSize,
       ...(pageToken ? { pageToken } : {}),
@@ -468,30 +518,32 @@ effect function requestWriteConsentEffect(accountNum: number): void!!DrivePorts 
   )
 }
 
+/** The bytes of a Drive file as Alpha keeps or prints them: a Google file exported as PDF, any other as it is stored; none where Drive refused. */
+effect function readDriveCopy(
+  client: ReturnType<typeof cloudDriveClient>,
+  file: DriveFile,
+  scope: DriveScopeContext,
+): ({ readonly dataBase64: string; readonly mimeType: string } | null)!! {
+  const kind = fileKindOfMime(file.mimeType)
+  if (kind === "GoogleDoc" || kind === "GoogleSheet" || kind === "GoogleSlide" || kind === "GoogleDrawing") {
+    return client.exportWorkspaceWithFallback(file.id, DRIVE_MIME_TYPES.pdf, { sourceMimeType: file.mimeType }, scope) catch () => null
+  }
+  return client.getFileContent(file.id, {}, scope) catch () => null
+}
+
 effect function cacheOfflineEffect(accountNum: number, itemNum: number, visit: number): void!!DrivePorts {
   const cloud = try Cloud
   const target = try resolveOfflineTarget(accountNum, itemNum, visit)
   if (!target) return
   const { store, account, file, cacheKey } = target
   if (file === undefined || cacheKey === null) return
-  const client = cloudDriveClient(cloud)
-  const scope = scopeOf(account)
-  const kind = fileKindOfMime(file.mimeType)
-  let contentBase64 = ""
-  let mimeType = file.mimeType
-  if (kind === "GoogleDoc" || kind === "GoogleSheet" || kind === "GoogleSlide" || kind === "GoogleDrawing") {
-    const exported = client.exportWorkspaceWithFallback(file.id, DRIVE_MIME_TYPES.pdf, { sourceMimeType: file.mimeType }, scope) catch () => null
-    if (exported !== null) {
-      contentBase64 = exported.dataBase64
-      mimeType = exported.mimeType
-    }
-  } else {
-    const payload = client.getFileContent(file.id, {}, scope) catch () => null
-    if (payload !== null) {
-      contentBase64 = payload.dataBase64
-      mimeType = payload.mimeType
-    }
+  if (try awaitsWifi(store, try WiFi)) {
+    try store.update((now) => ({ ...now, lastNotice: `Connect to Wi-Fi to save "${file.name}" offline` }))
+    return
   }
+  const copy = try readDriveCopy(cloudDriveClient(cloud), file, scopeOf(account))
+  const contentBase64 = copy?.dataBase64 ?? ""
+  const mimeType = copy?.mimeType ?? file.mimeType
   if (!store.isCurrent()) return
   if (!contentBase64 && file.size !== 0) {
     try store.update((now) => ({ ...now, lastNotice: "Could not save this file offline" }))
@@ -534,15 +586,48 @@ effect function copyLinkEffect(itemNum: number): void!!DrivePorts {
   try store.update((now) => ({ ...now, lastNotice: ok ? "Link copied" : "Could not copy link" }))
 }
 
-effect function handOffEffect(itemNum: number, printMode: boolean): void!!DrivePorts {
+effect function handOffEffect(itemNum: number): void!!DrivePorts {
   const store = try DriveStore
   const file = store.fileByNumber(itemNum)
   if (file === undefined) return
-  const ok = try handOffDriveItem(file.name, file.webViewLink, printMode)
-  try store.update((now) => ({
-    ...now,
-    lastNotice: printMode ? (ok ? "Opened print dialog" : "Print unavailable") : (ok ? "Opened share sheet" : "Share unavailable"),
-  }))
+  const ok = try handOffDriveItem(file.name, file.webViewLink)
+  try store.update((now) => ({ ...now, lastNotice: ok ? "Opened share sheet" : "Share unavailable" }))
+}
+
+/** Prints the item itself: a Google file as the PDF Drive exports, any other file as it is stored. */
+effect function printEffect(accountNum: number, itemNum: number): void!!DrivePorts {
+  const cloud = try Cloud
+  const store = driveStoreFor(try DriveStore, accountNum)
+  const file = store?.fileByNumber(itemNum)
+  if (!store || file === undefined) return
+  const copy = native() ? null : try readDriveCopy(cloudDriveClient(cloud), file, scopeOf(store.accountByNumber(accountNum)))
+  if (!store.isCurrent()) return
+  const opened = copy !== null && (try printDriveCopy(base64ToBytes(copy.dataBase64), copy.mimeType || file.mimeType))
+  try store.update((now) => ({ ...now, lastNotice: opened ? "Opened print dialog" : "Print unavailable" }))
+}
+
+const changeNames: Readonly<Record<MutationKind, string>> = {
+  CreateFolder: "create",
+  CreateDoc: "create",
+  CreateSheet: "create",
+  CreateSlide: "create",
+  RenameItem: "rename",
+  ToggleStar: "update",
+  MoveItem: "move",
+  AddShortcut: "add a shortcut to",
+  CopyItem: "copy",
+  ConvertToWorkspace: "convert",
+  RestoreItem: "restore",
+}
+
+function namesOf(store: DriveStore.Shape, targets: readonly number[]): string {
+  return targets.length === 1 ? `"${store.fileByNumber(targets[0])?.name ?? "this file"}"` : `${targets.length} items`
+}
+
+/** Tell the owner a change or download failed. One that may have happened is not offered again. */
+effect function reportFailure(store: DriveStore.Shape, action: string, names: string, known: boolean, retry: Event): void!! {
+  const notice = known ? `Could not ${action} ${names}` : `Google Drive did not answer. Check ${names} before trying again.`
+  try store.update((now) => ({ ...now, lastNotice: notice, failed: { notice, ...(known ? { retry } : {}) } }))
 }
 
 effect function runMutationEffect(
@@ -561,15 +646,15 @@ effect function runMutationEffect(
   const account = store.accountByNumber(accountNum)
   const scope = scopeOf(account)
   const client = cloudDriveClient(cloud)
-  const staged = store.stagedMutation()
+  const kept = store.stagedMutation()
+  const staged = kept?.refused === undefined || kept.refused.attemptId === attemptId ? kept : undefined
+  const done = [...(staged?.refused?.done ?? [])]
   try store.setStagedMutation(undefined)
 
   const destFileId = dest > 0 ? store.fileIdByNumber(dest) : undefined
-  if ((dest > 0 && !destFileId) || targets.some((id) => store.fileByNumber(id) === undefined)) {
-    return { type: "mutationEnded", attemptId, confirmed: false, known: true }
-  }
   const parents = destFileId ? [destFileId] : undefined
   const runOp = effect {
+    if ((dest > 0 && !destFileId) || targets.some((id) => store.fileByNumber(id) === undefined)) throw new MissingTarget({ detail: "missing file or folder" })
     if (kind === "CreateFolder") {
       try createDriveFileAndRemember(client, store, scope, staged?.name || "Untitled folder", DRIVE_MIME_TYPES.folder, parents)
       return
@@ -589,18 +674,18 @@ effect function runMutationEffect(
       try store.update((now) => ({ ...now, lastNotice: `Added shortcut for "${created.name}"` }))
       return
     }
-    for (const num of targets) {
+    for (const num of targets.filter((target) => !done.includes(target))) {
       const file = store.fileByNumber(num)
       if (!store.isCurrent() || file === undefined) throw new MissingTarget({ detail: "account or file changed" })
       if (kind === "RenameItem") {
         const updated = try client.updateFile(file.id, { name: staged?.name ?? file.name }, scope)
         try store.rememberFiles([updated])
-        try store.update((now) => ({ ...now, files: now.files.map((f) => f.id === updated.id ? updated : f), lastNotice: `Renamed to "${updated.name}"` }))
+        try store.update((now) => ({ ...withChangedFile(now, updated), lastNotice: `Renamed to "${updated.name}"` }))
       } else if (kind === "ToggleStar") {
         const nextStar = staged?.starred ?? !file.starred
         const updated = try client.updateFile(file.id, { starred: nextStar }, scope)
         try store.rememberFiles([updated])
-        try store.update((now) => ({ ...now, files: now.files.map((f) => f.id === updated.id ? updated : f), lastNotice: nextStar ? "Added to Starred" : "Removed from Starred" }))
+        try store.update((now) => ({ ...withChangedFile(now, updated), lastNotice: nextStar ? "Added to Starred" : "Removed from Starred" }))
       } else if (kind === "MoveItem") {
         const addParent = destFileId ?? "root"
         const removeParents = staged?.removeParentId ? [staged.removeParentId] : file.parents.length > 0 ? file.parents : undefined
@@ -625,12 +710,18 @@ effect function runMutationEffect(
         try store.rememberFiles([restored])
         try store.update((now) => ({ ...now, files: now.files.filter((f) => f.id !== restored.id), lastNotice: `Restored "${restored.name}"` }))
       }
+      done.push(num)
     }
   }
   const res = try Effect.result(runOp)
   if (Result.isSuccess(res)) return { type: "mutationEnded", attemptId, confirmed: true, known: true }
-  const failureKind = classifyDriveError(res.failure)
-  return { type: "mutationEnded", attemptId, confirmed: false, known: failureKind !== "offline" }
+  const known = changeRefused(res.failure)
+  if (store.isCurrent()) {
+    if (known) try store.setStagedMutation({ ...staged, refused: { attemptId, done } })
+    const left = targets.filter((target) => !done.includes(target))
+    try reportFailure(store, changeNames[kind], targets.length === 0 ? `"${staged?.name ?? "the new file"}"` : namesOf(store, left), known, { type: "retryMutation" })
+  }
+  return { type: "mutationEnded", attemptId, confirmed: false, known }
 }
 
 function runUploadStream(
@@ -643,6 +734,7 @@ function runUploadStream(
 ): Stream.Stream<Event, never, DrivePorts> {
   return Stream.callback<Event, never, DrivePorts>((queue) => Effect.forkScoped(effect {
     const cloud = try Cloud
+    const wifi = try WiFi
     const store = driveStoreFor(try DriveStore, accountNum, true)
     const dm = try Drive.Machine
     const active = try dm.get()
@@ -662,6 +754,7 @@ function runUploadStream(
       return store.isCurrent() && current?.bytes === staged.bytes && !current.cancelled
         && Drive.canUploadEnded(Effect.runSync(dm.get()), attemptId)
     }
+    let shown = active.uploadProgress
     try store.update((now) => ({ ...now, activeUploadName: staged.name }))
     const uploaded = try Effect.result(uploadDriveBytes(client, {
       name: staged.name,
@@ -681,11 +774,13 @@ function runUploadStream(
         if (!currentUpload()) return
         const cur = store.stagedUpload()
         if (cur !== undefined) Effect.runSync(store.setStagedUpload({ ...cur, uploadedBytes }))
-        if (percent > 0 && percent <= 100) {
+        if (percent > shown && percent <= 100) {
+          shown = percent
           Queue.offerUnsafe(queue, { type: "uploadProgressed", attemptId, progress: percent })
         }
       },
       isCancelled: () => !currentUpload(),
+      awaitsWifi: awaitsWifi(store, wifi),
     }, scope))
     if (!currentUpload()) {
       Queue.endUnsafe(queue)
@@ -697,9 +792,12 @@ function runUploadStream(
       try store.update((now) => ({ ...now, files: [uploaded.success, ...now.files], activeUploadName: null, lastNotice: `Uploaded "${uploaded.success.name}"` }))
       Queue.offerUnsafe(queue, { type: "uploadEnded", attemptId, confirmed: true, known: true })
     } else {
-      const failureKind = classifyDriveError(uploaded.failure)
-      try store.update((now) => ({ ...now, activeUploadName: null, lastNotice: "Upload paused or failed" }))
-      Queue.offerUnsafe(queue, { type: "uploadEnded", attemptId, confirmed: false, known: failureKind !== "offline" })
+      const unreachable = classifyDriveError(uploaded.failure) === "offline"
+      const neverSent = uploaded.failure._tag === "DriveUnreachable" && uploaded.failure.cause === "upload_cancelled"
+      const pauses = unreachable && Drive.canPauseUpload(try dm.get(), "Owner")
+      const lastNotice = unreachable && (try awaitsWifi(store, wifi)) ? `Connect to Wi-Fi to upload "${staged.name}"` : pauses ? "Upload paused" : "Upload failed"
+      try store.update((now) => ({ ...now, activeUploadName: pauses ? now.activeUploadName : null, lastNotice }))
+      Queue.offerUnsafe(queue, pauses ? { type: "pauseUpload" } : { type: "uploadEnded", attemptId, confirmed: false, known: neverSent || !unreachable })
     }
     Queue.endUnsafe(queue)
   }), { bufferSize: 256 })
@@ -723,6 +821,10 @@ effect function runDownloadEffect(
   const account = store.accountByNumber(accountNum)
   const file = store.fileByNumber(itemNum)
   if (file === undefined) return { type: "downloadEnded", attemptId, confirmed: false, known: true, err: "ServerError" }
+  if (try awaitsWifi(store, try WiFi)) {
+    try store.update((now) => ({ ...now, lastNotice: `Connect to Wi-Fi to download "${file.name}"` }))
+    return { type: "downloadEnded", attemptId, confirmed: false, known: true, err: "NoFailure" }
+  }
   const client = cloudDriveClient(cloud)
   const scope = scopeOf(account)
   const isWorkspace = kind === "GoogleDoc" || kind === "GoogleSheet" || kind === "GoogleSlide" || kind === "GoogleDrawing"
@@ -735,26 +837,32 @@ effect function runDownloadEffect(
         : try client.exportFile(file.id, mimeType, { sourceMimeType: file.mimeType }, scope)
       if (!store.isCurrent()) throw new MissingTarget({ detail: "download access changed" })
       const bytes = base64ToBytes(payload.dataBase64)
-      triggerBrowserDownload(ext ? `${file.name}.${ext}` : file.name, bytes, payload.mimeType)
-      return
+      return try saveDriveCopy(attemptId, ext ? `${file.name}.${ext}` : file.name, bytes, payload.mimeType)
     }
     const payload = try client.getFileContent(file.id, { acknowledgeAbuse }, scope)
     if (!store.isCurrent()) throw new MissingTarget({ detail: "download access changed" })
     const bytes = base64ToBytes(payload.dataBase64)
-    triggerBrowserDownload(file.name, bytes, payload.mimeType || file.mimeType)
+    return try saveDriveCopy(attemptId, file.name, bytes, payload.mimeType || file.mimeType)
   })
 
   if (Result.isSuccess(res)) {
-    try store.update((now) => ({ ...now, lastNotice: `Downloaded "${file.name}"` }))
-    return { type: "downloadEnded", attemptId, confirmed: true, known: true, err: "NoFailure" }
+    const lastNotice = match (res.success) {
+      when "saved": `Downloaded "${file.name}"`;
+      when "cancelled": "Download cancelled";
+      when "refused": `Could not save "${file.name}"`;
+      when "unknown": `Could not confirm that "${file.name}" was saved`;
+    }
+    try store.update((now) => ({ ...now, lastNotice }))
+    return { type: "downloadEnded", attemptId, confirmed: res.success === "saved", known: res.success !== "unknown", err: "NoFailure" }
   }
   if (!isWorkspace && !acknowledgeAbuse && isDriveAbuseWarning(res.failure)) {
     return { type: "downloadAbuseFlagged", attemptId }
   }
-  if (isDriveExportTooLarge(res.failure)) {
+  if (isWorkspace && !viaLongOp && isDriveExportTooLarge(res.failure)) {
     return { type: "downloadEnded", attemptId, confirmed: false, known: true, err: "ExportTooLarge" }
   }
   const err = failureOfError(res.failure)
+  try reportFailure(store, "download", `"${file.name}"`, true, { type: "startDownload", itemId: itemNum, kind, format, sizeBytes: drive.transferBytes })
   return { type: "downloadEnded", attemptId, confirmed: false, known: err !== "NetworkOffline", err }
 }
 
@@ -778,15 +886,14 @@ effect function commitTrashEffect(attemptId: number, accountNum: number, targets
       if (updated.id !== file.id || !updated.trashed) throw new MissingTarget({ detail: "unconfirmed trash result" })
       try store.rememberFiles([updated])
       trashedIds.add(updated.id)
+      try store.update((now) => ({ ...now, files: now.files.filter((f) => f.id !== updated.id) }))
     }
-    try store.update((now) => ({
-      ...now,
-      files: now.files.filter((f) => !trashedIds.has(f.id)),
-      lastNotice: trashedIds.size === 1 ? "Moved to trash" : `Moved ${trashedIds.size} items to trash`,
-    }))
+    try store.update((now) => ({ ...now, lastNotice: trashedIds.size === 1 ? "Moved to trash" : `Moved ${trashedIds.size} items to trash` }))
   })
   if (Result.isSuccess(res)) return { type: "trashEnded", attemptId, confirmed: true, known: true }
-  return { type: "trashEnded", attemptId, confirmed: false, known: classifyDriveError(res.failure) !== "offline" }
+  const known = changeRefused(res.failure)
+  try reportFailure(store, "trash", namesOf(store, targets), known, { type: "retryTrash", now: untimed })
+  return { type: "trashEnded", attemptId, confirmed: false, known }
 }
 
 function carryDrive(fx: Out): Job<Event, DrivePorts, SentBy<DriveActor>> {
@@ -796,7 +903,7 @@ function carryDrive(fx: Out): Job<Event, DrivePorts, SentBy<DriveActor>> {
     when { tag: "CacheOfflineItem", let account, let item, let visit }: run(`drive-offline:${item}`, cacheOfflineEffect(account, item, visit), From.owner);
     when { tag: "RemoveOfflineItem", let account, let item, let visit }: run(`drive-offline:${item}`, removeOfflineEffect(account, item, visit), From.owner);
     when { tag: "CopyWebViewLink", let item }: run("drive-copy-link", copyLinkEffect(item), From.owner);
-    when { tag: "HandOffItem", let item, let printMode }: run("drive-handoff", handOffEffect(item, printMode), From.owner);
+    when { tag: "HandOffItem", let account, let item, let printMode }: run("drive-handoff", printMode ? printEffect(account, item) : handOffEffect(item), From.owner);
     when { tag: "RunMutation", let attempt, let account, let kind, let targets, let dest }:
       answer("drive-mutation", runMutationEffect(attempt, account, kind, targets, dest), { type: "mutationEnded", attemptId: attempt, confirmed: false, known: false }, From.owner);
     when { tag: "RunUpload", let attempt, let account, let folder, let source, let sizeBytes, let chunkQuantum }:
@@ -822,6 +929,7 @@ function driveTimers(state: Drive.Drive): ReadonlyArray<Due<Event, SentBy<DriveA
 }
 
 const syncOnLaunchAndChanges = started(effect {
+  try restoreWifiOnly()
   const session = try Session.Machine
   const google = try GoogleLinks.Machine
   const device = try Device
@@ -851,6 +959,16 @@ export effect function driveBack(): boolean!!(Drive.Machine | Viewer.Machine | S
     try contained(sharing.send({ type: "dismissPending" }, From.owner), "dismiss share dialog on back")
     return true
   }
+  const drive = try Drive.Machine
+  const dState = try drive.get()
+  if (Drive.canDismissExportLimit(dState, "Owner")) {
+    try contained(drive.send({ type: "dismissExportLimit" }, From.owner), "dismiss export limit on back")
+    return true
+  }
+  if (Drive.canDismissAbuseDownload(dState, "Owner")) {
+    try contained(drive.send({ type: "dismissAbuseDownload" }, From.owner), "dismiss flagged download on back")
+    return true
+  }
   if (store.tryLocalBack()) {
     return true
   }
@@ -861,13 +979,15 @@ export effect function driveBack(): boolean!!(Drive.Machine | Viewer.Machine | S
       try contained(viewer.send({ type: "togglePresent" }, From.owner), "exit slides present on back")
       return true
     }
+    if (store.snapshot().viewer?.leaveBlocked) {
+      try store.update((now) => now.viewer ? ({ ...now, viewer: { ...now.viewer, leaveBlocked: false } }) : now)
+      return true
+    }
     if (Viewer.canCloseViewer(vState, "Owner")) {
-      try contained(viewer.send({ type: "closeViewer" }, From.owner), "close viewer on back")
+      try leaveViewer()
       return true
     }
   }
-  const drive = try Drive.Machine
-  const dState = try drive.get()
   if (dState.drawerOpen && Drive.canCloseDrawer(dState, "Owner")) {
     try contained(drive.send({ type: "closeDrawer" }, From.owner), "close drawer on back")
     return true
@@ -881,7 +1001,6 @@ export effect function driveBack(): boolean!!(Drive.Machine | Viewer.Machine | S
     return true
   }
   if (dState.folderStack.length > 0 && Drive.canNavigateUp(dState, "Owner")) {
-    try store.update((now) => ({ ...now, folderTrail: now.folderTrail.slice(0, -1) }))
     try contained(drive.send({ type: "navigateUp" }, From.owner), "navigate up folder on back")
     return true
   }

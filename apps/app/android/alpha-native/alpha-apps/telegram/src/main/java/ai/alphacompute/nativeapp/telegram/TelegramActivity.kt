@@ -184,7 +184,7 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
                 }
                 while (isActive) {
                     delay(pollMs)
-                    store.refreshStatusAndData(isBackgroundPoll = true)
+                    accountScope.launch { store.refreshStatusAndData(isBackgroundPoll = true) }.join()
                 }
             }
 
@@ -250,6 +250,7 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
                 },
                 onRunSearch = { accountScope.launch(start = CoroutineStart.UNDISPATCHED) { store.runSearch() } },
                 onOpenChat = { chatId -> accountScope.launch { store.openChat(chatId) } },
+                onOpenMember = { member -> accountScope.launch { store.openMember(member) } },
                 onCloseChat = { accountScope.launch { store.closeChat() } },
                 onComposerChange = { if (currentVisit()) store.updateComposer(it) },
                 onSendMessage = {
@@ -294,6 +295,7 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
                 onCloseEditProfile = store::closeEditProfile,
                 onPickProfilePhoto = ::launchProfilePhotoPicker,
                 onClearProfilePhoto = store::markClearProfilePhoto,
+                onProfileEditsChange = store::updateProfileEdits,
                 onSaveEditProfile = { first, last, about ->
                     accountScope.launch { store.saveMeProfile(first, last, about) }
                 },

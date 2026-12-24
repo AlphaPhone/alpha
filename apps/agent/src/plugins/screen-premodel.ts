@@ -72,6 +72,7 @@ function namedScreenRequest(request: string, { controls, view, layer, truncated 
       if (truncated || (layer !== undefined && layer !== "inbox-compose")) return undefined;
       for (const name of ["Subject", "Message"]) {
         const [field, duplicate] = controls.filter((c) => c.label.toLowerCase() === name.toLowerCase());
+        if (!field && name === "Subject" && !edit[1]) continue;
         if (!field || duplicate || field.role !== "field" || field.label !== name || field.disabled) return undefined;
       }
       const words = edit[2] ?? "";

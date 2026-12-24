@@ -607,7 +607,7 @@ private fun InboxListView(
                 ) {
                     items(visible, key = { it.id }) { item ->
                         val isDraft = !item.draftId.isNullOrBlank() || item.labels.contains("DRAFT")
-                        if (canSwipeArchiveFolder && !isDraft) {
+                        if (canSwipeArchiveFolder && !isDraft && "INBOX" in item.labels) {
                             SwipeableArchiveRow(
                                 message = item,
                                 removesFromCurrentFolder = uiState.folder == MailFolder.INBOX,
@@ -883,7 +883,7 @@ private fun MailThreadRow(
     val isDraft = !message.draftId.isNullOrBlank() || message.labels.contains("DRAFT")
     val senderName = remember(message.from) { MailTextUtils.decodeHtmlEntities(MailTextUtils.senderDisplayName(message.from)) }
     val timeLabel = remember(message.receivedAt) { MailTextUtils.formatListTimestamp(message.receivedAt) }
-    val decodedSubject = remember(message.subject) { MailTextUtils.decodeHtmlEntities(message.subject) }
+    val decodedSubject = remember(message.shownSubject) { MailTextUtils.decodeHtmlEntities(message.shownSubject) }
     val decodedSnippet = remember(message.snippet) { MailTextUtils.decodeHtmlEntities(message.snippet) }
 
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -1088,7 +1088,7 @@ private fun InboxMessageViewer(
                                         contentDescription = "Restore to Inbox",
                                     )
                                 }
-                            } else {
+                            } else if ("INBOX" in activeSummary.labels) {
                                 IconButton(onClick = { onArchive(activeSummary.id) }, enabled = !uiState.isOperating) {
                                     Icon(Icons.Outlined.Archive, contentDescription = "Archive")
                                 }
@@ -1188,8 +1188,8 @@ private fun InboxMessageViewer(
                 if (activeSummary != null) {
                     item(key = "subject-header") {
                         Text(
-                            text = remember(activeSummary.subject) {
-                                MailTextUtils.decodeHtmlEntities(activeSummary.subject)
+                            text = remember(activeSummary.shownSubject) {
+                                MailTextUtils.decodeHtmlEntities(activeSummary.shownSubject)
                             },
                             fontFamily = FontFamily.Default,
                             fontWeight = FontWeight.SemiBold,
@@ -1968,7 +1968,7 @@ private fun RemoteMessageImageItem(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun InboxComposeView(
+internal fun InboxComposeView(
     draft: ComposeDraft,
     pendingReplacement: ComposeDraft?,
     unconfirmedSend: String?,
@@ -2187,6 +2187,17 @@ private fun InboxComposeView(
                 thickness = 0.5.dp,
                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
             )
+            ComposeInlineField(
+                label = "Bcc",
+                value = draft.bccText,
+                placeholder = "Optional",
+                onValueChange = { value -> onUpdateDraft { it.copy(bccText = value) } },
+            )
+            HorizontalDivider(
+                modifier = Modifier.padding(horizontal = 20.dp),
+                thickness = 0.5.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+            )
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2203,6 +2214,7 @@ private fun InboxComposeView(
                 BasicTextField(
                     value = draft.subject,
                     onValueChange = { value -> onUpdateDraft { it.copy(subject = value) } },
+                    readOnly = draft.mode.keepsSubject,
                     singleLine = true,
                     textStyle = MaterialTheme.typography.titleMedium.copy(
                         fontWeight = FontWeight.SemiBold,

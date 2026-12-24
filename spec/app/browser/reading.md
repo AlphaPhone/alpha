@@ -207,6 +207,9 @@ pure def confirm(r: Reader, safe: bool): Step =
 
 ### Cancel, Back, Alpha going to the background and the page loading something else all end the reading, and sending nothing
 
+Why a page could not be read is about that page only, so it goes when the
+page changes too.
+
 ```quint
 pure def canCancel(r: Reader): bool = busy(r) or (r.purpose == Aloud and (r.phase == Blocked or r.phase == Unavailable))
 
@@ -217,7 +220,7 @@ pure def cancel(r: Reader): Step =
   }
 
 pure def pageChanged(r: Reader): Step =
-  if (busy(r)) cancel(r) else { state: { ...r, phase: if (r.phase == Blocked) Idle else r.phase }, out: List() }
+  if (busy(r)) cancel(r) else { state: { ...r, phase: if (r.phase == Blocked or r.phase == Unavailable) Idle else r.phase }, out: List() }
 ```
 
 ### Only an excerpt the owner confirmed, as it was shown, is read aloud, and never one that is empty

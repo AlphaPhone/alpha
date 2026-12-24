@@ -40,7 +40,7 @@ internal class InboxEmailReview private constructor(
         val message = messages.singleOrNull { it.summary.id == messageId } ?: return false
         return message.summary.threadId == threadId && message.summary.historyId == revision &&
             message.summary.draftId == null && message.summary.from == email.from && message.summary.to == email.to &&
-            message.summary.subject == email.subject && message.bodyText == email.bodyText
+            message.summary.shownSubject == email.subject && message.bodyText == email.bodyText
     }
 
     companion object {
@@ -48,7 +48,7 @@ internal class InboxEmailReview private constructor(
             val account = state.activeAccount ?: return null
             val message = state.threadMessages.singleOrNull { it.summary == selected } ?: return null
             val revision = selected.historyId?.takeIf { it.isNotBlank() } ?: return null
-            val email = ReviewedEmail.create(selected.from, selected.to, selected.subject, message.bodyText) ?: return null
+            val email = ReviewedEmail.create(selected.from, selected.to, selected.shownSubject, message.bodyText) ?: return null
             return InboxEmailReview(account.connectionId, selected.id, selected.threadId, revision, email)
                 .takeIf { it.matches(state) }
         }

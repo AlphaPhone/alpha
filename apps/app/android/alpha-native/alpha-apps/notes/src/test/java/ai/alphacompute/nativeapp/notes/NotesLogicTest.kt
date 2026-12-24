@@ -130,6 +130,15 @@ class NotesLogicTest {
         rotated.closeEditor()
         assertEquals(saved, createStore(persistence).uiState.value.notes.single().id)
         assertTrue(persistence.loadTrash().isEmpty())
+
+        rotated.createNote()
+        rotated.createNote()
+        rotated.openNote(saved)
+        assertEquals(listOf(saved), rotated.uiState.value.notes.map { it.id })
+        rotated.createNote()
+        rotated.createNote()
+        rotated.closeEditor()
+        assertEquals(listOf(saved), rotated.uiState.value.notes.map { it.id })
     }
 
     // spec/app/notes/editor.md, "More over a new note offers Share, Pin and Delete"

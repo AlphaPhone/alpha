@@ -61,9 +61,9 @@ function mounted(style: MapViewProps["style"], onSettled: MapViewProps["onSettle
   document.body.append(host);
   const root = createRoot(host);
   unmount = () => { act(() => root.unmount()); host.remove(); sized.remove(); };
-  const show = (camera: MapCamera) => act(() => {
+  const show = (camera: MapCamera, surface = 1) => act(() => {
     root.render(createElement(MapView, {
-      label: "Map", surface: 1, pins: [], camera, compass: () => false, zoomControls: false, className: "h-full rounded-none",
+      label: "Map", surface, pins: [], camera, compass: (bearing, pitch) => bearing !== 0 || pitch !== 0, zoomControls: false, className: "h-full rounded-none",
       opening: { at: { lat: 0, lng: 0 }, zoom: 4 }, style,
       onReady: () => undefined, onTrouble: () => undefined, onPin: () => undefined, onPress: () => undefined, onPressMove: () => undefined,
       onPressEnd: () => undefined, onSettled,
@@ -167,5 +167,13 @@ describe('Map (spec/app/maps/credits.md, "Story: See the map for what I am looki
     const turned = asked.slice(beforeTurn);
     await annotate(`asked around the map turned 45 degrees at rest: ${turned.length} tiles`);
     expect(new Set(asked.map((one) => `${one.z}/${one.x}/${one.y}`)).size).toBe(asked.length);
+
+    // spec/app/maps/credits.md, "The compass shows only while the map is turned or tilted and guidance is not following, and puts north up": a new surface opens north up, without the old one's compass
+    const compass = () => host.querySelector("[aria-label='Turn map north up']");
+    await expect.poll(compass, { timeout: 10_000 }).not.toBeNull();
+    asked.length = 0;
+    show({ kind: "keep" }, 2);
+    await expect.poll(() => asked.length, { timeout: 10_000 }).toBeGreaterThan(0);
+    expect(compass()).toBeNull();
   });
 });

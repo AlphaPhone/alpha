@@ -47,7 +47,7 @@ export interface ContactsStatus {
 /** Outcome of 3-tier contact search disambiguation. */
 export type ContactResolution =
   | { readonly kind: "exact"; readonly contact: ContactEntry }
-  | { readonly kind: "ambiguous"; readonly contacts: readonly ContactEntry[] }
+  | { readonly kind: "ambiguous"; readonly contacts: readonly ContactEntry[]; readonly truncated: boolean }
   | { readonly kind: "none" };
 
 /** Typed failure raised by a contacts backend. */
@@ -153,7 +153,7 @@ export function resolveContacts(
   if (trimmed === "" || contacts.length === 0) return { kind: "none" };
   const normalizedQuery = normalizeName(trimmed);
   const queryTokens = wordTokens(trimmed);
-  const queryDigits = canonicalPhoneDigits(trimmed);
+  const queryDigits = /[\p{L}@]/u.test(trimmed) ? "" : canonicalPhoneDigits(trimmed);
   const pool = contacts.map(normalizeContact).filter((c) => c.displayName !== "");
   if (pool.length === 0) return { kind: "none" };
 
@@ -211,8 +211,8 @@ export function resolveContacts(
   }
 
   const capped = deduped.slice(0, Math.max(1, Math.min(limit, CONTACTS_MAX_LIMIT)));
-  if (capped.length === 1) return { kind: "exact", contact: capped[0] };
-  return { kind: "ambiguous", contacts: capped };
+  if (deduped.length === 1) return { kind: "exact", contact: deduped[0] };
+  return { kind: "ambiguous", contacts: capped, truncated: capped.length < deduped.length };
 }
 
 function parseLoopbackUrl(raw: string): URL {
@@ -490,7 +490,8 @@ export function contactsActions(backend: ContactsBackend): readonly AgentAction[
           };
         }
         const lines = resolved.contacts.map((contact) => `- ${formatContactSummary(contact)}`);
-        const text = `Found ${resolved.contacts.length} contacts matching ${JSON.stringify(query)}:\n${lines.join("\n")}`;
+        const count = `${resolved.truncated ? "more than " : ""}${resolved.contacts.length}`;
+        const text = `Found ${count} contacts matching ${JSON.stringify(query)}:\n${lines.join("\n")}`;
         return {
           success: true as const,
           text,

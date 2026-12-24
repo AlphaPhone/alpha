@@ -410,11 +410,13 @@ draft for one address can select only that draft action for the same
 address. A masked reference stays masked until the host resolves it.
 An email title or subject names Subject, and email text or body names
 Message. The open draft must show exactly one enabled field of each
-name. The owner can give one literal value in straight or curly double
-quotes or as simple unquoted text. Ambiguous or combined instructions
-select no edit. A native field change still needs the owner's review
-and replaces only that field. Sending stays a separate action in Inbox
-that requires the owner's review.
+name. A reply keeps its subject and may offer no Subject, and then its
+Message alone is enough for email text or body. The owner can give one
+literal value in straight or curly double quotes or as simple unquoted
+text. Ambiguous or combined instructions select no edit. A native field
+change still needs the owner's review and replaces only that field.
+Sending stays a separate action in Inbox that requires the owner's
+review.
 
 Nearby searches use the phone's current location and leave the results in
 the conversation. The nearest place is the first match in distance order.
@@ -616,8 +618,9 @@ opening a view. For a timed countdown on Home, the planner sees that
 `CLOCK_TIMER` takes the duration in seconds and an optional label.
 Starting the requested timer leaves Home in front, so returning there
 needs no additional action. A mention alone starts nothing.
-The Clock action and its context use the turn's observed
+The Clock and Reminders actions and their context use the turn's observed
 time zone, or its voice time zone, ahead of the agent's launch time zone.
+Between turns, Reminders keeps the last zone a turn gave.
 For a named Reminders list, `REMINDERS_MANAGE` takes `create_list` and
 `name`. It makes an empty custom list, checks its saved ID and name, and
 confirms it in one step. It leaves the default list and reminders alone.
@@ -915,8 +918,14 @@ chat, its task follows: deleting it, or taking its due time away, dismisses
 the task, so it never comes back; completing it completes the task, and
 completing a repeating one moves the task to its next due time; reopening
 it reopens the task at the reminder's due time, since completing a
-one-off reminder leaves its task no next occurrence; and a new due time
-moves the task, so it fires only at the new time. A reviewed Calendar
+one-off reminder leaves its task no next occurrence; a new due time
+moves the task, so it fires only at the new time; and a new title renames
+the task. A repeating reminder made in chat shows its schedule's due time
+and, where Reminders has a name for it, its repeat. Its schedule stands
+until the reminder is deleted, loses its due time or gets a new one:
+completing it completes only its current occurrence, and any other
+edit leaves it alone. A schedule Reminders has no name for, such as every two
+hours, cannot be given a new due time in Reminders. A reviewed Calendar
 reopen with No alert keeps the due time and dismisses its prior task
 without starting another. Other dated, open reminders with no task get
 one, and a reminder whose task the
@@ -1093,10 +1102,13 @@ pure def lawCalendarReopenNeverUsesAnElapsedMinute(previous: int, reviewed: int,
 
 ### A timed reminder uses the single clock time the owner said
 
-When creating a timed reminder, Alpha uses the owner's words if eliza can
-read one exact starting clock time from them, even if the model sent a
-different minute. A range, several clock times, a clock time in the title or
-an explicit time zone leave timing to the model's call.
+When creating or changing a timed reminder, Alpha uses the owner's words if
+eliza can read one exact starting clock time from them, even if the model
+sent a different minute. A range, several clock times, a clock time in the
+title or an explicit time zone leave timing to the model's call. So do a
+length of time before or after something, as in "an hour before the game at
+7pm", and, when changing a reminder, the time it already has unless the
+owner gives that as the new time.
 
 ```quint
 type ReminderClock = NoReminderClock | ExactReminderClock({ hour: int, minute: int })
@@ -1413,7 +1425,8 @@ execution and approval receipts. It sends the owner's exact-version
 approval, lifecycle and run decisions and reads back their outcomes.
 The builder reads the phone catalogue, generates and validates drafts,
 saves the reviewed spec and checks save receipts. Workflows also sends
-the owner's prompt and scheduled task changes. Scheduled Digests reads
+the owner's prompt and scheduled task changes, and checks the receipt of a
+scheduled task change whose answer was lost. Scheduled Digests reads
 hosted sources, loops and retained results. The buffered results GET admits
 one query key, `clientId`, with the pinned provider's identifier pattern
 `[A-Za-z0-9][A-Za-z0-9_-]{0,127}`. The provider requires that key to read
@@ -1439,7 +1452,8 @@ phone's consent hop returned, signs a workspace out, lists a section's
 conversations or a search of them, reads a conversation's history, details
 and thread replies, marks it read, mutes it, says which conversation is in
 front, finds people and opens a direct message with one, sends, edits,
-deletes and reacts to the owner's own messages, searches messages, reads
+deletes and reacts to the owner's own messages, lists and runs a
+workspace's slash commands, searches messages, reads
 the agent's drafts and revises, approves or declines one, and asks what
 changed since the last event it saw. Telegram (`apps/app/src/telegram/desk.vibe`)
 reads the account's status and takes each sign-in step, signs out, lists
@@ -1447,7 +1461,8 @@ chats by filter, folder and search, reads a chat's history, a current
 account or chat photo, media from a named message in its chat, and a peer's
 profile and group members, updates the owner's profile and photo, searches
 messages, sends text or media, edits, deletes, reacts, forwards, pins or
-unpins, marks read, mutes, says which chat
+unpins, marks read, mutes, reads a bot's commands, presses a bot's button,
+asks for its Mini App, says which chat
 is in front, finds a person by name, and reads and approves or declines
 the agent's proposals. Signal (`apps/app/src/signal/desk.vibe` and native
 `ai.alphacompute.native.signal`) reads account status, starts QR device
@@ -1600,6 +1615,7 @@ pure val pageRoutesTasksWallet: List[Route] = List(
   { method: Post, path: "/api/scheduled-tasks/{id}/skip", stream: false },
   { method: Post, path: "/api/scheduled-tasks/{id}/reopen", stream: false },
   { method: Post, path: "/api/scheduled-tasks/{id}/fire", stream: false },
+  { method: Post, path: "/api/scheduled-tasks/{id}/{verb}/receipt", stream: false },
   { method: Get, path: "/api/wallet", stream: false },
   { method: Post, path: "/api/wallet", stream: false },
   { method: Post, path: "/api/wallet/switch", stream: false },
@@ -1655,6 +1671,8 @@ pure val pageRoutesMessaging: List[Route] = List(
   { method: Post, path: "/api/slack/drafts/{draftId}/approve", stream: false },
   { method: Post, path: "/api/slack/drafts/{draftId}/decline", stream: false },
   { method: Get, path: "/api/slack/activity", stream: false },
+  { method: Get, path: "/api/slack/accounts/{accountId}/commands", stream: false },
+  { method: Post, path: "/api/slack/accounts/{accountId}/commands", stream: false },
 )
 pure val pageRoutesTelegram: List[Route] = List(
   { method: Get, path: "/api/telegram/account/status", stream: false },
@@ -1686,6 +1704,9 @@ pure val pageRoutesTelegram: List[Route] = List(
   { method: Get, path: "/api/telegram/account/proposals", stream: false },
   { method: Post, path: "/api/telegram/account/proposals/approve", stream: false },
   { method: Post, path: "/api/telegram/account/proposals/decline", stream: false },
+  { method: Get, path: "/api/telegram/account/bot-commands", stream: false },
+  { method: Post, path: "/api/telegram/account/bot-callback", stream: false },
+  { method: Post, path: "/api/telegram/account/web-app", stream: false },
 )
 pure val pageRoutesSignalAuth: List[Route] = List(
   { method: Get, path: "/api/signal/account/status", stream: false },
@@ -1782,6 +1803,8 @@ pure val pageBodyLimits: List[RequestBodyLimit] = List(
   { path: "/api/telegram/account/front", bytes: 256 },
   { path: "/api/telegram/account/proposals/approve", bytes: 256 },
   { path: "/api/telegram/account/proposals/decline", bytes: 256 },
+  { path: "/api/telegram/account/bot-callback", bytes: 1024 },
+  { path: "/api/telegram/account/web-app", bytes: 2048 },
   { path: "/api/slack/accounts/{accountId}/channels/{channelId}/files", bytes: 6291456 },
   { path: "/api/signal/account/register/start", bytes: 1024 },
   { path: "/api/signal/account/register/captcha", bytes: 4096 },
@@ -2155,8 +2178,8 @@ timestamp and identifier. The timestamp is a canonical nonnegative
 decimal, the cursor identifier has the same form as the window's message
 identifier, and when supplied the history limit is one. The latest and
 centered pages can omit the limit. Home's agenda and Calendar send the
-start and end of their window, and Calendar may send a time zone.
-Calendar asks for up to fifty pending approvals, and when deleting an event
+start and end of their window, and Calendar may send a time zone and the
+one calendar it reads. Calendar asks for up to fifty pending approvals, and when deleting an event
 sends the calendar, grant, recurrence scope, expected provider version,
 idempotency key, cancellation mode and attendee notice choice. Workflows lists the owner's
 visible tasks, pages the agent's native notification inbox (`nativeTransport=true`,
@@ -2181,7 +2204,7 @@ by its positive decimal number, and the signed decimal media id Telegram
 supplied. A profile read names the peer by its user, chat or channel key,
 a nonnegative decimal member offset, and a page limit from 1 to 999.
 Message search takes the words, a cursor and a limit, and can name a chat. Resolving a peer takes
-its name. Signal's chat list accepts a filter and search words. Its history
+its name. A bot's commands are read by its user, chat or channel key. Signal's chat list accepts a filter and search words. Its history
 names the chat. Its search sends the words and can name a chat. Each of
 the three accepts an optional opaque cursor matching
 `[A-Za-z0-9_=+/:.-]{1,256}` and a page limit from 1 to 999. A Signal media
@@ -2209,6 +2232,7 @@ pure val pageQueries: List[RequestQuery] = List(
   { method: Get, path: "/api/calendar/feed", key: "timeMin", kind: AnyQuery, value: "", example: "2026-11-24T00:00:00.000Z" },
   { method: Get, path: "/api/calendar/feed", key: "timeMax", kind: AnyQuery, value: "", example: "2026-11-25T00:00:00.000Z" },
   { method: Get, path: "/api/calendar/feed", key: "timeZone", kind: AnyQuery, value: "", example: "America/New_York" },
+  { method: Get, path: "/api/calendar/feed", key: "calendarId", kind: AnyQuery, value: "", example: "primary" },
   { method: Get, path: "/api/notifications", key: "nativeTransport", kind: FixedQuery, value: "true", example: "true" },
   { method: Get, path: "/api/notifications", key: "nativeEpoch", kind: PatternQuery, value: "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", example: "00000000-0000-0000-0000-000000000000" },
   { method: Get, path: "/api/notifications", key: "limit", kind: PatternQuery, value: "0|[1-9][0-9]{0,15}", example: "50" },
@@ -2264,6 +2288,7 @@ pure val pageQueries: List[RequestQuery] = List(
   { method: Get, path: "/api/telegram/account/profile", key: "offset", kind: PatternQuery, value: "0|[1-9][0-9]{0,6}", example: "0" },
   { method: Get, path: "/api/telegram/account/profile", key: "limit", kind: PatternQuery, value: "[1-9][0-9]{0,2}", example: "50" },
   { method: Get, path: "/api/telegram/account/resolve", key: "name", kind: AnyQuery, value: "", example: "@sam" },
+  { method: Get, path: "/api/telegram/account/bot-commands", key: "chat", kind: PatternQuery, value: "(?:user|chat|channel):[1-9][0-9]{0,15}", example: "user:5" },
   { method: Get, path: "/api/signal/account/chats", key: "filter", kind: AnyQuery, value: "", example: "all" },
   { method: Get, path: "/api/signal/account/chats", key: "query", kind: AnyQuery, value: "", example: "Alex" },
   { method: Get, path: "/api/signal/account/chats", key: "cursor", kind: PatternQuery, value: "[A-Za-z0-9_=+/:.-]{1,256}", example: "MTcwMDAwMDAwMA" },

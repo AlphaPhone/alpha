@@ -179,7 +179,7 @@ internal fun TelegramPinnedMessageBanner(
 internal fun TelegramPeerProfileSheet(
     uiState: TelegramUiState,
     mediaLoader: TelegramMediaLoader<ImageBitmap>?,
-    onOpenChat: (String) -> Unit,
+    onOpenMember: (TelegramProfileMember) -> Unit,
     onToggleMute: () -> Unit,
     onLoadMoreMembers: () -> Unit,
     onRetry: (String) -> Unit,
@@ -416,7 +416,7 @@ internal fun TelegramPeerProfileSheet(
                                 modifier = if (canOpenDm) {
                                     Modifier.clickable {
                                         onDismiss()
-                                        onOpenChat(member.id)
+                                        onOpenMember(member)
                                     }
                                 } else {
                                     Modifier
@@ -447,20 +447,16 @@ internal fun TelegramEditProfileSheet(
     mediaLoader: TelegramMediaLoader<ImageBitmap>?,
     onPickProfilePhoto: () -> Unit,
     onClearProfilePhoto: () -> Unit,
+    onEdit: (TelegramProfileEdits) -> Unit,
     onSave: (firstName: String, lastName: String, about: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     if (!uiState.editProfileOpen) return
     val owner = uiState.status?.user
-    var firstName by remember(uiState.editProfileOpen, owner?.firstName) {
-        mutableStateOf(owner?.firstName.orEmpty())
-    }
-    var lastName by remember(uiState.editProfileOpen, owner?.lastName) {
-        mutableStateOf(owner?.lastName.orEmpty())
-    }
-    var about by remember(uiState.editProfileOpen, uiState.meAbout) {
-        mutableStateOf(uiState.meAbout.orEmpty())
-    }
+    val edits = uiState.profileEdits
+    val firstName = edits.firstName ?: owner?.firstName.orEmpty()
+    val lastName = edits.lastName ?: owner?.lastName.orEmpty()
+    val about = edits.about ?: uiState.meAbout.orEmpty()
     val existingAvatar = rememberTelegramAvatar(mediaLoader, owner?.peerKey, owner?.photoVersion)
     val stagedBitmap = remember(uiState.stagedProfilePhoto) {
         uiState.stagedProfilePhoto?.bytes?.let { decodeBoundedImageBitmap(it, maxDimensionPx = 256) }
@@ -542,7 +538,7 @@ internal fun TelegramEditProfileSheet(
 
             OutlinedTextField(
                 value = firstName,
-                onValueChange = { firstName = it.take(64) },
+                onValueChange = { onEdit(edits.copy(firstName = it.take(64))) },
                 label = { Text("First name") },
                 singleLine = true,
                 enabled = !uiState.savingProfile,
@@ -550,7 +546,7 @@ internal fun TelegramEditProfileSheet(
             )
             OutlinedTextField(
                 value = lastName,
-                onValueChange = { lastName = it.take(64) },
+                onValueChange = { onEdit(edits.copy(lastName = it.take(64))) },
                 label = { Text("Last name (optional)") },
                 singleLine = true,
                 enabled = !uiState.savingProfile,
@@ -558,7 +554,7 @@ internal fun TelegramEditProfileSheet(
             )
             OutlinedTextField(
                 value = about,
-                onValueChange = { about = it.take(140) },
+                onValueChange = { onEdit(edits.copy(about = it.take(140))) },
                 label = { Text("Bio (${about.length}/140)") },
                 minLines = 2,
                 maxLines = 4,

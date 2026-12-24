@@ -1,5 +1,5 @@
 // spec/app/assistant/composer.md, "An imported conversation draft is taken once into an unused slot, and one that was sending comes back for review"; spec/app/platform/adoption.md, "Story: Import stored device state"
-import { Agent, type Place, adopt, ask, importedSlot, ownerAt } from "../platform/index.vibe"
+import { type Agent, type Place, adopt, importedSlot, launchOwnerAt } from "../platform/index.vibe"
 
 module web {
   /** Maximum UTF-8 byte length of an imported draft's text. */
@@ -36,19 +36,16 @@ import { importedDraftOf, importedSlotName } from web
 /** Resident agent origin used to form each imported draft's binding key. */
 const importedOrigin = "https://device.alpha.invalid"
 
-const Agents = Schema.Struct({ agents: Schema.Array(Schema.Struct({ id: Schema.NonEmptyString })) })
-
 /**
  * Import a stored draft for `conversation` (the agent's id for it, or null for a new
  * chat) into `slot`, where `slot` holds nothing yet, and return whether it was imported. The binding uses
- * the origin, the owner and the agent the resident names, and the conversation. Anything that cannot be read stays
- * where it is for a later open.
+ * the origin, the local owner and the agent, which the resident names by one id, and the conversation. Anything that
+ * cannot be read stays where it is for a later open.
  */
 export effect function importSavedDraft(conversation: string | null, slot: Place<string>): boolean!!Agent {
-  const owner = ownerAt() catch () => undefined
-  const listed = ask(Agent, HttpClientRequest.get("/api/agents"), Agents) catch () => undefined
-  if (owner === undefined || listed === undefined || listed.agents.length !== 1) return false
-  const binding = JSON.stringify([importedOrigin, owner, listed.agents[0].id, conversation])
+  const owner = launchOwnerAt() catch () => undefined
+  if (owner === undefined) return false
+  const binding = JSON.stringify([importedOrigin, owner.agentId, owner.agentId, conversation])
   const name = tryPromise(() => importedSlotName(binding)) catch () => undefined
   if (name === undefined) return false
   return (try adopt(importedSlot(name), slot, (raw: string) => Option.fromNullishOr(importedDraftOf(raw, binding)))) === "Adopted"

@@ -238,6 +238,7 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
                                 lifecycleScope.launch { store.loadEarlier(uiState, current = ::current) }
                             },
                             visible = isActivityResumed && ready && task.launches.pending == null,
+                            newChatVisible = isActivityResumed && ready,
                             onShown = { ids ->
                                 store.acknowledgeShown(uiState, ids) { current() }
                             },
@@ -276,6 +277,11 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
                                         userInitiatedSend = false,
                                     )
                                     store.uiState.value.newChatDraft == null
+                                }
+                            },
+                            onOpenDraft = { address ->
+                                if (current() && store.uiState.value.newChatDraft === shownDraft) {
+                                    store.startOrOpenChat("", address, savedDraft = true)
                                 }
                             },
                             onRequestPermissions = {
@@ -465,7 +471,7 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
             action = intent.action,
             dataUri = intent.dataString,
             smsBodyExtra = intent.getStringExtra("sms_body"),
-            extraText = intent.getStringExtra(Intent.EXTRA_TEXT),
+            extraText = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString(),
         ) ?: return
 
         val recipient = parsed.recipients.takeIf { it.isNotEmpty() }?.joinToString(", ")

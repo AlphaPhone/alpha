@@ -1,5 +1,5 @@
 // spec/app/account/billing.md, "The plans and their prices are read from Cloud, and only the newest reading is taken"; spec/app/settings/index.md, "Each page links to what another area owns there"; spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone"; spec/kit/read.md, "Story: Read from outside"
-import { AuthMark, Button, cn, Dialog, DialogContent, DialogTitle, Input, Sheet, SheetContent, Spinner, StatusDot } from "@repo/ui";
+import { AuthMark, Button, cn, dateFormat, Dialog, DialogContent, DialogTitle, Input, Sheet, SheetContent, Spinner, StatusDot } from "@repo/ui";
 import { ChevronDown, RotateCw, Ticket } from "lucide-react";
 import { normalizeSubscriptionCode, type SnapshotSubscription } from "@elizaos/cloud";
 import { Effect, Exit, Layer } from "effect";
@@ -27,7 +27,7 @@ import { type AccountWrites, accountLayer, closeCatalog, openCatalog, type Catal
 import type { AccountRuntime } from "./useAccount.ts";
 
 const usd = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" });
-const planDate = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
+const planDate = dateFormat({ dateStyle: "medium" });
 type CodeRuntime = Layer.Success<ReturnType<typeof codes>> | AccountWrites;
 
 const credits = (micros: number) => usd.format(micros / 1_000_000);

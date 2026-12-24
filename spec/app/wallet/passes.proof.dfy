@@ -105,6 +105,7 @@ lemma addPass_ensures(s: Passes, pass: PassSummary, fromImport: bool)
   ensures (inv(s) ==> canAddPass(s, pass, fromImport) ==> alwaysBrightnessOnlyWhenSelected(addPass(s, pass, fromImport).state))
   ensures (inv(s) ==> canAddPass(s, pass, fromImport) ==> alwaysNfcOnlyForSelectedNfcPass(addPass(s, pass, fromImport).state))
   ensures (inv(s) ==> canAddPass(s, pass, fromImport) ==> alwaysArchivedNeverPinned(addPass(s, pass, fromImport).state))
+  ensures (inv(s) ==> canAddPass(s, pass, fromImport) ==> stepOnlyAKeptChangeIsTold(s, "addPass", addPass(s, pass, fromImport).state))
   ensures (inv(s) ==> canAddPass(s, pass, fromImport) ==> stepBankLinkOpensOnlyBankLinks(s, "addPass", addPass(s, pass, fromImport).state, addPass(s, pass, fromImport).out))
 {
   if inv(s) && canAddPass(s, pass, fromImport) {
@@ -120,6 +121,7 @@ lemma pinPass_ensures(s: Passes, id: string, pinned: bool)
   ensures (inv(s) ==> canPinPass(s, id, pinned) ==> alwaysBrightnessOnlyWhenSelected(pinPass(s, id, pinned).state))
   ensures (inv(s) ==> canPinPass(s, id, pinned) ==> alwaysNfcOnlyForSelectedNfcPass(pinPass(s, id, pinned).state))
   ensures (inv(s) ==> canPinPass(s, id, pinned) ==> alwaysArchivedNeverPinned(pinPass(s, id, pinned).state))
+  ensures (inv(s) ==> canPinPass(s, id, pinned) ==> stepOnlyAKeptChangeIsTold(s, "pinPass", pinPass(s, id, pinned).state))
   ensures (inv(s) ==> canPinPass(s, id, pinned) ==> stepBankLinkOpensOnlyBankLinks(s, "pinPass", pinPass(s, id, pinned).state, pinPass(s, id, pinned).out))
 {
   if inv(s) && canPinPass(s, id, pinned) {
@@ -137,6 +139,7 @@ lemma archivePass_ensures(s: Passes, id: string, archived: bool)
   ensures (inv(s) ==> canArchivePass(s, id, archived) ==> alwaysBrightnessOnlyWhenSelected(archivePass(s, id, archived).state))
   ensures (inv(s) ==> canArchivePass(s, id, archived) ==> alwaysNfcOnlyForSelectedNfcPass(archivePass(s, id, archived).state))
   ensures (inv(s) ==> canArchivePass(s, id, archived) ==> alwaysArchivedNeverPinned(archivePass(s, id, archived).state))
+  ensures (inv(s) ==> canArchivePass(s, id, archived) ==> stepOnlyAKeptChangeIsTold(s, "archivePass", archivePass(s, id, archived).state))
   ensures (inv(s) ==> canArchivePass(s, id, archived) ==> stepBankLinkOpensOnlyBankLinks(s, "archivePass", archivePass(s, id, archived).state, archivePass(s, id, archived).out))
 {
   if inv(s) && canArchivePass(s, id, archived) {
@@ -154,6 +157,7 @@ lemma deletePass_ensures(s: Passes, id: string)
   ensures (inv(s) ==> canDeletePass(s, id) ==> alwaysBrightnessOnlyWhenSelected(deletePass(s, id).state))
   ensures (inv(s) ==> canDeletePass(s, id) ==> alwaysNfcOnlyForSelectedNfcPass(deletePass(s, id).state))
   ensures (inv(s) ==> canDeletePass(s, id) ==> alwaysArchivedNeverPinned(deletePass(s, id).state))
+  ensures (inv(s) ==> canDeletePass(s, id) ==> stepOnlyAKeptChangeIsTold(s, "deletePass", deletePass(s, id).state))
   ensures (inv(s) ==> canDeletePass(s, id) ==> stepBankLinkOpensOnlyBankLinks(s, "deletePass", deletePass(s, id).state, deletePass(s, id).out))
 {
   if inv(s) && canDeletePass(s, id) {

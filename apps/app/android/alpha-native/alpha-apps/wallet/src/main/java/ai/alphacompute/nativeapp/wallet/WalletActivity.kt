@@ -61,22 +61,26 @@ internal class WalletTask(application: Application) : AndroidViewModel(applicati
     val account = current.asStateFlow()
     val picker = PassPicker()
 
-    inner class Account(val owner: ResidentSession) {
+    inner class Account(val owner: ResidentSession, before: Account?) {
         val scope = CoroutineScope(viewModelScope.coroutineContext + SupervisorJob(viewModelScope.coroutineContext[Job]))
-        val store = WalletStore(
+        val store: WalletStore = WalletStore(
             apiClient = BinderWalletApiClient(probe.forSession(owner)),
             biometricAuthenticator = AndroidWalletBiometricAuthenticator(getApplication<Application>()),
             passRepository = FileWalletPassRepository.forOwner(
                 getApplication<Application>().noBackupFilesDir, owner, transport.ownerSession,
             ),
+            before = before?.takeIf { it.owner.ownerScope == owner.ownerScope }?.store?.uiState?.value,
         )
     }
 
     init {
         viewModelScope.launch {
+            var last: Account? = null
             transport.ownerSession.collect { owner ->
-                current.value?.scope?.cancel()
-                current.value = owner?.let { Account(it) }
+                last?.scope?.cancel()
+                last?.store?.detachCrypto()
+                current.value = owner?.let { Account(it, last) }
+                last = current.value ?: last
             }
         }
     }

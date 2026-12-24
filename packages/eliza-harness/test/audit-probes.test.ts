@@ -294,6 +294,9 @@ describe('Model input audit harness (spec/agent/index.md, "Story: Run Alpha\'s a
     const agentOrigin = `http://127.0.0.1:${agentPort}`;
 
     try {
+      await expect(runAuditProbes({ mode: "live", agentOrigin })).rejects.toThrow("--provider-origin");
+      expect(conversations.size).toBe(0);
+
       const liveReport = await runAuditProbes({
         mode: "live",
         agentOrigin,

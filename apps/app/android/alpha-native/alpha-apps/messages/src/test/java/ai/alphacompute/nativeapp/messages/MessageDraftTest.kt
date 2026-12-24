@@ -243,6 +243,54 @@ class MessageDraftTest {
         assertEquals("", store.uiState.value.composerText)
     }
 
+    // spec/app/messages/index.md, "Two numbers are one recipient when all their digits agree, or their last ten where at most one names its country"
+    // spec/app/messages/composer.md, "Opening a conversation brings back the draft the phone saved for it"
+    // spec/app/messages/composer.md, "A draft that met another one saved meanwhile is settled only by the owner's choice"
+    @Test
+    fun aReplyFromTheCountryCodeFormKeepsTheOpenConversationAndEachFormKeepsItsOwnDraft() = runTest {
+        val sent = MessageBubble("1", true, "Hello", "Today")
+        val reply = MessageBubble("2", false, "Hi", "Today")
+        val earlier = MessageBubble("0", true, "Before", "Today")
+        val people = listOf(
+            "4155550199" to phone,
+            "07911 123456" to "+447911123456",
+            "4155550199, 4155550111" to "+14155550111, $phone",
+        )
+        for ((typed, international) in people) {
+            val thread = MessageThread(
+                "sys-thread-1", "Friend", typed, MessageTransportKind.SMS, 123, "Today", 0, messages = listOf(sent),
+            )
+            var page = MessagePage(listOf(thread))
+            val store = MessagesStore(object : SmsSystemProvider by NoOpSmsSystemProvider() {
+                override fun permissionsSnapshot() = SmsPermissionsSnapshot(readSms = true)
+                override fun readPage(limit: Int, activeThreadId: String?, target: MessageNotice?) = page
+            })
+            store.refreshFromSystemTelephony()
+            store.openThread(thread.id)
+            store.updateComposer("Typing")
+            val visit = store.uiState.value.conversationVisit
+            val answered = thread.copy(phoneNumber = international, messages = listOf(sent, reply))
+            page = MessagePage(listOf(answered), more = true, earlier = true)
+            repeat(2) { store.refreshFromSystemTelephony() }
+            assertEquals(answered.copy(phoneNumber = typed), store.uiState.value.activeThread)
+            assertEquals("Typing" to visit, store.uiState.value.run { composerText to conversationVisit })
+            page = MessagePage(listOf(answered.copy(messages = listOf(earlier, sent, reply))))
+            val before = store.uiState.value
+            assertEquals(3, store.loadEarlier(before, EarlierPage.MESSAGES) { true }?.activeThread?.messages?.size)
+
+            store.startOrOpenChat("", typed, "From a link")
+            assertEquals("From a link" to visit + 1, store.uiState.value.run { composerText to conversationVisit })
+
+            store.closeThread()
+            store.refreshFromSystemTelephony()
+            store.startOrOpenChat("", typed, savedDraft = true)
+            assertEquals(
+                DraftIdentity("owner", typed).target,
+                DraftIdentity("owner", requireNotNull(store.uiState.value.activeThread).phoneNumber).target,
+            )
+        }
+    }
+
     @Test
     fun sameOwnerResumingKeepsEditsToSharedTextWithoutReplayingTheOriginalMessage() {
         val store = MessagesStore()

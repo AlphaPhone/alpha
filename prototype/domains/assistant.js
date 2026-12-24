@@ -1728,7 +1728,6 @@ P.registerDomain("assistant", {
     },
     "asst-cancel-edit": (S) => {
       S.assistant.editingMessageId = null;
-      S.assistant.draftText = "";
     },
     "asst-msg-fork": (S, el, ctx) => {
       const conv = activeConv(S);
@@ -1744,12 +1743,14 @@ P.registerDomain("assistant", {
       S.assistant.conversations.push(forked);
       S.assistant.forkedFrom = { convId: conv.id, title: conv.title };
       S.assistant.conversationId = newId;
+      S.assistant.editingMessageId = null;
       S.assistant.selectedMessageId = null;
       ctx.showToast("Branched conversation");
     },
     "asst-return-original": (S) => {
       if (S.assistant.forkedFrom) {
         S.assistant.conversationId = S.assistant.forkedFrom.convId;
+        S.assistant.editingMessageId = null;
         S.assistant.forkedFrom = null;
       }
     },
@@ -1986,6 +1987,7 @@ P.registerDomain("assistant", {
     "asst-search-jump": (S, el, ctx) => {
       const cid = el.dataset.convId;
       if (cid) S.assistant.conversationId = cid;
+      S.assistant.editingMessageId = null;
       S.assistant.selectedMessageId = null;
       S.assistant.searchSheet.open = false;
       S.assistant.forkedFrom = null;

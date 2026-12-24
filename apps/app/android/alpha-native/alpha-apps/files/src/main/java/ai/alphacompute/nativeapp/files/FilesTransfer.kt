@@ -16,11 +16,18 @@ import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+
+internal const val FILES_CHANGING = "A file change is still running"
 
 class FilesDestination internal constructor(
     internal val path: String,
@@ -44,6 +51,7 @@ internal object FilesTransfer {
     )
 
     private val busy = AtomicBoolean()
+    val running: Boolean get() = busy.get()
     private class Refused(val reason: String) : IOException()
     private fun checkItem(allowed: Boolean, reason: String = "Item changed or unavailable") {
         if (!allowed) throw Refused(reason)
@@ -70,6 +78,31 @@ internal object FilesTransfer {
         }
         FilesDestination(path, requireNotNull(before.fileKey()), children).also {
             checkItem(it.current(), "Folder changed")
+        }
+    }
+
+    /** What a confirmed move or copy came to, kept until Files is in front to tell it. */
+    class Ended(val shown: FilesUiState, val changed: Boolean, val message: String)
+
+    val ended = MutableStateFlow<Ended?>(null)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    fun start(
+        context: Context, shown: FilesUiState, selected: List<FileEntry>, destination: FilesDestination, move: Boolean,
+    ): Job = scope.launch {
+        ended.value = try {
+            val result = transfer(context, shown.rootPath, selected, destination, move) { context.storageGranted() }
+            val action = if (move) "Moved" else "Copied"
+            if (result.succeeded.isEmpty() && result.uncertain.isEmpty()) {
+                Ended(shown, false, result.failed.values.firstOrNull() ?: "Choose another folder")
+            } else Ended(shown, true, when {
+                result.uncertain.isNotEmpty() -> "Check the destination before retrying"
+                result.failed.isNotEmpty() -> "$action ${result.succeeded.size} of ${selected.size}. ${result.failed.values.first()}"
+                result.pendingIndex.isNotEmpty() -> "$action. Categories may take a moment to update."
+                else -> "$action ${selected.size} " + if (selected.size == 1) "item" else "items"
+            })
+        } catch (_: Exception) {
+            Ended(shown, false, "Couldn't confirm the change. Check Files.")
         }
     }
 

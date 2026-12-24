@@ -14,12 +14,14 @@ import {
 } from "@elizaos/plugin-drive-client"
 import { CloudRefused } from "@elizaos/os-bridges"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
+import { reviewOpaqueAttachment } from "@elizaos/plugin-inbox-client"
 import { type Account, boundedSignal } from "./cloud.vibe"
-import { shareSystemText } from "./device.vibe"
+import { native, shareSystemText } from "./device.vibe"
+import { InboxAttachmentFiles, type SaveResult } from "./inboxAttachments.vibe"
 
 module web {
   import createDOMPurify from "dompurify"
-  import { drawPdf } from "./browser-pdf.ts"
+  import { drawPdf, readPdfText } from "./browser-pdf.ts"
 
   const maxHtmlBytes = 512 * 1024
   const forbiddenHtmlTags = [
@@ -101,6 +103,7 @@ module web {
 
   /** Revoke all tracked Drive blob URLs. @throws {never} */
   export function revokeAllDriveBlobUrls(): void {
+    releasePrint()
     for (const key of [...trackedUrls.keys()]) revokeTrackedBlobUrls(key)
   }
 
@@ -131,6 +134,16 @@ module web {
       }
     } catch {
       return { ok: false, message: "This PDF could not be rendered." }
+    }
+  }
+
+  /** The words printed on each page of a PDF, in page order, or nothing when they cannot be read. @throws {never} */
+  export async function readDrivePdfText(bytes: Uint8Array<ArrayBuffer>, signal?: AbortSignal): Promise<readonly string[]> {
+    if (typeof Worker === "undefined") return []
+    try {
+      return await readPdfText(new Blob([bytes], { type: "application/pdf" }), signal)
+    } catch {
+      return []
     }
   }
 
@@ -192,15 +205,35 @@ module web {
     }
   }
 
-  /** Trigger the host print dialog when available. @throws {never} */
-  export function triggerPrint(): boolean {
-    if (typeof window === "undefined" || typeof window.print !== "function") return false
-    try {
-      window.print()
-      return true
-    } catch {
-      return false
-    }
+  const printable = new Set(["application/pdf", "text/plain", "image/png", "image/jpeg", "image/gif", "image/webp"])
+  const printOwner = "drive-print"
+  let printFrame: HTMLIFrameElement | undefined
+
+  /** Forget the document last handed to the browser's print dialog. @throws {never} */
+  function releasePrint(): void {
+    printFrame?.remove()
+    printFrame = undefined
+    revokeTrackedBlobUrls(printOwner)
+  }
+
+  /** Print one document through a frame of its own: a PDF, plain text or a bitmap, never markup, which could run in it. It is held until the next print or until Drive's files are released. */
+  export async function printBytes(bytes: Uint8Array<ArrayBuffer>, mimeType: string): Promise<boolean> {
+    const type = (mimeType.split(";")[0] ?? "").trim().toLowerCase()
+    if (typeof document === "undefined" || !printable.has(type)) return false
+    releasePrint()
+    const frame = document.createElement("iframe")
+    printFrame = frame
+    frame.setAttribute("aria-hidden", "true")
+    frame.tabIndex = -1
+    frame.style.cssText = "position:fixed;width:0;height:0;border:0"
+    const loaded = new Promise<Event>((resolve) => { frame.addEventListener("load", resolve, { once: true }) })
+    frame.src = createTrackedBlobUrl(printOwner, bytes, type === "text/plain" ? "text/plain;charset=utf-8" : type)
+    document.body.append(frame)
+    await loaded
+    if (printFrame !== frame || frame.contentWindow === null) return false
+    frame.contentWindow.focus()
+    frame.contentWindow.print()
+    return true
   }
 
   /** Open a local file picker for uploading files to Drive. @throws {never} */
@@ -249,12 +282,13 @@ import {
   encodeUtf8Base64,
   parseJsonSafe,
   pickLocalFiles,
+  printBytes,
+  readDrivePdfText,
   renderDrivePdfPage,
   revokeAllDriveBlobUrls,
   revokeTrackedBlobUrls,
   sanitizeDriveHtml,
   triggerBrowserDownload,
-  triggerPrint,
 } from web
 
 export {
@@ -264,12 +298,11 @@ export {
   decodeUtf8Base64,
   encodeUtf8Base64,
   pickLocalFiles,
+  readDrivePdfText,
   renderDrivePdfPage,
   revokeAllDriveBlobUrls,
   revokeTrackedBlobUrls,
   sanitizeDriveHtml,
-  triggerBrowserDownload,
-  triggerPrint,
 }
 
 const drivePlaceholderOrigin = "https://cloud.invalid"
@@ -374,6 +407,7 @@ export effect function uploadDriveBytes(
     readonly onSession?: (sessionToken: string) => void
     readonly onProgress?: (percent: number, uploadedBytes: number) => void
     readonly isCancelled?: () => boolean
+    readonly awaitsWifi?: boolean!!
   },
   scope?: DriveScopeContext,
 ): DriveFile!DriveFailure {
@@ -392,7 +426,8 @@ export effect function uploadDriveBytes(
     || (offset !== 0 && !input.existingSessionToken) || (input.existingSessionToken !== undefined && (!input.existingSessionToken.trim() || totalBytes <= multipartMaxBytes))) {
     throw new DriveProtocolFailed({ code: "invalid-response", status: 502, errorCode: "invalid_offset", reason: "resumable_offset_mismatch" })
   }
-  if (input.isCancelled?.() === true) throw new DriveUnreachable({ cause: "upload_cancelled" })
+  const held = effect { return input.isCancelled?.() === true || (input.awaitsWifi !== undefined && (try input.awaitsWifi)) }
+  if (try held) throw new DriveUnreachable({ cause: "upload_cancelled" })
   const commonMeta = {
     name: input.name,
     mimeType: input.mimeType,
@@ -419,7 +454,7 @@ export effect function uploadDriveBytes(
   }
   let uploadedFile: DriveFile | null = null
   while (offset < totalBytes) {
-    if (input.isCancelled?.() === true) {
+    if (try held) {
       throw new DriveUnreachable({ cause: "upload_cancelled" })
     }
     const remaining = totalBytes - offset
@@ -505,10 +540,33 @@ export effect function loadMediaBlobUrl(
 }
 
 /** Hand off a Drive item link or text summary to the system share sheet. */
-export effect function handOffDriveItem(name: string, webViewLink: string | null, printMode: boolean): boolean!! {
-  if (printMode) return try sync(triggerPrint)
+export effect function handOffDriveItem(name: string, webViewLink: string | null): boolean!! {
   const text = webViewLink && webViewLink.trim() !== "" ? `${name}\n${webViewLink}` : name
   return try shareSystemText(name, text)
+}
+
+/** Open the browser's print dialog on a Drive file's own bytes; the phone's page has none. Whether it opened. */
+export effect function printDriveCopy(bytes: Uint8Array<ArrayBuffer>, mimeType: string): boolean!! {
+  if (native()) return false
+  const opened = try Effect.timeoutOption(Effect.orElseSucceed(tryPromise(() => printBytes(bytes, mimeType)), () => false), "30 seconds")
+  return Option.getOrElse(opened, () => false)
+}
+
+const longestSavedName = 120
+
+/** A Drive file's name as the phone's save picker takes it: no path or control characters, its ending kept when it is cut. */
+function savedNameOf(name: string): string {
+  const safe = name.replace(/[\\/\p{Cc}]/gu, "_")
+  if (safe.length <= longestSavedName) return safe
+  const ending = /\.[A-Za-z0-9]{1,10}$/u.exec(safe)?.[0] ?? ""
+  return `${safe.slice(0, longestSavedName - ending.length)}${ending}`
+}
+
+/** Save a copy of a Drive file: through Android's save picker on the phone, whose page saves nothing by itself, and as a download in a browser. */
+export effect function saveDriveCopy(attempt: number, name: string, bytes: Uint8Array<ArrayBuffer>, mimeType: string): SaveResult!!InboxAttachmentFiles {
+  if (!native()) return triggerBrowserDownload(name, bytes, mimeType) ? "saved" : "refused"
+  const copy = reviewOpaqueAttachment({ name: savedNameOf(name), mimeType, dataBase64: bytesToBase64(bytes) }) catch () => undefined
+  return copy === undefined ? "refused" : try (try InboxAttachmentFiles).save(attempt, copy)
 }
 
 /** One device-local offline cached Drive item stored under the owner's account-scoped cache key. */

@@ -2,6 +2,7 @@ package ai.alphacompute.alphaphone.browser;
 
 import android.webkit.WebViewClient;
 import java.net.URI;
+import java.net.URISyntaxException;
 import java.util.Locale;
 
 /**
@@ -24,7 +25,7 @@ public final class TabNavigation {
     if (url == null || cleartextPermitted) return null;
     URI parsed;
     try {
-      parsed = new URI(url);
+      parsed = site(url);
     } catch (Exception invalid) {
       return null;
     }
@@ -47,7 +48,7 @@ public final class TabNavigation {
   /** The host of a plain-HTTP address, lower case, or null. */
   public static String httpHost(String url) {
     try {
-      URI parsed = new URI(url);
+      URI parsed = site(url);
       return "http".equalsIgnoreCase(parsed.getScheme()) && parsed.getHost() != null
           ? parsed.getHost().toLowerCase(Locale.ROOT) : null;
     } catch (Exception invalid) {
@@ -64,6 +65,11 @@ public final class TabNavigation {
   public static boolean settlesInDocument(boolean loading, boolean documentStarted, String lastCommittedUrl,
       boolean sameOrigin) {
     return loading && !documentStarted && lastCommittedUrl != null && !lastCommittedUrl.isEmpty() && sameOrigin;
+  }
+
+  /** Only the scheme and authority: a web path or query may hold characters {@link URI} refuses, such as '|'. */
+  private static URI site(String url) throws URISyntaxException {
+    return new URI(url.replaceFirst("(?s)(://[^/?#]*).*", "$1"));
   }
 
   private static boolean loopback(String host) {

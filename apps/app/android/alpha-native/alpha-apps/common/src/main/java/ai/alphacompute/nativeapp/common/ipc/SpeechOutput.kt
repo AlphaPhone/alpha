@@ -20,6 +20,20 @@ interface SpeechOutput {
     fun release()
 }
 
+/** Cuts [text] at sentence or word ends into pieces short enough for one [TextToSpeech.speak] call. */
+fun speechPieces(text: String, limit: Int = TextToSpeech.getMaxSpeechInputLength() - 1): List<String> = buildList {
+    var rest = text.trim()
+    while (rest.length > limit) {
+        val spaces = (1..limit).filter { rest[it].isWhitespace() }
+        val cut = spaces.lastOrNull { rest[it] == '\n' || rest[it - 1] in ".!?…" }
+            ?: spaces.lastOrNull()
+            ?: if (rest[limit].isLowSurrogate()) limit - 1 else limit
+        add(rest.take(cut))
+        rest = rest.drop(cut).trimStart()
+    }
+    add(rest)
+}
+
 class AndroidTextToSpeechOutput(
     context: Context,
     private val voiceAllowed: () -> Boolean,
@@ -111,13 +125,13 @@ class AndroidTextToSpeechOutput(
 
                                 override fun onDone(id: String?) = ended(id, true)
 
-                                override fun onStop(id: String?, interrupted: Boolean) = ended(id, false)
+                                override fun onStop(id: String?, interrupted: Boolean) = ended(id?.substringBefore('#'), false)
 
                                 @Suppress("OVERRIDE_DEPRECATION")
                                 @Deprecated("Deprecated in Java")
-                                override fun onError(id: String?) = ended(id, false)
+                                override fun onError(id: String?) = ended(id?.substringBefore('#'), false)
 
-                                override fun onError(id: String?, errorCode: Int) = ended(id, false)
+                                override fun onError(id: String?, errorCode: Int) = ended(id?.substringBefore('#'), false)
                             },
                         )
                         isReady = true
@@ -153,10 +167,18 @@ class AndroidTextToSpeechOutput(
         }
         activeRequest = request
         needsStop = true
-        val status = runCatching {
-            tts.speak(request.text, TextToSpeech.QUEUE_FLUSH, null, request.utteranceId)
-        }.getOrDefault(TextToSpeech.ERROR)
-        if (status != TextToSpeech.SUCCESS && activeRequest === request) {
+        val pieces = speechPieces(request.text)
+        val queued = runCatching {
+            pieces.withIndex().all { (index, piece) ->
+                tts.speak(
+                    piece,
+                    if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD,
+                    null,
+                    if (index == pieces.lastIndex) request.utteranceId else "${request.utteranceId}#$index",
+                ) == TextToSpeech.SUCCESS
+            }
+        }.getOrDefault(false)
+        if (!queued && activeRequest === request) {
             activeRequest = null
             request.onError()
         }

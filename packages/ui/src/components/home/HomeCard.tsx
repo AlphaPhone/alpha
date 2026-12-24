@@ -95,7 +95,8 @@ export function HomeCardText({ className, ...props }: HomeCardTextProps) {
 /** The lines of a card, a name over a few quieter words each; the first beside the icon, with its meta. */
 export function HomeCardLines({ lines, meta, withheld = false }: HomeCardLinesProps) {
   const rows = lines.map((line, index) => (
-    <HomeCardText key={`${line.title}\n${line.detail}`} className="max-w-62 gap-px">
+    // eslint-disable-next-line @eslint-react/no-array-index-key -- Two lines can read alike, and a line holds no state of its own.
+    <HomeCardText key={index} className="max-w-62 gap-px">
       <span className="flex min-w-0 items-baseline gap-2">
         <span className="min-w-0 flex-auto truncate text-base font-semibold">{line.title}</span>
         {index === 0 && meta ? <span className={cn("shrink-0 text-xs tabular-nums", tones[meta.tone])}>{meta.text}</span> : null}

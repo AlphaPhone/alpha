@@ -1,7 +1,8 @@
 package ai.alphacompute.nativeapp.files.drive
 
+import ai.alphacompute.nativeapp.files.AndroidFilesRepository
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import androidx.compose.foundation.Image
@@ -28,6 +29,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.core.graphics.createBitmap
 import java.io.File
 import java.io.RandomAccessFile
+import java.nio.ByteBuffer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.max
@@ -83,17 +85,11 @@ internal fun DriveViewer(preview: DrivePreview) {
     }
 }
 
-private fun decodeImage(bytes: ByteArray): Bitmap? {
-    val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
-    require(options.outWidth in 1..32_768 && options.outHeight in 1..32_768)
-    require(options.outWidth.toLong() * options.outHeight <= 64_000_000)
-    options.inJustDecodeBounds = false
-    while (max(options.outWidth, options.outHeight) / options.inSampleSize.coerceAtLeast(1) > 2048) {
-        options.inSampleSize = 2 * options.inSampleSize.coerceAtLeast(1)
+internal fun decodeImage(bytes: ByteArray): Bitmap =
+    AndroidFilesRepository.decodeUpright(ImageDecoder.createSource(ByteBuffer.wrap(bytes)), 2048) { size ->
+        require(size.width in 1..32_768 && size.height in 1..32_768)
+        require(size.width.toLong() * size.height <= 64_000_000)
     }
-    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
-}
 
 /** PdfRenderer requires a seekable descriptor. Unlink the empty file before writing any private bytes. */
 private fun renderPage(cache: File, bytes: ByteArray, page: Int): Rendered {

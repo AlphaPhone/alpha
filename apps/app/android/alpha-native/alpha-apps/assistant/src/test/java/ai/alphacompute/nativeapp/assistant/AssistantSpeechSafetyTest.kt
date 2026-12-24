@@ -40,6 +40,14 @@ class AssistantSpeechSafetyTest {
             assertFalse(engine.isStopped)
             assertTrue(output.stop())
             assertTrue(engine.isStopped)
+
+            val reply = List(900) { "Sentence $it." }.joinToString(" ")
+            output.speak("two", reply, { finished++ }, { error("Unexpected speech failure") })
+            main.idle()
+            val spoken = engine.spokenTextList.drop(1)
+            assertTrue(spoken.all { it.length < TextToSpeech.getMaxSpeechInputLength() })
+            assertEquals(reply, spoken.joinToString(" "))
+            assertEquals(2, finished)
         } finally {
             output.release()
         }

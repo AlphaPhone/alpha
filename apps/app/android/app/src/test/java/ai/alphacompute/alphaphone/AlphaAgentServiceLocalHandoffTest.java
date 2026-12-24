@@ -20,6 +20,8 @@ import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.alphacompute.ipc.IAlphaAgentBroker;
 import ai.alphacompute.ipc.IAlphaEventCallback;
 import ai.alphacompute.ipc.IAlphaRequestCallback;
+import ai.alphacompute.localllm.AlphaLocalChatTemplate;
+import ai.alphacompute.localllm.AlphaLocalInferenceHost;
 import ai.alphacompute.localllm.AlphaLocalModelManager;
 import ai.eliza.os.agent.AgentChannel;
 import ai.eliza.os.agent.AgentConfig;
@@ -79,6 +81,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.BiConsumer;
 import org.json.JSONObject;
@@ -2690,6 +2693,69 @@ public final class AlphaAgentServiceLocalHandoffTest {
         Shadows.shadowOf(app.getPackageManager()).installPackage(installed);
     }
 
+    // spec/app/account/index.md, "Only the owner can start the agent from Account when a retry needs their decision"; spec/app/account/index.md, "Story: Change what the agent runs on"
+    @Test
+    public void onlyTheOwnerStartOfASuitePageLiftsAStopAndItsTemporaryStopEndsWithIt() throws Exception {
+        installBrokerPackage(AlphaIpcContract.CORE_PACKAGE);
+        Shadows.shadowOf(app.getPackageManager()).setPackagesForUid(android.os.Binder.getCallingUid(), AlphaIpcContract.CORE_PACKAGE);
+        var store = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
+        signIn(store, "alice", "first");
+        var service = Robolectric.buildService(AlphaAgentBrokerService.class).get();
+        var broker = IAlphaAgentBroker.Stub.asInterface(service.onBind(new Intent(AlphaIpcContract.ACTION_AGENT_BROKER)));
+        boolean retired = false;
+        try {
+            broker.lifecycleCommand("stop");
+            for (String command : new String[] {"startAutomatic", "startTransport"}) {
+                assertEquals(command, "unavailable", new JSONObject(broker.lifecycleCommand(command)).getString("state"));
+                assertTrue(command, AlphaAgentService.isOwnerStopped(app));
+            }
+            RuntimeUpdatePause.configureStartAdmission(() -> false);
+            assertEquals("unavailable", new JSONObject(broker.lifecycleCommand("start")).getString("state"));
+            assertTrue(AlphaAgentService.isOwnerStopped(app));
+            RuntimeUpdatePause.configureStartAdmission(() -> true);
+            broker.lifecycleCommand("start");
+            assertFalse(AlphaAgentService.isOwnerStopped(app));
+
+            broker.lifecycleCommand("stopTemporary");
+            assertFalse(AlphaAgentService.isOwnerStopped(app));
+            assertFalse(AlphaAgentService.startAgent(app));
+            int page = android.os.Binder.getCallingPid();
+            org.robolectric.shadows.ShadowBinder.setCallingPid(page + 1);
+            for (String command : new String[] {"startAutomatic", "startTransport", "start", "stopTemporary"}) {
+                assertEquals(command, "unavailable", new JSONObject(broker.lifecycleCommand(command)).getString("state"));
+            }
+            org.robolectric.shadows.ShadowBinder.setCallingPid(page);
+            assertFalse(AlphaAgentService.startAgent(app));
+            broker.lifecycleCommand("startAutomatic");
+            assertTrue(AlphaAgentService.startAgent(app));
+
+            broker.lifecycleCommand("stopTemporary");
+            assertFalse(AlphaAgentService.startAgent(app));
+            service.onDestroy();
+            retired = true;
+            assertTrue(AlphaAgentService.startAgent(app));
+        } finally {
+            RuntimeUpdatePause.configureStartAdmission(() -> true);
+            if (!retired) service.onDestroy();
+            store.signOut();
+        }
+    }
+
+    // spec/agent/index.md, "Only the phone's native channel can verify that a reviewed recording was erased"
+    @Test
+    public void onlyTheNotesAppReachesTheResidentRecordingCleanup() throws Exception {
+        String receipt = new JSONObject().put("audioId", "a2f96063-9bbd-4468-bed1-81d16c2e8ad3")
+            .put("noteId", "d7babf55-dcee-4691-a1b3-07d87575b415").put("operationId", "b76db9b0-57a3-44d3-8718-40a5ecb043e5")
+            .put("deletedAt", "2026-12-22T00:00:00.000Z").toString();
+        for (String phase : new String[] {"prepareRecordingCleanup", "confirmRecordingCleanup"}) {
+            for (var caller : Map.of("ai.alphacompute.notes", "UNAVAILABLE", "ai.alphacompute.phone", "UNAUTHORIZED").entrySet()) {
+                var reply = new JSONObject(AlphaCorePluginDispatch.invokeSyncJson(
+                    app, AlphaSuitePolicy.defaults(), caller.getKey(), "AlphaNotes", phase, receipt));
+                assertEquals(caller.getKey(), caller.getValue(), reply.getString("error"));
+            }
+        }
+    }
+
     // spec/agent/index.md, "Retired overlay bindings cannot reconnect or complete work for a later visit"
     @Test
     public void aRetainedBrokerCannotUndoStopOrRetireItsSuccessor() throws Exception {
@@ -3520,7 +3586,7 @@ public final class AlphaAgentServiceLocalHandoffTest {
     }
 
     @Test
-    public void evictLocalMemoryReportsNoResidentModelAndOnlyMemoryPressureTrimsIt() {
+    public void evictLocalMemoryReportsNoResidentModelAndOnlyMemoryPressureTrimsIt() throws Exception {
         AlphaLocalModelManager manager = AlphaLocalModelManager.shared(app);
         assertFalse(AlphaAgentService.evictLocalMemory(app, "avf_terminal_launch"));
         assertEquals("avf_terminal_launch", manager.lastEvictionReason());
@@ -3529,9 +3595,47 @@ public final class AlphaAgentServiceLocalHandoffTest {
         AlphaApplication alphaApp = new AlphaApplication();
         alphaApp.attachBaseContext(app);
         alphaApp.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN);
+        awaitModelTrim();
         assertEquals("avf_terminal_launch", manager.lastEvictionReason());
+
+        Lock busyModel = ReflectionHelpers.getField(AlphaLocalInferenceHost.shared(app), "embeddingLock");
+        var busy = new CountDownLatch(1);
+        var trimReturned = new CountDownLatch(1);
+        var returnedWhileBusy = CompletableFuture.supplyAsync(() -> {
+            busyModel.lock();
+            try {
+                busy.countDown();
+                return trimReturned.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException interrupted) {
+                return false;
+            } finally {
+                busyModel.unlock();
+            }
+        });
+        assertTrue(busy.await(5, TimeUnit.SECONDS));
         alphaApp.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND);
+        trimReturned.countDown();
+        assertTrue(returnedWhileBusy.get(10, TimeUnit.SECONDS));
+        awaitModelTrim();
         assertEquals("trim_background", manager.lastEvictionReason());
+    }
+
+    private static void awaitModelTrim() throws InterruptedException {
+        for (Thread thread : Thread.getAllStackTraces().keySet()) {
+            if (thread.getName().equals("AlphaLocalModelTrim")) thread.join(5_000L);
+        }
+    }
+
+    // spec/agent/index.md, "In local mode a text turn is answered on the phone or not at all"
+    @Test
+    public void aGemmaToolCallReachesTheAgentWithoutItsQuoteMarkers() throws Exception {
+        for (String raw : new String[] {
+            "<|call:VIEWS{view:<|\"|>notes<|\"|>,limit:2}|>",
+            "<|tool_call>call:VIEWS{\"view\":\"notes\",\"limit\":2}<tool_call|>"}) {
+            var arguments = AlphaLocalChatTemplate.parseOutput("gemma4", raw, 1, 1).toolCalls().get(0).arguments();
+            assertEquals(raw, Map.of("view", "notes", "limit", 2),
+                Map.of("view", arguments.get("view"), "limit", arguments.get("limit")));
+        }
     }
 
     @Test

@@ -39,6 +39,7 @@ internal const val FILES_LIST_LABEL = "List view"
 internal const val FILES_FOLDER_NAME_LABEL = "Folder name"
 internal const val FILES_NAME_LABEL = "Name"
 internal const val FILES_CANCEL_LABEL = "Cancel"
+internal const val FILES_PARTIAL_SEARCH = "Couldn’t search every file"
 private const val FILES_CONTROL_LIMIT = 16
 
 internal fun breadcrumbLabel(index: Int): String =
@@ -140,6 +141,8 @@ internal class FilesScreenHandlers(
     val browseStorage: (FilesUiState) -> Boolean,
     val navigateBack: () -> Unit,
     val refresh: () -> Unit,
+    val search: (String) -> Unit,
+    val closeFilter: () -> Unit,
     val readPreviewSource: suspend (FilesScreenFrame, String) -> FileEntry?,
     val readListedText: suspend (FilesScreenFrame, FileEntry) -> TextPreviewLoaded?,
     val openPreview: (FileEntry) -> Unit,
@@ -424,7 +427,7 @@ internal fun FilesStore.filesScreenSurface(
             if (state.showsFilter) {
                 if (FILES_SEARCH_LABEL in frame.visible) {
                     controls.add(ScreenControl.Field(FILES_SEARCH_LABEL) { value ->
-                        updateSearch(value)
+                        handlers.search(value)
                         confirm {
                             it.state.showsFilter && it.state.searchQuery == value &&
                                 it.state.section == state.section && it.state.currentDirectoryPath == state.currentDirectoryPath &&
@@ -433,11 +436,11 @@ internal fun FilesStore.filesScreenSurface(
                     })
                 }
                 if (state.searchQuery.isNotEmpty()) {
-                    change(FILES_CLEAR_FILTER_LABEL, { updateSearch("") }) {
+                    change(FILES_CLEAR_FILTER_LABEL, { handlers.search("") }) {
                         it.state.showsFilter && it.state.searchQuery.isEmpty() && FILES_SEARCH_LABEL in it.visible
                     }
                 }
-                change(FILES_CLOSE_FILTER_LABEL, ::closeFilter) {
+                change(FILES_CLOSE_FILTER_LABEL, handlers.closeFilter) {
                     !it.state.showsFilter && it.state.searchQuery.isEmpty() && it.visible.isNotEmpty()
                 }
             } else if (state.atHome) {

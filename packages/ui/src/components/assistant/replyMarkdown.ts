@@ -40,8 +40,9 @@ function httpsHref(raw: string): string | undefined {
   return parsed?.protocol === "https:" && parsed.hostname !== "" && !parsed.username && !parsed.password ? parsed.href : undefined;
 }
 
-function delimiterClose(text: string, from: number, mark: string): number {
-  const char = mark[0] ?? "";
+/** Where the `width` marks opened before `from` close, past the marks opened and closed inside them, or -1. */
+function delimiterClose(text: string, from: number, char: string, width: number): number {
+  const inner: number[] = [];
   for (let at = from; at < text.length; at++) {
     if (text[at] === "`") {
       const run = /^`+/.exec(text.slice(at))?.[0] ?? "`";
@@ -55,7 +56,12 @@ function delimiterClose(text: string, from: number, mark: string): number {
     while (text[at + run] === char) run++;
     const before = text[at - 1] ?? " ";
     const after = text[at + run] ?? " ";
-    if (run === mark.length && !/\s/.test(before) && (char !== "_" || !/[\p{L}\p{N}]/u.test(after))) return at;
+    const closes = !/\s/.test(before) && (char !== "_" || !/[\p{L}\p{N}]/u.test(after));
+    const opened = inner.at(-1);
+    if (closes && run === opened) inner.pop();
+    else if (closes && run === width) return at;
+    else if (closes && opened !== undefined && run === opened + width) return at + opened;
+    else if (!/\s/.test(after) && (char !== "_" || !/[\p{L}\p{N}]/u.test(before))) inner.push(run);
     at += run - 1;
   }
   return -1;
@@ -141,16 +147,26 @@ export function replyInlines(text: string, written = false, depth = 0): ReplyInl
     if (char === "*" || char === "_") {
       let width = 1;
       while (text[at + width] === char) width++;
-      const mark = char.repeat(Math.min(width, 3));
-      const after = text[at + mark.length] ?? " ";
-      const opens = width <= 3 && !/\s/.test(after) && (char === "*" || !/[\p{L}\p{N}]/u.test(text[at - 1] ?? " "));
-      const close = opens ? delimiterClose(text, at + mark.length, mark) : -1;
-      if (close > at + mark.length) {
-        const inside = replyInlines(text.slice(at + mark.length, close), false, depth + 1);
-        push(mark.length === 3
+      const from = at + width;
+      const opens = width <= 3 && !/\s/.test(text[from] ?? " ") && (char === "*" || !/[\p{L}\p{N}]/u.test(text[at - 1] ?? " "));
+      const [first] = (!opens ? [] : width === 3 ? [3, 2, 1] : [width])
+        .map((mark) => ({ mark, close: delimiterClose(text, from, char, mark) }))
+        .filter(({ close }) => close > from)
+        .sort((a, b) => a.close - b.close);
+      if (first !== undefined) {
+        const outer = width - first.mark;
+        const mark = outer === 0 ? width : outer;
+        const close = outer === 0 ? first.close : delimiterClose(text, first.close + first.mark, char, outer);
+        if (close < 0) {
+          if (!written) plain += char.repeat(outer);
+          at += outer;
+          continue;
+        }
+        const inside = replyInlines(text.slice(at + mark, close), false, depth + 1);
+        push(mark === 3
           ? { kind: "strong", children: [{ kind: "emphasis", children: inside }] }
-          : { kind: mark.length === 2 ? "strong" : "emphasis", children: inside });
-        at = close + mark.length;
+          : { kind: mark === 2 ? "strong" : "emphasis", children: inside });
+        at = close + mark;
         continue;
       }
       if (!(written && (opens || at + width === text.length))) plain += text.slice(at, at + width);
@@ -178,10 +194,13 @@ function listFrom(lines: readonly string[], start: number, written: boolean, dep
     while (at < lines.length) {
       const next = lines[at] ?? "";
       if (blankLine.test(next)) {
-        const following = lines[at + 1];
-        if (following === undefined || blankLine.test(following) || indentOf(following) <= indent) break;
-        body.push("");
-      } else if (indentOf(next) > indent) body.push(next.slice(Math.min(indentOf(next), content)));
+        let following = at + 1;
+        while (following < lines.length && blankLine.test(lines[following] ?? "")) following++;
+        if (indentOf(lines[following] ?? "") <= indent) break;
+        for (; at < following; at++) body.push("");
+        continue;
+      }
+      if (indentOf(next) > indent) body.push(next.slice(Math.min(indentOf(next), content)));
       else if (startsBlock(next)) break;
       else body.push(next);
       at++;

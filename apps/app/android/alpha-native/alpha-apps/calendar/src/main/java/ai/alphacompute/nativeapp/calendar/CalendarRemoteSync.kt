@@ -820,12 +820,13 @@ object CalendarSyncJsonParser {
 
     internal fun parseAgentEventObject(obj: JSONObject): CalendarEvent? {
         val id = obj.string("id") ?: return null
-        val title = obj.string("title", "summary") ?: "Untitled event"
+        val title = obj.string("title", "summary")
         val startRaw = obj.string("startAt") ?: return null
         val endRaw = obj.string("endAt") ?: startRaw
         val isAllDay = obj.opt("isAllDay") == true || (startRaw.length == 10 && !startRaw.contains('T'))
         val startMs = parseIsoEpochMs(startRaw, isAllDay) ?: return null
-        val endMs = parseIsoEpochMs(endRaw, isAllDay)?.takeIf { it > startMs }
+        val storedEndMs = parseIsoEpochMs(endRaw, isAllDay)
+        val endMs = storedEndMs?.takeIf { it > startMs }
             ?: if (isAllDay) startMs + 86_400_000L else startMs + 3_600_000L
         val calId = obj.string("calendarId") ?: "agent-primary"
         val calSummary = obj.string("calendarSummary") ?: "Alpha Agent"
@@ -849,12 +850,14 @@ object CalendarSyncJsonParser {
             calendarId = calId,
             calendarName = calSummary,
             source = source,
-            title = title,
+            title = title ?: "Untitled event",
             description = obj.string("description").orEmpty(),
             location = obj.string("location").orEmpty(),
             startEpochMs = startMs,
             endEpochMs = endMs,
             isAllDay = isAllDay,
+            providerTitle = title.orEmpty(),
+            providerEndMs = storedEndMs?.takeIf { it != endMs },
             editable = editable,
             providerVersion = providerVersion,
             grantId = grantId ?: obj.string("connectionId"),

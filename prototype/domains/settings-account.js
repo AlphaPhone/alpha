@@ -407,7 +407,7 @@ function createAccountState() {
     },
     google: {
       waitingBrowser: false,
-      accounts: [{ id: "g1", email: "alex@alphacompute.ai", rights: "Read · Modify · Send" }],
+      accounts: [{ id: "g1", email: "alex@alphacompute.ai", mail: true, drive: null }],
       gmailChanges: true,
       calendarEdits: true,
     },
@@ -975,7 +975,7 @@ function renderAccountGoogle(S) {
       rows: G.accounts.map((acc) => `<div class="list-row" data-proto-id="google-acc-${esc(acc.id)}">
         <span class="list-row-body">
           <span class="list-row-title">${esc(acc.email)}</span>
-          <span class="list-row-sub">${esc(acc.rights)}</span>
+          <span class="list-row-sub">${[acc.mail && "Read · Modify · Send", acc.drive && (acc.drive === "write" ? "Drive" : "Drive (read-only)")].filter(Boolean).join(" · ")}</span>
         </span>
         ${ui.button({ label: "Disconnect", size: "sm", variant: "secondary", act: "acct-google-ask-disconnect", attrs: { "data-id": acc.id }, id: `google-disconnect-${acc.id}` })}
       </div>`),
@@ -1080,20 +1080,16 @@ function renderUpdateRows(S) {
    Settings -> Activity Slot (slots["settings/activity"])
    ============================================================================ */
 function renderActivitySlot(S) {
-  const chats = (S.assistant && Array.isArray(S.assistant.chats))
-    ? S.assistant.chats
-    : [
-        { id: "c1", title: "Morning brief & flight check", updated: "Now" },
-        { id: "c2", title: "Draft reply to Maya Chen", updated: "Yesterday" },
-      ];
+  const chats = S.assistant.conversations;
+  const replying = S.assistant.turnStatus !== "idle";
   return ui.listGroup({
     id: "settings-activity-conversations",
     heading: "Conversations",
     rows: [
       `<div class="list-row" data-proto-id="activity-conv-controls">
-        <span class="list-row-body"><span class="list-row-title">Ask Alpha history</span><span class="list-row-sub">${chats.length} saved conversations</span></span>
+        <span class="list-row-body"><span class="list-row-title">Ask Alpha history</span><span class="list-row-sub">${chats.length} saved conversation${chats.length === 1 ? "" : "s"}</span></span>
         <span class="list-row-end">
-          ${ui.button({ label: "New", size: "sm", variant: "primary", act: "sys-activity-new-chat", id: "activity-new-chat-btn" })}
+          ${ui.button({ label: "New", size: "sm", variant: "primary", act: "sys-activity-new-chat", disabled: replying, id: "activity-new-chat-btn" })}
           ${ui.button({ label: "History", size: "sm", variant: "secondary", act: "sys-activity-open-history", id: "activity-history-btn" })}
         </span>
       </div>`,
@@ -1102,10 +1098,19 @@ function renderActivitySlot(S) {
         title: esc(c.title),
         detail: esc(c.updated || "Saved"),
         trailing: ui.icon("chevronRight", "ico-sm"),
-        act: "sys-activity-open-history",
+        act: "sys-activity-open-chat",
+        attrs: { "data-id": c.id },
+        disabled: replying,
       })),
     ],
   });
+}
+
+function openConversation(S, id) {
+  const A = S.assistant;
+  if (A.editingMessageId) A.draftText = "";
+  Object.assign(A, { conversationId: id, editingMessageId: null, selectedMessageId: null, forkedFrom: null });
+  S.assistantDetent = "Sheet";
 }
 
 /* ============================================================================
@@ -1131,6 +1136,7 @@ function askCarrier(S, ctx, eidOnly) {
   const read = S.sys.carrier;
   read.status = eidOnly ? "Loaded" : "Loading";
   read.eid = eidOnly ? "Loading" : "NotRead";
+  read.smsChoice = eidOnly && before.smsChoice;
   read.due = Date.now() + 10000;
   read.retire = () => {
     if (S.sys.carrier !== read) return;
@@ -1169,9 +1175,14 @@ function carrierIds(S) {
   ];
 }
 
+function lockPasswords(S) {
+  Object.assign(S.sys.passwords, { unlocked: false, revealedId: null, query: "", adding: false, draft: { site: "", user: "", pass: "" } });
+}
+
 function settingsParent(S) {
   const page = S.sys.page;
   forgetCarrier(S);
+  lockPasswords(S);
   return P.nativeSuite && (page === "Carrier" || HUB.some(([id]) => page === id)) ? "Top" : PARENT_PAGE[page] || "Top";
 }
 
@@ -1194,7 +1205,7 @@ function renderSettingsSubPage(S, ctx) {
           ui.listRow({ id: "gen-notif-row", title: "Notifications", detail: sys.notifications.dnd ? "Do Not Disturb on" : "Alpha notifications on", leading: ui.icon("bell"), trailing: ui.icon("chevronRight", "ico-sm"), act: "sys-page", attrs: { "data-page": "Notifications" } }),
           ui.listRow({ id: "gen-sound-row", title: "Sound", detail: `Media ${Math.round((sys.sound.media.level / sys.sound.media.max) * 100)}%`, leading: ui.icon("volume"), trailing: ui.icon("chevronRight", "ico-sm"), act: "sys-page", attrs: { "data-page": "Sound" } }),
           ui.listRow({ id: "gen-battery-row", title: "Battery", detail: `${sys.battery.pct}% · ${sys.battery.saver ? "Battery saver on" : "Normal"}`, leading: ui.icon("battery"), trailing: ui.icon("chevronRight", "ico-sm"), act: "sys-page", attrs: { "data-page": "Battery" } }),
-          ui.listRow({ id: "gen-network-row", title: "Network", detail: S.scenario === "offline" || net.airplane ? "Offline" : "Alpha-5G · Wi-Fi", leading: ui.icon(S.scenario === "offline" ? "wifiOff" : "wifi"), trailing: ui.icon("chevronRight", "ico-sm"), act: "sys-page", attrs: { "data-page": "Network" } }),
+          ui.listRow({ id: "gen-network-row", title: "Network", detail: S.scenario === "offline" || net.airplane ? "Offline" : `${esc(net.networks.find((w) => w.connected).ssid)} · Wi-Fi`, leading: ui.icon(S.scenario === "offline" ? "wifiOff" : "wifi"), trailing: ui.icon("chevronRight", "ico-sm"), act: "sys-page", attrs: { "data-page": "Network" } }),
           ui.listRow({ id: "gen-phone-row", title: "Phone", detail: "Calls, voicemail & SIM", leading: ui.icon("phone"), trailing: ui.icon("chevronRight", "ico-sm"), act: "sys-page", attrs: { "data-page": "Phone" } }),
         ],
       })}
@@ -1203,9 +1214,9 @@ function renderSettingsSubPage(S, ctx) {
         id: "general-radios-group",
         heading: "Android controls",
         rows: [
-          ui.listRow({ id: "gen-wifi-sw", title: "Wi-Fi", trailing: ui.switchEl({ checked: net.wifiOn && !net.airplane, ariaLabel: "Wi-Fi", act: "sys-net-toggle", attrs: { "data-key": "wifiOn" }, id: "sw-wifi" }) }),
-          ui.listRow({ id: "gen-bt-sw", title: "Bluetooth", trailing: ui.switchEl({ checked: net.btOn && !net.airplane, ariaLabel: "Bluetooth", act: "sys-net-toggle", attrs: { "data-key": "btOn" }, id: "sw-bt" }) }),
-          ui.listRow({ id: "gen-mobile-sw", title: "Mobile data", trailing: ui.switchEl({ checked: net.mobileOn && !net.airplane, ariaLabel: "Mobile data", act: "sys-net-toggle", attrs: { "data-key": "mobileOn" }, id: "sw-mobile" }) }),
+          ui.listRow({ id: "gen-wifi-sw", title: "Wi-Fi", trailing: ui.switchEl({ checked: net.wifiOn && !net.airplane, disabled: net.airplane, ariaLabel: "Wi-Fi", act: "sys-net-toggle", attrs: { "data-key": "wifiOn" }, id: "sw-wifi" }) }),
+          ui.listRow({ id: "gen-bt-sw", title: "Bluetooth", trailing: ui.switchEl({ checked: net.btOn && !net.airplane, disabled: net.airplane, ariaLabel: "Bluetooth", act: "sys-net-toggle", attrs: { "data-key": "btOn" }, id: "sw-bt" }) }),
+          ui.listRow({ id: "gen-mobile-sw", title: "Mobile data", trailing: ui.switchEl({ checked: net.mobileOn && !net.airplane, disabled: net.airplane, ariaLabel: "Mobile data", act: "sys-net-toggle", attrs: { "data-key": "mobileOn" }, id: "sw-mobile" }) }),
           ui.listRow({ id: "gen-airplane-sw", title: "Airplane mode", trailing: ui.switchEl({ checked: net.airplane, ariaLabel: "Airplane mode", act: "sys-net-toggle", attrs: { "data-key": "airplane" }, id: "sw-airplane" }) }),
         ],
       })}
@@ -1295,7 +1306,7 @@ function renderSettingsSubPage(S, ctx) {
         body: `${ui.tabs({
           id: "display-mode-tabs",
           ariaLabel: "Appearance mode",
-          active: sys.display.appearance,
+          active: P.THEME_PACKS.find((t) => t.id === S.themePack).dark ? "dark" : sys.display.appearance === "system" ? "system" : "light",
           act: "sys-display-appearance",
           attrKey: "mode",
           items: [["system", "System"], ["light", "Light"], ["dark", "Dark"]],
@@ -1406,7 +1417,7 @@ function renderSettingsSubPage(S, ctx) {
       ${ui.banner({
         id: "network-status-banner",
         variant: S.scenario === "offline" || net.airplane ? "warn" : "info",
-        text: S.scenario === "offline" || net.airplane ? "Offline" : "Online · Alpha-5G",
+        text: S.scenario === "offline" || net.airplane ? "Offline" : `Online · ${esc(net.networks.find((w) => w.connected).ssid)}`,
         action: ui.button({ label: net.scanning ? "Scanning…" : "Rescan", size: "sm", variant: "secondary", act: "sys-wifi-rescan", id: "network-rescan-btn" }),
       })}
       ${ui.listGroup({
@@ -1458,7 +1469,7 @@ function renderSettingsSubPage(S, ctx) {
           ui.listRow({ id: "priv-inbox-row", title: "Inbox", detail: pr.inboxLoadImages ? "Remote images allowed" : "Remote images blocked", leading: ui.icon("inbox"), trailing: ui.icon("chevronRight", "ico-sm"), act: "sys-page", attrs: { "data-page": "PrivacyInbox" } }),
           ui.listRow({ id: "priv-cal-row", title: "Calendar", detail: pr.calBgSync ? "Sync connected" : "Sync paused", leading: ui.icon("calendar"), trailing: ui.icon("chevronRight", "ico-sm"), act: "sys-page", attrs: { "data-page": "PrivacyCalendar" } }),
           ui.listRow({ id: "priv-pw-row", title: "Password manager", detail: `${sys.passwords.entries.length} entries · Proton Pass`, leading: ui.icon("key"), trailing: ui.icon("chevronRight", "ico-sm"), act: "sys-page", attrs: { "data-page": "Passwords" } }),
-          ui.listRow({ id: "priv-access-setup-row", title: "Access setup", detail: "Review Android permissions walkthrough", leading: ui.icon("shield"), trailing: ui.icon("chevronRight", "ico-sm"), act: "set-scenario", attrs: { "data-scenario": "startup" } }),
+          ui.listRow({ id: "priv-access-setup-row", title: "Access setup", detail: "Review Android permissions walkthrough", leading: ui.icon("shield"), trailing: ui.icon("chevronRight", "ico-sm"), act: "startup-open-access-review" }),
         ],
       })}
 
@@ -2072,7 +2083,7 @@ P.registerDomain("settings-account", {
       S.account.billing = createAccountState().billing;
       S.account.google.waitingBrowser = false;
       S.sys.network.joinId = null;
-      S.sys.passwords.adding = false;
+      lockPasswords(S);
       if (name !== "signed-out") {
         S.account.records = createAccountState().records;
         S.account.signedIn = true;
@@ -2083,6 +2094,7 @@ P.registerDomain("settings-account", {
 
   onNavigate: (S, view, opts) => {
     forgetCarrier(S);
+    lockPasswords(S);
     discardKeyDrafts(S.account.ai);
     if (S.confirmDialog?.keyCurrent || ["account-signout-dialog", "account-archive-records-dialog", "billing-switch-dialog", "billing-cancel-dialog",
       "ai-switch-key-dialog", "ai-switch-cloud-dialog"].includes(S.confirmDialog?.id)) S.confirmDialog = null;
@@ -2097,6 +2109,7 @@ P.registerDomain("settings-account", {
   },
 
   onBack: (S) => {
+    if (S.assistantDetent !== "Bar") return false;
     discardKeyDrafts(S.account.ai);
     closeBillingReview(S.account.billing);
     if (S.account.sheetOpen) { S.account.sheetOpen = false; return true; }
@@ -2223,7 +2236,7 @@ P.registerDomain("settings-account", {
     if (vol) {
       const stream = vol[2] === "sound" ? "media" : vol[2];
       const v = S.sys.sound[stream];
-      if (vol[1] === "mute") { v.restore = v.level || 1; v.level = 0; }
+      if (vol[1] === "mute") { v.restore = v.level || v.restore; v.level = 0; }
       else if (vol[1] === "unmute") { v.level = v.level || v.restore || 1; }
       else { v.level = Math.min(v.max, Math.max(0, v.level + (vol[1] === "raise" ? 1 : -1))); }
       const pct = Math.round((v.level / v.max) * 100);
@@ -2306,7 +2319,7 @@ P.registerDomain("settings-account", {
       S.sys.display.appearance = m;
       S.themePack = m === "dark" ? "ink-dark" : "crisp-light";
     },
-    "sys-brightness-step": (S) => { S.sys.display.brightness = S.sys.display.brightness >= 100 ? 30 : S.sys.display.brightness + 14; },
+    "sys-brightness-step": (S) => { S.sys.display.brightness = S.sys.display.brightness >= 100 ? 30 : Math.min(100, S.sys.display.brightness + 14); },
     "sys-toggle-legible": (S) => { S.sys.display.legibleText = !S.sys.display.legibleText; },
 
     "sys-notif-toggle": (S, el) => { const k = el.dataset.key; if (k) S.sys.notifications[k] = !S.sys.notifications[k]; },
@@ -2421,9 +2434,12 @@ P.registerDomain("settings-account", {
 
     "sys-pw-autofill": (S) => { S.sys.passwords.autofill = !S.sys.passwords.autofill; },
     "sys-pw-unlock": (S) => { S.sys.passwords.unlocked = true; },
-    "sys-pw-lock": (S) => { S.sys.passwords.unlocked = false; S.sys.passwords.revealedId = null; },
+    "sys-pw-lock": lockPasswords,
     "sys-pw-open-add": (S) => { S.sys.passwords.adding = true; },
-    "sys-pw-cancel-add": (S) => { S.sys.passwords.adding = false; },
+    "sys-pw-cancel-add": (S) => {
+      S.sys.passwords.adding = false;
+      S.sys.passwords.draft = { site: "", user: "", pass: "" };
+    },
     "sys-pw-save": (S, _el, ctx) => {
       const d = S.sys.passwords.draft;
       if (!d.site.trim() || !d.pass.trim()) { ctx.showToast("Enter website and password"); return; }
@@ -2447,8 +2463,16 @@ P.registerDomain("settings-account", {
     },
 
     /* Activity, Licenses & Problem Log */
-    "sys-activity-new-chat": (S) => { S.assistantDetent = "Sheet"; },
-    "sys-activity-open-history": (S) => { S.assistantDetent = "Sheet"; },
+    "sys-activity-new-chat": (S) => {
+      const id = `conv-${Date.now()}`;
+      S.assistant.conversations.unshift({ id, title: "New conversation", updated: "Now", messages: [] });
+      openConversation(S, id);
+    },
+    "sys-activity-open-chat": (S, el) => openConversation(S, el.dataset.id),
+    "sys-activity-open-history": (S) => {
+      S.assistant.searchSheet.open = true;
+      S.assistantDetent = "Sheet";
+    },
     "sys-act-decline": (S, el, ctx) => {
       S.sys.activity.actions = S.sys.activity.actions.filter((a) => a.id !== el.dataset.id);
       ctx.showToast("Action declined");
@@ -2735,17 +2759,13 @@ P.registerDomain("settings-account", {
       S.account.google.pendingScope = "drive-write";
     },
     "acct-google-check": (S, _el, ctx) => {
-      const scope = S.account.google.pendingScope || "mail";
+      const { accounts, pendingScope } = S.account.google;
       S.account.google.waitingBrowser = false;
       S.account.google.pendingScope = null;
-      if (!S.account.google.accounts.length) {
-        const rights = scope === "drive-write" ? "Drive" : scope === "drive-read" ? "Drive (read-only)" : "Read · Modify · Send";
-        S.account.google.accounts.push({ id: "g1", email: "alex@alphacompute.ai", rights });
-      } else if (scope === "drive-write") {
-        S.account.google.accounts[0].rights = "Read · Modify · Send · Drive";
-      } else if (scope === "drive-read" && !S.account.google.accounts[0].rights.includes("Drive")) {
-        S.account.google.accounts[0].rights = `${S.account.google.accounts[0].rights} · Drive (read-only)`;
-      }
+      if (!accounts.length) accounts.push({ id: "g1", email: "alex@alphacompute.ai", mail: false, drive: null });
+      if (pendingScope === "drive-write") accounts[0].drive = "write";
+      else if (pendingScope === "drive-read") accounts[0].drive ||= "read";
+      else accounts[0].mail = true;
       ctx.showToast("Google account connected");
     },
     "acct-google-ask-disconnect": (S, el, ctx) => {

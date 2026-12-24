@@ -17,7 +17,7 @@ import { scan, scanBack } from "./scan.vibe"
 import type { Machine as ScanMachine } from "../../gen/app__files__scan.effect.vibe"
 import type { Machine as CorrectionMachine } from "../../gen/app__files__correction.effect.vibe"
 import { Handles, type Spot, handles } from "./handles.vibe"
-import { childrenOf, kindOf, parentPath, rawThumbnailOf } from "./entries.vibe"
+import { childrenOf, kindOf, parentPath, rawThumbnailOf, sameChange } from "./entries.vibe"
 import { TrashFacts, type TrashItemFacts, trashFacts } from "./trashFacts.vibe"
 import { type CategoryGroups, categoryGroups, groupsFor } from "./category.vibe"
 import * as Shown from "../../gen/app__files__preview.effect.vibe"
@@ -172,6 +172,9 @@ function whole(reply: { readonly entries?: ReadonlyArray<unknown> }): boolean {
 
 type NativeQuery = Parameters<ElizaFilesPlugin["storageQuery"]>[0]
 
+/** A time as the phone's search reads it: a plugin gets no double from a whole number too long for an int, and the phone drops the half millisecond. */
+const asDouble = (time: number) => time + 0.5
+
 /** What the phone's search takes for a filter in a place. */
 effect function query(where: Where, wanted: Filter): (NativeQuery & { volume: string })!!Handles {
   const found = where.inCategory ? Option.none<Spot>() : try folderOf(where.trail)
@@ -180,8 +183,8 @@ effect function query(where: Where, wanted: Filter): (NativeQuery & { volume: st
   return {
     volume: Option.isSome(found) ? found.value.volume : primary,
     ...(wanted.text === "" ? {} : { text: wanted.text }),
-    ...(wanted.from === everything.from ? {} : { from: wanted.from }),
-    ...(wanted.to === everything.to ? {} : { to: wanted.to }),
+    ...(wanted.from === everything.from ? {} : { from: asDouble(wanted.from) }),
+    ...(wanted.to === everything.to ? {} : { to: asDouble(wanted.to) }),
     ...(prefix === undefined ? {} : { mimePrefix: prefix }),
     ...(kind === "Document" ? { documents: true } : {}),
     ...(kind === "Folder" ? { folders: true } : {}),
@@ -389,14 +392,27 @@ effect function asShown(volume: string, paths: ReadonlyMap<string, number>, item
   for (const [path, id] of paths) {
     const item = items.find((one) => one.id === id)
     const entry = now.get(path)
-    const same = item !== undefined && entry !== undefined && Math.trunc(entry.modified) === item.revision && (entry.directory || Math.trunc(entry.size) === item.bytes)
+    const same = item !== undefined && entry !== undefined && sameChange(entry.modified, item.revision) && (entry.directory || Math.trunc(entry.size) === item.bytes)
     if (same) kept.push(path)
     else changed.push(id)
   }
-  if (kept.length === 0) return { kept, reviewed: [], changed }
-  const reply = called("storageReviewedIdentities", (plugin) => plugin.storageReviewedIdentities({ volume, paths: kept })) catch () => undefined
-  if (reply?.status !== "ready" || reply.reviewed?.length !== kept.length) return { kept: [], reviewed: [], changed: [...changed, ...kept.map((path) => paths.get(path) ?? 0)] }
-  return { kept, reviewed: [...reply.reviewed], changed }
+  const identity = try identities(volume, kept)
+  return {
+    kept: [...identity.keys()], reviewed: [...identity.values()],
+    changed: [...changed, ...kept.filter((path) => !identity.has(path)).map((path) => paths.get(path) ?? 0)],
+  }
+}
+
+/** The identity the phone gives each of `paths`, asked in chunks; a path of a chunk it refused has none. */
+effect function identities(volume: string, paths: ReadonlyArray<string>): Map<string, string>!!Files {
+  const known = new Map<string, string>()
+  for (let from = 0; from < paths.length; from += chunk) {
+    const part = paths.slice(from, from + chunk)
+    const reply = called("storageReviewedIdentities", (plugin) => plugin.storageReviewedIdentities({ volume, paths: part })) catch () => undefined
+    if (reply?.status !== "ready" || reply.reviewed?.length !== part.length) continue
+    for (const [at, token] of reply.reviewed.entries()) known.set(part[at] ?? "", token)
+  }
+  return known
 }
 
 // spec/app/files/change.md, "A file of the same name is replaced only when the owner chose to replace it, never for the agent"
@@ -411,10 +427,8 @@ effect function cleared(volume: string, folder: string, paths: ReadonlyMap<strin
   if (there?.status !== "ready") return [...paths.keys()]
   const clashing = (there.entries ?? []).filter((entry) => wanted.has(entry.name) && wanted.get(entry.name) !== entry.path)
   if (clashing.length === 0) return []
-  const reviewed = called("storageReviewedIdentities", (plugin) => plugin.storageReviewedIdentities({ volume, paths: clashing.map((entry) => entry.path) })) catch () => undefined
-  if (reviewed?.status !== "ready" || reviewed.reviewed?.length !== clashing.length) return clashing.map((entry) => wanted.get(entry.name) ?? "")
-  const identity = new Map(clashing.map((entry, at) => [entry.path, reviewed.reviewed?.[at] ?? ""]))
-  const batch = try batched("storageTrash", clashing.map((entry) => entry.path), (plugin, part) => plugin.storageTrash({ volume, paths: part, reviewed: part.map((path) => identity.get(path) ?? "") }))
+  const identity = try identities(volume, clashing.map((entry) => entry.path))
+  const batch = try batched("storageTrash", [...identity.keys()], (plugin, part) => plugin.storageTrash({ volume, paths: part, reviewed: part.map((path) => identity.get(path) ?? "") }))
   const freed = new Set(batch.rows.filter((row) => row.status === "trashed").map((row) => row.path))
   return clashing.filter((entry) => !freed.has(entry.path)).map((entry) => wanted.get(entry.name) ?? "")
 }
@@ -800,12 +814,16 @@ effect function erased(number: number, entries: ReadonlyArray<Bin.Entry>): Bin.E
   const results: Bin.Entry[] = []
   let known = true
   for (const [volume, mine] of groups) {
-    const ids: string[] = []
-    for (const entry of mine) ids.push(try idOf(entry))
-    const reply = called("storageEmptyTrash", (plugin) => plugin.storageEmptyTrash({ volume, ids, confirmed: true })) catch () => undefined
-    if (reply === undefined) { known = false; continue }
-    if (reply.status === "ready" && reply.count === ids.length) results.push(...mine)
-    else if (reply.status === "ready") known = false
+    for (let from = 0; from < mine.length; from += chunk) {
+      const part = mine.slice(from, from + chunk)
+      const ids: string[] = []
+      for (const entry of part) ids.push(try idOf(entry))
+      const reply = called("storageEmptyTrash", (plugin) => plugin.storageEmptyTrash({ volume, ids, confirmed: true })) catch () => undefined
+      if (reply === undefined) { known = false; break }
+      if (reply.status !== "ready") break
+      if (reply.count === ids.length) results.push(...part)
+      else known = false
+    }
   }
   return jobDone(number, results, known)
 }

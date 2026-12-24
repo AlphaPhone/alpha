@@ -174,7 +174,7 @@ function SignalSessionScreen({ runtime, onBack, desk, shown }: SignalScreenProps
   readonly desk: SignalDesk.Shape;
   readonly shown: SignalShown;
 }) {
-  const { toast, copy } = useCopyToast(runtime);
+  const { toast, notify, copy } = useCopyToast(runtime);
 
   const [sheet, setSheet] = useState<ActiveSheet>("none");
   const [draft, setDraft] = useState({ chat: "", text: "" });
@@ -265,13 +265,15 @@ function SignalSessionScreen({ runtime, onBack, desk, shown }: SignalScreenProps
     const pending = shown.proposal;
     if (pending === undefined) return;
     const targetChat = knownSignalChatOf(shown, pending.chat);
-    if (targetChat === undefined) return;
-    if (activeChat?.chat === targetChat.chat) {
+    if (targetChat === undefined) {
+      setDraft({ chat: pending.chat, text: pending.text });
+      runDesk((target) => target.createChat(pending.chat, pending.title));
+    } else if (activeChat?.chat === targetChat.chat) {
       setDraft({ chat: targetChat.chat, text: pending.text });
     } else {
       openChat(targetChat, pending.text);
     }
-  }, [activeChat, openChat, shown]);
+  }, [activeChat, openChat, runDesk, shown]);
 
   if (shown.status === undefined && !shown.absent && !shown.unreachable) {
     return (
@@ -355,6 +357,7 @@ function SignalSessionScreen({ runtime, onBack, desk, shown }: SignalScreenProps
           onOpenInfo={() => openSheet("chat-info")}
           onOpenSafety={() => openSheet("safety-number")}
           onCopy={copy}
+          onNotify={notify}
           runDesk={runDesk}
         />
       ) : (

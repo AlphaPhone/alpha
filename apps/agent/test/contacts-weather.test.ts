@@ -147,6 +147,10 @@ describe("resident agent CONTACTS_SEARCH and WEATHER_LOOKUP actions", () => {
       expect(alex.contacts.map((c) => c.displayName)).toEqual(["Alex Chen", "Alex Rivera"]);
     }
 
+    expect(resolveContacts(sampleContacts, "Alex", 1)).toMatchObject({ kind: "ambiguous", contacts: [{ displayName: "Alex Chen" }], truncated: true });
+    for (const stranger of ["Suite 5 plumber", "bob2@example.com"]) expect(resolveContacts(sampleContacts, stranger).kind, stranger).toBe("none");
+    expect(resolveContacts(sampleContacts, "555-0101")).toMatchObject({ kind: "exact", contact: { displayName: "Alex Chen" } });
+
     let mode: "ok" | "denied" = "ok";
     const fakeBackend: ContactsBackend = {
       kind: "custom",

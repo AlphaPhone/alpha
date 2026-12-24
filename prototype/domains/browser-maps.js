@@ -508,6 +508,7 @@ function liveLogin(S, el) {
     loginOffer(S, activeTabOf(S.browser)) === offer;
 }
 
+const HISTORY_RANGES = ["Last 15 minutes", "Last hour", "Last day", "Last week", "Last year", "All time"];
 const HOME_SEARCH = "Search Google or type a URL";
 let nextBrowserVisit = 0;
 
@@ -956,7 +957,6 @@ function renderBrowser(S, ctx) {
 
   // 4. BrowserLibrary overlay
   if (B.libraryOpen) {
-    const ranges = ["Last 15 minutes", "Last hour", "Last day", "Last week", "Last year", "All time"];
     subOverlay += `<div class="mw-full-overlay" role="dialog" aria-label="Browser library" data-proto-id="browser-library-overlay"${title}>
       ${ui.header({
         title: "Library",
@@ -1011,7 +1011,7 @@ function renderBrowser(S, ctx) {
               : `<div class="card" data-proto-id="br-lib-clear-card">
                   <div style="font-size:var(--text-sm);font-weight:var(--weight-semibold)">Clear history</div>
                   <div class="mw-inline-wrap" data-proto-id="br-lib-clear-ranges">
-                    ${ranges.map((r, i) => ui.chip({
+                    ${HISTORY_RANGES.map((r, i) => ui.chip({
                       label: r,
                       active: B.clearRange === r,
                       act: "br-set-clear-range",
@@ -1172,6 +1172,10 @@ function renderBrowser(S, ctx) {
 function getActivePlace(M) {
   if (M.selectedPlaceId === "pin-1" && M.droppedPin) return M.droppedPin;
   return M.places.find((p) => p.id === M.selectedPlaceId) || null;
+}
+
+function routeStart(M) {
+  return [...M.places, getActivePlace(M)].find((p) => p?.name === M.originText);
 }
 
 function mapsPlaceNumber(phone) {
@@ -1363,10 +1367,10 @@ function renderMaps(S, ctx) {
           : ""}
         ${P.nativeSuite ? ui.iconBtn({ icon: "search", ariaLabel: "Submit search", act: "maps-search-submit", id: "maps-submit", disabled: !M.searchQuery.trim() }) : ""}
       </div>
-      ${M.mode === "Browse" && (P.nativeSuite || M.fromEvent || savedPlaces.length > 0) ? `<div class="mw-maps-chips" data-proto-id="maps-browse-chips">
-        ${P.nativeSuite ? ui.chip({ label: "Saved places", icon: "bookmark", act: "maps-saved", id: "maps-saved" }) : ""}
+      ${M.fromEvent || (M.mode === "Browse" && (P.nativeSuite || savedPlaces.length > 0)) ? `<div class="mw-maps-chips" data-proto-id="maps-browse-chips">
+        ${P.nativeSuite && M.mode === "Browse" ? ui.chip({ label: "Saved places", icon: "bookmark", act: "maps-saved", id: "maps-saved" }) : ""}
         ${M.fromEvent ? `<button type="button" class="mw-maps-chip active" data-act="maps-back-event" data-proto-id="maps-back-event">${icon("calendar", "ico-xs")} Back to event</button>` : ""}
-        ${savedPlaces.map((p) => `<button type="button" class="mw-maps-chip" data-act="maps-select-place" data-id="${esc(p.id)}" data-proto-id="maps-saved-chip-${esc(p.id)}">${icon("pin", "ico-xs")} ${esc(p.name)}</button>`).join("")}
+        ${M.mode === "Browse" ? savedPlaces.map((p) => `<button type="button" class="mw-maps-chip" data-act="maps-select-place" data-id="${esc(p.id)}" data-proto-id="maps-saved-chip-${esc(p.id)}">${icon("pin", "ico-xs")} ${esc(p.name)}</button>`).join("") : ""}
       </div>` : ""}
     </div>`;
   } else if (M.mode === "Directions") {
@@ -1385,7 +1389,7 @@ function renderMaps(S, ctx) {
               <span class="truncate" style="flex:1;font-weight:var(--weight-medium)">${esc(destPlace ? destPlace.name : "Destination")}</span>
             </div>
           </div>
-          ${ui.iconBtn({ icon: "arrowUp", ariaLabel: "Swap starting point and destination", act: "maps-swap-route", id: "maps-dir-swap" })}
+          ${ui.iconBtn({ icon: "arrowUp", ariaLabel: "Swap starting point and destination", act: "maps-swap-route", id: "maps-dir-swap", disabled: !routeStart(M) })}
         </div>
         ${M.originError ? ui.alert({ variant: "warn", text: esc(M.originError), id: "maps-origin-error" }) : ""}
         <div class="mw-maps-travel-row" role="radiogroup" aria-label="Travel mode" data-proto-id="maps-travel-modes">
@@ -1817,16 +1821,17 @@ P.registerDomain("browser-maps", {
       S.browser.tabsOpen = false;
       S.browser.libraryOpen = false;
     }
+    if (nextView === "Maps") S.maps.fromEvent = opts?.fromEvent ? { title: opts.fromEvent } : null;
     if (nextView === "Maps" && opts && opts.query) {
       S.maps.mode = "Search";
       S.maps.searchQuery = opts.query;
       S.maps.sheetHeight = "Half";
-      if (opts.fromEvent) S.maps.fromEvent = { title: opts.fromEvent };
     }
   },
 
   onBack: (S) => {
-    if (S.view === "Browser" && S.assistantDetent === "Bar" && !S.drawerOpen) {
+    if (S.assistantDetent !== "Bar") return false;
+    if (S.view === "Browser" && !S.drawerOpen) {
       const B = S.browser;
       if (B.privateExtConfirm) { B.privateExtConfirm = null; return true; }
       if (B.agentPageCard) { B.agentPageCard = null; return true; }
@@ -2055,7 +2060,8 @@ P.registerDomain("browser-maps", {
         confirmLabel: "Clear",
         danger: true,
         onConfirm: () => {
-          S.browser.history = [];
+          const reach = HISTORY_RANGES.indexOf(range);
+          S.browser.history = S.browser.history.filter((h) => HISTORY_RANGES.indexOf(h.bucket) > reach);
           ctx.showToast(`Cleared history (${range})`);
         },
       });
@@ -2149,10 +2155,14 @@ P.registerDomain("browser-maps", {
       const ov = S.browser.readingOverlay;
       if (!ov) return;
       if (ov.question) {
+        if (S.assistant.editingMessageId) {
+          ctx.showToast("Finish or cancel your edit in Ask Alpha first.");
+          return;
+        }
         S.browser.readingOverlay = null;
         S.assistantDetent = "Sheet";
         if (S.assistant && typeof S.assistant === "object") {
-          S.assistant.draft = `Summarize ${ov.source}: "${ov.text.slice(0, 90)}…"`;
+          S.assistant.draftText = [S.assistant.draftText, `Summarize ${ov.source}: "${ov.text.slice(0, 90)}…"`].filter(Boolean).join(" ");
         }
         ctx.showToast("Added excerpt to Ask Alpha draft");
       } else {
@@ -2313,6 +2323,7 @@ P.registerDomain("browser-maps", {
         outsideCoverage: false,
       };
       S.maps.selectedPlaceId = "pin-1";
+      S.maps.destPlaceId = "pin-1";
       S.maps.mode = "Place";
       S.maps.sheetHeight = "Half";
     },
@@ -2375,11 +2386,11 @@ P.registerDomain("browser-maps", {
     },
     "maps-use-my-loc": (S) => { S.maps.originText = "My location"; S.maps.originError = ""; },
     "maps-swap-route": (S) => {
-      const dest = S.maps.places.find((p) => p.id === S.maps.destPlaceId);
-      const prevOrig = S.maps.originText;
-      S.maps.originText = dest ? dest.name : "Destination";
-      const alt = S.maps.places.find((p) => p.name === prevOrig) || S.maps.places[0];
-      S.maps.destPlaceId = alt.id;
+      const start = routeStart(S.maps);
+      const dest = S.maps.places.find((p) => p.id === S.maps.destPlaceId) || getActivePlace(S.maps);
+      if (!start || !dest) return;
+      S.maps.originText = dest.name;
+      S.maps.destPlaceId = start.id;
     },
     "maps-set-travel": (S, el) => {
       S.maps.travel = el.dataset.travel || "Drive";

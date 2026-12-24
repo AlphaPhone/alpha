@@ -547,7 +547,10 @@ class InboxActionsAndDraftsTest {
     @Test
     fun archiveAndTrashSupportUndoRollbackAndRestoreOnFailure() = runTest {
         var failNextOperation = false
+        var offline = false
+        var beforeThread: suspend () -> Unit = {}
         val probe = ScriptedCloudProbe { frame ->
+            if (offline) return@ScriptedCloudProbe null
             if (failNextOperation && frame.path.startsWith(AlphaCloudBrokerContract.PATH_GMAIL_OPERATIONS)) {
                 failNextOperation = false
                 return@ScriptedCloudProbe CloudResponseFrame(frame.callId, 503, "{}")
@@ -556,6 +559,8 @@ class InboxActionsAndDraftsTest {
             when {
                 frame.method == "GET" && frame.path == AlphaCloudBrokerContract.PATH_GOOGLE_ACCOUNTS ->
                     CloudResponseFrame(frame.callId, 200, accountsJson())
+                frame.queryParams["query"] == "in:sent" ->
+                    CloudResponseFrame(frame.callId, 200, """{"messages":[{"id":"s1","threadId":"t3","labels":["SENT"],"metadata":{"historyId":"103"}}]}""")
                 frame.method == "GET" && frame.path == AlphaCloudBrokerContract.PATH_GMAIL_SEARCH ->
                     CloudResponseFrame(
                         frame.callId,
@@ -592,6 +597,7 @@ class InboxActionsAndDraftsTest {
                         """.trimIndent(),
                     )
                 frame.method == "GET" && frame.path == AlphaCloudBrokerContract.PATH_GMAIL_THREAD -> {
+                    beforeThread()
                     val id = if (frame.queryParams["threadId"] == "t1") "m1" else "m2"
                     CloudResponseFrame(
                         frame.callId,
@@ -627,7 +633,10 @@ class InboxActionsAndDraftsTest {
         assertTrue(store.trashMessage("m2"))
         assertEquals(listOf("m1"), store.uiState.value.messages.map { it.id })
         assertEquals("untrash", store.uiState.value.pendingUndo?.undoKind)
+        beforeThread = { store.setMenuOpen(true) }
         assertTrue(store.undoLastAction())
+        beforeThread = {}
+        store.setMenuOpen(false)
         assertEquals(listOf("m1", "m2"), store.uiState.value.messages.map { it.id })
         assertTrue(probe.requests.any {
             it.path == AlphaCloudBrokerContract.PATH_GMAIL_OPERATIONS &&
@@ -638,6 +647,23 @@ class InboxActionsAndDraftsTest {
         assertFalse(store.archiveMessage("m1"))
         assertEquals(listOf("m1", "m2"), store.uiState.value.messages.map { it.id })
         assertNull(store.uiState.value.pendingUndo)
+
+        offline = true
+        assertFalse(store.refreshFolderList())
+        for (change in listOf<suspend () -> Boolean>(
+            { store.archiveMessage("m1") }, { store.trashMessage("m1") }, { store.restoreMessage("m1") },
+        )) {
+            store.clearStatusNotice()
+            assertFalse(change())
+            assertNotNull(store.uiState.value.statusNotice)
+        }
+        offline = false
+
+        assertTrue(store.selectFolder(MailFolder.SENT))
+        val sent = probe.requests.size
+        assertFalse(store.archiveMessage("s1"))
+        assertNull(store.uiState.value.pendingUndo)
+        assertEquals(sent, probe.requests.size)
     }
 
     @Test

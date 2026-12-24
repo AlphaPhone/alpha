@@ -135,7 +135,6 @@ const CAPACITOR_CONFIG_FILES = [
 ] as const;
 
 const EPHEMERAL_CAP_CONFIG = "capacitor.dev.config.json";
-const CAP_DEPS_HASH_FILE = "capacitor.deps.sha256";
 const CLEANUP_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 const MAX_EXEC_BUFFER = 16 * 1024 * 1024;
 
@@ -381,7 +380,7 @@ export function planCapacitorDev(opts: CapacitorDevOptions): NativeDevicePlan {
   };
 
   const depsHash = capacitorDepsHash(appDir);
-  const depsHashPath = path.join(cacheDir, CAP_DEPS_HASH_FILE);
+  const depsHashPath = path.join(cacheDir, `capacitor.deps.${opts.platform}.sha256`);
   const previousHash = readCachedHash(depsHashPath);
   const needsSync = previousHash === undefined || previousHash !== depsHash;
 

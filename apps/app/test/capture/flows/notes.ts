@@ -2480,7 +2480,7 @@ export const notes: AreaFlows = {
     },
     {
       id: "recording-crash-keeping",
-      title: "A crash with nothing written yet: nothing is left, and Record starts nothing",
+      title: "A crash with nothing written yet: nothing is left, and Record starts a new one",
       phone: durable,
       stories: ['spec/app/notes/recording.md, "Story: Pick up a recording a crash cut off"'],
       async run(capture) {
@@ -2489,14 +2489,8 @@ export const notes: AreaFlows = {
         await shot("recording, nothing written yet");
         await reopened(capture);
         await shot("after a crash: nothing was written, nothing is left");
-        await capture.onPhone((world) => {
-          const refused = Promise.reject(new Error("recovery"));
-          refused.catch(() => undefined);
-          if (world.notes.microphone) world.notes.microphone.startGate = refused;
-        });
-        await tap(page, "Record voice note");
-        await page.waitForTimeout(3000);
-        await shot("Record after that crash: Android refuses to start, nothing records");
+        await record(page, 3000);
+        await shot("Record after that crash: a new recording runs");
       },
     },
     {

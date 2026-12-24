@@ -97,8 +97,7 @@ enum class WalletSectionTab(val label: String) {
 internal fun shouldShowWalletBanner(
     activeTab: WalletSectionTab,
     uiState: WalletUiState,
-): Boolean = activeTab == WalletSectionTab.CRYPTO &&
-    (uiState.noticeMessage != null || (uiState.errorMessage != null && uiState.custody != WalletCustody.UNLINKED))
+): Boolean = activeTab == WalletSectionTab.CRYPTO && uiState.bannerMessage != null
 
 internal data class WalletPalette(
     val bg: Color,
@@ -231,7 +230,7 @@ internal fun WalletScreen(
         val showBanner = shouldShowWalletBanner(activeTab, uiState)
         if (showBanner) {
             val isError = uiState.errorMessage != null
-            val message = uiState.errorMessage ?: uiState.noticeMessage.orEmpty()
+            val message = uiState.bannerMessage.orEmpty()
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -400,6 +399,7 @@ internal fun WalletScreen(
                     terms = uiState.activeReview,
                     isLoading = uiState.isReviewLoading,
                     isDeciding = uiState.isDeciding,
+                    isBusy = uiState.isCryptoBusy,
                     biometricAvailable = uiState.biometricAvailable,
                     palette = palette,
                     onApprove = onApproveActiveReview,
@@ -823,6 +823,7 @@ private fun WalletReadyContent(
                         }
                         PendingWalletRequestRow(
                             request = req,
+                            isSpent = req.id in uiState.spentRequests,
                             isBusy = uiState.isCryptoBusy,
                             palette = palette,
                             onReview = { onOpenTransferReview(req.id) },
@@ -929,9 +930,10 @@ private fun WalletReadyContent(
 
         item {
             WalletListGroup(heading = "Past transfers", palette = palette) {
-                if (uiState.operations.isEmpty()) {
+                val operationsNotice = uiState.operationsNotice
+                if (operationsNotice != null) {
                     Text(
-                        text = "No past transfers",
+                        text = operationsNotice,
                         color = palette.muted,
                         fontSize = 15.sp,
                         modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
@@ -976,6 +978,7 @@ private fun WalletReadyContent(
 @Composable
 private fun PendingWalletRequestRow(
     request: WalletPendingRequest,
+    isSpent: Boolean,
     isBusy: Boolean,
     palette: WalletPalette,
     onReview: () -> Unit,
@@ -992,6 +995,9 @@ private fun PendingWalletRequestRow(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
+            if (request.isAgentAsked) {
+                Text(text = "Asked by your agent", color = palette.muted, fontSize = 13.sp)
+            }
             WalletAmount(
                 amount = request.amount,
                 symbol = request.symbol,
@@ -1007,7 +1013,7 @@ private fun PendingWalletRequestRow(
         }
         Button(
             onClick = onReview,
-            enabled = !isBusy,
+            enabled = !isBusy && !isSpent,
             shape = CircleShape,
             colors = ButtonDefaults.buttonColors(
                 containerColor = WalletAlphaBlue,
@@ -1016,7 +1022,7 @@ private fun PendingWalletRequestRow(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
             modifier = Modifier.height(36.dp),
         ) {
-            Text("Review", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text(if (isSpent) "Pending" else "Review", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
         }
         IconButton(
             onClick = onDecline,
@@ -1490,7 +1496,7 @@ private fun SendSheetContent(
 
         Button(
             onClick = onSubmitForReview,
-            enabled = !draft.isSubmitting && selected != null && draft.recipient.isNotBlank() && draft.amount.isNotBlank(),
+            enabled = uiState.canSend && !draft.isSubmitting && selected != null && draft.recipient.isNotBlank() && draft.amount.isNotBlank(),
             shape = CircleShape,
             colors = ButtonDefaults.buttonColors(
                 containerColor = WalletAlphaBlue,
@@ -1516,6 +1522,7 @@ private fun ReviewTransferSheetContent(
     terms: WalletReviewTerms?,
     isLoading: Boolean,
     isDeciding: Boolean,
+    isBusy: Boolean,
     biometricAvailable: Boolean,
     palette: WalletPalette,
     onApprove: () -> Unit,
@@ -1611,7 +1618,7 @@ private fun ReviewTransferSheetContent(
         ) {
             Surface(
                 onClick = { onDecline(terms.requestId) },
-                enabled = !isDeciding,
+                enabled = !isBusy,
                 shape = CircleShape,
                 color = palette.secondary,
                 modifier = Modifier
@@ -1621,7 +1628,7 @@ private fun ReviewTransferSheetContent(
                 Box(contentAlignment = Alignment.Center) {
                     Text(
                         text = "Decline",
-                        color = palette.fg,
+                        color = if (isBusy) palette.muted else palette.fg,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -1629,7 +1636,7 @@ private fun ReviewTransferSheetContent(
             }
             Button(
                 onClick = onApprove,
-                enabled = biometricAvailable && !isDeciding,
+                enabled = biometricAvailable && !isBusy,
                 shape = CircleShape,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = WalletAlphaBlue,

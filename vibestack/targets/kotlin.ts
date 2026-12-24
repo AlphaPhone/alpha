@@ -14,6 +14,7 @@ import {
   findBinaryIn,
   probeToolVersion,
 } from "./shared.ts";
+import { isKotlinInput } from "./stamps.ts";
 import {
   collectUserNativeFiles,
   deriveNativeNames,
@@ -68,15 +69,16 @@ function ktTypeStr(t: NativeType): string {
     case "list": return `List<${ktTypeStr(t.elem)}>`;
     case "set": return `Set<${ktTypeStr(t.elem)}>`;
     case "map": return `Map<${ktTypeStr(t.key)}, ${ktTypeStr(t.value)}>`;
-    case "named": return t.name;
+    case "named": return `${t.scope}.${t.name}`;
   }
 }
 
 function kotlinExprDialect(): NativeExprDialect {
   return {
+    typeStr: ktTypeStr,
     boolLit: (v) => (v ? "true" : "false"),
-    intLit: (v) => `${v}L`,
-    strLit: (v) => JSON.stringify(v),
+    intLit: (v) => (BigInt(v) === -(1n << 63n) ? "Long.MIN_VALUE" : `${v}L`),
+    strLit: (v) => JSON.stringify(v).replaceAll("$", "\\$"),
     ident: ktIdent,
     enumRef: (enumName, variant) => `${enumName}.${toNativePascal(variant)}`,
     taggedCtor: (unionName, variant, fields) => {
@@ -107,7 +109,29 @@ function kotlinExprDialect(): NativeExprDialect {
     setUnion: (a, b) => `((${a}) union (${b}))`,
     setIntersect: (a, b) => `((${a}) intersect (${b}))`,
     setExclude: (a, b) => `((${a}) - (${b}))`,
-    callHelper: (name, args) => `${ktIdent(name)}(${args.join(", ")})`,
+    callHelper: (name, args) => `${name}(${args.join(", ")})`,
+    lambda: (params, _result, body) =>
+      `{ ${params.map((p) => `${ktIdent(p.name)}${p.type ? `: ${ktTypeStr(p.type)}` : ""}`).join(", ")} -> ${body} }`,
+    collection: {
+      select: ([l, f]) => `(${l}).filter(${f})`,
+      filter: ([s, f]) => `(${s}).filter(${f}).toSet()`,
+      map: ([s, f]) => `(${s}).map(${f}).toSet()`,
+      forall: ([s, f]) => `(${s}).all(${f})`,
+      exists: ([s, f]) => `(${s}).any(${f})`,
+      subseteq: ([a, b]) => `(${b}).containsAll(${a})`,
+      foldl: ([l, init, f]) => `(${l}).fold(${init}, ${f})`,
+      nth: ([l, i]) => `(${l})[(${i}).toInt()]`,
+      head: ([l]) => `(${l}).first()`,
+      tail: ([l]) => `(${l}).drop(1)`,
+      getOr: ([m, k, d]) => `((${m})[${k}] ?: (${d}))`,
+      nthOr: ([l, i, d]) => `run { val _l = ${l}; val _i = ${i}; if (_i >= 0L && _i < _l.size) _l[_i.toInt()] else ${d} }`,
+      removeAt: ([l, i]) => `run { val _l = ${l}; val _i = ${i}; _l.filterIndexed { _n, _ -> _n.toLong() != _i } }`,
+    },
+    matchField: (value, fieldName) => `${value}.${ktIdent(fieldName)}`,
+    matchExpr: (subject, value, type, _result, arms) => `(when (val ${value} = ${subject}) { ${arms.map((arm) => {
+      const variant = arm.variant && `${ktTypeStr(type)}.${toNativePascal(arm.variant)}`;
+      return `${variant ? `${arm.fields.length ? "is " : ""}${variant}` : "else"} -> (${arm.body})`;
+    }).join("; ")} })`,
   };
 }
 
@@ -120,7 +144,7 @@ function ktEncodeExpr(t: NativeType, expr: string): string {
     case "set":
       return `(${expr}).joinToString(",", "[", "]") { _it -> ${ktEncodeExpr(t.elem, "_it")} }`;
     case "map":
-      return `(${expr}).entries.joinToString(",", "{", "}") { (_k, _v) -> "\${_jsonStr(_k.toString())}:\${${ktEncodeExpr(t.value, "_v")}}" }`;
+      return `(${expr}).entries.joinToString(",", "{", "}") { (_k, _v) -> "\${_jsonStr(${t.key.kind === "named" && t.key.target === "enum" ? "_k.wireName" : "_k.toString()"})}:\${${ktEncodeExpr(t.value, "_v")}}" }`;
     case "named":
       if (t.target === "enum") return `_jsonStr((${expr}).wireName)`;
       return `_encode_${t.name}(${expr})`;
@@ -364,6 +388,7 @@ export function emitKotlinModule(ir: ModuleIR): {
   const { stateTy, eventTy, errorTy, specTy, bridgeTy, stepRetTy } = deriveNativeNames(spec, ktTypeStr, "Long");
   const senderDecl = spec.senderType ? `, by: ${ktTypeStr(spec.senderType)}` : "";
   const senderCall = spec.senderType ? ", by" : "";
+  const noopReturn = spec.stepOutType ? `${stepRetTy}(state = state, out = emptyList())` : "state";
 
   const lines: string[] = [
     `// GENERATED from ${spec.source}; do not edit.`,
@@ -378,8 +403,9 @@ export function emitKotlinModule(ir: ModuleIR): {
     "",
   ];
 
+  const typeLines: string[] = [];
   for (const e of spec.enums) {
-    lines.push(
+    typeLines.push(
       "@Serializable",
       `enum class ${e.name}(val wireName: String) {`,
       `    ${e.variants.map((v) => `${toNativePascal(v)}(${JSON.stringify(v)})`).join(", ")};`,
@@ -389,20 +415,20 @@ export function emitKotlinModule(ir: ModuleIR): {
   }
 
   for (const u of spec.taggedUnions) {
-    lines.push("@Serializable", `sealed interface ${u.name} {`);
+    typeLines.push("@Serializable", `sealed interface ${u.name} {`);
     for (const v of u.variants) {
       const vn = toNativePascal(v.name);
       if (v.fields.length) {
-        lines.push(`    @Serializable data class ${vn}(${v.fields.map((f) => `val ${ktIdent(f.name)}: ${ktTypeStr(f.type)}`).join(", ")}) : ${u.name}`);
+        typeLines.push(`    @Serializable data class ${vn}(${v.fields.map((f) => `val ${ktIdent(f.name)}: ${ktTypeStr(f.type)}`).join(", ")}) : ${u.name}`);
       } else {
-        lines.push(`    @Serializable data object ${vn} : ${u.name}`);
+        typeLines.push(`    @Serializable data object ${vn} : ${u.name}`);
       }
     }
-    lines.push("}", "");
+    typeLines.push("}", "");
   }
 
   for (const r of spec.records) {
-    lines.push(
+    typeLines.push(
       "@Serializable",
       `data class ${r.name}(${r.fields.map((f) => `val ${ktIdent(f.name)}: ${ktTypeStr(f.type)}`).join(", ")})`,
       "",
@@ -424,6 +450,7 @@ export function emitKotlinModule(ir: ModuleIR): {
   lines.push("}", "");
 
   lines.push(`object ${specTy} {`);
+  lines.push(...typeLines.map((line) => (line ? `    ${line}` : "")));
   lines.push(...emitKtStdlibJsonCodec());
 
   for (const u of spec.taggedUnions) {
@@ -462,10 +489,14 @@ export function emitKotlinModule(ir: ModuleIR): {
     lines.push(...emitKtRecordJsonHelpers(r));
   }
 
+  for (const c of spec.constants) {
+    lines.push(`    val ${ktIdent(c.name)}: ${ktTypeStr(c.type)} = ${translateNativeExpr(c.expr, spec, dialect, new Map(), c.ir)}`, "");
+  }
+
   for (const h of spec.helpers) {
     const locals = new Map(h.params.map((p) => [p.name, ktIdent(p.name)]));
     const paramsStr = h.params.map((p) => `${ktIdent(p.name)}: ${ktTypeStr(p.type)}`).join(", ");
-    lines.push(`    fun ${ktIdent(h.name)}(${paramsStr}): ${ktTypeStr(h.result)} = ${translateNativeExpr(h.expr, spec, dialect, locals)}`, "");
+    lines.push(`    fun ${ktIdent(h.name)}(${paramsStr}): ${ktTypeStr(h.result)} = ${translateNativeExpr(h.expr, spec, dialect, locals, h.ir)}`, "");
   }
 
   if (spec.initialExpr) {
@@ -496,7 +527,7 @@ export function emitKotlinModule(ir: ModuleIR): {
 
   lines.push(
     `    fun step(state: ${stateTy}, event: ${eventTy}${senderDecl}): ${stepRetTy} {`,
-    `        if (!enabled(state, event${senderCall})) return ${spec.hasOutput && spec.stepOutTypeName ? `${spec.stepOutTypeName}(state = state, out = emptyList())` : "state"}`,
+    `        if (!enabled(state, event${senderCall})) return ${noopReturn}`,
     "        return when (event) {",
   );
   for (const t of spec.transitions) {
@@ -507,15 +538,15 @@ export function emitKotlinModule(ir: ModuleIR): {
       if (t.hasSender) locals.set(SENDER, "by");
       lines.push(`            ${pattern} -> ${translateNativeExpr(t.bodyExpr, spec, dialect, locals)}`);
     } else {
-      lines.push(`            ${pattern} -> ${spec.hasOutput && spec.stepOutTypeName ? `${spec.stepOutTypeName}(state = state, out = emptyList())` : "state"}`);
+      lines.push(`            ${pattern} -> ${noopReturn}`);
     }
   }
   if (!spec.transitions.length) {
-    lines.push(`            ${eventTy}.Noop -> ${spec.hasOutput && spec.stepOutTypeName ? `${spec.stepOutTypeName}(state = state, out = emptyList())` : "state"}`);
+    lines.push(`            ${eventTy}.Noop -> ${noopReturn}`);
   }
   lines.push("        }", "    }", "");
 
-  const stateTypeNode: NativeType = spec.stateType ?? { kind: "named", name: stateTy, target: "record" };
+  const stateTypeNode: NativeType = spec.stateType ?? { kind: "int64" };
   lines.push(
     `    fun encodeState(state: ${stateTy}): String = ${ktEncodeExpr(stateTypeNode, "state")}`,
     "",
@@ -606,15 +637,8 @@ const KOTLIN_LOCKFILES = ["gradle.lockfile"] as const;
 const KOTLIN_IGNORE_DIRS = [".gradle", "build"] as const;
 const KOTLIN_SKIP_DIRS = new Set([".gradle", "build", ".git", "node_modules", ".spec-cache", ".turbo"]);
 
-const isKotlinFile = (name: string): boolean =>
-  name.endsWith(".kt")
-  || name.endsWith(".kts")
-  || name === "build.gradle"
-  || name === "settings.gradle"
-  || name === "gradle.lockfile";
-
 function collectKotlinFiles(dir: string): string[] {
-  return collectOwnerFiles(dir, KOTLIN_SKIP_DIRS, isKotlinFile);
+  return collectOwnerFiles(dir, KOTLIN_SKIP_DIRS, (name, file) => isKotlinInput(dir, name, file));
 }
 
 function findGradleExecutable(ownerDir: string): string | undefined {
@@ -651,13 +675,15 @@ async function fingerprintKotlin(ownerDir: string): Promise<TargetFingerprint> {
   const cwd = fs.existsSync(ownerDir) ? ownerDir : process.cwd();
   const gradleExe = findGradleExecutable(ownerDir);
   const [gradleVer, kotlincVer, javaVer] = await Promise.all([
-    probeToolVersion(gradleExe, ["--version"], cwd),
-    probeToolVersion(findBinaryIn("kotlinc"), ["-version"], cwd),
-    probeToolVersion(findBinaryIn("java"), ["-version"], cwd),
+    probeToolVersion(gradleExe, ["--version"], cwd, /^Gradle /),
+    probeToolVersion(findBinaryIn("kotlinc"), ["-version"], cwd, /kotlinc/),
+    probeToolVersion(findBinaryIn("java"), ["--version"], cwd),
   ]);
   const extra: Record<string, string> = {};
+  if (gradleVer) extra.gradle = gradleVer;
   if (kotlincVer) extra.kotlinc = kotlincVer;
   if (javaVer) extra.java = javaVer;
+  if (process.env.JAVA_HOME) extra.JAVA_HOME = process.env.JAVA_HOME;
   for (const m of [...KOTLIN_MANIFESTS, ...KOTLIN_LOCKFILES]) {
     const full = path.join(ownerDir, m);
     if (fs.existsSync(full)) extra[m] = fileDigestIfExists(full);

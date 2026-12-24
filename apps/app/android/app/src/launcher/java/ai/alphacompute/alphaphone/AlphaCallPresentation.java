@@ -86,6 +86,7 @@ final class AlphaCallPresentation {
         switch (state) {
             case Call.STATE_ACTIVE: return connectMillis > 0 ? elapsed(nowMillis - connectMillis) : "";
             case Call.STATE_HOLDING: return "On hold";
+            case Call.STATE_SELECT_PHONE_ACCOUNT: return stateLabel(state);
             case Call.STATE_DISCONNECTING:
             case Call.STATE_DISCONNECTED: return "Call ended";
             default: return "Calling…";

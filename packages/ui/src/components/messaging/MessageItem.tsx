@@ -6,9 +6,13 @@ import { Button } from "../Button.tsx";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../Menu.tsx";
 import { Sheet, SheetContent } from "../Sheet.tsx";
 import { Spinner } from "../Spinner.tsx";
+import type { MessageReaction } from "./ReactionBar.tsx";
 
 /** Delivery state of an outgoing message. */
 export type MessageDeliveryStatus = "sending" | "sent" | "delivered" | "read" | "failed";
+
+/** A reaction the message actions offer: its emoji, its name in words, and what its service calls it when that is not the emoji. */
+export type QuickReaction = Required<Pick<MessageReaction, "emoji" | "label">> & Pick<MessageReaction, "value">;
 
 /** Inline reference to the message being replied to. */
 export type MessageReplyQuote = {
@@ -116,8 +120,10 @@ export type MessageItemProps = Omit<ComponentProps<"article">, "children" | "onC
   onEdit?: () => void;
   /** Requests deletion of this message. */
   onDelete?: () => void;
-  /** Applies the chosen quick reaction emoji to this message. */
+  /** Applies the chosen quick reaction to this message, named by its `value` when it has one and its emoji otherwise. */
   onReact?: (emoji: string) => void;
+  /** The quick reactions the message actions offer, when the app's service does not take the usual six. */
+  quickReactions?: readonly QuickReaction[];
   /** Whether message actions open as a dropdown menu (default) or a mobile bottom sheet. */
   actionPresentation?: "menu" | "sheet";
   /** Optional short preview excerpt shown at the top of the message action sheet. */
@@ -365,14 +371,14 @@ function ReplyQuote({ replyTo, inverted }: { replyTo: MessageReplyQuote; inverte
   return <div className={base}>{inner}</div>;
 }
 
-const QUICK_REACTIONS = [
+const QUICK_REACTIONS: readonly QuickReaction[] = [
   { emoji: "👍", label: "Thumbs up" },
   { emoji: "❤️", label: "Heart" },
   { emoji: "😂", label: "Laugh" },
   { emoji: "🔥", label: "Fire" },
   { emoji: "👀", label: "Eyes" },
   { emoji: "🎉", label: "Party" },
-] as const;
+];
 
 function plainBodyText(body: string | readonly MessageBodyPart[]): string {
   if (typeof body === "string") return body;
@@ -408,9 +414,10 @@ function MessageActionSheet({
   onForward,
   onPin,
   onReact,
+  quickReactions = QUICK_REACTIONS,
   onEdit,
   onDelete,
-}: Pick<MessageItemProps, "pinned" | "onReply" | "onCopy" | "onForward" | "onPin" | "onReact" | "onEdit" | "onDelete"> & {
+}: Pick<MessageItemProps, "pinned" | "onReply" | "onCopy" | "onForward" | "onPin" | "onReact" | "quickReactions" | "onEdit" | "onDelete"> & {
   sender: string;
   excerpt: string | undefined;
   open: boolean;
@@ -456,13 +463,13 @@ function MessageActionSheet({
           <div role="menu" aria-label="Message actions" className="flex flex-col gap-3 pb-1">
             {onReact ? (
               <div role="group" aria-label="Quick reactions" className="flex items-center justify-between gap-1 rounded-action bg-secondary/80 p-1.5">
-                {QUICK_REACTIONS.map((reaction) => (
+                {quickReactions.map((reaction) => (
                   <button
                     key={reaction.emoji}
                     type="button"
                     role="menuitem"
                     aria-label={`React with ${reaction.label}`}
-                    onClick={chooseAction(() => onReact(reaction.emoji))}
+                    onClick={chooseAction(() => onReact(reaction.value ?? reaction.emoji))}
                     className={cn(
                       focusRing,
                       "inline-flex size-10 flex-1 items-center justify-center rounded-full text-xl transition-colors duration-fast ease-standard motion-reduce:transition-none hover:bg-accent active:scale-95",
@@ -537,7 +544,7 @@ function MessageActions({
   visuallyHiddenTrigger = false,
   replyLabel,
   ...handlers
-}: Pick<MessageItemProps, "pinned" | "onReply" | "onCopy" | "onForward" | "onPin" | "onReact" | "onEdit" | "onDelete"> & {
+}: Pick<MessageItemProps, "pinned" | "onReply" | "onCopy" | "onForward" | "onPin" | "onReact" | "quickReactions" | "onEdit" | "onDelete"> & {
   presentation: "menu" | "sheet";
   sender: string;
   excerpt: string | undefined;
@@ -548,7 +555,7 @@ function MessageActions({
   visuallyHiddenTrigger?: boolean;
   replyLabel: string;
 }) {
-  const { pinned, onReply, onCopy, onForward, onPin, onReact, onEdit, onDelete } = handlers;
+  const { pinned, onReply, onCopy, onForward, onPin, onReact, quickReactions = QUICK_REACTIONS, onEdit, onDelete } = handlers;
   if (!onReact && !onReply && !onCopy && !onForward && !onPin && !onEdit && !onDelete) return null;
   if (presentation === "sheet") {
     return (
@@ -582,11 +589,11 @@ function MessageActions({
       <MenuContent align={align}>
         {onReact ? (
           <div role="group" aria-label="Quick reactions" className="flex items-center justify-between gap-1 border-b border-border/60 px-2 py-1.5">
-            {QUICK_REACTIONS.map((reaction) => (
+            {quickReactions.map((reaction) => (
               <MenuItem
                 key={reaction.emoji}
                 aria-label={`React with ${reaction.label}`}
-                onSelect={() => onReact(reaction.emoji)}
+                onSelect={() => onReact(reaction.value ?? reaction.emoji)}
                 className="min-h-10 min-w-10 flex-1 justify-center rounded-full px-0 text-lg"
               >
                 <span aria-hidden>{reaction.emoji}</span>
@@ -1034,6 +1041,7 @@ export function MessageItem({
   onEdit,
   onDelete,
   onReact,
+  quickReactions,
   actionPresentation = "menu",
   actionExcerpt,
   actionsOpen,
@@ -1093,6 +1101,7 @@ export function MessageItem({
       onForward={onForward}
       onPin={onPin}
       onReact={onReact}
+      quickReactions={quickReactions}
       onEdit={onEdit}
       onDelete={onDelete}
     />

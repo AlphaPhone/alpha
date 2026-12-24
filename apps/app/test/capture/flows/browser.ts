@@ -116,8 +116,7 @@ const agentOpenEnclave = (world: Scene) => {
 
 const openFromPage = ({ onPhone }: Capture) => onPhone((world) => {
   const opener = world.browser.shown?.id ?? "tab1";
-  const next = Math.max(0, ...[...world.browser.tabs.keys()].map((id) => Number(id.replace(/\D/g, "")) || 0)) + 1;
-  world.browser.openFromPage?.(opener, `tab${String(next)}`, "https://tables.example/nopa");
+  world.browser.openFromPage?.(opener, `p${crypto.randomUUID().replaceAll("-", "")}`, "https://tables.example/nopa");
 });
 
 async function openPage(capture: Capture, address: string) {
@@ -940,7 +939,7 @@ export const browser: AreaFlows = {
         await refuse(capture, "bookmarks:damaged");
         await library(page, "Bookmarks");
         await page.getByText("Could not read the library").first().waitFor();
-        await shot("the bookmark list is damaged: no offer to replace it");
+        await shot("the bookmark list is damaged: Retry or Replace bookmarks");
       },
     },
     {

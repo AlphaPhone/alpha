@@ -1,9 +1,10 @@
 // spec/app/workflows/list.md, "Story: Find a workflow": the words a row shows for when it runs.
+import { dateFormat } from "@repo/ui";
 
 export const weekdayNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"] as const;
 
 /** One instant as every list row and run line words it ("Nov 25, 2026, 4:00 AM"), in the phone's zone. */
-export const instant = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+export const instant = dateFormat({ dateStyle: "medium", timeStyle: "short" });
 
 /** The hour and minute entered in a Workflows time field. */
 export function workflowTimeEdit(value: string): { readonly type: "setTime"; readonly hour: number; readonly minute: number } | undefined {
@@ -71,7 +72,10 @@ export function nextClock(expression: string, zone: string, now: number): number
       const local = start + day * 86_400_000;
       if (!allowed.includes(new Date(local).getUTCDay())) continue;
       const wall = local + (Number(hour) * 60 + Number(minute)) * 60000;
-      const at = wall - offsetMinutes(wall, zone) * 60000;
+      const before = wall - offsetMinutes(wall - 86_400_000, zone) * 60000;
+      const offset = offsetMinutes(before, zone);
+      const after = wall - offset * 60000;
+      const at = offsetMinutes(after, zone) === offset ? after : before;
       if (at >= now) return at;
     }
   } catch {

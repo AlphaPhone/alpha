@@ -476,6 +476,7 @@ internal class AndroidMapsLocationTracker(
 
     private fun deliverFix(visit: Visit, sample: MapsLocationFix, request: Request? = null, liveNanos: Long? = null) {
         if (!sample.fresh(SystemClock.elapsedRealtime()) || latestFix?.let { it.capturedAtMs > sample.capturedAtMs } == true) return
+        if (sample.isApproximate && lastPrecise?.let { sample.capturedAtMs - it < NETWORK_GRACE_MS } == true) return
         latestFix = sample
         if (!sample.isApproximate) {
             lastPrecise = sample.capturedAtMs

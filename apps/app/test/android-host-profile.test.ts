@@ -203,6 +203,30 @@ describe("Android host profile manifest placeholders and flavors (spec/app/image
     expect(registered.map(({ relativePath }) => relativePath.split("/")[1])).toEqual(["phone"]);
   });
 
+  it('Offers a suite app only for the intents it carries out, and gives a handed number to the dial pad (spec/app/phone/index.md, "A number handed to Phone opens the keypad with it filled in, and never dials")', () => {
+    const registryPath = join(appDir, "android/suite/apps.json");
+    const outputs = buildSuiteOutputs(loadSuiteRegistry(registryPath), readFileSync(registryPath, "utf8"));
+    const offered = outputs.flatMap(({ relativePath, content }) => relativePath.endsWith("/AndroidManifest.xml")
+      ? [...content.matchAll(/<activity\s+android:name="[\w.]+\.(\w+)"[^>]*>([\s\S]*?)<\/activity>/g)].flatMap(([, activity, body = ""]) =>
+        [...body.matchAll(/<intent-filter>([\s\S]*?)<\/intent-filter>/g)].map(([, filter = ""]) =>
+          [relativePath.split("/")[1], activity, /action android:name="([^"]+)"/.exec(filter)?.[1], /android:scheme="([^"]+)"/.exec(filter)?.[1]].filter(Boolean).join(" ")))
+      : []).filter((row) => !/ android\.intent\.action\.MAIN$| ai\.alphacompute\.action\.AGENT_OPEN alpha$/.test(row));
+    expect(offered).toEqual([
+      "phone SuiteAppActivity android.intent.action.DIAL",
+      "phone SuiteDialPadActivity android.intent.action.DIAL tel",
+      ...["sms", "smsto", "mms", "mmsto"].map((scheme) => `messages SuiteAppActivity android.intent.action.SENDTO ${scheme}`),
+      "browser SuiteAppActivity android.intent.action.VIEW http",
+      "browser SuiteAppActivity android.intent.action.VIEW https",
+      "browser SuiteAppActivity android.intent.action.WEB_SEARCH",
+      "slack AlphaSlackCallbackActivity android.intent.action.VIEW alphaphone",
+      "clock SuiteAppActivity android.intent.action.SHOW_ALARMS",
+      "camera SuiteAppActivity android.media.action.STILL_IMAGE_CAMERA",
+      "camera SuiteAppActivity android.media.action.STILL_IMAGE_CAMERA_SECURE",
+      "notes SuiteAppActivity android.intent.action.CREATE_NOTE",
+      "settings SuiteAppActivity ai.alphacompute.action.SETTINGS",
+    ]);
+  });
+
   it("rejects half-configured or malformed Telegram registration variables, refuses a phone build without them, and warns loudly when both are unset", () => {
     const validHash = "0123456789abcdef0123456789abcdef";
     expect(telegramRegistrationProblem({ TELEGRAM_API_ID: "123456", TELEGRAM_API_HASH: validHash })).toBeUndefined();

@@ -174,9 +174,12 @@ module page {
 import { addressOf, consumeViewIntentEvent, inputOf, messageHref, overPage, overPageChrome, placeOfPage, presented, presenting, secure, takePendingViewIntent, viewIntentTarget, type ViewIntentDetail } from page
 export { addressOf, inputOf, overPageChrome }
 
+/** The native tab each tab a page opened stands for, which the phone named itself, and the tab whose page opened it. */
+const popups = new Map<number, { readonly id: string; readonly opener: number }>()
+const savedIdOf = (tab: number): string => `tab${tab}`
 /** The native tab of a tab number: numbers are never used twice, so neither is an id. */
-export const idOf = (tab: number): string => `tab${tab}`
-const tabOf = (id: string): number => (/^tab(\d+)$/.test(id) ? Number(id.slice(3)) : 0)
+export const idOf = (tab: number): string => popups.get(tab)?.id ?? savedIdOf(tab)
+const tabOf = (id: string): number => [...popups].find(([, popup]) => popup.id === id)?.[0] ?? (/^tab(\d+)$/.test(id) ? Number(id.slice(3)) : 0)
 const failedRestore = (ticket: number): TabsEvent => ({ type: "restored", ticket, ok: false, shown: 0, incoming: [] })
 
 /** A tab's page: its own machine, made when the tab is first asked for and ended with the tab. */
@@ -187,6 +190,11 @@ schema Stranded { readonly id: string; readonly elsewhereUrl?: string }
 
 /** The address each native tab's failed page may open at in another browser, as the host last said it; none once a load starts. */
 const elsewhere = new Map<string, string>()
+/** Where `tab`'s failed page may open in another browser, or none. */
+export const strandedAt = (tab: number): string | undefined => elsewhere.get(idOf(tab))
+
+/** What a page is called and where it is. */
+export type PageInfo = { readonly url?: string; readonly title?: string }
 
 export type HistoryRow = { readonly url: string; readonly stamp: number; readonly title?: string; readonly at?: number }
 type HistoryEdit = { readonly ticket: number; readonly stamps: ReadonlySet<number> }
@@ -207,6 +215,9 @@ export service Pages {
   /** Where the next load of `tab` that opens an address goes. */
   aim(tab: number, address: string): void!!
   aimed(tab: number): Option.Option<string>!!
+  /** Hold the page the saved session has for a tab brought back, which stands until the tab loads. */
+  restore(tab: number, page: PageInfo): void!!
+  readonly restored: (tab: number) => PageInfo | undefined
   /** What the owner is finding in `tab`'s page. */
   seek(tab: number, text: string): void!!
   sought(tab: number): string!!
@@ -225,6 +236,13 @@ export service Pages {
   wipeHistory(): void!!
   /** Tell the Browser's Share machine, which speaks for the tab in front, of `tab`'s page: nothing for a tab behind. Whether it took it. */
   share(tab: number, event: ShareEvent): boolean!!
+}
+
+// spec/app/browser/index.md, "Story: Keep my tabs through a restart"
+/** The page of `tab` as the tab host last said it, or as the saved session has it until the tab loads. */
+export function infoOf(tab: number, host: TabHost.Shape, pages: Pages.Shape): PageInfo | undefined {
+  const info = host.web === undefined ? host.session.info(idOf(tab)) : host.web.info(idOf(tab))
+  return info?.url ? info : pages.restored(tab) ?? info
 }
 
 /** Read the current address machine for the exact tab. */
@@ -279,6 +297,7 @@ effect function restoredFrom(ticket: number): TabsEvent!!(TabHost | Pages | Tabs
     for (const { tab, url, title } of rows) {
       if (adopting || s.kept.includes(tab)) {
         try pages.aim(tab, url)
+        try pages.restore(tab, { url, title })
         try sync(() => host.web?.restore(idOf(tab), url, title))
       }
     }
@@ -297,8 +316,8 @@ effect function written(write: number): TabsEvent!!(TabHost | Tabs.Machine | Pag
     const visits = history.map((row) => row.url)
     const visitTimes = Object.fromEntries(history.flatMap(({ url, at }) => at === undefined ? [] : [[url, at]]))
     const snapshot = browsingSnapshot(
-      { tabs: s.open.map((tab) => ({ id: idOf(tab), priv: s.privates.includes(tab) })), visits, visitTimes, cur: idOf(s.selected) },
-      (id) => host.web === undefined ? host.session.info(id) : host.web.info(id),
+      { tabs: s.open.map((tab) => ({ id: savedIdOf(tab), priv: s.privates.includes(tab) })), visits, visitTimes, cur: savedIdOf(s.selected) },
+      (id) => infoOf(tabOf(id), host, pages),
     )
     if (host.web === undefined) try hosted("saveBrowsingState", (plugin, session) => plugin.saveBrowsingState({ session, ...snapshot }))
     else try saveWebBrowsing(snapshot)
@@ -459,6 +478,7 @@ const pages = Layer.effect(Pages, effect {
   const area = try Whole
   const made = new Map<number, PageRuntime>()
   const aims = new Map<number, string>()
+  const saved = new Map<number, PageInfo>()
   const finds = new Map<number, string>()
   const desktops = new Set<number>()
   const listeners = new Set<() => void>()
@@ -478,8 +498,10 @@ const pages = Layer.effect(Pages, effect {
     for (const runtime of made.values()) try ignore(tryPromise(() => runtime.dispose()))
     made.clear()
     aims.clear()
+    saved.clear()
     finds.clear()
     desktops.clear()
+    popups.clear()
   })
   return {
     subscribe: (listener: () => void) => {
@@ -501,6 +523,8 @@ const pages = Layer.effect(Pages, effect {
     },
     aim: (tab: number, address: string) => sync(() => { aims.set(tab, address) }),
     aimed: (tab: number) => sync(() => Option.fromNullishOr(aims.get(tab))),
+    restore: (tab: number, page: PageInfo) => sync(() => { saved.set(tab, page) }),
+    restored: (tab: number) => saved.get(tab),
     seek: (tab: number, text: string) => sync(() => { finds.set(tab, text); notifyListeners() }),
     sought: (tab: number) => sync(() => finds.get(tab) ?? ""),
     desktop: (tab: number) => sync(() => desktops.has(tab)),
@@ -554,8 +578,10 @@ const pages = Layer.effect(Pages, effect {
       const runtime = made.get(tab)
       made.delete(tab)
       aims.delete(tab)
+      saved.delete(tab)
       finds.delete(tab)
       desktops.delete(tab)
+      popups.delete(tab)
       notifyListeners()
       if (runtime !== undefined) try promise(() => runtime.dispose())
     },
@@ -569,6 +595,38 @@ const tabs = reacting(Tabs, {
   carry: carryTabs,
   timers: (s: Browser) => (s.stale && s.hydrated && !s.writing && s.erasing !== "Running" ? [due("save", s.retryAt, { type: "save", now: untimed } as TabsEvent)] : []),
 })
+
+const opening = Schema.decodeUnknownOption(Schema.Struct({ opener: Schema.String }))
+
+// spec/app/browser/index.md, "A tab a page opens is as private as the page, is shown, and is closed again when eight are open or the tabs are not settled"; spec/app/browser/address.md, "A tab a page opened shows that page's first load, which the phone has already started"
+/** Take over native tab `id`, which the page of `opener` opened, as the next tab, or close it when the tabs refuse it. */
+effect function adopted(id: string, opener: number): void!!(TabHost | Pages | Tabs.Machine) {
+  const machine = try Tabs.Machine
+  let tab = 0
+  const taken = try contained(machine.send({ type: "popup", opener }, (s) => {
+    tab = s.issued + 1
+    popups.set(tab, { id, opener })
+    return true
+  }), "taking over a tab a page opened")
+  if (taken) {
+    if ((try machine.get()).open.includes(tab)) try tellPage(tab, { type: "popupStarted" })
+    return
+  }
+  popups.delete(tab)
+  try ignore(hosted("close", (plugin, session) => plugin.close({ session, id })))
+  ;(try TabHost).session.forget([id])
+}
+
+// spec/app/browser/index.md, "A tab a page opens is as private as the page, is shown, and is closed again when eight are open or the tabs are not settled"
+/** Close a tab its page closed itself and show its opener again; any other tab only loses its native tab. */
+effect function closedItself(tab: number): void!!(Pages | Tabs.Machine) {
+  const popup = popups.get(tab)
+  const { open } = try (try Tabs.Machine).get()
+  const instead = open.find((one) => one === popup?.opener) ?? open.findLast((one) => one !== tab) ?? tab
+  if (popup !== undefined && (try tellTabs({ type: "closeTab", tab, instead }))) return
+  popups.delete(tab)
+  try tellTabs({ type: "nativeLost", tab })
+}
 
 // spec/app/browser/address.md, "Only the latest load of the page commits it or fails it"; spec/app/browser/address.md, "A page can go on to another page by itself, through a link or a redirect"; spec/app/browser/index.md, "A tab gets its native tab when it is the one shown and loads a page, and loses it if Android cannot make one"
 const told = started(effect {
@@ -590,25 +648,22 @@ const told = started(effect {
       }
       return
     }
+    if (said.kind === "notice") {
+      const message = host.session.notice(said.raw)
+      if (message !== undefined && (try browserInFront())) try say(message, true)
+      return
+    }
     if (said.kind === "opened") {
       const opened = host.session.applyOpened(said.raw)
       if (opened === undefined) return
-      const s = try (try Tabs.Machine).get()
-      const rawOpener = typeof said.raw === "object" && said.raw !== null && "opener" in said.raw && typeof said.raw.opener === "string" ? tabOf(said.raw.opener) : s.selected
-      const opener = s.native.includes(rawOpener) ? rawOpener : s.selected
-      if (tabOf(opened.id) === s.issued + 1 && Tabs.canPopup(s, opener)) {
-        try tellTabs({ type: "popup", opener })
-      } else if (!Tabs.steady(s) || s.open.length >= Tabs.maxTabs) {
-        try ignore(hosted("close", (plugin, session) => plugin.close({ session, id: opened.id })))
-        host.session.forget([opened.id])
-      }
+      try adopted(opened.id, tabOf(Option.getOrUndefined(opening(said.raw))?.opener ?? ""))
       try (try Pages).notify()
       return
     }
     if (said.kind === "closed") {
       const id = host.session.applyClosed(said.raw)
       if (id !== undefined) {
-        try tellTabs({ type: "nativeLost", tab: tabOf(id) })
+        try closedItself(tabOf(id))
         try (try Pages).notify()
       }
       return

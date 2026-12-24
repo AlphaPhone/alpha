@@ -177,15 +177,15 @@ export interface FakeApproval {
   id: string;
   state: string;
   action: string;
-  payload: { change: Record<string, unknown>; digest: string };
+  payload: { change: Record<string, unknown>; digest: string; targetStartAt?: string };
   revision: string;
   expiresAt: string;
 }
 
-/** A Calendar change the agent filed for the owner's approval, as eliza's calendar plugin files one (`plugin/host.vibe`). */
-export function agentRequest(id: string, change: Record<string, unknown>): FakeApproval {
+/** A Calendar change the agent filed for the owner's approval, as eliza's calendar plugin files one (`plugin/host.vibe`): `targetStartAt` is the start of the event a change names. */
+export function agentRequest(id: string, change: Record<string, unknown>, targetStartAt?: string): FakeApproval {
   const action = change["action"] === "respond_invitation" ? (change["response"] === "declined" ? "cancel_event" : "modify_event") : String(change["action"]);
-  return { id, state: "pending", action, payload: { change, digest: id }, revision: "r1", expiresAt: "2099-01-01T00:00:00.000Z" };
+  return { id, state: "pending", action, payload: { change, digest: id, ...(targetStartAt === undefined ? {} : { targetStartAt }) }, revision: "r1", expiresAt: "2099-01-01T00:00:00.000Z" };
 }
 
 /** Make the change a request holds, as eliza's calendar executor does once the owner approves it. */
@@ -394,7 +394,7 @@ export function calendarRoutes(scene: CalendarScene): Route[] {
         } else scene.events = scene.events.filter((one) => one !== event);
         return changed(scene, key, event, { deleted: true, receipt: {} });
       }
-      return request.json().then((body: { title?: string; description?: string; notes?: string; location?: string; startAt?: string; endAt?: string; responseStatus?: string; expectedProviderVersion: string; idempotencyKey: string }) => {
+      return request.json().then((body: { title?: string; notes?: string; location?: string; startAt?: string; endAt?: string; recurrenceScope?: string; responseStatus?: string; expectedProviderVersion: string; idempotencyKey: string }) => {
         const again = body.idempotencyKey ? scene.keys.get(body.idempotencyKey) : undefined;
         if (again) return Response.json({ event: answered(scene, again), receipt: {} });
         const event = scene.events.find((one) => one.id === decodeURIComponent(found[1] ?? ""));
@@ -406,7 +406,9 @@ export function calendarRoutes(scene: CalendarScene): Route[] {
           event.attendees = event.attendees.map((attendee) => (attendee.self ? { ...attendee, responseStatus: body.responseStatus ?? null } : attendee));
         } else {
           scene.writes.push(`update ${event.id}`);
-          Object.assign(event, { title: body.title ?? event.title, description: body.description ?? body.notes ?? event.description, location: body.location ?? event.location, startAt: body.startAt ?? event.startAt, endAt: body.endAt ?? event.endAt });
+          const renumbered = body.recurrenceScope === "this_and_following" || (body.recurrenceScope === "series" && body.startAt !== undefined && Date.parse(body.startAt) !== Date.parse(event.startAt));
+          if (renumbered) event.id = `${event.id}-${body.recurrenceScope}`;
+          Object.assign(event, { title: body.title ?? event.title, description: body.notes ?? event.description, location: body.location ?? event.location, startAt: body.startAt ?? event.startAt, endAt: body.endAt ?? event.endAt });
         }
         bump(event);
         return changed(scene, body.idempotencyKey, event, { receipt: {} });

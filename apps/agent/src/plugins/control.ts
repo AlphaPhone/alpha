@@ -478,10 +478,8 @@ const PROFILE_SETTING_KEYS: ReadonlySet<string> = new Set([
   "media_volume",
   "screen_timeout_seconds",
   "auto_brightness",
-  "notification_silence",
-  "home_shortcuts",
 ]);
-const MAX_PROFILE_SETTINGS = 6;
+const MAX_PROFILE_SETTINGS = 4;
 const MAX_PROFILE_DURATION_MS = 86_400_000;
 const MAX_NAMED_CONTROL_LABEL_LENGTH = 120;
 const NAMED_CONTROL_MAX_BODY_BYTES = 32 * 1024;
@@ -2210,6 +2208,8 @@ function controlRefusalMessage(code: string, packageName?: string): string {
       return "External app control is refused on a password or sensitive field.";
     case "INVALID_PROFILE":
       return "The requested reversible OS profile or setting override is invalid.";
+    case "PROFILE_ACTIVE":
+      return "A reversible profile is still applied on the device. Restore it with the receiptId in the result before previewing or applying another.";
     case "PROFILE_WRITE_DENIED":
       return "Android denied writing the requested profile settings on the device.";
     case "RECEIPT_NOT_FOUND":
@@ -2460,7 +2460,12 @@ export function controlRoutes(
     {
       method: "GET",
       path: "/api/alpha-control/next",
-      handler: () => Promise.resolve({ status: 200, body: { op: coordinator.nextPending(now()) } }),
+      handler: () => {
+        const op = coordinator.nextPending(now());
+        const { lease } = coordinator.readState();
+        const activeLease = lease.status === "LeaseActive" ? { leaseId: lease.leaseId, displayId: lease.displayId } : null;
+        return Promise.resolve({ status: 200, body: { op, activeLease } });
+      },
     },
     {
       method: "POST",

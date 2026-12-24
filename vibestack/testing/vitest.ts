@@ -155,7 +155,7 @@ export const project = ({ root, tests = TESTS, plugins = [], generated = true }:
       plugins: [...vibePlugins, ...plugins],
       resolve: { dedupe: ["vitest", "effect", "@effect/vitest", "@effect/platform-node"] },
       test: {
-        server: { deps: { inline: ["@effect/vitest"], external: builtDependencies(root) } },
+        server: { deps: { inline: ["@effect/vitest", /\/vibestack\/dist\/testing\//], external: builtDependencies(root) } },
         reporters: ["default", record],
         allowOnly: false,
         passWithNoTests: true,

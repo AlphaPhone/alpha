@@ -19,7 +19,7 @@ export interface Snapshot {
   readonly commit: Sha;
   readonly tree: Sha;
   readonly head: Sha | null;
-  /** Untracked files over the size cap: reported, never sent. */
+  /** Files over the size cap that neither the worktree's own index nor HEAD tracks, though an earlier snapshot may have held them: reported, never sent. */
   readonly skipped: readonly string[];
 }
 
@@ -135,26 +135,37 @@ function cloneIndex(src: string, dest: string) {
 /**
  * Captures the worktree as a commit without touching the user's index, refs
  * or working files. The stat cache in `indexFile` keeps warm runs cheap;
- * the first run seeds it from the worktree's own index.
+ * the first run seeds it from the worktree's own index, and so does one whose
+ * `indexFile` cannot be built on: git does not know that index, so a gc may
+ * have pruned objects it names.
  */
 export async function snapshot(repo: Repo, options: SnapshotOptions): Promise<Snapshot> {
+  if (!fs.existsSync(repo.indexFile)) return capture(repo, options, false);
+  return capture(repo, options, true).catch(() => capture(repo, options, false));
+}
+
+async function capture(repo: Repo, options: SnapshotOptions, warm: boolean): Promise<Snapshot> {
   const { worktree } = repo;
   const head = await text(worktree, ["rev-parse", "--verify", "-q", "HEAD"]).catch(() => "") || null;
   const scratch = `${repo.indexFile}.${process.pid}.${Math.random().toString(36).slice(2, 8)}`;
   const env = { GIT_INDEX_FILE: scratch };
   try {
-    if (fs.existsSync(repo.indexFile)) cloneIndex(repo.indexFile, scratch);
+    if (warm) cloneIndex(repo.indexFile, scratch);
     else {
       const own = await text(worktree, ["rev-parse", "--path-format=absolute", "--git-path", "index"]);
       if (fs.existsSync(own)) cloneIndex(own, scratch);
       else if (head) await git(worktree, ["read-tree", head], { env });
     }
     await forgetIgnored(worktree, head, env);
-    const [untrackedBuf, includedAll] = await Promise.all([
-      git(worktree, ["ls-files", "-z", "-o", "--exclude-standard"], { env }),
+    // The scratch index also holds the untracked files earlier snapshots took: what the user tracks is what their index or HEAD names.
+    const [listed, staged, committed, includedAll] = await Promise.all([
+      git(worktree, ["ls-files", "-z", "-c", "-o", "--exclude-standard"], { env }),
+      git(worktree, ["ls-files", "-z", "-c"]),
+      head ? git(worktree, ["ls-tree", "-r", "-z", "--name-only", head]) : "",
       expandIncludeAsync(worktree, options.include),
     ]);
-    const untracked = untrackedBuf.toString().split(NUL).filter(Boolean);
+    const tracked = new Set([staged, committed].flatMap((files) => files.toString().split(NUL)));
+    const untracked = listed.toString().split(NUL).filter((file) => file && !tracked.has(file));
     const skipped = untracked.filter((file) => {
       try { return fs.lstatSync(path.join(worktree, file)).size > options.maxFileBytes; } catch { return false; }
     });
@@ -164,6 +175,8 @@ export async function snapshot(repo: Repo, options: SnapshotOptions): Promise<Sn
     const nested = untracked.filter((file) => file.endsWith("/")).map((dir) => dir.slice(0, -1));
     const pathspec = [".", ...[...skipped, ...nested].map((file) => `:(exclude,literal)${file}`)];
     await git(worktree, ["-c", "core.untrackedCache=true", "add", "-A", "--", ...pathspec], { env });
+    // After the add: without these entries a directory that has become a repository would be added as a gitlink.
+    if (skipped.length) await git(worktree, ["update-index", "-z", "--force-remove", "--stdin"], { env, input: skipped.join(NUL) + NUL });
     const included = includedAll.filter((file) => !skippedSet.has(file));
     if (included.length) await git(worktree, ["add", "-f", "--pathspec-from-file=-", "--pathspec-file-nul"], { env, input: included.join(NUL) });
     const tree = await text(worktree, ["write-tree"], env);

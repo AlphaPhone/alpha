@@ -719,7 +719,7 @@ function renderShade(S) {
         </div>
         <div class="shade-toggle-item">
           <span>Previews</span>
-          ${ui.switchEl({ checked: N.previews, ariaLabel: "Previews", act: "shade-toggle-previews", id: "shade-sw-previews" })}
+          ${ui.switchEl({ checked: N.previews, disabled: !N.collect, ariaLabel: "Previews", act: "shade-toggle-previews", id: "shade-sw-previews" })}
         </div>
         <div class="shade-toggle-item">
           <span>History</span>
@@ -1272,6 +1272,8 @@ P.registerDomain("overlays", {
     },
     "startup-conn-retry": (S, _el, ctx) => {
       S.startup.connectionNotice = null;
+      if (S.scenario === "offline") S.scenario = "happy";
+      if (S.assistant.composerMode === "away") S.assistant.composerMode = "ready";
       ctx.showToast("Reconnected to Alpha");
     },
     "startup-exit-mock": (S, _el, ctx) => {
@@ -1361,13 +1363,16 @@ P.registerDomain("overlays", {
     },
     "shade-ask-confirm": (S, _el, ctx) => {
       const it = S.notices.askDialogItem;
+      const A = S.assistant;
+      if (A.draftText || A.attachments.length || A.quotedMessage || A.editingMessageId) {
+        ctx.showToast("Send or clear your message in Ask Alpha first.");
+        return;
+      }
       S.notices.askDialogItem = null;
       S.shadeOpen = false;
       if (!visibleNotices(S.notices).includes(it) || !showsNoticeText(S.notices, it)) return;
-      if (S.assistant) {
-        S.assistant.draftText = `Regarding ${it.appLabel} (${it.title}): "${it.excerpt}" — `;
-        S.assistantDetent = "Sheet";
-      }
+      A.draftText = `Regarding ${it.appLabel} (${it.title}): "${it.excerpt}" — `;
+      S.assistantDetent = "Sheet";
       ctx.showToast("Drafted notice in Ask Alpha");
     },
     "notif-coll-toggle-android": (S, _el, ctx) => {

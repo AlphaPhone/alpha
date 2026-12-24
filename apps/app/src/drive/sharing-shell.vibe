@@ -1,11 +1,11 @@
 // spec/app/drive/sharing.md, "Story: Share files, resolve access proposals and manage permissions safely"; spec/app/drive/sharing.md, "Story: Two-step confirmation for public links, external sharing, access-proposal approval and permanent deletion"
-import { type DriveScopeContext, type ManagedDriveClient, classifyDriveError } from "@elizaos/plugin-drive-client"
+import { type DriveScopeContext, type ManagedDriveClient } from "@elizaos/plugin-drive-client"
 import * as Drive from "../../gen/app__drive.effect.vibe"
 import * as Sharing from "../../gen/app__drive__sharing.effect.vibe"
 import type { Effect as Out, Event, GeneralAccess, ShareRole } from "../../gen/app__drive__sharing.effect.vibe"
 import { Cloud, cloudDriveClient } from "../platform/index.vibe"
 import { From, type Job, type SentBy, answer, contained, reacting, started, together } from "../runtime/index.vibe"
-import { apiRoleOf, extractSharingSnapshot, isExternalEmailForAccount } from "./mapping.ts"
+import { apiRoleOf, changeRefused, extractSharingSnapshot, isExternalEmailForAccount } from "./mapping.ts"
 import { DriveStore, driveStoreFor } from "./store.vibe"
 
 error UnconfirmedShare { readonly detail: string }
@@ -48,7 +48,7 @@ effect function runShareAttempt(
     return { type: "actionEnded", attemptId, confirmed: false, known: false }
   }
   if (Result.isSuccess(res)) return { type: "actionEnded", attemptId, confirmed: true, known: true }
-  return { type: "actionEnded", attemptId, confirmed: false, known: classifyDriveError(res.failure) !== "offline" }
+  return { type: "actionEnded", attemptId, confirmed: false, known: changeRefused(res.failure) }
 }
 
 effect function resolvePermissionTarget(

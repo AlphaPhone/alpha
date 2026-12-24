@@ -1,11 +1,13 @@
 package ai.alphacompute.nativeapp.files
 
+import ai.alphacompute.nativeapp.files.drive.decodeImage
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.ImageBitmapConfig
 import androidx.compose.ui.graphics.colorspace.ColorSpace
 import androidx.compose.ui.graphics.colorspace.ColorSpaces
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
@@ -212,6 +214,27 @@ class FilesThumbnailDecoderTest {
             }
             val unavailable = item.copy(id = "remote", uriString = uri.toString())
             assertNull(loader.load(unavailable, FilesThumbnailPolicy.LIST_THUMBNAIL_PX))
+        } finally {
+            file.delete()
+        }
+    }
+
+    // spec/app/files/preview.md, "Story: Look at a file"; spec/app/drive/viewer.md, "Story: View PDF, media, images, text and sandboxed HTML safely"
+    @Test
+    fun aPhotoStoredSidewaysIsPreviewedUpright() = runTest {
+        val context = RuntimeEnvironment.getApplication()
+        val stored = ByteArrayOutputStream().also {
+            Bitmap.createBitmap(64, 32, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.JPEG, 100, it)
+        }.toByteArray()
+        val orientation = "ffe1002245786966" + "00004d4d002a00000008" + "0001011200030000000100060000" + "00000000"
+        val photo = stored.take(2).toByteArray() + orientation.chunked(2).map { it.toInt(16).toByte() } + stored.drop(2)
+        val file = File.createTempFile("photo", ".jpg", context.cacheDir).apply { writeBytes(photo) }
+        try {
+            val item = FileEntry("local", file.name, file.absolutePath, null, false, file.length(), file.lastModified(), "image/jpeg")
+            val shown = requireNotNull(AndroidFilesRepository.loadImagePreview(context, item))
+            assertEquals(listOf(32, 64, 32, 64), listOf(shown.width, shown.height, shown.bitmap.width, shown.bitmap.height))
+            val drive = decodeImage(photo)
+            assertEquals(32 to 64, drive.width to drive.height)
         } finally {
             file.delete()
         }

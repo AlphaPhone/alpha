@@ -158,8 +158,11 @@ function intact(at: Pick<Checkout, "commit" | "root">): boolean {
 
 export function ready(at: Checkout = checkout()): boolean {
   const before = readStamp(at);
+  return baseReady(at, before) && missingPackages(at, before).length === 0;
+}
+
+function baseReady(at: Checkout, before: ReadyStamp): boolean {
   return before.commit === at.commit
-    && missingPackages(at, before).length === 0
     && headCommit(at.root) === at.commit
     && intact(at)
     && fs.existsSync(path.join(at.bundle, "agent.mjs"))
@@ -255,7 +258,7 @@ export async function prepare() {
 
 async function build(at: Checkout) {
   const before = readStamp(at);
-  const rebuildBase = before.commit !== at.commit || !intact(at);
+  const rebuildBase = !baseReady(at, before);
   const packages = rebuildBase ? preparedPackages : missingPackages(at, before);
   if (rebuildBase) await buildBase(at);
   else if (packages.length === 0) return;
@@ -384,6 +387,7 @@ export async function installPinned(root: string, target: "shared" | "pack" | "s
 }
 
 async function buildBase(at: Checkout) {
+  fs.rmSync(stamp(at), { force: true });
   await checkoutSource(at);
   await installPinned(at.root, "shared");
   const basePackages = ["core", "core-node", "cloud", "agent", "os-bridges", "os", "agent-host", "cloud-worker"];

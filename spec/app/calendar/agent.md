@@ -136,18 +136,17 @@ pure def canPropose(s: AgentCalendar, change: Change, reply: Reply, complete: bo
   by == Agent and s.stage == Idle and revision >= 0 and filing > 0
     and (if (change == Create) id == 0 else id > 0)
     and ((change == Respond) iff (reply != NoReply))
-    and (managed implies (change != Delete and not(series)))
 
 pure def propose(s: AgentCalendar, change: Change, reply: Reply, complete: bool, filing: int, id: int, series: bool, managed: bool, revision: int, by: Actor): AgentCalendar =
-  { ...s, stage: Awaiting, change: change, reply: reply, complete: complete, filing: filing, id: id, series: series, managed: managed, bound: revision, revision: revision,
+  { ...s, stage: Awaiting, change: change, reply: reply, complete: complete and calendarTakes(managed, change, series), filing: filing, id: id, series: series, managed: managed, bound: revision, revision: revision,
     updated: false, card: V::present(V::revise(s.card)), result: NoResult }
 ```
 
 ### A card that leaves out a field its change would set can be declined, never approved
 
 The title, the day and times with their time zone, the place, the
-calendar, the occurrences and the answer to an invitation are each shown
-when the change sets them. A change Alpha cannot show whole waits for the
+calendar, how a new event repeats, the occurrences and the answer to an
+invitation are each shown when the change sets them. A change Alpha cannot show whole waits for the
 owner to decline it, or for the agent to withdraw it.
 
 ```quint
@@ -168,9 +167,17 @@ pure def sometimesAnInvitationAnswered(s: AgentCalendar): bool = s.result == Don
 
 ### A calendar someone else manages is never asked to delete an event or change a whole series
 
+The agent may still file such a change. Its card shows, so the owner can
+decline it and the next request's card follows, but it can never be
+approved.
+
 ```quint
+pure def calendarTakes(managed: bool, change: Change, series: bool): bool = managed implies (change != Delete and not(series))
+
 pure def alwaysAManagedCalendarKeepsItsEventsAndSeries(s: AgentCalendar): bool =
-  (s.stage != Idle and s.managed) implies (s.change != Delete and not(s.series))
+  (s.stage != Idle and not(calendarTakes(s.managed, s.change, s.series))) implies (s.stage == Awaiting and not(s.complete))
+
+pure def sometimesARefusedManagedChangeWaits(s: AgentCalendar): bool = s.stage == Awaiting and s.managed and s.series and V::canConfirm(s.card)
 ```
 
 ### When the event changes in Google, the card waiting for the owner no longer counts
@@ -192,7 +199,7 @@ pure def canShowUpdated(s: AgentCalendar, complete: bool, by: Actor): bool =
   by == World and s.stage == Awaiting and not(V::canConfirm(s.card))
 
 pure def showUpdated(s: AgentCalendar, complete: bool, by: Actor): AgentCalendar =
-  { ...s, bound: s.revision, complete: complete, updated: true, card: V::present(s.card) }
+  { ...s, bound: s.revision, complete: complete and calendarTakes(s.managed, s.change, s.series), updated: true, card: V::present(s.card) }
 
 pure def sometimesAnUpdatedCardApproved(s: AgentCalendar): bool = s.stage == Sending and s.updated
 ```
@@ -242,7 +249,7 @@ pure def canStaleAtTap(s: AgentCalendar, attempt: int, revision: int, complete: 
   by == World and s.stage == Sending and A::canConclude(s.write, attempt) and revision > s.revision
 
 pure def staleAtTap(s: AgentCalendar, attempt: int, revision: int, complete: bool, by: Actor): AgentCalendar =
-  { ...s, write: A::conclude(s.write, false, true), stage: Awaiting, revision: revision, bound: revision, complete: complete,
+  { ...s, write: A::conclude(s.write, false, true), stage: Awaiting, revision: revision, bound: revision, complete: complete and calendarTakes(s.managed, s.change, s.series),
     updated: true, card: V::present(V::revise(s.card)) }
 
 pure def sometimesStaleAtTap(s: AgentCalendar): bool = s.stage == Awaiting and s.updated and s.write.outcome == A::Refused

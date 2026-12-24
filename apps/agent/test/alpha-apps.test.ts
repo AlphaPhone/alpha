@@ -8,7 +8,7 @@ import path from "node:path";
 import { capabilitiesHeader, defineRoutes, type ScreenControl } from "@elizaos/agent";
 import { configurePlannerProfile, deviceOwner, deviceTurnPort, turnNotes, viewHostServiceKey } from "@elizaos/agent-host";
 import {
-  attestDeliveryAudienceFromCanonicalRoom, beginTrustedDeliveryAudienceTurn, buildPlannerToolsFromActions, ChannelType, OWNER_EXCLUSIVE_DISCLOSURE_GATE,
+  attestDeliveryAudienceFromCanonicalRoom, beginTrustedDeliveryAudienceTurn, buildPlannerToolsFromActions, ChannelType, computeNextCronRunAtMs, OWNER_EXCLUSIVE_DISCLOSURE_GATE,
   runWithTrajectoryContext, SecretSwapSession, stringToUuid, validateToolArgs, type AgentRuntime, type Memory,
 } from "@elizaos/core";
 import { Effect, Schema } from "effect";
@@ -84,11 +84,17 @@ function makeFakeRuntime(initialTasks: readonly {
   readonly ownerVisible: boolean;
   readonly promptInstructions: string;
   readonly status: string;
-  readonly trigger: { readonly kind: string; readonly atIso?: string };
+  readonly trigger: { readonly kind: string; readonly atIso?: string; readonly expression?: string; readonly tz?: string };
   readonly metadata: Readonly<Record<string, unknown>>;
+  readonly firedAt?: number;
   readonly nextAt?: string | null;
-}[] = []) {
-  const tasks = initialTasks.map((task) => ({ ...task, nextAt: task.nextAt === undefined ? task.trigger.atIso ?? null : task.nextAt }));
+  readonly reopenFrom?: number;
+}[] = [], now: () => number = () => Date.UTC(2026, 10, 24, 15)) {
+  const nextAfter = ({ atIso, expression, tz }: { atIso?: string; expression?: string; tz?: string }, afterMs: number) => {
+    const next = expression === undefined ? null : computeNextCronRunAtMs(expression, afterMs, tz);
+    return next === null ? atIso ?? null : new Date(next).toISOString();
+  };
+  const tasks = initialTasks.map((task) => ({ ...task, nextAt: task.nextAt === undefined ? nextAfter(task.trigger, now()) : task.nextAt }));
   const notifications: unknown[] = [];
   const refusing = new Set<string>();
   const keys = new Map<string, string>();
@@ -99,13 +105,19 @@ function makeFakeRuntime(initialTasks: readonly {
     beforeListAnswer?: () => void;
   } = {};
   const open = (status: string) => status === "Scheduled" || status === "Fired" || status === "Acknowledged";
-  const answers: Record<string, (task: (typeof tasks)[number], request: { kind: string; verb?: { tag: string; until?: number }; edit?: { trigger?: { kind: string; atIso?: string } } }) => (typeof tasks)[number] | undefined> = {
+  type TaskRequest = { kind: string; verb?: { tag: string; until?: number }; edit?: { promptInstructions?: string; trigger?: { kind: string; atIso?: string; expression?: string; tz?: string } } };
+  const answers: Record<string, (task: (typeof tasks)[number], request: TaskRequest) => (typeof tasks)[number] | undefined> = {
     SnoozeUntil: (task, request) => open(task.status) && request.verb?.until !== undefined
       ? { ...task, status: "Scheduled", nextAt: new Date(request.verb.until).toISOString() } : undefined,
     Dismiss: (task) => task.status === "Dismissed" ? undefined : { ...task, status: "Dismissed" },
-    Complete: (task) => open(task.status) ? { ...task, status: "Completed", nextAt: null } : undefined,
-    Reopen: (task) => task.status === "Completed" ? { ...task, status: "Scheduled" } : undefined,
-    edit: (task, request) => task.status === "Dismissed" || request.edit?.trigger === undefined ? undefined : { ...task, trigger: request.edit.trigger, nextAt: request.edit.trigger.atIso ?? null },
+    Complete: (task) => open(task.status) ? {
+      ...task, status: "Completed", reopenFrom: task.reopenFrom ?? now(),
+      nextAt: task.trigger.expression === undefined ? null : task.status === "Scheduled" ? nextAfter(task.trigger, Date.parse(task.nextAt ?? "")) : task.nextAt,
+    } : undefined,
+    Reopen: (task) => open(task.status) || task.status === "Dismissed" || now() > (task.reopenFrom ?? now()) + 86_400_000 ? undefined
+      : { ...task, status: "Scheduled", reopenFrom: undefined },
+    edit: (task, { edit }) => task.status === "Dismissed" ? undefined
+      : { ...task, ...edit, ...(edit?.trigger === undefined ? {} : { nextAt: nextAfter(edit.trigger, now()) }) },
   };
   const runtime = {
     getService: (name: string) => {
@@ -117,7 +129,7 @@ function makeFakeRuntime(initialTasks: readonly {
             return Promise.resolve(rows);
           },
           get: (taskId: string) => Promise.resolve(tasks.find((task) => task.taskId === taskId)),
-          applyVerb: (taskId: string, request: { kind: string; verb?: { tag: string; until?: number }; edit?: { trigger?: { kind: string; atIso?: string } } }) => {
+          applyVerb: (taskId: string, request: TaskRequest) => {
             const at = tasks.findIndex((task) => task.taskId === taskId);
             if (at < 0) return Promise.resolve({ kind: "notFound" });
             const verb = request.kind === "edit" ? "edit" : request.verb?.tag ?? "";
@@ -316,6 +328,21 @@ describe("Alpha product plugin: what the model may pass and what the owner sees"
     ]);
   });
 
+  // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
+  it("reads a reminder's day and time in the zone the phone is in, after the agent was launched in another", async () => {
+    const store = new AlphaAppsStore({ now: () => Date.UTC(2026, 10, 25, 6, 0) });
+    const { runtime, tasks } = makeFakeRuntime([]);
+    const { plugin } = createAlphaAppsPlugin({ store, timeZone: "America/New_York", runtime });
+    const observation = { view: "home", revision: 0, sensitive: false, timeZone: "America/Los_Angeles" };
+    const original = emptyMessage("Remind me to lock up at 11 PM today");
+    const message = { ...original, content: { ...original.content, metadata: { observation } } };
+    const result = await actionOf(plugin, "REMINDERS_MANAGE").handler(runtime, message, emptyState, { parameters: { op: "create", title: "Lock up", dueDate: "today", dueTime: "23:00" } });
+    expect(result?.success).toBe(true);
+    expect(tasks).toMatchObject([{ trigger: { atIso: "2026-11-25T07:00:00.000Z" } }]);
+    const read = await callRoute(plugin.routes!, "GET", "/api/alpha/reminders");
+    expect(read.body.items).toMatchObject([{ title: "Lock up", dueDate: "2026-11-24", dueMinute: 1380 }]);
+  });
+
   it("prefers dueTime over dueMinute, preserves explicit null clearing, and grounds update times", async () => {
     const store = new AlphaAppsStore({ now: () => Date.UTC(2026, 10, 24, 15, 0) });
     const { runtime } = makeFakeRuntime();
@@ -339,6 +366,22 @@ describe("Alpha product plugin: what the model may pass and what the owner sees"
     const dueTimeUpdate = await run({ op: "update", id: createdItem.id, dueTime: "18:30", dueMinute: 1200 }, "Move Call Shaw to 6:30pm");
     expect(dueTimeUpdate?.success).toBe(true);
     expect(store.getReminders().items.find((item) => item.id === createdItem.id)?.dueMinute).toBe(1110);
+
+    for (const [words, dueTime, minute] of [
+      ["Push my reminder at 6:30pm back an hour", "19:30", 1170],
+      ["Change the reminder at 7:30pm so it goes off at bedtime", "22:00", 1320],
+      ["Remind me 30 minutes before the call at 9pm", "20:30", 1230],
+      ["Move Call Shaw to Friday at 8:30pm", "08:30", 1230],
+      ["Reschedule Call Shaw for tomorrow at 8:30pm", "08:30", 1230],
+      ["Move my reminder for tomorrow at 8:30pm to the late evening", "22:15", 1335],
+      ["Move Call Shaw to December 4 at 10:15pm", "10:15", 1335],
+      ["Remind me at 8:30pm to pay back 1234567890123456789012345678901234567890", "08:30", 1230],
+    ] as const) {
+      expect((await run({ op: "update", id: createdItem.id, dueTime }, words))?.success).toBe(true);
+      expect(store.getReminders().items.find((item) => item.id === createdItem.id)?.dueMinute, words).toBe(minute);
+    }
+    await run({ op: "create", title: "Leave for the game", dueDate: "2026-11-24", dueTime: "18:00" }, "Remind me an hour before the game at 7pm to leave");
+    expect(store.getReminders().items.find((item) => item.title === "Leave for the game")?.dueMinute).toBe(1080);
 
     const renamedClock = await run({ op: "update", id: createdItem.id, newTitle: "Call at 5 PM", dueMinute: 1080 }, "Rename Call Shaw to Call at 5 PM for dinner");
     expect(renamedClock?.success).toBe(true);
@@ -1017,6 +1060,12 @@ describe("Alpha product plugin: Reminders actions, provider, recurrence, and rou
       const replacement = restored.body.item as ReminderItemRecord;
       expect(replacement.agentTaskId).not.toBe(item.agentTaskId);
       expect(scheduled()).toEqual([expect.objectContaining({ taskId: replacement.agentTaskId, nextAt: "2026-12-01T16:00:00.000Z" })]);
+      const [, undone] = await Promise.all([
+        callRoute(routes, "DELETE", "/api/alpha/reminders/items/{id}", { params: { id: item.id } }),
+        callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/restore", { params: { id: item.id }, body: { item: replacement } }),
+      ]);
+      expect(undone.status).toBe(200);
+      expect(scheduled()).toEqual([expect.objectContaining({ taskId: (undone.body.item as ReminderItemRecord).agentTaskId, nextAt: "2026-12-01T16:00:00.000Z" })]);
 
       const badRestore = await callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/restore", { params: { id: "missing-id" }, body: { item: {} } });
       expect(badRestore.status).toBe(404);
@@ -1103,8 +1152,9 @@ describe("Alpha product plugin: Reminders actions, provider, recurrence, and rou
   });
 
 function createRemindersTestHarness(nowMs: number | (() => number), initialTasks?: Parameters<typeof makeFakeRuntime>[0]) {
-  const store = new AlphaAppsStore({ now: typeof nowMs === "number" ? () => nowMs : nowMs });
-  const fake = makeFakeRuntime(initialTasks);
+  const now = typeof nowMs === "number" ? () => nowMs : nowMs;
+  const store = new AlphaAppsStore({ now });
+  const fake = makeFakeRuntime(initialTasks, now);
   const { plugin } = createAlphaAppsPlugin({ store, timeZone: "UTC", runtime: fake.runtime });
   return { store, plugin, ...fake, action: plugin.actions!.find((a) => a.name === "REMINDERS_MANAGE")!, routes: plugin.routes! };
 }
@@ -1330,6 +1380,66 @@ function createRemindersTestHarness(nowMs: number | (() => number), initialTasks
     ]).toEqual(["Admitted", "Admitted", "Admitted", "Admitted"]);
     expect(admitted("DELETE", "/api/alpha/reminders/items/rem-1?idempotencyKey=k")).toBe("RouteRefused");
     expect(admitted("DELETE", `/api/alpha/reminders/lists/list-1?idempotencyKey=${reminderAttempt}&idempotencyKey=${reminderAttempt}`)).toBe("RouteRefused");
+  });
+
+  it("keeps what the owner changes on a reminder asked for in chat, and its repeating schedule, at the next read (spec/agent/index.md, \"A reminder with a due time keeps one scheduled task, and the task follows what the owner does to the reminder\")", async () => {
+    const reminder = { kind: "personal-assistant.reminder", ownerVisible: true, status: "Scheduled" };
+    const trash = { kind: "cron", expression: "0 19 * * 2", tz: "UTC" };
+    let now = Date.UTC(2026, 10, 24, 15);
+    const { tasks, routes } = createRemindersTestHarness(() => now, [
+      { ...reminder, taskId: "plants", promptInstructions: "Water plants", trigger: { kind: "cron", expression: "0 9 * * 1", tz: "UTC" }, metadata: { title: "Water plants" } },
+      { ...reminder, taskId: "trash", promptInstructions: "Take out the trash", trigger: trash, metadata: { title: "Take out the trash" } },
+      { ...reminder, taskId: "water", promptInstructions: "Drink water", trigger: { kind: "cron", expression: "0 */2 * * *", tz: "UTC" }, metadata: { title: "Drink water" } },
+      { ...reminder, taskId: "call", promptInstructions: "Call Ana", trigger: { kind: "once", atIso: "2026-11-25T18:00:00.000Z" }, metadata: { title: "Call Ana" } },
+    ]);
+    const item = async (taskId: string) => ((await callRoute(routes, "GET", "/api/alpha/reminders")).body as unknown as RemindersSnapshot).items.find(({ agentTaskId }) => agentTaskId === taskId)!;
+    const task = (taskId: string) => tasks.find((row) => row.taskId === taskId)!;
+    const patch = async (taskId: string, body: unknown) => (await callRoute(routes, "PATCH", "/api/alpha/reminders/items/{id}", { params: { id: (await item(taskId)).id }, body })).status;
+    const act = async (taskId: string, verb: string) => (await callRoute(routes, "POST", `/api/alpha/reminders/items/{id}/${verb}`, { params: { id: (await item(taskId)).id } })).status;
+
+    expect([await item("trash"), await item("water")]).toMatchObject([
+      { dueDate: "2026-11-24", dueMinute: 19 * 60, recurrence: "weekly" }, { dueDate: "2026-11-24", dueMinute: 16 * 60, recurrence: "none" },
+    ]);
+    expect([await patch("trash", { flagged: true }), await patch("trash", { title: "Bins out" }), await act("trash", "complete")]).toEqual([200, 200, 200]);
+    expect(await item("trash")).toMatchObject({ title: "Bins out", flagged: true, completed: false, dueDate: "2026-12-01", dueMinute: 19 * 60, recurrence: "weekly" });
+    expect(task("trash")).toMatchObject({ status: "Scheduled", nextAt: "2026-12-01T19:00:00.000Z", trigger: trash, promptInstructions: "Bins out" });
+    expect(await act("water", "complete")).toBe(200);
+    expect([await item("water"), task("water")]).toMatchObject([{ completed: false, dueDate: "2026-11-24", dueMinute: 18 * 60 }, { trigger: { kind: "cron" } }]);
+
+    expect([await patch("call", { title: "Call Ana back" }), await patch("call", { alertMinutes: null }), await patch("call", { dueMinute: null })]).toEqual([200, 200, 200]);
+    expect(await item("call")).toMatchObject({ title: "Call Ana back", dueDate: "2026-11-25", dueMinute: null, alertMinutes: null });
+    expect(task("call").promptInstructions).toBe("Call Ana back");
+
+    expect(await patch("trash", { dueDate: "2026-12-02" })).toBe(200);
+    const live = tasks.filter(({ promptInstructions, status }) => promptInstructions === "Bins out" && status !== "Dismissed");
+    expect(live).toMatchObject([{ status: "Scheduled", trigger: { kind: "once", atIso: "2026-12-02T19:00:00.000Z" } }]);
+    expect(await item(live[0].taskId)).toMatchObject({ title: "Bins out", dueDate: "2026-12-02", recurrence: "weekly" });
+
+    const rests = (status: string, firedAt: number, nextAt: string) => { tasks[0] = { ...task("plants"), status, firedAt, reopenFrom: firedAt, nextAt }; };
+    const plants = async () => [(await item("plants")).dueDate, task("plants").nextAt];
+    const complete = async () => {
+      const { id, revision } = await item("plants");
+      const { status, body } = await callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/complete", { params: { id }, body: { expectedRevision: revision, offerUndo: true } });
+      const undo = { expectedRevision: (body.item as ReminderItemRecord).revision, undoCompletion: body.undoCompletion };
+      return { status, undo: async () => (await callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/restore", { params: { id }, body: undo })).status };
+    };
+    const [monday7, monday14, monday21] = ["2026-12-07", "2026-12-14", "2026-12-21"].map((day) => [day, `${day}T09:00:00.000Z`]);
+    const fired = Date.UTC(2026, 10, 30, 9);
+    now = fired + 600_000;
+    rests("Fired", fired, "2026-12-07T09:00:00.000Z");
+    const onTime = await complete();
+    expect([onTime.status, await plants(), await onTime.undo(), await plants()]).toEqual([200, monday7, 200, ["2026-11-30", monday7[1]]]);
+    expect([(await complete()).status, await plants()]).toEqual([200, monday7]);
+    now = Date.UTC(2026, 11, 6, 20);
+    const early = await complete();
+    expect([early.status, await plants(), await early.undo(), await plants()]).toEqual([200, monday14, 200, monday7]);
+    expect([(await complete()).status, await plants()]).toEqual([200, monday14]);
+    const twice = await complete();
+    expect([twice.status, await plants(), await twice.undo(), await plants()]).toEqual([200, monday21, 200, monday14]);
+    rests("Skipped", fired, monday14[1]);
+    expect((await complete()).status).toBe(200);
+    expect(tasks.filter(({ promptInstructions, status }) => promptInstructions === "Water plants" && status !== "Dismissed"))
+      .toMatchObject([{ status: "Scheduled", trigger: { kind: "once", atIso: monday21[1] } }]);
   });
 
   it("completes a recurring reminder from its reviewed notification only once (spec/app/reminders/alerts.md, \"Story: Alert on due reminders and act from the banner\")", async () => {
@@ -1691,8 +1801,17 @@ function createRemindersTestHarness(nowMs: number | (() => number), initialTasks
     ] } });
     expect(lists).toBe(0);
     expect(store.getReminders()).toBe(before);
+    const long = createRemindersTestHarness(now, []);
+    const cut = await callRoute(long.routes, "POST", "/api/alpha/reminders/items", { body: { title: `${"x".repeat(239)} and more`, dueDate: query.from } });
+    const cutAnswer = await callRoute(long.routes, "GET", calendarPath, { query });
+    expect([cut.status, cutAnswer.status, (cutAnswer.body.items as { title: string }[]).map(({ title }) => title)]).toEqual([201, 200, ["x".repeat(239)]]);
     const other = createRemindersTestHarness(now, []);
     expect(await callRoute(other.routes, "GET", calendarPath, { query })).toEqual({ status: 200, body: { version: 1, ...query, items: [] } });
+    for (const [completed, completedAtMs] of [[false, null], [true, now]] as const) {
+      const saved = await callRoute(routes, "PATCH", "/api/alpha/reminders/items/{id}", { params: { id: done.id }, body: { flagged: true, completed } });
+      expect(saved).toMatchObject({ status: 200, body: { item: { completed, completedAtMs } } });
+      expect((await callRoute(routes, "GET", calendarPath, { query })).status).toBe(200);
+    }
   });
 
   // spec/agent/index.md, "Calendar reads only this owner's reminders dated inside its window"
@@ -1771,6 +1890,7 @@ function createRemindersTestHarness(nowMs: number | (() => number), initialTasks
       { method: "DELETE" as const, target: `/api/alpha/reminders/items/rem-1?idempotencyKey=${reminderAttempt}` },
       { method: "DELETE" as const, target: `/api/alpha/reminders/lists/list-1?mode=cascade&idempotencyKey=${reminderAttempt}` },
       { method: "DELETE" as const, target: "/api/calendar/events/ev-1?expectedProviderVersion=v1&idempotencyKey=key-1&cancellationMode=organizer_cancel&notifyAttendees=false&recurrenceScope=instance" },
+      { method: "GET" as const, target: "/api/calendar/feed?timeMin=2026-11-24T00%3A00%3A00.000Z&timeMax=2026-11-25T00%3A00%3A00.000Z&timeZone=America%2FNew_York&calendarId=primary" },
       { method: "POST" as const, target: "/api/views/interact-claim" },
       { method: "POST" as const, target: "/api/views/interact-result" },
       { method: "POST" as const, target: "/api/messages/reply-draft" },
@@ -1787,8 +1907,14 @@ function createRemindersTestHarness(nowMs: number | (() => number), initialTasks
       { method: "POST" as const, target: "/api/telegram/account/forward" },
       { method: "POST" as const, target: "/api/telegram/account/pin" },
       { method: "POST" as const, target: "/api/telegram/account/send-media" },
+      { method: "GET" as const, target: "/api/telegram/account/bot-commands?chat=user%3A5" },
+      { method: "POST" as const, target: "/api/telegram/account/bot-callback" },
+      { method: "POST" as const, target: "/api/telegram/account/web-app" },
       { method: "POST" as const, target: "/api/slack/accounts/T1/channels/C1/files" },
+      { method: "GET" as const, target: "/api/slack/accounts/T1/commands" },
+      { method: "POST" as const, target: "/api/slack/accounts/T1/commands" },
       { method: "POST" as const, target: "/api/client-devices/maps-navigation" },
+      ...["snooze", "complete", "dismiss", "skip", "reopen"].map((verb) => ({ method: "POST" as const, target: `/api/scheduled-tasks/st_1/${verb}/receipt` })),
     ];
     for (const check of required) {
       const admission = gate.admit({ method: check.method, target: check.target, streamed: false, body: undefined });
@@ -1817,6 +1943,8 @@ function createRemindersTestHarness(nowMs: number | (() => number), initialTasks
     const fallNy = civilToEpochMs("2026-11-01", 3 * 60, "America/New_York");
     expect(fallNy).not.toBeNull();
     expect(formatLocal(fallNy!, "America/New_York")).toBe("11/01/2026, 03:00");
+    expect(["Europe/Berlin", "America/Los_Angeles"].map((zone, at) => formatLocal(civilToEpochMs(["2027-03-28", "2026-03-08"][at], 150, zone)!, zone)))
+      .toEqual(["03/28/2027, 03:30", "03/08/2026, 03:30"]);
 
     const { store, plugin, runtime, action, routes } = createRemindersTestHarness(Date.UTC(2026, 10, 24, 15, 0, 0), [
       { taskId: "owner-task-1", kind: "personal-assistant.reminder", ownerVisible: true, promptInstructions: "First", status: "Scheduled", trigger: { kind: "once", atIso: "2026-11-24T16:00:00.000Z" }, metadata: { title: "First", priority: "medium" } },
@@ -1955,6 +2083,28 @@ function createRemindersTestHarness(nowMs: number | (() => number), initialTasks
       expect(timeRes?.text, city).toContain(city);
     }
 
+    const zoneOf = async (parameters: Record<string, string>) => {
+      const told = await worldAction.handler(runtime, emptyMessage(""), emptyState, { parameters: { action: "time_in", ...parameters } });
+      return told?.success === true ? (told.data as { city: { timeZone: string } }).city.timeZone : undefined;
+    };
+    for (const [city, listedZone] of [
+      ["San Jose, Costa Rica", "America/Costa_Rica"], ["Miami, FL, USA", "America/New_York"], ["Paris France", "Europe/Paris"],
+      ["Washington, D.C.", "America/New_York"], ["New York City", "America/New_York"], ["St. John's, Newfoundland", "America/St_Johns"],
+      ["Guatemala", "America/Guatemala"], ["Hong Kong, China", "Asia/Hong_Kong"], ["Boston, United States of America", "America/New_York"],
+      ["Auckland, NZ", "Pacific/Auckland"], ["London, Great Britain", "Europe/London"], ["Amsterdam, The Netherlands", "Europe/Amsterdam"], ["Berlin, DE", "Europe/Berlin"],
+      ["San Jose, CA", undefined], ["San Jose, California", undefined], ["London, Ontario", undefined], ["Paris, Texas", undefined], ["York", undefined],
+    ] as const) expect(await zoneOf({ city }), city).toBe(listedZone);
+    for (const [city, timeZone] of [["London, Ontario", "America/Toronto"], ["San Jose", "America/Los_Angeles"], ["Portland", "America/Los_Angeles"]] as const) {
+      expect(await zoneOf({ city, timeZone }), city).toBe(timeZone);
+    }
+    expect([await zoneOf({ city: "New York", timeZone: "EST" }), await zoneOf({ city: "Portland", timeZone: "PST8PDT" })]).toEqual(["America/New_York", undefined]);
+
+    const stopwatchAction = actionOf(plugin, "CLOCK_STOPWATCH");
+    await stopwatchAction.handler(runtime, emptyMessage(""), emptyState, { parameters: { action: "start" } });
+    advance(4_200);
+    const lap = await stopwatchAction.handler(runtime, emptyMessage(""), emptyState, { parameters: { action: "lap" } });
+    expect(lap?.text).toBe("Lap 1: 4s, at 4s; the stopwatch is running at 4s.");
+
     const nyc = await worldAction.handler(runtime, emptyMessage(""), emptyState, { parameters: { action: "add_city", city: "NYC" } });
     const miami = await worldAction.handler(runtime, emptyMessage(""), emptyState, { parameters: { action: "add_city", city: "Miami" } });
     expect([nyc?.success, miami?.success, store.getClock().world.map((c) => c.city)]).toEqual([true, true, ["New York", "Miami"]]);
@@ -2014,8 +2164,7 @@ function createRemindersTestHarness(nowMs: number | (() => number), initialTasks
         ownerVisible: true,
         promptInstructions: "Take vitamins",
         status: "Scheduled",
-        trigger: { kind: "cron" },
-        nextAt: "2026-11-25T08:30:00.000Z",
+        trigger: { kind: "cron", expression: "30 8 * * *", tz: "UTC" },
         metadata: { title: "Take vitamins" },
       },
     ]);
@@ -4048,11 +4197,15 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           expect(await ask(words, nativeDraft)).toMatchObject(proposal({ type: "screen_fill", label, value }));
           expect(await ask(words, { ...nativeDraft, hosted: true })).toMatchObject(hostedFill(label, value));
         }
+        const nativeReply = { ...nativeDraft, displayed: [nativeDraft.displayed[0], reviewedField] } as const;
+        expect(await ask("Draft email text Tuesday works", nativeReply)).toMatchObject(proposal({ type: "screen_fill", label: "Message", value: "Tuesday works" }));
+        expect(await ask("Draft email text Tuesday works", { ...nativeReply, hosted: true })).toMatchObject(hostedFill("Message", "Tuesday works"));
+        await expectUnavailable("Edit the email title to be test input", nativeReply);
         const subjectField = nativeDraft.displayed[1];
         for (const context of [
           { reading: { ...nativeDraft.reading, truncated: true } },
           { reading: { layer: "inbox-list", text: "Inbox" } },
-          { displayed: [subjectField] }, { displayed: [reviewedField] },
+          { displayed: [subjectField] }, { displayed: [{ ...reviewedField, disabled: true }] },
           { displayed: [subjectField, { ...reviewedField, disabled: true }] },
           { displayed: [...nativeDraft.displayed, { ...subjectField, disabled: true }] },
           { displayed: [...nativeDraft.displayed, reviewedField] },

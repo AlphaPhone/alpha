@@ -34,7 +34,7 @@ internal fun WorkflowsUiState.layer(): WorkflowLayer? = when {
 
 internal fun WorkflowsUiState.offersRoutineRows(): Boolean =
     layer() == WorkflowLayer.LIST && activeTab == WorkflowsTab.ROUTINES && agentLive &&
-        !isLoading && !isLoadingDetail && busyItemIds.isEmpty()
+        !isLoading && !isLoadingDetail
 
 internal data class MountedRoutineRow(val position: Int, val routine: RoutineItem, val mount: Any) {
     val label: String get() = "Open routine in position $position"
@@ -223,9 +223,7 @@ internal fun WorkflowsStore.workflowsScreenSurface(
 
             button("Close editor", ::closeEditor)
             button("Cancel", ::closeEditor)
-            if ("Review workflow" in frame.visible && state.agentLive && !state.isLoading &&
-                !state.isLoadingDetail && state.busyItemIds.isEmpty()
-            ) {
+            if ("Review workflow" in frame.visible && state.agentLive && !state.isLoading && !state.isLoadingDetail) {
                 controls.add(ScreenControl.Button("Review workflow") {
                     reviewRoutine(state, RoutineAction.SAVE)
                 })

@@ -548,12 +548,14 @@ describe("Maps on a phone", () => {
 
     // spec/app/maps/index.md, "Start guides along the route shown, with location allowed"; spec/app/maps/index.md, "Android confirms or loses the service of this journey"
     await press("Start");
-    await until(alpha, runtime, Screen, (s) => s.trip.guidance === "Going" && s.trip.service === "Running" && s.following);
-    expect([world.maps.guidance.session, world.maps.guidance.title, world.maps.guidance.text]).toEqual(["alpha-maps-1", "Navigating to Harbour Cafe", "Head north"]);
+    await until(alpha, runtime, Screen, (s) => s.trip.guidance === "Going" && s.trip.service === "Running" && s.following && s.trip.turn === 1);
+    await expect.poll(() => [world.maps.guidance.session, world.maps.guidance.title, world.maps.guidance.text]).toEqual(["alpha-maps-1", "Navigating to Harbour Cafe", "Turn left"]);
 
     // spec/app/maps/index.md, "Guidance speaks the newest instruction with Maps on screen, once, and the instruction owed on coming back"; spec/app/maps/navigation.md, "An instruction is spoken for its turn and distance band: now within 50 meters, soon within 250, far beyond"
-    await until(alpha, runtime, Screen, (s) => s.trip.speaking === 0);
-    expect(heard.spoken).toEqual(["Head north"]);
+    const nextTurn = "In 80 meters, Turn left";
+    await until(alpha, runtime, Screen, (s) => s.trip.speaking === 1);
+    const spoken = [...heard.spoken];
+    expect(spoken.filter((words) => words !== "Head north")).toEqual([nextTurn]);
 
     // spec/app/maps/index.md, "Guidance follows the phone until the owner moves the map, and Recenter follows it again": this page has no WebGL, so the owner's pan is told as the map tells it
     await act(async () => { await runtime.runPromise(Effect.ignore(Effect.flatMap(Screen, (screen) => screen.send({ type: "panMap" })))); });
@@ -567,14 +569,14 @@ describe("Maps on a phone", () => {
 
     // spec/app/maps/navigation.md, "The next turn is spoken with Maps on screen, never while it is away, and the instruction owed is spoken on coming back"
     await until(alpha, runtime, Screen, (s) => s.trip.speaking === -1);
-    expect(heard.spoken).toEqual(["Head north"]);
+    expect(heard.spoken).toEqual(spoken);
 
     // spec/app/maps/index.md, "The notification of this journey opens Maps on its guidance, or stops it"
     world.maps.guidance.opened = true;
     await seen(true);
     await until(alpha, runtime, Screen, (s) => !s.trip.away && s.trip.guidance === "Going");
-    await until(alpha, runtime, Screen, (s) => s.trip.speaking === 0);
-    expect(heard.spoken).toEqual(["Head north", "Head north"]);
+    await until(alpha, runtime, Screen, (s) => s.trip.speaking === 1);
+    expect(heard.spoken).toEqual([...spoken, nextTurn]);
     await hardware("home");
     await until(alpha, runtime, Screen, (s) => s.trip.away && s.trip.service === "Running");
     world.maps.guidance.opened = "alpha-maps-99";
@@ -1182,10 +1184,18 @@ describe("Maps in a browser", () => {
     const a = { lat: 43_730_000, lng: 7_420_000 };
     const turn = { lat: 43_731_000, lng: 7_420_000 };
     const b = { lat: 43_731_000, lng: 7_421_000 };
-    const beforeTurn = measured({ lat: 43_730_500, lng: 7_420_000 }, { line: [a, turn, b], turns: [a, turn, b] }, 0);
-    const pastTurn = measured({ lat: 43_731_000, lng: 7_420_800 }, { line: [a, turn, b], turns: [a, turn, b] }, 0);
-    expect(beforeTurn.beyond).toBe(0);
+    const beforeTurn = measured({ lat: 43_730_500, lng: 7_420_000 }, { line: [a, turn, b], turns: [a, turn, b] }, 1);
+    const pastTurn = measured({ lat: 43_731_000, lng: 7_420_800 }, { line: [a, turn, b], turns: [a, turn, b] }, 1);
+    expect(beforeTurn).toMatchObject({ toStep: 56, beyond: 0 });
     expect(pastTurn.beyond).toBeGreaterThan(50);
+
+    // spec/app/maps/navigation.md, "Each fix of this journey moves guidance on: past a turn, off the route, or arrived": out to a U-turn and back past the start, the turn ahead stays ahead on the way out
+    const south = { lat: 43_728_000, lng: 7_420_000 };
+    const outAndBack = { line: [a, turn, a, south, { lat: 43_728_000, lng: 7_425_000 }], turns: [a, turn, a, south] };
+    const out = [43_730_100, 43_730_300, 43_730_500, 43_730_800].flatMap((lat) => [-40, 0, 40].map((side) => ({ lat, lng: 7_420_000 + side })));
+    expect([1, 2, 3].map((step) => out.map((fix) => measured(fix, outAndBack, step).beyond))).toEqual([1, 2, 3].map(() => out.map(() => 0)));
+    expect(measured({ lat: 43_729_000, lng: 7_420_000 }, outAndBack, 1).beyond).toBeGreaterThan(200);
+    expect(measured({ lat: 43_728_000, lng: 7_421_000 }, outAndBack, 3).beyond).toBeGreaterThan(50);
   });
 
   it(`Isolates Atlas per runtime, clears details on leave, skips coordinate search debounce, and refuses Google without tiles (spec/app/maps/index.md, "A place's details are read from its provider once it is on the card, and shown only while it still is"; spec/app/maps/connection.md, "Google's content is drawn only on Google's own map, whose only credit is the Google Maps badge")`, async () => {
@@ -1360,6 +1370,7 @@ describe("Maps in a browser", () => {
   });
 
   it('Never searches typed coordinates on pause, clears search results on empty input, and clears search text on Back (spec/app/maps/index.md, "Recent searches are the last five, newest first, each once"; spec/app/maps/index.md, "Typing searches once the owner pauses for 350 milliseconds, and Enter searches at once")', async () => {
+    localStorage.setItem("alpha/maps/saved@1", JSON.stringify([{ name: "Office", spot: { name: "Office", at: pointOf(harbour.coordinate), providerId: "", id: "" } }]));
     const world = scene();
     const { alpha, runtime } = await openMaps(world);
 
@@ -1376,6 +1387,9 @@ describe("Maps in a browser", () => {
     await typeMapSearch("harbour");
     await hardware("back");
     await until(alpha, runtime, Screen, (s) => !s.searching);
+    expect(document.querySelector<HTMLInputElement>("input[aria-label='Search Maps']")?.value).toBe("");
+    await press("Office");
+    await until(alpha, runtime, Screen, (s) => s.place !== 0 && !s.searching);
     expect(document.querySelector<HTMLInputElement>("input[aria-label='Search Maps']")?.value).toBe("");
   });
 
@@ -1459,8 +1473,11 @@ describe("Maps in a browser", () => {
     const arrival = new Date(world.now + route.durationSeconds * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
     await expect.poll(() => navigator.clipboard.readText()).toBe(`On my way to ${harbour.name}, arriving around ${arrival}`);
     move(world.maps, stepOne.latitude, stepOne.longitude, 8, world.now);
-    await until(alpha, runtime, Screen, (s) => s.trip.turn === 1);
+    await until(alpha, runtime, Screen, (s) => s.trip.turn === 2);
     expect(document.body.textContent).toMatch(/(?:400 m|0\.2 mi)/);
+    await press("Share arrival");
+    const sooner = new Date(world.now + route.durationSeconds * 1000 * 2 / 3).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    await expect.poll(() => navigator.clipboard.readText()).toBe(`On my way to ${harbour.name}, arriving around ${sooner}`);
 
     // spec/app/maps/navigation.md, "Story: Reroute"
     const plans = () => world.maps.asked.filter(({ path }) => path === "/api/v1/maps/routes");
@@ -1473,7 +1490,7 @@ describe("Maps in a browser", () => {
     await until(alpha, runtime, Screen, (s) => s.imprecise);
     expect(document.body.textContent).toContain("Precise location needed");
     await reroute();
-    await until(alpha, runtime, Screen, (s) => s.guideNotice === "RerouteKept" && s.trip.turn === 1);
+    await until(alpha, runtime, Screen, (s) => s.guideNotice === "RerouteKept" && s.trip.turn === 2);
     expect(plans()).toHaveLength(original);
     move(world.maps, stepOne.latitude, stepOne.longitude, 8, world.now);
     await until(alpha, runtime, Screen, (s) => !s.imprecise);
@@ -2159,6 +2176,23 @@ describe("Maps in a browser", () => {
     const store = await runtime.runPromise(Atlas);
     expect([world.platform.network.asked.length, store.snapshot().here]).toEqual([1, { at: { lat: 51_500_000, lng: -120_000 }, accuracy: 40, approximate: true }]);
     expect(document.body.textContent).not.toContain("No location fix");
+  });
+
+  it(`Keeps waiting for GPS when neither the networks nor the phone has a rough position (spec/app/maps/connection.md, "Story: Use my location")`, async () => {
+    const world = { ...scene(), phone: true };
+    world.maps.allowed = "granted";
+    world.maps.here = undefined;
+    world.maps.network = undefined;
+    world.platform.network.failing = true;
+    const { alpha, runtime } = await openMaps(world, (s) => s.link.provider !== 0 && s.link.location.grant === "Granted" && s.quiet);
+
+    await later(alpha, 4_000);
+    await vi.waitFor(() => expect(world.platform.network.asked).toHaveLength(1));
+    await later(alpha, 1_000);
+    expect((await runtime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()))).link.locator).toBe("Finder");
+    move(world.maps, 43.73, 7.42, 8, world.now);
+    await until(alpha, runtime, Screen, (s) => s.link.locator === "Nobody");
+    expect((await runtime.runPromise(Atlas)).snapshot().here).toMatchObject({ at: { lat: 43_730_000, lng: 7_420_000 }, accuracy: 8 });
   });
 
   it(`Stops the foreground navigation service even when StartLocation immediately follows StopGuidance (spec/app/maps/index.md, "End stops guidance and its location and goes back to the directions")`, async () => {

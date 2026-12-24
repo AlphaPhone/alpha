@@ -69,6 +69,8 @@ export interface WebDeviceResult {
 const DEFAULT_WEB_PORT = 5173;
 const READY_TIMEOUT_MS = 30_000;
 const READY_POLL_MS = 150;
+/** How long the requested port, free before the spawn, may still open before a URL on another port is taken as the app's. */
+const OTHER_PORT_GRACE_MS = 5_000;
 
 export async function appInfoAt(baseUrl: string): Promise<AppDirInfo | undefined> {
   const raw = await appDirAt(baseUrl);
@@ -246,6 +248,11 @@ function parsePortFromCommand(cmd: string): number | undefined {
   return Number.isInteger(port) && port > 0 && port < 65536 ? port : undefined;
 }
 
+function portOf(url: string): number {
+  const u = new URL(url);
+  return u.port ? Number(u.port) : (u.protocol === "https:" ? 443 : 80);
+}
+
 function resolveRawWebCommand(appDir: string): string | undefined {
   let config: ResolvedVibestackConfig | undefined;
   try {
@@ -390,8 +397,7 @@ export function planWebDevice(opts: WebDeviceOptions): WebDevicePlan {
   let parsedUrlPort: number | undefined;
   if (opts.serverUrl) {
     try {
-      const u = new URL(opts.serverUrl);
-      parsedUrlPort = u.port ? Number(u.port) : (u.protocol === "https:" ? 443 : 80);
+      parsedUrlPort = portOf(opts.serverUrl);
     } catch {
       throw new NativeDeviceError("INVALID_OPTION", `Invalid --url value: "${opts.serverUrl}".`);
     }
@@ -444,19 +450,29 @@ async function defaultStartServer(
   port: number,
   probeAccepts: (host: string, p: number) => Promise<boolean>,
 ): Promise<{ localUrl: string; child: ChildProcess }> {
+  const portTaken = await probeAccepts("127.0.0.1", port);
   const child = spawn(step.command, [...step.args], {
     cwd: step.cwd,
     env: step.env ? { ...process.env, ...step.env } : process.env,
     stdio: ["ignore", "pipe", "pipe"],
   });
   let announcedUrl: string | undefined;
+  let announcedAt = 0;
   let stderrBuf = "";
   let exited: { code: number | null; signal: NodeJS.Signals | null } | undefined;
+  let spawnError: Error | undefined;
 
   const onChunk = (chunk: Buffer) => {
-    const text = chunk.toString("utf8");
-    const found = servedAt(text);
-    if (found) announcedUrl ??= found;
+    for (const line of chunk.toString("utf8").split("\n")) {
+      const found = servedAt(line);
+      if (!found || !URL.canParse(found)) continue;
+      if (!announcedUrl) {
+        announcedUrl = found;
+        announcedAt = Date.now();
+      } else if (!portTaken && portOf(announcedUrl) !== port && portOf(found) === port) {
+        announcedUrl = found;
+      }
+    }
   };
   child.stdout?.on("data", onChunk);
   child.stderr?.on("data", (chunk: Buffer) => {
@@ -464,17 +480,24 @@ async function defaultStartServer(
     onChunk(chunk);
   });
   child.once("exit", (code, signal) => { exited = { code, signal }; });
+  child.once("error", (error) => { spawnError = error; });
 
   const deadline = Date.now() + READY_TIMEOUT_MS;
-  while (Date.now() < deadline) {
-    if (announcedUrl) return { localUrl: announcedUrl, child };
+  while (announcedUrl || Date.now() < deadline) {
+    if (spawnError) throw new NativeDeviceError("COMMAND_FAILED", `Web server could not start: ${spawnError.message}`);
+    if (announcedUrl && (
+      portTaken
+      || portOf(announcedUrl) === port
+      || exited?.code === 0
+      || Date.now() - announcedAt >= OTHER_PORT_GRACE_MS
+    )) return { localUrl: announcedUrl, child };
     if (exited) {
       throw new NativeDeviceError(
         "COMMAND_FAILED",
         `Web server exited before listening (code ${String(exited.code)}): ${stderrBuf.trim()}`,
       );
     }
-    if (await probeAccepts("127.0.0.1", port)) {
+    if (!portTaken && await probeAccepts("127.0.0.1", port)) {
       return { localUrl: `http://127.0.0.1:${String(port)}`, child };
     }
     await new Promise((r) => setTimeout(r, READY_POLL_MS));
@@ -505,7 +528,7 @@ export async function runWebDevice(opts: WebDeviceRunOptions): Promise<WebDevice
     if (info && sameRealDir(info.root, appDir)) reused = true;
   }
 
-  const plan = planWebDevice({ ...opts, appDir, reused });
+  let plan = planWebDevice({ ...opts, appDir, reused });
   let localUrl = plan.localUrl;
   let child: ChildProcess | undefined;
 
@@ -515,6 +538,7 @@ export async function runWebDevice(opts: WebDeviceRunOptions): Promise<WebDevice
       : await defaultStartServer(plan.serverCommand, plan.port, probeOpen);
     localUrl = started.localUrl;
     child = started.child;
+    plan = planWebDevice({ ...opts, appDir, reused, port: portOf(localUrl) });
   }
 
   const steps: NativeStepResult[] = [];

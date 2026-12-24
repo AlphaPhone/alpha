@@ -399,6 +399,14 @@ describe("startAlphaVoiceGateway", () => {
       }
       assert.isTrue(badAuthWsRejected);
 
+      const keylessUpgradeStatus = await new Promise<number | undefined>((resolve, reject) => {
+        http.get(`${gateway.origin}${ALPHA_VOICE_STREAM_PATH}`, { headers: { Authorization: "Bearer dev-owner-token", Connection: "Upgrade", Upgrade: "websocket" } }, (res) => {
+          res.resume();
+          resolve(res.statusCode);
+        }).on("error", reject);
+      });
+      assert.strictEqual(keylessUpgradeStatus, 400);
+
       const foreignHttp = await fetch(`${gateway.origin}${ALPHA_VOICE_TURN_PATH}`, {
         method: "POST",
         headers: {

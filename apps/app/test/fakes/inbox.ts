@@ -235,7 +235,37 @@ function relabel(stored: Stored, kind: string) {
     : kind === "star" ? [...without("STARRED"), "STARRED"] : kind === "unstar" ? without("STARRED")
     : kind === "archive" ? without("INBOX") : kind === "trash" ? [...without("INBOX"), "TRASH"]
     : kind === "unarchive" ? [...without("INBOX"), "INBOX"] : kind === "untrash" ? [...without("TRASH").filter((one) => one !== "INBOX"), "INBOX"] : stored.card.labels;
-  stored.card = { ...stored.card, labels, isUnread: labels.includes("UNREAD") };
+  const historyId = String(Number(stored.card.metadata.historyId) + 1000);
+  stored.card = { ...stored.card, labels, isUnread: labels.includes("UNREAD"), metadata: { ...stored.card.metadata, historyId } };
+}
+
+/** The files eliza's worker sends, by type: the names each goes under and the bytes each begins with. */
+const sendableFiles: Record<string, { name: RegExp; starts: string }> = {
+  "text/plain": { name: /\.txt$/iu, starts: "" }, "application/pdf": { name: /\.pdf$/iu, starts: "%PDF-" },
+  "image/png": { name: /\.png$/iu, starts: "\u0089PNG" }, "image/jpeg": { name: /\.jpe?g$/iu, starts: "\u00ff\u00d8\u00ff" },
+  "image/webp": { name: /\.webp$/iu, starts: "RIFF" },
+};
+
+/** Whether eliza's worker takes `delivery`, as `mail-compose.vibe` checks it: its lengths, its files, and a reply under its original's subject to its address. */
+function deliverable(mail: readonly Stored[], delivery: Delivery, carried: readonly string[]): boolean {
+  if (delivery.subject.length > 500 || delivery.bodyText.length > 64_000) return false;
+  if (delivery.kind !== "draft-replace" && ("draftId" in delivery || "expectedDigest" in delivery)) return false;
+  const files = delivery.attachments ?? [];
+  const names = [...files.map((file) => file.name), ...carried].map((name) => name.toLowerCase());
+  if (names.length > 10 || new Set(names).size !== names.length) return false;
+  if (!files.every(({ name, mimeType, dataBase64 }) => {
+    const kind = sendableFiles[mimeType];
+    const bytes = atob(dataBase64);
+    return kind !== undefined && kind.name.test(name) && bytes !== "" && bytes.startsWith(kind.starts);
+  })) return false;
+  const replying = delivery.mode === "reply" || delivery.mode === "reply-all";
+  if (replying !== (delivery.replyMessageId !== undefined)) return false;
+  if (!replying) return true;
+  const parent = mail.find(({ card }) => card.id === delivery.replyMessageId)?.card;
+  if (parent === undefined) return false;
+  const target = (parent.replyTo ?? /<([^>]+)>/u.exec(parent.from)?.[1] ?? parent.from).toLowerCase();
+  return delivery.subject === (/^re:/iu.test(parent.subject) ? parent.subject : `Re: ${parent.subject}`)
+    && (delivery.to ?? []).some((address) => address.toLowerCase() === target);
 }
 
 export function inboxRoutes(scene: InboxScene): Route[] {
@@ -270,7 +300,7 @@ export function inboxRoutes(scene: InboxScene): Route[] {
       if (!scene.revoked) revokedSeen = false;
       if (scene.revoked && (![`${google}/status`, `${google}/accounts`].includes(url.pathname) || revokedSeen)) {
         revokedSeen = true;
-        return refused(403, "google_reauth_required");
+        return refused(409, "google_reauth_required");
       }
       return undefined;
     },
@@ -348,7 +378,7 @@ export function inboxRoutes(scene: InboxScene): Route[] {
     (request, url) => {
       if (request.method !== "GET" || url.pathname !== `${google}/gmail/inbox-v1/attachment`) return;
       const { grantId, messageId, partId, historyId } = Object.fromEntries(url.searchParams);
-      if (grantId !== scene.google?.connection) return refused(403, "google_reauth_required");
+      if (grantId !== scene.google?.connection) return refused(409, "google_reauth_required");
       const stored = scene.mail.find(({ card }) => card.id === messageId);
       const file = stored?.files.find((part) => part.partId === partId);
       const bytes = partId === undefined ? undefined : stored?.attachmentData?.[partId];
@@ -362,6 +392,13 @@ export function inboxRoutes(scene: InboxScene): Route[] {
       if (request.method !== "POST" || url.pathname !== operations) return;
       return request.json().then(async ({ requestId, proposal }: { requestId: string; proposal: Proposal }) => {
         const prepared = operation(requestId, proposal.kind, "prepared");
+        const mail = scene.mailByGrant === undefined ? scene.mail : [...scene.mail, ...[...scene.mailByGrant.values()].flat()];
+        if ("mode" in proposal && !deliverable(mail, proposal, forwarded(proposal.forwardAttachments).map(({ file }) => file.name))) return refused(400, "invalid_request");
+        if ("messageId" in proposal) {
+          const now = scene.mail.find(({ card }) => card.id === proposal.messageId)?.card.metadata.historyId;
+          if (now !== undefined && proposal.expectedHistoryId !== now) return refused(409, "stale_revision");
+        }
+        if ("draftId" in proposal && proposal.kind === "draft-delete" && scene.drafts.get(proposal.draftId)?.providerDigest !== proposal.expectedDigest) return refused(409, "stale_revision");
         if ("mode" in proposal && proposal.forwardAttachments) {
           const parts = forwarded(proposal.forwardAttachments);
           if (parts.length !== proposal.forwardAttachments.partIds.length) return refused(409, "stale_revision");
@@ -455,7 +492,9 @@ export function inboxRoutes(scene: InboxScene): Route[] {
         delete scene.loseLabelReplyFor;
         return Response.json(operation(requestId, proposal.kind, "outcome-unknown"));
       }
-      return Response.json(operation(requestId, proposal.kind, "succeeded"));
+      const done = operation(requestId, proposal.kind, "succeeded");
+      const providerResult = { messageId: stored.card.id, threadId: stored.card.threadId, labelIds: stored.card.labels, historyId: null };
+      return Response.json({ ...done, receipt: { ...done.receipt, providerResult } });
     },
   ];
 }

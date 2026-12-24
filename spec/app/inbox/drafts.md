@@ -740,7 +740,9 @@ pure def sometimesTheLatestSavedDraftIsTaken(s: Composer): bool = s.open and s.n
 
 A draft open is set aside first. One already on the shelf is resumed
 instead. A draft with headers Alpha cannot edit safely, more than one
-body section, or too long, is not opened.
+body section, or too long, is not opened. One that cannot be read, because
+Gmail cannot be reached or no longer has it, is not opened either, and
+the owner is told that instead.
 
 ```quint
 pure def canEditSaved(s: Composer, access: Access, account: int, gmail: int, held: int, recipients: int, invalid: int): bool =

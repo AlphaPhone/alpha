@@ -109,6 +109,8 @@ export service RemindersLedger {
   readonly pendingWrites: Map<number, PendingRequest>
   readonly shown: Map<number, ShownChange>
   readonly armedNative: Map<string, ArmedNativeAlarm>
+  /** The reminders whose alerts were last reconciled, so one that has gone since has its native alarm cancelled. */
+  reconciled: readonly ReminderItemRecord[]
   readonly hydrated: Deferred.Deferred<void>
   readonly turn: Semaphore.Semaphore
   getActiveUndo(): ActiveUndo | undefined
@@ -160,6 +162,7 @@ const remindersLedgerLayer = Layer.effect(RemindersLedger, effect {
     pendingWrites,
     shown,
     armedNative,
+    reconciled: [],
     hydrated,
     turn,
     getActiveUndo: () => activeUndo,

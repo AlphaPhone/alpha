@@ -512,8 +512,10 @@ describe.concurrent("Studio through its server, its files and a browser", () => 
   // spec/index.md, "Story: Edit, then publish"; spec/outline.md, "Story: Shape the outline"; spec/outline.md, "Story: Group rules under stories"; spec/outline.md, "Story: Publish only what reads as a spec"
   it.live("an invalid outline cannot publish and discarding restores the story and rule order", effect () => { provide services { try scoped(effect {
     const fs = try FileSystem.FileSystem
-    const text = try fs.readFileString(`${REPO_ROOT}/vibestack/fixtures/door.md`)
-    const root = try scratch({ "spec/door.md": text })
+    const text = (try fs.readFileString(`${REPO_ROOT}/vibestack/fixtures/door.md`)).replace("type Mode = Open", "type Mode =\n  | Open")
+    const root = try scratch({ "spec/door.md": text, "spec/early.md": "# Early\n\nAll of [it](./100%).\n\n### A rule before any story\n\nText.\n\n## Last heading",
+      "spec/line.md": "# Line\n\n## Story: Wait in line\n\n### A line starts open and empty\n\n```quint\ntype Line = { open: bool, waiting: List[int] }\npure val initial: Line = { open: true, waiting: List() }\n```\n\n### Anyone can join the line\n\n```quint\npure def join(l: Line, id: int): Line = { ...l, waiting: l.waiting.append(id) }\n```\n",
+      "spec/tally.md": "# Tally\n\n## Story: Count\n\n### A tally starts at nothing\n\n```quint\ntype Tally = { count: int }\npure val initial: Tally = { count: 0 }\n```\n\n### Anyone can count one more\n\n```quint\npure def add(t: Tally): Tally = { ...t, count: t.count + 1 }\n```\n" })
     const { url } = try studioOn(root)
     const { page, on, bound } = try browse(url)
     const edit = bound("index", "Edit, then publish")
@@ -528,6 +530,18 @@ describe.concurrent("Studio through its server, its files and a browser", () => 
     }
     try on(() => door().getByText("Story: Use the door").click())
     const before = try on(ruleTitles)
+    // spec/index.md, "Edits stay in the page until they are published or discarded": specs nobody edited have nothing to publish.
+    const untouched = try on(() => edit("canPublish").count())
+    // spec/outline.md, "A rule's heading and body can be changed": a block that is added takes what is typed next.
+    const quint = () => door().getByRole("textbox", { name: "Quint", exact: true })
+    try on(() => door().getByRole("button", { name: "Edit rule" }).first().click())
+    const block = try on(() => quint().inputValue())
+    try on(() => door().getByRole("button", { name: "Quint", exact: true }).click())
+    try on(() => door().locator("textarea:focus").waitFor())
+    try on(() => page.keyboard.type("typed"))
+    const blocks = try on(() => quint().evaluateAll((nodes) => nodes.map((node) => (node as HTMLTextAreaElement).value)))
+    try check(() => assert.deepStrictEqual({ untouched, blocks }, { untouched: 0, blocks: [block, "typed"] }))
+    try on(() => page.keyboard.press("Escape"))
     try on(() => door().locator(group("moveRule")).last().locator("[data-row]").press("Alt+ArrowUp"))
     const moved = try until(effect () => try on(ruleTitles), (titles) => titles[0] === before[1], (titles) => titles)
     try on(() => door().locator("[data-row]").first().press("Alt+ArrowUp"))
@@ -537,6 +551,16 @@ describe.concurrent("Studio through its server, its files and a browser", () => 
       assert.deepStrictEqual(moved, [...before].reverse())
       assert.deepStrictEqual(reordered, ["Story: Use the door", "Domain"])
     })
+    // spec/index.md, "Edits stay in the page until they are published or discarded": undo takes back the person's last edit, not another spec's newer text on disk.
+    try on(() => page.getByTitle(/^spec\/early\.md/).click())
+    try on(() => page.getByText("All of [it](./100%).", { exact: true }).waitFor())
+    try fs.writeFileString(`${root}/spec/early.md`, "# Earlier\n")
+    try on(() => page.getByRole("heading", { name: /^Earlier/ }).waitFor())
+    try on(() => page.keyboard.press("ControlOrMeta+z"))
+    const other = try on(() => page.getByRole("heading", { level: 1 }).last().textContent())
+    try on(() => page.getByTitle(/^spec\/door\.md/).click())
+    const undone = try until(effect () => try on(headings), (titles) => titles[0] === "Domain", (titles) => titles)
+    try check(() => assert.deepStrictEqual([other, undone], ["Earlier", ["Domain", "Story: Use the door"]]))
     try on(() => door().locator(group("addRule")).and(page.getByRole("button", { name: "Add rule", exact: true })).click())
     try on(() => group("editRule").fill("Draft rule"))
     try on(() => page.keyboard.press("Escape"))
@@ -559,6 +583,28 @@ describe.concurrent("Studio through its server, its files and a browser", () => 
     const blocked = try on(() => edit("publish").isDisabled())
     try check(() => assert.deepStrictEqual([problem, blocked], ["spec/door.md", true]))
     try on(() => page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click())
+    // spec/index.md, "Edits stay in the page until they are published or discarded": a view that did not load is loaded again without them being lost.
+    try on(() => page.route("**/assets/StateGraph-*.js", (route) => route.abort()))
+    try on(() => page.getByRole("tab", { name: "States", exact: true }).click())
+    const retry = () => page.getByRole("button", { name: "Retry", exact: true })
+    try on(() => retry().waitFor())
+    try on(() => page.unroute("**/assets/StateGraph-*.js"))
+    try on(() => retry().click())
+    const locked = () => page.getByRole("button", { name: "State Locked", exact: true })
+    const added = () => page.getByRole("button", { name: /^Transition transition/ })
+    try on(() => locked().click())
+    try on(() => page.getByRole("complementary", { name: "State machine inspector" }).getByRole("button", { name: "Transition", exact: true }).click())
+    try on(() => page.getByRole("button", { name: "Apply to outline", exact: true }).click())
+    try on(() => added().click())
+    try on(() => page.getByRole("button", { name: "View in Story", exact: true }).click())
+    const transition = () => group("moveRule").filter({ hasText: "Transition moves from Locked" })
+    try on(() => transition().locator(group("removeRule")).click())
+    try on(() => transition().waitFor({ state: "detached" }))
+    try on(() => page.getByRole("tab", { name: "States", exact: true }).click())
+    try on(() => locked().waitFor())
+    try on(() => added().waitFor({ state: "detached" }))
+    try on(() => page.getByRole("tab", { name: "Stories", exact: true }).click())
+    try on(() => page.getByRole("heading", { name: /Draft title/ }).waitFor())
     try on(() => edit("canDiscard").click())
     try on(() => edit("discard").click())
     try on(() => door().waitFor())
@@ -568,6 +614,22 @@ describe.concurrent("Studio through its server, its files and a browser", () => 
     const rules = try on(ruleTitles)
     const disk = try fs.readFileString(`${root}/spec/door.md`)
     try check(() => assert.deepStrictEqual([restored, rules, disk], [["Domain", "Story: Use the door"], before, text]))
+    // spec/index.md, "Story: Edit, then publish": a goal and an invariant added to a state in the States view are Quint the tools accept.
+    try on(() => page.getByRole("tab", { name: "States", exact: true }).click())
+    for (const [spec, state] of [["line", "State Open · Empty waiting"], ["tally", "State Tally"]]) {
+      try on(() => page.getByTitle(new RegExp(`^spec/${spec}\\.md`)).click())
+      try on(() => page.getByRole("button", { name: state, exact: true }).click())
+      try on(() => page.getByRole("button", { name: "Goal", exact: true }).click())
+      try on(() => page.getByRole("button", { name: "Invariant", exact: true }).click())
+    }
+    try on(() => edit("canPublish").and(page.getByRole("button", { name: "Publish 2", exact: true })).click())
+    try on(() => edit("publish").click())
+    try on(() => page.getByText("Published", { exact: true }).waitFor())
+    const line = try fs.readFileString(`${root}/spec/line.md`)
+    const accepted = try scratch({ "spec/line.md": line, "spec/tally.md": try fs.readFileString(`${root}/spec/tally.md`) })
+    const spawner = try ChildProcessSpawner
+    const generated = try spawner.exitCode(ChildProcess.make(NODE, [`${TOOLS}/spec.ts`, "gen"], { cwd: accepted, stdout: "ignore", stderr: "inherit" }))
+    try check(() => assert.deepStrictEqual([line.match(/pure def (?:sometimes|always)\w+/g), generated], [["pure def sometimesOpenempty", "pure def alwaysOpenemptyHolds"], 0]))
   }) } }, 120_000)
 
   // spec/components.md, "Story: Inspect a component and its stories"
@@ -595,6 +657,8 @@ describe.concurrent("Studio through its server, its files and a browser", () => 
     values.push(try on(() => value.inputValue()))
     try on(() => value.fill("9"))
     values.push(try on(() => value.inputValue()))
+    try on(() => choose("More", "chooseStory"))
+    values.push(try on(() => value.inputValue()))
     // spec/components.md, "Choosing a component selects its first story and clears prop overrides"
     try on(() => choose("Second", "chooseComponent"))
     values.push(try on(() => value.inputValue()))
@@ -611,7 +675,7 @@ describe.concurrent("Studio through its server, its files and a browser", () => 
     values.push(try on(() => value.inputValue()))
     const design = try on(() => page.getByRole("link", { name: "design.md#preview", exact: true }).getAttribute("href"))
     try check(() => {
-      assert.deepStrictEqual(values, ["1", "2", "9", "5", "6", "8", "1"])
+      assert.deepStrictEqual(values, ["1", "2", "9", "2", "5", "6", "8", "1"])
       assert.equal(design, `vscode://file${root}/design.md`)
     })
   }) } })
@@ -624,7 +688,7 @@ describe.concurrent("Studio through its server, its files and a browser", () => 
     const unlock = "A locked door must be unlocked before it opens"
     const catalog: ComponentIndex = { version: 1, components: [{
       id: "DoorView", name: "DoorView", package: "fixture", title: "DoorView", description: "", source: { file: "src/DoorView.tsx", line: 1 },
-      props: [{ name: "door", kind: "object", required: true }], diagnostics: [],
+      props: [{ name: "door", kind: "object", required: true }, { name: "onSetAlarm", kind: "function", required: false }], diagnostics: [],
       model: { spec: "spec/door.md", module: "door", state: "Door", events: ["setAlarm", "move"] },
       stories: [{ id: "DoorView-model", name: "Model", kind: "model", args: { door: { mode: "Closed", opened: 0, alarm: false } } }],
     }] }
@@ -632,7 +696,7 @@ describe.concurrent("Studio through its server, its files and a browser", () => 
       "spec/door.md": door.replace("### " + unlock, "## Story: Unlock the door\n\n### " + unlock),
       "generated/stories/catalog.json": toJson(catalog),
       "prototype/index.html": '<!doctype html><title>Door</title><button data-story="spec/door.md, &quot;Story: Use the door&quot;" data-quint="setAlarm">Alarm</button><button data-story="spec/door.md, &quot;Story: Unlock the door&quot;" data-quint="move">Unlock</button>',
-      "src/DoorView.tsx": 'export function DoorView({ door }: { door: { alarm: boolean } }) { return <output>{door.alarm ? "alarm on" : "alarm off"}</output>; }\n',
+      "src/DoorView.tsx": 'export function DoorView({ door, onSetAlarm }: { door: { alarm: boolean }; onSetAlarm?: () => void }) { return <><output>{door.alarm ? "alarm on" : "alarm off"}</output><button onClick={onSetAlarm}>Ring</button></>; }\n',
     })
     const generated = try spawner.exitCode(ChildProcess.make(NODE, [`${TOOLS}/spec.ts`, "gen"], { cwd: root, stdout: "ignore", stderr: "inherit" }))
     // The simulation loads the project's generated module, which only Studio's own program can: `spec studio`, as a person starts it.
@@ -642,6 +706,11 @@ describe.concurrent("Studio through its server, its files and a browser", () => 
     const shown = () => page.frameLocator("iframe").getByRole("status")
     const before = try on(() => shown().innerText())
     try on(() => page.getByRole("button", { name: "▶ setAlarm", exact: true }).click())
+    try on(() => shown().filter({ hasText: "alarm on" }).waitFor({ timeout: 15_000 }))
+    try on(() => page.getByRole("button", { name: "Reset simulation" }).click())
+    try on(() => shown().filter({ hasText: "alarm off" }).waitFor({ timeout: 15_000 }))
+    try on(() => page.getByRole("button", { name: "Disable element inspector" }).click())
+    try on(() => page.frameLocator("iframe").getByRole("button", { name: "Ring", exact: true }).click())
     try on(() => shown().filter({ hasText: "alarm on" }).waitFor({ timeout: 15_000 }))
     const api = try client(studioUrl)
     const previewInfo = (try api.get("/api/preview?project=.")).body as { url: string }
@@ -708,6 +777,15 @@ describe.concurrent("Studio through its server, its files and a browser", () => 
     // A prose line that would become a heading is refused.
     const index = (try project()).specs[0]
     const stray = try post("publish", { files: [{ file: index.file, base: index.hash, text: `${index.text}\n## Not meant as a heading\n` }], origins: [] })
+    // spec/outline.md, "Story: Publish only what reads as a spec": so is a fence left open over the headings after it.
+    const sound = "# Home\n\n## Story: One\n\n### First\n\nText.\n\n### Second\n"
+    const kept = (try Effect.try(() => nodesOf(index.file, sound))).map((n) => [n.id, null])
+    const unclosed = try post("publish", { files: [{ file: index.file, base: index.hash, text: sound.replace("Text.", "```") }], origins: kept })
+    const indexText = try fs.readFileString(`${root}/${index.file}`)
+    try check(() => assert.deepStrictEqual(
+      [unclosed.status, /"Story: One \/ Second" would not be a heading/.test(unclosed.body?.error ?? ""), indexText === index.text],
+      [400, true, true],
+    ))
     try check(() => assert.deepStrictEqual({
       escaped: [escaped.status, linkedOut.status, outside],
       elsewhere: [elsewhere, untouched],
@@ -931,6 +1009,11 @@ describe.concurrent("Studio through its server, its files and a browser", () => 
 
     try on(() => page.getByRole("button", { name: "Comment", exact: true }).click())
     try on(() => frame().locator("style[data-vs-proto-cursor]").waitFor({ state: "attached" }))
+    const hoverBox = () => frame().locator("[data-vs-proto-overlay] .hover")
+    try on(() => cta().hover())
+    try on(() => hoverBox().waitFor())
+    try on(() => protoTab().hover())
+    try on(() => hoverBox().waitFor({ state: "hidden" }))
     try on(() => cta().click())
 
     const notesAside = () => page.locator('aside[aria-label="Prototype notes"]')
@@ -1053,6 +1136,9 @@ describe.concurrent("Studio through its server, its files and a browser", () => 
 
     const nonHtmlNote = (try post("prototypes/notes", { op: "add", file: "style.css", xy: [10, 10], note: "css note" })).status
     const oversizedNote = (try post("prototypes/notes", { op: "add", file: "index.html", xy: [10, 10], note: repeatText("a", 2001) })).status
+    const emojiText = "👋" + repeatText("a", 79)
+    const emojiNote = try post("prototypes/notes", { op: "add", file: "index.html", xy: [10, 10], txt: emojiText, note: "wave" })
+    const emojiListed = ((try get("/api/prototypes")).body as PrototypesSnapshot).notes.map((n) => n.txt)
     const oversizedPayload = (try post("prototypes/notes", { op: "add", file: "index.html", xy: [10, 10], note: repeatText("a", 33_000) })).status
 
     const notesPath = `${root}/prototype/.notes.json`
@@ -1070,6 +1156,7 @@ describe.concurrent("Studio through its server, its files and a browser", () => 
       blockedPaths,
       listedFiles,
       validation: [nonHtmlNote, oversizedNote, oversizedPayload],
+      emoji: [emojiNote.status, emojiListed],
       malformed: [malformedGet.status, Boolean(malformedGet.body.notesError), malformedGet.body.notes, malformedPost, malformedPreserved],
     }, {
       tokenChecks: [true, 403, 403, 403],
@@ -1079,6 +1166,7 @@ describe.concurrent("Studio through its server, its files and a browser", () => 
       blockedPaths: [404, 404, 400, 400, 403, 403],
       listedFiles: ["index.html"],
       validation: [400, 400, 413],
+      emoji: [200, [emojiText]],
       malformed: [200, true, [], 409, malformedRaw],
     }))
   }) } })

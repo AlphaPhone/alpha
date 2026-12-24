@@ -13,6 +13,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -45,8 +46,10 @@ data class WalletUiState(
     val holdings: List<WalletHolding> = emptyList(),
     val unreadFamilies: List<WalletFamily> = emptyList(),
     val pendingRequests: List<WalletPendingRequest> = emptyList(),
+    val spentRequests: Set<Long> = emptySet(),
     val pendingAgentApprovals: List<AgentApprovalItem> = emptyList(),
     val operations: List<WalletOperation> = emptyList(),
+    val operationsUnread: Boolean = false,
     val activeSheet: WalletSheet = WalletSheet.NONE,
     val selectedReceiveFamily: WalletFamily = WalletFamily.EVM,
     val copyStatus: WalletCopy = WalletCopy.READY,
@@ -56,6 +59,7 @@ data class WalletUiState(
     val isDeciding: Boolean = false,
     val isMutatingCustody: Boolean = false,
     val biometricAvailable: Boolean = false,
+    val unsureMessage: String? = null,
     val noticeMessage: String? = null,
     val errorMessage: String? = null,
     val passes: List<WalletPassRecord> = emptyList(),
@@ -105,6 +109,19 @@ data class WalletUiState(
             else -> null
         }
 
+    val operationsNotice: String?
+        get() = when {
+            operations.isNotEmpty() -> null
+            isLoading -> "Checking past transfers…"
+            operationsUnread -> "Past transfers unavailable"
+            else -> "No past transfers"
+        }
+
+    val bannerMessage: String?
+        get() = listOfNotNull(
+            unsureMessage, errorMessage.takeUnless { custody == WalletCustody.UNLINKED } ?: noticeMessage,
+        ).joinToString(" ").ifEmpty { null }
+
     val primaryHeroBalanceText: String
         get() {
             balanceNotice?.let { return it }
@@ -135,11 +152,17 @@ class WalletStore(
     private val biometricAuthenticator: WalletBiometricAuthenticator,
     private val nowMs: () -> Long = { System.currentTimeMillis() },
     private val passRepository: WalletPassRepository = InMemoryWalletPassRepository(),
+    before: WalletUiState? = null,
 ) {
     private val _uiState = MutableStateFlow(
-        WalletUiState(biometricAvailable = biometricAuthenticator.isDeviceBiometricAvailable()),
+        WalletUiState(
+            spentRequests = before?.spentRequests.orEmpty(),
+            unsureMessage = before?.unsureMessage,
+            biometricAvailable = biometricAuthenticator.isDeviceBiometricAvailable(),
+        ),
     )
     val uiState: StateFlow<WalletUiState> = _uiState.asStateFlow()
+    private val unanswered = mutableListOf<String>()
     private var refreshGeneration: Long = 0L
     private val passMutex = Mutex()
     private var passesLoaded = false
@@ -147,13 +170,18 @@ class WalletStore(
     internal var passVisit = 0L
         private set
 
+    // spec/app/wallet/transfer.md, "When Alpha opens again, the form and any review are closed, and an asking or a decision that was sent is unknown"
     internal fun detachCrypto() {
         refreshGeneration++
         sheetGeneration++
-        _uiState.update { it.resetCrypto() }
+        val cutShort = unanswered.lastOrNull()
+        unanswered.clear()
+        _uiState.update { it.resetCrypto().copy(unsureMessage = cutShort ?: it.unsureMessage) }
     }
 
     private fun WalletUiState.resetCrypto() = WalletUiState(
+        spentRequests = spentRequests,
+        unsureMessage = unsureMessage,
         biometricAvailable = biometricAvailable,
         activeTab = activeTab,
         activeSheet = if (activeSheet == WalletSheet.ADD_PASS || activeSheet == WalletSheet.PASS_DETAIL) activeSheet else WalletSheet.NONE,
@@ -172,7 +200,8 @@ class WalletStore(
 
     suspend fun refresh() {
         val connected = apiClient.isAgentLinked
-        if (connected && (_uiState.value.isMutatingCustody || _uiState.value.isDeciding)) return
+        val state = _uiState.value
+        if (connected && (state.isMutatingCustody || state.isDeciding || state.sendDraft.isSubmitting || state.isReviewLoading)) return
         val generation = ++refreshGeneration
         val bioAvailable = biometricAuthenticator.isDeviceBiometricAvailable()
         if (!connected) {
@@ -204,6 +233,7 @@ class WalletStore(
                         state.resetCrypto().copy(
                             custody = custody,
                             unreadFamilies = if (hasWallet) WalletFamily.entries else emptyList(),
+                            operationsUnread = hasWallet,
                             errorMessage = message,
                         )
                     }
@@ -282,8 +312,9 @@ class WalletStore(
                 isLoading = false,
                 holdings = balances?.holdings.orEmpty().filterNot { it.family in unread },
                 unreadFamilies = unread,
-                pendingRequests = (requestsRes as? WalletApiResult.Ok)?.data.orEmpty(),
+                pendingRequests = (requestsRes as? WalletApiResult.Ok)?.data.orEmpty().sortedByDescending { it.isAgentAsked },
                 operations = (activityRes as? WalletApiResult.Ok)?.data.orEmpty(),
+                operationsUnread = activityRes !is WalletApiResult.Ok,
                 pendingAgentApprovals = (approvalsRes as? WalletApiResult.Ok)?.data.orEmpty(),
                 activeReview = if (closeReview) null else state.activeReview,
                 activeSheet = if (closeReview) WalletSheet.NONE else state.activeSheet,
@@ -291,6 +322,26 @@ class WalletStore(
                 errorMessage = failure,
             )
         }
+    }
+
+    // spec/app/wallet/transfer.md, "A decision ends as the agent says: submitted, signed but unresolved, declined, turned down, or unknown"
+    /** Sends once what the agent may act on; the owner is told [unsure] when no answer can be trusted or the session ends first. */
+    private suspend fun <T> sendOnce(unsure: String, send: suspend () -> WalletApiResult<T>): WalletApiResult<T> {
+        unanswered += unsure
+        _uiState.update { it.copy(unsureMessage = null) }
+        val result = send()
+        unanswered -= unsure
+        if (result is WalletApiResult.Unavailable) tellUnsure(unsure)
+        return result
+    }
+
+    private fun tellUnsure(message: String) {
+        _uiState.update { it.copy(unsureMessage = message, noticeMessage = null, errorMessage = null) }
+    }
+
+    private suspend fun rereadAfterUnknown() {
+        _uiState.first { !it.sendDraft.isSubmitting && !it.isReviewLoading }
+        refresh()
     }
 
     suspend fun createWallet() = changeCustody("Alpha Wallet created and sealed on device.") {
@@ -308,7 +359,7 @@ class WalletStore(
     ) {
         if (_uiState.value.isCryptoBusy) return
         val generation = ++refreshGeneration
-        _uiState.update { it.copy(isMutatingCustody = true, errorMessage = null, noticeMessage = null) }
+        _uiState.update { it.copy(isMutatingCustody = true, unsureMessage = null, errorMessage = null, noticeMessage = null) }
         try {
             val result = mutate()
             if (generation != refreshGeneration) return
@@ -459,23 +510,36 @@ class WalletStore(
         val draft = state.sendDraft.copy(isSubmitting = true, error = null)
         _uiState.update { it.copy(sendDraft = draft) }
         try {
-            val result = apiClient.submitSendRequest(holding.family, holding.asset, recipient, amount)
+            val result = sendOnce("Couldn't confirm the request. Check pending requests before sending again.") {
+                apiClient.submitSendRequest(holding.family, holding.asset, recipient, amount)
+            }
             val current = _uiState.value
-            if (generation != sheetGeneration || current.activeSheet != WalletSheet.SEND || current.sendDraft !== draft) return false
-            val error = when (result) {
+            val shown = generation == sheetGeneration && current.activeSheet == WalletSheet.SEND && current.sendDraft === draft
+            when (result) {
                 is WalletApiResult.Ok -> {
                     val asked = result.data
-                    if (current.canSend && resolveSelectedSendHolding(current) == holding && !asked.isAgentAsked &&
+                    _uiState.update { state ->
+                        state.copy(pendingRequests = state.pendingRequests.filterNot { it.id == asked.id } + asked)
+                    }
+                    if (shown && current.canSend && resolveSelectedSendHolding(current) == holding && !asked.isAgentAsked &&
                         asked.family == holding.family && asked.asset == holding.asset && asked.symbol == holding.symbol &&
                         sameAddress(holding.family, asked.recipient, recipient) &&
                         WalletUnits.parseHumanAmountToAtomic(asked.amount, holding.decimals) == units
                     ) return openTransferReview(asked.id, asked, holding)
-                    "The returned request does not match this draft. Check pending requests."
+                    if (shown) {
+                        closeSheet()
+                        tellUnsure("The returned request does not match this draft. Check pending requests.")
+                    }
+                    rereadAfterUnknown()
                 }
-                is WalletApiResult.Refused -> result.message
-                is WalletApiResult.Unavailable -> result.message
+                is WalletApiResult.Refused -> if (shown) {
+                    _uiState.update { it.copy(sendDraft = draft.copy(isSubmitting = false, error = result.message)) }
+                }
+                is WalletApiResult.Unavailable -> {
+                    if (shown) closeSheet()
+                    rereadAfterUnknown()
+                }
             }
-            _uiState.update { it.copy(sendDraft = draft.copy(isSubmitting = false, error = error)) }
             return false
         } finally {
             _uiState.update { if (it.sendDraft === draft) it.copy(sendDraft = draft.copy(isSubmitting = false)) else it }
@@ -491,7 +555,8 @@ class WalletStore(
         expected: WalletPendingRequest?,
         selected: WalletHolding?,
     ): Boolean {
-        if (requestId <= 0L || _uiState.value.isCryptoBusy || _uiState.value.custody != WalletCustody.READY) return false
+        if (requestId <= 0L || _uiState.value.isCryptoBusy || _uiState.value.custody != WalletCustody.READY ||
+            requestId in _uiState.value.spentRequests) return false
         val generation = ++sheetGeneration
         _uiState.update {
             it.copy(
@@ -543,7 +608,7 @@ class WalletStore(
 
     private suspend fun confirmApproval(title: String, subtitle: String): Boolean {
         if (_uiState.value.isCryptoBusy) return false
-        _uiState.update { it.copy(isDeciding = true, errorMessage = null, noticeMessage = null) }
+        _uiState.update { it.copy(isDeciding = true, unsureMessage = null, errorMessage = null, noticeMessage = null) }
         var verified = false
         try {
             when (biometricAuthenticator.authenticate(title, subtitle)) {
@@ -582,12 +647,15 @@ class WalletStore(
             _uiState.update { it.copy(isDeciding = false, errorMessage = "Review expired or changed. Reopen it to approve.") }
             return false
         }
-        val result = apiClient.decideTransfer(
-            requestId = terms.requestId,
-            approve = true,
-            intentId = terms.intentId,
-            commitment = terms.commitment,
-        )
+        _uiState.update { it.copy(spentRequests = it.spentRequests + terms.requestId) }
+        val result = sendOnce("Couldn't confirm the transfer. Check past transfers before sending again.") {
+            apiClient.decideTransfer(
+                requestId = terms.requestId,
+                approve = true,
+                intentId = terms.intentId,
+                commitment = terms.commitment,
+            )
+        }
         return when (result) {
             is WalletApiResult.Ok -> {
                 val statusMsg = if (result.data.equals("unresolved", ignoreCase = true)) {
@@ -607,11 +675,14 @@ class WalletStore(
                 true
             }
             is WalletApiResult.Refused -> {
-                _uiState.update { it.copy(isDeciding = false, errorMessage = result.message) }
+                _uiState.update {
+                    it.copy(isDeciding = false, spentRequests = it.spentRequests - terms.requestId, errorMessage = result.message)
+                }
                 false
             }
             is WalletApiResult.Unavailable -> {
-                _uiState.update { it.copy(isDeciding = false, errorMessage = result.message) }
+                _uiState.update { it.copy(isDeciding = false, activeReview = null, activeSheet = WalletSheet.NONE) }
+                rereadAfterUnknown()
                 false
             }
         }
@@ -620,7 +691,9 @@ class WalletStore(
     suspend fun declineTransferRequest(requestId: Long): Boolean {
         if (_uiState.value.isCryptoBusy) return false
         _uiState.update { it.copy(isDeciding = true, errorMessage = null) }
-        val result = apiClient.decideTransfer(requestId = requestId, approve = false)
+        val result = sendOnce("Couldn't confirm the decline. Check pending requests.") {
+            apiClient.decideTransfer(requestId = requestId, approve = false)
+        }
         return when (result) {
             is WalletApiResult.Ok -> {
                 _uiState.update {
@@ -639,7 +712,14 @@ class WalletStore(
                 false
             }
             is WalletApiResult.Unavailable -> {
-                _uiState.update { it.copy(isDeciding = false, errorMessage = result.message) }
+                _uiState.update {
+                    it.copy(
+                        isDeciding = false,
+                        activeReview = if (it.activeReview?.requestId == requestId) null else it.activeReview,
+                        activeSheet = if (it.activeReview?.requestId == requestId) WalletSheet.NONE else it.activeSheet,
+                    )
+                }
+                rereadAfterUnknown()
                 false
             }
         }
@@ -656,7 +736,10 @@ class WalletStore(
         }
 
         _uiState.update { it.copy(isDeciding = true, errorMessage = null) }
-        return when (val res = apiClient.resolveAgentApproval(item.id, item.revision, approve)) {
+        val res = sendOnce("Couldn't confirm the decision. Check pending requests.") {
+            apiClient.resolveAgentApproval(item.id, item.revision, approve)
+        }
+        return when (res) {
             is WalletApiResult.Ok -> {
                 _uiState.update {
                     it.copy(
@@ -672,7 +755,8 @@ class WalletStore(
                 false
             }
             is WalletApiResult.Unavailable -> {
-                _uiState.update { it.copy(isDeciding = false, errorMessage = res.message) }
+                _uiState.update { it.copy(isDeciding = false) }
+                rereadAfterUnknown()
                 false
             }
         }
@@ -696,7 +780,7 @@ class WalletStore(
     }
 
     fun dismissNotice() {
-        _uiState.update { it.copy(noticeMessage = null, errorMessage = null) }
+        _uiState.update { it.copy(unsureMessage = null, noticeMessage = null, errorMessage = null) }
     }
 
     fun selectTab(tab: WalletSectionTab) {
@@ -858,14 +942,14 @@ class WalletStore(
     }
 
     suspend fun addManualPass(draft: ManualPassDraft): PassSaveResult {
-        val cleanTitle = draft.title.trim().take(WalletPassSecurity.MAX_TITLE_LENGTH)
+        val cleanTitle = draft.title.trim().shortened(WalletPassSecurity.MAX_TITLE_LENGTH)
         if (cleanTitle.isEmpty()) {
             val msg = "Enter a pass title."
             _uiState.update { it.copy(passErrorMessage = msg, passNoticeMessage = null) }
             return PassSaveResult.Rejected(msg)
         }
-        val cleanOrg = draft.organization.trim().take(WalletPassSecurity.MAX_ORG_LENGTH)
-        val cleanSubtitle = draft.subtitle.trim().take(WalletPassSecurity.MAX_SUBTITLE_LENGTH)
+        val cleanOrg = draft.organization.trim().shortened(WalletPassSecurity.MAX_ORG_LENGTH)
+        val cleanSubtitle = draft.subtitle.trim().shortened(WalletPassSecurity.MAX_SUBTITLE_LENGTH)
         val cleanBarcode = if (draft.barcodeFormat == PassBarcodeFormat.NONE) {
             ""
         } else {
@@ -876,13 +960,14 @@ class WalletStore(
             }
             draft.barcodeValue.takeUnless { it.isBlank() }.orEmpty()
         }
-        val cleanNotes = draft.notes.trim().take(WalletPassSecurity.MAX_NOTES_LENGTH)
-        val extraFields = if (draft.detailValue.trim().isNotEmpty()) {
+        val cleanNotes = draft.notes.trim().shortened(WalletPassSecurity.MAX_NOTES_LENGTH)
+        val cleanDetail = draft.detailValue.trim().shortened(80)
+        val extraFields = if (cleanDetail.isNotEmpty()) {
             listOf(
                 PassField(
                     key = "detail",
-                    label = draft.detailLabel.trim().ifEmpty { "Details" },
-                    value = draft.detailValue.trim(),
+                    label = draft.detailLabel.trim().shortened(48).ifEmpty { "Details" },
+                    value = cleanDetail,
                 ),
             )
         } else {
@@ -918,12 +1003,12 @@ class WalletStore(
             return PassSaveResult.Rejected(validation.reason)
         }
         val valid = validation as BankUrlValidation.Valid
-        val cleanName = name.trim().take(WalletPassSecurity.MAX_TITLE_LENGTH).ifEmpty { valid.host }
+        val cleanName = name.trim().shortened(WalletPassSecurity.MAX_TITLE_LENGTH).ifEmpty { valid.host }
         val record = WalletPassRecord(
             id = "bank-${UUID.randomUUID()}",
             kind = PassKind.BANK_LINK,
             title = cleanName,
-            organization = cleanName,
+            organization = cleanName.shortened(WalletPassSecurity.MAX_ORG_LENGTH),
             subtitle = valid.host,
             barcodeFormat = PassBarcodeFormat.NONE,
             barcodeValue = "",

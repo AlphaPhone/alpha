@@ -21,6 +21,12 @@ export const VITEST_CONFIG_NAMES = [
   "vite.config.mjs",
 ];
 
+/** The members of a runner or suite that register tests or lead to a call that does. */
+const MODIFIERS = new Set([
+  "skip", "only", "todo", "fails", "concurrent", "sequential", "shuffle", "each", "for", "skipIf", "runIf", "extend",
+  "it", "test", "describe", "suite", "effect", "live", "scoped", "scopedLive", "layer", "prop", "expectFailure",
+]);
+
 type Tokens = NonNullable<ReturnType<typeof tokenize>>;
 
 export function scriptTests(tokens: Tokens) {
@@ -177,6 +183,7 @@ export function scriptTests(tokens: Tokens) {
       const access = member(j);
       if (access) {
         const [method, next] = access;
+        if (!MODIFIERS.has(method)) return;
         modifier = method;
         if (modifier === "skip" || modifier === "todo") skipped = true;
         if (modifier === "layer") layered = suite = true;

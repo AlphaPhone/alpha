@@ -305,6 +305,7 @@ internal fun NotesScreen(
     onClearCompletedChecklist: (String) -> Unit = {},
     onAddToChecklist: (String) -> Unit,
     onDeleteNote: (String) -> Unit,
+    onKeepAsNew: (NoteEntry) -> Unit,
     onUndoDelete: () -> Unit = {},
     onDismissUndoDelete: () -> Unit = {},
     onRestoreTrashedNote: (String, String) -> Unit = { _, _ -> },
@@ -396,6 +397,7 @@ internal fun NotesScreen(
                 onClearCompletedChecklist = { onClearCompletedChecklist(editingNote.id) },
                 onAddToChecklist = { onAddToChecklist(editingNote.id) },
                 onDeleteNote = { onDeleteNote(editingNote.id) },
+                onKeepAsNew = if (editingNote.id in uiState.deletedElsewhere) ({ onKeepAsNew(editingNote) }) else null,
                 onOpenMoveSheet = { onMoveSheetChange(editingNote.id) },
                 onAskAlpha = { onAskAlpha(editor.visit) },
                 onDismissAlphaAnalysis = { ready?.let(onDismissAlphaAnalysis) },
@@ -1876,6 +1878,7 @@ private fun NoteEditorScreen(
     onClearCompletedChecklist: () -> Unit,
     onAddToChecklist: () -> Unit,
     onDeleteNote: () -> Unit,
+    onKeepAsNew: (() -> Unit)?,
     onOpenMoveSheet: () -> Unit,
     onAskAlpha: () -> Unit,
     onDismissAlphaAnalysis: () -> Unit,
@@ -2177,6 +2180,16 @@ private fun NoteEditorScreen(
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            if (onKeepAsNew != null) {
+                item(key = "deleted-elsewhere") {
+                    Text(
+                        text = "This note was deleted elsewhere. Your changes are only on this phone.",
+                        color = palette.muted,
+                        fontSize = 14.sp,
+                    )
+                    TextButton(onClick = onKeepAsNew) { Text("Keep as a new note", color = palette.accent) }
+                }
+            }
             if (!note.canAddChecklist) {
                 item(key = "format-notice") {
                     val message = when (note.sourceKind) {

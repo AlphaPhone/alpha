@@ -43,6 +43,7 @@ interface Draft {
   readonly unreadable?: string
   readonly submission?: string
   readonly device?: WorkflowPhone
+  readonly storedDevice?: PhoneWorkflowSpec["device"]
   readonly choices?: SourceChoices
 }
 
@@ -149,8 +150,9 @@ function specification(state: Build.Builder, draft: Draft): PhoneWorkflowSpec {
   const trigger: PhoneWorkflowTrigger = preset === "Manual" ? { kind: "manual" } : {
     kind: "time", localTime: clockTime(hour, minute), timeZone: draft.zone, days: preset === "Daily" ? [0, 1, 2, 3, 4, 5, 6] : [...days].sort(),
   }
-  const device = draft.device !== undefined && draft.steps.some(phoneStepUsesDevice)
-    ? { installationId: draft.device.installationId, enrollmentId: draft.device.enrollmentId } : undefined
+  const target = draft.device ?? draft.storedDevice
+  const device = target !== undefined && draft.steps.some(phoneStepUsesDevice)
+    ? { installationId: target.installationId, enrollmentId: target.enrollmentId } : undefined
   return { version: 1, name: draft.name.trim(), description: draft.description, trigger, steps: draft.steps,
     ...(device === undefined ? {} : { device }) }
 }
@@ -534,6 +536,7 @@ effect function offer(ticket: number, row: number): Build.Event!!Needs {
   const steps = restored === undefined ? [] : shapes(restored.steps)
   if (!current.open || current.owner !== live.owner || current.workflow !== row || !Build.canOfferRead(current, ticket, steps)) return failed
   if (!box.replace(draft, { ...draft, owner: live.owner, target, storedWorkflowId: undefined, editProblem: stale ? "changed" : undefined, catalog, device, choices: undefined,
+    storedDevice: restored === undefined ? draft.device ?? draft.storedDevice : restored.device,
     name: restored?.name ?? draft.name, description: restored?.description ?? draft.description, steps: restored?.steps ?? draft.steps,
     held: prior?.held ?? draft.held, submission: empty ? submission : draft.submission,
     zone: restored?.trigger.kind === "time" ? restored.trigger.timeZone : draft.zone || localTimeZone() })) return failed
@@ -845,7 +848,7 @@ export effect function resolveDraft(choice: "keepMine" | "takeSaved"): void!!(Ag
   const when = timing(saved.trigger)
   const next = {
     ...emptyEditor(current), discardingTarget: undefined,
-    name: saved.name, description: saved.description, steps: saved.steps, held: saved.held,
+    name: saved.name, description: saved.description, steps: saved.steps, held: saved.held, storedDevice: saved.device,
     zone: saved.trigger.kind === "time" ? saved.trigger.timeZone : current.zone,
   }
   try ignore(machine.send({ type: "takeSaved", steps, name, when }, (live) => sameConflict(live) && box.replace(current, next)))

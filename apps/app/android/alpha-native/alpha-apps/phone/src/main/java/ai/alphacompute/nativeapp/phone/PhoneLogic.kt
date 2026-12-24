@@ -8,6 +8,7 @@ import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import ai.alphacompute.nativeapp.common.ipc.CallAgentInsight
 import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import java.text.Normalizer
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineDispatcher
@@ -96,8 +97,11 @@ enum class CallDirection {
     OUTGOING,
     MISSED,
     REJECTED,
+    BLOCKED,
     VOICEMAIL,
 }
+
+data class ContactNumber(val number: String, val label: String)
 
 data class ContactEntry(
     val id: String,
@@ -109,10 +113,19 @@ data class ContactEntry(
     val isFavorite: Boolean = false,
     val photoUri: String? = null,
     val photoThumbnailUri: String? = null,
+    val otherNumbers: List<ContactNumber> = emptyList(),
 ) {
     val numericContactId: Long?
         get() = id.removePrefix("sys-").toLongOrNull()
+
+    val numbers: List<ContactNumber>
+        get() = listOf(ContactNumber(phoneNumber, phoneLabel)) + otherNumbers
+
+    fun labelOf(number: String): String =
+        numbers.firstOrNull { PhoneBlockingUtils.numbersMatch(it.number, number) }?.label ?: phoneLabel
 }
+
+internal const val UNKNOWN_CALLER = "Unknown caller"
 
 data class CallLogEntry(
     val id: String,
@@ -126,7 +139,7 @@ data class CallLogEntry(
     val agentInsight: CallAgentInsight? = null,
 ) {
     internal val recentTitle: String
-        get() = displayName ?: agentInsight?.label ?: phoneNumber
+        get() = displayName ?: agentInsight?.label ?: phoneNumber.ifBlank { UNKNOWN_CALLER }
 
     internal fun recentSubtitle(phoneLabel: String?): String = buildString {
         when {
@@ -168,6 +181,8 @@ data class ActiveCallState(
     val token: Long = 0L,
     val isHeld: Boolean = false,
     val connectedAtMs: Long? = null,
+    /** The SIMs Android waits for the owner to choose between, and empty for a call that needs no choice. */
+    val lines: List<String> = emptyList(),
 )
 
 enum class NewContactField(val label: String) {
@@ -212,6 +227,7 @@ data class PhoneUiState(
     val providerRead: Long? = null,
     val voicemailSource: PhoneDataSource = PhoneDataSource.PERMISSION_REQUIRED,
     val voicemailPlayback: VoicemailPlaybackState = VoicemailPlaybackState(),
+    val pendingVoicemailDelete: VoicemailEntry? = null,
     val blockedNumbers: List<BlockedNumberEntry> = emptyList(),
     val canUseSystemBlocking: Boolean = false,
     val showBlockedNumbersSheet: Boolean = false,
@@ -299,22 +315,28 @@ object T9DialMatcher {
 
     /**
      * Matches contacts against a keypad digit sequence via either phone digits or T9 name encoding
-     * (whole name or individual word prefixes such as first/last name).
+     * (whole name or individual word prefixes such as first/last name). A contact matched only by one
+     * of its other numbers is returned with that number as its [ContactEntry.phoneNumber].
      */
     fun matchContacts(dialInput: String, contacts: List<ContactEntry>): List<ContactEntry> {
         val cleanQuery = dialInput.filter { it.isDigit() }
         if (cleanQuery.isEmpty()) return emptyList()
 
-        return contacts.filter { contact ->
+        return contacts.mapNotNull { contact ->
             val phoneDigits = digitsOnly(contact.phoneNumber)
-            if (phoneDigits.contains(cleanQuery)) return@filter true
+            if (phoneDigits.contains(cleanQuery)) return@mapNotNull contact
 
             val fullT9 = encodeNameToT9(contact.name)
-            if (fullT9.contains(cleanQuery)) return@filter true
+            if (fullT9.contains(cleanQuery)) return@mapNotNull contact
 
-            contact.name
+            val namedByWord = contact.name
                 .split(Regex("\\s+"))
                 .any { token -> encodeNameToT9(token).startsWith(cleanQuery) }
+            if (namedByWord) return@mapNotNull contact
+
+            contact.otherNumbers
+                .firstOrNull { digitsOnly(it.number).contains(cleanQuery) }
+                ?.let { contact.copy(phoneNumber = it.number, phoneLabel = it.label) }
         }.sortedWith(
             compareByDescending<ContactEntry> { contact ->
                 val words = contact.name.split(Regex("\\s+"))
@@ -353,7 +375,7 @@ object ContactsOrganizer {
             c.name.lowercase().contains(lower) ||
                 c.role?.lowercase()?.contains(lower) == true ||
                 c.email?.lowercase()?.contains(lower) == true ||
-                (digitQuery.isNotEmpty() && T9DialMatcher.digitsOnly(c.phoneNumber).contains(digitQuery))
+                (digitQuery.isNotEmpty() && c.numbers.any { T9DialMatcher.digitsOnly(it.number).contains(digitQuery) })
         }.sortedBy { it.name.lowercase() }
     }
 
@@ -361,17 +383,20 @@ object ContactsOrganizer {
         return contacts
             .sortedBy { it.name.lowercase() }
             .groupBy { entry ->
-                val first = entry.name.trim().firstOrNull()?.uppercaseChar()
+                val first = Normalizer.normalize(entry.name.trim().take(1), Normalizer.Form.NFD).firstOrNull()?.uppercaseChar()
                 if (first != null && first in 'A'..'Z') first else '#'
             }
+            .toSortedMap(compareBy({ it == '#' }, { it }))
     }
 
     internal fun contactIndex(contacts: List<ContactEntry>): Map<String, ContactEntry?> {
         val unique = HashMap<String, ContactEntry?>()
         for (contact in contacts) {
-            val key = PhoneBlockingUtils.normalizeDigits(contact.phoneNumber)
-            if (key.length < 7) continue
-            unique[key] = if (key in unique && unique[key]?.id != contact.id) null else contact
+            for (entry in contact.numbers) {
+                val key = PhoneBlockingUtils.normalizeDigits(entry.number)
+                if (key.length < 7) continue
+                unique[key] = if (key in unique && unique[key]?.id != contact.id) null else contact
+            }
         }
         return unique
     }
@@ -379,7 +404,9 @@ object ContactsOrganizer {
     fun resolveContactByNumber(phoneNumber: String, contacts: List<ContactEntry>): ContactEntry? {
         val key = PhoneBlockingUtils.normalizeDigits(phoneNumber)
         if (key.length < 7) return null
-        return contacts.singleOrNull { PhoneBlockingUtils.normalizeDigits(it.phoneNumber) == key }
+        return contacts.singleOrNull { contact ->
+            contact.numbers.any { PhoneBlockingUtils.normalizeDigits(it.number) == key }
+        }
     }
 }
 
@@ -458,6 +485,7 @@ class PhoneStore(
                 callHandoff = null,
                 callNotice = null,
                 voicemailPlayback = VoicemailPlaybackState(),
+                pendingVoicemailDelete = null,
                 searchQuery = if (state.selectedTab == PhoneTab.RECENTS) "" else state.searchQuery,
             )
         }
@@ -470,6 +498,7 @@ class PhoneStore(
             selectedTab = tab,
             contactDetail = null,
             voicemailPlayback = VoicemailPlaybackState(),
+            pendingVoicemailDelete = null,
             providerRead = if (read && providerRead != null) nextRead.incrementAndGet() else providerRead,
         )
     }
@@ -506,6 +535,7 @@ class PhoneStore(
                 providerRead = if (lostCalls && state.providerRead != null) nextRead.incrementAndGet() else state.providerRead,
                 voicemails = emptyList(),
                 voicemailPlayback = VoicemailPlaybackState(),
+                pendingVoicemailDelete = null,
                 voicemailSource = if (lostVoicemail) PhoneDataSource.PERMISSION_REQUIRED else state.voicemailSource,
             ).withoutUnavailableTab()
         }
@@ -576,6 +606,7 @@ class PhoneStore(
                 voicemailPlayback = state.voicemailPlayback.takeIf { play ->
                     play.voicemailId == null || sysVoicemails?.any { it.id == play.voicemailId } == true
                 } ?: VoicemailPlaybackState(),
+                pendingVoicemailDelete = state.pendingVoicemailDelete?.takeIf { asked -> sysVoicemails?.any(asked::isSameVoicemail) == true },
                 voicemailSource = when {
                     !carrierReady -> PhoneDataSource.PERMISSION_REQUIRED
                     sysVoicemails == null -> PhoneDataSource.FAILED
@@ -929,6 +960,10 @@ class PhoneStore(
         TelecomCallBridge.answerActiveCall()
     }
 
+    fun chooseLine(index: Int) {
+        TelecomCallBridge.chooseLine(index)
+    }
+
     fun endCall() {
         TelecomCallBridge.endOrRejectActiveCall()
     }
@@ -1032,7 +1067,7 @@ class PhoneStore(
             if (target.displayName.isNullOrBlank()) {
                 return CallAgentInsight(
                     label = contact.name,
-                    detail = "Saved contact (${contact.phoneLabel})",
+                    detail = "Saved contact (${contact.labelOf(target.phoneNumber)})",
                     isVoicemailSummary = false,
                 )
             }
@@ -1071,11 +1106,32 @@ class PhoneStore(
         }
     }
 
-    fun deleteVoicemail(voicemailId: String, expected: VoicemailEntry? = null) {
-        if (expected != null && _uiState.value.voicemails.none {
-                it.id == voicemailId && it.contentUri == expected.contentUri && it.phoneNumber == expected.phoneNumber
-            }
-        ) return
+    // spec/app/phone/voicemail.md, "Delete asks first, stops playback, and Keep closes the question"
+    internal fun askDeleteVoicemail(voicemail: VoicemailEntry) {
+        _uiState.update { state ->
+            if (state.voicemails.none(voicemail::isSameVoicemail)) state
+            else state.copy(
+                pendingVoicemailDelete = voicemail,
+                voicemailPlayback = VoicemailPlaybackState(speakerOn = state.voicemailPlayback.speakerOn),
+            )
+        }
+    }
+
+    internal fun keepVoicemail() {
+        _uiState.update { it.copy(pendingVoicemailDelete = null) }
+    }
+
+    // spec/app/phone/voicemail.md, "A voicemail is removed only by confirming, once"
+    internal fun confirmDeleteVoicemail(voicemail: VoicemailEntry) {
+        val before = _uiState.getAndUpdate { state ->
+            if (state.pendingVoicemailDelete == voicemail) state.copy(pendingVoicemailDelete = null) else state
+        }
+        if (before.pendingVoicemailDelete == voicemail && before.voicemails.any(voicemail::isSameVoicemail)) {
+            deleteVoicemail(voicemail.id)
+        }
+    }
+
+    fun deleteVoicemail(voicemailId: String) {
         if (!systemProvider.deleteSystemVoicemail(voicemailId)) {
             _uiState.update { it.copy(phoneStatusMessage = "Could not delete this voicemail.") }
             return

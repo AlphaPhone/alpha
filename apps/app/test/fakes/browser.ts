@@ -1,5 +1,5 @@
 // spec/app/browser/index.md, "Story: Open, pick and close tabs"; spec/app/browser/address.md, "Story: Watch a page load"
-import type { BrowserBookmarkList, BrowserPageGuard, BrowserSavedState, BrowserTabHostPlugin, BrowserTabState } from "@elizaos/os-bridges";
+import type { BrowserBookmarkList, BrowserPageGuard, BrowserSavedState, BrowserTabHostPlugin, BrowserTabNotice, BrowserTabState } from "@elizaos/os-bridges";
 import { type Faked, plugin, rejection } from "./phone.ts";
 
 interface TabEvents {
@@ -10,6 +10,7 @@ interface TabEvents {
   showDownloads: { session: string };
   openWebLink: { url: string };
   readingOverlay: Record<string, unknown>;
+  notice: BrowserTabNotice;
 }
 
 /** One native tab of the fake tab host: its web view's history and what it shows. */
@@ -65,10 +66,14 @@ export interface BrowserScene {
   showInFiles: (() => void) | undefined;
   openWebLink?: (url: string) => void;
   emitReadingOverlay?: (event: Record<string, unknown>) => void;
+  /** The host telling the owner `message` about its first tab, in this launch's session or the one named. */
+  emitNotice?: (message: string, from?: string) => void;
   respondReading?: (options: { readonly session: string; readonly requestId: string; readonly approved: boolean }) => Promise<void>;
   navigateFromPage?: (id: string, url: string) => void;
   /** A page of tab `opener` opening `url` in a new tab `id`, as a link with a target does. */
   openFromPage?: (opener: string, id: string, url: string) => void;
+  /** The page of tab `id` closing its own tab. */
+  closeFromPage?: (id: string) => void;
   /** The committed page of tab `id` replacing its own address, as a single-page site does. */
   readdressFromPage?: (id: string, url: string) => void;
   /** A load commits only once this settles: while it waits, the page is loading. */
@@ -266,6 +271,7 @@ export function alphaBrowser(world: BrowserScene): Faked {
     world.openWebLink = (url) => emit("openWebLink", { url });
     world.emitFindResult = (event) => emit("findResult", event);
     world.emitReadingOverlay = (event) => emit("readingOverlay", { session, ...event });
+    world.emitNotice = (message, from = session) => emit("notice", { session: from, id: [...world.tabs.keys()][0] ?? "", message });
     const stateOf = (tab: Held): BrowserTabState => {
       const url = tab.history[tab.at];
       return {
@@ -379,6 +385,10 @@ export function alphaBrowser(world: BrowserScene): Faked {
       world.tabs.set(id, tab);
       emit("tabOpened", { session, id, opener, private: tab.private });
       go(tab, url);
+    };
+    world.closeFromPage = (id) => {
+      world.tabs.delete(id);
+      emit("tabClosed", { session, id });
     };
     const held = (options: { session: string; id: string }) => {
       world.calls.push("tab");
@@ -495,10 +505,16 @@ export function alphaBrowser(world: BrowserScene): Faked {
       bookmarks: () => {
         world.calls.push("bookmarks");
         return Promise.resolve(world.holdBookmarks).then(() => {
-          if (refuses("bookmarks:damaged")) throw rejection("Bookmark list damaged");
+          if (refuses("bookmarks:damaged")) throw rejection("Saved bookmarks are damaged", "bookmarks-damaged");
           if (refuses("bookmarks")) throw rejection("Could not read bookmarks");
           return listed();
         });
+      },
+      replaceBookmarks: () => {
+        if (refuses("replaceBookmarks")) return Promise.reject(rejection("Could not replace bookmarks"));
+        world.bookmarks = [];
+        world.refusing = world.refusing?.filter((method) => method !== "bookmarks:damaged");
+        return Promise.resolve(listed());
       },
       setBookmark: ({ url, saved, title }) => {
         if (refuses("setBookmark")) return Promise.reject(rejection("Could not save bookmarks"));

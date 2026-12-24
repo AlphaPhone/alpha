@@ -50,6 +50,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -367,6 +368,10 @@ internal fun AssistantScreen(
         onClearTurnSelection()
     }
 
+    BackHandler(enabled = !drawerState.isOpen && !searchOpen && uiState.selectedTurnId == null && uiState.editingTurn != null) {
+        onCancelEditing()
+    }
+
     ModalNavigationDrawer(
         drawerState = drawerState,
         drawerContent = {
@@ -420,16 +425,19 @@ internal fun AssistantScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
                 )
-                Column(modifier = Modifier.weight(1f)) {
+                val shownAtMs = remember(drawerState.targetValue) { System.currentTimeMillis() }
+                LazyColumn(modifier = Modifier.weight(1f)) {
                     if (uiState.threads.isEmpty()) {
-                        Text(
-                            text = "No conversations yet",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
-                        )
+                        item {
+                            Text(
+                                text = "No conversations yet",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
+                            )
+                        }
                     } else {
-                        uiState.threads.forEach { thread ->
+                        items(uiState.threads, key = { it.id }) { thread ->
                             NavigationDrawerItem(
                                 label = {
                                     Column {
@@ -440,7 +448,7 @@ internal fun AssistantScreen(
                                             style = MaterialTheme.typography.bodyLarge,
                                         )
                                         Text(
-                                            text = thread.updatedLabel,
+                                            text = thread.updatedLabelAt(shownAtMs),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )

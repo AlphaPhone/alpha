@@ -10,7 +10,16 @@ import android.app.NotificationManager;
 import android.content.ComponentName;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
+import android.os.Bundle;
+import android.telecom.Call;
+import android.telecom.PhoneAccount;
+import android.telecom.PhoneAccountHandle;
+import android.telecom.TelecomManager;
+import android.view.View;
 import com.android.incallui.InCallServiceImpl;
+import java.lang.reflect.Proxy;
+import java.util.ArrayList;
+import java.util.List;
 import org.junit.After;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -21,7 +30,10 @@ import org.robolectric.android.controller.ServiceController;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
+import org.robolectric.shadow.api.Shadow;
 import org.robolectric.shadows.ShadowNotificationManager;
+import org.robolectric.util.ReflectionHelpers;
+import org.robolectric.util.ReflectionHelpers.ClassParameter;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35, shadows = AlphaInCallServiceTest.FullScreenIntentShadowNotificationManager.class)
@@ -62,6 +74,53 @@ public final class AlphaInCallServiceTest {
 
             FullScreenIntentShadowNotificationManager.fullScreenIntentAllowed = false;
             assertTrue(AlphaInCallService.shouldLaunchIncomingImmediately(notifications));
+        } finally {
+            controller.destroy();
+        }
+    }
+
+    // spec/app/phone/index.md, "Story: Know when a call is live"
+    @Test
+    public void aCallWaitingForASimIsPlacedWithTheOneTheOwnerChooses() throws Exception {
+        ServiceController<InCallServiceImpl> controller = Robolectric.buildService(InCallServiceImpl.class).create();
+        try {
+            TelecomManager telecom = controller.get().getSystemService(TelecomManager.class);
+            ArrayList<PhoneAccountHandle> accounts = new ArrayList<>();
+            for (String name : new String[] {"Personal", "Work"}) {
+                PhoneAccountHandle account = new PhoneAccountHandle(new ComponentName("com.android.phone", "Telephony"), name);
+                telecom.registerPhoneAccount(PhoneAccount.builder(account, name).build());
+                accounts.add(account);
+            }
+            List<Object> chosen = new ArrayList<>();
+            Class<?> telecomSide = Class.forName("com.android.internal.telecom.IInCallAdapter");
+            Object adapter = Proxy.newProxyInstance(telecomSide.getClassLoader(), new Class<?>[] {telecomSide}, (proxy, method, args) -> {
+                if ("phoneAccountSelected".equals(method.getName())) chosen.addAll(List.of(args[1], args[2]));
+                return null;
+            });
+            Bundle extras = new Bundle();
+            extras.putParcelableArrayList(Call.AVAILABLE_PHONE_ACCOUNTS, accounts);
+            Call.Details details = Shadow.newInstanceOf(Call.Details.class);
+            ReflectionHelpers.setField(details, "mState", Call.STATE_SELECT_PHONE_ACCOUNT);
+            ReflectionHelpers.setField(details, "mIntentExtras", extras);
+            Class<?> adapterType = Class.forName("android.telecom.InCallAdapter");
+            Call waiting = ReflectionHelpers.callConstructor(Call.class,
+                new ClassParameter(Class.forName("android.telecom.Phone"), null),
+                ClassParameter.from(String.class, "TC@1"),
+                new ClassParameter(adapterType, adapterType.getConstructor(telecomSide).newInstance(adapter)),
+                ClassParameter.from(int.class, Call.STATE_SELECT_PHONE_ACCOUNT),
+                ClassParameter.from(String.class, controller.get().getPackageName()),
+                ClassParameter.from(int.class, 35));
+            ReflectionHelpers.setField(waiting, "mDetails", details);
+            controller.get().onCallAdded(waiting);
+
+            AlphaCallActivity screen = Robolectric.buildActivity(AlphaCallActivity.class).setup().get();
+            ArrayList<View> found = new ArrayList<>();
+            screen.getWindow().getDecorView().findViewsWithText(found, "Personal", View.FIND_VIEWS_WITH_TEXT);
+            assertEquals(1, found.size());
+            found.clear();
+            screen.getWindow().getDecorView().findViewsWithText(found, "Work", View.FIND_VIEWS_WITH_TEXT);
+            found.get(0).performClick();
+            assertEquals(List.of(accounts.get(1), false), chosen);
         } finally {
             controller.destroy();
         }

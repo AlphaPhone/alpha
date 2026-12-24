@@ -935,8 +935,10 @@ describe("Ship what Alpha is built from, with its licences (spec/app/image/licen
     const directory = scratch();
     const sbom = join(directory, "sbom.json");
     licences(["--into", directory, "--sbom", sbom]);
-    const bill = JSON.parse(readFileSync(sbom, "utf8")) as { bomFormat: string; components: { name: string; properties: unknown[] }[] };
+    const bill = JSON.parse(readFileSync(sbom, "utf8")) as { bomFormat: string; components: { name: string; licenses: unknown[]; properties: unknown[] }[] };
     expect([bill.bomFormat, bill.components.length]).toEqual(["CycloneDX", found.notices.length]);
+    expect(["Denton typeface", "com.google.android.gms:play-services-auth", "react"].map((name) => bill.components.find((component) => component.name === name)?.licenses))
+      .toEqual([[{ license: { name: "LicenseRef-Commercial-Font" } }], [{ license: { name: "UNKNOWN" } }], [{ license: { id: "MIT" } }]]);
     expect(bill.components.find((component) => component.name === "Denton typeface")?.properties).toEqual([{ name: "alpha:licence-flag", value: "proprietary-licence-held-outside-repo" }]);
   }, 300_000);
 });
@@ -3134,8 +3136,11 @@ describe("Publish a signed OS update", () => {
     if (Exit.isSuccess(healthy)) {
       expect(healthy.value).toMatchObject({ buildTimestamp: 1796000001, signer: enrolledCertSha, healthy: true });
     }
+    vi.stubEnv("TMPDIR", directory);
     const staleFloor = await Effect.runPromiseExit(checkOsChannelStatus({ port: channel.port, minTimestamp: 1796000002, expectedCert: enrolledCertSha }));
+    vi.unstubAllEnvs();
     expect(Exit.isFailure(staleFloor)).toBe(true);
+    expect(readdir(directory).filter((name) => name.startsWith("alpha-os-status-"))).toEqual([]);
     const wrongSigner = await Effect.runPromiseExit(checkOsChannelStatus({ port: channel.port, minTimestamp: 1796000001, expectedCert: "f".repeat(64) }));
     expect(Exit.isFailure(wrongSigner)).toBe(true);
 
@@ -3485,8 +3490,10 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     expect(overlayConfig).toContain('package="com.android.internal.systemui.navbar.gestural" mutable="true" enabled="true"');
     expect(overlayConfig).toContain('package="com.android.internal.systemui.navbar.threebutton" mutable="true" enabled="false"');
     expect(partnerLayout).not.toContain("xmlns:launcher");
-    expect((partnerLayout.match(/container="-101"/g) ?? []).length).toBe(5);
-    expect((partnerLayout.match(/<favorite\b/g) ?? []).length).toBe(20);
+    expect((partnerLayout.match(/container="-101"/g) ?? []).length).toBe(4);
+    const suiteApps = (JSON.parse(readFileSync(join(output, "suite-stage-manifest.json"), "utf8")) as { apps: { id: string; applicationId: string }[] }).apps.filter(({ id }) => id !== "core");
+    expect(Array.from(partnerLayout.matchAll(/<favorite\s+className="([^"]+)"\s+packageName="([^"]+)"/g), ([, activity, applicationId]) => `${applicationId}/${activity}`).sort())
+      .toEqual(suiteApps.map(({ applicationId }) => `${applicationId}/ai.alphacompute.suiteapp.SuiteAppActivity`).sort());
     expect((partnerLayout.match(/<appwidget\b/g) ?? []).length).toBe(4);
     expect(partnerLayout).toContain('className="ai.alphacompute.alphaphone.widget.AlphaDayWidgetProvider"');
     expect(partnerLayout).not.toContain("AlphaSearchWidgetProvider");

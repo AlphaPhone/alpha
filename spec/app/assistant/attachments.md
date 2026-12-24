@@ -264,8 +264,8 @@ An image may be picked up to 20 MiB; one over its 5 MiB in base64, or of a
 type the agent does not take as it is (HEIC, TIFF, SVG), is encoded again
 as JPEG at a longest edge of 2048, 1600, 1280 or 1024 px and a quality of
 0.85, 0.72 or 0.6, the first that fits. Any other file must fit 15 MiB in
-base64. A name is 1 to 255 characters. The files of one message fit 19 MiB
-in base64 together.
+base64. A name is 1 to 255 characters. The files of one message fit 15 MiB
+in base64 together, which the phone's channel to the agent can carry.
 
 ```quint
 type FileKind = Image | Document | Media
@@ -273,7 +273,7 @@ type FileKind = Image | Document | Media
 pure val imageIntakeBytes = 20971520
 pure val imageBase64Cap = 5242880
 pure val fileBase64Cap = 15728640
-pure val batchBase64Cap = 19922944
+pure val batchBase64Cap = 15728640
 pure val nameLimit = 255
 
 pure def rawCap(base64Cap: int): int = base64Cap / 4 * 3
@@ -291,7 +291,7 @@ pure def batchFits(count: int, base64Total: int): bool = count >= 0 and count <=
 pure val base64CapValues = Set(0, 4, 5242880, 15728640)
 pure val bytesValues = Set(1, 3, 3932160, 20971521)
 pure val nameLengthValues = Set(0, 1, 255, 256)
-pure val base64TotalValues = Set(0, 19922944, 19922945)
+pure val base64TotalValues = Set(0, 15728640, 15728641)
 
 pure def lawARawCapFitsItsBase64(base64Cap: int): bool = base64Cap >= 0 implies base64Of(rawCap(base64Cap)) <= base64Cap
 

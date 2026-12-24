@@ -115,6 +115,7 @@ public final class AlphaHeadlessReviewCoordinatorTest {
     private static final class FakeRpc implements AlphaHeadlessReviewCoordinator.Rpc {
         final Map<String, AgentChannel.Response> getResponses = new LinkedHashMap<>();
         final List<RpcCall> calls = new ArrayList<>();
+        AgentChannel.Response posted = reply(200, "{\"phase\":\"sent\",\"told\":\"Delivered\"}");
 
         void onGet(String path, int status, String json) {
             getResponses.put(path, new AgentChannel.Response(status, json.getBytes(StandardCharsets.UTF_8)));
@@ -129,9 +130,107 @@ public final class AlphaHeadlessReviewCoordinatorTest {
                     resp != null ? resp : new AgentChannel.Response(404, "{}".getBytes(StandardCharsets.UTF_8))
                 );
             }
-            return CompletableFuture.completedFuture(
-                new AgentChannel.Response(200, "{\"ok\":true}".getBytes(StandardCharsets.UTF_8))
-            );
+            return CompletableFuture.completedFuture(posted);
+        }
+    }
+
+    private static AgentChannel.Response reply(int status, String json) {
+        return new AgentChannel.Response(status, json.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static FakeRpc withApproval(JSONObject payload) throws Exception {
+        FakeRpc rpc = new FakeRpc();
+        rpc.onGet(AlphaHeadlessReviewCoordinator.ROUTE_APPROVALS_PENDING, 200, new JSONObject().put("approvals", new JSONArray()
+            .put(new JSONObject().put("id", "apr-1").put("state", "pending").put("revision", "rev-1").put("payload", payload))).toString());
+        return rpc;
+    }
+
+    // spec/app/calendar/agent.md, "A card that leaves out a field its change would set can be declined, never approved"
+    @Test
+    public void aCalendarCardShowsItsWholeChangeOrCanOnlyBeDeclined() throws Exception {
+        JSONObject source = new JSONObject().put("provider", "google").put("grantId", "g1").put("calendarId", "work");
+        FakeRpc rpc = withApproval(new JSONObject()
+            .put("targetStartAt", "2026-12-11T17:00:00.000Z")
+            .put("change", new JSONObject().put("action", "cancel_event").put("account", "me").put("scope", "series")
+                .put("target", new JSONObject().put("source", source).put("eventId", "e1").put("expectedVersion", "v1"))));
+        AlphaHeadlessReviewCoordinator coordinator = new AlphaHeadlessReviewCoordinator(true, null, null, directExecutor());
+        RecordingPresenter presenter = new RecordingPresenter();
+
+        coordinator.pollAndReviewPending(rpc, presenter, Set.of(), FIXED_NOW);
+        assertEquals("", presenter.shown.get(0).approveLabel());
+        assertTrue(coordinator.captureSnapshot(false).isEmpty());
+
+        rpc.onGet("/api/calendar/feed?timeMin=2026-12-10T00%3A00%3A00.000Z&timeMax=2026-12-13T00%3A00%3A00.000Z", 200,
+            new JSONObject()
+                .put("sources", new JSONArray().put(new JSONObject().put("key", source).put("summary", "Work")))
+                .put("events", new JSONArray().put(new JSONObject().put("id", "e1").put("calendarId", "work").put("grantId", "g1")
+                    .put("title", "Standup").put("startAt", "2026-12-11T17:00:00.000Z").put("endAt", "2026-12-11T17:15:00.000Z")
+                    .put("isAllDay", false).put("timezone", "America/Los_Angeles"))).toString());
+        coordinator.pollAndReviewPending(rpc, presenter, Set.of(), FIXED_NOW);
+        coordinator.pollAndReviewPending(rpc, presenter, Set.of(), FIXED_NOW);
+        assertEquals(2, presenter.shown.size());
+        PresentedCard deletion = presenter.shown.get(1);
+        assertEquals("Approve", deletion.approveLabel());
+        assertTrue(deletion.title().contains("Standup"));
+        for (String said : List.of("Dec 11, 2026", "9:00", "America/Los_Angeles", "Every event of the series", "Work")) {
+            assertTrue(said, deletion.detail().contains(said));
+        }
+        coordinator.close();
+
+        JSONObject fields = new JSONObject().put("title", "Offsite").put("description", "").put("location", "")
+            .put("startAt", "2026-12-14").put("endAt", "2026-12-16").put("isAllDay", true).put("timeZone", "UTC")
+            .put("attendees", new JSONArray().put("sam@example.test"));
+        JSONObject creation = new JSONObject().put("action", "schedule_event").put("account", "me").put("source", source)
+            .put("fields", fields).put("recurrence", new JSONObject().put("rule", "weekly"));
+        coordinator = new AlphaHeadlessReviewCoordinator(true, null, null, directExecutor());
+        coordinator.pollAndReviewPending(withApproval(new JSONObject().put("change", creation)), presenter, Set.of(), FIXED_NOW);
+        PresentedCard created = presenter.shown.get(2);
+        assertEquals("Approve", created.approveLabel());
+        for (String said : List.of("Dec 14, 2026 to Dec 15, 2026, all day", "sam@example.test", "every week")) {
+            assertTrue(said, created.detail().contains(said));
+        }
+        coordinator.close();
+
+        creation.put("visibility", "public");
+        coordinator = new AlphaHeadlessReviewCoordinator(true, null, null, directExecutor());
+        coordinator.pollAndReviewPending(withApproval(new JSONObject().put("change", creation)), presenter, Set.of(), FIXED_NOW);
+        assertEquals("", presenter.shown.get(3).approveLabel());
+        coordinator.close();
+    }
+
+    // spec/kit/attempt.md, "A sent attempt ends as its own answer says, or as unknown when no answer can be trusted"
+    @Test
+    public void aSendApprovedOnACardShowsItsWholeTextAndSaysWhenItWasNotDelivered() throws Exception {
+        String text = "word ".repeat(600).trim();
+        for (AgentChannel.Response ended : new AgentChannel.Response[] {
+            reply(200, "{\"phase\":\"sent\",\"told\":\"Delivered\"}"),
+            reply(200, "{\"phase\":\"not_sent\",\"told\":\"NotDelivered\"}"),
+            reply(200, "{\"phase\":\"unconfirmed\",\"told\":\"Unsure\"}"),
+            reply(409, "{}"),
+            null,
+        }) {
+            FakeRpc rpc = new FakeRpc();
+            rpc.posted = ended;
+            rpc.onGet(AlphaHeadlessReviewCoordinator.ROUTE_SLACK_DRAFTS, 200, new JSONObject().put("drafts", new JSONArray()
+                .put(new JSONObject().put("id", "dr-1").put("channel", "C1").put("text", text).put("revision", 1))).toString());
+            String pending = new JSONObject().put("pending", new JSONObject()
+                .put("id", 1L).put("chat", "c1").put("text", text).put("revision", 1)).toString();
+            rpc.onGet(AlphaHeadlessReviewCoordinator.ROUTE_TELEGRAM_PROPOSALS, 200, pending);
+            rpc.onGet(AlphaHeadlessReviewCoordinator.ROUTE_SIGNAL_PROPOSALS, 200, pending);
+            AlphaHeadlessReviewCoordinator coordinator = new AlphaHeadlessReviewCoordinator(true, null, null, directExecutor());
+            RecordingPresenter presenter = new RecordingPresenter();
+            assertEquals(3, coordinator.pollAndReviewPending(rpc, presenter, Set.of(), FIXED_NOW));
+            assertTrue(coordinator.captureSnapshot(false).summaries().stream().allMatch(one -> one.detail().length() == 800));
+            for (PresentedCard card : List.copyOf(presenter.shown)) {
+                assertEquals(text, card.detail());
+                card.choose().accept(true);
+            }
+            List<PresentedCard> told = presenter.shown.subList(3, presenter.shown.size());
+            boolean delivered = ended != null && ended.status() == 200 && new String(ended.body(), StandardCharsets.UTF_8).contains("Delivered\"")
+                && !new String(ended.body(), StandardCharsets.UTF_8).contains("Not");
+            assertEquals(delivered ? 0 : 3, told.size());
+            assertTrue(told.stream().allMatch(card -> card.approveLabel().isEmpty()));
+            coordinator.close();
         }
     }
 
@@ -674,10 +773,28 @@ public final class AlphaHeadlessReviewCoordinatorTest {
                     .put("expiresAt", "2026-12-09T20:00:00Z")
                     .put("action", "calendar.update")
                     .put("payload", new JSONObject()
+                        .put("targetStartAt", "2026-12-11T17:00:00.000Z")
                         .put("change", new JSONObject()
                             .put("action", "modify_event")
+                            .put("scope", "instance")
+                            .put("target", new JSONObject()
+                                .put("source", new JSONObject().put("calendarId", "work"))
+                                .put("eventId", "e9"))
                             .put("fields", new JSONObject()
-                                .put("title", "Standup")))))).toString()
+                                .put("title", "Standup")
+                                .put("startAt", "2026-12-11T18:00:00.000Z")
+                                .put("endAt", "2026-12-11T18:15:00.000Z")))))).toString()
+        );
+        rpc.onGet(
+            "/api/calendar/feed?timeMin=2026-12-10T00%3A00%3A00.000Z&timeMax=2026-12-13T00%3A00%3A00.000Z",
+            200,
+            new JSONObject().put("events", new JSONArray()
+                .put(new JSONObject()
+                    .put("id", "e9")
+                    .put("calendarId", "work")
+                    .put("title", "Standup")
+                    .put("startAt", "2026-12-11T17:00:00.000Z")
+                    .put("endAt", "2026-12-11T17:15:00.000Z"))).toString()
         );
 
         AlphaHeadlessReviewCoordinator coordinator = new AlphaHeadlessReviewCoordinator(

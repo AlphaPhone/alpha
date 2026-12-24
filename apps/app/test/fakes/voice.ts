@@ -82,7 +82,7 @@ export interface VoiceScene {
   cloudAudioHold?: () => Promise<void>;
   /** Held while the relay is asked to unmute its microphone, as a slow phone answers it. */
   cloudUnmuteGate?: () => Promise<void>;
-  readonly cloudStarts: { readonly environment: string; readonly credentialId: string }[];
+  readonly cloudStarts: { readonly environment: string; readonly credentialId: string; readonly muted?: true }[];
   readonly relayWarmups: string[];
   relayWarmupHangs: boolean;
   onDevice: boolean;
@@ -103,10 +103,12 @@ export interface VoiceScene {
   speakerMuted: boolean;
   speakerGainGate?: (muted: boolean) => Promise<void>;
   synthesisGate?: () => Promise<void>;
-  /** While set, a local playback is reported ended only once this settles, as a long line plays out. */
+  /** While set, a playback, or a relay reply without `cloudAudioHold`, is reported ended only once this settles, as a long line plays out. */
   playbackHold?: () => Promise<void>;
   /** When true, `synthesizeLocal(..., append: true)` appends onto the active `playbackId` and returns `appended: true`, as Android's `StreamingSpeechPlayback` does. */
   appendToLastPlayback?: boolean;
+  /** How much audio the phone says still plays before an appended sentence, as `synthesizeLocal` answers it. */
+  queuedMs?: number;
   /** While set, an appended sentence is reported sounding (`playbackSegmentStarted`) only once this settles, as it waits for the sentences before it to play. */
   segmentStartGate?: () => Promise<void>;
   /** What the local speaker started playing, in order, and when. */
@@ -267,6 +269,7 @@ export function alphaVoiceCloud(voice: VoiceScene): Faked {
         return { captureId, durationMs: 0, serverClosed: !held && voice.stopRefused !== true && (!piped || voice.agentClosesLiveCapture) };
       },
       synthesizeLocal: async ({ requestId, text, append, replace }: { requestId: string; text: string; append?: boolean; replace?: boolean }) => {
+        if (text.length > 500) throw rejection("Speech text is too long", "invalid");
         voice.spoken.push({ text, append: append === true, replace: replace !== false, channel: "local" });
         const appended = voice.appendToLastPlayback === true && append === true && playbackSeq > 0;
         const playbackId = appended ? `pb-${playbackSeq}` : `pb-${++playbackSeq}`;
@@ -277,7 +280,7 @@ export function alphaVoiceCloud(voice: VoiceScene): Faked {
         void (voice.segmentStartGate?.() ?? Promise.resolve()).then(() => {
           if (voice.sounding.has(playbackId)) emit("playbackSegmentStarted", { playbackId, requestId, atMs: Date.now() });
         });
-        return { playbackId, appended: true };
+        return { playbackId, appended: true, queuedMs: voice.queuedMs };
       },
       synthesizeLocalBrowserReading: (reading: VoiceScene["spokenPages"][number]) => {
         const { readingToken, ownerId, sessionId, requestId } = reading;
@@ -389,8 +392,8 @@ function makeCloudRelayMethods(voice: VoiceScene, emit: (event: "cloudSpeechEven
       return voice.relayWarmupHangs ? new Promise<never>(() => undefined) : Promise.resolve();
     },
     cloudStreamTiming: () => Promise.resolve(voice.streamTiming),
-    startCloudSpeech: async ({ sessionId, environment, credentialId }: Parameters<ElizaCloudSpeechPlugin["startCloudSpeech"]>[0]) => {
-      voice.cloudStarts.push({ environment, credentialId });
+    startCloudSpeech: async ({ sessionId, environment, credentialId, muted }: Parameters<ElizaCloudSpeechPlugin["startCloudSpeech"]>[0]) => {
+      voice.cloudStarts.push({ environment, credentialId, ...(muted === true ? { muted } : {}) });
       if (credentialId !== voice.credentialId) throw rejection("Voice is already active or unavailable");
       voice.startCloudSpeechCalls += 1;
       voice.activeMicSession = sessionId;
@@ -424,7 +427,7 @@ function makeCloudRelayMethods(voice: VoiceScene, emit: (event: "cloudSpeechEven
           return;
         }
         emit("cloudSpeechEvent", { sessionId, type: "audio-start", utteranceId });
-        await voice.cloudAudioHold?.();
+        await (voice.cloudAudioHold ?? voice.playbackHold)?.();
         if (utteranceId !== undefined && cancelled.has(utteranceId)) {
           cancelled.delete(utteranceId);
           return;

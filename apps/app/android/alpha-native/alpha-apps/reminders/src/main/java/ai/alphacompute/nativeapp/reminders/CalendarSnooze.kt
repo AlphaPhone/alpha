@@ -39,7 +39,7 @@ internal suspend fun snoozeFromCalendar(
             ReminderTimeMath.parseCivilDate(saved.dueDate) == null || saved.dueMinute?.let { it !in 0..1439 } == true
         ) return false
         val list = first?.lists?.singleOrNull { it.id == saved.listId }
-        if (first != null && (first.version < prior.version || saved.agentTaskId in first.deletedAgentTaskIds ||
+        if (first != null && (first.version < persistence.revisionsBefore(first).version || saved.agentTaskId in first.deletedAgentTaskIds ||
                 saved.listId != DEFAULT_REMINDER_LIST_ID && list == null ||
                 !persistence.atomic {
                     persistence.selected(id) == null && persistence.loadRevisions() == prior &&
@@ -51,7 +51,7 @@ internal suspend fun snoozeFromCalendar(
         if (!live()) return false
         val receipt = agent.syncBanner(ReminderBannerAction.SNOOZE, saved, next) ?: return false
         if (!live() || receipt.version <= (first?.version ?: prior.version)) return false
-        val committed = persistence.commitCalendarRow(local, list, receipt.item, receipt.version, ::live)
+        val committed = persistence.commitCalendarRow(local, first, receipt.item, receipt.version, ::live)
         if (!committed || persistence.selected(id) != receipt.item || !live()) return false
         scheduler.schedule(receipt.item, untilMs)
         true
@@ -63,12 +63,12 @@ internal suspend fun snoozeFromCalendar(
 }
 
 internal fun RemindersPersistence.commitCalendarRow(
-    local: ReminderItem?, list: ReminderList?, item: ReminderItem, version: Int,
+    local: ReminderItem?, first: RemindersSnapshot?, item: ReminderItem, version: Int,
     live: () -> Boolean, undo: CompletionUndo? = null,
 ): Boolean {
     val id = item.id
     return atomic {
-        val known = loadRevisions()
+        val known = revisionsBefore(first)
         if (!live() || known.items[id] != local?.revision || version <= known.version || selected(id) != local) return@atomic false
         if (local != null && local.listId == item.listId) {
             if (!replaceCurrentItem(local, item, version)) return@atomic false
@@ -78,8 +78,8 @@ internal fun RemindersPersistence.commitCalendarRow(
             if (local == null && items.any { it.id == id }) return@atomic false
             val lists = loadLists()
             val added = if (lists.any { it.id == item.listId }) null else {
-                if (item.listId in known.lists || list?.id != item.listId) return@atomic false
-                list
+                if (item.listId in known.lists) return@atomic false
+                first?.lists?.singleOrNull { it.id == item.listId } ?: return@atomic false
             }
             commitSnapshot(lists + listOfNotNull(added), items.filterNot { it.id == id } + item, known.copy(
                 version = version,

@@ -7,10 +7,14 @@ import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -30,7 +34,7 @@ class FilesLogicTest {
             currentDirectoryPath = "/storage/emulated/0/Projects", entries = sampleEntries,
             searchQuery = "Orchid", filterOpen = true, recentFiles = sampleEntries,
             selectedInfoEntry = sampleEntries.first(), deleteTarget = sampleEntries.first(),
-            menu = FilesMenu.LIBRARY, statusMessage = "Private",
+            menu = FilesMenu.LIBRARY, status = FilesStatus("Private"),
         )
         val place = requireNotNull(old.browsingPlace())
         assertEquals(old.currentDirectoryPath, place.currentDirectoryPath)
@@ -436,25 +440,46 @@ class FilesLogicTest {
         assertTrue(later.uiState.value.entries.single() === pdf)
     }
 
+    // spec/app/files/index.md, "The owner opens a volume, a category, a listed folder, a step of the path, or goes back to the top; a category lists exactly the files of its kind"
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Test
-    fun agentOpenAndContextSnapshotReflectActiveFilesState() {
+    fun agentOpenAndContextSnapshotReflectActiveFilesState() = runTest {
         val store = FilesStore(FilesUiState(hasAllFilesAccess = true))
         store.replaceEntries(sampleEntries)
 
-        var switchedResult = false
-        val verified = VerifiedAgentOpen(
-            uri = "alpha://files/documents?search=pdf&sort=size",
+        val replies = mutableListOf<Pair<Boolean, String?>>()
+        fun request(uri: String = "alpha://files/documents?search=pdf&sort=size") = VerifiedAgentOpen(
+            uri = uri,
             claimId = "f1",
             ticket = 1,
             nonce = "n1",
             payload = null,
-            replySink = { _, switched, _, _ -> switchedResult = switched },
+            replySink = { _, switched, result, _ -> replies += switched to result },
         )
-        assertTrue(FilesAgentOpenHandler.apply(store, verified))
-        assertTrue(switchedResult)
+        assertTrue(FilesAgentOpenHandler.apply(store, request("alpha://files/")))
+        assertEquals(listOf(true to """{"view":"files","section":"recents"}"""), replies)
+        replies.clear()
+        for (listed in listOf(Result.failure(IOException()), Result.success(sampleEntries))) {
+            val verified = request()
+            val visit = MutableStateFlow<FilesVisit?>(null)
+            assertTrue(FilesAgentOpenHandler.apply(store, verified))
+            store.setLoading(true)
+            launch { store.confirmOpenedPlace(verified, visit) }
+            runCurrent()
+            visit.value = FilesVisit()
+            runCurrent()
+            assertTrue(replies.isEmpty())
+            store.finishListing(store.uiState.value, listed)
+            runCurrent()
+            assertEquals(listOf(listed.isSuccess to """{"view":"files","section":"documents"}""".takeIf { listed.isSuccess }), replies)
+            replies.clear()
+        }
         assertEquals(FilesSection.DOCUMENTS, store.uiState.value.section)
         assertEquals("pdf", store.uiState.value.searchQuery)
         assertEquals(FileSortField.SIZE, store.uiState.value.sortField)
+        store.updateSearch("documents")
+        assertTrue(store.uiState.value.visibleEntries.isEmpty())
+        store.updateSearch("pdf")
 
         val ctx = FilesContextBuilder.fromState(store.uiState.value)
         assertEquals("files", ctx.view)
@@ -504,6 +529,57 @@ class FilesLogicTest {
             assertTrue(store.uiState.value.atHome)
             assertEquals("Folder no longer exists", store.uiState.value.statusMessage)
         } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    // spec/app/files/search.md, "A filter is looking, found nothing, found files, found nothing in what the phone could search, or could not finish"
+    @Test
+    fun aSearchReadsEveryVisibleFolderBelowThePlaceAndSaysWhenItCouldNot() = runTest {
+        val root = Files.createTempDirectory("files-search").toFile()
+        val locked = File(root, "Locked")
+        try {
+            val deep = File(root, "Trips/2024").apply { mkdirs() }
+            File(deep, "Lisbon.txt").writeText("tram")
+            File(root, "Trips/.hidden").apply { mkdirs() }.resolve("Lisbon.txt").writeText("no")
+            val store = FilesStore(FilesUiState(hasAllFilesAccess = true))
+            store.setRootPath(root.path)
+            suspend fun search(text: String, kind: FileKind? = null): List<String> {
+                val folder = File(requireNotNull(store.uiState.value.searchFolder))
+                val found = AndroidFilesRepository.search(folder, text, kind)
+                store.replaceEntries(found.entries, found.complete)
+                return store.uiState.value.visibleEntries.map { it.name }
+            }
+            assertNull(store.uiState.value.searchFolder)
+            store.updateSearch("lisbon")
+            assertEquals(root.path, store.uiState.value.searchFolder)
+            assertEquals(listOf("Lisbon.txt"), search("lisbon"))
+            store.returnToHome()
+            store.updateSearch("lisbon")
+            assertEquals(listOf("Lisbon.txt"), search("lisbon"))
+            store.navigateToDirectory("${root.path}/Trips")
+            store.updateSearch("lisbon")
+            assertEquals("${root.path}/Trips", store.uiState.value.searchFolder)
+            assertEquals(listOf("Lisbon.txt"), search("lisbon"))
+            assertTrue(search("lisbon", FileKind.PDF).isEmpty())
+            assertTrue(store.uiState.value.complete)
+
+            assertTrue(locked.mkdir() && locked.setReadable(false))
+            store.navigateToDirectory(root.path)
+            store.updateSearch("porto")
+            assertTrue(search("porto").isEmpty())
+            assertFalse(store.uiState.value.complete)
+
+            val camera = File(root, "Camera").apply { mkdir() }
+            repeat(501) { File(camera, "IMG_$it.jpg").createNewFile() }
+            store.navigateToDirectory(camera.path)
+            store.updateSearch("img")
+            assertEquals(501, search("img").size)
+            assertTrue(store.uiState.value.complete)
+            store.selectSection(FilesSection.DOWNLOADS)
+            assertNull(store.uiState.value.searchFolder)
+        } finally {
+            locked.setReadable(true)
             root.deleteRecursively()
         }
     }
@@ -568,6 +644,8 @@ class FilesLogicTest {
         browseStorage = ::browseStorage,
         navigateBack = { if (!navigateUp()) returnToHome() },
         refresh = { replaceEntries(sampleEntries) },
+        search = ::updateSearch,
+        closeFilter = ::closeFilter,
         readPreviewSource = { frame, path ->
             if (uiState.value !== frame.state) null else frame.state.entries.singleOrNull { it.path == path }?.let(read)
         },
@@ -1310,7 +1388,7 @@ class FilesLogicTest {
     }
 
     @Test
-    fun trashSectionWireAliasesAndAgentOpenRoutePublishTrashContext() {
+    fun trashSectionWireAliasesAndAgentOpenRoutePublishTrashContext() = runTest {
         assertEquals(FilesSection.TRASH, FilesSection.fromWire("trash"))
         assertEquals(FilesSection.TRASH, FilesSection.fromWire("files-trash"))
         assertEquals(FilesSection.TRASH, FilesSection.fromWire("FILES_TRASH"))
@@ -1326,6 +1404,8 @@ class FilesLogicTest {
             replySink = { _, _, result, _ -> replyResult = result },
         )
         assertTrue(FilesAgentOpenHandler.apply(store, trashOpen))
+        assertNull(replyResult)
+        store.confirmOpenedPlace(trashOpen, MutableStateFlow(FilesVisit()))
         assertEquals(FilesSection.TRASH, store.uiState.value.section)
         assertTrue(replyResult.orEmpty().contains(""""section":"trash""""))
 

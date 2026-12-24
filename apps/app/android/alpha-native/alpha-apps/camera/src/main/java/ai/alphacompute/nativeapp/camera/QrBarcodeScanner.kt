@@ -1,9 +1,11 @@
 package ai.alphacompute.nativeapp.camera
 
 import android.graphics.ImageFormat
+import android.net.Uri
 import android.os.SystemClock
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
+import androidx.core.net.toUri
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
@@ -41,8 +43,12 @@ data class DetectedCode(
     val subtitle: String,
     val primaryActionLabel: String,
     val wifi: WifiQrConfig? = null,
+    val message: String? = null,
     val detectedAtMs: Long = 0L,
 ) {
+    internal val uri: Uri
+        get() = if (message == null) rawValue.toUri().normalizeScheme() else "smsto:$title".toUri()
+
     val isSignalPairing: Boolean
         get() = kind == DetectedCodeKind.SIGNAL_LINK && rawValue == "sgnl://linkdevice"
 
@@ -156,7 +162,8 @@ object QrPayloadParser {
 
         if (trimmed.startsWith("smsto:", ignoreCase = true) || trimmed.startsWith("sms:", ignoreCase = true)) {
             val body = trimmed.substringAfter(':').trim()
-            val recipient = body.substringBefore(':').substringBefore('?').trim()
+            val address = body.takeWhile { it != ':' && it != '?' }
+            val recipient = address.trim()
             if (recipient.isNotEmpty()) {
                 return DetectedCode(
                     rawValue = trimmed,
@@ -165,6 +172,7 @@ object QrPayloadParser {
                     title = recipient,
                     subtitle = "Text message",
                     primaryActionLabel = "Message",
+                    message = body.drop(address.length).takeIf { it.startsWith(':') }?.drop(1),
                     detectedAtMs = detectedAtMs,
                 )
             }

@@ -48,6 +48,8 @@ import org.signal.libsignal.protocol.ServiceId;
 import org.signal.libsignal.protocol.SignalProtocolAddress;
 import org.signal.libsignal.protocol.fingerprint.NumericFingerprintGenerator;
 import org.signal.libsignal.protocol.state.IdentityKeyStore;
+import org.signal.libsignal.zkgroup.groups.GroupMasterKey;
+import org.signal.libsignal.zkgroup.groups.GroupSecretParams;
 
 /**
  * Verifies loopback auth/host/origin hardening, Keystore AES-256-GCM store persistence and wipe,
@@ -347,6 +349,70 @@ public final class AlphaSignalBridgeTest {
             assertEquals(shown + i, event.getLong("timestamp"));
             assertEquals(1 - i, event.getInt("unread"));
         }
+
+        for (int i = 2; i < 5; i++) {
+            store.recordMessage("alice", "direct", "Alice", null, "alice", "m-" + i, "alice",
+                "Alice", "inbound", "hello", shown + i, false);
+        }
+        assertEquals(List.of(shown + 2, shown + 3, shown + 4),
+            store.markChatReadWithReceipt("alice", shown + 4).markedTimestamps());
+        assertEquals(List.of(), store.markChatReadWithReceipt("alice", shown + 4).markedTimestamps());
+    }
+
+    // spec/app/signal/index.md, "Story: Link and use my Signal account on my phone"
+    @Test
+    public void linkedDeviceFollowsThePrimaryPhonesChoicesAndReportsItsRemoval() throws Exception {
+        fakeBackend.completeFakeLink("owner-aci", "+14155550199");
+        var acct = store.account();
+        var engine = new SignalClientEngine.LibSignalClientEngine(store, new SignalAttachmentCdnClient.HttpSignalAttachmentCdnClient());
+        bridge = new AlphaSignalBridge(engine);
+        var session = bridge.startSession();
+        String host = "127.0.0.1:" + session.port();
+        String auth = "Bearer " + session.bearerToken();
+
+        byte[] configurationSyncWithBothOff = { 18, 6, 74, 4, 8, 0, 24, 0 };
+        var choices = SignalProtoWire.decodeContent(configurationSyncWithBothOff);
+        engine.ingestDecodedContent(acct, choices, "someone-else", null, "s1", 1000L);
+        assertTrue(store.privacy().readReceipts());
+        engine.ingestDecodedContent(acct, choices, "owner-aci", null, "s2", 1001L);
+        var privacy = new JSONObject(sendRaw(session.port(), buildHttp("GET", "/privacy", host, auth, null, null)).body);
+        assertFalse(privacy.getBoolean("readReceipts"));
+        assertFalse(privacy.getBoolean("typingIndicators"));
+
+        long start = store.pollEvents(0, 1).getLong("latestSeq");
+        engine.connectionLost(new java.util.concurrent.ExecutionException(
+            new org.signal.libsignal.net.DeviceDeregisteredException("removed")));
+        assertEquals("disconnected", engine.status().getString("state"));
+        assertFalse(engine.status().getBoolean("connected"));
+        assertEquals("revoked", store.pollEvents(start, 10).getJSONArray("events").getJSONObject(0).getString("type"));
+    }
+
+    // spec/app/signal/index.md, "Story: Link and use my Signal account on my phone"
+    @Test
+    public void groupMessageReachesEveryoneElseWhenOneMemberCannotBeReached() throws Exception {
+        List<ServiceId> members = List.of(aci(1), aci(2), aci(3));
+        var reached = new java.util.ArrayList<ServiceId>();
+        SignalClientEngine.LibSignalClientEngine.sendToEach(members, () -> true, member -> {
+            if (member.equals(aci(2))) throw new IOException("unregistered");
+            reached.add(member);
+        });
+        assertEquals(List.of(aci(1), aci(3)), reached);
+        assertThrows(IOException.class, () -> SignalClientEngine.LibSignalClientEngine.sendToEach(members, () -> true, member -> {
+            throw new IOException("unregistered");
+        }));
+
+        var connected = new java.util.concurrent.atomic.AtomicBoolean(true);
+        reached.clear();
+        assertThrows(IOException.class, () -> SignalClientEngine.LibSignalClientEngine.sendToEach(members, connected::get, member -> {
+            if (!connected.get()) throw new IOException("Signal session ended");
+            reached.add(member);
+            connected.set(false);
+        }));
+        assertEquals(List.of(aci(1)), reached);
+    }
+
+    private static ServiceId aci(long number) {
+        return new ServiceId.Aci(new java.util.UUID(1L, number));
     }
 
     @Test
@@ -400,6 +466,38 @@ public final class AlphaSignalBridgeTest {
         assertEquals(key, reply.getString("chatId"));
         assertEquals(handle, mapped.getString("chatId"));
         assertEquals("Synthetic fixture", mapped.getString("text"));
+
+        store.upsertGroup(key, null, List.of("fixture-owner", "member"), List.of("member"), null, null, null);
+        JSONObject listed = new JSONObject(sendRaw(session.port(), buildHttp("GET", "/chats", host, auth, null, null)).body)
+            .getJSONArray("chats").getJSONObject(0);
+        assertFalse(listed.getBoolean("isAdmin"));
+        JSONArray members = listed.getJSONArray("members");
+        assertEquals("fixture-owner", members.getJSONObject(0).getString("aci"));
+        assertEquals("member", members.getJSONObject(0).getString("role"));
+        assertEquals("admin", members.getJSONObject(1).getString("role"));
+
+        byte[] identifier = GroupSecretParams.deriveFromMasterKey(new GroupMasterKey(new byte[32]))
+            .getPublicParams().getGroupIdentifier().serialize();
+        long beforeTyping = store.pollEvents(0, 1).getLong("latestSeq");
+        for (byte[] named : new byte[][] { new byte[32], identifier }) {
+            var typing = new SignalProtoWire.TypingMessage(shown, SignalProtoWire.TYPING_ACTION_STARTED, named);
+            engine.ingestDecodedContent(store.account(),
+                new SignalProtoWire.DecodedContent(null, null, List.of(), null, typing, null, false, false),
+                "member", null, "typing", shown);
+        }
+        JSONArray typingEvents = store.pollEvents(beforeTyping, 10).getJSONArray("events");
+        assertEquals(1, typingEvents.length());
+        assertEquals(key, typingEvents.getJSONObject(0).getString("chatId"));
+
+        assertEquals(501, assertThrows(SignalClientEngine.BridgeException.class,
+            () -> engine.createGroup("New", List.of("member"), 0, false, null)).statusCode);
+        assertEquals(501, assertThrows(SignalClientEngine.BridgeException.class,
+            () -> engine.updateGroup(key, "Renamed", null, null, null, null, null, null)).statusCode);
+        assertEquals(409, assertThrows(SignalClientEngine.BridgeException.class,
+            () -> engine.setDisappearing(key, 60)).statusCode);
+        assertEquals("Book club", store.findChat(key).title());
+        assertEquals(0, store.findChat(key).disappearingSeconds());
+        assertEquals(1, store.chatCount());
         var next = new SignalEncryptedStore.AccountState(
             "other-fixture", null, null, 4, "Fixture", "other", null, 234, 234, "YWJj", null, 1L);
         store.saveAccount(next);

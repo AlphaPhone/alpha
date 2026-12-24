@@ -47,6 +47,13 @@ data class ChecklistItem(
     val checked: Boolean = false,
 )
 
+internal fun List<ChecklistItem>.withUniqueIds(): List<ChecklistItem> {
+    val used = HashSet<String>()
+    return map { item ->
+        item.copy(id = generateSequence(0) { it + 1 }.map { if (it == 0) item.id else "${item.id}-$it" }.first(used::add))
+    }
+}
+
 data class VoiceNoteClip(
     val id: String,
     val filePath: String,
@@ -241,6 +248,7 @@ data class NotesUiState(
     val voiceStatusMessage: String? = null,
     val hasRecordAudioPermission: Boolean = false,
     val displayedRevision: Int? = null,
+    val deletedElsewhere: Set<String> = emptySet(),
     val agentLive: Boolean = false,
     val folders: List<NoteFolder> = emptyList(),
     val selectedFolderId: String? = null,
@@ -432,7 +440,7 @@ class NotesStore(
     private val voiceTranscriber: NotesVoiceTranscriber = NoOpNotesVoiceTranscriber,
     private val agentClient: NotesAgentClient? = null,
     trashClock: () -> Long = System::currentTimeMillis,
-    eraseDeviceClip: (String) -> Boolean = { false },
+    private val eraseDeviceClip: (String) -> Boolean = { false },
     internal var onSyncEvent: ((NotesSyncEvent) -> Unit)? = null,
 ) {
     private val _uiState: MutableStateFlow<NotesUiState>
@@ -762,12 +770,16 @@ class NotesStore(
     private fun openEditor(editor: NotesEditor, expected: NotesUiState? = null): NotesUiState? =
         _uiState.updateAndGet { state ->
             if (expected == null || state === expected) state.copy(
+                notes = if (emptyDraft?.id == editor.noteId) state.notes else state.notesWithoutBlank(),
                 editor = editor,
                 moveSheet = null,
                 listMode = if (state.searchQuery.isEmpty()) NotesListMode.LIST else NotesListMode.SEARCH,
                 recentlyDeletedNote = null,
             ) else state
         }.takeIf { it.editor === editor }
+
+    private fun NotesUiState.notesWithoutBlank(): List<NoteEntry> =
+        notes.filterNot { it.id == emptyDraft?.id && !it.hasContent && !it.isPinned }
 
     fun setEditorMenuOpen(open: Boolean) {
         _uiState.update { state ->
@@ -836,7 +848,7 @@ class NotesStore(
         folderId: String? = _uiState.value.selectedFolderId,
     ): String {
         epochClock += 1L
-        val id = if (agentClient == null) "note-${epochClock}-${++idCounter}" else "note-${UUID.randomUUID()}"
+        val id = if (agentClient == null) "note-${epochClock}-${++idCounter}" else newAccountId()
         val resolvedFolderId = folderId?.takeIf { candidate ->
             _uiState.value.folders.any { it.id == candidate }
         }
@@ -848,6 +860,7 @@ class NotesStore(
             editedLabel = "Edited just now",
             folderId = resolvedFolderId,
         )
+        if (openInEditor) _uiState.update { it.copy(notes = it.notesWithoutBlank()) }
         if (openInEditor && !fresh.hasContent) emptyDraft = fresh else persistence.upsert(fresh)
         _uiState.update { state ->
             state.copy(
@@ -992,11 +1005,69 @@ class NotesStore(
             persistence.atomic {
                 check(persistence.findNote(local.id)?.copy(sourceKind = local.sourceKind) == local)
                 persistDeletes(next)
-                persistence.delete(local.id)
+                dropKeepingClips(local, remoteId)
             }
             pendingDeletes[remoteId] = revision
             true
         }.getOrDefault(false)
+    }
+
+    private fun dropKeepingClips(note: NoteEntry, remoteId: String = note.id) = persistence.atomic {
+        persistence.delete(note.id)
+        if (note.voiceClips.isNotEmpty()) {
+            persistence.loadTrash().filter { it.note.id == remoteId }.forEach(persistence::dropTrash)
+            persistence.putTrash(TrashedNoteEntry(note.copy(id = remoteId), deletedAtIso = ""))
+        }
+    }
+
+    // spec/app/notes/trash.md, "The recording of an erased voice note is erased after it, and its outcome is kept honestly"
+    private fun eraseClipsOfErasedNotes(snapshot: NotesRemoteSnapshot) {
+        val state = _uiState.value
+        val held = (snapshot.notes + snapshot.trash.map { it.note }).mapTo(HashSet()) { it.id }
+        val undoable = state.recentlyDeletedNote?.voiceClips.orEmpty()
+        for (kept in persistence.loadTrash()) {
+            val clips = kept.note.voiceClips
+            if (kept.note.id in held || clips.any { it in undoable }) continue
+            val live = (state.notes + (persistence.loadTrash() - kept).map { it.note })
+                .flatMap { it.voiceClips }.mapTo(HashSet()) { it.filePath }
+            if (clips.all { it.filePath in live || eraseDeviceClip(it.filePath) }) persistence.dropTrash(kept)
+        }
+    }
+
+    // spec/app/notes/editor.md, "When the note was deleted meanwhile, only the owner keeps the draft as a new note or discards it"
+    internal fun keepAsNew(shown: NoteEntry): Boolean {
+        val state = _uiState.value
+        return shown.id in state.deletedElsewhere && state.notes.any { it === shown } && keepApart(shown)
+    }
+
+    private fun keepApart(shown: NoteEntry): Boolean {
+        val fresh = shown.copy(id = newAccountId(), sourceKind = NoteSourceKind.ORDINARY)
+        runCatching {
+            persistence.atomic {
+                persistence.upsert(fresh)
+                persistence.delete(shown.id)
+            }
+        }.onFailure { return false }
+        synchronized(metaLock) {
+            syncedRemoteIds.remove(shown.id)
+            dirtyFields.remove(shown.id)
+        }
+        renumberNote(shown.id, fresh)
+        markDirty(fresh.id, immediate = true)
+        return true
+    }
+
+    private fun newAccountId() = "note-${UUID.randomUUID()}"
+
+    private fun renumberNote(oldId: String, note: NoteEntry) = _uiState.update { state ->
+        state.copy(
+            notes = state.notes.filterNot { it.id == note.id }.map { if (it.id == oldId) note else it },
+            editor = state.editor?.let { if (it.noteId == oldId) it.copy(noteId = note.id) else it },
+            moveSheet = state.moveSheet?.takeUnless { it.noteId == oldId },
+            voiceRecording = state.voiceRecording?.let { if (it.noteId == oldId) it.copy(noteId = note.id) else it },
+            recentlyDeletedNote = state.recentlyDeletedNote?.let { if (it.id == oldId) it.copy(id = note.id) else it },
+            deletedElsewhere = state.deletedElsewhere - oldId,
+        )
     }
 
     fun deleteNote(noteId: String) {
@@ -1007,6 +1078,7 @@ class NotesStore(
             return
         }
         val trash = deviceTrash
+        val gone = noteId in state.deletedElsewhere
         val moved = if (trash == null) {
             val pending = creating
             if (pending?.note?.id == noteId) {
@@ -1014,11 +1086,12 @@ class NotesStore(
                 pending.visit = state.editor?.takeIf { it.noteId == noteId }?.visit
                 return
             }
-            if (noteId in syncedRemoteIds) {
+            if (noteId in syncedRemoteIds && !gone) {
                 val reviewed = state.displayedRevision ?: return
                 if (noteId in dirtyNoteIds || !keepReviewedDelete(deleted, noteId, reviewed)) return
             } else {
-                persistence.delete(noteId)
+                dropKeepingClips(deleted)
+                syncedRemoteIds.remove(noteId)
             }
             null
         } else {
@@ -1036,7 +1109,8 @@ class NotesStore(
                 notes = state.notes.filterNot { it.id == noteId },
                 editor = state.editor?.takeUnless { it.noteId == noteId }?.clearReadyAnalysis(),
                 moveSheet = state.moveSheet?.takeUnless { it.noteId == noteId },
-                recentlyDeletedNote = deleted,
+                recentlyDeletedNote = if (gone) deleted.copy(id = newAccountId(), sourceKind = NoteSourceKind.ORDINARY) else deleted,
+                deletedElsewhere = state.deletedElsewhere - noteId,
                 trashedNotes = if (moved == null) state.trashedNotes else listOf(moved) + state.trashedNotes,
             )
         }
@@ -1366,7 +1440,7 @@ class NotesStore(
             updatedEpochSec = ++epochClock,
         )
         val saved = keepVoiceNote(changed)
-        if (saved) pendingVoiceSaves.remove(clipId)
+        if (saved && pendingVoiceSaves.remove(clipId) != null) voiceStored?.invoke(clip)
         _uiState.update { state ->
             val clearedPlayback = if (state.voicePlayback.clipId == clipId) {
                 VoicePlaybackUiState()
@@ -1476,7 +1550,7 @@ class NotesStore(
         }
         if (body != note.body) {
             try {
-                markDirty(note.id, immediate = false, fields = setOf(NoteField.BODY))
+                markDirty(note.id, immediate = false, fields = changedWords(note, changed))
             } catch (_: Exception) {
                 _uiState.update { it.copy(voiceStatusMessage = "Transcript saved on this device. Sync is pending.") }
             }
@@ -1486,6 +1560,18 @@ class NotesStore(
 
     fun clearVoiceStatusMessage() {
         _uiState.update { it.copy(voiceStatusMessage = null) }
+    }
+
+    /** The words that changed, both title and body when the agent, which splits a note after its first line, would not keep that title apart. */
+    private fun changedWords(before: NoteEntry, after: NoteEntry): Set<NoteField> {
+        val changed = buildSet {
+            if (after.title != before.title) add(NoteField.TITLE)
+            if (after.body != before.body) add(NoteField.BODY)
+        }
+        val split = listOf(before.title.trim(), after.title.trim()).any {
+            it.isEmpty() || '\n' in it || it.length > NotesJsonCodec.MAX_TITLE
+        }
+        return if (split && changed.isNotEmpty()) setOf(NoteField.TITLE, NoteField.BODY) else changed
     }
 
     private fun mutateNote(noteId: String, transform: (NoteEntry) -> NoteEntry) {
@@ -1498,8 +1584,7 @@ class NotesStore(
                     if (note.id == noteId) {
                         transform(note).copy(updatedEpochSec = epochClock).also { edited ->
                             fields = buildSet {
-                                if (edited.title != note.title) add(NoteField.TITLE)
-                                if (edited.body != note.body) add(NoteField.BODY)
+                                addAll(changedWords(note, edited))
                                 if (edited.tint != note.tint) add(NoteField.TINT)
                                 if (edited.checklist != note.checklist) add(NoteField.ITEMS)
                             }
@@ -1546,7 +1631,6 @@ class NotesStore(
             ok = runSyncPass(client)
             return ok
         } finally {
-            if (!ok) _uiState.update { it.copy(displayedRevision = null) }
             synchronized(syncCoalesceLock) {
                 if (inFlightSync === deferred) {
                     inFlightSync = null
@@ -1598,7 +1682,7 @@ class NotesStore(
             if (snapshot.revision < known) return null
             if (snapshot.revision == known) {
                 val active = snapshot.notes.mapTo(HashSet()) { it.id }
-                if (_uiState.value.notes.any { it.id in syncedRemoteIds && it.id !in active }) return null
+                if (_uiState.value.notes.any { it.id in syncedRemoteIds && it.id !in dirtyNoteIds && it.id !in active }) return null
             }
         }
         return snapshot
@@ -1617,6 +1701,7 @@ class NotesStore(
     private suspend fun runSyncPass(client: NotesAgentClient): Boolean {
         return syncMutex.withLock {
             setAgentLive(true)
+            var applied = false
             try {
                 var snapshot = fetchCurrent(client) ?: return@withLock false
                 var complete = true
@@ -1663,8 +1748,10 @@ class NotesStore(
 
                 if (snapshot.revision < synchronized(metaLock) { remoteRevision ?: 0 }) return@withLock false
                 applyRemoteSnapshotLocked(snapshot)
+                applied = true
                 complete
             } finally {
+                if (!applied) _uiState.update { it.copy(displayedRevision = null) }
                 setAgentLive(client.isLive)
             }
         }
@@ -1872,6 +1959,8 @@ class NotesStore(
                     }
                     if (fresh.notes.any { it.id == noteId }) {
                         outcome = client.updateNote(local, fresh.revision, fields)
+                    } else {
+                        applyRemoteSnapshotLocked(fresh)
                     }
                 }
             }
@@ -1913,13 +2002,18 @@ class NotesStore(
         if (committed.revision < synchronized(metaLock) { remoteRevision ?: 0 }) return null
         val received = outcome.note ?: return null
         val remoteId = received.id
-        if (remoteId in syncedRemoteIds || remoteId in pendingDeleteIds ||
-            (remoteId != local.id && _uiState.value.notes.any { it.id == remoteId })
-        ) return null
+        val source = committed.sources[remoteId]
+        val listed = _uiState.value.notes.firstOrNull { it.id == remoteId && it.id != local.id }
+        if (remoteId in pendingDeleteIds || ((remoteId in syncedRemoteIds || listed != null) && !outcome.replayed)) return null
         val currentAfter = _uiState.value.notes.firstOrNull { it.id == local.id }
-        val editedInFlight = currentAfter != null && currentAfter.updatedEpochSec > sentEpoch
-        val sameContent = NotesJsonCodec.composeNoteContent(received) == NotesJsonCodec.composeNoteContent(local)
-        if (outcome.replayed && !sameContent) return null
+        val latest = currentAfter ?: local
+        val changedThere = outcome.replayed && source?.changedSinceCreated == true
+        val editedTwice = listed != null && remoteId in dirtyNoteIds
+        if (outcome.replayed && (editedTwice || (changedThere && !received.holdsAllOf(latest, source.content)))) {
+            return committed.takeIf { keepApart(latest) }
+        }
+        val unsent = currentAfter != null && !changedThere && (outcome.replayed || currentAfter.updatedEpochSec > sentEpoch)
+        val sameContent = source?.content == NotesJsonCodec.composeNoteContent(local)
         val delete = attempt.deleteAsked && currentAfter == local && !outcome.replayed && sameContent &&
             (attempt.visit == null || attempt.visit === _uiState.value.editor?.visit) &&
             revision != null && committed.revision == revision + 1
@@ -1934,43 +2028,28 @@ class NotesStore(
                 )
             }
         } else if (remoteId != local.id) {
-            val remappedNote = (currentAfter ?: local).copy(id = remoteId)
+            val kept = if (changedThere) received else latest
+            val remappedNote = kept.copy(id = remoteId, voiceClips = latest.voiceClips + listed?.voiceClips.orEmpty())
             if (currentAfter != null) persistence.upsert(remappedNote)
             persistence.delete(local.id)
-            _uiState.update { state ->
-                val updatedNotes = state.notes.map { entry ->
-                    if (entry.id == local.id) remappedNote else entry
-                }.distinctBy { it.id }
-                val updatedEditor = state.editor?.let { editor ->
-                    if (editor.noteId == local.id) editor.copy(noteId = remoteId) else editor
-                }
-                val updatedRecording = state.voiceRecording?.let { rec ->
-                    if (rec.noteId == local.id) rec.copy(noteId = remoteId) else rec
-                }
-                val updatedDeleted = state.recentlyDeletedNote?.let { del ->
-                    if (del.id == local.id) del.copy(id = remoteId) else del
-                }
-                state.copy(
-                    notes = updatedNotes,
-                    editor = updatedEditor,
-                    moveSheet = state.moveSheet?.takeUnless { it.noteId == local.id },
-                    voiceRecording = updatedRecording,
-                    recentlyDeletedNote = updatedDeleted,
-                )
-            }
+            renumberNote(local.id, remappedNote)
         }
         synchronized(metaLock) {
             val fields = dirtyFields.remove(local.id)
             syncedRemoteIds.remove(local.id)
             syncedRemoteIds.add(remoteId)
-            if (editedInFlight) dirtyFields[remoteId] = fields ?: NoteField.entries.toSet()
+            if (unsent) dirtyFields[remoteId] = fields?.takeUnless { outcome.replayed } ?: NoteField.entries.toSet()
             remoteRevision = committed.revision
             persistSyncMetaLocked()
         }
         if (delete) onSyncEvent?.invoke(NotesSyncEvent.Delete(remoteId))
-        if (editedInFlight) onSyncEvent?.invoke(NotesSyncEvent.Upsert(remoteId, immediate = false))
+        if (unsent) onSyncEvent?.invoke(NotesSyncEvent.Upsert(remoteId, immediate = false))
         return committed
     }
+
+    private fun NoteEntry.holdsAllOf(mine: NoteEntry, content: String): Boolean =
+        content.startsWith(NotesJsonCodec.composeNoteContent(mine)) && checklist.containsAll(mine.checklist) &&
+            isPinned == mine.isPinned && tint == mine.tint && folderId == mine.folderId
 
     private suspend fun deleteReviewedLocked(
         client: NotesAgentClient,
@@ -2085,6 +2164,7 @@ class NotesStore(
             ensureDiscoveredFolder(remoteFolderId)
         }
 
+        val keptClips = persistence.loadTrash().associateBy { it.note.id }
         for (remote in snapshot.notes) {
             remoteIds.add(remote.id)
             if (remote.id in pendingDelSnapshot) continue
@@ -2094,13 +2174,17 @@ class NotesStore(
                 local.copy(sourceKind = remote.sourceKind)
             } else {
                 ensureDiscoveredFolder(effectiveFolderId)
+                val typed = local?.takeIf { it.id == currentState.editingNoteId && it.wordsMatch(remote, snapshot) }
                 remote.copy(
+                    title = typed?.title ?: remote.title,
+                    body = typed?.body ?: remote.body,
                     folderId = effectiveFolderId,
-                    voiceClips = local?.voiceClips.orEmpty(),
+                    voiceClips = (local ?: keptClips[remote.id]?.note)?.voiceClips.orEmpty(),
                 )
             }
             merged[resolved.id] = resolved
             persistence.upsert(resolved)
+            keptClips[remote.id]?.let(persistence::dropTrash)
         }
 
         if (newlyDiscoveredFolders.isNotEmpty()) {
@@ -2114,7 +2198,7 @@ class NotesStore(
             if (keepLocalOnly) {
                 merged[local.id] = local
             } else {
-                persistence.delete(local.id)
+                dropKeepingClips(local)
                 removedIds.add(local.id)
             }
         }
@@ -2139,6 +2223,7 @@ class NotesStore(
             state.copy(
                 notes = sortedNotes,
                 displayedRevision = snapshot.revision,
+                deletedElsewhere = knownSynced.intersect(dirtySnapshot) - remoteIds,
                 trashedNotes = snapshot.trash,
                 recentlyDeletedNote = state.recentlyDeletedNote?.takeUnless { note ->
                     state.trashedNotes.any { old -> old.note.id == note.id && snapshot.trash.none {
@@ -2151,7 +2236,12 @@ class NotesStore(
                 selectedFolderId = nextSelectedFolder,
             )
         }
+        eraseClipsOfErasedNotes(snapshot)
     }
+
+    private fun NoteEntry.wordsMatch(remote: NoteEntry, snapshot: NotesRemoteSnapshot): Boolean =
+        (title.trim() == remote.title && body == remote.body) ||
+            snapshot.sources[remote.id]?.content == NotesJsonCodec.composeNoteContent(this)
 
     private fun markDirty(noteId: String, immediate: Boolean, fields: Set<NoteField> = NoteField.entries.toSet()) {
         synchronized(metaLock) {

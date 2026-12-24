@@ -216,6 +216,23 @@ module node {
     return { success: true, text, modelReplyRequired: true }
   }
 
+  type SheetCell = string | number | boolean | null
+
+  /** Whether a cell reads back as what was sent: null leaves it alone, and Sheets turns entered numbers, dates, amounts and true or false into values. */
+  function cellHolds(sent: SheetCell, held: unknown, entered: boolean): boolean {
+    if (sent === null || sent === held) return true
+    if (!entered || typeof sent !== "string") return false
+    if (typeof held === "string") return sent === `'${held}`
+    if (typeof held === "boolean") return sent.trim().toLowerCase() === String(held)
+    const amount = Number(sent)
+    return typeof held === "number" && /\d/.test(sent) && (Number.isNaN(amount) || amount === held)
+  }
+
+  /** Whether the range holds every cell that was sent. Sheets leaves empty trailing rows and cells out of what it reads back. */
+  function sheetHolds(sent: readonly (readonly SheetCell[])[], held: readonly (readonly unknown[])[], entered: boolean): boolean {
+    return sent.every((row, y) => row.every((cell, x) => cellHolds(cell, held[y]?.[x] ?? "", entered)))
+  }
+
   async function verifiedChange(
     client: ManagedDriveClient, grantId: string, operation: string, params: Record<string, unknown>,
     receipt: ActionResult, signal?: AbortSignal,
@@ -269,13 +286,18 @@ module node {
     if (operation === "EDIT_SHEET") {
       if (saved.spreadsheetId !== fileId || typeof params.range !== "string" || typeof params.valuesJson !== "string") return false
       const rows = await Effect.runPromise(client.getSheetValues(fileId, params.range, { valueRenderOption: "FORMULA" }, scope), { signal })
-      return JSON.stringify(rows.values) === JSON.stringify(JSON.parse(params.valuesJson))
+      return sheetHolds(JSON.parse(params.valuesJson), rows.values, readString(params, "valueInputOption") !== "RAW")
     }
     const file = await Effect.runPromise(client.getFile(fileId, scope), { signal })
     if (file.id !== fileId || asRecord(data.file).id !== fileId) return false
     switch (operation) {
       case "RENAME_FILE": return file.name === params.name
-      case "MOVE_FILE": return file.parents.some((id) => id === params.addParentId) && !file.parents.some((id) => id === params.removeParentId)
+      case "MOVE_FILE": {
+        const myDrive = params.addParentId === "root" || params.removeParentId === "root"
+          ? (await Effect.runPromise(client.getFile("root", scope), { signal })).id : "root"
+        const folder = (id: unknown) => id === "root" ? myDrive : id
+        return file.parents.some((id) => id === folder(params.addParentId)) && !file.parents.some((id) => id === folder(params.removeParentId))
+      }
       case "STAR_FILE": return file.starred === params.starred
       case "TRASH_FILE": return file.trashed
       case "RESTORE_FILE": return !file.trashed

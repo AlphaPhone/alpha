@@ -12,7 +12,7 @@ import * as Provider from "../../gen/app__account__provider.effect.vibe"
 import * as Session from "../../gen/app__account__session.effect.vibe"
 import * as SignIn from "../../gen/app__account__signIn.effect.vibe"
 import { Cloud, Device, accountInvalidations, isAndroidNative, native, removeAndroidCredential } from "../platform/index.vibe"
-import { type Job, Time, answer, contained, due, filledStore, reacting, run, started, storeKey, together, untimed } from "../runtime/index.vibe"
+import { type Job, Time, answer, contained, due, filledStore, reacting, run, shelfChanges, started, storeKey, together, untimed } from "../runtime/index.vibe"
 import { type AccountIdentity, AccountShelf, type NativeVerdict, authorityOf, identityFromSignInAccount, productionEnvironment, readSignInReadiness, readSignInStatus, signInBridge, verdictFromNative } from "./bridge.vibe"
 import { resetBillingFor } from "./billing.vibe"
 import { AccountClock, nowMillis } from "./clock.vibe"
@@ -250,10 +250,22 @@ const sessionBoundary = Layer.effect(Session.Machine, effect {
   }
 })
 
+// spec/app/account/session.md, "A verified sign-in waits for a turn in flight to end, then for the agent to be held, before the phone stores it"
+const proceedAfterReply = started(effect {
+  const session = try Session.Machine
+  const { replying } = try AccountShelf
+  try Stream.runForEach(Stream.merge(shelfChanges(replying), session.changes), effect () => {
+    if (!replying.get()() && Session.canProceed(try session.get(), false)) {
+      try contained(session.send({ type: "proceed", busy: false, now: untimed }), "account change after the reply")
+    }
+  })
+}, "account change after the reply")
+
 /** Account session machine managing custody, agent hold on change/sign-out, and offline sign-in adoption. */
 export const sessionMachine = Layer.provide(sessionBoundary, together(
   reacting({ ...Session, stored: storedSession }, { keep: sessionVersion, open: [{ type: "restart" }], carry: carrySession, timers: sessionTimers }),
   adoptOfflineSignIn,
+  proceedAfterReply,
 ))
 
 type SignInPorts = AccountShelf | Session.Machine | SignIn.Machine | Time
@@ -309,7 +321,8 @@ effect function sendOtpCode(ticket: number, method: Session.Method, address: str
       }
     }
   } else {
-    resolved = try startFresh()
+    try shelf.googleVisit.end(bridge)
+    if (SignIn.canSent(try signIn.get(), ticket)) resolved = try startFresh()
   }
   if (resolved === undefined || resolved.verdict.kind !== "CodeOnItsWay" || !SignIn.canSent(try signIn.get(), ticket)) {
     return { type: "sent", ticket, accepted: false, now: untimed }
@@ -339,6 +352,16 @@ effect function storeNativeVerdict(mapped: NativeVerdict, method: Session.Method
   }
 }
 
+// spec/app/account/signIn.md, "Story: Pass a second check"
+/** Has the phone text the code a second check by text message asks for. An attempt it could not text a code to is over. */
+effect function askedByText(bridge: SignInClient, attempt: SignInAttempt, mapped: NativeVerdict): NativeVerdict!! {
+  if (mapped.verdict !== "NeedsSecond" || mapped.factor !== "Sms") return mapped
+  const sent = timeout(tryPromise(() => bridge.sendFactorCode({ attempt })), "10 seconds") catch () => undefined
+  if (sent === attempt) return mapped
+  try ignore(timeout(tryPromise(() => bridge.cancel({ attempt })), "5 seconds"))
+  return { ...mapped, verdict: "Refused" }
+}
+
 effect function verifyOtpCode(ticket: number, attempt: number, code: SignIn.SecretCode): SignIn.Event!!SignInPorts {
   const shelf = try AccountShelf
   const session = try Session.Machine
@@ -361,7 +384,9 @@ effect function verifyOtpCode(ticket: number, attempt: number, code: SignIn.Secr
   if (receipt === undefined || receipt.attempt !== nativeId || (state.step === "Second" && receipt.verdict.kind === "FactorAsked")) {
     return { type: "verified", ticket, verdict: "Unreachable", account: 0, factor: state.factor, free, now: untimed }
   }
-  const mapped = try verdictFromNative(bridge, receipt.verdict)
+  const answered = try verdictFromNative(bridge, receipt.verdict)
+  const mapped = SignIn.canVerified(try signIn.get(), ticket, answered.verdict, answered.account)
+    ? try askedByText(bridge, receipt.attempt, answered) : answered
   if (SignIn.canVerified(try signIn.get(), ticket, mapped.verdict, mapped.account) && (try shelf.nativeAttempt(attempt)) === nativeId) {
     try storeNativeVerdict(mapped, state.method, state.address)
   }
@@ -387,7 +412,8 @@ effect function openGoogleSignIn(tab: number): void!!SignInPorts {
     try settleGoogleUnreachable(tab)
     return
   }
-  const receipt = tryPromise(() => bridge.start({ method: "google", environment: productionEnvironment })) catch () => undefined
+  try shelf.googleVisit.end(bridge)
+  const receipt = tryPromise(() => shelf.googleVisit.open(bridge)) catch () => undefined
   if (receipt === undefined) {
     try settleGoogleUnreachable(tab)
     return
@@ -405,7 +431,9 @@ effect function openGoogleSignIn(tab: number): void!!SignInPorts {
 effect function returnGoogleReceipt(bridge: SignInClient, receipt: SignInReceipt, tab: number): void!!SignInPorts {
   const signIn = try SignIn.Machine
   const shelf = try AccountShelf
-  const mapped = try verdictFromNative(bridge, receipt.verdict)
+  const answered = try verdictFromNative(bridge, receipt.verdict)
+  if (!SignIn.canReturned(try signIn.get(), tab, answered.verdict, answered.account)) return
+  const mapped = try askedByText(bridge, receipt.attempt, answered)
   const session = try Session.Machine
   const current = try signIn.get()
   const free = (try session.get()).work === "Resting"
@@ -424,6 +452,7 @@ effect function withdrawAttempt(ticket: number): SignIn.Event!!AccountShelf {
   if (bridge !== undefined && active !== undefined) {
     try ignore(timeout(tryPromise(() => bridge.cancel({ attempt: active })), "5 seconds"))
   }
+  if (bridge !== undefined) try shelf.googleVisit.end(bridge)
   try shelf.setLatestNativeAttempt(undefined)
   try shelf.setPendingSignIn(undefined)
   return { type: "cancelled", ticket }
@@ -441,11 +470,12 @@ effect function abandonAttempt(attempt: number): void!!AccountShelf {
 }
 
 effect function admitToSession(account: number, method: Session.Method, created: boolean): void!!(Session.Machine | AccountShelf) {
-  const pending = try (try AccountShelf).pendingSignIn()
+  const shelf = try AccountShelf
+  const pending = try shelf.pendingSignIn()
   if (pending === undefined || pending.account !== account || pending.method !== method || pending.created !== created) return
   const session = try Session.Machine
   if (Session.canAdmit(try session.get(), account, method, created)) {
-    try contained(session.send({ type: "admit", account, method, created, busy: false, now: untimed }), "admit sign-in to session")
+    try contained(session.send({ type: "admit", account, method, created, busy: shelf.replying.get()(), now: untimed }), "admit sign-in to session")
   }
 }
 
@@ -479,6 +509,7 @@ const watchSignInSettled = started(effect {
   const bridge = signInBridge()
   if (bridge === undefined) return
   try Stream.runForEach(shelf.signInEvent(), effect (receipt) => {
+    shelf.googleVisit.settled()
     const state = try signIn.get()
     if (state.step === "Browser" && state.tab.open && receipt.attempt === (try shelf.latestNativeAttempt())) {
       try returnGoogleReceipt(bridge, receipt, state.tab.number)

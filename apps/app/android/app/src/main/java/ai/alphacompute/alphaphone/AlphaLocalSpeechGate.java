@@ -1,5 +1,6 @@
 package ai.alphacompute.alphaphone;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
@@ -29,15 +30,19 @@ final class AlphaLocalSpeechGate {
  private static final float INITIAL_NOISE_FLOOR = 0.008f;
  private static final float MIN_NOISE_FLOOR = 0.003f;
  private static final float MAX_INITIAL_FLOOR = 0.016f;
- private static final float FLOOR_EMA_DOWNWARD = 0.25f;
+ private static final float FLOOR_EMA_FAST = 0.25f;
  private static final float FLOOR_EMA_UPWARD = 0.08f;
  private static final float FLOOR_EMA_STEADY_NOISE = 0.08f;
+ /** A hum sets the floor at this share of its band level: its own pitch swings stay below the threshold and speech as loud as the hum clears it. */
+ private static final float HUM_FLOOR_SHARE = 0.65f;
  private static final float STATIONARY_DELTA_RATIO = 0.14f;
  private static final float HP_ALPHA = 0.895f;
  private static final float LP_ALPHA = 0.572f;
  private static final double LEVEL_FLOOR_DBFS = -120.0d;
 
- private enum State { IDLE, BUFFERING, DROPPING, FORWARDING }
+ private enum State { IDLE, BUFFERING, FORWARDING }
+
+ private record HeldBatch(JSONObject body, int qualifiedWindows) {}
 
  @FunctionalInterface
  interface Sender {
@@ -46,7 +51,9 @@ final class AlphaLocalSpeechGate {
 
  private final BooleanSupplier playbackActive;
  private State state = State.IDLE;
- private final List<JSONObject> buffered = new ArrayList<>();
+ /** The newest {@link #MAX_BUFFERED_BATCHES} batches of a segment not yet heard as speech. The oldest carries its speech-start. */
+ private final ArrayDeque<HeldBatch> buffered = new ArrayDeque<>();
+ /** Speech-like windows in {@link #buffered} and the batch being judged. */
  private int qualifiedWindows;
  private int gatedCount;
  private double segmentMaxDbfs = LEVEL_FLOOR_DBFS;
@@ -114,20 +121,13 @@ final class AlphaLocalSpeechGate {
    } else if (state == State.FORWARDING) {
     forwardNow = true;
     if (speechEnd) state = State.IDLE;
-   } else if (state == State.DROPPING) {
-    evaluateBatch(frames);
-    if (speechEnd) {
-     emitGatedFinal = true;
-     gatedDbfs = segmentMaxDbfs;
-     gatedSeq = ++gatedCount;
-     resetSegment();
-    }
    } else {
     // State.BUFFERING
+    int qualifiedBefore = qualifiedWindows;
     boolean missingPcm = evaluateBatch(frames);
     if (bypass || missingPcm || qualifiedWindows >= MIN_QUALIFIED_WINDOWS) {
      toFlush = new ArrayList<>(buffered.size() + 1);
-     toFlush.addAll(buffered);
+     for (HeldBatch held : buffered) toFlush.add(held.body());
      toFlush.add(body);
      buffered.clear();
      state = speechEnd ? State.IDLE : State.FORWARDING;
@@ -136,11 +136,13 @@ final class AlphaLocalSpeechGate {
      gatedDbfs = segmentMaxDbfs;
      gatedSeq = ++gatedCount;
      resetSegment();
-    } else if (buffered.size() >= MAX_BUFFERED_BATCHES) {
-     buffered.clear();
-     state = State.DROPPING;
     } else {
-     buffered.add(body);
+     buffered.add(new HeldBatch(body, qualifiedWindows - qualifiedBefore));
+     if (buffered.size() > MAX_BUFFERED_BATCHES) {
+      HeldBatch oldest = buffered.remove();
+      qualifiedWindows -= oldest.qualifiedWindows();
+      buffered.element().body().put("vad", oldest.body().get("vad"));
+     }
     }
    }
   }
@@ -238,8 +240,9 @@ final class AlphaLocalSpeechGate {
   boolean candidate = bandRms >= threshold && speechBand;
 
   if (!candidate) {
-   float alpha = bandRms < noiseFloorRms ? FLOOR_EMA_DOWNWARD : FLOOR_EMA_UPWARD;
-   noiseFloorRms = Math.max(MIN_NOISE_FLOOR, noiseFloorRms + alpha * (bandRms - noiseFloorRms));
+   float level = speechBand ? bandRms : bandRms * HUM_FLOOR_SHARE;
+   float alpha = speechBand && level >= noiseFloorRms ? FLOOR_EMA_UPWARD : FLOOR_EMA_FAST;
+   noiseFloorRms = Math.max(MIN_NOISE_FLOOR, noiseFloorRms + alpha * (level - noiseFloorRms));
    consecutiveSteadyWindows = 0;
    return false;
   }

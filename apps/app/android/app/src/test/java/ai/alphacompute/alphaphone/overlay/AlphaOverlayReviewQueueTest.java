@@ -331,6 +331,20 @@ public final class AlphaOverlayReviewQueueTest {
                 assertTrue(findTextView(window, "Decline").performClick());
                 assertEquals(List.of(false), choices);
                 assertFalse(overlay.hasStandaloneReviewWindowForTest());
+
+                overlay.externalReviewPresenter().showReview("drive:2", "drive", "Edit document?", "Final edit",
+                    "Approve", "Decline", choices::add);
+                shadowOf(Looper.getMainLooper()).idle();
+                ViewGroup dimmed = getField(overlay, "standaloneReviewWindow");
+                dimmed.layout(0, 0, size, size);
+                for (float y : new float[] {1, -20}) {
+                    assertTrue(overlay.hasStandaloneReviewWindowForTest());
+                    var tap = android.view.MotionEvent.obtain(0, 0, android.view.MotionEvent.ACTION_DOWN, size / 2f, y, 0);
+                    dimmed.dispatchTouchEvent(tap);
+                    tap.recycle();
+                }
+                assertEquals(java.util.Arrays.asList(false, null), choices);
+                assertFalse(overlay.hasStandaloneReviewWindowForTest());
             } finally {
                 callInstanceMethod(overlay, "dismissStandaloneReviewCards");
                 org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(false);
@@ -470,6 +484,50 @@ public final class AlphaOverlayReviewQueueTest {
                 assertTrue(coordinator.captureSnapshot(false).summaries().isEmpty());
                 shadowOf(Looper.getMainLooper()).idle();
                 assertNull(getField(overlay, "screenReviewRow"));
+            } finally {
+                client.close();
+            }
+        }
+    }
+
+    // spec/kit/attempt.md, "A sent attempt ends as its own answer says, or as unknown when no answer can be trusted"
+    @Test public void aSendThatFailedIsToldInTheNextChatButNeverToTheNextOwner() throws Exception {
+        try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
+            var overlay = mountedSheetOverlay(activity.get());
+            AlphaOverlayChatClient client = getField(overlay, "chatClient");
+            var executor = Executors.newSingleThreadExecutor();
+            var coordinator = new AlphaHeadlessReviewCoordinator(true, null, null, executor);
+            client.setReviewCoordinatorForTest(coordinator);
+            var main = shadowOf(Looper.getMainLooper());
+            byte[] drafts = new JSONObject().put("drafts", new JSONArray().put(new JSONObject()
+                .put("id", "dr-1").put("channel", "C1").put("text", "Hello").put("revision", 1))).toString()
+                .getBytes(StandardCharsets.UTF_8);
+            try {
+                for (String next : List.of("chat", "chat again", "owner")) {
+                    client.activateConversation(chat("one", "room"), 5);
+                    var answer = new CompletableFuture<AgentChannel.Response>();
+                    AlphaHeadlessReviewCoordinator.Rpc rpc = (method, path, body) -> "POST".equals(method) ? answer
+                        : CompletableFuture.completedFuture(AlphaHeadlessReviewCoordinator.ROUTE_SLACK_DRAFTS.equals(path)
+                            ? new AgentChannel.Response(200, drafts) : null);
+                    var offered = client.conversationReviews(() -> true);
+                    assertEquals(next, 1, coordinator.pollAndReviewPending(rpc, offered, java.util.Set.of(), Instant.now()));
+                    main.idle();
+                    var approve = new AlphaHeadlessReviewCoordinator.PendingReviewDecision("slack:dr-1", "approve");
+                    assertEquals(1, coordinator.applyDecisions(coordinator.captureSnapshot(false), List.of(approve), offered).size());
+                    main.idle();
+                    if ("owner".equals(next)) {
+                        overlay.onResidentChanged();
+                        main.idle();
+                        reopenSheetOverlay(overlay, activity.get());
+                    } else {
+                        callInstanceMethod(overlay, "startNewChatFromOverlay");
+                    }
+                    assertNull(next, getField(overlay, "screenReviewRow"));
+                    answer.complete(new AgentChannel.Response(200, "{\"phase\":\"not_sent\"}".getBytes(StandardCharsets.UTF_8)));
+                    executor.submit(() -> {}).get(5, TimeUnit.SECONDS);
+                    main.idle();
+                    assertEquals(next, "owner".equals(next) ? null : "outcome:slack:dr-1", getField(overlay, "pendingReviewId"));
+                }
             } finally {
                 client.close();
             }

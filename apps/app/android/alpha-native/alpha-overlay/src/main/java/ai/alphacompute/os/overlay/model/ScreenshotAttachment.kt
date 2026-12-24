@@ -87,6 +87,7 @@ object ScreenshotAttachmentCodec {
     )
     private val DATA_URL_REGEX = Regex("^data:(image/(?:jpeg|jpg|png|gif|webp));base64,([A-Za-z0-9+/=]+)$", RegexOption.IGNORE_CASE)
     private val IMAGE_EXT_REGEX = Regex("\\.(png|jpe?g|webp|heic|heif|bmp|gif|tiff?|svg)$", RegexOption.IGNORE_CASE)
+    private val UNPRINTABLE_NAME_CHARS = Regex("[\\p{Cntrl}\\u0080-\\u009F\\u2028\\u2029\\u200E\\u200F\\u202A-\\u202E\\u2066-\\u2069]")
 
     fun defaultPromptForAttachments(count: Int): String =
         if (count > 1) DEFAULT_MULTI_SCREENSHOT_PROMPT else DEFAULT_SINGLE_SCREENSHOT_PROMPT
@@ -202,7 +203,6 @@ object ScreenshotAttachmentCodec {
             .map { it.trim() }
             .filter { isAllowedAttachmentUri(it) }
             .distinct()
-            .take(MAX_ATTACHMENTS)
 
         val imageUris = mutableListOf<String>()
         val nonImageUris = mutableListOf<String>()
@@ -290,7 +290,7 @@ object ScreenshotAttachmentCodec {
         val cleaned = rawName
             ?.substringAfterLast('/')
             ?.substringAfterLast('\\')
-            ?.filter { it.code in 0x20..0x7e }
+            ?.replace(UNPRINTABLE_NAME_CHARS, "")
             ?.trim()
             .orEmpty()
             .ifEmpty { fallbackBase }
@@ -301,7 +301,7 @@ object ScreenshotAttachmentCodec {
         return "$stem.jpg"
     }
 
-    /** Decodes, EXIF-orients, downscales, and JPEG-encodes one bounded screenshot from a content URI. */
+    /** Reads one bounded image from a content URI: a PNG, GIF or WebP that fits goes as it is, any other is oriented, downscaled and encoded as JPEG. */
     fun decodeFromContentUri(
         context: Context,
         uri: Uri,
@@ -335,24 +335,31 @@ object ScreenshotAttachmentCodec {
         if (declaredSize > MAX_SOURCE_FILE_BYTES) return null
 
         if (maxRawBytes <= 0) return null
-        val oriented = runCatching {
-            resolver.openInputStream(uri)?.use { ChatAttachmentImages.decode(it, maxLongEdge) }
+        val source = runCatching {
+            resolver.openInputStream(uri)?.use { ChatAttachmentImages.documentBytes(it, MAX_SOURCE_FILE_BYTES.toInt()) }
         }.getOrNull() ?: return null
+        val oriented = runCatching { ChatAttachmentImages.decode(source, maxLongEdge) }.getOrNull() ?: return null
         try {
-            val encoded = encodeBitmapAcrossEdges(oriented, maxLongEdge, maxRawBytes) ?: return null
+            val unchangedType = ChatAttachmentImages.unchangedType(source, maxRawBytes)
+            val encoded = if (unchangedType != null) {
+                EncodedImage(source, oriented.width, oriented.height)
+            } else {
+                encodeBitmapAcrossEdges(oriented, maxLongEdge, maxRawBytes) ?: return null
+            }
+            val mimeType = unchangedType ?: "image/jpeg"
             val base64 = Base64.encodeToString(encoded.bytes, Base64.NO_WRAP)
             if (base64.length > MAX_IMAGE_BASE64_CHARS) return null
             val resolvedName = sanitizeDisplayName(
                 rawName = displayName?.takeIf { it.isNotBlank() } ?: suggestedDisplayName,
                 fallbackIndex = fallbackIndex,
-                ensureJpgExtension = true,
+                ensureJpgExtension = unchangedType == null,
             )
             return ScreenshotAttachment(
                 id = "shot-${UUID.randomUUID().toString().take(8)}",
                 displayName = resolvedName,
-                mimeType = "image/jpeg",
+                mimeType = mimeType,
                 base64Data = base64,
-                dataUrl = buildDataUrl("image/jpeg", base64),
+                dataUrl = buildDataUrl(mimeType, base64),
                 width = encoded.width,
                 height = encoded.height,
                 byteSize = encoded.bytes.size,
@@ -466,7 +473,7 @@ object ScreenshotAttachmentCodec {
         )
     }
 
-    private fun queryDisplayName(context: Context, uri: Uri): String? = runCatching {
+    internal fun queryDisplayName(context: Context, uri: Uri): String? = runCatching {
         context.contentResolver.query(
             uri,
             arrayOf(OpenableColumns.DISPLAY_NAME),

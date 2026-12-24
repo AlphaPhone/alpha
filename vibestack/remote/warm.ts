@@ -238,10 +238,15 @@ export interface Warming {
   readonly shared: Promise<void>;
 }
 
-/** One exchange for a repository, done by `deadline` (epoch ms) whether it waits for another run's exchange or runs: null when that one held its turn past the deadline. */
+/**
+ * One exchange for a repository, done by `deadline` (epoch ms) whether it waits for another run's exchange or runs: null
+ * when that one held its turn past the deadline. It writes the ledger, so on a box with none it can read it offers the
+ * pool's recent entries itself: the harvests after it find a ledger.
+ */
 function swapPacks(paths: DepotPaths, repoKey: string, node: string, packs: PackRemote, deadline: number): Promise<ShareTotals | null> {
   return withLockBy(`${paths.ledger}.exchange`, deadline, async () => {
-    const before = readLedger(paths.ledger);
+    const held = readLedger(paths.ledger);
+    const before = held === emptyLedger && packs.mode === "rw" ? { ...held, fresh: recentPool(paths.pool, Date.now()) } : held;
     const { ledger, ...did } = await exchange(packs, { key: repoKey, platformClass: platformClass(node), pool: paths.pool }, before, deadline);
     await updateLedger(paths.ledger, (now) => ledgerAfter(before, ledger, now));
     return did;

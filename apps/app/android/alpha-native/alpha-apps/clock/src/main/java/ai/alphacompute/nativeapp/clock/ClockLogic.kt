@@ -71,7 +71,7 @@ data class AlarmRecord(
 
     internal fun finishOccurrence(now: Long, zone: ZoneId, missed: Boolean): AlarmRecord {
         val next = if (daysMask == 0) 0L else {
-            AlarmScheduleCalculator.computeNextTriggerEpochMs(hour, minute, daysMask, now, zone)
+            AlarmScheduleCalculator.computeNextTriggerEpochMs(hour, minute, daysMask, now, zone, rangAtMs = nextTriggerEpochMs)
         }
         return copy(isRinging = false, enabled = daysMask != 0, nextTriggerEpochMs = next, missed = missed)
     }
@@ -333,11 +333,13 @@ object AlarmScheduleCalculator {
         daysMask: Int,
         afterEpochMs: Long,
         zone: ZoneId = ZoneId.systemDefault(),
+        rangAtMs: Long = 0L,
     ): Long {
         val safeHour = hour.coerceIn(0, 23)
         val safeMinute = minute.coerceIn(0, 59)
         val normalizedMask = daysMask and MASK_EVERY_DAY
-        val baseDate = Instant.ofEpochMilli(afterEpochMs).atZone(zone).toLocalDate()
+        val after = Instant.ofEpochMilli(afterEpochMs).atZone(zone)
+        val baseDate = after.toLocalDate()
 
         for (offset in 0L..7L) {
             val day = baseDate.plusDays(offset)
@@ -346,8 +348,10 @@ object AlarmScheduleCalculator {
             val first = day.atTime(safeHour, safeMinute).atZone(zone)
             val firstMs = first.toInstant().toEpochMilli()
             if (firstMs > afterEpochMs) return firstMs
-            val secondMs = first.withLaterOffsetAtOverlap().toInstant().toEpochMilli()
-            if (secondMs > afterEpochMs) return secondMs
+            val second = first.withLaterOffsetAtOverlap()
+            val secondMs = second.toInstant().toEpochMilli()
+            val stillToRing = normalizedMask == 0 || (rangAtMs < firstMs && second.offset == after.offset)
+            if (secondMs > afterEpochMs && stillToRing) return secondMs
         }
         return afterEpochMs + 86_400_000L
     }
@@ -693,6 +697,8 @@ internal fun snoozeKey(id: String) = "clock_snooze:$id"
 internal fun alarmSoundKey(id: String) = "clock_sound:$id"
 
 internal fun alarmScheduleKey(id: String) = "clock_schedule:$id"
+
+internal fun timerRevisionKey(id: String) = "clock_timer_revision:$id"
 private const val ALARM_ZONE = "clock_alarm_zone"
 private const val ALARM_ZONE_CHECKED = "clock_alarm_zone_checked"
 
@@ -772,7 +778,10 @@ class InMemoryClockPersistence : ClockPersistence {
 
     override fun loadTimers(): List<TimerRecord> = timers.values.toList()
     override fun upsertTimer(timer: TimerRecord) { timers[timer.id] = timer }
-    override fun deleteTimer(timerId: String) { timers.remove(timerId) }
+    override fun deleteTimer(timerId: String) {
+        timers.remove(timerId)
+        meta.remove(timerRevisionKey(timerId))
+    }
 
     override fun loadWorldCities(): List<WorldCityRecord> = cities.values.sortedBy { it.sortOrder }
     override fun upsertWorldCity(city: WorldCityRecord) { cities[city.id] = city }
@@ -1282,7 +1291,11 @@ class ClockStore(
             daysMask = daysMask,
             label = label.trim(),
             ringtoneUri = ringtoneUri,
-            ringtoneTitle = if (ringtoneUri.isNullOrBlank()) "Default alarm" else "Custom ringtone",
+            ringtoneTitle = when {
+                ringtoneUri.isNullOrBlank() -> "Default alarm"
+                ringtoneUri == "silent" -> "Silent"
+                else -> "Custom ringtone"
+            },
             vibrate = vibrate,
             snoozeMinutes = 10,
         ) ?: return null
@@ -1777,7 +1790,7 @@ class ClockStore(
             city = city.trim(),
             region = region.trim(),
             timeZoneId = validZone.id,
-            sortOrder = existing.size,
+            sortOrder = (existing.maxOfOrNull { it.sortOrder } ?: -1) + 1,
         )
         persistence.upsertWorldCity(record)
         synchronized(metaLock) {
@@ -1823,7 +1836,10 @@ class ClockStore(
             checkedNotificationEdit = latest
         }
         val now = wallClockMs()
-        if (_uiState.value.alarms.any { it.timedOutAt(now) }) {
+        if (_uiState.value.alarms.any {
+                it.timedOutAt(now) || (it.enabled && !it.isRinging && it.nextTriggerEpochMs in 1L..now)
+            }
+        ) {
             val zone = zoneProvider()
             val alarms = persistence.loadAlarms().map { settleStaleLoadedAlarm(it, now, zone) }
             changeRows { it.copy(alarms = alarms) }
@@ -2372,10 +2388,13 @@ class ClockStore(
                 "${remoteAlarm.revision}:${remoteAlarm.fireAtMs ?: 0L}"
             } else ""
             val prior = if (keepEdit) null else persistence.loadMeta(scheduleKey)
-            val sameSchedule = schedule.isNotEmpty() && local != null &&
+            val sameSnoozeRinging = local?.isRinging == true && remoteAlarm.enabled && remoteAlarm.phase == "snoozed" &&
+                local.nextTriggerEpochMs == remoteAlarm.snoozeUntilMs
+            val sameSchedule = local != null &&
                 local.hour == remoteAlarm.hour && local.minute == remoteAlarm.minute && local.daysMask == remoteAlarm.daysMask &&
-                (schedule == prior || (prior == null && local.id in knownAlarms && local.enabled && !local.isRinging &&
-                    local.nextTriggerEpochMs > now && local.nextTriggerEpochMs == remoteAlarm.fireAtMs))
+                (sameSnoozeRinging || (schedule.isNotEmpty() &&
+                    (schedule == prior || (prior == null && local.id in knownAlarms && local.enabled && !local.isRinging &&
+                        local.nextTriggerEpochMs > now && local.nextTriggerEpochMs == remoteAlarm.fireAtMs))))
             val merged = if (local != null && keepEdit) {
                 local
             } else {
@@ -2427,13 +2446,17 @@ class ClockStore(
         for (remoteTimer in remote.timers) {
             if (remoteTimer.id in pendingDelTimers || remoteTimer.id in remoteDeletedTimers) continue
             val local = existingTimersById[remoteTimer.id]
-            val resolved = if (local != null && remoteTimer.id in dirtyTimers) {
+            val keepEdit = local != null && remoteTimer.id in dirtyTimers
+            val resolved = if (local != null && keepEdit) {
                 local
             } else {
                 fromRemoteTimer(remoteTimer, local, now)
             }
             mergedTimers[resolved.id] = resolved
             persistence.upsertTimer(resolved)
+            val revisionKey = timerRevisionKey(resolved.id)
+            val revision = remoteTimer.revision.toString()
+            if (!keepEdit && persistence.loadMeta(revisionKey) != revision) persistence.putMeta(revisionKey, revision)
             if (resolved.status != TimerStatus.RINGING) {
                 val running = resolved.status == TimerStatus.RUNNING && resolved.endEpochMs > now
                 if (local?.status == TimerStatus.RINGING ||
@@ -2628,18 +2651,26 @@ class ClockStore(
                 status = TimerStatus.PAUSED,
                 createdAtMs = createdAtMs,
             )
-            TimerStatus.RINGING -> TimerRecord(
-                id = remote.id,
-                label = remote.label,
-                durationMs = remote.durationMs,
-                remainingMs = 0L,
-                endEpochMs = remote.ringStartedAtMs?.takeIf { it > 0L }
-                    ?: remote.endAtMs?.takeIf { it > 0L }
-                    ?: remote.updatedAtMs.takeIf { it > 0L }
-                    ?: now,
-                status = TimerStatus.RINGING,
-                createdAtMs = createdAtMs,
-            )
+            TimerStatus.RINGING -> {
+                val knownRevision = synchronized(metaLock) { timerRevisions[remote.id] }
+                    ?: persistence.loadMeta(timerRevisionKey(remote.id))?.toIntOrNull()
+                val sameRing = existingLocal?.at(now)?.takeIf {
+                    it.status == TimerStatus.RINGING && knownRevision != null && remote.revision <= knownRevision + 1
+                }
+                TimerRecord(
+                    id = remote.id,
+                    label = remote.label,
+                    durationMs = remote.durationMs,
+                    remainingMs = 0L,
+                    endEpochMs = sameRing?.endEpochMs
+                        ?: remote.ringStartedAtMs?.takeIf { it > 0L }
+                        ?: remote.endAtMs?.takeIf { it > 0L }
+                        ?: remote.updatedAtMs.takeIf { it > 0L }
+                        ?: now,
+                    status = TimerStatus.RINGING,
+                    createdAtMs = createdAtMs,
+                )
+            }
             TimerStatus.IDLE -> TimerRecord(
                 id = remote.id,
                 label = remote.label,

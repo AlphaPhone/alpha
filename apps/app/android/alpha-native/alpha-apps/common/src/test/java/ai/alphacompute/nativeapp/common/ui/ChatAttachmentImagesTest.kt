@@ -45,7 +45,7 @@ class ChatAttachmentImagesTest {
     @Test
     fun mirroredRotationsKeepTheCorrectEndOfTheImageOnTop() {
         for (orientation in listOf(5, 7)) {
-            val image = requireNotNull(ChatAttachmentImages.decode(jpeg(orientation).inputStream(), 200))
+            val image = requireNotNull(ChatAttachmentImages.decode(jpeg(orientation), 200))
             try {
                 assertEquals(100, image.width)
                 assertEquals(200, image.height)
@@ -57,6 +57,18 @@ class ChatAttachmentImagesTest {
                 image.recycle()
             }
         }
+    }
+
+    // spec/app/assistant/attachments.md, "Story: Choose files to attach"
+    @Test
+    fun darkLinesOnATransparentBackgroundStayVisibleInAJpeg() {
+        val drawing = Bitmap.createBitmap(IntArray(64 * 64) { if (it % 64 < 32) Color.BLACK else Color.TRANSPARENT }, 64, 64, Bitmap.Config.ARGB_8888)
+        val png = ByteArrayOutputStream().also { assertTrue(drawing.compress(Bitmap.CompressFormat.PNG, 100, it)) }.toByteArray()
+        val decoded = requireNotNull(ChatAttachmentImages.decode(png, 200))
+        val sent = ByteArrayOutputStream().also { assertTrue(decoded.compress(Bitmap.CompressFormat.JPEG, 90, it)) }.toByteArray()
+        val shown = requireNotNull(ChatAttachmentImages.decode(sent, 200))
+        assertTrue(Color.red(shown.getPixel(8, 32)) < 32)
+        assertTrue(Color.red(shown.getPixel(56, 32)) > 223)
     }
 
     @Test

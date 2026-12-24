@@ -20,8 +20,12 @@ import {
 } from "@repo/ui";
 import { Pencil, Upload } from "lucide-react";
 import { useRef, useState } from "react";
+import { reencodeImage } from "../assistant/image-encode.ts";
 import { SIGNAL_MAX_ATTACHMENT_BYTES, safeLabel, signalAvatarSrc } from "./helpers.ts";
 import type { SignalDesk } from "./desk.vibe";
+
+/** The longest base64 payload whose data URL fits the 262,144 characters the agent accepts as a profile photo. */
+const AVATAR_BASE64_CAP = 262_144 - "data:image/jpeg;base64,".length;
 
 type RunDeskResult = <A>(work: (desk: SignalDesk.Shape) => Effect.Effect<A, never, never>) => Promise<A>;
 
@@ -166,15 +170,23 @@ export function ProfileEditSheet({
       return;
     }
     setLocalError(undefined);
-    const reader = new FileReader();
-    reader.onerror = () => {
+    const unreadable = () => {
       setLocalError("Couldn't read that photo.");
     };
-    reader.onload = () => {
-      const result = typeof reader.result === "string" ? reader.result : "";
-      if (result !== "") setAvatar(result);
-    };
-    reader.readAsDataURL(file);
+    const fits = Math.ceil(file.size / 3) * 4 <= AVATAR_BASE64_CAP;
+    void (fits ? Promise.resolve(file) : reencodeImage(file, [1024, 640, 320], [85, 72, 60], AVATAR_BASE64_CAP)).then((photo) => {
+      if (photo === undefined) {
+        unreadable();
+        return;
+      }
+      const reader = new FileReader();
+      reader.onerror = unreadable;
+      reader.onload = () => {
+        const result = typeof reader.result === "string" ? reader.result : "";
+        if (result !== "") setAvatar(result);
+      };
+      reader.readAsDataURL(photo);
+    }, unreadable);
   };
 
   const submit = () => {

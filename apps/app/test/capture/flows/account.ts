@@ -1061,10 +1061,13 @@ export const account: AreaFlows = {
         await signInShown(page);
         await google.click();
         await page.getByText("In browser").first().waitFor();
-        await shot("waiting for Google sign-in in the browser, with no way back");
+        await shot("waiting for Google sign-in in the browser");
         await press("back");
-        await page.waitForTimeout(2000);
-        await shot("the phone's Back in the browser step changes nothing");
+        await google.waitFor();
+        await shot("the phone's Back leaves the browser step for the choice");
+        await finishGoogle(capture, "cancelled");
+        await google.click();
+        await page.getByText("In browser").first().waitFor();
         await finishGoogle(capture, "cancelled");
         await signInRefused(page);
         await shot("cancelled in the browser: back to the choice");

@@ -89,7 +89,7 @@ internal fun InboxStore.inboxScreenSurface(
             }
             field("To") { draft.copy(toText = it) }
             field("Cc") { draft.copy(ccText = it) }
-            field("Subject") { draft.copy(subject = it) }
+            if (!draft.mode.keepsSubject) field("Subject") { draft.copy(subject = it) }
             field(INBOX_BODY) { draft.copy(bodyText = it) }
             "inbox-compose"
         }

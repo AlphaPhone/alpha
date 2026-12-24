@@ -25,6 +25,7 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.Set;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.After;
@@ -156,6 +157,27 @@ public final class LauncherSelfUpdateAuthorityTest {
    assertNull(coordinator.findPendingSession(installer));
    assertNull(installer.getSessionInfo(id));
   }
+ }
+
+ // spec/app/update/index.md, "Story: Install an update"
+ @Test public void anUpdateInterruptedWhileTheAgentIsPausedLetsTheAgentStartAgain() throws Exception {
+  Application app = RuntimeEnvironment.getApplication();
+  var apk = Files.createTempFile(app.getCacheDir().toPath(), "installed", ".apk");
+  app.getApplicationInfo().sourceDir = apk.toString();
+  shadowOf(app.getPackageManager()).installPackage(variantPackage(app, LauncherApkVariant.LAUNCHER, BuildConfig.VERSION_CODE));
+  LauncherUpdateCoordinator.configureOnBoot(app);
+  var coordinator = LauncherUpdateCoordinator.get(app);
+  var preparation = new LauncherUpdatePolicy.UpdateBarrier.Preparation<LauncherUpdateCoordinator.BridgeClient>(null, true, Set.of());
+  LauncherUpdateCoordinator.UpdatePause.acquire(preparation.id, 41, BuildConfig.VERSION_CODE + 1L, "3".repeat(64), 1);
+  assertThrows(IllegalStateException.class, RuntimeUpdatePause::beforeStart);
+
+  Thread.currentThread().interrupt();
+  ReflectionHelpers.callInstanceMethod(coordinator, "finishPreparation",
+   ReflectionHelpers.ClassParameter.from(LauncherUpdatePolicy.UpdateBarrier.Preparation.class, preparation),
+   ReflectionHelpers.ClassParameter.from(boolean.class, true));
+
+  assertTrue(Thread.interrupted());
+  RuntimeUpdatePause.beforeStart();
  }
 
  private static LauncherUpdateCoordinator.ParsedOffer offer(JSONObject manifest, LauncherApkVariant variant, String signer) throws Exception {

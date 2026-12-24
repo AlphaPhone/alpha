@@ -333,6 +333,29 @@ describe("TypeScript test evidence", () => {
     expect(evidence()).toEqual([16, 30]);
   });
 
+  it("keeps citations that follow a method call on a local named like a suite", () => {
+    const { evidence } = project([
+      'import { describe as group, it } from "@effect/vitest";',
+      'import { greet } from "../src/greet.ts";',
+      'it("greets", () => {',
+      '  const layer = greet("Ada"), describe = greet("Bob");',
+      '  layer.classList.contains("x");',
+      '  describe.element().click();',
+      `  ${cite}`,
+      '  greet("Grace");',
+      '});',
+      cite,
+      'group.each(["Ada"])("%s", (name) => {',
+      cite,
+      '  it.layer(Greeter)("nested", (it) => {',
+      cite,
+      '    it.effect("greets", () => greet(name));',
+      '  });',
+      '});',
+    ]);
+    expect(evidence()).toEqual([7, 10, 12, 14]);
+  });
+
   it("rejects inert named callbacks and unreachable work after return without rejecting real helpers", async () => {
     const { check, evidence } = project([
       'import { it } from "vitest";',

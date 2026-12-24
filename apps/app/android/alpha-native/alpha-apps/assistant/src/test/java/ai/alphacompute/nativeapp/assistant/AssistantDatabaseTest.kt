@@ -348,6 +348,7 @@ class AssistantDatabaseTest {
             assertEquals("one", db.selectedThreadId)
             assertEquals("original", restored.originalThreadId)
             assertEquals("chat-1", restored.conversationId)
+            assertEquals(2L, restored.updatedEpochSec)
             assertEquals("private draft", restored.turns.single().text)
         }
     }

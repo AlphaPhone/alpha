@@ -159,6 +159,9 @@ class AlphaInboxCacheDatabase private constructor(context: Context, name: String
     }
 }
 
+/** A row must fit Android's 2 MB cursor window to be read back. */
+private const val MAX_CACHED_BODY_BYTES = 1_500_000
+
 class SqliteInboxCachePersistence(
     private val dbHelper: AlphaInboxCacheDatabase,
 ) : InboxCachePersistence {
@@ -285,7 +288,7 @@ class SqliteInboxCachePersistence(
         db.query(
             InboxCacheSchema.TABLE_BODIES,
             arrayOf("body_text", "attachments_json"),
-            "cache_key = ?",
+            "cache_key = ? AND length(CAST(body_text AS BLOB)) + length(CAST(attachments_json AS BLOB)) <= $MAX_CACHED_BODY_BYTES",
             arrayOf("$accountId/$messageId"),
             null,
             null,

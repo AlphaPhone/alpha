@@ -45,13 +45,12 @@ public final class LinkHandoff {
 
   /**
    * Whether "Open app" may still open the app: Browser is running, the tab that asked is still
-   * open at the page it asked about, nothing else was shown since, and a fresh pop-up is still
-   * open. A fresh pop-up may itself be the shown tab, so the check is that the presentation did not
-   * change rather than which tab is shown.
+   * open at the page it asked about, nothing else was shown since but the fresh pop-up that asked,
+   * and that pop-up is still open.
    */
   public static boolean answerStillValid(boolean running, boolean reportOpen, long askedNavigation, long navigation,
-      long askedPresentation, long presentation, boolean fresh, boolean popupOpen) {
-    return running && reportOpen && askedNavigation == navigation && askedPresentation == presentation
-        && (!fresh || popupOpen);
+      long askedPresentation, long presentation, boolean fresh, boolean popupOpen, boolean popupShown) {
+    return running && reportOpen && askedNavigation == navigation
+        && (askedPresentation == presentation || (fresh && popupShown)) && (!fresh || popupOpen);
   }
 }

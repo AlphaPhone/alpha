@@ -29,8 +29,8 @@ Thing 0 is nothing handed over.
 import permission as P from "../../kit/permission"
 import read as R from "../../kit/read"
 
-type Picked = Fits | TooLarge | Unreadable | Cancelled
-type Refusal = Accepted | TooBig | NotReadable | NoRoom
+type Picked = Fits | TooLarge | Unreadable | Unsupported | Cancelled
+type Refusal = Accepted | TooBig | NotReadable | WrongKind | NoRoom
 type Contacts = Usable | Asked | InSettings | NotOnThisPhone
 type Adding = {
   draft: int, picker: R::Read, refused: Refusal,
@@ -69,7 +69,10 @@ pure val contactsValues = Set(
 
 ### A file is attached to the draft open only once the picker gives one that fits within the room its account leaves; one too large, unreadable or without room is refused and said so
 
-The picker answers once, under its own ticket.
+The picker answers once, under its own ticket. Gmail takes a text, PDF,
+PNG, JPEG or WebP file that is not empty and whose name, type and
+contents agree; any other is refused and said so. It takes each name once
+in an email, so a second file of the same name joins as "photo (2).jpg".
 
 ```quint
 pure def canAttach(s: Adding, draft: int): bool = draft != 0 and s.picker.status != R::Loading
@@ -83,6 +86,7 @@ pure def canPicked(s: Adding, ticket: int, mib: int): bool = R::canAnswer(s.pick
 pure def picked(s: Adding, ticket: int, result: Picked, mib: int, room: bool): Added =
   val refused =
     if (result == TooLarge) TooBig else if (result == Unreadable) NotReadable
+    else if (result == Unsupported) WrongKind
     else if (result == Fits and not(room)) NoRoom else Accepted
   val done = { ...s, picker: R::answer(s.picker, result != Cancelled), refused: refused }
   if (result == Fits and room) { state: done, out: List(Attach({ draft: s.draft, account: 0, mib: mib })) }
@@ -91,8 +95,10 @@ pure def picked(s: Adding, ticket: int, result: Picked, mib: int, room: bool): A
 
 ### A file handed over from Files or Photos is shown to the owner before it joins the draft open, or starts a new message from the account given, and only where it fits
 
-The filename and choices on the hand-off confirmation are for the owner
-and stay out of Ask Alpha's screen description and controls.
+A file of a kind Gmail does not take is turned away before it is shown,
+and Files or Photos says so. The filename and choices on the hand-off
+confirmation are for the owner and stay out of Ask Alpha's screen
+description and controls.
 
 ```quint
 pure def canBring(s: Adding, thing: int, mib: int, draft: int, account: int): bool =

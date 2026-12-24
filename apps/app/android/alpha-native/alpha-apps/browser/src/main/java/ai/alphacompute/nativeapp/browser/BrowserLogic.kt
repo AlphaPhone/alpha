@@ -71,6 +71,8 @@ data class BrowserTab(
     internal val failedLoadGeneration: Long? = null,
     internal val requestGeneration: Long = navigationGeneration,
     internal val ownerScope: String? = null,
+    /** The committed page the WebView still shows until the issued navigation starts another document. */
+    internal val shown: BrowserTab? = null,
 ) {
     val isBlank: Boolean
         get() = url.isBlank()
@@ -88,6 +90,7 @@ data class BrowserTab(
             navigationGeneration = navigationGeneration + 1L,
             requestGeneration = navigationGeneration + 1L,
             ownerScope = if (isPrivate) null else ownerScope,
+            shown = if (committed) this else shown,
             committed = false,
             isSecure = false,
             httpStatus = 0,
@@ -483,8 +486,8 @@ class BrowserStore(
             val url = BrowserUrlEngine.sanitizeWebUrl(raw) ?: return null
             if (!BrowserUrlEngine.isEligibleForPageTextExtraction(url)) return null
             val parsed = java.net.URI(url)
-            val port = if (parsed.port in setOf(-1, 443)) "" else ":${parsed.port}"
-            return parsed.host.lowercase(java.util.Locale.ROOT) + port
+            val port = BrowserUrlEngine.portOf(parsed).let { if (it in setOf(-1, 443)) "" else ":$it" }
+            return BrowserUrlEngine.hostOf(parsed).lowercase(java.util.Locale.ROOT) + port
         }
         fun sameCanonicalSite(requestedOrigin: String, actualOrigin: String): Boolean {
             if (requestedOrigin == actualOrigin) return true
@@ -721,14 +724,16 @@ class BrowserStore(
         if (!target.isPrivate) persistNormalTabs()
     }
 
-    fun closeTab(tabId: String) {
+    // spec/app/browser/index.md, "Closing a tab closes its native tab, shows another open tab if it was the one shown, and leaves one new tab when it was the last"
+    fun closeTab(tabId: String, instead: String? = null) {
         val stateBefore = _uiState.value
         val closing = stateBefore.tabs.firstOrNull { it.id == tabId } ?: return
         val remaining = stateBefore.tabs.filterNot { it.id == tabId }
         val closedLastPrivate = closing.isPrivate && remaining.none { it.isPrivate }
         val nextTabs = remaining.ifEmpty { listOf(createFreshTab(isPrivate = false)) }
         val nextActive = if (stateBefore.activeTabId == tabId) {
-            nextTabs.lastOrNull { it.isPrivate == closing.isPrivate } ?: nextTabs.last()
+            nextTabs.firstOrNull { it.id == instead }
+                ?: nextTabs.lastOrNull { it.isPrivate == closing.isPrivate } ?: nextTabs.last()
         } else {
             nextTabs.firstOrNull { it.id == stateBefore.activeTabId } ?: nextTabs.last()
         }
@@ -837,10 +842,17 @@ class BrowserStore(
         persistNormalTabs()
     }
 
-    fun onWebPageStarted(tabId: String, url: String, commandSeq: Long? = null): BrowserLoad? {
+    // spec/app/browser/address.md, "Stop ends the load under way, and its late answer is refused"; spec/app/browser/address.md, "A page can go on to another page by itself, through a link or a redirect"
+    fun onWebPageStarted(
+        tabId: String,
+        url: String,
+        commandSeq: Long? = null,
+        requestedSinceCommand: Boolean = false,
+    ): BrowserLoad? {
         revokeStaleSearches()
         val current = _uiState.value.tabs.firstOrNull { it.id == tabId } ?: return null
-        if (current.stopped || (commandSeq != null && current.isLoading &&
+        val follows = current.stopped && requestedSinceCommand && current.lastCommand?.seq == commandSeq
+        if ((current.stopped && !follows) || (commandSeq != null && current.isLoading &&
                 (current.lastCommand?.seq ?: 0L) != commandSeq)) return null
         val safeUrl = BrowserUrlEngine.sanitizeWebUrl(url) ?: run {
             onWebNavigationError(tabId, "Blocked unsafe page address.")
@@ -852,6 +864,8 @@ class BrowserStore(
                     tab.copy(
                         homeQuery = "",
                         url = safeUrl,
+                        lastCommand = if (follows) tab.lastCommand?.copy(action = BrowserNavAction.LoadUrl(safeUrl)) else tab.lastCommand,
+                        shown = null,
                         isLoading = true,
                         committed = false,
                         navigationGeneration = tab.navigationGeneration + 1L,
@@ -963,6 +977,7 @@ class BrowserStore(
                         isLoading = false,
                         progress = 100,
                         committed = true,
+                        shown = null,
                         pendingSearch = null,
                         canGoBack = canGoBack,
                         canGoForward = canGoForward,
@@ -1015,9 +1030,17 @@ class BrowserStore(
             return false
         }
         val effectiveUrl = BrowserUrlEngine.sanitizeWebUrl(url) ?: return false
-        if (!BrowserUrlEngine.sameOrigin(targetBefore.url, effectiveUrl) || effectiveUrl == targetBefore.url) {
+        if (effectiveUrl == targetBefore.url) {
+            _uiState.update { state ->
+                state.copy(
+                    tabs = state.tabs.map {
+                        if (it.id == tabId) it.copy(canGoBack = canGoBack, canGoForward = canGoForward) else it
+                    },
+                )
+            }
             return false
         }
+        if (!BrowserUrlEngine.sameOrigin(targetBefore.url, effectiveUrl)) return false
         val stamp = nowMs()
         val effectiveTitle = title?.trim()?.takeIf { it.isNotEmpty() }
             ?: targetBefore.title.takeIf { it != "New Tab" }
@@ -1073,6 +1096,7 @@ class BrowserStore(
                                     !tab.hasUnfinishedSearch && (state.activeTabId != tabId || !state.isEditingOmnibox)
                             }?.generation,
                             committed = false,
+                            shown = null,
                             isSecure = false,
                             navigationGeneration = tab.navigationGeneration + 1L,
                             pageText = "",
@@ -1085,6 +1109,49 @@ class BrowserStore(
                 },
             )
         }
+    }
+
+    /**
+     * The page at [url] stays: the issued load never began, so the tab is that page again, or stopped on it if it had
+     * not finished. A tab with no page to keep is a new tab again.
+     */
+    internal fun onWebNavigationDeclined(tabId: String, url: String?): BrowserLoad? {
+        val tab = _uiState.value.tabs.firstOrNull { it.id == tabId && it.isLoading } ?: return null
+        if (url == null) {
+            val blank = createFreshTab(tab.isPrivate).copy(
+                id = tab.id,
+                isDesktopMode = tab.isDesktopMode,
+                navigationGeneration = tab.navigationGeneration + 1L,
+            )
+            _uiState.update { state ->
+                state.copy(
+                    tabs = state.tabs.map { if (it.id == tabId) blank else it },
+                    omniboxText = if (state.activeTabId == tabId && !state.isEditingOmnibox) "" else state.omniboxText,
+                )
+            }
+            persistNormalTabs()
+            return null
+        }
+        val command = tab.lastCommand ?: return null
+        val safeUrl = BrowserUrlEngine.sanitizeWebUrl(url) ?: return null
+        val kept = tab.shown?.takeIf { it.url == safeUrl }?.copy(
+            isDesktopMode = tab.isDesktopMode,
+            navigationGeneration = tab.navigationGeneration,
+            lastCommand = command.copy(action = BrowserNavAction.LoadUrl(safeUrl)),
+        ) ?: tab.issue(command.copy(action = BrowserNavAction.Stop)).copy(
+            url = safeUrl,
+            title = BrowserUrlEngine.displayHost(safeUrl),
+            pendingSearch = null,
+            shown = null,
+        )
+        _uiState.update { state ->
+            state.copy(
+                tabs = state.tabs.map { if (it.id == tabId) kept else it },
+                omniboxText = if (state.activeTabId == tabId && !state.isEditingOmnibox) safeUrl else state.omniboxText,
+            )
+        }
+        persistNormalTabs()
+        return if (kept.committed) BrowserLoad(tabId, kept.navigationGeneration, safeUrl) else null
     }
 
     fun onWebPageTextExtracted(

@@ -141,12 +141,13 @@ export function reviewedContactNames(form: Form): string | undefined {
     form.familyName.trim() === "" ? undefined : `Last name “${form.familyName}”`].filter((part) => part !== undefined).join(" · ")
 }
 
-/** Page forward through the phone's address book until at least one new accepted row arrives, with cursor-cycle protection. */
+/** Page forward through the phone's address book until at least one new accepted row arrives, or `atLeast` rows are held, with cursor-cycle protection. */
 export effect function pageAddressBook(options: {
   readonly query: string
   readonly limit: number
   readonly existing: ReadonlyArray<AddressBookContact>
   readonly start: ContactCursor | undefined
+  readonly atLeast?: number
   readonly maxPages?: number
   readonly kind?: "ExplicitRead"
   readonly accept: (row: AddressBookContact) => boolean
@@ -156,8 +157,8 @@ export effect function pageAddressBook(options: {
   let cursor = options.start
   let more = true
   let pages = 0
-  const minimum = found.size
-  while (more && found.size === minimum && (options.maxPages === undefined || pages < options.maxPages)) {
+  const enough = Math.max(found.size + 1, options.atLeast ?? 0)
+  while (more && found.size < enough && (options.maxPages === undefined || pages < options.maxPages)) {
     pages += 1
     const position = cursor
     const page = try readAddressBook("list contacts", (c) => c.list({
@@ -194,6 +195,7 @@ effect function listed(ticket: number, further: boolean): Event!!(Telephony | Ro
       kind: "ExplicitRead",
       existing: further ? held.rows : [],
       start: further ? held.next : undefined,
+      atLeast: further ? 0 : state.rows,
       accept: (row) => chip === "Everyone" || row.starred,
     })
     return { found: paged.rows, next: paged.next, editable: book.writable }

@@ -1,15 +1,24 @@
 package ai.alphacompute.nativeapp.telegram
 
+import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
 import android.content.ClipboardManager
+import android.os.Looper
 import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
+import androidx.compose.runtime.BroadcastFrameClock
+import androidx.compose.runtime.Recomposer
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -17,6 +26,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -74,6 +84,73 @@ class TelegramAccessibilityTest {
             val reaction = clickable.single { it !in rows && it.shows("👍 2") }
             assertTrue(reaction.config[SemanticsActions.OnClick].action!!.invoke())
             assertEquals("reaction 1", actions.last())
+        }
+    }
+
+    // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"
+    @Test
+    fun aNewMessageScrollsIntoViewWhenItPushesTheOldestOffTheHistoryPage() {
+        fun page(ids: LongRange) = ids.map { TelegramMessage(it, "user:2", 1_700_000_000L + it, "Message $it", out = false) }
+        val state = mutableStateOf(
+            TelegramUiState(
+                status = TelegramAccountStatus(
+                    configured = true, stage = TelegramAuthStage.AUTHENTICATED, user = TelegramUser(7L, "Nubs"),
+                ),
+                chats = listOf(TelegramChat("user:2", "Alex Rivera")), activeChatId = "user:2",
+                loadedChatId = "user:2", messages = page(1L..60L),
+            ),
+        )
+        Robolectric.buildActivity(ComponentActivity::class.java).setup().use { controller ->
+            val clock = BroadcastFrameClock()
+            val context = Dispatchers.Main.immediate + clock
+            val recomposer = Recomposer(context)
+            val view = ComposeView(controller.get())
+            view.setParentCompositionContext(recomposer)
+            controller.get().setContentView(view)
+            view.setContent {
+                TelegramScreen(
+                    uiState = state.value, chatVisit = 1L, messageFields = ScreenPlacements(1L) {},
+                    onRetryStatus = {}, onSelectCountry = {}, onPhoneChange = {}, onSubmitPhone = {}, onCodeChange = {},
+                    onSubmitCode = {}, onResendCode = {}, onPasswordChange = {}, onSubmitPassword = {}, onStartQr = {},
+                    onBackToPhone = {}, onFilterChange = {}, onSearchChange = {}, savedRows = ScreenPlacements("") {},
+                    onSearchPlaced = { _, _ -> }, onRunSearch = {}, onOpenChat = {}, onCloseChat = {},
+                    onComposerChange = {}, onSendMessage = {}, onRequestAiDraft = {}, onPhotoViewerChange = {},
+                    onToggleMute = {}, onInChatSearchToggle = {}, onInChatSearchQueryChange = {},
+                    onInChatSearchPlaced = { _, _ -> }, onRunInChatSearch = {}, onNewChatDialogChange = {},
+                    onChatsMenuChange = {}, onNewChatUsernameChange = {}, onResolveNewChat = {}, onApproveProposal = {},
+                    onDeclineProposal = {}, onSignOutConfirmChange = {}, onSignOut = {}, onDismissBanner = {},
+                )
+            }
+            val main = shadowOf(Looper.getMainLooper())
+            var time = 0L
+            fun settle(): List<SemanticsNode> {
+                view.measure(
+                    View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(640, View.MeasureSpec.EXACTLY),
+                )
+                view.layout(0, 0, 320, 640)
+                val root = view.getChildAt(0) as ViewRootForTest
+                repeat(120) {
+                    Snapshot.sendApplyNotifications()
+                    main.idle()
+                    time += 16_666_667L
+                    clock.sendFrame(time)
+                    main.idle()
+                    root.measureAndLayoutForTest()
+                }
+                return root.semanticsOwner.rootSemanticsNode.walk()
+            }
+            val runner = CoroutineScope(context).launch { recomposer.runRecomposeAndApplyChanges() }
+            try {
+                assertTrue(settle().any { it.shows("Message 60") })
+                state.value = state.value.copy(messages = page(2L..61L))
+                val newest = settle().single { it.shows("Message 61") }
+                assertEquals(newest.size.height.toFloat(), newest.boundsInRoot.height)
+            } finally {
+                view.disposeComposition()
+                recomposer.cancel()
+                runner.cancel()
+            }
         }
     }
 }

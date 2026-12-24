@@ -4,7 +4,7 @@ import { Machine as Tabs, canCover } from "../../gen/app__browser.effect.vibe"
 import * as Library from "../../gen/app__browser__library.effect.vibe"
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import { TabHost, hosted } from "../platform/index.vibe"
-import { readWebBookmarks, writeWebBookmark, type FrameRequest } from "../platform/index.vibe"
+import { readWebBookmarks, replaceWebBookmarks, writeWebBookmark, type FrameRequest } from "../platform/index.vibe"
 import { type Job, answer, contained, reacting, run, started, together } from "../runtime/index.vibe"
 import { Pages, idOf, pageOf, persistHistory, settledTabs, tellTabs } from "./browser.vibe"
 
@@ -62,6 +62,8 @@ function entries(saved: BrowserBookmarkList): Bookmark[] {
   })
 }
 
+const isDamaged = Schema.is(Schema.Struct({ cause: Schema.Struct({ code: Schema.Literal("bookmarks-damaged") }) }))
+
 effect function load(ticket: number): Library.Event!!(TabHost | Pages | LibraryRows | Library.Machine) {
   return effect {
     const host = try TabHost
@@ -75,7 +77,7 @@ effect function load(ticket: number): Library.Event!!(TabHost | Pages | LibraryR
     type: "loaded",
     ticket,
     ok: false,
-    damaged: /recovery|damaged/i.test(String(cause)),
+    damaged: isDamaged(cause),
     count: 0,
     entries: 0,
   })
@@ -144,10 +146,26 @@ effect function bookmarkWritten(ticket: number): Library.Event!!(TabHost | Libra
   } catch () => failed
 }
 
-effect function repairedBookmarks(ticket: number): Library.Event!!(LibraryRows | Library.Machine) {
-  const current = try (try Library.Machine).get()
-  if (Library.canWritten(current, ticket)) try (try LibraryRows).keep([])
-  return { type: "written", ticket, ok: true }
+effect function repairedBookmarks(ticket: number): Library.Event!!(TabHost | LibraryRows | Library.Machine) {
+  return effect {
+    if ((try TabHost).web === undefined) try hosted("replaceBookmarks", (plugin, session) => plugin.replaceBookmarks({ session }))
+    else try replaceWebBookmarks()
+    const current = try (try Library.Machine).get()
+    if (Library.canWritten(current, ticket)) try (try LibraryRows).keep([])
+    return { type: "written", ticket, ok: true }
+  } catch () => ({ type: "written", ticket, ok: false })
+}
+
+// spec/app/browser/library.md, "The damaged list is replaced, when the owner asks, by an empty one"
+/** Replace the damaged list the owner reviewed, then read the library again. */
+export effect function replaceBookmarks(): void!!Library.Machine {
+  const machine = try Library.Machine
+  if (!Library.canRepair(try machine.get())) return
+  if (!(try contained(machine.send({ type: "repair" }), "replacing the damaged bookmarks"))) return
+  const settled = try Stream.runHead(Stream.filter(machine.changes, (state) => state.job === "Idle"))
+  if (Option.exists(settled, (state) => !state.damaged && Library.canAskRead(state))) {
+    try contained(machine.send({ type: "askRead" }), "reading the replaced bookmarks")
+  }
 }
 
 // spec/app/browser/library.md, "Removing a history row forgets only the visit the owner selected"; spec/app/browser/library.md, "Clearing history asks first, and can be cancelled"

@@ -537,11 +537,13 @@ describe("Phone on an Alpha image", () => {
 
     // spec/app/phone/index.md, "Home shows the missed-calls card while there are missed calls not yet seen"; spec/app/phone/index.md, "One tap on the card opens Recents with the missed calls, and otherwise the Voicemail tab while a voicemail is unheard"
     await until(alpha, alpha.runtime, Phone, (s) => s.missed === 1 && s.voicemail);
+    // spec/app/phone/index.md, "Story: See my recent calls": a call the owner declined is not a missed call
+    world.telephony.calls.push({ id: 4, number: "+14155550122", name: null, date: 1_700_000_350_000, type: "rejected" });
     await pressPhoneCard();
     await until(alpha, alpha.runtime, Phone, (s) => s.front && s.tab === "Recents" && s.chip === "MissedCalls" && s.recents.status === "Loaded" && s.rows === 1 && s.missed === 0);
     // spec/app/phone/index.md, "The filter and "Retry call history" read the log again"
     await press("Show all calls");
-    await until(alpha, alpha.runtime, Phone, (s) => s.chip === "AllCalls" && s.recents.status === "Loaded" && s.rows === 2);
+    await until(alpha, alpha.runtime, Phone, (s) => s.chip === "AllCalls" && s.recents.status === "Loaded" && s.rows === 3);
 
     // spec/app/phone/voicemail.md, "The phone reports how many voicemails are unheard, for Home and the tab"
     world.telephony.calls = world.telephony.calls.filter((one) => one.type !== "missed");

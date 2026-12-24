@@ -7,15 +7,28 @@ import ai.alphacompute.os.overlay.model.AssistSheetReducer
 import ai.alphacompute.os.overlay.model.AssistSheetState
 import ai.alphacompute.os.overlay.model.ScreenshotAttachment
 import ai.alphacompute.os.overlay.model.ScreenshotAttachmentCodec
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.net.Uri
+import android.util.Base64
+import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
+@RunWith(RobolectricTestRunner::class)
 class ScreenshotAttachmentPromptTest {
 
     private fun sampleAttachment(id: String, uri: String = "content://media/external/images/media/42"): ScreenshotAttachment {
@@ -94,6 +107,31 @@ class ScreenshotAttachmentPromptTest {
         assertFalse(ScreenshotAttachmentCodec.isValidImageDataUrl("https://example.com/shot.jpg"))
         assertEquals("Screenshot", ScreenshotAttachmentCodec.sanitizeDisplayName(null))
         assertEquals("shot.jpg", ScreenshotAttachmentCodec.sanitizeDisplayName("/path/to/shot.png", ensureJpgExtension = true))
+        // spec/app/assistant/attachments.md, "Each file is checked against its limits: an image is made to fit, audio and video never go, and the message's files fit together"
+        assertEquals("契約書.pdf", ScreenshotAttachmentCodec.sanitizeDisplayName("契約書.pdf"))
+        assertEquals("résumé.jpg", ScreenshotAttachmentCodec.sanitizeDisplayName("rés\u202Eumé\n.png", ensureJpgExtension = true))
+    }
+
+    // spec/app/assistant/attachments.md, "Each file is checked against its limits: an image is made to fit, audio and video never go, and the message's files fit together"
+    @Test
+    @Config(sdk = [34])
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun aTransparentPngGoesAsItIsAndBecomesAJpegOnlyWhenItDoesNotFit() {
+        val context = RuntimeEnvironment.getApplication()
+        val uri = Uri.parse("content://media/external/images/media/7")
+        val ink = Bitmap.createBitmap(IntArray(64 * 64) { if (it % 7 < 3) Color.WHITE else Color.TRANSPARENT }, 64, 64, Bitmap.Config.ARGB_8888)
+        val png = ByteArrayOutputStream().also { assertTrue(ink.compress(Bitmap.CompressFormat.PNG, 100, it)) }.toByteArray()
+        shadowOf(context.contentResolver).registerInputStreamSupplier(uri) { png.inputStream() }
+
+        val sent = requireNotNull(ScreenshotAttachmentCodec.decodeAttachmentFromContentUri(context, uri, suggestedDisplayName = "logo.png"))
+        assertEquals("image/png" to "logo.png", sent.mimeType to sent.displayName)
+        assertArrayEquals(png, Base64.decode(sent.base64Data, Base64.DEFAULT))
+
+        val photo = Bitmap.createBitmap(IntArray(64 * 64) { it * 40_503 }, 64, 64, Bitmap.Config.ARGB_8888)
+        val large = ByteArrayOutputStream().also { assertTrue(photo.compress(Bitmap.CompressFormat.PNG, 100, it)) }.toByteArray()
+        shadowOf(context.contentResolver).registerInputStreamSupplier(uri) { large.inputStream() }
+        val encoded = requireNotNull(ScreenshotAttachmentCodec.decodeFromContentUri(context, uri, maxRawBytes = large.size - 1, suggestedDisplayName = "photo.png"))
+        assertEquals("image/jpeg" to "photo.jpg", encoded.mimeType to encoded.displayName)
     }
 
     @Test
@@ -139,6 +177,17 @@ class ScreenshotAttachmentPromptTest {
         assertEquals(listOf("content://media/external/images/media/77"), sharedImageWithNote!!.imageUris)
         assertEquals("What error is this?", sharedImageWithNote.draftText)
         assertEquals("IMG_20261206.png", sharedImageWithNote.suggestedDisplayName)
+
+        // spec/app/assistant/attachments.md, "Attach reads the chosen files once, and adds only those within the type, name and size limits"
+        val sixPhotos = List(6) { "content://media/external/images/media/$it" }
+        val sharedPhotos = ScreenshotAttachmentCodec.parseIncomingIntent(
+            action = "android.intent.action.SEND_MULTIPLE",
+            mimeType = "image/jpeg",
+            subject = null,
+            text = null,
+            streamUris = sixPhotos,
+        )
+        assertEquals(sixPhotos, sharedPhotos?.allAttachmentUris)
 
         val sharedPdfFile = ScreenshotAttachmentCodec.parseIncomingIntent(
             action = "android.intent.action.SEND",

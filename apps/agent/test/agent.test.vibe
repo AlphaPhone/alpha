@@ -11,7 +11,7 @@ import {
   calendarEdits, configurationExit, coreActions, driveChanges, entryCarried, gmailChanges, googleAdmitted, launchViews, loadList, packedPlugins, productPluginName, proposalsAdmitted, refusedActions,
   serviceAvailable, pageBodyLimits, viewsAdmitted, workerAdmitted,
 } from "../gen/agent.effect.vibe"
-import { type Running, call, hostFile, launchFor, listed, manifest, pinnedWorker, policy, readWorkerWithExtra, ready, routeTable, socketBridge, startInboxBroker, startPhoneAgent, startRun, startVaultBridge, taskStorageKey } from "./phone.ts"
+import { type Running, answering, bytesAt, call, hostFile, launchFor, listed, manifest, pinnedWorker, policy, readWorkerWithExtra, ready, routeTable, socketBridge, startDevServer, startInboxBroker, startPhoneAgent, startRun, startVaultBridge, taskStorageKey } from "./phone.ts"
 
 type Run = Awaited<ReturnType<typeof startRun>>
 
@@ -55,6 +55,7 @@ const filled = (route: string, conversation: ConversationRecord, taskId: string,
     .replace("{draftId}", "no-such-draft")
     .replace("{aci}", "aci-probe")
     .replace("{chatId}", "aci-probe")
+    .replace("{verb}", "snooze")
   return path === "/api/scheduled-tasks" ? `${path}?ownerVisibleOnly=1` : path
 }
 
@@ -446,6 +447,29 @@ describe("Run Alpha's agent on the phone", () => {
     const code = try promise(() => startPhoneAgent(launch, refused, run.cloud, run.key).exited)
     try Effect.try(() => expect(code).toBe(configurationExit))
   }), 900_000)
+
+  it.live(`A restarted dev server reopens the chats it keeps, and a stopped one leaves no process or state behind (spec/agent/index.md, "The agent keeps its memory across restarts, without embeddings"; spec/cloud/local.md, "The local cloud starts only for a profile whose database, mail, text messages and providers are all on this computer, and stops with every part together")`, () => scoped(effect {
+    const dev = try acquireRelease(promise(() => startDevServer()), (started) => promise(() => started.stop()))
+    const conversations = () => dev.url() + "agent/api/conversations"
+    const first = try Effect.try(() => dev.processes())
+    const { conversation } = try Schema.decodeUnknownEffect(Created)(try tryPromise(() => said<unknown>(conversations(), { body: { title: "Kept over a restart" } })))
+    try promise(() => dev.server.restart())
+    const { conversations: held } = try Schema.decodeUnknownEffect(Listed)(try tryPromise(() => said<unknown>(conversations())))
+    const outlived = try promise(() => answering(first))
+    try Effect.try(() => {
+      expect(outlived).toEqual([false, false])
+      expect(held.map(({ id }) => id)).toContain(conversation.id)
+    })
+    try Effect.try(() => dev.forget())
+    try promise(() => dev.server.restart())
+    const standing = () => tryPromise(async () => ({ answering: await answering(dev.processes()), leftovers: dev.leftovers().length }))
+    const running = try standing()
+    try promise(() => dev.server.close())
+    const stopped = try standing()
+    try Effect.try(() => expect({ running, stopped }).toEqual({
+      running: { answering: [true, true], leftovers: 1 }, stopped: { answering: [false, false], leftovers: 0 },
+    }))
+  }), 900_000)
 })
 
 schema WalletStanding { custody: string; canHold: boolean; accounts: Schema.Unknown[] }
@@ -464,6 +488,7 @@ schema SlackConsent { authorizeUrl: string }
 schema SlackSeed { ts: string }
 schema SlackReviews { drafts: { id: string; channel: string; destination: string; text: string; revision: Schema.Int; phase: string }[] }
 schema SlackPosted { phase: string }
+schema SlackUploaded { fileId: string }
 schema SlackRecapSaved { automation: { id: string } }
 schema SlackRecapHistory { messages: { role: string; text: string }[] }
 
@@ -717,6 +742,13 @@ describe(`Ask about the Slack account I connected (spec/agent/index.md, "Slack q
       expect(report?.text).toMatch(/Design Guild partial[^)\n]*incomplete/u)
       expect(newPosts).toBe(0)
     })
+
+    const image = "iVBORw0KGgoAAQ=="
+    const uploaded = try promise(() => call(agent, "POST", "/api/slack/accounts/T01ALPHA/channels/C01GENERAL/files", { fileName: "diagram.png", mimeType: "image/png", base64: image }))
+    try slackCheck(() => expect(uploaded.status, uploaded.body).toBe(200))
+    const { fileId } = try Schema.decodeUnknownEffect(Schema.fromJsonString(SlackUploaded))(uploaded.body)
+    const shared = try promise(() => bytesAt(`${slack.origin}/__files/${fileId}`, "xoxp-alpha-team-owner-initial"))
+    try slackCheck(() => expect(shared).toBe(image))
   }), 300_000)
 })
 

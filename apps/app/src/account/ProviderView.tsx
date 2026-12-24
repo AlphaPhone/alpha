@@ -1444,6 +1444,9 @@ function IOSApiKeyPanel({
   const effectiveBaseUrl = baseUrlOverride ?? (llmConfig?.baseUrl ? llmConfig.baseUrl : preset.baseUrl);
   const effectiveModel = modelOverride ?? (llmConfig?.model ? llmConfig.model : preset.defaultModel);
   const configured = llmConfig?.configured ?? false;
+  const chosenHost = URL.parse(effectiveBaseUrl.trim() || preset.baseUrl)?.origin;
+  const keyFits = configured && llmConfig?.provider === effectiveProvider
+    && chosenHost !== undefined && chosenHost === URL.parse(llmConfig.baseUrl)?.origin;
   const busy = directKeyState.llmBusy || directKeyState.testingLlm;
   const showAdvanced = effectiveProvider === "custom" || advancedOpen;
 
@@ -1492,8 +1495,8 @@ function IOSApiKeyPanel({
     setModelOverride(undefined);
   };
 
-  const canSave = !busy && (apiKeyInput.trim() !== "" || configured);
-  const canTest = !busy && (apiKeyInput.trim() !== "" || configured);
+  const canSave = !busy && (apiKeyInput.trim() !== "" || keyFits);
+  const canTest = !busy && (apiKeyInput.trim() !== "" || keyFits);
   const bridgePresent = hasIosDirectLlmBridge();
 
   return (
@@ -1557,7 +1560,7 @@ function IOSApiKeyPanel({
           <Label htmlFor="ios-direct-llm-api-key" className="text-xs font-medium text-muted-foreground">
             API Key
           </Label>
-          {configured && llmConfig?.maskedKey ? (
+          {keyFits && llmConfig?.maskedKey ? (
             <span className="truncate text-xs text-muted-foreground">
               Saved in Keychain: {llmConfig.maskedKey}
             </span>
@@ -1568,7 +1571,7 @@ function IOSApiKeyPanel({
           aria-label="Direct API Key"
           type="password"
           className="h-10 text-sm"
-          placeholder={configured ? "Enter new key to replace" : preset.keyPlaceholder}
+          placeholder={keyFits ? "Enter new key to replace" : preset.keyPlaceholder}
           value={apiKeyInput}
           onChange={(event) => setApiKeyInput(event.target.value)}
         />

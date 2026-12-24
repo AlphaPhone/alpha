@@ -170,6 +170,8 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     await vi.waitFor(() => expect(muted()).toBe(false));
     await choose("Message actions", "🔥");
     await vi.waitFor(() => expect(world.slack.messages.get("T1/C1")?.find((one) => one.ts === "1700000001.000100")?.reactions).toEqual([{ name: "fire", count: 1, mine: true }]));
+    await choose("Message actions", "🎉");
+    await vi.waitFor(() => expect(world.slack.messages.get("T1/C1")?.find((one) => one.ts === "1700000001.000100")?.reactions).toEqual([{ name: "fire", count: 1, mine: true }, { name: "tada", count: 1, mine: true }]));
     const reactionsOn = () => world.slack.messages.get("T1/C1")?.find((one) => one.ts === "1700000001.300000")?.reactions;
     await vi.waitFor(() => expect(shownText()).toContain(":__proto__:"));
     await press("constructor, 1");
@@ -967,6 +969,64 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
   });
 
   // spec/app/slack/index.md, "Story: See what changed in Slack while it is open"
+  it("keeps the pages the owner loaded and shows the whole of a long thread as changes arrive", async () => {
+    const world = { ...scene(), phone: true };
+    const numbered = (count: number, name: string) => Array.from({ length: count }, (_, index) => `${name}-${index + 1}`);
+    world.slack.accounts = [{ accountId: "T1", teamId: "T1", teamName: "Acme", userId: "U1", userName: "owner" }];
+    world.slack.conversations.set("T1", numbered(60, "room").map((name) => conversation(name, { name, title: name })));
+    world.slack.messages.set("T1/room-1", [
+      ...numbered(60, "reply").map((text, index) => message(`17000010${String(index + 10)}.000100`, text, { threadTs: "1700001000.000100" })).reverse(),
+      message("1700001000.000100", "Long thread", { threadTs: "1700001000.000100", replyCount: 60, latestReply: "1700001069.000100" }),
+      ...numbered(60, "note").map((text, index) => message(`17000000${String(index + 10)}.000100`, text)).reverse(),
+    ]);
+    const { alpha } = await openSlackOnPhone(world, () => expect(shownText()).toContain("#room-50"));
+    const changed = async (channel?: string) => {
+      slackChanged(world.slack, { kind: channel === undefined ? "counts" : "message", accountId: "T1", ...(channel === undefined ? {} : { channel }) });
+      await later(alpha, 4500);
+    };
+    await later(alpha, 4500);
+    await press("Load more");
+    await vi.waitFor(() => expect(shownText()).toContain("#room-60"));
+    world.slack.conversations.set("T1", (world.slack.conversations.get("T1") ?? []).map((one) => one.id === "room-2" ? { ...one, name: "renamed", title: "renamed" } : one));
+    await changed();
+    await vi.waitFor(() => expect(shownText()).toContain("#renamed"));
+    expect(shownText()).toContain("#room-60");
+
+    await press(/^#room-1(?!\d)/);
+    await vi.waitFor(() => expect(shownText()).toContain("note-60"));
+    const slowPage = Promise.withResolvers<void>();
+    onTestFinished(() => slowPage.resolve());
+    world.slack.holdHistory = slowPage.promise;
+    await press("Load older messages");
+    await press("Load older messages");
+    const timesShown = (words: string) => [...document.querySelectorAll("article p")].filter((line) => heard(line) === words).length;
+    await vi.waitFor(() => expect(timesShown("note-5")).toBe(1));
+    await drawn(() => slowPage.resolve());
+    await later(alpha, 0);
+    expect(timesShown("note-5")).toBe(1);
+    world.slack.messages.set("T1/room-1", [message("1700002000.000100", "Newest note"), ...(world.slack.messages.get("T1/room-1") ?? [])]);
+    await changed("room-1");
+    await vi.waitFor(() => expect(shownText()).toContain("Newest note"));
+    expect(shownText()).toContain("note-5");
+    await vi.waitFor(() => expect(world.slack.marked).toEqual(["room-1@1700001000.000100", "room-1@1700002000.000100"]));
+    world.slack.refusesMarks = true;
+    world.slack.messages.set("T1/room-1", [message("1700003000.000100", "Unmarkable note"), ...(world.slack.messages.get("T1/room-1") ?? [])]);
+    await changed("room-1");
+    await vi.waitFor(() => expect(world.slack.marked).toContain("room-1@1700003000.000100"));
+    await later(alpha, 4500);
+    await later(alpha, 4500);
+    expect(world.slack.marked.filter((mark) => mark === "room-1@1700003000.000100")).toHaveLength(1);
+    await choose("Message actions", "🔥");
+    await vi.waitFor(() => expect(button("fire, 1")).toBeDefined());
+    expect(shownText()).toContain("note-5");
+
+    await press(/60 repl/);
+    await vi.waitFor(() => expect(shownText()).toContain("reply-60"));
+    await fill("Reply…", "Joining late");
+    await press("Send");
+    await vi.waitFor(() => expect(shownText()).toContain("Joining late"));
+  });
+
   it("filters the Slack slash command tray, runs built-in workspace commands, refuses invalid ones, and exits on /leave", async () => {
     const world = { ...scene(), phone: true };
     world.slack.accounts = [{ accountId: "T1", teamId: "T1", teamName: "Acme", userId: "U1", userName: "owner" }];
@@ -974,7 +1034,11 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
       conversation("C1", { name: "design", title: "design", topic: "Initial topic" }),
       conversation("C2", { name: "general", title: "general" }),
     ]);
-    world.slack.messages.set("T1/C1", [message("1700000001.000100", "Welcome to design")]);
+    world.slack.messages.set("T1/C1", [
+      message("1700000001.000100", "Welcome to design"),
+      message("1700000000.000100", "<@UANN> and <@UANNA>: Q&amp;A at 3 &lt; 4", { user: "U1", userName: "owner", own: true }),
+    ]);
+    world.slack.users.set("T1", [{ id: "UANN", name: "ann", realName: "Ann" }, { id: "UANNA", name: "anna", realName: "Anna" }]);
     const sendSlack = () => drawn(() => {
       const send = document.querySelector<HTMLButtonElement>('[data-alpha-slack-conversation] button[aria-label="Send"]');
       if (send === null || send.disabled) throw new Error("Send button unavailable");
@@ -1025,6 +1089,55 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     await sendSlack();
     await vi.waitFor(() => expect(shownText()).toContain("Unknown command /deploy."));
     expect(world.slack.ranCommands.length).toBe(commandsBeforeInvalid);
+    const composer = () => document.querySelector<HTMLTextAreaElement>('[data-alpha-slack-conversation] textarea[aria-label="Message #design"]');
+    expect(composer()?.value).toBe("/deploy prod");
+
+    world.slack.refusesPosts = true;
+    await fill("Message #design", "Only admins may post");
+    await sendSlack();
+    await vi.waitFor(() => expect(shownText()).toContain("Not sent"));
+    expect(composer()?.value).toBe("Only admins may post");
+    await fill("Message #design", "");
+
+    // spec/app/slack/index.md, "A mention reads as the person the workspace's directory names, as the label Slack gave it until then, and never as their member id; only a person the directory found opens a profile"
+    const mine = () => world.slack.messages.get("T1/C1")?.find((one) => one.ts === "1700000000.000100")?.text;
+    await drawn(() => document.querySelector('article[aria-label^="owner at "] button[aria-label="Message actions"]')?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    await drawn(() => [...document.querySelectorAll<HTMLElement>("[role=menuitem]")].find((one) => one.textContent === "Edit")?.click());
+    expect(composer()?.value).toBe("@Ann and @Anna: Q&A at 3 < 4");
+    await drawn(() => {
+      const field = composer();
+      if (field === null) throw new Error("The Slack composer is unavailable");
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(field, "@Anna: Q&A at 3 < 4");
+      field.setSelectionRange(0, 0);
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await press("Save edit");
+    await vi.waitFor(() => expect({ draft: composer()?.value, saves: button("Save edit") !== undefined }).toEqual({ draft: "@Anna: Q&A at 3 < 4", saves: true }));
+    expect(shownText()).toContain("Slack refused the edit.");
+    world.slack.refusesPosts = false;
+    await press("Save edit");
+    await vi.waitFor(() => expect(mine()).toBe("<@UANNA>: Q&amp;A at 3 &lt; 4"));
+    await vi.waitFor(() => expect(shownText()).not.toContain("Slack refused the edit."));
+
+    const slowPost = Promise.withResolvers<void>();
+    onTestFinished(() => slowPost.resolve());
+    world.slack.holdPost = slowPost.promise;
+    world.slack.refusesPosts = true;
+    await fill("Message #design", "Answered late");
+    await sendSlack();
+    await press("Back to conversations");
+    await press(/^#general/);
+    await fill("Message #general", "Next");
+    await drawn(() => slowPost.resolve());
+    await vi.waitFor(() => expect(document.querySelector<HTMLButtonElement>('[data-alpha-slack-conversation] button[aria-label="Send"]')?.disabled).toBe(false));
+    expect(shownText()).not.toContain("Not sent");
+    await press("Back to conversations");
+    await press(/^#design/);
+    await vi.waitFor(() => expect(shownText()).toContain("Not sent"));
+    world.slack.refusesPosts = false;
+    await choose("Message actions", "🔥");
+    await vi.waitFor(() => expect(button("fire, 1")).toBeDefined());
+    expect(shownText()).toContain("Not sent");
 
     await fill("Message #design", "/leave");
     await sendSlack();

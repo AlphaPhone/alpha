@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { act, type Input } from "./action.ts";
+import { act } from "./action.ts";
 import type { Memory } from "./cache.ts";
 import { compileScratchSpecs, copyLocalImports } from "./compare.ts";
 import { loadConfig } from "./config.ts";
@@ -127,25 +127,27 @@ function findDefBodySpan(qnt: string, defName: string): { start: number; end: nu
   }
   if (eqPos < 0) return undefined;
   const bodyStart = eqPos + 1;
-  let end = qnt.length;
+  let end = bodyStart;
   let cur = bodyStart;
   depth = 0;
   while (cur < qnt.length) {
     const next = scanNext(qnt, cur);
-    if (next > cur + 1) { cur = next; continue; }
+    if (next > cur + 1) {
+      if (qnt[cur] === '"') end = next;
+      cur = next;
+      continue;
+    }
     const ch = qnt[cur];
     if ("([{".includes(ch)) depth++;
     else if (")]}".includes(ch)) {
-      if (depth === 0) { end = cur; break; }
+      if (depth === 0) break;
       depth--;
     } else if (depth === 0 && ch === "\n") {
       const rest = qnt.slice(cur + 1);
-      if (/^[ \t]*(?:pure\s+(?:def|val)|type\s|import\s|const\s|\})/.test(rest)) {
-        end = cur;
-        break;
-      }
+      if (/^[ \t]*(?:pure\s+(?:def|val)|type\s|import\s|const\s|\})/.test(rest)) break;
     }
     cur++;
+    if (/\S/.test(ch)) end = cur;
   }
   return { start: bodyStart, end };
 }
@@ -252,7 +254,7 @@ function relativeWithin(parentDir: string, childFile: string): string | undefine
   return rel.split(path.sep).join("/");
 }
 
-function resolveScratchRelPath(resolvedSpec: string, cwd: string, specText: string): string {
+export function resolveScratchRelPath(resolvedSpec: string, cwd: string, specText: string): string {
   let configuredSpecDir = "spec";
   try {
     configuredSpecDir = loadConfig(cwd).spec.dir;
@@ -350,20 +352,17 @@ export async function mutateSpec(specPath: string, opts: MutateOptions = {}): Pr
       t.spans.map((span, conjunctIndex) => ({ def: t.def, kind: t.kind, conjunctIndex, span })),
     );
 
-    const baseFiles = harnessFiles(spec, specs, model);
     const lib = fs.readFileSync(LIB_FILE, "utf8");
 
     const outcomes = await runWithConcurrency(jobs, concurrency, async (job): Promise<MutantOutcome> => {
       const mutatedQnt = `${spec.qnt.slice(0, job.span.start)}true${spec.qnt.slice(job.span.end)}`;
+      const mutatedSpec: Spec = { ...spec, qnt: mutatedQnt, code: codeOf(mutatedQnt) };
       const jobRoot = path.join(scratch, `job-${job.kind}-${job.def}-${job.conjunctIndex}`);
       fs.mkdirSync(jobRoot, { recursive: true });
       const jobMemory: Memory = { root: jobRoot, fresh: true, used: new Set() };
 
       if (job.kind === "guard") {
-        const files: Record<string, Input> = {
-          ...baseFiles,
-          [`${spec.name}.qnt`]: { text: mutatedQnt, key: codeOf(mutatedQnt) },
-        };
+        const files = harnessFiles(mutatedSpec, specs, model);
         const sim = await simulate({ memory: jobMemory, model, files }, "inv", 1, samples, "step", false, steps);
         if (sim.broken) {
           return { def: job.def, kind: job.kind, conjunctIndex: job.conjunctIndex, expr: job.span.text, status: "killed" };
@@ -380,7 +379,6 @@ export async function mutateSpec(specPath: string, opts: MutateOptions = {}): Pr
 
       // Invariant mutant: check whether dropping conjunct c_i still implies c_i (redundant)
       // via direct Dafny: if `mutated_always(s) ==> orig_always(s)` is provable, c_i is redundant (survived).
-      const mutatedSpec: Spec = { ...spec, qnt: mutatedQnt, code: codeOf(mutatedQnt) };
       const mutInputs = modules(mutatedSpec, specs);
       const tc = await act(
         jobMemory,

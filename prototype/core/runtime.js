@@ -605,14 +605,14 @@ function bootPrototype(config = {}) {
   const currentFile = config.pageFile || "index.html";
   let toastTimer = null;
 
-  function showToast(text, undoLabel = null, onUndo = null) {
+  function showToast(text, undoLabel = null, onUndo = null, duration = 5000) {
     if (toastTimer) clearTimeout(toastTimer);
     S.toast = { text, undoLabel, onUndo };
     render();
     toastTimer = setTimeout(() => {
       S.toast = null;
       render();
-    }, 5000);
+    }, duration);
   }
 
   function addKeptNotice(id, text, actionLabel = null, onAction = null) {
@@ -648,7 +648,7 @@ function bootPrototype(config = {}) {
     }
     S.view = view;
     if (S.home) S.home.options = false;
-    S.drawerOpen = false;
+    P.closeAppsDrawer(S);
     S.shadeOpen = false;
     S.dockPill = view !== "Home" && view !== "Browser";
     if (S.assistantDetent === "Full") S.assistantDetent = "Bar";
@@ -661,7 +661,7 @@ function bootPrototype(config = {}) {
   function goHome() {
     S.sharePanel = null;
     S.confirmDialog = null;
-    S.drawerOpen = false;
+    P.closeAppsDrawer(S);
     S.shadeOpen = false;
     S.trail = [];
     S.view = "Home";
@@ -689,7 +689,7 @@ function bootPrototype(config = {}) {
     // Ask Alpha step: Full -> Sheet -> Bar, Typing -> Bar
     if (S.assistantDetent === "Full") { S.assistantDetent = "Sheet"; render(); return; }
     if (S.assistantDetent === "Sheet" || S.assistantDetent === "Typing") { S.assistantDetent = "Bar"; render(); return; }
-    if (S.drawerOpen) { S.drawerOpen = false; render(); return; }
+    if (S.drawerOpen) { P.closeAppsDrawer(S); render(); return; }
     if (S.trail.length > 0) {
       S.trail = S.trail.slice(0, -1);
       S.view = S.trail[S.trail.length - 1] || "Home";
@@ -749,6 +749,7 @@ function bootPrototype(config = {}) {
       S.view = match.view;
       S.dockPill = match.view !== "Browser";
     }
+    P.closeAppsDrawer(S);
     S.drawerOpen = Boolean(match.drawerOpen);
     if (match.detent) S.assistantDetent = match.detent;
     if (match.settingsPage || match.signalStage) {
@@ -1325,6 +1326,7 @@ function bootPrototype(config = {}) {
 
   root.addEventListener("pointerdown", (e) => {
     if (!e.isPrimary || e.button !== 0) return;
+    suppressNextClick = false;
     clearHold();
     clearDrag();
 
@@ -1441,11 +1443,13 @@ function bootPrototype(config = {}) {
       case "shade-open": S.shadeOpen = true; render(); return;
       case "shade-close": S.shadeOpen = false; render(); return;
       case "toast-msg": showToast(target.dataset.text || "Done"); return;
-      case "toast-undo":
-        if (S.toast && typeof S.toast.onUndo === "function") S.toast.onUndo();
+      case "toast-undo": {
+        const toast = S.toast;
         S.toast = null;
+        if (typeof toast?.onUndo === "function") toast.onUndo();
         render();
         return;
+      }
       case "kept-notice-dismiss":
         dismissKeptNotice(target.dataset.id);
         return;

@@ -197,10 +197,13 @@ export const overlayEvents = started(effect {
     const { detail } = signal
     const query = detail.initialQuery?.trim() || stagedQueryOf(detail.stagedAttachment)
     if (query !== undefined && query.length > 0) {
-      board.type(query)
-      const edit: Composer.Event = { type: "edit", blank: false, long: query.length > Composer.textLimit }
-      if (Composer.enabled(try composer.get(), edit)) {
-        try contained(composer.send(edit), "seeding overlay query draft")
+      // spec/app/assistant/composer.md, "A shared result adds its file and leaves the owner's draft as written"
+      if (board.snapshot().typed.trim() === "") {
+        board.type(query)
+        const edit: Composer.Event = { type: "edit", blank: false, long: query.length > Composer.textLimit }
+        if (Composer.enabled(try composer.get(), edit)) {
+          try contained(composer.send(edit), "seeding overlay query draft")
+        }
       }
       if (Shell.canRaise(try shell.get(), "Sheet")) {
         try contained(shell.send({ type: "raise", detent: "Sheet" }), "raising overlay for initial query")

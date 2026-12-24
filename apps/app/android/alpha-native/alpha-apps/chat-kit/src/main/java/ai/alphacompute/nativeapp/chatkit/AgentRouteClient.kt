@@ -111,9 +111,9 @@ object UrlQueryCodec {
                     continue
                 }
             }
-            val utf = ch.toString().toByteArray(StandardCharsets.UTF_8)
-            out.write(utf)
-            i += 1
+            val next = normalized.offsetByCodePoints(i, 1)
+            out.write(normalized.substring(i, next).toByteArray(StandardCharsets.UTF_8))
+            i = next
         }
         return out.toString(StandardCharsets.UTF_8.name())
     }

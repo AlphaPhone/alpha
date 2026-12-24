@@ -11,11 +11,13 @@ export function judge(digits: string): Typed {
   return normalizePhoneNumber(digits) === null ? "Partial" : "Dialable";
 }
 
+const betweenWords = /(?:[^\p{L}\p{Mn}\p{Mc}\p{N}]|\p{Variation_Selector})+/u;
+
 /** Whether every word of `query` matches: a word with digits the digits of `number`, any other the start of a word of one of `names`. @throws {never} */
 export function matches(query: string, names: string, number = ""): boolean {
   const digits = number.replace(/\D/g, "");
-  const words = names.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((word) => word !== "");
-  return query.toLowerCase().split(/\s+/).filter((word) => word !== "").every((word) =>
+  const words = names.toLowerCase().split(betweenWords);
+  return query.toLowerCase().split(/\s+/).flatMap((word) => /\d/.test(word) ? [word] : word.split(betweenWords)).filter((word) => word !== "").every((word) =>
     /\d/.test(word) ? digits.includes(word.replace(/\D/g, "")) : words.some((name) => name.startsWith(word)));
 }
 

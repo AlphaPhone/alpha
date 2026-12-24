@@ -5,17 +5,14 @@ import * as Drafts from "../../gen/app__inbox__drafts.effect.vibe"
 import type { Actor } from "../../gen/app__inbox__access.ts"
 import { Machine as Shell, showing as showingView } from "../../gen/app__shell.effect.vibe"
 import { type Job, contained, hearing, reacting, run, started, together, untimed, type SentBy } from "../runtime/index.vibe"
-import { Letters, acceptable, policy } from "./composer.vibe"
+import { Letters, acceptable, longestText, policy } from "./composer.vibe"
 import { Mail } from "./gmail.vibe"
 import { ownerChanges } from "./mailbox.vibe"
 import { From } from "../runtime/index.vibe"
 
-/** The longest text a draft takes, in characters: Gmail's own limit on a message, with room to spare. */
-const longest = 100_000
-
 /** Whether `text` fits the draft whose text is `before`, added to it or in its place. */
 export function fits(before: string, text: string, appends: boolean): boolean {
-  return (appends ? before.length + 2 + text.length : text.length) <= longest
+  return (appends ? before.length + 2 + text.length : text.length) <= longestText
 }
 
 /** The texts offered into an email, by the number the rules know each by, and where each came from. */
@@ -61,16 +58,18 @@ effect function startedWith(target: Target, account: number, message: number, te
   const words = try Letters
   const ledger = try Mail
   const card = message === 0 ? undefined : ledger.card(message)
-  const sender = card === undefined ? "" : /<([^>]+)>/u.exec(card.from)?.[1] ?? card.from.trim()
+  const directsReply = acceptable(card?.replyTo ?? "")
+  const sender = card === undefined ? "" : directsReply ? card.replyTo ?? "" : /<([^>]+)>/u.exec(card.from)?.[1] ?? card.from.trim()
   const replying = target === "NewReply"
   const nextId = (try composer.get()).made + 1
   const subject = card === undefined ? "" : card.subject.toLowerCase().startsWith("re:") ? card.subject : `Re: ${card.subject}`
   const prepared = {
     to: replying ? [sender] : [], cc: [], bcc: [], subject, text: (try Offers).text(text), files: [],
     answers: card?.id, mode: replying ? "reply" as const : "compose" as const,
+    ...(replying ? { answered: { to: sender, subject } } : {}),
   }
   words.set(nextId, prepared)
-  const event: Drafts.Event = { type: "startedWith", kind: replying ? "Reply" : "Fresh", account, replyTo: false, addressable: !replying || acceptable(sender), policy }
+  const event: Drafts.Event = { type: "startedWith", kind: replying ? "Reply" : "Fresh", account, replyTo: directsReply, addressable: !replying || acceptable(sender), policy }
   const sent = try exit(composer.send(event, From.owner))
   if (!Exit.isSuccess(sent) || !sent.value.state.open) {
     try words.forget([nextId])

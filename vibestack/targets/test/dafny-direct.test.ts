@@ -435,6 +435,72 @@ for x in values:
     }
   }, 180_000);
 
+  it.concurrent("compareSpecs compares a nested spec whose state, parameters and output hold records, enums and payload variants", async () => {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "vibestack-compare-nested-"));
+    try {
+      const area = path.join(scratch, "spec", "app");
+      fs.mkdirSync(area, { recursive: true });
+      fs.writeFileSync(path.join(scratch, "spec", "shared.md"), [
+        "# Shared",
+        "",
+        "## Scores",
+        "",
+        "### Score an amount",
+        "",
+        "```quint",
+        "type Amount = { a: int, n: int }",
+        "type Person = Owner | Guest",
+        "pure def score(m: Amount): int = m.a + m.n",
+        "```",
+        "",
+      ].join("\n"));
+      const ledger = [
+        "# Ledger",
+        "",
+        "## Entries",
+        "",
+        "### Place and paint entries",
+        "",
+        "Colors are explained in [the palette](./palette.md).",
+        "",
+        "```quint",
+        'import shared as K from "../shared"',
+        "type Color = Red | Green",
+        "type Phase = Idle | Busy({ amount: int, by: str }) | Done({ amount: str })",
+        "type Item = { id: int, color: Color, phase: Phase }",
+        "type Ledger = { items: List[Item], byName: str -> Item, seen: Set[Color], total: int }",
+        "type Notice = Said({ entry: Item }) | Quiet",
+        "type Placed = { state: Ledger, out: List[Notice] }",
+        "pure val initial: Ledger = { items: [], byName: Map(), seen: Set(Red), total: 0 }",
+        'pure val entryValues = Set({ id: 1, color: Red, phase: Idle }, { id: 2, color: Green, phase: Busy({ amount: 1, by: "a" }) })',
+        "pure def place(s: Ledger, entry: Item): Placed = {",
+        '  state: { items: s.items.append(entry), byName: s.byName.put("last", entry), seen: Set(entry.color), total: s.total + K::score({ a: entry.id, n: 1 }) },',
+        "  out: [Said({ entry: entry }), Quiet],",
+        "}",
+        'pure def paint(s: Ledger, color: Color): Ledger = { ...s, items: s.items.append({ id: 0, color: color, phase: Done({ amount: "x" }) }) }',
+        "pure val colorsValues = Set(Set(Red), Set())",
+        "pure def canLook(s: Ledger, colors: Set[Color], ok: bool, by: K::Person): bool = by == K::Owner and colors.subseteq(s.seen)",
+        "pure def look(s: Ledger, colors: Set[Color], ok: bool, by: K::Person): Ledger = { ...s, seen: if (ok) colors else Set() }",
+        "```",
+        "",
+      ].join("\n");
+      const same = path.join(area, "index.md");
+      const other = path.join(area, "other.md");
+      fs.writeFileSync(same, ledger);
+      fs.writeFileSync(other, ledger.replace("{ id: 0, color: color", "{ id: 1, color: color"));
+
+      const [sameRes, otherRes] = await Promise.all([
+        compareSpecs(same, same, { samples: 200, steps: 10 }),
+        compareSpecs(same, other, { samples: 200, steps: 10 }),
+      ]);
+      expect(sameRes.proof?.errors).toEqual([]);
+      expect(sameRes).toMatchObject({ equivalent: true, simulation: { ok: true }, proof: { ok: true } });
+      expect(otherRes).toMatchObject({ equivalent: false, simulation: { ok: false }, proof: { ok: false, errors: [] } });
+    } finally {
+      fs.rmSync(scratch, { recursive: true, force: true });
+    }
+  }, 180_000);
+
   it.concurrent("mutateSpec distinguishes load-bearing (killed) vs redundant (survived) conjuncts", async () => {
     const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "vibestack-mutate-test-"));
     try {
@@ -448,11 +514,30 @@ for x in values:
         "",
         "```quint",
         "type Wallet = { balance: int }",
+        "const fee: (int) => int",
         "pure val initial: Wallet = { balance: 10 }",
         "pure val amountValues = Set(-2, 0, 3, 5, 12)",
+        "pure def feeNeverNegative(amount: int): bool = fee(amount) >= 0",
         "pure def canWithdraw(w: Wallet, amount: int): bool = amount > 0 and w.balance >= amount and w.balance >= 0",
         "pure def withdraw(w: Wallet, amount: int): Wallet = { balance: w.balance - amount }",
         "pure def alwaysNonNeg(w: Wallet): bool = w.balance >= 0 and w.balance >= -10",
+        "```",
+        "",
+        "### The balance is bounded",
+        "",
+        "```quint",
+        "pure def alwaysBounded(w: Wallet): bool = and {",
+        "  w.balance >= -5,",
+        "  w.balance <= 10",
+        "}",
+        "```",
+        "",
+        "### The balance is never below the floor",
+        "",
+        "The floor is minus twenty.",
+        "",
+        "```quint",
+        "pure def alwaysAboveFloor(w: Wallet): bool = w.balance >= -20",
         "```",
         "",
       ].join("\n"));
@@ -468,7 +553,8 @@ for x in values:
       const invMutants = res.mutants.filter((m) => m.kind === "invariant" && m.def === "alwaysNonNeg");
       expect(invMutants.length).toBe(2);
       expect(invMutants.find((m) => m.expr.includes("w.balance >= 0"))?.status).toBe("killed");
-      expect(invMutants.find((m) => m.expr.includes("w.balance >= -10"))?.status).toBe("survived");
+      expect(invMutants.find((m) => m.expr === "w.balance >= -10")?.status).toBe("survived");
+      expect(res.mutants.filter((m) => m.def === "alwaysBounded").map((m) => m.expr)).toEqual(["w.balance >= -5", "w.balance <= 10"]);
     } finally {
       fs.rmSync(scratch, { recursive: true, force: true });
     }

@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -137,18 +137,23 @@ const newestInput = (dir: string) => newestUnder(inputs.map((input) => path.join
 /** When a package was last built: the time of the newest file its build wrote, or undefined where it has no build. */
 const builtAt = (dir: string) => (fs.existsSync(path.join(dir, "dist")) ? newestUnder([path.join(dir, "dist")]).at : undefined);
 
-const edited = (eliza: string, dir: string) => execFileSync("git", ["status", "--porcelain", "--", path.relative(eliza, dir)], { cwd: eliza, encoding: "utf8" }).trim() !== "";
+/** Whether `dir` differs from the pinned `commit`, in a commit of this tree or outside one; a tree without that commit cannot show it does not. */
+const edited = (eliza: string, commit: string, dir: string) => {
+  const at = path.relative(eliza, dir);
+  return spawnSync("git", ["diff", "--quiet", commit, "--", at], { cwd: eliza }).status !== 0
+    || execFileSync("git", ["status", "--porcelain", "--", at], { cwd: eliza, encoding: "utf8" }).trim() !== "";
+};
 
 /**
  * Whether `found` must be built: it has no build, it was built from the pinned source by the pack's own clone and is
  * unedited here, so that build is taken, or a file a build reads is newer than its last build. A package that neither
  * tree has built, that is unedited and that no root imports, directly or through another, is read by no one, and is left alone.
  */
-function staleness(eliza: string, clone: string, found: ElizaPackage, named: boolean): Staleness {
+function staleness(eliza: string, commit: string, clone: string, found: ElizaPackage, named: boolean): Staleness {
   const built = builtAt(found.dir);
   if (built === undefined) {
     const from = path.join(clone, path.relative(eliza, found.dir), "dist");
-    const changed = edited(eliza, found.dir);
+    const changed = edited(eliza, commit, found.dir);
     if (fs.existsSync(from) && !changed) return { kind: "seeded", from };
     return named || changed ? { kind: "unbuilt" } : { kind: "fresh" };
   }
@@ -181,15 +186,15 @@ function telling(lines: readonly string[], tail: string): string {
   return [...new Set([...reasons, ...plain.slice(-6)])].map((line) => `  ${line.length > 700 ? `${line.slice(0, 700)}…` : line}`).join("\n");
 }
 
-/** Do `build`, which empties `dist` before it writes it, and put back what `dist` held where the build fails: a failed build never leaves less than there was. */
+/** Do `build`, which empties `dist` before it writes it, and put back what `dist` held, or nothing, where the build fails: a failed build never leaves less than there was, nor output a later rebuild takes for a build. */
 async function keeping(dist: string, build: () => Promise<Ran>): Promise<Ran> {
   const kept = `${dist}.qa-kept`;
   fs.rmSync(kept, { recursive: true, force: true });
   if (fs.existsSync(dist)) fs.cpSync(dist, kept, { recursive: true, preserveTimestamps: true });
   const result = await build();
-  if (!result.ok && fs.existsSync(kept)) {
+  if (!result.ok) {
     fs.rmSync(dist, { recursive: true, force: true });
-    fs.renameSync(kept, dist);
+    if (fs.existsSync(kept)) fs.renameSync(kept, dist);
   }
   fs.rmSync(kept, { recursive: true, force: true });
   return result;
@@ -306,7 +311,7 @@ export async function rebuild(root: string, dry: boolean, waitForGen: boolean, p
     const read = imported(roots, names);
     for (const found of ordered(roots, names)) {
       if (!found.builds) continue;
-      const state = staleness(eliza, clone, found, read.has(found.name));
+      const state = staleness(eliza, commit, clone, found, read.has(found.name));
       if (state.kind === "fresh") continue;
       if (state.kind === "seeded") {
         if (!dry) {

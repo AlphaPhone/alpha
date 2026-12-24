@@ -1054,13 +1054,15 @@ pure def openCalendars(s: Calendar): Calendar = { ...s, overlay: CalendarsSheet 
 
 ### A switch of the Calendars sheet hides or shows one calendar
 
-What is hidden belongs to the owner: the shell keeps it for each account and
-gives it back when that owner signs in again. A hidden calendar's rows show
+The same switches in Settings work whatever Calendar shows. What is hidden
+belongs to the owner: the shell keeps it for each account and gives it back
+when that owner signs in again. A calendar keeps its number across restarts,
+so the one given back is the one the owner hid. A hidden calendar's rows show
 neither in Calendar nor on Home, and Home never calls a hidden calendar
 empty.
 
 ```quint
-pure def canToggleCalendar(s: Calendar, calendar: int): bool = s.overlay == CalendarsSheet and calendar >= 0
+pure def canToggleCalendar(s: Calendar, calendar: int): bool = calendar >= 0
 
 pure def toggleCalendar(s: Calendar, calendar: int): Calendar =
   { ...s, hidden: if (s.hidden.contains(calendar)) s.hidden.exclude(Set(calendar)) else s.hidden.union(Set(calendar)) }

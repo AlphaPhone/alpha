@@ -187,6 +187,9 @@ data class SlackMessage(
 ) {
     val epochMs: Long
         get() = SlackTextFormatter.tsToEpochMs(ts)
+
+    val threadRootTs: String
+        get() = threadTs ?: ts
 }
 
 data class SlackUser(

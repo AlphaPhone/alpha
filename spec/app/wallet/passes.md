@@ -27,7 +27,7 @@ type Tab = CryptoTab | PassesTab
 type PassKind = BoardingPass | EventTicket | LoyaltyCard | MembershipCard | TransitPass | BankLink
 type BarcodeFormat = NoBarcode | Qr | Pdf417 | Aztec | Code128
 type NfcState = NfcIdle | NfcReady | NfcTapped | NfcUnavailable
-type Notice = Quiet | Added | Imported | ImportFailed | PanRejected | Deleted | LinkOpened | LinkRefused
+type Notice = Quiet | Added | Imported | ImportFailed | PanRejected | Deleted | NotSaved | LinkOpened | LinkRefused
 
 type PassSummary = {
   id: str, kind: PassKind, title: str, subtitle: str,
@@ -36,7 +36,7 @@ type PassSummary = {
 }
 
 type Effect =
-  PersistPasses
+  PersistPasses({ said: Notice })
   | RequestBrightness({ boosted: bool })
   | StartNfcTap({ id: str })
   | StopNfcTap
@@ -173,8 +173,8 @@ pure def canAddPass(s: Passes, pass: PassSummary, fromImport: bool): bool =
 
 pure def addPass(s: Passes, pass: PassSummary, fromImport: bool): Moved =
   {
-    state: { ...s, items: s.items.append(pass), adding: false, notice: if (fromImport) Imported else Added },
-    out: List(PersistPasses),
+    state: { ...s, items: s.items.append(pass), adding: false, notice: Quiet },
+    out: List(PersistPasses({ said: if (fromImport) Imported else Added })),
   }
 
 pure def canRejectPan(s: Passes): bool = s.notice != PanRejected
@@ -188,6 +188,22 @@ pure def reportImportFailed(s: Passes): Passes = { ...s, notice: ImportFailed }
 pure def canDismissNotice(s: Passes): bool = s.notice != Quiet
 
 pure def dismissNotice(s: Passes): Passes = { ...s, notice: Quiet }
+```
+
+### A pass is told as added, imported or removed only once the phone kept the change, and a change it could not keep is told
+
+A change the phone could not keep stays on screen until Alpha restarts, and
+the next change saves the whole list again.
+
+```quint
+pure def canPassesKept(s: Passes, ok: bool, said: Notice): bool =
+  Set(Quiet, Added, Imported, Deleted).contains(said)
+
+pure def passesKept(s: Passes, ok: bool, said: Notice): Passes =
+  { ...s, notice: if (not(ok)) NotSaved else if (said != Quiet or s.notice == NotSaved) said else s.notice }
+
+pure def stepOnlyAKeptChangeIsTold(before: Passes, via: str, after: Passes): bool =
+  (after.notice != before.notice and Set(Added, Imported, Deleted, NotSaved).contains(after.notice)) implies via == "passesKept"
 ```
 
 ### Stored passes never contain raw payment card PAN data
@@ -264,6 +280,23 @@ pure def toggleBrightness(s: Passes): Moved =
   }
 ```
 
+### The boost is shown as on only while the phone takes it
+
+The phone answers each request for the brightness now wanted. When it did
+not take the boost, as with automatic brightness or without permission to
+change it, the boost is shown as off, the brightness the phone had is asked
+for again, and the owner can try once more.
+
+```quint
+pure def canBrightnessSettled(s: Passes, boosted: bool, ok: bool): bool = s.brightnessBoosted == boosted
+
+pure def brightnessSettled(s: Passes, boosted: bool, ok: bool): Moved =
+  if (boosted and not(ok)) {
+    state: { ...s, brightnessBoosted: false },
+    out: List(RequestBrightness({ boosted: false })),
+  } else { state: s, out: List() }
+```
+
 ### NFC tap handoff starts only for a selected pass that carries an NFC payload
 
 ```quint
@@ -322,7 +355,7 @@ pure def canPinPass(s: Passes, id: str, pinned: bool): bool =
 pure def pinPass(s: Passes, id: str, pinned: bool): Moved =
   {
     state: { ...s, items: replacePass(s.items, id, pinned, false) },
-    out: List(PersistPasses),
+    out: List(PersistPasses({ said: Quiet })),
   }
 
 pure def canArchivePass(s: Passes, id: str, archived: bool): bool =
@@ -331,7 +364,7 @@ pure def canArchivePass(s: Passes, id: str, archived: bool): bool =
 pure def archivePass(s: Passes, id: str, archived: bool): Moved =
   {
     state: { ...s, items: replacePass(s.items, id, false, archived) },
-    out: List(PersistPasses),
+    out: List(PersistPasses({ said: Quiet })),
   }
 
 pure def canDeletePass(s: Passes, id: str): bool = hasId(s.items, id)
@@ -348,9 +381,9 @@ pure def deletePass(s: Passes, id: str): Moved =
       selected: if (closing) "" else s.selected,
       brightnessBoosted: if (closing) false else s.brightnessBoosted,
       nfc: if (closing) NfcIdle else s.nfc,
-      notice: Deleted,
+      notice: Quiet,
     },
-    out: List(PersistPasses).concat(stopNfc).concat(bright),
+    out: List(PersistPasses({ said: Deleted })).concat(stopNfc).concat(bright),
   }
 
 pure def alwaysArchivedNeverPinned(s: Passes): bool =

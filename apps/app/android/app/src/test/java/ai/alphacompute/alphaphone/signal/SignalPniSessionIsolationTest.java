@@ -9,6 +9,7 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
+import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -16,6 +17,7 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.Comparator;
 import java.util.List;
+import java.util.UUID;
 import java.util.stream.Stream;
 import org.junit.After;
 import org.junit.Before;
@@ -29,6 +31,8 @@ import org.signal.libsignal.protocol.SessionBuilder;
 import org.signal.libsignal.protocol.SessionCipher;
 import org.signal.libsignal.protocol.SignalProtocolAddress;
 import org.signal.libsignal.protocol.ecc.ECKeyPair;
+import org.signal.libsignal.protocol.groups.GroupCipher;
+import org.signal.libsignal.protocol.groups.GroupSessionBuilder;
 import org.signal.libsignal.protocol.kem.KEMKeyPair;
 import org.signal.libsignal.protocol.kem.KEMKeyType;
 import org.signal.libsignal.protocol.message.CiphertextMessage;
@@ -328,6 +332,35 @@ public final class SignalPniSessionIsolationTest {
         assertTrue(store.containsSession(primary));
         assertEquals(peer.getPublicKey(), store.getIdentity(primary));
         assertFalse(store.isTrustedIdentity(primary, aciPair.getPublicKey(), IdentityKeyStore.Direction.SENDING));
+    }
+
+    // spec/app/signal/index.md, "Story: Link and use my Signal account on my phone"
+    @Test
+    public void aSenderKeyFromAGroupMemberDecryptsTheirNextGroupMessage() throws Exception {
+        InMemorySignalProtocolStore bob = new InMemorySignalProtocolStore(IdentityKeyPair.generate(), 3309);
+        SignalClientEngine.LibSignalClientEngine.establishSession(bob, bobAddress, ownAciAddress, publishBundle(aciPair, OWN_ACI_REG_ID));
+        UUID distribution = UUID.randomUUID();
+        byte[] senderKey = new GroupSessionBuilder(bob).create(bobAddress, distribution).serialize();
+        ByteArrayOutputStream content = new ByteArrayOutputStream();
+        content.write(7 << 3 | 2);
+        for (int length = senderKey.length; ; length >>>= 7) {
+            content.write(length > 0x7f ? length & 0x7f | 0x80 : length);
+            if (length <= 0x7f) break;
+        }
+        content.write(senderKey);
+        byte[] sealed = new SessionCipher(bob, bobAddress, ownAciAddress)
+            .encrypt(SignalProtoWire.padMessage(content.toByteArray())).serialize();
+
+        var engine = new SignalClientEngine.LibSignalClientEngine(store, new SignalAttachmentCdnClient.HttpSignalAttachmentCdnClient());
+        try {
+            var envelope = new SignalProtoWire.Envelope(
+                SignalProtoWire.ENVELOPE_TYPE_PREKEY_BUNDLE, BOB_ACI, null, 1, 1000L, sealed, "sender-key", 1000L, OWN_ACI);
+            assertTrue(engine.handleIncomingEnvelope(SignalProtoWire.encodeEnvelope(envelope), 1000L));
+            byte[] groupMessage = new GroupCipher(bob, bobAddress).encrypt(distribution, bytes("hello group")).serialize();
+            assertArrayEquals(bytes("hello group"), new GroupCipher(store, bobAddress).decrypt(groupMessage));
+        } finally {
+            engine.close();
+        }
     }
 
     private PreKeyBundle publishBundle(IdentityKeyPair identity, int registrationId) throws Exception {

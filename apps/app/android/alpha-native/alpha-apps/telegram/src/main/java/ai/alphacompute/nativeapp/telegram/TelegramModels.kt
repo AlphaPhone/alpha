@@ -390,6 +390,12 @@ data class TelegramMeProfile(
     val about: String? = null,
 )
 
+data class TelegramProfileEdits(
+    val firstName: String? = null,
+    val lastName: String? = null,
+    val about: String? = null,
+)
+
 data class TelegramPinResult(
     val chat: String,
     val messageId: Long,
@@ -440,7 +446,7 @@ data class TelegramChat(
     val readOutboxMaxId: Long = 0L,
 ) {
     val isMuted: Boolean
-        get() = muteUntil > 0L
+        get() = muteUntil * 1_000L > System.currentTimeMillis()
 
     val isBroadcastChannel: Boolean
         get() = kind.equals("BroadcastChannel", ignoreCase = true)

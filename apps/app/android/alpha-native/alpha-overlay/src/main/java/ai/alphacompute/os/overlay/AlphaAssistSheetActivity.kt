@@ -8,6 +8,7 @@ import ai.alphacompute.nativeapp.common.ipc.ReviewedEmailTurn
 import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
 import ai.alphacompute.nativeapp.common.ipc.NativeVoiceAccess
 import ai.alphacompute.nativeapp.common.ipc.AlphaIntentUriGrants
+import ai.alphacompute.nativeapp.common.ipc.speechPieces
 import android.os.SystemClock
 import android.Manifest
 import android.app.assist.AssistContent
@@ -55,6 +56,7 @@ import ai.alphacompute.os.overlay.model.AssistTurn
 import ai.alphacompute.os.overlay.model.OverlayRichTextParser
 import ai.alphacompute.os.overlay.model.OverlayVoiceUiPhase
 import ai.alphacompute.os.overlay.model.OwnerComposerVisit
+import ai.alphacompute.os.overlay.model.ScreenshotAttachment
 import ai.alphacompute.os.overlay.model.ScreenshotAttachmentCodec
 import ai.alphacompute.os.overlay.model.SeeScreenPreferenceSync
 import ai.alphacompute.os.overlay.model.pullVisibleCalendar
@@ -828,9 +830,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                     runCatching { file.delete() }
                 }
             }
-            if (encoded != null) {
-                sheetState = AssistSheetReducer.attachScreenshots(sheetState, listOf(encoded))
-            }
+            attachPhoto(encoded)
         }
     }
 
@@ -890,9 +890,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                     }
                 }
             }
-            if (encoded != null) {
-                sheetState = AssistSheetReducer.attachScreenshots(sheetState, listOf(encoded))
-            }
+            attachPhoto(encoded)
         }
     }
 
@@ -979,12 +977,12 @@ class AlphaAssistSheetActivity : ComponentActivity() {
 
                                 override fun onDone(utteranceId: String?) = ended(utteranceId, false)
 
-                                override fun onStop(utteranceId: String?, interrupted: Boolean) = ended(utteranceId, false)
+                                override fun onStop(utteranceId: String?, interrupted: Boolean) = ended(utteranceId?.substringBefore('#'), false)
 
                                 @Suppress("OVERRIDE_DEPRECATION")
-                                override fun onError(utteranceId: String?) = ended(utteranceId, true)
+                                override fun onError(utteranceId: String?) = ended(utteranceId?.substringBefore('#'), true)
 
-                                override fun onError(utteranceId: String?, errorCode: Int) = ended(utteranceId, true)
+                                override fun onError(utteranceId: String?, errorCode: Int) = ended(utteranceId?.substringBefore('#'), true)
 
                                 private fun ended(id: String?, failed: Boolean) {
                                     mainHandler.post {
@@ -998,7 +996,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                         ttsReady = false
                         ttsEngine = null
                         runCatching { activeEngine.shutdown() }
-                        stopReadAloud()
+                        finishReading(playback.current?.id, failed = true)
                     }
                 }
             }
@@ -1014,10 +1012,18 @@ class AlphaAssistSheetActivity : ComponentActivity() {
             stopReadAloud()
             return
         }
-        val result = runCatching {
-            engine.speak(request.text, TextToSpeech.QUEUE_FLUSH, null, request.id)
-        }.getOrDefault(TextToSpeech.ERROR)
-        if (result != TextToSpeech.SUCCESS) finishReading(request.id, failed = true)
+        val pieces = speechPieces(request.text)
+        val queued = runCatching {
+            pieces.withIndex().all { (index, piece) ->
+                engine.speak(
+                    piece,
+                    if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD,
+                    null,
+                    if (index == pieces.lastIndex) request.id else "${request.id}#$index",
+                ) == TextToSpeech.SUCCESS
+            }
+        }.getOrDefault(false)
+        if (!queued) finishReading(request.id, failed = true)
     }
 
     private fun stopReader(): Boolean = !ttsReady || ttsEngine?.stop() == TextToSpeech.SUCCESS
@@ -1423,30 +1429,41 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         rawUris: List<String>,
         suggestedDisplayName: String? = null,
     ) {
-        if (rawUris.isEmpty()) return
+        val chosenUris = unattached(rawUris)
+        if (chosenUris.isEmpty()) return
         val remainingSlots = (ScreenshotAttachmentCodec.MAX_ATTACHMENTS - sheetState.attachedScreenshots.size)
             .coerceAtLeast(0)
-        if (remainingSlots <= 0) return
-        val parsedUris = rawUris
-            .take(remainingSlots)
-            .mapNotNull { runCatching { it.toUri() }.getOrNull() }
-        if (parsedUris.isEmpty()) return
         val startIndex = sheetState.attachedScreenshots.size + 1
         trackDecodeJob {
             val decoded = withContext(Dispatchers.IO) {
-                parsedUris.mapIndexedNotNull { index, uri ->
+                chosenUris.take(remainingSlots).mapIndexedNotNull { index, uri ->
                     ScreenshotAttachmentCodec.decodeAttachmentFromContentUri(
                         context = applicationContext,
-                        uri = uri,
+                        uri = uri.toUri(),
                         fallbackIndex = startIndex + index,
                         suggestedDisplayName = suggestedDisplayName,
                     )
                 }
             }
             sheetState = AssistSheetReducer.attachScreenshots(sheetState, decoded)
-            if (decoded.size < parsedUris.size) {
-                sheetState = sheetState.copy(statusMessage = "Some attachments could not be opened.")
+            val refused = unattached(chosenUris)
+            if (refused.isNotEmpty()) {
+                val names = withContext(Dispatchers.IO) {
+                    refused.map { ScreenshotAttachmentCodec.queryDisplayName(applicationContext, it.toUri()) ?: "a file" }
+                }
+                sheetState = sheetState.copy(statusMessage = "Could not attach ${names.joinToString()}")
             }
+        }
+    }
+
+    private fun unattached(uris: List<String>): List<String> =
+        uris.distinct() - sheetState.attachedScreenshots.mapNotNull { it.sourceUri }.toSet()
+
+    // spec/app/assistant/attachments.md, "Attach reads the chosen files once, and adds only those within the type, name and size limits"
+    private fun attachPhoto(photo: ScreenshotAttachment?) {
+        sheetState = AssistSheetReducer.attachScreenshots(sheetState, listOfNotNull(photo))
+        if (sheetState.attachedScreenshots.none { it.id == photo?.id }) {
+            sheetState = sheetState.copy(statusMessage = "Could not attach the photo")
         }
     }
 

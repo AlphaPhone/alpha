@@ -59,6 +59,7 @@ class TelegramMessageActionsTest {
                     """
                     {
                       "messages": [
+                        {"id":9,"chat":"user:42","date":1700000000,"text":"","out":true,"media":{"kind":"document","id":"77","mime":"application/pdf","size":1024,"name":"report.pdf"},"reactions":[]},
                         {"id":10,"chat":"user:42","date":1700000001,"text":"Hello there","out":false,"fromName":"Ada","reactions":[]},
                         {"id":11,"chat":"user:42","date":1700000002,"text":"My draft note","out":true,"reactions":[]}
                       ]
@@ -112,13 +113,29 @@ class TelegramMessageActionsTest {
                     } else {
                         val id = body?.longOrNull("message") ?: 10L
                         val emoji = body?.stringOrNull("emoji").orEmpty()
+                        val reactions = if (emoji.isEmpty()) "" else """{"emoji":"$emoji","count":1,"chosen":true}"""
                         BrokerResponseFrame(
                             frame.callId,
                             200,
-                            """{"outcome":"delivered","message":{"id":$id,"chat":"user:42","date":1700000001,"text":"Hello there","out":false,"fromName":"Ada","reactions":[{"emoji":"$emoji","count":1,"chosen":true}]}}""",
+                            """{"outcome":"delivered","message":{"id":$id,"chat":"user:42","date":1700000001,"text":"Hello there","out":${id == 3L},"fromName":"Ada","reactions":[$reactions]}}""",
                         )
                     }
                 }
+                "/api/telegram/account/search" -> BrokerResponseFrame(
+                    frame.callId,
+                    200,
+                    """{"chats":[],"messages":[{"id":3,"chat":"user:42","date":1690000000,"text":"Hello there","out":true,"reactions":[]}]}""",
+                )
+                "/api/telegram/account/forward" -> BrokerResponseFrame(
+                    frame.callId,
+                    200,
+                    """{"outcome":"delivered","messages":[{"id":99,"chat":"user:42","date":1700000010,"text":"Hello there","out":true}]}""",
+                )
+                "/api/telegram/account/pin" -> BrokerResponseFrame(
+                    frame.callId,
+                    200,
+                    """{"outcome":"delivered","chat":"user:42","message":${body?.longOrNull("message")},"pinned":${body?.boolOrNull("unpin") != true}}""",
+                )
                 "/api/telegram/account/send-media" -> {
                     if (nextMediaOutcome != "delivered") {
                         val out = nextMediaOutcome
@@ -190,6 +207,7 @@ class TelegramMessageActionsTest {
         assertEquals(before, probe.requests.size)
     }
 
+    // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"
     @Test
     fun editDeleteAndReactSendExactWirePayloadsAndUpdateFeed() = runTest {
         val probe = RecordingTelegramProbe()
@@ -220,6 +238,13 @@ class TelegramMessageActionsTest {
         assertEquals("My updated note", store.uiState.value.messages.first { it.id == 11L }.text)
         assertNotNull(store.uiState.value.messages.first { it.id == 11L }.editDateSec)
 
+        val uncaptionedFile = store.uiState.value.messages.first { it.id == 9L }
+        assertEquals("[report.pdf]", uncaptionedFile.previewText)
+        store.startEdit(uncaptionedFile)
+        assertEquals(9L, store.uiState.value.editingMessage?.id)
+        assertEquals("", store.uiState.value.composerText)
+        store.cancelEdit()
+
         assertTrue(store.reactToMessage(10L, "\uD83D\uDC4D"))
         val reactReq = probe.requests.lastOrNull { it.first == "/api/telegram/account/react" }
         assertNotNull(reactReq)
@@ -229,6 +254,9 @@ class TelegramMessageActionsTest {
         val reacted = store.uiState.value.messages.first { it.id == 10L }
         assertEquals(1, reacted.reactions.size)
         assertTrue(reacted.reactions.first().chosen)
+        assertTrue(store.reactToMessage(10L, "\uD83D\uDC4D"))
+        assertEquals("", probe.requests.last { it.first.endsWith("/react") }.second?.stringOrNull("emoji"))
+        assertTrue(store.uiState.value.messages.first { it.id == 10L }.reactions.isEmpty())
 
         store.requestDeleteMessage(ownMsg)
         assertTrue(store.confirmDeleteMessage())
@@ -238,6 +266,37 @@ class TelegramMessageActionsTest {
         val deletedIds = deleteReq?.second?.arrayOrNull("messages")?.items?.mapNotNull { (it as? JsonNumber)?.asLongOrNull() }
         assertEquals(listOf(11L), deletedIds)
         assertFalse(store.uiState.value.messages.any { it.id == 11L })
+
+        suspend fun findOlder(): TelegramMessage {
+            store.setInChatSearchOpen(true)
+            store.updateInChatSearchQuery("Hello")
+            assertTrue(store.runInChatSearch())
+            return store.uiState.value.inChatSearchHits.single()
+        }
+        fun lastTarget(route: String) = probe.requests.last { it.first.endsWith(route) }.second?.longOrNull("message")
+        val older = findOlder()
+        assertTrue(store.reactToMessage(older.id, "\uD83D\uDC4D"))
+        assertEquals(3L, lastTarget("/react"))
+        assertTrue(store.uiState.value.inChatSearchHits.single().reactions.single().chosen)
+        assertTrue(store.pinMessage(older.id))
+        assertEquals(3L, lastTarget("/pin"))
+        store.openForwardSheet(older)
+        assertTrue(store.forwardMessageTo("user:42"))
+        store.startReply(older)
+        assertEquals(3L, store.uiState.value.replyingToMessage?.id)
+        store.cancelReply()
+        store.startEdit(older)
+        store.updateComposer("Hello again")
+        assertTrue(store.sendMessage())
+        assertEquals(3L, lastTarget("/edit"))
+        assertEquals("Hello again", store.uiState.value.inChatSearchHits.single().text)
+        store.startEdit(store.uiState.value.inChatSearchHits.single())
+        store.setInChatSearchOpen(false)
+        store.updateComposer("Hello once more")
+        assertTrue(store.sendMessage())
+        store.requestDeleteMessage(findOlder())
+        assertTrue(store.confirmDeleteMessage())
+        assertTrue(store.uiState.value.inChatSearchHits.isEmpty())
     }
 
     @Test

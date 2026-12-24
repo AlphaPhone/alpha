@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { Readable } from "node:stream";
 import { describe, expect, it } from "vitest";
 import { EXIT_UNAVAILABLE } from "../machine.ts";
 import { parseRemoteProject, requirementsFor } from "../project.ts";
@@ -64,6 +65,28 @@ describe("run links: client and transport", () => {
       .toEqual({ code: EXIT_UNAVAILABLE, out: "", ran: false, runs: false });
     expect(refused.said.err).toContain("[remote] no box available: the box is shutting down: its user services are gone");
     expect({ code: plainCode, out: plain.said.out, ran: read(vm.home, "ran") }).toEqual({ code: 0, out: "ran\n", ran: "once\n" });
+  }, 300_000);
+
+  it.concurrent("holds back a large piped input until the box takes it, also when it was read while a box that had lost its agent got it again, and delivers all of it", async () => {
+    const { home, vsr } = laptopFor({}, {
+      stdin: "pipe",
+      before: `case "$*" in
+  "bash -s --"*) cat > /dev/null; : > "$BOX/preparing"; sleep 5; echo ok; exit 0 ;;
+  *" run "*) [ -f "$BOX/preparing" ] || exit 199
+    : > "$BOX/again"; while [ ! -f "$BOX/go" ]; do sleep 0.2; done ;;
+esac`,
+    });
+    const total = 40 * 1024 * 1024;
+    const run = vsr("wc", "-c");
+    let taken = 0;
+    await until(() => (fs.existsSync(path.join(home, "preparing")) ? true : undefined), "the box to be prepared again");
+    Readable.from((function* () { for (; taken < total; taken += 65_536) yield Buffer.alloc(65_536); })()).pipe(run.child.stdin!);
+    await until(() => (fs.existsSync(path.join(home, "again")) ? true : undefined), "the run to start over");
+    await sleep(3_000);
+    const takenEarly = taken;
+    write(home, "go", "");
+    expect({ code: await run.code, delivered: Number(run.said.out), bounded: takenEarly < 12 * 1024 * 1024 })
+      .toEqual({ code: 0, delivered: total, bounded: true });
   }, 300_000);
 
   it.concurrent("prepares a box once when two commands reach it unprepared at the same time, and clears the git index and ref locks a stopped box left", async () => {

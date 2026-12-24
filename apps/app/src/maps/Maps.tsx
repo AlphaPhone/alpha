@@ -26,7 +26,7 @@ import { hasRoom } from "../../gen/app__maps__places.ts";
 import { useMachine as useCanvas } from "../../gen/app__shell__keyboard.react.ts";
 import type { Canvas } from "../../gen/app__shell__keyboard.ts";
 import { Atlas, type AtlasStore, type Coverage, type Seen, type Spot, type Way } from "./atlas.vibe";
-import { degreesOf, normalizeLng, openingOf, pointIn, pointOf } from "./geometry.ts";
+import { degreesOf, normalizeLng, openingOf, pointIn, pointOf, remainingOf } from "./geometry.ts";
 import { placeNumber } from "./handoff.ts";
 import googleMaps from "./google-maps-attribution.svg";
 import { liftOver } from "./lift.ts";
@@ -383,7 +383,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
   if (screen.cause) return <Alert variant="destructive" className="m-4">Couldn't open Maps</Alert>;
   const info = credits.state;
   if (!state || !info) return null;
-  const typed = fieldText(field, state.query);
+  const typed = state.searching ? fieldText(field, state.query) : "";
   const now = mode(state);
   const spot: Spot | undefined = store.spot(state.place);
   const way = store.way(state.trip.route, state.chosen);
@@ -1489,15 +1489,6 @@ function DirectionsSheet({ screen, state, store, way, alternatives, height, onSc
   );
 }
 
-/** Remaining route meters and seconds from the current turn onward. */
-function remainingMetrics(way: Way, turnIndex: number): { readonly metersLeft: number; readonly secondsLeft: number; readonly toTurn: number } {
-  const rest = way.turns.slice(turnIndex);
-  const current = rest[0];
-  const metersLeft = turnIndex === 0 ? way.meters : rest.reduce((sum, step) => sum + step.meters, 0);
-  const secondsLeft = turnIndex === 0 || way.meters <= 0 ? way.seconds : Math.round(way.seconds * (metersLeft / way.meters));
-  return { metersLeft, secondsLeft, toTurn: current?.meters ?? 0 };
-}
-
 /** Guidance top bar: the next turn in Alpha blue and the upcoming turn pill. */
 function GuidanceHeader({ state, seen, spot, kept, way }: { state: State; seen: Seen; spot: Spot; kept: Kept | undefined; way: Way | undefined }) {
   const turn = way?.turns[state.trip.turn];
@@ -1505,7 +1496,7 @@ function GuidanceHeader({ state, seen, spot, kept, way }: { state: State; seen: 
   const arrived = state.trip.guidance === "Arrived";
   const imprecise = state.imprecise || (seen.here?.approximate ?? false);
   const precise = seen.here !== undefined && !imprecise && !state.trip.rerouting;
-  const remaining = way === undefined ? undefined : remainingMetrics(way, state.trip.turn);
+  const remaining = way === undefined ? undefined : remainingOf(way, state.trip.turn, seen.here?.at);
   return (
     <>
       <div data-host-chrome="" data-screen-withheld="" role="status" className="absolute inset-x-3 top-[calc(var(--alpha-safe-top)+--spacing(12.5))] z-dialog flex items-center gap-4 rounded-sheet bg-alpha px-5 py-4.5 text-alpha-foreground shadow-banner motion-safe:animate-drop in-data-[alpha-launcher]:top-[calc(max(--spacing(11),var(--alpha-safe-top))+--spacing(12.5))]">
@@ -1527,10 +1518,10 @@ function GuidanceHeader({ state, seen, spot, kept, way }: { state: State; seen: 
 }
 
 /** Guidance footer: End navigation and live remaining ETA/distance above the dock. */
-function GuidanceFooter({ screen, state, way, clockNow }: { screen: Screen; state: State; seen?: Seen; way: Way | undefined; clockNow: number }) {
+function GuidanceFooter({ screen, state, seen, way, clockNow }: { screen: Screen; state: State; seen: Seen; way: Way | undefined; clockNow: number }) {
   const { can, send } = screen;
   const arrived = state.trip.guidance === "Arrived";
-  const remaining = way === undefined ? undefined : remainingMetrics(way, state.trip.turn);
+  const remaining = way === undefined ? undefined : remainingOf(way, state.trip.turn, seen.here?.at);
   return (
     <>
       {/* eslint-disable-next-line better-tailwindcss/no-unknown-classes -- Guidance stays dark in both themes; `dark` is the design system's theme class. */}

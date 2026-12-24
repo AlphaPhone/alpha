@@ -1,6 +1,6 @@
 // spec/app/account/change.md, "Story: Change or cancel my plan"; spec/app/account/change.md, "Story: Keep plan changes to their sign-in"
 import type { PlanOffer, SnapshotSubscription } from "@elizaos/cloud";
-import { Button, Input, Spinner } from "@repo/ui";
+import { Button, Input, Spinner, dateFormat } from "@repo/ui";
 import { Effect, type Layer } from "effect";
 import { useState } from "react";
 import { useMachine } from "../../gen/app__account__change.react.ts";
@@ -23,7 +23,7 @@ type Props = Pick<Shown<Services>, "runtime"> & {
 };
 
 const currency = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" });
-const date = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
+const date = dateFormat({ dateStyle: "medium" });
 const notices: Record<Change.Notice, string> = {
   Quiet: "", Changed: "Plan changed", ChangesAtRenewal: "Changes at renewal",
   Ending: "Ends this period", Continues: "Plan continues",
@@ -126,9 +126,13 @@ export function ConfirmBillingOwner({ runtime }: Pick<Shown<Effect.Services<Retu
   const begin = () => {
     setChecking(true);
     setVerificationError("");
-    setSentSms(false);
     void runtime.runPromise(beginBillingVerification())
-      .then((answer) => { setVerification(answer); setCode(""); })
+      .then((answer) => {
+        setVerification(answer);
+        setCode("");
+        if ("tooSoon" in answer) setVerificationError("No new email yet. Use the last code, or try again in a minute.");
+        else setSentSms(false);
+      })
       .catch(() => setVerificationError("Couldn’t request the confirmation code."))
       .finally(() => setChecking(false));
   };

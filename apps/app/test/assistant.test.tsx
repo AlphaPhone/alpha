@@ -33,7 +33,7 @@ import { Talk } from "../src/assistant/talk.vibe";
 import { CalendarReviews } from "../src/calendar/reviews.vibe";
 import { sameBrowserPage } from "../src/assistant/words.ts";
 import { MailQuestions } from "../src/inbox/mail-context.vibe";
-import { MessagingBridge } from "../src/messaging/bridge.vibe";
+import { MessagingBridge, type MessagingContextSnapshot } from "../src/messaging/bridge.vibe";
 import { Agent, type LocalLlmCatalogSnapshot, PINNED_LOCAL_MODELS } from "../src/platform/index.vibe";
 import { untimed } from "../src/runtime/reactor.vibe";
 import type { Alpha } from "../src/runtime/area.tsx";
@@ -367,12 +367,12 @@ async function acrossChats(opened: Opened, inNew: readonly string[], checkNew: (
 
 /** What the owner sends first, in chat 1, in the read-aloud journeys across chats. */
 const firstChatPrompts = ["First prompt", "Second prompt", "Third prompt"];
-/** The replies those journeys read aloud after coming back to chat 1, and how the local voice spoke them. */
+/** The replies those journeys read aloud after coming back to chat 1, and how the signed-in owner's Cloud voice spoke them. */
 const readAcrossChats = ["You said: First prompt", "You said: Second prompt", "You said: Fourth prompt back in chat one"];
 const spokenAcrossChats = [
-  { text: "You said, First prompt", channel: "local" },
-  { text: "You said, Second prompt", channel: "local" },
-  { text: "You said, Fourth prompt back in chat one", channel: "local" },
+  { text: "You said, First prompt", channel: "cloud" },
+  { text: "You said, Second prompt", channel: "cloud" },
+  { text: "You said, Fourth prompt back in chat one", channel: "cloud" },
 ];
 
 /** Read each of `targets` aloud from its message menu in turn, waiting for each to finish speaking, and return what was spoken. */
@@ -964,6 +964,19 @@ it('Works the labeled controls of foreground native apps through Ask Alpha (spec
   await vi.waitFor(() => expect(document.querySelector("textarea[aria-label='Message Alpha']")).not.toBeNull());
   if (document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message Alpha']")?.hidden) await press("Type");
   world.ask.metadata = [];
+
+  // spec/app/assistant/composer.md, "A shared result adds its file and leaves the owner's draft as written"
+  for (const [written, shown] of [["Buy milk and", "Buy milk and"], ["", "Summarize this transcript"]] as const) {
+    await until(alpha, runtime, Composer, (state) => state.slot === "Open" && state.away === "Free");
+    write(written);
+    await until(alpha, runtime, Composer, (state) => state.draft.sync === "Kept" && state.editor.text === (written !== ""));
+    await drawn(() => window.dispatchEvent(new CustomEvent("alpha-overlay-hide")));
+    await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
+    await drawn(() => window.dispatchEvent(new CustomEvent("alpha-overlay-show", { detail: { initialQuery: "Summarize this transcript", startVoice: false } })));
+    await until(alpha, alpha.runtime, Shell, (state) => state.assistant !== "Bar");
+    await until(alpha, runtime, Composer, (state) => state.draft.sync === "Kept" && state.editor.text);
+    expect(document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message Alpha']")?.value).toBe(shown);
+  }
 
   const run = async (words: string, operation: { type: "screen_press"; label: string } | { type: "screen_fill"; label: string; value: string }, id: string) => {
     Object.assign(review.proposal, { id, state: "pending" });
@@ -2150,7 +2163,7 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
         pane: "conversation",
         accountLabel: "@owner",
         conversation: { id: "chat-1", title: "Alex", kind: "direct", muted: false, unreadCount: 1 },
-        recentMessages: [{ id: "m1", sender: "Alex", at: 1000, text: "See you at 5", isOwn: false }],
+        recentMessages: Array.from({ length: 15 }, (_, i) => ({ id: `m${i + 1}`, sender: "Alex", at: 1000 + i, text: i === 14 ? "See you at 5" : "x".repeat(500), isOwn: false })),
       });
     });
     await until(alpha, runtime, Conversation, (s) => !s.context.sensitive && s.context.selected);
@@ -2164,6 +2177,10 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
       observation: { view: "telegram", sensitive: false },
       messagingContext: { platform: "telegram", accountLabel: "@owner", conversation: { id: "chat-1", title: "Alex" } },
     });
+    // spec/app/assistant/context.md, "A turn carries bounded Telegram or Slack context only while that app is in front, authenticated, non-sensitive, allowed by Settings' privacy share, and taken by the peer": the oldest are left out first.
+    const { recentMessages } = (world.ask.metadata?.at(-1) as { messagingContext: MessagingContextSnapshot }).messagingContext;
+    expect(recentMessages.map(({ id }) => id)).toEqual(["m3", "m4", "m5", "m6", "m7", "m8", "m9", "m10", "m11", "m12", "m13", "m14", "m15"]);
+    expect([recentMessages.at(-1)?.text, recentMessages.reduce((sum, { text }) => sum + text.length, 0)]).toEqual(["See you at 5", 6000]);
 
     await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Prefs.Machine, (prefs) => prefs.send({ type: "setShare", share: "TelegramContext", on: false, at: 0 }, From.owner))));
     await until(alpha, alpha.runtime, Prefs.Machine, (s) => !Prefs.allows(s, "TelegramContext"));

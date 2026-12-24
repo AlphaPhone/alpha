@@ -14,7 +14,7 @@ import type { Conversations } from "./messages.vibe"
 /** The open thread or exact New visit owns the recorder. Across a pane change it must retire. */
 function messageField(where: Messages.Messages): string {
   if (!where.front) return ""
-  if (where.pane === "Conversation" && Messages.readable(where)) return `thread:${where.thread}:${where.page.ticket}`
+  if (where.pane === "Conversation" && Messages.readable(where)) return `thread:${where.thread}`
   if (where.pane === "New") return `new:${where.newDraft.visit}:${where.newDraft.revision}:${where.newDraft.picking}`
   return ""
 }
@@ -64,14 +64,12 @@ export effect function dictateMessage(thread: number): void!!(Composer.Machine |
   const shell = try Shell
   const device = try Device
   const drafts = try Drafts
-  const context = try messages.get()
-  const ticket = context.page.ticket
   const editableHere = effect {
     const view = try shell.get()
     const place = try messages.get()
     const draft = try composer.get()
     return showing(view, "Messages") && view.assistant === "Bar" && place.front && place.pane === "Conversation"
-      && place.thread === thread && place.page.ticket === ticket && Messages.readable(place) && draft.thread === thread
+      && place.thread === thread && Messages.readable(place) && draft.thread === thread
       && Composer.canTypeText(draft, false) && !liveCall(try phone.get()) && (try device.showing())
   }
   const before = effect { return (try composer.get()).slot.author === "Nobody" ? "" : try drafts.text(thread) }

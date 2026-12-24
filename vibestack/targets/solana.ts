@@ -46,6 +46,7 @@ import {
   type CodamaParityIssue,
   type CodamaTypeNode,
 } from "./solana-idl.ts";
+import { RUST_CONFIG_FILES } from "./stamps.ts";
 import type {
   ReplayRequest,
   StageOutcome,
@@ -77,9 +78,9 @@ function findBinary(name: string): string | undefined {
 
 const isSolanaFile = (name: string): boolean =>
   name.endsWith(".rs")
+  || RUST_CONFIG_FILES.has(name)
   || name === "Anchor.toml"
-  || name === "Cargo.toml"
-  || name === "Cargo.lock"
+  || name === "Trident.toml"
   || name === "codama.json"
   || name.endsWith("_spec_meta.json");
 
@@ -405,19 +406,69 @@ function readOwnerSpecMetas(ownerDir: string): SolanaSpecMeta[] {
   return metas;
 }
 
+interface IdlSpecModule {
+  readonly name: string;
+  readonly instructions: readonly string[];
+  readonly check: (idl: unknown, unmodeledInstructions: readonly string[]) => CodamaParityIssue[];
+}
+
+interface IdlProgram {
+  readonly name: string;
+  readonly idls: { readonly file: string; readonly idl: unknown }[];
+  readonly instructions: Map<string, string>;
+}
+
+/** Each spec module answers to the program that shares most of its instructions, and each program to all of its modules together. */
+function checkModulesAgainstPrograms(modules: readonly IdlSpecModule[], programs: readonly IdlProgram[]): CodamaParityIssue[] {
+  if (!modules.length || !programs.length) return [];
+  const issues: CodamaParityIssue[] = [];
+  const modeled = new Map(programs.map((program) => [program, new Set<string>()]));
+  for (const module of modules) {
+    const instructions = module.instructions.map(normalizeName);
+    const candidates = programs.map((program) => ({
+      program,
+      overlap: instructions.filter((name) => program.instructions.has(name)).length,
+      named: normalizeName(module.name) === program.name,
+      issues: program.idls.flatMap(({ idl }) => module.check(idl, [...program.instructions.values()])),
+    })).sort((a, b) => b.overlap - a.overlap || Number(b.named) - Number(a.named) || a.issues.length - b.issues.length);
+    const best = candidates[0];
+    for (const candidate of candidates) {
+      if (candidate !== best && (candidate.overlap !== best.overlap || candidate.issues.length)) continue;
+      issues.push(...candidate.issues);
+      for (const name of instructions) modeled.get(candidate.program)!.add(name);
+    }
+  }
+  for (const program of programs) {
+    for (const [normalized, name] of program.instructions) {
+      if (modeled.get(program)!.has(normalized)) continue;
+      issues.push({
+        code: "instruction-undocumented",
+        severity: "error",
+        subject: name,
+        message: `Codama instruction "${name}" is not modeled by any Quint transition in ${modules.map((module) => module.name).join(", ")}`,
+      });
+    }
+  }
+  return issues;
+}
+
 function evaluateCodamaIdlFiles(
   idlFiles: readonly string[],
   sdkDirs: readonly string[],
-  checkParsed: (parsed: unknown) => CodamaParityIssue[],
+  modules: readonly IdlSpecModule[],
   summaryForCount: (count: number) => string,
-  hashCheck = false,
 ): StageOutcome | undefined {
   const allIssues: CodamaParityIssue[] = [];
+  const programs = new Map<string, IdlProgram>();
   for (const idlFile of idlFiles) {
-    let parsed: unknown;
     try {
-      parsed = JSON.parse(fs.readFileSync(idlFile, "utf8")) as unknown;
-      if (hashCheck) computeIdlHash(parsed);
+      const idl = JSON.parse(fs.readFileSync(idlFile, "utf8")) as unknown;
+      const { program } = normalizeToCodama(idl);
+      const name = normalizeName(program.name);
+      const known = programs.get(name) ?? { name, idls: [], instructions: new Map<string, string>() };
+      known.idls.push({ file: path.basename(idlFile), idl });
+      for (const ix of program.instructions) known.instructions.set(normalizeName(ix.name), ix.name);
+      programs.set(name, known);
     } catch (error) {
       allIssues.push({
         code: "invalid-idl",
@@ -425,13 +476,13 @@ function evaluateCodamaIdlFiles(
         subject: path.basename(idlFile),
         message: error instanceof Error ? error.message : String(error),
       });
-      continue;
     }
-    allIssues.push(...checkParsed(parsed));
-    for (const sdkDir of sdkDirs) {
-      const sdkIssue = checkCodamaSdkHash(parsed, { sdkDir, subject: path.basename(idlFile) });
-      if (sdkIssue) allIssues.push(sdkIssue);
-    }
+  }
+  allIssues.push(...checkModulesAgainstPrograms(modules, [...programs.values()]));
+  for (const sdkDir of sdkDirs) {
+    const staleByProgram = [...programs.values()].map(({ idls }) =>
+      idls.map(({ file, idl }) => checkCodamaSdkHash(idl, { sdkDir, subject: file })).filter((issue) => issue !== undefined));
+    if (staleByProgram.every((stale) => stale.length)) allIssues.push(...staleByProgram.flat());
   }
   if (!allIssues.length) return undefined;
   return {
@@ -445,13 +496,15 @@ function evaluateCodamaIdlFiles(
 function runCodamaTypecheckParity(ownerDir: string): StageOutcome | undefined {
   const idlFiles = discoverIdlFiles(ownerDir);
   if (!idlFiles.length) return undefined;
-  const metas = readOwnerSpecMetas(ownerDir);
   return evaluateCodamaIdlFiles(
     idlFiles,
     discoverCodamaSdkDirs(ownerDir),
-    (parsed) => metas.flatMap((meta) => checkSpecMetaAgainstIdl(meta, parsed)),
+    readOwnerSpecMetas(ownerDir).map((meta) => ({
+      name: meta.module,
+      instructions: meta.instructions.map((ix) => ix.name),
+      check: (idl, unmodeledInstructions) => checkSpecMetaAgainstIdl(meta, idl, unmodeledInstructions),
+    })),
     (count) => `Solana Codama IDL parity failed with ${count} issue(s)`,
-    true,
   );
 }
 
@@ -921,7 +974,11 @@ async function verifySolanaOwner(req: VerifyRequest): Promise<StageOutcome | und
     const parityFail = evaluateCodamaIdlFiles(
       idlFiles,
       sdkDirs,
-      (parsed) => activeModels.flatMap((model) => validateCodamaParity(model.ir, parsed)),
+      activeModels.map(({ ir }) => ({
+        name: ir.name,
+        instructions: ir.roles.transitions.map((t) => t.name),
+        check: (idl, unmodeledInstructions) => validateCodamaParity(ir, idl, { unmodeledInstructions }),
+      })),
       (count) => `Codama IDL parity check found ${count} issue(s)`,
     );
     if (parityFail) return parityFail;

@@ -71,6 +71,14 @@ function initialsOf(nameOrEmail) {
   return base.slice(0, 2).toUpperCase();
 }
 
+function highlightMatches(text, query) {
+  if (!query) return esc(text);
+  const literal = query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return text.split(new RegExp(`(${literal})`, "gi"))
+    .map((part, i) => i % 2 ? `<mark class="drv-mark">${esc(part)}</mark>` : esc(part))
+    .join("");
+}
+
 function fmtBytes(b) {
   if (!b || b <= 0) return "—";
   if (b < 1024) return `${b} B`;
@@ -138,7 +146,7 @@ function evalSheetCell(sheet, r, c, depth = 0) {
     const out = [];
     for (let rr = Math.min(a.row, b.row); rr <= Math.max(a.row, b.row); rr++) {
       for (let cc = Math.min(a.col, b.col); cc <= Math.max(a.col, b.col); cc++) {
-        out.push(numOf(rr, cc));
+        if (sheet.cells[rr] && sheet.cells[rr][cc]) out.push(numOf(rr, cc));
       }
     }
     return out;
@@ -208,6 +216,27 @@ function formatSheetDisplay(sheet, r, c) {
     if (fmt.numFmt === "date") return /^\d{4}-\d{2}-\d{2}$/.test(val) ? val : "Dec 11, 2026";
   }
   return val;
+}
+
+function moveFormulaRefs(raw, moveRow, moveCol) {
+  if (!raw.startsWith("=")) return raw;
+  return raw.replace(/\b([A-Z]\d+)\b/gi, (ref) => {
+    const p = parseCellRef(ref);
+    return p ? `${colLetter(moveCol(p.col))}${moveRow(p.row) + 1}` : ref;
+  });
+}
+
+function moveCellFormats(sheet, moveRow, moveCol) {
+  sheet.cellFormats = Object.fromEntries(Object.entries(sheet.cellFormats || {}).map(([key, fmt]) => {
+    const [r, c] = key.split(",").map(Number);
+    return [`${moveRow(r)},${moveCol(c)}`, fmt];
+  }));
+}
+
+function pushDocUndo(doc) {
+  doc.undoStack.push(doc.body);
+  if (doc.undoStack.length > 30) doc.undoStack.shift();
+  doc.redoStack = [];
 }
 
 function pushWorkbookUndo(wb) {
@@ -923,6 +952,13 @@ function getItem(S, id) {
   return S.drive.items.find((x) => x.id === id) || null;
 }
 
+function grantAccess(item, person) {
+  item.collaborators = item.collaborators || [];
+  const known = item.collaborators.find((c) => c.email.toLowerCase() === person.email.toLowerCase());
+  if (!known) item.collaborators.push(person);
+  else if (known.role !== "owner") known.role = person.role;
+}
+
 function currentParentId(D) {
   if (D.filesSub === "sharedDrives") {
     return D.folderStack.length ? D.folderStack[D.folderStack.length - 1] : "sharedDrives";
@@ -969,10 +1005,27 @@ function getVisibleItems(S) {
   return [];
 }
 
+function askedItem(items, text) {
+  const asked = text.replace(/[^\s,;]+@[^\s,;]+/g, " ");
+  let best = null;
+  let bestScore = 0;
+  for (const item of items) {
+    const words = item.name.toLowerCase().split(/[\s._-]+/).filter((w) => w.length > 2 || /^q\d$/.test(w));
+    const hits = words.filter((w) => asked.includes(w)).length;
+    const score = hits + hits / words.length;
+    if (score > bestScore) { best = item; bestScore = score; }
+  }
+  return best;
+}
+
 function openFileInDrive(S, id, ctx) {
   const D = S.drive;
   const item = getItem(S, id);
   if (!item) return;
+  if (item.shortcutTargetId && !getItem(S, item.shortcutTargetId)) {
+    if (ctx && ctx.showToast) ctx.showToast("This shortcut's original was deleted");
+    return;
+  }
   if (S.scenario === "offline" && !item.offline && item.kind !== "folder" && item.kind !== "sharedDrive") {
     if (ctx && ctx.showToast) ctx.showToast("Unavailable offline");
     return;
@@ -981,8 +1034,10 @@ function openFileInDrive(S, id, ctx) {
     D.drawerSection = null;
     D.searchOpen = false;
     D.tab = "files";
-    D.filesSub = item.kind === "sharedDrive" ? "sharedDrives" : "myDrive";
-    if (!D.folderStack.includes(item.id)) D.folderStack = [...D.folderStack, item.id];
+    const path = [];
+    for (let folder = getItem(S, item.shortcutTargetId) || item; folder; folder = getItem(S, folder.parentId)) path.unshift(folder);
+    D.filesSub = path[0].kind === "sharedDrive" ? "sharedDrives" : "myDrive";
+    D.folderStack = path.map((folder) => folder.id);
     return;
   }
   item.openedByMeTs = Date.now();
@@ -1187,12 +1242,7 @@ function renderDocsEditor(S, item) {
   const openCommentsCount = (doc.comments || []).filter((c) => !c.resolved).length;
   const q = E.findOpen ? E.findQuery.trim() : "";
   const matchCount = q ? (doc.body.toLowerCase().split(q.toLowerCase()).length - 1) : 0;
-  const highlightedBody = (() => {
-    const raw = esc(doc.body);
-    if (!q) return raw;
-    const safeQ = q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    return raw.replace(new RegExp(safeQ, "gi"), (m) => `<mark class="drv-mark">${m}</mark>`);
-  })();
+  const highlightedBody = highlightMatches(doc.body, q);
 
   const trimmed = (doc.body || "").trim();
   const wordCount = trimmed ? trimmed.split(/\s+/).length : 0;
@@ -1695,12 +1745,7 @@ function renderPdfViewer(S, item) {
   const V = S.drive.pdfViewer;
   const pages = item.pdfPages || [{ title: item.name, body: "PDF document" }];
   const q = V.searchOpen ? V.searchQuery.trim() : "";
-  const hl = (txt) => {
-    const safe = esc(txt);
-    if (!q) return safe;
-    const rq = q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    return safe.replace(new RegExp(rq, "gi"), (m) => `<mark class="drv-mark">${m}</mark>`);
-  };
+  const hl = (txt) => highlightMatches(txt, q);
   const matchPages = [];
   if (q) {
     const ql = q.toLowerCase();
@@ -1855,12 +1900,7 @@ function renderTextViewer(S, item) {
   const content = item.textContent || "";
   const lines = content.split("\n");
   const q = V.findOpen ? V.findQuery.trim() : "";
-  const hl = (txt) => {
-    const safe = esc(txt);
-    if (!q) return safe;
-    const rq = q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    return safe.replace(new RegExp(rq, "gi"), (m) => `<mark class="drv-mark">${m}</mark>`);
-  };
+  const hl = (txt) => highlightMatches(txt, q);
 
   return `<div class="drv-fs" data-proto-id="drive-text-viewer">
     <header class="drv-editor-bar" data-proto-id="drive-text-topbar">
@@ -2132,7 +2172,7 @@ function renderMovePicker(S) {
   const curId = mp.stack.length ? mp.stack[mp.stack.length - 1] : (mp.tab === "sharedDrives" ? "sharedDrives" : "root");
   const curFolder = curId === "root" ? null : getItem(S, curId);
   const title = curFolder ? curFolder.name : (mp.tab === "sharedDrives" ? "Shared drives" : "My Drive");
-  const folders = S.drive.items.filter((i) => !i.trashed && (i.kind === "folder" || i.kind === "sharedDrive") && i.parentId === curId && !mp.ids.includes(i.id));
+  const folders = S.drive.items.filter((i) => !i.trashed && (i.kind === "folder" || i.kind === "sharedDrive") && i.parentId === curId && !mp.ids.includes(i.id) && !i.shortcutTargetId);
   const isShortcut = mp.mode === "shortcut";
 
   return `<div class="drv-fs" data-proto-id="drive-move-picker">
@@ -2899,7 +2939,7 @@ function nativeDriveDomain() {
     D.message = "Change saved in Drive.";
   }
   function back(S) {
-    if (S.view !== "Drive") return false;
+    if (S.view !== "Drive" || S.assistantDetent !== "Bar") return false;
     const D = S.drive;
     if (D.panel) D.panel = null;
     else if (D.hold || D.review) { D.hold = null; D.review = null; }
@@ -2909,7 +2949,7 @@ function nativeDriveDomain() {
     else if (D.folderStack.length) D.folderStack.pop();
     else if (D.section !== "home") Object.assign(D, location());
     else {
-      if (S.assistantDetent === "Bar") D.account = null;
+      D.account = null;
       return false;
     }
     return true;
@@ -3380,6 +3420,7 @@ P.registerDomain("drive", P.nativeSuite ? nativeDriveDomain() : {
       if (!it) return;
       const copy = JSON.parse(JSON.stringify(it));
       copy.id = nextId("copy");
+      delete copy.shortcutTargetId;
       copy.name = `Copy of ${it.name}`;
       copy.modifiedTs = Date.now();
       copy.modifiedLabel = "Just now";
@@ -3458,6 +3499,8 @@ P.registerDomain("drive", P.nativeSuite ? nativeDriveDomain() : {
     "drive-delete-forever-confirm": (S, _el, ctx) => {
       const id = S.drive.deleteForeverId;
       S.drive.items = S.drive.items.filter((i) => i.id !== id);
+      const depth = S.drive.folderStack.indexOf(id);
+      if (depth >= 0) S.drive.folderStack = S.drive.folderStack.slice(0, depth);
       S.drive.deleteForeverId = null;
       ctx.showToast("Deleted forever");
     },
@@ -3524,7 +3567,7 @@ P.registerDomain("drive", P.nativeSuite ? nativeDriveDomain() : {
       if (!email || !email.includes("@")) { ctx.showToast("Enter a valid email address"); return; }
       if (it) {
         it.shared = true;
-        it.collaborators = [...(it.collaborators || []), { name: email.split("@")[0], email, role: sh.role, hue: 170 }];
+        grantAccess(it, { name: email.split("@")[0], email, role: sh.role, hue: 170 });
         it.activity = [{ actor: "Alex Rivera", text: `shared with ${email}`, time: "Just now" }, ...(it.activity || [])];
       }
       sh.emailDraft = "";
@@ -3542,9 +3585,7 @@ P.registerDomain("drive", P.nativeSuite ? nativeDriveDomain() : {
           prop.resolved = true;
           if (approve) {
             it.shared = true;
-            if (!it.collaborators.some((c) => c.email === prop.email)) {
-              it.collaborators.push({ name: prop.name, email: prop.email, role: prop.requestedRole, hue: prop.hue || 112 });
-            }
+            grantAccess(it, { name: prop.name, email: prop.email, role: prop.requestedRole, hue: prop.hue || 112 });
           }
         }
       }
@@ -3570,11 +3611,14 @@ P.registerDomain("drive", P.nativeSuite ? nativeDriveDomain() : {
       if (mp.mode === "shortcut") {
         const src = getItem(S, mp.ids[0]);
         if (src) {
-          const sc = JSON.parse(JSON.stringify(src));
+          const sc = { ...src };
           sc.id = nextId("sc");
           sc.parentId = dest;
-          sc.shortcutTargetId = src.id;
+          sc.shortcutTargetId = src.shortcutTargetId || src.id;
           sc.modifiedLabel = "Just now";
+          for (const key of ["shared", "generalAccess", "linkRole", "description", "activity"]) {
+            Object.defineProperty(sc, key, { enumerable: true, get: () => src[key], set: (value) => { src[key] = value; } });
+          }
           S.drive.items.unshift(sc);
           ctx.showToast(`Added shortcut to "${src.name}"`);
         }
@@ -3680,7 +3724,7 @@ P.registerDomain("drive", P.nativeSuite ? nativeDriveDomain() : {
       const k = el.dataset.kind;
       S.drive.docEditor.insertOpen = false;
       if (k === "comment") { S.drive.docEditor.commentsOpen = true; return; }
-      it.doc.undoStack.push(it.doc.body);
+      pushDocUndo(it.doc);
       const snippets = {
         bullet: "\n• ", number: "\n1. ", indent: "\n    ",
         link: " [alphacompute.ai](https://alphacompute.ai)",
@@ -3716,7 +3760,7 @@ P.registerDomain("drive", P.nativeSuite ? nativeDriveDomain() : {
       if (!it || !it.doc || !q) return;
       const rq = q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       const next = it.doc.body.replace(new RegExp(rq, "i"), S.drive.docEditor.replaceQuery);
-      if (next !== it.doc.body) { it.doc.undoStack.push(it.doc.body); it.doc.body = next; S.drive.docEditor.dirty = true; ctx.showToast("Replaced 1 match"); }
+      if (next !== it.doc.body) { pushDocUndo(it.doc); it.doc.body = next; S.drive.docEditor.dirty = true; ctx.showToast("Replaced 1 match"); }
     },
     "drive-doc-replace-all": (S, _el, ctx) => {
       const it = getItem(S, S.drive.openFileId);
@@ -3724,7 +3768,7 @@ P.registerDomain("drive", P.nativeSuite ? nativeDriveDomain() : {
       if (!it || !it.doc || !q) return;
       const rq = q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       const matches = it.doc.body.match(new RegExp(rq, "gi"));
-      if (matches && matches.length) { it.doc.undoStack.push(it.doc.body); it.doc.body = it.doc.body.replace(new RegExp(rq, "gi"), S.drive.docEditor.replaceQuery); S.drive.docEditor.dirty = true; ctx.showToast(`Replaced ${matches.length} match(es)`); }
+      if (matches && matches.length) { pushDocUndo(it.doc); it.doc.body = it.doc.body.replace(new RegExp(rq, "gi"), S.drive.docEditor.replaceQuery); S.drive.docEditor.dirty = true; ctx.showToast(`Replaced ${matches.length} match(es)`); }
     },
     "drive-doc-open-outline": (S) => { S.drive.docEditor.outlineOpen = true; S.drive.docEditor.moreOpen = false; },
     "drive-doc-close-outline": (S) => { S.drive.docEditor.outlineOpen = false; },
@@ -3749,6 +3793,7 @@ P.registerDomain("drive", P.nativeSuite ? nativeDriveDomain() : {
       const sh = it.workbook.sheets[it.workbook.activeTab];
       const { selR, selC, fxDraft } = S.drive.sheetEditor;
       while (sh.cells.length <= selR) sh.cells.push(["", "", "", "", ""]);
+      while (sh.cells[selR].length < selC) sh.cells[selR].push("");
       sh.cells[selR][selC] = fxDraft;
       it.modifiedLabel = "Just now";
       ctx.showToast(`Updated ${colLetter(selC)}${selR + 1}`);
@@ -3759,7 +3804,8 @@ P.registerDomain("drive", P.nativeSuite ? nativeDriveDomain() : {
       it.workbook.redoStack = it.workbook.redoStack || [];
       it.workbook.redoStack.push(JSON.stringify(it.workbook.sheets));
       it.workbook.sheets = JSON.parse(it.workbook.undoStack.pop());
-      const sh = it.workbook.sheets[it.workbook.activeTab] || it.workbook.sheets[0];
+      it.workbook.activeTab = Math.min(it.workbook.activeTab, it.workbook.sheets.length - 1);
+      const sh = it.workbook.sheets[it.workbook.activeTab];
       S.drive.sheetEditor.fxDraft = (sh.cells[S.drive.sheetEditor.selR] && sh.cells[S.drive.sheetEditor.selR][S.drive.sheetEditor.selC]) || "";
     },
     "drive-sheet-redo": (S) => {
@@ -3767,7 +3813,8 @@ P.registerDomain("drive", P.nativeSuite ? nativeDriveDomain() : {
       if (!it || !it.workbook || !(it.workbook.redoStack || []).length) return;
       it.workbook.undoStack.push(JSON.stringify(it.workbook.sheets));
       it.workbook.sheets = JSON.parse(it.workbook.redoStack.pop());
-      const sh = it.workbook.sheets[it.workbook.activeTab] || it.workbook.sheets[0];
+      it.workbook.activeTab = Math.min(it.workbook.activeTab, it.workbook.sheets.length - 1);
+      const sh = it.workbook.sheets[it.workbook.activeTab];
       S.drive.sheetEditor.fxDraft = (sh.cells[S.drive.sheetEditor.selR] && sh.cells[S.drive.sheetEditor.selR][S.drive.sheetEditor.selC]) || "";
     },
     "drive-sheet-all-tabs": (S) => { S.drive.sheetEditor.allSheetsOpen = !S.drive.sheetEditor.allSheetsOpen; },
@@ -3851,6 +3898,12 @@ P.registerDomain("drive", P.nativeSuite ? nativeDriveDomain() : {
       const sh = it.workbook.sheets[it.workbook.activeTab];
       const { selR, selC } = S.drive.sheetEditor;
       const cols = Math.max(5, ...(sh.cells.map((r) => r.length)));
+      const newRow = { rowAbove: selR, rowBelow: selR + 1 }[k];
+      const newCol = { colLeft: selC, colRight: selC + 1 }[k];
+      const moveRow = (r) => r >= newRow ? r + 1 : r;
+      const moveCol = (c) => c >= newCol ? c + 1 : c;
+      sh.cells = sh.cells.map((row) => row.map((raw) => moveFormulaRefs(raw, moveRow, moveCol)));
+      moveCellFormats(sh, moveRow, moveCol);
       if (k === "rowAbove") sh.cells.splice(selR, 0, Array(cols).fill(""));
       else if (k === "rowBelow") sh.cells.splice(selR + 1, 0, Array(cols).fill(""));
       else if (k === "colLeft") sh.cells.forEach((row) => row.splice(selC, 0, ""));
@@ -3881,11 +3934,17 @@ P.registerDomain("drive", P.nativeSuite ? nativeDriveDomain() : {
       const sh = it.workbook.sheets[it.workbook.activeTab];
       const c = S.drive.sheetEditor.selC;
       const dir = el.dataset.dir === "desc" ? -1 : 1;
-      const header = sh.cells[0];
-      const body = sh.cells.slice(1).filter((r) => r.some((x) => String(x || "").trim() !== "") && !String(r[0] || "").match(/^(Total|Average)$/i));
-      const foot = sh.cells.slice(1).filter((r) => String(r[0] || "").match(/^(Total|Average)$/i));
-      body.sort((a, b) => String(a[c] || "").localeCompare(String(b[c] || ""), undefined, { numeric: true }) * dir);
-      sh.cells = [header, ...body, ...foot];
+      const sortable = [...sh.cells.keys()].slice(1).filter((r) => !/^(Total|Average)$/i.test(sh.cells[r][0] || ""));
+      const isBlank = (r) => sh.cells[r].every((x) => x.trim() === "");
+      const sorted = [...sortable].sort((a, b) => isBlank(a) - isBlank(b)
+        || (sh.cells[a][c] || "").localeCompare(sh.cells[b][c] || "", undefined, { numeric: true }) * dir);
+      const movedTo = new Map(sorted.map((from, i) => [from, sortable[i]]));
+      const cells = [...sh.cells];
+      for (const [from, to] of movedTo) {
+        cells[to] = sh.cells[from].map((raw) => moveFormulaRefs(raw, (r) => r === from ? to : r, (col) => col));
+      }
+      sh.cells = cells;
+      moveCellFormats(sh, (r) => movedTo.get(r) ?? r, (col) => col);
       S.drive.sheetEditor.moreOpen = false;
       ctx.showToast(`Sorted column ${colLetter(c)}`);
     },
@@ -4026,7 +4085,7 @@ P.registerDomain("drive", P.nativeSuite ? nativeDriveDomain() : {
         const it = getItem(S, ap.fileId);
         if (it) {
           it.shared = true;
-          it.collaborators = [...(it.collaborators || []), { name: ap.email.split("@")[0], email: ap.email, role: ap.role, hue: 198 }];
+          grantAccess(it, { name: ap.email.split("@")[0], email: ap.email, role: ap.role, hue: 198 });
           it.activity = [{ actor: "Alex Rivera (via Ask Alpha)", text: `shared with ${ap.email}`, time: "Just now" }, ...(it.activity || [])];
         }
         ctx.showToast(`Shared ${ap.fileName} with ${ap.email}`);
@@ -4055,14 +4114,12 @@ P.registerDomain("drive", P.nativeSuite ? nativeDriveDomain() : {
     },
     "drive-doc-body": (S, el) => {
       const it = getItem(S, S.drive.openFileId);
-      if (it && it.doc) {
-        it.doc.undoStack.push(it.doc.body);
-        if (it.doc.undoStack.length > 30) it.doc.undoStack.shift();
-        it.doc.redoStack = [];
-        it.doc.body = el.value;
-        S.drive.docEditor.dirty = true;
-      }
-      return false;
+      if (!it || !it.doc) return false;
+      const historyButtonsChange = it.doc.undoStack.length === 0 || it.doc.redoStack.length > 0;
+      pushDocUndo(it.doc);
+      it.doc.body = el.value;
+      S.drive.docEditor.dirty = true;
+      return historyButtonsChange;
     },
     "drive-doc-find": (S, el) => { S.drive.docEditor.findQuery = el.value; },
     "drive-doc-replace": (S, el) => { S.drive.docEditor.replaceQuery = el.value; return false; },
@@ -4139,7 +4196,7 @@ P.registerDomain("drive", P.nativeSuite ? nativeDriveDomain() : {
   },
 
   onBack: (S) => {
-    if (S.view !== "Drive") return false;
+    if (S.view !== "Drive" || S.assistantDetent !== "Bar") return false;
     const D = S.drive;
     if (D.agentShareApproval) { D.agentShareApproval = null; return true; }
     if (D.deleteForeverId) { D.deleteForeverId = null; return true; }
@@ -4200,12 +4257,14 @@ P.registerDomain("drive", P.nativeSuite ? nativeDriveDomain() : {
 
     const D = S.drive;
     const live = D.items.filter((i) => !i.trashed);
+    const open = D.openFileId ? getItem(S, D.openFileId) : null;
+    const openFirst = open ? [open, ...live] : live;
 
     if (/\bshare\b/.test(low)) {
       const emailMatch = /([^\s,;]+@[^\s,;]+)/.exec(text);
       const email = emailMatch ? emailMatch[1] : "maya@alphacompute.ai";
-      const target = (D.openFileId && getItem(S, D.openFileId))
-        || live.find((f) => low.includes(f.name.toLowerCase().split(" ")[0]))
+      const [asked, ...recipient] = low.split(/\bwith\b/);
+      const target = askedItem(openFirst, asked) || open || askedItem(live, recipient.join(" "))
         || getItem(S, "sheet-budget");
       if (target) {
         ctx.navTo("Drive");
@@ -4251,8 +4310,8 @@ P.registerDomain("drive", P.nativeSuite ? nativeDriveDomain() : {
     }
 
     if (/\bsummarize\b/.test(low)) {
-      const target = (D.openFileId && getItem(S, D.openFileId))
-        || live.find((f) => f.kind !== "folder" && low.includes(f.name.toLowerCase().split(/[\s.-]/)[0]))
+      const target = askedItem(openFirst.filter((f) => f.kind !== "folder"), low)
+        || open
         || getItem(S, "doc-launch");
       if (target) {
         if (target.id === "doc-launch") {
@@ -4275,10 +4334,7 @@ P.registerDomain("drive", P.nativeSuite ? nativeDriveDomain() : {
     }
 
     if (/\b(open|find|show|search)\b/.test(low)) {
-      const match = live.find((f) => {
-        const words = f.name.toLowerCase().split(/[\s._-]+/).filter((w) => w.length > 2);
-        return words.some((w) => low.includes(w));
-      });
+      const match = askedItem(live, low);
       if (match) {
         ctx.navTo("Drive");
         openFileInDrive(S, match.id, ctx);

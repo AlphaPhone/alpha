@@ -285,6 +285,7 @@ describe("config.ts, chromium.ts, doctor.ts, upgrade.ts, and worktrees.ts fixes"
     });
     const files = chromiumVerificationFiles("shell", macExe);
     expect(files).toEqual([expectedShell]);
+    expect(chromiumVerificationFiles("shell", macExe.replace("chromium-1200", "chromium-1300"))).toBeUndefined();
   });
 
   it("enforces SHA-256 verification, rejects tar-slip, and restores previous binary on failure in installQuintEvaluator", async () => {

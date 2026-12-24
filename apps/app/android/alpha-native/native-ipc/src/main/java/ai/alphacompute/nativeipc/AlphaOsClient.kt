@@ -446,7 +446,9 @@ class AlphaOsClient(
 
     fun previewProfile(profileId: String, onlyWhenClosed: Boolean): ProfilePreviewState? {
         if (onlyWhenClosed && _state.value.phoneUse.previewingProfile != null) return null
-        val preview = activeProfileManager.preview(profileId) ?: return null
+        val preview = activeProfileManager.preview(profileId)
+        reportProfile()
+        if (preview == null) return null
         _state.update { current ->
             current.copy(
                 phoneUse = current.phoneUse.copy(
@@ -466,12 +468,24 @@ class AlphaOsClient(
         return true
     }
 
-    fun applyProfile(profileId: String) = reportProfile(activeProfileManager.apply(profileId))
+    fun applyProfile(profileId: String) {
+        activeProfileManager.apply(profileId)
+        reportProfile()
+    }
 
-    fun restoreActiveProfile() = reportProfile(activeProfileManager.restore())
+    fun restoreActiveProfile() {
+        activeProfileManager.restore()
+        reportProfile()
+    }
 
-    private fun reportProfile(change: ProfileChange?) {
-        if (change == null) return
+    fun refreshProfile() {
+        activeProfileManager.reopen()
+        reportProfile()
+    }
+
+    private fun reportProfile() {
+        val change = activeProfileManager.change
+        if (change === _state.value.phoneUse.profileChange) return
         val live = activeProfileManager.currentValues()
         _state.update { current ->
             current.copy(
@@ -1516,6 +1530,7 @@ class AlphaOsClient(
                 executionMode = savedExecutionMode,
                 takeoverGuards = PhoneUseState.defaultTakeoverGuards(),
                 currentSettingValues = activeProfileManager.currentValues(),
+                profileChange = activeProfileManager.change,
             ),
             notifications = notificationEngine.currentState(),
             sandboxedPlay = playStateMachine.currentState(),

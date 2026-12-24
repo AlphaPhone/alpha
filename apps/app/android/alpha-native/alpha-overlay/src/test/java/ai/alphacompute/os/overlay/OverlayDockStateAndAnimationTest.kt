@@ -1,5 +1,6 @@
 package ai.alphacompute.os.overlay
 
+import ai.alphacompute.nativeapp.common.ipc.speechPieces
 import ai.alphacompute.os.overlay.ipc.AlphaOverlayBrokerProtocol
 import ai.alphacompute.os.overlay.model.AntiSlopPolicy
 import ai.alphacompute.os.overlay.model.AssistSheetReducer
@@ -209,6 +210,18 @@ class OverlayDockStateAndAnimationTest {
         val unavailable = ReadAloudPlayback()
         unavailable.begin(2, "interrupted")
         assertFalse(unavailable.interruptAudio { error("engine disconnected") })
+    }
+
+    // spec/app/voice/output.md, "Story: Listen to a message, a note or a page"
+    @Test
+    fun aLongReplyIsSpokenWholeInPiecesTheEngineAccepts() {
+        val reply = (1..600).joinToString(" ") { "Sentence $it ends." }
+        val pieces = speechPieces(reply, 3_999)
+        assertTrue(pieces.all { it.length <= 3_999 && it.endsWith(".") })
+        assertEquals(reply, pieces.joinToString(" "))
+        assertEquals("😀".repeat(9), speechPieces("😀".repeat(9), 5).joinToString(""))
+        assertTrue(speechPieces("😀".repeat(9), 5).all { it.length == 4 || it.length == 2 })
+        assertEquals(listOf("short"), speechPieces("short", 3_999))
     }
 
     // spec/app/voice/output.md, "Story: Listen to a message, a note or a page"

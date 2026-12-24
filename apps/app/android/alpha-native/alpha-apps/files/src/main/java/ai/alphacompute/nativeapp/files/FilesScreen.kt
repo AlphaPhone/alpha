@@ -449,6 +449,15 @@ fun FilesScreen(
                     )
                 }
 
+                if (!uiState.complete && uiState.listing == FilesListing.READY && uiState.visibleEntries.isNotEmpty()) {
+                    Text(
+                        text = FILES_PARTIAL_SEARCH,
+                        color = palette.muted,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                    )
+                }
+
                 if (atHome && marked == null) {
                     FilesHomeContent(
                         palette = palette,
@@ -1589,7 +1598,7 @@ private fun FilesDirectoryContent(
     val entries = uiState.selectionEntries
     val bottom = if (uiState.selection == null) DockBottomClearance else DockBottomClearance + 88.dp
     when {
-        uiState.isLoading && (uiState.entries.isEmpty() || uiState.section == FilesSection.BROWSE || uiState.section == FilesSection.TRASH) -> {
+        uiState.isLoading && (entries.isEmpty() || uiState.section == FilesSection.BROWSE || uiState.section == FilesSection.TRASH) -> {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1607,7 +1616,8 @@ private fun FilesDirectoryContent(
             FilesEmptyState(
                 palette = palette,
                 section = uiState.section,
-                hasSearch = uiState.searchQuery.isNotBlank(),
+                hasSearch = uiState.searchQuery.isNotBlank() || uiState.kindFilter != null,
+                complete = uiState.complete,
                 unavailable = uiState.listing == FilesListing.UNAVAILABLE,
             )
         }
@@ -1898,6 +1908,7 @@ private fun FilesEmptyState(
     palette: FilesPalette,
     section: FilesSection,
     hasSearch: Boolean,
+    complete: Boolean,
     unavailable: Boolean,
 ) {
     val icon = when {
@@ -1912,6 +1923,7 @@ private fun FilesEmptyState(
     }
     val label = when {
         unavailable -> "Couldn’t read this location. Use Refresh to try again."
+        !complete -> FILES_PARTIAL_SEARCH
         hasSearch -> "No matches"
         section == FilesSection.TRASH -> "Trash is empty"
         section == FilesSection.BROWSE -> "Empty folder"
@@ -2335,10 +2347,7 @@ private fun QuickPreviewScreen(
                                 label = FILES_DELETE_LABEL,
                                 icon = Icons.Rounded.DeleteOutline,
                                 destructive = true,
-                                onClick = {
-                                    onMenuChange(null)
-                                    onRequestDelete()
-                                },
+                                onClick = onRequestDelete,
                             )
                         }
                     }

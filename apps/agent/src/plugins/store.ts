@@ -4,6 +4,8 @@ import type {
   ReminderItemRecord, ReminderListColor, ReminderListIcon, ReminderListRecord, ReminderPriority,
   ReminderRecurrence, ReminderSubtaskRecord, RemindersSnapshot,
 } from "@repo/launcher-records";
+import type { ScheduledTaskView } from "@elizaos/agent-host";
+import { computeNextCronRunAtMs, parseCronExpression } from "@elizaos/core";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -130,11 +132,45 @@ export function civilToEpochMs(dueDate: string, dueMinute: number | null, timeZo
     const first = targetUtc - offsetAt(targetUtc);
     const secondOffset = offsetAt(first);
     const second = targetUtc - secondOffset;
-    if (second === first) return first;
-    return offsetAt(second) === secondOffset ? second : first;
+    return offsetAt(second) === secondOffset ? second : Math.max(first, second);
   } catch {
     return targetUtc;
   }
+}
+
+/** A reminder's title as it is kept: trimmed, and at most 240 characters. */
+export function reminderTitle(raw: string): string {
+  return raw.trim().slice(0, 240).trimEnd();
+}
+
+const taskMirrorPrefix = "rem-task-";
+
+/** Whether the reminder is one the owner asked for in chat, so its title and times come from its scheduled task. */
+export function isTaskMirror(item: ReminderItemRecord): boolean {
+  return item.id.startsWith(taskMirrorPrefix);
+}
+
+export type RepeatingTrigger = Extract<ScheduledTaskView["trigger"], { readonly kind: "cron" }>;
+
+/** Whether the task's last occurrence is over; a repeating task rests here until its next one fires. */
+export function isSettledTask({ status }: Pick<ScheduledTaskView, "status">): boolean {
+  return status === "Completed" || status === "Skipped" || status === "Failed";
+}
+
+const scheduleDays: ReadonlyMap<string, ReminderRecurrence> = new Map([["0,1,2,3,4,5,6", "daily"], ["1,2,3,4,5", "weekdays"], ["0,6", "weekends"]]);
+
+/** The repeat Reminders has for a schedule, or "none" when it has no name for it. */
+function scheduleRecurrence(expression: string): ReminderRecurrence {
+  const schedule = parseCronExpression(expression);
+  if (schedule === null || schedule.minute.size !== 1 || schedule.hour.size !== 1 || schedule.dayOfMonthRestricted || schedule.month.size !== 12) return "none";
+  return schedule.dayOfWeek.size === 1 ? "weekly" : scheduleDays.get([...schedule.dayOfWeek].sort().join()) ?? "none";
+}
+
+/** The occurrence a repeating reminder waits on: the one it has until that is `answered`, then the next. */
+function repeatingDueMs({ expression, tz }: RepeatingTrigger, keptDueMs: number | null, answered: boolean, nowMs: number): number | null {
+  if (keptDueMs === null) return computeNextCronRunAtMs(expression, nowMs, tz);
+  if (answered) return computeNextCronRunAtMs(expression, Math.max(nowMs, keptDueMs), tz);
+  return computeNextCronRunAtMs(expression, keptDueMs - 1, tz, keptDueMs + 1) ?? computeNextCronRunAtMs(expression, nowMs, tz);
 }
 
 /** The next repeat whose alert or unalerted due time has not elapsed in the device zone. */
@@ -378,7 +414,7 @@ function parseReminderFallback(id: string, value: unknown, lists: readonly Remin
   return {
     id,
     listId,
-    title: value.title.trim().slice(0, 240),
+    title: reminderTitle(value.title),
     notes: typeof value.notes === "string" ? value.notes.trim().slice(0, 2000) : "",
     dueDate,
     dueMinute,
@@ -467,6 +503,7 @@ function decodeReminders(raw: unknown, nowMs: number): RemindersSnapshot | undef
   const loaded = raw as unknown as RemindersSnapshot;
   return {
     ...loaded,
+    items: loaded.items.map((item) => typeof item?.title === "string" ? { ...item, title: item.title.trimEnd() } : item),
     lists: ensureDefaultList(Array.isArray(loaded.lists) ? loaded.lists : [], nowMs),
     deletedAgentTaskIds: Array.isArray(loaded.deletedAgentTaskIds) ? loaded.deletedAgentTaskIds : [],
   };
@@ -1044,7 +1081,7 @@ export class AlphaAppsStore {
     const item: ReminderItemRecord = {
       id,
       listId,
-      title: input.title.trim().slice(0, 240),
+      title: reminderTitle(input.title),
       notes: (input.notes ?? "").trim().slice(0, 2000),
       dueDate,
       dueMinute,
@@ -1081,10 +1118,11 @@ export class AlphaAppsStore {
         : patch.dueMinute === null
           ? null
           : clampInt(patch.dueMinute, 0, 1439);
+    const completed = patch.completed ?? existing.completed;
     const updated: ReminderItemRecord = {
       ...existing,
       listId,
-      title: patch.title === undefined ? existing.title : patch.title.trim().slice(0, 240) || existing.title,
+      title: patch.title === undefined ? existing.title : reminderTitle(patch.title) || existing.title,
       notes: patch.notes === undefined ? existing.notes : patch.notes.trim().slice(0, 2000),
       dueDate,
       dueMinute,
@@ -1093,8 +1131,8 @@ export class AlphaAppsStore {
       priority: patch.priority === undefined ? existing.priority : normalizePriority(patch.priority, existing.priority),
       flagged: patch.flagged ?? existing.flagged,
       subtasks: patch.subtasks ?? existing.subtasks,
-      completed: patch.completed ?? existing.completed,
-      completedAtMs: patch.completedAtMs === undefined ? existing.completedAtMs : patch.completedAtMs,
+      completed,
+      completedAtMs: completed ? patch.completedAtMs ?? existing.completedAtMs ?? nowMs : null,
       snoozedUntilMs: patch.snoozedUntilMs === undefined ? existing.snoozedUntilMs : patch.snoozedUntilMs,
       notifiedAtMs: patch.notifiedAtMs === undefined ? existing.notifiedAtMs : patch.notifiedAtMs,
       agentTaskId: patch.agentTaskId === undefined ? existing.agentTaskId : patch.agentTaskId,
@@ -1215,15 +1253,7 @@ export class AlphaAppsStore {
   }
 
   /** Reconcile scheduled tasks created by `OWNER_REMINDERS` into the default Reminders list. */
-  reconcileAgentTasks(tasks: readonly {
-    readonly taskId: string;
-    readonly kind: string;
-    readonly promptInstructions: string;
-    readonly status: string;
-    readonly trigger: { readonly kind: string; readonly atIso?: string; readonly expression?: string };
-    readonly metadata: Readonly<Record<string, unknown>>;
-    readonly nextAt?: string | null;
-  }[], timeZone: string): void {
+  reconcileAgentTasks(tasks: readonly ScheduledTaskView[], timeZone: string): void {
     const nowMs = this.now();
     let changed = false;
     const items = [...this.reminders.items];
@@ -1241,14 +1271,19 @@ export class AlphaAppsStore {
         continue;
       }
       if (existingIdx < 0 && tombstoned.has(task.taskId)) continue;
-      const completed = task.status === "Completed";
-      const dueIso = task.trigger.kind === "once" && typeof task.trigger.atIso === "string"
-        ? task.trigger.atIso
-        : typeof task.nextAt === "string" ? task.nextAt : undefined;
-      const dueMs = dueIso !== undefined ? Date.parse(dueIso) : Number.NaN;
+      const mirrored = items[existingIdx];
+      const isTaskOwned = mirrored === undefined || isTaskMirror(mirrored);
+      const schedule = isTaskOwned && task.trigger.kind === "cron" ? task.trigger : undefined;
+      const completed = schedule === undefined && task.status === "Completed";
+      const keptDueMs = mirrored === undefined || mirrored.dueDate === null ? null : civilToEpochMs(mirrored.dueDate, mirrored.dueMinute, timeZone);
+      const dueMs = schedule !== undefined
+        ? repeatingDueMs(schedule, keptDueMs, mirrored?.completed || (isSettledTask(task) && (task.firedAt ?? 0) >= (keptDueMs ?? 0)), nowMs)
+        : task.trigger.kind === "once" ? Date.parse(task.trigger.atIso) : null;
       let dueDate: string | null = null;
       let dueMinute: number | null = null;
-      if (Number.isFinite(dueMs)) {
+      if (dueMs !== null && dueMs === keptDueMs && mirrored !== undefined) {
+        ({ dueDate, dueMinute } = mirrored);
+      } else if (dueMs !== null && Number.isFinite(dueMs)) {
         dueDate = todayCivilDate(dueMs, timeZone);
         try {
           const parts = new Intl.DateTimeFormat("en-US", { timeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(dueMs));
@@ -1257,24 +1292,27 @@ export class AlphaAppsStore {
           dueMinute = 9 * 60;
         }
       }
-      const promptTitle = task.promptInstructions.trim();
-      const metaTitle = typeof task.metadata["title"] === "string" ? task.metadata["title"].trim() : "";
-      const title = (promptTitle || metaTitle).slice(0, 240);
+      const metaTitle = typeof task.metadata["title"] === "string" ? task.metadata["title"] : "";
+      const title = reminderTitle(task.promptInstructions) || reminderTitle(metaTitle);
+      const recurrence = schedule === undefined || dueDate === null ? "none" : scheduleRecurrence(schedule.expression);
       if (existingIdx >= 0) {
-        const current = items[existingIdx];
+        const current = mirrored;
         if (current !== undefined) {
-          const isTaskOwned = current.id.startsWith("rem-task-");
           const nextTitle = isTaskOwned && title !== "" ? title : current.title;
           const nextDueDate = isTaskOwned && dueDate !== null ? dueDate : current.dueDate;
           const nextDueMinute = isTaskOwned && dueDate !== null ? dueMinute : current.dueMinute;
-          const nextAlertMinutes = nextDueDate === null ? null : (current.alertMinutes ?? (isTaskOwned ? 0 : null));
-          if (current.completed !== completed || current.title !== nextTitle || current.dueDate !== nextDueDate || current.dueMinute !== nextDueMinute || current.alertMinutes !== nextAlertMinutes) {
+          const nextAlertMinutes = nextDueDate === null ? null : isTaskOwned && current.dueDate === null ? 0 : current.alertMinutes;
+          const nextRecurrence = schedule === undefined ? current.recurrence : recurrence;
+          const nextOccurrence = schedule !== undefined && dueMs !== keptDueMs;
+          if (current.completed !== completed || current.title !== nextTitle || current.dueDate !== nextDueDate || current.dueMinute !== nextDueMinute || current.alertMinutes !== nextAlertMinutes || current.recurrence !== nextRecurrence) {
             items[existingIdx] = {
               ...current,
               title: nextTitle,
               dueDate: nextDueDate,
               dueMinute: nextDueMinute,
               alertMinutes: nextAlertMinutes,
+              recurrence: nextRecurrence,
+              ...(nextOccurrence ? { snoozedUntilMs: null, notifiedAtMs: null } : {}),
               completed,
               completedAtMs: completed ? (current.completedAtMs ?? nowMs) : null,
               revision: current.revision + 1,
@@ -1288,14 +1326,14 @@ export class AlphaAppsStore {
       const notes = typeof task.metadata["body"] === "string" ? task.metadata["body"].trim().slice(0, 2000) : "";
       const priority = normalizePriority(task.metadata["priority"]);
       items.push({
-        id: `rem-task-${task.taskId}`,
+        id: `${taskMirrorPrefix}${task.taskId}`,
         listId: DEFAULT_LIST_ID,
         title: title || "Reminder",
         notes,
         dueDate,
         dueMinute,
         alertMinutes: dueDate !== null ? 0 : null,
-        recurrence: task.trigger.kind === "cron" && dueDate !== null ? "daily" : "none",
+        recurrence,
         priority,
         flagged: false,
         subtasks: [],

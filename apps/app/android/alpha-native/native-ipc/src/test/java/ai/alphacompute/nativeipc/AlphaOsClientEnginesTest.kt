@@ -113,12 +113,14 @@ class AlphaOsClientEnginesTest {
     @Test
     fun reversibleProfilePreservesManualEditsDuringRestore() {
         val store = InMemorySettingStore(ReversibleProfileManager.defaultBaselineSettings())
-        val manager = ReversibleProfileManager(store)
+        val receipts = InMemorySettingsPreferenceStore()
+        var manager = ReversibleProfileManager(store, receipts = receipts)
+        val otherScreen = ReversibleProfileManager(store, receipts = receipts)
 
         // Stage 1: pure dry-run preview does not mutate baseline values.
         val preview = manager.preview("recording")
         assertNotNull(preview)
-        assertEquals(4, preview!!.changes.size)
+        assertEquals(2, preview!!.changes.size)
         assertEquals("off", manager.currentValues()[SettingKey.DO_NOT_DISTURB])
         assertEquals("60", manager.currentValues()[SettingKey.SCREEN_TIMEOUT_SECONDS])
 
@@ -127,21 +129,31 @@ class AlphaOsClientEnginesTest {
         assertNotNull(active)
         assertEquals("alarms_only", manager.currentValues()[SettingKey.DO_NOT_DISTURB])
         assertEquals("600", manager.currentValues()[SettingKey.SCREEN_TIMEOUT_SECONDS])
-        assertEquals("recording_pack", manager.currentValues()[SettingKey.HOME_SHORTCUTS])
 
         // Stage 3: user manually changes Do Not Disturb while Recording Mode is active.
         assertTrue(store.write(SettingKey.DO_NOT_DISTURB, "total_silence"))
         assertEquals("total_silence", manager.currentValues()[SettingKey.DO_NOT_DISTURB])
 
+        val applied = store.snapshot()
+        manager = ReversibleProfileManager(store, receipts = receipts)
+        assertNull(otherScreen.apply("focus"))
+        listOf(manager, otherScreen).forEach { open ->
+            assertEquals(
+                "recording" to preview.changes.size,
+                open.activeProfile()?.let { it.profileId to it.appliedKeyCount },
+            )
+        }
+        assertEquals(applied, store.snapshot())
+
         // Stage 4: restore reverts untouched keys back to baseline while preserving manual DND edit.
         val restored = manager.restore()
+        assertNull(ReversibleProfileManager(store, receipts = receipts).activeProfile())
+        assertNull(otherScreen.restore())
         assertNotNull(restored)
         assertNull(manager.activeProfile())
         assertEquals("total_silence", manager.currentValues()[SettingKey.DO_NOT_DISTURB])
-        assertEquals("disabled", manager.currentValues()[SettingKey.NOTIFICATION_SILENCE])
         assertEquals("60", manager.currentValues()[SettingKey.SCREEN_TIMEOUT_SECONDS])
-        assertEquals("default", manager.currentValues()[SettingKey.HOME_SHORTCUTS])
-        assertEquals(3, restored!!.restoredLabels.size)
+        assertEquals(1, restored!!.restoredLabels.size)
         assertEquals(1, restored.preservedEditDescriptions.size)
         assertTrue(restored.preservedEditDescriptions.first().contains("Do Not Disturb"))
     }
@@ -152,12 +164,10 @@ class AlphaOsClientEnginesTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val dnd = SettingKey.DO_NOT_DISTURB
         val timeout = SettingKey.SCREEN_TIMEOUT_SECONDS
-        val silence = SettingKey.NOTIFICATION_SILENCE
-        val shortcuts = SettingKey.HOME_SHORTCUTS
         val osValues = ReversibleProfileManager.defaultBaselineSettings().toMutableMap()
         osValues[timeout] = "120"
         osValues[SettingKey.MEDIA_VOLUME] = "7"
-        val refused = mutableSetOf(dnd, timeout)
+        val refused = mutableSetOf(dnd)
         val store = object : SettingStore {
             override fun read(key: SettingKey?): String? = osValues[key]
             override fun write(key: SettingKey?, value: String?): Boolean {
@@ -166,52 +176,60 @@ class AlphaOsClientEnginesTest {
                 return true
             }
         }
-        val client = AlphaOsClient(
-            profileManager = ReversibleProfileManager(store, isLiveAndroidStore = true),
+        val receipts = InMemorySettingsPreferenceStore()
+        fun open() = AlphaOsClient(
+            profileManager = ReversibleProfileManager(store, isLiveAndroidStore = true, receipts = receipts),
             dispatcher = dispatcher, ioDispatcher = dispatcher,
         )
+        var client = open()
         fun phone() = client.state.value.phoneUse
         try {
             assertEquals("120", phone().currentSettingValues[timeout])
             assertEquals("7", phone().currentSettingValues[SettingKey.MEDIA_VOLUME])
             client.applyProfile("recording")
             val receipt = requireNotNull(phone().activeProfile)
-            assertEquals(2, receipt.appliedKeyCount)
-            assertEquals(setOf(dnd, timeout), phone().profileChange?.failedKeys?.toSet())
+            assertEquals(1, receipt.appliedKeyCount)
+            assertEquals(setOf(dnd), phone().profileChange?.failedKeys?.toSet())
             assertEquals("off", phone().currentSettingValues[dnd])
-            assertEquals("120", phone().currentSettingValues[timeout])
-            assertEquals("recording_pack", osValues[shortcuts])
-            assertEquals("enabled", osValues[silence])
+            assertEquals("600", phone().currentSettingValues[timeout])
             assertNull(client.previewProfile("focus", onlyWhenClosed = false))
             client.applyProfile("focus")
             assertEquals(receipt, phone().activeProfile)
+            val partial = phone().profileChange
+            client.close()
+            client = open()
+            assertEquals(partial, phone().profileChange)
 
             osValues[timeout] = "300"
             refused.clear()
-            refused.add(silence)
             client.restoreActiveProfile()
-            assertEquals(receipt.receiptId, phone().activeProfile?.receiptId)
-            assertEquals(listOf(silence), phone().profileChange?.failedKeys)
+            assertNull(phone().activeProfile)
             assertEquals("300", phone().currentSettingValues[timeout])
-            assertEquals("off", phone().currentSettingValues[dnd])
-            assertEquals("default", osValues[shortcuts])
-            osValues[shortcuts] = "recording_pack"
+
+            client.applyProfile("recording")
+            val recording = requireNotNull(phone().activeProfile)
+            assertEquals(2, recording.appliedKeyCount)
+            refused.add(dnd)
+            client.restoreActiveProfile()
+            assertEquals(recording.receiptId, phone().activeProfile?.receiptId)
+            assertEquals(listOf(dnd), phone().profileChange?.failedKeys)
+            assertEquals("300", phone().currentSettingValues[timeout])
+            osValues[timeout] = "600"
             refused.clear()
             client.restoreActiveProfile()
             assertNull(phone().activeProfile)
-            assertEquals("recording_pack", osValues[shortcuts])
-            assertEquals("disabled", osValues[silence])
+            assertEquals("600", osValues[timeout])
+            assertEquals("off", osValues[dnd])
             val summary = phone().profileChange as ProfileRestoreSummary
             assertEquals(2, summary.restoredLabels.size)
             assertTrue(summary.failedKeys.isEmpty())
 
-            refused.addAll(listOf(dnd, silence))
+            refused.add(dnd)
             client.applyProfile("focus")
             assertNull(phone().activeProfile)
-            assertEquals(setOf(dnd, silence), phone().profileChange?.failedKeys?.toSet())
+            assertEquals(setOf(dnd), phone().profileChange?.failedKeys?.toSet())
             refused.clear()
             osValues[dnd] = "priority"
-            osValues[silence] = "enabled"
             client.applyProfile("focus")
             assertNull(phone().activeProfile)
             assertTrue(requireNotNull(phone().profileChange).failedKeys.isEmpty())
@@ -228,6 +246,11 @@ class AlphaOsClientEnginesTest {
             client.restoreActiveProfile()
             assertEquals(focus.receiptId, phone().activeProfile?.receiptId)
             assertEquals(listOf(dnd), phone().profileChange?.failedKeys)
+            val pending = phone().profileChange as ProfileRestoreSummary
+            client.close()
+            client = open()
+            assertEquals(pending.copy(active = phone().activeProfile), phone().profileChange)
+            assertEquals("focus", phone().activeProfile?.profileId)
             osValues[dnd] = "total_silence"
             client.restoreActiveProfile()
             assertNull(phone().activeProfile)
@@ -633,6 +656,9 @@ class AlphaOsClientEnginesTest {
                 calls.add(overlayPackage)
                 return overlayPackage != failPackage
             }
+            override fun followSystemPolarity() {
+                calls.add("follow system polarity")
+            }
         }
         val store = object : AlphaThemeOverlayController.KeyValueStore {
             override fun getString(key: String, defaultValue: String): String = storeMap[key] ?: defaultValue
@@ -666,6 +692,11 @@ class AlphaOsClientEnginesTest {
             ),
             calls,
         )
+
+        // spec/app/settings/index.md, "A row opens only an admitted page that hangs from the page showing, at its top"
+        calls.clear()
+        controller.selectTheme(AlphaThemeMode.MaterialYou)
+        assertEquals(listOf("follow system polarity"), calls)
     }
 
     @Test

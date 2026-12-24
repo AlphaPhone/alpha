@@ -678,6 +678,12 @@ public final class AlphaOverlayDockTest {
             controller.onVoiceState(true, "Listening...");
             drainFrame();
             assertTrue(controller.isBreathingRingRunning());
+            controller.onVoiceState(true, "Still listening...");
+            drainFrame();
+            View ring = ReflectionHelpers.getField(controller, "pillRingFrame");
+            int brightness = ring.getBackground().getAlpha();
+            ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(300));
+            assertNotEquals(brightness, ring.getBackground().getAlpha());
 
             controller.expandFromAssist("launcher", "", false);
             drainFrame();

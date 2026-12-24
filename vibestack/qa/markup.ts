@@ -19,7 +19,7 @@ export interface StoryMarkup {
 
 export const isPrototype = (file: string) => /(?:^|\/)prototype\//.test(file);
 
-const inertElement = /^(?:head|title|link|style|script|meta|base|template|noscript)$/i;
+const inertElement = /^(?:head|title|link|style|script|meta|base|template|noscript)$/;
 
 function displayNone(style: string) {
   let hidden = false;

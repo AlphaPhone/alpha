@@ -183,7 +183,7 @@ internal fun PhoneStore.phoneScreenSurface(frame: PhoneScreenFrame, mounts: Phon
     val state = frame.state
     val detail = state.contactDetail
     val draft = frame.anchors.contactDraft
-    if (state.activeCall != null || state.showBlockedNumbersSheet || detail?.visit != frame.anchors.contactDetail?.visit ||
+    if (state.activeCall != null || state.showBlockedNumbersSheet || state.pendingVoicemailDelete != null || detail?.visit != frame.anchors.contactDetail?.visit ||
         state.newContactDraft !== draft?.draft
     ) return null
     if (detail != null) {

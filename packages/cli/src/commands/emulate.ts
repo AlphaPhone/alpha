@@ -140,11 +140,11 @@ export const emulateCommand = defineCommand({
     const outLines: string[] = [];
     const errLines: string[] = [];
     const exitCode = await runEmulateCommand(forwarded, ctx.rootDir, {
-      stdout: (line) => {
-        outLines.push(line);
+      stdout: (chunk) => {
+        outLines.push(chunk.replace(/\n$/u, ""));
       },
-      stderr: (line) => {
-        errLines.push(line);
+      stderr: (chunk) => {
+        errLines.push(chunk.replace(/\n$/u, ""));
       },
     });
 

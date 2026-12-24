@@ -509,6 +509,7 @@ const Interact = Schema.Struct({
     format: Schema.optionalKey(Schema.Unknown),
     expectedRevision: Schema.optionalKey(Schema.Int),
     creationId: Schema.optionalKey(Schema.String),
+    deletedAt: Schema.optionalKey(Schema.String),
   }),
 });
 const decoded = Schema.decodeUnknownOption(Interact);
@@ -618,7 +619,7 @@ function interact(scene: NotesScene, input: unknown, now: () => number): Respons
   }
   const present = scene.notes.find((item) => item.id === params.id);
   if (capability === "restore-note") {
-    const row = scene.trash.find((entry) => entry.note.id === params.id);
+    const row = scene.trash.find((entry) => entry.note.id === params.id && entry.deletedAt === params.deletedAt);
     if (row === undefined) return refused(404);
     scene.notes.unshift(row.note);
     scene.trash = scene.trash.filter((entry) => entry !== row);

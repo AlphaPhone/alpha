@@ -1411,6 +1411,30 @@ describe("qa/runners live execution (pytest, cargo, forge) & injection safety", 
     expect(payload.recorded[0]!.status).toBe("pass");
   }, 60_000);
 
+  it.skipIf(process.platform === "win32")("records a pass for a Solidity story whose forge report is longer than the output QA keeps", async () => {
+    const names = Array.from({ length: 400 }, (_, i) => `test_${i}`);
+    const report = JSON.stringify({
+      "test/A.t.sol:ATest": { duration: "1ms", test_results: Object.fromEntries(names.map((name) => [name + "()", { status: "Success", reason: null, decoded_logs: ["x".repeat(200)], duration: "1ms" }])) },
+    });
+    const root = makeProject({
+      "foundry.toml": '[profile.default]\nsrc = "src"\ntest = "test"\n',
+      "spec/index.md": "# Vault\n\n## Story: Deposit\n\nHold money.\n",
+      "test/A.t.sol": ["contract ATest {", ...names.flatMap((name) => [`  // ${cite("spec/index.md", "Story: Deposit")}`, `  function ${name}() public {}`]), "}"].join("\n"),
+      "report.json": report,
+      "bin/forge": '#!/bin/sh\nexec cat report.json\n',
+    });
+    fs.chmodSync(path.join(root, "bin/forge"), 0o755);
+    vi.stubEnv("PATH", path.join(root, "bin") + path.delimiter + process.env.PATH);
+    try {
+      let stdout = "";
+      const code = await runQaCommand(["run", "--all", "--json"], root, { stdout: (s) => { stdout += s; }, stderr: () => {} });
+      expect(code, stdout).toBe(0);
+      expect(JSON.parse(stdout).recorded).toMatchObject([{ status: "pass" }]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("detects Python/Rust missing-gen remediation and resolves #[rstest]/#[proptest] with string-aware braces", () => {
     expect(detectMissingPrebuildRemediation(["ModuleNotFoundError: No module named 'gen.counter'"])).toContain("vibestack gen");
     expect(detectMissingPrebuildRemediation(["error[E0463]: can't find crate for `demo_gen`"])).toContain("cargo build");

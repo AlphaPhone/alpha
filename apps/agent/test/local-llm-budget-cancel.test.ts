@@ -708,6 +708,22 @@ describe('Local UDS tool-schema budget, abort cancel, and warm-up (spec/agent/in
     expect(sentHostCueSystem).toContain("[answer]");
     expect(sentHostCueSystem).not.toContain("ove or tap Remove, then Done.");
 
+    const owner = "Remind me to call the plumber at 5 pm today.";
+    const hostNote = `\n\nNote from the agent host, not the person:\n${"context ".repeat(400)}`;
+    for (const [request, toolResult] of [[owner + hostNote, "Saved."], [owner, "- Call the plumber ".repeat(160)]] as const) {
+      const afterTool = compactLocalUdsMessages([
+        { role: "system", content: fullSystem },
+        { role: "user", content: request },
+        { role: "assistant", content: "", tool_calls: [{ id: "call-1", type: "function", function: { name: "run_action", arguments: "{}" } }] },
+        { role: "tool", tool_call_id: "call-1", content: toolResult },
+      ]);
+      const contents = afterTool.map(({ content }) => typeof content === "string" ? content : "");
+      expect(afterTool.map(({ role }) => role)).toEqual(["system", "user", "assistant", "tool"]);
+      expect(contents[1]?.startsWith(owner)).toBe(true);
+      expect(contents[3]?.startsWith(toolResult.slice(0, 6))).toBe(true);
+      expect(contents.join("").length).toBeLessThanOrEqual(MAX_LOCAL_PROMPT_CHARS);
+    }
+
     const compactedWithControl = compactLocalUdsTools([
       {
         type: "function",

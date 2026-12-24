@@ -43,6 +43,9 @@ final class AlphaBrowserStores {
  static BrowserBookmarkStore bookmarks(Context context){
   return new BrowserBookmarkStore(context.getSharedPreferences(BOOKMARK_PREFERENCES,Context.MODE_PRIVATE),sealer(BOOKMARK_KEY_ALIAS,800000));
  }
+ static boolean clearBookmarks(Context context){
+  return context.getSharedPreferences(BOOKMARK_PREFERENCES,Context.MODE_PRIVATE).edit().clear().commit();
+ }
  static BrowserSessionStore session(Context context){
   return new BrowserSessionStore(context.getSharedPreferences(SESSION_PREFERENCES,Context.MODE_PRIVATE),sealer(SESSION_KEY_ALIAS,2000000));
  }

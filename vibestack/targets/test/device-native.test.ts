@@ -266,6 +266,14 @@ describe("planCapacitorDev and runNativeDevice (Capacitor)", () => {
     });
     expect(secondPlan.steps[0]?.args).toEqual(["copy", "android"]);
 
+    const iosPlan = planCapacitorDev({
+      appDir: dir,
+      platform: "ios",
+      serverUrl: "http://127.0.0.1:5173",
+      runtimePlatform: "darwin",
+    });
+    expect(iosPlan.steps[0]?.args).toEqual(["sync", "ios"]);
+
     const hashBefore = capacitorDepsHash(dir);
     fs.writeFileSync(
       path.join(dir, "package.json"),

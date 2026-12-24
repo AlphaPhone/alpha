@@ -28,6 +28,7 @@ export interface ModuleIR {
     readonly module: string;
     readonly alias?: string;
     readonly exports: Model["exports"];
+    readonly ir: ModuleIR;
   }[];
   readonly localTypedefs: readonly Json[];
   readonly typedefs: readonly Json[];

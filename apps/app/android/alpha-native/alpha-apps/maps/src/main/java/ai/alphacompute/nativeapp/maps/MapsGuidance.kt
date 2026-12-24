@@ -45,7 +45,7 @@ internal fun RoutePlan.progress(
     fix: MapsLocationFix,
     now: Long,
 ): GuidanceProgress {
-    if (!supportsGuidance || !fix.canGuide(now)) return GuidanceProgress.UNUSABLE
+    if (!validPreview || !fix.canGuide(now)) return GuidanceProgress.UNUSABLE
     val accuracy = requireNotNull(fix.accuracyMeters)
     val point = fix.point
     if (accuracy <= 30f && MapsProjection.haversineMeters(point, destination) < 25.0) return GuidanceProgress.ARRIVED

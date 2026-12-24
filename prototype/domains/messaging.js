@@ -198,6 +198,7 @@ function createMessagingState() {
             outcome: null, // null|"Sent"|"NotDelivered"|"Unsure"
           },
         ],
+        signedOut: [],
         workspaces: [
           {
             id: "ws1",
@@ -483,7 +484,13 @@ function telegramReady(S, tg) {
   return chatReady(S, tg) && !tg.replyToId && !tg.chatMenuOpen && !tg.proposal;
 }
 
+function endTelegramEdit(tg) {
+  if (tg.editingMsgId) delete tg.composerDrafts[tg.openChatId];
+  tg.editingMsgId = null;
+}
+
 function leaveTelegramChat(tg) {
+  endTelegramEdit(tg);
   if (P.nativeSuite) {
     delete tg.composerDrafts[tg.openChatId];
     tg.inChatQuery = "";
@@ -492,9 +499,21 @@ function leaveTelegramChat(tg) {
   tg.openChatId = null;
   tg.selectedMsgId = null;
   tg.replyToId = null;
-  tg.editingMsgId = null;
   tg.chatMenuOpen = false;
   tg.inChatSearchOpen = false;
+}
+
+function endSlackEdit(sl) {
+  if (sl.editingMsgId) delete sl.composerDrafts[slackDraftKey(sl, sl.openChannelId)];
+  sl.editingMsgId = null;
+}
+
+function leaveSlackChannel(sl) {
+  endSlackEdit(sl);
+  enterChat(sl);
+  sl.openChannelId = null;
+  sl.openThreadMsgId = null;
+  sl.selectedMsgId = null;
 }
 
 function renderChatComposer({
@@ -582,7 +601,7 @@ function renderTelegram(S) {
   const tg = S.messaging.tg;
   const isEmpty = S.scenario === "empty";
   const isOffline = S.scenario === "offline";
-  const phase = S.scenario === "loading" ? "loading" : S.scenario === "signed-out" ? "SignedOut" : tg.phase;
+  const phase = S.scenario === "loading" ? "loading" : S.scenario === "signed-out" && tg.phase === "Ready" ? "SignedOut" : tg.phase;
 
   if (phase === "loading") {
     return `<div class="view-layer" data-proto-id="view-telegram-loading">
@@ -1142,7 +1161,7 @@ function renderSlack(S) {
   const sl = S.messaging.sl;
   const isEmpty = S.scenario === "empty";
   const isOffline = S.scenario === "offline";
-  const phase = S.scenario === "loading" ? "loading" : S.scenario === "signed-out" ? "Connect" : sl.phase;
+  const phase = S.scenario === "loading" ? "loading" : S.scenario === "signed-out" && sl.phase === "Ready" ? "Connect" : sl.phase;
 
   if (phase === "loading") {
     return `<div class="view-layer" data-proto-id="view-slack-loading">
@@ -1951,7 +1970,9 @@ P.registerDomain("messaging", {
       const raw = tg.newChatInput.trim();
       if (!raw) return;
       const clean = raw.replace(/^@/, "");
-      let chat = tg.chats.find((c) => c.username.toLowerCase() === clean.toLowerCase() || c.title.toLowerCase() === clean.toLowerCase());
+      const number = /^[+\d\s().-]+$/.test(raw) ? raw.replace(/\D/g, "") : "";
+      let chat = tg.chats.find((c) => c.username.toLowerCase() === clean.toLowerCase() || c.title.toLowerCase() === clean.toLowerCase()
+        || (number && c.phone.replace(/\D/g, "") === number));
       if (!chat) {
         chat = {
           id: `tgc-${Date.now()}`, title: raw.startsWith("@") ? clean : raw, kind: "personal",
@@ -2043,8 +2064,7 @@ P.registerDomain("messaging", {
     },
     "tg-cancel-ctx": (S) => {
       const tg = S.messaging.tg;
-      if (tg.editingMsgId && tg.openChatId) tg.composerDrafts[tg.openChatId] = "";
-      tg.editingMsgId = null;
+      endTelegramEdit(tg);
       tg.replyToId = null;
     },
     "tg-pin-msg": (S, el, ctx) => {
@@ -2086,6 +2106,7 @@ P.registerDomain("messaging", {
         onConfirm: () => {
           chat.messages = chat.messages.filter((m) => m.id !== msgId);
           if (chat.pinnedMsgId === msgId) chat.pinnedMsgId = null;
+          if (tg.editingMsgId === msgId) endTelegramEdit(tg);
           tg.selectedMsgId = null;
         },
       });
@@ -2202,6 +2223,11 @@ P.registerDomain("messaging", {
     },
     "sl-oauth-complete": (S, el, ctx) => {
       const sl = S.messaging.sl;
+      const ws = sl.signedOut.pop();
+      if (ws) {
+        sl.workspaces.push(ws);
+        sl.activeWsId = ws.id;
+      }
       sl.phase = "Ready";
       S.scenario = S.scenario === "signed-out" ? "happy" : S.scenario;
       syncMessagingBadges(S);
@@ -2246,19 +2272,20 @@ P.registerDomain("messaging", {
         confirmLabel: "Sign out",
         danger: true,
         onConfirm: () => {
+          leaveSlackChannel(sl);
           if (P.nativeSuite) {
-            enterChat(sl);
             sl.composerDrafts = {};
             sl.threadDrafts = {};
-            sl.openThreadMsgId = null;
             sl.editingDraftId = null;
-            sl.drafts = sl.drafts.filter(draft => draft.wsId !== ws.id);
             sl.newDmQuery = "";
             sl.query = "";
           }
+          sl.drafts = sl.drafts.filter(draft => draft.wsId !== ws.id);
           sl.sheet = null;
-          sl.openChannelId = null;
-          sl.phase = "Connect";
+          sl.workspaces = sl.workspaces.filter((w) => w.id !== ws.id);
+          sl.signedOut.push(ws);
+          if (sl.activeWsId === ws.id) sl.activeWsId = sl.workspaces[0]?.id ?? null;
+          sl.phase = sl.workspaces.length ? "Ready" : "Connect";
           syncMessagingBadges(S);
         },
       });
@@ -2276,13 +2303,7 @@ P.registerDomain("messaging", {
       S.messaging.sl.selectedMsgId = null;
       syncMessagingBadges(S);
     },
-    "sl-close-channel": (S) => {
-      enterChat(S.messaging.sl);
-      S.messaging.sl.openChannelId = null;
-      S.messaging.sl.openThreadMsgId = null;
-      S.messaging.sl.editingMsgId = null;
-      S.messaging.sl.selectedMsgId = null;
-    },
+    "sl-close-channel": (S) => { leaveSlackChannel(S.messaging.sl); },
     "sl-open-thread": (S, el) => {
       enterChat(S.messaging.sl);
       S.messaging.sl.openThreadMsgId = el.dataset.id;
@@ -2309,9 +2330,8 @@ P.registerDomain("messaging", {
         ws.channels.push(dm);
       }
       S.messaging.sl.sheet = null;
-      enterChat(S.messaging.sl);
+      leaveSlackChannel(S.messaging.sl);
       S.messaging.sl.openChannelId = dm.id;
-      S.messaging.sl.openThreadMsgId = null;
     },
     "sl-close-sheet": (S) => { S.messaging.sl.sheet = null; },
     "sl-toggle-mute": (S, el, ctx) => {
@@ -2335,10 +2355,7 @@ P.registerDomain("messaging", {
       S.messaging.sl.composerDrafts[slackDraftKey(S.messaging.sl, ch.id)] = msg.text;
       S.messaging.sl.selectedMsgId = null;
     },
-    "sl-cancel-edit": (S) => {
-      if (S.messaging.sl.openChannelId) S.messaging.sl.composerDrafts[slackDraftKey(S.messaging.sl, S.messaging.sl.openChannelId)] = "";
-      S.messaging.sl.editingMsgId = null;
-    },
+    "sl-cancel-edit": (S) => { endSlackEdit(S.messaging.sl); },
     "sl-react-msg": (S, el) => {
       const ws = currentSlackWs(S);
       const ch = ws && ws.channels.find((c) => c.id === S.messaging.sl.openChannelId);
@@ -2361,6 +2378,7 @@ P.registerDomain("messaging", {
         danger: true,
         onConfirm: () => {
           ch.messages = ch.messages.filter((m) => m.id !== mid);
+          if (S.messaging.sl.editingMsgId === mid) endSlackEdit(S.messaging.sl);
           S.messaging.sl.selectedMsgId = null;
         },
       });
@@ -2500,9 +2518,11 @@ P.registerDomain("messaging", {
         enterChat(M.tg);
         enterChat(M.sl);
       }
-      if (S.scenario === "happy" || S.scenario === "offline") {
+      if (["happy", "offline", "signed-out"].includes(S.scenario)) {
         M.tg.phase = "Ready";
         M.sl.phase = "Ready";
+        M.sl.workspaces.push(...M.sl.signedOut.splice(0));
+        M.sl.activeWsId ??= M.sl.workspaces[0].id;
         M.sig.phase = "linked";
       }
       syncMessagingBadges(S);
@@ -2510,24 +2530,24 @@ P.registerDomain("messaging", {
   },
 
   onBack: (S) => {
+    if (S.assistantDetent !== "Bar") return false;
     const M = S.messaging;
     if (S.view === "Telegram") {
       if (M.tg.sheet) { M.tg.sheet = null; return true; }
       if (M.tg.menuOpen || M.tg.chatMenuOpen) { M.tg.menuOpen = false; M.tg.chatMenuOpen = false; return true; }
       if (M.tg.inChatSearchOpen) { M.tg.inChatSearchOpen = false; M.tg.inChatQuery = ""; return true; }
-      if (P.nativeSuite && M.tg.openChatId) { leaveTelegramChat(M.tg); return true; }
-      if (M.tg.openChatId) { M.tg.openChatId = null; M.tg.selectedMsgId = null; return true; }
+      if (M.tg.openChatId) { leaveTelegramChat(M.tg); return true; }
     }
     if (S.view === "Slack") {
       if (M.sl.sheet) { M.sl.sheet = null; return true; }
       if (M.sl.menuOpen) { M.sl.menuOpen = false; return true; }
-      if (P.nativeSuite && M.sl.openChannelId) {
+      if (M.sl.openThreadMsgId) {
         enterChat(M.sl);
+        M.sl.openThreadMsgId = null;
         M.sl.selectedMsgId = null;
-        M.sl.editingMsgId = null;
+        return true;
       }
-      if (M.sl.openThreadMsgId) { M.sl.openThreadMsgId = null; return true; }
-      if (M.sl.openChannelId) { M.sl.openChannelId = null; return true; }
+      if (M.sl.openChannelId) { leaveSlackChannel(M.sl); return true; }
     }
     return false;
   },
@@ -2540,6 +2560,7 @@ P.registerDomain("messaging", {
       return "Prepared a Telegram message to Maya Chen for your approval below.";
     }
     if (/^draft slack\b/i.test(q)) {
+      if (!S.messaging.sl.workspaces.some((w) => w.id === "ws1")) return "Connect the Alpha Compute workspace in Slack first.";
       const body = q.replace(/^draft slack\s*/i, "").trim() || "Build 412 passed all soak tests.";
       S.messaging.sl.drafts.unshift({ id: `sld-${Date.now()}`, conversationId: S.assistant.conversationId, wsId: "ws1", channelId: "ch-release", channelLabel: "#release-pilot", text: body, outcome: null });
       return "Drafted a Slack update for #release-pilot. You can edit or send it below.";

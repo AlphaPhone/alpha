@@ -873,6 +873,12 @@ describe("Home on a phone", () => {
       fromAreas.mail(mail);
     });
     expect([card("Messages") !== undefined, card("Phone") !== undefined, card("Inbox")?.textContent]).toEqual([true, false, expect.stringMatching(/Not up to date/)]);
+    const alert = { title: "Build failed", detail: "CI" };
+    await drawn(() => fromAreas.mail({ ...mail, rows: [alert, alert], current: true }));
+    await drawn(() => fromAreas.mail({ ...mail, rows: [{ title: "Lunch?", detail: "Ana" }, alert], current: true }));
+    expect(card("Inbox")?.textContent).toMatch(/Lunch\?.*Ana.*Build failed.*CI$/u);
+    expect(card("Inbox")?.textContent?.match(/Build failed/gu)).toHaveLength(1);
+    await drawn(() => fromAreas.mail(mail));
 
     // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
     await drawn(() => fromAreas.phone([{ title: "A private caller", detail: "A private call preview" }], 1, 0, "1 missed call"));

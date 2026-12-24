@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { collectGarbage } from "../../cache.ts";
+import { EMULATE_STATE_DIR } from "../../emulate/runtime.ts";
 import { dafnyFastStamps } from "../../gen-fast.ts";
 import { plain } from "../../gen/kinds.ts";
 import { printer } from "../../gen/print.ts";
@@ -455,12 +456,15 @@ describe("installed, toolchain, gen-fast, and cache fixes", () => {
     expect(parsed).toEqual([["/tmp/x", false, -1n, -1n, -1n, -1n, -1n, -1n]]);
   });
 
-  it("preserves fresh transient .tmp/.seed files in collectGarbage and prunes stale ones", () => {
+  it("preserves fresh transient .tmp/.seed files and running emulators' records in collectGarbage and prunes stale ones", () => {
     withTempDir("vibestack-gc-", (root) => {
       const cacheDir = path.join(root, ".spec-cache");
       const sharedProofDir = path.join(root, "gen", "proof", ".shared");
-      fs.mkdirSync(cacheDir, { recursive: true });
+      const emulatorPids = path.join(root, EMULATE_STATE_DIR, "pids");
+      fs.mkdirSync(emulatorPids, { recursive: true });
       fs.mkdirSync(sharedProofDir, { recursive: true });
+      const emulatorRecord = path.join(emulatorPids, "mail.json");
+      fs.writeFileSync(emulatorRecord, "{}");
 
       const freshTmp = path.join(cacheDir, "prove-abc.json.zst.123.tmp");
       const freshSeed = path.join(cacheDir, "prove-abc.json.zst.123.seed");
@@ -477,6 +481,7 @@ describe("installed, toolchain, gen-fast, and cache fixes", () => {
 
       collectGarbage({ root, fresh: false, used: new Set() });
 
+      expect(fs.existsSync(emulatorRecord)).toBe(true);
       expect(fs.existsSync(freshTmp)).toBe(true);
       expect(fs.existsSync(freshSeed)).toBe(true);
       expect(fs.existsSync(staleTmp)).toBe(false);

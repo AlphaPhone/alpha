@@ -960,7 +960,8 @@ export service MediaReview {
   voicemailTarget(): (VoicemailTarget | undefined)!!
   pending(session: Session, message: string, conversation: number, revision: number, target: MessageDraftTarget | undefined, reply: DeviceActionReply): readonly MediaCard[]!!Conversation
   choosePhone(card: MediaCard, choice: number): void!!(Talk | Conversation | Chats)
-  decide(card: MediaCard, approve: boolean, confirmation?: "Tap" | "Voice" | "Chat", contactCreateMode?: "save" | "edit"): void!!(Talk | Conversation | Chats)
+  /** `Settled` when the decision was carried to its end, its `note` when that end is known but the screen has moved on from the review, `Inactive` when nothing was decided because the review no longer stood, and `Unconfirmed` when its end is not known. */
+  decide(card: MediaCard, approve: boolean, confirmation?: "Tap" | "Voice" | "Chat", contactCreateMode?: "save" | "edit"): ("Settled" | { readonly note: string } | "Inactive" | "Unconfirmed")!!(Talk | Conversation | Chats)
   /** Builds, for Files as it now shows, the card of each Files change that waited for Files to be opened. */
   reviewInFiles(): void!!(Talk | Conversation | Chats)
   /** Same enrollment and custody as the cards, without exposing its tokens or action payloads. */
@@ -2201,12 +2202,12 @@ export const mediaReview = Layer.effect(MediaReview, effect {
       effect function continueDraft(session: Session): boolean!! {
         return (try canStage(session)) && (try enrollmentIsCurrent(session)) && (try canStage(session))
       }
-      try (lock.withPermits(1)(effect {
+      return try (lock.withPermits(1)(effect {
         if (card.decision !== undefined || !board.snapshot().media.includes(card) || (approve && card.notice !== undefined)
-          || (approve && namedReviewQuery(card.operation) !== undefined && card.phone?.tag !== "Exact")) return
+          || (approve && namedReviewQuery(card.operation) !== undefined && card.phone?.tag !== "Exact")) return "Inactive" as const
         const held = try session()
         const live = held !== undefined && (try current(held, approve))
-        if (!board.snapshot().media.includes(card)) return
+        if (!board.snapshot().media.includes(card)) return "Inactive" as const
         // spec/app/contacts/agent.md, "A text's review shows the recipient and body with separate Send and Decline controls"
         const textReview = card.operation.type === "sms_send" || (card.operation.type === "sms_compose" && card.composeLine !== undefined)
         const deciding: MediaCard | undefined = live && (spoken !== undefined || textReview) ? { ...card, decision: "Deciding" } : undefined
@@ -2215,7 +2216,7 @@ export const mediaReview = Layer.effect(MediaReview, effect {
           const media = board.snapshot().media
           if (media.includes(before)) board.change({ media: media.flatMap((item) => item !== before ? [item] : after === undefined ? [] : [after]) })
         }
-        if (!board.snapshot().media.includes(deciding ?? card)) return
+        if (!board.snapshot().media.includes(deciding ?? card)) return "Inactive" as const
         if (deciding === undefined) replace(card)
         const report = (text: string) => {
           const { media, mediaNotes } = board.snapshot()
@@ -2228,7 +2229,7 @@ export const mediaReview = Layer.effect(MediaReview, effect {
           if (spoken === undefined || ((try spoken.current) && (try reviewContext(card.revision, conversation)))) {
             report("That review expired. Ask again from the current screen.")
           }
-          return
+          return "Inactive" as const
         }
         effect function finishDecision(opened: Session, confirmed = false): ("Settled" | "Pending" | "Unavailable")!! {
           if (deciding === undefined) return "Settled"
@@ -2255,9 +2256,9 @@ export const mediaReview = Layer.effect(MediaReview, effect {
         if (!approve) {
           const declined = tryPromise(() => held.decide(card.id, { digest: card.digest, approved: false })) catch () => undefined
           const status = try finishDecision(held)
-          if (status === "Unavailable") return
+          if (status === "Unavailable") return "Unconfirmed" as const
           report(status === "Pending" || declined === undefined ? "Alpha couldn’t confirm the decline." : "Declined")
-          return
+          return "Settled" as const
         }
         let filesOutcome: FileActionReport | undefined
         const voicemailDeletion = card.operation.type === "voicemail_delete_selected" && card.voicemail?.witness !== undefined
@@ -2286,17 +2287,25 @@ export const mediaReview = Layer.effect(MediaReview, effect {
             report(said ?? (refusedRead && card.operation.type === "calendar_availability" ? "Nothing was shared."
               : refusedRead && card.operation.type === "calls_read_recent" ? "Alpha couldn’t read your call log. Check call history access in Phone."
               : "Alpha couldn’t complete that read."))
+            return "Settled" as const
           }
-          return
+          const form = result?.kind === "settled" && result.result.tag === "Applied" && result.synced && opensCalendarForm(card.operation)
+            ? try readAttempt(held, card) : undefined
+          return form === undefined ? "Unconfirmed" as const : { note: form.said }
         }
         const status = try finishDecision(held, result?.kind === "settled" && result.synced)
-        if (status !== "Settled") return status === "Pending" ? report("That review is still pending.") : undefined
+        if (status === "Pending") {
+          report("That review is still pending.")
+          return "Unconfirmed" as const
+        }
         const note = result?.kind !== "settled" ? notStarted
           : result.result.tag === "Unknown" ? "The result could not be confirmed. Check before trying again."
           : filesOutcome !== undefined ? filesCompletion(filesOutcome)
           : result.result.tag === "Applied" ? completion(card.operation, resolvedContactMode)
           : card.operation.type === "calendar_availability" ? "Nothing was shared." : "Nothing changed."
+        if (status === "Unavailable") return result?.kind === "settled" && result.synced && result.result.tag !== "Unknown" ? { note } : "Unconfirmed" as const
         report(note)
+        return "Settled" as const
       }) |> ensuring(%, clearPendingReadFor(board, card.id)))
     },
   }

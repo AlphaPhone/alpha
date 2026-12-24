@@ -7,7 +7,9 @@ import android.graphics.Typeface;
 import android.net.Uri;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
+import android.text.TextPaint;
 import android.text.style.BackgroundColorSpan;
+import android.text.style.ClickableSpan;
 import android.text.style.ForegroundColorSpan;
 import android.text.style.LeadingMarginSpan;
 import android.text.style.RelativeSizeSpan;
@@ -15,7 +17,9 @@ import android.text.style.StrikethroughSpan;
 import android.text.style.StyleSpan;
 import android.text.style.TypefaceSpan;
 import android.text.style.UnderlineSpan;
+import android.view.View;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -25,6 +29,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
@@ -33,12 +38,13 @@ import org.json.JSONObject;
 final class AlphaOverlayRichText {
     static final String NATIVE_MAPS_PACKAGE = "ai.alphacompute.native.maps";
 
-    private static final Pattern FENCE_LINE = Pattern.compile("^[ \\t]{0,3}(`{3,}|~{3,}).*$");
-    private static final Pattern TURN_TAG = Pattern.compile("[ \\t]*(?:\\[(?:answer|promise)\\](?!\\()|<(?:answer|promise)>)[ \\t]*");
+    private static final Pattern FENCE_LINE = Pattern.compile("^[ \\t]{0,3}(`{3,}(?=[^`]*$)|~{3,}).*$");
+    private static final Pattern TURN_TAG = Pattern.compile("(?:\\[(?:answer|promise)\\](?!\\()|<(?:answer|promise)>)[ \\t]*");
+    private static final Pattern TURN_TAGS_AT_LINE_END = Pattern.compile("[ \\t]*(?:" + TURN_TAG + ")+$");
     private static final Pattern STREAMING_TURN_TAG_TAIL = Pattern.compile("(?:[\\[<](?:a(?:n(?:s(?:w(?:e(?:r)?)?)?)?)?|p(?:r(?:o(?:m(?:i(?:s(?:e)?)?)?)?)?)?)?|\\[(?:answer|promise)\\])$");
     private static final Pattern INLINE_CODE_SPLIT = Pattern.compile("(`+[^`]*`+|`.*$)");
     private static final Pattern TOOL_CALL_BLOCK = Pattern.compile("(?is)<tool_call>.*?</tool_call>|<function=[^>]*>.*?</function>(?:\\s*</tool_call>)?");
-    private static final Pattern STRAY_TOOL_CLOSE = Pattern.compile("(?i)^\\s*(?:</function>|</tool_call>)\\s*$");
+    private static final Pattern STRAY_TOOL_CLOSE = Pattern.compile("(?im)^[ \\t]*(?:</function>|</tool_call>)[ \\t]*$");
     private static final Pattern TOOL_CALL_OPEN = Pattern.compile("(?i)<tool_call>|<function=");
     private static final Pattern PARTIAL_TOOL_TAIL = Pattern.compile("(?i)<(?:t(?:o(?:o(?:l(?:_(?:c(?:a(?:l(?:l)?)?)?)?)?)?)?)?|f(?:u(?:n(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?)?$");
     private static final Pattern FORM_BLOCK = Pattern.compile("(?is)\\[\\s*FORM\\s*\\].*?\\[\\s*/\\s*FORM\\s*\\]");
@@ -55,8 +61,8 @@ final class AlphaOverlayRichText {
     private static final Pattern ORDERED_LIST_LINE = Pattern.compile("^ {0,3}(\\d{1,9})[.)][ \\t]+(.*)$");
     private static final Pattern QUOTE_LINE = Pattern.compile("^ {0,3}>[ \\t]?(.*)$");
     private static final Pattern RULE_LINE = Pattern.compile("^ {0,3}([-*_])(?:[ \\t]*\\1){2,}[ \\t]*$");
-    private static final Pattern INLINE_LINK = Pattern.compile("^\\[([^\\]\\n]+)\\]\\(([^\\s)\\n]+)\\)");
-    private static final Pattern BARE_HTTPS_LINK = Pattern.compile("^https://[^\\s<>()\\[\\]]+");
+    private static final Pattern INLINE_LINK = Pattern.compile("^\\[([^\\]\\n]+)\\]\\(([^\\s()]+(?:\\([^\\s()]*\\)[^\\s()]*)*)\\)");
+    private static final Pattern BARE_HTTPS_LINK = Pattern.compile("^https://[^\\s<>()\\[\\]]+(?:\\([^\\s<>()]*\\)[^\\s<>()\\[\\]]*)*");
 
     private static final int MAX_INLINE_DEPTH = 8;
 
@@ -101,7 +107,7 @@ final class AlphaOverlayRichText {
         Map<String, ShareChoice> choices = new LinkedHashMap<>();
         StringBuilder proseOut = new StringBuilder(rawText.length());
         String[] rawLines = rawText.split("\n", -1);
-        StringBuilder outsideChunk = new StringBuilder();
+        List<String> outsideLines = new ArrayList<>();
         String openFenceMarker = null;
 
         for (int i = 0; i < rawLines.length; i++) {
@@ -111,30 +117,25 @@ final class AlphaOverlayRichText {
             String fence = extractFenceMarker(line);
             if (openFenceMarker == null) {
                 if (fence != null) {
-                    if (outsideChunk.length() > 0) {
-                        appendProcessedProse(outsideChunk.toString(), streaming && i == rawLines.length - 1, proseOut, cards, choices, placeResults);
-                        outsideChunk.setLength(0);
+                    if (!outsideLines.isEmpty()) {
+                        appendProcessedProse(String.join("\n", outsideLines), streaming && i == rawLines.length - 1, proseOut, cards, choices, placeResults);
+                        outsideLines.clear();
                     }
                     openFenceMarker = fence;
-                    if (proseOut.length() > 0 && proseOut.charAt(proseOut.length() - 1) != '\n') {
-                        proseOut.append('\n');
-                    }
                     proseOut.append(line).append('\n');
                 } else {
-                    if (outsideChunk.length() > 0) outsideChunk.append('\n');
-                    outsideChunk.append(line);
+                    outsideLines.add(line);
                 }
             } else {
-                proseOut.append(line);
-                if (i < rawLines.length - 1) proseOut.append('\n');
+                proseOut.append(line).append('\n');
                 if (closesFence(line, openFenceMarker)) {
                     openFenceMarker = null;
                 }
             }
         }
 
-        if (outsideChunk.length() > 0) {
-            appendProcessedProse(outsideChunk.toString(), streaming, proseOut, cards, choices, placeResults);
+        if (!outsideLines.isEmpty()) {
+            appendProcessedProse(String.join("\n", outsideLines), streaming, proseOut, cards, choices, placeResults);
         }
 
         choices.values().removeIf(java.util.Objects::isNull);
@@ -209,7 +210,8 @@ final class AlphaOverlayRichText {
         int codeBgColor,
         int codeTextColor,
         int mutedTextColor,
-        int linkColor
+        int linkColor,
+        Consumer<String> openLink
     ) {
         SpannableStringBuilder out = new SpannableStringBuilder();
         if (markdown == null || markdown.isEmpty()) {
@@ -233,17 +235,13 @@ final class AlphaOverlayRichText {
 
             String fence = extractFenceMarker(line);
             if (fence != null) {
-                i++;
-                StringBuilder codeBuf = new StringBuilder();
-                while (i < lines.length && !closesFence(lines[i], fence)) {
-                    if (codeBuf.length() > 0) codeBuf.append('\n');
-                    codeBuf.append(lines[i]);
-                    i++;
-                }
+                int from = ++i;
+                while (i < lines.length && !closesFence(lines[i], fence)) i++;
+                String code = String.join("\n", Arrays.asList(lines).subList(from, i));
                 if (i < lines.length) i++;
                 if (needNewline && out.length() > 0) out.append('\n');
                 int start = out.length();
-                out.append(codeBuf.toString());
+                out.append(code);
                 int end = out.length();
                 if (end > start) {
                     out.setSpan(new TypefaceSpan("monospace"), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
@@ -273,7 +271,7 @@ final class AlphaOverlayRichText {
             if (heading.matches()) {
                 String content = heading.group(1) == null ? "" : heading.group(1).trim();
                 int start = out.length();
-                appendInlineMarkdown(out, content, codeBgColor, codeTextColor, linkColor, 0);
+                appendInlineMarkdown(out, content, codeBgColor, codeTextColor, linkColor, openLink, 0);
                 int end = out.length();
                 if (end > start) {
                     out.setSpan(new StyleSpan(Typeface.BOLD), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
@@ -288,7 +286,7 @@ final class AlphaOverlayRichText {
             if (quote.matches()) {
                 String content = quote.group(1) == null ? "" : quote.group(1).trim();
                 int start = out.length();
-                appendInlineMarkdown(out, content, codeBgColor, codeTextColor, linkColor, 0);
+                appendInlineMarkdown(out, content, codeBgColor, codeTextColor, linkColor, openLink, 0);
                 int end = out.length();
                 if (end > start) {
                     out.setSpan(new ForegroundColorSpan(mutedTextColor), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
@@ -305,7 +303,7 @@ final class AlphaOverlayRichText {
                 String content = bullet.group(1) == null ? "" : bullet.group(1).trim();
                 int start = out.length();
                 out.append("\u2022 ");
-                appendInlineMarkdown(out, content, codeBgColor, codeTextColor, linkColor, 0);
+                appendInlineMarkdown(out, content, codeBgColor, codeTextColor, linkColor, openLink, 0);
                 int end = out.length();
                 if (end > start) {
                     out.setSpan(new LeadingMarginSpan.Standard(8, 28), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
@@ -321,7 +319,7 @@ final class AlphaOverlayRichText {
                 String content = ordered.group(2) == null ? "" : ordered.group(2).trim();
                 int start = out.length();
                 out.append(number).append(". ");
-                appendInlineMarkdown(out, content, codeBgColor, codeTextColor, linkColor, 0);
+                appendInlineMarkdown(out, content, codeBgColor, codeTextColor, linkColor, openLink, 0);
                 int end = out.length();
                 if (end > start) {
                     out.setSpan(new LeadingMarginSpan.Standard(8, 32), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
@@ -331,7 +329,7 @@ final class AlphaOverlayRichText {
                 continue;
             }
 
-            appendInlineMarkdown(out, line, codeBgColor, codeTextColor, linkColor, 0);
+            appendInlineMarkdown(out, line, codeBgColor, codeTextColor, linkColor, openLink, 0);
             needNewline = true;
             i++;
         }
@@ -352,13 +350,7 @@ final class AlphaOverlayRichText {
     ) {
         String cleaned = stripTurnTags(chunk, streaming);
         cleaned = stripToolCallsAndMetaBlocks(cleaned, streaming, choices);
-        cleaned = extractStructuredCards(cleaned, streaming, cards, placeResults);
-        if (!cleaned.isEmpty()) {
-            if (proseOut.length() > 0 && proseOut.charAt(proseOut.length() - 1) != '\n' && cleaned.charAt(0) != '\n') {
-                proseOut.append('\n');
-            }
-            proseOut.append(cleaned);
-        }
+        proseOut.append(extractStructuredCards(cleaned, streaming, cards, placeResults)).append('\n');
     }
 
     private static String stripTurnTags(String text, boolean streaming) {
@@ -368,7 +360,6 @@ final class AlphaOverlayRichText {
         for (int i = 0; i < lines.length; i++) {
             if (i > 0) out.append('\n');
             String line = lines[i];
-            if (STRAY_TOOL_CLOSE.matcher(line).matches()) continue;
             Matcher codeMatcher = INLINE_CODE_SPLIT.matcher(line);
             int lastEnd = 0;
             while (codeMatcher.find()) {
@@ -379,7 +370,8 @@ final class AlphaOverlayRichText {
                 lastEnd = codeMatcher.end();
             }
             if (lastEnd < line.length()) {
-                out.append(TURN_TAG.matcher(line.substring(lastEnd)).replaceAll(""));
+                String tail = TURN_TAGS_AT_LINE_END.matcher(line.substring(lastEnd)).replaceFirst("");
+                out.append(TURN_TAG.matcher(tail).replaceAll(""));
             }
         }
         return out.toString();
@@ -404,8 +396,8 @@ final class AlphaOverlayRichText {
     }
 
     private static String stripToolCallsAndMetaBlocks(String text, boolean streaming, Map<String, ShareChoice> outChoices) {
-        String out = TOOL_CALL_BLOCK.matcher(text).replaceAll("");
-        out = FORM_BLOCK.matcher(out).replaceAll("");
+        String out = STRAY_TOOL_CLOSE.matcher(removeProseBlocks(text, TOOL_CALL_BLOCK)).replaceAll("");
+        out = removeProseBlocks(out, FORM_BLOCK);
         Matcher choiceMatcher = CHOICE_BLOCK.matcher(out);
         StringBuilder afterChoices = new StringBuilder(out.length());
         int cursor = 0;
@@ -422,21 +414,30 @@ final class AlphaOverlayRichText {
         afterChoices.append(out, cursor, out.length());
         out = afterChoices.toString();
         if (streaming) {
-            Matcher openCall = TOOL_CALL_OPEN.matcher(out);
-            if (openCall.find()) {
-                out = out.substring(0, openCall.start());
-            }
-            Matcher openForm = FORM_OPEN.matcher(out);
-            if (openForm.find()) {
-                out = out.substring(0, openForm.start());
-            }
-            Matcher openChoice = CHOICE_OPEN.matcher(out);
-            if (openChoice.find()) {
-                out = out.substring(0, openChoice.start());
+            for (Pattern open : List.of(TOOL_CALL_OPEN, FORM_OPEN, CHOICE_OPEN)) {
+                Matcher opened = open.matcher(out);
+                if (findInProse(out, opened, 0)) out = out.substring(0, opened.start());
             }
             out = PARTIAL_TOOL_TAIL.matcher(out).replaceFirst("");
         }
         return out;
+    }
+
+    private static String removeProseBlocks(String text, Pattern block) {
+        StringBuilder kept = new StringBuilder(text.length());
+        Matcher matcher = block.matcher(text);
+        int cursor = 0;
+        while (findInProse(text, matcher, cursor)) {
+            kept.append(text, cursor, matcher.start());
+            cursor = matcher.end();
+        }
+        return kept.append(text, cursor, text.length()).toString();
+    }
+
+    private static boolean findInProse(String text, Matcher matcher, int from) {
+        boolean found = matcher.find(from);
+        while (found && isInsideInlineCode(text, matcher.start())) found = matcher.find(matcher.start() + 1);
+        return found;
     }
 
     private static String extractStructuredCards(String text, boolean streaming, List<CardSpec> outCards, Set<Map<String, Object>> placeResults) {
@@ -494,12 +495,13 @@ final class AlphaOverlayRichText {
     }
 
     private static boolean isInsideInlineCode(String text, int index) {
-        int lineStart = text.lastIndexOf('\n', Math.max(0, index - 1)) + 1;
-        int ticks = 0;
-        for (int i = lineStart; i < index; i++) {
-            if (text.charAt(i) == '`') ticks++;
+        int lineStart = text.lastIndexOf('\n', index - 1) + 1;
+        int lineEnd = text.indexOf('\n', index);
+        Matcher code = INLINE_CODE_SPLIT.matcher(text.substring(lineStart, lineEnd < 0 ? text.length() : lineEnd));
+        while (code.find()) {
+            if (code.start() <= index - lineStart && index - lineStart < code.end()) return true;
         }
-        return (ticks % 2) == 1;
+        return false;
     }
 
     private static Map<String, Object> placeFields(JSONObject object) {
@@ -725,6 +727,7 @@ final class AlphaOverlayRichText {
         int codeBgColor,
         int codeTextColor,
         int linkColor,
+        Consumer<String> openLink,
         int depth
     ) {
         if (text == null || text.isEmpty()) return;
@@ -769,36 +772,25 @@ final class AlphaOverlayRichText {
                     String label = linkMatcher.group(1);
                     String href = linkMatcher.group(2);
                     int start = out.length();
-                    appendInlineMarkdown(out, label, codeBgColor, codeTextColor, linkColor, depth + 1);
-                    int end = out.length();
-                    if (end > start && href != null && href.toLowerCase(Locale.ROOT).startsWith("https://")) {
-                        out.setSpan(new ForegroundColorSpan(linkColor), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                        out.setSpan(new UnderlineSpan(), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                    }
+                    appendInlineMarkdown(out, label, codeBgColor, codeTextColor, linkColor, openLink, depth + 1);
+                    if (out.length() > start && isHttps(href)) markLink(out, start, href, linkColor, openLink);
                     i += linkMatcher.end();
                     continue;
                 }
             }
-            if (ch == 'h' && (i == 0 || !Character.isLetterOrDigit(text.charAt(i - 1)))) {
-                Matcher bareMatcher = BARE_HTTPS_LINK.matcher(text.substring(i));
-                if (bareMatcher.find()) {
-                    String found = trimTrailingLinkPunctuation(bareMatcher.group());
-                    if (found.length() > "https://".length()) {
-                        int start = out.length();
-                        out.append(found);
-                        int end = out.length();
-                        out.setSpan(new ForegroundColorSpan(linkColor), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                        out.setSpan(new UnderlineSpan(), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                        i += found.length();
-                        continue;
-                    }
-                }
+            String bareLink = bareLinkAt(text, i);
+            if (bareLink != null) {
+                int start = out.length();
+                out.append(bareLink);
+                markLink(out, start, bareLink, linkColor, openLink);
+                i += bareLink.length();
+                continue;
             }
             if (ch == '~' && i + 1 < len && text.charAt(i + 1) == '~') {
                 int close = findClosingDelimiter(text, i + 2, "~~");
                 if (close > i + 2) {
                     int start = out.length();
-                    appendInlineMarkdown(out, text.substring(i + 2, close), codeBgColor, codeTextColor, linkColor, depth + 1);
+                    appendInlineMarkdown(out, text.substring(i + 2, close), codeBgColor, codeTextColor, linkColor, openLink, depth + 1);
                     int end = out.length();
                     if (end > start) {
                         out.setSpan(new StrikethroughSpan(), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
@@ -817,7 +809,7 @@ final class AlphaOverlayRichText {
                 int close = canOpen ? findClosingDelimiter(text, i + width, mark) : -1;
                 if (close > i + width) {
                     int start = out.length();
-                    appendInlineMarkdown(out, text.substring(i + width, close), codeBgColor, codeTextColor, linkColor, depth + 1);
+                    appendInlineMarkdown(out, text.substring(i + width, close), codeBgColor, codeTextColor, linkColor, openLink, depth + 1);
                     int end = out.length();
                     if (end > start) {
                         int style = width == 3 ? Typeface.BOLD_ITALIC : (width == 2 ? Typeface.BOLD : Typeface.ITALIC);
@@ -835,65 +827,57 @@ final class AlphaOverlayRichText {
     private static String stripMarkdownToPlainText(String markdown, boolean spoken) {
         if (markdown == null || markdown.isEmpty()) return "";
         String[] lines = markdown.split("\n", -1);
-        StringBuilder out = new StringBuilder(markdown.length());
+        List<String> out = new ArrayList<>();
+        boolean afterBlank = false;
         int i = 0;
         while (i < lines.length) {
             String line = lines[i];
-            String trimmed = line.trim();
-            if (trimmed.isEmpty()) {
-                if (out.length() > 0 && out.charAt(out.length() - 1) != '\n') out.append('\n');
+            if (line.isBlank()) {
+                afterBlank = !out.isEmpty();
                 i++;
-                continue;
-            }
-            String fence = extractFenceMarker(line);
-            if (fence != null) {
-                i++;
-                while (i < lines.length && !closesFence(lines[i], fence)) {
-                    if (out.length() > 0 && out.charAt(out.length() - 1) != '\n') out.append('\n');
-                    out.append(lines[i]);
-                    i++;
-                }
-                if (i < lines.length) i++;
                 continue;
             }
             if (RULE_LINE.matcher(line).matches()) {
                 i++;
                 continue;
             }
-            if (out.length() > 0 && out.charAt(out.length() - 1) != '\n') out.append('\n');
+            if (afterBlank) out.add("");
+            afterBlank = false;
+            String fence = extractFenceMarker(line);
+            if (fence != null) {
+                int from = ++i;
+                while (i < lines.length && !closesFence(lines[i], fence)) i++;
+                out.addAll(Arrays.asList(lines).subList(from, i));
+                if (i < lines.length) i++;
+                continue;
+            }
+            i++;
             Matcher heading = HEADING_LINE.matcher(line);
             if (heading.matches()) {
-                out.append(stripInlineToPlain(heading.group(1) == null ? "" : heading.group(1).trim(), 0));
-                i++;
+                out.add(stripInlineToPlain(heading.group(1) == null ? "" : heading.group(1).trim(), spoken, 0));
                 continue;
             }
             Matcher quote = QUOTE_LINE.matcher(line);
             if (quote.matches()) {
-                out.append(stripInlineToPlain(quote.group(1) == null ? "" : quote.group(1).trim(), 0));
-                i++;
+                out.add(stripInlineToPlain(quote.group(1) == null ? "" : quote.group(1).trim(), spoken, 0));
                 continue;
             }
             Matcher bullet = UNORDERED_LIST_LINE.matcher(line);
             if (bullet.matches()) {
-                if (!spoken) out.append("\u2022 ");
-                out.append(stripInlineToPlain(bullet.group(1) == null ? "" : bullet.group(1).trim(), 0));
-                i++;
+                out.add((spoken ? "" : "\u2022 ") + stripInlineToPlain(bullet.group(1) == null ? "" : bullet.group(1).trim(), spoken, 0));
                 continue;
             }
             Matcher ordered = ORDERED_LIST_LINE.matcher(line);
             if (ordered.matches()) {
-                out.append(ordered.group(1)).append(". ");
-                out.append(stripInlineToPlain(ordered.group(2) == null ? "" : ordered.group(2).trim(), 0));
-                i++;
+                out.add(ordered.group(1) + ". " + stripInlineToPlain(ordered.group(2) == null ? "" : ordered.group(2).trim(), spoken, 0));
                 continue;
             }
-            out.append(stripInlineToPlain(line, 0));
-            i++;
+            out.add(stripInlineToPlain(line, spoken, 0));
         }
-        return normalizeBlankLines(out.toString());
+        return String.join("\n", out).stripTrailing();
     }
 
-    private static String stripInlineToPlain(String text, int depth) {
+    private static String stripInlineToPlain(String text, boolean spoken, int depth) {
         if (text == null || text.isEmpty() || depth >= MAX_INLINE_DEPTH) return text == null ? "" : text;
         StringBuilder out = new StringBuilder(text.length());
         int len = text.length();
@@ -918,15 +902,24 @@ final class AlphaOverlayRichText {
             if (ch == '[') {
                 Matcher linkMatcher = INLINE_LINK.matcher(text.substring(i));
                 if (linkMatcher.find()) {
-                    out.append(stripInlineToPlain(linkMatcher.group(1), depth + 1));
+                    String label = stripInlineToPlain(linkMatcher.group(1), spoken, depth + 1);
+                    String href = linkMatcher.group(2);
+                    out.append(label);
+                    if (!spoken && !label.equals(href) && isHttps(href)) out.append(" (").append(href).append(')');
                     i += linkMatcher.end();
                     continue;
                 }
             }
+            String bareLink = bareLinkAt(text, i);
+            if (bareLink != null) {
+                out.append(bareLink);
+                i += bareLink.length();
+                continue;
+            }
             if (ch == '~' && i + 1 < len && text.charAt(i + 1) == '~') {
                 int close = findClosingDelimiter(text, i + 2, "~~");
                 if (close > i + 2) {
-                    out.append(stripInlineToPlain(text.substring(i + 2, close), depth + 1));
+                    out.append(stripInlineToPlain(text.substring(i + 2, close), spoken, depth + 1));
                     i = close + 2;
                     continue;
                 }
@@ -940,7 +933,7 @@ final class AlphaOverlayRichText {
                 boolean canOpen = run <= 3 && !Character.isWhitespace(after) && (ch == '*' || !Character.isLetterOrDigit(before));
                 int close = canOpen ? findClosingDelimiter(text, i + width, mark) : -1;
                 if (close > i + width) {
-                    out.append(stripInlineToPlain(text.substring(i + width, close), depth + 1));
+                    out.append(stripInlineToPlain(text.substring(i + width, close), spoken, depth + 1));
                     i = close + width;
                     continue;
                 }
@@ -991,6 +984,32 @@ final class AlphaOverlayRichText {
         return (ch >= '!' && ch <= '/') || (ch >= ':' && ch <= '@') || (ch >= '[' && ch <= '`') || (ch >= '{' && ch <= '~');
     }
 
+    private static boolean isHttps(String href) {
+        return href.toLowerCase(Locale.ROOT).startsWith("https://");
+    }
+
+    private static String bareLinkAt(String text, int index) {
+        if (text.charAt(index) != 'h' || (index > 0 && Character.isLetterOrDigit(text.charAt(index - 1)))) return null;
+        Matcher matcher = BARE_HTTPS_LINK.matcher(text.substring(index));
+        if (!matcher.find()) return null;
+        String found = trimTrailingLinkPunctuation(matcher.group());
+        return found.length() > "https://".length() ? found : null;
+    }
+
+    private static void markLink(SpannableStringBuilder out, int start, String href, int linkColor, Consumer<String> openLink) {
+        int end = out.length();
+        for (ClickableSpan inner : out.getSpans(start, end, ClickableSpan.class)) out.removeSpan(inner);
+        out.setSpan(new ClickableSpan() {
+            @Override public void onClick(View widget) {
+                openLink.accept(href);
+            }
+
+            @Override public void updateDrawState(TextPaint paint) {}
+        }, start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        out.setSpan(new ForegroundColorSpan(linkColor), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        out.setSpan(new UnderlineSpan(), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+    }
+
     private static String trimTrailingLinkPunctuation(String raw) {
         int end = raw.length();
         while (end > 0) {
@@ -1025,8 +1044,21 @@ final class AlphaOverlayRichText {
     }
 
     private static String normalizeBlankLines(String text) {
-        if (text == null || text.isEmpty()) return "";
-        return text.replaceAll("\\n{3,}", "\n\n").trim();
+        StringBuilder out = new StringBuilder(text.length());
+        String fence = null;
+        boolean afterBlank = false;
+        for (String line : text.split("\n", -1)) {
+            if (fence == null && line.isEmpty()) {
+                afterBlank = true;
+                continue;
+            }
+            if (afterBlank) out.append('\n');
+            afterBlank = false;
+            out.append(line).append('\n');
+            if (fence == null) fence = extractFenceMarker(line);
+            else if (closesFence(line, fence)) fence = null;
+        }
+        return out.toString().trim();
     }
 
     private static String buildCardsSpokenFallback(List<CardSpec> cards) {

@@ -455,24 +455,31 @@ object AssistantScreenshotCodec {
         if (metadata.declaredSize > MAX_SOURCE_FILE_BYTES) return null
 
         if (maxRawBytes <= 0) return null
-        val oriented = runCatching {
-            resolver.openInputStream(uri)?.use { ChatAttachmentImages.decode(it, maxLongEdge) }
+        val source = runCatching {
+            resolver.openInputStream(uri)?.use { ChatAttachmentImages.documentBytes(it, MAX_SOURCE_FILE_BYTES.toInt()) }
         }.getOrNull() ?: return null
+        val oriented = runCatching { ChatAttachmentImages.decode(source, maxLongEdge) }.getOrNull() ?: return null
         try {
-            val encoded = encodeBitmapAcrossEdges(oriented, maxLongEdge, maxRawBytes) ?: return null
+            val unchangedType = ChatAttachmentImages.unchangedType(source, maxRawBytes)
+            val encoded = if (unchangedType != null) {
+                EncodedImage(source, oriented.width, oriented.height)
+            } else {
+                encodeBitmapAcrossEdges(oriented, maxLongEdge, maxRawBytes) ?: return null
+            }
+            val mimeType = unchangedType ?: "image/jpeg"
             val base64 = Base64.encodeToString(encoded.bytes, Base64.NO_WRAP)
             if (base64.length > MAX_IMAGE_BASE64_CHARS) return null
             val resolvedName = sanitizeDisplayName(
                 rawName = metadata.displayName?.takeIf { it.isNotBlank() } ?: suggestedDisplayName,
                 fallbackIndex = fallbackIndex,
-                ensureJpgExtension = true,
+                ensureJpgExtension = unchangedType == null,
             )
             return AssistantScreenshotAttachment(
                 id = "shot-${UUID.randomUUID().toString().take(8)}",
                 displayName = resolvedName,
-                mimeType = "image/jpeg",
+                mimeType = mimeType,
                 base64Data = base64,
-                dataUrl = buildDataUrl("image/jpeg", base64),
+                dataUrl = buildDataUrl(mimeType, base64),
                 width = encoded.width,
                 height = encoded.height,
                 byteSize = encoded.bytes.size,

@@ -168,9 +168,9 @@ export service PhoneCalendar {
    */
   stage(pick: CalendarPick, scope: AndroidCalendarDeletionScope): Staged!!
   /** Send a staged deletion once its window is over; one the review still holds is refused, and nothing is sent. */
-  dispatch(id: string): Written!!
+  dispatch(pick: CalendarPick): Written!!
   /** Discard a staged deletion handle when the owner undoes it. */
-  cancel?(id: string): void!!
+  cancel?(pick: CalendarPick): void!!
   /** An agent action the owner's card approved, handed to the phone's own review in Android, which reads its target again. */
   review(run: AgentRun): Reviewed!CalendarUnread
   /** Close the phone's review of the agent action `operationId`, if it still shows. */
@@ -228,11 +228,14 @@ function definiteCreateRefusal(cause: unknown): boolean {
 }
 
 interface CalendarShelfState {
-  readonly staged: ReadonlyMap<string, { readonly review: ReturnType<CalendarClient["review"]>; readonly scope: AndroidCalendarDeletionScope; readonly begin: number; readonly expiresElapsed: number }>
+  readonly staged: ReadonlyMap<string, { readonly review: ReturnType<CalendarClient["review"]>; readonly scope: AndroidCalendarDeletionScope; readonly expiresElapsed: number }>
   readonly writableCalendarId: string | undefined
 }
 
 const emptyCalendarState = (): CalendarShelfState => ({ staged: new Map(), writableCalendarId: undefined })
+
+/** What a staged deletion is kept under: the occurrences of a repeating event share its id, and each has its own start. */
+const stagedKey = ({ event }: CalendarPick): string => `${event.id}@${event.begin}`
 
 const absent = (): CalendarUnread => new CalendarUnread({ cause: "a browser has no phone calendars" })
 
@@ -242,12 +245,13 @@ export const phoneCalendar = Layer.effect(PhoneCalendar, effect {
   const native = (): Creations => creations()
   const shelf = createShelf<CalendarShelfState>(emptyCalendarState(), { reset: emptyCalendarState })
   try addFinalizer(() => sync(() => { shelf.reset() }))
-  const dropStaged = (id: string) => {
-    const review = shelf.get().staged.get(id)
+  const dropStaged = (pick: CalendarPick) => {
+    const key = stagedKey(pick)
+    const review = shelf.get().staged.get(key)
     shelf.update((current) => {
-      if (!current.staged.has(id)) return current
+      if (!current.staged.has(key)) return current
       const next = new Map(current.staged)
-      next.delete(id)
+      next.delete(key)
       return { ...current, staged: next }
     })
     return review?.review
@@ -345,21 +349,21 @@ export const phoneCalendar = Layer.effect(PhoneCalendar, effect {
       const deadline = await review.stageDeletion(inspected.ticket)
       shelf.update((current) => {
         const next = new Map(current.staged)
-        next.set(pick.event.id, { review, scope, begin: pick.event.begin, expiresElapsed: deadline.expiresElapsed })
+        next.set(stagedKey(pick), { review, scope, expiresElapsed: deadline.expiresElapsed })
         return { ...current, staged: next }
       })
       return { kind: "ready", window: untilElapsed(deadline.expiresElapsed) }
     }), (): Staged => {
-      const kept = shelf.get().staged.get(pick.event.id)
-      return kept !== undefined && kept.scope === scope && kept.begin === pick.event.begin ? { kind: "ready", window: untilElapsed(kept.expiresElapsed) } : { kind: "refused" }
+      const kept = shelf.get().staged.get(stagedKey(pick))
+      return kept !== undefined && kept.scope === scope ? { kind: "ready", window: untilElapsed(kept.expiresElapsed) } : { kind: "refused" }
     }),
-    dispatch: (id: string) => !present ? succeed(refused) : Effect.orElseSucceed(tryPromise(async (): Promise<Written> => {
-      const review = dropStaged(id)
+    dispatch: (pick: CalendarPick) => !present ? succeed(refused) : Effect.orElseSucceed(tryPromise(async (): Promise<Written> => {
+      const review = dropStaged(pick)
       if (review === undefined) return refused
       const dispatched = await review.dispatchDeletion().then(writtenOf, (cause: unknown) => (typeof cause === "object" && cause !== null && "_tag" in cause && cause._tag === "CalendarNotAllowed" ? refused : lost))
       return dispatched
     }), () => lost),
-    cancel: (id: string) => sync(() => { dropStaged(id) }),
+    cancel: (pick: CalendarPick) => sync(() => { dropStaged(pick) }),
     review: (run: AgentRun) => !present ? fail(absent()) : tryPromise({ try: (): Promise<Reviewed> => native().executeAgent({ ...run }), catch: (cause) => new CalendarUnread({ cause }) }),
     cancelReview: (operationId: string) => !present ? Effect.void : Effect.ignore(tryPromise(() => native().cancelAgent({ operationId }))),
     readAccess: () => !present ? fail(absent()) : tryPromise({ try: async () => (await native().requestWorkflowReadAccess()).status === "granted", catch: (cause) => new CalendarUnread({ cause }) }),

@@ -64,6 +64,18 @@ class InboxGrantRetirementTest {
         }
     }
 
+    // spec/app/inbox/message.md, "Story: Read a saved message offline"
+    @Test
+    fun aBodyTooLargeToReadBackIsNotOfferedAsASavedCopy() {
+        database(owner).use {
+            val cache = SqliteInboxCachePersistence(it)
+            cache.saveMessageBody("grant", "long", "x".repeat(1_000_000), emptyList())
+            cache.saveMessageBody("grant", "huge", "x".repeat(3_000_000), emptyList())
+            assertEquals(1_000_000, cache.loadMessageBody("grant", "long")?.first?.length)
+            assertNull(cache.loadMessageBody("grant", "huge"))
+        }
+    }
+
     @Test
     fun aReplyFromBeforeTheWithdrawalCannotReopenTheMailboxOrItsDraft() = runTest {
         val release = CompletableDeferred<Unit>()

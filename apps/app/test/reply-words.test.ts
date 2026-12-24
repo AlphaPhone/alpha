@@ -47,6 +47,7 @@ describe("a reply's words as the owner reads and hears them", () => {
     expect(replyBlocks("Done.\n[CHOICE:maps-share id=x]\nYes=Share", false).words).toBe("Done.\n[CHOICE:maps-share id=x]\nYes=Share");
     expect(replyBlocks("[CHOICE:task id=t]\nok=OK\n[/CHOICE]").words).toBe("[CHOICE:task id=t]\nok=OK\n[/CHOICE]");
     expect(replyBlocks("```\n[FORM]x[/FORM]\n```").words).toBe("```\n[FORM]x[/FORM]\n```");
+    expect(replyBlocks("One.\n\n\n\nTwo.\n\n```\na\n\n\nb\n```\n\n\nLast.").words).toBe("One.\n\nTwo.\n\n```\na\n\n\nb\n```\n\nLast.");
     expect(replyBlocks("[MAPSCARD]\nnot json\n[/MAPSCARD]").words).toBe("[MAPSCARD]\nnot json\n[/MAPSCARD]");
     const bracketText = "[BROWSERCARD]\nhttps://example.org/\n[/BROWSERCARD]";
     const interrupted = "[CHOICE id=q]\nA=Alpha\n```text\nB=Beta\n[/CHOICE]\n```";
@@ -101,6 +102,12 @@ describe("a reply's words without the agent's turn tag (spec/app/assistant/reply
     expect(replyBlocks("Hello <think> world", false).words).toBe("Hello world");
     expect(withoutTurnTags("<think>plan</think>\nHi")).toBe("Hi");
     expect(wordsOf({ mine: false, text: "</think>\nYou're welcome." }, true)).toBe("You're welcome.");
+    const planned = "<think>plan\n```js\ncode\n```\nmore</think>The answer is 4.";
+    expect([replyBlocks(planned).words, replyBlocks(planned, true).words]).toEqual(["The answer is 4.", "The answer is 4."]);
+    const closedOnFence = "<think>plan\n```js\ncode\n```</think>\nThe answer is 4.";
+    expect([replyBlocks(closedOnFence).words, replyBlocks(closedOnFence, true).words]).toEqual(["The answer is 4.", "The answer is 4."]);
+    const unclosed = "Write <think> first\n```\n</think>\n```\nThen answer.";
+    expect(replyBlocks(unclosed).words).toBe(unclosed.replace("<think> ", ""));
     const fenced = "```\n<think>code</think>\n</think>\n```";
     const inline = "Write `<think>x</think>` or `</think>` literally.";
     expect(replyBlocks(fenced).words).toBe(fenced);

@@ -547,12 +547,12 @@ function renderPhotoPreviewSvg(caption) {
 }
 
 function highlightSearch(text, query, isFocusedMatch) {
-  const safe = esc(text);
   const q = String(query || "").trim();
-  if (!q) return safe;
+  if (!q) return esc(text);
   const escapedQuery = q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const re = new RegExp(`(${escapedQuery})`, "gi");
-  return safe.replace(re, `<mark class="sig-search-mark${isFocusedMatch ? " active" : ""}">$1</mark>`);
+  return text.split(re).map((part, i) =>
+    i % 2 ? `<mark class="sig-search-mark${isFocusedMatch ? " active" : ""}">${esc(part)}</mark>` : esc(part)).join("");
 }
 
 function renderProposalCard(proposal, opts = {}) {
@@ -947,6 +947,32 @@ function resetSignalComposer(sig) {
   sig.editingMsgId = null;
 }
 
+function closeSignalChat(sig) {
+  const active = getActiveChat(sig);
+  if (active) active.unreadBanner = 0;
+  sig.activeChatId = null;
+  sig.inChatSearchOpen = false;
+  sig.inChatSearchQuery = "";
+  sig.inChatMatchIdx = 0;
+  resetSignalComposer(sig);
+  sig.playingAudioId = null;
+  sig.playingAudioSec = 0;
+  sig.groupDescEditing = false;
+}
+
+function openSignalChat(S, chat) {
+  const sig = S.signal;
+  closeSignalChat(sig);
+  sig.activeChatId = chat.id;
+  if (chat.requestState === "accepted") {
+    if (chat.unread > 0) chat.unreadBanner = chat.unread;
+    chat.unread = 0;
+  }
+  sig.overflowOpen = false;
+  sig.sheet = null;
+  syncSignalBadge(S);
+}
+
 function signalVoiceBar(rec) {
   return `<div class="sig-voice-rec-bar" data-proto-id="signal-voice-recorder">
     <span class="tabular" data-proto-id="signal-voice-rec-timer">${fmtCountdown(rec.playback || rec.sec)}</span>
@@ -1222,7 +1248,7 @@ function renderSignalSheets(S) {
   if (sig.sheet === "forward" && chat && sig.forwardMsgId) {
     const fq = sig.forwardQuery.trim().toLowerCase();
     const targets = sig.chats
-      .filter((c) => c.requestState === "accepted" && !c.archived)
+      .filter((c) => canComposeSignal(sig, c) && !c.archived)
       .filter((c) => !fq || c.title.toLowerCase().includes(fq));
     parts.push(`<div class="modal-scrim above-dock" data-act="sig-close-sheet">
       <div class="modal-sheet" data-stop="1" data-proto-id="signal-forward-sheet">
@@ -2074,15 +2100,17 @@ function runSignalAlphaPrompt(S, rawPrompt, ctx) {
     return;
   }
 
-  const target = chat && chat.requestState === "accepted" && chat.safetyState !== "changed"
-    ? chat
-    : sig.chats.find((c) => c.id === "sig-maya") || sig.chats[0];
+  const target = chat || sig.chats.find((c) => c.id === "sig-maya");
+  if (!canComposeSignal(sig, target)) {
+    sig.alphaMessages.push({ id: `saa-${Date.now() + 1}`, role: "assistant", text: "This chat can't take a message." });
+    return;
+  }
 
   const draftText = lower.includes("draft") || lower.includes("reply")
     ? "Sounds good — let's meet in Studio B at 2:00 PM Thursday. Bringing the thermal logs."
     : prompt.replace(/^(send|tell|message|reply)\s+/i, "");
 
-  if (sig.settings.agentPolicy === "auto-allowlist" && sig.settings.autoChats.includes(target.id) && target.safetyState !== "changed") {
+  if (sig.settings.agentPolicy === "auto-allowlist" && sig.settings.autoChats.includes(target.id)) {
     const newMsg = {
       id: `sm-${Date.now()}`, from: "me", senderName: "You", text: draftText,
       time: "Just now", sentAt: "Just now", status: "sent",
@@ -2097,7 +2125,7 @@ function runSignalAlphaPrompt(S, rawPrompt, ctx) {
     });
     ctx.showToast(`Sent to ${target.title}`, "Undo", () => {
       target.messages = target.messages.filter((x) => x.id !== newMsg.id);
-    });
+    }, sig.settings.undoWindowSec * 1000);
     return;
   }
 
@@ -2371,35 +2399,9 @@ P.registerDomain("signal", {
     },
     "sig-open-chat": (S, el) => {
       const targetChat = S.signal.chats.find((c) => c.id === el.dataset.id);
-      if (!targetChat) return;
-      S.signal.activeChatId = targetChat.id;
-      if (targetChat.requestState === "accepted") {
-        if (targetChat.unread > 0) targetChat.unreadBanner = targetChat.unread;
-        targetChat.unread = 0;
-      }
-      S.signal.overflowOpen = false;
-      S.signal.sheet = null;
-      S.signal.inChatSearchOpen = false;
-      S.signal.inChatSearchQuery = "";
-      S.signal.inChatMatchIdx = 0;
-      resetSignalComposer(S.signal);
-      S.signal.playingAudioId = null;
-      S.signal.playingAudioSec = 0;
-      S.signal.groupDescEditing = false;
-      syncSignalBadge(S);
+      if (targetChat) openSignalChat(S, targetChat);
     },
-    "sig-close-chat": (S) => {
-      const active = getActiveChat(S.signal);
-      if (active) active.unreadBanner = 0;
-      S.signal.activeChatId = null;
-      S.signal.inChatSearchOpen = false;
-      S.signal.inChatSearchQuery = "";
-      S.signal.inChatMatchIdx = 0;
-      resetSignalComposer(S.signal);
-      S.signal.playingAudioId = null;
-      S.signal.playingAudioSec = 0;
-      S.signal.groupDescEditing = false;
-    },
+    "sig-close-chat": (S) => { closeSignalChat(S.signal); },
     "sig-thread-search-toggle": (S) => {
       S.signal.inChatSearchOpen = !S.signal.inChatSearchOpen;
       if (!S.signal.inChatSearchOpen) {
@@ -2619,7 +2621,8 @@ P.registerDomain("signal", {
         destChat.lastMessageAt = Date.now();
         S.signal.sheet = null;
         S.signal.forwardMsgId = null;
-        S.signal.activeChatId = destChat.id;
+        if (destChat !== fromChat) openSignalChat(S, destChat);
+        destChat.unreadBanner = 0;
         ctx.showToast(`Forwarded to ${destChat.title}`);
       }
     },
@@ -2687,8 +2690,8 @@ P.registerDomain("signal", {
     "sig-confirm-delete-chat": (S, _el, ctx) => {
       const chat = getActiveChat(S.signal);
       if (chat) {
+        closeSignalChat(S.signal);
         S.signal.chats = S.signal.chats.filter((c) => c.id !== chat.id);
-        S.signal.activeChatId = null;
       }
       S.signal.deleteChatConfirm = false;
       S.signal.sheet = null;
@@ -2765,21 +2768,21 @@ P.registerDomain("signal", {
           return;
         }
         if (prop.back) {
-          sig.activeChatId = null;
-          sig.inChatSearchOpen = false;
-          sig.inChatSearchQuery = "";
-          sig.replyToMsgId = null;
-          sig.composerText = "";
+          closeSignalChat(sig);
         } else {
           sig.composerText = prop.text;
         }
         prop.status = "approved";
         return;
       }
+      const tc = sig.chats.find((c) => c.id === prop.chatId);
+      if (prop.kind === "send" && !canComposeSignal(sig, tc)) {
+        ctx.showToast(`Can't send to ${tc.title}`);
+        return;
+      }
       prop.status = "approved";
       if (sig.stagedDraft?.proposalId === prop.id) sig.stagedDraft = null;
       if (prop.kind === "send") {
-        const tc = sig.chats.find((c) => c.id === prop.chatId);
         if (tc) {
           const newMsg = {
             id: `sm-${Date.now()}`, from: "me", senderName: "You", text: prop.text,
@@ -2790,10 +2793,9 @@ P.registerDomain("signal", {
           tc.lastMessageAt = Date.now();
           ctx.showToast(`Sent to ${tc.title}`, "Undo", () => {
             tc.messages = tc.messages.filter((x) => x.id !== newMsg.id);
-          });
+          }, sig.settings.undoWindowSec * 1000);
         }
       } else if (prop.kind === "timer") {
-        const tc = sig.chats.find((c) => c.id === prop.chatId);
         if (tc) {
           tc.disappearingSec = prop.timerSec || 86400;
           ctx.showToast(`Disappearing timer set to 24h in ${tc.title}`);
@@ -2805,8 +2807,9 @@ P.registerDomain("signal", {
     },
     "sig-proposal-edit": (S, el) => {
       const prop = S.signal.proposals.find((p) => p.id === el.dataset.id);
-      if (S.signal.stage === "authenticated" && prop?.status === "pending" && prop.kind === "send" && prop.chatId) {
-        S.signal.activeChatId = prop.chatId;
+      const chat = S.signal.chats.find((c) => c.id === prop?.chatId);
+      if (S.signal.stage === "authenticated" && prop?.status === "pending" && prop.kind === "send" && chat) {
+        if (chat !== getActiveChat(S.signal)) openSignalChat(S, chat);
         S.signal.stagedDraft = { chatId: prop.chatId, text: prop.text, proposalId: prop.id };
         S.signal.alphaPanelOpen = false;
       }
@@ -2898,7 +2901,7 @@ P.registerDomain("signal", {
       const name = el.dataset.name;
       const existing = sig.chats.find((c) => c.title === name);
       if (existing) {
-        sig.activeChatId = existing.id;
+        openSignalChat(S, existing);
       } else {
         const cid = `sig-c-${Date.now()}`;
         sig.chats.unshift({
@@ -2986,7 +2989,7 @@ P.registerDomain("signal", {
       if (!chat) return;
       chat.archived = !chat.archived;
       S.signal.sheet = null;
-      S.signal.activeChatId = null;
+      closeSignalChat(S.signal);
       syncSignalBadge(S);
       ctx.showToast(chat.archived ? "Chat archived" : "Chat unarchived", "Undo", () => {
         chat.archived = !chat.archived;
@@ -3212,7 +3215,7 @@ P.registerDomain("signal", {
   },
 
   onBack: (S) => {
-    if (S.view !== "Signal") return false;
+    if (S.view !== "Signal" || S.assistantDetent !== "Bar") return false;
     const sig = S.signal;
     if (sig.voiceRecording) { sig.voiceRecording = null; return true; }
     if (sig.signOutConfirm) { sig.signOutConfirm = false; return true; }
@@ -3227,7 +3230,7 @@ P.registerDomain("signal", {
     if (sig.sheet === "default-timer" || sig.sheet === "profile-edit" || sig.sheet === "pin-lock") { sig.sheet = "settings"; return true; }
     if (sig.sheet) { sig.sheet = null; return true; }
     if (sig.overflowOpen) { sig.overflowOpen = false; return true; }
-    if (sig.stage === "authenticated" && sig.activeChatId) { resetSignalComposer(sig); sig.activeChatId = null; return true; }
+    if (sig.stage === "authenticated" && sig.activeChatId) { closeSignalChat(sig); return true; }
     if (sig.stage !== "authenticated" && sig.stage !== "onboarding") { sig.stage = "onboarding"; return true; }
     return false;
   },

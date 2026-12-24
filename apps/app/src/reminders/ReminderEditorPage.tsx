@@ -384,7 +384,7 @@ export function ReminderEditorPage({
               key={preset.label}
               disabled={!canEdit}
               pressed={fields.dueDate === preset.value}
-              onPressedChange={() => patch({ dueDate: preset.value, alertMinutes: fields.alertMinutes ?? 0 })}
+              onPressedChange={() => patch({ dueDate: preset.value, ...(dated ? {} : { alertMinutes: fields.alertMinutes ?? 0 }) })}
             >
               {preset.label}
             </Chip>

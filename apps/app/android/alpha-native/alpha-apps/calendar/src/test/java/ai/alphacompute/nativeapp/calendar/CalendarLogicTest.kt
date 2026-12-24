@@ -2301,6 +2301,66 @@ class CalendarLogicTest {
         assertEquals(saved, rows.single())
     }
 
+    // spec/app/calendar/writing.md, "An existing event whose timing cannot be shown as a wall-clock span keeps its original time"
+    // spec/app/calendar/sharing.md, "A change the owner asked for opens the one event they pointed at in its form, and otherwise says why not"
+    @Test
+    fun calendarEditChangesAZeroLengthEventsPlaceButNeverItsTime() = runTest {
+        val event = standup().let { it.copy(providerEndMs = it.startEpochMs) }
+        val store = CalendarStore(FakeCalendarSystemProvider(events = mutableListOf(event)), zoneProvider = { utc }, todayProvider = { fixedToday })
+        assertNull(requestEdit(store))
+        val shown = requireNotNull(requestEdit(store, JSONObject().put("location", "Room A"))).getJSONObject("shown")
+        assertTrue(shown.getString("start") < shown.getString("end"))
+        val saved = requireNotNull(store.saveDraft(requireNotNull(store.uiState.value.draft).visit))
+        assertEquals("Room A", saved.location)
+        assertEquals(event.startEpochMs, saved.endEpochMs)
+    }
+
+    // spec/app/calendar/editor.md, "Story: Write an event"
+    @Test
+    fun allDayCoversOnlyTheDayOfATimedEventThatEndsAtMidnight() = runTest {
+        val store = CalendarStore(FakeCalendarSystemProvider(), zoneProvider = { utc }, todayProvider = { fixedToday })
+        store.refreshLocalCalendar()
+        val visit = store.openNewEventDraft(startHour = 23, prefillTitle = "Night shift")
+        val timed = store.uiState.value.draft
+        assertTrue(store.setDraftAllDay(visit, true))
+        assertTrue(store.setDraftAllDay(visit, false))
+        assertEquals(timed, store.uiState.value.draft)
+        assertTrue(store.setDraftAllDay(visit, true))
+        val saved = requireNotNull(store.saveDraft(visit))
+        assertEquals(fixedToday.atStartOfDay(utc).toInstant().toEpochMilli(), saved.startEpochMs)
+        assertEquals(fixedToday.plusDays(1).atStartOfDay(utc).toInstant().toEpochMilli(), saved.endEpochMs)
+    }
+
+    // spec/app/calendar/index.md, "A source Calendar may read was last asked for the day it is anchored to"
+    @Test
+    fun savingAnAgentEventInAnotherMonthShowsThatMonthsPhoneEvents() = runTest {
+        val day = LocalDate.of(2027, 3, 10)
+        val phoneEvent = standup(date = day)
+        val raw = FakeCalendarSystemProvider(
+            calendars = mutableListOf(CalendarAccount("1", "Personal", "owner@device", CalendarSource.DEVICE, true)),
+            events = mutableListOf(phoneEvent),
+        )
+        val provider = object : CalendarSystemProvider by raw {
+            override fun readEvents(windowStartMs: Long, windowEndMs: Long, calendars: List<CalendarAccount>) =
+                raw.readEvents(windowStartMs, windowEndMs, calendars)?.filter { it.startEpochMs in windowStartMs until windowEndMs }
+        }
+        val client = object : CalendarRemoteSyncClient by NoOpCalendarRemoteSyncClient {
+            override suspend fun fetchRemoteSnapshot(windowStartMs: Long, windowEndMs: Long, zone: ZoneId) = CalendarRemoteSnapshot(
+                calendars = listOf(CalendarAccount("primary", "Work", "one", CalendarSource.AGENT, true, true, "resident")),
+                agentConnected = true,
+            )
+            override suspend fun createAgentEvent(event: CalendarEvent, zone: ZoneId) = event
+        }
+        val store = CalendarStore(provider, client, zoneProvider = { utc }, todayProvider = { fixedToday })
+        store.refreshLocalCalendar()
+        store.syncRemoteSources()
+        val saved = requireNotNull(store.saveDraft(store.openNewEventDraft(date = day, startHour = 14, prefillTitle = "Review")))
+        assertEquals(CalendarSource.AGENT, saved.source)
+        assertEquals(listOf(phoneEvent, saved), store.uiState.value.events)
+        assertEquals(saved, store.uiState.value.selectedEvent)
+        assertEquals(day, store.uiState.value.selectedDate)
+    }
+
     @Test
     fun durationUsesSavedDatesIncludingShortEventsAndClockChanges() {
         fun duration(draft: CalendarDraft, zone: ZoneId = utc): String {

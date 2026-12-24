@@ -493,19 +493,24 @@ class PreviewBoundary extends Component {
   }
 }
 
+/** An argument as another window can receive it: an event, an element or a function cannot be, and is left undefined. */
+function sendable(arg) {
+  try { return structuredClone(arg); } catch { return undefined; }
+}
+
 function bindArgs(raw, propNames, postToParent) {
   const out = {};
   const src = raw && typeof raw === "object" ? raw : {};
   for (const [k, v] of Object.entries(src)) {
     if (v === "__fn__" || (typeof k === "string" && /^on[A-Z]/.test(k) && typeof v !== "function")) {
-      out[k] = (...a) => postToParent({ type: "studio:action", prop: k, args: a });
+      out[k] = (...a) => postToParent({ type: "studio:action", prop: k, args: a.map(sendable) });
     } else {
       out[k] = v;
     }
   }
   for (const name of propNames || []) {
     if (/^on[A-Z]/.test(name) && typeof out[name] !== "function") {
-      out[name] = (...a) => postToParent({ type: "studio:action", prop: name, args: a });
+      out[name] = (...a) => postToParent({ type: "studio:action", prop: name, args: a.map(sendable) });
     }
   }
   return out;

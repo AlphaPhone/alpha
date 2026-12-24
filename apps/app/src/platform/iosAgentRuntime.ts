@@ -20,7 +20,10 @@ import {
   type UUID,
 } from "@elizaos/core";
 import type {
+  ClockAlarmRecord,
+  ClockSnapshot,
   ClockSound,
+  ClockTimerRecord,
   ReminderItemRecord,
   ReminderListColor,
   ReminderListIcon,
@@ -530,11 +533,12 @@ function buildDynamicSystemPrompt(options: {
   readonly nowDate: Date;
   readonly availableViews: readonly string[];
 }): string {
-  const isoDate = options.nowDate.toISOString().slice(0, 10);
+  const { nowDate } = options;
+  const localDate = [nowDate.getFullYear(), nowDate.getMonth() + 1, nowDate.getDate()].map((part) => String(part).padStart(2, "0")).join("-");
   const viewsList = options.availableViews.length > 0 ? options.availableViews.join(",") : DEFAULT_AVAILABLE_VIEWS.join(",");
   const lines = [
     "You are Alpha, the personal assistant on Alpha Phone by Alpha Compute. Be direct, warm, and concise in plain text (no JSON/markup).",
-    `Date: ${isoDate}. Views: ${viewsList}.`,
+    `Date: ${localDate}. Views: ${viewsList}.`,
     "Use tools for views, Notes, Clock, Reminders, Calendar, Photos, and Safari. Only confirm actions whose tools ran this turn; never fabricate data.",
   ];
   const label = options.activeModelLabel?.trim() ?? "";
@@ -1254,8 +1258,40 @@ function parseTimestampMs(raw: unknown): number | undefined {
   }
   const str = asString(raw);
   if (!str) return undefined;
-  const parsed = Date.parse(str);
+  const parsed = Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(str) ? `${str}T00:00` : str);
   return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+interface NativeNotice {
+  readonly id: string;
+  readonly title: string;
+  readonly body: string;
+  readonly fireAtMs: number;
+}
+
+function alarmNotice(alarm: ClockAlarmRecord, nowMs = Date.now()): NativeNotice {
+  return {
+    id: `alarm-${alarm.id}`,
+    title: alarm.label || "Alarm",
+    body: `Alarm for ${formatAlarmDisplayTime(alarm.hour, alarm.minute)}`,
+    fireAtMs: alarm.snoozeUntilMs ?? alarm.fireAtMs ?? computeNextAlarmFireAtMs(alarm.hour, alarm.minute, nowMs),
+  };
+}
+
+function timerNotice(timer: ClockTimerRecord, nowMs = Date.now()): NativeNotice {
+  return {
+    id: `timer-${timer.id}`,
+    title: timer.label ? `Timer: ${timer.label}` : "Timer Done",
+    body: `Your ${formatDurationLabel(timer.durationMs)} timer has finished.`,
+    fireAtMs: timer.endAtMs ?? nowMs + timer.durationMs,
+  };
+}
+
+function pendingClockNotices({ alarms, timers }: ClockSnapshot, nowMs: number): NativeNotice[] {
+  return [
+    ...alarms.filter((alarm) => alarm.enabled).map((alarm) => alarmNotice(alarm, nowMs)),
+    ...timers.filter((timer) => timer.status === "running").map((timer) => timerNotice(timer, nowMs)),
+  ].filter((notice) => notice.fireAtMs > nowMs);
 }
 
 class NativeNotificationCoordinator {
@@ -1267,7 +1303,7 @@ class NativeNotificationCoordinator {
   }
 
   /** Request permission once if needed and schedule a local iOS notification. */
-  async schedule(input: { readonly id: string; readonly title: string; readonly body: string; readonly fireAtMs: number }): Promise<boolean> {
+  async schedule(input: NativeNotice): Promise<boolean> {
     if (!this.bridge) return false;
     if (!this.permissionGranted) {
       const perm = await this.bridge.requestPermission().catch(() => ({ granted: false }));
@@ -1283,6 +1319,19 @@ class NativeNotificationCoordinator {
     if (!this.bridge) return false;
     const res = await this.bridge.cancelNotification({ id }).catch(() => ({ ok: false }));
     return res.ok;
+  }
+
+  /** Bring the scheduled Clock notifications from what `before` rang for to what `after` rings for. */
+  async followClock(before: ClockSnapshot, after: ClockSnapshot, nowMs = Date.now()): Promise<void> {
+    const scheduled = pendingClockNotices(before, nowMs);
+    const due = pendingClockNotices(after, nowMs);
+    for (const { id } of scheduled) {
+      if (!due.some((notice) => notice.id === id)) await this.cancel(id);
+    }
+    for (const notice of due) {
+      const kept = scheduled.find(({ id }) => id === notice.id);
+      if (kept?.fireAtMs !== notice.fireAtMs || kept.title !== notice.title) await this.schedule(notice);
+    }
   }
 }
 
@@ -1597,13 +1646,7 @@ function buildAlphaClockPlugin(
     const durationMs = Math.max(1_000, Math.round(durationSeconds * 1_000));
     const timer = clock.createTimer({ durationMs, label, startImmediately: true });
     const durationText = formatDurationLabel(timer.durationMs);
-    const fireAtMs = timer.endAtMs ?? Date.now() + timer.durationMs;
-    const notificationScheduled = await notifier.schedule({
-      id: `timer-${timer.id}`,
-      title: label ? `Timer: ${label}` : "Timer Done",
-      body: `Your ${durationText} timer has finished.`,
-      fireAtMs,
-    });
+    const notificationScheduled = await notifier.schedule(timerNotice(timer));
     onDomainMutated?.("clock", "CLOCK_TIMER");
     return {
       success: true,
@@ -1634,13 +1677,7 @@ function buildAlphaClockPlugin(
     const label = typeof params.label === "string" ? params.label.trim() : "";
     const alarm = clock.createAlarm({ hour: Math.trunc(hour), minute: Math.trunc(minute), label });
     const displayTime = formatAlarmDisplayTime(alarm.hour, alarm.minute);
-    const fireAtMs = computeNextAlarmFireAtMs(alarm.hour, alarm.minute);
-    const notificationScheduled = await notifier.schedule({
-      id: `alarm-${alarm.id}`,
-      title: label || "Alarm",
-      body: `Alarm for ${displayTime}`,
-      fireAtMs,
-    });
+    const notificationScheduled = await notifier.schedule(alarmNotice(alarm));
     onDomainMutated?.("clock", "CLOCK_ALARM");
     return {
       success: true,
@@ -1731,7 +1768,8 @@ function buildAlphaRemindersPlugin(reminders: IosRemindersStore, onDomainMutated
     const updated = reminders.completeItem(id);
     if (!updated) return { success: false, text: `Reminder "${id}" not found.` };
     onDomainMutated?.("reminders", "REMINDERS_COMPLETE");
-    return { success: true, text: `Completed reminder: "${updated.title}".`, data: { item: updated } };
+    const next = updated.completed ? "" : ` Next due ${updated.dueDate}.`;
+    return { success: true, text: `Completed reminder: "${updated.title}".${next}`, data: { item: updated } };
   });
 
   const deleteAction = paramsAction({
@@ -2416,6 +2454,10 @@ export class IosElizaAgentHost {
       return { status: 200, data: { aborted: true, roomId, reason, outcome: "stopped" } };
     }
     if (pathname.startsWith("/api/notes")) return this.handleNotesRoute(method, pathname, body);
+    if (method === "POST" && pathname === "/api/alpha/notes/browser-cleanup") {
+      this.notes.completeRecordingCleanup(body.operationId);
+      return { status: 200, data: { status: "confirmed" } };
+    }
     if (pathname.startsWith("/api/alpha/clock")) return this.handleClockRoute(method, pathname, body);
     if (pathname.startsWith("/api/alpha/reminders")) return this.handleRemindersRoute(method, pathname, parsedUrl.searchParams, body);
     if (pathname.startsWith("/api/alpha/local-llm")) return this.handleLocalLlmRoute(method, pathname);
@@ -2435,7 +2477,7 @@ export class IosElizaAgentHost {
     return { status: 200, data: { ok: true } };
   }
 
-  /** Handle a streaming SSE route (`POST /api/conversations/:id/messages/stream`) through `@elizaos/core`. */
+  /** Handle a streaming SSE route: a turn (`POST /api/conversations/:id/messages/stream`) through `@elizaos/core`, or the event feed (`GET /api/events`), which stays open and quiet until it is aborted. */
   async stream(
     input: IosAgentRouteInput,
     emit: (sseChunk: string) => void,
@@ -2444,11 +2486,17 @@ export class IosElizaAgentHost {
     const parsedUrl = new URL(input.path, "http://alpha.local");
     const pathname = parsedUrl.pathname;
     const body = asRecord(input.body);
-    let conversationId = "ios-conv-default";
-    if (pathname.startsWith("/api/conversations/") && pathname.endsWith("/messages/stream")) {
-      const mid = pathname.slice("/api/conversations/".length, -"/messages/stream".length);
-      conversationId = decodeURIComponent(mid);
+    if (pathname === "/api/events") {
+      await new Promise<void>((resolve) => {
+        if (signal?.aborted) resolve();
+        else signal?.addEventListener("abort", () => resolve(), { once: true });
+      });
+      return;
     }
+    if (!pathname.startsWith("/api/conversations/") || !pathname.endsWith("/messages/stream")) {
+      throw new Error(`The on-device agent does not stream ${pathname}.`);
+    }
+    const conversationId = decodeURIComponent(pathname.slice("/api/conversations/".length, -"/messages/stream".length));
     const userText = typeof body.text === "string" ? body.text : "";
     const clientMessageId = asString(body.clientMessageId);
 
@@ -2538,7 +2586,8 @@ export class IosElizaAgentHost {
   private async handleModelTextGeneration(params: unknown): Promise<string> {
     const extracted = extractModelParams(params);
     const effectiveSignal = extracted.signal ?? this.activeModelSignal;
-    const allowedToolNames = extracted.tools.length > 0 ? new Set(extracted.tools.map((t) => t.name)) : undefined;
+    const knownTools = extracted.tools.length > 0 ? extracted.tools : this.runtime?.actions ?? [];
+    const allowedToolNames = new Set(knownTools.map((t) => t.name));
     this.lastModelStep = { text: "", toolCalls: [], engine: "", finishReason: "" };
     const systemFor = (activeModelLabel: string): string => {
       const includeModelIdentity = isModelIdentityQuestion(latestUserPromptText(extracted.messages, extracted.prompt));
@@ -3492,7 +3541,11 @@ export class IosElizaAgentHost {
     }
     if (method === "POST" && pathname === "/api/notes/interact") {
       const capability = asString(body.capability) ?? "get-notes";
-      const result = this.notes.interact(capability, asRecord(body.params));
+      const params = asRecord(body.params);
+      if (this.notes.isStale(params.expectedRevision)) {
+        return { status: 409, data: { requestId: makeUuid(), success: false, error: "The notes changed since this was prepared." } };
+      }
+      const result = this.notes.interact(capability, params);
       if (
         capability === "create-note" ||
         capability === "update-note" ||
@@ -3507,12 +3560,15 @@ export class IosElizaAgentHost {
       };
     }
     if (method === "POST" && pathname === "/api/notes/trash/erase") {
+      if (this.notes.isStale(body.expectedRevision)) {
+        return { status: 409, data: { success: false, error: { code: "NOTES_EDIT_CONFLICT", message: "The notes changed since this was prepared." } } };
+      }
       const erased = this.notes.eraseTrash(body);
       if (erased.erased > 0) this.emitLiveEvent("notes", "erase-trash");
       return { status: 200, data: { success: true, data: erased } };
     }
-    if (method === "GET" && pathname === "/api/notes/trash/recording-cleanup") {
-      return { status: 200, data: { success: true, data: [] } };
+    if (method === "GET" && pathname === "/api/notes/trash/recordings") {
+      return { status: 200, data: { success: true, data: this.notes.pendingRecordingCleanup() } };
     }
     return { status: 200, data: { success: true, data: this.notes.snapshot() } };
   }
@@ -3522,7 +3578,10 @@ export class IosElizaAgentHost {
       return { status: 200, data: this.clock.snapshot() };
     }
     if (method === "PUT" && pathname === "/api/alpha/clock") {
-      return { status: 200, data: this.clock.sync(body) };
+      const before = this.clock.snapshot();
+      const after = this.clock.sync(body);
+      void this.notifier.followClock(before, after).catch(() => undefined);
+      return { status: 200, data: after };
     }
     if (method === "POST" && pathname === "/api/alpha/clock/alarms") {
       const hour = asNumber(body.hour);
@@ -3539,12 +3598,7 @@ export class IosElizaAgentHost {
         snoozeMinutes: asNumber(body.snoozeMinutes),
       });
       if (alarm.enabled) {
-        void this.notifier.schedule({
-          id: `alarm-${alarm.id}`,
-          title: alarm.label || "Alarm",
-          body: `Alarm for ${formatAlarmDisplayTime(alarm.hour, alarm.minute)}`,
-          fireAtMs: computeNextAlarmFireAtMs(alarm.hour, alarm.minute),
-        }).catch(() => undefined);
+        void this.notifier.schedule(alarmNotice(alarm)).catch(() => undefined);
       }
       this.emitLiveEvent("clock", "clock-alarm-create");
       return { status: 201, data: { alarm, snapshot: this.clock.snapshot() } };
@@ -3567,12 +3621,7 @@ export class IosElizaAgentHost {
         startImmediately: typeof body.startImmediately === "boolean" ? body.startImmediately : true,
       });
       if (timer.status === "running") {
-        void this.notifier.schedule({
-          id: `timer-${timer.id}`,
-          title: timer.label ? `Timer: ${timer.label}` : "Timer Done",
-          body: `Your ${formatDurationLabel(timer.durationMs)} timer has finished.`,
-          fireAtMs: timer.endAtMs ?? Date.now() + timer.durationMs,
-        }).catch(() => undefined);
+        void this.notifier.schedule(timerNotice(timer)).catch(() => undefined);
       }
       this.emitLiveEvent("clock", "clock-timer-create");
       return { status: 201, data: { timer, snapshot: this.clock.snapshot() } };
@@ -3665,7 +3714,7 @@ export class IosElizaAgentHost {
       if (method === "POST" && action === "complete") {
         const item = this.reminders.completeItem(id);
         if (item) this.emitLiveEvent("reminders", "reminder-item-complete");
-        return item ? { status: 200, data: { item, nextItem: null, snapshot: this.reminders.snapshot() } } : { status: 404, data: { error: "reminder_not_found" } };
+        return item ? { status: 200, data: { item, nextItem: item.completed ? null : item, snapshot: this.reminders.snapshot() } } : { status: 404, data: { error: "reminder_not_found" } };
       }
       if (method === "POST" && action === "reopen") {
         const reopenPatch = {
@@ -3686,7 +3735,8 @@ export class IosElizaAgentHost {
         return item ? { status: 200, data: { item, snapshot: this.reminders.snapshot() } } : { status: 404, data: { error: "reminder_not_found" } };
       }
       if (method === "POST" && action === "snooze") {
-        const snoozedUntilMs = body.snoozedUntilMs === null ? null : asNumber(body.snoozedUntilMs);
+        const until = body.untilMs ?? body.snoozedUntilMs;
+        const snoozedUntilMs = until === null ? null : asNumber(until);
         if (snoozedUntilMs === undefined) return { status: 400, data: { error: "invalid_snooze_until" } };
         const item = this.reminders.snoozeItem(id, snoozedUntilMs);
         if (item) this.emitLiveEvent("reminders", "reminder-item-snooze");

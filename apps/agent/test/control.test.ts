@@ -349,11 +349,11 @@ describe("Native app control (spec/app/control/index.md, \"Story: Control a thir
       opId: deniedOp.opId,
       outcome: "refused",
       refusalCode: "PROFILE_WRITE_DENIED",
-      result: { failedKeys: ["dnd_mode", "notification_silence"] },
+      result: { failedKeys: ["dnd_mode", "screen_timeout_seconds"] },
     });
     expect(await deniedApply).toMatchObject({
       success: false,
-      data: { status: "refused", code: "PROFILE_WRITE_DENIED", result: { failedKeys: ["dnd_mode", "notification_silence"] } },
+      data: { status: "refused", code: "PROFILE_WRITE_DENIED", result: { failedKeys: ["dnd_mode", "screen_timeout_seconds"] } },
     });
 
     const summary = await callControlRoute(routes, "GET", "/api/alpha/control/state");
@@ -511,7 +511,7 @@ describe("Native app control (spec/app/control/index.md, \"Story: Control a thir
     expect(await callControlRoute(routes, "POST", "/api/alpha-control/observe", screen)).toMatchObject({
       body: { pendingOp: null, lease: { status: "LeaseRevoked", displayId: 0 } },
     });
-    expect((await callControlRoute(routes, "GET", "/api/alpha-control/next")).body).toEqual({ op: null });
+    expect((await callControlRoute(routes, "GET", "/api/alpha-control/next")).body).toEqual({ op: null, activeLease: null });
     expect(coordinator.readState().foreground.nodes).toHaveLength(1);
     const shown = await callControlRoute(routes, "GET", "/api/alpha/control/state");
     expect(shown.body).toMatchObject({ foreground: { nodes: [], webUri: null, screenshotBase64: null, packageName: FIREFOX } });
@@ -560,7 +560,7 @@ describe("Native app control (spec/app/control/index.md, \"Story: Control a thir
     canceled.abort();
     expect(coordinator.readState()).toMatchObject({ pending: null, needsReconcile: true });
     expect((await answer).body).toMatchObject({ status: "refused" });
-    expect((await callControlRoute(routes, "GET", "/api/alpha-control/next")).body).toEqual({ op: null });
+    expect((await callControlRoute(routes, "GET", "/api/alpha-control/next")).body).toEqual({ op: null, activeLease: { leaseId: 1, displayId: 0 } });
     expect((await callControlRoute(routes, "POST", path, { ...target, phase: "probe" })).body)
       .toMatchObject({ code: "RECONCILIATION_REQUIRED" });
     observeFirefox(coordinator, [autoplaySwitch("Autoplay")], clock.now + 1);

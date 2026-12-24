@@ -42,7 +42,8 @@ import javax.net.ssl.HttpsURLConnection;
 public final class AlphaNetworkLocationPlugin extends Plugin {
  private static final long FRESH_SCAN_MS=120_000;
  private static final long SCAN_WAIT_MS=1_500;
- static final long LAST_KNOWN_MAX_AGE_MS=72L*60L*60L*1000L;
+ /** The page takes a position up to an hour old; the minute less is for the lookup that follows this check. */
+ static final long LAST_KNOWN_MAX_AGE_MS=59L*60L*1000L;
  static final float LAST_KNOWN_MAX_ACCURACY_METERS=500f;
  static final double COARSE_IP_ACCURACY_METERS=5_000d;
  static final double NO_RADIO_ACCURACY_METERS=1_000d;
@@ -53,6 +54,7 @@ public final class AlphaNetworkLocationPlugin extends Plugin {
    ||context.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)==PackageManager.PERMISSION_GRANTED;
  }
 
+ /** Latitude, longitude, accuracy in meters and the wall-clock time the fix was taken, or null. */
  static double[] lastKnownPreciseFix(Context context,LocationManager location){
   if(context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED)return null;
   if(location==null||!location.isLocationEnabled())return null;
@@ -80,7 +82,7 @@ public final class AlphaNetworkLocationPlugin extends Plugin {
    if(best==null||ageMs<bestAgeMs){best=candidate;bestAgeMs=ageMs;}
   }
   if(best==null)return null;
-  return new double[]{best.getLatitude(),best.getLongitude(),Math.max(best.getAccuracy(),100d)};
+  return new double[]{best.getLatitude(),best.getLongitude(),Math.max(best.getAccuracy(),100d),nowWallMs-Math.max(0L,bestAgeMs)};
  }
 
  static boolean preferLastKnownOverNetwork(double[] networkFix,boolean queryUsable,double[] lastKnownFix){
@@ -91,10 +93,10 @@ public final class AlphaNetworkLocationPlugin extends Plugin {
   return networkAccuracy>COARSE_IP_ACCURACY_METERS;
  }
 
- private static void resolveFix(PluginCall call,double[] fix,String fingerprint,NetworkLocationQuery query){
+ private static void resolveFix(PluginCall call,double[] fix,long takenAt,String fingerprint,NetworkLocationQuery query){
   JSObject result=new JSObject();
   result.put("latitude",fix[0]);result.put("longitude",fix[1]);result.put("accuracy",fix[2]);
-  result.put("timestamp",System.currentTimeMillis());result.put("fingerprint",fingerprint);
+  result.put("timestamp",takenAt);result.put("fingerprint",fingerprint);
   result.put("wifi",query.wifi.size());result.put("cells",query.cells.size());
   call.resolve(result);
  }
@@ -130,20 +132,20 @@ public final class AlphaNetworkLocationPlugin extends Plugin {
    try(OutputStream out=connection.getOutputStream()){out.write(body);}
    int status=connection.getResponseCode();
    if(status==404){
-    if(lastKnown!=null){resolveFix(call,lastKnown,"",query);return;}
+    if(lastKnown!=null){resolveFix(call,lastKnown,(long)lastKnown[3],"",query);return;}
     call.reject("No position is known for these signals","not-found");return;
    }
    if(status!=200){
-    if(lastKnown!=null){resolveFix(call,lastKnown,"",query);return;}
+    if(lastKnown!=null){resolveFix(call,lastKnown,(long)lastKnown[3],"",query);return;}
     call.reject("Network location service answered "+status,"unavailable");return;
    }
    double[] fix;
    try(InputStream in=connection.getInputStream()){fix=NetworkLocationQuery.parse(read(in));}
-   if(preferLastKnownOverNetwork(fix,queryUsable,lastKnown)){resolveFix(call,lastKnown,"",query);return;}
+   if(preferLastKnownOverNetwork(fix,queryUsable,lastKnown)){resolveFix(call,lastKnown,(long)lastKnown[3],"",query);return;}
    if(fix==null){call.reject("Network location answer was not usable","invalid-response");return;}
-   resolveFix(call,fix,fingerprint,query);
+   resolveFix(call,fix,System.currentTimeMillis(),fingerprint,query);
   }catch(Exception failed){
-   if(lastKnown!=null){resolveFix(call,lastKnown,"",query);return;}
+   if(lastKnown!=null){resolveFix(call,lastKnown,(long)lastKnown[3],"",query);return;}
    call.reject("Network location service is unreachable","unavailable");
   }
   finally{if(connection!=null)connection.disconnect();}

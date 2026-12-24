@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.update
 
 internal const val UNCONFIRMED_SEND_NOTICE = "Gmail couldn’t confirm this send. Check Sent before sending again."
 internal const val SAVED_DRAFT_NOTICE = "Send the original draft in Gmail. Changes here are not saved to Gmail."
+private const val CHANGES_UNAVAILABLE_NOTICE = "Mailbox changes are unavailable"
 private const val UNCONFIRMED_MARK_NOTICE = "Gmail didn't confirm this change. Refresh Inbox before trying again."
 
 class InboxStore(
@@ -68,6 +69,14 @@ class InboxStore(
         _uiState.update { it.copy(isLoadingList = false) }
     }
 
+    internal fun deferListRead() {
+        _uiState.update { it.copy(listOwed = true) }
+    }
+
+    internal suspend fun resumeListRead() {
+        if (_uiState.value.awaitsListRead && cloudClient.isConnected) refreshFolderList()
+    }
+
     fun readSettingsImages(allowed: Boolean) {
         _uiState.update { state ->
             state.copy(
@@ -116,13 +125,24 @@ class InboxStore(
     fun updateSearchQuery(query: String) {
         if (query == _uiState.value.searchQuery) return
         listRead++
-        _uiState.update { it.copy(searchQuery = query, isLoadingList = false, nextPageToken = null) }
+        _uiState.update {
+            val shown = if (query.isBlank() && it.listedQuery.isNotBlank()) it.savedFolder() else it
+            shown.copy(searchQuery = query, isLoadingList = false, nextPageToken = null, listOwed = query.isBlank())
+        }
     }
 
     fun toggleUnreadOnly() {
         listRead++
-        _uiState.update { it.copy(unreadOnly = !it.unreadOnly, isLoadingList = false, nextPageToken = null) }
+        _uiState.update {
+            val shown = if (it.unreadOnly && it.listedQuery.isBlank()) it.savedFolder() else it
+            shown.copy(unreadOnly = !it.unreadOnly, isLoadingList = false, nextPageToken = null)
+        }
     }
+
+    private fun InboxUiState.savedFolder(): InboxUiState = copy(
+        messages = activeAccountId?.let { cache.loadFolderMessages(it, folder) }.orEmpty(),
+        listedQuery = "",
+    )
 
     private fun switchMailbox(
         accounts: List<GoogleMailAccount>,
@@ -199,7 +219,7 @@ class InboxStore(
     suspend fun refreshAll(): Boolean {
         val request = ++accessRead
         val list = ++listRead
-        _uiState.update { it.copy(isLoadingList = true) }
+        _uiState.update { it.copy(isLoadingList = true, listOwed = true) }
         val result = cloudClient.fetchAccounts(_uiState.value.accounts)
         if (request != accessRead) return false
         return when (result) {
@@ -238,6 +258,7 @@ class InboxStore(
                             InboxConnectionStatus.OFFLINE_CACHE
                         },
                         isLoadingList = false,
+                        listOwed = false,
                         statusNotice = (result as? CloudCallResult.Failed)?.reason,
                     )
                 }
@@ -272,6 +293,7 @@ class InboxStore(
                 shownImageMessageIds = emptySet(),
                 isLoadingThread = false,
                 messages = cached,
+                listedQuery = "",
                 nextPageToken = null,
             )
         }
@@ -290,7 +312,7 @@ class InboxStore(
         val pageToken = if (loadMore) state.nextPageToken else null
         if (loadMore && pageToken.isNullOrBlank()) return false
 
-        _uiState.update { it.copy(isLoadingList = true) }
+        _uiState.update { it.copy(isLoadingList = true, listOwed = it.listOwed || !loadMore) }
         val request = ++listRead
         val res = if (state.folder == MailFolder.DRAFTS && state.searchQuery.isBlank() && !state.unreadOnly) {
             cloudClient.fetchDrafts(account.connectionId, pageToken = pageToken)
@@ -319,8 +341,10 @@ class InboxStore(
                     it.copy(
                         connectionStatus = InboxConnectionStatus.CONNECTED,
                         messages = combined,
+                        listedQuery = state.searchQuery.trim(),
                         nextPageToken = res.value.nextPageToken,
                         isLoadingList = false,
+                        listOwed = false,
                         lastSyncedAtMs = nowProvider(),
                     )
                 }
@@ -333,7 +357,9 @@ class InboxStore(
                     it.copy(
                         connectionStatus = InboxConnectionStatus.OFFLINE_CACHE,
                         messages = if (it.messages.isEmpty()) cached else it.messages,
+                        listedQuery = if (it.messages.isEmpty()) "" else it.listedQuery,
                         isLoadingList = false,
+                        listOwed = false,
                     )
                 }
                 false
@@ -342,6 +368,7 @@ class InboxStore(
                 _uiState.update {
                     it.copy(
                         isLoadingList = false,
+                        listOwed = false,
                         statusNotice = res.reason,
                     )
                 }
@@ -398,6 +425,7 @@ class InboxStore(
                 composeSender = null,
                 isLoadingThread = false,
                 isLoadingList = false,
+                listOwed = true,
                 shownImageMessageIds = emptySet(),
                 statusNotice = null,
             )
@@ -599,7 +627,7 @@ class InboxStore(
     }
 
     suspend fun archiveMessage(messageId: String): Boolean =
-        relabelWithUndo(
+        "INBOX" in message(messageId)?.labels.orEmpty() && relabelWithUndo(
             messageId = messageId,
             kind = "archive",
             undoKind = "unarchive",
@@ -616,6 +644,12 @@ class InboxStore(
             removeFromFolders = MailFolder.entries.toSet(),
         )
 
+    private fun canChangeMail(state: InboxUiState): Boolean {
+        if (state.activeAccount?.canModify == true && state.connectionStatus == InboxConnectionStatus.CONNECTED) return true
+        _uiState.update { it.copy(statusNotice = CHANGES_UNAVAILABLE_NOTICE) }
+        return false
+    }
+
     private suspend fun relabelWithUndo(
         messageId: String,
         kind: String,
@@ -625,7 +659,7 @@ class InboxStore(
     ): Boolean {
         val state = _uiState.value
         val account = state.activeAccount ?: return false
-        if (!account.canModify || state.isOperating || state.connectionStatus != InboxConnectionStatus.CONNECTED) return false
+        if (state.isOperating || !canChangeMail(state)) return false
         val visit = mailbox
         val target = message(messageId) ?: return false
         val sourceFolder = state.folder
@@ -689,6 +723,7 @@ class InboxStore(
                         statusNotice = notice,
                     )
                 }
+                updateMessageInState(messageId) { it.copy(historyId = res.value) }
                 persistCurrentFolderCache()
                 true
             }
@@ -728,39 +763,34 @@ class InboxStore(
         val state = _uiState.value
         val pending = state.pendingUndo ?: return false
         val account = state.activeAccount?.takeIf { it.connectionId == pending.accountId } ?: return false
-        if (!account.canModify || state.isOperating || state.connectionStatus != InboxConnectionStatus.CONNECTED) return false
+        if (state.isOperating || !canChangeMail(state)) return false
         val visit = mailbox
         if (!active()) return false
         _uiState.update { it.copy(pendingUndo = null, statusNotice = null, isOperating = true) }
-        val origin = _uiState.value
-        fun stillCurrent() = mailbox == visit && active() && _uiState.value === origin
+        fun stillCurrent() = mailbox == visit && active()
         val res = try {
             when (val current = cloudClient.readThreadOrMessage(account.connectionId, pending.message.id, pending.message.threadId)) {
                 is CloudCallResult.Ok -> {
-                    if (!stillCurrent()) {
-                        if (mailbox == visit) _uiState.update { it.copy(isOperating = false) }
-                        return false
-                    }
                     val latest = current.value.firstOrNull { it.summary.id == pending.message.id }?.summary
                     val historyId = latest?.historyId
                     if (historyId.isNullOrBlank()) CloudCallResult.Failed("Message changed. Refresh your mailbox.")
                     else cloudClient.relabelMessage(account.connectionId, pending.undoKind, pending.message.id, historyId, ::stillCurrent)
                 }
-                else -> current
+                is CloudCallResult.ReauthRequired -> current
+                is CloudCallResult.Offline -> current
+                is CloudCallResult.Failed -> current
             }
         } catch (failure: Throwable) {
             if (mailbox == visit) _uiState.update { it.copy(isOperating = false) }
             throw failure
         }
-        if (!stillCurrent()) {
-            if (mailbox == visit) _uiState.update { it.copy(isOperating = false) }
-            return false
-        }
+        if (mailbox != visit) return false
         return when (res) {
             is CloudCallResult.Ok -> {
+                invalidateListRead()
                 _uiState.update { cur ->
-                    val restoredMessages = if (cur.folder == pending.sourceFolder) {
-                        restoreAt(cur.messages, pending.message, pending.originalIndex)
+                    val restoredMessages = if (cur.folder == pending.sourceFolder && cur.listedQuery == state.listedQuery) {
+                        restoreAt(cur.messages, pending.message.copy(historyId = res.value), pending.originalIndex)
                     } else {
                         cur.messages
                     }
@@ -784,7 +814,7 @@ class InboxStore(
     suspend fun restoreMessage(messageId: String, active: () -> Boolean = { true }): Boolean {
         val state = _uiState.value
         val account = state.activeAccount ?: return false
-        if (!account.canModify || state.isOperating || state.connectionStatus != InboxConnectionStatus.CONNECTED) return false
+        if (state.isOperating || !canChangeMail(state)) return false
         val visit = mailbox
         val target = message(messageId) ?: return false
         if (!active() || target.historyId.isNullOrBlank()) return false
@@ -794,29 +824,30 @@ class InboxStore(
             "unarchive"
         }
         _uiState.update { it.copy(isOperating = true) }
-        val origin = _uiState.value
-        fun stillCurrent() = mailbox == visit && active() && _uiState.value === origin && message(messageId) == target
         val res = try {
-            cloudClient.relabelMessage(account.connectionId, kind, messageId, target.historyId.orEmpty(), ::stillCurrent)
+            cloudClient.relabelMessage(account.connectionId, kind, messageId, target.historyId) {
+                mailbox == visit && active()
+            }
         } catch (failure: Throwable) {
             if (mailbox == visit) _uiState.update { it.copy(isOperating = false) }
             throw failure
         }
-        if (!stillCurrent()) {
-            if (mailbox == visit) _uiState.update { it.copy(isOperating = false) }
-            return false
-        }
+        if (mailbox != visit) return false
         return when (res) {
             is CloudCallResult.Ok -> {
+                invalidateListRead()
                 _uiState.update { cur ->
-                    if (cur.folder != state.folder || message(messageId) != target) return@update cur
-                    val removeFromList = cur.folder == MailFolder.TRASH || cur.folder == MailFolder.ARCHIVE
+                    val removeFromList = cur.folder == state.folder &&
+                        (cur.folder == MailFolder.TRASH || cur.folder == MailFolder.ARCHIVE)
                     val nextList = if (removeFromList) {
                         cur.messages.filterNot { it.id == messageId }
                     } else {
                         cur.messages.map {
                             if (it.id == messageId) {
-                                it.copy(labels = (it.labels.filterNot { l -> l == "TRASH" } + "INBOX").distinct())
+                                it.copy(
+                                    labels = (it.labels.filterNot { l -> l == "TRASH" } + "INBOX").distinct(),
+                                    historyId = res.value,
+                                )
                             } else {
                                 it
                             }
@@ -952,7 +983,7 @@ class InboxStore(
         }
         val blocked = when {
             !account.canModify || state.connectionStatus != InboxConnectionStatus.CONNECTED || !cloudClient.isConnected ->
-                "Mailbox changes are unavailable"
+                CHANGES_UNAVAILABLE_NOTICE
             state.isOperating || mark != null && marking -> "A mailbox change is still in progress"
             mark != null && mark in doubtfulAtListRead -> UNCONFIRMED_MARK_NOTICE
             else -> null
@@ -992,7 +1023,8 @@ class InboxStore(
             return false
         }
         if (state.folder != _uiState.value.folder) return true
-        updateMessageInState(target.id) { msg ->
+        updateMessageInState(target.id) { old ->
+            val msg = old.copy(historyId = res.value)
             when (kind) {
                 LabelChange.READ -> msg.copy(isUnread = false, labels = msg.labels - "UNREAD")
                 LabelChange.UNREAD -> msg.copy(isUnread = true, labels = (msg.labels + "UNREAD").distinct())
@@ -1084,7 +1116,7 @@ class InboxStore(
         val replySubject = if (message.subject.startsWith("Re:", ignoreCase = true)) {
             message.subject
         } else {
-            "Re: ${message.subject}"
+            "Re: ${message.subject}".trim()
         }
         val ccList = if (replyAll) {
             (message.to + message.cc)
@@ -1125,7 +1157,7 @@ class InboxStore(
         val forwardSubject = if (message.subject.startsWith("Fwd:", ignoreCase = true)) {
             message.subject
         } else {
-            "Fwd: ${message.subject}"
+            "Fwd: ${message.shownSubject}"
         }
         _uiState.update {
             it.copy(
@@ -1194,6 +1226,11 @@ class InboxStore(
         val bccList = MailTextUtils.parseAddressList(draft.bccText)
         if (toList.isEmpty()) {
             _uiState.update { it.copy(statusNotice = "Enter at least one valid recipient email") }
+            return false
+        }
+        val unusable = listOf(draft.toText, draft.ccText, draft.bccText).flatMap(MailTextUtils::unusableAddresses)
+        if (unusable.isNotEmpty()) {
+            _uiState.update { it.copy(statusNotice = "Not an email address: ${unusable.joinToString(", ")}") }
             return false
         }
         if (!_uiState.compareAndSet(state, state.copy(isSending = true))) return false
@@ -1309,7 +1346,7 @@ class InboxStore(
     private fun persistCurrentFolderCache() {
         val state = _uiState.value
         val accountId = state.activeAccountId ?: return
-        if (state.searchQuery.isBlank() && !state.unreadOnly) {
+        if (state.listedQuery.isBlank() && !state.unreadOnly) {
             cache.saveFolderMessages(accountId, state.folder, state.messages)
         }
     }

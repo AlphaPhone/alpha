@@ -55,7 +55,7 @@ import { JumpToLatestButton, useChatScroll } from "../messaging/timeline.tsx";
 import { useStore } from "../runtime/ui.tsx";
 import { launcherTop } from "../shell/ui.tsx";
 import { StandaloneView } from "../surface.ts";
-import { SlackDesk, type SlackPerson, type SlackSearchRead, type SlackShown, type SlackUploadOutcome, sectionCounts } from "./desk.vibe";
+import { SlackDesk, type SlackPerson, type SlackSearchRead, type SlackShown, type SlackTellings, type SlackUploadOutcome, sectionCounts, slackPlace } from "./desk.vibe";
 import {
   formatSlackSearchChannel,
   formatSlackStatusEmoji,
@@ -64,13 +64,16 @@ import {
   slackMentionLabel,
   slackSender,
   parseSlackSlashCommand,
+  type SlackEdit,
+  slackEditedText,
+  slackEditOf,
   type SlackMentionText,
   slackMessageSummary,
   slackMrkdwnParts,
   slackReactionCode,
   slackReactionGlyph,
   slackReactionLabel,
-  slackTextParts,
+  slackRetyped,
 } from "./format.ts";
 import {
   type PreparedSlackUpload,
@@ -182,25 +185,15 @@ function bodyOf(text: string, directory: Directory, open: (user: SlackUserView) 
   return slackMrkdwnParts(text, (member, label) => mentionOf(directory, member, label, open));
 }
 
-/** A message being edited: the draft it starts from, with each mention written as it reads, and the Slack token each of those stands for, in order. */
-type Editing = { readonly ts: string; readonly original: string; readonly draft: string; readonly mentions: readonly { readonly reads: string; readonly token: string }[] };
+/** A message being edited: how it read before, and its edit so far. */
+type Editing = { readonly ts: string; readonly original: string; readonly edit: SlackEdit };
 
 function editingOf(message: SlackMessageView, directory: Directory): Editing {
-  const parts = slackTextParts(message.text);
-  const reads = (member: string, label: string | undefined) => `@${mentionText(directory)(member, label)}`;
   return {
     ts: message.ts,
     original: formatSlackText(message.text, mentionText(directory)),
-    draft: parts.map((part) => part.kind === "text" ? part.text : reads(part.member, part.label)).join(""),
-    mentions: parts.flatMap((part) => part.kind === "text" ? [] : [{ reads: reads(part.member, part.label), token: part.token }]),
+    edit: slackEditOf(message.text, mentionText(directory)),
   };
-}
-
-function editedText(editing: Editing, draft: string): string {
-  return editing.mentions.reduce(({ text, from }, { reads, token }) => {
-    const at = text.indexOf(reads, from);
-    return at === -1 ? { text, from } : { text: `${text.slice(0, at)}${token}${text.slice(at + reads.length)}`, from: at + token.length };
-  }, { text: draft, from: 0 }).text;
 }
 
 /** The direct conversation `open` is, when it is the one with `user`. */
@@ -897,6 +890,15 @@ function useSlackTimelineScroll(runtime: SlackRuntime, conversationKey: string) 
   return { awayFromBottom, bindSlackScroll, onJumpToLatest, handleJumpBlur, requestScrollToBottom, onFocusField };
 }
 
+function Outcomes({ feedback, told = {} }: { feedback: SlackShown["commandFeedback"]; told: SlackTellings | undefined }) {
+  return (
+    <div className="mx-auto w-full max-w-(--breakpoint-md) shrink-0">
+      {feedback === undefined ? null : <Banner variant={feedback.kind === "error" ? "destructive" : "info"} className="mx-3 mt-2">{feedback.text}</Banner>}
+      {Object.entries(told).map(([what, one]) => one === undefined ? null : <Banner key={what} variant={one.kind === "refused" ? "destructive" : "warn"} className="mx-3 mt-2">{one.text}</Banner>)}
+    </div>
+  );
+}
+
 function Conversation({ runtime, desk, shown, dismissed, onDismiss, thinList }: {
   runtime: SlackRuntime;
   desk: Desk;
@@ -940,7 +942,7 @@ function Conversation({ runtime, desk, shown, dismissed, onDismiss, thinList }: 
   const startEdit = (message: SlackMessageView) => {
     const started = editingOf(message, directoryOf(desk.shown.get(), desk));
     setEditing(started);
-    setDraft(started.draft);
+    setDraft(started.edit.draft);
     run(runtime, (d) => d.clearCommandFeedback());
   };
   const copyMessage = useCallback((message: SlackMessageView) => {
@@ -1031,6 +1033,7 @@ function Conversation({ runtime, desk, shown, dismissed, onDismiss, thinList }: 
         onDismiss={onDismiss}
         className="mx-auto max-h-[45%] w-full max-w-(--breakpoint-md) shrink-0 overflow-y-auto px-3 pt-2"
       />
+      <Outcomes feedback={shown.commandFeedback} told={shown.told[slackPlace(screen)]} />
       <div
         key={conversationKey}
         ref={bindSlackScroll}
@@ -1042,10 +1045,6 @@ function Conversation({ runtime, desk, shown, dismissed, onDismiss, thinList }: 
         className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-0 py-2"
       >
         <div className="mx-auto flex w-full max-w-(--breakpoint-md) flex-col pb-12">
-          {shown.commandFeedback?.kind === "error" ? <Banner variant="destructive" className="mx-3 mb-2">{shown.commandFeedback.text}</Banner> : null}
-          {shown.commandFeedback?.kind === "ok" ? <Banner variant="info" className="mx-3 mb-2">{shown.commandFeedback.text}</Banner> : null}
-          {shown.told?.kind === "not_sent" ? <Banner variant="destructive" className="mx-3 mb-2">Not sent</Banner> : null}
-          {shown.told?.kind === "unconfirmed" ? <Banner variant="warn" className="mx-3 mb-2">Slack didn’t confirm the message. Check before sending again.</Banner> : null}
           {!isThread && shown.older !== undefined ? (
             <div className="mb-2 flex justify-center px-3">
               <Button variant="secondary" size="sm" onClick={() => run(runtime, (d) => d.loadOlder())}>Load older messages</Button>
@@ -1119,25 +1118,31 @@ function Conversation({ runtime, desk, shown, dismissed, onDismiss, thinList }: 
         sendLabel={editing ? "Save edit" : "Send"}
         onValueChange={(next) => {
           if (shown.commandFeedback !== undefined) run(runtime, (d) => d.clearCommandFeedback());
+          const caret = draftFieldRef.current?.selectionEnd ?? next.length;
+          setEditing((current) => current === undefined ? undefined : { ...current, edit: slackRetyped(current.edit, next, caret) });
           setDraft(next);
         }}
         onSend={sendable ? () => {
           const text = draft.trim();
+          const giveBack = () => setDraft((current) => current === "" ? draft : current);
           setDraft("");
           if (editing !== undefined) {
-            const { ts } = editing;
-            const edited = editedText(editing, text);
+            const { ts, edit } = editing;
             setEditing(undefined);
-            run(runtime, (d) => d.edit(ts, edited));
+            run(runtime, (d) => d.edit(ts, slackEditedText(edit), () => {
+              if (draftFieldRef.current?.value !== "") return;
+              setEditing(editing);
+              giveBack();
+            }));
             return;
           }
           const slash = parseSlackSlashCommand(text);
           if (slash !== undefined) {
-            run(runtime, (d) => d.runCommand(slash.command, slash.text));
+            run(runtime, (d) => d.runCommand(slash.command, slash.text, giveBack));
             return;
           }
           requestScrollToBottom();
-          run(runtime, (d) => d.write(text, false));
+          run(runtime, (d) => d.write(text, false, giveBack));
         } : undefined}
       />
     </div>

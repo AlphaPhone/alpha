@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -47,7 +48,7 @@ data class ParsedOverlayReply(
 object OverlayRichTextParser {
     const val NATIVE_MAPS_PACKAGE: String = "ai.alphacompute.native.maps"
 
-    private val FENCE_LINE = Regex("^[ \\t]{0,3}(`{3,}|~{3,}).*$")
+    private val FENCE_LINE = Regex("^[ \\t]{0,3}(`{3,}(?=[^`]*$)|~{3,}).*$")
     private val TURN_TAG = Regex("[ \\t]*(?:\\[(?:answer|promise)\\](?!\\()|<(?:answer|promise)>)[ \\t]*")
     private val STREAMING_TURN_TAG_TAIL = Regex("(?:[\\[<](?:a(?:n(?:s(?:w(?:e(?:r)?)?)?)?)?|p(?:r(?:o(?:m(?:i(?:s(?:e)?)?)?)?)?)?)?|\\[(?:answer|promise)\\])$")
     private val INLINE_CODE_SPLIT = Regex("(`+[^`]*`+|`.*$)")
@@ -65,8 +66,8 @@ object OverlayRichTextParser {
     private val ORDERED_LIST_LINE = Regex("^ {0,3}(\\d{1,9})[.)][ \\t]+(.*)$")
     private val QUOTE_LINE = Regex("^ {0,3}>[ \\t]?(.*)$")
     private val RULE_LINE = Regex("^ {0,3}([-*_])(?:[ \\t]*\\1){2,}[ \\t]*$")
-    private val INLINE_LINK = Regex("^\\[([^\\]\\n]+)\\]\\(([^\\s)\\n]+)\\)")
-    private val BARE_HTTPS_LINK = Regex("^https://[^\\s<>()\\[\\]]+")
+    private val INLINE_LINK = Regex("^\\[([^\\]\\n]+)\\]\\(([^\\s()]+(?:\\([^\\s()]*\\)[^\\s()]*)*)\\)")
+    private val BARE_HTTPS_LINK = Regex("^https://[^\\s<>()\\[\\]]+(?:\\([^\\s<>()]*\\)[^\\s<>()\\[\\]]*)*")
     private const val MAX_INLINE_DEPTH = 8
 
     fun parse(rawText: String?, streaming: Boolean = false): ParsedOverlayReply {
@@ -371,6 +372,7 @@ object OverlayRichTextParser {
                             start,
                             end,
                         )
+                        addLink(LinkAnnotation.Url(href), start, end)
                     }
                     i += link.range.last + 1
                     continue
@@ -389,6 +391,7 @@ object OverlayRichTextParser {
                             start,
                             end,
                         )
+                        addLink(LinkAnnotation.Url(found), start, end)
                         i += found.length
                         continue
                     }
@@ -800,37 +803,37 @@ object OverlayRichTextParser {
             if (out.isNotEmpty() && out.last() != '\n') out.append('\n')
             val heading = HEADING_LINE.matchEntire(line)
             if (heading != null) {
-                out.append(stripInlineToPlain(heading.groupValues[1].trim(), 0))
+                out.append(stripInlineToPlain(heading.groupValues[1].trim(), spoken, 0))
                 i++
                 continue
             }
             val quote = QUOTE_LINE.matchEntire(line)
             if (quote != null) {
-                out.append(stripInlineToPlain(quote.groupValues[1].trim(), 0))
+                out.append(stripInlineToPlain(quote.groupValues[1].trim(), spoken, 0))
                 i++
                 continue
             }
             val bullet = UNORDERED_LIST_LINE.matchEntire(line)
             if (bullet != null) {
                 if (!spoken) out.append("\u2022 ")
-                out.append(stripInlineToPlain(bullet.groupValues[1].trim(), 0))
+                out.append(stripInlineToPlain(bullet.groupValues[1].trim(), spoken, 0))
                 i++
                 continue
             }
             val ordered = ORDERED_LIST_LINE.matchEntire(line)
             if (ordered != null) {
                 out.append(ordered.groupValues[1]).append(". ")
-                out.append(stripInlineToPlain(ordered.groupValues[2].trim(), 0))
+                out.append(stripInlineToPlain(ordered.groupValues[2].trim(), spoken, 0))
                 i++
                 continue
             }
-            out.append(stripInlineToPlain(line, 0))
+            out.append(stripInlineToPlain(line, spoken, 0))
             i++
         }
         return normalizeBlankLines(out.toString())
     }
 
-    private fun stripInlineToPlain(text: String, depth: Int): String {
+    private fun stripInlineToPlain(text: String, spoken: Boolean, depth: Int): String {
         if (text.isEmpty() || depth >= MAX_INLINE_DEPTH) return text
         val out = StringBuilder(text.length)
         val len = text.length
@@ -855,15 +858,27 @@ object OverlayRichTextParser {
             if (ch == '[') {
                 val link = INLINE_LINK.find(text.substring(i))
                 if (link != null) {
-                    out.append(stripInlineToPlain(link.groupValues[1], depth + 1))
+                    val label = stripInlineToPlain(link.groupValues[1], spoken, depth + 1)
+                    val href = link.groupValues[2]
+                    out.append(label)
+                    if (!spoken && label != href && href.startsWith("https://", ignoreCase = true)) out.append(" (").append(href).append(')')
                     i += link.range.last + 1
+                    continue
+                }
+            }
+            if (ch == 'h' && (i == 0 || !text[i - 1].isLetterOrDigit())) {
+                val bare = BARE_HTTPS_LINK.find(text.substring(i))
+                if (bare != null) {
+                    val found = trimTrailingLinkPunctuation(bare.value)
+                    out.append(found)
+                    i += found.length
                     continue
                 }
             }
             if (ch == '~' && i + 1 < len && text[i + 1] == '~') {
                 val close = findClosingDelimiter(text, i + 2, "~~")
                 if (close > i + 2) {
-                    out.append(stripInlineToPlain(text.substring(i + 2, close), depth + 1))
+                    out.append(stripInlineToPlain(text.substring(i + 2, close), spoken, depth + 1))
                     i = close + 2
                     continue
                 }
@@ -877,7 +892,7 @@ object OverlayRichTextParser {
                 val canOpen = run <= 3 && !after.isWhitespace() && (ch == '*' || !before.isLetterOrDigit())
                 val close = if (canOpen) findClosingDelimiter(text, i + width, mark) else -1
                 if (close > i + width) {
-                    out.append(stripInlineToPlain(text.substring(i + width, close), depth + 1))
+                    out.append(stripInlineToPlain(text.substring(i + width, close), spoken, depth + 1))
                     i = close + width
                     continue
                 }

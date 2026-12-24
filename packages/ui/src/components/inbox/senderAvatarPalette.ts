@@ -117,16 +117,16 @@ const multiPartPublicSuffixes = new Set([
   "co.za",
 ]);
 
-const canonicalBrandDomainAliases: Readonly<Record<string, string>> = {
+const canonicalBrandDomainAliases: ReadonlyMap<string, string> = new Map(Object.entries({
   "slackhq.com": "slack.com",
   "slack-mail.com": "slack.com",
   "dropboxmail.com": "dropbox.com",
   "facebookmail.com": "facebook.com",
   "makenotion.com": "notion.so",
   "discordapp.com": "discord.com",
-};
+}));
 
-const brandToneByDomain: Readonly<Record<string, SenderAvatarToneId>> = {
+const brandToneByDomain: ReadonlyMap<string, SenderAvatarToneId> = new Map(Object.entries<SenderAvatarToneId>({
   "github.com": "graphite",
   "google.com": "slate-blue",
   "stripe.com": "indigo",
@@ -140,7 +140,7 @@ const brandToneByDomain: Readonly<Record<string, SenderAvatarToneId>> = {
   "shopify.com": "sage",
   "airbnb.com": "terracotta",
   "notion.so": "graphite",
-};
+}));
 
 function extractEmailAddress(rawFrom: string): string | undefined {
   const bracketed = /<([^<>\s]+@[^<>\s]+)>/u.exec(rawFrom)?.[1];
@@ -165,7 +165,7 @@ function extractRootDomain(domain: string): string {
 }
 
 function canonicalizeCorporateDomain(rootDomain: string): string {
-  return canonicalBrandDomainAliases[rootDomain] ?? rootDomain;
+  return canonicalBrandDomainAliases.get(rootDomain) ?? rootDomain;
 }
 
 function stableHash(input: string): number {
@@ -208,7 +208,7 @@ export function resolveSenderAvatar(rawFrom: string | undefined, displayName: st
   const seedKey = rootDomain && !isPersonalDomain(rootDomain)
     ? rootDomain
     : email ?? (displayName.trim().toLowerCase() || "unknown");
-  const brandToneId = rootDomain ? brandToneByDomain[rootDomain] : undefined;
+  const brandToneId = rootDomain ? brandToneByDomain.get(rootDomain) : undefined;
   const brandTone = brandToneId ? tones.find((tone) => tone.id === brandToneId) : undefined;
   const tone = brandTone ?? tones[((stableHash(seedKey) % tones.length) + tones.length) % tones.length] ?? defaultTone;
   return {

@@ -277,7 +277,7 @@ internal class DriveApi(private val transport: DriveTransport) {
     suspend fun destination(account: DriveAccount, folder: DriveEntry?): DriveEntry {
         val data = call("$DRIVE/files/${folder?.id ?: "root"}", account.scope()) as JSONObject
         val result = data.getJSONObject("file").entry()
-        require(folder == null || (result.id == folder.id && result.name == folder.name))
+        require(folder == null || (result.id == folder.id && (folder.id == folder.drive || result.name == folder.name)))
         if (!result.can(DriveAction.CREATE)) throw DriveFailure(412)
         return result
     }

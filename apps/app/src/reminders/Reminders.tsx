@@ -1244,6 +1244,12 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
   const standalone = use(StandaloneView) === "Reminders";
   const [searchDraft, setSearchDraft] = useState<SearchDraft>({ query: "", revision: 0 });
   const shownSearch = useDeferredValue(searchDraft);
+  const searchOpen = state?.searchOpen === true;
+  const [searchWasOpen, setSearchWasOpen] = useState(searchOpen);
+  if (searchOpen !== searchWasOpen) {
+    setSearchWasOpen(searchOpen);
+    if (!searchOpen && searchDraft.query.trim() !== "") setSearchDraft({ query: "", revision: searchDraft.revision + 1 });
+  }
   const [listDialog, setListDialog] = useState<{ readonly open: boolean; readonly editing: ReminderListRecord | null }>({ open: false, editing: null });
   const { snapshot, hiddenIds, syncError } = storeView;
   const { review, deletingList, confirmClear, reviewDeletion, reviewClear, closeReview } = useBulkReview(state, snapshot);

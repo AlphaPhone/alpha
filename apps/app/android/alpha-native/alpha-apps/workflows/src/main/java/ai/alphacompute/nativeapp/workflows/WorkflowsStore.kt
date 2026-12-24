@@ -17,6 +17,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 
 class WorkflowsStore(
@@ -300,8 +301,7 @@ class WorkflowsStore(
 
     fun reviewRoutine(shown: WorkflowsUiState, action: RoutineAction): Boolean {
         if (uiState.value !== shown || shown.review != null || shown.routineReview != null ||
-            shown.isLoading || shown.isLoadingDetail || shown.savingEditor || shown.busyItemIds.isNotEmpty() ||
-            !agentClient.isLive
+            shown.isLoading || shown.isLoadingDetail || shown.savingEditor || !agentClient.isLive
         ) return false
         val draft = shown.editorDraft
         val selected = if (action == RoutineAction.SAVE) {
@@ -328,7 +328,8 @@ class WorkflowsStore(
             ) return false
             target
         }
-        return _uiState.compareAndSet(shown, shown.copy(routineReview = RoutineReview(action, selected, draft)))
+        if (selected != null && selected.id in shown.busyItemIds) return false
+        return _uiState.compareAndSet(shown, shown.atList().copy(routineReview = RoutineReview(action, selected, draft)))
     }
 
     suspend fun confirmRoutine(review: RoutineReview): Boolean {
@@ -351,7 +352,7 @@ class WorkflowsStore(
         val task = shown.selectedRoutine ?: return false
         val change = task.taskState?.change ?: return false
         if (uiState.value !== shown || shown.panel != WorkflowsPanel.ROUTINE_MENU || routine(task.id) !== task ||
-            !agentClient.isLive || shown.isLoadingDetail || shown.busyItemIds.isNotEmpty() ||
+            !agentClient.isLive || shown.isLoadingDetail || task.id in shown.busyItemIds ||
             shown.editorDraft != null || shown.routineReview != null || shown.review != null
         ) return false
         if (!_uiState.compareAndSet(shown, shown.atList())) return false
@@ -360,7 +361,7 @@ class WorkflowsStore(
             result = agentClient.applyScheduledTaskVerb(task.id, change)
             result == TaskChangeResult.APPLIED
         }
-        if (ok) refreshAll() else {
+        if (ok) refreshAfterReview() else {
             val notice = when {
                 result != TaskChangeResult.NOT_APPLICABLE -> "Task update unconfirmed"
                 change == TaskChange.REOPEN -> "This task can no longer be reopened."
@@ -400,7 +401,7 @@ class WorkflowsStore(
                     statusNotice = if (targetEnabled) "Enabled ${routine.name}" else "Paused ${routine.name}",
                 )
             }
-            refreshAll()
+            refreshAfterReview()
             return true
         }
         _uiState.update { it.copy(statusNotice = "Could not update ${routine.name}") }
@@ -409,36 +410,34 @@ class WorkflowsStore(
 
     private suspend fun runRoutineNow(routine: RoutineItem): Boolean {
         val routineId = routine.id
+        var result: RunNowResult = RunNowResult.Unconfirmed
         val started = runWhileBusy(routineId) {
-            when (routine.kind) {
-                AutomationKind.WORKFLOW -> {
-                    val run = agentClient.runWorkflowNow(routine)
-                    if (run != null) {
-                        _uiState.update { state ->
-                            val logs = listOf(run) + state.runLogs.filterNot { it.id == run.id }
-                            val selLogs = if (state.selectedRoutineId == routineId) {
-                                listOf(run) + state.selectedRoutineLogs.filterNot { it.id == run.id }
-                            } else {
-                                state.selectedRoutineLogs
-                            }
-                            state.copy(runLogs = logs, selectedRoutineLogs = selLogs)
-                        }
-                        true
-                    } else {
-                        false
-                    }
-                }
+            result = when (routine.kind) {
+                AutomationKind.WORKFLOW -> agentClient.runWorkflowNow(routine)
                 AutomationKind.TRIGGER -> agentClient.executeTriggerNow(routine.id)
                 AutomationKind.SCHEDULED_TASK -> agentClient.fireScheduledTask(routine.id)
             }
+            result is RunNowResult.Started
         }
-        if (started) {
-            _uiState.update { it.copy(statusNotice = "Started ${routine.name}") }
-            refreshAll()
-            return true
+        (result as? RunNowResult.Started)?.run?.let { run ->
+            _uiState.update { state ->
+                val logs = listOf(run) + state.runLogs.filterNot { it.id == run.id }
+                val selLogs = if (state.selectedRoutineId == routineId) {
+                    listOf(run) + state.selectedRoutineLogs.filterNot { it.id == run.id }
+                } else {
+                    state.selectedRoutineLogs
+                }
+                state.copy(runLogs = logs, selectedRoutineLogs = selLogs)
+            }
         }
-        _uiState.update { it.copy(statusNotice = "Could not run ${routine.name}") }
-        return false
+        val notice = when (result) {
+            is RunNowResult.Started -> "Started ${routine.name}"
+            RunNowResult.Refused -> "Could not run ${routine.name}"
+            RunNowResult.Unconfirmed -> "Run unconfirmed. Check run history before trying again."
+        }
+        _uiState.update { it.copy(statusNotice = notice) }
+        if (result != RunNowResult.Refused) refreshAfterReview()
+        return started
     }
 
     // spec/app/workflows/runs.md, "Story: Stop a run"
@@ -450,7 +449,7 @@ class WorkflowsStore(
     ): Boolean {
         if (shown !== uiState.value || !current() || !agentClient.isLive || shown.isLoadingDetail ||
             shown.review != null || shown.routineReview != null || shown.editorDraft != null ||
-            shown.busyItemIds.isNotEmpty() || routine(workflowId)?.kind != AutomationKind.WORKFLOW
+            runId in shown.busyItemIds || routine(workflowId)?.kind != AutomationKind.WORKFLOW
         ) return false
         val logs = if (shown.selectedRoutineId == null) shown.runLogs else shown.selectedRoutineLogs
         val row = logs.singleOrNull { it.id == runId && it.automationId == workflowId && it.canStop } ?: return false
@@ -462,7 +461,9 @@ class WorkflowsStore(
         }
         val reply = receipt
         if (reply == null) {
-            if (current() && uiState.value == shown) _uiState.update { it.copy(statusNotice = "Stop unconfirmed. Try again.") }
+            if (current() && uiState.value.selectedRoutineId == shown.selectedRoutineId) {
+                _uiState.update { it.copy(statusNotice = "Stop unconfirmed. Try again.") }
+            }
             return false
         }
         fun updated(log: WorkflowExecutionLog) = if (log.sameExecution(reply) && log.canStop) reply else log
@@ -674,10 +675,16 @@ class WorkflowsStore(
                     statusNotice = "Deleted ${trigger.name}",
                 )
             }
+            refreshAfterReview()
             return true
         }
         _uiState.update { it.copy(statusNotice = "Could not delete ${trigger.name}") }
         return false
+    }
+
+    private suspend fun refreshAfterReview() {
+        uiState.first { it.review == null && it.routineReview == null }
+        refreshAll()
     }
 
     private suspend inline fun runWhileBusy(id: String, block: () -> Boolean): Boolean {

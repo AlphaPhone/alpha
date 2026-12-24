@@ -19,9 +19,11 @@ class AlphaThemeProviderTest {
     fun providerResolvesPersistedThemeFromSharedPrefsStoreWithMaterialYouFallback() {
         val prefs = InMemorySettingsPreferenceStore()
         assertEquals(AlphaThemeMode.MaterialYou, AlphaThemeProvider.resolvePersistedThemeMode(prefs))
+        assertEquals(AlphaThemeMode.InkDark, AlphaThemeProvider.resolvePersistedThemeMode(prefs, AlphaThemeMode.InkDark))
 
         prefs.putString(SettingsPreferenceStore.KEY_THEME_MODE, AlphaThemeMode.TokyoNight.id)
         assertEquals(AlphaThemeMode.TokyoNight, AlphaThemeProvider.resolvePersistedThemeMode(prefs))
+        assertEquals(AlphaThemeMode.TokyoNight, AlphaThemeProvider.resolvePersistedThemeMode(prefs, AlphaThemeMode.InkDark))
 
         prefs.putString(SettingsPreferenceStore.KEY_THEME_MODE, "corrupted-value")
         assertEquals(AlphaThemeMode.MaterialYou, AlphaThemeProvider.resolvePersistedThemeMode(prefs))

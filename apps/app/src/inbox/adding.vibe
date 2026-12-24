@@ -1,5 +1,6 @@
 // spec/app/inbox/adding.md, "Story: Add files and people to my draft"
 import type { ContactCursor } from "@elizaos/os-bridges"
+import { reviewMailAttachment } from "@elizaos/plugin-files-client"
 import * as Inbox from "../../gen/app__inbox.effect.vibe"
 import * as Adding from "../../gen/app__inbox__adding.effect.vibe"
 import type { Effect as Out, Event, Picked } from "../../gen/app__inbox__adding.effect.vibe"
@@ -10,7 +11,7 @@ import { grantOf } from "../comms/index.vibe"
 import { SystemSettings } from "../platform/index.vibe"
 import { type Telephony, readAddressBook, telephony } from "../platform/index.vibe"
 import { type Job, answer, contained, reacting, run, started, together, untimed } from "../runtime/index.vibe"
-import { type Attached, Letters, acceptable, mibOf, policy } from "./composer.vibe"
+import { type Attached, Letters, type Words, acceptable, mibOf, policy } from "./composer.vibe"
 import { ownerChanges } from "./mailbox.vibe"
 import { From } from "../runtime/index.vibe"
 
@@ -175,6 +176,26 @@ effect function addedContact(draft: number, ticket: number, address: number): vo
   try ignore(exit(adding.send({ type: "closePeople" })))
 }
 
+/** Whether Gmail's route takes `file`: a text, PDF or picture file with bytes in it, of the kind its name and type say. */
+effect function sendable(file: Attached): boolean!! {
+  return file.size > 0 && Exit.isSuccess(try exit(reviewMailAttachment({ name: file.name, mimeType: file.mimeType, dataBase64: file.data ?? "" })))
+}
+
+const longestName = 120
+
+/** `name`, or the next free one like it where `files` already have it: Gmail's route takes each name once. */
+function distinctName(name: string, files: readonly Attached[]): string {
+  const taken = new Set(files.map((file) => file.name.toLowerCase()))
+  const ending = name.slice(Math.max(0, name.lastIndexOf(".")))
+  const stem = name.slice(0, name.length - ending.length)
+  let distinct = name
+  for (let copy = 2; taken.has(distinct.toLowerCase()); copy += 1) {
+    const tail = ` (${copy})${ending}`
+    distinct = `${stem.slice(0, longestName - tail.length)}${tail}`
+  }
+  return distinct
+}
+
 // spec/app/inbox/adding.md, "A file is attached to the draft open only once the picker gives one that fits within the room its account leaves; one too large, unreadable or without room is refused and said so"
 /** The picker's answer under `ticket`: what the owner chose, how many MiB it counts for, and whether the draft has room for it. */
 effect function picked(ticket: number): Event!!(Incoming | Drafts.Machine) {
@@ -189,8 +210,10 @@ effect function picked(ticket: number): Event!!(Incoming | Drafts.Machine) {
   if (mib > policy.mib) return { type: "picked", ticket, result: "TooLarge", mib, room: false }
   const data = tryPromise({ try: () => base64Of(file), catch: () => undefined }) catch () => undefined
   if (data === undefined) return { type: "picked", ticket, result: "Unreadable", mib, room: false }
+  const attached = { name: file.name, mimeType: file.type || "application/octet-stream", size: file.size, data }
+  if (!(try sendable(attached))) return { type: "picked", ticket, result: "Unsupported", mib, room: false }
   const holder = try Incoming
-  holder.hold({ name: file.name, mimeType: file.type || "application/octet-stream", size: file.size, data }, "Picker")
+  holder.hold(attached, "Picker")
   const composer = try (try Drafts.Machine).get()
   const result: Picked = "Fits"
   return { type: "picked", ticket, result, mib, room: composer.open && canAttach(composer.letter, policy, mib) }
@@ -205,7 +228,8 @@ effect function joined(draft: number, account: number, mib: number): void!!(Inco
   const words = try Letters
   const target = draft !== 0 ? draft : (try composer.get()).made + 1
   const before = words.words(target)
-  const next = { ...before, files: [...before.files, file] }
+  const withFile = (words: Words): Words => ({ ...words, files: [...words.files, { ...file, name: distinctName(file.name, words.files) }] })
+  const next = withFile(before)
   words.set(target, next)
   const event: Drafts.Event = draft !== 0 ? { type: "attached", now: untimed, draft, mib, policy } : { type: "startedWithFile", account, mib, policy }
   const sent = try exit(composer.send(event, From.owner))
@@ -218,8 +242,7 @@ effect function joined(draft: number, account: number, mib: number): void!!(Inco
   if (into !== target) {
     if (draft !== 0) words.set(target, before)
     else try words.forget([target])
-    const actual = words.words(into)
-    words.set(into, { ...actual, files: [...actual.files, file] })
+    words.set(into, withFile(words.words(into)))
   }
 }
 
@@ -265,14 +288,16 @@ const sessions = started(effect {
 // spec/app/inbox/adding.md, "A file handed over from Files or Photos is shown to the owner before it joins the draft open, or starts a new message from the account given, and only where it fits"
 /**
  * Hand `file` from Files or Photos to Inbox, to be shown to the owner before it joins the draft open, or starts a new
- * message from the list's account. Whether Inbox took it to show.
+ * message from the list's account. Whether Inbox took it to show: a file Gmail's route does not take is turned away.
  */
 export effect function handOver(file: Attached, source: "Files" | "Photos"): boolean!!(Incoming | Adding.Machine | Drafts.Machine | Inbox.Machine | Shell) {
   const adding = try Adding.Machine
+  const mib = mibOf(file.size)
+  if (mib <= policy.mib && !(try sendable(file))) return false
   const composer = try (try Drafts.Machine).get()
   const list = try (try Inbox.Machine).get()
   const draft = composer.open ? composer.letter.id : 0
-  const event: Event = { type: "bring", thing: 1, mib: mibOf(file.size), draft, account: draft === 0 ? list.selected.account : 0 }
+  const event: Event = { type: "bring", thing: 1, mib, draft, account: draft === 0 ? list.selected.account : 0 }
   const sent = try exit(adding.send(event))
   if (!Exit.isSuccess(sent)) return false
   const holder = try Incoming

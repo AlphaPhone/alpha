@@ -27,7 +27,7 @@ import type { Time } from "../runtime/index.vibe";
 import type { Telephony } from "../platform/index.vibe";
 import { ContactAddresses, Incoming, pickPeople } from "./adding.vibe";
 import { Offers, fits } from "./suggestion.vibe";
-import { Letters, type Words, acceptable, backFromDraft, choiceOf, mibOf, policy, restoreMyEdits, chooseLatestSavedDraft } from "./composer.vibe";
+import { Letters, type Words, acceptable, backFromDraft, choiceOf, longestSubject, longestText, mibOf, policy, restoreMyEdits, chooseLatestSavedDraft } from "./composer.vibe";
 import { Mail } from "./gmail.vibe";
 import { MailSignIn } from "./mailbox.vibe";
 import { gmailAuthorizationWindow } from "./authorization.vibe";
@@ -78,7 +78,7 @@ function outcomeOf(ops: Operations, state: Composer): InboxSendOutcomeProps["out
   return undefined;
 }
 
-const refusals = { TooBig: "fileTooBig", NotReadable: "fileUnreadable", NoRoom: "noRoom" } as const satisfies Partial<Record<Refusal, InboxNoticeKind>>;
+const refusals = { TooBig: "fileTooBig", NotReadable: "fileUnreadable", WrongKind: "fileUnsupported", NoRoom: "noRoom" } as const satisfies Partial<Record<Refusal, InboxNoticeKind>>;
 const notices: Partial<Record<Composer["notice"], InboxNoticeKind>> = {
   MineRestored: "mineRestored", SavedTaken: "savedTaken", SaveFound: "saveFound", SaveNotFound: "saveNotFound",
   CopyDeleted: "copyDeleted", CopyNotDeleted: "copyNotDeleted",
@@ -233,7 +233,9 @@ export function Compose({ runtime, list, backLayer }: ComposeProps) {
     { id: String(letter.account), email: from, grant: access.grant },
     ...list.connected.filter(({ account }) => can(changeFrom(account), "Owner")).map(({ account, grant }) => ({ id: String(account), email: mail.email(account), grant })),
   ];
-  const sending = { type: "prepare", kind: "Send", access, letter, kept: kept && addressed, again: false } as const;
+  const tooLong = words.text.length > longestText || words.subject.length > longestSubject;
+  const sendable = kept && addressed && !tooLong;
+  const sending = { type: "prepare", kind: "Send", access, letter, kept: sendable, again: false } as const;
   const sendingAgain = { ...sending, again: true } as const;
   // spec/app/inbox/sending.md, "While the account's grant lacks consent to send, nothing is sent, and Turn on opens Google authorization"
   const turnOn = { type: "turnOnSending", access, account: letter.account } as const;
@@ -244,7 +246,7 @@ export function Compose({ runtime, list, backLayer }: ComposeProps) {
   } : undefined;
   // spec/app/inbox/sending.md, "Story: Save my draft to Gmail, or delete it there, knowingly"
   // spec/app/inbox/letter.md, "Story: Save a draft to Gmail"
-  const saving = { type: "prepare", kind: letter.gmail === 0 ? "SaveDraft" : "ReplaceDraft", access, letter, kept: kept && addressed, again: false } as const;
+  const saving = { type: "prepare", kind: letter.gmail === 0 ? "SaveDraft" : "ReplaceDraft", access, letter, kept: sendable, again: false } as const;
   const lookUp = { type: "lookUp", access } as const;
   const checkCopy = kept && addressed && can(lookUp, "Owner") ? () => void send(lookUp, From.owner) : undefined;
   const checkSent = { type: "checkSent", draft, access } as const;
@@ -256,7 +258,7 @@ export function Compose({ runtime, list, backLayer }: ComposeProps) {
     : letter.gmail === 0 || letter.unsure ? "none" : letter.draft.sync === "Edited" ? "unsaved" : "saved";
   const deleting = { type: "prepare", kind: "DeleteDraft", access, letter, kept, again: false } as const;
   const confirm = { type: "confirm", revision: letter.revision, access, now: untimed } as const;
-  const reviewAgain = { type: "reviewAgain", letter, kept: kept && addressed } as const;
+  const reviewAgain = { type: "reviewAgain", letter, kept: sendable } as const;
   const cancelReview = { type: "cancel" } as const;
   const dismissOutcome = { type: "dismissOutcome", attempt: ops.state.attempt.id } as const;
   const discardDraft = { type: "discard", draft, revision: letter.revision } as const;
@@ -288,6 +290,7 @@ export function Compose({ runtime, list, backLayer }: ComposeProps) {
   const notice: InboxNoticeKind | undefined = state.lookup.status === "Loading" ? "checkingGmailCopy"
     : letter.unsure ? "gmailCopyUnknown"
     : state.lookup.status === "Failed" ? "unreachable"
+    : tooLong ? "draftTooLong"
     : deletingCopy || gmail === "saving" ? undefined : notices[state.notice] ?? (letter.textOnly ? "forwardTextOnly" : undefined);
   // spec/app/inbox/drafts.md, "A file joins the draft open only within its account's limits, and one is removed with its size"
   const detach = (id: string) => {

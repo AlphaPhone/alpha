@@ -72,6 +72,8 @@ export service SavedBodies {
   conceal(): void
   remember(read: SavedRead, text: string): void!!
   read(read: SavedRead): string | undefined
+  /** Alpha's own change moved the message from one history revision to the next: its text is the same. */
+  revised(account: number, message: string, before: string, history: string): void!!
   subscribe(listener: () => void): () => void
   version(): number
   retain(grants: ReadonlyArray<SavedGrant>): void!!
@@ -185,6 +187,10 @@ export const savedBodies = Layer.effect(SavedBodies, effect {
       const now = wallTime()
       return kept.bodies.find((row) => sameMessage(row, read) && row.history === read.history && fresh(row.at, now))?.text
     },
+    revised: (account: number, message: string, before: string, history: string) => locked(effect {
+      const moves = (row: Body) => row.account === account && row.message === message && row.history === before
+      if (kept?.bodies.some(moves)) try keep(kept.bodies.map((row) => moves(row) ? { ...row, history } : row), kept.owner, wallTime())
+    }),
     subscribe(listener: () => void) {
       listeners.add(listener)
       return () => { listeners.delete(listener) }

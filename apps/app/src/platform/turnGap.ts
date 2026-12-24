@@ -81,7 +81,11 @@ export class TurnGap {
     }, this.gapMs);
   }
 
-  /** Immediately flush any held words with zero gap wait (for explicit Send), returning the flushed words or empty string. @throws {never} */
+  /**
+   * Immediately flush any held words with zero gap wait (for explicit Send), returning the flushed words or empty string.
+   * While speech is in progress the held words stay held, for its final to join them.
+   * @throws {never}
+   */
   flushNow(): string {
     if (this.#done) return "";
     this.#stopTimer();
@@ -92,9 +96,9 @@ export class TurnGap {
       }
       return "";
     }
+    if (this.#speaking) return "";
     const text = this.#held;
     this.#held = "";
-    this.#speaking = false;
     this.#flushed = true;
     if (this.#closed) this.#done = true;
     this.finish(text);

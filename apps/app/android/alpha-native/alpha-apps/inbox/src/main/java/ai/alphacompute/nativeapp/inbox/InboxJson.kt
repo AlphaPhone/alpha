@@ -173,6 +173,7 @@ data class MailOperationReceipt(
     val kind: String,
     val reviewDigest: String,
     val state: String,
+    val historyId: String?,
 )
 
 object InboxJsonCodec {
@@ -319,6 +320,7 @@ object InboxJsonCodec {
             kind = kind,
             reviewDigest = digest,
             state = state,
+            historyId = receipt.obj("providerResult")?.str("historyId")?.takeIf { it.isNotBlank() },
         )
     }
 
@@ -451,7 +453,7 @@ object InboxJsonCodec {
         return MailSummary(
             id = id,
             threadId = obj.str("threadId")?.takeIf { it.isNotBlank() } ?: id,
-            subject = obj.str("subject")?.ifBlank { "(No subject)" } ?: "(No subject)",
+            subject = obj.str("subject").orEmpty(),
             from = obj.str("from") ?: "Unknown",
             to = obj.strList("to"),
             cc = obj.strList("cc"),
@@ -483,7 +485,7 @@ object InboxJsonCodec {
         return MailSummary(
             id = messageId,
             threadId = messageId,
-            subject = obj.str("subject")?.ifBlank { "(No subject)" } ?: "(No subject)",
+            subject = obj.str("subject").orEmpty(),
             from = fromLabel,
             to = toList,
             cc = emptyList(),

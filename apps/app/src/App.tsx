@@ -41,7 +41,7 @@ import {
   watchAppSurface,
   watchOverlaySurface,
 } from "./platform/contextBridge.vibe";
-import { native } from "./platform/device.vibe";
+import { Device, native } from "./platform/device.vibe";
 import type { Booted } from "./boot.tsx";
 import type { Alpha } from "./runtime/area.tsx";
 import { shallow } from "./runtime/ui.tsx";
@@ -608,6 +608,7 @@ function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: Vie
       const shell = yield* ShellMachine;
       const pages = yield* Pages.Machine;
       const bridge = yield* MessagingBridge;
+      const device = yield* Device;
       if (phone) yield* taking(`standalone:${view}`, async () => {
         const doc = node.ownerDocument;
         if (node.isConnected && node.hasAttribute("data-alpha-app-back") && doc.visibilityState === "visible"
@@ -638,7 +639,7 @@ function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: Vie
           ...(view === "Settings" ? { section: pageState.page } : {}),
           ...(selectedObject === undefined ? {} : { selectedObject }),
         });
-        yield* publishForegroundContext({
+        if (yield* device.showing()) yield* publishForegroundContext({
           view,
           route: view === "Settings" ? `/${pageState.page.toLowerCase()}` : `/${view.toLowerCase()}`,
           snapshotJson,
@@ -650,6 +651,7 @@ function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: Vie
         Stream.as(pages.changes, undefined),
         Stream.as(bridge.changes, undefined),
         Stream.as(noteSubjects, undefined),
+        Stream.as(Stream.filter(device.visible, (shown) => shown), undefined),
       ];
       const syncContext = Effect.andThen(
         publishContext,

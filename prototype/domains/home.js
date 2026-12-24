@@ -84,7 +84,7 @@ function hiddenOwnApps(S) {
 function clockWidget(S) {
   const clock = S.clk;
   const timer = S.account?.signedIn && clock?.timers.find(t => t.status === "Running" || t.status === "Ringing");
-  const alarm = S.account?.signedIn && clock?.alarms.find(a => a.enabled);
+  const alarm = S.account?.signedIn && clock && P.nextAlarm(clock);
   const pad = value => String(value).padStart(2, "0");
   let title = alarm ? `Next alarm ${alarm.hour}:${pad(alarm.minute)} ${alarm.ampm}` : S.account?.signedIn ? "No alarms" : "Open Clock";
   if (timer) {
@@ -494,6 +494,13 @@ function moveTile(tiles, id, onto, behind) {
   return result;
 }
 
+P.closeAppsDrawer = (S) => {
+  S.drawerOpen = false;
+  S.home.drawerQuery = "";
+  S.home.drawerMenuId = null;
+  S.home.drawerAppInfoId = null;
+};
+
 P.registerDomain("home", {
   state: () => ({
     badges: defaultBadges(),
@@ -524,12 +531,7 @@ P.registerDomain("home", {
       S.drawerOpen = true;
       S.home.drawerMenuId = null;
     },
-    "home-drawer-close": (S) => {
-      S.drawerOpen = false;
-      S.home.drawerQuery = "";
-      S.home.drawerMenuId = null;
-      S.home.drawerAppInfoId = null;
-    },
+    "home-drawer-close": P.closeAppsDrawer,
     "home-drawer-retry": (S) => {
       S.home.drawerStatus = "ready";
     },
@@ -568,7 +570,7 @@ P.registerDomain("home", {
         ctx.showToast(`Couldn't open ${app.label}. Its profile is locked.`);
         return;
       }
-      S.drawerOpen = false;
+      P.closeAppsDrawer(S);
       ctx.showToast(`Opened ${app.label}`);
     },
     "home-edit-start": (S, el) => {
@@ -578,11 +580,10 @@ P.registerDomain("home", {
         if (!target || target.locked) return;
         S.home.selectedTile = tile;
         S.home.options = false;
-        S.home.drawerQuery = "";
       }
       S.home.editing = true;
       S.home.addSheetOpen = false;
-      S.drawerOpen = false;
+      P.closeAppsDrawer(S);
     },
     "home-edit-done": (S) => {
       S.home.editing = false;
@@ -697,7 +698,7 @@ P.registerDomain("home", {
   onBack: (S) => {
     // Only unwind Home/Drawer state if no higher modal overlay is active
     if (
-      S.startupFailure || S.startupSignInOpen || S.startupAccessOpen ||
+      S.assistantDetent !== "Bar" || S.startupFailure || S.startupSignInOpen || S.startupAccessOpen ||
       (S.approvals && (S.approvals.open || S.approvals.emergencyOpen)) ||
       (S.passwords && S.passwords.open)
     ) {

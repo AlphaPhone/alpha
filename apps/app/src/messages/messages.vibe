@@ -1,6 +1,6 @@
 // spec/app/messages/index.md, "Story: See my conversations"; spec/app/messages/index.md, "Story: Read a conversation"; spec/app/messages/index.md, "Story: Act on a message"; spec/app/messages/index.md, "Story: Start a new message"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
-import { type ContactCursor, type StagedDeletion, type AddressBookContact, normalizePhoneNumber, threadIdOf, type MessageCursor, type MessageDeleteReference, type MessageRow, type ThreadCursor, type ThreadId, type ThreadRow, type PhoneNumber } from "@elizaos/os-bridges"
+import { type ContactCursor, type StagedDeletion, type AddressBookContact, normalizePhoneNumber, threadIdOf, type MessagesClient, type MessageCursor, type MessageDeleteReference, type MessageRow, type ThreadCursor, type ThreadId, type ThreadRow, type PhoneNumber } from "@elizaos/os-bridges"
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import * as Messages from "../../gen/app__messages.effect.vibe"
 import type { Effect as Out, Event, Need, Page } from "../../gen/app__messages.effect.vibe"
@@ -213,9 +213,9 @@ effect function threadsRead(ticket: number, further: boolean): Event!!(Telephony
   let cursor = further ? held.threadsNext : undefined
   let more = true
   let pages = 0
-  const minimum = found.size
+  const enough = Math.max(found.size + 1, further || current.sought ? 0 : current.threads)
   let visibleNames: ReadonlyMap<string, string> = canName ? (further ? held.names : new Map()) : new Map()
-  while (more && found.size === minimum && pages < maxPages) {
+  while (more && found.size < enough && pages < maxPages) {
     pages += 1
     const position = cursor
     const page = telephony("threadPage", (c) => c.messages.threadPage(position)) catch () => undefined
@@ -330,18 +330,26 @@ effect function pageRead(ticket: number, thread: number, further: boolean): Even
     const names = timeout(readNames("messages", addresses), "2 seconds") catch () => undefined
     return names
   }
+  const enough = further ? 0 : (try machine.get()).shown.rows
   const reading = effect {
-    const read = telephony("messagePage", (c) => c.messages.messagePage(id.value, further ? held.messagesNext : undefined)) catch () => undefined
-    return read
+    const merged = new Map((further ? held.messages : []).map((row) => [row.id, row] as const))
+    let next = further ? held.messagesNext : undefined
+    for (let pages = 0; pages < maxPages; pages += 1) {
+      const position = next
+      const read = telephony("messagePage", (c) => c.messages.messagePage(id.value, position)) catch () => undefined
+      if (read === undefined) return undefined
+      for (const row of read.rows) merged.set(row.id, row)
+      next = read.next ?? undefined
+      if (next === undefined || merged.size >= enough) break
+    }
+    return { rows: Array.from(merged.values()), next }
   }
   const [pageNames, page] = try Effect.all([naming, reading], { concurrency: "unbounded" })
   if (page === undefined) {
     try admit(blank)
     return { type: "pageRead", ticket, ok: false, grant, seen: blank, further: false, unreadShown: false, role }
   }
-  const merged = new Map((further ? held.messages : []).map((row) => [row.id, row] as const))
-  for (const row of page.rows) merged.set(row.id, row)
-  const rows = Array.from(merged.values())
+  const { rows, next } = page
   const seen: Page = {
     rows: rows.length,
     failed: rows.filter((row) => !("incomplete" in row) && row.status === "failed").length,
@@ -349,11 +357,11 @@ effect function pageRead(ticket: number, thread: number, further: boolean): Even
   }
   if (try admit(seen)) {
     const names = (try store.get()).names
-    try store.set({ messagesThread: thread, messages: rows, messagesNext: page.next ?? undefined, names: pageNames === undefined ? names : replaceNames(names, addresses, pageNames) })
+    try store.set({ messagesThread: thread, messages: rows, messagesNext: next, names: pageNames === undefined ? names : replaceNames(names, addresses, pageNames) })
     if (conversation.value.id === "") try (try Conversations).of({ id: id.value, addresses: conversation.value.addresses })
   }
   const unreadShown = rows.some((row) => !("incomplete" in row) && row.direction === "incoming" && !row.read)
-  return { type: "pageRead", ticket, ok: true, grant, seen, further: page.next !== null, unreadShown, role }
+  return { type: "pageRead", ticket, ok: true, grant, seen, further: next !== undefined, unreadShown, role }
 }
 
 // spec/app/messages/index.md, "Only the newest read of the choices is shown, with what Android says about address-book access"
@@ -534,11 +542,21 @@ function carry(fx: Out): Job<Event, Telephony | Inbox | Conversations | Messages
   }
 }
 
+/** What the phone notices of its messages, asked for at launch and, while the phone refuses, each time Messages shows or hides with SMS access. */
+export function noticed<A>(observe: (messages: MessagesClient, notice: (one: A) => void) => Promise<() => Promise<void>>): Stream.Stream<A, never, Telephony | Messages.Machine> {
+  return Stream.callback<A, never, Telephony | Messages.Machine>((queue) => effect {
+    const machine = try Messages.Machine
+    const openings = Stream.changes(Stream.map(machine.changes, (state) => state.front && Messages.readable(state)))
+    const asked = Stream.mapEffect(openings, () => acquireRelease(
+      Effect.orElseSucceed(telephony("observeMessages", (c) => observe(c.messages, (one) => { Queue.offerUnsafe(queue, one) })), () => undefined),
+      (unsubscribe) => (unsubscribe === undefined ? Effect.void : ignore(tryPromise(() => unsubscribe()))),
+    ))
+    try Stream.runHead(Stream.filter(asked, (unsubscribe) => unsubscribe !== undefined))
+  })
+}
+
 /** Each change the phone reports while Messages shows: a message that arrived or was sent. */
-const arrivals: Stream.Stream<Event, never, Telephony> = Stream.callback<Event, never, Telephony>((queue) => Effect.asVoid(acquireRelease(
-  Effect.orElseSucceed(telephony("observeMessages", (c) => c.messages.observeMessages(() => { Queue.offerUnsafe(queue, { type: "arrived" }) })), () => undefined),
-  (unsubscribe) => (unsubscribe === undefined ? Effect.void : ignore(tryPromise(() => unsubscribe()))),
-)))
+const arrivals = noticed<Event>((messages, notice) => messages.observeMessages(() => { notice({ type: "arrived" }) }))
 
 // spec/app/messages/index.md, "The filter chip starts a new list at once, the search once typing pauses, and Retry reads it again"; spec/app/messages/index.md, "A search starts the choices afresh, the one typed in To once typing pauses, and more are read only when the phone said there are more"
 function timers(state: Messages.Messages): ReadonlyArray<Due<Event, []>> {

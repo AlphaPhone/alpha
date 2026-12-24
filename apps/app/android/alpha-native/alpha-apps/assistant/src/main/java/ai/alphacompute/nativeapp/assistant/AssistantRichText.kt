@@ -31,6 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -73,12 +74,13 @@ data class ParsedAssistantReply(
 object AssistantRichTextParser {
     const val NATIVE_MAPS_PACKAGE: String = "ai.alphacompute.native.maps"
 
-    private val FENCE_LINE = Regex("^[ \\t]{0,3}(`{3,}|~{3,}).*$")
-    private val TURN_TAG = Regex("[ \\t]*(?:\\[(?:answer|promise)\\](?!\\()|<(?:answer|promise)>)[ \\t]*")
+    private val FENCE_LINE = Regex("^[ \\t]{0,3}(`{3,}(?=[^`]*$)|~{3,}).*$")
+    private val TURN_TAG = Regex("(?:\\[(?:answer|promise)\\](?!\\()|<(?:answer|promise)>)[ \\t]*")
+    private val TURN_TAGS_AT_LINE_END = Regex("[ \\t]*(?:$TURN_TAG)+$")
     private val STREAMING_TURN_TAG_TAIL = Regex("(?:[\\[<](?:a(?:n(?:s(?:w(?:e(?:r)?)?)?)?)?|p(?:r(?:o(?:m(?:i(?:s(?:e)?)?)?)?)?)?)?|\\[(?:answer|promise)\\])$")
     private val INLINE_CODE_SPLIT = Regex("(`+[^`]*`+|`.*$)")
     private val TOOL_CALL_BLOCK = Regex("(?is)<tool_call>.*?</tool_call>|<function=[^>]*>.*?</function>(?:\\s*</tool_call>)?")
-    private val STRAY_TOOL_CLOSE = Regex("(?i)^\\s*(?:</function>|</tool_call>)\\s*$")
+    private val STRAY_TOOL_CLOSE = Regex("(?im)^[ \\t]*(?:</function>|</tool_call>)[ \\t]*$")
     private val TOOL_CALL_OPEN = Regex("(?i)<tool_call>|<function=")
     private val PARTIAL_TOOL_TAIL = Regex("(?i)<(?:t(?:o(?:o(?:l(?:_(?:c(?:a(?:l(?:l)?)?)?)?)?)?)?)?|f(?:u(?:n(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?)?$")
     private val FORM_BLOCK = Regex("(?is)\\[\\s*FORM\\s*\\].*?\\[\\s*/\\s*FORM\\s*\\]")
@@ -91,8 +93,8 @@ object AssistantRichTextParser {
     private val ORDERED_LIST_LINE = Regex("^ {0,3}(\\d{1,9})[.)][ \\t]+(.*)$")
     private val QUOTE_LINE = Regex("^ {0,3}>[ \\t]?(.*)$")
     private val RULE_LINE = Regex("^ {0,3}([-*_])(?:[ \\t]*\\1){2,}[ \\t]*$")
-    private val INLINE_LINK = Regex("^\\[([^\\]\\n]+)\\]\\(([^\\s)\\n]+)\\)")
-    private val BARE_HTTPS_LINK = Regex("^https://[^\\s<>()\\[\\]]+")
+    private val INLINE_LINK = Regex("^\\[([^\\]\\n]+)\\]\\(([^\\s()]+(?:\\([^\\s()]*\\)[^\\s()]*)*)\\)")
+    private val BARE_HTTPS_LINK = Regex("^https://[^\\s<>()\\[\\]]+(?:\\([^\\s<>()]*\\)[^\\s<>()\\[\\]]*)*")
     private const val MAX_INLINE_DEPTH = 8
 
     fun parse(rawText: String?, streaming: Boolean = false): ParsedAssistantReply {
@@ -392,6 +394,7 @@ object AssistantRichTextParser {
                             start,
                             end,
                         )
+                        addLink(LinkAnnotation.Url(href), start, end)
                     }
                     i += link.range.last + 1
                     continue
@@ -410,6 +413,7 @@ object AssistantRichTextParser {
                             start,
                             end,
                         )
+                        addLink(LinkAnnotation.Url(found), start, end)
                         i += found.length
                         continue
                     }
@@ -483,7 +487,6 @@ object AssistantRichTextParser {
         for (i in lines.indices) {
             if (i > 0) out.append('\n')
             val line = lines[i]
-            if (STRAY_TOOL_CLOSE.matches(line)) continue
             var lastEnd = 0
             for (match in INLINE_CODE_SPLIT.findAll(line)) {
                 if (match.range.first > lastEnd) {
@@ -493,7 +496,7 @@ object AssistantRichTextParser {
                 lastEnd = match.range.last + 1
             }
             if (lastEnd < line.length) {
-                out.append(TURN_TAG.replace(line.substring(lastEnd), ""))
+                out.append(TURN_TAG.replace(TURN_TAGS_AT_LINE_END.replace(line.substring(lastEnd), ""), ""))
             }
         }
         return out.toString()
@@ -504,16 +507,33 @@ object AssistantRichTextParser {
         streaming: Boolean,
         outChoices: MutableList<ReplyChoice>,
     ): String {
-        var out = TOOL_CALL_BLOCK.replace(text, "")
-        out = FORM_BLOCK.replace(out, "")
+        var out = STRAY_TOOL_CLOSE.replace(removeProseBlocks(text, TOOL_CALL_BLOCK), "")
+        out = removeProseBlocks(out, FORM_BLOCK)
         out = ReplyChoice.extract(out, outChoices)
         if (streaming) {
-            TOOL_CALL_OPEN.find(out)?.let { out = out.substring(0, it.range.first) }
-            FORM_OPEN.find(out)?.let { out = out.substring(0, it.range.first) }
-            CHOICE_OPEN.find(out)?.let { out = out.substring(0, it.range.first) }
+            for (open in listOf(TOOL_CALL_OPEN, FORM_OPEN, CHOICE_OPEN)) {
+                findInProse(out, open, 0)?.let { out = out.substring(0, it.range.first) }
+            }
             out = PARTIAL_TOOL_TAIL.replace(out, "")
         }
         return out
+    }
+
+    private fun removeProseBlocks(text: String, block: Regex): String {
+        val kept = StringBuilder(text.length)
+        var cursor = 0
+        while (true) {
+            val match = findInProse(text, block, cursor) ?: break
+            kept.append(text, cursor, match.range.first)
+            cursor = match.range.last + 1
+        }
+        return kept.append(text, cursor, text.length).toString()
+    }
+
+    private fun findInProse(text: String, pattern: Regex, from: Int): MatchResult? {
+        var match = pattern.find(text, from)
+        while (match != null && isInsideInlineCode(text, match.range.first)) match = pattern.find(text, match.range.first + 1)
+        return match
     }
 
     private fun extractStructuredCards(
@@ -572,12 +592,9 @@ object AssistantRichTextParser {
     }
 
     private fun isInsideInlineCode(text: String, index: Int): Boolean {
-        val lineStart = text.lastIndexOf('\n', (index - 1).coerceAtLeast(0)) + 1
-        var ticks = 0
-        for (i in lineStart until index) {
-            if (text[i] == '`') ticks++
-        }
-        return (ticks % 2) == 1
+        val lineStart = text.lastIndexOf('\n', index - 1) + 1
+        val lineEnd = text.indexOf('\n', index).let { if (it < 0) text.length else it }
+        return INLINE_CODE_SPLIT.findAll(text.substring(lineStart, lineEnd)).any { index - lineStart in it.range }
     }
 
     private fun parseCardPayload(tagName: String, payload: String, placeResults: MutableSet<Map<String, Any?>>): AssistantCardSpec? {
@@ -794,64 +811,46 @@ object AssistantRichTextParser {
     private fun stripMarkdownToPlainText(markdown: String, spoken: Boolean): String {
         if (markdown.isEmpty()) return ""
         val lines = markdown.split("\n")
-        val out = StringBuilder(markdown.length)
+        val out = mutableListOf<String>()
+        var afterBlank = false
         var i = 0
         while (i < lines.size) {
             val line = lines[i]
-            if (line.trim().isEmpty()) {
-                if (out.isNotEmpty() && out.last() != '\n') out.append('\n')
+            if (line.isBlank()) {
+                afterBlank = out.isNotEmpty()
                 i++
-                continue
-            }
-            val fence = extractFenceMarker(line)
-            if (fence != null) {
-                i++
-                while (i < lines.size && !closesFence(lines[i], fence)) {
-                    if (out.isNotEmpty() && out.last() != '\n') out.append('\n')
-                    out.append(lines[i])
-                    i++
-                }
-                if (i < lines.size) i++
                 continue
             }
             if (RULE_LINE.matches(line)) {
                 i++
                 continue
             }
-            if (out.isNotEmpty() && out.last() != '\n') out.append('\n')
-            val heading = HEADING_LINE.matchEntire(line)
-            if (heading != null) {
-                out.append(stripInlineToPlain(heading.groupValues[1].trim(), 0))
-                i++
-                continue
-            }
-            val quote = QUOTE_LINE.matchEntire(line)
-            if (quote != null) {
-                out.append(stripInlineToPlain(quote.groupValues[1].trim(), 0))
-                i++
-                continue
-            }
-            val bullet = UNORDERED_LIST_LINE.matchEntire(line)
-            if (bullet != null) {
-                if (!spoken) out.append("\u2022 ")
-                out.append(stripInlineToPlain(bullet.groupValues[1].trim(), 0))
-                i++
-                continue
-            }
-            val ordered = ORDERED_LIST_LINE.matchEntire(line)
-            if (ordered != null) {
-                out.append(ordered.groupValues[1]).append(". ")
-                out.append(stripInlineToPlain(ordered.groupValues[2].trim(), 0))
-                i++
-                continue
-            }
-            out.append(stripInlineToPlain(line, 0))
+            if (afterBlank) out += ""
+            afterBlank = false
             i++
+            val fence = extractFenceMarker(line)
+            if (fence != null) {
+                while (i < lines.size && !closesFence(lines[i], fence)) out += lines[i++]
+                i++
+                continue
+            }
+            fun plain(match: MatchResult, group: Int = 1) = stripInlineToPlain(match.groupValues[group].trim(), spoken, 0)
+            val heading = HEADING_LINE.matchEntire(line)
+            val quote = QUOTE_LINE.matchEntire(line)
+            val bullet = UNORDERED_LIST_LINE.matchEntire(line)
+            val ordered = ORDERED_LIST_LINE.matchEntire(line)
+            out += when {
+                heading != null -> plain(heading)
+                quote != null -> plain(quote)
+                bullet != null -> (if (spoken) "" else "\u2022 ") + plain(bullet)
+                ordered != null -> ordered.groupValues[1] + ". " + plain(ordered, 2)
+                else -> stripInlineToPlain(line, spoken, 0)
+            }
         }
-        return normalizeBlankLines(out.toString())
+        return out.joinToString("\n").trimEnd()
     }
 
-    private fun stripInlineToPlain(text: String, depth: Int): String {
+    private fun stripInlineToPlain(text: String, spoken: Boolean, depth: Int): String {
         if (text.isEmpty() || depth >= MAX_INLINE_DEPTH) return text
         val out = StringBuilder(text.length)
         val len = text.length
@@ -876,15 +875,27 @@ object AssistantRichTextParser {
             if (ch == '[') {
                 val link = INLINE_LINK.find(text.substring(i))
                 if (link != null) {
-                    out.append(stripInlineToPlain(link.groupValues[1], depth + 1))
+                    val label = stripInlineToPlain(link.groupValues[1], spoken, depth + 1)
+                    val href = link.groupValues[2]
+                    out.append(label)
+                    if (!spoken && label != href && href.startsWith("https://", ignoreCase = true)) out.append(" (").append(href).append(')')
                     i += link.range.last + 1
+                    continue
+                }
+            }
+            if (ch == 'h' && (i == 0 || !text[i - 1].isLetterOrDigit())) {
+                val bare = BARE_HTTPS_LINK.find(text.substring(i))
+                if (bare != null) {
+                    val found = trimTrailingLinkPunctuation(bare.value)
+                    out.append(found)
+                    i += found.length
                     continue
                 }
             }
             if (ch == '~' && i + 1 < len && text[i + 1] == '~') {
                 val close = findClosingDelimiter(text, i + 2, "~~")
                 if (close > i + 2) {
-                    out.append(stripInlineToPlain(text.substring(i + 2, close), depth + 1))
+                    out.append(stripInlineToPlain(text.substring(i + 2, close), spoken, depth + 1))
                     i = close + 2
                     continue
                 }
@@ -898,7 +909,7 @@ object AssistantRichTextParser {
                 val canOpen = run <= 3 && !after.isWhitespace() && (ch == '*' || !before.isLetterOrDigit())
                 val close = if (canOpen) findClosingDelimiter(text, i + width, mark) else -1
                 if (close > i + width) {
-                    out.append(stripInlineToPlain(text.substring(i + width, close), depth + 1))
+                    out.append(stripInlineToPlain(text.substring(i + width, close), spoken, depth + 1))
                     i = close + width
                     continue
                 }
@@ -970,8 +981,22 @@ object AssistantRichTextParser {
         return text.length >= 2 && text[text.length - 1] == '\n' && text[text.length - 2] == '\n'
     }
 
-    private fun normalizeBlankLines(text: String): String =
-        text.replace(Regex("\n{3,}"), "\n\n").trim()
+    private fun normalizeBlankLines(text: String): String {
+        val out = StringBuilder(text.length)
+        var fence: String? = null
+        var afterBlank = false
+        for (line in text.split("\n")) {
+            if (fence == null && line.isEmpty()) {
+                afterBlank = true
+                continue
+            }
+            if (afterBlank) out.append('\n')
+            afterBlank = false
+            out.append(line).append('\n')
+            if (fence == null) fence = extractFenceMarker(line) else if (closesFence(line, fence)) fence = null
+        }
+        return out.toString().trim()
+    }
 
     private fun buildCardsSpokenFallback(cards: List<AssistantCardSpec>): String =
         cards.joinToString(". ") { card ->

@@ -15,7 +15,7 @@ import { type TextReviewScene, textReviewEnrollment } from "./text-review.ts";
 const bridges = () => import("@elizaos/os-bridges");
 
 /** A call in the phone's log. */
-export interface LoggedCall { id: number; number: string; name: string | null; date: number; type: "incoming" | "outgoing" | "missed"; seconds?: number }
+export interface LoggedCall { id: number; number: string; name: string | null; date: number; type: "incoming" | "outgoing" | "missed" | "rejected"; seconds?: number }
 /** A voicemail the carrier delivered. */
 export interface HeldVoicemail { id: number; number: string; date: number; heard: boolean; deleted: boolean; seconds?: number; name?: string; transcript?: string; deletionWitness?: string }
 /**
@@ -116,6 +116,8 @@ export interface TelephonyScene {
   hold: Promise<void> | undefined;
   /** Android submitted this SMS and has not reported its carrier outcome. */
   holdSmsSubmission: boolean;
+  /** Android could not write the SMS to its journal, so nothing was sent. */
+  refusesSmsJournal: boolean;
   /** Android saved the SMS receipt and the bridge lost its answer. */
   loseSmsReply: boolean;
   readonly smsQueries: string[];
@@ -199,6 +201,7 @@ export function telephonyScene(): TelephonyScene {
     settle: () => {},
     hold: undefined,
     holdSmsSubmission: false,
+    refusesSmsJournal: false,
     loseSmsReply: false,
     smsQueries: [],
     holdMmsSubmission: false,
@@ -233,7 +236,8 @@ function telephony(world: TelephonyScene): Faked {
     smsDraftPending(): Promise<unknown>;
     acknowledgeSmsDraft(input: { token: string }): Promise<void>;
   }, Record<string, unknown>>((emit) => {
-    world.changed = () => emit("messagesChanged", {});
+    let observingMessages = false;
+    world.changed = () => { if (observingMessages) emit("messagesChanged", {}); };
     world.voicemailChanged = () => emit("voicemailChanged", {});
     world.wakeSmsNotice = () => emit("smsNotice", {});
     world.wakeSmsDraft = () => emit("smsDraft", {});
@@ -443,7 +447,11 @@ function telephony(world: TelephonyScene): Faked {
         return deletionResponse({ status: "queued", message: { ...asked }, deletion: staged });
       },
       deleteThread: (reference) => Promise.resolve({ status: "not-found", thread: { ...reference } }),
-      observeMessages: () => Promise.resolve(undefined),
+      observeMessages({ enabled }) {
+        if (enabled) smsGranted();
+        observingMessages = enabled;
+        return Promise.resolve(undefined);
+      },
       async sendSms({ operationId, recipients, body, subscriptionId }) {
         const kept = world.journal.get(operationId);
         if (kept !== undefined) return kept;
@@ -452,6 +460,7 @@ function telephony(world: TelephonyScene): Faked {
         if (review?.proposal.id === operationId) {
           await new Promise<void>((confirm) => { review.confirmations.push({ operationId, recipients, body, subscriptionId, confirm }); });
         }
+        if (world.refusesSmsJournal) throw rejection("Nothing was sent.", "unavailable");
         const { smsBindingHash } = await bridges();
         const bindingHash = await smsBindingHash({ recipients: recipients as never, body, subscriptionId });
         world.sent.push({ operationId, recipients, body });
@@ -464,6 +473,7 @@ function telephony(world: TelephonyScene): Faked {
         return record;
       },
       async sendMms({ operationId, recipients, body, attachments, subscriptionId }) {
+        if (!attachments.every(({ name }) => /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name))) throw rejection("Invalid reviewed message", "invalid");
         world.mmsAttempts.push(operationId);
         const kept = world.journal.get(operationId);
         if (kept !== undefined) return kept;

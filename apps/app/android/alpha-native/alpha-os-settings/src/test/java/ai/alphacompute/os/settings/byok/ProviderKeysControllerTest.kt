@@ -39,6 +39,7 @@ class ProviderKeysControllerTest {
         var confirmsRevision = true
         var busyMethod: String? = null
         var beforeReply: (String) -> Unit = {}
+        var savedConfig = "{}"
         val coreCalls = mutableListOf<Triple<String, String, String>>()
 
         override val isPlatformConnected: Boolean = true
@@ -101,8 +102,10 @@ class ProviderKeysControllerTest {
                         "modelId" to args.str("modelId")?.let(SettingsJson::quote),
                         "voiceId" to args.str("voiceId")?.let(SettingsJson::quote),
                     )
+                    if (method == "saveConfig") savedConfig = config
                     """{"ok":true,"config":$config}"""
                 }
+                method == "getConfig" -> savedConfig
                 method == "clearConfigIfCurrent" || method == "clearVoiceConfigIfCurrent" ->
                     """{"ok":true,"config":{"configured":false,"hasApiKey":false,"enabled":false}}"""
                 method == "setMode" -> SettingsJson.obj(
@@ -657,6 +660,17 @@ class ProviderKeysControllerTest {
         advanceUntilIdle()
         assertTrue(controller.state.value.coreBridgeSynced)
         assertEquals(listOf(LocalAiMode.OWN_KEY), selected)
+        for (current in listOf(true, false)) {
+            if (!current) bridge.savedConfig = bridge.savedConfig.replace("\"version\":7", "\"version\":8")
+            val reopened = ProviderKeysController(
+                store, bridge, FakeVerifier(), dispatcher = StandardTestDispatcher(testScheduler),
+            )
+            reopened.start()
+            reopened.syncExternalMode(LocalAiMode.OWN_KEY)
+            advanceUntilIdle()
+            assertEquals(current, reopened.state.value.coreBridgeSynced)
+            reopened.close()
+        }
         bridge.failedMethod = "setMode"
         controller.selectAiEngine(LocalAiMode.CLOUD)
         advanceUntilIdle()

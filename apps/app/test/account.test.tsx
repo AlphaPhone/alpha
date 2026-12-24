@@ -1062,8 +1062,9 @@ describe("Account", () => {
     await runtime.runPromise(Plan.Machine.use((m) => m.send({ type: "checkNow", signIn })));
     await waitFor(runtime, Plan.Machine, (p) => p.standing === "Member");
 
+    // spec/app/account/plan.md, "While Alpha is visible and the account screen shows, or AI is off, the plan is checked again once a minute, at once when it lapsed"
     await advance(31 * 86_400_000);
-    await waitFor(runtime, Plan.Machine, (p) => p.standing === "Lapsed");
+    await waitFor(runtime, Plan.Machine, (p) => p.standing === "Unavailable" && p.offline);
 
     scene.online = true;
     await runtime.runPromise(AccountShelf.use((s) => s.setOnline(true)));
@@ -1088,6 +1089,34 @@ describe("Account", () => {
     await runtime.runPromise(Plan.Machine.use((m) => m.send({ type: "checkNow", signIn })));
     await waitFor(runtime, Session.Machine, (s) => s.account === 0 && s.notice === "Ended");
     expect(scene.signOutCredential).toBe(scene.credentialId);
+  });
+
+  it("keeps a funded account's AI when its hourly answer runs out offline, and checks again once the network is back (spec/app/account/plan.md, \"Story: Keep my plan up to date\")", async () => {
+    const { scene, runtime, advance } = await bootFreeAccount();
+    scene.snapshot = makeSnapshot({ nowMs: scene.now, planKey: "free", source: "free", balanceUsdMicros: 5_000_000 });
+    const signIn = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));
+    await runtime.runPromise(Plan.Machine.use((m) => m.send({ type: "checkNow", signIn })));
+    await waitFor(runtime, Plan.Machine, (p) => p.standing === "Funded" && p.check.status === "Loaded");
+    const funded = await runtime.runPromise(Plan.Machine.use((m) => m.get()));
+
+    // spec/app/account/plan.md, "A member's or funded answer is checked again within a minute of running out, whether or not Alpha is visible": a renewal tried offline is tried again when the network returns.
+    await seen(false);
+    scene.online = false;
+    await advance(funded.until - scene.now - Plan.renewMargin / 2);
+    await waitFor(runtime, Plan.Machine, (p) => p.standing === "Funded" && p.check.status === "Failed");
+    scene.online = true;
+    scene.snapshot = makeSnapshot({ nowMs: scene.now, planKey: "free", source: "free", balanceUsdMicros: 5_000_000 });
+    window.dispatchEvent(new Event("online"));
+    await waitFor(runtime, Plan.Machine, (p) => p.check.status === "Loaded" && p.until > funded.until);
+    await seen(true);
+
+    scene.online = false;
+    await advance(3_600_000);
+    await waitFor(runtime, Plan.Machine, (p) => p.standing === "Grace" && Plan.aiOn(p));
+
+    scene.online = true;
+    window.dispatchEvent(new Event("online"));
+    await waitFor(runtime, Plan.Machine, (p) => p.standing === "Funded");
   });
 
   const bootFreeAccount = async (overrides: Partial<AccountScene> = {}) => {
@@ -1505,6 +1534,10 @@ describe("Account", () => {
     await vi.waitFor(() => expect(button("Email me a code")).toBeDefined());
     await press("Email me a code", "askToVerify");
     const field = 'input[aria-label="Confirmation code"]';
+    await vi.waitFor(() => expect(button("Send another email")?.disabled).toBe(false));
+    // spec/app/account/change.md, "A change needs the owner proven by an emailed code, and a member without one is asked to prove it": an email asked for too soon leaves the code already sent in use.
+    await press("Send another email");
+    await vi.waitFor(() => expect([scene.googleReauthCalls.length, button("Send another email")?.disabled]).toEqual([2, false]));
     await submitInput(field, scene.expectedCode);
     await vi.waitFor(() => expect(button("Verify authenticator code")).toBeDefined());
     expect(scene.changeRequests).toBe(0);
@@ -1517,6 +1550,23 @@ describe("Account", () => {
     expect(scene.changeReviews).toBe(1);
     await pressOnTop("Confirm change", "confirmChange");
     await vi.waitFor(() => expect(scene.changeRequests).toBe(1));
+  });
+
+  // spec/app/account/change.md, "Story: Change or cancel my plan"
+  it("takes the texted code after another email was asked for too soon", async () => {
+    const { alpha, runtime, scene } = await bootAccount({ signedIn: true, nextCodeRequiresSecondFactor: "sms" });
+    await waitFor(runtime, Plan.Machine, (p) => p.standing === "Member");
+    await requestProChange(alpha);
+    await press("Email me a code", "askToVerify");
+    await submitInput('input[aria-label="Confirmation code"]', scene.expectedCode);
+    await vi.waitFor(() => expect(button("Text me a code")?.disabled).toBe(false));
+    await press("Text me a code");
+    await vi.waitFor(() => expect(button("Send another email")?.disabled).toBe(false));
+    await press("Send another email");
+    await vi.waitFor(() => expect([scene.googleReauthCalls.length, button("Send another email")?.disabled]).toEqual([2, false]));
+    await submitInput('input[aria-label="Confirmation code"]', scene.expectedSecondCode);
+    await vi.waitFor(() => expect(button("Confirm change")).toBeDefined());
+    expect(scene.factorTexts).toHaveLength(1);
   });
 
   // spec/app/account/change.md, "Story: Change or cancel my plan"
@@ -2632,6 +2682,50 @@ describe("Account", () => {
       const afterBack = await startupRoot.runtime.runPromise(SignIn.Machine.use((m) => m.get()));
       expect([afterBack.step, afterBack.prefill, afterBack.address]).toEqual(["Choose", true, "owner@alpha.test"]);
     });
+
+    // spec/app/account/signIn.md, "A code is sent to an address by a way this phone offers, and a code to the same address waits its minute even from the choice"
+    const onStep = (step: SignIn.Step) => vi.waitFor(async () => {
+      expect((await startupRoot.runtime.runPromise(SignIn.Machine.use((m) => m.get()))).step).toBe(step);
+    });
+    const sendCode = () => Array.from(container.querySelectorAll("button")).find((btn) => btn.textContent?.startsWith("Send code"));
+    await vi.waitFor(() => expect(sendCode()?.disabled).toBe(false));
+    await drawn(() => { sendCode()?.click(); });
+    await onStep("Code");
+    await press("Back");
+    await onStep("Choose");
+    await vi.waitFor(() => expect(sendCode()?.disabled).toBe(true));
+    const typeAddress = (typed: string) => drawn(() => {
+      const address = container.querySelector<HTMLInputElement>("input[type=email]");
+      if (address === null) throw new Error("Missing the sign-in address field");
+      typeInto(address, typed);
+    });
+    await typeAddress("other@alpha.test");
+    expect(sendCode()?.disabled).toBe(false);
+    await typeAddress("owner@alpha.test");
+    expect(sendCode()?.disabled).toBe(true);
+    await advance(60_000);
+    await vi.waitFor(() => expect(sendCode()?.disabled).toBe(false));
+
+    // spec/app/account/signIn.md, "Story: Sign in with Google"; spec/app/account/signIn.md, "Story: Change my mind": a browser tab left unfinished keeps no one from the choice or from another sign-in, and a return that crosses Back signs no one in.
+    await press("Continue with Google");
+    await onStep("Browser");
+    await press("Back");
+    await onStep("Choose");
+    expect(button("Continue without an account")?.disabled).toBe(false);
+    await typeAddress("other@alpha.test");
+    await press("Send code");
+    await onStep("Code");
+    await press("Back");
+    await onStep("Choose");
+    await press("Continue with Google");
+    await onStep("Browser");
+    await drawn(() => {
+      button("Back")?.click();
+      scene.emitSignInSettled?.({ request: 9, attempt: 9, verdict: "signed-in-as", credentialId: scene.credentialId, google: "not-requested" });
+    });
+    await vi.waitFor(() => expect(scene.signOutCredential).toBe(scene.credentialId));
+    await onStep("Choose");
+    expect((await startupRoot.runtime.runPromise(Effect.map(signInShelf, (s) => s.snapshot()))).stage).toBe("Required");
   });
 
   // spec/app/account/provider.md, "Story: See where my requests go"
@@ -2766,6 +2860,9 @@ describe("Account", () => {
         deleted.push(modelId);
         return Promise.resolve({ ok: true, deletedModelId: modelId });
       },
+      download: ({ allowMetered }: { readonly allowMetered: boolean }) => Promise.reject(allowMetered
+        ? rejection("Not enough free storage for this model", "INSUFFICIENT_STORAGE")
+        : rejection("Connect to Wi-Fi or confirm cellular download", "METERED_NETWORK_REQUIRED")),
     });
     const { alpha, scene, runtime } = await bootFreeAccount({ localLlm });
 
@@ -2791,6 +2888,10 @@ describe("Account", () => {
     await pressOnTop("Delete model");
     await vi.waitFor(() => expect(button("Delete")).toBeUndefined());
     expect(deleted).toEqual([DEFAULT_LOCAL_MODEL_ID]);
+    await press("Download");
+    await vi.waitFor(() => expect(button("Download on cellular")).toBeDefined());
+    await press("Download on cellular");
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Not enough free storage for this model"));
 
     const localModeBtn = Array.from(document.querySelectorAll("button")).find((btn) => btn.textContent === "On-Device (Gemma 4)");
     await drawn(async () => {
@@ -3071,8 +3172,8 @@ describe("Account", () => {
             savedLlmPayloads.push(payload);
             const nextApiKey = typeof payload.apiKey === "string" ? payload.apiKey.trim() : "";
             const clearKey = payload.clearKey === true;
-            const nextConfigured = clearKey ? false : (nextApiKey !== "" ? true : llmConfig.configured);
-            const nextMasked = clearKey
+            const nextConfigured = clearKey ? false : (nextApiKey !== "" ? true : llmConfig.configured && payload.provider === llmConfig.provider);
+            const nextMasked = !nextConfigured
               ? ""
               : nextApiKey !== ""
                 ? `${nextApiKey.slice(0, 4)}...${nextApiKey.slice(-4)}`
@@ -3181,6 +3282,11 @@ describe("Account", () => {
       });
 
       const testConnBtn = Array.from(directLlmCard.querySelectorAll("button")).find((btn) => btn.textContent === "Test");
+      // spec/app/account/provider.md, "Story: Use my own key": the key kept for one provider switches nothing to another.
+      await drawn(() => { openAiPreset?.click(); });
+      expect([saveKeyBtn?.disabled, testConnBtn?.disabled]).toEqual([true, true]);
+      await drawn(() => { cerebrasPreset?.click(); });
+      expect([saveKeyBtn?.disabled, testConnBtn?.disabled]).toEqual([false, false]);
       await drawn(() => { testConnBtn?.click(); });
       await vi.waitFor(() => {
         expect(document.querySelector('[data-testid="ios-direct-llm-test-status"]')?.textContent).toContain("Verified · 64 ms");
@@ -3722,6 +3828,48 @@ describe("Account", () => {
     await waitFor(runtime, SignIn.Machine, (s) => s.step === "Choose" && !s.tab.open && s.trouble === "NotSignedIn");
   });
 
+  it('reopens an unfinished Google visit, and Back from it leaves email sign-in free (spec/app/account/signIn.md, "Story: Change my mind")', async () => {
+    const { runtime, scene } = await choosingSignIn({ signedIn: false }, (s) => s.google);
+    const send = (event: SignIn.Event) => runtime.runPromise(SignIn.Machine.use((m) => m.send(event)));
+    await send({ type: "chooseGoogle", now: untimed, online: true });
+    await vi.waitFor(() => expect(scene.googleVisits).toBe(1));
+    await send({ type: "reopenGoogle", now: untimed, online: true });
+    await vi.waitFor(() => expect(scene.googleVisits).toBe(2));
+    expect(await runtime.runPromise(SignIn.Machine.use((m) => m.get()))).toMatchObject({ step: "Browser", trouble: "Fine", tab: { open: true } });
+
+    await send({ type: "cancel" });
+    await waitFor(runtime, SignIn.Machine, (s) => s.step === "Choose" && s.work === "Resting");
+    await send({ type: "sendCode", method: "Email", address: "owner@alpha.test", now: untimed, online: true });
+    await waitFor(runtime, SignIn.Machine, (s) => s.step === "Code" && s.work === "Resting");
+    await send({ type: "cancel" });
+
+    // spec/app/account/signIn.md, "Story: Sign in with Google": a visit whose start went unanswered is still open on the phone, and keeps no one from Google or a code.
+    const loseVisit = async (visits: number) => {
+      await waitFor(runtime, SignIn.Machine, (s) => s.step === "Choose" && s.work === "Resting");
+      await send({ type: "chooseGoogle", now: untimed, online: true });
+      await vi.waitFor(() => expect(scene.googleVisits).toBe(visits));
+      scene.loseGoogleAnswer?.();
+      await waitFor(runtime, SignIn.Machine, (s) => s.step === "Choose" && s.trouble === "NotSignedIn");
+    };
+    await loseVisit(3);
+    await loseVisit(4);
+    await send({ type: "sendCode", method: "Email", address: "other@alpha.test", now: untimed, online: true });
+    await waitFor(runtime, SignIn.Machine, (s) => s.step === "Code" && s.work === "Resting");
+  });
+
+  it('offers a code only while the phone is online, as it loses and regains the network (spec/app/account/signIn.md, "Story: Choose how to sign in")', async () => {
+    const { alpha, scene } = await choosingSignIn({ signedIn: false, online: false }, () => true);
+    await openAccountSheet(alpha);
+    await drawn(() => typeInto(document.querySelector<HTMLInputElement>("#account-signin-address")!, "owner@alpha.test"));
+    const sendable = (online: boolean) => vi.waitFor(() => expect(button("Send code")?.disabled).toBe(!online));
+    await sendable(false);
+    for (const online of [true, false]) {
+      scene.online = online;
+      await drawn(() => { window.dispatchEvent(new Event(online ? "online" : "offline")); });
+      await sendable(online);
+    }
+  });
+
   it('sends no code and signs no one in from a page without the phone\'s sign-in (spec/app/account/signIn.md, "Story: Sign in with a code")', async () => {
     // spec/app/account/signIn.md, "A send can fail and return to the choice with the address filled in"
     const { scene, runtime } = await choosingSignIn({ signedIn: false, phoneSignIn: false }, (s) => s.readiness.status !== "Loading" && !s.google && !s.sms);
@@ -4045,8 +4193,13 @@ describe("Account", () => {
     await openAccountSheet(alpha);
 
     scene.holdAgentStop = stopGate.promise;
+    // spec/app/account/session.md, "A verified sign-in waits for a turn in flight to end, then for the agent to be held, before the phone stores it"
+    const replying = (inFlight: boolean) => runtime.runPromise(Effect.map(AccountShelf, (s) => { s.replying.set(() => inFlight); }));
+    await replying(true);
     await completeEmailOtpSignIn(runtime, "owner@alpha.test", "123456");
     await waitFor(runtime, SignIn.Machine, (s) => s.step === "Closed" && s.ended === "HandedOver");
+    await waitFor(runtime, Session.Machine, (s) => s.work === "Holding" && s.deferred);
+    await replying(false);
     await waitFor(runtime, Session.Machine, (s) => s.work === "Holding" && !s.deferred);
     statusGate.resolve();
     await drawn(() => statusGate.promise);
@@ -4055,7 +4208,12 @@ describe("Account", () => {
     await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up" && !r.forSignIn);
     expect((await runtime.runPromise(Session.Machine.use((m) => m.get()))).trouble).toBe("Fine");
 
+    const stopsBeforeSignOut = scene.agentStopCalls;
+    await replying(true);
     await confirmPanelSignOut();
+    await waitFor(runtime, Session.Machine, (s) => s.work === "Leaving" && s.deferred);
+    expect([scene.agentStopCalls, scene.signOutCalls]).toEqual([stopsBeforeSignOut, 0]);
+    await replying(false);
     await waitFor(runtime, Session.Machine, (s) => s.account === 0 && s.notice === "SignedOut" && s.work === "Resting");
     await waitFor(runtime, Resident.Machine, (r) => !r.forSignIn);
     expect(scene.signOutCalls).toBe(1);

@@ -118,11 +118,22 @@ class SlackApiClient(
     suspend fun getReplies(accountId: String, channelId: String, threadTs: String): SlackApiResult<List<SlackMessage>> {
         val encAcc = UrlQueryCodec.encodeComponent(accountId)
         val encCh = UrlQueryCodec.encodeComponent(channelId)
-        val path = UrlQueryCodec.buildPathWithQuery(
-            "$ROOT/accounts/$encAcc/conversations/$encCh/replies",
-            listOf("thread" to threadTs),
-        )
-        return readMessages(agent.get(path), threadTs)
+        val replies = linkedMapOf<String, SlackMessage>()
+        var cursor: String? = null
+        do {
+            val res = agent.get(
+                UrlQueryCodec.buildPathWithQuery(
+                    "$ROOT/accounts/$encAcc/conversations/$encCh/replies",
+                    listOf("thread" to threadTs, "cursor" to cursor),
+                ),
+            )
+            when (val page = readMessages(res, threadTs)) {
+                is SlackApiResult.Ok -> page.value.associateByTo(replies) { it.ts }
+                else -> return page
+            }
+            cursor = (res as? AgentHttpResult.Success)?.json?.nonBlankStringOrNull("nextCursor")
+        } while (cursor != null)
+        return SlackApiResult.Ok(replies.values.sortedBy { it.ts.toDoubleOrNull() ?: 0.0 })
     }
 
     private fun readMessages(res: AgentHttpResult, threadTs: String? = null): SlackApiResult<List<SlackMessage>> {

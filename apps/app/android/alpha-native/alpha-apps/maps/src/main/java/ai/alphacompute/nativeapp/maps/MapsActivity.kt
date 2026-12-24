@@ -97,6 +97,7 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
     private var capabilitiesVisit: MapsVisits.Visit? = null
     private var capabilitiesResolved = false
     private var viewportJob: Job? = null
+    private var copyrightArea: MapsViewport? = null
     private var expiry: Job? = null
     private var waiting: Job? = null
     private var fine = false
@@ -230,45 +231,39 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
         val previous = store.uiState.value.cloudSurface
         if (previous?.providerId != surface?.providerId || previous?.drawsCloudMap != surface?.drawsCloudMap) {
             tiles.clearCloudTiles()
+            leaveViewport(visit, null)
         }
         store.setCloudSurface(surface)
         capabilitiesVisit = visit
         capabilitiesResolved = resolved
     }
 
-    fun clearViewportCopyright(visit: MapsVisits.Visit) {
-        if (!visits.accepts(visit)) return
+    private fun copyrightCovers(view: MapsViewport?) = view != null && copyrightArea?.covers(view) == true &&
+        (viewportJob?.isActive == true || store.uiState.value.viewportCopyright.isNotEmpty())
+
+    // spec/app/maps/credits.md, "When the camera settles outside the area the shown copyright covers, the copyright is asked for that view, and within it nothing changes"
+    fun leaveViewport(visit: MapsVisits.Visit, view: MapsViewport?) {
+        if (!visits.accepts(visit) || copyrightCovers(view)) return
         viewportJob?.cancel()
         viewportJob = null
+        copyrightArea = null
         store.clearViewportCopyright()
     }
 
-    fun refreshViewportCopyright(
-        visit: MapsVisits.Visit,
-        zoom: Int,
-        north: Double,
-        south: Double,
-        east: Double,
-        west: Double,
-    ) {
+    fun refreshViewportCopyright(visit: MapsVisits.Visit, view: MapsViewport) {
         val work = scope ?: return
-        if (!visits.accepts(visit)) return
-        viewportJob?.cancel()
-        viewportJob = null
-        store.clearViewportCopyright()
+        if (!visits.accepts(visit) || copyrightCovers(view)) return
+        leaveViewport(visit, view)
         val surface = store.uiState.value.cloudSurface?.takeIf { it.drawsCloudMap } ?: return
-        if (!north.isFinite() || !south.isFinite() || !east.isFinite() || !west.isFinite() ||
-            north !in -90.0..90.0 || south !in -90.0..90.0 ||
-            east !in -180.0..180.0 || west !in -180.0..180.0 ||
-            north <= south
-        ) return
+        val area = view.grown()
+        copyrightArea = area
         viewportJob = work.launch {
             val copyright = remote.fetchViewportCopyright(
-                zoom = zoom,
-                north = north,
-                south = south,
-                east = east,
-                west = west,
+                zoom = area.zoom,
+                north = area.north,
+                south = area.south,
+                east = area.east,
+                west = area.west,
                 expectedProviderId = surface.providerId,
                 resident = visit.session,
             )
@@ -291,6 +286,10 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
         }
         fine = access == MapsLocationAccess.PRECISE
         if (scope == null) return
+        if (access == MapsLocationAccess.DISABLED && recenterAfterGrant) {
+            recenterAfterGrant = false
+            store.onDeviceLocationDisabled()
+        }
         val policy = MapsInitialLocationPolicy.forStartupSync(hasPermission(), access.allowed) ?: return
         store.setLocationPermissionGranted(true)
         if (recenterAfterGrant && window.showing) {
@@ -359,7 +358,7 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
         if (scope == null || !current()) return
         store.expireFix()
         if (tracker.access?.allowed != true) {
-            if (!hasPermission()) store.onLocationPermissionDenied() else store.onDeviceLocationDisabled()
+            if (hasPermission()) grantedLocation() else store.onLocationPermissionDenied()
             return
         }
         waiting?.cancel()
@@ -396,10 +395,14 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
     }
 
     fun search() {
+        val work = scope ?: return
         val visit = visits.current.value
-        scope?.launch {
+        val shown = store.uiState.value
+        if (shown.isNavigating) return
+        val request = store.retireRequest()
+        work.launch {
             ensureCapabilities(visit)
-            if (visits.accepts(visit)) store.submitSearch()
+            if (visits.accepts(visit)) store.search(shown.searchQuery, request, pane = store.uiState.value.searchPane)
         }
     }
 
@@ -558,9 +561,11 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
                 }
             } else {
                 val parsed = MapsIntentParser.parseUri(intent.dataString) ?: return@launch
+                if (store.uiState.value.isNavigating) return@launch
+                val request = store.retireRequest()
                 work.launch {
                     ensureCapabilities(visit)
-                    if (work === scope && current() && visits.accepts(visit)) {
+                    if (work === scope && current() && visits.accepts(visit) && request == store.requestId) {
                         store.handleParsedIntent(parsed)
                     }
                 }
@@ -866,10 +871,8 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
                             disclosure = LocationDisclosure(visit, shown)
                         }
                     },
-                    onViewportCleared = { task.clearViewportCopyright(visit) },
-                    onViewportChanged = { zoom, north, south, east, west ->
-                        task.refreshViewportCopyright(visit, zoom, north, south, east, west)
-                    },
+                    onViewportMoved = { task.leaveViewport(visit, it) },
+                    onViewportSettled = { task.refreshViewportCopyright(visit, it) },
                 )
             }
         }

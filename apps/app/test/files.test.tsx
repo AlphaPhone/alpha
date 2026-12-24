@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { Effect, Option } from "effect";
+import { Effect, Option, Semaphore } from "effect";
 import { readTurnContext, type DeviceOperation } from "@elizaos/agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Machine as Tabs } from "../gen/app__browser.effect.vibe";
@@ -114,6 +114,7 @@ async function sendChat(text: string) {
 describe("Files on a phone", () => {
   it('Shows the claimed Files destination in the standalone app (spec/app/files/index.md, "The owner opens a volume, a category, a listed folder, a step of the path, or goes back to the top; a category lists exactly the files of its kind")', async () => {
     const world = { ...scene(), phone: true };
+    world.files.stored.push({ volume: "primary", path: "Documents/budget.xls", directory: false, mimeType: "application/vnd.ms-excel", size: 5, modified: 4 });
     const { alpha } = await openOver(fakeWorld(world), only("view:Files", "notice"), { world, surface: { mode: "app", view: "Files" } });
     const runtime = files.runtime(alpha);
     await until(alpha, runtime, Browser, (s) => s.storage.status === "Loaded");
@@ -127,7 +128,7 @@ describe("Files on a phone", () => {
     expect(listed()).toEqual([]);
     await tell("show-documents", "Documents");
     await until(alpha, runtime, Browser, (s) => s.inCategory && s.category === "Document" && s.listing.status === "Loaded");
-    expect(listed().sort()).toEqual(["lease.pdf", "notes.txt"]);
+    expect(listed().sort()).toEqual(["budget.xls", "lease.pdf", "notes.txt"]);
   });
 
   it("Browse my storage (spec/app/files/index.md, \"Story: Browse my storage\")", async () => {
@@ -757,9 +758,15 @@ describe("Files on a phone", () => {
     const dated = Date.parse("2026-03-04T12:00:00Z");
     world.files.stored.push(
       { volume: "primary", path: "Download/during.pdf", directory: false, mimeType: "application/pdf", size: 10, modified: dated, indexed: false },
-      { volume: "primary", path: "Download/earlier.pdf", directory: false, mimeType: "application/pdf", size: 10, modified: dated - 86_400_000 },
+      { volume: "primary", path: "Download/earlier.pdf", directory: false, mimeType: "application/pdf", size: 10, modified: dated - 86_399_877 },
       { volume: "primary", path: "Download/plain.pdf", directory: false, mimeType: "text/plain", size: 10, modified: dated },
     );
+    const everywhere = { type: "files_filter", folder: "", kind: "pdf", from: "2026-03-03T00:00:00Z", to: "2026-03-03T23:59:59Z" } as const;
+    const foundByDate = await runtime.runPromise(fileAction(everywhere, { attemptId: 1, proposalId: "dated-everywhere", operationId: "dated-everywhere" }));
+    expect([foundByDate?.kind, now().search.hits.map((item) => item.name)]).toEqual(["applied", ["earlier.pdf"]]);
+    // spec/app/files/index.md, "A position names a result on screen, counting from one; a request naming a position that is not shown names nothing and leaves no card, and a card keeps the files it showed": the phone's index gives a file's time in whole seconds, its folder in milliseconds
+    const byPosition = await runtime.runPromise(reviewFileAction({ type: "files_trash", shown: [1] }));
+    expect(byPosition?.targets.map((target) => target.path)).toEqual(["Download/earlier.pdf"]);
     const filter = { type: "files_filter", folder: "Download", kind: "pdf", from: "2026-03-04T00:00:00Z", to: "2026-03-04T23:59:59Z" } as const;
     const filteredByDate = await runtime.runPromise(fileAction(filter, { attemptId: 1, proposalId: "dated-pdfs", operationId: "dated-pdfs" }));
     expect([filteredByDate?.kind, now().search.hits.map((item) => item.name)]).toEqual(["applied", ["during.pdf"]]);
@@ -1305,14 +1312,77 @@ describe("Files on a phone", () => {
 
     await choose("Browse storage");
     await until(alpha, runtime, Browser, (s) => s.trail.length === 0 && !s.inCategory);
-    await press("Documents");
-    await until(alpha, runtime, Browser, (s) => s.inCategory && s.listing.status === "Loaded" && s.items.length >= 2);
+    const lease = world.files.stored.find((one) => one.path === "Download/lease.pdf");
+    if (lease) lease.modified = 1_700_000_000_123;
+    const openDocuments = async () => {
+      await press("Documents");
+      await until(alpha, runtime, Browser, (s) => s.inCategory && s.listing.status === "Loaded" && s.items.length >= 2);
+    };
+    await openDocuments();
+    await press("lease.pdf");
+    await until(alpha, runtime, Shown, (s) => s.content.status === "Loaded");
+    await choose("Add to folder", "File actions");
+    await until(alpha, runtime, Browser, (s) => s.sheet.open && s.sheet.reading.status === "Loaded");
+    await hardware("back");
+    await until(alpha, runtime, Browser, (s) => !s.sheet.open);
+    await press("Close");
+    await until(alpha, runtime, Shown, (s) => s.viewer === 0);
+    await press("Cancel");
+    await choose("Browse storage");
+    await until(alpha, runtime, Browser, (s) => s.trail.length === 0 && !s.inCategory);
+    await openDocuments();
     await select("lease.pdf");
     await select("notes.txt");
     await press("Delete");
     await pressOnTop("Delete");
     await until(alpha, runtime, Bin, (s) => s.attempt.outcome === "Confirmed" && s.binned.length === 2);
     expect(world.files.trash.map((one) => one.was.path).toSorted()).toEqual(["Documents/notes.txt", "Download/lease.pdf"]);
+  });
+
+  it('Deletes and erases more items than the phone takes in one call (spec/app/files/trash.md, "Story: Delete into the Trash"; spec/app/files/trash.md, "Confirming erases exactly the entries shown")', async () => {
+    const { alpha, runtime, world } = await onDownloads();
+    world.files.batchMost = 50;
+    for (let at = 1; at < world.files.batchMost; at += 1) {
+      world.files.stored.push({ volume: "primary", path: `Download/many ${at}.txt`, directory: false, mimeType: "text/plain", size: 1, modified: 1 });
+    }
+    await choose("Refresh");
+    await until(alpha, runtime, Browser, (s) => s.listing.status === "Loaded" && s.items.length === 51);
+    await select("lease.pdf");
+    await press("Select all");
+    await press("Delete");
+    await pressOnTop("Delete");
+    await until(alpha, runtime, Bin, (s) => s.attempt.outcome !== "Sent" && s.attempt.id > 0);
+    expect(world.files.trash).toHaveLength(51);
+
+    await until(alpha, runtime, Browser, (s) => s.listing.status === "Loaded" && s.items.length === 0);
+    await choose("Browse storage");
+    await press("Trash");
+    await until(alpha, runtime, Bin, (s) => s.open && s.listing.status === "Loaded" && s.entries.length === 51);
+    await press("Empty");
+    await pressOnTop("Empty");
+    await until(alpha, runtime, Bin, (s) => s.attempt.outcome === "Confirmed" && s.entries.length === 0 && s.listing.status === "Loaded");
+    expect(world.files.trash).toEqual([]);
+  });
+
+  it('Forgets only the document it was asked to (spec/app/files/recent.md, "The owner forgets a file from the list or from the preview, with or without access, and its access is given up")', async () => {
+    const { alpha, runtime, world } = await onDownloads();
+    const beach = runtime.runSync(Browser.use((m) => m.get())).items.find((item) => item.name === "beach.jpg");
+    if (beach === undefined) throw new Error("beach.jpg is not listed");
+    while (runtime.runSync(Recent.use((m) => m.get())).issued + 1 < beach.id) {
+      await press("beach.jpg");
+      await until(alpha, runtime, Shown, (s) => s.content.status === "Loaded");
+      await press("Close");
+      await until(alpha, runtime, Shown, (s) => s.viewer === 0);
+    }
+    await choose("Browse storage");
+    world.files.selectedByPicker = "Documents/notes.txt";
+    await choose("Open and remember a file", "Files tools");
+    await until(alpha, runtime, Shown, (s) => s.content.status === "Loaded" && s.kind === "Text");
+    await until(alpha, runtime, Recent, (s) => s.issued === beach.id && s.rows.length === 2);
+    await choose("Forget", "File actions");
+    await until(alpha, runtime, Shown, (s) => s.viewer === 0);
+    await until(alpha, runtime, Recent, (s) => s.rows.length < 2);
+    expect(runtime.runSync(Recent.use((m) => m.get())).rows).toEqual([{ origin: "InFolder", key: beach.id, grant: beach.id - 1 }]);
   });
 
   it('Preserves confirmed volume erasures when a later volume throws during Empty Trash (spec/app/files/trash.md, "A job ends as its answer says for each item: only what the phone confirmed is done, and the rest was refused or is unknown")', async () => {
@@ -1436,7 +1506,14 @@ describe("Files on a phone", () => {
   });
 
   it('Corrects page edges, exports a scanned PDF, discards a saved draft, and keeps the scan open only behind its own picker (spec/app/files/correction.md, "Story: Correct a page\'s edges"; spec/app/files/scan.md, "Story: Keep the scan as I work"; spec/app/files/scan.md, "Story: Make the PDF, and keep the photo"; spec/app/files/scan.md, "Story: Leave the scan and come back")', async () => {
-    vi.stubGlobal("indexedDB", memoryIndexedDB());
+    const storage = memoryIndexedDB();
+    let full = false;
+    let refusedSaves = 0;
+    vi.stubGlobal("indexedDB", { open: (name: string) => {
+      if (!full) return storage.open(name);
+      refusedSaves += 1;
+      throw new DOMException("The phone is full", "QuotaExceededError");
+    } });
     try {
       const world = { ...scene(), phone: true };
       world.files.scanSaves = "confirmed";
@@ -1446,12 +1523,13 @@ describe("Files on a phone", () => {
       await drawn(() => first.runtime.runPromise(startScan()));
       await until(first.alpha, first.runtime, Scan, (state) => state.open && state.keeping.loading.status === "Loaded");
       const png = new Blob([new Uint8Array([137, 80, 78, 71])], { type: "image/png" });
-      await drawn(() => first.runtime.runPromise(Effect.gen(function* () {
+      const addPage = (frame: number) => drawn(() => first.runtime.runPromise(Effect.gen(function* () {
         const held = yield* ScanAssets;
-        yield* held.hold(1, { blob: png, width: 100, height: 140 });
         const scan = yield* Scan;
-        yield* scan.send({ type: "add", frame: 1, replacing: 0, camera: true }, From.phone);
+        yield* Semaphore.withPermit(held.turn, Effect.andThen(held.hold(frame, { blob: png, width: 100, height: 140 }),
+          scan.send({ type: "add", frame, replacing: 0, camera: true }, From.phone)));
       })));
+      await addPage(1);
       await until(first.alpha, first.runtime, Scan, (state) => state.pages.length === 1 && state.keeping.stored);
       expect(document.body.textContent).toContain("Page 1");
 
@@ -1477,6 +1555,20 @@ describe("Files on a phone", () => {
       await pressOnTop("Delete draft");
       await until(first.alpha, first.runtime, Scan, (state) => state.pages.length === 0);
       expect(document.body.textContent).toContain("No pages");
+
+      // spec/app/files/scanDraft.md, "The draft is saved over the revision it was read at, one save at a time, each under its own number": a page added after the owner deleted the draft is saved, and a save the phone refused waits for the next edit
+      await until(first.alpha, first.runtime, Scan, (state) => state.keeping.discard.outcome === "Confirmed");
+      await addPage(2);
+      await until(first.alpha, first.runtime, Scan, (state) => state.keeping.draft.sync === "Conflicted" || (state.keeping.draft.sync === "Kept" && state.keeping.saved.length === 1));
+      const saves = first.runtime.runSync(Scan.use((scan) => scan.get())).keeping.saves;
+      full = true;
+      await addPage(3);
+      await until(first.alpha, first.runtime, Scan, (state) => state.keeping.saves > saves && state.keeping.draft.sync === "Edited");
+      await later(first.alpha, 1_000);
+      expect(refusedSaves).toBe(1);
+      full = false;
+      await addPage(4);
+      await until(first.alpha, first.runtime, Scan, (state) => state.keeping.draft.sync === "Kept" && state.keeping.saved.length === 3);
 
       await goHome(first.alpha);
       await until(first.alpha, first.runtime, Scan, (state) => !state.open);

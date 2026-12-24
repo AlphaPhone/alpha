@@ -10,6 +10,7 @@ import * as KeyValueStore from "effect/persistence/KeyValueStore";
 import { TestClock } from "effect/testing";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as Pages from "../gen/app__settings.effect.vibe";
 import { Machine as Shell, type View } from "../gen/app__shell.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
 import { Views } from "../src/assistant/views.vibe";
@@ -46,7 +47,7 @@ import {
   parseSurface,
   parseView,
 } from "../src/surface.ts";
-import { button, closeAll, drawn, only, openOver, underAct } from "./alpha.tsx";
+import { button, closeAll, drawn, only, openOver, seen, underAct } from "./alpha.tsx";
 import { cloudRoute, harbour } from "./fakes/maps.ts";
 import { plugIn } from "./fakes/phone.ts";
 import { scene } from "./fakes/scene.ts";
@@ -1006,6 +1007,42 @@ describe("Suite-app sibling launch extras, theme pack polarity, and standalone R
       });
     } finally {
       await filesOpened.close();
+    }
+  });
+
+  it('still withholds a sensitive Settings page from Ask Alpha when the owner comes back to it (spec/app/settings/index.md, "The carrier identifiers and Phone are sensitive screens, only on a phone")', async () => {
+    const contexts: Array<Record<string, unknown> | undefined> = [];
+    const settings = await mountStandaloneView("Settings", {
+      AlphaContext: () => ({
+        publish: (context: Record<string, unknown>) => {
+          contexts.push(context);
+          return Promise.resolve({ published: true });
+        },
+        clear: () => {
+          contexts.push(undefined);
+          return Promise.resolve({ cleared: true });
+        },
+        replyAction: () => Promise.resolve({ delivered: true }),
+      }),
+    });
+    const carrierPage = { view: "Settings", route: "/carrierpage", sensitive: true };
+    try {
+      await expect.poll(async () => {
+        await drawn(() => undefined);
+        return document.querySelector('[data-settings-row="account"]');
+      }, { timeout: 20_000 }).not.toBeNull();
+      for (const page of ["General", "CarrierPage"] as const) {
+        await drawn(() => settings.alpha.runtime.runPromise(Effect.flatMap(Pages.Machine, (pages) => pages.send({ type: "open", page }))));
+      }
+      await expect.poll(() => contexts.at(-1), { timeout: 20_000 }).toMatchObject(carrierPage);
+      await seen(false);
+      await expect.poll(() => contexts.at(-1), { timeout: 20_000 }).toBeUndefined();
+      const left = contexts.length;
+      await seen(true);
+      await expect.poll(() => contexts.at(-1), { timeout: 20_000 }).toMatchObject(carrierPage);
+      expect(contexts.slice(left).every((context) => context?.sensitive)).toBe(true);
+    } finally {
+      await settings.close();
     }
   });
 

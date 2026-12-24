@@ -340,6 +340,10 @@ pure def restart(v: Viewer): Moved =
 
 ### Content answers only the newest ticket and initializes format-specific viewer bounds
 
+Reading a file again, as loading more rows of a Sheet does, stays on the Docs or
+Sheets tab that is open. When more rows cannot be loaded, the Sheet stays loaded
+with the rows it had, and more may be asked for again.
+
 ```quint
 pure def canContentLoaded(v: Viewer, ticket: int, ok: bool, err: ViewerError, pages: int, duration: int, tabCount: int, sheetCount: int, slideCount: int): bool =
   isOpen(v) and R::canAnswer(v.content, ticket)
@@ -352,13 +356,15 @@ pure def canContentLoaded(v: Viewer, ticket: int, ok: bool, err: ViewerError, pa
     ))
 
 pure def contentLoaded(v: Viewer, ticket: int, ok: bool, err: ViewerError, pages: int, duration: int, tabCount: int, sheetCount: int, slideCount: int): Moved =
-  val nextContent = R::answer(v.content, ok)
+  val keptRows = not(ok) and v.kind == GoogleSheet and v.windowEndRow >= 2 * initialSheetWindowRows
+  val nextContent = R::answer(v.content, ok or keptRows)
   val draw = R::ask(v.pdfDraw)
   val thumb = R::ask(v.thumbRead)
   val nextState: Viewer = {
     ...v,
     content: nextContent,
-    loadError: if (ok) ViewerOk else if (err == ViewerOk) ViewerFailed else err,
+    loadError: if (ok) ViewerOk else if (keptRows) v.loadError else if (err == ViewerOk) ViewerFailed else err,
+    windowEndRow: if (keptRows) v.windowEndRow - initialSheetWindowRows else v.windowEndRow,
     pdfPages: if (ok and v.kind == PdfFile) pages else v.pdfPages,
     pdfPage: if (ok and v.kind == PdfFile) 1 else v.pdfPage,
     pdfDraw: if (ok and v.kind == PdfFile) draw else v.pdfDraw,
@@ -368,7 +374,7 @@ pure def contentLoaded(v: Viewer, ticket: int, ok: bool, err: ViewerError, pages
     activeSlide: if (ok and v.kind == GoogleSlide) 1 else v.activeSlide,
     thumbRead: if (ok and v.kind == GoogleSlide) thumb else v.thumbRead,
     sheetCount: if (ok and v.kind == GoogleSheet) sheetCount else v.sheetCount,
-    activeSheet: if (ok and v.kind == GoogleSheet) 1 else v.activeSheet,
+    activeSheet: if (ok and v.kind == GoogleSheet) (if (v.activeSheet >= 1 and v.activeSheet <= sheetCount) v.activeSheet else 1) else v.activeSheet,
     durationSec: if (ok and isMediaKind(v.kind)) duration else v.durationSec,
     positionSec: if (ok and isMediaKind(v.kind)) 0 else v.positionSec,
   }

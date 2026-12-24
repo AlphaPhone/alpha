@@ -2165,7 +2165,7 @@ function pruneCache(directory: string, inUse: ReadonlySet<string>, owns?: (name:
   const recentGrace = now - VIEW_RECENT_GRACE_MS;
   const retained: { file: string; size: number; touched: number; used: boolean }[] = [];
   for (const name of fs.readdirSync(directory)) {
-    if (name === "lock" || name === "gen-manifest.json" || name === "check-manifest.json" || name === ".pruned") continue;
+    if (name === "lock" || name === "gen-manifest.json" || name === "check-manifest.json" || name === ".pruned" || name === "emulate") continue;
     const transient = isTransientCacheTemp(name);
     if (!transient && owns && !owns(name)) continue;
     const file = path.join(directory, name);

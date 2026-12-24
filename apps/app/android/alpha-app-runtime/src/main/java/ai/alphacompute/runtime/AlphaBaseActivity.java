@@ -87,6 +87,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
     private InsetsState insets;
     private JSONObject bufferedIntent;
     private JSONObject bufferedViewIntent;
+    private boolean restoring;
     private volatile boolean pageLoaded;
     private volatile boolean topResumed;
     private volatile long cameraTopLoss;
@@ -169,7 +170,9 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         registerPlugin(RemoteCarrierSetupPlugin.class);
         registerPlugin(RemoteNetworkPolicyPlugin.class);
         registerAppPlugins();
+        restoring = savedInstanceState != null;
         super.onCreate(savedInstanceState);
+        restoring = false;
 
         if (getBridge() == null) return;
         WebView page = getBridge().getWebView();
@@ -725,6 +728,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         registerPreferencesObserver();
         registerThemeObserver();
         syncSharedAppearanceAndTextScale();
+        restoreForegroundContext();
         deliverPendingCaptureIntent();
     }
 
@@ -766,7 +770,9 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         super.onDestroy();
     }
 
+    /** Capacitor replays the launch intent here on every create; a restored activity already carried its own out. */
     @Override protected void onNewIntent(Intent intent) {
+        if (restoring) return;
         super.onNewIntent(intent);
         if (isCameraCaptureTask()) {
             if (borrowedCapture != null && intent != null) {
@@ -1357,13 +1363,20 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         );
     }
 
-    private void clearForegroundContext() {
+    private AlphaContextPlugin contextPlugin() {
         var bridge = getBridge();
-        if (bridge == null) return;
-        PluginHandle handle = bridge.getPlugin("AlphaContext");
-        if (handle != null && handle.getInstance() instanceof AlphaContextPlugin contextPlugin) {
-            contextPlugin.clearViewContext(alphaViewName());
-        }
+        PluginHandle handle = bridge == null ? null : bridge.getPlugin("AlphaContext");
+        return handle != null && handle.getInstance() instanceof AlphaContextPlugin plugin ? plugin : null;
+    }
+
+    private void clearForegroundContext() {
+        AlphaContextPlugin plugin = contextPlugin();
+        if (plugin != null) plugin.clearViewContext(alphaViewName());
+    }
+
+    private void restoreForegroundContext() {
+        AlphaContextPlugin plugin = contextPlugin();
+        if (plugin != null) plugin.restoreViewContext();
     }
 
     private void logLaunchDiagnostics(Intent intent) {

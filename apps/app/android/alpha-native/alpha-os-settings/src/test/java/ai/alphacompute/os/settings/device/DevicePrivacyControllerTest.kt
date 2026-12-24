@@ -511,9 +511,12 @@ class DevicePrivacyControllerTest {
         assertNull(adapter.lastPeakRefreshRate)
         assertFalse(controller.setAdaptiveBrightness(true))
         assertEquals(2, adapter.openedWriteSettingsCount)
+        controller.refresh()
+        assertNotNull(controller.state.value.statusNote)
 
         adapter.snapshot = adapter.snapshot.copy(canWriteSystemSettings = true)
         controller.refresh()
+        assertNull(controller.state.value.statusNote)
 
         assertTrue(controller.setSmoothDisplay(true))
         assertEquals(120f, adapter.lastPeakRefreshRate)

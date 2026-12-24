@@ -1689,7 +1689,7 @@ private fun SignalConversationScreen(
     var previewPhoto by remember(chat.id, uiState.status?.aci) { mutableStateOf<Pair<SignalAttachment, ByteArray>?>(null) }
     val listState = rememberLazyListState()
 
-    LaunchedEffect(uiState.messages.size) {
+    LaunchedEffect(uiState.messages.size, uiState.messages.lastOrNull()?.id) {
         if (uiState.messages.isNotEmpty()) {
             listState.animateScrollToItem(uiState.messages.lastIndex)
         }

@@ -182,6 +182,11 @@ public final class AlphaPlatformBrokerService extends Service {
             }
         }
 
+        @Override public boolean cancelCloudRequest(String callId) {
+            String token = activeCloudCalls.get(requireAuthorizedPackage() + ":" + callId);
+            return token != null && cloudRequests.cancel(token);
+        }
+
         @Override public String signInCall(String method, String argsJson) {
             String callingPkg = requireAuthorizedPackage();
             if (!policy.isSignInMethodAllowed(callingPkg, method)

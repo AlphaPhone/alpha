@@ -10,6 +10,8 @@ import { type PassField, type PassRecord, decodePassRecords, parsePkpass, passTe
 const STORE_KEY = "wallet-passes:v1"
 
 module host {
+  import type { SystemClient } from "@elizaos/os-bridges"
+
   export interface AlphaNfcPlugin {
     startPassTap(options: { readonly id: string; readonly payload: string }): Promise<{ readonly status?: string }>
     stopPassTap(): Promise<void>
@@ -20,7 +22,9 @@ module host {
   }
 
   let nfcAbort: AbortController | undefined
+  type BrightnessControl = Pick<SystemClient, "getDeviceSettings" | "setScreenBrightness">
   let savedBrightness: number | undefined
+  let brightnessChange: Promise<boolean> = Promise.resolve(false)
 
   /** Starts an NFC pass tap handoff via native AlphaNfc or Web NFC; returns false when NFC is unavailable. @throws {never} */
   export async function startNfc(id: string, payload: string, nativeNfc?: AlphaNfcPlugin): Promise<boolean> {
@@ -61,20 +65,23 @@ module host {
     }
   }
 
-  /** Boosts or restores window brightness for barcode scanning on native phones. @throws {never} */
-  export async function applyBrightness(boosted: boolean, system: { setScreenBrightness(input: { brightness: number }): Promise<unknown> }): Promise<void> {
-    try {
-      if (boosted) {
-        if (savedBrightness === undefined) savedBrightness = 0.5
-        await system.setScreenBrightness({ brightness: 1 })
-      } else if (savedBrightness !== undefined) {
-        const restore = savedBrightness
-        savedBrightness = undefined
-        await system.setScreenBrightness({ brightness: restore })
-      }
-    } catch {
-      return
+  /** Sets the phone to full brightness, or back to the level it had, and says whether it did. An automatic brightness is left alone: Android's bridge could not give it back. */
+  async function changeBrightness(boosted: boolean, system: BrightnessControl): Promise<boolean> {
+    if (boosted && savedBrightness === undefined) {
+      const { brightness, brightnessMode } = await system.getDeviceSettings()
+      if (brightnessMode !== "manual") return false
+      savedBrightness = brightness
     }
+    if (savedBrightness === undefined) return false
+    const brightness = boosted ? 1 : savedBrightness
+    if (!boosted) savedBrightness = undefined
+    return (await system.setScreenBrightness({ brightness })).reading.kind === "reported"
+  }
+
+  /** Boosts or restores the phone's brightness for barcode scanning, one change after another, and says whether it did. @throws {never} */
+  export function applyBrightness(boosted: boolean, system: BrightnessControl): Promise<boolean> {
+    brightnessChange = brightnessChange.then(() => changeBrightness(boosted, system)).catch(() => false)
+    return brightnessChange
   }
 
   /** Opens an HTTPS banking portal in a clean browser tab on web. @throws {never} */
@@ -265,10 +272,7 @@ effect function persistPasses(): boolean!!(Passes.Machine | PassRecords | KeyVal
 
 effect function requestBrightness(boosted: boolean): boolean!! {
   if (!native()) return false
-  return Exit.isSuccess(try exit(tryPromise(async () => {
-    const system = await systemOf()
-    await applyBrightness(boosted, system)
-  })))
+  return tryPromise(async () => applyBrightness(boosted, await systemOf())) catch () => false
 }
 
 effect function performNfcTap(id: string): Event!!PassRecords {
@@ -294,8 +298,8 @@ function carry(fx: Out, proof: Accepted<"app__wallet__passes", Event>): Job<Even
   const filed = () => fileReceipt("app__wallet__passes", fx.tag, proof)
   const filedIf = (happened: boolean) => happened ? filed() : undefined
   return match (fx) {
-    when { tag: "PersistPasses" }: run("persistPasses", map(persistPasses(), filedIf));
-    when { tag: "RequestBrightness", let boosted }: run("brightness", map(requestBrightness(boosted), filedIf));
+    when { tag: "PersistPasses", let said }: answer("persistPasses", receipted(map(persistPasses(), (ok): Event => ({ type: "passesKept", ok, said })), affirmed, filed), { type: "passesKept", ok: false, said });
+    when { tag: "RequestBrightness", let boosted }: answer("brightness", receipted(map(requestBrightness(boosted), (ok): Event => ({ type: "brightnessSettled", boosted, ok })), affirmed, filed), { type: "brightnessSettled", boosted, ok: false });
     when { tag: "StartNfcTap", let id }: answer("nfc", receipted(performNfcTap(id), (said) => said.type === "nfcSettled" && said.available, filed), { type: "nfcSettled", available: false });
     when { tag: "StopNfcTap" }: run("stopNfc", map(exit(tryPromise(() => stopNfc(registered("AlphaNfc") ? plugin<AlphaNfcPlugin>("AlphaNfc") : undefined))), (stopped) => filedIf(Exit.isSuccess(stopped))));
     when { tag: "OpenBankLink", let id }: answer("bankLink", receipted(performBankLink(id), affirmed, filed), { type: "bankLinkResult", ok: false });

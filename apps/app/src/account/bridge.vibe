@@ -19,7 +19,7 @@ export interface InvoicePage {
   readonly invoices: ReadonlyArray<InvoiceEntry>
   readonly nextCursor: string | null
 }
-import type { EnvironmentName, SignInAccount, SignInAttempt, SignInClient, SignInReceipt, SignInReadiness, SignInStatus } from "@elizaos/os-bridges"
+import { type EnvironmentName, type SignInAccount, type SignInAttempt, type SignInClient, type SignInReceipt, type SignInReadiness, SignInRefused, type SignInStatus } from "@elizaos/os-bridges"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import type * as ProviderGen from "../../gen/app__account__provider.ts"
 import * as Session from "../../gen/app__account__session.effect.vibe"
@@ -266,8 +266,41 @@ export interface VoiceChoice {
   answer(agree: boolean, signIn: number): void!!
 }
 
+/** The Google visit this page asked the phone to open, held until the phone answers it. A start that comes back unavailable may only have gone unanswered with the visit still open, so that visit is held too. */
+export interface GoogleVisit {
+  open(client: SignInClient): Promise<SignInReceipt>
+  /** Ends a visit still open. The phone numbers a visit only in its answer, and takes a cancel for no number but the live one's, so each number is tried in turn. */
+  end(client: SignInClient): void!!
+  /** The phone settled a sign-in, so a visit whose start went unanswered is over. */
+  settled(): void
+}
+
+export function googleVisits(): GoogleVisit {
+  let visit: { unanswered: boolean } | undefined
+  return {
+    open: (client) => {
+      const opened = { unanswered: false }
+      const answered = () => { if (visit === opened) visit = undefined }
+      visit = opened
+      const receipt = client.start({ method: "google", environment: productionEnvironment })
+      receipt.then(answered, (failure: unknown) => {
+        if (failure instanceof SignInRefused && failure.code === "Unavailable") opened.unanswered = true
+        else answered()
+      })
+      return receipt
+    },
+    end: (client) => ignore(timeout(effect {
+      for (let attempt = 1; visit !== undefined; attempt += 1) {
+        if (try tryPromise(() => client.cancel({ attempt: attempt as SignInAttempt }))) visit = undefined
+      }
+    }, "5 seconds")),
+    settled: () => { if (visit?.unanswered) visit = undefined },
+  }
+}
+
 /** Shared custody and display metadata shelf for all account machines and React screens. */
 export service AccountShelf {
+  readonly googleVisit: GoogleVisit
   readonly replying: Shelf<() => boolean>
   readonly voiceChoice: Shelf<VoiceChoice | undefined>
   snapshot(): AccountDetailsSnapshot
@@ -561,6 +594,7 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
   })
 
   return {
+    googleVisit: googleVisits(),
     replying,
     voiceChoice,
     snapshot: () => current,
@@ -575,7 +609,7 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
       latestAttempt = undefined
       paymentUrl = undefined
       recordsReview = undefined
-      mutate(() => emptySnapshot)
+      mutate((now) => ({ ...emptySnapshot, online: now.online }))
     }),
     pendingSignIn: () => sync(() => pending),
     setPendingSignIn: (value) => sync(() => { pending = value }),

@@ -59,6 +59,7 @@ internal object CalendarReceipts {
 
 class CalendarMutationTest {
     private class Agent(
+        val row: JSONObject = CalendarReceipts.original(),
         val handler: (BrokerRequestFrame) -> BrokerResponseFrame?,
     ) : BinderBrokerProbe {
         override val isConnected = true
@@ -68,7 +69,7 @@ class CalendarMutationTest {
             val reply = when {
                 frame.path.startsWith(CalendarRemoteRoutes.REMINDER_DAYS) -> emptyReminderDays(frame)
                 frame.path.startsWith(CalendarRemoteRoutes.AGENT_CALENDAR_FEED) ->
-                    """{"state":"complete","events":[${CalendarReceipts.original()}]}"""
+                    """{"state":"complete","events":[$row]}"""
                 frame.path == CalendarRemoteRoutes.AGENT_CALENDAR_LIST ->
                     """{"calendars":[${CalendarReceipts.calendar()}]}"""
                 else -> return handler(frame)
@@ -114,6 +115,29 @@ class CalendarMutationTest {
         val fresh = store.createVisit()
         store.saveDraft(fresh)
         assertNotEquals(keys.first(), keys.last())
+    }
+
+    // spec/app/calendar/writing.md, "An existing event whose timing cannot be shown as a wall-clock span keeps its original time"
+    @Test
+    fun anUntitledZeroLengthEventTheAgentRefusesIsNeverStretchedAndKeepsItsDraft() = runTest {
+        val row = CalendarReceipts.original().put("title", "").put("endAt", "2026-12-08T15:00:00Z")
+        val sent = mutableListOf<JSONObject>()
+        val store = store(Agent(row) { request ->
+            sent += JSONObject(requireNotNull(request.bodyJson))
+            BrokerResponseFrame(request.callId, 400, """{"code":"CALENDAR_FIELDS_INVALID","error":"The event needs a title and a start before its end."}""")
+        })
+        val event = store.uiState.value.events.single()
+        val visit = requireNotNull(store.openEditEventDraft(event.id))
+        assertTrue(store.updateDraftField(visit, CalendarDraftField.LOCATION, "Conf B"))
+        assertNull(store.saveDraft(visit))
+        assertTrue(sent.isEmpty())
+        assertTrue(store.updateDraftField(visit, CalendarDraftField.TITLE, "Check in"))
+        assertNull(store.saveDraft(visit))
+        assertEquals(row.getString("startAt"), sent.single().getString("endAt"))
+        assertEquals(event, store.uiState.value.events.single())
+        val kept = requireNotNull(store.uiState.value.draft)
+        assertEquals(listOf("Check in", "Conf B", null), listOf(kept.title, kept.location, kept.unconfirmedKey))
+        assertTrue(kept.errorMessage != null && kept.canSave)
     }
 
     @Test

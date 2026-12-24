@@ -16,6 +16,7 @@ import com.getcapacitor.annotation.Permission;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicLong;
 import org.json.JSONArray;
 
 /** Standalone {@code ElizaTelephony} plugin exposing calls, SMS/MMS, Undo deletions, and intent handoffs. */
@@ -27,6 +28,7 @@ import org.json.JSONArray;
     @Permission(alias = "callLog", strings = { Manifest.permission.READ_CALL_LOG })
 })
 public final class SuiteTelephonyPlugin extends TelephonyPlugin {
+    private static final AtomicLong NOTICE_SEQUENCE = new AtomicLong();
     private volatile String pendingNoticeThread;
     private volatile String pendingNoticeToken;
     private volatile String pendingDraftToken;
@@ -36,9 +38,6 @@ public final class SuiteTelephonyPlugin extends TelephonyPlugin {
     @Override public void load() {
         super.load();
         SuiteDeletionBridge.register(SuiteTelephonyDeletions::stage);
-        if (getActivity() != null) {
-            captureTelephonyIntent(getActivity().getIntent());
-        }
     }
 
     @Override protected void handleOnNewIntent(Intent intent) {
@@ -117,11 +116,11 @@ public final class SuiteTelephonyPlugin extends TelephonyPlugin {
     }
 
     private void captureTelephonyIntent(Intent intent) {
-        if (intent == null) return;
+        if (intent == null || (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return;
         String threadId = intent.getStringExtra(SmsRoleConfiguration.EXTRA_THREAD_ID);
         if (threadId != null && !threadId.isBlank()) {
             pendingNoticeThread = threadId;
-            pendingNoticeToken = UUID.randomUUID().toString();
+            pendingNoticeToken = Long.toString(NOTICE_SEQUENCE.incrementAndGet());
             notifyListeners("smsNotice", new JSObject(), true);
         }
         String action = intent.getAction();
@@ -135,11 +134,14 @@ public final class SuiteTelephonyPlugin extends TelephonyPlugin {
                     int query = rawPart.indexOf('?');
                     String clean = query >= 0 ? rawPart.substring(0, query) : rawPart;
                     for (String piece : clean.split("[,;]")) {
-                        String trimmed = piece.trim();
-                        if (!trimmed.isEmpty()) recipients.add(trimmed);
+                        String number = piece.replaceAll("[\\s().-]", "");
+                        if (!number.isEmpty()) recipients.add(number);
                     }
                 }
-                String body = intent.getStringExtra("sms_body");
+                String target = data.getEncodedSchemeSpecificPart();
+                int fields = target.indexOf('?');
+                String body = fields < 0 ? null : Uri.parse("sms://?" + target.substring(fields + 1)).getQueryParameter("body");
+                if (body == null || body.isEmpty()) body = intent.getStringExtra("sms_body");
                 if (body == null) body = intent.getStringExtra(Intent.EXTRA_TEXT);
                 pendingDraftRecipients = recipients;
                 pendingDraftBody = body == null ? "" : body;

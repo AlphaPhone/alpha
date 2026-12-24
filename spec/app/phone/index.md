@@ -565,7 +565,9 @@ pure def dialAnswered(s: Phone, ticket: int, opened: bool, placed: bool): Phone 
 Direct placement also needs a known ready carrier, no live call and a number
 Android classifies as ordinary. Without the role or Android's call grant the
 dial screen opens with the number instead. An emergency number only ever
-opens the dial screen.
+opens the dial screen. When standalone Phone is itself the phone's only dial
+screen, Call on that screen hands the number to Telecom, also for an
+emergency number.
 When Telecom's answer never comes, Phone says Alpha cannot tell whether
 the call started, and the number is not handed over again in this
 showing.
@@ -634,7 +636,8 @@ keeps any unsaved contact draft.
 ongoing calls and **Resume** for held calls. At large text sizes and in
 landscape, the caller details can scroll without moving those buttons
 behind Ask Alpha. Screen readers announce the Mute and Speaker states
-reported by Android. Notes is a separate action.
+reported by Android. Notes is a separate action. While Android waits for the
+owner to choose a SIM for a call, the call screen offers those SIMs.
 
 ```quint
 pure def liveCall(s: Phone): bool = s.telecom == OrdinaryCall or s.telecom == MaybeEmergencyCall

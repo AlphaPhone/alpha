@@ -11,6 +11,7 @@ import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import * as SignIn from "../../gen/app__account__signIn.effect.vibe"
 import type { SignInCard } from "../../gen/app__update.effect.vibe"
 import * as Page from "../../gen/app__update__page.effect.vibe"
+import { googleVisits } from "../account/bridge.vibe"
 import { type AiMode, Agent, CLOUD_ENVIRONMENT, DEFAULT_LOCAL_MODEL_ID, Device, LLM_MODE_CHOSEN_KEY, LOCAL_MODEL_KEY, Launcher, SystemSettings, VOICE_MODE_CHOSEN_KEY, WiFi, readStoredLlmMode, registered, setLocalLlmMode, setVoiceMode, signInAccounts, writeModeChosen } from "../platform/index.vibe"
 import { type Shelf, createShelf } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
@@ -109,7 +110,7 @@ export const resendSignInCode = effect {
   return try (try StartupSignIn).resend()
 }
 
-/** Cancel the active code or second-factor step and return to the chooser. */
+/** Leave the browser visit, code or second-factor step and return to the chooser. */
 export const cancelSignInStep = effect {
   return try (try StartupSignIn).back()
 }
@@ -226,7 +227,7 @@ effect function startSignInWatchers(
 
   const deadlines = Stream.changes(Stream.map(
     Stream.concat(Stream.fromEffect(signIn.get()), signIn.changes),
-    (state) => (state.step === "Code" || state.step === "Second" ? Math.max(state.expiresAt, state.resendAt) : 0),
+    (state) => (state.step === "Choose" ? state.resendAt : state.step === "Code" || state.step === "Second" ? Math.max(state.expiresAt, state.resendAt) : 0),
   ))
   const wakeTicks = Stream.merge(
     Stream.fromEffectSchedule(nowMs, Schedule.spaced("1 second")),
@@ -273,6 +274,11 @@ function attemptEndedReceipt(receipt: SignInReceipt | undefined): boolean {
   return receipt?.verdict.kind === "Ended" && endedSignInProblems.has(receipt.verdict.problem)
 }
 
+/** Whether Back leaves the step in front for the choice. */
+export function canLeaveStep(state: SignIn.SignIn): boolean {
+  return state.work === "Resting" && (state.step === "Browser" || state.step === "Code" || state.step === "Second")
+}
+
 function startCodeRequest(method: SignIn.SignIn["method"], address: string) {
   const request = method === "Phone"
     ? { method: "sms" as const, phone: address }
@@ -284,6 +290,8 @@ function startCodeRequest(method: SignIn.SignIn["method"], address: string) {
 }
 
 function signInActions(flow: SignInFlow) {
+  const googleVisit = googleVisits()
+
   effect function applyReceipt(
     receipt: SignInReceipt | undefined,
     checkingAttempt: SignInAttempt | undefined,
@@ -359,13 +367,17 @@ function signInActions(flow: SignInFlow) {
     })
     if (!opened || tab === undefined) return false
     const activeTab = tab
-    const receipt = tryPromise(() => signInAccounts().start({ method: "google", environment: CLOUD_ENVIRONMENT }))
-      catch () => undefined
-    return try flow.exclusive(effect {
-      const current = try flow.signIn.get()
-      if (current.step !== "Browser" || !current.tab.open || current.tab.number !== activeTab) return false
-      return try applyReceipt(receipt, undefined, activeTab, true)
-    })
+    const receipt = tryPromise(() => googleVisit.open(signInAccounts())) catch () => undefined
+    const current = try flow.signIn.get()
+    if (current.step !== "Browser" || current.work !== "Resting" || !current.tab.open || current.tab.number !== activeTab) {
+      const answer = receipt?.verdict
+      if (answer?.kind === "SignedInAs" && !(try flow.current()).accountConfirmed) {
+        const { credentialId } = answer
+        try ignore(timeout(tryPromise(() => signInAccounts().signOut({ environment: CLOUD_ENVIRONMENT, expectedCredentialId: credentialId })), "8 seconds"))
+      }
+      return false
+    }
+    return try flow.exclusive(applyReceipt(receipt, undefined, activeTab, true))
   }
 
   const verify = (typed: string) => flow.exclusive(effect {
@@ -409,22 +421,21 @@ function signInActions(flow: SignInFlow) {
 
   const back = () => effect {
     const model = try flow.signIn.get()
-    if (
-      !(try flow.active()) || (model.step !== "Code" && model.step !== "Second") || model.work !== "Resting"
-      || !(try flow.foreground)
-    ) return false
+    if (!(try flow.active()) || !canLeaveStep(model) || !(try flow.foreground)) return false
     return try flow.exclusive(effect {
       const current = try flow.signIn.get()
-      if (
-        current.ticket !== model.ticket || current.work !== "Resting"
-        || (current.step !== "Code" && current.step !== "Second")
-      ) return false
+      if (current.ticket !== model.ticket || !canLeaveStep(current)) return false
       const attempt = flow.getAttempt()
       if (attempt !== undefined) {
         try ignore(timeout(tryPromise(() => signInAccounts().cancel({ attempt })), "5 seconds"))
       }
       flow.setAttempt(undefined)
-      return Option.isSome(try flow.move({ type: "cancel" }))
+      const left = try flow.move({ type: "cancel" })
+      if (Option.isNone(left)) return false
+      const { work, ticket } = left.value.state
+      if (work !== "Cancelling") return true
+      try googleVisit.end(signInAccounts())
+      return Option.isSome(try flow.move({ type: "cancelled", ticket }))
     })
   }
 

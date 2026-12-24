@@ -20,8 +20,9 @@ import { useMachine as useComposer } from "../../gen/app__messages__composer.rea
 import { Machine as ComposerMachine } from "../../gen/app__messages__composer.effect.vibe";
 import { type Composer as ComposerState, bound as heldReply, offersSend } from "../../gen/app__messages__composer.ts";
 import { Time } from "../runtime/index.vibe";
-import { addressees, callerInitials, displayNumber, sameDay, sameNumber, shortCode, shortWhen, writingTo } from "../comms/index.vibe";
+import { addressees, callerInitials, displayNumber, prefilled, sameDay, sameNumber, shortCode, shortWhen, writingTo } from "../comms/index.vibe";
 import { Drafts, type NewMessageHandoff, attachAll, discardMessageDraft, editNewMessage, messageRecipients, newDraftHeld, openMessageDraft, prepare, removeMessagePicture, retryMessageHandoff, sameSubscription, startNewMessage, supported, takeSavedMessageDraft, writeMessageDraft } from "./composer.vibe";
+import { canonicalDraftRecipients } from "./draft-record.vibe";
 import { Conversations, type CopyReport, Inbox, type Texts, titleOf } from "./messages.vibe";
 import { CommsBar, useCommsDock } from "../comms/ui.tsx";
 import { commsHeld } from "../comms/index.vibe";
@@ -843,7 +844,7 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
             {openTitle && <ChevronRight aria-hidden className="size-4 shrink-0 text-muted-foreground" />}
           </button>
         </h1>
-        {addresses.length === 1 && (can({ type: "call" }) || state.confirming) && <Button variant="ghost" size="icon" data-screen-withheld=""
+        {addresses.length === 1 && prefilled(addresses[0] ?? "") && (can({ type: "call" }) || state.confirming) && <Button variant="ghost" size="icon" data-screen-withheld=""
           aria-label={`Call ${title}`} onClick={() => void send({ type: "call" })}><Call /></Button>}
       </header>
       {unnamed && contactsOffered && !shortCode(addresses[0] ?? "") && can(person(0)) && (
@@ -963,7 +964,7 @@ function Compose({ runtime, title, labels, addresses, thread, currentReply }: Me
   const clearance = !standalone && !dock.open && "in-data-[alpha-detent-drawn]:mb-16";
   if (state.thread !== thread) return <>
     <div className={cn("flex max-h-[34%] shrink-0 flex-col overflow-y-auto empty:hidden", clearance)}>
-      {state.thread === 0 && <button type="button" className={`${textLink} mx-4`} onClick={() => void runtime.runPromise(openMessageDraft(thread))}>Open saved draft</button>}
+      {state.thread === 0 && canonicalDraftRecipients(addresses) && <button type="button" className={`${textLink} mx-4`} onClick={() => void runtime.runPromise(openMessageDraft(thread))}>Open saved draft</button>}
       {state.saveFailed && can({ type: "retrySave" }) && <Banner variant="warn" action={<Button size="sm" onClick={() => void send({ type: "retrySave" })}>Retry save</Button>}>Previous draft not saved</Banner>}
       {state.slot.draft.sync === "Conflicted" && <Banner variant="warn" action={<>
         {can({ type: "keepMine" }) && <Button size="sm" onClick={() => void send({ type: "keepMine" })}>Keep mine</Button>}

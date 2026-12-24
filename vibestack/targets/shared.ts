@@ -7,7 +7,7 @@ import { cacheDirectory, type ResolvedOwnerConfig } from "../config.ts";
 import { exec, formatStamp, onPath, writeWhole } from "../run.ts";
 import type { TestProfile } from "../testing/profile.ts";
 import { fileDigest } from "../util.ts";
-import { rustSettingsFiles } from "./stamps.ts";
+import { launchedToolchain, rustSettingsFiles } from "./stamps.ts";
 import type { ReplayRequest, StageOutcome } from "./types.ts";
 
 export function isFormatSkipped(stages: ResolvedOwnerConfig["stages"]): boolean {
@@ -97,7 +97,7 @@ export function findBinaryIn(name: string, extraDirs: readonly string[] = []): s
 export function collectOwnerFiles(
   dir: string,
   skipDirs: ReadonlySet<string>,
-  predicate: (name: string) => boolean,
+  predicate: (name: string, file: string) => boolean,
   out: string[] = [],
   onSymlink?: (file: string) => void,
 ): string[] {
@@ -110,7 +110,7 @@ export function collectOwnerFiles(
       collectOwnerFiles(full, skipDirs, predicate, out, onSymlink);
     } else if (item.isSymbolicLink()) {
       onSymlink?.(full);
-    } else if (item.isFile() && predicate(item.name)) {
+    } else if (item.isFile() && predicate(item.name, full)) {
       out.push(full);
     }
   }
@@ -166,7 +166,7 @@ export function computeOwnerFingerprint(
   return hash.digest("hex");
 }
 
-const TOOL_VERSION_CACHE_VERSION = 2;
+const TOOL_VERSION_CACHE_VERSION = 3;
 const TOOL_VERSION_DISK_LIMIT = 128;
 const toolVersionCache = new Map<string, string>();
 const toolVersionInFlight = new Map<string, Promise<string | undefined>>();
@@ -256,7 +256,11 @@ function buildToolProbeKey(exe: string, args: readonly string[], cwd: string): {
     ? rustToolchainStamp(resolvedCwd, baseName, args)
     : /^(?:python[\d.]*|uv|pyright|basedpyright|ruff|mypy|crosshair|ty|pip-audit)$/.test(baseName)
       ? [process.env.VIRTUAL_ENV, process.env.UV_PROJECT_ENVIRONMENT, process.env.UV_PYTHON, process.env.PYTHONHOME, process.env.PYENV_VERSION]
-      : undefined;
+      : /^(?:kotlinc|gradlew?)$/.test(baseName)
+        ? [process.env.JAVA_HOME]
+        : /^(?:java|swiftc?)$/.test(baseName)
+          ? launchedToolchain(exe, resolvedCwd)
+          : undefined;
   const memKey = createHash("sha256").update(JSON.stringify([exe, exeStat, argStamps, context, resolvedCwd])).digest("hex");
   return { memKey, diskKey: exeStat ? memKey : undefined };
 }
@@ -265,6 +269,7 @@ export async function probeToolVersion(
   exe: string | undefined,
   args: string[],
   cwd: string,
+  versionLine?: RegExp,
 ): Promise<string | undefined> {
   if (!exe) return undefined;
   const { memKey, diskKey } = buildToolProbeKey(exe, args, cwd);
@@ -282,7 +287,9 @@ export async function probeToolVersion(
   const task = (async () => {
     try {
       const r = await exec(exe, args, cwd);
-      const version = r.status === 0 ? r.stdout.trim().split("\n")[0] : undefined;
+      const version = r.status !== 0 ? undefined
+        : versionLine ? `${r.stdout}\n${r.stderr}`.split(/\r?\n/).find((line) => versionLine.test(line))
+        : r.stdout.trim().split("\n")[0];
       if (version) {
         toolVersionCache.set(memKey, version);
         if (cacheFile && diskKey) writeDiskToolVersion(cacheFile, diskKey, version);

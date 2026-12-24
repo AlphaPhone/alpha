@@ -81,12 +81,20 @@ data class CloudResponseFrame(
                 envelopeField("error").equals(denied, ignoreCase = true)
         }
 
+    private val lacksCapability: Boolean
+        get() = status == 403 && errorCode == null && envelopeField("error") == "access_denied" &&
+            envelopeField("reason") == "capability_missing"
+
     internal fun labelFailure(): CloudCallResult<Nothing>? = when {
         status == 0 && errorCode == "reauth-required" && bodyJson.isBlank() ->
             CloudCallResult.Failed("Sign in to Alpha to change mail.")
-        status == 403 && errorCode == null && envelopeField("error") == "access_denied" &&
-            envelopeField("reason") == "capability_missing" ->
-            CloudCallResult.Failed("This account cannot change mail.")
+        lacksCapability -> CloudCallResult.Failed("This account cannot change mail.")
+        isReauthError -> CloudCallResult.ReauthRequired
+        else -> null
+    }
+
+    internal fun draftFailure(): CloudCallResult<Nothing>? = when {
+        lacksCapability -> CloudCallResult.Failed("This account cannot read drafts.")
         isReauthError -> CloudCallResult.ReauthRequired
         else -> null
     }
@@ -398,7 +406,7 @@ class InboxCloudClient(
                 queryParams = params,
             ),
         ) ?: return CloudCallResult.Offline("Offline")
-        if (resp.isReauthError) return CloudCallResult.ReauthRequired
+        resp.draftFailure()?.let { return it }
         if (!resp.isSuccess) return CloudCallResult.Failed(resp.errorMessage ?: "Drafts load failed (${resp.status})")
         val page = InboxJsonCodec.parseDraftsPage(resp.bodyJson)
             ?: return CloudCallResult.Failed("Malformed drafts response")
@@ -421,22 +429,37 @@ class InboxCloudClient(
                 ),
             ),
         ) ?: return CloudCallResult.Offline("Offline")
-        if (resp.isReauthError) return CloudCallResult.ReauthRequired
+        resp.draftFailure()?.let { return it }
         if (!resp.isSuccess) return CloudCallResult.Failed(resp.errorMessage ?: "Could not open draft (${resp.status})")
         val detail = InboxJsonCodec.parseDraftDetail(resp.bodyJson)
             ?: return CloudCallResult.Failed("Malformed draft response")
         return CloudCallResult.Ok(detail)
     }
 
+    private suspend fun historyIdOf(grantId: String, messageId: String): String? {
+        val resp = probe.cloudRequest(
+            CloudRequestFrame(
+                callId = nextId("gm-read"),
+                method = "GET",
+                path = AlphaCloudBrokerContract.PATH_GMAIL_READ,
+                queryParams = mapOf("grantId" to grantId, "messageId" to messageId),
+            ),
+        )?.takeIf { it.isSuccess } ?: return null
+        return InboxJsonCodec.parseSingleMessage(resp.bodyJson)?.summary?.takeIf { it.id == messageId }?.historyId
+    }
+
+    /** The answer is the message's history id once the change is in it, or [expectedHistoryId] when Gmail did not say. */
     suspend fun relabelMessage(
         grantId: String,
         kind: String,
         messageId: String,
         expectedHistoryId: String,
         isCurrent: () -> Boolean,
-    ): CloudCallResult<Boolean> {
+    ): CloudCallResult<String> {
         if (!probe.isConnected) return CloudCallResult.Offline("Offline")
         val requestId = UUID.randomUUID().toString()
+        suspend fun changed(receipt: MailOperationReceipt) =
+            CloudCallResult.Ok(receipt.historyId ?: historyIdOf(grantId, messageId) ?: expectedHistoryId)
         val prepResp = probe.cloudRequest(
             CloudRequestFrame(
                 callId = nextId("gm-prep"),
@@ -455,7 +478,7 @@ class InboxCloudClient(
         if (!isCurrent() || prepared.reviewDigest.isBlank()) {
             return CloudCallResult.Failed("Review changed before dispatch")
         }
-        if (prepared.state == "succeeded") return CloudCallResult.Ok(true)
+        if (prepared.state == "succeeded") return changed(prepared)
         if (prepared.state == "rejected") return CloudCallResult.Failed("Operation rejected")
         if (prepared.state != "prepared") return CloudCallResult.Failed("Operation unconfirmed", unconfirmed = true)
 
@@ -480,7 +503,7 @@ class InboxCloudClient(
             return CloudCallResult.Failed("Invalid dispatch receipt", unconfirmed = true)
         }
         return when (ended.state) {
-            "succeeded" -> CloudCallResult.Ok(true)
+            "succeeded" -> changed(ended)
             "rejected" -> CloudCallResult.Failed("Operation rejected")
             else -> CloudCallResult.Failed("Operation unconfirmed", unconfirmed = true)
         }

@@ -6,9 +6,14 @@ import android.Manifest
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.graphics.ImageDecoder
+import android.graphics.PixelFormat
+import android.graphics.PorterDuff
 import android.net.Uri
+import android.os.Bundle
 import android.telephony.SmsManager
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -44,7 +49,10 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
@@ -58,6 +66,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -87,6 +96,10 @@ private fun decodePicture(context: Context, uri: Uri, budget: Int): MmsPicture {
     val image = ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(input))) { decoder, info, _ ->
         decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
         decoder.setTargetSampleSize(mmsSampleSize(info.size.width, info.size.height, 1600))
+        decoder.setPostProcessor { canvas ->
+            canvas.drawColor(Color.WHITE, PorterDuff.Mode.DST_OVER)
+            PixelFormat.OPAQUE
+        }
     }
     try {
         for (quality in listOf(92, 78, 60, 40)) {
@@ -263,15 +276,22 @@ internal fun rememberCarrierComposer(
         if (editor.lines.hasAccess) refreshLines(true) else access.launch(Manifest.permission.READ_PHONE_STATE)
     }
 
+    var attaching by rememberSaveable { mutableStateOf(emptyList<Uri>()) }
+    var captured by rememberSaveable { mutableStateOf<String?>(null) }
     fun attach(uris: List<Uri>, capture: File? = null) {
         if (uris.isEmpty()) return
+        editor.busy = true
+        captured = capture?.path
+        attaching = uris
+    }
+    LaunchedEffect(attaching) {
+        val uris = attaching
+        if (uris.isEmpty()) return@LaunchedEffect
+        snapshotFlow { draft.ready && editor.linesLoaded }.first { it }
+        editor.busy = true
         if (uris.size + editor.pictures.size > PICTURE_LIMIT) {
             editor.error = "Attach up to five photos."
-            capture?.delete()
-            return
-        }
-        editor.busy = true
-        scope.launch {
+        } else {
             try {
                 val loaded = withContext(Dispatchers.IO) {
                     val limit = editor.lines.selected(editor.selectedId)?.let {
@@ -287,20 +307,33 @@ internal fun rememberCarrierComposer(
                 throw cancelled
             } catch (error: Exception) {
                 editor.error = "Choose a smaller JPEG, PNG or GIF that fits your carrier limit."
-            } finally {
-                capture?.delete()
-                editor.busy = false
             }
         }
+        captured?.let { File(it).delete() }
+        captured = null
+        attaching = emptyList()
+        editor.busy = false
     }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(PICTURE_LIMIT)) { attach(it) }
     editor.picker = {
         runCatching { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
             .onFailure { editor.error = "No photo picker available." }
     }
-    val capture = remember { AlphaIntentUriGrants.CameraCapture(context, "mms-camera", "${context.packageName}.mms") }
+    fun newCapture() = AlphaIntentUriGrants.CameraCapture(context, "mms-camera", "${context.packageName}.mms")
+    val capture = rememberSaveable(
+        saver = Saver<AlphaIntentUriGrants.CameraCapture, Bundle>(
+            save = { Bundle().also(it::save) },
+            restore = { saved -> newCapture().also { it.restore(saved) } },
+        ),
+    ) { newCapture() }
+    val activity = LocalActivity.current
     DisposableEffect(capture) {
-        onDispose { capture.finish(false) }
+        onDispose {
+            if (activity?.isChangingConfigurations != true) {
+                capture.finish(false)
+                captured?.let { File(it).delete() }
+            }
+        }
     }
     val camera = rememberLauncherForActivityResult(AlphaIntentUriGrants.ExplicitGrantTakePicture()) { ok ->
         capture.finish(ok)?.let { (uri, file) -> attach(listOf(uri), file) }

@@ -126,11 +126,15 @@ pure def stepAnUnknownRemovalIsNotRepeated(before: Dialog, via: str, after: Dial
 
 ### The store says the note changed or was removed, and the dialog over it accepts nothing more
 
+A newer reading in which the note is the same but for its pin and its folder
+leaves the dialog as it was, over that reading.
+
 ```quint
-pure def canNoteRead(d: Dialog, note: int, latest: int, by: Actor): bool =
+pure def canNoteRead(d: Dialog, note: int, latest: int, same: bool, by: Actor): bool =
   by == Phone and d.showing and note == d.note and latest != d.revision
 
-pure def noteRead(d: Dialog, note: int, latest: int, by: Actor): Dialog = { ...d, changed: true, review: V::revise(d.review) }
+pure def noteRead(d: Dialog, note: int, latest: int, same: bool, by: Actor): Dialog =
+  if (same and not(d.changed)) { ...d, revision: latest } else { ...d, changed: true, review: V::revise(d.review) }
 
 pure def alwaysAChangedNoteAcceptsNothing(d: Dialog): bool = d.changed implies (d.showing and not(V::canConfirm(d.review)))
 ```

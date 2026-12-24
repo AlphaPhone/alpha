@@ -9,6 +9,7 @@ import {
   type AppleFoundationModelPlugin,
 } from "../src/platform/index.vibe";
 import { BrowserAsyncContextStorage, IosElizaAgentHost, ensureIosCoreHostPrimitives } from "../src/platform/iosAgentRuntime.ts";
+import { civilDateAt, formatCivilDate } from "../src/reminders/recurrence.ts";
 import { foundationText, framesAbortedOnceStarted, freshIosStores, iosTurnController, nativeListeners, nativeStreamStart, sseEvents } from "./fakes/ios.ts";
 
 function createFakeFoundationModel(
@@ -282,6 +283,24 @@ describe("iOS @elizaos/core AgentRuntime with Apple FoundationModels provider", 
     ]);
     const createdViaClient = await notesClient.interact("create-note", { content: "Packing list\nPassport", color: "green" });
     expect(createdViaClient.note?.title).toBe("Packing list");
+
+    // spec/app/notes/trash.md, "Story: Erase for good"; spec/app/notes/editor.md, "Story: Write a note": a change prepared from older Notes is refused, and an erased recording waits until its audio is gone
+    const voice = await notesClient.interact("create-note", { content: "Memo", format: { kind: "voice", data: { audioId: "browser-audio-1" } } });
+    const base = voice.state.revision;
+    const change = (path: string, body: Record<string, unknown>) => host.request({ method: "POST", path, body });
+    const update = (content: string, expectedRevision: number) =>
+      change("/api/notes/interact", { capability: "update-note", params: { id: voice.note?.id, content, expectedRevision } });
+    expect((await update("From Alpha", base)).status).toBe(200);
+    expect((await update("From an old draft", base)).status).toBe(409);
+    expect((await notesClient.readState()).notes[0]?.title).toBe("From Alpha");
+    const trashed = (await notesClient.interact("delete-note", { id: voice.note?.id, expectedRevision: base + 1 })).state;
+    expect((await change("/api/notes/trash/erase", { scope: "all", expectedRevision: base })).status).toBe(409);
+    expect((await notesClient.readState()).trash).toEqual(trashed.trash);
+    const { recordingCleanup } = await notesClient.eraseTrash({ scope: "all", expectedRevision: trashed.revision });
+    expect(recordingCleanup).toMatchObject([{ noteId: voice.note?.id, audioId: "browser-audio-1" }]);
+    expect(await notesClient.readTrashRecordingCleanup()).toEqual(recordingCleanup);
+    expect((await change("/api/alpha/notes/browser-cleanup", { ...recordingCleanup[0] })).data).toEqual({ status: "confirmed" });
+    expect(await notesClient.readTrashRecordingCleanup()).toEqual([]);
 
     await host.request({
       method: "POST",
@@ -558,6 +577,16 @@ describe("iOS @elizaos/core AgentRuntime with Apple FoundationModels provider", 
     expect(frames[frames.length - 1]?.kind).toBe("end");
     expect(frames.some((f) => f.kind === "error")).toBe(false);
     expect(host.conversations.ensure("conv-abort").messages).toHaveLength(0);
+
+    const kept = host.conversations.list();
+    const listening = new AbortController();
+    const heard: string[] = [];
+    const feed = host.stream({ method: "GET", path: "/api/events?topic=module" }, (chunk) => { heard.push(chunk); }, listening.signal);
+    await expect(host.stream({ method: "GET", path: "/api/unknown" }, (chunk) => { heard.push(chunk); })).rejects.toThrow();
+    listening.abort();
+    await feed;
+    expect(heard).toEqual([]);
+    expect(host.conversations.list()).toEqual(kept);
   });
 
   it("handles Reminders restore, snooze, list PATCH, and list DELETE (reassign and cascade) routes", async () => {
@@ -602,6 +631,14 @@ describe("iOS @elizaos/core AgentRuntime with Apple FoundationModels provider", 
     expect(snoozedRes.status).toBe(200);
     expect((snoozedRes.data as { item: { snoozedUntilMs: number } }).item.snoozedUntilMs).toBe(snoozeUntil);
 
+    host.reminders.updateItem("rem-1", { notifiedAtMs: Date.now() });
+    const snoozedFromAlert = await host.request({
+      method: "POST",
+      path: "/api/alpha/reminders/items/rem-1/snooze",
+      body: { untilMs: snoozeUntil + 60_000, idempotencyKey: "snooze-1" },
+    });
+    expect(snoozedFromAlert).toMatchObject({ status: 200, data: { item: { snoozedUntilMs: snoozeUntil + 60_000, notifiedAtMs: null } } });
+
     const invalidSnoozeRes = await host.request({
       method: "POST",
       path: "/api/alpha/reminders/items/rem-1/snooze",
@@ -629,6 +666,21 @@ describe("iOS @elizaos/core AgentRuntime with Apple FoundationModels provider", 
     });
     expect(restoredAfterDelete.status).toBe(200);
     expect((restoredAfterDelete.data as { snapshot: { items: Array<{ id: string }> } }).snapshot.items.some((i) => i.id === "rem-1")).toBe(true);
+
+    // spec/app/reminders/recurrence.md, "Story: Repeat reminders cleanly across months and leap years"
+    const yesterday = formatCivilDate(civilDateAt(Date.now() - 86_400_000));
+    const beforeDaily = host.reminders.createItem({ id: "rem-daily", title: "Water plants", dueDate: yesterday, recurrence: "daily", subtasks: [{ id: "s1", title: "Fern", done: true }] });
+    const daily = { completed: false, completedAtMs: null, subtasks: [{ done: false }], history: [{ revision: 1 }] };
+    const landedRes = await host.request({ method: "POST", path: "/api/alpha/reminders/items/rem-daily/complete" });
+    expect(landedRes).toMatchObject({ status: 200, data: { item: daily, nextItem: daily } });
+    expect((landedRes.data as { item: { dueDate: string } }).item.dueDate > yesterday).toBe(true);
+    // spec/app/reminders/index.md, "Completing a reminder holds a five-second Undo snapshot and advances a repeating reminder to its next due day"
+    const undoneRes = await host.request({ method: "POST", path: "/api/alpha/reminders/items/rem-daily/restore", body: { item: beforeDaily } });
+    expect((undoneRes.data as { item: unknown }).item).toStrictEqual({ ...beforeDaily, revision: 3, updatedAtMs: expect.any(Number) as number });
+    const landedOnce = { status: 200, data: { item: { completed: true, revision: 2 }, nextItem: null } };
+    host.reminders.createItem({ id: "rem-once", title: "Post letter" });
+    expect(await host.request({ method: "POST", path: "/api/alpha/reminders/items/rem-once/complete" })).toMatchObject(landedOnce);
+    expect(await host.request({ method: "POST", path: "/api/alpha/reminders/items/rem-once/complete" })).toMatchObject(landedOnce);
 
     const deleteDefaultRes = await host.request({ method: "DELETE", path: "/api/alpha/reminders/lists/default" });
     expect(deleteDefaultRes.status).toBe(400);

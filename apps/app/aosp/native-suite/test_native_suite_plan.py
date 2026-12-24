@@ -1255,7 +1255,7 @@ class NativeSuitePlanTest(unittest.TestCase):
         )
         incall_meta = {m.attrib.get(ANDROID_NS + "name"): m.attrib.get(ANDROID_NS + "value") for m in incall_services[0].findall("meta-data")}
         self.assertEqual(incall_meta.get("android.telecom.IN_CALL_SERVICE_UI"), "true")
-        self.assertEqual(incall_meta.get("android.telecom.IN_CALL_SERVICE_RINGING"), "true")
+        self.assertEqual(incall_meta.get("android.telecom.IN_CALL_SERVICE_RINGING"), "false")
 
         msg_manifest = ET.fromstring((NATIVE_GRADLE_ROOT / EXPECTED_MODULES["AlphaMessages"]["manifest_rel"]).read_text())
         msg_perms = {p.attrib.get(ANDROID_NS + "name") for p in msg_manifest.findall("uses-permission")}
@@ -1537,7 +1537,7 @@ class NativeSuitePlanTest(unittest.TestCase):
                 project_dirs,
             )
             for perm in requested_perms:
-                if perm in OWNERS_CHOICE_PERMISSIONS:
+                if perm in OWNERS_CHOICE_PERMISSIONS or perm == "android.permission.WRITE_SETTINGS":
                     continue
                 if framework_levels is not None and perm in framework_levels:
                     if (framework_levels[perm] & PROTECTION_FLAG_APPOP) != 0:

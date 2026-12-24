@@ -1064,8 +1064,7 @@ export const checkOsChannelStatus = ({ port, tag = osChannelTag, minTimestamp = 
   const manifest = yield* attempt(() => JSON.parse(text(manifestRead)) as Partial<OsManifestWire>);
   const assetName = typeof manifest.url === "string" ? manifest.url.split("/").at(-1) ?? "" : "";
   const keptAsset = OS_ASSET_NAME.test(assetName) && osKept(manifest.url ?? "", assetName, tag);
-  const scratch = yield* attempt(() => mkdtempSync(join(tmpdir(), "alpha-os-status-")));
-  try {
+  return yield* Effect.acquireUseRelease(attempt(() => mkdtempSync(join(tmpdir(), "alpha-os-status-"))), (scratch) => Effect.gen(function* () {
     const archiveFile = join(scratch, "ota.zip");
     const served = port.download !== undefined
       ? yield* port.download(manifest.url ?? "", maxOsBytes, archiveFile)
@@ -1106,9 +1105,7 @@ export const checkOsChannelStatus = ({ port, tag = osChannelTag, minTimestamp = 
       archiveRedirects,
       healthy: true,
     };
-  } finally {
-    rmSync(scratch, { recursive: true, force: true });
-  }
+  }), (scratch) => Effect.sync(() => { rmSync(scratch, { recursive: true, force: true }); }));
 });
 
 const commands = {

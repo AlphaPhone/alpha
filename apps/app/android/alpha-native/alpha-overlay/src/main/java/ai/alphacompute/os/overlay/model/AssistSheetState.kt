@@ -404,8 +404,9 @@ object AssistSheetReducer {
     fun clearReplyQuote(state: AssistSheetState): AssistSheetState =
         if (state.replyQuoteText == null) state else state.copy(replyQuoteText = null)
 
+    // spec/app/assistant/composer.md, "Edit and resend puts a message the owner sent in an empty composer, to be sent as a new message"
     fun startEditingTurn(state: AssistSheetState, turnId: Int): AssistSheetState {
-        val turn = state.turns.firstOrNull { it.id == turnId } ?: return dismissMessageActions(state)
+        val turn = state.turns.firstOrNull { it.id == turnId && state.composerText.isEmpty() } ?: return dismissMessageActions(state)
         return state.copy(
             composerText = turn.userPrompt,
             editingTurnId = turnId,
@@ -414,15 +415,9 @@ object AssistSheetReducer {
         )
     }
 
+    // spec/app/assistant/composer.md, "Back, or removing the mark, leaves an edit as an ordinary draft"
     fun cancelEditing(state: AssistSheetState): AssistSheetState =
-        if (state.editingTurnId == null) {
-            state
-        } else {
-            state.copy(
-                editingTurnId = null,
-                composerText = "",
-            )
-        }
+        if (state.editingTurnId == null) state else state.copy(editingTurnId = null)
 
     fun setReadingAloudTurn(state: AssistSheetState, turnId: Int?): AssistSheetState {
         if (turnId == null) return if (state.readingAloudTurnId == null) state else stopVoice(state)

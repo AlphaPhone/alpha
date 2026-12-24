@@ -205,6 +205,7 @@ data class PhoneUseHudState(
  * - Honest live broker connection, control-action error, and notification digest updates.
  */
 object PhoneUseHudReducer {
+    internal const val REFRESH_ERROR: String = "Could not refresh Phone Use status."
 
     /** Begins a new bounded step bound to `state.latestSnapId`. Refuses if paused, stopped, or unreconciled. */
     fun startStep(
@@ -449,7 +450,7 @@ object PhoneUseHudReducer {
                 current.copy(
                     takeoverId = null,
                     ownerInControl = false,
-                    actionError = current.actionError ?: "Could not refresh Phone Use status.",
+                    actionError = current.actionError ?: REFRESH_ERROR,
                 )
             }
             return
@@ -487,7 +488,7 @@ object PhoneUseHudReducer {
                     val label = resolveAppLabel(snapshot.packageName)
                     updateState { current ->
                         AlphaOverlayBrokerProtocol.applyControlSnapshot(
-                            current = current,
+                            current = applyActionError(current, null),
                             snapshot = snapshot,
                             resolvedAppLabel = label,
                         )
@@ -521,7 +522,7 @@ object PhoneUseHudReducer {
                     val label = resolveAppLabel(snapshot.packageName)
                     updateState { current ->
                         AlphaOverlayBrokerProtocol.applyControlSnapshot(
-                            current = current,
+                            current = applyActionError(current, null),
                             snapshot = snapshot,
                             resolvedAppLabel = label,
                         )

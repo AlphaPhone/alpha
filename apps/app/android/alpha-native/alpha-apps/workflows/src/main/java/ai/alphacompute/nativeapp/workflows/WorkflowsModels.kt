@@ -1,9 +1,11 @@
 package ai.alphacompute.nativeapp.workflows
 
+import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.time.format.TextStyle
 import java.util.Locale
 
 enum class WorkflowsTab(val label: String) {
@@ -103,6 +105,12 @@ data class WorkflowExecutionLog(
             workflowVersionId == other.workflowVersionId && startedAt == other.startedAt
 }
 
+internal sealed interface RunNowResult {
+    data class Started(val run: WorkflowExecutionLog? = null) : RunNowResult
+    data object Refused : RunNowResult
+    data object Unconfirmed : RunNowResult
+}
+
 enum class ApprovalSource {
     AGENT_PROPOSAL,
     WORKFLOW_EXECUTION,
@@ -142,7 +150,8 @@ internal enum class TapOpening { OPENED, GONE, DEFERRED }
 
 internal fun WorkflowsUiState.readyForNotice(): Boolean =
     panel == WorkflowsPanel.LIST && selectedRoutineId == null && editorDraft == null && filterDraft == null &&
-        review == null && routineReview == null && !savingEditor && busyItemIds.isEmpty() &&
+        review == null && routineReview == null && !savingEditor &&
+        busyItemIds.all { id -> routines.any { it.id == id } } &&
         !isLoading && !isLoadingDetail && agentLive && AutomationKind.WORKFLOW !in unavailableKinds
 
 enum class RoutineAction { POWER, RUN, DELETE, SAVE }
@@ -378,6 +387,16 @@ object WorkflowScheduleCodec {
         val parsed = parseCronPreset(cronExpression) ?: return cronExpression?.takeIf { it.isNotBlank() } ?: "Scheduled"
         val (preset, hour, minute) = parsed
         return "${preset.label} at ${formatClock(hour, minute)}"
+    }
+
+    fun describeTime(localTime: String?, days: List<Int>): String? {
+        val (hour, minute) = parseTimeText(localTime) ?: return null
+        if (days.isEmpty() || days.any { it !in 0..6 }) return null
+        val preset = parseCronPreset("$minute $hour * * ${days.joinToString(",")}")?.first
+        val whenText = preset?.label ?: days.joinToString(", ") {
+            DayOfWeek.SUNDAY.plus(it.toLong()).getDisplayName(TextStyle.SHORT, Locale.US)
+        }
+        return "$whenText at ${formatClock(hour, minute)}"
     }
 
     fun formatClock(hour: Int, minute: Int): String {

@@ -237,6 +237,17 @@ pure def reload(p: Page): Step =
   else { state: started(p), out: List(Go({ load: p.load + 1, way: Again })) }
 ```
 
+### A tab a page opened shows that page's first load, which the phone has already started
+
+Alpha takes the tab over with the load under way and sends the phone no
+load of its own.
+
+```quint
+pure def canPopupStarted(p: Page): bool = p.phase == Blank
+
+pure def popupStarted(p: Page): Page = started(p)
+```
+
 ### A page can go on to another page by itself, through a link or a redirect
 
 ```quint

@@ -207,6 +207,7 @@ export const sampleDriveSlides: DriveSlideData[] = [
     title: "Q4 Launch Review",
     body: "Mobile Drive viewer and workspace editors",
     notes: "Open with adoption metrics.",
+    textIds: { title: "s-1-title", body: "s-1-body", notes: "s-1-notes" },
   },
 ];
 

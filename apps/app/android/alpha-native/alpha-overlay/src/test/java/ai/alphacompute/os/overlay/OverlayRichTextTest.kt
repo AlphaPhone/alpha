@@ -2,6 +2,7 @@ package ai.alphacompute.os.overlay
 
 import ai.alphacompute.os.overlay.model.OverlayRichTextParser
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -53,6 +54,9 @@ class OverlayRichTextTest {
 
         val fenced = "```\n[MAPSCARD]{\"kind\":\"locate\"}[/MAPSCARD]\n```"
         assertTrue(OverlayRichTextParser.parse(fenced, streaming = false).cards.isEmpty())
+        val inlineCode = OverlayRichTextParser.parse("```npm test``` runs the suite.\nThen **push** it.")
+        assertEquals("npm test runs the suite.\nThen push it.", inlineCode.plainText)
+        assertEquals("let a", OverlayRichTextParser.toPlainText("```js\nlet a\n```"))
 
         val choiceRaw = "Use GPS?\n[CHOICE:maps-share id=g1]\nYes share=Yes\nNo=Cancel\n[/CHOICE]"
         val choiceParsed = OverlayRichTextParser.parse(choiceRaw, streaming = false)
@@ -69,7 +73,7 @@ class OverlayRichTextTest {
 
     @Test
     fun rendersMarkdownSpansAndStripsFormattingForSpeech() {
-        val md = "## Plan\n- **First** step with *emphasis* and `cmd`\n- See [docs](https://alphacompute.ai) [plain](http://plain.test) https://status.alphacompute.ai and ~~old~~"
+        val md = "## Plan\n- **First** step with *emphasis* and `cmd`\n- See [docs](https://alphacompute.ai) [plain](http://plain.test) https://status.alphacompute.ai/a_(b) and ~~old~~"
         val annotated = OverlayRichTextParser.buildMarkdownAnnotatedString(
             markdown = md,
             codeBgColor = Color.DarkGray,
@@ -85,6 +89,19 @@ class OverlayRichTextTest {
         assertTrue(annotated.spanStyles.any { it.item.fontFamily == FontFamily.Monospace })
         assertEquals(2, annotated.spanStyles.count { it.item.textDecoration == TextDecoration.Underline })
         assertTrue(annotated.spanStyles.any { it.item.textDecoration == TextDecoration.LineThrough })
+        // spec/app/assistant/reply.md, "Prose is drawn with its Markdown: bold, italics, code, headings, lists and quotes; a link is a link only to an https address, and HTML reads as text"
+        assertEquals(
+            listOf("docs" to "https://alphacompute.ai", "https://status.alphacompute.ai/a_(b)" to "https://status.alphacompute.ai/a_(b)"),
+            annotated.getLinkAnnotations(0, annotated.length).map {
+                annotated.text.substring(it.start, it.end) to (it.item as LinkAnnotation.Url).url
+            },
+        )
+        // spec/app/assistant/reply.md, "Copy, quote, read aloud, use in email and Talk take the reply's plain words, without its marks"
+        val linked = OverlayRichTextParser.parse(
+            "- [Booking](https://example.com/x_(y)) [Mail](mailto:a@b.test) https://example.com/_a_/b. [https://a.test](https://a.test)",
+        )
+        assertEquals("\u2022 Booking (https://example.com/x_(y)) Mail https://example.com/_a_/b. https://a.test", linked.plainText)
+        assertEquals("Booking Mail https://example.com/_a_/b. https://a.test", linked.spokenText)
 
         val spoken = OverlayRichTextParser.toSpokenText("**Bold** *italic* [MAPSCARD]{\"kind\":\"locate\",\"query\":\"coffee\",\"prompt\":\"Share location\"}[/MAPSCARD]")
         assertEquals("Bold italic", spoken)

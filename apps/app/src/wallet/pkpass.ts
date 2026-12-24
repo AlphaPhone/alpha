@@ -61,7 +61,6 @@ const ZIP_LOCAL_SIG = 0x04034b50;
 
 const IIN_PREFIX = /^(?:4\d{12}(?:\d{3})?(?:\d{3})?|5[1-5]\d{14}|2(?:22[1-9]|2[3-9]\d|[3-6]\d\d|7[01]\d|720)\d{12}|3[47]\d{13}|6(?:011|5\d\d|4[4-9]\d)\d{12}|35(?:2[89]|[3-8]\d)\d{12}|3(?:0[0-5]|[68]\d)\d{11}|62\d{14,17})$/;
 const CARD_SECRET_LABEL = /\b(?:cvv|cvc|cvv2|cid|security\s*code|card\s*number|pan)\b/i;
-const PAN_CANDIDATE = /(?:\d[\s-]?){13,19}/g;
 
 /** Returns whether a digit string satisfies the ISO/IEC 7812 Luhn checksum. */
 export function luhnValid(digits: string): boolean {
@@ -80,13 +79,17 @@ export function luhnValid(digits: string): boolean {
   return sum % 10 === 0;
 }
 
-/** Detects whether text contains a raw payment card Primary Account Number (PAN) matching major card IINs and Luhn checksum. */
+/** Detects whether text contains a raw payment card Primary Account Number (PAN) matching major card IINs and Luhn checksum, in one group of digits or in neighbouring groups. */
 export function looksLikePaymentCardPan(text: string): boolean {
-  const matches = text.match(PAN_CANDIDATE);
-  if (!matches) return false;
-  for (const raw of matches) {
-    const digits = raw.replace(/[\s-]/g, "");
-    if (IIN_PREFIX.test(digits) && luhnValid(digits)) return true;
+  for (const [run] of text.matchAll(/\d+(?:[\s-]+\d+)*/g)) {
+    const groups = run.split(/[\s-]+/);
+    for (let first = 0; first < groups.length; first += 1) {
+      let digits = "";
+      for (let next = first; next < groups.length && digits.length < 19; next += 1) {
+        digits += groups[next] ?? "";
+        if (IIN_PREFIX.test(digits) && luhnValid(digits)) return true;
+      }
+    }
   }
   return false;
 }
@@ -463,7 +466,7 @@ export function decodePassRecords(raw: string): readonly PassRecord[] {
   if (!Array.isArray(parsed)) return [];
   const seen = new Set<string>();
   const out: PassRecord[] = [];
-  for (const item of parsed.slice(0, 128)) {
+  for (const item of parsed) {
     const record = decodePassRecord(item);
     if (!record || seen.has(record.id)) continue;
     seen.add(record.id);

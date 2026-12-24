@@ -280,6 +280,11 @@ class MapsLogicTest {
         assertEquals("Ferry Building", geoLabeled.label)
         assertEquals(15.0, geoLabeled.zoom!!, 0.01)
 
+        assertEquals(
+            ParsedMapsIntent(targetPoint = GeoPoint(37.77, -122.41)),
+            MapsIntentParser.parseUri("geo:37.77,-122.41?z=NaN"),
+        )
+
         val geoQuery = requireNotNull(MapsIntentParser.parseUri("geo:0,0?q=coffee+shops"))
         assertEquals("coffee shops", geoQuery.query)
         assertNull(geoQuery.targetPoint)

@@ -371,7 +371,7 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
 
   const canClose = view.can({ type: "closeSheet" });
   const alarmSpec = { hour, minute, daysMask, snoozeMinutes, vibrate, fireAt: 1 } as const;
-  const canSave = alarms.can(existing !== undefined ? { type: "update", id: existing.id, ...alarmSpec } : { type: "create", ...alarmSpec });
+  const canSave = existing !== undefined ? alarms.can({ type: "update", id: existing.id, ...alarmSpec }) : canClose && alarms.can({ type: "create", ...alarmSpec });
   const canDelete = existing !== undefined && alarms.can({ type: "requestDelete", id: existing.id, now: untimed });
   const thinDraft = existing === undefined && !saving ? "clock-alarm-draft" : undefined;
   const repeatControl = standalone && thinDraft !== undefined ? "" : undefined;
@@ -476,7 +476,7 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
         data-alpha-clock-sheet=""
         data-screen-observe-only={existing !== undefined && !settingsLoaded ? "" : undefined}
         title={existing !== undefined ? "Edit alarm" : "New alarm"}
-        description={countdownText}
+        description={existing?.enabled === false ? "This alarm will stay off." : countdownText}
         data-alpha-suite-layer={savedVisit === undefined ? thinDraft : "clock-alarm-edit"}
         data-alpha-suite-ready={savedVisit}
         withAskAlpha

@@ -2,7 +2,23 @@ package ai.alphacompute.nativeapp.phone
 
 import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
 import ai.alphacompute.nativeapp.common.ui.rememberAppBarOwnerInsets
+import android.Manifest
+import android.app.KeyguardManager
+import android.app.role.RoleManager
+import android.content.ComponentName
+import android.content.ContentProvider
+import android.content.ContentValues
+import android.database.Cursor
+import android.database.sqlite.SQLiteDatabase
+import android.net.Uri
+import android.os.Bundle
 import android.os.Looper
+import android.provider.VoicemailContract
+import android.telecom.Call
+import android.telecom.PhoneAccount
+import android.telecom.PhoneAccountHandle
+import android.telecom.TelecomManager
+import android.telephony.TelephonyManager
 import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.BroadcastFrameClock
@@ -23,6 +39,7 @@ import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.LayoutDirection
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -36,6 +53,10 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadow.api.Shadow
+import org.robolectric.util.ReflectionHelpers
+import org.robolectric.util.ReflectionHelpers.ClassParameter
+import java.lang.reflect.Proxy
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -81,6 +102,9 @@ class PhoneCallAccessibilityTest {
                         onToggleMute = { actions.add("mute") }, onToggleSpeaker = { actions.add("speaker") },
                         onAnswerCall = { actions.add("answer") }, onEndCall = { actions.add("end") },
                         callLogAsked = false, onCallLogAction = {},
+                        onChooseLine = { TelecomCallBridge.chooseLine(it) },
+                        onTogglePlayVoicemail = { actions.add("play") },
+                        onAskDeleteVoicemail = { actions.add("ask delete ${it.id}") },
                     )
                 }
             }
@@ -214,6 +238,33 @@ class PhoneCallAccessibilityTest {
 
     // spec/app/phone/index.md, "Story: Know when a call is live"
     @Test
+    fun aCallShowsOverTheLockScreenAndARingWakesItUntilTheCallEnds() {
+        val live = ReflectionHelpers.getField<MutableStateFlow<ActiveCallState?>>(TelecomCallBridge, "_liveCall")
+        Robolectric.buildActivity(PhoneActivity::class.java).use { controller ->
+            val phone = shadowOf(controller.get())
+            val main = shadowOf(Looper.getMainLooper())
+            fun report(next: ActiveCallState?) {
+                live.value = next
+                main.idle()
+            }
+            try {
+                live.value = call.copy(isIncomingRinging = true)
+                controller.create()
+                assertEquals(true to true, phone.showWhenLocked to phone.turnScreenOn)
+                report(call.copy(connectedAtMs = 1))
+                assertEquals(true to false, phone.showWhenLocked to phone.turnScreenOn)
+                report(null)
+                assertEquals(false to false, phone.showWhenLocked to phone.turnScreenOn)
+                report(call.copy(isIncomingRinging = true, token = 2))
+                assertEquals(true to true, phone.showWhenLocked to phone.turnScreenOn)
+            } finally {
+                report(null)
+            }
+        }
+    }
+
+    // spec/app/phone/index.md, "Story: Know when a call is live"
+    @Test
     fun anotherCallFromTheSameNumberTakesPrecedenceOverTheMinimizedCallsDraft() {
         val draft = NewContactDraft(4, "My draft")
         state.value = PhoneUiState(activeCall = call, newContactDraft = draft)
@@ -221,6 +272,12 @@ class PhoneCallAccessibilityTest {
             controls(frame(), "Mute", "Speaker", "Notes", "End call")
             assertNull(drawnDraft)
             assertTrue(activity.onBackPressedDispatcher.hasEnabledCallbacks())
+            val keyguard = shadowOf(activity.getSystemService(KeyguardManager::class.java))
+            keyguard.setKeyguardLocked(true)
+            activity.onBackPressedDispatcher.onBackPressed()
+            controls(frame(), "Mute", "Speaker", "Notes", "End call")
+            assertFalse(activity.isFinishing)
+            keyguard.setKeyguardLocked(false)
             activity.onBackPressedDispatcher.onBackPressed()
             val minimized = frame()
             assertFalse(activity.isFinishing)
@@ -233,5 +290,139 @@ class PhoneCallAccessibilityTest {
             assertNull(drawnDraft)
             assertTrue(actions.isEmpty())
         }
+    }
+
+    // spec/app/phone/index.md, "With the dialer role a call is placed through Telecom, and counts as started only when Telecom accepted it"
+    @Test
+    fun anEmergencyNumberIsCalledFromPhoneWhenItIsTheOnlyDialScreen() {
+        val app = RuntimeEnvironment.getApplication()
+        val telecom = shadowOf(app.getSystemService(TelecomManager::class.java))
+        assertTrue(app.getSystemService(TelephonyManager::class.java).isEmergencyNumber("911"))
+        shadowOf(app.getSystemService(RoleManager::class.java)).addHeldRole(RoleManager.ROLE_DIALER)
+        shadowOf(app).grantPermissions(Manifest.permission.CALL_PHONE)
+        telecom.setDefaultDialerPackage(app.packageName)
+        telecom.setSystemDialerPackage("com.example.dialer")
+        val phone = AndroidPhoneSystemProvider(app)
+        assertEquals(CallPlaceOutcome.DIALER_OPENED, phone.placeSystemCall("911"))
+        assertTrue(telecom.allOutgoingCalls.isEmpty())
+        telecom.setSystemDialerPackage(app.packageName)
+        assertEquals(CallPlaceOutcome.TELECOM_PLACED, phone.placeSystemCall("911"))
+        assertEquals(listOf(Uri.parse("tel:911")), telecom.allOutgoingCalls.map { it.address })
+    }
+
+    // spec/app/phone/index.md, "A live call shows the strip and pauses Alpha's voice"
+    @Test
+    fun aCallWaitingForASimIsPlacedOnceWithTheOneTheOwnerChooses() {
+        val service = Robolectric.setupService(AlphaInCallService::class.java)
+        val telecom = service.getSystemService(TelecomManager::class.java)
+        val accounts = listOf("Personal", "Work").map { name ->
+            PhoneAccountHandle(ComponentName("com.android.phone", "Telephony"), name).also {
+                telecom.registerPhoneAccount(PhoneAccount.builder(it, name).build())
+            }
+        }
+        val chosen = mutableListOf<Any?>()
+        val adapterType = Class.forName("com.android.internal.telecom.IInCallAdapter")
+        val telecomSide = Proxy.newProxyInstance(adapterType.classLoader, arrayOf(adapterType)) { _, method, args ->
+            if (method.name == "phoneAccountSelected") chosen.add(args[1])
+            null
+        }
+        val details = Shadow.newInstanceOf(Call.Details::class.java)
+        ReflectionHelpers.setField(details, "mState", Call.STATE_SELECT_PHONE_ACCOUNT)
+        ReflectionHelpers.setField(details, "mIntentExtras", Bundle().apply {
+            @Suppress("DEPRECATION")
+            putParcelableArrayList(Call.AVAILABLE_PHONE_ACCOUNTS, ArrayList(accounts))
+        })
+        val waiting = ReflectionHelpers.callConstructor(
+            Call::class.java,
+            ClassParameter(Class.forName("android.telecom.Phone"), null),
+            ClassParameter(String::class.java, "TC@1"),
+            ClassParameter(
+                Class.forName("android.telecom.InCallAdapter"),
+                Class.forName("android.telecom.InCallAdapter").getConstructor(adapterType).newInstance(telecomSide),
+            ),
+            ClassParameter(Int::class.java, Call.STATE_SELECT_PHONE_ACCOUNT),
+            ClassParameter(String::class.java, service.packageName),
+            ClassParameter(Int::class.java, 34),
+        )
+        ReflectionHelpers.setField(waiting, "mDetails", details)
+        TelecomCallBridge.attachService(service)
+        try {
+            TelecomCallBridge.onCallAdded(waiting)
+            state.value = PhoneUiState(activeCall = TelecomCallBridge.liveCall.value)
+            screen(320, 640) { _, frame ->
+                val work = frame().single { node ->
+                    node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == "Work" } == true
+                }
+                work.press()
+                work.press()
+                assertEquals(listOf<Any?>(accounts[1]), chosen)
+            }
+        } finally {
+            TelecomCallBridge.detachService(service)
+        }
+    }
+
+    // spec/app/phone/voicemail.md, "Play needs the audio, and never plays during a call"; spec/app/phone/voicemail.md, "Delete asks first, stops playback, and Keep closes the question"
+    @Test
+    fun aVoicemailWithNoNumberIsNamedAndCannotPlayUnderAMinimizedCall() {
+        val hidden = PhoneProviderMappers.mapVoicemails(
+            listOf(RawVoicemailRow("1", "", 0L, 5L, contentUri = "content://voicemail/1", hasContent = true)), emptyList(), 0L,
+        )
+        state.value = PhoneUiState(
+            selectedTab = PhoneTab.VOICEMAIL, voicemails = hidden, voicemailSource = PhoneDataSource.SYSTEM_PROVIDER, activeCall = call,
+        )
+        screen(320, 640) { activity, frame ->
+            fun play(nodes: List<SemanticsNode>) =
+                nodes.single { it.config.getOrNull(SemanticsProperties.ContentDescription) == listOf("Play voicemail") }
+            frame()
+            activity.onBackPressedDispatcher.onBackPressed()
+            assertTrue(SemanticsProperties.Disabled in play(frame()).config)
+            state.value = state.value.copy(activeCall = null)
+            val shown = frame()
+            play(shown).press()
+            shown.single { it.config.getOrNull(SemanticsProperties.ContentDescription) == listOf("Delete voicemail") }.press()
+            assertEquals(listOf("play", "ask delete vm-1"), actions)
+            val texts = shown.flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty() }.map { it.text }
+            assertEquals(listOf(UNKNOWN_CALLER), texts.filter { it in listOf(UNKNOWN_CALLER, "", "Call", "Message", "Block") })
+        }
+    }
+
+    // spec/app/phone/voicemail.md, "Story: Delete a voicemail"
+    @Test
+    fun aVoicemailAndroidStillHasToDeleteFromTheCarrierStaysGone() {
+        val app = RuntimeEnvironment.getApplication()
+        shadowOf(app.getSystemService(RoleManager::class.java)).addHeldRole(RoleManager.ROLE_DIALER)
+        shadowOf(app).grantPermissions(
+            "com.android.voicemail.permission.READ_VOICEMAIL", "com.android.voicemail.permission.WRITE_VOICEMAIL",
+        )
+        Robolectric.setupContentProvider(CarrierVoicemails::class.java, VoicemailContract.AUTHORITY)
+        val phone = AndroidPhoneSystemProvider(app)
+        assertEquals(listOf("vm-2", "vm-1"), phone.readSystemVoicemails(emptyList())?.map { it.id })
+        assertTrue(phone.deleteSystemVoicemail("vm-2"))
+        assertEquals(listOf("vm-1"), phone.readSystemVoicemails(emptyList())?.map { it.id })
+    }
+
+    /** Android's voicemail provider as an app other than the carrier's sees it: a deletion only marks the row. */
+    class CarrierVoicemails : ContentProvider() {
+        private val rows = SQLiteDatabase.create(null)
+
+        override fun onCreate(): Boolean {
+            rows.execSQL(
+                "CREATE TABLE voicemails (_id INTEGER, number TEXT, date INTEGER, duration INTEGER, transcription TEXT, " +
+                    "has_content INTEGER, is_read INTEGER, source_package TEXT, deleted INTEGER)",
+            )
+            for (id in 1..2) rows.execSQL("INSERT INTO voicemails VALUES ($id, '4155550100', $id, 5, NULL, 1, 0, 'carrier', 0)")
+            return true
+        }
+
+        override fun query(uri: Uri, projection: Array<String>?, selection: String?, args: Array<String>?, order: String?): Cursor =
+            rows.query("voicemails", projection, selection, args, null, null, order)
+
+        override fun delete(uri: Uri, selection: String?, args: Array<String>?): Int =
+            rows.update("voicemails", ContentValues().apply { put("deleted", 1) }, "_id = ?", arrayOf(uri.lastPathSegment))
+
+        override fun getType(uri: Uri): String? = null
+        override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+        override fun update(uri: Uri, values: ContentValues?, selection: String?, args: Array<String>?): Int = 0
     }
 }

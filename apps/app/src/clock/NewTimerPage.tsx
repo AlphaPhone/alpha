@@ -39,8 +39,8 @@ export function NewTimerPage({ runtime }: NewTimerPageProps) {
   ];
 
   const durationMs = (clampField(hours, 23) * 3600 + clampField(minutes, 59) * 60 + clampField(seconds, 59)) * 1000;
-  const canCreate = durationMs > 0 && timers.can({ type: "create", durationMs, autoStart: true, at: untimed });
   const canClose = view.can({ type: "closeSheet" });
+  const canCreate = canClose && durationMs > 0 && timers.can({ type: "create", durationMs, autoStart: true, at: untimed });
 
   const close = () => {
     if (canClose) void view.send({ type: "closeSheet" });

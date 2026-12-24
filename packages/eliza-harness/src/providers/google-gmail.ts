@@ -126,6 +126,9 @@ export interface GmailAnswer {
   readonly headers?: Readonly<Record<string, string>>;
 }
 
+/** The largest request body the Google fake takes: Drive's 5 MiB multipart uploads and 8 MiB resumable chunks fit under it. */
+export const GOOGLE_MAX_BODY_BYTES = 16 * 1024 * 1024;
+
 /** Startup configuration for the standalone loopback Google OAuth + Gmail + Calendar v3 provider. */
 export interface GoogleProviderOptions extends ProviderOptions {
   readonly seed?: GmailSeed;
@@ -691,6 +694,56 @@ function parseAddressList(raw: unknown): string[] {
   return [];
 }
 
+function transferDecoded(text: string, encoding: string): Buffer {
+  if (encoding === "base64") return Buffer.from(text, "base64");
+  if (encoding !== "quoted-printable") return Buffer.from(text, "latin1");
+  const bytes = text.replace(/=\r?\n/g, "").replace(/=([0-9a-f]{2})/gi, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
+  return Buffer.from(bytes, "latin1");
+}
+
+function headerText(value: string): string {
+  return value
+    .replace(/\?=\s+(?==\?)/g, "?=")
+    .replace(/=\?[^?\s]+\?([bq])\?([^?\s]*)\?=/gi, (_, kind: string, text: string) =>
+      (kind.toLowerCase() === "b" ? transferDecoded(text, "base64") : transferDecoded(text.replaceAll("_", " "), "quoted-printable")).toString("utf8"));
+}
+
+interface MimeEntity {
+  readonly headers: ReadonlyMap<string, string>;
+  readonly body: string;
+}
+
+/** One MIME entity of `source`, a string of one character per byte: its decoded headers by lower-case name, and its body still in its transfer encoding. */
+function mimeEntity(source: string): MimeEntity {
+  const gap = /(?:^|\r?\n)\r?\n/.exec(source);
+  const block = Buffer.from(gap === null ? source : source.slice(0, gap.index), "latin1").toString("utf8");
+  const headers = new Map<string, string>();
+  for (const line of block.replace(/\r?\n[ \t]+/g, " ").split(/\r?\n/)) {
+    const colon = line.indexOf(":");
+    if (colon <= 0) continue;
+    headers.set(line.slice(0, colon).trim().toLowerCase(), headerText(line.slice(colon + 1).trim()));
+  }
+  return { headers, body: gap === null ? "" : source.slice(gap.index + gap[0].length) };
+}
+
+/** The first plain and the first HTML text of a message, its attachments left out. */
+function mimeBodies({ headers, body }: MimeEntity): Pick<SeededMail, "bodyText" | "bodyHtml"> {
+  if (/^attachment\b/i.test(headers.get("content-disposition") ?? "")) return {};
+  const contentType = headers.get("content-type") ?? "text/plain";
+  const boundary = /^multipart\/.*?;\s*boundary=(?:"([^"]+)"|([^;\s]+))/i.exec(contentType);
+  if (boundary !== null) {
+    return `\n${body}`
+      .split(`\n--${boundary[1] ?? boundary[2]}`)
+      .slice(1)
+      .filter((section) => !section.startsWith("--"))
+      .map((section) => mimeBodies(mimeEntity(section.slice(section.indexOf("\n") + 1).replace(/\r$/, ""))))
+      .reduce((found, part) => ({ ...part, ...found }), {});
+  }
+  if (!/^text\//i.test(contentType)) return {};
+  const text = transferDecoded(body, (headers.get("content-transfer-encoding") ?? "").toLowerCase()).toString("utf8");
+  return /^text\/html\b/i.test(contentType) ? { bodyHtml: text } : { bodyText: text };
+}
+
 function decodeMimeToMail(
   payload: Record<string, unknown>,
   senderEmail: string,
@@ -702,21 +755,9 @@ function decodeMimeToMail(
   const rawField = asString(payload.raw);
   const threadId = asString(payload.threadId) ?? fallbackThreadId;
   if (rawField !== undefined && rawField.trim() !== "") {
-    const decoded = Buffer.from(rawField, "base64url").toString("utf8");
-    const splitCrlf = decoded.indexOf("\r\n\r\n");
-    const splitLf = decoded.indexOf("\n\n");
-    const splitIndex = splitCrlf >= 0 ? splitCrlf : splitLf;
-    const sepLen = splitCrlf >= 0 ? 4 : 2;
-    const headerBlock = splitIndex >= 0 ? decoded.slice(0, splitIndex) : decoded;
-    const bodyContent = splitIndex >= 0 ? decoded.slice(splitIndex + sepLen) : "";
-    const parsedHeaders = new Map<string, string>();
-    for (const line of headerBlock.split(/\r?\n/)) {
-      const colon = line.indexOf(":");
-      if (colon <= 0) continue;
-      parsedHeaders.set(line.slice(0, colon).trim().toLowerCase(), line.slice(colon + 1).trim());
-    }
-    const contentType = (parsedHeaders.get("content-type") ?? "").toLowerCase();
-    const isHtml = contentType.includes("text/html");
+    const entity = mimeEntity(Buffer.from(rawField, "base64url").toString("latin1"));
+    const parsedHeaders = entity.headers;
+    const bodies = mimeBodies(entity);
     const to = parseAddressList(parsedHeaders.get("to") ?? payload.to);
     const cc = parseAddressList(parsedHeaders.get("cc") ?? payload.cc);
     const subject = parsedHeaders.get("subject") ?? asString(payload.subject) ?? "(no subject)";
@@ -729,8 +770,8 @@ function decodeMimeToMail(
       to,
       ...(cc.length > 0 ? { cc } : {}),
       subject,
-      snippet: bodyContent.trim().slice(0, 140),
-      ...(isHtml ? { bodyHtml: bodyContent } : { bodyText: bodyContent }),
+      snippet: (bodies.bodyText ?? bodies.bodyHtml ?? "").trim().slice(0, 140),
+      ...bodies,
       labels: [...labels],
       receivedAt: now,
       raw: rawField,
@@ -904,8 +945,7 @@ function eventStartMs(event: StoredEvent): number {
 
 function eventEndMs(event: StoredEvent): number {
   const raw = event.end.dateTime ?? event.end.date;
-  if (raw === undefined) return Number.NaN;
-  return event.end.date !== undefined ? Date.parse(`${raw}T23:59:59.999Z`) : Date.parse(raw);
+  return raw !== undefined ? Date.parse(raw) : Number.NaN;
 }
 
 function eventIsoBounds(event: StoredEvent): { readonly start: string; readonly end: string } | undefined {
@@ -1691,7 +1731,7 @@ export async function startGoogleProvider(options?: GoogleProviderOptions): Prom
   const clientSecret = options?.clientSecret ?? "qa-google-secret";
   const serverOptions: ProviderOptions = {
     ...options,
-    maxBodyBytes: options?.maxBodyBytes ?? 16 * 1024 * 1024,
+    maxBodyBytes: options?.maxBodyBytes ?? GOOGLE_MAX_BODY_BYTES,
   };
   return createProviderServer<GoogleServerState>({
     options: serverOptions,

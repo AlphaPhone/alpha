@@ -660,6 +660,24 @@ public final class AlphaHeadlessUpdateDispatchTest {
         }
     }
 
+    // spec/app/settings/android.md, "A channel's own page can open"
+    @Test
+    public void suiteSettingsOpensAListedChannelsOwnPageAndRefusesAnUnknownChannel() throws Exception {
+        app.getSystemService(NotificationManager.class).createNotificationChannel(
+            new NotificationChannel("reminders", "Reminders", NotificationManager.IMPORTANCE_DEFAULT));
+        JSONObject unknown = new JSONObject(AlphaCorePluginDispatch.invokeSyncJson(app, AlphaSuitePolicy.defaults(),
+            "ai.alphacompute.settings", "ElizaNotifications", "openChannelSettings", "{\"id\":\"gone\"}"));
+        assertFalse(unknown.getBoolean("ok"));
+        assertNull(Shadows.shadowOf(app).getNextStartedActivity());
+        JSONObject opened = new JSONObject(AlphaCorePluginDispatch.invokeSyncJson(app, AlphaSuitePolicy.defaults(),
+            "ai.alphacompute.settings", "ElizaNotifications", "openChannelSettings", "{\"id\":\"reminders\"}"));
+        assertTrue(opened.getBoolean("ok"));
+        Intent page = Shadows.shadowOf(app).getNextStartedActivity();
+        assertEquals(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS, page.getAction());
+        assertEquals(app.getPackageName(), page.getStringExtra(Settings.EXTRA_APP_PACKAGE));
+        assertEquals("reminders", page.getStringExtra(Settings.EXTRA_CHANNEL_ID));
+    }
+
     @Test
     public void explicitContinueUpdateRequiresVisibleOwnerSettingsAndReturnsOpenedOnlyAfterLaunch() throws Exception {
         assertTrue(AlphaPlatformBrokerService.isUpdateControlAllowed(AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE));

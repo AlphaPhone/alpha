@@ -66,6 +66,18 @@ class OverlayStateTest {
         assertEquals("Calendar checked.", parsed?.text)
     }
 
+    // spec/app/assistant/reply.md, "The settled reply is the whole final answer, shown and spoken, never the acknowledgment"
+    @Test
+    fun aReplyThatIsOnlyAnAcknowledgementIsShownAndKept() {
+        val outcome = AlphaOverlayBrokerProtocol.decodeChatOutcome("""{"fullText":"Got it."}""", 200, 1)
+            as AlphaOverlayBrokerProtocol.BrokerChatOutcome.Success
+        val waiting = AssistSheetState(turns = listOf(AssistTurn(id = 1, userPrompt = "Ana is my sister", receipts = emptyList(), answer = "", isPending = true)))
+        val settled = AssistSheetReducer.completeSubmission(waiting, 1, outcome.reply)
+        val store = OverlayReceiptStore(InMemoryOverlayStore())
+        store.saveTurns(settled.turns)
+        assertEquals(listOf("Got it."), store.loadTurns()?.map { it.answer })
+    }
+
     @Test
     fun nestedCutOffProofOutranksAnOuterDiagnosticAndUntrustedEffectsNeverClaimCompletion() {
         val body = """{"error":"private diagnostic","reply":{"failureKind":"timeout","cutOffEffect":"applied"}}"""
@@ -415,6 +427,28 @@ class OverlayStateTest {
         PhoneUseHudReducer.executeControlResume(rejectedTransport, pauseId, { "Browser" }) { reduce -> rejectedState = reduce(rejectedState) }
         assertEquals(HudLifecycleState.PAUSED_FOR_TAKEOVER, rejectedState.lifecycle)
         assertEquals("Reconcile required", rejectedState.actionError)
+
+        // spec/app/control/overlay.md, "The agent's answer ends the stop as it says, or unknown, and the overlay asks the agent again at once"
+        var shown = resumedSnapshot
+        val silentStop = object : OverlayHudTransport by liveTransport {
+            override suspend fun fetchControlState(timeoutMs: Long) = shown
+            override suspend fun sendControlStop(reason: String, timeoutMs: Long) =
+                AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Unavailable("No answer to Stop")
+        }
+        var unconfirmed = PhoneUseHudState.idleState(brokerConnected = true)
+        val poll = suspend { PhoneUseHudReducer.refreshControlState(silentStop) { reduce -> unconfirmed = reduce(unconfirmed) } }
+        poll()
+        PhoneUseHudReducer.executeControlStop(silentStop) { reduce -> unconfirmed = reduce(unconfirmed) }
+        poll()
+        assertTrue(unconfirmed.canStop)
+        assertEquals("No answer to Stop", unconfirmed.actionError)
+        shown = stoppedSnapshot
+        poll()
+        assertNull(unconfirmed.actionError)
+        PhoneUseHudReducer.refreshControlState(offlineTransport) { reduce -> unconfirmed = reduce(unconfirmed) }
+        assertNotNull(unconfirmed.actionError)
+        poll()
+        assertNull(unconfirmed.actionError)
 
         var concurrentState = PhoneUseHudReducer.triggerTakeover(
             runningVirtualDisplayFixture(initialSnapId = 10),

@@ -27,6 +27,7 @@ class SlackMessageActionsTest {
             """{"ts":"1700000002.000200","user":"U1","userName":"Nubs","text":"Original own text","replyCount":1,"reactions":[],"files":[{"id":"F1","name":"spec.pdf","title":"Release Spec","mimeType":"application/pdf","size":2048}],"edited":false,"own":true}""",
         )
 
+        var historyRows = 2
         var delayedReply: CompletableDeferred<Unit>? = null
         override val isConnected: Boolean = true
 
@@ -56,7 +57,7 @@ class SlackMessageActionsTest {
                 "/api/slack/accounts/T1/conversations/C1/history" -> BrokerResponseFrame(
                     frame.callId,
                     200,
-                    """{"messages":[${messagesJson.joinToString(",")}]}""",
+                    """{"messages":[${messagesJson.take(historyRows).joinToString(",")}]}""",
                 )
                 "/api/slack/accounts/T1/conversations/C1/replies" -> BrokerResponseFrame(
                     frame.callId,
@@ -127,6 +128,25 @@ class SlackMessageActionsTest {
         assertNull(store.uiState.value.editingMessage)
         assertEquals("Keep this text", store.uiState.value.composerText)
         assertEquals(before, probe.requests.size)
+    }
+
+    // spec/app/slack/index.md, "Story: Open Slack from its notice"
+    @Test
+    fun threadParentOlderThanTheLoadedHistoryKeepsItsActions() = runTest {
+        val probe = RecordingSlackProbe().apply { historyRows = 1 }
+        val store = SlackStore(SlackApiClient(BinderResidentAgentClient(probe, "older-parent")))
+        store.refreshAll()
+        store.openConversation("C1")
+        store.openThread("1700000002.000200")
+        val parent = store.uiState.value.threadReplies.single()
+        assertFalse(store.uiState.value.messages.any { it.ts == parent.ts })
+        store.beginEditMessage(parent)
+        assertEquals(parent, store.uiState.value.editingMessage)
+        store.cancelEditMessage()
+        store.requestDeleteMessage(parent)
+        assertEquals(parent, store.uiState.value.pendingDeleteMessage)
+        store.toggleReaction(parent.ts, "fire", false)
+        assertEquals(parent.ts, probe.requests.last { it.first.endsWith("/reactions") }.second?.stringOrNull("ts"))
     }
 
     @Test

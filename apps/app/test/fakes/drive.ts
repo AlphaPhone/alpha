@@ -92,7 +92,7 @@ export interface DriveScene {
   readonly sharedDrives: Array<{ id: string; name: string; createdTime: string }>;
   readonly contents: Map<string, { mimeType: string; bytes: Uint8Array }>;
   readonly docs: Map<string, { documentId: string; title: string; revisionId: string; text: string }>;
-  readonly sheets: Map<string, { spreadsheetId: string; title: string; tabs: Array<{ sheetId: number; title: string; values: string[][] }> }>;
+  readonly sheets: Map<string, { spreadsheetId: string; title: string; tabs: FakeSheetTab[] }>;
   readonly slides: Map<string, { presentationId: string; title: string; revisionId: string; slides: Array<{ objectId: string; title: string; body: string; notes: string }> }>;
   readonly permissions: Map<string, FakeDrivePermission[]>;
   readonly proposals: Map<string, FakeDriveProposal[]>;
@@ -100,9 +100,17 @@ export interface DriveScene {
   readonly exportTooLargeIds: Set<string>;
   readonly abuseFlaggedIds: Set<string>;
   readonly failRevokePermissionIds: Set<string>;
+  /** Files Drive refuses the next change or read of, once. */
+  readonly refuseOnceIds: Set<string>;
+  /** Files Drive copies the next time without its answer reaching the cloud. */
+  readonly unansweredCopyIds: Set<string>;
+  /** Spreadsheets whose cells Drive fails to read, once. */
+  readonly unreadSheetIds: Set<string>;
   uploadReceiptOffset?: number;
   readonly rateLimitOnceIds: Set<string>;
   listGate?: Promise<void>;
+  /** Drops the connection of the next upload chunk, before Drive has it. */
+  dropNextChunk?: boolean;
   readonly recordedRequests: Array<{ method: string; path: string; body?: unknown }>;
   readonly connectCapabilities: string[][];
   storageUsed: number;
@@ -128,6 +136,143 @@ function fromBase64(b64: string): Uint8Array {
 
 function str(value: unknown, fallback = ""): string {
   return typeof value === "string" ? value : fallback;
+}
+
+type BatchRequest = Record<string, Record<string, unknown>>;
+/** `formats` holds each formatted cell's set fields, by "row,column" and then by the field's path; `results` what each formula shows. */
+type FakeSheetTab = { sheetId: number; title: string; values: string[][]; formats?: Record<string, Record<string, unknown>>; results?: Record<string, string> };
+type FakeSlide = { objectId: string; title: string; body: string; notes: string };
+
+const badRequest = () => Response.json({ error: "invalid_argument", reason: "invalid_argument" }, { status: 400 });
+
+const replacedAll = (text: string, { containsText, replaceText }: Record<string, unknown>) =>
+  text.replaceAll(str((containsText as { text?: string } | undefined)?.text), str(replaceText));
+
+/** A document's content as Google sends it: `text` holds "\f" for a page break and "\uFFFC" for an image, and ends with a newline. */
+function docContent(text: string) {
+  const elements = [...`${text}\n`.matchAll(/\f|\uFFFC|[^\f\uFFFC]+/gu)].map(({ 0: content, index }) => ({
+    startIndex: index + 1,
+    endIndex: index + 1 + content.length,
+    ...(content === "\f" ? { pageBreak: {} } : content === "\uFFFC" ? { inlineObjectElement: { inlineObjectId: "kix.image" } } : { textRun: { content } }),
+  }));
+  return [{ paragraph: { elements } }];
+}
+
+/** The document's text after Google runs `requests` in order, or nothing when it refuses one. */
+function editedDoc(text: string, requests: readonly BatchRequest[]): string | undefined {
+  let now = text;
+  for (const { insertText, insertPageBreak, deleteContentRange, replaceAllText } of requests) {
+    const insert = insertText ?? insertPageBreak;
+    if (insert) {
+      const at = Number((insert.location as { index?: number } | undefined)?.index) - 1;
+      if (!(at >= 0 && at <= now.length)) return undefined;
+      now = `${now.slice(0, at)}${insertText ? str(insertText.text) : "\f\n"}${now.slice(at)}`;
+    } else if (deleteContentRange) {
+      const { startIndex, endIndex } = deleteContentRange.range as { startIndex: number; endIndex: number };
+      if (startIndex < 1 || endIndex <= startIndex || endIndex - 1 > now.length) return undefined;
+      now = `${now.slice(0, startIndex - 1)}${now.slice(endIndex - 1)}`;
+    } else if (replaceAllText) now = replacedAll(now, replaceAllText);
+  }
+  return now;
+}
+
+/** The spreadsheet's tabs after Google runs `requests` in order, or nothing when it refuses one. */
+function editedTabs(tabs: readonly FakeSheetTab[], requests: readonly BatchRequest[]): FakeSheetTab[] | undefined {
+  const now = structuredClone([...tabs]);
+  const tabOf = (sheetId: unknown) => now.find((tab) => tab.sheetId === sheetId);
+  const taken = (sheetId: unknown, title: unknown) => now.some((tab) => tab.sheetId === sheetId || tab.title.toLowerCase() === str(title).toLowerCase());
+  for (const { addSheet, duplicateSheet, deleteSheet, updateSheetProperties, insertDimension, deleteDimension, sortRange, repeatCell } of requests) {
+    if (addSheet) {
+      const { sheetId, title } = addSheet.properties as { sheetId?: number; title: string };
+      const id = sheetId ?? 1_000 + now.length;
+      if (taken(id, title)) return undefined;
+      now.push({ sheetId: id, title, values: [] });
+    } else if (duplicateSheet) {
+      const source = tabOf(duplicateSheet.sourceSheetId);
+      const id = Number(duplicateSheet.newSheetId ?? 2_000 + now.length);
+      if (!source || taken(id, duplicateSheet.newSheetName)) return undefined;
+      now.push({ sheetId: id, title: str(duplicateSheet.newSheetName), values: structuredClone(source.values) });
+    } else if (deleteSheet) {
+      const at = now.findIndex((tab) => tab.sheetId === deleteSheet.sheetId);
+      if (at < 0) return undefined;
+      now.splice(at, 1);
+    } else if (updateSheetProperties) {
+      const { sheetId, title } = updateSheetProperties.properties as { sheetId: number; title?: string };
+      const tab = tabOf(sheetId);
+      if (!tab) return undefined;
+      if (title !== undefined) tab.title = title;
+    } else if (insertDimension) {
+      const { sheetId, dimension, startIndex } = insertDimension.range as { sheetId: number; dimension: string; startIndex: number };
+      const tab = tabOf(sheetId);
+      if (!tab) return undefined;
+      if (dimension === "ROWS") tab.values.splice(startIndex, 0, []);
+      else for (const row of tab.values) row.splice(startIndex, 0, "");
+    } else if (deleteDimension) {
+      const { sheetId, dimension, startIndex, endIndex } = deleteDimension.range as { sheetId: number; dimension: string; startIndex: number; endIndex: number };
+      const tab = tabOf(sheetId);
+      if (!tab) return undefined;
+      for (const line of dimension === "ROWS" ? [tab.values] : tab.values) line.splice(startIndex, endIndex - startIndex);
+    } else if (sortRange) {
+      const { sheetId, startRowIndex, endRowIndex } = sortRange.range as { sheetId: number; startRowIndex: number; endRowIndex: number };
+      const [{ dimensionIndex, sortOrder }] = sortRange.sortSpecs as { dimensionIndex: number; sortOrder: string }[];
+      const tab = tabOf(sheetId);
+      if (!tab) return undefined;
+      const sorted = tab.values.slice(startRowIndex, endRowIndex)
+        .sort((a, b) => (a[dimensionIndex] ?? "").localeCompare(b[dimensionIndex] ?? "") * (sortOrder === "DESCENDING" ? -1 : 1));
+      tab.values.splice(startRowIndex, sorted.length, ...sorted);
+    } else if (repeatCell) {
+      const { sheetId, startRowIndex, startColumnIndex } = repeatCell.range as { sheetId: number; startRowIndex: number; startColumnIndex: number };
+      const tab = tabOf(sheetId);
+      const masked = str(repeatCell.fields).split(",");
+      if (!tab || masked.includes("")) return undefined;
+      const key = `${startRowIndex},${startColumnIndex}`;
+      const format = Object.fromEntries(Object.entries(tab.formats?.[key] ?? {}).filter(([field]) => !masked.some((path) => `${field}.`.startsWith(`${path}.`))));
+      for (const path of masked) {
+        const value = path.split(".").reduce<unknown>((part, name) => (part as Record<string, unknown> | undefined)?.[name], repeatCell.cell);
+        if (value !== undefined) format[path] = value;
+      }
+      tab.formats = { ...tab.formats, [key]: format };
+    }
+  }
+  return now;
+}
+
+/** The deck after Google runs `requests` in order, or nothing when it refuses one. */
+function editedSlides(slides: readonly FakeSlide[], requests: readonly BatchRequest[]): FakeSlide[] | undefined {
+  let now = structuredClone([...slides]);
+  const boxes = ["title", "body", "notes"] as const;
+  const box = (objectId: unknown) => {
+    for (const slide of now) for (const field of boxes) if (objectId === `${slide.objectId}-${field}`) return { slide, field };
+    return undefined;
+  };
+  for (const { insertText, deleteText, replaceAllText, createSlide, duplicateObject, deleteObject, updateSlidesPosition, updatePageProperties } of requests) {
+    if (insertText || deleteText) {
+      const found = box((insertText ?? deleteText).objectId);
+      if (!found || (deleteText && found.slide[found.field] === "")) return undefined;
+      found.slide[found.field] = insertText ? `${str(insertText.text)}${found.slide[found.field]}` : "";
+    } else if (replaceAllText) {
+      for (const slide of now) for (const field of boxes) slide[field] = replacedAll(slide[field], replaceAllText);
+    } else if (createSlide) {
+      const objectId = str(createSlide.objectId, `g${now.length}`);
+      if (now.some((slide) => slide.objectId === objectId)) return undefined;
+      now.splice(Number(createSlide.insertionIndex ?? now.length), 0, { objectId, title: "", body: "", notes: "" });
+    } else if (duplicateObject) {
+      const at = now.findIndex((slide) => slide.objectId === duplicateObject.objectId);
+      if (at < 0) return undefined;
+      const ids = duplicateObject.objectIds as Record<string, string> | undefined;
+      now.splice(at + 1, 0, { ...now[at], objectId: ids?.[now[at].objectId] ?? `g${now.length}` });
+    } else if (deleteObject) {
+      if (!now.some((slide) => slide.objectId === deleteObject.objectId)) return undefined;
+      now = now.filter((slide) => slide.objectId !== deleteObject.objectId);
+    } else if (updateSlidesPosition) {
+      const moving = updateSlidesPosition.slideObjectIds as string[];
+      const at = Number(updateSlidesPosition.insertionIndex);
+      if (at > now.length || moving.some((id) => !now.some((slide) => slide.objectId === id))) return undefined;
+      const stays = (slide: FakeSlide) => !moving.includes(slide.objectId);
+      now = [...now.slice(0, at).filter(stays), ...now.filter((slide) => !stays(slide)), ...now.slice(at).filter(stays)];
+    } else if (updatePageProperties && !now.some((slide) => slide.objectId === updatePageProperties.objectId)) return undefined;
+  }
+  return now;
 }
 
 function defaultFile(partial: Partial<FakeDriveFile> & Pick<FakeDriveFile, "id" | "name" | "mimeType">): FakeDriveFile {
@@ -271,6 +416,9 @@ export function driveScene(): DriveScene {
     exportTooLargeIds: new Set(),
     abuseFlaggedIds: new Set(["bin-flagged"]),
     failRevokePermissionIds: new Set(),
+    refuseOnceIds: new Set(),
+    unansweredCopyIds: new Set(),
+    unreadSheetIds: new Set(),
     rateLimitOnceIds: new Set(),
     recordedRequests: [],
     connectCapabilities: [],
@@ -312,6 +460,8 @@ export function driveRoutes(scene: DriveScene): Route[] {
         const body = request.method === "GET" || request.method === "DELETE" ? undefined : await readJsonBody(request);
         scene.recordedRequests.push({ method: request.method, path: `${sub}${url.search}`, ...(body ? { body } : {}) });
 
+        if (scene.refuseOnceIds.delete(/^\/files\/([^/]+)/u.exec(sub)?.[1] ?? "")) return Response.json({ error: "rate_limited", retryAfterSeconds: 1 }, { status: 429 });
+
         if (request.method === "GET" && sub === "/about") {
           return Response.json({
             user: { displayName: "Alex Owner", emailAddress: "owner@alpha.test", me: true },
@@ -337,6 +487,8 @@ export function driveRoutes(scene: DriveScene): Route[] {
           const excludeFolders = url.searchParams.get("excludeFolders") === "true";
           const fullText = url.searchParams.get("fullTextContains")?.toLowerCase();
           const ownerEmail = url.searchParams.get("ownerEmail")?.toLowerCase();
+          const modifiedAfter = url.searchParams.get("modifiedAfter");
+          const modifiedBefore = url.searchParams.get("modifiedBefore");
           const pageSize = Number(url.searchParams.get("pageSize") ?? "50");
           const pageToken = url.searchParams.get("pageToken");
           if (scene.listGate) await scene.listGate;
@@ -352,11 +504,17 @@ export function driveRoutes(scene: DriveScene): Route[] {
             if (mimeType && f.mimeType !== mimeType) return false;
             if (fullText && !f.name.toLowerCase().includes(fullText)) return false;
             if (ownerEmail && !f.owners.some((o) => o.emailAddress.toLowerCase() === ownerEmail)) return false;
+            if (modifiedAfter && Date.parse(f.modifiedTime) <= Date.parse(modifiedAfter)) return false;
+            if (modifiedBefore && Date.parse(f.modifiedTime) >= Date.parse(modifiedBefore)) return false;
             return true;
           });
-          const orderBy = url.searchParams.get("orderBy");
-          if (orderBy === "folder,name desc") list = [...list].sort((a, b) => b.name.localeCompare(a.name));
-          else if (orderBy === "folder,name") list = [...list].sort((a, b) => a.name.localeCompare(b.name));
+          const orderBy = url.searchParams.get("orderBy") ?? "recency desc";
+          if (orderBy === "folder,modifiedTime") return badRequest();
+          const [field, direction] = orderBy.replace("folder,", "").split(" ");
+          if (field !== "recency") {
+            const keyOf = (file: FakeDriveFile) => String(file[field as "name" | "modifiedTime" | "modifiedByMeTime" | "viewedByMeTime" | "sharedWithMeTime" | "quotaBytesUsed"] ?? "");
+            list = list.sort((a, b) => keyOf(a).localeCompare(keyOf(b), undefined, { numeric: field === "quotaBytesUsed" }) * (direction === "desc" ? -1 : 1));
+          }
           const offset = pageToken ? Number(pageToken) || 0 : 0;
           const sliced = list.slice(offset, offset + pageSize);
           const next = offset + pageSize < list.length ? String(offset + pageSize) : null;
@@ -405,6 +563,10 @@ export function driveRoutes(scene: DriveScene): Route[] {
         }
 
         if (request.method === "POST" && sub === "/uploads/chunks") {
+          if (scene.dropNextChunk) {
+            scene.dropNextChunk = false;
+            throw new TypeError("Failed to fetch");
+          }
           const token = str(body?.sessionToken);
           const sess = resumableSessions.get(token);
           if (!sess) return Response.json({ error: "not_found" }, { status: 404 });
@@ -440,12 +602,10 @@ export function driveRoutes(scene: DriveScene): Route[] {
           if (body?.requiredRevisionId && body.requiredRevisionId !== doc.revisionId) {
             return Response.json({ error: "stale_revision", reason: "revision_mismatch" }, { status: 412 });
           }
+          const text = editedDoc(doc.text, body?.requests as BatchRequest[]);
+          if (text === undefined) return badRequest();
+          doc.text = text;
           doc.revisionId = `rev-${++scene.nextId}`;
-          const reqs = Array.isArray(body?.requests) ? body.requests : [];
-          for (const r of reqs) {
-            const ins = (r as { insertText?: { text?: string } }).insertText;
-            if (typeof ins?.text === "string") doc.text = ins.text;
-          }
           return Response.json({ documentId: id, writeControl: { requiredRevisionId: doc.revisionId }, replies: [] });
         }
 
@@ -459,7 +619,7 @@ export function driveRoutes(scene: DriveScene): Route[] {
               documentId: doc.documentId,
               title: doc.title,
               revisionId: doc.revisionId,
-              body: { content: [{ paragraph: { elements: [{ textRun: { content: doc.text } }] } }] },
+              body: { content: docContent(doc.text) },
             },
           });
         }
@@ -470,22 +630,37 @@ export function driveRoutes(scene: DriveScene): Route[] {
           if (scene.rateLimitOnceIds.delete(id)) {
             return Response.json({ error: "rate_limited", retryAfterSeconds: 1 }, { status: 429 });
           }
+          const [, title, column, row] = /^'?(.+?)'?!([A-Z])(\d+)$/u.exec(str(body?.range)) ?? [];
+          const values = scene.sheets.get(id)?.tabs.find((tab) => tab.title === title)?.values;
+          if (values === undefined) return badRequest();
+          while (values.length < Number(row)) values.push([]);
+          const cells = values[Number(row) - 1];
+          while (cells.length < column.charCodeAt(0) - 64) cells.push("");
+          cells[column.charCodeAt(0) - 65] = String((body?.values as unknown[][])[0][0]);
           return Response.json({ spreadsheetId: id, updatedRange: str(body?.range, "Sheet1!A1"), updatedRows: 1, updatedColumns: 1, updatedCells: 1 });
         }
 
         const sheetBatchMatch = /^\/sheets\/([^/]+)\/batch-update$/u.exec(sub);
         if (request.method === "POST" && sheetBatchMatch) {
+          const sheet = scene.sheets.get(sheetBatchMatch[1]);
+          const tabs = sheet && editedTabs(sheet.tabs, body?.requests as BatchRequest[]);
+          if (!sheet || !tabs) return badRequest();
+          sheet.tabs = tabs;
           return Response.json({ spreadsheetId: sheetBatchMatch[1], replies: [] });
         }
 
         const sheetValuesGet = /^\/sheets\/([^/]+)\/values$/u.exec(sub);
         if (request.method === "GET" && sheetValuesGet) {
           const id = sheetValuesGet[1];
+          if (scene.unreadSheetIds.delete(id)) return Response.json({ error: "provider_unavailable" }, { status: 503 });
           const sheet = scene.sheets.get(id);
           const range = url.searchParams.get("range") ?? "Summary!A1:Z200";
           const tabTitle = range.split("!")[0]?.replace(/^'|'$/gu, "") ?? "";
           const tab = sheet?.tabs.find((t) => t.title === tabTitle) ?? sheet?.tabs[0];
-          return Response.json({ spreadsheetId: id, range, values: tab?.values ?? [[]] });
+          const [, firstRow, lastRow] = /![A-Z]+(\d+):[A-Z]+(\d+)$/u.exec(range) ?? [];
+          const lines = tab?.values.slice(Number(firstRow) - 1, Number(lastRow)) ?? [[]];
+          const formulas = url.searchParams.get("valueRenderOption") === "FORMULA";
+          return Response.json({ spreadsheetId: id, range, values: lines.map((line) => line.map((cell) => formulas ? cell : tab?.results?.[cell] ?? cell)) });
         }
 
         const sheetGetMatch = /^\/sheets\/([^/]+)$/u.exec(sub);
@@ -498,7 +673,7 @@ export function driveRoutes(scene: DriveScene): Route[] {
               spreadsheetId: sheet.spreadsheetId,
               properties: { title: sheet.title },
               sheets: sheet.tabs.map((t, index) => ({
-                properties: { sheetId: t.sheetId, title: t.title, index, gridProperties: { rowCount: 200, columnCount: 26, frozenRowCount: 1 } },
+                properties: { sheetId: t.sheetId, title: t.title, index, gridProperties: { rowCount: Math.max(200, t.values.length), columnCount: 26, frozenRowCount: 1 } },
               })),
             },
           });
@@ -529,6 +704,9 @@ export function driveRoutes(scene: DriveScene): Route[] {
           if (body?.requiredRevisionId && body.requiredRevisionId !== pres.revisionId) {
             return Response.json({ error: "stale_revision", reason: "revision_mismatch" }, { status: 412 });
           }
+          const slides = editedSlides(pres.slides, body?.requests as BatchRequest[]);
+          if (slides === undefined) return badRequest();
+          pres.slides = slides;
           pres.revisionId = `rev-${++scene.nextId}`;
           return Response.json({ presentationId: id, writeControl: { requiredRevisionId: pres.revisionId }, replies: [] });
         }
@@ -547,12 +725,13 @@ export function driveRoutes(scene: DriveScene): Route[] {
               slides: pres.slides.map((s) => ({
                 objectId: s.objectId,
                 pageElements: [
-                  { shape: { text: { textElements: [{ textRun: { content: s.title } }] } } },
-                  { shape: { text: { textElements: [{ textRun: { content: s.body } }] } } },
+                  { objectId: `${s.objectId}-title`, shape: { placeholder: { type: "TITLE" }, text: { textElements: [{ textRun: { content: s.title } }] } } },
+                  { objectId: `${s.objectId}-body`, shape: { placeholder: { type: "BODY" }, text: { textElements: [{ textRun: { content: s.body } }] } } },
                 ],
                 slideProperties: {
                   notesPage: {
-                    pageElements: [{ shape: { text: { textElements: [{ textRun: { content: s.notes } }] } } }],
+                    notesProperties: { speakerNotesObjectId: `${s.objectId}-notes` },
+                    pageElements: [{ objectId: `${s.objectId}-notes`, shape: { placeholder: { type: "BODY" }, text: { textElements: [{ textRun: { content: s.notes } }] } } }],
                   },
                 },
               })),
@@ -624,6 +803,7 @@ export function driveRoutes(scene: DriveScene): Route[] {
             mimeType: str(body?.mimeType, src.mimeType),
           });
           scene.files.unshift(copied);
+          if (scene.unansweredCopyIds.delete(src.id)) return Response.json({ error: "provider_unavailable" }, { status: 503 });
           return Response.json({ file: copied });
         }
 
@@ -701,6 +881,7 @@ export function driveRoutes(scene: DriveScene): Route[] {
           const list = scene.comments.get(fileId) ?? [];
           const target = list.find((c) => c.id === commentId);
           target?.replies.push(reply);
+          if (target && (body?.action === "resolve" || body?.action === "reopen")) target.resolved = body.action === "resolve";
           return Response.json({ reply });
         }
 
@@ -709,7 +890,7 @@ export function driveRoutes(scene: DriveScene): Route[] {
           const [, fileId, commentId] = commentItemMatch;
           const target = (scene.comments.get(fileId) ?? []).find((c) => c.id === commentId);
           if (!target) return Response.json({ error: "not_found" }, { status: 404 });
-          if (typeof body?.resolved === "boolean") target.resolved = body.resolved;
+          if (typeof body?.content === "string") target.content = body.content;
           return Response.json({ comment: target });
         }
 

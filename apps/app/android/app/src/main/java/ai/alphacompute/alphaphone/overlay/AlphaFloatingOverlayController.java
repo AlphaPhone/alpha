@@ -55,10 +55,12 @@ import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.Editable;
 import android.text.InputType;
+import android.text.Layout;
 import android.text.SpannableString;
 import android.text.Spanned;
 import android.text.TextUtils;
 import android.text.TextWatcher;
+import android.text.style.ClickableSpan;
 import android.text.style.ForegroundColorSpan;
 import android.transition.AutoTransition;
 import android.transition.TransitionManager;
@@ -156,6 +158,7 @@ public final class AlphaFloatingOverlayController implements
     private static final int DOCK_WINDOW_FLAGS = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
         | WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM
         | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+        | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
         | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
     private static final int CAMERA_BUBBLE_WIDTH_DP = 48;
     static final String NATIVE_OVERLAY_PACKAGE = AlphaIpcContract.OS_OVERLAY_PACKAGE;
@@ -609,6 +612,7 @@ public final class AlphaFloatingOverlayController implements
     private record RehostDraft(DraftBinding binding, String text, int start, int end, AlphaOverlayDraftStore.Copy backup) {}
     private final AlphaOverlayDraftStore secureDrafts;
     private AlphaOverlayDraftStore.Copy activeBackup;
+    private RehostDraft closedDraft;
 
     private record PendingExpand(
         String initialQuery,
@@ -691,6 +695,7 @@ public final class AlphaFloatingOverlayController implements
         LinearLayout actionsBar;
         TextView readAloudAction;
         ImageView readAloudIcon;
+        ClickableSpan pressedLink;
 
         MessageEntry(String id, boolean user, String text, ViewGroup container, AlphaShimmerLabelView bubble, long turn) {
             this.turn = turn;
@@ -1710,6 +1715,10 @@ public final class AlphaFloatingOverlayController implements
             @Override public void dismissReview(String reviewId) {
                 dismissTrackedProposalReview(reviewId);
                 dismissStandaloneReviewCard(reviewId);
+            }
+
+            @Override public BooleanSupplier ownerVisit() {
+                return chatClient.ownerVisit();
             }
 
             @Override public void pruneInactiveReviews() {
@@ -3787,6 +3796,10 @@ public final class AlphaFloatingOverlayController implements
         showReviewCard(reviewId, title, detail, notice ? null : safeApprove, safeCancel, false, choose);
     }
 
+    @Override public void onReviewOutcome(String reviewId, String title, String detail) {
+        externalReviewPresenter().showOutcome(reviewId, title, detail);
+    }
+
     @Override public BooleanSupplier readVisit() {
         long generation = interactionGeneration.get();
         Object presentation = sheetPresentation;
@@ -4233,7 +4246,9 @@ public final class AlphaFloatingOverlayController implements
         };
         container.setPadding(dp(16), dp(12), dp(16), dp(24));
         container.setOnTouchListener((v, event) -> {
-            if (event != null && event.getAction() == android.view.MotionEvent.ACTION_OUTSIDE) {
+            if (event != null && (event.getAction() == android.view.MotionEvent.ACTION_OUTSIDE
+                || (event.getAction() == android.view.MotionEvent.ACTION_DOWN && (event.getX() < 0 || event.getY() < 0
+                    || event.getX() >= v.getWidth() || event.getY() >= v.getHeight())))) {
                 finishStandaloneReview(container, null);
                 return true;
             }
@@ -4670,8 +4685,8 @@ public final class AlphaFloatingOverlayController implements
             return;
         }
         boolean opening = mode != Mode.SHEET;
-        boolean typed = inputField.length() != 0;
         if (opening) expandSheet(null, PillAction.OPEN, null);
+        boolean typed = inputField.length() != 0;
         boolean held = pendingScreenReviewRequiresCoreVisit || pendingLease != null || screenFocusYield != null
             || !pendingAttachments.isEmpty() || !quotedMessageText.isEmpty() || !editingMessageId.isEmpty()
             || (turnInFlight && !chatClient.isSpokenTurnPending());
@@ -4979,9 +4994,29 @@ public final class AlphaFloatingOverlayController implements
         return host;
     }
 
+    // spec/app/assistant/composer.md, "Story: Keep what I am writing"
+    private void restoreClosedDraft() {
+        if (closedDraft == null || inputField == null || isDeviceLocked() || isSensitiveHidden() || protectedForeground) return;
+        DraftBinding current = currentDraftBinding();
+        if (current == null) return;
+        RehostDraft draft = closedDraft;
+        closedDraft = null;
+        var from = draft.binding().route();
+        var to = current.route();
+        if (inputField.length() > 0 || !draft.binding().owner().equals(current.owner()) || (!from.conversation().isEmpty()
+            && !(from.conversation().equals(to.conversation()) && from.room().equals(to.room())))) return;
+        inputField.setText(draft.text());
+        activeBackup = draft.backup();
+        inputField.setSelection(Math.max(0, draft.start()), Math.max(0, draft.end()));
+    }
+
     private void detachWindow() {
         cancelDockTouch();
         mainHandler.removeCallbacks(expireUnfocusedSheet);
+        if (draftBinding != null && inputField != null && inputField.length() > 0) {
+            closedDraft = new RehostDraft(draftBinding, inputField.getText().toString(),
+                inputField.getSelectionStart(), inputField.getSelectionEnd(), activeBackup);
+        }
         activeBackup = null;
         draftBinding = null;
         capturedScreen = null;
@@ -5172,6 +5207,13 @@ public final class AlphaFloatingOverlayController implements
                     }
                 }
                 return super.dispatchKeyEvent(event);
+            }
+
+            @Override public boolean dispatchTouchEvent(MotionEvent event) {
+                if (event.getActionMasked() == MotionEvent.ACTION_OUTSIDE) {
+                    AlphaAccessibilityService.onTouchOutsideOverlay(event.getEventTime());
+                }
+                return super.dispatchTouchEvent(event);
             }
         };
         root.setBackgroundColor(Color.TRANSPARENT);
@@ -6904,7 +6946,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void recordSuppressedStaleReviewId(String reviewId, String ownerConversationId) {
-        if (reviewId == null || reviewId.isBlank()) return;
+        if (reviewId == null || reviewId.isBlank() || reviewId.startsWith("outcome:")) return;
         String cleanOwner = ownerConversationId == null ? "" : ownerConversationId.trim();
         String existing = suppressedReviewOwnerConversations.get(reviewId);
         if (existing != null && !existing.isEmpty()) {
@@ -7066,6 +7108,7 @@ public final class AlphaFloatingOverlayController implements
         if (words == null || words.isBlank() || words.length() > 5_002 || !browserDraftCurrent(pending)) return false;
         if (rootView == null) ensureWindowAttached(true);
         if (rootView == null || inputField == null || !browserDraftCurrent(pending)) return false;
+        restoreClosedDraft();
         String before = inputField.getText().toString();
         String next = before.isEmpty() ? words : before + "\n\n" + words;
         if (next.length() > SAVED_TEXT_LIMIT) return false;
@@ -7245,6 +7288,7 @@ public final class AlphaFloatingOverlayController implements
     private void clearSheetMessagesForSwitch() {
         completedTypedChat = null;
         recoveredDraft = null;
+        closedDraft = null;
         uiTurnEpoch.incrementAndGet();
         pickerGeneration++;
         pickerHidden = false;
@@ -8113,6 +8157,7 @@ public final class AlphaFloatingOverlayController implements
     private void expandSheet(String initialQuery, PillAction action, AlphaOverlayChatClient.ScreenSnapshot openingScreen,
         boolean restoringDraft, AppAsk appAsk) {
         if (rootView == null) return;
+        restoreClosedDraft();
         boolean openingSheet = mode != Mode.SHEET;
         boolean needsFirstFocus = activeWindowType == WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
             && (action == PillAction.TYPE || action == PillAction.OPEN) && !restoringDraft && !composerBusy()
@@ -9215,12 +9260,8 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void clearQuoteAndEditState() {
-        boolean wasEditing = !editingMessageId.isEmpty();
         quotedMessageText = "";
         editingMessageId = "";
-        if (wasEditing && inputField != null) {
-            inputField.setText("");
-        }
         renderQuoteEditBar();
         updateComposerActionButton();
     }
@@ -9378,7 +9419,7 @@ public final class AlphaFloatingOverlayController implements
             rewindMessagesFromEditTarget(editTargetId);
         }
         inputField.setText("");
-        dispatchTurnSubmission(text, source, sentQuote, sentAttachments, recovered, null, requestedBy);
+        dispatchTurnSubmission(text, source, sentQuote, sentAttachments, editTargetId.isEmpty() ? recovered : null, null, requestedBy);
     }
 
     BooleanSupplier currentAssistConsent(AlphaVoiceInteractionSession.CoreAssistVisit visit) {
@@ -9873,8 +9914,20 @@ public final class AlphaFloatingOverlayController implements
             }
         }
         if (!safeText.isEmpty() || !user) {
-            View.OnClickListener toggleListener = view -> toggleMessageActions(entry);
+            bubble.setOnTouchListener((view, event) -> {
+                ClickableSpan link = event.getActionMasked() == MotionEvent.ACTION_CANCEL ? null : linkUnder(bubble, event);
+                if (event.getActionMasked() == MotionEvent.ACTION_DOWN) entry.pressedLink = link;
+                else if (link != entry.pressedLink) entry.pressedLink = null;
+                return false;
+            });
+            View.OnClickListener toggleListener = view -> {
+                ClickableSpan link = entry.pressedLink;
+                entry.pressedLink = null;
+                if (link != null) link.onClick(view);
+                else toggleMessageActions(entry);
+            };
             View.OnLongClickListener longListener = view -> {
+                entry.pressedLink = null;
                 openMessageActions(entry);
                 return true;
             };
@@ -9896,7 +9949,8 @@ public final class AlphaFloatingOverlayController implements
             activePalette.subtle(),
             activePalette.ink(),
             activePalette.secondary(),
-            activePalette.accent()
+            activePalette.accent(),
+            this::openReplyLink
         );
     }
 
@@ -9968,7 +10022,8 @@ public final class AlphaFloatingOverlayController implements
             activePalette.subtle(),
             activePalette.ink(),
             activePalette.secondary(),
-            activePalette.accent()
+            activePalette.accent(),
+            this::openReplyLink
         );
         entry.bubble.setShimmerActive(false, false);
         entry.bubble.setTextColor(activePalette.ink());
@@ -10251,14 +10306,36 @@ public final class AlphaFloatingOverlayController implements
             return;
         }
         String uri = card.webUri();
-        if (uri != null && uri.startsWith("https://")) {
-            Intent webIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(uri));
-            webIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            try {
-                launchContext.startActivity(webIntent);
-            } catch (RuntimeException ignored) {
-            }
+        if (uri != null && uri.startsWith("https://")) openWebAddress(launchContext, uri);
+    }
+
+    // spec/app/assistant/reply.md, "Prose is drawn with its Markdown: bold, italics, code, headings, lists and quotes; a link is a link only to an https address, and HTML reads as text"
+    private void openReplyLink(String href) {
+        Context launchContext = fallbackServiceHost != null ? fallbackServiceHost : appContext;
+        collapseSheet();
+        openWebAddress(launchContext, href);
+    }
+
+    private static void openWebAddress(Context launchContext, String uri) {
+        Intent webIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(uri).normalizeScheme());
+        webIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            launchContext.startActivity(webIntent);
+        } catch (RuntimeException ignored) {
         }
+    }
+
+    private static ClickableSpan linkUnder(TextView label, MotionEvent event) {
+        Layout layout = label.getLayout();
+        if (layout == null || !(label.getText() instanceof Spanned words)) return null;
+        float x = event.getX() - label.getTotalPaddingLeft() + label.getScrollX();
+        float y = event.getY() - label.getTotalPaddingTop() + label.getScrollY();
+        if (y < 0 || y >= layout.getHeight()) return null;
+        int line = layout.getLineForVertical((int) y);
+        if (x < layout.getLineLeft(line) || x > layout.getLineRight(line)) return null;
+        int offset = layout.getOffsetForHorizontal(line, x);
+        ClickableSpan[] links = words.getSpans(offset, offset, ClickableSpan.class);
+        return links.length == 0 ? null : links[0];
     }
 
     private void toggleMessageActions(MessageEntry entry) {
@@ -10327,6 +10404,10 @@ public final class AlphaFloatingOverlayController implements
 
         if (entry.user) {
             row.addView(createMessageActionButton(ctx, "Edit", "Edit and resend", R.drawable.ic_alpha_lucide_pencil, activePalette.ink(), ignored -> {
+                if (inputField != null && inputField.length() > 0) {
+                    Toast.makeText(appContext, R.string.alpha_overlay_toast_finish_draft, Toast.LENGTH_SHORT).show();
+                    return;
+                }
                 editingMessageId = entry.id;
                 quotedMessageText = "";
                 renderQuoteEditBar();
@@ -11302,7 +11383,6 @@ public final class AlphaFloatingOverlayController implements
             stopBreathingRingAnimator();
             return;
         }
-        pillRingFrame.setBackground(roundedRect(Color.TRANSPARENT, activePalette.alphaBlue(), dp(2), dp(33)));
         if (AlphaOverlayMotion.isReducedMotion(appContext)) {
             stopBreathingRingAnimator();
             pillRingFrame.setBackground(roundedRect(Color.TRANSPARENT, activePalette.alphaBlue(), dp(2), dp(33)));

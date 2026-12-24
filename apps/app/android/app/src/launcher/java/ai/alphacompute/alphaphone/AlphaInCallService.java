@@ -37,6 +37,7 @@ import android.net.Uri;
 import android.telecom.Call;
 import android.telecom.InCallService;
 import android.telecom.PhoneAccount;
+import android.telecom.PhoneAccountHandle;
 import android.util.Log;
 import java.util.Collections;
 import java.util.HashMap;
@@ -355,6 +356,16 @@ public class AlphaInCallService extends InCallService {
             return false;
         }
         call.disconnect();
+        return true;
+    }
+
+    public static boolean chooseAccount(String callId, PhoneAccountHandle account) {
+        Call call = ACTIVE_CALLS.get(callId);
+        if (call == null) {
+            Log.w(TAG, "chooseAccount: unknown id " + callId);
+            return false;
+        }
+        call.phoneAccountSelected(account, false);
         return true;
     }
 

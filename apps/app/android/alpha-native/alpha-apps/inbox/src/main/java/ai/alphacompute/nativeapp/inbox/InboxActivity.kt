@@ -45,6 +45,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.android.awaitFrame
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -52,6 +53,24 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+// spec/app/inbox/drafts.md, "Story: Write a message"
+internal fun Intent.composeDraft(): ComposeDraft? {
+    val linked = MailtoIntentParser.parse(dataString)
+    if (linked == null && action != Intent.ACTION_SENDTO) return null
+    fun recipients(extra: String) = getStringArrayExtra(extra)?.joinToString(", ").orEmpty()
+    fun text(extra: String) = getCharSequenceExtra(extra)?.toString().orEmpty()
+    val draft = (linked ?: ComposeDraft()).run {
+        copy(
+            toText = toText.ifBlank { recipients(Intent.EXTRA_EMAIL) },
+            ccText = ccText.ifBlank { recipients(Intent.EXTRA_CC) },
+            bccText = bccText.ifBlank { recipients(Intent.EXTRA_BCC) },
+            subject = subject.ifBlank { text(Intent.EXTRA_SUBJECT) },
+            bodyText = bodyText.ifBlank { text(Intent.EXTRA_TEXT) },
+        )
+    }
+    return draft.takeIf { linked != null || it.hasUnsavedContent }
+}
 
 internal class InboxTask(application: Application) : AndroidViewModel(application) {
     val transport = AlphaAgentTransportFactory.create(application)
@@ -180,6 +199,13 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
                     store.consumePendingAuthUrl()
                     openSafeHttpsUrl(authUrl)
                 }
+            }
+
+            val listReadDue = uiState.awaitsListRead && isActivityResumed && screenForeground && !obscured
+            LaunchedEffect(listReadDue) {
+                if (!listReadDue) return@LaunchedEffect
+                awaitFrame()
+                sessionScope.launch { store.resumeListRead() }
             }
 
             fun currentComposer() = isActivityResumed && !covered && activeSession === session &&
@@ -381,8 +407,9 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
         }
         val bound = cloudProbe.connect(
             onConnected = {
-                if (activeSession === session && isActivityResumed && !openPendingNotice()) {
-                    sessionScope.launch { store.refreshAll() }
+                if (activeSession === session && isActivityResumed) {
+                    if (openPendingNotice()) store.deferListRead()
+                    else sessionScope.launch { store.refreshAll() }
                 }
             },
             onDisconnected = ::disconnected,
@@ -578,28 +605,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
             return
         }
         if (store.uiState.value.isSending) return
-        val uriStr = intent.dataString
-        if (!uriStr.isNullOrBlank()) {
-            MailtoIntentParser.parse(uriStr)?.let { draft ->
-                store.openCompose(draft)
-                return
-            }
-        }
-        if (intent.action == Intent.ACTION_SENDTO) {
-            val recipients = intent.getStringArrayExtra(Intent.EXTRA_EMAIL)?.joinToString(", ").orEmpty()
-            val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT).orEmpty()
-            val body = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
-            if (recipients.isNotEmpty() || subject.isNotEmpty() || body.isNotEmpty()) {
-                store.openCompose(
-                    ComposeDraft(
-                        mode = ComposeMode.COMPOSE,
-                        toText = recipients,
-                        subject = subject,
-                        bodyText = body,
-                    ),
-                )
-            }
-        }
+        intent.composeDraft()?.let(store::openCompose)
     }
 
     private fun openSafeHttpsUrl(url: String) {

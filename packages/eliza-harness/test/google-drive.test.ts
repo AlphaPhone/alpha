@@ -694,6 +694,21 @@ describe("Google Drive, Docs, Sheets, and Slides stateful emulator", () => {
 
     const comments = await jsonReq<{ comments: { content: string }[] }>(`${origin}/drive/v3/files/${docId}/comments`, "GET", accessToken);
     expect(comments.json.comments.some((c) => c.content === "Anchored Docs comment")).toBe(true);
+
+    const placed = await jsonReq<{ documentId: string }>(`${origin}/v1/documents`, "POST", accessToken, { title: "Placed" });
+    const placedUrl = `${origin}/v1/documents/${placed.json.documentId}`;
+    const place = (...requests: object[]) => jsonReq(`${placedUrl}:batchUpdate`, "POST", accessToken, { requests });
+    expect((await place(
+      { insertText: { location: { index: 1 }, text: "Hello" } },
+      { insertInlineImage: { location: { index: 5 }, uri: "https://images.example.com/chart.png" } },
+      { insertPageBreak: { location: { index: 3 } } },
+      { insertTable: { location: { index: 1 }, rows: 1, columns: 1 } },
+    )).status).toBe(200);
+    expect((await place({ insertPageBreak: { location: { index: 99 } } })).status).toBe(400);
+    const placedDoc = await jsonReq<{ body: { content: { table?: object; paragraph?: { elements: { textRun?: { content: string }; pageBreak?: object; inlineObjectElement?: object }[] } }[] } }>(placedUrl, "GET", accessToken);
+    expect(placedDoc.json.body.content.slice(1).map((block) => block.table ? "table" : block.paragraph?.elements.map((el) => el.textRun?.content ?? (el.pageBreak ? "break" : "image")))).toEqual([
+      ["\n"], "table", ["He", "break", "\n"], ["ll", "image", "o\n"],
+    ]);
   });
 
   it("supports Sheets v4 formulas, values CRUD, and structural/formatting batchUpdate operations", async () => {
@@ -808,6 +823,19 @@ describe("Google Drive, Docs, Sheets, and Slides stateful emulator", () => {
     expect(cleared.status).toBe(200);
     const afterClear = await jsonReq<{ values: unknown[][] }>(`${origin}/v4/spreadsheets/${id}/values/Scores!A5:B7`, "GET", accessToken);
     expect(afterClear.json.values).toEqual([]);
+
+    const rename = (...more: object[]) => jsonReq(`${origin}/v4/spreadsheets/${id}:batchUpdate`, "POST", accessToken, {
+      requests: [{ updateSheetProperties: { properties: { sheetId: 0, title: "50% plan" }, fields: "title" } }, ...more],
+    });
+    expect((await rename({ addSheet: { properties: { title: "Half" } } }, { deleteSheet: { sheetId: 9999 } })).status).toBe(400);
+    const afterRefusal = await jsonReq<{ sheets: { properties: { title: string } }[] }>(`${origin}/v4/spreadsheets/${id}`, "GET", accessToken);
+    expect(afterRefusal.json.sheets.map((s) => s.properties.title)).toEqual(["Scores", "Scores Copy"]);
+
+    expect((await rename()).status).toBe(200);
+    const percentCell = encodeURIComponent("'50% plan'!A1");
+    expect((await jsonReq(`${origin}/v4/spreadsheets/${id}/values/${percentCell}?valueInputOption=RAW`, "PUT", accessToken, { values: [["Half"]] })).status).toBe(200);
+    const percentRead = await jsonReq<{ valueRanges: { values: unknown[][] }[] }>(`${origin}/v4/spreadsheets/${id}/values:batchGet?ranges=${percentCell}`, "GET", accessToken);
+    expect(percentRead.json.valueRanges[0]?.values).toEqual([["Half"]]);
   });
 
   it("supports Slides v1 create, thumbnails as real PNGs, speaker notes, batchUpdate operations, and requiredRevisionId conflicts", async () => {
@@ -904,6 +932,14 @@ describe("Google Drive, Docs, Sheets, and Slides stateful emulator", () => {
     expect(pngRes.headers.get("content-type")).toBe("image/png");
     const pngBuf = Buffer.from(await pngRes.arrayBuffer());
     expect(pngBuf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))).toBe(true);
+
+    const orderAfter = async (...requests: object[]) => {
+      expect((await jsonReq(`${origin}/v1/presentations/${presId}:batchUpdate`, "POST", accessToken, { requests })).status).toBe(200);
+      return (await jsonReq<{ slides: { objectId: string }[] }>(`${origin}/v1/presentations/${presId}`, "GET", accessToken)).json.slides.map((s) => s.objectId);
+    };
+    const moveFirst = (insertionIndex: number) => ({ updateSlidesPosition: { slideObjectIds: ["slide-custom"], insertionIndex } });
+    expect(await orderAfter({ createSlide: { objectId: "slide-last" } }, moveFirst(1))).toEqual(["slide-custom", firstSlideId, "slide-last"]);
+    expect(await orderAfter(moveFirst(2))).toEqual([firstSlideId, "slide-custom", "slide-last"]);
   });
 
   it("injects 429, 403, 412, 500, and custom Drive faults via FaultArmory and resets cleanly", async () => {

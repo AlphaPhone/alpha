@@ -204,15 +204,27 @@ public final class AlphaHeadlessDeviceActionClientTest {
             return true;
         }
 
+        @Override public AlphaHeadlessDeviceActionClient.ResolvedContact findContact(String query) {
+            if (query.equals("Nobody")) return null;
+            if (query.equals("Jones")) return new AlphaHeadlessDeviceActionClient.ResolvedContact("", "", true);
+            String name = query.equals("Sam") ? "Uncle Sam Jones" : query;
+            return new AlphaHeadlessDeviceActionClient.ResolvedContact(name, null, false,
+                new AlphaHeadlessDeviceActionClient.SavedContact(5, 50, name,
+                    List.of(new AlphaHeadlessDeviceActionClient.ContactValue(71, "(415) 555-0100")),
+                    List.of(new AlphaHeadlessDeviceActionClient.ContactValue(72, "old@example.com"))));
+        }
+
         @Override public AlphaHeadlessDeviceActionClient.ContactWriteStatus updateContact(
-            AlphaHeadlessDeviceActionClient.ContactUpdateOperation op
+            AlphaHeadlessDeviceActionClient.ContactUpdateOperation op, AlphaHeadlessDeviceActionClient.SavedContact contact
         ) {
-            events.add("contact-update:" + op.query());
+            events.add("contact-update:" + contact.displayName());
             return contactUpdateStatus;
         }
 
-        @Override public AlphaHeadlessDeviceActionClient.ContactWriteStatus deleteContact(String query) {
-            events.add("contact-delete:" + query);
+        @Override public AlphaHeadlessDeviceActionClient.ContactWriteStatus deleteContact(
+            AlphaHeadlessDeviceActionClient.SavedContact contact
+        ) {
+            events.add("contact-delete:" + contact.displayName());
             return contactDeleteStatus;
         }
 
@@ -1459,7 +1471,7 @@ public final class AlphaHeadlessDeviceActionClientTest {
         );
         List<CompletableFuture<AlphaHeadlessDeviceActionClient.ExecutionOutcome>> nfFutures =
             client.pollAndReviewPendingProposals(fullCapabilitiesApproveRpc(nfCalls, nfProp), 1L, (t, d, a, c, ch) -> ch.accept(true));
-        assertEquals(AlphaHeadlessDeviceActionClient.ExecutionOutcome.NOT_FOUND, nfFutures.get(0).get(5, TimeUnit.SECONDS));
+        assertEquals(AlphaHeadlessDeviceActionClient.ExecutionOutcome.APPLIED, nfFutures.get(0).get(5, TimeUnit.SECONDS));
         assertEquals("applied", lastReceipt(nfCalls).getString("outcome"));
         assertEquals("not-found", lastReceipt(nfCalls).getJSONObject("result").getString("status"));
 
@@ -1595,6 +1607,7 @@ public final class AlphaHeadlessDeviceActionClientTest {
         assertFalse(exec.events.contains("contact-update:Alex Rivera"));
         assertTrue(updateDetail.get().contains("+15550108888"));
         assertTrue(updateDetail.get().contains("old@example.com"));
+        assertTrue(updateDetail.get().contains("Keep phone: (415) 555-0100"));
         updateChoice.get().accept(true);
         assertEquals(AlphaHeadlessDeviceActionClient.ExecutionOutcome.APPLIED, updateFutures.get(0).get(5, TimeUnit.SECONDS));
         assertEquals("contact-write", lastReceipt(updateCalls).getJSONObject("result").getString("kind"));
@@ -1634,6 +1647,26 @@ public final class AlphaHeadlessDeviceActionClientTest {
                 .get(0).get(5, TimeUnit.SECONDS)
         );
         assertEquals("deleted", lastReceipt(deleteApproveCalls).getJSONObject("result").getString("status"));
+
+        // spec/app/contacts/agent.md, "The owner picks the exact number or the one contact, and that one is shown"; spec/app/contacts/agent.md, "A change that would leave the contact as it is is never offered"
+        exec.events.clear();
+        for (var request : List.of(
+            new JSONObject().put("type", "contact_delete").put("query", "Sam"),
+            new JSONObject().put("type", "contact_delete").put("query", "Nobody"),
+            new JSONObject().put("type", "contact_delete").put("query", "Jones"),
+            new JSONObject().put("type", "contact_update").put("query", "Sam")
+                .put("remove", new JSONObject().put("phoneNumbers", new JSONArray().put("4155550199")))
+        )) {
+            boolean offered = request.getString("type").equals("contact_delete") && request.getString("query").equals("Sam");
+            JSONObject shown = proposalJson("prop-shown-" + request.getString("type") + request.getString("query"),
+                TEST_DIGEST, TEST_ENROLLMENT_ID, "pending", "2026-12-09T19:00:00Z", request);
+            client.pollAndReviewPendingProposals(fullCapabilitiesApproveRpc(new ArrayList<>(), shown), 1L, (t, d, a, c, ch) -> {
+                assertEquals(offered, !a.isEmpty());
+                assertEquals(offered, d.contains("Uncle Sam Jones") && d.contains("(415) 555-0100"));
+                ch.accept(offered);
+            }).get(0).get(5, TimeUnit.SECONDS);
+        }
+        assertEquals(List.of("contact-delete:Uncle Sam Jones"), exec.events);
     }
 
     private static JSONObject attachCalendarOrigin(JSONObject proposal) throws Exception {
@@ -2311,6 +2344,10 @@ public final class AlphaHeadlessDeviceActionClientTest {
         assertNull(AlphaHeadlessDeviceActionClient.parseDeviceOperation(
             new JSONObject().put("type", "open_view").put("view", "not_a_real_view")
         ));
+        for (String narrowing : List.of("{\"from\":1}", "{\"to\":2}", "{\"favorite\":true}", "{\"album\":\"screenshots\"}", "{\"kind\":\"image\"}")) {
+            assertNull(narrowing, AlphaHeadlessDeviceActionClient.parseDeviceOperation(
+                new JSONObject(narrowing).put("type", "photos_filter").put("text", "beach")));
+        }
     }
 
     @Test public void uriBuildersAndSanitizersMatchNativeHandlersAndQuintFormats() {
@@ -2328,8 +2365,8 @@ public final class AlphaHeadlessDeviceActionClientTest {
             AlphaHeadlessDeviceActionClient.buildContactShowUri("Alex Rivera")
         );
         assertEquals(
-            "alpha://contacts/new?name=Alex%20Rivera&phone=%2B15550101234&email=alex%40example.com",
-            AlphaHeadlessDeviceActionClient.buildContactCreateUri("Alex Rivera", "+15550101234", "alex@example.com")
+            "alpha://contacts/new?name=Alex%20Rivera&phone=%2B15550101234&phone2=%2B15550105678&email=alex%40example.com",
+            AlphaHeadlessDeviceActionClient.buildContactCreateUri("Alex Rivera", List.of("+15550101234", "+15550105678"), List.of("alex@example.com"))
         );
         assertEquals(
             "alpha://calendar/new?title=Sync&startMs=1000&endMs=2000&location=HQ&description=Notes",
@@ -3955,9 +3992,10 @@ public final class AlphaHeadlessDeviceActionClientTest {
         );
         assertNotNull(chosenJson);
 
-        for (String scenario : List.of("owner-chosen", "no-match", "cancelled")) {
+        for (String scenario : List.of("owner-chosen", "no-match", "cancelled", "timeout")) {
             FakeDeviceActionExecutor exec = new FakeDeviceActionExecutor();
             exec.calendarDeleteReply = switch (scenario) {
+                case "timeout" -> new ActionOpenReceipt(false, null, "Timeout");
                 case "owner-chosen" -> new ActionOpenReceipt(true, chosenJson, null);
                 case "no-match" -> new ActionOpenReceipt(true, req.noMatchResult(), null);
                 default -> new ActionOpenReceipt(false, null, "RouteRefused");
@@ -3988,7 +4026,11 @@ public final class AlphaHeadlessDeviceActionClientTest {
             var outcome = outcomes.get(0).get(5, TimeUnit.SECONDS);
             assertEquals(List.of("Delete calendar event?"), reviewedTitles);
             JSONObject receipt = lastReceipt(calls);
-            if ("cancelled".equals(scenario)) {
+            if ("timeout".equals(scenario)) {
+                assertEquals(AlphaHeadlessDeviceActionClient.ExecutionOutcome.UNKNOWN, outcome);
+                assertEquals("unknown", receipt.getString("outcome"));
+                assertFalse(receipt.has("code"));
+            } else if ("cancelled".equals(scenario)) {
                 assertEquals(AlphaHeadlessDeviceActionClient.ExecutionOutcome.UNAVAILABLE, outcome);
                 assertEquals("failed", receipt.getString("outcome"));
                 assertEquals("DEVICE_NOT_DISPATCHED", receipt.getString("code"));

@@ -182,7 +182,7 @@ effect function requestClaim(id: number): (Event | undefined)!!(ApprovalDesk | A
   const holder = try ApprovalDesk
   const item = holder.detail(id)
   if (item === undefined) return undefined
-  const custom = holder.hooks().claim
+  const custom = holder.hooks().claim ?? item.claim
   if (custom !== undefined) {
     const claim = tryPromise(() => custom(item)) catch () => undefined
     return claim === undefined ? undefined : { type: "grant", id, claim }

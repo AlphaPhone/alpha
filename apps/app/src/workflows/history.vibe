@@ -169,7 +169,7 @@ effect function reading(ticket: number, owner: number, after: number): Event!!(A
         && (try currentTap(tap)) ? [tap.run, ...executions] : executions
       return { newest: detail, all: requested.map(workflowRun) }
     }
-    return { newest: undefined, all: (try readPromptRuns(selected.id)).map(promptRun) }
+    return { newest: undefined, all: (try readPromptRuns(selected.id)).map(promptRun).toReversed() }
   } catch () => undefined
   if (fetched === undefined) return failed
   const confirmed = ownerAt() catch () => ""

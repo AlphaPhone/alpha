@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
@@ -6,14 +7,15 @@ import path from "node:path";
 import { runInNewContext } from "node:vm";
 import { Window } from "happy-dom";
 import { afterEach, describe, expect, test, vi } from "vitest";
+import { consoleLine } from "../src/commands/device/index.ts";
 import { coverage, coverageLines, deviceReports, readQaList } from "../src/commands/qa/coverage.ts";
 import type { Serial } from "../src/commands/qa/device-adb.ts";
 import { actOnPrompt, insertPrompt, openPage, pageReader } from "../src/commands/qa/device-page.ts";
-import { type DeviceCaseResult, shotsOf } from "../src/commands/qa/device-run.ts";
+import { type DeviceCaseResult, receiptsOf, shotsOf } from "../src/commands/qa/device-run.ts";
 import type { StoreTurn } from "../src/commands/qa/device-store.ts";
 import { deviceRunEvidence, dropScreenshots, earlierResults } from "../src/commands/qa/device.ts";
 import type { QaCase } from "../src/commands/qa/matrix.ts";
-import { agentPack } from "../src/commands/qa/rebuild.ts";
+import { agentPack, rebuild } from "../src/commands/qa/rebuild.ts";
 import {
   computeCaseJsonHash,
   computeHarnessHash,
@@ -26,7 +28,7 @@ import {
   scriptedCacheKey,
 } from "../src/commands/qa/run.ts";
 import { locked, locks, LockBusy } from "../src/commands/qa/shell.ts";
-import { builtFrom } from "../src/commands/qa/services.ts";
+import { builtFrom, ensureServices } from "../src/commands/qa/services.ts";
 import { commands, defineCommand, runCli } from "../src/index.ts";
 import { asRecord } from "../src/runner.ts";
 import { createRecorder, parseJsonObject as parseJson } from "./helpers.ts";
@@ -172,6 +174,12 @@ describe("pnpm cli emulate", () => {
     expect(strictJson.ok).toBe(false);
     expect(strictJson.command).toBe("emulate");
     expect(strictJson.error).toContain("1 unverified");
+
+    for (const argv of [["emulate", "status"], ["emulate", "status", "--strict-verified"]]) {
+      const shown = createRecorder();
+      await runCli({ argv, commands, rootDir: root, cwd: root, io: shown.io });
+      expect(shown.out() + shown.err()).toMatch(/0 stale\n[^\n]*google-maps/u);
+    }
 
     const auditRec = createRecorder();
     expect(await runCli({ argv: ["emulate", "audit", "--json"], commands, rootDir: root, cwd: root, io: auditRec.io })).toBe(0);
@@ -739,6 +747,11 @@ describe("pnpm cli qa story-driven commands", () => {
     });
   });
 
+  test("device console names the line of the source a page logged from", () => {
+    expect(consoleLine({ method: "Runtime.consoleAPICalled", params: { type: "log", args: [], stackTrace: { callFrames: [{ url: "page.js", lineNumber: 4 }] } } })?.source).toBe("page.js:5");
+    expect(consoleLine({ method: "Runtime.exceptionThrown", params: { exceptionDetails: { url: "page.js", lineNumber: 0, text: "Uncaught" } } })?.source).toBe("page.js:1");
+  });
+
   test("device QA retires only its own generated screenshots from the same phone", () => {
     const dir = makeTempDir("alpha-qa-owned-");
     const other = makeTempDir("alpha-qa-other-");
@@ -824,6 +837,8 @@ describe("pnpm cli qa story-driven commands", () => {
       { attempt: 5, id: "note", what: "NOTES_CREATE", detail: undefined },
     ]);
     expect(JSON.stringify([run.attempts, run.sideEffects])).not.toContain("private");
+    const reported = (phase: string) => receiptsOf(result("receipt", { operations: [{ type: "set_volume", phase, proposalId: "p", settled: true, reviewed: true, operation: {}, result: null }] }).device?.turn);
+    expect(["Receipted ReportedApplied", "Receipted ReportedNothingRan", "Receipted ReportedUnknown"].flatMap(reported).map((one) => one.outcome)).toEqual(["applied", "failed", "unknown"]);
     const pending = result("later", {});
     {
       using aborted = deviceRunEvidence(new Set(["later"]), dir);
@@ -883,6 +898,69 @@ describe("pnpm cli qa story-driven commands", () => {
     expect(found).toContain(path.join(matchingDir, "report.json"));
     expect(found).not.toContain(path.join(unrelatedDir, "report.json"));
   });
+
+  test("qa rebuild builds a package committed on top of the pin from its own source, and tries a broken first build again", async () => {
+    const plugin = "@elizaos/plugin-x";
+    const manifest = (name: string) => JSON.stringify({ name, type: "module", main: "dist/index.js", scripts: { build: "build" } });
+    const root = fs.realpathSync(makeTempDir("alpha-cli-qa-rebuild-", {
+      "bin/pnpm": "#!/bin/sh\nrm -rf dist && cp -R src dist\n",
+      "spec/lock.json": "{}",
+      "apps/app/package.json": "{}",
+      "apps/agent/package.json": "{}",
+      "apps/agent/host/policy.json": JSON.stringify({ plugins: { load: [plugin] } }),
+      "apps/agent/src/bundle/manifest.json": "{}",
+      "apps/agent/src/bundle/agent.mjs": "",
+      ".eliza/spec/lock.json": "{}",
+      ".eliza/.gitignore": "dist\n",
+      ".eliza/packages/core/package.json": manifest("@elizaos/core"),
+      ".eliza/packages/core/src/index.js": "export const a = ;\n",
+      ".eliza/packages/plugin-x/package.json": manifest(plugin),
+      ".eliza/packages/plugin-x/src/index.js": 'export const v = "pin";\n',
+    }));
+    fs.chmodSync(path.join(root, "bin/pnpm"), 0o755);
+    const eliza = path.join(root, ".eliza");
+    const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=qa", "-c", "user.email=qa@example.test", ...args], { cwd, encoding: "utf8" }).trim();
+    git(root, "init", "--quiet");
+    git(eliza, "init", "--quiet");
+    const commit = () => {
+      git(eliza, "add", ".");
+      git(eliza, "commit", "--quiet", "--no-verify", "-m", "source");
+      return git(eliza, "rev-parse", "HEAD");
+    };
+    const pin = commit();
+    writeFiles(root, {
+      "eliza.lock.json": JSON.stringify({ commit: pin }),
+      [`home/.cache/alpha/eliza-pack/${pin.slice(0, 12)}/packages/plugin-x/dist/index.js`]: 'export const v = "pin";\n',
+      ".eliza/packages/plugin-x/src/index.js": 'export const v = "edited";\n',
+    });
+    commit();
+    vi.stubEnv("HOME", path.join(root, "home"));
+    vi.stubEnv("PATH", `${path.join(root, "bin")}:${process.env.PATH ?? ""}`);
+    vi.stubEnv("ALPHA_ELIZA_DIR", undefined);
+    try {
+      const again = async () => {
+        const { ok, steps } = await rebuild(root, false, false, false, () => undefined);
+        return { ok, steps: steps.map((one) => [one.step, one.ran?.ok]) };
+      };
+      expect(await again()).toEqual({ ok: false, steps: [["build @elizaos/core", false], [`build ${plugin}`, true], ["build the agent pack", true]] });
+      expect(fs.readFileSync(path.join(eliza, "packages/plugin-x/dist/index.js"), "utf8")).toContain("edited");
+      expect(await again()).toEqual({ ok: false, steps: [["build @elizaos/core", false]] });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }, 60_000);
+
+  test("QA services killed by a signal while starting are started once more and then reported", async () => {
+    const root = makeTempDir("alpha-cli-qa-killed-", { "packages/eliza-harness/src/qa.ts": 'process.kill(process.pid, "SIGKILL");\n' });
+    vi.stubEnv("HOME", path.join(root, "home"));
+    const said: string[] = [];
+    try {
+      await expect(ensureServices(root, (line) => said.push(line))).rejects.toThrow("twice (SIGKILL)");
+      expect(said.filter((line) => line.includes("once more"))).toHaveLength(1);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }, 60_000);
 
   test("matrix QA rejects stale and incomplete agent packs before starting services", async () => {
     const source = "apps/agent/src/plugins/inbox.vibe";
@@ -976,8 +1054,12 @@ describe("pnpm cli qa story-driven commands", () => {
     writeFiles(root, { "apps/agent/dist/bundle/manifest.json": JSON.stringify({ version: 2 }) });
     expect(computePackHash(root)).not.toBe(pack1);
 
-    writeFiles(root, { "vibestack/emulate/server.ts": "export const s = 2;\n" });
-    expect(computeHarnessHash(root)).not.toBe(harness1);
+    const harnesses = new Set([harness1]);
+    for (const file of ["vibestack/emulate/server.ts", "apps/app/src/phone/index.tsx", "apps/app/gen/app__phone.ts", "packages/ui/src/index.ts", "apps/app/test/fakes/phone.ts", "apps/app/test/eliza/qa/fixture.ts", "apps/app/test/alpha.tsx"]) {
+      writeFiles(root, { [file]: "export const changed = 2;\n" });
+      harnesses.add(computeHarnessHash(root));
+    }
+    expect(harnesses.size).toBe(8);
 
     expect(computeCaseJsonHash({ ...sampleCase, prompt: "Call Dad" })).not.toBe(case1);
 

@@ -3,21 +3,15 @@ import {
   buildDocCreateBullets,
   buildDocInsertPageBreak,
   buildDocInsertTable,
-  buildDocInsertText,
-  buildDocReplaceAllText,
   buildDocUpdateParagraphStyle,
   buildDocUpdateTextStyle,
-  buildSheetAddTab,
+  buildSheetDeleteDimension,
   buildSheetDeleteTab,
-  buildSheetDuplicateTab,
   buildSheetFreezeRows,
   buildSheetInsertDimension,
   buildSheetRenameTab,
-  buildSheetSortRange,
   buildSlideCreate,
   buildSlideDelete,
-  buildSlideDuplicate,
-  buildSlideInsertText,
   buildSlideReorder,
   buildSlideSetBackground,
   type DriveFile,
@@ -25,6 +19,7 @@ import {
 import {
   DriveAudioViewer,
   DriveBanner,
+  DriveConfirmDialog,
   DriveDocsEditor,
   type DriveDocFormat,
   type DriveDocInsertKind,
@@ -44,7 +39,7 @@ import {
   DriveTextViewer,
   DriveVideoViewer,
 } from "@repo/ui";
-import { Effect, Stream } from "effect";
+import { Effect } from "effect";
 import { useCallback, useRef, useState } from "react";
 import { Machine as DriveMachine } from "../../gen/app__drive.effect.vibe";
 import { useMachine as useDrive } from "../../gen/app__drive.react.ts";
@@ -63,7 +58,6 @@ import {
   canMutateSheetTabs,
   canMutateSlideFilmstrip,
   canRedoEdit,
-  canSaveDraft,
   canUndoEdit,
   isOpen,
 } from "../../gen/app__drive__viewer.ts";
@@ -71,19 +65,28 @@ import { inFlight } from "../../gen/kit__attempt.ts";
 import { From } from "../runtime/index.vibe";
 import {
   a1Column,
+  buildSheetAddTabAs,
+  buildSheetDuplicateTabAs,
   buildSheetRepeatCellFormat,
+  buildSheetSortRows,
+  buildSlideDuplicateAs,
+  buildSlideRestoreBackground,
   formatBytes,
+  hasFormula,
+  insertSheetLine,
   namedStyleForDocStyle,
   rgbForDocColor,
   rgbForSlideTheme,
   rgbForSwatchFill,
+  sheetCellText,
   toDocComments,
   toSheetComments,
   toSlideComments,
   uiKindOf,
 } from "./mapping.ts";
 import { type DriveLocalOverlay, type DriveRuntime, driveStoreOf, runWithDriveClient, updateDriveStore, useDriveStore } from "./runtime.ts";
-import { DriveStore, type DriveStoreSnapshot } from "./store.vibe";
+import { DriveStore, type DriveStoreSnapshot, type SheetPendingEdit, type ViewerEditStep, canStepEdit, queueSlideRequests } from "./store.vibe";
+import { leaveViewer, readPdfWords, settleDraft, sheetTabsRead } from "./viewer-shell.vibe";
 
 type ViewerPayload = NonNullable<DriveStoreSnapshot["viewer"]>;
 
@@ -103,6 +106,7 @@ const defaultDocFormat: DriveDocFormat = {
 export interface DriveViewerHostProps {
   readonly runtime: DriveRuntime;
   readonly onOpenOverlay: (overlay: DriveLocalOverlay) => void;
+  readonly onShareFile: (file: DriveFile) => void;
   readonly onDownloadFile: (file: DriveFile) => void;
 }
 
@@ -112,21 +116,9 @@ interface ViewerActions {
   readonly openShare: () => void;
   readonly openExport: () => void;
   readonly openDetails: () => void;
-  readonly openRename: () => void;
+  readonly openRename?: () => void;
   readonly downloadFile: () => void;
   readonly openWithExternal: () => void;
-}
-
-function flushPendingDraft(shouldSave: (cur: ViewerState) => boolean) {
-  return Effect.gen(function* () {
-    const vm = yield* ViewerMachine;
-    const cur = yield* vm.get();
-    if (shouldSave(cur) && canSaveDraft(cur, "Owner")) {
-      yield* vm.send({ type: "saveDraft" }, From.owner);
-      yield* Stream.runHead(Stream.filter(vm.changes, (st) => !inFlight(st.saveAttempt)));
-    }
-    return yield* vm.get();
-  });
 }
 
 function useViewerComments(runtime: DriveRuntime, activeAccountNum: number, file: DriveFile) {
@@ -138,17 +130,31 @@ function useViewerComments(runtime: DriveRuntime, activeAccountNum: number, file
     if (!text) return;
     setCommentDraft("");
     runWithDriveClient(runtime, activeAccountNum, ({ client, scope, store }) => Effect.gen(function* () {
-      const created = yield* client.createComment(file.id, { content: text, ...(anchor ? { anchor } : {}) }, scope);
-      yield* store.update((now) => now.viewer ? ({ ...now, viewer: { ...now.viewer, comments: [created, ...now.viewer.comments] } }) : now);
+      const res = yield* Effect.result(client.createComment(file.id, { content: text, ...(anchor ? { anchor } : {}) }, scope));
+      if (res._tag === "Failure") {
+        setCommentDraft((typedSince) => [text, typedSince].filter(Boolean).join(" "));
+        yield* store.update((now) => ({ ...now, lastNotice: "Could not send comment" }));
+        return;
+      }
+      yield* store.update((now) => now.viewer ? ({ ...now, viewer: { ...now.viewer, comments: [res.success, ...now.viewer.comments] } }) : now);
     }));
   }, [activeAccountNum, commentDraft, file.id, runtime]);
 
   const toggleResolveComment = useCallback((commentId: string, currentlyResolved: boolean) => {
     runWithDriveClient(runtime, activeAccountNum, ({ client, scope, store }) => Effect.gen(function* () {
-      const updated = yield* client.updateComment(file.id, commentId, { resolved: !currentlyResolved }, scope);
+      const res = yield* Effect.result(client.createReply(file.id, commentId, currentlyResolved
+        ? { content: "Reopened", action: "reopen" }
+        : { content: "Marked as resolved", action: "resolve" }, scope));
+      if (res._tag === "Failure") {
+        yield* store.update((now) => ({ ...now, lastNotice: currentlyResolved ? "Could not reopen comment" : "Could not resolve comment" }));
+        return;
+      }
       yield* store.update((now) => now.viewer ? ({
         ...now,
-        viewer: { ...now.viewer, comments: now.viewer.comments.map((c) => c.id === updated.id ? updated : c) },
+        viewer: {
+          ...now.viewer,
+          comments: now.viewer.comments.map((c) => c.id === commentId ? { ...c, resolved: !currentlyResolved, replies: [...c.replies, res.success] } : c),
+        },
       }) : now);
     }));
   }, [activeAccountNum, file.id, runtime]);
@@ -158,12 +164,17 @@ function useViewerComments(runtime: DriveRuntime, activeAccountNum: number, file
     if (!text) return;
     setReplyDrafts((prev) => ({ ...prev, [commentId]: "" }));
     runWithDriveClient(runtime, activeAccountNum, ({ client, scope, store }) => Effect.gen(function* () {
-      const reply = yield* client.createReply(file.id, commentId, { content: text }, scope);
+      const res = yield* Effect.result(client.createReply(file.id, commentId, { content: text }, scope));
+      if (res._tag === "Failure") {
+        setReplyDrafts((prev) => ({ ...prev, [commentId]: [text, prev[commentId]].filter(Boolean).join(" ") }));
+        yield* store.update((now) => ({ ...now, lastNotice: "Could not send reply" }));
+        return;
+      }
       yield* store.update((now) => now.viewer ? ({
         ...now,
         viewer: {
           ...now.viewer,
-          comments: now.viewer.comments.map((c) => c.id === commentId ? { ...c, replies: [...c.replies, reply] } : c),
+          comments: now.viewer.comments.map((c) => c.id === commentId ? { ...c, replies: [...c.replies, res.success] } : c),
         },
       }) : now);
     }));
@@ -177,6 +188,8 @@ function runUndoOrRedo(runtime: DriveRuntime, direction: "undo" | "redo"): void 
     const vm = yield* ViewerMachine;
     const store = yield* DriveStore;
     const fresh = yield* vm.get();
+    const content = store.snapshot().viewer;
+    if (content === null || !canStepEdit(content, direction, inFlight(fresh.saveAttempt))) return;
     if (direction === "undo" && canUndoEdit(fresh, "Owner")) {
       yield* store.undoViewerContent();
       yield* vm.send({ type: "undoEdit" }, From.owner);
@@ -184,7 +197,16 @@ function runUndoOrRedo(runtime: DriveRuntime, direction: "undo" | "redo"): void 
       yield* store.redoViewerContent();
       yield* vm.send({ type: "redoEdit" }, From.owner);
     }
+    if (content.kind === "GoogleSheet" || content.kind === "GoogleSlide") yield* settleDraft();
   }).pipe(Effect.ignore));
+}
+
+function historyControls(viewer: ReturnType<typeof useViewer>, v: ViewerState, content: ViewerPayload) {
+  const saving = inFlight(v.saveAttempt);
+  return {
+    canUndo: viewer.can({ type: "undoEdit" }, "Owner") && canStepEdit(content, "undo", saving),
+    canRedo: viewer.can({ type: "redoEdit" }, "Owner") && canStepEdit(content, "redo", saving),
+  };
 }
 
 interface WorkspaceSurfaceProps {
@@ -226,8 +248,7 @@ function runWorkspaceEdit(
     if (!canMutate(s1)) return;
     yield* applyStore(store);
     yield* dispatchMutation(vm);
-    const s2 = yield* vm.get();
-    if (canSaveDraft(s2, "Owner")) yield* vm.send({ type: "saveDraft" }, From.owner);
+    yield* settleDraft();
   }).pipe(Effect.ignore));
 }
 
@@ -276,15 +297,23 @@ function DocsViewerSurface({ runtime, v, content, file, activeAccountNum, action
       ? "Google Docs rate limit reached. Retrying shortly…"
       : viewerErrorNotice(v);
 
-  const applyDocMutation = (docAct: "DocEditText" | "DocFormat" | "DocInsert", nextBody: string, req?: Readonly<Record<string, unknown>>) => {
+  const applyDocMutation = (docAct: "DocEditText" | "DocFormat" | "DocInsert", nextBody: string, requestAt?: (last: number) => Readonly<Record<string, unknown>>) => {
     if (!content.doc) return;
     void runtime.runPromise(Effect.gen(function* () {
       const vm = yield* ViewerMachine;
       const store = yield* DriveStore;
       const fresh = yield* vm.get();
       if (!canApplyDocEdit(fresh, docAct, "Owner")) return;
-      yield* store.setViewerDocBody(activeTab.id, nextBody, req);
-      yield* vm.send({ type: "applyDocEdit", docAct }, From.owner);
+      const readAgain = () => store.snapshot().viewer?.docPlaces[activeTab.id] === undefined;
+      if (yield* store.setViewerDocBody(activeTab.id, nextBody, requestAt)) {
+        yield* vm.send({ type: "applyDocEdit", docAct }, From.owner);
+      } else {
+        const lastNotice = readAgain()
+          ? "Still updating the document. Try again in a moment."
+          : "An image, table or break in that text cannot be removed here.";
+        yield* store.update((now) => ({ ...now, lastNotice }));
+      }
+      if (readAgain()) yield* settleDraft();
     }).pipe(Effect.ignore));
   };
 
@@ -292,17 +321,16 @@ function DocsViewerSurface({ runtime, v, content, file, activeAccountNum, action
 
   const handleDocFormat = (patch: Partial<DriveDocFormat>) => {
     setDocFormat((prev) => ({ ...prev, ...patch }));
-    const endIndex = Math.max(2, body.length + 1);
     const isPara = patch.align !== undefined || patch.lineSpacing !== undefined || patch.style !== undefined;
     const fgRgb = patch.color !== undefined ? rgbForDocColor(patch.color) : undefined;
     const bgRgb = patch.highlight !== undefined ? rgbForSwatchFill(patch.highlight) : undefined;
-    const req = isPara
-      ? buildDocUpdateParagraphStyle(1, endIndex, {
+    applyDocMutation("DocFormat", body, (last) => isPara
+      ? buildDocUpdateParagraphStyle(1, Math.max(2, last), {
           ...(patch.align ? { alignment: patch.align === "center" ? "CENTER" : patch.align === "right" ? "END" : "START" } : {}),
           ...(patch.lineSpacing ? { lineSpacing: Math.round(patch.lineSpacing * 100) } : {}),
           ...(patch.style ? { namedStyleType: namedStyleForDocStyle(patch.style) } : {}),
         }, tabArg)
-      : buildDocUpdateTextStyle(1, endIndex, {
+      : buildDocUpdateTextStyle(1, Math.max(2, last), {
           ...(patch.bold !== undefined ? { bold: patch.bold } : {}),
           ...(patch.italic !== undefined ? { italic: patch.italic } : {}),
           ...(patch.underline !== undefined ? { underline: patch.underline } : {}),
@@ -310,8 +338,7 @@ function DocsViewerSurface({ runtime, v, content, file, activeAccountNum, action
           ...(patch.fontSize !== undefined ? { fontSizePt: patch.fontSize } : {}),
           ...(fgRgb ? { foregroundColor: fgRgb } : {}),
           ...(bgRgb ? { backgroundColor: bgRgb } : {}),
-        }, tabArg);
-    applyDocMutation("DocFormat", body, req);
+        }, tabArg));
   };
 
   const handleDocInsert = (kind: DriveDocInsertKind) => {
@@ -323,26 +350,23 @@ function DocsViewerSurface({ runtime, v, content, file, activeAccountNum, action
       updateDriveStore(runtime, (now) => ({ ...now, lastNotice: "Insert image requires a hosted image URL." }));
       return;
     }
-    const endIndex = Math.max(2, body.length + 1);
-    if (kind === "indent") {
-      applyDocMutation("DocInsert", body, buildDocUpdateParagraphStyle(1, endIndex, { indentStartPt: 36 }, tabArg));
+    if (kind === "link") {
+      applyDocMutation("DocInsert", `${body}${body ? " " : ""}https://`);
       return;
     }
-    const req = kind === "table"
-      ? buildDocInsertTable(1, 3, 3, tabArg)
-      : kind === "pagebreak"
-        ? buildDocInsertPageBreak(1, tabArg)
-        : kind === "bullet" || kind === "number"
-          ? buildDocCreateBullets(1, endIndex, kind === "number" ? "NUMBERED_DECIMAL_ALPHA_ROMAN" : "BULLET_DISC_CIRCLE_SQUARE", tabArg)
-          : buildDocInsertText(1, "https://", tabArg);
-    const nextBody = kind === "pagebreak" ? `${body}\n---\n` : kind === "link" ? `${body}${body ? " " : ""}https://` : body;
-    applyDocMutation("DocInsert", nextBody, req);
+    applyDocMutation("DocInsert", body, (last) => kind === "indent"
+      ? buildDocUpdateParagraphStyle(1, Math.max(2, last), { indentStartPt: 36 }, tabArg)
+      : kind === "table"
+        ? buildDocInsertTable(1, 3, 3, tabArg)
+        : kind === "pagebreak"
+          ? buildDocInsertPageBreak(last, tabArg)
+          : buildDocCreateBullets(1, Math.max(2, last), kind === "number" ? "NUMBERED_DECIMAL_ALPHA_ROMAN" : "BULLET_DISC_CIRCLE_SQUARE", tabArg));
   };
 
   const doneEdit = () => {
     void runtime.runPromise(Effect.gen(function* () {
       const vm = yield* ViewerMachine;
-      const after = yield* flushPendingDraft(() => true);
+      const after = yield* settleDraft();
       if (canExitEdit(after, "Owner")) {
         yield* vm.send({ type: "exitEdit" }, From.owner);
       }
@@ -351,6 +375,8 @@ function DocsViewerSurface({ runtime, v, content, file, activeAccountNum, action
 
   const canUpgradeWrite = !v.writable && drive.can({ type: "requestWriteUpgrade" }, "Owner");
   const docEditable = v.writable && Boolean(content.doc);
+  const docFindWords = docFindQuery.trim();
+  const docFound = (flags: "i" | "gi") => new RegExp(docFindWords.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), flags);
 
   return (
     <DriveDocsEditor
@@ -363,8 +389,7 @@ function DocsViewerSurface({ runtime, v, content, file, activeAccountNum, action
       format={docFormat}
       formatTab={docFormatTab}
       printLayout={docPrintLayout}
-      canUndo={viewer.can({ type: "undoEdit" }, "Owner")}
-      canRedo={viewer.can({ type: "redoEdit" }, "Owner")}
+      {...historyControls(viewer, v, content)}
       findOpen={docFindOpen}
       findQuery={docFindQuery}
       replaceQuery={docReplaceQuery}
@@ -390,11 +415,9 @@ function DocsViewerSurface({ runtime, v, content, file, activeAccountNum, action
       onFindOpenChange={setDocFindOpen}
       onFindQueryChange={setDocFindQuery}
       onReplaceQueryChange={setDocReplaceQuery}
-      onReplaceOne={() => { if (docFindQuery) handleDocBodyChange(body.replace(docFindQuery, docReplaceQuery)); }}
+      onReplaceOne={() => { if (docFindWords) handleDocBodyChange(body.replace(docFound("i"), () => docReplaceQuery)); }}
       onReplaceAll={() => {
-        if (!docFindQuery) return;
-        const next = body.split(docFindQuery).join(docReplaceQuery);
-        applyDocMutation("DocEditText", next, buildDocReplaceAllText(docFindQuery, docReplaceQuery));
+        if (docFindWords) handleDocBodyChange(body.replace(docFound("gi"), () => docReplaceQuery));
       }}
       onReplyDraftChange={(cid, text) => comments.setReplyDrafts((prev) => ({ ...prev, [cid]: text }))}
       onReplyComment={(cid) => comments.replyComment(cid)}
@@ -418,19 +441,27 @@ function SheetsViewerSurface({ runtime, v, content, file, activeAccountNum, acti
   const viewer = useViewer(runtime);
   const [sheetOverlay, setSheetOverlay] = useState<DriveSheetOverlay>(null);
   const [sheetFormatTab, setSheetFormatTab] = useState<"text" | "cell">("text");
-  const [formulaDraft, setFormulaDraft] = useState("");
+  const [formulaDraft, setFormulaDraft] = useState<string | null>(null);
   const [renameTabDraft, setRenameTabDraft] = useState("");
   const comments = useViewerComments(runtime, activeAccountNum, file);
 
   const activeTabIdx = Math.max(0, v.activeSheet - 1);
   const activeSheet = content.sheets[activeTabIdx] ?? content.sheets[0];
   const sheetIdNum = Number(activeSheet?.id ?? 0) || 0;
+  const { rowCount, frozenRowCount } = content.spreadsheet?.sheets.find((sheet) => sheet.sheetId === sheetIdNum) ?? {};
+  const sheetRows = rowCount ?? 0;
+  const cellText = sheetCellText(activeSheet, v.activeRow - 1, v.activeCol - 1);
 
   const runSheetEdit = (
     kind: { readonly type: "cell" } | { readonly type: "mut"; readonly mut: SheetMutation },
     applyStore: (store: DriveStore.Shape) => Effect.Effect<void>,
   ) => {
     if (!content.spreadsheet) return;
+    if (content.sheetPendingRequests.some((edit) => edit.kind === "read")) {
+      updateDriveStore(runtime, (now) => ({ ...now, lastNotice: "Still updating the sheet. Try again in a moment." }));
+      void runtime.runPromise(settleDraft().pipe(Effect.ignore));
+      return;
+    }
     runWorkspaceEdit(
       runtime,
       (s1) => (kind.type === "cell" ? canApplyGridOrTextEdit(s1, "Owner") : canMutateSheetTabs(s1, kind.mut, "Owner")),
@@ -442,33 +473,77 @@ function SheetsViewerSurface({ runtime, v, content, file, activeAccountNum, acti
   };
 
   const commitCell = () => {
+    if (formulaDraft === null || formulaDraft === cellText) {
+      setFormulaDraft(null);
+      return;
+    }
     const row = v.activeRow - 1;
     const col = v.activeCol - 1;
-    runSheetEdit({ type: "cell" }, (store) => store.setViewerSheetCell(activeTabIdx, row, col, formulaDraft));
+    runSheetEdit({ type: "cell" }, (store) => Effect.gen(function* () {
+      yield* store.setViewerSheetCell(activeTabIdx, row, col, formulaDraft);
+      setFormulaDraft(null);
+    }));
   };
 
-  const pushSheetBatch = (mut: SheetMutation, req: Readonly<Record<string, unknown>>, extraUpdate?: (now: DriveStoreSnapshot) => DriveStoreSnapshot) => {
+  const pushSheetBatch = (
+    mut: SheetMutation,
+    request: Readonly<Record<string, unknown>>,
+    extraUpdate?: (now: DriveStoreSnapshot) => DriveStoreSnapshot,
+    then: readonly SheetPendingEdit[] = [],
+    back?: readonly SheetPendingEdit[],
+  ) => {
+    const again: readonly SheetPendingEdit[] = [{ kind: "request", request }, ...then];
     runSheetEdit({ type: "mut", mut }, (store) => Effect.gen(function* () {
-      yield* store.pushViewerUndo();
+      yield* store.pushViewerUndo(back === undefined ? { kind: "final" } : { kind: "send", back, again });
       yield* store.update((now) => {
         const base = extraUpdate ? extraUpdate(now) : now;
-        return base.viewer ? ({ ...base, viewer: { ...base.viewer, sheetPendingRequests: [...base.viewer.sheetPendingRequests, req] } }) : base;
+        return base.viewer ? ({
+          ...base,
+          viewer: { ...base.viewer, sheetPendingRequests: [...base.viewer.sheetPendingRequests, ...again] },
+        }) : base;
       });
     }));
   };
+
+  const rereadFormulas = (sheets: ViewerPayload["sheets"]): readonly SheetPendingEdit[] => sheets.filter(hasFormula)
+    .map(({ id, name }) => ({ kind: "read", sheetId: String(id), sheetName: name }));
+
+  const insertLine = (dimension: "ROWS" | "COLUMNS", at: number, blankCell: boolean) => {
+    const formulas = rereadFormulas(content.sheets);
+    pushSheetBatch("SheetSortFilter", buildSheetInsertDimension(sheetIdNum, dimension, at, at + 1), (now) => {
+      if (!now.viewer) return now;
+      if (blankCell) setFormulaDraft(null);
+      return { ...now, viewer: { ...now.viewer, sheets: now.viewer.sheets.map((s, idx) => idx === activeTabIdx ? insertSheetLine(s, dimension, at) : s) } };
+    }, formulas, [{ kind: "request", request: buildSheetDeleteDimension(sheetIdNum, dimension, at, at + 1) }, ...formulas]);
+  };
+
+  const sheetNameTaken = (name: string) => [...content.sheets.map((s) => s.name), ...(content.spreadsheet?.sheets.slice(sheetTabsRead).map((s) => s.title) ?? [])]
+    .some((taken) => taken.toLowerCase() === name.toLowerCase());
+
+  const freeSheetName = (nameOf: (n: number) => string, from: number) => {
+    let n = from;
+    while (sheetNameTaken(nameOf(n))) n += 1;
+    return nameOf(n);
+  };
+
+  const newSheetId = () => crypto.getRandomValues(new Uint32Array(1))[0] >>> 1;
 
   const handleSheetCellFormat = (patch: Partial<DriveSheetCellFormat>) => {
     const row = v.activeRow - 1;
     const col = v.activeCol - 1;
     const key = `${row},${col}`;
-    const req = buildSheetRepeatCellFormat(sheetIdNum, row, col, patch);
-    pushSheetBatch("SheetFormatCell", req, (now) => {
+    const known = activeSheet?.cellFormats?.[key] ?? {};
+    const changed = Object.keys(patch) as (keyof DriveSheetCellFormat)[];
+    const back = changed.every((field) => known[field] !== undefined)
+      ? buildSheetRepeatCellFormat(sheetIdNum, row, col, Object.fromEntries(changed.map((field) => [field, known[field]])))
+      : undefined;
+    pushSheetBatch("SheetFormatCell", buildSheetRepeatCellFormat(sheetIdNum, row, col, patch), (now) => {
       if (!now.viewer) return now;
       const nextSheets = now.viewer.sheets.map((s, idx) => idx === activeTabIdx
         ? { ...s, cellFormats: { ...(s.cellFormats ?? {}), [key]: { ...(s.cellFormats?.[key] ?? {}), ...patch } } }
         : s);
       return { ...now, viewer: { ...now.viewer, sheets: nextSheets } };
-    });
+    }, [], back && [{ kind: "request", request: back }]);
   };
 
   const handleSheetInsert = (kind: DriveSheetInsertKind) => {
@@ -477,11 +552,9 @@ function SheetsViewerSurface({ runtime, v, content, file, activeAccountNum, acti
       return;
     }
     if (kind === "rowAbove" || kind === "rowBelow") {
-      const at = kind === "rowAbove" ? Math.max(0, v.activeRow - 1) : v.activeRow;
-      pushSheetBatch("SheetSortFilter", buildSheetInsertDimension(sheetIdNum, "ROWS", at, at + 1));
+      insertLine("ROWS", kind === "rowAbove" ? Math.max(0, v.activeRow - 1) : v.activeRow, kind === "rowAbove");
     } else if (kind === "colLeft" || kind === "colRight") {
-      const at = kind === "colLeft" ? Math.max(0, v.activeCol - 1) : v.activeCol;
-      pushSheetBatch("SheetSortFilter", buildSheetInsertDimension(sheetIdNum, "COLUMNS", at, at + 1));
+      insertLine("COLUMNS", kind === "colLeft" ? Math.max(0, v.activeCol - 1) : v.activeCol, kind === "colLeft");
     }
   };
 
@@ -492,10 +565,14 @@ function SheetsViewerSurface({ runtime, v, content, file, activeAccountNum, acti
       activeTab={activeTabIdx}
       selectedRow={v.activeRow - 1}
       selectedCol={v.activeCol - 1}
-      formulaDraft={formulaDraft}
+      formulaDraft={formulaDraft ?? cellText}
       freezeHeader={content.freezeHeader}
-      canUndo={viewer.can({ type: "undoEdit" }, "Owner")}
-      canRedo={viewer.can({ type: "redoEdit" }, "Owner")}
+      moreRows={sheetRows > v.windowEndRow ? {
+        shown: v.windowEndRow,
+        total: sheetRows,
+        onLoad: viewer.can({ type: "expandSheetWindow" }, "Owner") ? () => void viewer.send({ type: "expandSheetWindow" }, From.owner) : undefined,
+      } : undefined}
+      {...historyControls(viewer, v, content)}
       activeOverlay={sheetOverlay}
       formatTab={sheetFormatTab}
       comments={toSheetComments(content.comments)}
@@ -514,7 +591,7 @@ function SheetsViewerSurface({ runtime, v, content, file, activeAccountNum, acti
       onUndo={() => runUndoOrRedo(runtime, "undo")}
       onRedo={() => runUndoOrRedo(runtime, "redo")}
       onSelectCell={(r, c) => {
-        setFormulaDraft(activeSheet?.displayCells[r]?.[c] ?? "");
+        setFormulaDraft(null);
         if (viewer.can({ type: "selectSheetCell", sheetIdx: activeTabIdx + 1, row: r + 1, col: c + 1 }, "Owner")) {
           void viewer.send({ type: "selectSheetCell", sheetIdx: activeTabIdx + 1, row: r + 1, col: c + 1 }, From.owner);
         }
@@ -529,33 +606,43 @@ function SheetsViewerSurface({ runtime, v, content, file, activeAccountNum, acti
       onCellFormatChange={handleSheetCellFormat}
       onInsert={handleSheetInsert}
       onSwitchTab={(idx) => {
-        setFormulaDraft(content.sheets[idx]?.displayCells[0]?.[0] ?? "");
+        setFormulaDraft(null);
         if (viewer.can({ type: "selectSheetCell", sheetIdx: idx + 1, row: 1, col: 1 }, "Owner")) {
           void viewer.send({ type: "selectSheetCell", sheetIdx: idx + 1, row: 1, col: 1 }, From.owner);
         }
       }}
       onAddTab={() => {
-        const name = `Sheet${content.sheets.length + 1}`;
-        pushSheetBatch("SheetAddTab", buildSheetAddTab(name), (now) => now.viewer ? ({
+        const name = freeSheetName((n) => `Sheet${n}`, content.sheets.length + 1);
+        const id = newSheetId();
+        pushSheetBatch("SheetAddTab", buildSheetAddTabAs(id, name), (now) => now.viewer ? ({
           ...now,
-          viewer: { ...now.viewer, sheets: [...now.viewer.sheets, { id: String(now.viewer.sheets.length), name, displayCells: [["", ""], ["", ""]] }] },
+          viewer: { ...now.viewer, sheets: [...now.viewer.sheets, { id: String(id), name, displayCells: [["", ""], ["", ""]] }] },
         }) : now);
       }}
       onRenameTabDraftChange={setRenameTabDraft}
       onSaveRenameTab={() => {
         const nextName = renameTabDraft.trim();
         if (!nextName) return;
-        pushSheetBatch("SheetRenameTab", buildSheetRenameTab(sheetIdNum, nextName), (now) => now.viewer ? ({
-          ...now,
-          viewer: { ...now.viewer, sheets: now.viewer.sheets.map((s, idx) => idx === activeTabIdx ? { ...s, name: nextName } : s) },
-        }) : now);
+        if (nextName.toLowerCase() !== activeSheet?.name.toLowerCase() && sheetNameTaken(nextName)) {
+          updateDriveStore(runtime, (now) => ({ ...now, lastNotice: `A sheet named “${nextName}” already exists.` }));
+          return;
+        }
+        const renamed = (sheets: ViewerPayload["sheets"]) => sheets.map((s, idx) => idx === activeTabIdx ? { ...s, name: nextName } : s);
+        pushSheetBatch(
+          "SheetRenameTab",
+          buildSheetRenameTab(sheetIdNum, nextName),
+          (now) => now.viewer ? ({ ...now, viewer: { ...now.viewer, sheets: renamed(now.viewer.sheets) } }) : now,
+          rereadFormulas(renamed(content.sheets)),
+          activeSheet && [{ kind: "request", request: buildSheetRenameTab(sheetIdNum, activeSheet.name) }, ...rereadFormulas(content.sheets)],
+        );
         setSheetOverlay(null);
       }}
       onDuplicateTab={() => {
-        const name = `${activeSheet?.name ?? "Sheet"} (Copy)`;
-        pushSheetBatch("SheetDuplicateTab", buildSheetDuplicateTab(sheetIdNum, name), (now) => now.viewer ? ({
+        const name = freeSheetName((n) => `${activeSheet?.name ?? "Sheet"} (Copy${n > 1 ? ` ${n}` : ""})`, 1);
+        const id = newSheetId();
+        pushSheetBatch("SheetDuplicateTab", buildSheetDuplicateTabAs(sheetIdNum, id, name), (now) => now.viewer ? ({
           ...now,
-          viewer: { ...now.viewer, sheets: [...now.viewer.sheets, { id: String(now.viewer.sheets.length), name, displayCells: activeSheet?.displayCells ?? [[""]] }] },
+          viewer: { ...now.viewer, sheets: [...now.viewer.sheets, { id: String(id), name, displayCells: activeSheet?.displayCells ?? [[""]], cellInputs: activeSheet?.cellInputs }] },
         }) : now);
       }}
       onDeleteTab={() => {
@@ -563,14 +650,29 @@ function SheetsViewerSurface({ runtime, v, content, file, activeAccountNum, acti
         pushSheetBatch("SheetDeleteTab", buildSheetDeleteTab(sheetIdNum), (now) => now.viewer ? ({
           ...now,
           viewer: { ...now.viewer, sheets: now.viewer.sheets.filter((_, idx) => idx !== activeTabIdx) },
-        }) : now);
+        }) : now, rereadFormulas(content.sheets.filter((_, idx) => idx !== activeTabIdx)));
       }}
       onSortColumn={(direction) => {
-        pushSheetBatch("SheetSortFilter", buildSheetSortRange(sheetIdNum, content.freezeHeader ? 1 : 0, Math.max(2, activeSheet?.displayCells.length ?? 2), 0, Math.max(1, activeSheet?.displayCells[0]?.length ?? 1), Math.max(0, v.activeCol - 1), direction === "asc" ? "ASCENDING" : "DESCENDING"));
+        if (!activeSheet) return;
+        pushSheetBatch(
+          "SheetSortFilter",
+          buildSheetSortRows(sheetIdNum, content.freezeHeader ? 1 : 0, Math.max(0, v.activeCol - 1), direction === "asc" ? "ASCENDING" : "DESCENDING"),
+          (now) => now.viewer ? ({
+            ...now,
+            viewer: { ...now.viewer, sheets: now.viewer.sheets.map((s, idx) => idx === activeTabIdx ? { ...s, cellFormats: undefined } : s) },
+          }) : now,
+          [{ kind: "read", sheetId: String(sheetIdNum), sheetName: activeSheet.name }, ...rereadFormulas(content.sheets.filter((_, idx) => idx !== activeTabIdx))],
+        );
       }}
       onToggleFreezeHeader={() => {
         const next = !content.freezeHeader;
-        pushSheetBatch("SheetFreezeToggle", buildSheetFreezeRows(sheetIdNum, next ? 1 : 0), (now) => now.viewer ? ({ ...now, viewer: { ...now.viewer, freezeHeader: next } }) : now);
+        pushSheetBatch(
+          "SheetFreezeToggle",
+          buildSheetFreezeRows(sheetIdNum, next ? 1 : 0),
+          (now) => now.viewer ? ({ ...now, viewer: { ...now.viewer, freezeHeader: next } }) : now,
+          [],
+          [{ kind: "request", request: buildSheetFreezeRows(sheetIdNum, next ? 0 : frozenRowCount || 1) }],
+        );
       }}
       {...sharedEditorFooterProps(viewer, content, comments, actions, `${a1Column(v.activeCol - 1)}${v.activeRow}`)}
     />
@@ -604,23 +706,18 @@ function SlidesViewerSurface({ runtime, v, content, file, activeAccountNum, acti
   const updateSlideList = (
     mut: SlideMutation,
     nextSlides: (prev: ViewerPayload["slides"]) => ViewerPayload["slides"],
-    request: (prev: ViewerPayload["slides"]) => Readonly<Record<string, unknown>>,
+    requests: (prev: ViewerPayload["slides"]) => readonly Readonly<Record<string, unknown>>[],
+    step: ViewerEditStep = { kind: "final" },
   ) => runSlideEdit({ type: "mut", mut }, (store) => Effect.gen(function* () {
-    yield* store.pushViewerUndo();
+    yield* store.pushViewerUndo(step);
     yield* store.update((now) => now.viewer ? ({
       ...now,
-      viewer: {
-        ...now.viewer,
-        slides: nextSlides(now.viewer.slides),
-        slidePendingRequests: [...now.viewer.slidePendingRequests, request(now.viewer.slides)],
-      },
+      viewer: { ...queueSlideRequests(now.viewer, requests(now.viewer.slides)), slides: nextSlides(now.viewer.slides) },
     }) : now);
   }));
 
   const commitSlideText = (patch: { readonly title?: string; readonly body?: string; readonly notes?: string }) => {
-    const textVal = patch.title ?? patch.body ?? patch.notes ?? "";
-    const slideId = activeSlide?.id ?? "slide-1";
-    runSlideEdit({ type: "text" }, (store) => store.setViewerSlideEdit(activeIdx, patch, buildSlideInsertText(slideId, textVal)));
+    runSlideEdit({ type: "text" }, (store) => store.setViewerSlideEdit(activeIdx, patch));
   };
 
   const handleSlideInsert = (kind: DriveSlideInsertKind) => {
@@ -629,6 +726,10 @@ function SlidesViewerSurface({ runtime, v, content, file, activeAccountNum, acti
       return;
     }
     if (kind === "text") {
+      if (!activeSlide?.textIds?.body) {
+        updateDriveStore(runtime, (now) => ({ ...now, lastNotice: "This slide has no text box to write in." }));
+        return;
+      }
       const nextBody = activeSlide?.body ? `${activeSlide.body}\nNew text` : "New text";
       commitSlideText({ body: nextBody });
       return;
@@ -666,16 +767,21 @@ function SlidesViewerSurface({ runtime, v, content, file, activeAccountNum, acti
       onSlideNotesChange={(notes) => commitSlideText({ notes })}
       onChangeSlideBackground={(theme: DriveSlideTheme) => {
         const slideId = activeSlide?.id ?? "slide-1";
+        const themeOf = (slides: ViewerPayload["slides"]) => slides.find((slide) => slide.id === slideId)?.theme ?? "paper";
+        const chosenBefore = [content, ...content.undoStack].some(({ slides }) => themeOf(slides) !== "paper");
+        const back = chosenBefore
+          ? buildSlideSetBackground(slideId, rgbForSlideTheme(themeOf(content.slides)))
+          : buildSlideRestoreBackground(content.presentation, slideId);
         runSlideEdit({ type: "mut", mut: "SlideChangeBackground" }, (store) =>
-          store.setViewerSlideEdit(activeIdx, { theme }, buildSlideSetBackground(slideId, rgbForSlideTheme(theme))),
+          store.setViewerSlideEdit(activeIdx, { theme }, buildSlideSetBackground(slideId, rgbForSlideTheme(theme)), back),
         );
       }}
       onAddSlideWithLayout={(layoutId) => {
-        const newId = `slide-${content.slides.length + 1}`;
+        const newId = `slide-${crypto.randomUUID()}`;
         updateSlideList(
           "SlideAdd",
           (prev) => [...prev, { id: newId, theme: "paper", title: "New slide", body: "", notes: "" }],
-          (prev) => buildSlideCreate(prev.length, layoutId, newId),
+          (prev) => [buildSlideCreate(prev.length, layoutId, newId)],
         );
       }}
       onMoveSlide={(delta) => {
@@ -684,14 +790,21 @@ function SlidesViewerSurface({ runtime, v, content, file, activeAccountNum, acti
         const copy = [...content.slides];
         const [moved] = copy.splice(activeIdx, 1);
         copy.splice(targetIdx, 0, moved);
-        updateSlideList("SlideReorder", () => copy, () => buildSlideReorder([moved.id], targetIdx));
+        const request = buildSlideReorder([moved.id], delta > 0 ? targetIdx + 1 : targetIdx);
+        const back = buildSlideReorder([moved.id], delta > 0 ? activeIdx : activeIdx + 1);
+        updateSlideList("SlideReorder", () => copy, () => [request], {
+          kind: "send",
+          back: [{ kind: "request", request: back }],
+          again: [{ kind: "request", request }],
+        });
       }}
       onDuplicateSlide={() => {
         if (!activeSlide) return;
+        const newId = `slide-${crypto.randomUUID()}`;
         updateSlideList(
           "SlideDuplicate",
-          (prev) => [...prev, { ...activeSlide, id: `${activeSlide.id}-copy` }],
-          () => buildSlideDuplicate(activeSlide.id),
+          (prev) => [...prev, { ...activeSlide, id: newId, textIds: undefined }],
+          (prev) => [buildSlideDuplicateAs(activeSlide.id, newId), buildSlideReorder([newId], prev.length + 1)],
         );
       }}
       onDeleteSlide={() => {
@@ -699,7 +812,7 @@ function SlidesViewerSurface({ runtime, v, content, file, activeAccountNum, acti
         updateSlideList(
           "SlideDelete",
           (prev) => prev.filter((_, idx) => idx !== activeIdx),
-          () => buildSlideDelete(activeSlide.id),
+          () => [buildSlideDelete(activeSlide.id)],
         );
       }}
       onInsert={handleSlideInsert}
@@ -717,7 +830,7 @@ function pdfMatchesFor(pages: readonly ViewerPayload["pdfPages"][number][], quer
   if (!needle) return [];
   const hits: number[] = [];
   for (const page of pages) {
-    const haystack = `${page.title ?? ""}\n${page.body ?? ""}`.toLowerCase();
+    const haystack = (page.text ?? "").replace(/\s+/gu, " ").toLowerCase();
     const count = haystack.split(needle).length - 1;
     for (let i = 0; i < count; i += 1) hits.push(page.pageNumber);
   }
@@ -782,7 +895,11 @@ function NativeMediaViewerSurface({ runtime, v, content, file, actions }: {
         matchCount={matches.length}
         onClose={actions.closeViewer}
         onOpenMore={actions.openMore}
-        onToggleSearch={() => { if (viewer.can({ type: "togglePdfSearch" }, "Owner")) void viewer.send({ type: "togglePdfSearch" }, From.owner); }}
+        onToggleSearch={() => {
+          if (!viewer.can({ type: "togglePdfSearch" }, "Owner")) return;
+          void viewer.send({ type: "togglePdfSearch" }, From.owner);
+          void runtime.runPromise(readPdfWords());
+        }}
         onSearchQueryChange={(q) => { setPdfQuery(q); setPdfMatchIdx(0); }}
         onStepMatch={(delta) => {
           if (matches.length === 0) return;
@@ -917,7 +1034,8 @@ function NativeMediaViewerSurface({ runtime, v, content, file, actions }: {
 }
 
 /** Full-screen Docs, Sheets, Slides editors and native PDF, video, audio, image, text and HTML viewers driven by `Viewer.Machine`. */
-export function DriveViewerHost({ runtime, onOpenOverlay, onDownloadFile }: DriveViewerHostProps) {
+export function DriveViewerHost({ runtime, onOpenOverlay, onShareFile, onDownloadFile }: DriveViewerHostProps) {
+  const drive = useDrive(runtime);
   const viewer = useViewer(runtime);
   const snap = useDriveStore(runtime);
   const v = viewer.state;
@@ -929,20 +1047,14 @@ export function DriveViewerHost({ runtime, onOpenOverlay, onDownloadFile }: Driv
   if (!file) return null;
 
   const actions: ViewerActions = {
-    closeViewer: () => {
-      void runtime.runPromise(Effect.gen(function* () {
-        const dm = yield* DriveMachine;
-        const vm = yield* ViewerMachine;
-        const dCur = yield* dm.get();
-        const after = yield* flushPendingDraft((cur) => dCur.online && cur.draft.sync === "Edited");
-        if (canCloseViewer(after, "Owner")) yield* vm.send({ type: "closeViewer" }, From.owner);
-      }).pipe(Effect.ignore));
-    },
+    closeViewer: () => void runtime.runPromise(leaveViewer()),
     openMore: () => onOpenOverlay({ kind: "overflow", file, fromSuggested: false }),
-    openShare: () => onOpenOverlay({ kind: "share", file, focusAccess: false }),
+    openShare: () => onShareFile(file),
     openExport: () => onOpenOverlay({ kind: "export", file }),
     openDetails: () => onOpenOverlay({ kind: "details", file }),
-    openRename: () => onOpenOverlay({ kind: "prompt", action: "rename", file, initialValue: file.name }),
+    openRename: drive.can({ type: "beginMutation", kind: "RenameItem", target: store.fileNumber(file.id), targetKind: v.kind, dest: 0 }, "Owner")
+      ? () => onOpenOverlay({ kind: "prompt", action: "rename", file, initialValue: file.name })
+      : undefined,
     downloadFile: () => onDownloadFile(file),
     openWithExternal: () => {
       void runtime.runPromise(Effect.gen(function* () {
@@ -1007,6 +1119,16 @@ export function DriveViewerHost({ runtime, onOpenOverlay, onDownloadFile }: Driv
           <DriveBanner message={nativeNotice} />
         </div>
       ) : null}
+      <DriveConfirmDialog
+        open={content?.leaveBlocked ?? false}
+        variant="deleteForever"
+        title="Discard changes?"
+        description="Your latest edits could not be saved to Google Drive. Leaving now loses them."
+        confirmLabel="Discard"
+        cancelLabel="Keep editing"
+        onCancel={() => updateDriveStore(runtime, (now) => now.viewer ? ({ ...now, viewer: { ...now.viewer, leaveBlocked: false } }) : now)}
+        onConfirm={() => { if (canCloseViewer(v, "Owner")) void viewer.send({ type: "closeViewer" }, From.owner); }}
+      />
     </div>
   );
 }

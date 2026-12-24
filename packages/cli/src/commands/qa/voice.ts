@@ -13,7 +13,7 @@ import { type HostAudio, type HostAudioState, takeHostAudio } from "./voice-host
 import { record, text } from "./device-data.ts";
 import { grade, gradePair, groupOutcome, observe, percentile, phaseFor, type QuietRates, quietRates, type Route, signalsOf, talkEndedBetween, wordErrorRate } from "./voice-oracles.ts";
 import { startRecorder, type VoiceRecord, type VoiceRecorder } from "./voice-recorder.ts";
-import { phaseNow, restartTalk, runTrial, seeded, type TrialResult, type VoiceSession, VoiceRunStopped } from "./voice-run.ts";
+import { phaseNow, restartTalk, runTrial, secondUnplayed, seeded, type TrialResult, type VoiceSession, VoiceRunStopped } from "./voice-run.ts";
 import { stimulusPlaces } from "./voice-stimuli.ts";
 
 /** The flags of `qa voice`, beside `serial` and `out` of `qa device`. */
@@ -137,9 +137,15 @@ async function loudest(adb: Adb): Promise<void> {
   }
 }
 
-function setVolumesSync(serial: string, volumes: Readonly<Record<string, number>>): void {
+/** Sets the phone's volumes back as far as it still answers, and logs what it could not. */
+function setVolumesBack(serial: string, volumes: Readonly<Record<string, number>>, log: (line: string) => void): void {
   for (const [stream, level] of Object.entries(volumes)) {
-    if (Number.isFinite(level)) execFileSync("adb", ["-s", serial, "shell", `cmd audio set-volume ${stream} ${String(level)}`], { stdio: "ignore", timeout: 10_000 });
+    if (!Number.isFinite(level)) continue;
+    try {
+      execFileSync("adb", ["-s", serial, "shell", `cmd audio set-volume ${stream} ${String(level)}`], { stdio: "ignore", timeout: 10_000 });
+    } catch (error) {
+      log(`[voice] could not set stream ${stream} back to ${String(level)}: ${String(error)}`);
+    }
   }
 }
 
@@ -274,7 +280,7 @@ export async function runQaVoice(flags: FlagValues<typeof voiceFlags & Pick<type
       return;
     }
     host?.restore();
-    setVolumesSync(flags.serial ?? "", volumesBefore);
+    setVolumesBack(flags.serial ?? "", volumesBefore, log);
     dropAudio();
     process.exit(signal === "SIGINT" ? 130 : 143);
   };
@@ -296,7 +302,7 @@ export async function runQaVoice(flags: FlagValues<typeof voiceFlags & Pick<type
           for (const [at, trial] of qa.trials.entries()) results.push(await runTrial(session, qa, trial, rep, at));
         }
       } finally {
-        if (qa.loudPhone === true) setVolumesSync(flags.serial, volumesBefore);
+        if (qa.loudPhone === true) setVolumesBack(flags.serial, volumesBefore, log);
       }
     }
   } catch (error) {
@@ -310,7 +316,7 @@ export async function runQaVoice(flags: FlagValues<typeof voiceFlags & Pick<type
     await recorder?.close().catch(() => undefined);
     await page?.close().catch(() => undefined);
     hostAfter = host?.restore();
-    setVolumesSync(flags.serial, volumesBefore);
+    setVolumesBack(flags.serial, volumesBefore, log);
     dropAudio();
     process.removeListener("SIGINT", onSignal);
     process.removeListener("SIGTERM", onSignal);
@@ -432,7 +438,7 @@ function regrade(dir: string): CommandResult<VoiceQaReport> {
     const rule: ReturnType<typeof ruleOf> = trial === undefined ? { expect: one.expect, verdict: one.verdictKind } : ruleOf(trial, observation.route);
     const held = { expect: rule.expect, verdictKind: rule.verdict, ...(rule.heldOn === undefined ? {} : { heldOn: rule.heldOn }) };
     const first = grade(observation, { expect: rule.expect, placement: one.placement, quiet: one.kind === "Quiet", host: one.heard });
-    if (one.then === undefined) return { ...recorded, ...held, observation, verdict: first };
+    if (one.then === undefined) return { ...recorded, ...held, observation, verdict: trial?.then === undefined ? first : secondUnplayed(first) };
     const thenSeen = observe(signals, undefined, one.then.window, one.then.script);
     const thenVerdict = grade(thenSeen, { expect: trial?.then?.expect ?? one.expect, placement: "MidSentence", quiet: false, host: one.then.heard });
     return { ...recorded, ...held, observation, then: { ...one.then, observation: thenSeen, verdict: thenVerdict }, verdict: gradePair(first, thenVerdict, thenSeen, { first: one.script ?? "", second: one.then.script ?? "" }, !talkEndedBetween(signals, one.window.onsetMs, one.then.window.onsetMs)) };

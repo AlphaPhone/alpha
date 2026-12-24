@@ -8,7 +8,7 @@ import type { RuleMeta, RuleRole, SpecModelGraph, StoryMeta } from "../graph.ts"
 import type { Component } from "../../../stories/emit.ts";
 import { ROLE_GLYPH_META } from "./componentsModel.ts";
 import {
-  S, addRule, addStory, cssEscape, deleteSpec, doneEditing, dragging, editNode, editRule, editStory, failures, find, focusLater, graphOf,
+  S, addRule, addStory, deleteSpec, doneEditing, dragging, editNode, editRule, editStory, failures, find, focusLater, graphOf,
   keepMine, makeEditableItem, move, nudge, openComponent, openPrototype, openStateFocus, peekComponent, quoteBody, redraw, removeNode, retitle, reveal,
   reviewCount, reviewOf, ruleBodyVisible, ruleChanged, setAllStoriesOpen, setDragging, setView, soleHeading, specLabel,
   storyChanged, stripQuote, structureVersion, takeTheirs, toggle, toggleRuleBody, ui, useStudioSelector, type EditableItem, type Working,
@@ -447,7 +447,7 @@ function RuleEditor({ id, rule, role }: { id: string; rule: Rule; role: RuleRole
         <DoneButton id={id} />
       </div>
       {items.map((item, k) => (
-        <div key={item.key} className={item.quint ? "overflow-hidden rounded-md border border-border bg-muted" : "group relative flex flex-col gap-1"}>
+        <div key={item.key} data-item={item.key} className={item.quint ? "overflow-hidden rounded-md border border-border bg-muted" : "group relative flex flex-col gap-1"}>
           {item.quint ? (
             <div className="flex items-center justify-between border-b border-border px-2.5 py-0.5 text-xs text-muted-foreground">
               <span className="font-mono">Quint</span>
@@ -468,7 +468,7 @@ function RuleEditor({ id, rule, role }: { id: string; rule: Rule; role: RuleRole
       ))}
       <div className="flex flex-wrap items-center gap-1.5 border-t border-border/60 pt-2 text-xs text-muted-foreground">
         <Button variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={() => set([...items, makeEditableItem(false, "")])}><Icon name="plus" className="size-3.5" />Prose</Button>
-        <Button variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={() => { set([...items, makeEditableItem(true, "")]); focusLater(`[data-uid="${cssEscape(id)}"] textarea[aria-label="Quint"]:last-of-type`); }}><Icon name="plus" className="size-3.5" />Quint</Button>
+        <Button variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={() => { const added = makeEditableItem(true, ""); set([...items, added]); focusLater(`[data-item="${added.key}"] textarea`); }}><Icon name="plus" className="size-3.5" />Quint</Button>
         <MoveMenu id={id} kind="rule" />
         <span className="flex-1" />
         <IconButton data-story='spec/outline.md, "Story: Group rules under stories"' data-quint="removeRule" name="trash" label="Delete rule" align="right" danger onClick={() => removeNode(id)} />

@@ -2,6 +2,7 @@ package ai.alphacompute.nativeapp.notes
 
 import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
+import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
 import ai.alphacompute.nativeapp.common.ipc.ResidentSession
@@ -97,14 +98,340 @@ class NotesAgentSyncTest {
         probe: FakeNotesBrokerProbe,
         persistence: InMemoryNotesPersistence = InMemoryNotesPersistence(),
         events: MutableList<NotesSyncEvent> = mutableListOf(),
+        eraseClip: (String) -> Boolean = { false },
     ): NotesStore {
         val transport = ResilientAlphaAgentTransport(probe = probe)
         return NotesStore(
             transport = transport,
             persistence = persistence,
             agentClient = NotesAgentClient(probe = probe, nowEpochSecProvider = { 1_765_240_000L }),
+            eraseDeviceClip = eraseClip,
             onSyncEvent = { events += it },
         )
+    }
+
+    private inner class FakeNotesAgent {
+        inner class Row(val id: String, var title: String = "", var body: String = "", var format: NJsonValue? = null) {
+            var changed = false
+            val content get() = title + body
+            fun json() = noteRow(
+                id, BinderJsonCodec.escape(title), BinderJsonCodec.escape(body),
+                format?.let { ""","format":${render(it)}""" }.orEmpty(),
+            ).let { if (changed) it.replace(""""updatedAt":"2026-12-08T18:00:00Z"""", """"updatedAt":"2026-12-08T18:00:00.500Z"""") else it }
+        }
+
+        var revision = 0
+        val notes = mutableListOf<Row>()
+        val trash = mutableListOf<Row>()
+        var loseReply = false
+        var hold: CompletableDeferred<Unit>? = null
+        private val created = mutableMapOf<String, Row>()
+        val probe = FakeNotesBrokerProbe(handler = ::answer)
+
+        private fun render(value: NJsonValue): String = when (value) {
+            is NJsonValue.Obj -> value.entries.entries.joinToString(",", "{", "}") { (key, item) -> "\"$key\":${render(item)}" }
+            is NJsonValue.Arr -> value.items.joinToString(",", "[", "]", transform = ::render)
+            is NJsonValue.Str -> "\"${BinderJsonCodec.escape(value.value)}\""
+            is NJsonValue.Num -> value.raw
+            is NJsonValue.Bool -> value.value.toString()
+            NJsonValue.Null -> "null"
+        }
+
+        private fun state() = """{"notes":[${notes.joinToString(",") { it.json() }}],"revision":$revision,"trash":[${
+            trash.joinToString(",") { """{"note":${it.json()},"deletedAt":"2026-12-08T18:02:00Z"}""" }
+        }]}"""
+
+        fun write(row: Row, content: String): Boolean {
+            if (content.isBlank()) return false
+            val newline = content.indexOf('\n', content.indexOfFirst { !it.isWhitespace() })
+            val title = (if (newline < 0) content else content.take(newline)).take(240)
+            if (content.length - title.length > 20_001) return false
+            row.changed = row.content.isNotEmpty()
+            row.title = title
+            row.body = content.drop(title.length)
+            return true
+        }
+
+        private suspend fun answer(frame: BrokerRequestFrame): BrokerResponseFrame? {
+            fun reply(status: Int, body: String = "{}") = BrokerResponseFrame(frame.callId, status, body)
+            if (frame.method == "GET") return reply(200, """{"success":true,"data":${state()}}""")
+            val request = (NotesJsonParser.parse(frame.bodyJson) as NJsonValue.Obj).entries
+            val params = (request["params"] as? NJsonValue.Obj)?.entries ?: request
+            fun text(key: String) = (params[key] as? NJsonValue.Str)?.value
+            val expected = (params["expectedRevision"] as? NJsonValue.Num)?.asInt()
+            if (expected != null && expected != revision) return reply(409)
+            if (frame.path == NotesApiRoutes.TRASH_ERASE) {
+                trash.removeAll { it.id == text("id") }
+                revision++
+                return reply(200, """{"success":true,"data":{"erased":1,"recordingCleanup":[],"state":${state()}}}""")
+            }
+            var said = "Saved"
+            val row = when ((request["capability"] as NJsonValue.Str).value) {
+                "create-note" -> created[text("creationId")]?.also { said = "Already saved ${it.title}" }
+                    ?: Row("agent-${revision + 1}", format = params["format"]).also {
+                        if (!write(it, text("content").orEmpty())) return reply(400)
+                        created[text("creationId").orEmpty()] = it
+                        notes += it
+                        revision++
+                    }
+                "update-note" -> (notes.singleOrNull { it.id == text("id") } ?: return reply(404)).also {
+                    if ("content" in params && !write(it, text("content").orEmpty())) return reply(400)
+                    it.format = params["format"] ?: it.format
+                    it.changed = true
+                    revision++
+                }
+                else -> {
+                    val deleting = (request["capability"] as NJsonValue.Str).value == "delete-note"
+                    val (from, to) = if (deleting) notes to trash else trash to notes
+                    val moved = from.singleOrNull { it.id == text("id") } ?: return reply(404)
+                    from -= moved
+                    to += moved
+                    revision++
+                    moved
+                }
+            }
+            val answer = reply(200, committed(state(), row.json()).replace("\"Saved\"", "\"${BinderJsonCodec.escape(said)}\""))
+            hold?.await()
+            return answer.takeUnless { loseReply }
+        }
+    }
+
+    // spec/app/notes/editor.md, "Unsaved edits leave the editor only by the owner's choice, or for the phone to keep for their owner"
+    @Test
+    fun aSaveLeavesTheWordsInTheOpenEditorAsTheyWereTyped() = runTest {
+        val agent = FakeNotesAgent()
+        val store = buildStore(agent.probe)
+        fun words() = store.uiState.value.editingNote?.let { it.title to it.body }
+        suspend fun save() = assertTrue(store.pushUpsert(requireNotNull(store.uiState.value.editingNoteId)))
+        store.updateNoteBody(store.createNote(), "Buy milk")
+        save()
+        assertTrue(store.syncWithAgent())
+        assertEquals("" to "Buy milk", words())
+        val id = requireNotNull(store.uiState.value.editingNoteId)
+        store.updateNoteBody(id, "Buy milk and eggs\nToday")
+        save()
+        assertEquals("Buy milk and eggs\nToday", agent.notes.single().content)
+        store.updateNoteTitle(id, "Shopping ")
+        save()
+        assertEquals("Shopping " to "Buy milk and eggs\nToday", words())
+        assertEquals("Shopping\nBuy milk and eggs\nToday", agent.notes.single().content)
+        store.updateNoteTitle(id, "")
+        store.updateNoteBody(id, "\n")
+        save()
+        assertEquals("" to "\n", words())
+        agent.write(agent.notes.single(), "Alpha\nwrote this")
+        agent.revision++
+        assertTrue(store.syncWithAgent())
+        assertEquals("Alpha" to "wrote this", words())
+        store.closeEditor()
+
+        store.updateNoteBody(store.createNote(), "Buy milk")
+        val held = CompletableDeferred<Unit>()
+        agent.hold = held
+        val sync = launch(start = CoroutineStart.UNDISPATCHED) { store.syncWithAgent() }
+        store.updateNoteBody(requireNotNull(store.uiState.value.editingNoteId), "Buy milk and eggs")
+        held.complete(Unit)
+        sync.join()
+        save()
+        assertEquals("" to "Buy milk and eggs", words())
+        assertEquals("Buy milk and eggs", agent.notes.last().content)
+    }
+
+    // spec/app/notes/editor.md, "A save lands, finds a newer revision, finds the note deleted, or fails, and only the phone's answer to the last save counts"
+    @Test
+    fun aFirstSaveSentAgainWithMoreWordsKeepsOneNoteAndSendsThemAll() = runTest {
+        for (imported in listOf(false, true)) {
+            val agent = FakeNotesAgent()
+            val store = buildStore(agent.probe)
+            val id = store.createNote()
+            store.updateNoteBody(id, "Call")
+            agent.hold = CompletableDeferred()
+            val cut = launch(start = CoroutineStart.UNDISPATCHED) { store.pushUpsert(id) }
+            cut.cancel()
+            cut.join()
+            agent.hold = null
+            store.updateNoteBody(id, "Call the plumber")
+            if (imported) assertTrue(store.pushUpsert(store.createNote(initialTitle = "Other", openInEditor = false)))
+            assertTrue(store.pushUpsert(id))
+            assertEquals("agent-1", store.uiState.value.editingNoteId)
+            assertTrue(store.pushUpsert("agent-1"))
+            assertEquals("Call the plumber", agent.notes.first().content)
+            assertEquals("Call the plumber", store.uiState.value.editingNote?.body)
+            assertEquals(agent.notes.map { it.id }.toSet(), store.uiState.value.notes.map { it.id }.toSet())
+            assertTrue(store.pendingDirtyNoteIds().isEmpty())
+        }
+        val call = "Call the plumber"
+        val wanted = mapOf(
+            "titled" to listOf("Todo\n$call"),
+            "added there" to listOf("$call\nNumber is 555"),
+            "rewritten there" to listOf("Call Ann", call),
+            "both" to listOf("$call\nNumber is 555", "Todo\n$call"),
+            "copy edited" to listOf("Mine", call),
+            "copy deleted" to listOf("Todo\n$call"),
+        )
+        for ((case, contents) in wanted) for (imported in listOf(false, true)) {
+            if (!imported && case.startsWith("copy")) continue
+            val agent = FakeNotesAgent()
+            val store = buildStore(agent.probe)
+            val id = store.createNote()
+            store.updateNoteBody(id, call)
+            agent.loseReply = true
+            assertFalse(store.pushUpsert(id))
+            agent.loseReply = false
+            val other = store.createNote(initialTitle = "Other", openInEditor = false)
+            if (imported) assertTrue(store.pushUpsert(other)) else store.deleteNote(other)
+            if (case.endsWith("there") || case == "both") {
+                assertTrue(agent.write(agent.notes.first(), contents.first()))
+                agent.revision++
+            }
+            if (case in setOf("titled", "both", "copy deleted")) store.updateNoteTitle(id, "Todo")
+            if (case == "copy edited") store.updateNoteTitle("agent-1", "Mine")
+            if (case == "copy deleted") {
+                store.deleteNote("agent-1")
+                assertTrue(store.pushDelete("agent-1"))
+                assertTrue(store.pushUpsert(id))
+                assertEquals(setOf("agent-1"), store.uiState.value.deletedElsewhere)
+                store.openNote("agent-1")
+                assertTrue(store.keepAsNew(requireNotNull(store.uiState.value.editingNote)))
+            }
+            repeat(3) { store.syncWithAgent() }
+            val label = "$case, imported: $imported"
+            assertTrue(label, store.syncWithAgent())
+            assertEquals(label, contents.toSet(), agent.notes.map { it.content }.toSet() - "Other")
+            assertEquals(label, contents.size + if (imported) 1 else 0, agent.notes.size)
+            assertEquals(label, agent.notes.map { it.id }.toSet(), store.uiState.value.notes.map { it.id }.toSet())
+            assertTrue(label, store.pendingDirtyNoteIds().isEmpty())
+        }
+    }
+
+    // spec/app/notes/trash.md, "Only the owner deletes a note, from the editor, and only when nothing else is being done; deleting moves it to Recently deleted"
+    @Test
+    fun aNoteTheAgentRefusesDoesNotStopTheOthersFromBeingDeleted() = runTest {
+        val agent = FakeNotesAgent()
+        agent.notes += listOf(agent.Row("long-1", "Long"), agent.Row("other-1", "Other"))
+        agent.revision = 1
+        val store = buildStore(agent.probe)
+        assertTrue(store.syncWithAgent())
+        store.updateNoteBody("long-1", "a".repeat(20_002))
+        assertFalse(store.syncWithAgent())
+        assertEquals(1, store.uiState.value.displayedRevision)
+        store.deleteNote("other-1")
+        assertTrue(store.pushDelete("other-1"))
+        assertFalse(store.syncWithAgent())
+        assertTrue(store.eraseTrashedNote("other-1", "2026-12-08T18:02:00Z"))
+        assertEquals(listOf("long-1"), store.pendingDirtyNoteIds())
+        store.updateNoteTitle("long-1", "")
+        store.updateNoteBody("long-1", " \n")
+        assertTrue(store.syncWithAgent())
+        assertEquals("Untitled", agent.notes.single().content)
+    }
+
+    // spec/app/notes/editor.md, "When the note was deleted meanwhile, only the owner keeps the draft as a new note or discards it"
+    @Test
+    fun anEditedNoteDeletedElsewhereWaitsForTheOwnerWithoutStoppingTheOthers() = runTest {
+        for (choice in listOf("keep", "discard", "undo", "open")) {
+            val agent = FakeNotesAgent()
+            agent.notes += listOf(agent.Row("gone-1", "Plan"), agent.Row("other-1", "Other"))
+            agent.revision = 1
+            val disk = InMemoryNotesPersistence()
+            var store = buildStore(agent.probe, disk)
+            assertTrue(store.syncWithAgent())
+            store.openNote("gone-1")
+            store.updateNoteBody("gone-1", "My words")
+            agent.trash += agent.notes.removeAt(0)
+            agent.revision++
+            if (choice == "open") {
+                assertFalse(store.pushUpsert("gone-1"))
+            } else {
+                store = buildStore(agent.probe, disk)
+                repeat(2) { assertFalse(store.syncWithAgent()) }
+                store.deleteNote("other-1")
+                assertTrue(store.pushDelete("other-1"))
+                store.openNote("gone-1")
+            }
+            assertEquals("My words", store.uiState.value.editingNote?.body)
+            assertEquals(setOf("gone-1"), store.uiState.value.deletedElsewhere)
+            assertFalse("gone-1" in agent.notes.map { it.id })
+            if (choice == "keep" || choice == "open") {
+                assertTrue(store.keepAsNew(requireNotNull(store.uiState.value.editingNote)))
+            } else {
+                store.deleteNote("gone-1")
+                assertTrue(store.uiState.value.notes.isEmpty())
+                if (choice == "undo") store.undoDelete()
+            }
+            assertTrue(store.syncWithAgent())
+            val mine = agent.notes.filter { it.content == "Plan\nMy words" }
+            assertEquals(if (choice == "discard") 0 else 1, mine.size)
+            assertEquals(agent.notes.map { it.id }, store.uiState.value.notes.map { it.id })
+            assertEquals(agent.notes.map { it.id }, disk.loadAll().map { it.id })
+            assertTrue("gone-1" in agent.trash.map { it.id })
+            assertTrue(store.pendingDirtyNoteIds().isEmpty())
+        }
+    }
+
+    // spec/app/notes/trash.md, "Story: Delete a note and get it back"; spec/app/notes/trash.md, "The recording of an erased voice note is erased after it, and its outcome is kept honestly"
+    @Test
+    fun aDeletedAccountNoteKeepsItsRecordingUntilItIsErased() = runTest {
+        for (elsewhere in listOf(false, true)) {
+            val agent = FakeNotesAgent()
+            agent.notes += agent.Row("voice-1", "Talk")
+            agent.revision = 1
+            val disk = InMemoryNotesPersistence()
+            val erased = mutableListOf<String>()
+            var store = buildStore(agent.probe, disk, eraseClip = { erased += it; erased.size > 1 })
+            assertTrue(store.syncWithAgent())
+            store.openNote("voice-1")
+            store.beginVoiceRecording("voice-1")
+            val clip = requireNotNull(store.finishVoiceRecording("voice-1", "/voice_clip.aac", 900L, "clip"))
+            suspend fun delete() {
+                if (elsewhere) {
+                    agent.trash += agent.notes.removeAt(0)
+                    agent.revision++
+                } else {
+                    store.deleteNote("voice-1")
+                    assertTrue(store.pushDelete("voice-1"))
+                    store.dismissUndoDelete()
+                }
+                store = buildStore(agent.probe, disk, eraseClip = { erased += it; erased.size > 1 })
+                assertTrue(store.syncWithAgent())
+                assertTrue(store.uiState.value.notes.isEmpty())
+            }
+            delete()
+            assertTrue(store.restoreTrashedNote("voice-1", "2026-12-08T18:02:00Z"))
+            assertEquals(listOf(clip), store.uiState.value.notes.single().voiceClips)
+            assertEquals(listOf(clip), disk.loadAll().single().voiceClips)
+            assertTrue(erased.isEmpty())
+            delete()
+            assertTrue(store.eraseTrashedNote("voice-1", "2026-12-08T18:02:00Z"))
+            assertTrue(store.syncWithAgent())
+            assertTrue(store.syncWithAgent())
+            assertEquals(listOf(clip.filePath, clip.filePath), erased)
+        }
+        val agent = FakeNotesAgent()
+        val erased = mutableListOf<String>()
+        val store = buildStore(agent.probe, eraseClip = { erased += it; true })
+        val id = store.createNote(initialTitle = "Talk")
+        store.beginVoiceRecording(id)
+        val clip = requireNotNull(store.finishVoiceRecording(id, "/voice_clip.aac", 900L, "clip"))
+        store.deleteNote(id)
+        store.undoDelete()
+        val held = CompletableDeferred<Unit>()
+        agent.hold = held
+        val saving = launch(start = CoroutineStart.UNDISPATCHED) { store.pushUpsert(id) }
+        store.deleteNote(id)
+        held.complete(Unit)
+        saving.join()
+        assertTrue(store.pushDelete("agent-1"))
+        store.dismissUndoDelete()
+        assertTrue(store.syncWithAgent())
+        assertTrue(erased.isEmpty())
+        assertTrue(store.restoreTrashedNote("agent-1", "2026-12-08T18:02:00Z"))
+        assertEquals(listOf(clip), store.uiState.value.notes.single().voiceClips)
+        store.deleteNote("agent-1")
+        assertTrue(store.pushDelete("agent-1"))
+        store.dismissUndoDelete()
+        assertTrue(store.eraseTrashedNote("agent-1", "2026-12-08T18:02:00Z"))
+        assertEquals(listOf(clip.filePath), erased)
     }
 
     @Test
@@ -290,6 +617,18 @@ class NotesAgentSyncTest {
         assertEquals(NotesJsonParser.parse(link.replace(""""url"""", """"tint":"MIST","url"""")), tinted["format"])
         val converted = clip.copy(checklist = checked.checklist)
         assertNull(NotesJsonCodec.encodeUpdateNoteBody(converted, snapshot, setOf(NoteField.ITEMS)))
+
+        val appended = """[{"id":"shop-1:1","t":"Eggs","done":false},{"id":"shop-1:2","t":"Bread","done":false},{"t":"Tea","done":false}]"""
+        val row = noteRow("shop-1", "Shop", "", ""","format":{"kind":"list","data":{"items":$appended}}""")
+        val shared = requireNotNull(NotesJsonCodec.parseStateResponse("""{"success":true,"data":${stateOf(1, row)}}"""))
+        val shop = shared.notes.single()
+        assertEquals(3, shop.checklist.map { it.id }.toSet().size)
+        val ticked = NotesOrganizer.toggleChecklistItem(shop, shop.checklist.last().id, 100)
+        assertEquals(listOf("Tea"), ticked.checkedItems.map { it.text })
+        assertNotNull(NotesJsonCodec.encodeUpdateNoteBody(ticked, shared, setOf(NoteField.ITEMS))?.body)
+        val cached = shop.checklist.map { it.copy(id = "same") }
+        val reloaded = NotesDbSchema.deserializeChecklist(NotesDbSchema.serializeChecklist(cached))
+        assertEquals(3, reloaded.map { it.id }.toSet().size)
     }
 
     // spec/app/notes/editor.md, "A new note keeps its creation number until it is saved"

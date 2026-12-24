@@ -5,8 +5,13 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
 import ai.alphacompute.nativeapp.common.ipc.ContextRegistryChannel
 import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.ResidentSessions
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.IBinder
 import android.os.Looper
+import android.provider.Settings
 import android.view.ViewGroup
 import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.Recomposer
@@ -18,9 +23,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -28,6 +35,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.util.ReflectionHelpers
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w360dp-h780dp-mdpi")
@@ -100,11 +108,56 @@ class CalendarContextLifecycleTest {
         prior?.close()
     }
 
-    @Suppress("UNCHECKED_CAST")
-    private fun ownerSessionFlow(activity: CalendarActivity): MutableStateFlow<ResidentSession?> {
+    private fun calendarTask(activity: CalendarActivity): CalendarTask {
         val taskMethod = CalendarActivity::class.java.getDeclaredMethod("getTask")
         taskMethod.isAccessible = true
-        val task = taskMethod.invoke(activity) as CalendarTask
+        return taskMethod.invoke(activity) as CalendarTask
+    }
+
+    // spec/app/calendar/index.md, "Calendar opened on a day shows that day's timeline, with nothing open over it"
+    @Test
+    fun openingADayFromAnotherAppClosesTheEventLeftOpen() {
+        val controller = Robolectric.buildActivity(CalendarActivity::class.java).create()
+        val store = calendarTask(controller.get()).store
+        runBlocking { store.saveDraft(store.openNewEventDraft(prefillTitle = "Left open")) }
+        assertEquals("Left open", store.uiState.value.selectedEvent?.title)
+        val day = store.today().plusDays(1)
+        val noon = day.atTime(12, 0).atZone(store.currentZone()).toInstant().toEpochMilli()
+        controller.newIntent(Intent(Intent.ACTION_VIEW, Uri.parse("content://com.android.calendar/time/$noon")))
+        val shown = store.uiState.value
+        assertNull(shown.selectedEventId)
+        assertEquals(day to CalendarViewMode.DAY, shown.selectedDate to shown.viewMode)
+        controller.destroy()
+    }
+
+    // spec/app/calendar/index.md, "After asking, "Open Calendar settings" sends the owner to Android's settings"
+    @Test
+    fun askingAgainWhenAndroidShowsNoDialogOpensCalendarsSettings() {
+        val controller = Robolectric.buildActivity(CalendarActivity::class.java).setup()
+        val activity = controller.get()
+        val request = CalendarActivity::class.java.getDeclaredMethod("requestAccess", Array<String>::class.java)
+        request.isAccessible = true
+        fun settingsAfterRefusal(): Boolean {
+            request.invoke(activity, arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR))
+            val asked = shadowOf(activity).lastRequestedPermission
+            ReflectionHelpers.setField(activity, "mHasCurrentPermissionsRequest", false)
+            activity.onRequestPermissionsResult(
+                asked.requestCode, asked.requestedPermissions,
+                IntArray(asked.requestedPermissions.size) { PackageManager.PERMISSION_DENIED },
+            )
+            return generateSequence { shadowOf(activity).nextStartedActivity }
+                .any { it.action == Settings.ACTION_APPLICATION_DETAILS_SETTINGS }
+        }
+        assertFalse(settingsAfterRefusal())
+        assertTrue(settingsAfterRefusal())
+        shadowOf(activity.packageManager).setShouldShowRequestPermissionRationale(Manifest.permission.READ_CALENDAR, true)
+        assertFalse(settingsAfterRefusal())
+        controller.pause().stop().destroy()
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun ownerSessionFlow(activity: CalendarActivity): MutableStateFlow<ResidentSession?> {
+        val task = calendarTask(activity)
         // Ensure ResidentSessions is initialized before reading its backing flow.
         task.agentProbe.ownerSession
         val sessionsField = task.agentProbe.javaClass.getDeclaredField("sessions")

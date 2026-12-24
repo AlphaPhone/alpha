@@ -22,7 +22,7 @@ import { Effect } from "effect";
 import { useCallback, useRef, useState } from "react";
 import { Machine as DriveMachine } from "../../gen/app__drive.effect.vibe";
 import { useMachine as useDrive } from "../../gen/app__drive.react.ts";
-import { canBatchMutation, canBeginMutation } from "../../gen/app__drive.ts";
+import { canBatchMutation, canBeginMutation, createTargetFolder } from "../../gen/app__drive.ts";
 import { useMachine as useAgentDrive } from "../../gen/app__drive__agent.react.ts";
 import { Machine as SharingMachine } from "../../gen/app__drive__sharing.effect.vibe";
 import { useMachine as useSharing } from "../../gen/app__drive__sharing.react.ts";
@@ -34,7 +34,7 @@ import {
   canStageExternalShare,
   canUpdateInternalCollaboratorRole,
 } from "../../gen/app__drive__sharing.ts";
-import { From, untimed } from "../runtime/index.vibe";
+import { From, Time, untimed } from "../runtime/index.vibe";
 import { useTimed } from "../runtime/ui.tsx";
 import {
   exportOptionsFor,
@@ -55,9 +55,9 @@ import {
   uiSortKeyOf,
   uiTypeFilterOf,
 } from "./mapping.ts";
-import { type DriveLocalOverlay, type DriveRuntime, buildSharePanelEvent, dispatchProposalDecision, driveStoreOf, driveUiAccounts, openSettingsView, runWithDriveClient, stageDeleteForeverForFile, updateDriveStore, useDriveStore } from "./runtime.ts";
+import { type DriveLocalOverlay, type DriveRuntime, buildSharePanelEvent, dispatchProposalDecision, driveStoreOf, driveUiAccounts, folderTrailOf, openSettingsView, runWithDriveClient, stageDeleteForeverForFile, updateDriveStore, useDriveStore } from "./runtime.ts";
 import { syncDriveAccounts } from "./shell.vibe";
-import { DriveStore } from "./store.vibe";
+import { DriveStore, withChangedFile } from "./store.vibe";
 
 export interface DriveOverlaysProps {
   readonly runtime: DriveRuntime;
@@ -233,8 +233,7 @@ function DriveSearchOverlay({ runtime, onOpenFile, onOpenOverlay }: {
   if (!d || !d.searching) return null;
 
   const offlineSet = new Set(snap.offlineFileIds);
-  const newestModified = snap.files[0]?.modifiedTime ?? "";
-  const currentYear = /^\d{4}/u.test(newestModified) ? Number(newestModified.slice(0, 4)) : 2026;
+  const currentYear = new Date(runtime.runSync(Effect.flatMap(Time, (time) => time.latest()))).getFullYear();
   const uiModified = d.filters.modified === "Today" ? "today"
     : d.filters.modified === "Last7Days" ? "7d"
     : d.filters.modified === "Last30Days" ? (snap.customStart || snap.customEnd ? "custom" : "30d")
@@ -262,7 +261,7 @@ function DriveSearchOverlay({ runtime, onOpenFile, onOpenOverlay }: {
       query={d.query}
       filters={{
         type: uiTypeFilterOf(d.filters.typeFilter),
-        people: snap.personFilterEmail,
+        people: d.filters.person > 0 ? snap.personFilterEmail : null,
         modified: uiModified,
         customStart: snap.customStart,
         customEnd: snap.customEnd,
@@ -273,6 +272,8 @@ function DriveSearchOverlay({ runtime, onOpenFile, onOpenOverlay }: {
       recentSearches={snap.recentSearches}
       recentFiles={summaries.slice(0, 5)}
       results={summaries}
+      onLoadMore={drive.can({ type: "loadMore" }, "Owner") ? () => void drive.send({ type: "loadMore" }, From.owner) : undefined}
+      onRetry={drive.can({ type: "retryListing" }, "Owner") ? () => void drive.send({ type: "retryListing" }, From.owner) : undefined}
       onClose={() => { if (drive.can({ type: "closeSearch" }, "Owner")) void drive.send({ type: "closeSearch" }, From.owner); }}
       onQueryChange={(q) => sendSearch(q, d.filters)}
       onCommitQuery={() => {
@@ -407,7 +408,7 @@ function DriveConfirmOverlays({ runtime }: { readonly runtime: DriveRuntime }) {
           confirmLabel="Use long download"
           onCancel={() => {
             updateDriveStore(runtime, (now) => ({ ...now, lastNotice: "Export cancelled" }));
-            if (drive.can({ type: "selectTab", tab: d.tab }, "Owner")) void drive.send({ type: "selectTab", tab: d.tab }, From.owner);
+            if (drive.can({ type: "dismissExportLimit" }, "Owner")) void drive.send({ type: "dismissExportLimit" }, From.owner);
           }}
           onConfirm={() => { if (drive.can({ type: "startExportFallback" }, "Owner")) void drive.send({ type: "startExportFallback" }, From.owner); }}
         />
@@ -487,9 +488,9 @@ function DriveOverflowActionSheet({ runtime, overlay, onOverlayChange, onStartDo
             void runtime.runPromise(Effect.gen(function* () {
               const st = yield* DriveStore;
               const dm = yield* DriveMachine;
-              yield* st.setStagedMutation({ starred: nextStar });
               const cur = yield* dm.get();
               if (canBeginMutation(cur, "ToggleStar", overflowNum, overflowKind, 0, "Owner")) {
+                yield* st.setStagedMutation({ starred: nextStar });
                 yield* dm.send({ type: "beginMutation", kind: "ToggleStar", target: overflowNum, targetKind: overflowKind, dest: 0 }, From.owner);
               }
             }).pipe(Effect.ignore));
@@ -573,12 +574,11 @@ function DriveOverflowActionSheet({ runtime, overlay, onOverlayChange, onStartDo
   );
 }
 
-function DriveDetailsOverlay({ runtime, file, onClose, onManageAccess, onUpdateFile }: {
+function DriveDetailsOverlay({ runtime, file, onClose, onManageAccess }: {
   readonly runtime: DriveRuntime;
   readonly file: DriveFile;
   readonly onClose: () => void;
   readonly onManageAccess: (file: DriveFile) => void;
-  readonly onUpdateFile: (updated: DriveFile) => void;
 }) {
   const drive = useDrive(runtime);
   const snap = useDriveStore(runtime);
@@ -620,22 +620,18 @@ function DriveDetailsOverlay({ runtime, file, onClose, onManageAccess, onUpdateF
       const res = yield* Effect.result(client.updateFile(file.id, { description: nextDesc }, scope));
       if (res._tag === "Success") {
         yield* st.rememberFiles([res.success]);
-        yield* st.update((now) => ({
-          ...now,
-          files: now.files.map((f) => f.id === res.success.id ? res.success : f),
-          lastNotice: "Description saved",
-        }));
-        onUpdateFile(res.success);
+        yield* st.update((now) => ({ ...withChangedFile(now, res.success), lastNotice: "Description saved" }));
       } else {
+        setCommittedDesc((now) => now === nextDesc ? st.fileById(file.id)?.description ?? "" : now);
         yield* st.update((now) => ({ ...now, lastNotice: "Could not save description" }));
       }
     }));
-  }, [committedDesc, d, descDraft, file.id, onUpdateFile, runtime]);
+  }, [committedDesc, d, descDraft, file.id, runtime]);
 
   const latestFile = store.fileById(file.id) ?? file;
   const collaborators = snap.permissionsFileId === file.id ? extractSharingSnapshot(snap.permissions).collaborators : [];
   const details = {
-    ...toFileDetails(latestFile, snap.folderTrail.at(-1)?.name ?? "My Drive", collaborators, snap.commentsByFile.get(file.id) ?? []),
+    ...toFileDetails(latestFile, (d ? folderTrailOf(d, snap, store) : []).at(-1)?.name ?? "My Drive", collaborators, snap.commentsByFile.get(file.id) ?? []),
     description: descDraft,
   };
 
@@ -680,7 +676,6 @@ function DriveMoveAndPromptOverlays({ runtime, overlay, onOverlayChange }: {
   readonly onOverlayChange: (next: DriveLocalOverlay) => void;
 }) {
   const drive = useTimed(runtime, useDrive);
-  const snap = useDriveStore(runtime);
   const store = driveStoreOf(runtime);
   const [promptDraft, setPromptDraft] = useState("");
   const [promptSeedKey, setPromptSeedKey] = useState("");
@@ -869,16 +864,17 @@ function DriveMoveAndPromptOverlays({ runtime, overlay, onOverlayChange }: {
           if (overlay.kind !== "prompt" || !name) return;
           const action = overlay.action;
           const file = overlay.file;
-          const currentFolderId = d.tab === "FilesTab" && d.drawerView === "NoDrawerView" ? snap.folderTrail.at(-1)?.fileId : undefined;
+          const currentFolderId = store.fileIdByNumber(createTargetFolder(d));
           void runtime.runPromise(Effect.gen(function* () {
             const st = yield* DriveStore;
             const dm = yield* DriveMachine;
-            yield* st.setStagedMutation({ name, ...(currentFolderId ? { folderId: currentFolderId } : {}) });
+            const staged = { name, ...(currentFolderId ? { folderId: currentFolderId } : {}) };
             const cur = yield* dm.get();
             if (action === "rename" && file) {
               const target = st.fileNumber(file.id);
               const targetKind = fileKindOfMime(file.mimeType);
               if (canBeginMutation(cur, "RenameItem", target, targetKind, 0, "Owner")) {
+                yield* st.setStagedMutation(staged);
                 yield* dm.send({ type: "beginMutation", kind: "RenameItem", target, targetKind, dest: 0 }, From.owner);
               }
             } else {
@@ -887,6 +883,7 @@ function DriveMoveAndPromptOverlays({ runtime, overlay, onOverlayChange }: {
                 : action === "newSheet" ? "CreateSheet"
                 : "CreateSlide";
               if (canBeginMutation(cur, mutKind, 0, "DriveFolder", 0, "Owner")) {
+                yield* st.setStagedMutation(staged);
                 yield* dm.send({ type: "beginMutation", kind: mutKind, target: 0, targetKind: "DriveFolder", dest: 0 }, From.owner);
               }
             }
@@ -996,7 +993,6 @@ export function DriveOverlays({ runtime, overlay, onOverlayChange, onOpenFile, o
           file={overlay.file}
           onClose={() => onOverlayChange({ kind: "none" })}
           onManageAccess={(f) => openSharePanel(f, true)}
-          onUpdateFile={(updated) => onOverlayChange({ kind: "details", file: updated })}
         />
       ) : null}
 

@@ -3,15 +3,20 @@ package ai.alphacompute.nativeapp.signal
 import ai.alphacompute.nativeapp.chatkit.ChatMessageBubble
 import ai.alphacompute.nativeapp.chatkit.JsonParser
 import android.content.ClipboardManager
+import android.os.Looper
 import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import java.time.Duration
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -19,6 +24,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -47,6 +53,42 @@ class SignalAccessibilityTest {
             assertTrue(row.boundsInRoot.height >= 48f)
             assertTrue(row.config[SemanticsActions.OnClick].action!!.invoke())
             assertEquals(1, presses)
+        }
+    }
+
+    // spec/app/signal/index.md, "Story: Link and use my Signal account on my phone"
+    @Test
+    fun aMessageArrivingInAFullConversationScrollsIntoView() {
+        Robolectric.buildActivity(ComponentActivity::class.java).setup().use { controller ->
+            val chat = SignalChat("aci:maya", "direct", "Maya")
+            fun showing(ids: IntRange) = SignalUiState(
+                status = SignalStatus(SignalConnectionState.CONNECTED, connected = true, linking = false),
+                chats = listOf(chat),
+                activeChatId = chat.id,
+                messages = ids.map {
+                    SignalMessage("$it", chat.id, "aci:maya", "Maya", "inbound", "Message $it", it.toLong(), true)
+                },
+            )
+            var state by mutableStateOf(showing(1..50))
+            val view = ComposeView(controller.get())
+            controller.get().setContentView(view)
+            view.setContent {
+                SignalScreen(
+                    mounts = SignalScreenMounts {}, uiState = state,
+                    onRetryStatus = {}, onSyncFromPhone = {}, onMarkListedRead = {}, onDeviceNameChange = {}, onStartLink = {},
+                    onPollLinkStatus = {}, onFilterChange = {}, onSearchChange = {}, onRunSearch = {}, onOpenChat = { _, _ -> },
+                    onCloseChat = {}, onComposerChange = {}, onSendMessage = {}, onRequestAiDraft = {}, onPhotoViewerChange = {},
+                    onInChatSearchToggle = {}, onInChatSearchQueryChange = {}, onRunInChatSearch = {}, onEditProposal = {},
+                    onApproveProposal = {}, onDeclineProposal = {}, onUnlinkConfirmChange = {}, onConfirmUnlink = {}, onDismissBanner = {},
+                )
+            }
+            fun shows(body: String): Boolean {
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(3))
+                return (view.getChildAt(0) as ViewRootForTest).semanticsOwner.rootSemanticsNode.walk().any { it.shows(body) }
+            }
+            assertTrue(shows("Message 50"))
+            state = showing(2..51)
+            assertTrue(shows("Message 51"))
         }
     }
 

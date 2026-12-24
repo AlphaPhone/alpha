@@ -2,8 +2,9 @@ package ai.alphacompute.alphaphone.browser;
 
 import java.net.URI;
 import java.util.Iterator;
-import java.util.Locale;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -29,15 +30,18 @@ public final class AlphaPageContext {
  public static final long READ_DEADLINE_MS = 1000L, READ_RETRY_MS = 150L;
  public static final String SENSITIVE_PAGE = "sensitive-page", UNREADABLE = "unreadable";
  private static final Set<String> KEYS = Set.of("text", "truncated", "selection", "links", "withheld");
+ /** Its authority, then its path and query as the page wrote them, without the fragment. */
+ private static final Pattern HTTPS_ADDRESS = Pattern.compile("(?is)https://([^/?#]+)([^#\\s\\p{Cntrl}]*)(?:#.*)?");
 
  /** The address the agent may see: HTTPS without credentials or fragment, or null. */
  public static String address(String value) {
   try {
    if (value == null || value.length() > 8192) return null;
-   URI uri = new URI(value);
-   if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null || uri.getRawUserInfo() != null) return null;
-   String result = new URI(uri.getScheme().toLowerCase(Locale.ROOT), uri.getRawAuthority(), uri.getRawPath(), null, null).toString();
-   if (uri.getRawQuery() != null) result = result + "?" + uri.getRawQuery();
+   Matcher parts = HTTPS_ADDRESS.matcher(value);
+   if (!parts.matches()) return null;
+   URI site = new URI("https://" + parts.group(1));
+   if (site.getHost() == null || site.getRawUserInfo() != null) return null;
+   String result = site + parts.group(2);
    return result.length() <= URL_MAX ? result : null;
   } catch (Exception error) {
    return null;
@@ -46,14 +50,8 @@ public final class AlphaPageContext {
 
  /** The origin (scheme and authority without path or query), for a page whose text is withheld. */
  public static String origin(String value) {
-  try {
-   String safe = address(value);
-   if (safe == null) return null;
-   URI uri = new URI(safe);
-   return new URI(uri.getScheme(), uri.getRawAuthority(), null, null, null).toString();
-  } catch (Exception error) {
-   return null;
-  }
+  String safe = address(value);
+  return safe == null ? null : safe.replaceFirst("(https://[^/?]*).*", "$1");
  }
 
  /** A page title as one bounded line. */

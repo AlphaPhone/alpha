@@ -373,11 +373,14 @@ object CameraIntentParser {
     }
 }
 
+private const val DISMISSED_CODE_MS = 5_000L
+
 class CameraStore(
     initialState: CameraUiState = CameraUiState(),
 ) {
     private val _uiState = MutableStateFlow(initialState)
     val uiState: StateFlow<CameraUiState> = _uiState.asStateFlow()
+    private val dismissedCodes = mutableMapOf<String, Long>()
 
     internal fun retainScans(processingPage: Boolean): CameraStore? {
         val state = _uiState.value
@@ -574,8 +577,13 @@ class CameraStore(
     }
 
     fun onCodeDetected(code: DetectedCode) {
+        val dismissedAtMs = dismissedCodes.remove(code.rawValue)
+        if (dismissedAtMs != null && code.detectedAtMs - dismissedAtMs < DISMISSED_CODE_MS) {
+            dismissedCodes[code.rawValue] = code.detectedAtMs
+            return
+        }
         _uiState.update { state ->
-            if (!state.qrScanEnabled || state.mode != CameraMode.PHOTO || state.launchMode.isSecure) {
+            if (!state.qrScanEnabled || state.mode != CameraMode.PHOTO || state.launchMode.isSecure || state.countdownRemainingSec != null) {
                 state
             } else {
                 state.copy(detectedCode = code)
@@ -583,7 +591,12 @@ class CameraStore(
         }
     }
 
-    fun dismissDetectedCode() {
+    fun dismissDetectedCode(nowMs: Long = System.currentTimeMillis()) {
+        _uiState.value.detectedCode?.let { dismissedCodes[it.rawValue] = nowMs }
+        clearDetectedCode()
+    }
+
+    fun clearDetectedCode() {
         _uiState.update { it.copy(detectedCode = null) }
     }
 
@@ -658,7 +671,7 @@ class CameraStore(
     }
 
     fun clearLastSavedPdfUri() {
-        _uiState.update { it.copy(lastSavedPdfUri = null) }
+        _uiState.update { if (it.launchMode == CameraLaunchMode.DOCUMENT_SCAN) it else it.copy(lastSavedPdfUri = null) }
     }
 
     fun setZoomRatio(requestedRatio: Float): Float {

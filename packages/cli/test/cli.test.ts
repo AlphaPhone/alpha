@@ -2127,6 +2127,24 @@ sys.exit(2)
       expect(result.data.ready).toBe(true);
       expect(result.data.plan.missingTools).toEqual([]);
       expect(result.data.plan.systemImagePresent).toBe(false);
+
+      const named = createRecorder();
+      expect(await runCli({ argv: ["suite", "emulator-e2e", "--dry-run", "--avd", "MyAvd", "--json"], commands, rootDir: templateRoot, cwd: templateRoot, io: named.io })).toBe(0);
+      expect((parseJson(named.out()) as { readonly data: EmulatorE2eReport }).data.stages[0]?.detail).toContain("AVD MyAvd ");
+
+      for (const dir of ["emulator", "cmdline-tools/latest/bin", "system-images/android-35/google_apis/x86_64"]) fs.mkdirSync(path.join(sdk, dir), { recursive: true });
+      const script = (file: string, body: string) => fs.writeFileSync(path.join(sdk, file), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+      fs.rmSync(path.join(sdk, "platform-tools/adb"));
+      script("platform-tools/adb", "exit 0");
+      script("cmdline-tools/latest/bin/avdmanager", "exit 0");
+      script("emulator/emulator", `if [ "$1" = -list-avds ]; then echo MyAvd; exit 0; fi\necho $$ > "${sdk}/emulator.pid"\nexec sleep 120`);
+      fs.writeFileSync(path.join(sdk, "core-debug.apk"), "");
+      vi.stubEnv("ANDROID_AVD_HOME", path.join(sdk, "avd"));
+      const neverBoots = createRecorder();
+      expect(await runCli({ argv: ["suite", "emulator-e2e", "--avd", "MyAvd", "--apk-dir", sdk, "--timeout", "3"], commands, rootDir: templateRoot, cwd: templateRoot, io: neverBoots.io })).toBe(1);
+      expect(neverBoots.err()).toContain("did not finish booting");
+      const pid = Number(fs.readFileSync(path.join(sdk, "emulator.pid"), "utf8"));
+      expect(() => process.kill(pid, 0)).toThrow("ESRCH");
     } finally {
       vi.unstubAllEnvs();
       fs.rmSync(sdk, { recursive: true, force: true });
@@ -2146,6 +2164,7 @@ sys.exit(2)
     expect(sortApksCoreFirst([
       "apps/app/android/suite/out/notes-debug.apk",
       "apps/app/artifacts/launcher-debug.apk",
+      "apps/app/artifacts/core-debug.apk",
       "apps/app/artifacts/alpha-launcher-debug.apk",
       "apps/app/artifacts/ai.alphacompute.alphaphone-debug.apk",
       "apps/app/android/suite/out/browser-debug.apk",
@@ -2153,6 +2172,7 @@ sys.exit(2)
     ])).toEqual([
       "apps/app/artifacts/ai.alphacompute.alphaphone-debug.apk",
       "apps/app/artifacts/alpha-launcher-debug.apk",
+      "apps/app/artifacts/core-debug.apk",
       "apps/app/artifacts/launcher-debug.apk",
       "apps/app/android/suite/out/browser-debug.apk",
       "apps/app/android/suite/out/notes-debug.apk",
@@ -2304,6 +2324,7 @@ sys.exit(2)
     expect(parsed.data.action).toBe("all");
     expect(parsed.data.plan.viewsCount).toBe(18);
     expect(parsed.data.plan.chapterCount).toBe(8);
+    expect(parsed.data.plan.outDir).toBe(path.join(templateRoot, "captures/walkthrough"));
     expect(parsed.data.plan.brandAssetsReady).toBe(true);
     expect(parsed.data.plan.playwrightReady).toBe(true);
     expect(parsed.data.plan.ffmpegPath).not.toBeNull();
@@ -2633,6 +2654,8 @@ sys.exit(2)
         "    install permissions:",
       ].join("\n");
       fs.writeFileSync(overlay, request);
+      await expect(executePixelDeploy({ ...directInstall, screenshotDir: path.join(adbPath, "screenshots") })).rejects.toThrow("ENOTDIR");
+      expect(fs.existsSync(path.join(tmpModels, "local-install"))).toBe(false);
       const denied = await executePixelDeploy(directInstall);
       expect(denied.stages.at(-1)).toMatchObject({
         stage: "install-suite-apks", status: "failed", detail: "Missing ai.alphacompute.permission.AGENT_IPC install grant for ai.alphacompute.os.overlay. Verify Core's signer and reinstall matching APKs after Core.",
@@ -2642,7 +2665,6 @@ sys.exit(2)
       expect(direct.stages).toContainEqual(expect.objectContaining({ stage: "install-suite-apks", status: "passed" }));
       expect([observed("local-install"), observed("updater-state"), observed("updater-job")]).toEqual(["installed", "disabled", "scheduled"]);
       expect(steps.some((step) => step.includes("set-bypassing-role-qualification true"))).toBe(true);
-      expect(steps.some((step) => step.includes("AlphaPhone.auth.bak"))).toBe(true);
       expect(steps.some((step) => step.includes("disable-verity"))).toBe(true);
       expect(steps.some((step) => step.includes("gemma-4-E2B-it-Q4_0.gguf"))).toBe(true);
       for (const role of ["HOME", "ASSISTANT", "DIALER", "SMS"]) expect(steps.some((step) => step.includes(`android.app.role.${role} ai.alphacompute.alphaphone`))).toBe(true);
@@ -2704,6 +2726,7 @@ sys.exit(2)
     const merged = mergeLocalSelfTestStages({ voice: parsedVoice, llm: parsedLlm, agent: parsedAgent });
     expect(merged.completed).toBe(true);
     expect(merged.passed).toBe(true);
+    expect(mergeLocalSelfTestStages({ voice: parsedVoice, llm: parsedLlm, agent: { ...parsedAgent, zeroCloudCredentials: false } }).passed).toBe(false);
     expect(merged.llmOk).toBe(true);
     expect(merged.voiceOk).toBe(true);
     expect(merged.agentOk).toBe(true);
@@ -2734,6 +2757,7 @@ sys.exit(2)
     expect(payload.ok).toBe(true);
     expect(payload.data.mode).toBe("dry-run");
     expect(payload.data.executed).toBe(false);
+    expect([payload.data.screenshotDir, payload.data.modelsDir]).toEqual([path.join(templateRoot, "captures/pixel10a"), path.join(os.homedir(), ".cache/alpha/models")]);
   });
 
   test('ota device fails the OS check when the updater cannot read a channel (spec/release/os.md, "Story: Enrol the image\'s updater")', async () => {
@@ -3233,6 +3257,44 @@ describe('qa voice grades what Alpha did with each sound (spec/app/voice/index.m
     expect([groupOutcome("hard", words, [invalid, invalid]), groupOutcome("measured", never, [pass, { ...fail, always: true }])]).toEqual(["invalid", "fail"]);
     const quiet = quietRates(signalsOf([phase(0, "Speaking"), cloud(10_000, "speech-start"), cloud(11_000, "transcript", { text: "kept" }), cloud(11_500, "transcript", { text: "" }), cloud(12_000, "speech-end", { text: "kept" }), phase(30_000, "Listening")]), at, at + 60_000);
     expect([quiet.speakingMs, quiet.perMinute.speechStarts, quiet.perMinute.interims, quiet.perMinute.noWordInterims, quiet.perMinute.finals, quiet.interims, quiet.finals]).toEqual([30_000, 2, 2, 2, 2, ["kept"], ["kept"]]);
+  });
+
+  test("a run whose phone stops answering still writes its report, and regrading keeps a paired trial failed when its second words were never played", async () => {
+    using dir = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "alpha-voice-lost-"));
+    const script = (name: string, body: string) => fs.writeFileSync(path.join(dir.path, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    script("pactl", "exit 1");
+    script("adb", [
+      'case "$*" in',
+      '  devices) printf "List of devices attached\\nVOICEFIXTURE\\tdevice\\n" ;;',
+      '  *ro.build.type*) echo userdebug ;;',
+      '  *pidof*) echo 42 ;;',
+      '  *"/proc/net/unix"*) echo @webview_devtools_remote_42 ;;',
+      '  *mWakefulness*) echo mWakefulness=Awake ;;',
+      '  *get-stream-volume*) echo "volume is -> 5" ;;',
+      '  *set-volume*) exit 1 ;;',
+      'esac',
+    ].join("\n"));
+    vi.stubEnv("PATH", `${dir.path}:${process.env.PATH ?? ""}`);
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    const qa = async (...args: string[]) => {
+      const recorder = createRecorder();
+      return { code: await runCli({ argv: ["qa", "voice", ...args], commands, rootDir: templateRoot, cwd: templateRoot, io: recorder.io }), said: recorder.err() };
+    };
+    const lost = await qa("--serial", "VOICEFIXTURE", "--cases", "1", "--out", dir.path);
+    const report = path.join(dir.path, "report.json");
+    expect([lost.code, lost.said]).toEqual([1, expect.stringContaining("could not set stream 3 back to 5")]);
+    const written = parseJsonObject(fs.readFileSync(report, "utf8"));
+    expect(written).toMatchObject({ serial: "VOICEFIXTURE", stopped: expect.any(String) as string, cases: [] });
+
+    const played = [...speaking, cloud(300, "speech-start"), cloud(700, "transcript", { text: "wait what", final: false }), call(720, "ElizaCloudSpeech", "cancelCloudSpeech"), phase(730, "Listening"), cloud(760, "audio-end", { interrupted: true }),
+      cloud(2100, "speech-end", { text: "Wait, what time is it?", final: true }), post(4400, "Wait, what time is it?")];
+    const trial = voiceCases(stimulusPlaces("/nowhere")).find((one) => one.id === "21")?.trials[0];
+    fs.writeFileSync(path.join(dir.path, "timeline.json"), JSON.stringify(played));
+    fs.writeFileSync(report, JSON.stringify({ ...written, stopped: undefined, cases: [{ caseId: "21", rep: 0, stimulus: trial?.stimulus.id, kind: "Words", placement: "MidSentence", expect: words, verdictKind: "hard", script: "wait what time is it",
+      window, heard: inRoom, observation: {}, verdict: { outcome: "fail", reasons: [], always: false } }] }));
+    expect((await qa("--regrade", dir.path)).code).toBe(1);
+    expect(parseJsonObject(fs.readFileSync(path.join(dir.path, "report.regraded.json"), "utf8"))).toMatchObject({ cases: [{ observation: { sent: ["Wait, what time is it?"] },
+      verdict: { outcome: "fail", reasons: [expect.stringContaining("the second words were not played")] } }], groups: { fail: 1 } });
   });
 
   test("the audio service's log gives the started, paused and stopped times of Alpha's assistant players only", () => {

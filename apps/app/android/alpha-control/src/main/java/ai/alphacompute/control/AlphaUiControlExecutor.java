@@ -109,7 +109,11 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         int primaryWindowId
     ) {
         private boolean hasActionTarget(AlphaAccessibilityService currentService) {
-            return currentService == service && localRevision > 0 && primaryWindowId >= 0
+            return localRevision > 0 && hasReadTarget(currentService);
+        }
+
+        private boolean hasReadTarget(AlphaAccessibilityService currentService) {
+            return currentService == service && primaryWindowId >= 0
                 && (service == null || service.matchesActivity(packageName, activityName));
         }
 
@@ -198,6 +202,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
     private boolean takeoverAcknowledgedByCoordinator;
     private int takeoverPausedOpId;
     private int takeoverPausedSnapId;
+    private int displayLeaseId;
     private ScheduledExecutorService worker;
     private ExecutorService interruptWorker;
     private volatile String lastObservedPackage = "";
@@ -281,11 +286,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
             : new VirtualDisplaySessionManager(VirtualDisplaySessionManager.fromClient(this.bridgeClient), this::handleSessionSnapshot);
         this.profileController = customProfileController != null
             ? customProfileController
-            : new ReversibleProfileController(
-                this.appContext != null
-                    ? new ReversibleProfileController.AndroidSettingStore(this.appContext)
-                    : new ReversibleProfileController.InMemorySettingStore(null)
-            );
+            : createProfileController(this.appContext);
         this.dispatcher = customDispatcher != null ? customDispatcher : this::executeOperation;
         this.observationPusher = customObservationPusher != null ? customObservationPusher : this::pushObservation;
         this.accessibilityLiveSupplier = accessibilityLiveSupplier != null
@@ -293,6 +294,12 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
             : () -> AlphaAccessibilityService.live() != null;
         this.instanceBrowserDomBridge = customBrowserDomBridge;
         this.postActuationSettleMs = Math.max(0L, postActuationSettleMs);
+    }
+
+    private static ReversibleProfileController createProfileController(Context context) {
+        if (context == null) return new ReversibleProfileController(new ReversibleProfileController.InMemorySettingStore(null));
+        var device = new ReversibleProfileController.AndroidSettingStore(context);
+        return new ReversibleProfileController(device, device);
     }
 
     private BrowserDomBridge activeBrowserDomBridge() {
@@ -452,7 +459,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
     @Override
     public void onForegroundChanged(String packageName, String activityName) {
         if (!foregroundRetired.isDone()) return;
-        boolean blocked = AlphaControlPolicy.isBlockedObservation(packageName, activityName);
+        boolean blocked = !packageName.isEmpty() && AlphaControlPolicy.isBlockedObservation(packageName, activityName);
         if (blocked && !"com.android.systemui".equals(packageName)) {
             retireForeground(packageName, false);
             return;
@@ -526,7 +533,6 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
             return postObservation(service, service.captureControlTarget(), null, ObservationBody.TARGET, null, current, null);
         }
         AlphaAccessibilityService.CapturedObservation obs = service.captureObservation(includeNonInteractive, maxNodes);
-        if (readback == null && obs.packageName.isEmpty()) return 0;
         if (access.bound() == null) return postObservation(service, obs, null, ObservationBody.SCREEN, null,
             () -> access.current().getAsBoolean() && current.getAsBoolean(), readback);
         return postLeasedTree(service, obs, access, () -> service.canCaptureTarget(obs.packageName, obs.primaryWindowId, false));
@@ -535,7 +541,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
     int postLeasedTree(AlphaAccessibilityService service, AlphaAccessibilityService.CapturedObservation obs,
         ObservationAccess access, BooleanSupplier focused) {
         var bound = access.bound();
-        if (bound == null || !bound.hasActionTarget(service) || !access.current().getAsBoolean()) return 0;
+        if (bound == null || !bound.hasReadTarget(service) || !access.current().getAsBoolean()) return 0;
         if (obs.protection != AlphaControlPolicy.ScreenProtection.ScreenClear) {
             postObservation(service, obs, null, ObservationBody.TARGET, null, access.current(), null);
             return 0;
@@ -681,8 +687,11 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         if (response == null || response.status != 200 || response.body.length == 0) return;
         try {
             JSONObject envelope = new JSONObject(new String(response.body, StandardCharsets.UTF_8));
-            if (envelope.isNull("op")) return;
             JSONObject pending = envelope.optJSONObject("op");
+            // spec/app/control/index.md, "An expired lease is revoked, releases any virtual display, and halts any in-flight operation"; spec/app/control/index.md, "The kill-switch immediately revokes any active lease, clears any in-flight operation, releases any virtual display, and signals the native bridge and overlay"
+            if (envelope.has("activeLease") && !leaseKeepsDisplay(envelope.optJSONObject("activeLease"))) {
+                sessionManager.stopSession("lease_ended");
+            }
             if (pending == null) return;
             int opId = pending.optInt("opId", 0);
             int boundSnapId = pending.optInt("boundSnapId", 0);
@@ -708,13 +717,14 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
             try {
                 reconcileTakeoverPauseForCoordinatorOp(opId, boundSnapId);
                 highestSeenOpId.accumulateAndGet(opId, Math::max);
-                AlphaAccessibilityService.setActuationInProgress(true);
+                AlphaAccessibilityService.setActuationInProgress(usesOwnerDisplay(op));
                 try {
                     outcome = dispatcher.dispatch(op, boundSnapId, expectedPackage);
                 } catch (RuntimeException failed) {
                     outcome = new StepOutcome("refused", refusalCodeForException(failed), null);
                 } finally {
                     AlphaAccessibilityService.setActuationInProgress(false);
+                    if (ownsVirtualDisplay()) displayLeaseId = pending.optInt("leaseId", 0);
                 }
                 if (outcome != null && "done".equals(outcome.outcome)) {
                     ReadbackEvidence required = requiredEvidence(op);
@@ -755,6 +765,22 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         }
     }
 
+    private boolean leaseKeepsDisplay(JSONObject activeLease) {
+        return !ownsVirtualDisplay() || (activeLease != null
+            && (activeLease.optInt("leaseId", 0) == displayLeaseId
+                || activeLease.optInt("displayId", 0) == sessionManager.currentSnapshot().displayId));
+    }
+
+    // spec/app/control/index.md, "Story: Control a third-party app within an owner-approved lease"
+    private boolean usesOwnerDisplay(JSONObject op) {
+        return !"virtual_display_create".equals(op.optString("type"))
+            && op.optInt("displayId", sessionManager.currentSnapshot().displayId) == Display.DEFAULT_DISPLAY;
+    }
+
+    private boolean ownsVirtualDisplay() {
+        return sessionManager.currentSnapshot().mode == VirtualDisplaySessionManager.ExecutionMode.VIRTUAL_DISPLAY;
+    }
+
     /** Execute a validated typed control operation against Android APIs with strict safety checks. */
     public StepOutcome executeOperation(JSONObject op, int boundSnapId, String expectedPackage) {
         int operationInterruptionVersion = interruptionVersion.get();
@@ -784,6 +810,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
             }
             AlphaAccessibilityService liveService = AlphaAccessibilityService.live();
             if (liveService != null) {
+                if (requestedDisplay == Display.DEFAULT_DISPLAY) liveService.refreshSecureWindow();
                 AlphaAccessibilityService.ForegroundTarget liveTarget = liveService.liveForegroundTarget();
                 boolean foregroundProtected = requestedDisplay == Display.DEFAULT_DISPLAY
                     && liveService.isForegroundProtectedOrBlockedForCapture();
@@ -1197,7 +1224,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         AlphaAccessibilityService service, AcknowledgedObservation observation, int version, boolean wholeDisplay
     ) {
         return service != null && service == AlphaAccessibilityService.live() && version == interruptionVersion.get()
-            && observation != null && observation == acknowledgedObservation && observation.hasActionTarget(service)
+            && observation != null && observation == acknowledgedObservation && observation.hasReadTarget(service)
             && service.canCaptureTarget(observation.packageName(), observation.primaryWindowId(), wholeDisplay);
     }
 
@@ -1300,9 +1327,11 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         }
         if (bridgeClient != null && bridgeClient.supportsInjectEvents() && !longClick) {
             if (!current.getAsBoolean()) return new StepOutcome("refused", "STALE_SNAPSHOT", null);
-            long down = SystemClock.uptimeMillis();
-            boolean ok = bridgeClient.injectMotionEventOnDisplay(targetDisplay, MotionEvent.ACTION_DOWN, x, y, down, down)
-                && bridgeClient.injectMotionEventOnDisplay(targetDisplay, MotionEvent.ACTION_UP, x, y, down, down + 40L);
+            boolean ok = AlphaAccessibilityService.performOwnTouch(() -> {
+                long down = SystemClock.uptimeMillis();
+                return bridgeClient.injectMotionEventOnDisplay(targetDisplay, MotionEvent.ACTION_DOWN, x, y, down, down)
+                    && bridgeClient.injectMotionEventOnDisplay(targetDisplay, MotionEvent.ACTION_UP, x, y, down, down + 40L);
+            });
             if (ok) return new StepOutcome("done", null, null);
             return new StepOutcome("refused", targetDisplay == Display.DEFAULT_DISPLAY
                 ? "GESTURE_CLICK_FAILED" : "VIRTUAL_DISPLAY_INPUT_FAILED", null);
@@ -1620,10 +1649,20 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
     private StepOutcome executeProfilePreview(JSONObject op) {
         ReversibleProfileController.ProfileSpec spec = resolveProfileSpec(op);
         if (spec == null) return new StepOutcome("refused", "INVALID_PROFILE", null);
+        if (profileController.activeReceipt() != null) return profileActive();
         try {
             return new StepOutcome("done", null, profileController.preview(spec).toJson());
         } catch (JSONException failed) {
             return new StepOutcome("refused", "PROFILE_FAILED", null);
+        }
+    }
+
+    private StepOutcome profileActive() {
+        ReversibleProfileController.ProfileReceipt active = profileController.activeReceipt();
+        try {
+            return new StepOutcome("refused", "PROFILE_ACTIVE", active == null ? null : active.toJson());
+        } catch (JSONException failed) {
+            return new StepOutcome("refused", "PROFILE_ACTIVE", null);
         }
     }
 
@@ -1634,6 +1673,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         long ttlMs = op.optLong("durationMs", 0L);
         try {
             ReversibleProfileController.ProfileReceipt receipt = profileController.apply(spec, nowMs, ttlMs);
+            if (receipt == null) return profileActive();
             JSONObject json = receipt.toJson();
             if (receipt.entries.isEmpty()) json.remove("receiptId");
             if (receipt.writeDenied()) {

@@ -1050,7 +1050,8 @@ function resolveActiveTargetContext(root: string): ActiveTargetContext {
       if (owner.targets.includes("python")) recordPythonOwner(owner.stages.types, owner.stages.tests);
       if (owner.targets.includes("rust") || owner.targets.includes("solana")) recordRustAudit(owner.stages.audit);
     }
-    if (rawDefaultLang && !targetsSet.has(rawDefaultLang)) {
+    const rootHasCode = detectOwnerLang(resolvedRoot) !== undefined;
+    if (rawDefaultLang && (!targetsSet.has(rawDefaultLang) || (rootHasCode && config?.rootOwner.targets.includes(rawDefaultLang)))) {
       addTarget(rawDefaultLang, resolvedRoot, config?.rootOwner.stages.verify ?? "none");
     }
     if (config?.rootOwner.targets.includes("python")) recordPythonOwner(config.rootOwner.stages.types, config.rootOwner.stages.tests);
@@ -1500,8 +1501,7 @@ export async function checkPolyglotToolchainExtras(root: string, options: Target
     const rustDirs = [...(ctx.dirsByTarget.get("rust") ?? []), ...(ctx.dirsByTarget.get("solana") ?? [])];
     const hasAuditVerify = Boolean(
       ctx.verifyModesByTarget.get("rust")?.has("audit")
-      || ctx.verifyModesByTarget.get("solana")?.has("audit")
-      || rawVerifyModes.has("audit"),
+      || ctx.verifyModesByTarget.get("solana")?.has("audit"),
     );
     const hasNextestConfig = projectHasFileInDirs(resolvedRoot, rustDirs, ".config/nextest.toml");
     if (options.includeOptionalNextest !== false || hasNextestConfig) {
@@ -1533,11 +1533,11 @@ export async function checkPolyglotToolchainExtras(root: string, options: Target
 
   if (ctx.targets.includes("solidity")) {
     const solVerify = ctx.verifyModesByTarget.get("solidity");
-    const wantsAudit = solVerify?.has("audit") || rawVerifyModes.has("audit");
-    if (solVerify?.has("slither") || rawVerifyModes.has("slither") || wantsAudit) {
+    const wantsAudit = solVerify?.has("audit");
+    if (solVerify?.has("slither") || wantsAudit) {
       await probeOptional("slither", "slither", foundryDirs, 'slither not found (required when verify is "slither" or "audit"; install via `uv tool install slither-analyzer`)');
     }
-    if (solVerify?.has("aderyn") || rawVerifyModes.has("aderyn") || wantsAudit) {
+    if (solVerify?.has("aderyn") || wantsAudit) {
       await probeOptional("aderyn", "aderyn", foundryDirs, 'aderyn not found (required when verify is "aderyn" or "audit"; install via `cargo install aderyn`)');
     }
   }
