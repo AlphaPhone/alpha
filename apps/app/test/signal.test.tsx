@@ -24,7 +24,7 @@ import { From } from "../src/runtime/index.vibe";
 import { signalAvatarSrc } from "../src/signal/helpers.ts";
 import { SignalDesk } from "../src/signal/desk.vibe";
 import { SIGNAL_MAX_ATTACHMENT_BYTES } from "../src/signal/helpers.ts";
-import { button, choose, closeAll, drawn, fill, goHome, later, only, openOver, press, pressOnTop, seen, shownText, underAct, until } from "./alpha.tsx";
+import { button, choose, closeAll, drawn, fill, goHome, hardware, later, only, openOver, press, pressOnTop, seen, shownText, underAct, until } from "./alpha.tsx";
 import { tapNotice } from "./fakes/messaging.ts";
 import { type Route, answering, readJsonBody } from "./fakes/routes.ts";
 import { scene, services } from "./fakes/scene.ts";
@@ -50,6 +50,7 @@ interface FakeSignalState {
   holdDelete?: Promise<void>;
   heldChatReads: number;
   failNextPage: boolean;
+  failNextOlder: boolean;
   failNextSend: string | undefined;
   failNextUpload: string | undefined;
   failNextProfile: string | undefined;
@@ -245,6 +246,7 @@ function createFakeSignalState(now: number, authenticated = false, mode: "Primar
     recoveryPhones: [],
     heldChatReads: 0,
     failNextPage: false,
+    failNextOlder: false,
     failNextSend: undefined,
     failNextUpload: undefined,
     failNextProfile: undefined,
@@ -743,6 +745,10 @@ function signalFakeRoutes(state: FakeSignalState, now: () => number, enableSse =
       if (request.method === "GET" && sub === "history") {
         const chat = url.searchParams.get("chat") ?? "";
         const cursor = url.searchParams.get("cursor") ?? "";
+        if (cursor !== "" && state.failNextOlder) {
+          state.failNextOlder = false;
+          return refused(503, "SIGNAL_UNAVAILABLE", "Signal is busy");
+        }
         const older = state.olderMessages.get(chat) ?? [];
         const msgs = cursor === "older-1" ? older : (state.messages.get(chat) ?? []);
         const row = state.chats.find((c) => c.chat === chat);
@@ -1307,8 +1313,11 @@ describe('Signal full UI & shell journeys (spec/app/signal/index.md, "Story: Lin
     await vi.waitFor(() => expect(button("Cancel reply")).toBeDefined());
 
     arrives(40, "Are you there?");
+    state.failNextOlder = true;
     await later(alpha, 5000);
     await vi.waitFor(() => expect(shownText()).toContain("Are you there?"));
+    expect(state.failNextOlder).toBe(false);
+    await later(alpha, 5000);
     await vi.waitFor(() => expect({ replying: button("Cancel reply") !== undefined, older: document.querySelector('[data-message-id="101"]') !== null }).toEqual({ replying: true, older: true }));
 
     state.failNextPage = true;
@@ -1322,8 +1331,12 @@ describe('Signal full UI & shell journeys (spec/app/signal/index.md, "Story: Lin
     await press("Send");
     await press("Back to chats");
     expect(thread()).not.toBeNull();
+    await hardware("back");
+    await hardware("home");
+    await until(alpha, alpha.runtime, Shell, (shown) => shown.trail.length === 0);
     delete state.holdSend;
     await drawn(() => landed.resolve());
+    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Signal" }))));
     await vi.waitFor(() => expect(thread()).toBeNull());
     expect(state.sent).toEqual([{ chat: "aci:maya", text: "On my way", replyTo: 101 }]);
     await vi.waitFor(() => expect(shownText()).toContain("Devon Park"));

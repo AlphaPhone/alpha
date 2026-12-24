@@ -975,7 +975,7 @@ describe("init --lang, target-aware .gitignore, doctor polyglot --install, devic
     fs.writeFileSync(path.join(proxyDir, "serve.mjs"), [
       'import http from "node:http";',
       'console.log("proxying /api to http://localhost:9");',
-      `setTimeout(() => http.createServer((_, res) => res.end("APP")).listen(${String(askedPort)}, "127.0.0.1"), 600);`,
+      `setTimeout(() => http.createServer((_, res) => res.end("APP")).listen(${String(askedPort)}, "127.0.0.1"), 6_000);`,
     ].join("\n"), "utf8");
     const behindProxyLine = await runWebDevice({
       appDir: proxyDir,

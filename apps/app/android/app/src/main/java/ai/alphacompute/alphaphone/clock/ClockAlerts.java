@@ -80,7 +80,7 @@ final class ClockAlerts {
                 .put("daysMask", daysMask).put("snoozed", snoozed);
         }
 
-        long nextWallTime(long after) {
+        long nextWallTime(long after, long rangAt) {
             ZoneId zone = ZoneId.systemDefault();
             LocalDate today = Instant.ofEpochMilli(after).atZone(zone).toLocalDate();
             for (int offset = 0; offset <= 7; offset++) {
@@ -91,7 +91,7 @@ final class ClockAlerts {
                 var offsets = zone.getRules().getValidOffsets(wall);
                 long first = wall.atZone(zone).toInstant().toEpochMilli();
                 if (first > after) return first;
-                if (offsets.size() == 2 && offsets.get(1).equals(zone.getRules().getOffset(Instant.ofEpochMilli(after)))) {
+                if (offsets.size() == 2 && rangAt < first && offsets.get(1).equals(zone.getRules().getOffset(Instant.ofEpochMilli(after)))) {
                     long second = wall.toInstant(offsets.get(1)).toEpochMilli();
                     if (second > after) return second;
                 }
@@ -196,7 +196,7 @@ final class ClockAlerts {
             Entry old = previous.get(alert.key());
             boolean same = old != null && old.alert.remoteId.equals(alert.remoteId) && (old.alert.at == alert.at || alert.ringing)
                 && old.alert.hour == alert.hour && old.alert.minute == alert.minute && old.alert.daysMask == alert.daysMask;
-            long next = !alert.ringing ? alert.at : alert.daysMask == 0 ? 0 : alert.nextWallTime(System.currentTimeMillis());
+            long next = !alert.ringing ? alert.at : alert.daysMask == 0 ? 0 : alert.nextWallTime(System.currentTimeMillis(), alert.at);
             Entry row = same ? new Entry(alert, old.next, old.posted, old.token, old.delivering)
                 : new Entry(alert, next, 0, "", false);
             if (rows.put(alert.key(), row) != null) throw new JSONException("Duplicate Clock alert");
@@ -237,7 +237,7 @@ final class ClockAlerts {
         for (String key : rows.keySet()) {
             Entry row = rows.get(key);
             if (timezoneChanged && row.next > now && row.alert.kind.equals("alarm") && !row.alert.snoozed) {
-                row = new Entry(row.alert, row.alert.nextWallTime(now), row.posted, row.token, row.delivering);
+                row = new Entry(row.alert, row.alert.nextWallTime(now, 0), row.posted, row.token, row.delivering);
                 rows.put(key, row);
                 save(rows);
             }
@@ -270,7 +270,7 @@ final class ClockAlerts {
 
     private void fire(Map<String, Entry> rows, Entry row, long now) throws Exception {
         Alert alert = row.alert;
-        long next = alert.daysMask == 0 ? 0 : alert.nextWallTime(now);
+        long next = alert.daysMask == 0 ? 0 : alert.nextWallTime(now, row.next);
         boolean audible = !alert.kind.equals("alarm") || now - row.next < 600_000;
         Entry fired = new Entry(alert, next, audible ? row.next : 0, audible ? UUID.randomUUID().toString() : "", audible);
         rows.put(alert.key(), fired);

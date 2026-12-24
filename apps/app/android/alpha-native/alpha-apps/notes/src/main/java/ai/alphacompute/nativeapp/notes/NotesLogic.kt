@@ -457,6 +457,8 @@ class NotesStore(
     private val dirtyNoteIds get() = dirtyFields.keys
     private class Creation(val note: NoteEntry, var deleteAsked: Boolean = false, var visit: NotesEditorVisit? = null)
     private var creating: Creation? = null
+    /** What the first save of a new note sent, by the note's id: the save may have landed although no answer came. */
+    private val firstSent = LinkedHashMap<String, Int>()
     private val pendingDeletes = linkedMapOf<String, Int>()
     private val pendingDeleteIds get() = pendingDeletes.keys
     private val retiredFolderIds = LinkedHashSet<String>()
@@ -485,6 +487,10 @@ class NotesStore(
             for (id in NotesJsonCodec.decodeStringSet(persistence.loadMeta(META_SYNC_DIRTY_IDS))) {
                 dirtyFields[id] = NoteField.entries.filterTo(mutableSetOf()) { "$id:$it" in changed }
                     .ifEmpty { NoteField.entries.toSet() }
+            }
+            for (sent in NotesJsonCodec.decodeStringSet(persistence.loadMeta(META_SYNC_FIRST_SENT))) {
+                val id = sent.substringAfter(':', "")
+                if (loaded.any { it.id == id }) firstSent[id] = sent.substringBefore(':').toIntOrNull() ?: continue
             }
             for (review in NotesJsonCodec.decodeStringSet(persistence.loadMeta(META_SYNC_REVIEWED_DELETES))) {
                 val revision = review.substringBefore(':').toIntOrNull()?.takeIf { it >= 0 } ?: continue
@@ -1989,6 +1995,12 @@ class NotesStore(
         sentEpoch: Long,
     ): NotesRemoteSnapshot? {
         val revision = synchronized(metaLock) { remoteRevision }
+        val first = synchronized(metaLock) {
+            firstSent[local.id] ?: local.sentForm().also {
+                firstSent[local.id] = it
+                persistFirstSent()
+            }
+        }
         val attempt = Creation(local)
         creating = attempt
         val outcome = try {
@@ -2008,7 +2020,7 @@ class NotesStore(
         val currentAfter = _uiState.value.notes.firstOrNull { it.id == local.id }
         val latest = currentAfter ?: local
         val changedThere = outcome.replayed && source?.changedSinceCreated == true
-        val editedTwice = listed != null && remoteId in dirtyNoteIds
+        val editedTwice = (listed != null && remoteId in dirtyNoteIds) || (changedThere && latest.sentForm() != first)
         if (outcome.replayed && (editedTwice || (changedThere && !received.holdsAllOf(latest, source.content)))) {
             return committed.takeIf { keepApart(latest) }
         }
@@ -2036,6 +2048,7 @@ class NotesStore(
         }
         synchronized(metaLock) {
             val fields = dirtyFields.remove(local.id)
+            firstSent.remove(local.id)
             syncedRemoteIds.remove(local.id)
             syncedRemoteIds.add(remoteId)
             if (unsent) dirtyFields[remoteId] = fields?.takeUnless { outcome.replayed } ?: NoteField.entries.toSet()
@@ -2046,6 +2059,8 @@ class NotesStore(
         if (unsent) onSyncEvent?.invoke(NotesSyncEvent.Upsert(remoteId, immediate = false))
         return committed
     }
+
+    private fun NoteEntry.sentForm(): Int = NotesJsonCodec.encodeCreateNoteBody(this, id).hashCode()
 
     private fun NoteEntry.holdsAllOf(mine: NoteEntry, content: String): Boolean =
         content.startsWith(NotesJsonCodec.composeNoteContent(mine)) && checklist.containsAll(mine.checklist) &&
@@ -2257,12 +2272,18 @@ class NotesStore(
         persistence.putMeta(META_SYNC_REVIEWED_DELETES, NotesJsonCodec.encodeStringSet(encoded))
     }
 
+    private fun persistFirstSent() {
+        val encoded = firstSent.entries.mapTo(LinkedHashSet()) { (id, sent) -> "$sent:$id" }
+        persistence.putMeta(META_SYNC_FIRST_SENT, NotesJsonCodec.encodeStringSet(encoded))
+    }
+
     private fun persistSyncMetaLocked() {
         persistence.putMeta(META_SYNC_REMOTE_IDS, NotesJsonCodec.encodeStringSet(syncedRemoteIds))
         val changes = dirtyFields.flatMapTo(mutableSetOf()) { (id, fields) -> fields.map { "$id:$it" } }
         persistence.putMeta(META_SYNC_DIRTY_FIELDS, NotesJsonCodec.encodeStringSet(changes))
         persistence.putMeta(META_SYNC_DIRTY_IDS, NotesJsonCodec.encodeStringSet(dirtyNoteIds))
         persistDeletes(pendingDeletes)
+        persistFirstSent()
         persistence.putMeta(META_RETIRED_FOLDER_IDS, NotesJsonCodec.encodeStringSet(retiredFolderIds))
         remoteRevision?.let { rev ->
             persistence.putMeta(META_SYNC_REVISION, rev.toString())
@@ -2276,6 +2297,7 @@ class NotesStore(
         private const val META_SYNC_DIRTY_IDS = "sync_dirty_ids"
         private const val META_SYNC_DIRTY_FIELDS = "sync_dirty_fields"
         private const val META_SYNC_REVIEWED_DELETES = "sync_reviewed_deletes"
+        private const val META_SYNC_FIRST_SENT = "sync_first_sent"
         private const val META_RETIRED_FOLDER_IDS = "sync_retired_folder_ids"
         private const val META_SYNC_REVISION = "sync_remote_revision"
     }

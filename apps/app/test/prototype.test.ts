@@ -3383,10 +3383,27 @@ it('Shares and opens the Drive file the owner named (spec/app/drive/agent.md, "S
   }
   await submit("open the Q4 Product Launch Plan in drive");
   expect(await phone.locator('[data-proto-id="drive-doc-title"]').innerText()).toBe("Q4 Product Launch Plan");
-  for (const [request, name] of [["share the budget with maya@alphacompute.ai", "Q4 Budget & Forecast"], ["share this file with maya@alphacompute.ai", "Q4 Product Launch Plan"]] as const) {
+  for (const [request, name] of [
+    ["share the budget with maya@alphacompute.ai", "Q4 Budget & Forecast"],
+    ["share this file with maya@alphacompute.ai", "Q4 Product Launch Plan"],
+    ["Alpha, share this with maya@alphacompute.ai", "Q4 Product Launch Plan"],
+    ["share this for review with maya@alphacompute.ai", "Q4 Product Launch Plan"],
+    ["share for review with maya@alphacompute.ai", "Q4 Product Launch Plan"],
+    ["share the link to the budget this week with maya@alphacompute.ai", "Q4 Budget & Forecast"],
+    ["find the thermal report and share it with maya@alphacompute.ai", "Thermal-Bench-Report.pdf"],
+  ] as const) {
     await submit(request);
     expect(await share.innerText()).toContain(`Share ${name} with maya@alphacompute.ai`);
     await share.getByRole("button", { name: "Decline" }).click();
+  }
+  await submit("open the Q4 budget in drive");
+  for (const [request, name] of [
+    ["Alpha, summarize this", "Q4 Budget & Forecast"],
+    ["summarize the key points of this report", "Q4 Budget & Forecast"],
+    ["summarize the thermal report", "Thermal-Bench-Report.pdf"],
+  ] as const) {
+    await submit(request);
+    expect(await phone.locator(".asst-msg-wrap.alpha").last().innerText()).toContain(`Summary of ${name}`);
   }
 });
 

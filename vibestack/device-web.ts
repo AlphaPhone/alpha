@@ -13,7 +13,7 @@ import {
   type NativeStepResult,
 } from "./device-native.ts";
 import { onPath, parseCommandString } from "./run.ts";
-import { packageScripts, servedAt } from "./util.ts";
+import { COLOUR, packageScripts, servedAt } from "./util.ts";
 
 export { parseAppDirResponse, type AppDirInfo };
 
@@ -69,7 +69,10 @@ export interface WebDeviceResult {
 const DEFAULT_WEB_PORT = 5173;
 const READY_TIMEOUT_MS = 30_000;
 const READY_POLL_MS = 150;
-/** How long the requested port, free before the spawn, may still open before a URL on another port is taken as the app's. */
+/**
+ * How long the requested port, free before the spawn, may still open before the "Local:" address a server printed on another
+ * port is taken as the app's. Any other URL may be a service the app talks to, and is taken only once READY_TIMEOUT_MS has passed.
+ */
 const OTHER_PORT_GRACE_MS = 5_000;
 
 export async function appInfoAt(baseUrl: string): Promise<AppDirInfo | undefined> {
@@ -456,8 +459,7 @@ async function defaultStartServer(
     env: step.env ? { ...process.env, ...step.env } : process.env,
     stdio: ["ignore", "pipe", "pipe"],
   });
-  let announcedUrl: string | undefined;
-  let announcedAt = 0;
+  let announced: { readonly url: string; readonly local: boolean; readonly at: number } | undefined;
   let stderrBuf = "";
   let exited: { code: number | null; signal: NodeJS.Signals | null } | undefined;
   let spawnError: Error | undefined;
@@ -466,11 +468,9 @@ async function defaultStartServer(
     for (const line of chunk.toString("utf8").split("\n")) {
       const found = servedAt(line);
       if (!found || !URL.canParse(found)) continue;
-      if (!announcedUrl) {
-        announcedUrl = found;
-        announcedAt = Date.now();
-      } else if (!portTaken && portOf(announcedUrl) !== port && portOf(found) === port) {
-        announcedUrl = found;
+      const local = /\blocal:/i.test(line.replace(COLOUR, ""));
+      if (!announced || (!portTaken && portOf(announced.url) !== port && (portOf(found) === port || (local && !announced.local)))) {
+        announced = { url: found, local, at: Date.now() };
       }
     }
   };
@@ -483,14 +483,14 @@ async function defaultStartServer(
   child.once("error", (error) => { spawnError = error; });
 
   const deadline = Date.now() + READY_TIMEOUT_MS;
-  while (announcedUrl || Date.now() < deadline) {
+  while (announced || Date.now() < deadline) {
     if (spawnError) throw new NativeDeviceError("COMMAND_FAILED", `Web server could not start: ${spawnError.message}`);
-    if (announcedUrl && (
+    if (announced && (
       portTaken
-      || portOf(announcedUrl) === port
+      || portOf(announced.url) === port
       || exited?.code === 0
-      || Date.now() - announcedAt >= OTHER_PORT_GRACE_MS
-    )) return { localUrl: announcedUrl, child };
+      || Date.now() >= (announced.local ? announced.at + OTHER_PORT_GRACE_MS : deadline)
+    )) return { localUrl: announced.url, child };
     if (exited) {
       throw new NativeDeviceError(
         "COMMAND_FAILED",

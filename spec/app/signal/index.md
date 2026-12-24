@@ -113,6 +113,9 @@ pure def lawSignalChatsOrderPinnedThenNewest(pinnedA: bool, archivedA: bool, las
 While Signal is open, refreshing the chat list compares each row's newest
 message timestamp against the open chat's newest shown timestamp. By that
 comparison, the open chat is read again only when a newer message arrived.
+Reading it again reads its newest page and the older pages the owner had
+loaded; if one of those fails to load, the chat is read again with the next
+refresh.
 
 The native app also reads the open chat again after each confirmed send, and on
 each refresh while its last read failed, its accepted row still counts unread

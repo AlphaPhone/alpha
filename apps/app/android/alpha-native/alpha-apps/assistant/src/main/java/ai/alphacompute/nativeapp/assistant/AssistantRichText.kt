@@ -106,7 +106,7 @@ object AssistantRichTextParser {
         val choices = mutableListOf<ReplyChoice>()
         val proseOut = StringBuilder(rawText.length)
         val rawLines = rawText.split("\n")
-        val outsideChunk = StringBuilder()
+        val outsideLines = mutableListOf<String>()
         var openFenceMarker: String? = null
 
         for (i in rawLines.indices) {
@@ -114,18 +114,15 @@ object AssistantRichTextParser {
             val fence = extractFenceMarker(line)
             if (openFenceMarker == null) {
                 if (fence != null) {
-                    if (outsideChunk.isNotEmpty()) {
-                        appendProcessedProse(outsideChunk.toString(), streaming && i == rawLines.lastIndex, proseOut, cards, choices, placeResults)
-                        outsideChunk.clear()
+                    if (outsideLines.isNotEmpty()) {
+                        appendProcessedProse(outsideLines.joinToString("\n"), streaming && i == rawLines.lastIndex, proseOut, cards, choices, placeResults)
+                        proseOut.append('\n')
+                        outsideLines.clear()
                     }
                     openFenceMarker = fence
-                    if (proseOut.isNotEmpty() && proseOut.last() != '\n') {
-                        proseOut.append('\n')
-                    }
                     proseOut.append(line).append('\n')
                 } else {
-                    if (outsideChunk.isNotEmpty()) outsideChunk.append('\n')
-                    outsideChunk.append(line)
+                    outsideLines += line
                 }
             } else {
                 proseOut.append(line)
@@ -136,8 +133,8 @@ object AssistantRichTextParser {
             }
         }
 
-        if (outsideChunk.isNotEmpty()) {
-            appendProcessedProse(outsideChunk.toString(), streaming, proseOut, cards, choices, placeResults)
+        if (outsideLines.isNotEmpty()) {
+            appendProcessedProse(outsideLines.joinToString("\n"), streaming, proseOut, cards, choices, placeResults)
         }
 
         val displayMarkdown = normalizeBlankLines(proseOut.toString())
@@ -471,13 +468,7 @@ object AssistantRichTextParser {
     ) {
         var cleaned = stripTurnTags(chunk, streaming)
         cleaned = stripToolCallsAndMetaBlocks(cleaned, streaming, choices)
-        cleaned = extractStructuredCards(cleaned, streaming, cards, placeResults)
-        if (cleaned.isNotEmpty()) {
-            if (proseOut.isNotEmpty() && proseOut.last() != '\n' && cleaned.first() != '\n') {
-                proseOut.append('\n')
-            }
-            proseOut.append(cleaned)
-        }
+        proseOut.append(extractStructuredCards(cleaned, streaming, cards, placeResults))
     }
 
     private fun stripTurnTags(text: String, streaming: Boolean): String {

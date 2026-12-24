@@ -1370,47 +1370,51 @@ function makeAuthAndDeviceActions(deps: {
   }
 }
 
-effect function caughtUpView(lists: SignalChatListScreen, chats: SignalConversationScreen): void!! {
-  const openView = try chats.view()
-  const activeId = openView.state.chat
-  if (activeId === "") return
-  const listed = (try lists.view()).chats.find((entry) => entry.chat === activeId)
-  const latestShown = openView.messages[0]?.timestamp ?? 0
-  if (listed?.lastMessage === undefined || !signalChatBehind(listed.lastMessage.timestamp, latestShown)) return
-  try reopenChatView(lists, chats, activeId, {
-    requestState: listed.requestState,
-    safetyState: listed.safetyState,
-    seconds: listed.disappearingSeconds,
-  })
-}
+function makeRereads(lists: SignalChatListScreen, chats: SignalConversationScreen) {
+  let dropped = { chat: "", pages: 0 }
 
-/** Reads the open chat's newest page again under the reply the owner chose, then as many older pages as were loaded. */
-effect function reopenChatView(lists: SignalChatListScreen, chats: SignalConversationScreen, chat: string, patch?: ReopenPatch): void!! {
-  const current = try chats.view()
-  if (current.state.chat !== chat) return
-  const row = (try lists.view()).chats.find((one) => one.chat === chat)
-  const { kind, isMember, isAdmin, adminOnly, requestState, safetyState, disappearingSeconds, front, replyTo, pages } = current.state
-  if (!(try chats.send({ type: "closeChat" }))) return
-  try Effect.all([
-    chats.send({
-      type: "openChat",
-      opening: {
-        chat,
-        kind: row?.kind ?? kind,
-        isMember: row?.isMember ?? isMember,
-        isAdmin: row?.isAdmin ?? isAdmin,
-        adminOnly: row?.adminOnly ?? adminOnly,
-        requestState: patch?.requestState ?? row?.requestState ?? requestState,
-        safetyState: patch?.safetyState ?? row?.safetyState ?? safetyState,
-        seconds: patch?.seconds ?? row?.disappearingSeconds ?? disappearingSeconds,
-        front,
-      },
-    }),
-    chats.send({ type: "setReply", msg: replyTo }),
-  ], { concurrency: "unbounded", discard: true })
-  for (let now = (try chats.view()).state; now.chat === chat && now.pages < pages; now = (try chats.view()).state) {
-    if (!(try chats.send({ type: "loadOlder" }))) return
+  /** Reads the open chat's newest page again under the reply the owner chose, then as many older pages as were loaded, keeping how many a failed read left out for the next look. */
+  effect function reopenCurrentChat(chat: string, patch?: ReopenPatch): void!! {
+    const current = try chats.view()
+    if (current.state.chat !== chat) return
+    const row = (try lists.view()).chats.find((one) => one.chat === chat)
+    const { kind, isMember, isAdmin, adminOnly, requestState, safetyState, disappearingSeconds, front, replyTo } = current.state
+    const pages = dropped.chat === chat ? Math.max(dropped.pages, current.state.pages) : current.state.pages
+    if (!(try chats.send({ type: "closeChat" }))) return
+    try Effect.all([
+      chats.send({
+        type: "openChat",
+        opening: {
+          chat,
+          kind: row?.kind ?? kind,
+          isMember: row?.isMember ?? isMember,
+          isAdmin: row?.isAdmin ?? isAdmin,
+          adminOnly: row?.adminOnly ?? adminOnly,
+          requestState: patch?.requestState ?? row?.requestState ?? requestState,
+          safetyState: patch?.safetyState ?? row?.safetyState ?? safetyState,
+          seconds: patch?.seconds ?? row?.disappearingSeconds ?? disappearingSeconds,
+          front,
+        },
+      }),
+      chats.send({ type: "setReply", msg: replyTo }),
+    ], { concurrency: "unbounded", discard: true })
+    let now = (try chats.view()).state
+    while (now.chat === chat && now.pages < pages && (try chats.send({ type: "loadOlder" }))) now = (try chats.view()).state
+    dropped = now.chat === chat && now.pages < pages && now.read.status === "Failed" ? { chat, pages } : { chat: "", pages: 0 }
   }
+
+  // spec/app/signal/index.md, "The open chat is read again when its row in the list names a newer message than the chat shows"
+  effect function caughtUp(): void!! {
+    const { state, messages } = try chats.view()
+    if (state.chat === "") return
+    const list = try lists.view()
+    const newest = list.chats.find((one) => one.chat === state.chat)?.lastMessage?.timestamp
+    const restoring = dropped.chat === state.chat && list.state.list.status === "Loaded" && !state.deleteReview.showing
+    if (!restoring && (newest === undefined || !signalChatBehind(newest, messages[0]?.timestamp ?? 0))) return
+    try reopenCurrentChat(state.chat)
+  }
+
+  return { reopenCurrentChat, caughtUp }
 }
 
 const sameListing = (one: ChatListMachine.ChatList, other: ChatListMachine.ChatList) =>
@@ -1830,6 +1834,7 @@ const made = effect {
     })
   }
 
+  const { reopenCurrentChat, caughtUp } = makeRereads(lists, chats)
   const relisting = try Semaphore.make(1)
   let paged = (try lists.view()).state
 
@@ -1861,11 +1866,10 @@ const made = effect {
     const prevRev = (try lists.view()).state.credentialRev
     if (status !== undefined) try took(status)
     if ((try lists.view()).state.credentialRev === prevRev) try relist
-    try caughtUpView(lists, chats)
+    try caughtUp()
     try show({})
   }
 
-  const reopenCurrentChat = (chat: string, patch?: ReopenPatch) => reopenChatView(lists, chats, chat, patch)
   const coreDeps: SignalCoreDeps = { client, lists, chats, shown, show, look, reopenCurrentChat }
   const authAndDevice = makeAuthAndDeviceActions({
     client,
@@ -2230,11 +2234,13 @@ const opening = started(effect {
   try followAgentNotices("Signal", (link) => openNotice(desk, link))
 }, "opening Signal notices")
 
-/** Signal's own step back: closes the open conversation first, then clears an active search. */
+/** Signal's own step back: closes the open conversation first, without holding the phone's buttons while a change is going out, then clears an active search. */
 export const signalBack = effect {
   const desk = try SignalDesk
   if (desk.shown.get().conversation.state.chat !== "") {
-    try desk.chat({ type: "closeChat" })
+    const closing = try fork.detached desk.chat({ type: "closeChat" })
+    const goingOut = Stream.takeUntil(shelfChanges(desk.shown), (now) => now.conversation.state.op.outcome === "Sent")
+    try Effect.raceFirst(Fiber.join(closing), Stream.runDrain(goingOut))
     return true
   }
   const activeQuery = desk.shown.get().list.state.selected.query

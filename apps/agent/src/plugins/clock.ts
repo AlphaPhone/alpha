@@ -191,7 +191,7 @@ const CITY_AREAS: ReadonlyMap<string, readonly string[]> = new Map([
   ["Montreal", ["quebec", "qc"]],
   ["Calgary", ["alberta", "ab"]],
   ["Halifax", ["nova scotia", "ns"]],
-  ["St. John's", ["newfoundland", "nl"]],
+  ["St. John's", ["newfoundland and labrador", "newfoundland", "nl"]],
   ["London", ["england"]],
   ["Perth", ["western australia", "wa"]],
   ["Adelaide", ["south australia", "sa"]],
@@ -199,10 +199,25 @@ const CITY_AREAS: ReadonlyMap<string, readonly string[]> = new Map([
   ["Brisbane", ["queensland", "qld"]],
   ["Sydney", ["new south wales", "nsw"]],
   ["Melbourne", ["victoria", "vic"]],
+  ["Monterrey", ["nuevo leon", "nuevo león"]],
+  ["Tijuana", ["baja california"]],
+  ["Sao Paulo", ["sp"]],
+  ["Rio de Janeiro", ["rj"]],
+  ["Barcelona", ["catalonia"]],
+  ["Munich", ["bavaria"]],
+  ["Frankfurt", ["am main", "hesse"]],
+  ["Milan", ["lombardy"]],
+  ["Johannesburg", ["gauteng"]],
+  ["Cape Town", ["western cape"]],
+  ["Karachi", ["sindh"]],
+  ["Lahore", ["punjab"]],
+  ["Mumbai", ["maharashtra"]],
+  ["Bengaluru", ["karnataka"]],
+  ["Shenzhen", ["guangdong"]],
 ]);
 
 function plainPlace(text: string): string {
-  return text.toLowerCase().replace(/\./gu, "").replace(/\bthe\b/gu, " ").replace(/[\s,]+/gu, " ").trim();
+  return text.toLowerCase().replace(/\./gu, "").replace(/\bthe\b/gu, " ").replace(/[\s,()/-]+/gu, " ").trim();
 }
 
 /** Whether what follows a city's name only says where that city is. */

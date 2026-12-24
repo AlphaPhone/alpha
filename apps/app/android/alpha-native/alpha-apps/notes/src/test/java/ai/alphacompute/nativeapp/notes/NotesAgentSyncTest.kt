@@ -266,6 +266,7 @@ class NotesAgentSyncTest {
             "added there" to listOf("$call\nNumber is 555"),
             "rewritten there" to listOf("Call Ann", call),
             "both" to listOf("$call\nNumber is 555", "Todo\n$call"),
+            "shortened" to listOf("$call\nNumber is 555", "Call"),
             "copy edited" to listOf("Mine", call),
             "copy deleted" to listOf("Todo\n$call"),
         )
@@ -280,11 +281,12 @@ class NotesAgentSyncTest {
             agent.loseReply = false
             val other = store.createNote(initialTitle = "Other", openInEditor = false)
             if (imported) assertTrue(store.pushUpsert(other)) else store.deleteNote(other)
-            if (case.endsWith("there") || case == "both") {
+            if (case.endsWith("there") || case == "both" || case == "shortened") {
                 assertTrue(agent.write(agent.notes.first(), contents.first()))
                 agent.revision++
             }
             if (case in setOf("titled", "both", "copy deleted")) store.updateNoteTitle(id, "Todo")
+            if (case == "shortened") store.updateNoteBody(id, "Call")
             if (case == "copy edited") store.updateNoteTitle("agent-1", "Mine")
             if (case == "copy deleted") {
                 store.deleteNote("agent-1")

@@ -1005,8 +1005,13 @@ function getVisibleItems(S) {
   return [];
 }
 
-function askedItem(items, text) {
-  const asked = text.replace(/[^\s,;]+@[^\s,;]+/g, " ");
+function withoutAddresses(text) {
+  return text
+    .replace(/[^\s,;]+@[^\s,;]+/g, " ")
+    .replace(/^\W*(?:(?:hey|ok|okay)\W+alpha\b|alpha(?=\s*[,:!.]|\s+(?:please|can|could|share|summarize|open|find|show|search)\b))|,\s*alpha(?=\W*$)/g, " ");
+}
+
+function askedItem(items, asked) {
   let best = null;
   let bestScore = 0;
   for (const item of items) {
@@ -1016,6 +1021,17 @@ function askedItem(items, text) {
     if (score > bestScore) { best = item; bestScore = score; }
   }
   return best;
+}
+
+function requestedItem(items, open, lead, phrases) {
+  const opened = /\b(?:open|find|show|search|read|look at)\b(.*)$/s.exec(lead);
+  const antecedent = (opened && askedItem(items, opened[1])) || open;
+  for (const phrase of phrases) {
+    const [before, pronoun] = phrase.split(/\b(this|it)\b/);
+    const named = askedItem(items, before);
+    if (named || (pronoun && antecedent)) return named || antecedent;
+  }
+  return antecedent;
 }
 
 function openFileInDrive(S, id, ctx) {
@@ -4256,15 +4272,18 @@ P.registerDomain("drive", P.nativeSuite ? nativeDriveDomain() : {
     if (!isDriveIntent) return undefined;
 
     const D = S.drive;
+    const request = withoutAddresses(low);
     const live = D.items.filter((i) => !i.trashed);
     const open = D.openFileId ? getItem(S, D.openFileId) : null;
     const openFirst = open ? [open, ...live] : live;
 
-    if (/\bshare\b/.test(low)) {
+    if (/\bshare\b/.test(request)) {
       const emailMatch = /([^\s,;]+@[^\s,;]+)/.exec(text);
       const email = emailMatch ? emailMatch[1] : "maya@alphacompute.ai";
-      const [asked, ...recipient] = low.split(/\bwith\b/);
-      const target = askedItem(openFirst, asked) || open || askedItem(live, recipient.join(" "))
+      const [, lead, object] = /^(.*?)\bshare\b(.*)$/s.exec(request);
+      const [asked, ...recipient] = request.split(/\bwith\b/);
+      const target = requestedItem(openFirst, open, lead, [/\b(?:with|for|as|to)\b/, /\b(?:with|for|as)\b/].map((end) => object.split(end)[0]))
+        || askedItem(live, asked) || askedItem(live, recipient.join(" "))
         || getItem(S, "sheet-budget");
       if (target) {
         ctx.navTo("Drive");
@@ -4309,9 +4328,11 @@ P.registerDomain("drive", P.nativeSuite ? nativeDriveDomain() : {
       };
     }
 
-    if (/\bsummarize\b/.test(low)) {
-      const target = askedItem(openFirst.filter((f) => f.kind !== "folder"), low)
-        || open
+    if (/\bsummarize\b/.test(request)) {
+      const files = openFirst.filter((f) => f.kind !== "folder" && f.kind !== "sharedDrive");
+      const [, lead, object] = /^(.*?)\bsummarize\b(.*)$/s.exec(request);
+      const target = requestedItem(files, open, lead, [object.split(/\bfor\b/)[0], object])
+        || askedItem(files, request)
         || getItem(S, "doc-launch");
       if (target) {
         if (target.id === "doc-launch") {
@@ -4334,7 +4355,7 @@ P.registerDomain("drive", P.nativeSuite ? nativeDriveDomain() : {
     }
 
     if (/\b(open|find|show|search)\b/.test(low)) {
-      const match = askedItem(live, low);
+      const match = askedItem(live, request);
       if (match) {
         ctx.navTo("Drive");
         openFileInDrive(S, match.id, ctx);

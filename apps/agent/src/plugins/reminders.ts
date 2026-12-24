@@ -436,10 +436,16 @@ const newTimeWords = (() => {
   return new RegExp(String.raw`\b(to|for)\s+(?:${day}[\s,]+)*(\S+(?:\s+[ap]\.?m\b)?)`, "giu");
 })();
 
+/** What makes a time after "for" a new one, and not the one that tells which reminder is meant: "reschedule the call for", "make it for". */
+const schedulingWords = /\b(?:re-?)?(?:schedule|book|set)\b|\bit\s+$/iu;
+
+/** All that may follow a new time given with "for", a courtesy or a reason: anything more, as in "so it goes off in the morning", may ask for another. */
+const restOfNewTime = /^(?:[\s,.!?]|(?:instead|now|please|thanks|thank\s+you)\b)*(?:(?:because|since|as)\b.*)?$/isu;
+
 /** Whether the owner's words give `clock` as a reminder's new time, and not only as the one it has. */
 function givesNewTime(words: string, clock: Parameters<typeof clockSpelledInWords>[0]): boolean {
   return [...words.matchAll(newTimeWords)].some(({ 0: said, 1: lead, 2: newTime, index }) => newTime !== undefined && clockSpelledInWords(clock, newTime)
-    && (lead?.toLowerCase() === "to" || !/\bto\b/iu.test(words.slice(index + said.length))));
+    && (lead?.toLowerCase() === "to" || (schedulingWords.test(words.slice(0, index)) && restOfNewTime.test(words.slice(index + said.length)))));
 }
 
 // spec/agent/index.md, "A timed reminder uses the single clock time the owner said"

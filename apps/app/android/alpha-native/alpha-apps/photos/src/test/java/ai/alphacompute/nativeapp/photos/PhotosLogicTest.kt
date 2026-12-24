@@ -872,7 +872,7 @@ class PhotosLogicTest {
             replySink = { _, _, json, _ -> response = json },
         )
         assertTrue(PhotosAgentOpenHandler.apply(store, filterQuery))
-        assertEquals("""{"view":"photos","tab":"all","count":1}""", response)
+        assertEquals("""{"view":"photos","tab":"all"}""", response)
         assertTrue(store.uiState.value.searchExpanded)
         assertEquals("Screenshot", store.uiState.value.searchQuery)
         assertEquals(listOf(3L), store.uiState.value.visibleItems.map { it.id })
@@ -887,7 +887,7 @@ class PhotosLogicTest {
             replySink = { _, _, json, _ -> response = json },
         )
         assertTrue(PhotosAgentOpenHandler.apply(store, filterVideos))
-        assertEquals("""{"view":"photos","tab":"videos","count":1}""", response)
+        assertEquals("""{"view":"photos","tab":"videos"}""", response)
         assertEquals(PhotosTab.VIDEOS, store.uiState.value.selectedTab)
         assertEquals("", store.uiState.value.searchQuery)
         assertFalse(store.uiState.value.searchExpanded)
@@ -903,7 +903,7 @@ class PhotosLogicTest {
             replySink = { _, _, json, _ -> response = json },
         )
         assertTrue(PhotosAgentOpenHandler.apply(store, clearAll))
-        assertEquals("""{"view":"photos","tab":"all","count":3}""", response)
+        assertEquals("""{"view":"photos","tab":"all"}""", response)
         assertEquals(PhotosTab.ALL, store.uiState.value.selectedTab)
         assertEquals(3, store.uiState.value.visibleItems.size)
 
@@ -919,7 +919,7 @@ class PhotosLogicTest {
                 replySink = { _, _, json, _ -> response = json },
             )
             assertTrue(PhotosAgentOpenHandler.apply(store, open))
-            assertEquals("""{"view":"photos","tab":"albums","count":${store.uiState.value.visibleItems.size}}""", response)
+            assertEquals("""{"view":"photos","tab":"albums"}""", response)
             assertEquals(album, store.uiState.value.selectedAlbumId)
             assertEquals("", store.uiState.value.searchQuery)
             assertEquals(2, store.uiState.value.albums.size)

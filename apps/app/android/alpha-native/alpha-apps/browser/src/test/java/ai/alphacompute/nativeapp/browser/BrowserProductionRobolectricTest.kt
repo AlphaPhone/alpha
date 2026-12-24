@@ -315,6 +315,16 @@ class BrowserProductionRobolectricTest {
         page.replacing(slow) { page.followLink(slow) }
         assertTrue(page.tab.isLoading)
         assertEquals(slow, page.tab.url)
+
+        val shown = "https://site.example/c"
+        page.show(shown)
+        val release = "https://github.com/AlphaPhone/alpha/releases/download/alpha-v12/alpha-app.apk"
+        for (link in listOf("mailto:a@site.example", "market://details?id=a.b", "intent://x#Intent;scheme=exampleapp;package=a.b;end", release)) {
+            page.open(slow)
+            page.replacing(slow) { assertTrue(page.request(link)) }
+            assertFalse(link, page.tab.isLoading)
+            assertEquals(link, shown, page.tab.url)
+        }
     }
 
     // spec/app/browser/index.md, "A tab a page opens is as private as the page, is shown, and is closed again when eight are open or the tabs are not settled"

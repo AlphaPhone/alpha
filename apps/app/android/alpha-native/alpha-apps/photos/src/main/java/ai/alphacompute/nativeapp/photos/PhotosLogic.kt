@@ -745,9 +745,8 @@ object PhotosAgentOpenHandler {
             store.updateSearch(q)
         }
         val current = store.uiState.value
+        val resultJson = """{"view":"photos","tab":"${BinderJsonCodec.escape(current.selectedTab.wireId)}"}"""
         val item = current.activeViewerItem
-        val count = if (ready && item == null) ""","count":${current.visibleItems.size}""" else ""
-        val resultJson = """{"view":"photos","tab":"${BinderJsonCodec.escape(current.selectedTab.wireId)}"$count}"""
         if (viewer && showing != null && item != null) showing(item, resultJson)
         else verified.reply(true, resultJson, null)
         return true

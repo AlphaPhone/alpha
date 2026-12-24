@@ -1027,9 +1027,7 @@ class BrowserWebViewPool(
                     request: WebResourceRequest?,
                 ): Boolean {
                     val rawUrl = request?.url?.toString().orEmpty()
-                    if (request?.isForMainFrame == true) {
-                        if (request.isRedirect) pendingMainAddress.set(null) else pendingMainAddress.replaced(mainThread::post)
-                    }
+                    if (request?.isForMainFrame == true && request.isRedirect) pendingMainAddress.set(null)
                     if (request?.isForMainFrame == true && (!request.isRedirect || request.hasGesture() ||
                             !BrowserUrlEngine.isSecureUrl(rawUrl) || BrowserUrlEngine.isSensitivePageUrl(rawUrl))) {
                         entries[tab.id]?.takeIf { it.webView === view }?.let {
@@ -1057,6 +1055,7 @@ class BrowserWebViewPool(
                         if (fallback != null && view != null) {
                             managed.readingWorld?.prepare(fallback)
                             view.loadUrl(fallback)
+                            pendingMainAddress.replaced(mainThread::post)
                             return true
                         }
                         closeEmptyPopup(tab.id, managed)
@@ -1103,9 +1102,11 @@ class BrowserWebViewPool(
                                             managed?.upgradedHost = host
                                             managed?.readingWorld?.prepare(upgraded)
                                             view.loadUrl(upgraded)
+                                            pendingMainAddress.replaced(mainThread::post)
                                         }
                                         return true
                                     }
+                                    if (!request.isRedirect) pendingMainAddress.replaced(mainThread::post)
                                     pendingMainAddress.set(rawUrl)
                                 }
                                 return false
