@@ -22,6 +22,7 @@ import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
 import ai.alphacompute.nativeapp.common.ipc.NativeVoiceAccess
+import ai.alphacompute.nativeapp.common.ipc.awaitConnectionAttempt
 import android.os.SystemClock
 import android.Manifest
 import android.app.Application
@@ -972,6 +973,12 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
                 if (ticket == null) {
                     savedScreenshots.clear()
                     return
+                }
+                lifecycleScope.launch {
+                    transport.awaitConnectionAttempt {
+                        screenVisit.token != null && store.currentScreenState()?.attachmentRead === ticket &&
+                            savedScreenshots.pending && AlphaCrossAppIntents.isUnlocked(this@AssistantActivity)
+                    }
                 }
                 lifecycleScope.launch {
                     if (savedScreenshots.awaitExpiry()) {

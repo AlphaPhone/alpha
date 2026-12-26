@@ -2120,15 +2120,7 @@ private fun ComposerRow(
             Spacer(modifier = Modifier.width(4.dp))
 
             when {
-                addingScreenshot -> {
-                    Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp).semantics { contentDescription = "Adding screenshot" },
-                            color = tokens.alphaBlue,
-                        )
-                    }
-                }
-                isSending -> {
+                addingScreenshot || isSending -> {
                     Surface(
                         onClick = onStopSending,
                         shape = CircleShape,
@@ -2136,9 +2128,12 @@ private fun ComposerRow(
                         modifier = Modifier.size(48.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
+                            if (addingScreenshot) {
+                                CircularProgressIndicator(modifier = Modifier.size(32.dp), color = tokens.onAlphaBlue)
+                            }
                             Icon(
                                 imageVector = AlphaLucideIcons.SquareFilled,
-                                contentDescription = "Stop reply",
+                                contentDescription = if (addingScreenshot) "Cancel adding screenshot" else "Stop reply",
                                 tint = tokens.onAlphaBlue,
                                 modifier = Modifier.size(14.dp),
                             )

@@ -671,7 +671,7 @@ interface ResidentConnection {
 }
 
 // One retry per visible visit or owner request. Leave a connected broker observing startup.
-internal suspend fun ResidentConnection.awaitConnectionAttempt(current: () -> Boolean) {
+suspend fun ResidentConnection.awaitConnectionAttempt(current: () -> Boolean) {
     delay(5_000)
     if (current() && retryWhileWaiting(onlyPending = true)) delay(5_000)
 }

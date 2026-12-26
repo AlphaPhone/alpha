@@ -92,12 +92,14 @@ class BrokerPayloadTest {
                 headers: String?, cb: IAlphaStreamCallback) = error("Unexpected stream")
         }
         val name = ComponentName(core, "$core.ipc.AlphaAgentBrokerService")
-        val client = ResilientAlphaAgentTransport(AndroidBinderBrokerProbe(context))
+        val probe = AndroidBinderBrokerProbe(context)
+        val client = ResilientAlphaAgentTransport(probe)
         val running = """{"state":"running","epoch":1,"ownerScope":"${"b".repeat(64)}"}"""
         try {
             client.connect()
             val pending = connections.single()
             assertTrue(client.retryWhileWaiting())
+            assertFalse(probe.firstOwner.retired)
             assertSame(pending, retired.single())
             pending.onServiceConnected(name, broker)
             assertEquals(TransportMode.LOCAL_FALLBACK, client.connectionState.value.mode)
@@ -109,6 +111,7 @@ class BrokerPayloadTest {
             assertFalse(client.signInRequired.value)
             old.second.onEvent(old.first, 2, signedOut)
             assertTrue(client.signInRequired.value)
+            assertTrue(probe.firstOwner.retired)
             assertNull(client.ownerSession.value)
             assertTrue(client.retryWhileWaiting())
             assertFalse(client.signInRequired.value)
@@ -129,6 +132,7 @@ class BrokerPayloadTest {
             current.second.onEvent(current.first, 3, signedOut)
             assertFalse(client.signInRequired.value)
             val owner = requireNotNull(client.ownerSession.value)
+            assertFalse(probe.firstOwner.admits(owner))
             old.second.onEnd(old.first, "failed", "NotReady")
             assertSame(owner, client.ownerSession.value)
             assertFalse(client.retryWhileWaiting())
@@ -140,6 +144,26 @@ class BrokerPayloadTest {
             client.disconnect()
         }
         assertFalse(client.signInRequired.value)
+
+        for (scope in listOf("a".repeat(64), "b".repeat(64))) {
+            val startup = AndroidBinderBrokerProbe(context)
+            try {
+                val first = startup.firstOwner
+                assertTrue(startup.tryBind({}, {}))
+                connections.last().onServiceConnected(name, broker)
+                val (id, observer) = requireNotNull(subscriptions.poll(3, TimeUnit.SECONDS))
+                observer.onEvent(id, 1, """{"state":"starting","alertOwnerScope":"$scope"}""")
+                assertFalse(first.retired)
+                observer.onEvent(id, 2, running)
+                val session = requireNotNull(startup.ownerSession.value)
+                assertEquals(scope == session.ownerScope, first.admits(session))
+                observer.onEvent(id, 3, """{"state":"running","epoch":2,"ownerScope":"${session.ownerScope}"}""")
+                assertFalse(first.admits(session))
+                assertFalse(first.admits(requireNotNull(startup.ownerSession.value)))
+            } finally {
+                startup.unbind()
+            }
+        }
 
         assertTrue(opened.isEmpty())
         shadowOf(app.getSystemService(android.os.UserManager::class.java)).setUserForeground(true)

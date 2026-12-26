@@ -315,7 +315,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         }
         screenOff = AlphaCrossAppIntents.onScreenOff(this) {
             choiceForeground = null
-            sheetState = sheetState.copy(screenshotRead = null)
+            cancelSavedScreenshots()
             calendarPull?.cancel()
             sheetState = AssistSheetReducer.leaveForeground(sheetState)
             retireEmail()
@@ -342,6 +342,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                 val questions = sheetQuestions.offer(editorOwner, agentClient.conversationId, choiceWindow(), sheetState)
                 val lastTurn = sheetState.turns.lastOrNull()
                 val pendingTurn = lastTurn?.takeIf { it.isPending }
+                val loading = sheetState.screenshotRead
                 AssistSheetScreen(
                     state = sheetState,
                     editorVisit = editorOwner,
@@ -379,7 +380,9 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                         }
                     },
                     onStopSending = {
-                        if (owner === editorOwner && isCurrentOwner()) cancelInFlightTurn(pendingTurn)
+                        if (loading != null) {
+                            if (sheetState.screenshotRead === loading) cancelSavedScreenshots()
+                        } else if (owner === editorOwner && isCurrentOwner()) cancelInFlightTurn(pendingTurn)
                     },
                     onApproveInline = {
                         sheetState = AssistSheetReducer.resolvePendingApproval(sheetState)
@@ -508,6 +511,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                     activeChatJob?.isActive != true,
             )
             picker.ownerChanged(null)
+            cancelSavedScreenshots()
             retireEmail()
             activeChatJob?.cancel()
             attachmentDecodeJobs.toList().forEach { it.cancel() }
@@ -660,7 +664,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         val source = voiceHandoffSource(sheetState, attachmentDecodeJobs.any { it.isActive })
         attachmentDecodeJobs.toList().forEach { it.cancel() }
         attachmentDecodeJobs.clear()
-        sheetState = sheetState.copy(screenshotRead = null)
+        cancelSavedScreenshots()
         val heard = voiceController.handoffTranscript()
         val exit = voiceExit(
             heard, voiceController.hasHandoff, voiceAccess.allowed() && voiceController.hasRecordAudioPermission(),
@@ -673,6 +677,12 @@ class AlphaAssistSheetActivity : ComponentActivity() {
             SheetVoiceExit.RELEASE -> voiceController.release()
         }
         super.onStop()
+    }
+
+    private fun cancelSavedScreenshots() {
+        val loading = sheetState.screenshotRead ?: return
+        loading.clear()
+        sheetState = sheetState.copy(screenshotRead = null)
     }
 
     private fun cancelInFlightTurn(pendingTurn: AssistTurn?) {
