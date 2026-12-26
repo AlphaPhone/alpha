@@ -7,7 +7,6 @@ import type { NoteStore } from "../platform/index.vibe"
 import { launchOwnerAt } from "../platform/index.vibe"
 import { batchFits, fileBase64Cap, fits, imageBase64Cap, nameLimit, reencoded } from "../../gen/app__assistant__attachments.effect.vibe"
 import * as Composer from "../../gen/app__assistant__composer.effect.vibe"
-import { Machine as Contacts } from "../../gen/app__contacts.effect.vibe"
 import { Machine as Conversation, inFlight } from "../../gen/app__assistant.effect.vibe"
 import { currentSurface, drawnView } from "../surface.ts"
 import { Machine as Shell, barApp, canRaise } from "../../gen/app__shell.effect.vibe"
@@ -15,8 +14,8 @@ import { type NoteTranscript, type NotesSelection, transcriptCurrent } from "../
 import { fresh } from "../runtime/index.vibe"
 import { contained } from "../runtime/index.vibe"
 import { reencodeImage } from "./image-encode.ts"
-import { type ContactAttachmentScope, contactFileTarget, contactFileTargetCurrent, sameContactFileTarget } from "./contact-attachments.vibe"
-import { type Attached, type BrowserPageAttachment, type BrowserPageOffer, type ContactFileTarget, type TranscriptAttachment, Talk } from "./talk.vibe"
+import { type SubjectAttachmentScope, subjectFileTarget, subjectFileTargetCurrent, sameSubjectFileTarget } from "./contact-attachments.vibe"
+import { type Attached, type BrowserPageAttachment, type BrowserPageOffer, type ContactFileTarget, type SubjectFileTarget, type TranscriptAttachment, Talk } from "./talk.vibe"
 
 const images = ["image/jpeg", "image/png", "image/gif", "image/webp"]
 const documents = ["application/pdf", "text/plain", "text/csv", "text/markdown", "application/json"]
@@ -178,6 +177,7 @@ type FileSeat = Omit<FileTarget, "revision">
 type AttachmentNeeds = Talk | Composer.Machine | Conversation | Shell | Agent
 type Candidate = { readonly name: string; readonly file: Attached | undefined }
 export type PickerTarget = FileTarget | ContactFileTarget
+type ScreenshotTarget = FileTarget | SubjectFileTarget
 
 function fitFiles(before: readonly Attached[], candidates: readonly Candidate[], room: number) {
   const chosen = [...before]
@@ -269,30 +269,30 @@ export effect function documentAttachmentFile(item: DocumentAttachment): (File |
   return Effect.try(() => selected(item.dataBase64, item.name, item.mimeType)) catch () => undefined
 }
 
-effect function addedToContact(target: ContactFileTarget, candidates: readonly Candidate[], active: boolean!!): number!!(ContactAttachmentScope | Agent) {
+effect function addedToSubject(target: SubjectFileTarget, candidates: readonly Candidate[], active: boolean!!): number!!(SubjectAttachmentScope | Agent) {
   const { board, attachmentLock } = try Talk
   return try attachmentLock.withPermits(1)(effect {
     const authority = try attachmentAuthority()
-    if (authority === undefined || !Picker.sameArchiveAuthority(target.authority, authority) || !(try active) || !(try contactFileTargetCurrent(target))) return 0
-    const draft = board.snapshot().contactDraft
-    const before = draft !== undefined && sameContactFileTarget(draft.target, target) ? draft.files : []
+    if (authority === undefined || !Picker.sameArchiveAuthority(target.authority, authority) || !(try active) || !(try subjectFileTargetCurrent(target))) return 0
+    const draft = board.snapshot().subjectDraft
+    const before = draft !== undefined && sameSubjectFileTarget(draft.target, target) ? draft.files : []
     const { chosen } = fitFiles(before, candidates, Composer.maxFiles - before.length)
     const count = chosen.length - before.length
-    if (count > 0) board.change({ contactDraft: { target, files: chosen } })
+    if (count > 0) board.change({ subjectDraft: { target, files: chosen } })
     return count
   })
 }
 
-/** A removal from the Contact sheet never touches the ordinary draft. */
-export effect function removeContactFile(target: ContactFileTarget, id: string): void!!(ContactAttachmentScope | Agent) {
+/** A removal from the communications sheet never touches the ordinary draft. */
+export effect function removeSubjectFile(target: SubjectFileTarget, id: string): void!!(SubjectAttachmentScope | Agent) {
   const { board, attachmentLock } = try Talk
   try attachmentLock.withPermits(1)(effect {
     const authority = try attachmentAuthority()
-    const draft = board.snapshot().contactDraft
+    const draft = board.snapshot().subjectDraft
     if (draft === undefined || authority === undefined || !Picker.sameArchiveAuthority(target.authority, authority)
-      || !sameContactFileTarget(draft.target, target) || !(try contactFileTargetCurrent(target))) return
+      || !sameSubjectFileTarget(draft.target, target) || !(try subjectFileTargetCurrent(target))) return
     const files = draft.files.filter((file) => file.id !== id)
-    if (files.length !== draft.files.length) board.change({ contactDraft: files.length === 0 ? undefined : { target, files } })
+    if (files.length !== draft.files.length) board.change({ subjectDraft: files.length === 0 ? undefined : { target, files } })
   })
 }
 
@@ -301,7 +301,7 @@ export effect function insertPickedFiles(
   target: PickerTarget,
   files: readonly { readonly name: string; readonly file: File | undefined }[],
   active: Effect.Effect<boolean>,
-): number!!(ContactAttachmentScope | Composer.Machine | Agent) {
+): number!!(SubjectAttachmentScope | Composer.Machine | Agent) {
   if (!(try active)) return 0
   const authority = try attachmentAuthority()
   if (authority === undefined || !Picker.sameArchiveAuthority(target.authority, authority)) return 0
@@ -310,7 +310,7 @@ export effect function insertPickedFiles(
   const candidates = try Effect.forEach(files.slice(0, Composer.maxFiles), effect ({ name, file }) => {
     return { name, file: file === undefined ? undefined : try encoded(file, fresh()) }
   })
-  return "about" in target ? try addedToContact(target, candidates, active) : try added(target, candidates, active)
+  return "about" in target ? try addedToSubject(target, candidates, active) : try added(target, candidates, active)
 }
 
 // spec/app/assistant/composer.md, "A shared result adds its file and leaves the owner's draft as written"; spec/app/assistant/composer.md, "A later reviewed photo replaces the chosen draft photo"
@@ -332,31 +332,30 @@ effect function stageInDraft(source: ComposingSource, active: boolean!!, suggest
   return try stageAtTarget(source, active, (file) => added(target, [file], active, suggestion))
 }
 
-// spec/app/assistant/index.md, "A selected Contact can send the files its owner reviewed for that Contact"
+// spec/app/assistant/index.md, "A selected Contact can send the files its owner reviewed for that Contact"; spec/app/assistant/index.md, "A communications request can send only the screenshots reviewed for its current subject"
 /** Bind the image to the composer that is actually visible before reading its bytes. */
-export effect function screenshotTarget(original: FileTarget): (PickerTarget | undefined)!!ContactAttachmentScope {
+export effect function screenshotTarget(original: FileTarget): (ScreenshotTarget | undefined)!!SubjectAttachmentScope {
   const shell = try (try Shell).get()
   const view = drawnView(currentSurface(), shell)
   if (view !== shell.trail.at(-1)) return undefined
   if (!shell.image || view === undefined || !barApp(view)) return original
-  if (view !== "Contacts") return undefined
-  const selected = try contactFileTarget((try (try Contacts).get()).contact)
-  return selected !== undefined && selected.revision === original.revision
+  const selected = try subjectFileTarget()
+  return selected !== undefined && selected.revision === original.revision && selected.chosen === original.binding.conversation
     && Picker.sameArchiveAuthority(selected.authority, original.authority) ? selected : undefined
 }
 
-export effect function stageScreenshot(target: PickerTarget | undefined, pending: Attached, current: boolean!!): boolean!!(ContactAttachmentScope | Composer.Machine | Agent) {
-  if (target === undefined || !(try current)) return false
+export effect function stageScreenshot(target: ScreenshotTarget | undefined, pending: Attached, current: boolean!!): boolean!!(SubjectAttachmentScope | Composer.Machine | Agent) {
+  if (target === undefined || !pending.mimeType.startsWith("image/") || !(try current)) return false
   const { board } = try Talk
   const before = board.snapshot()
   if ("about" in target) {
-    if (inFlight((try (try Conversation).get()).turn) || !(try contactFileTargetCurrent(target))) return false
-    const draft = before.contactDraft
-    if (draft !== undefined && sameContactFileTarget(draft.target, target)) {
+    if (inFlight((try (try Conversation).get()).turn) || !(try subjectFileTargetCurrent(target))) return false
+    const draft = before.subjectDraft
+    if (draft !== undefined && sameSubjectFileTarget(draft.target, target)) {
       if (draft.files.some((file) => file.id === pending.id)) return true
       if (draft.files.length >= Composer.maxFiles) return false
     }
-    return try stageAtTarget(pending, current, (file) => addedToContact(target, [file], current))
+    return try stageAtTarget(pending, current, (file) => addedToSubject(target, [file], current))
   }
   if (sameBinding(before.filesBinding, target.binding) && before.files.some((file) => file.id === pending.id)) return true
   const composer = try (try Composer.Machine).get()

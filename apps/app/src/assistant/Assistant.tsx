@@ -59,7 +59,7 @@ import { AttachmentSources, type AttachmentSourceRow } from "./AttachmentSources
 import { AttachmentPicker, choosePickerRow, clearPickerChoice, importPickerFiles, openAttachmentPicker, openContactAttachmentPicker, pickSystemDocument, selectPickerVolume, upPickerFolder } from "./attachment-picker.vibe";
 import { askComms, draftCardOf, holdAndSend, openChatSearch, openDockSheet, restTyping, startAndSend, startConversation } from "./assistant.vibe";
 import { contactChatActionsId } from "./contact-chat-id.ts";
-import { acceptedFiles, acceptedPhotos, attachmentAuthority, pictureOf, previewFile, removeContactFile, removeFile, retireBrowserPage, retireTranscript, sameBinding } from "./attachments.vibe";
+import { acceptedFiles, acceptedPhotos, attachmentAuthority, pictureOf, previewFile, removeSubjectFile, removeFile, retireBrowserPage, retireTranscript, sameBinding } from "./attachments.vibe";
 import { openChatCamera } from "./chat-camera.vibe";
 import { chip, HistorySheets, type MessageActions, useSeen } from "./history.tsx";
 import { ChatScrim, DragStrip, useSheetFollow } from "./follow.tsx";
@@ -394,7 +394,7 @@ function removeAttachmentById(
  * typed itself.
  */
 const composerSeen = (seen: Seen) => ({
-  pages: seen.pages, contactDraft: seen.contactDraft, files: seen.files, filesBinding: seen.filesBinding,
+  pages: seen.pages, subjectDraft: seen.subjectDraft, files: seen.files, filesBinding: seen.filesBinding,
   transcript: seen.transcript, page: seen.page, attachmentNotice: seen.attachmentNotice, titles: seen.titles,
 });
 /** Whether nothing is typed, which decides whether a pull may start on the field. */
@@ -537,11 +537,14 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
   const sends = askable(talking) ? writing.sendsWhenAskable : writing.sendsWhenNot;
   const request = subject === undefined ? "" : (comms.state?.requests.find((draft) => draft.about === subject)?.request ?? "");
   const selectedContact = currentView === "Contacts" && contact?.opened && contact.form === "Shut" ? contact.contact : undefined;
-  const contactDraft = seen.contactDraft?.target.about === subject && seen.contactDraft?.target.person === selectedContact && seen.contactDraft?.target.card === contact?.card
-    && seen.contactDraft?.target.revision === talking.context.revision ? seen.contactDraft : undefined;
-  const contactFiles = contactDraft?.files ?? [];
+  const target = seen.subjectDraft?.target;
+  const subjectDraft = target !== undefined && target.about === subject && target.chosen === shown.chosen
+    && target.revision === talking.context.revision && (target.kind === "Contact"
+      ? target.person === selectedContact && target.card === contact?.card
+      : selectedContact === undefined) ? seen.subjectDraft : undefined;
+  const subjectFiles = subjectDraft?.files ?? [];
   const sendable = subject !== undefined
-    ? (request.trim() !== "" || contactFiles.length > 0) && request.length <= textLimit && askable(talking) && (!newChat || chats.can(startNew))
+    ? (request.trim() !== "" || subjectFiles.length > 0) && request.length <= textLimit && askable(talking) && (!newChat || chats.can(startNew))
     : newChat ? sends && chats.can(startNew) : sends;
   const notice = writing.notice;
   const draftFiles = sameBinding(seen.filesBinding, writing.binding) ? seen.files : [];
@@ -553,8 +556,8 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
       && reviewSelectedEmail?.({ route: searchRoute, text: board.snapshot().typed })) return;
     if (!open) openSheet();
     if (subject !== undefined) {
-      const contact = contactDraft !== undefined && searchRoute !== undefined ? { draft: contactDraft, route: searchRoute } : undefined;
-      void runtime.runPromise(askComms({ about: subject, text: request, contact }));
+      const reviewed = subjectDraft !== undefined && searchRoute !== undefined ? { draft: subjectDraft, route: searchRoute } : undefined;
+      void runtime.runPromise(askComms({ about: subject, text: request, reviewed }));
       return;
     }
     if (newChat) {
@@ -665,8 +668,8 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
           closed: subject === undefined && !draftEditable,
           notice: notice === undefined || onComms ? undefined : { status: notice },
           unavailable: !talking.ready ? "away" : talking.context.sensitive ? "sensitive" : undefined,
-          attachments: onComms ? contactFiles.map(chip) : waiting(writing, draftFiles, transcriptTitle, pageLabel),
-          onPreviewAttachment: canPreview ? previewAttachment(onComms ? contactFiles : draftFiles, preview) : undefined,
+          attachments: onComms ? subjectFiles.map(chip) : waiting(writing, draftFiles, transcriptTitle, pageLabel),
+          onPreviewAttachment: canPreview ? previewAttachment(onComms ? subjectFiles : draftFiles, preview) : undefined,
           quote: onComms ? undefined : quoted,
           editing: !onComms && writing.editing > 0,
           opener: !open ? grabber : undefined,
@@ -678,7 +681,7 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
           onSend: sendable && !inFlight(talking.turn) ? send : undefined,
           onStop: conversation.can({ type: "stop" }) ? () => void conversation.send({ type: "stop" }) : undefined,
           stopping: talking.turn.stopping,
-          onAttach: selectedContact !== undefined && searchRoute !== undefined && contactFiles.length < maxFiles && !inFlight(talking.turn)
+          onAttach: selectedContact !== undefined && searchRoute !== undefined && subjectFiles.length < maxFiles && !inFlight(talking.turn)
             ? () => { void runtime.runPromise(openContactAttachmentPicker(searchRoute, selectedContact)); }
             : !onComms && writing.attachable ? () => {
               openLiveAttachments(runtime, attachments, board);
@@ -693,8 +696,8 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
             void runtime.runPromise(restTyping);
           } : undefined,
           onSearch: searchHistory,
-          onRemoveAttachment: onComms ? contactDraft === undefined || inFlight(talking.turn) ? undefined : (id) => {
-            void runtime.runPromise(removeContactFile(contactDraft.target, id));
+          onRemoveAttachment: onComms ? subjectDraft === undefined || inFlight(talking.turn) ? undefined : (id) => {
+            void runtime.runPromise(removeSubjectFile(subjectDraft.target, id));
           } : (id) => removeAttachmentById(id, runtime, composer, mail),
           onUnquote: writing.unquotable ? () => void composer.send(unquote) : undefined,
           onStopEditing: writing.stopsEditing ? () => void composer.send(stopEditing) : undefined,

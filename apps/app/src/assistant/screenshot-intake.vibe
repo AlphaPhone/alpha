@@ -9,10 +9,10 @@ import { type Agent, Device, acknowledgePendingScreenshot, hasPendingScreenshot,
 import { started } from "../runtime/index.vibe"
 import { currentSurface } from "../surface.ts"
 import { attachmentAuthority, sameBinding, screenshotTarget, stageScreenshot } from "./attachments.vibe"
-import type { ContactAttachmentScope } from "./contact-attachments.vibe"
+import type { SubjectAttachmentScope } from "./contact-attachments.vibe"
 import { type Board, Talk, boardChanges } from "./talk.vibe"
 
-type IntakeNeeds = Talk | Composer.Machine | Conversation | Shell | Agent | Device | ContactAttachmentScope | Toasts | Said
+type IntakeNeeds = Talk | Composer.Machine | Conversation | Shell | Agent | Device | SubjectAttachmentScope | Toasts | Said
 
 function free(board: Board): boolean {
   return board.sendWhenMade === 0 && board.snapshot().waitingToSend === undefined
@@ -36,8 +36,9 @@ effect function drainPendingScreenshots(): void!!IntakeNeeds {
   if (authority === undefined) return
   const target = { binding: draft.binding, slot: draft.read.ticket, revision: start.context.revision, authority }
   const destination = try screenshotTarget(target)
-  const card = destination !== undefined && "about" in destination ? destination.card : 0
-  const key = JSON.stringify([target.binding.owner, target.binding.conversation, target.slot, start.turn.send.id, target.revision, card])
+  const subject = destination !== undefined && "about" in destination
+    ? destination.kind === "Contact" ? destination.card : [destination.about, destination.tab] : 0
+  const key = JSON.stringify([target.binding.owner, target.binding.conversation, target.slot, start.turn.send.id, target.revision, subject])
   const current = effect {
     const chat = try conversation.get()
     const live = try composer.get()

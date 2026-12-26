@@ -31,6 +31,7 @@ import * as NotesVoice from "../../gen/app__notes__voice.effect.vibe"
 import * as Reminders from "../../gen/app__reminders.effect.vibe"
 import * as WorkflowsList from "../../gen/app__workflows__list.effect.vibe"
 import * as Comms from "../../gen/app__phone__comms.effect.vibe"
+import { Machine as Phone } from "../../gen/app__phone.effect.vibe"
 import * as Voice from "../../gen/app__voice.effect.vibe"
 import { Machine as Speaker } from "../../gen/app__voice__output.effect.vibe"
 import { Machine as Shell, type Shell as Placed, type View, barApp, canAgentGoHome, canAgentShowInside, canAgentShowView, canRaise, canReturnCommsView, showing } from "../../gen/app__shell.effect.vibe"
@@ -78,7 +79,7 @@ import { SlackDesk } from "../slack/desk.vibe"
 import { TelegramDesk } from "../telegram/desk.vibe"
 import { agentWarmUp } from "./warm-up.vibe"
 import { checkedPermission, refresh } from "./locating.vibe"
-import { type ContactAttachmentScope, contactFileSendCurrent, contactFileTargetCurrent } from "./contact-attachments.vibe"
+import { type SubjectAttachmentScope, sameReviewedSubject, subjectFileSendCurrent, subjectFileTarget } from "./contact-attachments.vibe"
 import { type Attached, type Board, type BrowserPageOffer, type CommsRequest, type DraftSeat, type HistoryBounds, type Line, type Mending, type PostedMessage, type Seen, type StoredNotice, Talk, boardChanges, keepUpTo, talk } from "./talk.vibe"
 import { Views, carried, carriedAloud, delivery, handoffs, isGenericViewAcknowledgment, openingReceipt, pageIn, preparedIn, resendWithoutMode, screenViewIds } from "./views.vibe"
 import { attachmentAuthority, dropFiles, readFiles, rememberFiles, retireTranscript, sameBinding, stageFiles } from "./attachments.vibe"
@@ -1109,15 +1110,15 @@ effect function endRefused(queue: Queue.Queue<Conversation.Event, Cause.Done>, t
 
 // spec/app/phone/comms.md, "Each subject keeps one request to Alpha, separate from its draft"
 function sameRequest(state: Comms.Comms, request: CommsRequest): boolean {
-  return state.requests.some((one) => one.about === request.about && one.request === request.text)
+  return (state.requests.find((one) => one.about === request.about)?.request ?? "") === request.text
 }
 
 effect function clearAcceptedRequest(board: Board, request: CommsRequest): void!!Comms.Machine {
-  const draft = request.contact?.draft
+  const draft = request.reviewed?.draft
   const comms = try Comms.Machine
-  try contained(comms.send({ type: "requestSent", about: request.about }, From.owner, (state) =>
-    (draft === undefined || board.snapshot().contactDraft === draft) && sameRequest(state, request)), "clearing the accepted request")
-  if (draft !== undefined && board.snapshot().contactDraft === draft) board.change({ contactDraft: undefined })
+  if (request.text !== "") try contained(comms.send({ type: "requestSent", about: request.about }, From.owner, (state) =>
+    (draft === undefined || board.snapshot().subjectDraft === draft) && sameRequest(state, request)), "clearing the accepted request")
+  if (draft !== undefined && board.snapshot().subjectDraft === draft) board.change({ subjectDraft: undefined })
 }
 
 function phoneCommandForTurn<F extends { readonly id: string; readonly mimeType: string }>(
@@ -1143,7 +1144,7 @@ function phoneCommandForTurn<F extends { readonly id: string; readonly mimeType:
   const attachesOpenFile = Locator.sendsOpenDocument("Typed", {
     filesShowing, readable: readableOpenFile !== undefined, sensitive: context.sensitive, currentTurn: true,
   })
-  const plainScreen = mayFinish && (plainWords !== undefined || (request !== undefined && request.contact === undefined))
+  const plainScreen = mayFinish && (plainWords !== undefined || (request !== undefined && request.reviewed === undefined))
     && attachedPage === undefined && !attachesOpenFile
   const screenRead = plainScreen ? screenReadCommand(text, captured) : undefined
   const ownerReview = plainCommand && plainScreen && /^(?:approve it|(?:tap|press|click) approve)[.!]?$/iu.test(text)
@@ -1287,26 +1288,26 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
     const text = (request?.text ?? board.outgoing).trim()
     const composer = try (try Composer.Machine).get()
     const choice = request === undefined && board.heldQuestion?.hold === composer.hold ? board.heldQuestion : undefined
-    const localPanel = choice === undefined && request?.contact === undefined ? screenPanelCommand(text, viewOf(context.showing)) : undefined
+    const localPanel = choice === undefined && request?.reviewed === undefined ? screenPanelCommand(text, viewOf(context.showing)) : undefined
     const held = request === undefined ? composer.held : Composer.blankMessage
     const stage = board.staged
-    const contact = request?.contact
-    const contactDraft = contact?.draft
-    const staged = stage?.ticket === ticket && (contactDraft !== undefined
-      ? stage.contactDraft === contactDraft && stage.binding.owner === seat.number && stage.binding.conversation === chats.chosen
-      : request === undefined && stage.contactDraft === undefined && stage.hold === composer.hold && sameBinding(stage.binding, composer.binding)) ? stage : undefined
+    const reviewed = request?.reviewed
+    const subjectDraft = reviewed?.draft
+    const staged = stage?.ticket === ticket && (subjectDraft !== undefined
+      ? stage.subjectDraft === subjectDraft && stage.binding.owner === seat.number && stage.binding.conversation === chats.chosen
+      : request === undefined && stage.subjectDraft === undefined && stage.hold === composer.hold && sameBinding(stage.binding, composer.binding)) ? stage : undefined
     const files = staged?.files ?? []
     const quoted = board.line(chats.chosen, held.quote)
-    const expectedFiles = contactDraft?.files.length ?? held.files
+    const expectedFiles = subjectDraft?.files.length ?? held.files
     if (known === undefined || (text.trim() === "" && files.length === 0 && !held.mail && !held.transcript) || (held.quote > 0 && quoted === undefined) || expectedFiles !== files.length) {
       return try endRefused(queue, ticket, false)
     }
     const plainWords = choice === undefined && request === undefined && !held.mail && !held.transcript && files.length === 0 && quoted === undefined ? text : undefined
-    const attachedPage = sameBinding(board.snapshot().page?.binding, composer.binding) ? board.snapshot().page : undefined
+    const attachedPage = request === undefined && sameBinding(board.snapshot().page?.binding, composer.binding) ? board.snapshot().page : undefined
     const views = try Views
     const shownViews = try views.shown()
     if (!(try ownsSeat(board, seat))) return try endRefused(queue, ticket, false)
-    const reading = try turnRead(choice === undefined && told && !context.sensitive, request !== undefined && contact === undefined ? text : plainWords)
+    const reading = try turnRead(choice === undefined && told && !context.sensitive, request !== undefined && reviewed === undefined ? text : plainWords)
     const review = try MediaReview
     const transcript = staged?.transcript
     // spec/app/files/index.md, "An explicit request to open or filter Files may act directly on the same idle Files view"
@@ -1343,9 +1344,9 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
     const currentComposer = try (try Composer.Machine).get()
     const exactNote = sameStagedTranscript(transcript, staged, board, composer, currentComposer, current, selected)
     const { exact, carried } = structuredAttachmentsReady(held, exactNote, screen, current.context.sensitive, effectiveTold)
-    const onContact = contact === undefined || (staged === board.staged
-      && board.snapshot().contactDraft === contactDraft && (try contactFileSendCurrent(contact)))
-    if (!owns || !exact || !carried || !onContact || (authority !== undefined && (checkedOwner === undefined || !Attachments.sameArchiveAuthority(authority, checkedOwner))) ||
+    const onSubject = reviewed === undefined || (staged === board.staged
+      && board.snapshot().subjectDraft === subjectDraft && (try subjectFileSendCurrent(reviewed)))
+    if (!owns || !exact || !carried || !onSubject || (authority !== undefined && (checkedOwner === undefined || !Attachments.sameArchiveAuthority(authority, checkedOwner))) ||
       !Conversation.canFinish(current, ticket) || current.turn.stopping || current.context.revision !== context.revision || (try history.get()).chosen !== chats.chosen) {
       if (!exact && transcript !== undefined) try retireTranscript(transcript)
       return try endRefused(queue, ticket, true, Conversation.canRefuse(current, ticket))
@@ -1435,7 +1436,7 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
       stopWaiting?.()
       return result
     }
-    if (contact !== undefined && (!(try contactFileSendCurrent(contact)) || board.snapshot().contactDraft !== contactDraft)) {
+    if (reviewed !== undefined && (!(try subjectFileSendCurrent(reviewed)) || board.snapshot().subjectDraft !== subjectDraft)) {
       board.drop(pageTicket, mine)
       return try endRefused(queue, ticket, true, Conversation.canRefuse(try conversation.get(), ticket))
     }
@@ -1491,9 +1492,9 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
   }
 }
 
-function posted(ticket: number, told: boolean, context: Conversation.Context): Stream.Stream<Conversation.Event, never, Views | Agent | Device | KeyValueStore.KeyValueStore | Turns | Chats.Machine | Attachments.Machine | Conversation.Machine | Reply.Machine | Composer.Machine | ContactAttachmentScope | MailQuestions | MediaReview | ScreenContext | NoteStore | Time> {
+function posted(ticket: number, told: boolean, context: Conversation.Context): Stream.Stream<Conversation.Event, never, Views | Agent | Device | KeyValueStore.KeyValueStore | Turns | Chats.Machine | Attachments.Machine | Conversation.Machine | Reply.Machine | Composer.Machine | SubjectAttachmentScope | MailQuestions | MediaReview | ScreenContext | NoteStore | Time> {
   const post = postTurn(ticket, told, context)
-  return Stream.callback<Conversation.Event, never, Views | Agent | Device | KeyValueStore.KeyValueStore | Turns | Chats.Machine | Attachments.Machine | Conversation.Machine | Reply.Machine | Composer.Machine | ContactAttachmentScope | MailQuestions | MediaReview | ScreenContext | NoteStore | Time>((queue) => effect {
+  return Stream.callback<Conversation.Event, never, Views | Agent | Device | KeyValueStore.KeyValueStore | Turns | Chats.Machine | Attachments.Machine | Conversation.Machine | Reply.Machine | Composer.Machine | SubjectAttachmentScope | MailQuestions | MediaReview | ScreenContext | NoteStore | Time>((queue) => effect {
     const { board, writer } = try Talk
     const pending = board.postingRequest
     const request = pending?.ticket === ticket ? pending.request : undefined
@@ -1555,39 +1556,39 @@ effect function checked(recheck: number): Conversation.Event!!(Agent | Talk | Tu
 }
 
 // spec/app/assistant/index.md, "Stored attachments are posted with their message, and a message whose attachments could not be stored never left"
-effect function stagedContactFiles(ticket: number, count: number, request: CommsRequest, contact: NonNullable<CommsRequest["contact"]>): Conversation.Event!!(ContactAttachmentScope | Chats.Machine | Agent) {
+effect function stagedSubjectFiles(ticket: number, count: number, request: CommsRequest, reviewed: NonNullable<CommsRequest["reviewed"]>): Conversation.Event!!(SubjectAttachmentScope | Chats.Machine | Agent) {
   const conversation = try Conversation.Machine
   const history = try Chats.Machine
   const { board } = try Talk
   const rejected: Conversation.Event = { type: "uploaded", ticket, ok: false }
   const seat = board.draftSeat
   const chosen = (try history.get()).chosen
-  const draft = contact.draft
+  const draft = reviewed.draft
   const authority = try attachmentAuthority()
   if (seat === undefined || chosen === 0 || draft.files.length !== count || authority === undefined || !Attachments.sameArchiveAuthority(draft.target.authority, authority)
-    || !(try contactFileSendCurrent(contact)) || !Conversation.canUploaded(try conversation.get(), ticket)
-    || board.snapshot().contactDraft !== draft || board.postingRequest?.request !== request) return rejected
+    || !(try subjectFileSendCurrent(reviewed)) || !Conversation.canUploaded(try conversation.get(), ticket)
+    || board.snapshot().subjectDraft !== draft || board.postingRequest?.request !== request) return rejected
   const key = fresh()
   if (!(try stageFiles(key, draft.files))) return rejected
   const pending = try conversation.get()
   if (!Conversation.canUploaded(pending, ticket) || pending.turn.stopping || board.postingRequest?.request !== request
-    || board.snapshot().contactDraft !== draft || !(try contactFileSendCurrent(contact))
+    || board.snapshot().subjectDraft !== draft || !(try subjectFileSendCurrent(reviewed))
     || board.draftSeat !== seat || (try history.get()).chosen !== chosen) {
     try dropFiles(key)
     return rejected
   }
-  board.staged = { ticket, hold: 0, binding: { owner: seat.number, conversation: chosen }, key, files: draft.files, authority, contactDraft: draft }
+  board.staged = { ticket, hold: 0, binding: { owner: seat.number, conversation: chosen }, key, files: draft.files, authority, subjectDraft: draft }
   return { type: "uploaded", ticket, ok: true }
 }
 
-effect function staged(ticket: number, attachments: number): Conversation.Event!!(ContactAttachmentScope | Chats.Machine | Composer.Machine | MailQuestions | Agent) {
+effect function staged(ticket: number, attachments: number): Conversation.Event!!(SubjectAttachmentScope | Chats.Machine | Composer.Machine | MailQuestions | Agent) {
   const conversation = try Conversation.Machine
   const composer = try Composer.Machine
   const before = try composer.get()
   const turn = (try conversation.get()).turn
   const { board } = try Talk
   const request = board.postingRequest?.ticket === ticket ? board.postingRequest.request : undefined
-  if (request?.contact !== undefined) return try stagedContactFiles(ticket, attachments, request, request.contact)
+  if (request?.reviewed !== undefined) return try stagedSubjectFiles(ticket, attachments, request, request.reviewed)
   const snapshot = board.snapshot()
   const files = sameBinding(snapshot.filesBinding, before.binding) ? snapshot.files : []
   const mail = try MailQuestions
@@ -1729,7 +1730,7 @@ function currentOpening(state: Conversation.Conversation, turn: number): boolean
     && state.turn.revision === state.context.revision
 }
 
-function carryTurn(fx: Conversation.Effect): Job<Conversation.Event, Views | Agent | KeyValueStore.KeyValueStore | Turns | Talk | Chats.Machine | Attachments.Machine | Composer.Machine | Conversation.Machine | Reply.Machine | ContactAttachmentScope | MailQuestions | MediaReview | ScreenContext | NoteStore, []> {
+function carryTurn(fx: Conversation.Effect): Job<Conversation.Event, Views | Agent | KeyValueStore.KeyValueStore | Turns | Talk | Chats.Machine | Attachments.Machine | Composer.Machine | Conversation.Machine | Reply.Machine | SubjectAttachmentScope | MailQuestions | MediaReview | ScreenContext | NoteStore, []> {
   return match (fx) {
     when { tag: "CheckSupport", let support }: answer("support", supported(support), { type: "supported", ticket: support, ok: false, takes: false });
     when { tag: "Upload", let ticket, let attachments }: answer("upload", staged(ticket, attachments), { type: "uploaded", ticket, ok: false });
@@ -2747,20 +2748,32 @@ const bound = started(effect {
     const writing = try composer.get()
     const talking = try conversation.get()
     const turn = talking.turn
-    const stagedContact = board.staged
-    if (stagedContact?.contactDraft !== undefined && (stagedContact.ticket !== turn.send.id || !Conversation.inFlight(turn))) {
+    const stagedSubject = board.staged
+    if (stagedSubject?.subjectDraft !== undefined && (stagedSubject.ticket !== turn.send.id || !Conversation.inFlight(turn))) {
       board.staged = undefined
-      if (stagedContact.key !== undefined) try dropFiles(stagedContact.key)
+      if (stagedSubject.key !== undefined) try dropFiles(stagedSubject.key)
     }
     const posting = board.postingRequest
-    if (posting?.request.contact !== undefined && (turn.send.id > posting.ticket
+    if (posting?.request.reviewed !== undefined && (turn.send.id > posting.ticket
       || (turn.send.id === posting.ticket && !Conversation.inFlight(turn)))) board.postingRequest = undefined
     if (board.sendWhenMade > 0 && ((!Chats.making(live) && live.chosen === 0 && live.make.id >= board.sendWhenMade) || writing.unsettled)) board.sendWhenMade = 0
+    const created = board.createdChat
+    const madeHere = created !== undefined && created.ticket === live.make.id && live.make.outcome === "Confirmed"
+      && created.conversation === shown.chosen && live.chosen === shown.chosen
     const request = board.waitingRequest
     if (request !== undefined && !Chats.making(live) && ((live.chosen === 0 && live.make.id >= request.ticket) || (live.chosen !== 0 && live.chosen === leftAt))) {
+      const reviewed = request.reviewed
       board.waitingRequest = undefined
-      if (live.chosen !== 0) try postRequest(request)
+      if (live.chosen !== 0 && reviewed === undefined) try postRequest(request)
+      if (reviewed !== undefined && madeHere && created.ticket === request.ticket
+        && reviewed.draft.target.chosen === 0 && board.snapshot().subjectDraft === reviewed.draft) {
+        const draft = { ...reviewed.draft, target: { ...reviewed.draft.target, chosen: live.chosen } }
+        board.change({ subjectDraft: draft })
+        try postRequest({ ...request, reviewed: { ...reviewed, draft } })
+      }
     }
+    const subjectDraft = board.snapshot().subjectDraft
+    if (subjectDraft !== undefined && subjectDraft.target.chosen !== live.chosen) board.change({ subjectDraft: undefined })
     if (board.draftSeat === undefined || writing.binding.owner !== board.draftSeat.number) return
     const offered = board.snapshot().transcript
     if (offered !== undefined && offered.binding.owner !== writing.binding.owner) board.change({ transcript: undefined })
@@ -2774,9 +2787,6 @@ const bound = started(effect {
     const here = writing.binding.conversation
     if (shown.chosen !== here) {
       board.change({ reply: "", replyUntold: [], label: "", failure: undefined })
-      const created = board.createdChat
-      const madeHere = created !== undefined && created.ticket === live.make.id && live.make.outcome === "Confirmed"
-        && created.conversation === shown.chosen && live.chosen === shown.chosen
       const moving = here === 0 && madeHere && (Composer.content(writing.editor) || Composer.attached(writing.editor) || writing.draft.sync !== "Kept")
       const carrying = here > 0 && shown.chosen === 0 && !shown.ids.includes(here) && Composer.canCarry(writing)
       const event: Composer.Event = moving ? { type: "adopt", conversation: shown.chosen }
@@ -2808,19 +2818,21 @@ const bound = started(effect {
   })
 }, "binding the composer")
 
-// spec/app/phone/comms.md, "Each subject keeps one request to Alpha, separate from its draft"
-effect function postRequest(request: CommsRequest): void!!ContactAttachmentScope {
+// spec/app/phone/comms.md, "Each subject keeps one request to Alpha, separate from its draft"; spec/app/assistant/index.md, "A communications request can send only the screenshots reviewed for its current subject"
+effect function postRequest(request: CommsRequest): void!!SubjectAttachmentScope {
   const comms = try (try Comms.Machine).get()
   if (comms.key !== request.about || !sameRequest(comms, request)) return
   const conversation = try Conversation.Machine
   const where = try conversation.get()
   const ticket = where.turn.send.id + 1
-  const contact = request.contact
+  const reviewed = request.reviewed
   const { board } = try Talk
-  if (contact !== undefined && (board.snapshot().contactDraft !== contact.draft || !(try contactFileSendCurrent(contact)))) return
-  const event: Conversation.Event = contact === undefined
+  if (reviewed !== undefined && (board.snapshot().subjectDraft !== reviewed.draft || !(try subjectFileSendCurrent(reviewed)))) return
+  const event: Conversation.Event = reviewed === undefined
     ? { type: "ask", hold: 0, prompt: ticket, attachments: 0 }
-    : { type: "askContactFiles", prompt: ticket, attachments: contact.draft.files.length }
+    : reviewed.draft.target.kind === "Contact"
+      ? { type: "askContactFiles", prompt: ticket, attachments: reviewed.draft.files.length }
+      : { type: "askSubjectScreenshots", prompt: ticket, attachments: reviewed.draft.files.length, revision: reviewed.draft.target.revision }
   if (!Conversation.enabled(where, event)) return
   const offered = { ticket, request }
   board.postingRequest = offered
@@ -2828,14 +2840,14 @@ effect function postRequest(request: CommsRequest): void!!ContactAttachmentScope
 }
 
 // spec/app/assistant/index.md, "A message is asked when the agent can be reached, the screen may be sent and no turn is in flight"
-export effect function askComms(request: CommsRequest): void!!(Chats.Machine | Composer.Machine | ContactAttachmentScope) {
+export effect function askComms(request: CommsRequest): void!!(Chats.Machine | Composer.Machine | SubjectAttachmentScope) {
   const { board } = try Talk
   const conversation = try (try Conversation.Machine).get()
   if (request.text.length > Composer.textLimit || !Conversation.askable(conversation) || board.postingRequest !== undefined || board.waitingRequest !== undefined || board.sendWhenMade > 0) return
-  const contact = request.contact
-  if (contact === undefined && request.text.trim() === "") return
-  if (contact !== undefined && (board.snapshot().contactDraft !== contact.draft || contact.draft.target.about !== request.about
-    || !(try contactFileSendCurrent(contact)))) return
+  const reviewed = request.reviewed
+  if (reviewed === undefined && request.text.trim() === "") return
+  if (reviewed !== undefined && (board.snapshot().subjectDraft !== reviewed.draft || reviewed.draft.target.about !== request.about
+    || !(try subjectFileSendCurrent(reviewed)))) return
   const chats = try Chats.Machine
   if ((try chats.get()).chosen !== 0) {
     try postRequest(request)
@@ -3118,21 +3130,26 @@ export effect function openContactChatSearch(route: number, person: string): voi
   }
 }
 
-const retireContactAttachments = started(effect {
+const retireSubjectAttachments = started(effect {
   const shell = try Shell
+  const phone = try Phone
+  const messages = try Messages.Machine
   const contacts = try Contacts.Machine
   const conversation = try Conversation.Machine
   const comms = try Comms.Machine
   const { board } = try Talk
   const changes = Stream.mergeAll([Stream.as(shell.changes, undefined), Stream.as(contacts.changes, undefined),
+    Stream.as(phone.changes, undefined), Stream.as(messages.changes, undefined),
     Stream.as(conversation.changes, undefined), Stream.as(comms.changes, undefined)], { concurrency: "unbounded" })
   try Stream.runForEach(changes, effect () => {
-    const draft = board.snapshot().contactDraft
-    if (draft !== undefined && !(try contactFileTargetCurrent(draft.target)) && board.snapshot().contactDraft === draft) {
-      board.change({ contactDraft: undefined })
+    const draft = board.snapshot().subjectDraft
+    if (draft === undefined) return
+    const current = try subjectFileTarget()
+    if ((current === undefined || !sameReviewedSubject(draft.target, current)) && board.snapshot().subjectDraft === draft) {
+      board.change({ subjectDraft: undefined })
     }
   })
-}, "leaving the Contact attachment draft")
+}, "leaving the subject attachment draft")
 
 const retireContactSearch = started(effect {
   const shell = try Shell
@@ -3264,7 +3281,7 @@ export const assisting = Layer.provideMerge(
     reacting(Dock, { carry: carryDock }),
     picker,
     reacting(Locator, { carry: carryLocator }),
-    reached, looked, opening, chatNotices, saving, merging, mending, bound, reviewedInFiles, submitted, allowing, forgetting, rested, keyboardRest, steppingBack, retireContactSearch, retireContactAttachments, carried, carriedAloud, agentWarmUp,
+    reached, looked, opening, chatNotices, saving, merging, mending, bound, reviewedInFiles, submitted, allowing, forgetting, rested, keyboardRest, steppingBack, retireContactSearch, retireSubjectAttachments, carried, carriedAloud, agentWarmUp,
   ),
   Layer.mergeAll(Layer.fresh(turns), talk, handoffs, overlayScreenLayer),
 )
