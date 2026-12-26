@@ -1356,9 +1356,7 @@ private fun TimerTabContent(
                         color = palette.secondary,
                         modifier = Modifier
                             .weight(1f)
-                            .clockControl(preset.label, preset, drawing = preset) {
-                                page.timers.size < MAX_TIMERS && list.showsItem("presets-row", 0)
-                            }
+                            .clockControl(preset.label, preset, drawing = preset) { list.showsItem("presets-row", 0) }
                             .height(44.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {

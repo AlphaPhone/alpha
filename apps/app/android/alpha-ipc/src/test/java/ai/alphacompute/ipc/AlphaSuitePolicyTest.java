@@ -1596,9 +1596,15 @@ public final class AlphaSuitePolicyTest {
         assertNull(SuiteScreenObservation.offer(clock, template.formatted(preset + "," + preset)));
         assertNull(SuiteScreenObservation.offer(clock, template.formatted(preset.replace("3m", "8m"))));
         assertNull(SuiteScreenObservation.offer(clock, template.formatted(preset.replace("option", "button"))));
-        for (String extra : List.of("\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c2\"", "\"disabled\":true",
+        String unavailable = preset.replace("}", ",\"disabled\":true}");
+        var atCapacity = SuiteScreenObservation.offer(clock, template.formatted(unavailable + "," + pause));
+        assertNotNull(atCapacity);
+        assertEquals(new SuiteScreenObservation.Control(null, "option", "3m", null, true, null), atCapacity.controls().get(0));
+        assertNull(SuiteScreenObservation.offer(clock, template.formatted(unavailable + "," + preset.replace("3m", "1m"))));
+        for (String extra : List.of("\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c2\"", "\"disabled\":false",
             "\"value\":\"private\"", "\"consequence\":\"outward\"")) {
             assertNull(SuiteScreenObservation.offer(clock, template.formatted(preset.replace("}", "," + extra + "}"))));
+            assertNull(SuiteScreenObservation.offer(clock, template.formatted(unavailable.replace("}", "," + extra + "}"))));
         }
         assertNull(SuiteScreenObservation.offer(otherCarrier, template.formatted(pause)));
         assertNull(SuiteScreenObservation.offer(files, template.formatted(pause).replace("\"clock\"", "\"files\"")));

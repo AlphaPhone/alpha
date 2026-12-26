@@ -1330,8 +1330,9 @@ An expired timer, a changed row or an open draft retires the offer.
 Clock confirms the saved change on the redrawn row. Names, times and
 identifiers stay off the offer. Starting, resetting or deleting a timer
 stays with the owner. Native and packaged Clock share the duration labels
-of fully visible timer presets as read-only choices. They disappear on
-leaving Timers or when covered.
+of fully visible timer presets as read-only choices. At the timer limit,
+they are marked unavailable. They disappear on leaving Timers or when
+covered.
 
 Native Contacts distinguishes the visible phone and email type
 choices on a new contact, including **Phone Work** and **Email Work**.
@@ -1753,8 +1754,11 @@ including “What do you see on screen?”, “What am I looking at?” and
 “Which fields are visible?”, “What buttons are available?” and “Which panel
 is open and which fields are on it?” also ask for the current screen.
 A standalone request to list the visible fields, buttons or controls
-reads those same public labels locally. It never presses a control or
-waits for chat. A request that also asks for an action is not a screen read.
+reads those same public labels locally. When I ask for just fields or
+just buttons in the launcher, I hear the labels of that kind in view,
+without unrelated controls or body text. A question about available
+timer presets reads the visible, enabled durations. It never starts a
+timer, presses a control or waits for chat. A request that also asks for an action is not a screen read.
 In native Browser a question about its controls uses the mounted controls even
 when the owner has shared the page. The answer identifies the current view
 even when its heading is absent. When asked for the view and two controls

@@ -313,6 +313,25 @@ public final class NativeAppScreensTest {
             assertNull(parse("clock", "clock-new-timer", preset));
         }
         assertNull(parse("clock", "clock-timer", new Control("option", "8m")));
+        var full = new ArrayList<Control>();
+        for (String label : List.of("Alarms", "Timers", "Stopwatch", "World", "New timer")) full.add(button(label));
+        for (int row = 1; row <= 16; row++) full.add(button("Pause timer in row " + row));
+        for (String label : List.of("1m", "3m", "5m", "10m", "15m", "30m")) full.add(new Control("option-disabled", label));
+        var fullScreen = screen(parse("clock", "clock-timer", full.toArray(Control[]::new)));
+        assertFalse(fullScreen.getBoolean("truncated"));
+        var visible = fullScreen.getJSONArray("controls");
+        assertEquals(27, visible.length());
+        for (int index = 21; index < visible.length(); index++) {
+            var choice = visible.getJSONObject(index);
+            assertEquals("option", choice.getString("role"));
+            assertEquals(full.get(index).label(), choice.getString("label"));
+            assertTrue(choice.getBoolean("disabled"));
+            assertEquals(3, choice.length());
+        }
+        full.set(26, new Control("option", "30m"));
+        assertNull(parse("clock", "clock-timer", full.toArray(Control[]::new)));
+        full.set(26, button("Resume"));
+        assertNull(parse("clock", "clock-timer", full.toArray(Control[]::new)));
         for (String pattern : List.of("contacts-list:Open contact", "maps-results:Open result", "photos-albums:Open album",
             "photos-all:Open item", "messages-list:Open conversation")) {
             String layer = pattern.substring(0, pattern.indexOf(':'));

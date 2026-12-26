@@ -194,7 +194,7 @@ export function TimersTab({ runtime, selecting = false, selectedIds, onToggleSel
       <div className="grid grid-cols-6 gap-2">
         {TIMER_PRESETS.map((preset) => {
           const canCreatePreset = timers.can({ type: "create", durationMs: preset.durationMs, autoStart: true, at: untimed });
-          const offerPreset = standalone && canCreatePreset && !selecting;
+          const offerPreset = standalone && !selecting;
           return (
             <Button
               key={preset.label}

@@ -13,7 +13,7 @@ import { Machine as Passes } from "../gen/app__wallet__passes.effect.vibe";
 import { Machine as WorkflowClock } from "../gen/app__workflows__clock.effect.vibe";
 import { typingPause } from "../gen/kit__read.ts";
 import assistant from "../src/assistant/index.tsx";
-import { screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
+import { screenReadCommand, screenReadReply, screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
 import { seeScreen } from "../src/assistant/screen-dom.ts";
 import type { SuiteWebScreenBridge } from "../src/assistant/suite-web-screen.ts";
 import { civilDay, dayStart } from "../src/calendar/time.ts";
@@ -310,6 +310,10 @@ describe("Browser hit-test", () => {
       expect(captured?.description.truncated).toBe(true);
       expect(JSON.stringify(captured?.description)).not.toContain("東京");
       expect(new TextEncoder().encode(JSON.stringify(captured?.description)).byteLength).toBeLessThanOrEqual(8192);
+      const read = screenReadCommand("List the visible fields", captured);
+      const reply = read && screenReadReply(read, true);
+      expect(reply).toContain(label(rows));
+      expect(reply).not.toContain(label(1));
       expect(screenRunNow({ type: "screen_fill", label: label(rows), value: "京都" }, false, visit)).toBe("ControlRunsNow");
     } finally {
       form.remove();
@@ -1745,6 +1749,10 @@ describe("Browser hit-test", () => {
     await actThin("Timers");
     const last = page.getByRole("button", { name: /^Delete Private timer /u }).nth(15);
     await expect.element(last).toBeInTheDocument();
+    await expect.poll(() => suiteOffer()?.controls.filter(({ role }) => role === "option")).toEqual(
+      ["1m", "3m", "5m", "10m", "15m", "30m"].map((label) => ({ role: "option", label, disabled: true })),
+    );
+    expect(suiteBridge()?.perform("30m")).toBe("refused");
     last.element().scrollIntoView({ block: "center" });
     await expect.poll(() => last.element().contains(hitAtCenter(last.element())[0] ?? null)).toBe(true);
     const worldTab = page.getByRole("tab", { name: "World", exact: true });

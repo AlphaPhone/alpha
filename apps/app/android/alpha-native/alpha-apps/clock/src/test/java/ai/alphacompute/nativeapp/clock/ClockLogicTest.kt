@@ -468,6 +468,24 @@ class ClockLogicTest {
         assertFalse(store.applyParsedIntent(alarm))
         assertTrue(store.closeAlarmDraft(visit))
         store.selectTab(ClockTab.TIMER)
+        val full = store.uiState.value
+        val visible = buildSet {
+            ClockTab.entries.forEach { add(it.label) }
+            add(NEW_TIMER_LABEL)
+            for (preset in full.overview.timerPresets()) add(preset.label)
+            for (index in full.timers.indices) {
+                val row = requireNotNull(full.overview.timerRow(index))
+                add(row.cardKey)
+                add(row.label)
+            }
+        }.associateWith { Any() }
+        val frames = ClockScreenFrames { visible }
+        frames.rendered(full)
+        val actions = ScreenActions<Any, ClockScreenFrame> { store.clockScreenSurface(it, frames) }
+        val targets = requireNotNull(actions.offer(Any(), frames.current(full))).targets
+        assertEquals(27, targets.size)
+        assertEquals(listOf("1m", "3m", "5m", "10m", "15m", "30m"),
+            targets.filter { it.role == "option-disabled" }.map { it.label })
         val creator = store.openTimerCreator()
         store.updateTimerCreator(label = "Tea")
         assertNull(store.startTimerFromCreator())

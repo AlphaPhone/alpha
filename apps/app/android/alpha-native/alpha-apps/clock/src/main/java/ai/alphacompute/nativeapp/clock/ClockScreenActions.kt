@@ -401,8 +401,11 @@ internal fun ClockStore.clockScreenSurface(frame: ClockScreenFrame, frames: Cloc
                 }
             }
             entry?.let(::add)
+            for (preset in page.timerPresets()) {
+                if (preset.label in frame.mounts) add(ScreenControl.ReadOnlyOption(preset.duration, disabled = page.timers.size >= MAX_TIMERS))
+            }
             for (index in page.timers.indices) {
-                if (size >= CLOCK_CONTROL_LIMIT || index >= MAX_TIMERS) break
+                if (index >= MAX_TIMERS) break
                 val row = page.timerRow(index) ?: continue
                 if (row.cardKey !in frame.mounts) continue
                 button(row.label) {
@@ -412,10 +415,6 @@ internal fun ClockStore.clockScreenSurface(frame: ClockScreenFrame, frames: Cloc
                     if (updated.timer.id != row.timer.id || updated.timer.status == row.timer.status) return@button null
                     frames.confirm(frame, after, updated.label, updated.cardKey) { uiState.value }
                 }?.let(::add)
-            }
-            for (preset in page.timerPresets()) {
-                if (size >= CLOCK_CONTROL_LIMIT) break
-                if (preset.label in frame.mounts) add(ScreenControl.ReadOnlyOption(preset.duration))
             }
             for (index in page.alarms.indices) {
                 if (size >= CLOCK_CONTROL_LIMIT || index >= MAX_ALARMS) break

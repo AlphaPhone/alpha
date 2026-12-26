@@ -19,7 +19,7 @@ import type { Mount } from "../src/areas.ts";
 import { AttachmentSources } from "../src/assistant/AttachmentSources.tsx";
 import assistant from "../src/assistant/index.tsx";
 import { bindScreenControlVisit, describeScreen, isScreenTargetProtected, seeScreen } from "../src/assistant/screen-dom.ts";
-import { nativePressTarget, nativeScreenShown, screenAction, screenRunNow, screenShown, screenSpotNow, screenVisit } from "../src/assistant/screen-control.vibe";
+import { nativePressTarget, nativeScreenShown, screenAction, screenReadCommand, screenReadReply, screenRunNow, screenShown, screenSpotNow, screenVisit } from "../src/assistant/screen-control.vibe";
 import { DeleteMessageDialog } from "../src/messages/DeleteMessageDialog.tsx";
 import { PhoneTabs } from "../src/phone/PhoneTabs.tsx";
 import { DeleteListDialog } from "../src/reminders/ListEditorDialog.tsx";
@@ -282,6 +282,17 @@ describe("screen-dom and screen-control security hardening", () => {
       { role: "button", label: "Apply" },
     ]);
     expect(JSON.stringify(offer)).not.toMatch(/Private comment|Private instructions|Unlabeled draft/);
+    const list = (words: string) => {
+      const read = screenReadCommand(words, screenShown("settings", 3, false, true, false, words));
+      return read && screenReadReply(read, true);
+    };
+    const fields = list("List the visible fields");
+    expect(fields).toContain("Instructions (field)");
+    expect(fields).not.toMatch(/Choose a swatch|Next|Apply|Private|Medium/u);
+    const buttons = list("Which buttons are visible?");
+    expect(buttons).toContain("Apply");
+    expect(buttons).not.toMatch(/Choose a swatch|Next \(3\)|Instructions|Private|Medium/u);
+    expect(list("List the visible buttons and press Apply")).toBeUndefined();
 
     document.body.innerHTML = "";
     const phone = createRoot(mountPage(""));

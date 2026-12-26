@@ -414,7 +414,7 @@ function renderTimersTab(clk) {
         ${TIMER_PRESETS.map((p) => ui.chip({
           label: p.label,
           act: "clk-timer-preset",
-          attrs: { "data-sec": String(p.sec), "data-label": `${p.label} timer` },
+          attrs: { "data-sec": String(p.sec), "data-label": `${p.label} timer`, ...ui.native(p.label) },
           id: `clk-preset-${p.label}`,
         })).join("")}
       </div>
