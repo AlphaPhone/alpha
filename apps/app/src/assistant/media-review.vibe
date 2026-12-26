@@ -1197,6 +1197,8 @@ function filesCompletion(outcome: FileActionReport): string {
 
 function completion(op: DeviceOperation, contactCreateMode?: "save" | "edit"): string {
   switch (op.type) {
+    case "screen_press": return `Pressed “${op.label}”.`
+    case "screen_fill": return op.value === "" ? `Cleared “${op.label}”.` : `Filled “${op.label}”.`
     case "sms_send": return "Text sent."
     case "sms_compose": return composeOpensOnly(op) ? "Opened in Messages."
       : composeDraftOnly(op)
@@ -1415,17 +1417,16 @@ function askedOpens(context: AskedOpenContext): MediaReview.Shape["openAsked"] {
         const done = (tryPromise(() => opened.execute.approve(deviceProposal(offer, expiresAt, exact.operation), {
             live: true, nonsensitive: true, exact: true, forceReview: false, requestEligible: true, reviewed: false,
           })) |> ensuring(%, sync(() => { scopes.delete(id) }))) catch () => undefined
-        if (isScreenOperation(exact.operation)) {
-          const offered = offeredBy(reply, actions, id)
-          const text = done === undefined || (done.kind === "settled" && done.result.tag === "Unknown")
-            ? "Alpha couldn’t confirm the screen action."
-            : done.kind !== "settled" ? notStarted
-            : done.result.tag !== "Applied" ? "Nothing changed."
-            : exact.operation.type === "screen_press" ? `Pressed “${exact.operation.label}”.`
-            : exact.operation.value === "" ? `Cleared “${exact.operation.label}”.` : `Filled “${exact.operation.label}”.`
-          if (offered !== undefined) receipts.push({ text, offer: { ...offered, card: id } })
+        const outcome = done?.kind === "settled" ? done.result.tag : undefined
+        const offered = isScreenOperation(exact.operation) ? offeredBy(reply, actions, id) : undefined
+        if (offered !== undefined) {
+          const text = outcome === "Applied" ? completion(exact.operation)
+            : outcome === "NoEffect" ? "Nothing changed."
+            : done?.kind === "invalid" || done?.kind === "noAuthority" ? notStarted
+            : "Alpha couldn’t confirm the screen action."
+          receipts.push({ text, offer: { ...offered, card: id } })
         }
-        if (done?.kind !== "settled" || done.result.tag !== "Applied") return stopped
+        if (outcome !== "Applied") return stopped
       }
       return { ran: true, receipts }
     })

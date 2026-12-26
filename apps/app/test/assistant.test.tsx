@@ -28,6 +28,7 @@ import { savedKey, written } from "../src/home/saved.vibe";
 import { Machine as Home } from "../gen/app__home.effect.vibe";
 import { localModelReadinessCopy, localModelReadinessOf } from "../src/assistant/localModelReadiness.ts";
 import { answerChoice } from "../src/assistant/assistant.vibe";
+import type { ScreenOperation } from "../src/assistant/screen-control.vibe";
 import { openingReceipt, screenViewIds } from "../src/assistant/views.vibe";
 import { Talk } from "../src/assistant/talk.vibe";
 import { CalendarReviews } from "../src/calendar/reviews.vibe";
@@ -970,7 +971,7 @@ it('Works the labeled controls of foreground native apps through Ask Alpha (spec
   if (document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message Alpha']")?.hidden) await press("Type");
   world.ask.metadata = [];
 
-  const run = async (words: string, operation: { type: "screen_press"; label: string } | { type: "screen_fill"; label: string; value: string }, id: string, outcome = "applied") => {
+  const run = async (words: string, operation: ScreenOperation, id: string, outcome: "applied" | "unknown" = "applied") => {
     Object.assign(review.proposal, { id, state: "pending" });
     review.proposal.payload.operation = operation;
     world.ask.nextReplyChunks = ["I can do that."];
