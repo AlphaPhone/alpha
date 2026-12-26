@@ -184,7 +184,11 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         }
 
         public boolean isVisibleCurrent() {
-            return visibleWindow() != null;
+            try {
+                return visibleWindow() != null;
+            } catch (RuntimeException windowUnavailable) {
+                return false;
+            }
         }
 
         /** Reads only visible words from the original app under Ask Alpha, without acquiring control handles or taking focus. */
