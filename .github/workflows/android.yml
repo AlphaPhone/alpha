@@ -144,6 +144,13 @@ jobs:
         env:
           GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx4096m -Dorg.gradle.caching=true"
         run: ./gradlew --no-daemon --build-cache assembleDebug testDebugUnitTest
+      - name: Verify the pinned SystemUI screenshot handoff and Android policies
+        if: github.event_name == 'workflow_dispatch' && inputs.flavor == 'core'
+        working-directory: apps/app/aosp/branding/screenshot-action
+        run: |
+          python3 fetch.py
+          python3 prepare.py
+          python3 test_screenshot_action.py
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -392,4 +399,6 @@ jobs:
         run: |
           node vibestack/spec.ts tasks //#gen @repo/agent#build @repo/deployment#build @repo/design-system#build @repo/eliza-harness#build @repo/cloud#build --concurrency=4 --log-order=stream
           pnpm --filter @repo/agent exec vitest run --project node test/alpha-apps.test.ts
-          pnpm --filter @repo/app exec vitest run --project node test/screen-control.test.tsx test/core-screen test/drive.test.tsx
+          pnpm --filter @repo/app exec vitest run --project node test/screen-control.test.tsx test/core-screen test/drive.test.tsx test/screenshot-intake.test.tsx
+          pnpm --filter @repo/app exec vitest run --project node test/assistant.test.tsx test/voice.test.tsx test/account.test.tsx test/approvals-voice.test.tsx \
+            -t 'Describe Home, then press|Works the labeled controls|in Voice under|answers typed and spoken screen reads|adds and removes image understanding'
