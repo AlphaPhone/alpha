@@ -2708,7 +2708,9 @@ describe("Account", () => {
         }),
         download: ({ modelId, allowMetered }: { readonly modelId: string; readonly allowMetered: boolean }) => {
           if (modelId !== vision.id) return Promise.reject(new Error("Wrong model"));
-          if (phase === "absent" && !allowMetered) return Promise.reject(new Error("METERED_NETWORK_REQUIRED"));
+          if (phase === "absent" && !allowMetered) {
+            return Promise.reject(Object.assign(new Error("Confirm cellular download"), { code: "METERED_NETWORK_REQUIRED" }));
+          }
           phase = phase === "partial" ? "installed" : "downloading";
           return Promise.resolve({ ok: true, modelId });
         },

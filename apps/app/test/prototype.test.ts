@@ -2193,6 +2193,11 @@ it('Shows the installed model only while it is active on this phone (spec/app/ac
   await gemma.getByRole("button", { name: "Activate" }).click();
   await card.getByText("Gemma 4 E2B IT (Q4_0) runs on this phone.").waitFor();
   expect(await unload.count()).toBe(1);
+  const images = catalog.locator('[data-proto-id="ai-model-gemma-4-e2b-it-q4-vision"]');
+  await images.getByRole("button", { name: "Download" }).click();
+  await images.getByRole("button", { name: /Delete/ }).waitFor();
+  expect(await images.getByRole("button", { name: "Activate" }).count()).toBe(0);
+  expect(await gemma.getByRole("button", { name: "Unload" }).count()).toBe(1);
   const cloud = card.getByRole("tab", { name: "Alpha Cloud" });
   const review = phone.locator('[data-proto-id="ai-switch-cloud-dialog"]');
   await cloud.click();
@@ -2219,6 +2224,9 @@ it('Shows the installed model only while it is active on this phone (spec/app/ac
   await activate.waitFor();
   expect(await activate.isDisabled()).toBe(true);
   expect(await unload.count()).toBe(0);
+  await gemma.getByRole("button", { name: /Delete/ }).click();
+  await phone.locator('[data-proto-id="ai-model-delete-dialog"]').getByRole("button", { name: "Delete", exact: true }).click();
+  expect(await images.count()).toBe(0);
 });
 
 it.each(accountBuilds)('Only the owner can release a Stop in %s Account (spec/app/account/index.md, "Story: Have the agent running")', async (build) => {

@@ -32,8 +32,8 @@ export type AiMode = "local" | "cloud" | "own-key"
 /** Active Voice backend mode persisted in `AlphaPreferences` independently of `AiMode`. */
 export type VoiceMode = "local" | "cloud"
 
-/** Memory fit classification for an on-device GGUF model relative to device RAM. */
-export type LocalModelFit = "fits" | "tight" | "insufficient"
+/** Hardware fit for an on-device GGUF model and its remaining download. */
+export type LocalModelFit = "fits" | "tight" | "insufficient" | "needs-storage"
 
 /** Catalog entry describing one on-device GGUF model. */
 export interface LocalLlmModel {
@@ -288,11 +288,9 @@ function decodeFit(
     const fitsRam = boolField(obj, "fitsRam", true)
     const fits = boolField(obj, "fits", fitsRam)
     const reason = stringField(obj, "reason")
-    const fit: LocalModelFit = !fitsRam
-      ? "insufficient"
-      : !fits
-        ? "tight"
-        : fitForRam(minRamMb, totalRamMb)
+    const fit: LocalModelFit = !fitsRam ? "insufficient"
+      : obj.fitsDisk === false ? "needs-storage"
+      : !fits ? "tight" : fitForRam(minRamMb, totalRamMb)
     return reason !== "" ? { fit, fitReason: reason } : { fit }
   }
   if (typeof raw === "string") {
@@ -642,7 +640,14 @@ export effect function downloadLocalModel(
     return { ok: false, meteredRequired: false, error: "On-device model downloads require an Android Alpha phone." }
   }
   return effect {
-    try timeout(tryPromise(() => localLlmPlugin().download({ modelId, allowMetered })), "10 seconds")
+    const result = try timeout(tryPromise({
+      try: () => localLlmPlugin().download({ modelId, allowMetered }),
+      catch: (cause) => cause,
+    }), "10 seconds")
+    const receipt = asRecord(result)
+    if (receipt?.ok !== true || receipt.modelId !== modelId) {
+      return { ok: false, meteredRequired: false, error: "Couldn’t confirm the download. Check its progress." }
+    }
     return { ok: true, meteredRequired: false }
   } catch (err) => {
     const { code, message } = readRejection(err)

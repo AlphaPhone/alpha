@@ -93,6 +93,7 @@ function fitBadge(model: LocalLlmModel, blocked: boolean): { readonly status: "o
   if (model.installPhase === "downloading") return { status: "warn", label: `${model.downloadProgress ?? 0}%` };
   if (model.installPhase === "verifying") return { status: "warn", label: "Verifying" };
   if (model.downloaded) return { status: "ok", label: "Ready" };
+  if (model.fit === "needs-storage") return { status: "warn", label: "Needs space" };
   if (model.fit === "tight") return { status: "warn", label: "Tight RAM" };
   return { status: "ok", label: "Fits" };
 }
@@ -2890,32 +2891,30 @@ function LocalModelsSection({
   const { status: llmStatus, models } = localLlm.catalog;
   const deleteTarget = models.find((model) => model.id === localLlm.deletePromptModelId && model.downloaded);
   const companion = deleteTarget && models.find((model) => model.parentModelId === deleteTarget.id && model.installPhase !== "absent");
-  const meteredTarget = models.find((model) => model.id === localLlm.meteredPromptModelId && model.sizeBytes > 0 && !model.downloaded);
+  const meteredTarget = models.find((model) => model.id === localLlm.meteredPromptModelId && model.sizeBytes > 0 &&
+    model.fit !== "needs-storage" && !model.downloaded && model.installPhase !== "downloading" && model.installPhase !== "verifying");
   return (
     <>
       {localLlm.notice ? (
-        <Banner
-          variant={localLlm.meteredPromptModelId ? "warn" : "info"}
-          action={(
-            <div className="flex flex-wrap gap-2">
-              {meteredTarget ? (
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  data-screen-observe-only=""
-                  disabled={localLlm.loading || localLlm.busyModelId !== undefined}
-                  onClick={() => { void localLlm.download(meteredTarget.id, true); }}
-                >
-                  Download on cellular
-                </Button>
-              ) : null}
-              <Button size="sm" variant="ghost" onClick={localLlm.dismissNotice}>
-                Dismiss
+        <Banner variant={localLlm.meteredPromptModelId ? "warn" : "info"}>
+          {meteredTarget ? <p>{meteredTarget.name} · {downloadSize(meteredTarget)}</p> : null}
+          {localLlm.notice}
+          <div className="mt-2 flex flex-wrap gap-2">
+            {meteredTarget ? (
+              <Button
+                size="sm"
+                variant="secondary"
+                data-screen-observe-only=""
+                disabled={localLlm.loading || localLlm.busyModelId !== undefined}
+                onClick={() => { void localLlm.download(meteredTarget.id, true); }}
+              >
+                Download on cellular
               </Button>
-            </div>
-          )}
-        >
-          {meteredTarget ? `${meteredTarget.name} · ${downloadSize(meteredTarget)} · ` : null}{localLlm.notice}
+            ) : null}
+            <Button size="sm" variant="ghost" onClick={localLlm.dismissNotice}>
+              Dismiss
+            </Button>
+          </div>
         </Banner>
       ) : null}
 
@@ -2938,8 +2937,9 @@ function LocalModelsSection({
             (child.installPhase === "downloading" || child.installPhase === "verifying"));
           const detailParts = [
             downloadSize(model),
+            model.role === "vision" ? "Optional" : undefined,
             model.license,
-            model.role === "vision" ? "Optional" : model.recommended && !blocked ? "Recommended" : model.role === "embedding" ? "Embeddings" : undefined,
+            model.recommended && !blocked ? "Recommended" : model.role === "embedding" ? "Embeddings" : undefined,
             blocked || model.role === "vision" ? undefined : model.fitReason,
           ].filter(Boolean);
           return (
@@ -2979,7 +2979,7 @@ function LocalModelsSection({
                     variant={model.recommended && !blocked ? "primary" : "secondary"}
                     data-screen-observe-only={model.role === "vision" ? "" : undefined}
                     loading={busy}
-                    disabled={busy || blocked || localLlm.loading}
+                    disabled={busy || blocked || model.fit === "needs-storage" || localLlm.loading}
                     onClick={() => { void localLlm.download(model.id, false); }}
                   >
                     {model.installPhase === "partial" || model.installPhase === "cancelled" ? "Resume download" : "Download"}
