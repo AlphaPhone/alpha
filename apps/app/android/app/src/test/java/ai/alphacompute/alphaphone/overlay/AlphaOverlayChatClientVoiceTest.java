@@ -18,6 +18,7 @@ import ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService;
 import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
 import ai.alphacompute.control.AlphaAccessibilityService;
 import ai.alphacompute.control.AlphaControlPolicy;
+import ai.alphacompute.control.AlphaUiControlExecutor;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.alphacompute.ipc.IAlphaActionCallback;
@@ -3366,7 +3367,10 @@ public final class AlphaOverlayChatClientVoiceTest {
         ShadowSettings.setCanDrawOverlays(true);
         ShadowChoreographer.setPaused(true);
         ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
-        var controller = AlphaFloatingOverlayController.shared(app);
+        AlphaFloatingOverlayController previous =
+            ReflectionHelpers.getStaticField(AlphaFloatingOverlayController.class, "instance");
+        var controller = new AlphaFloatingOverlayController(app, null);
+        ReflectionHelpers.setStaticField(AlphaFloatingOverlayController.class, "instance", controller);
         try {
             var registry = IAlphaContextRegistry.Stub.asInterface(registryHost.get().onBind(new Intent()));
             var packages = Shadows.shadowOf(app.getPackageManager());
@@ -3380,6 +3384,8 @@ public final class AlphaOverlayChatClientVoiceTest {
             drainOverlayFrame();
             assertTrue(controller.isSheetExpanded());
             assertFalse(controller.debugSheetWindowRoot().hasWindowFocus());
+            android.widget.EditText empty = controller.debugSheetWindowRoot().findViewById(R.id.alpha_overlay_input);
+            assertEquals(0, empty.length());
             var split = new OverlayFixtureBar(22_025);
             split.report(registry, true);
             drainOverlayFrame();
@@ -3441,6 +3447,10 @@ public final class AlphaOverlayChatClientVoiceTest {
             controller.detachFallbackService(app);
             registryHost.destroy();
             drainOverlayFrame();
+            ReflectionHelpers.setStaticField(AlphaFloatingOverlayController.class, "instance", previous);
+            AlphaAccessibilityService.setOverlayLifecycleListener(previous);
+            AlphaUiControlExecutor.setOverlayBridge(previous);
+            controller.chatClientForTest().close();
             ShadowSettings.setCanDrawOverlays(false);
             ShadowChoreographer.reset();
         }

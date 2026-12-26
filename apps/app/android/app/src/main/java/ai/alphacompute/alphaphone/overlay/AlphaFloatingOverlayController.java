@@ -1178,9 +1178,7 @@ public final class AlphaFloatingOverlayController implements
                 + " assistantDeferred=" + (visit != null && visit.deferredAssistantIdentity()));
             boolean splitOwner = AlphaContextRegistryService.splitSheetOwnsRestingDock();
             out.println("splitDockOwner=" + splitOwner
-                + " splitDockPolicyBlocked=" + (splitOwner && AlphaControlPolicy.isBlockedTarget(NATIVE_OVERLAY_PACKAGE, null))
-                + " awaitingFirstFocus=" + (awaitingFirstFocus != null)
-                + " sheetFocused=" + (sheetWindowRoot != null && sheetWindowRoot.hasWindowFocus()));
+                + " splitDockPolicyBlocked=" + (splitOwner && AlphaControlPolicy.isBlockedTarget(NATIVE_OVERLAY_PACKAGE, null)));
             out.println("composerBusy=" + composerBusy() + " attachments=" + pendingAttachments.size()
                 + " attach=" + screenBounds(attachButton) + " capture=" + screenBounds(attachScreenshotTile)
                 + " captureEnabled=" + capturing + " screenshotChoice=" + screenshotChoiceBounds(active)
@@ -3283,7 +3281,9 @@ public final class AlphaFloatingOverlayController implements
             collapseSheet();
         }
         reconcileAssistantSheet();
-        if (awaitingFirstFocus != null && splitHidesFallback()) expireUnfocusedSheet.run();
+        if (mode == Mode.SHEET && splitHidesFallback() && mainHandler.hasCallbacks(expireUnfocusedSheet)) {
+            expireUnfocusedSheet.run();
+        }
         if (rootView == null) ensureWindowAttached(pendingExpand != null);
         else if (!isWindowHiddenPassThrough() && deferDockPlacement()) {
             applyVisibilityState();
@@ -4952,7 +4952,7 @@ public final class AlphaFloatingOverlayController implements
         FrameLayout host = new FrameLayout(hostContext) {
             @Override public void onWindowFocusChanged(boolean focused) {
                 super.onWindowFocusChanged(focused);
-                if (focused && this == awaitingFirstFocus) clearFirstFocusDeadline();
+                if (focused && this == sheetWindowRoot) mainHandler.removeCallbacks(expireUnfocusedSheet);
             }
 
             @Override public boolean dispatchKeyEvent(KeyEvent event) {
@@ -4983,7 +4983,7 @@ public final class AlphaFloatingOverlayController implements
 
     private void detachWindow() {
         cancelDockTouch();
-        clearFirstFocusDeadline();
+        mainHandler.removeCallbacks(expireUnfocusedSheet);
         activeBackup = null;
         draftBinding = null;
         capturedScreen = null;
@@ -8166,9 +8166,8 @@ public final class AlphaFloatingOverlayController implements
         setMode(Mode.SHEET, wantsKeyboard);
         // Another empty invocation during the same opening keeps the original deadline.
         if (!needsFirstFocus) {
-            clearFirstFocusDeadline();
+            mainHandler.removeCallbacks(expireUnfocusedSheet);
         } else if (openingSheet && mode == Mode.SHEET && sheetWindowRoot != null && !sheetWindowRoot.hasWindowFocus()) {
-            awaitingFirstFocus = sheetWindowRoot;
             mainHandler.postDelayed(expireUnfocusedSheet, PENDING_EXPAND_TTL_MS);
         }
         restoreTypedTranscript();
@@ -10631,24 +10630,15 @@ public final class AlphaFloatingOverlayController implements
     }
 
     // spec/app/assistant/index.md, "Story: Ask Alpha something"
-    private FrameLayout awaitingFirstFocus;
     private final Runnable expireUnfocusedSheet = () -> {
-        var opening = awaitingFirstFocus;
-        clearFirstFocusDeadline();
-        if (opening != null && opening == sheetWindowRoot && !opening.hasWindowFocus()
-            && mode == Mode.SHEET && !sheetDismissing && !sheetDragging && !controlActive
-            && screenFocusYield == null && externalScreenReveal == null && !composerBusy()) collapseSheet();
+        if (mode == Mode.SHEET && !sheetDismissing && !sheetDragging && !controlActive
+            && screenFocusYield == null && externalScreenReveal == null && !composerBusy()
+            && sheetWindowRoot != null && !sheetWindowRoot.hasWindowFocus()) collapseSheet();
     };
-
-    private void clearFirstFocusDeadline() {
-        if (awaitingFirstFocus == null) return;
-        awaitingFirstFocus = null;
-        mainHandler.removeCallbacks(expireUnfocusedSheet);
-    }
 
     private void setMode(Mode next, boolean showKeyboard) {
         if (next != mode) cancelDockTouch();
-        if (next != Mode.SHEET) clearFirstFocusDeadline();
+        if (next != Mode.SHEET) mainHandler.removeCallbacks(expireUnfocusedSheet);
         clearPendingKeyboardFocus();
         clearLeasePrompt();
         pendingTransientSurface = false;
