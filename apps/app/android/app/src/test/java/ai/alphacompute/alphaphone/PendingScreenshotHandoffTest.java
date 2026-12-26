@@ -92,6 +92,10 @@ public final class PendingScreenshotHandoffTest {
         assertEquals(streamUri, PendingScreenshotHandoff.sharedUri(fromStream));
         fromStream.setData(clipUri);
         assertNull(PendingScreenshotHandoff.sharedUri(fromStream));
+        fromStream.setDataAndType(streamUri, "image/png");
+        assertTrue(PendingScreenshotHandoff.isSavedScreenshot(fromStream, PendingScreenshotHandoff.sharedUri(fromStream)));
+        fromStream.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        assertFalse(PendingScreenshotHandoff.isSavedScreenshot(fromStream, streamUri));
         fromData.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         assertEquals(dataUri, PendingScreenshotHandoff.sharedUri(fromData));
         fromData.setData(Uri.parse("content://10@media/external/images/media/44"));
@@ -100,6 +104,7 @@ public final class PendingScreenshotHandoffTest {
         share.setClipData(ClipData.newRawUri("", streamUri));
         share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         assertEquals(streamUri, PendingScreenshotHandoff.sharedUri(share));
+        assertFalse(PendingScreenshotHandoff.isSavedScreenshot(share, streamUri));
     }
 
     @Test

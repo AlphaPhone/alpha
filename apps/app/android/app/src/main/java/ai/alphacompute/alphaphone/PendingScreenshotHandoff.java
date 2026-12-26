@@ -161,6 +161,14 @@ public final class PendingScreenshotHandoff {
         return clip.getItemCount() == 1 && uri.equals(clip.getItemAt(0).getUri()) ? uri : null;
     }
 
+    static boolean isSavedScreenshot(Intent intent, Uri source) {
+        return ACTION_ADD_SCREENSHOT_TO_CHAT.equals(intent.getAction()) && "image/png".equals(intent.getType())
+            && "media".equals(source.getAuthority()) && source.equals(intent.getData()) && intent.getClipData() != null
+            && intent.hasExtra(Intent.EXTRA_STREAM)
+            && (intent.getFlags() & (Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION)) == 0;
+    }
+
     static String resolveAllowedMimeType(String resolvedType, String intentType) {
         String primary = normalizeMime(resolvedType);
         if (primary != null && !"image/*".equals(primary) && !"application/octet-stream".equals(primary)) {
@@ -246,6 +254,7 @@ public final class PendingScreenshotHandoff {
         int total = 0;
         int read;
         while ((read = input.read(buffer)) != -1) {
+            if (Thread.currentThread().isInterrupted()) return null;
             total += read;
             if (total > maxBytes) {
                 return null;
