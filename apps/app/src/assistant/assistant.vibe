@@ -79,7 +79,7 @@ import { TelegramDesk } from "../telegram/desk.vibe"
 import { agentWarmUp } from "./warm-up.vibe"
 import { checkedPermission, refresh } from "./locating.vibe"
 import { type ContactAttachmentScope, contactFileSendCurrent, contactFileTargetCurrent } from "./contact-attachments.vibe"
-import { type Attached, type Board, type BrowserPageOffer, type CommsRequest, type DraftSeat, type HistoryBounds, type Line, type Mending, type PostedMessage, type Seen, type StoredNotice, Talk, keepUpTo, talk } from "./talk.vibe"
+import { type Attached, type Board, type BrowserPageOffer, type CommsRequest, type DraftSeat, type HistoryBounds, type Line, type Mending, type PostedMessage, type Seen, type StoredNotice, Talk, boardChanges, keepUpTo, talk } from "./talk.vibe"
 import { Views, carried, carriedAloud, delivery, handoffs, isGenericViewAcknowledgment, openingReceipt, pageIn, preparedIn, resendWithoutMode, screenViewIds } from "./views.vibe"
 import { attachmentAuthority, dropFiles, readFiles, rememberFiles, retireTranscript, sameBinding, stageFiles } from "./attachments.vibe"
 import { readMessage, readPage } from "./read-aloud.vibe"
@@ -623,14 +623,6 @@ export const spokenScreen = started(effect {
   }, context)
   memory.screenAllowed = (shown) => Effect.provideContext(screenReadingAllowed(shown), context)
 }, "telling voice the screen")
-
-/** Each change of the board, from the moment it is run. */
-function boardChanges(board: Board): Stream.Stream<void> {
-  return Stream.callback<void>((queue) => acquireRelease(
-    sync(() => board.subscribe(() => { Queue.offerUnsafe(queue, undefined) })),
-    (off) => sync(off),
-  ))
-}
 
 // spec/app/voice/index.md, "Talk keeps what it sends in the selected Ask Alpha conversation"
 effect function spokenChat(session: number, turn: number, current: boolean!!): (SpokenChatLease | undefined)!!(Agent | Chats.Machine | Composer.Machine | Conversation.Machine | Talk | KeyValueStore.KeyValueStore | Time | Device | VoiceBridge | VoiceWords | Voice.Machine | Speaker) {

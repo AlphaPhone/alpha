@@ -23,7 +23,7 @@ module web {
     takeBillingReturn(): Promise<unknown>
     hasPendingScreenshot(): Promise<unknown>
     peekPendingScreenshot(options: ArchiveAuthority & { readonly draft: string }): Promise<unknown>
-    acknowledgePendingScreenshot(options: { readonly id: string }): Promise<unknown>
+    acknowledgePendingScreenshot(options: { readonly id: string; readonly staged: boolean }): Promise<unknown>
     shareText(options: { readonly title: string; readonly text: string }): Promise<{ readonly status: string }>
   }
   /** @throws {never} */
@@ -168,8 +168,8 @@ export effect function peekPendingScreenshot(authority: ArchiveAuthority, draft:
 }
 
 /** Retire only the grant that the composer accepted or reported as refused. */
-export effect function acknowledgePendingScreenshot(id: string): boolean!! {
-  const raw = tryPromise(() => alpha().acknowledgePendingScreenshot({ id })) catch () => undefined
+export effect function acknowledgePendingScreenshot(id: string, staged: boolean): boolean!! {
+  const raw = tryPromise(() => alpha().acknowledgePendingScreenshot({ id, staged })) catch () => undefined
   const decoded = Schema.decodeUnknownOption(ScreenshotReceipt)(raw)
   return Option.isSome(decoded) && decoded.value.acknowledged
 }

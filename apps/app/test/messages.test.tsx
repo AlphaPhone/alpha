@@ -511,6 +511,11 @@ describe("Messages on an Alpha image", () => {
     await ready(chat, Conversation, "Ask Alpha sees Messages", (s) => s.ready && s.observing && s.context.showing.tag === "App" && s.context.showing.view === "Messages");
     await press("Open Alpha");
     await ready(alpha.runtime, Shell, "Ask Alpha over the restored draft", (s) => s.assistant === "Sheet");
+    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
+    await vi.waitFor(() => expect(document.querySelector("[data-alpha-draft-bubble]")?.textContent).toContain(dictated));
+    const visibleDraft = seeScreen(document);
+    expect(visibleDraft?.controls.some(({ element }) => element.hasAttribute("data-alpha-draft-edit"))).toBe(true);
+    expect(visibleDraft?.text).not.toContain(dictated);
     await fill("Ask Alpha", "What do you see on screen?");
     await vi.waitFor(() => expect(button("Send")?.disabled).toBe(false));
     await press("Send");
@@ -1785,6 +1790,10 @@ describe("Messages search", () => {
     await fill("Search or ask", "wtf?");
     await later(alpha, typingPause);
     await until(alpha, runtime, Messages, (state) => state.sought && state.list.status === "Loaded" && state.threads === 0);
+    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
+    const filter = seeScreen(document);
+    expect(filter?.controls.some(({ element }) => element === button("Clear the search"))).toBe(true);
+    expect(filter?.controls.map(({ control }) => control.label).join(" ")).not.toContain("wtf?");
     await press("Ask Alpha");
     await until(alpha, runtime, Messages, (state) => !state.sought && state.list.status === "Loaded" && state.threads === everyone);
     await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Sheet");

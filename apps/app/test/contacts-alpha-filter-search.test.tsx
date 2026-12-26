@@ -3,6 +3,7 @@ import { Effect } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Machine as Contacts } from "../gen/app__contacts.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
+import { seeScreen } from "../src/assistant/screen-dom.ts";
 import { showReviewedContact } from "../src/contacts/reads.vibe";
 import { button, closeAll, drawn, fill, hardware, only, open, press, underAct, until } from "./alpha.tsx";
 import { alphaImage } from "./fakes/scene.ts";
@@ -28,6 +29,11 @@ describe('Alpha filter and non-filtering bar in Contacts (spec/app/contacts/inde
     await until(alpha, alpha.runtime, Contacts, (state) => state.sought && state.list.status === "Loaded" && state.rows === 1);
     await vi.waitFor(() => expect(button("Clear filter Ben")).toBeDefined());
     expect(button("Search contacts")).toBeUndefined();
+    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
+    const clear = button("Clear filter Ben");
+    const visible = seeScreen(document)?.controls.filter(({ element }) => element.parentElement === clear?.parentElement);
+    expect(visible?.some(({ element }) => element === clear)).toBe(true);
+    expect(visible?.map(({ control }) => control.label).join(" ")).not.toContain("Ben");
 
     await press("Clear filter Ben");
     await until(alpha, alpha.runtime, Contacts, (state) => !state.sought && state.list.status === "Loaded" && state.rows === 2);

@@ -78,7 +78,7 @@ public final class AlphaDevicePlugin extends Plugin {
  }
 
  private boolean screenshotForeground(MainActivity activity) {
-  return activity == AlphaPage.launcher() && activity.getBridge() == getBridge()
+  return activity != null && activity == AlphaPage.launcher() && activity.getBridge() == getBridge()
       && shareForeground(activity) && AlphaAssistActivity.unlocked(activity);
  }
 
@@ -87,11 +87,8 @@ public final class AlphaDevicePlugin extends Plugin {
  }
 
  @PluginMethod public void peekPendingScreenshot(PluginCall call) {
-  if (!(getActivity() instanceof MainActivity activity)) {
-   screenshotReply(call, null);
-   return;
-  }
-  activity.runOnUiThread(() -> {
+  getActivity().runOnUiThread(() -> {
+   MainActivity activity = AlphaPage.launcher();
    if (!screenshotForeground(activity) || !PendingScreenshotHandoff.hasPending()) {
     screenshotReply(call, null);
     return;
@@ -132,13 +129,10 @@ public final class AlphaDevicePlugin extends Plugin {
  }
 
  @PluginMethod public void acknowledgePendingScreenshot(PluginCall call) {
-  if (!(getActivity() instanceof MainActivity activity)) {
-   call.resolve(new JSObject().put("acknowledged", false));
-   return;
-  }
-  activity.runOnUiThread(() -> {
+  getActivity().runOnUiThread(() -> {
+   MainActivity activity = AlphaPage.launcher();
    boolean removed = screenshotForeground(activity) && PendingScreenshotHandoff.acknowledge(
-       call.getString("id"), PendingScreenshotHandoff.Visit.current(activity), activity.screenshotWindow());
+       call.getString("id"), PendingScreenshotHandoff.Visit.current(activity), activity.screenshotWindow(), call.getBoolean("staged", false));
    call.resolve(new JSObject().put("acknowledged", removed));
   });
  }

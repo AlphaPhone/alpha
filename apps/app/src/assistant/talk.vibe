@@ -16,6 +16,14 @@ import type { NoteTranscript } from "../notes/selection.vibe"
 import type { RecordingSummary } from "./recording-summary.vibe"
 import { sameBrowserPage } from "./words.ts"
 
+/** Each change of the board, from the moment it is run. */
+export function boardChanges(board: Board): Stream.Stream<void> {
+  return Stream.callback<void>((queue) => acquireRelease(
+    sync(() => board.subscribe(() => { Queue.offerUnsafe(queue, undefined) })),
+    (off) => sync(off),
+  ))
+}
+
 export type PhotoDraft =
   | { readonly kind: "ViewedPhoto"; readonly close: void!! }
   | { readonly kind: "CapturedPhoto" }

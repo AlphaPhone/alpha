@@ -199,14 +199,18 @@ public final class PendingScreenshotHandoffTest {
         assertEquals("image/png", json.getString("mimeType"));
         assertEquals("iVBORw0KGgo=", json.getString("data"));
         assertEquals("com.android.chrome", json.getString("sourcePackage"));
-        assertFalse(PendingScreenshotHandoff.acknowledge(pending.id(), VISIT, WINDOW));
+        assertFalse(PendingScreenshotHandoff.acknowledge(pending.id(), VISIT, WINDOW, true));
         assertTrue(PendingScreenshotHandoff.claim(pending, VISIT, WINDOW));
         assertEquals(pending, PendingScreenshotHandoff.peek(VISIT, WINDOW, "draft"));
-        assertTrue(PendingScreenshotHandoff.acknowledge(pending.id(), VISIT, WINDOW));
-        assertFalse(PendingScreenshotHandoff.acknowledge(pending.id(), VISIT, WINDOW));
+        assertTrue(PendingScreenshotHandoff.acknowledge(pending.id(), VISIT, WINDOW, true));
+        assertFalse(PendingScreenshotHandoff.acknowledge(pending.id(), VISIT, WINDOW, true));
         assertNull(PendingScreenshotHandoff.peek(VISIT, WINDOW, "draft"));
         assertNull(PendingScreenshotHandoff.reserve(source(1), VISIT));
 
+        assertTrue(PendingScreenshotHandoff.verifyNonce(offer(2), WINDOW.host()));
+        var refused = PendingScreenshotHandoff.peek(VISIT, WINDOW, "draft");
+        assertTrue(PendingScreenshotHandoff.claim(refused, VISIT, WINDOW));
+        assertTrue(PendingScreenshotHandoff.acknowledge(refused.id(), VISIT, WINDOW, false));
         assertTrue(PendingScreenshotHandoff.verifyNonce(offer(2), WINDOW.host()));
         String delayed = offer(3);
         expire();
@@ -247,15 +251,15 @@ public final class PendingScreenshotHandoffTest {
         assertEquals("screenshot-2", second.id());
         assertTrue(PendingScreenshotHandoff.claim(second, VISIT, WINDOW));
         assertTrue(PendingScreenshotHandoff.verifyNonce(delayed, WINDOW.host()));
-        assertFalse(PendingScreenshotHandoff.acknowledge("screenshot-3", VISIT, WINDOW));
+        assertFalse(PendingScreenshotHandoff.acknowledge("screenshot-3", VISIT, WINDOW, true));
         var refocused = new PendingScreenshotHandoff.Window(WINDOW.host(), 2);
-        assertFalse(PendingScreenshotHandoff.acknowledge(second.id(), VISIT, refocused));
+        assertFalse(PendingScreenshotHandoff.acknowledge(second.id(), VISIT, refocused, true));
         for (int index : new int[]{ 2, 3, 4, 1 }) {
             var shot = PendingScreenshotHandoff.peek(VISIT, refocused, "draft");
             assertEquals("screenshot-" + index, shot.id());
             assertTrue(PendingScreenshotHandoff.claim(shot, VISIT, refocused));
-            assertFalse(PendingScreenshotHandoff.acknowledge(second.id(), VISIT, WINDOW));
-            assertTrue(PendingScreenshotHandoff.acknowledge(shot.id(), VISIT, refocused));
+            assertFalse(PendingScreenshotHandoff.acknowledge(second.id(), VISIT, WINDOW, true));
+            assertTrue(PendingScreenshotHandoff.acknowledge(shot.id(), VISIT, refocused, true));
         }
         assertFalse(PendingScreenshotHandoff.hasPending());
     }
@@ -271,9 +275,9 @@ public final class PendingScreenshotHandoffTest {
         var current = PendingScreenshotHandoff.peek(VISIT, WINDOW, "next");
         assertEquals("screenshot-3", current.id());
         assertFalse(PendingScreenshotHandoff.claim(old, VISIT, WINDOW));
-        assertFalse(PendingScreenshotHandoff.acknowledge(old.id(), VISIT, WINDOW));
+        assertFalse(PendingScreenshotHandoff.acknowledge(old.id(), VISIT, WINDOW, true));
         assertTrue(PendingScreenshotHandoff.claim(current, VISIT, WINDOW));
-        assertTrue(PendingScreenshotHandoff.acknowledge(current.id(), VISIT, WINDOW));
+        assertTrue(PendingScreenshotHandoff.acknowledge(current.id(), VISIT, WINDOW, true));
         assertFalse(PendingScreenshotHandoff.hasPending());
     }
 

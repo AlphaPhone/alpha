@@ -3,13 +3,21 @@ import { sameArchiveAuthority } from "../../gen/app__assistant__attachments.effe
 import * as Composer from "../../gen/app__assistant__composer.effect.vibe"
 import { Machine as Conversation } from "../../gen/app__assistant.effect.vibe"
 import type { Machine as Shell } from "../../gen/app__shell.effect.vibe"
+import type { Machine as Toasts } from "../../gen/app__notices__toasts.effect.vibe"
+import { say, type Said } from "../notices/index.vibe"
 import { type Agent, Device, acknowledgePendingScreenshot, hasPendingScreenshot, peekPendingScreenshot, registered, screenshotIntakeReceived } from "../platform/index.vibe"
 import { started } from "../runtime/index.vibe"
 import { currentSurface } from "../surface.ts"
-import { attachmentAuthority, sameBinding, stageAtTarget } from "./attachments.vibe"
-import { Talk } from "./talk.vibe"
+import { attachmentAuthority, sameBinding, screenshotTarget, stageScreenshot } from "./attachments.vibe"
+import type { ContactAttachmentScope } from "./contact-attachments.vibe"
+import { type Board, Talk, boardChanges } from "./talk.vibe"
 
-type IntakeNeeds = Talk | Composer.Machine | Conversation | Shell | Agent | Device
+type IntakeNeeds = Talk | Composer.Machine | Conversation | Shell | Agent | Device | ContactAttachmentScope | Toasts | Said
+
+function free(board: Board): boolean {
+  return board.sendWhenMade === 0 && board.snapshot().waitingToSend === undefined
+    && board.waitingRequest === undefined && board.postingRequest === undefined
+}
 
 function available(state: Composer.Composer): boolean {
   return state.slot === "Open" && state.away === "Free" && !state.unsettled && state.editor.editing === 0
@@ -22,30 +30,32 @@ effect function drainPendingScreenshots(): void!!IntakeNeeds {
   const conversation = try Conversation
   const draft = try composer.get()
   const start = try conversation.get()
-  if (!available(draft) || !start.ready || start.context.sensitive || !(try device.showing()) || !(try hasPendingScreenshot())) return
+  const { board } = try Talk
+  if (!free(board) || !available(draft) || !start.ready || start.context.sensitive || !(try device.showing()) || !(try hasPendingScreenshot())) return
   const authority = try attachmentAuthority()
   if (authority === undefined) return
   const target = { binding: draft.binding, slot: draft.read.ticket, revision: start.context.revision, authority }
-  const key = JSON.stringify([target.binding.owner, target.binding.conversation, target.slot, start.turn.send.id])
+  const destination = try screenshotTarget(target)
+  const card = destination !== undefined && "about" in destination ? destination.card : 0
+  const key = JSON.stringify([target.binding.owner, target.binding.conversation, target.slot, start.turn.send.id, target.revision, card])
   const current = effect {
     const chat = try conversation.get()
     const live = try composer.get()
-    return chat.ready && !chat.context.sensitive && chat.context.revision === target.revision && chat.turn.send.id === start.turn.send.id
+    return free(board) && chat.ready && !chat.context.sensitive && chat.context.revision === target.revision && chat.turn.send.id === start.turn.send.id
       && available(live) && sameBinding(live.binding, target.binding) && live.read.ticket === target.slot && (try device.showing())
   }
-  const { board } = try Talk
   let remaining = Composer.maxFiles
-  while (remaining > 0 && (try current)) {
+  while (remaining > 0) {
     const pending = try peekPendingScreenshot(authority, key)
     if (pending === null || !(try current)) return
-    const before = board.snapshot()
-    const present = sameBinding(before.filesBinding, target.binding) && before.files.some((file) => file.id === pending.id)
-    if (!present && (!Composer.canAttach(try composer.get(), 1) || !(try stageAtTarget(target, pending, current)))) {
+    const staged = try stageScreenshot(destination, pending, current)
+    if (!staged) {
       const still = try attachmentAuthority()
       if (still === undefined || !sameArchiveAuthority(still, authority) || !(try current)) return
-      board.change({ attachmentNotice: "Could not attach screenshot" })
+      if (destination !== undefined && !("about" in destination)) board.change({ attachmentNotice: "Could not attach screenshot" })
+      else try say("Can’t attach a screenshot in this view", true)
     }
-    if (!(try acknowledgePendingScreenshot(pending.id))) return
+    if (!(try acknowledgePendingScreenshot(pending.id, staged)) || !(try current)) return
     remaining -= 1
   }
 }
@@ -56,6 +66,8 @@ export const screenshotIntake = started(effect {
   const composer = try Composer.Machine
   const conversation = try Conversation
   const device = try Device
+  const { board } = try Talk
+  const released = Stream.filter(Stream.changes(Stream.map(Stream.concat(Stream.succeed(undefined), boardChanges(board)), () => free(board))), (idle) => idle)
   const ready = Stream.filter(
     Stream.changes(Stream.map(Stream.zipLatest(composer.changes, conversation.changes),
       ([draft, chat]) => available(draft) && chat.ready && !chat.context.sensitive)),
@@ -63,7 +75,7 @@ export const screenshotIntake = started(effect {
   )
   const triggers = Stream.mergeAll(
     [
-      Stream.succeed(undefined),
+      Stream.as(released, undefined),
       Stream.as(screenshotIntakeReceived, undefined),
       Stream.as(ready, undefined),
       Stream.as(Stream.filter(device.visible, (shown) => shown), undefined),

@@ -7,13 +7,15 @@ import type { NoteStore } from "../platform/index.vibe"
 import { launchOwnerAt } from "../platform/index.vibe"
 import { batchFits, fileBase64Cap, fits, imageBase64Cap, nameLimit, reencoded } from "../../gen/app__assistant__attachments.effect.vibe"
 import * as Composer from "../../gen/app__assistant__composer.effect.vibe"
-import { Machine as Conversation } from "../../gen/app__assistant.effect.vibe"
-import { Machine as Shell, canRaise } from "../../gen/app__shell.effect.vibe"
+import { Machine as Contacts } from "../../gen/app__contacts.effect.vibe"
+import { Machine as Conversation, inFlight } from "../../gen/app__assistant.effect.vibe"
+import { currentSurface, drawnView } from "../surface.ts"
+import { Machine as Shell, barApp, canRaise } from "../../gen/app__shell.effect.vibe"
 import { type NoteTranscript, type NotesSelection, transcriptCurrent } from "../notes/selection.vibe"
 import { fresh } from "../runtime/index.vibe"
 import { contained } from "../runtime/index.vibe"
 import { reencodeImage } from "./image-encode.ts"
-import { type ContactAttachmentScope, contactFileTargetCurrent, sameContactFileTarget } from "./contact-attachments.vibe"
+import { type ContactAttachmentScope, contactFileTarget, contactFileTargetCurrent, sameContactFileTarget } from "./contact-attachments.vibe"
 import { type Attached, type BrowserPageAttachment, type BrowserPageOffer, type ContactFileTarget, type TranscriptAttachment, Talk } from "./talk.vibe"
 
 const images = ["image/jpeg", "image/png", "image/gif", "image/webp"]
@@ -326,11 +328,44 @@ effect function stageInDraft(source: ComposingSource, active: boolean!!, suggest
   const seat = "kind" in source && (source.kind === "CapturedPhoto" || source.kind === "OwnerPhoto") ? source.seat : undefined
   if (seat !== undefined && (!sameBinding(seat.binding, composer.binding) || seat.slot !== composer.read.ticket ||
     !Picker.sameArchiveAuthority(seat.authority, authority))) return false
-  return try stageAtTarget({ binding: composer.binding, slot: composer.read.ticket, revision: context.revision, authority }, source, active, suggestion)
+  const target = { binding: composer.binding, slot: composer.read.ticket, revision: context.revision, authority }
+  return try stageAtTarget(source, active, (file) => added(target, [file], active, suggestion))
+}
+
+// spec/app/assistant/index.md, "A selected Contact can send the files its owner reviewed for that Contact"
+/** Bind the image to the composer that is actually visible before reading its bytes. */
+export effect function screenshotTarget(original: FileTarget): (PickerTarget | undefined)!!ContactAttachmentScope {
+  const shell = try (try Shell).get()
+  const view = drawnView(currentSurface(), shell)
+  if (view !== shell.trail.at(-1)) return undefined
+  if (!shell.image || view === undefined || !barApp(view)) return original
+  if (view !== "Contacts") return undefined
+  const selected = try contactFileTarget((try (try Contacts).get()).contact)
+  return selected !== undefined && selected.revision === original.revision
+    && Picker.sameArchiveAuthority(selected.authority, original.authority) ? selected : undefined
+}
+
+export effect function stageScreenshot(target: PickerTarget | undefined, pending: Attached, current: boolean!!): boolean!!(ContactAttachmentScope | Composer.Machine | Agent) {
+  if (target === undefined || !(try current)) return false
+  const { board } = try Talk
+  const before = board.snapshot()
+  if ("about" in target) {
+    if (inFlight((try (try Conversation).get()).turn) || !(try contactFileTargetCurrent(target))) return false
+    const draft = before.contactDraft
+    if (draft !== undefined && sameContactFileTarget(draft.target, target)) {
+      if (draft.files.some((file) => file.id === pending.id)) return true
+      if (draft.files.length >= Composer.maxFiles) return false
+    }
+    return try stageAtTarget(pending, current, (file) => addedToContact(target, [file], current))
+  }
+  if (sameBinding(before.filesBinding, target.binding) && before.files.some((file) => file.id === pending.id)) return true
+  const composer = try (try Composer.Machine).get()
+  if (!Composer.canAttach(composer, 1) || Composer.attachments(composer.editor) >= Composer.maxFiles) return false
+  return try stageAtTarget(pending, current, (file) => added(target, [file], current))
 }
 
 /** The original draft and owner are checked again under its lock after the bytes are prepared. */
-export effect function stageAtTarget(target: FileTarget, source: ComposingSource, active: boolean!!, suggestion?: string): boolean!!AttachmentNeeds {
+effect function stageAtTarget<R>(source: ComposingSource, active: boolean!!, insert: (file: Candidate) => number!!R): boolean!!(Talk | Shell | R) {
   const origin = "kind" in source
     ? source.kind === "ViewedPhoto" ? { kind: source.kind, close: source.close }
       : source.kind === "CapturedPhoto" ? { kind: source.kind }
@@ -349,7 +384,7 @@ export effect function stageAtTarget(target: FileTarget, source: ComposingSource
   }
   const encodedFile = try encoded(given, file.id, file.data)
   const candidate: Attached | undefined = encodedFile !== undefined && origin !== undefined ? { ...encodedFile, origin } : encodedFile
-  const accepted = try added(target, [{ name: file.name, file: candidate }], active, suggestion)
+  const accepted = try insert({ name: file.name, file: candidate })
   if (accepted === 0) return false
   if (ownerPhoto) return true
   const shell = try Shell

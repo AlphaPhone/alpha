@@ -360,12 +360,14 @@ public final class PendingScreenshotHandoff {
         return true;
     }
 
-    static synchronized boolean acknowledge(String id, Visit visit, Window window) {
+    static synchronized boolean acknowledge(String id, Visit visit, Window window, boolean staged) {
         Ticket ticket = head(visit, window);
         if (ticket == null || !window.equals(ticket.reader) || !ticket.screenshot.id().equals(id)) return false;
         pending.remove(ticket.source);
-        if (receipts.size() == MAX_IMAGES) receipts.removeFirst();
-        receipts.addLast(new Receipt(ticket.source, ticket.receivedAt));
+        if (staged) {
+            if (receipts.size() == MAX_IMAGES) receipts.removeFirst();
+            receipts.addLast(new Receipt(ticket.source, ticket.receivedAt));
+        }
         return true;
     }
 
