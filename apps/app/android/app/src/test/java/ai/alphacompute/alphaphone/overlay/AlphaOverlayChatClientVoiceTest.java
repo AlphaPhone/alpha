@@ -3344,7 +3344,7 @@ public final class AlphaOverlayChatClientVoiceTest {
         }
     }
 
-    private static void assertSplitDockReport(AlphaFloatingOverlayController controller, boolean owner) {
+    private static String assertSplitDockReport(AlphaFloatingOverlayController controller, boolean owner) {
         var output = new java.io.StringWriter();
         controller.dumpState(new java.io.PrintWriter(output));
         String report = output.toString();
@@ -3352,6 +3352,7 @@ public final class AlphaOverlayChatClientVoiceTest {
         assertFalse(report.contains(AlphaIpcContract.OS_OVERLAY_PACKAGE));
         assertFalse(report.contains("screenCurrent=true"));
         assertFalse(report.contains("screenControlTarget=true"));
+        return report;
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
@@ -3383,9 +3384,9 @@ public final class AlphaOverlayChatClientVoiceTest {
             split.report(registry, true);
             drainOverlayFrame();
             assertTrue(AlphaContextRegistryService.splitSheetOwnsRestingDock());
-            assertSplitDockReport(controller, true);
+            String report = assertSplitDockReport(controller, true);
             assertEquals("", AlphaContextRegistryService.currentForegroundRegisteredPackage());
-            assertFalse(controller.isSheetExpanded());
+            assertFalse(report, controller.isSheetExpanded());
 
             controller.expandFromAssist("gesture", null, false);
             drainOverlayFrame();
@@ -3400,6 +3401,40 @@ public final class AlphaOverlayChatClientVoiceTest {
             controller.expandFromAssist("gesture", null, false);
             drainOverlayFrame();
             assertTrue(controller.isSheetExpanded());
+
+            var sheet = controller.debugSheetWindowRoot();
+            Object host = ReflectionHelpers.callInstanceMethod(sheet, "getViewRootImpl");
+            org.robolectric.shadows.ShadowViewRootImpl window = org.robolectric.shadow.api.Shadow.extract(host);
+            window.callWindowFocusChanged(true);
+            drainOverlayFrame();
+            assertTrue(sheet.hasWindowFocus());
+            window.callWindowFocusChanged(false);
+            drainOverlayFrame();
+            assertFalse(sheet.hasWindowFocus());
+            var laterSplit = new OverlayFixtureBar(22_025);
+            laterSplit.report(registry, true);
+            drainOverlayFrame();
+            assertTrue(AlphaContextRegistryService.splitSheetOwnsRestingDock());
+            assertTrue(controller.isSheetExpanded());
+            laterSplit.report(registry, false);
+            controller.collapseToPill();
+            drainOverlayFrame();
+
+            controller.expandFromAssist("gesture", null, false);
+            drainOverlayFrame();
+            assertTrue(controller.isSheetExpanded());
+            assertFalse(controller.debugSheetWindowRoot().hasWindowFocus());
+            android.widget.EditText input = controller.debugSheetWindowRoot().findViewById(R.id.alpha_overlay_input);
+            input.setText("Unsent while opening");
+            var finalSplit = new OverlayFixtureBar(22_025);
+            finalSplit.report(registry, true);
+            drainOverlayFrame();
+            assertTrue(AlphaContextRegistryService.splitSheetOwnsRestingDock());
+            assertTrue(controller.isSheetExpanded());
+            assertEquals("Unsent while opening", input.getText().toString());
+            input.setText("");
+            finalSplit.report(registry, false);
+            drainOverlayFrame();
         } finally {
             ShadowBinder.reset();
             controller.collapseToPill();
