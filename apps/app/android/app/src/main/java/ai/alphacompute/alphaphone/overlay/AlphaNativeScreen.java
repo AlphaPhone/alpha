@@ -947,6 +947,12 @@ final class AlphaNativeScreen {
                     || FILES_NAME_DRAFTS.contains(place) || BROWSER_FIND.equals(place))
                     && extras.size() != 6) return null;
                 if (!(extras.get("label") instanceof String label)) return null;
+                if (NATIVE_CLOCK.equals(activity) && "clock-timer".equals(place) && "option".equals(extras.get("role"))) {
+                    if (extras.size() != 6 || !SuiteScreenObservation.isClockTimerPreset(label)) return null;
+                    var preset = new Control("option", label);
+                    if (byControl.put(preset, new OfferedAction(null, null, null, null, false, null)) != null) return null;
+                    continue;
+                }
                 Set<String> group = null;
                 if (NATIVE_REMINDERS.equals(activity) && REMINDERS_FILTERS.equals(place)) {
                     if (REMINDER_SORTS.contains(label)) group = REMINDER_SORTS;

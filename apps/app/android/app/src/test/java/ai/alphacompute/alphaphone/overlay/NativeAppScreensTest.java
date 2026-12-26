@@ -262,7 +262,7 @@ public final class NativeAppScreensTest {
         assertNull(parse("maps", "maps-results", search, press));
     }
 
-    @Test public void onlyFiniteNativeEnumsAndApplicableLayersAreAccepted() {
+    @Test public void onlyFiniteNativeEnumsAndApplicableLayersAreAccepted() throws Exception {
         for (String label : List.of("0.5x", "1x", "2x")) {
             assertNotNull(parse("camera", "camera-photo", button(label)));
         }
@@ -296,6 +296,23 @@ public final class NativeAppScreensTest {
         assertNull(parse("files", "files-library", button("Browse storage")));
         assertNotNull(parse("clock", "clock-stopwatch", button("Pause")));
         assertNull(parse("clock", "clock-alarms", button("Pause")));
+        for (String label : List.of("1m", "3m", "5m", "10m", "15m", "30m")) {
+            var preset = new Control("option", label);
+            var offer = parse("clock", "clock-timer", preset, button("New timer"));
+            var option = screen(offer).getJSONArray("controls").getJSONObject(0);
+            assertEquals("option", option.getString("role"));
+            assertEquals(label, option.getString("label"));
+            assertEquals(2, option.length());
+            var request = new JSONObject().put("lease", "2a2892d9-1cd3-4d88-a01a-d26744f13616")
+                .put("role", "button").put("label", label);
+            assertNull(offer.measured(AlphaNativeScreen.Operation.parse(request)));
+            assertNotNull(offer.measured(AlphaNativeScreen.Operation.parse(request.put("label", "New timer"))));
+            assertNull(parse("clock", "clock-timer", button(label)));
+            assertNull(parse("clock", "clock-timer", selected(label)));
+            assertNull(parse("clock", "clock-timer", preset, preset));
+            assertNull(parse("clock", "clock-new-timer", preset));
+        }
+        assertNull(parse("clock", "clock-timer", new Control("option", "8m")));
         for (String pattern : List.of("contacts-list:Open contact", "maps-results:Open result", "photos-albums:Open album",
             "photos-all:Open item", "messages-list:Open conversation")) {
             String layer = pattern.substring(0, pattern.indexOf(':'));

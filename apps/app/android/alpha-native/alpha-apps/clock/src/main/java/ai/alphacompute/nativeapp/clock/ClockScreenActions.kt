@@ -135,6 +135,14 @@ internal val TimerStatus.buttonLabel: String
         TimerStatus.RINGING -> "Stop"
     }
 
+internal data class TimerPresetRow(override val page: ClockScreenPage.Overview, val minutes: Int) : ClockRow {
+    val duration = "${minutes}m"
+    override val label = "timer-preset:$duration"
+}
+
+internal fun ClockScreenPage.Overview.timerPresets(): List<TimerPresetRow> =
+    if (tab == ClockTab.TIMER) listOf(1, 3, 5, 10, 15, 30).map { TimerPresetRow(this, it) } else emptyList()
+
 internal data class TimerRow(override val page: ClockScreenPage.Overview, val index: Int) : ClockRow {
     val timer: TimerRecord get() = page.timers[index]
     val cardKey: String get() = "timer-card:$index"
@@ -404,6 +412,10 @@ internal fun ClockStore.clockScreenSurface(frame: ClockScreenFrame, frames: Cloc
                     if (updated.timer.id != row.timer.id || updated.timer.status == row.timer.status) return@button null
                     frames.confirm(frame, after, updated.label, updated.cardKey) { uiState.value }
                 }?.let(::add)
+            }
+            for (preset in page.timerPresets()) {
+                if (size >= CLOCK_CONTROL_LIMIT) break
+                if (preset.label in frame.mounts) add(ScreenControl.ReadOnlyOption(preset.duration))
             }
             for (index in page.alarms.indices) {
                 if (size >= CLOCK_CONTROL_LIMIT || index >= MAX_ALARMS) break
