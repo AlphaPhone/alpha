@@ -955,6 +955,53 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
         }
     }
 
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    // spec/app/assistant/composer.md, "Story: Write in the conversation showing"
+    @Test
+    public void commandsWithAnImageReachOrdinaryChatOnceWithoutOperatingTheScreen() throws Exception {
+        var requests = new CopyOnWriteArrayList<JSONObject>();
+        var channel = newTestChannel("Image received", requests);
+        var listener = new RecordingListener();
+        var image = new AlphaOverlayAttachments.AttachmentItem("chosen", "screenshot.jpg", "image/jpeg", "YWJj", true);
+        var clock = new JSONObject("""
+            {"observation":{"view":"clock","revision":7,"sensitive":false},
+             "screen":{"view":"clock","layer":"clock-timer","revision":7,
+                       "controls":[{"role":"button","label":"New timer"}]}}
+            """);
+        assertTrue(channel.open(1, "image-command", Path.of("/tmp/image-command.sock")));
+        try (var client = new AlphaOverlayChatClient(app, listener)) {
+            client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
+            record Send(String text, boolean home, boolean enabled) {}
+            for (var send : List.of(new Send("Press New timer", false, true), new Send("Press New timer", false, false),
+                new Send("Press Apps list", true, true), new Send("Fill Search apps with Calendar", true, true))) {
+                var access = new AlphaOverlayChatClient.CoreScreenAccess(() -> true, () -> !send.home(), send::home,
+                    turn -> { throw new AssertionError("An image cannot authorize a direct action"); }, () -> null);
+                var done = new CountDownLatch(1);
+                listener.nextSettled.set(done);
+                int before = requests.size();
+                client.sendPrompt(send.text(), null, send.enabled(), false, (current, reply) -> reply.accept(send.home()
+                    ? null : new AlphaNativeScreen.Description(clock, "Timers", current)), access, List.of(image), "");
+                assertTrue(done.await(5, TimeUnit.SECONDS));
+                assertEquals(before + 1, requests.size());
+                assertEquals(List.of("Image received"), listener.replies);
+                listener.replies.clear();
+                var sent = requests.get(before);
+                assertEquals(send.text(), sent.getString("text"));
+                assertEquals(1, sent.getJSONArray("images").length());
+                assertEquals("YWJj", sent.getJSONArray("images").getJSONObject(0).getString("data"));
+                var metadata = sent.optJSONObject("metadata");
+                if (!send.home() && send.enabled()) {
+                    assertNotNull(metadata);
+                    assertEquals("clock-timer", metadata.getJSONObject("screen").getString("layer"));
+                } else assertTrue(metadata == null || !metadata.has("screen"));
+            }
+            assertTrue(listener.errors.isEmpty());
+            assertTrue(listener.leases.isEmpty());
+        } finally {
+            channel.retire(1);
+        }
+    }
+
     // spec/app/assistant/reply.md, "Story: Understand why a reply did not finish"
     @Test
     public void lostOwnedScreenReceiptKeepsSettledWordsWithoutResendingOrOfferingReplay() throws Exception {

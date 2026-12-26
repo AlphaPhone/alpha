@@ -1226,6 +1226,12 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
             assertTrue(text.startsWith("Explain this\n\n[Screen context]"));
             assertTrue(text.contains("Press Delete"));
             assertEquals(text.length() - "[/Screen context]".length(), text.indexOf("[/Screen context]"));
+            var history = AlphaOverlayChatClient.parseConversationMessages(new JSONObject().put("messages", new JSONArray()
+                .put(new JSONObject().put("role", "user").put("text", text))
+                .put(new JSONObject().put("role", "assistant").put("text", text))
+                .put(new JSONObject().put("role", "owner").put("text", "Explain [Screen context] tags"))));
+            assertEquals(List.of("Explain this", text, "Explain [Screen context] tags"),
+                history.stream().map(AlphaOverlayChatClient.StoredMessage::text).toList());
         }
     }
 
@@ -1244,6 +1250,39 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
             assertEquals(1, sent.size());
             assertEquals("Open Calendar", sent.get(0).getString("text"));
             assertEquals(List.of("I couldn’t see the active app screen. Reopen Ask Alpha and try again."), listener.replies);
+        }
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
+    public void stalledExternalReadCannotHoldUpChatOrSupplyOldLabels() throws Exception {
+        var listener = new RecordingListener();
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var sent = new CopyOnWriteArrayList<JSONObject>();
+        var channel = newMultiConversationChannel(new AtomicInteger(), new CopyOnWriteArrayList<>(),
+            (path, text) -> new StreamResponse(200, "data: {\"type\":\"done\",\"fullText\":\"Received\"}\n\n", null), sent);
+        assertTrue(channel.open(1L, "external-reader", Path.of("/tmp/external-reader.sock")));
+        try (var client = new AlphaOverlayChatClient(app, listener)) {
+            client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
+            client.sendPrompt("Help me", externalWindow(), true, false, null, null, () -> {
+                entered.countDown();
+                try {
+                    release.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException cancelled) {
+                    Thread.currentThread().interrupt();
+                }
+                return true;
+            }, null);
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            assertTrue(listener.settled.get().await(2, TimeUnit.SECONDS));
+            assertEquals(List.of("Received"), listener.replies);
+            assertEquals(1, sent.size());
+            assertEquals("Help me", sent.get(0).getString("text"));
+            assertFalse(sent.get(0).toString().contains("overlayContext"));
+        } finally {
+            release.countDown();
+            channel.retire(1L);
         }
     }
 

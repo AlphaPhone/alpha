@@ -171,7 +171,8 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         public boolean isCurrent() { return service.preparedOwnerCurrent(this); }
 
         private ActionWindow visibleWindow() {
-            if (service != LIVE.get() || !service.matchesActivity(observation.packageName, observation.activityName)) return null;
+            if (Thread.currentThread().isInterrupted() || service != LIVE.get()
+                || !service.matchesActivity(observation.packageName, observation.activityName)) return null;
             List<AccessibilityWindowInfo> windows = service.getWindows();
             var primary = findPrimaryAppWindow(windows);
             if (primary == null || primary.getId() != observation.primaryWindowId
@@ -194,7 +195,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         /** Reads only visible words from the original app under Ask Alpha, without acquiring control handles or taking focus. */
         public List<SerializedNode> readVisible(int maxNodes) {
             var visible = visibleWindow();
-            if (visible == null || maxNodes <= 0) return List.of();
+            if (visible == null || maxNodes <= 0 || Thread.currentThread().isInterrupted()) return List.of();
             var bounds = new Rect();
             visible.window().getBoundsInScreen(bounds);
             if (bounds.isEmpty()) return List.of();
@@ -2898,6 +2899,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         int maxVisited = Math.max(limit * 16, 1024);
         boolean owner = ownerBounds != null;
         while (!stack.isEmpty() && out.size() < limit && visited < maxVisited) {
+            if (owner && cache == null && Thread.currentThread().isInterrupted()) return null;
             AccessibilityNodeInfo current = stack.remove(stack.size() - 1);
             if (current == null) continue;
             visited++;
