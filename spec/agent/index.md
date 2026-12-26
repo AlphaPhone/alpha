@@ -2412,6 +2412,19 @@ plan with AI ([account session](../app/account/session.md), "Signed in to an
 account whose plan allows AI, a language model or voice the owner never
 chose runs on Alpha Cloud, and one the owner chose stays where they put it").
 
+An unambiguous request for the visible choices, buttons, tabs or preset
+durations can be answered directly from the current verified labels, in
+screen order. An availability question excludes disabled controls. Missing
+matches and partial descriptions are reported honestly. An attachment or
+an accompanying instruction stays with the owner's full request.
+
+A local turn inspects an attached image at most once for the same owner's
+message and question. A question about a single picture can use that
+answer directly without another generation. The vision request contains
+the owner's question, without host instructions. If the phone cannot
+inspect an image it says so. A read of the current controls never reopens
+old images.
+
 If a waiting local text request expires, is cancelled or is interrupted
 before its turn, the phone leaves the model's stream untouched. An
 interruption during stream reset also returns no text. The next request

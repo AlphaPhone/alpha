@@ -2893,12 +2893,19 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
     ] as const satisfies readonly ScreenControl[];
     const emitted: unknown[] = [];
     let inferred = 0;
+    const inspected: unknown[] = [];
     const selections: Record<string, unknown>[] = [];
     let selection: (() => Record<string, unknown>) | undefined;
     await withLocalUdsServer(
       "alpha-local-uds-owner-screen-",
       (request) => {
         const { id } = request;
+        if (request.op === "describe_image") {
+          inspected.push(request.prompt);
+          return request.prompt === "Read this screenshot."
+            ? { id, ok: false, error: "Vision projector is missing or failed verification" }
+            : { id, ok: true, text: "New timer" };
+        }
         inferred += 1;
         if (selection !== undefined) {
           selections.push(request);
@@ -2928,7 +2935,8 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
             readonly hosted?: boolean;
             readonly cloudProvider?: boolean;
             readonly hostScreen?: string;
-            readonly history?: readonly { role: string; content: string }[];
+            readonly history?: readonly { role: string; content: string | readonly unknown[] }[];
+            readonly image?: string;
             readonly retryCue?: string;
             readonly otherRoom?: boolean;
             readonly renderer?: boolean;
@@ -3000,6 +3008,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
             if (options.retryCue) messages.push({ role: "user", content: options.retryCue });
             const turn = {
               messages, tools: options.tools ?? [proposalTool], maxTokens: options.maxTokens,
+              ...(options.image === undefined ? {} : { attachments: [{ mimeType: "image/png", data: options.image }] }),
               ...(options.system === undefined ? {} : { system: options.system }),
               ...(options.tools?.length === 0 && options.toolChoice === undefined ? {} : { toolChoice: options.toolChoice ?? "auto" }),
               providerOptions: { eliza: { onToolCalls: (_text: string, calls: readonly unknown[]) => { emitted.push(...calls); } } },
@@ -4005,6 +4014,53 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask("Go home", { ...timers, renderer: false })).toMatchObject(inference);
         expect(await ask("Go home", { ...timers, displayed: [{ role: "button", label: "Home" }] })).toMatchObject(inference);
         expect(await ask("Go home and start a timer", timers)).toMatchObject(inference);
+        const image = Buffer.from("timer screenshot").toString("base64");
+        const presets = {
+          ...timers, reading: { layer: "clock-timers", text: "Timers" },
+          displayed: [
+            { role: "option", label: "1m" }, { role: "button", label: "Start 5m timer" },
+            { role: "option", label: "8m", disabled: true }, { role: "button", label: "Add 1 minute" },
+            { role: "field", label: "Timer label", value: "Private 45m" },
+          ],
+          history: [{ role: "user", content: [{ type: "image", image: `data:image/png;base64,${image}` }] }],
+        } as const;
+        const directReads = inferred;
+        const durations = "Which preset durations can I choose here?";
+        for (const question of [durations, "Name the available preset durations", "What timer presets are available?"]) {
+          expect(await ask(question, presets)).toMatchObject({
+            text: "[answer] Option “1m”. Button “Start 5m timer”.", toolCalls: [],
+          });
+        }
+        expect(await ask(durations, { ...presets, displayed: [] })).toMatchObject({
+          text: "[answer] I don’t see any matching controls on this screen.", toolCalls: [],
+        });
+        expect(await ask("Which choices can I select here?", sorting)).toMatchObject({
+          text: "[answer] Option “Sort by Title”. Option “High priority”.", toolCalls: [],
+        });
+        expect(await ask("Which buttons can I tap?", slackList)).toMatchObject({
+          text: "[answer] Button “Back”. Button “New message”.", toolCalls: [],
+        });
+        expect(await ask("List the tabs", { ...slackList, reading: { ...slackList.reading, truncated: true } })).toMatchObject({
+          text: "[answer] Tab “All” (selected). The screen description is partial.", toolCalls: [],
+        });
+        for (const change of [{ sensitive: true }, { staleReadback: true }, { signed: false }, { expired: true }]) {
+          expect(await ask(durations, { ...presets, ...change })).toMatchObject(unavailable);
+        }
+        const shown = await ask(durations, { ...presets, hosted: true, hostScreen: 'view: clock\n- option "1m"' });
+        expect(shown).toMatchObject({ tools: [], toolChoice: "none" });
+        expect(JSON.stringify(shown)).toMatch(/1m.*partial/u);
+        expect(JSON.stringify(shown)).not.toMatch(/Start 5m timer|Private 45m/u);
+        expect(inspected).toHaveLength(0);
+        const title = "What is the dialog title in the attached image?";
+        expect(await ask(title, { ...timers, image, attached: true })).toMatchObject({ text: "[answer] New timer", toolCalls: [] });
+        expect(await ask("Read this screenshot.", { ...timers, image, attached: true })).toMatchObject({
+          text: "[answer] I couldn’t inspect the attached image on this device.", toolCalls: [],
+        });
+        expect(inferred).toBe(directReads);
+        expect(await ask("What controls are visible?", { ...timers, image })).toMatchObject(inference);
+        expect(await ask("Press Back", { ...timers, image })).toMatchObject(inference);
+        expect(inspected).toEqual([title, "Read this screenshot.", "What controls are visible?", "Press Back"]);
+        expect(await ask("List the available actions and press Back", timers)).toMatchObject(inference);
         expect(await ask("Open my Clock", linked)).toMatchObject({
           toolCalls: [{ name: "VIEWS", arguments: { cue: "", view: "clock" } }],
         });
@@ -4733,6 +4789,26 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         });
         const genMessages = requests[1]?.messages as { content?: string }[];
         expect(genMessages[0]?.content).toContain("[Attached image: Title: Espresso Cup");
+        const second = Buffer.from("second photo");
+        await controller.generate({
+          messages: [{ role: "user", content: [
+            { type: "text", text: "Compare them\n\nNote from the agent host, not the person:\nPrivate host metadata" },
+            { type: "image", image: `data:image/jpeg;base64,${sampleBase64}` },
+          ] }],
+          attachments: [{ mimeType: "image/jpeg", data: sampleBase64 }, { mediaType: "image/png", data: second }],
+        });
+        expect(requests.slice(2)).toMatchObject([
+          { op: "describe_image", prompt: "Compare them", imageBase64: sampleBase64 },
+          { op: "describe_image", prompt: "Compare them", imageBase64: second.toString("base64") },
+          { op: "generate" },
+        ]);
+        expect(JSON.stringify(requests.at(-1))).not.toContain(sampleBase64);
+        await controller.generate({
+          messages: [{ role: "user", content: "Read this image" }],
+          attachments: [{ mediaType: "image/png", data: "https://example.invalid/photo.png" }],
+        });
+        expect(requests).toHaveLength(6);
+        expect(JSON.stringify(requests.at(-1))).toContain("Attached image could not be inspected on-device");
 
         const described = await controller.describeImage({ imageUrl: `data:image/jpeg;base64,${sampleBase64}`, prompt: "Identify object" });
         expect(described).toEqual({
