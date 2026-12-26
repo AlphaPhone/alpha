@@ -784,6 +784,10 @@ it('Describe Home, then press the Notes control explicitly named by the owner (s
   await later(alpha, 150);
   // spec/app/assistant/reply.md, "Story: Know what my agent changed"
   await vi.waitFor(() => expect(review.receipts).toEqual([expect.objectContaining({ outcome: "applied", operationId: "press-notes" })]), { timeout: 10_000 });
+  await drawn(() => vi.waitFor(() => {
+    expect(document.querySelector("[data-alpha-device-receipt]")?.textContent).toContain("Notes");
+    expect(lines()).not.toContain("Opening Notes.");
+  }));
   expect(document.querySelector("section[aria-label='Ask Alpha'] [data-screen-withheld]")).toBeNull();
 
   Object.assign(review.proposal, { id: "press-new-note", state: "pending" });
@@ -941,6 +945,7 @@ it('Works the labeled controls of foreground native apps through Ask Alpha (spec
       }
       if (lease !== "48f112b6-4c28-49a8-bdf6-d6074fb346fa") return Promise.resolve({ applied: false });
       if (role === "field" && label === "Search your notes" && value === "planning") return Promise.resolve({ applied: true });
+      if (role === "field" && value === "lost reply") return Promise.resolve({});
       return Promise.resolve({ applied: role === "button" && label === "Grid view" && value === undefined });
     },
     setTouchableRegions: () => Promise.resolve(),
@@ -965,7 +970,7 @@ it('Works the labeled controls of foreground native apps through Ask Alpha (spec
   if (document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message Alpha']")?.hidden) await press("Type");
   world.ask.metadata = [];
 
-  const run = async (words: string, operation: { type: "screen_press"; label: string } | { type: "screen_fill"; label: string; value: string }, id: string) => {
+  const run = async (words: string, operation: { type: "screen_press"; label: string } | { type: "screen_fill"; label: string; value: string }, id: string, outcome = "applied") => {
     Object.assign(review.proposal, { id, state: "pending" });
     review.proposal.payload.operation = operation;
     world.ask.nextReplyChunks = ["I can do that."];
@@ -975,7 +980,16 @@ it('Works the labeled controls of foreground native apps through Ask Alpha (spec
     await until(alpha, runtime, Composer, (state) => state.draft.sync === "Kept" && state.editor.text);
     await press("Send");
     await vi.waitFor(() => expect(world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "notes" } }));
-    await vi.waitFor(() => expect(review.receipts.at(-1)).toMatchObject({ outcome: "applied", operationId: id }), { timeout: 10_000 });
+    await vi.waitFor(() => expect(review.receipts.at(-1)).toMatchObject({ outcome, operationId: id }), { timeout: 10_000 });
+    await drawn(() => vi.waitFor(() => {
+      const shown = [...document.querySelectorAll("[data-alpha-device-receipt]")];
+      expect(shown).toHaveLength(review.receipts.length);
+      const text = shown.at(-1)?.textContent;
+      if (outcome === "applied") expect(text).toContain(operation.label);
+      else expect(text).toMatch(/couldn’t confirm/u);
+      if (operation.type === "screen_fill") expect(text).not.toContain(operation.value);
+      expect(lines()).not.toContain("I can do that.");
+    }));
   };
   await run("Fill Search your notes with planning", fillSearch, "native-notes-fill");
   await run("Press Grid view", { type: "screen_press", label: "Grid view" }, "native-notes-press");
@@ -987,6 +1001,7 @@ it('Works the labeled controls of foreground native apps through Ask Alpha (spec
     ]);
   }
   expect(JSON.stringify(world.ask.metadata)).not.toMatch(/48f112b6|prior query/);
+  await run("Fill Search your notes with lost reply", { ...fillSearch, value: "lost reply" }, "native-notes-unknown", "unknown");
 
   messages = true;
   const fillDraft = { type: "screen_fill", label: "Text message", value: "A revised draft, still unsent." } as const;
@@ -1005,7 +1020,7 @@ it('Works the labeled controls of foreground native apps through Ask Alpha (spec
   expect(card?.textContent).toContain(fillDraft.value);
   expect(card?.textContent).not.toContain("Private stored draft");
   expect(messageDraft).toBe("Private stored draft");
-  expect(review.receipts).toHaveLength(2);
+  expect(review.receipts).toHaveLength(3);
   expect(world.ask.metadata?.at(-1)).toHaveProperty("screen.controls", [{ role: "field", label: "Text message", consequence: "destructive" }]);
   await press("Approve");
   await vi.waitFor(() => expect(review.receipts.at(-1)).toMatchObject({ outcome: "applied", operationId: "native-message-draft" }), { timeout: 10_000 });

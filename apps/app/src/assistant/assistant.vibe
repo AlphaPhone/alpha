@@ -69,7 +69,7 @@ import { type SpokenChatContext, type SpokenChatLease, type TalkTurnGuard, Voice
 import { FileContext, documentObservation } from "./file-context.vibe"
 import { inboxDraftOnScreen, nativeScreenShown, screenReadCommand, screenReadReply, screenPanelCommand, screenSensitive, screenShown, screenVisit, type CapturedScreen, type InboxScreenDraft, type ScreenVisit } from "./screen-control.vibe"
 import { MapsContext, mapsDirectionsIn, openMapsDirections, relayingMaps } from "./maps-context.vibe"
-import { type MediaCard, MediaReview, mediaReview, noted, ranDirect, standing } from "./media-review.vibe"
+import { type MediaCard, MediaReview, mediaReview, noted, ranDirect, recordScreenReceipts, standing } from "./media-review.vibe"
 import {
   applyPendingReviewDecisions, capturePendingReviews, emptyPendingReviews, hasPendingEmailDraft, hasSlackSendDraft,
   hasTelegramSendProposal, parsePendingReviewDecisions, type PendingReviewSnapshot,
@@ -963,7 +963,14 @@ effect function settleReplied(input: {
         ...(voicemail === undefined ? {} : { voicemail }), ...(inFiles === undefined ? {} : { directFiles: inFiles }),
         ...(outsideFiles === undefined ? {} : { outsideFiles }) })
     // spec/app/browser/index.md, "A page the owner's whole message asked for opens at once, typed or spoken, and any other page waits for the owner's Open"
-    if (eligible && ranDirect(result.reply.actionResults)) openAsked = review.openAsked(enrolled, result.reply.userMessageId, result.reply.actionResults, continued, visit, inboxDraft)
+    if (eligible && ranDirect(result.reply.actionResults)) {
+      const direct = review.openAsked(enrolled, result.reply.userMessageId, result.reply, continued, visit, inboxDraft)
+      openAsked = effect {
+        const outcome = try direct
+        if (board.draftSeat === seat) recordScreenReceipts(board, chosen, outcome.receipts)
+        return outcome.ran
+      }
+    }
     if (board.lastSentId === result.clientMessageId && (try conversation.get()).context.revision === context.revision
       && (try history.get()).chosen === chosen) {
       const kept = keptReviews(board.snapshot().media, chosen)
