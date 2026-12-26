@@ -1333,10 +1333,12 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                     val existing = sheetState.attachedScreenshots
                     val budget = ScreenshotAttachmentCodec.MAX_BATCH_BASE64_CHARS - existing.sumOf { it.base64Data.length }
                     val decoded = withContext(Dispatchers.IO) {
-                        ScreenshotAttachmentCodec.decodeFromContentUri(
-                            applicationContext, image, fallbackIndex = existing.size + 1,
-                            maxRawBytes = minOf(ScreenshotAttachmentCodec.MAX_ENCODED_RAW_BYTES, budget / 4 * 3),
-                        )
+                        runCatching {
+                            ScreenshotAttachmentCodec.decodeFromContentUri(
+                                applicationContext, image, fallbackIndex = existing.size + 1,
+                                maxRawBytes = minOf(ScreenshotAttachmentCodec.MAX_ENCODED_RAW_BYTES, budget / 4 * 3),
+                            )
+                        }.getOrNull()
                     }
                     if (!current() || !batch.finish(image, session)) return@trackDecodeJob
                     sheetState = if (decoded == null) sheetState.copy(statusMessage = "Could not attach the screenshot.")

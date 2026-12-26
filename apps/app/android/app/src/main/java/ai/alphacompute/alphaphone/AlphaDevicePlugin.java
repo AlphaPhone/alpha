@@ -105,7 +105,7 @@ public final class AlphaDevicePlugin extends Plugin {
     return;
    }
    var window = activity.screenshotWindow();
-   var screenshot = PendingScreenshotHandoff.peek(visit, window);
+   var screenshot = PendingScreenshotHandoff.peek(visit, window, call.getString("draft"));
    if (screenshot == null) {
     screenshotReply(call, null);
     return;

@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.assistant
 
 import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
+import ai.alphacompute.nativeapp.common.ipc.AlphaIntentUriGrants
 import ai.alphacompute.nativeapp.common.ipc.ChatImageAttachment
 import ai.alphacompute.nativeapp.common.ui.ChatAttachmentImages
 import ai.alphacompute.nativeapp.common.ui.rememberChatAttachmentPreview
@@ -166,7 +167,7 @@ object AssistantScreenshotCodec {
     }
 
     fun isSelfScreenshotSource(sourcePackage: String?): Boolean =
-        ai.alphacompute.nativeapp.common.ipc.AlphaIntentUriGrants.isChatSource(sourcePackage)
+        AlphaIntentUriGrants.isChatSource(sourcePackage)
 
     fun isAllowedAttachmentUri(rawUri: String?): Boolean {
         val trimmed = rawUri?.trim().orEmpty()

@@ -1,8 +1,7 @@
 package ai.alphacompute.os.overlay.model
 
-import ai.alphacompute.nativeapp.common.ipc.AlphaIntentUriGrants
-
 import ai.alphacompute.ipc.AlphaIpcContract
+import ai.alphacompute.nativeapp.common.ipc.AlphaIntentUriGrants
 import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.os.overlay.ipc.AlphaOverlayBrokerProtocol
 import ai.alphacompute.os.overlay.ipc.OverlayChatTransport

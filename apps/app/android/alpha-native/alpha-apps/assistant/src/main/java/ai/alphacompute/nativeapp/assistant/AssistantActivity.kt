@@ -741,6 +741,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
+                if (store.uiState.value.attachmentRead == ticket) savedScreenshots.clear()
                 store.finishAttachmentRead(ticket, emptyList(), "Could not read the attachment.")
             } finally {
                 store.cancelAttachmentRead(ticket)
@@ -930,9 +931,11 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
                         )
                     }
                 }
-                if (store.currentScreenState()?.attachmentRead != ticket || session !== owner ||
-                    !AlphaCrossAppIntents.isUnlocked(this) || !savedScreenshots.finish(image, session)
-                ) return@readAttachments
+                if (store.currentScreenState()?.attachmentRead != ticket || session !== owner) return@readAttachments
+                if (!AlphaCrossAppIntents.isUnlocked(this) || !savedScreenshots.finish(image, session)) {
+                    savedScreenshots.clear()
+                    return@readAttachments
+                }
                 if (decoded.isEmpty()) store.setAttachmentNotice("Could not attach the screenshot.")
                 else store.attachScreenshots(decoded)
             }

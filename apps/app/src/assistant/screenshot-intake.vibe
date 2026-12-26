@@ -1,4 +1,5 @@
 // spec/app/assistant/composer.md, "A shared result adds its file and leaves the owner's draft as written"
+import { sameArchiveAuthority } from "../../gen/app__assistant__attachments.effect.vibe"
 import * as Composer from "../../gen/app__assistant__composer.effect.vibe"
 import { Machine as Conversation } from "../../gen/app__assistant.effect.vibe"
 import type { Machine as Shell } from "../../gen/app__shell.effect.vibe"
@@ -25,6 +26,7 @@ effect function drainPendingScreenshots(): void!!IntakeNeeds {
   const authority = try attachmentAuthority()
   if (authority === undefined) return
   const target = { binding: draft.binding, slot: draft.read.ticket, revision: start.context.revision, authority }
+  const key = JSON.stringify([target.binding.owner, target.binding.conversation, target.slot, start.turn.send.id])
   const current = effect {
     const chat = try conversation.get()
     const live = try composer.get()
@@ -34,12 +36,13 @@ effect function drainPendingScreenshots(): void!!IntakeNeeds {
   const { board } = try Talk
   let remaining = Composer.maxFiles
   while (remaining > 0 && (try current)) {
-    const pending = try peekPendingScreenshot(authority)
+    const pending = try peekPendingScreenshot(authority, key)
     if (pending === null || !(try current)) return
     const before = board.snapshot()
     const present = sameBinding(before.filesBinding, target.binding) && before.files.some((file) => file.id === pending.id)
     if (!present && (!Composer.canAttach(try composer.get(), 1) || !(try stageAtTarget(target, pending, current)))) {
-      if (!(try current)) return
+      const still = try attachmentAuthority()
+      if (still === undefined || !sameArchiveAuthority(still, authority) || !(try current)) return
       board.change({ attachmentNotice: "Could not attach screenshot" })
     }
     if (!(try acknowledgePendingScreenshot(pending.id))) return

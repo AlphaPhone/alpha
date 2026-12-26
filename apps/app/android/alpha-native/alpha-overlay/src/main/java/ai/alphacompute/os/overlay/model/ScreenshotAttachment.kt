@@ -1,6 +1,7 @@
 package ai.alphacompute.os.overlay.model
 
 import ai.alphacompute.os.overlay.ipc.AlphaOverlayBrokerProtocol
+import ai.alphacompute.nativeapp.common.ipc.AlphaIntentUriGrants
 import ai.alphacompute.nativeapp.common.ui.ChatAttachmentImages
 import android.content.Context
 import android.graphics.Bitmap
@@ -123,7 +124,7 @@ object ScreenshotAttachmentCodec {
         normalizeDocumentMimeType(rawMime, displayName) != null
 
     fun isSelfScreenshotSource(sourcePackage: String?): Boolean =
-        ai.alphacompute.nativeapp.common.ipc.AlphaIntentUriGrants.isChatSource(sourcePackage)
+        AlphaIntentUriGrants.isChatSource(sourcePackage)
 
     fun isAllowedAttachmentUri(rawUri: String?): Boolean {
         val trimmed = rawUri?.trim().orEmpty()

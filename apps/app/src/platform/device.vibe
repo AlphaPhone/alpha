@@ -22,7 +22,7 @@ module web {
     copyText(options: { text: string }): Promise<void>
     takeBillingReturn(): Promise<unknown>
     hasPendingScreenshot(): Promise<unknown>
-    peekPendingScreenshot(options: ArchiveAuthority): Promise<unknown>
+    peekPendingScreenshot(options: ArchiveAuthority & { readonly draft: string }): Promise<unknown>
     acknowledgePendingScreenshot(options: { readonly id: string }): Promise<unknown>
     shareText(options: { readonly title: string; readonly text: string }): Promise<{ readonly status: string }>
   }
@@ -160,9 +160,9 @@ export effect function hasPendingScreenshot(): boolean!! {
 }
 
 /** Read the next grant without losing it if the host has to restart before staging. */
-export effect function peekPendingScreenshot(authority: ArchiveAuthority): (PendingScreenshot | null)!! {
+export effect function peekPendingScreenshot(authority: ArchiveAuthority, draft: string): (PendingScreenshot | null)!! {
   if (!registered("AlphaDevice")) return null
-  const raw = tryPromise(() => alpha().peekPendingScreenshot(authority)) catch () => undefined
+  const raw = tryPromise(() => alpha().peekPendingScreenshot({ ...authority, draft })) catch () => undefined
   const decoded = Schema.decodeUnknownOption(PendingScreenshotReply)(raw)
   return Option.isSome(decoded) ? decoded.value.screenshot : null
 }

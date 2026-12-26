@@ -1,5 +1,6 @@
 package ai.alphacompute.alphaphone;
 
+import ai.eliza.os.agent.AgentService;
 import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
@@ -7,7 +8,6 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.SystemClock;
 import android.util.Base64;
-import ai.eliza.os.agent.AgentService;
 import com.getcapacitor.JSObject;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -93,6 +93,7 @@ public final class PendingScreenshotHandoff {
         private StagedScreenshot screenshot;
         private Object verifiedHost;
         private Window reader;
+        private String draft;
 
         private Ticket(Uri source, Visit visit) {
             this.source = source;
@@ -148,8 +149,7 @@ public final class PendingScreenshotHandoff {
         }
         if (candidate == null || !"content".equals(candidate.getScheme()) || candidate.getAuthority() == null
             || candidate.getAuthority().isBlank() || candidate.toString().length() > 4096) return null;
-        String user = candidate.getUserInfo();
-        return user == null || "0".equals(user) ? candidate : null;
+        return candidate.getAuthority().contains("@") ? null : candidate;
     }
 
     static Uri sharedUri(Intent intent) {
@@ -196,11 +196,6 @@ public final class PendingScreenshotHandoff {
             int maxBase = MAX_NAME_LENGTH - ext.length();
             String base = chosen.length() > maxBase ? chosen.substring(0, maxBase).trim() : chosen;
             chosen = (base.isEmpty() ? "Screenshot" : base) + ext;
-        } else if (chosen.length() > MAX_NAME_LENGTH) {
-            int dot = chosen.lastIndexOf('.');
-            String existingExt = dot > 0 && dot < chosen.length() - 1 ? chosen.substring(dot) : ext;
-            int maxBase = Math.max(1, MAX_NAME_LENGTH - existingExt.length());
-            chosen = chosen.substring(0, Math.min(dot > 0 ? dot : chosen.length(), maxBase)) + existingExt;
         }
         return chosen;
     }
@@ -208,7 +203,7 @@ public final class PendingScreenshotHandoff {
     private static String cleanFileName(String raw) {
         if (raw == null) return null;
         StringBuilder out = new StringBuilder();
-        for (int i = 0; i < raw.length(); i++) {
+        for (int i = 0; i < raw.length() && out.length() < MAX_NAME_LENGTH; i++) {
             char ch = raw.charAt(i);
             if (ch < 32 || ch == 127) continue;
             if (ch == '/' || ch == '\\' || ch == ':') {
@@ -217,10 +212,9 @@ public final class PendingScreenshotHandoff {
                 out.append(ch);
             }
         }
-        String cleaned = out.toString().trim();
-        while (cleaned.startsWith(".") || cleaned.startsWith("-")) {
-            cleaned = cleaned.substring(1).trim();
-        }
+        int start = 0;
+        while (start < out.length() && (out.charAt(start) == '.' || out.charAt(start) == '-' || out.charAt(start) <= ' ')) start++;
+        String cleaned = out.substring(start).trim();
         return cleaned.isEmpty() ? null : cleaned;
     }
 
@@ -335,11 +329,19 @@ public final class PendingScreenshotHandoff {
         return null;
     }
 
-    static synchronized StagedScreenshot peek(Visit visit, Window window) {
-        Ticket ticket = head(visit, window);
-        if (ticket == null) return null;
-        ticket.visit = visit;
-        return ticket.screenshot;
+    static synchronized StagedScreenshot peek(Visit visit, Window window, String draft) {
+        if (visit == null || visit.epoch() <= 0 || draft == null || draft.isBlank() || draft.length() > 4096) return null;
+        pending.values().removeIf(ticket -> ticket.verifiedHost == window.host()
+            && ticket.draft != null && !ticket.draft.equals(draft));
+        Ticket first = head(visit, window);
+        if (first == null) return null;
+        for (Ticket ticket : pending.values()) {
+            if (ticket.verifiedHost == window.host()) {
+                ticket.draft = draft;
+                ticket.visit = visit;
+            }
+        }
+        return first.screenshot;
     }
 
     static synchronized boolean claim(StagedScreenshot screenshot, Visit visit, Window window) {

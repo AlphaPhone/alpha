@@ -37,6 +37,7 @@ class AlphaIntentUriGrantsTest {
             assertFalse(offer(shot(first).setClassName(target, "$target.AddScreenshotToChatAlias")))
             assertFalse(offer(shot(first).putExtra(Intent.EXTRA_TEXT, "replace draft")))
             assertFalse(offer(shot(first).putExtra(AlphaBinderContract.EXTRA_SCREENSHOT_SOURCE_PACKAGE, target)))
+            assertFalse(offer(shot(Uri.parse("content://unrelated.provider/garbage"))))
             assertFalse(offer(shot(first).setFlags(0)))
             assertFalse(offer(shot(first).addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)))
             assertFalse(offer(shot(first).putExtra(Intent.EXTRA_STREAM, second)))

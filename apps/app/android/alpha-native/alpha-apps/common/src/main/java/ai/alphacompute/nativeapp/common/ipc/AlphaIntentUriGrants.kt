@@ -6,11 +6,11 @@ import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import androidx.core.content.IntentCompat
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.FileProvider
+import androidx.core.content.IntentCompat
 import java.io.File
 import java.util.UUID
-import androidx.activity.result.contract.ActivityResultContracts
 
 enum class UriGrantMode {
     READ,
@@ -140,19 +140,21 @@ object AlphaIntentUriGrants {
             attached: List<String?>,
             now: Long,
         ): Boolean {
+            val source = intent.getStringExtra(AlphaBinderContract.EXTRA_SCREENSHOT_SOURCE_PACKAGE)
             if (!isSavedScreenshot(packageName, intent) || intent.action != AlphaBinderContract.ACTION_ADD_SCREENSHOT_TO_CHAT ||
                 intent.type != "image/png" || intent.flags and FLAG_READ_WRITE != FLAG_READ ||
-                intent.hasExtra(Intent.EXTRA_TEXT) || isChatSource(intent.getStringExtra(AlphaBinderContract.EXTRA_SCREENSHOT_SOURCE_PACKAGE)) ||
+                intent.hasExtra(Intent.EXTRA_TEXT) || source.isNullOrBlank() || isChatSource(source) ||
                 isChatSource(intent.getStringExtra("alpha.screenshot.sourcePackage")) ||
-                isChatSource(intent.getStringExtra("assist_package"))
+                isChatSource(intent.getStringExtra(AlphaBinderContract.EXTRA_ASSIST_PACKAGE))
             ) return false
             val uri = intent.data ?: return false
             val clip = intent.clipData ?: return false
-            if (uri.scheme != ContentResolver.SCHEME_CONTENT || uri.authority.isNullOrBlank() || uri.pathSegments.isEmpty() ||
+            if (uri.scheme != ContentResolver.SCHEME_CONTENT || uri.authority != "media" || uri.pathSegments.isEmpty() ||
                 clip.itemCount != 1 || clip.getItemAt(0).uri != uri ||
                 IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java) != uri
             ) return false
-            if (pending && owner !== session || owner == null && !coldStart && !pending) return false
+            if (pending && owner !== session) return false
+            if (!pending && owner == null && !coldStart) return false
             if (uri in images || uri.toString() in attached) return true
             if (images.size + attached.size >= capacity) return false
             if (!pending) {
