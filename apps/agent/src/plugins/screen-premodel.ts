@@ -1233,7 +1233,8 @@ function screenReadKind(request: string) {
       : subject === "options" || subject === "choices" ? "option" : "duration";
     const enabledOnly = prefix === "available" || prefix === "enabled"
       || (qualifier !== undefined && /^(?:are (?:available|enabled)|can i )/u.test(qualifier));
-    return { kind: "list" as const, role, enabledOnly };
+    const section = subject.startsWith("timer ") ? "Timers" : subject.startsWith("snooze ") ? "Snooze duration" : undefined;
+    return { kind: "list" as const, role, enabledOnly, section };
   }
   const words = request.toLowerCase().replace(/['\u2019]s\b/gu, " is").replace(/[?.!]$/u, "").split(/[, ]+/u);
   if (!/^(?:what|which|where|name|list|describe|identify|tell)$/u.test(words[0] === "please" ? words[1] : words[0])
@@ -1259,13 +1260,20 @@ function screenReadKind(request: string) {
 function screenFacts(screen: ScreenDescription, read: NonNullable<ReturnType<typeof screenReadKind>>, shared?: string) {
   if (read === "menu") return { facts: [sharedScreenText(screen, true)], partial: screen.truncated };
   const { view, panel } = screenTitles(screen);
+  const list = typeof read === "object" && read.kind === "list" ? read : undefined;
+  const clockTabs = list?.role === "tab" && screen.view === "clock" && /^clock-(?:alarms|timers?|stopwatch|world)$/u.test(screen.layer ?? "");
   const requested = screen.controls.flatMap((control) => {
     const { role, label, disabled } = control;
     if (typeof read === "object") {
       if (read.enabledOnly && disabled) return [];
       if (read.role === "duration") {
         if ((role !== "option" && role !== "button") || !durationLabel.test(label)) return [];
-      } else if (read.role !== undefined && role !== read.role) return [];
+        if (list?.section && list.section !== (panel ?? screen.tab) && !(list.section === "Timers" && label.endsWith(" timer"))) return [];
+      } else if (read.role !== undefined && role !== read.role) {
+        const nativeTab = clockTabs && role === "button" && /^(?:Alarms|Timers|Stopwatch|World)$/u.test(label);
+        const snooze = list?.role === "option" && panel === "Snooze duration" && role === "button" && durationLabel.test(label);
+        if (!nativeTab && !snooze) return [];
+      }
       if (read.kind === "label" && (screenControlRun(control, false) !== "ControlRunsNow"
         || (read.words !== undefined && label.trim().split(/\s+/u).length !== read.words))) return [];
     }
@@ -1281,7 +1289,6 @@ function screenFacts(screen: ScreenDescription, read: NonNullable<ReturnType<typ
   if (typeof read === "object" && read.kind === "label") {
     return { facts: [controls[0]?.label ?? "No match"], partial: screen.truncated || controls.length < requested.length };
   }
-  const list = typeof read === "object" && read.kind === "list";
   if (list && requested.length === 0) return { facts: ["I don’t see any matching controls on this screen."], partial: screen.truncated };
   const selected = list ? undefined : controls.find(({ role, label, state }) => role === "tab" && state === "selected" && screen.tab === label);
   const title = panel === undefined || panel === view ? `The current view is ${view}`
@@ -1324,19 +1331,22 @@ export async function localScreenRead(
   const message = await liveTurnMessage(runtime, params.signal);
   if (message?.content.text !== request || message.agentId !== runtime.agentId || message.entityId === runtime.agentId
     || message.content.source !== "device" || (message.content.attachments?.length ?? 0) !== 0) return undefined;
-  const { observation, screen, browserPage, reviewedEmail, useSelectedVoiceNoteTranscript } = readTurnContext(message);
+  const turn = deviceTurnFor(runtime, message);
+  if (turn && (turn.message.agentId !== message.agentId || turn.message.entityId !== message.entityId
+    || turn.message.roomId !== message.roomId || turn.message.content.source !== "device"
+    || turn.message.content.inReplyTo || turn.message.content.attachments?.length)) return undefined;
+  const signed = message.content.metadata === undefined ? turn?.message : undefined;
+  const { observation, screen, browserPage, reviewedEmail, useSelectedVoiceNoteTranscript } = readTurnContext(signed ?? message);
   if (unqualifiedQuestion.test(request) && (browserPage !== undefined || reviewedEmail !== undefined
     || useSelectedVoiceNoteTranscript === true || message.content.inReplyTo !== undefined
     || (screen === undefined && observation === undefined && asRecord(message.content.metadata).screen === undefined))) return undefined;
   const answer = (text?: string): LocalGenerateResult =>
     ({ text: `[answer] ${screenReadReply(read, text)}`, toolCalls: [], finishReason: "stop" });
-  const turn = deviceTurnFor(runtime, message);
-  if (turn?.message.content.attachments?.length) return undefined;
   if (read === "menu" || read === "screen" || read === "more") {
     const startedAt = turn?.startedAt ?? message.createdAt;
     if (screen === undefined || observation?.sensitive !== false) return answer();
     if (startedAt !== undefined && (!Number.isSafeInteger(startedAt) || localTimeLeft(Date.now() - startedAt) === 0)) return answer();
-    if (turn && (turn.ownerText !== request || turn.message.entityId !== message.entityId || turn.message.roomId !== message.roomId
+    if (turn && (turn.ownerText !== request || turn.signal.aborted
       || JSON.stringify(readTurnContext(turn.message).screen) !== JSON.stringify(screen))) return answer();
     return answer(sharedScreenText(screen, read === "menu"));
   }
@@ -1347,8 +1357,9 @@ export async function localScreenRead(
   if (params.maxTokens !== undefined && (!Number.isSafeInteger(params.maxTokens) || params.maxTokens <= 0)) return answer();
   const snapshot = JSON.stringify(screen);
   const matches = (source: Memory) => {
-    const context = readTurnContext(source);
-    const metadata = asRecord(source.content.metadata);
+    const shown = signed && source.content.metadata === undefined ? signed : source;
+    const context = readTurnContext(shown);
+    const metadata = asRecord(shown.content.metadata);
     return source.content.text === request && source.content.inReplyTo === undefined && !source.content.attachments?.length
       && metadata.quote === undefined && metadata.replyToMessageId === undefined && metadata.pendingReviews === undefined
       && context.observation?.sensitive === false && context.browserPage === undefined && context.reviewedEmail === undefined
