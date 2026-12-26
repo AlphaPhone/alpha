@@ -18,11 +18,11 @@ on the phone or not at all"). Signing in to an account whose plan allows AI
 moves a local mode the owner never chose to Cloud and keeps one they chose
 ([session](./session.md), "Signed in to an account whose plan allows AI, a
 language model or voice the owner never chose runs on Alpha Cloud, and one
-the owner chose stays where they put it"). Only the
-language model is pinned: signed in, a photo the owner shares is still
-described by Alpha Cloud, so Account and startup say where the language
-model runs, never that all of the AI stays on the phone. Account says it
-beside the sign-in, which mail, Calendar and Slack need whatever the model.
+the owner chose stays where they put it"). With a compatible local engine,
+an installed Gemma 4 E2B and its verified image file, the local language
+model can inspect pictures on the phone. Account and startup say where
+the language model runs. Other services can still use the network. Mail,
+Calendar and Slack require sign-in whatever the model.
 
 ## Story: See where my requests go
 
@@ -34,6 +34,11 @@ On Android, a downloaded model that requires more RAM than this phone
 has says **Needs more RAM**. The owner can remove the file. Download
 and Activate stay unavailable until the phone meets the minimum. A
 failure to run locally never sends the request to a paid provider.
+
+After installing Gemma 4 E2B on a compatible device, the owner can choose
+**Gemma image understanding** in the on-device model list. It shows the
+additional download size and its own progress. It cannot be selected
+as a text model. Removing it leaves text chat available.
 
 ### The provider is undecided, Cloud or the owner's own key, with the keys saved and the phone's revision of that choice
 

@@ -1204,6 +1204,7 @@ class AlphaOsClientEnginesTest {
         assertNull(badScript.command)
     }
 
+    // spec/agent/index.md, "In local mode the phone fetches the chosen on-device model over an unmetered network"
     @Test
     fun localAiJsonParserParsesCoreStatusProgressAndFormatting() {
         val emptyEnv = LocalAiJsonParser.parseEnvelope("")
@@ -1280,6 +1281,29 @@ class AlphaOsClientEnginesTest {
         assertTrue(model.active)
         assertEquals(listOf("mtp", "vision"), model.installedOptionalArtifacts)
         assertEquals(8192, model.fit.recommendedContextTokens)
+
+        val catalog = okEnv.result.getJSONArray("models")
+        catalog.getJSONObject(0).remove("installedOptionalArtifacts")
+        catalog.put(
+            org.json.JSONObject(
+                """{"id":"gemma-4-e2b-it-q4-vision","role":"vision","sizeBytes":557368096,"installPhase":"absent"}""",
+            ),
+        )
+        val withVision = requireNotNull(LocalAiJsonParser.parseStatusPayload(okEnv.result))
+        val installing = LocalAiJsonParser.applyDownloadProgress(
+            withVision,
+            requireNotNull(
+                LocalAiJsonParser.parseDownloadProgress(
+                    """{"modelId":"gemma-4-e2b-it-q4-vision","phase":"downloading","downloadedBytes":278684048,"totalBytes":557368096,"percent":50}""",
+                ),
+            ),
+        )
+        val companion = installing.models.single { it.isDownloading }
+        assertFalse(companion.isChatModel)
+        assertEquals(557368096L, companion.sizeBytes)
+        assertEquals(50, companion.percent)
+        assertEquals(withVision.activeModel, installing.activeModel)
+        assertEquals(model.id, installing.models.single { it.isChatModel && it.active }.id)
 
         val unknownMode = org.json.JSONObject("""{"mode":"auto","models":[]}""")
         assertNull(LocalAiJsonParser.parseStatusPayload(unknownMode))

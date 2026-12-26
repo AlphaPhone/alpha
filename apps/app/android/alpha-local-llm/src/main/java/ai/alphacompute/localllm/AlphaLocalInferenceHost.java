@@ -427,7 +427,7 @@ public final class AlphaLocalInferenceHost {
     }
 
     private JSONObject statusJson(TextContext current) throws JSONException {
-        JSONObject status = modelManager.statusJson(isEngineAvailable(), socketPath.toString());
+        JSONObject status = modelManager.statusJson(isEngineAvailable(), isVisionAvailable(), socketPath.toString());
         return status.put("loaded", current != null && current == loadedContext(status.optString("activeModelId")));
     }
 

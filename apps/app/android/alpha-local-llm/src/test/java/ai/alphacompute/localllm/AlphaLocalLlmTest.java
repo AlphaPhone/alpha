@@ -210,6 +210,7 @@ public final class AlphaLocalLlmTest {
         assertEquals(0, prefillCalls.get());
     }
 
+    // spec/agent/index.md, "In local mode the phone fetches the chosen on-device model over an unmetered network"
     @Test public void modelManagerSupportsResumableRangeSha256MeteredGuardAndTrimMemory() throws Exception {
         Path tempDir = Files.createTempDirectory("alpha-local-llm-mgr-");
         byte[] payload = "GGUF-LOCAL-GEMMA-4-TEST-WEIGHTS-0123456789ABCDEF".repeat(64).getBytes(StandardCharsets.UTF_8);
@@ -314,6 +315,42 @@ public final class AlphaLocalLlmTest {
         assertTrue(releaseCalled.get());
         manager.setMode("local", entry.id());
         assertEquals("local", manager.mode());
+        String visionId = entry.id() + "-vision";
+        assertEquals("MODEL_NOT_INSTALLED", assertThrows(AlphaLocalModelManager.ModelRefusedException.class,
+            () -> manager.startDownload(visionId, false, null)).code);
+        createSparseFile(manager.modelFile(entry).toPath(), entry.sizeBytes());
+        manager.fetchSelectedWhenLocal();
+        assertEquals(4, manager.statusJson(true, false, null).getJSONArray("models").length());
+        var visionRow = findCatalogModel(manager.statusJson(true, true, null).getJSONArray("models"), visionId);
+        assertEquals("vision", visionRow.getString("role"));
+        assertEquals(entry.id(), visionRow.getString("parentModelId"));
+        assertEquals(557368096L, visionRow.getLong("sizeBytes"));
+        assertEquals("absent", visionRow.getString("installPhase"));
+        assertThrows(AlphaLocalModelManager.ModelRefusedException.class, () -> manager.setMode("local", visionId));
+        assertThrows(AlphaLocalModelManager.ModelRefusedException.class, () -> manager.prepareActivation(visionId));
+        metered.set(true);
+        assertEquals(AlphaLocalModelManager.ERROR_METERED_NETWORK,
+            assertThrows(AlphaLocalModelManager.ModelRefusedException.class, () -> manager.startDownload(visionId, false, null)).code);
+        var vision = AlphaLocalLlmCatalog.downloadById(visionId);
+        Path imageWeights = manager.optionalArtifactFile(entry, entry.optionalArtifacts().get(1)).toPath();
+        Files.createDirectories(imageWeights.getParent());
+        Files.write(manager.partialFile(vision).toPath(), Arrays.copyOfRange(payload, 0, 128));
+        var imageDone = manager.downloadBlockingForTest(vision, vision.url(), payload.length, expectedSha, true, progress -> {
+            if ("verifying".equals(progress.phase())) {
+                assertEquals("DOWNLOAD_IN_PROGRESS", assertThrows(AlphaLocalModelManager.ModelRefusedException.class,
+                    () -> manager.delete(entry.id())).code);
+            }
+        });
+        assertEquals("installed", imageDone.phase());
+        assertEquals(visionId, imageDone.modelId());
+        assertEquals(2, rangeRequests.get());
+        assertArrayEquals(payload, Files.readAllBytes(imageWeights));
+        assertTrue(manager.isInstalled(entry));
+        manager.delete(visionId);
+        assertFalse(Files.exists(imageWeights));
+        assertTrue(manager.isInstalled(entry));
+        assertEquals(entry.id(), manager.activeModelId());
+        createSparseFile(imageWeights, vision.sizeBytes());
         Path keep = Files.createDirectory(tempDir.resolve("other-model"));
         Files.write(keep.resolve("weights"), "present".getBytes(StandardCharsets.UTF_8));
         Files.createSymbolicLink(manager.modelBundleDir(entry.id()).toPath().resolve("external"), keep);
@@ -371,7 +408,7 @@ public final class AlphaLocalLlmTest {
         assertEquals(0, transfers.get());
         ram.set(entry.minRamMb());
         disk.set((int) entry.requiredDiskMb() - 1024);
-        assertTrue(findCatalogModel(manager.statusJson(true, null).getJSONArray("models"), entry.id())
+        assertTrue(findCatalogModel(manager.statusJson(true, true, null).getJSONArray("models"), entry.id())
             .getJSONObject("fit").getBoolean("fits"));
         var stopped = new CountDownLatch(1);
         manager.startDownload(entry.id(), false, progress -> {
@@ -380,7 +417,7 @@ public final class AlphaLocalLlmTest {
         try {
             assertTrue(entered.await(5, TimeUnit.SECONDS));
             assertTrue(manager.cancelDownload(entry.id()));
-            assertEquals("cancelled", findCatalogModel(manager.statusJson(true, null).getJSONArray("models"), entry.id())
+            assertEquals("cancelled", findCatalogModel(manager.statusJson(true, true, null).getJSONArray("models"), entry.id())
                 .getString("installPhase"));
             var busy = assertThrows(AlphaLocalModelManager.ModelRefusedException.class, () ->
                 manager.startDownload(entry.id(), true, null));
@@ -541,7 +578,7 @@ public final class AlphaLocalLlmTest {
         var restart = offlineManager(root);
         restart.fetchSelectedWhenLocal();
         assertFalse(Files.exists(partial));
-        assertEquals("absent", findCatalogModel(restart.statusJson(true, null).getJSONArray("models"), entry.id())
+        assertEquals("absent", findCatalogModel(restart.statusJson(true, true, null).getJSONArray("models"), entry.id())
             .getString("installPhase"));
     }
 
@@ -904,7 +941,7 @@ public final class AlphaLocalLlmTest {
         assertEquals(gemma.id(), manager.activeModelId());
         assertEquals("idle", manager.activeStatus());
 
-        JSONObject status = manager.statusJson(true, "/tmp/local-llm.sock");
+        JSONObject status = manager.statusJson(true, true, "/tmp/local-llm.sock");
         assertEquals("idle", status.getString("activeStatus"));
         JSONObject gemmaStatus = status.getJSONArray("models").getJSONObject(0);
         assertTrue(gemmaStatus.getBoolean("installed"));
@@ -1773,7 +1810,7 @@ public final class AlphaLocalLlmTest {
         totalRam.set(12_288L);
         availRam.set(5_000L);
         lowMem.set(false);
-        JSONObject status = manager.statusJson(true, "/tmp/local-llm.sock");
+        JSONObject status = manager.statusJson(true, true, "/tmp/local-llm.sock");
         assertEquals(12_288L, status.getLong("deviceRamMb"));
         assertEquals(5_000L, status.getLong("availableRamMb"));
         assertFalse(status.getBoolean("lowMemory"));
@@ -1782,7 +1819,7 @@ public final class AlphaLocalLlmTest {
         assertTrue(status.getLong("lastEvictionAtMs") > 0L);
 
         totalRam.set(8_192L);
-        assertTrue(manager.statusJson(true, "/tmp/local-llm.sock").getBoolean("constrainedRamDevice"));
+        assertTrue(manager.statusJson(true, true, "/tmp/local-llm.sock").getBoolean("constrainedRamDevice"));
     }
 
     @Test public void catalogRpcUsesLiveMetricsAndMemoryAdmissionGuardsColdLoads() throws Exception {
@@ -2217,7 +2254,7 @@ public final class AlphaLocalLlmTest {
             assertEquals(2, openStreams.get());
             assertEquals(1, closeStreams.get());
             assertEquals(4096, host.activeContextTokens());
-            JSONObject tightStatus = manager.statusJson(true, socketPath.toString());
+            JSONObject tightStatus = manager.statusJson(true, true, socketPath.toString());
             assertEquals(
                 4096,
                 findCatalogModel(tightStatus.getJSONArray("models"), AlphaLocalLlmCatalog.DEFAULT_MODEL_ID)

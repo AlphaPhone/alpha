@@ -153,6 +153,9 @@ public final class AlphaLocalLlmPlugin extends Plugin {
             case "status" -> host.statusJson();
             case "download" -> {
                 String modelId = input.optString("modelId", AlphaLocalLlmCatalog.DEFAULT_MODEL_ID);
+                if (AlphaLocalLlmCatalog.companion(modelId) != null && (!host.isEngineAvailable() || !host.isVisionAvailable())) {
+                    throw new AlphaLocalModelManager.ModelRefusedException("VISION_UNAVAILABLE", "This phone cannot inspect images on device.");
+                }
                 boolean allowMetered = input.optBoolean("allowMetered", false);
                 AlphaLocalModelManager.DownloadProgress started = manager.startDownload(modelId, allowMetered, progressListener);
                 yield new JSONObject()

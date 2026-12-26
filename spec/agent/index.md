@@ -2388,6 +2388,14 @@ A second writer cannot start while a cancelled transfer is still stopping.
 A model that needs more memory stays available for removal. The phone
 does not activate it or open a new inference session with it.
 
+With Gemma 4 E2B installed and a local engine that supports images, the
+owner can download its image understanding file separately. The phone
+shows its size and progress, applies the same network and storage
+checks and verifies the completed file. Startup, a screenshot and a
+message never start this download. Removing only that file keeps the
+text model. Removing the model also removes its image file. The two
+transfers cannot race removal or activation.
+
 ```quint
 type Network = Unmetered | Metered
 pure def fetchesLocalModel(localMode: bool, onDevice: bool, network: Network, room: bool, fitsRam: bool, ownerStopped: bool): bool =

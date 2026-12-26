@@ -223,6 +223,8 @@ public final class AlphaLocalModelManager {
 
     /** Returns the installed primary GGUF file path for {@code entry}. */
     public File modelFile(AlphaLocalLlmCatalog.ModelEntry entry) {
+        var companion = AlphaLocalLlmCatalog.companion(entry.id());
+        if (companion != null) return optionalArtifactFile(companion.parent(), companion.artifact());
         return new File(modelBundleDir(entry.id()), entry.relativePath());
     }
 
@@ -388,7 +390,7 @@ public final class AlphaLocalModelManager {
         for (var artifact : entry.optionalArtifacts()) {
             if (!role.equals(artifact.role())) continue;
             File file = optionalArtifactFile(entry, artifact);
-            String key = entry.id() + "/" + artifact.relativePath();
+            String key = artifact.downloadId(entry.id());
             try {
                 if (verifyFile(key, file, artifact.sizeBytes(), artifact.sha256(), true) != null) return file.getAbsolutePath();
             } catch (IOException | SecurityException unavailable) {
@@ -525,6 +527,10 @@ public final class AlphaLocalModelManager {
 
     private ActiveDownload reserveDownload(AlphaLocalLlmCatalog.ModelEntry entry, boolean allowMetered, boolean requestedByOwner)
         throws ModelRefusedException {
+        var companion = AlphaLocalLlmCatalog.companion(entry.id());
+        if (companion != null && (!requestedByOwner || !isInstalled(companion.parent()))) {
+            throw new ModelRefusedException("MODEL_NOT_INSTALLED", "Install " + companion.parent().displayName() + " first.");
+        }
         if (!allowMetered && isNetworkMetered()) {
             throw new ModelRefusedException(ERROR_METERED_NETWORK, "Connect to Wi-Fi or confirm cellular download");
         }
@@ -554,7 +560,7 @@ public final class AlphaLocalModelManager {
         long bytes = 0L;
         for (String running : activeDownloads.keySet()) {
             if (running.equals(modelId)) continue;
-            AlphaLocalLlmCatalog.ModelEntry other = AlphaLocalLlmCatalog.byId(running);
+            AlphaLocalLlmCatalog.ModelEntry other = AlphaLocalLlmCatalog.downloadById(running);
             if (other != null) bytes += Math.max(0L, other.sizeBytes() - existingPartialBytes(other));
         }
         return (bytes + 1024L * 1024L - 1L) / (1024L * 1024L);
@@ -886,14 +892,33 @@ public final class AlphaLocalModelManager {
     /** Unloads and deletes all stored files for {@code modelId}. */
     public synchronized JSONObject delete(String modelId) throws ModelRefusedException, JSONException {
         AlphaLocalLlmCatalog.ModelEntry entry = requireEntry(modelId);
+        for (var artifact : entry.optionalArtifacts()) {
+            if (activeDownloads.containsKey(artifact.downloadId(entry.id()))) {
+                throw new ModelRefusedException("DOWNLOAD_IN_PROGRESS", "Stop the image download before removing this model.");
+            }
+        }
         if (cancelDownload(entry.id()) || activeDownloads.containsKey(entry.id())) {
             throw new ModelRefusedException("DOWNLOAD_STOPPING", "Wait for the download to stop before deleting the model");
+        }
+        if (AlphaLocalLlmCatalog.companion(entry.id()) != null) {
+            verifiedFiles.remove(entry.id());
+            try {
+                Files.deleteIfExists(partialFile(entry).toPath());
+                Files.deleteIfExists(modelFile(entry).toPath());
+            } catch (IOException | SecurityException failure) {
+                throw new ModelRefusedException("DELETE_FAILED", "Could not remove image understanding");
+            }
+            lastProgress.remove(entry.id());
+            return new JSONObject().put("ok", true).put("deletedModelId", entry.id()).put("activeModelId", activeModelId());
         }
         boolean wasActive;
         synchronized (stateLock) {
             selectionRevision++;
             verifiedFiles.remove(entry.id());
-            for (var artifact : entry.optionalArtifacts()) verifiedFiles.remove(entry.id() + "/" + artifact.relativePath());
+            for (var artifact : entry.optionalArtifacts()) {
+                verifiedFiles.remove(artifact.downloadId(entry.id()));
+                lastProgress.remove(artifact.downloadId(entry.id()));
+            }
             wasActive = entry.id().equals(activeModelId);
             if (wasActive) {
                 activatedStamp = null;
@@ -1001,7 +1026,7 @@ public final class AlphaLocalModelManager {
     }
 
     /** Builds a full status JSON payload for Settings and the resident agent. */
-    public JSONObject statusJson(boolean engineAvailable, String socketPath) throws JSONException {
+    public JSONObject statusJson(boolean engineAvailable, boolean visionAvailable, String socketPath) throws JSONException {
         long totalRamMb = totalRamMb();
         long availableRamMb = availableRamMb();
         boolean lowMemory = isLowMemory();
@@ -1021,11 +1046,14 @@ public final class AlphaLocalModelManager {
         if (selected == null || !selected.fitsRam(totalRamMb) || stamp == null || !stamp.equals(fileStamp(selected))) {
             currentActiveStatus = "idle";
         }
-        for (AlphaLocalLlmCatalog.ModelEntry entry : AlphaLocalLlmCatalog.all()) {
+        for (AlphaLocalLlmCatalog.ModelEntry entry : AlphaLocalLlmCatalog.downloads()) {
+            var companion = AlphaLocalLlmCatalog.companion(entry.id());
+            if (companion != null && (!engineAvailable || !visionAvailable || !isInstalled(companion.parent()))) continue;
             boolean installed = isInstalled(entry);
             long room = installed ? Math.max(freeDiskMb, entry.requiredDiskMb()) : downloadRoomMb(entry, freeDiskMb);
             AlphaLocalLlmCatalog.DeviceFit fit = AlphaLocalLlmCatalog.deviceFit(entry, totalRamMb, availableRamMb, room);
             JSONObject item = AlphaLocalLlmCatalog.toJson(entry, fit);
+            if (companion != null) item.put("parentModelId", companion.parent().id());
             long partialBytes = installed ? entry.sizeBytes() : existingPartialBytes(entry);
             DownloadProgress progress = lastProgress.get(entry.id());
             ActiveDownload transfer = activeDownloads.get(entry.id());
@@ -1105,7 +1133,7 @@ public final class AlphaLocalModelManager {
     }
 
     private AlphaLocalLlmCatalog.ModelEntry requireEntry(String modelId) throws ModelRefusedException {
-        AlphaLocalLlmCatalog.ModelEntry entry = AlphaLocalLlmCatalog.byId(modelId);
+        AlphaLocalLlmCatalog.ModelEntry entry = AlphaLocalLlmCatalog.downloadById(modelId);
         if (entry == null) {
             throw new ModelRefusedException("UNKNOWN_MODEL", "Unknown curated model: " + modelId);
         }
@@ -1161,7 +1189,7 @@ public final class AlphaLocalModelManager {
                 JSONArray stopped = obj.optJSONArray("stoppedByOwner");
                 if (stopped != null) {
                     for (int i = 0; i < stopped.length(); i++) {
-                        var entry = AlphaLocalLlmCatalog.byId(stopped.optString(i, ""));
+                        var entry = AlphaLocalLlmCatalog.downloadById(stopped.optString(i, ""));
                         if (entry != null) stoppedByOwner.add(entry.id());
                     }
                 }
