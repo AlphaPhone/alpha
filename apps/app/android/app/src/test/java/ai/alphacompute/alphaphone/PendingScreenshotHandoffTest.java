@@ -94,7 +94,13 @@ public final class PendingScreenshotHandoffTest {
         assertNull(PendingScreenshotHandoff.sharedUri(fromStream));
         fromStream.setDataAndType(streamUri, "image/png");
         assertTrue(PendingScreenshotHandoff.isSavedScreenshot(fromStream, PendingScreenshotHandoff.sharedUri(fromStream)));
+        assertNull(PendingScreenshotHandoff.savedUri(fromStream));
+        fromStream.putExtra(PendingScreenshotHandoff.EXTRA_SOURCE_PACKAGE, "ai.alphacompute.native.assistant");
+        assertNull(PendingScreenshotHandoff.savedUri(fromStream));
+        fromStream.putExtra(PendingScreenshotHandoff.EXTRA_SOURCE_PACKAGE, "ai.alphacompute.native.notes");
+        assertEquals(streamUri, PendingScreenshotHandoff.savedUri(fromStream));
         fromStream.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        assertNull(PendingScreenshotHandoff.savedUri(fromStream));
         assertFalse(PendingScreenshotHandoff.isSavedScreenshot(fromStream, streamUri));
         fromData.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         assertEquals(dataUri, PendingScreenshotHandoff.sharedUri(fromData));

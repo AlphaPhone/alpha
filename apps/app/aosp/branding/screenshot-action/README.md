@@ -27,27 +27,39 @@ receipts.
    - The Alpha product overlay enables `config_alpha_screenshot_action_enabled`.
      On the default display, a full-screen capture from the screenshot keys,
      a vendor gesture, Global Actions or the screen capture UI can open Ask Alpha.
-     Android still owns capture and MediaStore saving. The handoff performs no
-     image read, upload or model request. The user decides whether to send.
+     Android still owns capture and MediaStore saving. SystemUI performs no
+     second image read, upload or model request. The user decides whether to send.
    - The capture must have an identified app task, a closed notification shade
      and only eligible tasks from one user, including split screen and
-     picture-in-picture. Provided images, custom save locations, standalone chat,
-     protected tasks and locked or other profiles retain Android's normal controls.
+     picture-in-picture. SystemUI checks each visible root's top activity and
+     owner as well as its child tasks. The activity, focus, window bounds and
+     visible task order must still match after capture and before each handoff.
+     Provided images, custom save locations, standalone chat, App Lock, known
+     wallet, password, authenticator and credential screens, and locked or
+     other profiles retain Android's normal controls.
    - The provider accepts one save result for the active screenshot. It checks the
-     owner and lock state again before launching. An intervening Share, Edit,
+     owner and lock state again before launching. The handoff expires eight
+     seconds after the initial request. An intervening Share, Edit,
      Copy, Open, scroll capture, dismissal or newer capture cancels the handoff.
      On success the screenshot shelf yields keyboard focus and retains Share and
      Edit. Failure leaves the normal shelf in place without a retry or chooser.
-   - SystemUI resolves the explicit `.AlphaSavedScreenshot` alias off the UI thread
+   - On Core, the explicit `.overlay.AlphaSavedScreenshotService` has first
+     access for the open editor. It receives the monotonic request time and a
+     one-shot `ResultReceiver`. Only an explicit `RESULT_CANCELED` indicating
+     no active editor permits a fallback. No response, an unknown result or a
+     duplicate response never starts a second handoff.
+   - Without that service or after its explicit decline, SystemUI resolves
+     the `.AlphaSavedScreenshot` alias off the UI thread
      in order of `ai.alphacompute.os.overlay`, `ai.alphacompute.native.assistant`
      and `ai.alphacompute.alphaphone`. The app must be an enabled, unsuspended
-     system install for the owner. Its exported alias must require
+     system install for the owner. Both service and alias must require
      `android.permission.STATUS_BAR_SERVICE`.
    - The `ai.alphacompute.action.ADD_SCREENSHOT_TO_CHAT` intent carries one
      `image/png` MediaStore content URI as data, `Intent.EXTRA_STREAM` and
      `ClipData`, with `Intent.EXTRA_SUBJECT` and
-     `ai.alphacompute.extra.SCREENSHOT_SOURCE_PACKAGE`. The grant is read-only
-     (`FLAG_GRANT_READ_URI_PERMISSION | FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_SINGLE_TOP`).
+     `ai.alphacompute.extra.SCREENSHOT_SOURCE_PACKAGE`. Both use
+     `FLAG_GRANT_READ_URI_PERMISSION`. Only the activity gets
+     `FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_SINGLE_TOP`.
 
 ## Reproduce and verify
 

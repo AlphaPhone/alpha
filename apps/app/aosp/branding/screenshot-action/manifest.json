@@ -4,7 +4,7 @@
   "revision": "94b4c163b7dfe5ce3607f7bb8456f9573f7de57d",
   "baselineLockSha256": "b7041cce4faf186f5c6e410694b52d8ee4ef2edab8edbef58119e943089d2ce3",
   "patch": "alpha-screenshot-action.patch",
-  "patchSha256": "17b614eb0d583edf4481b67fe29eaa9c74bc395ac5defade05500118e4e9e043",
+  "patchSha256": "180eadc82e6dc4229dbc6ae879d9eb46eac3416ab3d21906a3cdba92cefa8a44",
   "files": [
     {
       "path": "core/java/android/window/ScreenCaptureInternal.java",
@@ -19,12 +19,12 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/screenshot/ActionIntentCreator.kt",
       "beforeSha256": "3df3e06a85362b95597788078d17e4207254d1861e3df952154025325f3f9116",
-      "afterSha256": "11232864a809e335181d39d30c67630085e54982dc94d4350c54dbbd1bb07d54"
+      "afterSha256": "d22710dd72c7ecd7ffcebeb4f7cbf99f11778815d5fb180da7af0757c67a4495"
     },
     {
       "path": "packages/SystemUI/src/com/android/systemui/screenshot/AlphaScreenshotActionPolicy.java",
       "beforeSha256": null,
-      "afterSha256": "493cf36d7f1e5674723e62168d6f1b7bcfc22a92e7e2a1c7c59f68dc128db6d2"
+      "afterSha256": "d349f6a39b7e0ca4894079c05b423b6ed4257d64e3bee8c9d7c07f757592470e"
     },
     {
       "path": "packages/SystemUI/src/com/android/systemui/screenshot/ScreenshotActionsController.kt",
@@ -34,17 +34,17 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/screenshot/ScreenshotActionsProvider.kt",
       "beforeSha256": "20308e68529a7ccd788a4e40d5ac61e99329aedba1036473e6f6c3d7554d6029",
-      "afterSha256": "79408018631b0116c82d1f0b6e385f6bb6a58727d61ca1484308b841e959eb42"
+      "afterSha256": "f84cf97f83ef5d99a64a0be1c641d3114129c959c37372a276a5d00b0d4296f2"
     },
     {
       "path": "packages/SystemUI/src/com/android/systemui/screenshot/ScreenshotData.kt",
       "beforeSha256": "13016ed55967812afeb5611e8d6c295c45afc45de3371631f4af9ff35df0b807",
-      "afterSha256": "86b6b02232263a3576d8ac142f476b5cd93ac4e4dce05a9c52c70785bcb427cc"
+      "afterSha256": "1e8deb0f059091cebad7f19076675feb417a6df51e0775224a555d08ee1494d0"
     },
     {
       "path": "packages/SystemUI/src/com/android/systemui/screenshot/policy/PolicyRequestProcessor.kt",
       "beforeSha256": "50d5921d3714e1affed01f3249f2ce12b236f597eac683a91a3d8ba38e640653",
-      "afterSha256": "4801a26a847177f738e61bb5b5de534d16f78222d167758c26c69fc479c20bfc"
+      "afterSha256": "6f0b2b305a89012c0e89e5b42feff481f7a522650cb43db417f03dbb0fab8a95"
     },
     {
       "path": "packages/SystemUI/src/com/android/systemui/screenshot/policy/ScreenshotPolicy.kt",

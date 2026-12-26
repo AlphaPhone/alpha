@@ -1051,6 +1051,34 @@ public final class AlphaFloatingOverlayControllerTest {
                 assertEquals(change, "keep this", field.getText().toString());
                 assertTrue(change, overlay.isRootVisible());
             }
+            var image = new AlphaOverlayAttachments.AttachmentItem("saved-1", "First.png", "image/png", "AQ==", true);
+            var other = new AlphaOverlayAttachments.AttachmentItem("saved-2", "Second.png", "image/png", "Ag==", true);
+            var stale = overlay.reserveSavedScreenshot(SystemClock.elapsedRealtime(), source.packageName);
+            assertNotNull(stale);
+            serving.set(new ai.alphacompute.alphaphone.AlphaAgentService.Session(6, "other"));
+            stale.accept(image);
+            assertEquals(1, overlay.pendingAttachmentCount());
+            serving.set(owner);
+            handler.idleFor(java.time.Duration.ofMillis(32));
+            long taken = SystemClock.elapsedRealtime();
+            assertNull(overlay.reserveSavedScreenshot(taken, "another.app"));
+            var first = overlay.reserveSavedScreenshot(taken, source.packageName);
+            assertNotNull(first);
+            assertNull(overlay.reserveSavedScreenshot(taken, source.packageName));
+            handler.idleFor(java.time.Duration.ofMillis(32));
+            var next = overlay.reserveSavedScreenshot(SystemClock.elapsedRealtime(), source.packageName);
+            assertNotNull(next);
+            View send = getField(overlay, "sendButton");
+            assertFalse(send.isEnabled());
+            field.append(" and this");
+            first.accept(image);
+            assertFalse(send.isEnabled());
+            next.accept(other);
+            assertTrue(send.isEnabled());
+            assertEquals("keep this and this", field.getText().toString());
+            List<AlphaOverlayAttachments.AttachmentItem> files = getField(overlay, "pendingAttachments");
+            assertEquals(List.of(image, other), files.subList(1, files.size()));
+            assertEquals(3, overlay.pendingAttachmentCount());
         } finally {
             overlay.detachFallbackService(app);
             handler.idleFor(java.time.Duration.ofMillis(32));

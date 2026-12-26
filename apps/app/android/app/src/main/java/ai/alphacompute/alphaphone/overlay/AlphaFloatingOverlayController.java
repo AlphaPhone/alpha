@@ -840,6 +840,8 @@ public final class AlphaFloatingOverlayController implements
     private boolean pickerHidden;
     private boolean screenshotHidOverlay;
     private volatile Object screenshotRequest;
+    private long screenshotDraftStarted;
+    private long lastSavedCapture = -1;
     private volatile AlphaOverlayChatClient.ScreenSnapshot capturedScreen;
     private volatile AlphaVoiceInteractionSession.CoreAssistVisit coreAssistVisit;
     private AssistEntry assistEntry;
@@ -7253,7 +7255,10 @@ public final class AlphaFloatingOverlayController implements
         pendingAttachments.clear();
         renderPendingAttachmentsStrip();
         dismissEditActions();
-        if (sheetPresentation != null) sheetPresentation = new Object();
+        if (sheetPresentation != null) {
+            sheetPresentation = new Object();
+            screenshotDraftStarted = SystemClock.elapsedRealtime();
+        }
         capturedScreen = null;
         AlphaAccessibilityService.clearAssistWebUri();
         clearLeasePrompt();
@@ -8942,6 +8947,60 @@ public final class AlphaFloatingOverlayController implements
         }
     }
 
+    private static final class SavedCaptures {
+        int loading;
+    }
+
+    static AlphaFloatingOverlayController savedScreenshotEditor(long capturedAt) {
+        var active = instance;
+        return active != null && (active.mode == Mode.SHEET || capturedAt < active.screenshotDraftStarted)
+            ? active : null;
+    }
+
+    /** A saved system image can only join the still mounted draft where the owner took it. */
+    Consumer<AlphaOverlayAttachments.AttachmentItem> reserveSavedScreenshot(long capturedAt, String sourcePackage) {
+        if (capturedAt < screenshotDraftStarted || capturedAt <= lastSavedCapture || mode != Mode.SHEET || inputField == null
+            || (screenshotRequest != null && !(screenshotRequest instanceof SavedCaptures))) return null;
+        var binding = currentDraftBinding();
+        var visit = new ComposerVisit(sheetPresentation, coreAssistVisit, sheetCard, inputField);
+        long generation = interactionGeneration.get();
+        long turn = uiTurnEpoch.get();
+        long window = brokerForegroundVisit.get();
+        BooleanSupplier current = () -> binding != null && interactionGeneration.get() == generation && uiTurnEpoch.get() == turn
+            && brokerForegroundVisit.get() == window && !protectedForeground && !controlActive && !isSensitiveHidden()
+            && !pickerHidden && !screenConsentHidden && !isVoiceSessionActive() && editingMessageId.isEmpty()
+            && (foregroundPackage.isEmpty() || foregroundPackage.equals(sourcePackage))
+            && (capturedScreen == null || !capturedScreen.protectedScreen)
+            && (visit.assist() == null || !visit.assist().isInitialScreenBlocked())
+            && isRootVisible() && currentComposerControl(visit, visit.field()) && binding.equals(currentDraftBinding())
+            && (visit.field().length() == 0 || binding.equals(draftBinding))
+            && AlphaFloatingOverlayService.isForegroundPrimaryUser(appContext);
+        if (!current.getAsBoolean()) return null;
+        lastSavedCapture = capturedAt;
+        var batch = screenshotRequest instanceof SavedCaptures loading ? loading : new SavedCaptures();
+        if (pendingAttachments.size() + batch.loading >= AlphaOverlayAttachments.MAX_ATTACHMENTS) {
+            Toast.makeText(appContext, R.string.alpha_overlay_toast_attachment_unavailable, Toast.LENGTH_SHORT).show();
+            return null;
+        }
+        batch.loading++;
+        screenshotRequest = batch;
+        updateComposerActionButton();
+        updateAttachScreenshotTileState();
+        return item -> {
+            if (batch != screenshotRequest) return;
+            if (--batch.loading == 0) screenshotRequest = null;
+            if (current.getAsBoolean()) {
+                if (item != null && item.isImage() && AlphaOverlayAttachments.canAddToBatch(pendingAttachments, item)) {
+                    addPendingAttachment(item);
+                } else {
+                    Toast.makeText(appContext, R.string.alpha_overlay_toast_attachment_unavailable, Toast.LENGTH_SHORT).show();
+                }
+            }
+            updateComposerActionButton();
+            updateAttachScreenshotTileState();
+        };
+    }
+
     private void captureScreenshotIntoPending(DraftBinding binding) {
         if (screenshotRequest != null || pickerHidden || turnInFlight || isScreenshotTileBlockedOrFull()) return;
         boolean directAccessibility = canCaptureScreenshotNow();
@@ -9076,6 +9135,10 @@ public final class AlphaFloatingOverlayController implements
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     private void retireScreenshot() {
         if (screenshotRequest == null) return;
+        if (screenshotRequest instanceof SavedCaptures) {
+            screenshotRequest = null;
+            return;
+        }
         AlphaAccessibilityService.finishScreenshotWindow(screenshotRequest);
         AlphaVoiceInteractionSession.CoreAssistVisit visit = coreAssistVisit;
         if (visit != null) visit.cancelAssistScreenshot();
@@ -9397,6 +9460,7 @@ public final class AlphaFloatingOverlayController implements
         AlphaAgentService.Session requestedBy
     ) {
         clearErrorRecoveryPills();
+        screenshotDraftStarted = SystemClock.elapsedRealtime();
         uiTurnEpoch.incrementAndGet();
         clearLeasePrompt();
         pruneAbandonedLocalReviewCards();
@@ -10595,6 +10659,7 @@ public final class AlphaFloatingOverlayController implements
         }
         dismissEditActions();
         sheetPresentation = next == Mode.SHEET ? new Object() : null;
+        if (next == Mode.SHEET || leavingSheet) screenshotDraftStarted = SystemClock.elapsedRealtime();
         if (next == Mode.SHEET && replyChoices != null) {
             bindReplyChoices(replyChoices.entry(), replyChoices.scope(), replyChoices.rows());
         }

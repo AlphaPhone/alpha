@@ -70,7 +70,10 @@ class ScreenshotActionPlanTest(unittest.TestCase):
         ]:
             self.assertTrue(any(p.endswith('/' + required) for p in preserved), required)
         for name, addition in {
-            'ScreenshotData.kt': '    var alphaDraftEligible = false\n\n',
+            'ScreenshotData.kt': (
+                '    class AlphaDraft(val at: Long, val stillCurrent: suspend () -> Boolean)\n'
+                '    var alphaDraft: AlphaDraft? = null\n\n'
+            ),
             'ScreenshotActionsController.kt': '        fun isCurrentScreenshot(): Boolean = screenshotId == currentScreenshotId\n\n',
         }.items():
             path = SYSUI + 'src/com/android/systemui/screenshot/' + name
@@ -113,6 +116,17 @@ class ScreenshotActionPlanTest(unittest.TestCase):
             self.assertEqual(alias.get(ANDROID + 'exported'), 'true')
             self.assertEqual(alias.get(ANDROID + 'permission'), 'android.permission.STATUS_BAR_SERVICE')
             self.assertIsNone(alias.find('intent-filter'))
+        for variant in ['core', 'launcher']:
+            manifest = ET.parse(REPO / 'apps/app/android/app/manifests' / variant / 'AndroidManifest.xml')
+            services = [
+                node for node in manifest.findall('application/service')
+                if node.get(ANDROID + 'name') == '.overlay.AlphaSavedScreenshotService'
+            ]
+            self.assertEqual(len(services), 1 if variant == 'core' else 0)
+            for service in services:
+                self.assertEqual(service.get(ANDROID + 'exported'), 'true')
+                self.assertEqual(service.get(ANDROID + 'permission'), 'android.permission.STATUS_BAR_SERVICE')
+                self.assertIsNone(service.find('intent-filter'))
 
     def test_systemui_and_wms_patches_preserve_preview_share_and_safety_invariants(self):
         provider = read(STAGED, SYSUI + 'src/com/android/systemui/screenshot/ScreenshotActionsProvider.kt')
@@ -120,7 +134,7 @@ class ScreenshotActionPlanTest(unittest.TestCase):
         self.assertIn('actionIntentCreator.createEdit(result.uri)', provider)
         self.assertIn('R.string.screenshot_share_label', provider)
         self.assertIn('R.bool.config_alpha_screenshot_action_enabled', provider)
-        self.assertIn('request.alphaDraftEligible', provider)
+        self.assertIn('request.alphaDraft != null', provider)
         self.assertIn('request.customSaveUri == null', provider)
         self.assertIn('ActivityManager.getCurrentUser() == owner.identifier', provider)
         self.assertIn('!keyguard.isKeyguardLocked', provider)
@@ -129,7 +143,11 @@ class ScreenshotActionPlanTest(unittest.TestCase):
         saved = provider[provider.index('override fun setCompletedScreenshot('):provider.index('override fun onAssistContent(')]
         self.assertIn('if (this.result != null)', saved)
         self.assertIn('result.user != request.userHandle', saved)
-        self.assertIn('actionIntentCreator.createAddToChat(result, request.packageNameString)', saved)
+        self.assertIn('actionIntentCreator.createAddToChat(result, request.packageNameString, checkEditor)', saved)
+        self.assertIn('if (!draft.stillCurrent() || !draftIsCurrent())', saved)
+        self.assertIn('context.startServiceAsUser(intent, result.user)', saved)
+        self.assertIn('Activity.RESULT_CANCELED -> offerDraft(result, draft, checkEditor = false)', saved)
+        self.assertIn('if (answered) return', saved)
         self.assertIn('actionsCallback.isCurrentScreenshot()', saved)
         self.assertIn('!actionExecutor.viewProxy.isDismissing', saved)
         self.assertIn('unlockedOwner()', saved)
@@ -142,6 +160,8 @@ class ScreenshotActionPlanTest(unittest.TestCase):
             'AlphaScreenshotActionPolicy.ACTION_ADD_SCREENSHOT_TO_CHAT',
             'AlphaScreenshotActionPolicy.EXTRA_SOURCE_PACKAGE',
             'AlphaScreenshotActionPolicy.isAdmittedTarget(',
+            'packageManager.resolveServiceAsUser(',
+            'packageManager.resolveActivityAsUser(',
             'PackageManager.MATCH_SYSTEM_ONLY',
             'UserHandle.getUserId(app.uid)',
             'ContentProvider.getUserIdFromUri(result.uri, owner) != owner',
@@ -163,9 +183,15 @@ class ScreenshotActionPlanTest(unittest.TestCase):
         processor = read(STAGED, SYSUI + 'src/com/android/systemui/screenshot/policy/PolicyRequestProcessor.kt')
         self.assertIn('type.type is FullScreen', processor)
         self.assertIn('type.owner == defaultOwner', processor)
-        self.assertIn('!displayContent.systemUiState.shadeExpanded', processor)
-        self.assertIn('root.childTasksTopDown().all', processor)
-        self.assertIn('AlphaScreenshotActionPolicy.isEligibleTask(', processor)
+        self.assertIn('displayId != expectedDisplay || systemUiState.shadeExpanded', processor)
+        self.assertIn('root.topActivity ?: return null', processor)
+        self.assertIn('root.isRealActivityAppLockEnabled', processor)
+        self.assertIn('isEligibleTask(top.packageName, root.userId, owner)', processor)
+        self.assertIn('root.childTasksTopDown()', processor)
+        self.assertIn('!children.all', processor)
+        self.assertLess(processor.index('val screenshot = modify(original, type)'),
+                        processor.index('val after = displayTasks.getDisplayContent(sourceDisplay)'))
+        self.assertIn('before == after.draftWindows(sourceDisplay)', processor)
 
         policy = read(STAGED, SYSUI + 'src/com/android/systemui/screenshot/policy/ScreenshotPolicy.kt')
         self.assertIn('AlphaScreenshotActionPolicy.isChatOverlayTask(it.topActivity?.packageName)', policy)
@@ -230,6 +256,10 @@ public class PolicyTest {
             check(AlphaScreenshotActionPolicy.isAdmittedTarget(
                     10, 10, pkg, pkg + alias, true, true, permission, true, true, false),
                     "guarded intake for same user " + pkg);
+            check(AlphaScreenshotActionPolicy.isAdmittedTarget(
+                    10, 10, pkg, pkg + ".overlay.AlphaSavedScreenshotService",
+                    true, true, permission, true, true, false) == core.equals(pkg),
+                    "only Core may receive an editor claim " + pkg);
         }
 
         for (String pkg : java.util.List.of(core, overlay, "com.android.chrome")) {
@@ -240,7 +270,13 @@ public class PolicyTest {
         for (String pkg : new String[]{null, "", " ", assistant, "com.android.systemui",
                 "com.android.credentialmanager", "com.android.permissioncontroller",
                 "com.google.android.setupwizard", "com.x8bit.bitwarden",
-                "com.google.android.apps.authenticator2"}) {
+                "com.google.android.apps.authenticator2", "com.android.vpndialogs",
+                "com.android.certinstaller", "com.android.keychain", "com.azure.authenticator",
+                "com.yubico.yubioath", "com.beemdevelopment.aegis", "com.lastpass.lpandroid",
+                "com.dashlane", "org.keepassxc.android", "com.kunzisoft.keepass.free",
+                "com.kunzisoft.keepass.libre", "com.nordpass.android.app.password.manager",
+                "com.google.android.apps.walletnfcrel", "ai.alphacompute.wallet",
+                "ai.alphacompute.native.wallet"}) {
             check(!AlphaScreenshotActionPolicy.isEligibleTask(pkg, 0, 0), "protected task " + pkg);
         }
         for (int mask = 0; mask < 512; mask++) {

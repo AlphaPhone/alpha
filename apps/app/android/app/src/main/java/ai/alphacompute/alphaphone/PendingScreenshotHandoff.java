@@ -161,6 +161,18 @@ public final class PendingScreenshotHandoff {
         return clip.getItemCount() == 1 && uri.equals(clip.getItemAt(0).getUri()) ? uri : null;
     }
 
+    public static Uri savedUri(Intent intent) {
+        try {
+            Uri source = sharedUri(intent);
+            if (source == null || !isSavedScreenshot(intent, source) || Build.VERSION.SDK_INT < 33
+                || !source.equals(intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri.class))) return null;
+            String origin = intent.getStringExtra(EXTRA_SOURCE_PACKAGE);
+            return origin != null && !origin.isBlank() && origin.length() <= 255 && !isBlockedSourcePackage(origin) ? source : null;
+        } catch (RuntimeException malformed) {
+            return null;
+        }
+    }
+
     static boolean isSavedScreenshot(Intent intent, Uri source) {
         return ACTION_ADD_SCREENSHOT_TO_CHAT.equals(intent.getAction()) && "image/png".equals(intent.getType())
             && "media".equals(source.getAuthority()) && source.equals(intent.getData()) && intent.getClipData() != null

@@ -2079,8 +2079,13 @@ A system screenshot saved by the owner is a separate
 SystemUI grants just that image to the installed, verified chat surface.
 The automatic handoff is for the current unlocked personal user only.
 A blocked or mixed-profile capture, an expired request or a competing
-screenshot action cannot open the draft. The picture stays unsent until
-the owner chooses Send.
+screenshot action cannot open the draft. If Core's floating editor is
+already open, a protected handoff adds the image to that same draft
+without moving keyboard focus. Send waits for the pending reads. Only
+the absence of the editor allows the handoff to another chat surface.
+An expired claim or changed owner, window, draft or turn cannot send
+the image elsewhere. The picture stays unsent until the owner chooses
+Send.
 
 ```quint
 type OwnedScreenSource = ImplicitScreen | ComposerScreen
