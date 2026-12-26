@@ -528,7 +528,7 @@ async function wireMessagesOf(
     const role = typeof msg.role === "string" ? msg.role : "user";
     const rawContent = msg.content;
     const text = typeof rawContent === "string" ? rawContent : "";
-    const parts = Array.isArray(rawContent) ? rawContent : [{ type: "text", text }];
+    const parts: readonly unknown[] = Array.isArray(rawContent) ? rawContent : [{ type: "text", text }];
     const content = (index === owner && files.length) || Array.isArray(rawContent)
       ? await renderParts(index === owner ? [...parts, ...files] : parts, index)
       : text;

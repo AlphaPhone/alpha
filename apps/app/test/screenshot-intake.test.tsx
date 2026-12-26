@@ -16,7 +16,7 @@ import { Talk } from "../src/assistant/talk.vibe";
 import type { PendingScreenshot } from "../src/platform/index.vibe";
 import { button, closeAll, drawn, fill, only, openOver, press, typeInto, underAct, until } from "./alpha.tsx";
 import { memoryIndexedDB } from "./fakes/indexeddb.ts";
-import type { Faked } from "./fakes/phone.ts";
+import { answered, type Faked } from "./fakes/phone.ts";
 import { plugins } from "./fakes/plugins.ts";
 import { alphaImage, scene, services } from "./fakes/scene.ts";
 import { fakeWorld } from "./fakes/world.vibe";
@@ -52,13 +52,13 @@ async function openAssistantReady(pending: PendingScreenshot[] = [], world = { .
       if (pending.length > 0 && beforeReply) await beforeReply();
       return { pending: pending.length > 0 };
     },
-    peekPendingScreenshot: async () => ({ screenshot: pending[0] ?? null }),
-    acknowledgePendingScreenshot: async ({ id, staged }: { id: string; staged: boolean }) => {
+    peekPendingScreenshot: () => Promise.resolve({ screenshot: pending[0] ?? null }),
+    acknowledgePendingScreenshot: ({ id, staged }: { id: string; staged: boolean }) => answered(() => {
       if (pending[0]?.id !== id) return { acknowledged: false };
       if (!staged) refused.push(id);
       pending.shift();
       return { acknowledged: true };
-    },
+    }),
   });
   const screens = world.image ? only("home", "assistant", "notice", "phone/stage", "view:Contacts", "view:Phone", "view:Messages") : mounts;
   const { alpha } = await openOver(fakeWorld(world, { nativePlugins: { AlphaDevice } }), screens, world);
@@ -213,7 +213,8 @@ describe('Core screenshot intake into Photos -> Chat composer (spec/app/assistan
     await until(alpha, alpha.runtime, Messages, (state) => state.front && state.list.status === "Loaded");
     await until(alpha, runtime, Comms, (state) => state.key === "messages:list:");
     await until(alpha, runtime, AssistantConversation, (state) => state.context.showing.tag === "App" && state.context.showing.view === "Messages");
-    const revision = () => runtime.runSync(AssistantConversation.use((machine) => machine.get())).context.revision;
+    const conversation = runtime.runSync(AssistantConversation);
+    const revision = () => runtime.runSync(conversation.get()).context.revision;
     const listRevision = revision();
     await captureDuring(sampleScreenshot("inbox", "Inbox.png"), async () => {
       await press("Maya Chen");

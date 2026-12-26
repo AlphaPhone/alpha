@@ -169,7 +169,7 @@ describe("Approvals mode, Legible text consequence, compound reviews, and Voice 
     world.ask.nextActions = () => bindDirect(world, review);
     await drawn(() => speak(world, "Yes, discard it"));
     await until(alpha, area, Voice.Machine, (s) => s.sent === 2 && !s.reviewPending && s.phase === "Listening");
-    const direct = expect.objectContaining({ outcome: "applied", operationId: "voice-answered-discard" });
+    const direct: unknown = expect.objectContaining({ outcome: "applied", operationId: "voice-answered-discard" });
     expect(review.receipts).toEqual([direct]);
     expect(question.discarded()).toBe(1);
     const said = world.voice.spoken.slice(spokenBefore).map(({ text }) => text).join(" ");

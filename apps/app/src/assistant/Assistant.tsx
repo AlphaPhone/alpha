@@ -437,6 +437,20 @@ const commsSeen = (comms: ReturnType<typeof useComms>["state"]) => comms === und
 const keyboardSeen = (canvas: Canvas | undefined) => canvas === undefined ? undefined : { covered: canvas.covered, visible: canvas.visible };
 const contactSeen = (contact: ReturnType<typeof useContact>["state"]) => contact === undefined ? undefined : { opened: contact.opened, form: contact.form, contact: contact.contact, card: contact.card.ticket };
 
+function visibleSubjectDraft(draft: Seen["subjectDraft"], view: {
+  subject: string | undefined;
+  chosen: number;
+  revision: number;
+  selectedContact: string | undefined;
+  card: number | undefined;
+}) {
+  if (!draft) return undefined;
+  const { target } = draft;
+  if (target.about !== view.subject || target.chosen !== view.chosen || target.revision !== view.revision) return undefined;
+  if (target.kind === "Contact") return target.person === view.selectedContact && target.card === view.card ? draft : undefined;
+  return view.selectedContact === undefined ? draft : undefined;
+}
+
 function revealComposerField(field: HTMLTextAreaElement | null, visible: boolean) {
   if (!field) return;
   field.hidden = !visible;
@@ -537,11 +551,7 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
   const sends = askable(talking) ? writing.sendsWhenAskable : writing.sendsWhenNot;
   const request = subject === undefined ? "" : (comms.state?.requests.find((draft) => draft.about === subject)?.request ?? "");
   const selectedContact = currentView === "Contacts" && contact?.opened && contact.form === "Shut" ? contact.contact : undefined;
-  const target = seen.subjectDraft?.target;
-  const subjectDraft = target !== undefined && target.about === subject && target.chosen === shown.chosen
-    && target.revision === talking.context.revision && (target.kind === "Contact"
-      ? target.person === selectedContact && target.card === contact?.card
-      : selectedContact === undefined) ? seen.subjectDraft : undefined;
+  const subjectDraft = visibleSubjectDraft(seen.subjectDraft, { subject, chosen: shown.chosen, revision: talking.context.revision, selectedContact, card: contact?.card });
   const subjectFiles = subjectDraft?.files ?? [];
   const sendable = subject !== undefined
     ? (request.trim() !== "" || subjectFiles.length > 0) && request.length <= textLimit && askable(talking) && (!newChat || chats.can(startNew))
