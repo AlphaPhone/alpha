@@ -294,7 +294,8 @@ describe("Browser hit-test", () => {
     form.setAttribute("aria-label", "設定".repeat(60));
     form.style.cssText = "position: fixed; top: 0; left: 0; height: 48px; overflow-y: auto";
     const label = (row: number) => `${"項目名".repeat(39)} ${row}`;
-    for (let row = 1; row <= 8; row++) {
+    const rows = 24;
+    for (let row = 1; row <= rows; row++) {
       const field = document.createElement("input");
       field.setAttribute("aria-label", label(row));
       field.value = "東京".repeat(100);
@@ -307,8 +308,9 @@ describe("Browser hit-test", () => {
       const captured = screenShown("clock", 1, false, true, false);
       const visit = screenVisit(captured, "What is on screen?");
       expect(captured?.description.truncated).toBe(true);
+      expect(JSON.stringify(captured?.description)).not.toContain("東京");
       expect(new TextEncoder().encode(JSON.stringify(captured?.description)).byteLength).toBeLessThanOrEqual(8192);
-      expect(screenRunNow({ type: "screen_fill", label: label(8), value: "京都" }, false, visit)).toBe("ControlRunsNow");
+      expect(screenRunNow({ type: "screen_fill", label: label(rows), value: "京都" }, false, visit)).toBe("ControlRunsNow");
     } finally {
       form.remove();
     }
@@ -545,9 +547,11 @@ describe("Browser hit-test", () => {
     await expect.element(draftMinute).toHaveTextContent("00");
     const advance = await askFrom(draftDock, "press-increase-minute", { type: "screen_press", label: "Increase minute" });
     expect(advance).toMatchObject({ screen: { ...alarmScreen, controls: expect.arrayContaining([
-      expect.objectContaining({ role: "field", label: "Alarm label", value: "Morning walk" }) as unknown,
+      expect.objectContaining({ role: "field", label: "Alarm label" }) as unknown,
       expect.objectContaining({ role: "button", label: "Increase minute" }) as unknown,
     ]) as unknown } });
+    expect(JSON.stringify(advance)).not.toContain("Morning walk");
+    await expect.element(draftLabel).toHaveValue("Morning walk");
     await expect.element(draftMinute).toHaveTextContent("01");
 
     const sound = alarm.getByRole("combobox", { name: "Alarm sound", exact: true });

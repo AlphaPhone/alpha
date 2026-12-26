@@ -559,8 +559,11 @@ description. On a renderer page, Alpha reads it from the view's own accessibilit
 tree: each control a person could press or fill, by its role
 (button, field, toggle, tab, link or option) and its accessible name (its
 `aria-label`, the element that labels it, its `<label>`, its placeholder or
-its own text), with what a field holds, whether a toggle is on, which tab or
-option is chosen and whether it is disabled; the chosen tab; the title of a
+its own text), with the label of a selected fixed choice, whether a toggle
+is on, which tab or option is chosen and whether it is disabled. Free text
+in an editor stays on the phone for local checks. It does not ride along
+as a value, label or nearby text with a message. The description includes
+the chosen tab and the title of a
 dialog, sheet or menu in front of the view, whose controls and text are then
 the ones described; the first heading; and the visible text beside the
 controls, with the visible words of a frame Alpha draws itself but no

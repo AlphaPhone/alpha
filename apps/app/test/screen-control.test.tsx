@@ -183,6 +183,8 @@ describe("screen-dom and screen-control security hardening", () => {
       '<div style="display: none">Invoice template footer</div>',
       '<span style="visibility: hidden">Draft payment terms</span>',
       '<input type="password" value="super-secret-pass" />',
+      '<div contenteditable="true"><b>Unsent invoice reply</b></div>',
+      '<div role="textbox" aria-label="Draft">Private invoice draft</div>',
       '<div data-secret="">OTP 987654</div>',
     ].join("");
 
@@ -192,6 +194,7 @@ describe("screen-dom and screen-control security hardening", () => {
     expect(seen?.text).not.toContain("Invoice template footer");
     expect(seen?.text).not.toContain("Draft payment terms");
     expect(seen?.text).not.toContain("super-secret-pass");
+    expect(seen?.text).not.toMatch(/Unsent invoice reply|Private invoice draft/);
     expect(seen?.text).not.toContain("987654");
   });
 
@@ -265,6 +268,20 @@ describe("screen-dom and screen-control security hardening", () => {
       const choice = chooseScreenControl(choices, label, false);
       expect(choice.kind === "one" && choice.control.element).toBe(dialog.querySelectorAll("button")[index]);
     }
+    dialog.insertAdjacentHTML("beforeend", [
+      '<textarea aria-label="Comment">Private comment</textarea>',
+      '<div role="textbox" aria-label="Instructions" contenteditable="true"><span id="private-text">Private instructions</span></div>',
+      '<div contenteditable="true">Unlabeled draft</div>',
+      '<button aria-labelledby="private-text" aria-label="Apply"></button>',
+    ].join(""));
+    const offer = screenShown("settings", 3, false, true, false, "What else can I change?")?.description;
+    expect(offer?.controls.slice(-4)).toEqual([
+      { role: "field", label: "Size", value: "Medium" },
+      { role: "field", label: "Comment" },
+      { role: "field", label: "Instructions" },
+      { role: "button", label: "Apply" },
+    ]);
+    expect(JSON.stringify(offer)).not.toMatch(/Private comment|Private instructions|Unlabeled draft/);
 
     document.body.innerHTML = "";
     const phone = createRoot(mountPage(""));
@@ -614,7 +631,8 @@ describe("screen-dom and screen-control security hardening", () => {
         const writable = screenVisit(screenShown("clock", 1, false, true, false), "Fill Timer label");
         timer.setAttribute(attribute, "true");
         const locked = screenShown("clock", 1, false, true, false);
-        expect(locked?.description.controls).toContainEqual({ role: "field", label: "Timer label", value: "Tea", disabled: true });
+        expect(locked?.description.controls).toContainEqual({ role: "field", label: "Timer label", disabled: true });
+        expect(JSON.stringify(locked?.description)).not.toContain("Tea");
         expect(screenRunNow(timerFill, false, writable)).toBe("ControlNotRun");
         const stale = screenVisit(locked, "Fill Timer label");
         timer.removeAttribute(attribute);

@@ -430,9 +430,17 @@ function answering(control: ScreenControl, answers: boolean): ScreenControl {
 
 function forAssistant(seen: SeenScreen, reviewWaits = false): SeenScreen {
   const controls = seen.controls.map((one) => {
-    const control = answering(one.control, describesAnswer(one.control.answers === true, reviewWaits))
-    return screenObserveOnly(one.element) || screenControlVisit(one.element) === false
-      ? { ...one, control: { ...control, disabled: true as const } } : { ...one, control }
+    const { value, answers, ...base } = one.control
+    const publicValue = base.role !== "field" || one.element.tagName === "SELECT" || closedChoice(one.element) !== undefined
+    return {
+      ...one,
+      control: {
+        ...base,
+        ...(publicValue && value !== undefined ? { value } : {}),
+        ...(describesAnswer(answers === true, reviewWaits) ? { answers: true as const } : {}),
+        ...(screenObserveOnly(one.element) || screenControlVisit(one.element) === false ? { disabled: true as const } : {}),
+      },
+    }
   })
   return { ...seen, controls }
 }
