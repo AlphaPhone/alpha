@@ -258,7 +258,8 @@ public final class AlphaVoiceNoiseGateTest {
             assertNull(client.existingTurnPayload("What's on screen?", source, true).optJSONArray("images"));
             assertEquals(1, captured.get());
             window.set(7);
-            for (String prompt : List.of("Summarize this page", "What's this article about?", "Describe this", "Save a screenshot later")) {
+            for (String prompt : List.of("Summarize this page", "What's this article about?", "Describe this",
+                "Save a screenshot later", "What is a screenshot?", "Explain how to take a screenshot")) {
                 assertFalse(client.existingTurnPayload(prompt, source, true).has("images"));
             }
             String question = "What color is the banner on my screen?";
