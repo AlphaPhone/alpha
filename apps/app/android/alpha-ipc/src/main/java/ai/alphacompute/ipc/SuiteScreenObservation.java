@@ -54,6 +54,7 @@ public final class SuiteScreenObservation {
     private static final Set<String> CLOCK_ALARM_TIME_STEPS = Set.of("Increase hour", "Decrease hour", "Increase minute",
         "Decrease minute", "Toggle AM or PM");
     private static final int MAX_CLOCK_TIMERS = 16;
+    private static final Set<String> CLOCK_TIMER_PRESETS = Set.of("1m", "3m", "5m", "10m", "15m", "30m");
     private static final int MAX_CLOCK_ALARMS = 64;
     private static final Pattern CLOCK_ROW_LABEL = Pattern.compile("(Pause timer|Resume timer|Edit alarm) in row ([1-9][0-9]?)");
     private static final String CLOCK_CITY_RESULT_PREFIX = "Add city in result position";
@@ -1019,7 +1020,6 @@ public final class SuiteScreenObservation {
             if ((alarmDraft || savedAlarm || alarmPicker != null || cityPicker || cityOptionsMenu || clockTimers || clockAlarms) && !signedClock) return null;
             if (savedAlarm && controls.length() > CLOCK_ALARM_TIME_STEPS.size() + 3) return null;
             if (cityOptionsMenu && controls.length() > CLOCK_CITY_MOVES.size() + 1) return null;
-            if (clockTimers && controls.length() > 5 + MAX_CLOCK_TIMERS) return null;
             if (settingsTitle != null && (!"settings".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier())
                 || controls.length() > maxSettingsControls || (!appPermissions && controls.length() == 0))) return null;
             if (display && (!"settings".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
@@ -1162,6 +1162,7 @@ public final class SuiteScreenObservation {
             int lastEvent = 0;
             int lastInvitation = 0;
             int lastListChoice = 0;
+            int timerControls = 0;
             for (int index = 0; index < controls.length(); index++) {
                 JSONObject control = controls.optJSONObject(index);
                 if (control == null || !(control.opt("role") instanceof String role) || !ROLES.contains(role)
@@ -1313,6 +1314,8 @@ public final class SuiteScreenObservation {
                         : id == null || !CLOCK_CITY_MOVES.contains(label)) return null;
                 } else if (clock && ("Move up".equalsIgnoreCase(label) || "Move down".equalsIgnoreCase(label)
                     || REMOVE_CLOCK_CITY.equalsIgnoreCase(label))) return null;
+                if (clock && !clockTimers && alarmPicker == null && isClockTimerPreset(label)) return null;
+                if (clockTimers && !"option".equals(role) && ++timerControls > 5 + MAX_CLOCK_TIMERS) return null;
                 if (clockRows != null && !validClockTabControl(control, role, label, id, clockTimers, clockRows)) return null;
                 if (clockRows == null && CLOCK_ROW_LABEL.matcher(label).matches()) return null;
                 if ("Edit alarm".equals(label) && !clockAlarms) return null;
@@ -2011,7 +2014,12 @@ public final class SuiteScreenObservation {
         }
     }
 
+    public static boolean isClockTimerPreset(String label) {
+        return label != null && CLOCK_TIMER_PRESETS.contains(label);
+    }
+
     private static boolean validClockTabControl(JSONObject control, String role, String label, String id, boolean timers, ClockRows rows) {
+        if ("option".equals(role)) return timers && control.length() == 2 && isClockTimerPreset(label);
         if (control.has("consequence") || control.has("value")) return false;
         boolean button = "button".equals(role);
         boolean action = button && control.length() == 3 && id != null;

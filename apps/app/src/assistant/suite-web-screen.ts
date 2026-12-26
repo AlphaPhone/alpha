@@ -450,6 +450,10 @@ function buildSuiteRead(
   const messageComposer = isMessageComposer(wireView, displayed.layer);
   const controls = displayed.controls.map((seen): OfferedControl => {
     const { role, disabled } = seen.control;
+    if (displayed.layer === "clock-timers" && role === "button" && !disabled
+      && seen.element.matches("button[data-screen-observe-only][data-screen-label]")) {
+      return { role: "option", label: seen.control.label };
+    }
     const draftField = messageComposer && messageField(seen);
     const label = draftField ? "Message" : seen.control.label;
     const reviewed = draftField ? "destructive" : ownerReviewConsequence(wireView, displayed.layer, seen.control);

@@ -1752,12 +1752,14 @@ describe("Browser hit-test", () => {
     const offer = suiteOffer();
     expect(offer?.layer).toBe("clock-timers");
     expect(JSON.stringify(offer)).not.toMatch(/Private timer|Start|Delete/u);
+    expect(offer?.controls.filter(({ role }) => role === "option")).toEqual([]);
     await actThin("World");
     await expect.element(worldTab).toHaveAttribute("aria-selected", "true");
     expect(world.clock.timers).toHaveLength(16);
     expect(world.clock.timers.every((timer) => timer.status === "ready")).toBe(true);
   });
 
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
   it('Works the Clock timer draft and Stopwatch (spec/app/clock/timers.md, "Story: Run multiple countdown timers")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true };
@@ -1765,9 +1767,15 @@ describe("Browser hit-test", () => {
     await actThin("Timers");
     const opener = page.getByRole("button", { name: "New timer", exact: true });
     await expect.element(opener).toBeEnabled();
-    expect(suiteOffer()).toMatchObject({ view: "clock", layer: "clock-timers", controls: expect.arrayContaining([
+    const timerTab = suiteOffer();
+    expect(timerTab).toMatchObject({ view: "clock", layer: "clock-timers", controls: expect.arrayContaining([
       expect.objectContaining({ role: "button", label: "New timer", id: expect.any(String) as unknown }) as unknown,
     ]) as unknown });
+    expect(timerTab?.controls.filter(({ role }) => role === "option")).toEqual(
+      ["1m", "3m", "5m", "10m", "15m", "30m"].map((label) => ({ role: "option", label })),
+    );
+    expect(suiteBridge()?.perform("5m")).toBe("refused");
+    expect(world.clock.timers).toEqual([]);
     await actThin("New timer");
     await expect.element(page.getByRole("heading", { name: "New timer", exact: true })).toBeVisible();
     const fields = [["Hours", "1"], ["Minutes", "7"], ["Seconds", "8"], ["Timer label", "Tea"]] as const;
@@ -1780,6 +1788,7 @@ describe("Browser hit-test", () => {
       expect.objectContaining({ role: "button", label: "Start", consequence: "outward" }) as unknown,
     ]) as unknown });
     expect(draft?.controls.find(({ label }) => label === "Start")?.id).toBeUndefined();
+    expect(draft?.controls.filter(({ role }) => role === "option")).toEqual([]);
     expect(JSON.stringify(draft)).not.toContain("Tea");
     expect(suiteBridge()?.read()?.reviewOffer).toBeUndefined();
     await expect.element(page.getByRole("button", { name: "Start", exact: true })).toBeEnabled();

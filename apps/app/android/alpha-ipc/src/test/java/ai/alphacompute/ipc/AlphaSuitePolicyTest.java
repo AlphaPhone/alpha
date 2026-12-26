@@ -1586,6 +1586,20 @@ public final class AlphaSuitePolicyTest {
         assertEquals(List.of("Timers", "New timer", "Pause"),
             paused.controls().stream().map(SuiteScreenObservation.Control::label).toList());
         assertNotNull(SuiteScreenObservation.offer(clock, template.formatted(navigation)));
+        String preset = "{\"role\":\"option\",\"label\":\"3m\"}";
+        var withPresets = SuiteScreenObservation.offer(clock, template.formatted(navigation + "," + preset + "," + pause));
+        assertNotNull(withPresets);
+        assertEquals(new SuiteScreenObservation.Control(null, "option", "3m", null, false, null), withPresets.controls().get(2));
+        assertNotNull(withPresets.controls().get(3).id());
+        assertNull(SuiteScreenObservation.offer(otherCarrier, template.formatted(preset)));
+        assertNull(SuiteScreenObservation.offer(clock, template.formatted(preset).replace("clock-timers", "clock-stopwatch")));
+        assertNull(SuiteScreenObservation.offer(clock, template.formatted(preset + "," + preset)));
+        assertNull(SuiteScreenObservation.offer(clock, template.formatted(preset.replace("3m", "8m"))));
+        assertNull(SuiteScreenObservation.offer(clock, template.formatted(preset.replace("option", "button"))));
+        for (String extra : List.of("\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c2\"", "\"disabled\":true",
+            "\"value\":\"private\"", "\"consequence\":\"outward\"")) {
+            assertNull(SuiteScreenObservation.offer(clock, template.formatted(preset.replace("}", "," + extra + "}"))));
+        }
         assertNull(SuiteScreenObservation.offer(otherCarrier, template.formatted(pause)));
         assertNull(SuiteScreenObservation.offer(files, template.formatted(pause).replace("\"clock\"", "\"files\"")));
         assertNull(SuiteScreenObservation.offer(clock, template.formatted(pause).replace("clock-timers", "clock-alarms")));
