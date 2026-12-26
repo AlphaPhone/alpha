@@ -879,6 +879,7 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
         }
     }
 
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     // spec/app/assistant/composer.md, "A quoted message goes with the next send, until the owner removes the quote"
     @Test
     public void ownedScreenKeepsTheQuoteAndConsumesTheForkOnThisTurnEvenOnPreflightFallback() throws Exception {
@@ -916,6 +917,37 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
                 client.sendPrompt("Next", null, false, false, null, null);
                 assertTrue(next.await(5, TimeUnit.SECONDS));
                 assertEquals("Next", requests.get(requests.size() - 1).getString("text"));
+                var image = new AlphaOverlayAttachments.AttachmentItem("chosen", "screenshot.jpg", "image/jpeg", "YWJj", true);
+                var currentScreen = new JSONObject(metadata.toString()).put("observation", new JSONObject()
+                    .put("view", "notes").put("revision", 7).put("sensitive", false));
+                currentScreen.getJSONObject("screen").put("layer", "notes-editor").put("revision", 7);
+                record Send(String prompt, boolean enabled, boolean current) {}
+                for (var send : List.of(new Send("Explain", true, true), new Send("What's on screen?", true, true),
+                    new Send("What's on screen?", false, true), new Send("Explain", true, false))) {
+                    var done = new CountDownLatch(1);
+                    listener.nextSettled.set(done);
+                    int before = requests.size();
+                    client.sendPrompt(send.prompt(), null, send.enabled(), false, (current, reply) ->
+                        reply.accept(new AlphaNativeScreen.Description(currentScreen, "Notes", () -> current.getAsBoolean() && send.current())),
+                        access, List.of(image), "Quoted");
+                    assertTrue(done.await(5, TimeUnit.SECONDS));
+                    assertEquals(before + 1, requests.size());
+                    assertEquals(List.of(expected), handed);
+                    var sent = requests.get(before);
+                    assertEquals("[Replying to]\nQuoted\n[/Replying to]\n\n" + send.prompt(), sent.getString("text"));
+                    assertEquals(1, sent.getJSONArray("images").length());
+                    assertEquals("YWJj", sent.getJSONArray("images").getJSONObject(0).getString("data"));
+                    var context = sent.getJSONObject("metadata");
+                    assertEquals("Quoted", context.getString("quote"));
+                    if (send.enabled() && send.current()) {
+                        assertEquals("notes-editor", context.getJSONObject("screen").getString("layer"));
+                        assertEquals(7, context.getJSONObject("observation").getInt("revision"));
+                    } else {
+                        assertFalse(context.has("screen"));
+                        var observation = context.optJSONObject("observation");
+                        assertTrue(observation == null || observation.optInt("revision") != 7);
+                    }
+                }
                 assertTrue(listener.errors.isEmpty());
             } finally {
                 channel.retire(1);

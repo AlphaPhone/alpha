@@ -170,6 +170,36 @@ public final class AlphaAccessibilityService extends AccessibilityService {
 
         public boolean isCurrent() { return service.preparedOwnerCurrent(this); }
 
+        private ActionWindow visibleWindow() {
+            if (service != LIVE.get() || !service.matchesActivity(observation.packageName, observation.activityName)) return null;
+            List<AccessibilityWindowInfo> windows = service.getWindows();
+            var primary = findPrimaryAppWindow(windows);
+            if (primary == null || primary.getId() != observation.primaryWindowId
+                || Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && primary.getDisplayId() != Display.DEFAULT_DISPLAY) return null;
+            if (!primary.isFocused() && (!observation.packageName.equals(service.activePackage)
+                || windows.stream().noneMatch(window -> window.isFocused() && isSelfNode(window.getRoot())
+                    && (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || window.getDisplayId() == Display.DEFAULT_DISPLAY)))) return null;
+            var visible = service.currentActionWindow(observation.packageName, observation.primaryWindowId, windows, primary);
+            return visible != null && primaryRoot.equals(visible.root()) ? visible : null;
+        }
+
+        public boolean isVisibleCurrent() {
+            return visibleWindow() != null;
+        }
+
+        /** Reads only visible words from the original app under Ask Alpha, without acquiring control handles or taking focus. */
+        public List<SerializedNode> readVisible(int maxNodes) {
+            var visible = visibleWindow();
+            if (visible == null || maxNodes <= 0) return List.of();
+            var bounds = new Rect();
+            visible.window().getBoundsInScreen(bounds);
+            if (bounds.isEmpty()) return List.of();
+            List<SerializedNode> words = new ArrayList<>();
+            collectNodes(visible.root(), observation.primaryWindowId, false,
+                Math.min(maxNodes, AlphaControlPolicy.MAX_OBSERVED_NODES), words, null, observation.packageName, bounds);
+            return words.isEmpty() || !isVisibleCurrent() ? List.of() : List.copyOf(words);
+        }
+
         public boolean isFocusedCurrent() {
             if (!service.matchesActivity(observation.packageName, observation.activityName)) return false;
             ActionWindow focused = service.focusedActionWindow(primaryRoot, observation.packageName);

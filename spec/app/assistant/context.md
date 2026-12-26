@@ -1329,7 +1329,9 @@ requires the entire row and its button to be visible and stationary.
 An expired timer, a changed row or an open draft retires the offer.
 Clock confirms the saved change on the redrawn row. Names, times and
 identifiers stay off the offer. Starting, resetting or deleting a timer
-stays with the owner.
+stays with the owner. Native and packaged Clock share the duration labels
+of fully visible timer presets as read-only choices. They disappear on
+leaving Timers or when covered.
 
 Native Contacts distinguishes the visible phone and email type
 choices on a new contact, including **Phone Work** and **Email Work**.
@@ -1767,6 +1769,16 @@ conversation shows the phone's unavailable answer and Talk can read it aloud.
 An attachment, quote, or readable document open in Files still travels with an
 ordinary chat request.
 
+Ordinary messages and messages with an attachment can carry a fresh
+description in the native overlay while See screen, the same owner and
+the original visit are current. A signed app supplies its current public
+controls. For other supported apps the phone reads the same package,
+activity, window and root again. Those public labels are untrusted
+observations and confer no authority to act. A selected picture stays
+with the message if no description is available. It rules out a second
+capture and a direct control request. Only an eligible visual question
+can add a picture of an external app. Ordinary chat does not capture pixels.
+
 Once the native overlay hands a request to the agent with screen context,
 it does not post the request a second time as ordinary chat if the reply
 fails. A failed reply follows the [same recovery rules](./reply.md) as
@@ -2057,6 +2069,14 @@ revive a request. If either observation is missing, permission ends or
 capture returns no usable picture, no picture is attached. A successful
 choice adds just that picture from this source, without the app's name.
 Other attachments already chosen stay in the draft.
+
+A system screenshot saved by the owner is a separate
+[handoff into the draft](./composer.md). On the Alpha system image,
+SystemUI grants just that image to the installed, verified chat surface.
+The automatic handoff is for the current unlocked personal user only.
+A blocked or mixed-profile capture, an expired request or a competing
+screenshot action cannot open the draft. The picture stays unsent until
+the owner chooses Send.
 
 ```quint
 type OwnedScreenSource = ImplicitScreen | ComposerScreen

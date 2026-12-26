@@ -72,6 +72,19 @@ public final class AlphaAccessibilityScreenPrivacyTest {
         assertTrue(visible.get(0).clickable);
         assertFalse(visible.get(0).editable);
         assertTrue(handles.containsKey(visible.get(0).nodeId));
+
+        node.setText("Owner's private draft");
+        node.setContentDescription("Owner's private draft");
+        node.setHintText("Filter results");
+        var refreshed = capture(node, true, null);
+        assertEquals(1, refreshed.size());
+        assertEquals("Filter results", refreshed.get(0).hintText);
+        assertTrue(refreshed.get(0).text == null || refreshed.get(0).text.isEmpty());
+        assertTrue(refreshed.get(0).contentDescription == null || refreshed.get(0).contentDescription.isEmpty());
+        assertFalse(refreshed.get(0).clickable);
+        assertFalse(refreshed.get(0).editable);
+        node.setVisibleToUser(false);
+        assertTrue(capture(node, true, null).isEmpty());
     }
 
     @Test public void showingHintTextCannotReintroduceAnUnlabeledVerificationField() throws Exception {
