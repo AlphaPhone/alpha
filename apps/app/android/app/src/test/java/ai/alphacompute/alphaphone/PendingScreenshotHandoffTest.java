@@ -11,14 +11,17 @@ import android.content.ClipData;
 import android.content.ClipDescription;
 import android.content.Intent;
 import android.net.Uri;
+import android.os.Looper;
 import com.getcapacitor.JSObject;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.time.Duration;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
+import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
 
 @RunWith(RobolectricTestRunner.class)
@@ -27,7 +30,7 @@ public final class PendingScreenshotHandoffTest {
     @Before
     @After
     public void resetHandoffState() {
-        PendingScreenshotHandoff.clearForTest();
+        PendingScreenshotHandoff.clear();
     }
 
     @Test
@@ -80,6 +83,23 @@ public final class PendingScreenshotHandoffTest {
             .putExtra(Intent.EXTRA_STREAM, fileUri);
         assertNull(PendingScreenshotHandoff.extractContentUri(fromFile));
         assertNull(PendingScreenshotHandoff.extractContentUri(null));
+
+        assertNull(PendingScreenshotHandoff.sharedUri(fromStream));
+        fromStream.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        fromStream.setClipData(ClipData.newRawUri("", clipUri));
+        assertNull(PendingScreenshotHandoff.sharedUri(fromStream));
+        fromStream.setClipData(ClipData.newRawUri("", streamUri));
+        assertEquals(streamUri, PendingScreenshotHandoff.sharedUri(fromStream));
+        fromStream.setData(clipUri);
+        assertNull(PendingScreenshotHandoff.sharedUri(fromStream));
+        fromData.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        assertEquals(dataUri, PendingScreenshotHandoff.sharedUri(fromData));
+        fromData.setData(Uri.parse("content://10@media/external/images/media/44"));
+        assertNull(PendingScreenshotHandoff.sharedUri(fromData));
+        Intent share = new Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, streamUri);
+        share.setClipData(ClipData.newRawUri("", streamUri));
+        share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        assertEquals(streamUri, PendingScreenshotHandoff.sharedUri(share));
     }
 
     @Test
@@ -90,6 +110,7 @@ public final class PendingScreenshotHandoffTest {
         assertEquals("image/heic", PendingScreenshotHandoff.resolveAllowedMimeType("image/heic", null));
         assertNull(PendingScreenshotHandoff.resolveAllowedMimeType("image/*", "image/*"));
         assertNull(PendingScreenshotHandoff.resolveAllowedMimeType("image/svg+xml", null));
+        assertNull(PendingScreenshotHandoff.resolveAllowedMimeType("image/svg+xml", "image/png"));
         assertNull(PendingScreenshotHandoff.resolveAllowedMimeType("video/mp4", "audio/mpeg"));
         assertNull(PendingScreenshotHandoff.resolveAllowedMimeType(null, null));
     }
@@ -130,76 +151,140 @@ public final class PendingScreenshotHandoffTest {
         assertNull(PendingScreenshotHandoff.readBoundedBytes(null, 16));
     }
 
-    @Test
-    public void offerNonceTakeAndJsonSerializeEnforceSingleConsumeAndTtl() {
-        long t0 = 1_700_000_000_000L;
-        PendingScreenshotHandoff.StagedScreenshot staged = new PendingScreenshotHandoff.StagedScreenshot(
-            "screenshot-1",
-            "Screenshot.png",
-            "image/png",
-            "iVBORw0KGgo=",
-            "com.android.chrome",
-            t0
-        );
-        String nonce = PendingScreenshotHandoff.offer(staged);
-        assertNotNull(nonce);
-        assertTrue(PendingScreenshotHandoff.hasPending(t0 + 1_000L));
-        assertFalse(PendingScreenshotHandoff.verifyNonce("wrong-nonce"));
-        assertTrue(PendingScreenshotHandoff.verifyNonce(nonce));
-        assertFalse(PendingScreenshotHandoff.verifyNonce(nonce));
+    private static final PendingScreenshotHandoff.Visit VISIT = new PendingScreenshotHandoff.Visit("account", 4, 7);
+    private static final PendingScreenshotHandoff.Window WINDOW = new PendingScreenshotHandoff.Window(new Object(), 1);
 
-        PendingScreenshotHandoff.StagedScreenshot consumed = PendingScreenshotHandoff.take(t0 + 5_000L);
-        assertNotNull(consumed);
-        assertEquals("screenshot-1", consumed.id());
-        JSObject json = consumed.toJson();
+    private static Uri source(int index) {
+        return Uri.parse("content://media/external/images/media/" + index);
+    }
+
+    private static PendingScreenshotHandoff.StagedScreenshot image(int index, byte[] data) {
+        return new PendingScreenshotHandoff.StagedScreenshot(
+            "screenshot-" + index, "Screenshot.png", "image/png", data, "com.android.chrome"
+        );
+    }
+
+    private static String offer(int index) {
+        var ticket = PendingScreenshotHandoff.reserve(source(index), VISIT);
+        assertNotNull(ticket);
+        return PendingScreenshotHandoff.offer(ticket, image(index, new byte[]{ (byte) index }));
+    }
+
+    private static void expire() {
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(PendingScreenshotHandoff.TTL_MS + 1));
+    }
+
+    @Test
+    public void offerNonceAndAcknowledgmentEnforceSingleDeliveryAndTtl() {
+        var ticket = PendingScreenshotHandoff.reserve(source(1), VISIT);
+        String nonce = PendingScreenshotHandoff.offer(ticket, image(1, new byte[]{ -119, 80, 78, 71, 13, 10, 26, 10 }));
+        assertNotNull(nonce);
+        assertFalse(PendingScreenshotHandoff.hasPending());
+        assertNull(PendingScreenshotHandoff.peek(VISIT, WINDOW));
+        assertFalse(PendingScreenshotHandoff.verifyNonce("wrong-nonce", WINDOW.host()));
+        assertTrue(PendingScreenshotHandoff.verifyNonce(nonce, WINDOW.host()));
+        assertFalse(PendingScreenshotHandoff.verifyNonce(nonce, WINDOW.host()));
+        assertTrue(PendingScreenshotHandoff.hasPending());
+
+        var pending = PendingScreenshotHandoff.peek(VISIT, WINDOW);
+        assertNotNull(pending);
+        JSObject json = pending.toJson();
         assertEquals("screenshot-1", json.getString("id"));
         assertEquals("Screenshot.png", json.getString("name"));
         assertEquals("image/png", json.getString("mimeType"));
         assertEquals("iVBORw0KGgo=", json.getString("data"));
         assertEquals("com.android.chrome", json.getString("sourcePackage"));
-        assertNull(PendingScreenshotHandoff.take(t0 + 5_001L));
+        assertFalse(PendingScreenshotHandoff.acknowledge(pending.id(), VISIT, WINDOW));
+        assertTrue(PendingScreenshotHandoff.claim(pending, VISIT, WINDOW));
+        assertEquals(pending, PendingScreenshotHandoff.peek(VISIT, WINDOW));
+        assertTrue(PendingScreenshotHandoff.acknowledge(pending.id(), VISIT, WINDOW));
+        assertFalse(PendingScreenshotHandoff.acknowledge(pending.id(), VISIT, WINDOW));
+        assertNull(PendingScreenshotHandoff.peek(VISIT, WINDOW));
+        assertNull(PendingScreenshotHandoff.reserve(source(1), VISIT));
 
-        PendingScreenshotHandoff.offer(staged);
-        assertFalse(PendingScreenshotHandoff.hasPending(t0 + PendingScreenshotHandoff.TTL_MS + 1L));
-        assertNull(PendingScreenshotHandoff.take(t0 + PendingScreenshotHandoff.TTL_MS + 1L));
+        assertTrue(PendingScreenshotHandoff.verifyNonce(offer(2), WINDOW.host()));
+        String delayed = offer(3);
+        expire();
+        assertFalse(PendingScreenshotHandoff.verifyNonce(delayed, WINDOW.host()));
+        assertFalse(PendingScreenshotHandoff.hasPending());
+        assertNull(PendingScreenshotHandoff.peek(VISIT, WINDOW));
+        assertNotNull(PendingScreenshotHandoff.reserve(source(1), VISIT));
     }
 
     @Test
     public void clearIfNonceRemovesMatchingEntryAndPreservesNewerOffer() {
-        long t0 = 1_700_000_000_000L;
-        PendingScreenshotHandoff.StagedScreenshot first = new PendingScreenshotHandoff.StagedScreenshot(
-            "screenshot-first",
-            "First.png",
-            "image/png",
-            "AAAA",
-            "com.android.chrome",
-            t0
-        );
-        PendingScreenshotHandoff.StagedScreenshot second = new PendingScreenshotHandoff.StagedScreenshot(
-            "screenshot-second",
-            "Second.png",
-            "image/png",
-            "BBBB",
-            "com.android.chrome",
-            t0 + 100L
-        );
-
-        String firstNonce = PendingScreenshotHandoff.offer(first);
+        String firstNonce = offer(1);
         assertFalse(PendingScreenshotHandoff.clearIfNonce(null));
         assertFalse(PendingScreenshotHandoff.clearIfNonce(""));
         assertFalse(PendingScreenshotHandoff.clearIfNonce("other-nonce"));
-        assertTrue(PendingScreenshotHandoff.hasPending(t0 + 50L));
         assertTrue(PendingScreenshotHandoff.clearIfNonce(firstNonce));
-        assertFalse(PendingScreenshotHandoff.hasPending(t0 + 50L));
-        assertNull(PendingScreenshotHandoff.take(t0 + 50L));
+        assertFalse(PendingScreenshotHandoff.verifyNonce(firstNonce, WINDOW.host()));
+        assertNull(PendingScreenshotHandoff.peek(VISIT, WINDOW));
 
-        String staleNonce = PendingScreenshotHandoff.offer(first);
-        String activeNonce = PendingScreenshotHandoff.offer(second);
+        String staleNonce = offer(1);
+        String activeNonce = offer(2);
+        assertTrue(PendingScreenshotHandoff.clearIfNonce(staleNonce));
         assertFalse(PendingScreenshotHandoff.clearIfNonce(staleNonce));
-        assertTrue(PendingScreenshotHandoff.hasPending(t0 + 200L));
-        assertTrue(PendingScreenshotHandoff.verifyNonce(activeNonce));
-        PendingScreenshotHandoff.StagedScreenshot taken = PendingScreenshotHandoff.take(t0 + 200L);
-        assertNotNull(taken);
-        assertEquals("screenshot-second", taken.id());
+        assertTrue(PendingScreenshotHandoff.verifyNonce(activeNonce, WINDOW.host()));
+        assertFalse(PendingScreenshotHandoff.clearIfNonce(activeNonce));
+        assertEquals("screenshot-2", PendingScreenshotHandoff.peek(VISIT, WINDOW).id());
+    }
+
+    @Test
+    public void burstPreservesVerifiedOrderAndOnlyTheFocusedReaderCanAcknowledgeItsHead() {
+        String delayed = offer(1);
+        assertTrue(PendingScreenshotHandoff.verifyNonce(offer(2), WINDOW.host()));
+        assertTrue(PendingScreenshotHandoff.verifyNonce(offer(3), WINDOW.host()));
+        assertTrue(PendingScreenshotHandoff.verifyNonce(offer(4), WINDOW.host()));
+        assertNull(PendingScreenshotHandoff.reserve(source(5), VISIT));
+        assertNull(PendingScreenshotHandoff.peek(VISIT, new PendingScreenshotHandoff.Window(new Object(), 1)));
+        var second = PendingScreenshotHandoff.peek(VISIT, WINDOW);
+        assertEquals("screenshot-2", second.id());
+        assertTrue(PendingScreenshotHandoff.claim(second, VISIT, WINDOW));
+        assertTrue(PendingScreenshotHandoff.verifyNonce(delayed, WINDOW.host()));
+        assertFalse(PendingScreenshotHandoff.acknowledge("screenshot-3", VISIT, WINDOW));
+        var refocused = new PendingScreenshotHandoff.Window(WINDOW.host(), 2);
+        assertFalse(PendingScreenshotHandoff.acknowledge(second.id(), VISIT, refocused));
+        for (int index : new int[]{ 2, 3, 4, 1 }) {
+            var shot = PendingScreenshotHandoff.peek(VISIT, refocused);
+            assertEquals("screenshot-" + index, shot.id());
+            assertTrue(PendingScreenshotHandoff.claim(shot, VISIT, refocused));
+            assertFalse(PendingScreenshotHandoff.acknowledge(second.id(), VISIT, WINDOW));
+            assertTrue(PendingScreenshotHandoff.acknowledge(shot.id(), VISIT, refocused));
+        }
+        assertFalse(PendingScreenshotHandoff.hasPending());
+    }
+
+    @Test
+    public void boundCoversReservationsAndCombinedBytesBeforeReadingAnotherImage() {
+        var first = PendingScreenshotHandoff.reserve(source(1), VISIT);
+        assertNull(PendingScreenshotHandoff.reserve(source(1), VISIT));
+        var second = PendingScreenshotHandoff.reserve(source(2), VISIT);
+        assertNotNull(PendingScreenshotHandoff.offer(first, image(1, new byte[PendingScreenshotHandoff.MAX_IMAGE_BYTES - 1])));
+        assertEquals(1, PendingScreenshotHandoff.readLimit(second));
+        assertNull(PendingScreenshotHandoff.offer(second, image(2, new byte[2])));
+        assertNotNull(PendingScreenshotHandoff.offer(second, image(2, new byte[1])));
+        assertNull(PendingScreenshotHandoff.reserve(source(3), VISIT));
+    }
+
+    @Test
+    public void coldLaunchBindsOnceAndLateReadsCannotCrossRetirementOrWindowClosure() {
+        var cold = new PendingScreenshotHandoff.Visit(VISIT.scope(), VISIT.generation(), 0);
+        var waiting = PendingScreenshotHandoff.reserve(source(1), cold);
+        String nonce = PendingScreenshotHandoff.offer(waiting, image(1, new byte[]{ 1 }));
+        assertTrue(PendingScreenshotHandoff.verifyNonce(nonce, WINDOW.host()));
+        assertNull(PendingScreenshotHandoff.peek(cold, WINDOW));
+        assertNotNull(PendingScreenshotHandoff.peek(VISIT, WINDOW));
+        assertNull(PendingScreenshotHandoff.peek(new PendingScreenshotHandoff.Visit("account", 4, 8), WINDOW));
+        assertTrue(PendingScreenshotHandoff.verifyNonce(offer(2), WINDOW.host()));
+        assertNull(PendingScreenshotHandoff.peek(new PendingScreenshotHandoff.Visit("account", 5, 7), WINDOW));
+        var previous = PendingScreenshotHandoff.reserve(source(3), VISIT);
+        PendingScreenshotHandoff.clear();
+        assertTrue(PendingScreenshotHandoff.verifyNonce(offer(3), WINDOW.host()));
+        assertNull(PendingScreenshotHandoff.offer(previous, image(3, new byte[]{ 3 })));
+        PendingScreenshotHandoff.abandon(previous);
+        assertNotNull(PendingScreenshotHandoff.peek(VISIT, WINDOW));
+        PendingScreenshotHandoff.release(WINDOW.host());
+        assertFalse(PendingScreenshotHandoff.hasPending());
     }
 }

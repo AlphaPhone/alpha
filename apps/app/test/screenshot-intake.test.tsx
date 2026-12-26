@@ -7,12 +7,14 @@ import { Machine as AssistantComposer } from "../gen/app__assistant__composer.ef
 import { Machine as ShellMachine } from "../gen/app__shell.effect.vibe";
 import type { Mount } from "../src/areas.ts";
 import assistant from "../src/assistant/index.tsx";
-import { drainPendingScreenshot } from "../src/assistant/screenshot-intake.vibe";
 import { Talk } from "../src/assistant/talk.vibe";
 import type { PendingScreenshot } from "../src/platform/index.vibe";
-import { button, closeAll, drawn, open, press, typeInto, underAct, until } from "./alpha.tsx";
+import { button, closeAll, drawn, openOver, press, typeInto, underAct, until } from "./alpha.tsx";
 import { memoryIndexedDB } from "./fakes/indexeddb.ts";
-import { scene } from "./fakes/scene.ts";
+import type { Faked } from "./fakes/phone.ts";
+import { plugins } from "./fakes/plugins.ts";
+import { scene, services } from "./fakes/scene.ts";
+import { fakeWorld } from "./fakes/world.vibe";
 
 underAct();
 afterEach(closeAll);
@@ -33,18 +35,36 @@ function sampleScreenshot(id: string, name = "Screenshot.png"): PendingScreensho
   };
 }
 
-async function openAssistantReady() {
+async function openAssistantReady(...pending: PendingScreenshot[]) {
   const world = { ...scene(), phone: true };
-  const { alpha } = await open(world, mounts);
+  const device = plugins(world, services(world)).AlphaDevice;
+  const AlphaDevice: Faked = (emit, cleanup) => ({
+    ...device?.(emit, cleanup),
+    hasPendingScreenshot: async () => ({ pending: pending.length > 0 }),
+    peekPendingScreenshot: async () => ({ screenshot: pending[0] ?? null }),
+    acknowledgePendingScreenshot: async ({ id }: { id: string }) => {
+      if (pending[0]?.id !== id) return { acknowledged: false };
+      pending.shift();
+      return { acknowledged: true };
+    },
+  });
+  const { alpha } = await openOver(fakeWorld(world, { nativePlugins: { AlphaDevice } }), mounts, world);
   const runtime = assistant.runtime(alpha);
   await until(alpha, runtime, AssistantComposer, (state) => state.slot === "Open" && state.away === "Free");
   await until(alpha, runtime, AssistantConversation, (state) => state.ready);
-  return { alpha, runtime, world };
+  async function capture(...files: PendingScreenshot[]) {
+    pending.push(...files);
+    await drawn(() => {
+      window.dispatchEvent(new Event("alpha-screenshot-intake"));
+    });
+    await drawn(() => vi.waitFor(() => expect(pending).toHaveLength(0)));
+  }
+  return { alpha, runtime, world, capture };
 }
 
 describe('Core screenshot intake into Photos -> Chat composer (spec/app/assistant/composer.md, "Story: Attach, quote and edit again")', () => {
   it(`stages a screenshot as a removable thumbnail chip, preserves draft text, and never auto-submits (spec/app/assistant/composer.md, "A shared result adds its file and leaves the owner's draft as written")`, async () => {
-    const { alpha, runtime, world } = await openAssistantReady();
+    const { alpha, runtime, world, capture } = await openAssistantReady();
     await alpha.runtime.runPromise(Effect.flatMap(ShellMachine, (shell) => shell.send({ type: "raise", detent: "Typing" })));
     await until(alpha, alpha.runtime, ShellMachine, (state) => state.assistant === "Typing");
     act(() => {
@@ -54,10 +74,7 @@ describe('Core screenshot intake into Photos -> Chat composer (spec/app/assistan
     });
     await until(alpha, runtime, AssistantComposer, (state) => state.editor.text && !state.unsettled);
 
-    const staged = await runtime.runPromise(
-      drainPendingScreenshot(() => Effect.succeed(sampleScreenshot("shot-1"))),
-    );
-    expect(staged).toBe(true);
+    await capture(sampleScreenshot("shot-1"), sampleScreenshot("shot-1"));
     await until(alpha, runtime, AssistantComposer, (state) => state.editor.files === 1);
 
     await drawn(() => vi.waitFor(() => {
@@ -81,14 +98,10 @@ describe('Core screenshot intake into Photos -> Chat composer (spec/app/assistan
   it(`raises Ask Alpha from the bar and allows sending a staged screenshot with no extra text (spec/app/assistant/composer.md, "A shared result adds its file and leaves the owner's draft as written")`, async () => {
     vi.stubGlobal("indexedDB", memoryIndexedDB());
     try {
-      const { alpha, runtime, world } = await openAssistantReady();
+      const { alpha, runtime, world, capture } = await openAssistantReady();
       const initialShell = await alpha.runtime.runPromise(Effect.flatMap(ShellMachine, (shell) => shell.get()));
       expect(initialShell.assistant).toBe("Bar");
-
-      const staged = await runtime.runPromise(
-        drainPendingScreenshot(() => Effect.succeed(sampleScreenshot("shot-2", "Capture.png"))),
-      );
-      expect(staged).toBe(true);
+      await capture(sampleScreenshot("shot-2", "Capture.png"));
       await until(alpha, alpha.runtime, ShellMachine, (state) => state.assistant === "Sheet");
       await until(alpha, runtime, AssistantComposer, (state) => state.editor.files === 1);
 
@@ -108,19 +121,13 @@ describe('Core screenshot intake into Photos -> Chat composer (spec/app/assistan
   });
 
   it('enforces the four-attachment limit and reports an attachment notice when full (spec/app/assistant/composer.md, "Files chosen are added up to the upload limit of four")', async () => {
-    const { alpha, runtime } = await openAssistantReady();
-    for (let i = 1; i <= 4; i += 1) {
-      const ok = await runtime.runPromise(
-        drainPendingScreenshot(() => Effect.succeed(sampleScreenshot(`shot-${i}`, `Shot-${i}.png`))),
-      );
-      expect(ok).toBe(true);
-    }
+    const shots = [1, 2, 3, 4].map((i) => sampleScreenshot(`shot-${i}`, `Shot-${i}.png`));
+    const { alpha, runtime, capture } = await openAssistantReady(...shots);
     await until(alpha, runtime, AssistantComposer, (state) => state.editor.files === 4);
 
-    const fifth = await runtime.runPromise(
-      drainPendingScreenshot(() => Effect.succeed(sampleScreenshot("shot-5", "Shot-5.png"))),
-    );
-    expect(fifth).toBe(false);
+    await capture(sampleScreenshot("shot-5", "Shot-5.png"));
+    const files = await runtime.runPromise(Effect.map(Talk, ({ board }) => board.snapshot().files));
+    expect(files.map((file) => file.id)).toEqual(shots.map((file) => file.id));
     const notice = await runtime.runPromise(Effect.map(Talk, ({ board }) => board.snapshot().attachmentNotice));
     expect(notice).toBe("Could not attach screenshot");
   });

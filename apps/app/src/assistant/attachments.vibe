@@ -137,7 +137,7 @@ export function supportedAttachment(name: string, mime: string, bytes: number): 
   return (image || documents.includes(kind)) && fits(image ? "Image" : "Document", bytes, name.length)
 }
 
-effect function encoded(file: File, id: string): (Attached | undefined)!! {
+effect function encoded(file: File, id: string, original?: string): (Attached | undefined)!! {
   const mimeType = file.type.toLowerCase()
   const image = mimeType.startsWith("image/")
   if (!supportedAttachment(file.name, mimeType, file.size)) return undefined
@@ -145,7 +145,7 @@ effect function encoded(file: File, id: string): (Attached | undefined)!! {
   return effect {
     const fitted = convert ? try tryPromise(() => reencodeImage(file, [2048, 1600, 1280, 1024], [85, 72, 60], imageBase64Cap)) : file
     if (fitted === undefined) return undefined
-    const data = try tryPromise(() => read(fitted))
+    const data = !convert && original !== undefined ? original : try tryPromise(() => read(fitted))
     if (data === "") return undefined
     return { id, data, mimeType: convert ? "image/jpeg" : mimeType, name: convert ? `${file.name.replace(/\.[^.]+$/, "").slice(0, 251)}.jpg` : file.name }
   } catch () => undefined
@@ -326,6 +326,11 @@ effect function stageInDraft(source: ComposingSource, active: boolean!!, suggest
   const seat = "kind" in source && (source.kind === "CapturedPhoto" || source.kind === "OwnerPhoto") ? source.seat : undefined
   if (seat !== undefined && (!sameBinding(seat.binding, composer.binding) || seat.slot !== composer.read.ticket ||
     !Picker.sameArchiveAuthority(seat.authority, authority))) return false
+  return try stageAtTarget({ binding: composer.binding, slot: composer.read.ticket, revision: context.revision, authority }, source, active, suggestion)
+}
+
+/** The original draft and owner are checked again under its lock after the bytes are prepared. */
+export effect function stageAtTarget(target: FileTarget, source: ComposingSource, active: boolean!!, suggestion?: string): boolean!!AttachmentNeeds {
   const origin = "kind" in source
     ? source.kind === "ViewedPhoto" ? { kind: source.kind, close: source.close }
       : source.kind === "CapturedPhoto" ? { kind: source.kind }
@@ -342,9 +347,9 @@ effect function stageInDraft(source: ComposingSource, active: boolean!!, suggest
     if (ownerPhoto) (try Talk).board.change({ attachmentNotice: "Couldn’t attach photo" })
     return false
   }
-  const encodedFile = try encoded(given, file.id)
+  const encodedFile = try encoded(given, file.id, file.data)
   const candidate: Attached | undefined = encodedFile !== undefined && origin !== undefined ? { ...encodedFile, origin } : encodedFile
-  const accepted = try added({ binding: composer.binding, slot: composer.read.ticket, revision: context.revision, authority }, [{ name: file.name, file: candidate }], active, suggestion)
+  const accepted = try added(target, [{ name: file.name, file: candidate }], active, suggestion)
   if (accepted === 0) return false
   if (ownerPhoto) return true
   const shell = try Shell

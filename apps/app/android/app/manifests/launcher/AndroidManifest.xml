@@ -43,6 +43,7 @@
    <intent-filter><action android:name="ai.alphacompute.action.ADD_SCREENSHOT_TO_CHAT" /><category android:name="android.intent.category.DEFAULT" /><data android:mimeType="image/*" /></intent-filter>
    <intent-filter><action android:name="android.intent.action.SEND" /><category android:name="android.intent.category.DEFAULT" /><data android:mimeType="image/*" /></intent-filter>
   </activity>
+  <activity-alias android:name="${applicationId}.AlphaSavedScreenshot" android:targetActivity=".AlphaScreenshotIntakeActivity" android:permission="android.permission.STATUS_BAR_SERVICE" android:exported="true" />
   <receiver android:name=".AlphaSmsSendReceiver" android:exported="false" />
   <receiver android:name=".AlphaTelephonyDeletionWakeup" android:exported="false" />
   <receiver android:name=".AlphaTelephonySetupReceiver" android:exported="true" android:permission="android.permission.MANAGE_ROLE_HOLDERS" />

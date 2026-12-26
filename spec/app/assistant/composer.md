@@ -792,6 +792,16 @@ may also supply editable text when the draft is empty. Both belong to one
 change. A send in hand or a draft being edited from history refuses the
 handoff.
 
+Taking a screenshot on an eligible Alpha system opens Ask Alpha with the
+saved image already in the draft. The owner can still use Android Share.
+Neither path sends anything. Screenshots arrive in capture order as
+removable thumbnails, including when chat is starting or the owner has
+already typed a message. The launcher checks the owner, agent, session,
+visible screen and conversation again after reading the image. It retires
+each handoff after adding the image once or reporting that it could not
+fit. A retry cannot add another copy to the same draft. The four-file and
+byte limits still apply.
+
 ```quint
 pure def canAttachQuestion(c: Composer, owner: int, conversation: int, ticket: int, seed: bool): bool =
   c.binding.owner == owner and c.binding.conversation == conversation and c.read.ticket == ticket
