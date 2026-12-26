@@ -7,6 +7,7 @@ import { Machine as AssistantComposer } from "../gen/app__assistant__composer.ef
 import { Machine as Contacts } from "../gen/app__contacts.effect.vibe";
 import { Machine as Messages } from "../gen/app__messages.effect.vibe";
 import { Machine as MessageComposer } from "../gen/app__messages__composer.effect.vibe";
+import { Machine as Phone } from "../gen/app__phone.effect.vibe";
 import { Machine as Comms } from "../gen/app__phone__comms.effect.vibe";
 import { Machine as ShellMachine } from "../gen/app__shell.effect.vibe";
 import type { Mount } from "../src/areas.ts";
@@ -41,12 +42,18 @@ function sampleScreenshot(id: string, name = "Screenshot.png"): PendingScreensho
 
 async function openAssistantReady(pending: PendingScreenshot[] = [], world = { ...scene(), phone: true }) {
   const device = plugins(world, services(world)).AlphaDevice;
+  const refused: string[] = [];
+  let beforeReply: (() => Promise<void>) | undefined;
   const AlphaDevice: Faked = (emit, cleanup) => ({
     ...device?.(emit, cleanup),
-    hasPendingScreenshot: async () => ({ pending: pending.length > 0 }),
+    hasPendingScreenshot: async () => {
+      if (pending.length > 0 && beforeReply) await beforeReply();
+      return { pending: pending.length > 0 };
+    },
     peekPendingScreenshot: async () => ({ screenshot: pending[0] ?? null }),
-    acknowledgePendingScreenshot: async ({ id }: { id: string }) => {
+    acknowledgePendingScreenshot: async ({ id, staged }: { id: string; staged: boolean }) => {
       if (pending[0]?.id !== id) return { acknowledged: false };
+      if (!staged) refused.push(id);
       pending.shift();
       return { acknowledged: true };
     },
@@ -66,8 +73,22 @@ async function openAssistantReady(pending: PendingScreenshot[] = [], world = { .
     await deliver(...files);
     await drawn(() => vi.waitFor(() => expect(pending).toHaveLength(0)));
   }
+  async function captureDuring(file: PendingScreenshot, changeSubject: () => Promise<void>) {
+    const checked = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<void>();
+    beforeReply = () => { checked.resolve(); return reply.promise; };
+    try {
+      await deliver(file);
+      await checked.promise;
+      await changeSubject();
+    } finally {
+      beforeReply = undefined;
+      reply.resolve();
+    }
+    await drawn(() => vi.waitFor(() => expect(pending).toHaveLength(0)));
+  }
   const draft = () => runtime.runSync(Effect.map(Talk, ({ board }) => board.snapshot()));
-  return { alpha, runtime, world, capture, deliver, draft };
+  return { alpha, runtime, world, capture, captureDuring, deliver, draft, refused };
 }
 
 describe('Core screenshot intake into Photos -> Chat composer (spec/app/assistant/composer.md, "Story: Attach, quote and edit again")', () => {
@@ -152,7 +173,7 @@ describe('Core screenshot intake into Photos -> Chat composer (spec/app/assistan
     expect(world.ask.spokenFiles.map((turn) => turn.images ?? [])).toEqual([[]]);
   });
 
-  it('keeps the Contacts list screenshot out of a selected card and sends only the image reviewed there (spec/app/assistant/index.md, "A communications request can send only the screenshots reviewed for its current subject")', async () => {
+  it('keeps the Contacts list screenshot out of a selected card and sends only the image reviewed there (spec/app/assistant/index.md, "A communications request can send only the screenshots reviewed for its current subject"; spec/app/assistant/index.md, "A selected Contact can send the files its owner reviewed for that Contact")', async () => {
     vi.stubGlobal("indexedDB", memoryIndexedDB());
     try {
       const { alpha, runtime, world, capture, draft } = await openAssistantReady([], alphaImage());
@@ -189,7 +210,7 @@ describe('Core screenshot intake into Photos -> Chat composer (spec/app/assistan
   it('sends a thread screenshot without a caption and a separate keypad screenshot without touching SMS, calls or a Home draft (spec/app/assistant/index.md, "A communications request can send only the screenshots reviewed for its current subject")', async () => {
     vi.stubGlobal("indexedDB", memoryIndexedDB());
     try {
-      const { alpha, runtime, world, capture, draft } = await openAssistantReady([], alphaImage());
+      const { alpha, runtime, world, capture, captureDuring, draft, refused } = await openAssistantReady([], alphaImage());
       world.ask.spokenFiles = [];
       world.ask.metadata = [];
       await until(alpha, alpha.runtime, ShellMachine, (state) => state.image);
@@ -198,12 +219,18 @@ describe('Core screenshot intake into Photos -> Chat composer (spec/app/assistan
       await drawn(() => alpha.runtime.runPromise(ShellMachine.use((shell) => shell.send({ type: "goBack" }))));
       await drawn(() => alpha.runtime.runPromise(ShellMachine.use((shell) => shell.send({ type: "openView", view: "Messages" }))));
       await until(alpha, alpha.runtime, Messages, (state) => state.front && state.list.status === "Loaded");
-      await press("Maya Chen");
+      await until(alpha, runtime, Comms, (state) => state.key === "messages:list:");
+      await until(alpha, runtime, AssistantConversation, (state) => state.context.showing.tag === "App" && state.context.showing.view === "Messages");
+      const revision = () => runtime.runSync(AssistantConversation.use((machine) => machine.get())).context.revision;
+      const listRevision = revision();
+      await captureDuring(sampleScreenshot("inbox", "Inbox.png"), async () => {
+        await press("Maya Chen");
+        await until(alpha, runtime, Comms, (state) => state.subject === "ThreadSubject");
+      });
+      expect([revision(), refused, draft().subjectDraft, button("Remove Inbox.png")]).toEqual([listRevision, ["inbox"], undefined, undefined]);
       await until(alpha, alpha.runtime, MessageComposer, (state) => state.thread > 0 && state.recipients === 1);
       await fill("Text Maya", "Keep this text private");
       await until(alpha, alpha.runtime, MessageComposer, (state) => state.slot.author === "OwnerWrote" && state.slot.draft.sync === "Kept");
-      await until(alpha, runtime, Comms, (state) => state.subject === "ThreadSubject");
-      await until(alpha, runtime, AssistantConversation, (state) => state.context.showing.tag === "App" && state.context.showing.view === "Messages");
       await capture(sampleScreenshot("thread", "Thread.png"));
       await until(alpha, alpha.runtime, ShellMachine, (state) => state.assistant === "Sheet");
       await vi.waitFor(() => expect(button("Remove Thread.png")).toBeDefined());
@@ -218,8 +245,10 @@ describe('Core screenshot intake into Photos -> Chat composer (spec/app/assistan
       expect(JSON.stringify(world.ask.metadata)).not.toContain("Keep this text private");
       expect(draft().subjectDraft).toBeUndefined();
       await press("Call Maya Chen");
+      await until(alpha, alpha.runtime, Phone, (state) => state.front && state.tab === "Keypad");
       await until(alpha, runtime, Comms, (state) => state.subject === "KeypadSubject");
       await until(alpha, runtime, AssistantConversation, (state) => state.context.showing.tag === "App" && state.context.showing.view === "Phone");
+      await until(alpha, runtime, AssistantComposer, (state) => state.slot === "Open" && state.away === "Free" && !state.unsettled);
       await capture(sampleScreenshot("phone", "Phone.png"));
       await vi.waitFor(() => expect(button("Remove Phone.png")).toBeDefined());
       expect([draft().subjectDraft?.target.about, world.ask.said]).toEqual(["phone:keypad:", [""]]);

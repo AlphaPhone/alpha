@@ -2773,7 +2773,10 @@ const bound = started(effect {
       }
     }
     const subjectDraft = board.snapshot().subjectDraft
-    if (subjectDraft !== undefined && subjectDraft.target.chosen !== live.chosen) board.change({ subjectDraft: undefined })
+    if (subjectDraft !== undefined && board.waitingRequest?.reviewed?.draft !== subjectDraft
+      && subjectDraft.target.chosen !== (try chats.get()).chosen && board.snapshot().subjectDraft === subjectDraft) {
+      board.change({ subjectDraft: undefined })
+    }
     if (board.draftSeat === undefined || writing.binding.owner !== board.draftSeat.number) return
     const offered = board.snapshot().transcript
     if (offered !== undefined && offered.binding.owner !== writing.binding.owner) board.change({ transcript: undefined })

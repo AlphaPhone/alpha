@@ -28,7 +28,7 @@ import { enabled as searchAllows } from "../../gen/app__assistant__search.ts";
 import { useMachine as useSearch } from "../../gen/app__assistant__search.react.ts";
 import { Machine as CommsMachine } from "../../gen/app__phone__comms.effect.vibe";
 import { useMachine as useComms } from "../../gen/app__phone__comms.react.ts";
-import type { Machine as ContactMachine } from "../../gen/app__contacts.effect.vibe";
+import type { Machine as PhoneMachine } from "../../gen/app__phone.effect.vibe";
 import { useMachine as useContact } from "../../gen/app__contacts.react.ts";
 import { Machine as ShellMachine } from "../../gen/app__shell.effect.vibe";
 import type { Machine as LayersMachine } from "../../gen/app__shell__layers.effect.vibe";
@@ -74,7 +74,7 @@ import { From } from "../runtime/index.vibe";
 import { currentSurface, drawnView } from "../surface.ts";
 
 export interface AssistantProps {
-  runtime: ManagedRuntime.ManagedRuntime<ConversationMachine | AttachmentMachine | ChatsMachine | ComposerMachine | SearchMachine | ReplyMachine | VoiceMachine | DockMachine | ShellMachine | CanvasMachine | CommsMachine | ContactMachine | CommsTargetServices | CommsBriefing | CalendarReviews | Talk | MailQuestions | MessagingBridge | LayersMachine | MediaReview | MediaHandoff | CameraPort | Documents | AttachmentPicker | Agent | Device | KeyValueStore.KeyValueStore | NoteStore | NotesMachine | Backs | InboxMachine | DraftsMachine | Letters | Mail | Telephony, unknown>;
+  runtime: ManagedRuntime.ManagedRuntime<ConversationMachine | AttachmentMachine | ChatsMachine | ComposerMachine | SearchMachine | ReplyMachine | VoiceMachine | DockMachine | ShellMachine | CanvasMachine | CommsMachine | PhoneMachine | CommsTargetServices | CommsBriefing | CalendarReviews | Talk | MailQuestions | MessagingBridge | LayersMachine | MediaReview | MediaHandoff | CameraPort | Documents | AttachmentPicker | Agent | Device | KeyValueStore.KeyValueStore | NoteStore | NotesMachine | Backs | InboxMachine | DraftsMachine | Letters | Mail | Telephony, unknown>;
   messageActions?: MessageActions;
   speech?: Pick<AssistantComposerProps, "onTalk" | "onDictate" | "showUnavailableTalk"> & {
     voicePanel?: (onKeyboard: DictationKeyboard) => ReactNode;

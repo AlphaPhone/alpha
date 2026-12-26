@@ -1,7 +1,7 @@
 // spec/app/assistant/composer.md, "A shared result adds its file and leaves the owner's draft as written"
 import { sameArchiveAuthority } from "../../gen/app__assistant__attachments.effect.vibe"
 import * as Composer from "../../gen/app__assistant__composer.effect.vibe"
-import { Machine as Conversation } from "../../gen/app__assistant.effect.vibe"
+import { Machine as Conversation, askable } from "../../gen/app__assistant.effect.vibe"
 import type { Machine as Shell } from "../../gen/app__shell.effect.vibe"
 import type { Machine as Toasts } from "../../gen/app__notices__toasts.effect.vibe"
 import { say, type Said } from "../notices/index.vibe"
@@ -19,8 +19,9 @@ function free(board: Board): boolean {
     && board.waitingRequest === undefined && board.postingRequest === undefined
 }
 
-function available(state: Composer.Composer): boolean {
-  return state.slot === "Open" && state.away === "Free" && !state.unsettled && state.editor.editing === 0
+function availability(state: Composer.Composer): "Closed" | "Subject" | "Open" {
+  if (state.slot !== "Open" || state.away !== "Free") return "Closed"
+  return state.unsettled || state.editor.editing > 0 ? "Subject" : "Open"
 }
 
 /** A burst belongs to the draft that was open before the first asynchronous read. */
@@ -31,19 +32,25 @@ effect function drainPendingScreenshots(): void!!IntakeNeeds {
   const draft = try composer.get()
   const start = try conversation.get()
   const { board } = try Talk
-  if (!free(board) || !available(draft) || !start.ready || start.context.sensitive || !(try device.showing()) || !(try hasPendingScreenshot())) return
-  const authority = try attachmentAuthority()
-  if (authority === undefined) return
-  const target = { binding: draft.binding, slot: draft.read.ticket, revision: start.context.revision, authority }
+  const seat = board.draftSeat
+  if (seat === undefined || seat.number !== draft.binding.owner || !free(board) || !askable(start)) return
+  const target = { binding: draft.binding, slot: draft.read.ticket, revision: start.context.revision, authority: seat.authority }
   const destination = try screenshotTarget(target)
-  const subject = destination !== undefined && "about" in destination
-    ? destination.kind === "Contact" ? destination.card : [destination.about, destination.tab] : 0
-  const key = JSON.stringify([target.binding.owner, target.binding.conversation, target.slot, start.turn.send.id, target.revision, subject])
+  const subject = destination !== undefined && "about" in destination ? destination : undefined
+  const accepts = (state: Composer.Composer) => {
+    const open = availability(state)
+    return open === "Open" || (open === "Subject" && subject !== undefined)
+  }
+  if (!accepts(draft) || !(try device.showing()) || !(try hasPendingScreenshot())) return
+  const authority = try attachmentAuthority()
+  if (authority === undefined || !sameArchiveAuthority(authority, target.authority)) return
+  const scope = subject === undefined ? 0 : subject.kind === "Contact" ? subject.card : [subject.about, subject.tab]
+  const key = JSON.stringify([target.binding.owner, target.binding.conversation, target.slot, start.turn.send.id, target.revision, scope])
   const current = effect {
     const chat = try conversation.get()
     const live = try composer.get()
-    return free(board) && chat.ready && !chat.context.sensitive && chat.context.revision === target.revision && chat.turn.send.id === start.turn.send.id
-      && available(live) && sameBinding(live.binding, target.binding) && live.read.ticket === target.slot && (try device.showing())
+    return free(board) && askable(chat) && chat.context.revision === target.revision && chat.turn.send.id === start.turn.send.id
+      && accepts(live) && sameBinding(live.binding, target.binding) && live.read.ticket === target.slot && (try device.showing())
   }
   let remaining = Composer.maxFiles
   while (remaining > 0) {
@@ -71,8 +78,8 @@ export const screenshotIntake = started(effect {
   const released = Stream.filter(Stream.changes(Stream.map(Stream.concat(Stream.succeed(undefined), boardChanges(board)), () => free(board))), (idle) => idle)
   const ready = Stream.filter(
     Stream.changes(Stream.map(Stream.zipLatest(composer.changes, conversation.changes),
-      ([draft, chat]) => available(draft) && chat.ready && !chat.context.sensitive)),
-    (open) => open,
+      ([draft, chat]) => askable(chat) ? availability(draft) : "Closed")),
+    (open) => open !== "Closed",
   )
   const triggers = Stream.mergeAll(
     [
