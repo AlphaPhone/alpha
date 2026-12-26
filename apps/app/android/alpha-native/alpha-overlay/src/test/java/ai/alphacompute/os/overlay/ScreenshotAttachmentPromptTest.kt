@@ -1,11 +1,13 @@
 package ai.alphacompute.os.overlay
 
 import ai.alphacompute.nativeapp.common.ipc.AlphaIntentUriGrants
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.os.overlay.ipc.AlphaOverlayBrokerProtocol
 import ai.alphacompute.os.overlay.ipc.OverlayChatTransport
 import ai.alphacompute.os.overlay.model.ActiveAppContext
 import ai.alphacompute.os.overlay.model.AssistSheetReducer
 import ai.alphacompute.os.overlay.model.AssistSheetState
+import ai.alphacompute.os.overlay.model.OwnerComposerVisit
 import ai.alphacompute.os.overlay.model.ScreenshotAttachment
 import ai.alphacompute.os.overlay.model.ScreenshotAttachmentCodec
 import kotlinx.coroutines.runBlocking
@@ -321,6 +323,11 @@ class ScreenshotAttachmentPromptTest {
         val typed = attached.copy(composerText = "Compare these")
         assertTrue(typed.canAddSavedScreenshot)
         val loading = typed.copy(screenshotRead = AlphaIntentUriGrants.SavedScreenshots(ScreenshotAttachmentCodec.MAX_ATTACHMENTS))
+        val editor = OwnerComposerVisit()
+        assertEquals(loading, editor.edit(loading, "not accepted while waiting"))
+        val owner = requireNotNull(ResidentSession.read("""{"state":"running","ownerScope":"${"a".repeat(64)}","epoch":1}"""))
+        val decoding = AssistSheetReducer.setBrokerConnected(loading, true)
+        assertEquals("typed during decode", editor.edit(decoding, "typed during decode", owner).composerText)
         assertFalse(loading.canSendPrompt)
         assertFalse(loading.canSwitchChat)
         assertFalse(loading.canSendDictation)

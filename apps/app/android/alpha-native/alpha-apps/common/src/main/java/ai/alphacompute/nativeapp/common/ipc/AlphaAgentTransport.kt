@@ -1135,6 +1135,7 @@ class AndroidBinderBrokerProbe(private val context: Context) : BinderBrokerProbe
     override val agentStartReview get() = watch().agentStartReview
     override val ownerSession: StateFlow<ResidentSession?>
         get() = watch().session
+    val firstOwner get() = watch().firstOwner
     val alertSession: StateFlow<AlertSession?>
         get() = watch().alertSession
 

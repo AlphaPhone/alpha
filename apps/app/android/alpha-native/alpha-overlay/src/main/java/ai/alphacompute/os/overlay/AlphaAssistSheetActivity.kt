@@ -68,7 +68,6 @@ import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -1298,7 +1297,8 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         if (owner !== agentClient.ownerSession.value || !sheetState.canAddSavedScreenshot || picker.pending ||
             pending == null && attachmentDecodeJobs.any { it.isActive } ||
             !batch.offer(
-                packageName, request, owner, coldStart, sheetState.attachedScreenshots.map { it.sourceUri },
+                packageName, request, owner, if (coldStart) agentClient.firstOwner else null,
+                sheetState.attachedScreenshots.map { it.sourceUri },
                 SystemClock.elapsedRealtime(),
             )
         ) {
@@ -1312,8 +1312,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         )
         if (owner == null) {
             lifecycleScope.launch {
-                delay(AlphaIntentUriGrants.SavedScreenshots.OWNER_WAIT_MS)
-                if (sheetState.screenshotRead === batch && batch.expire(SystemClock.elapsedRealtime())) {
+                if (batch.awaitExpiry() && sheetState.screenshotRead === batch) {
                     sheetState = sheetState.copy(screenshotRead = null, statusMessage = "Reconnect to Alpha, then share again.")
                 }
             }
@@ -1329,7 +1328,11 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         trackDecodeJob {
             try {
                 while (current() && batch.pending) {
-                    val image = batch.next(session, SystemClock.elapsedRealtime()) ?: break
+                    val image = batch.next(session, SystemClock.elapsedRealtime())
+                    if (image == null) {
+                        sheetState = sheetState.copy(statusMessage = "Could not add the screenshot to this draft.")
+                        break
+                    }
                     val existing = sheetState.attachedScreenshots
                     val budget = ScreenshotAttachmentCodec.MAX_BATCH_BASE64_CHARS - existing.sumOf { it.base64Data.length }
                     val decoded = withContext(Dispatchers.IO) {

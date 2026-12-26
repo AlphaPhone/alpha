@@ -645,6 +645,7 @@ fun AssistSheetScreen(
                                 compact = compact,
                                 hasAttachments = state.attachedScreenshots.isNotEmpty(),
                                 addingScreenshot = state.screenshotRead != null,
+                                waitingForOwner = state.waitingForScreenshotOwner,
                                 canAttachMore = state.canAttachMore,
                                 isSending = state.isSending,
                                 onSubmit = {
@@ -2038,6 +2039,7 @@ private fun ComposerRow(
     compact: Boolean,
     hasAttachments: Boolean,
     addingScreenshot: Boolean,
+    waitingForOwner: Boolean,
     canAttachMore: Boolean,
     isSending: Boolean,
     onSubmit: () -> Unit,
@@ -2087,7 +2089,11 @@ private fun ComposerRow(
             ) {
                 if (value.isEmpty()) {
                     Text(
-                        text = if (hasAttachments) "Add a note or send" else "Message Alpha",
+                        text = when {
+                            waitingForOwner -> "Adding screenshot…"
+                            hasAttachments -> "Add a note or send"
+                            else -> "Message Alpha"
+                        },
                         style = MaterialTheme.typography.bodyLarge,
                         color = tokens.muted,
                         maxLines = 1,
@@ -2097,6 +2103,7 @@ private fun ComposerRow(
                 BasicTextField(
                     value = input.value,
                     onValueChange = input.change,
+                    enabled = !waitingForOwner,
                     singleLine = compact,
                     maxLines = if (compact) 1 else 4,
                     textStyle = MaterialTheme.typography.bodyLarge.copy(color = tokens.ink),

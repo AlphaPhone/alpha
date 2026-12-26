@@ -6,11 +6,13 @@ import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.SystemClock
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.FileProvider
 import androidx.core.content.IntentCompat
 import java.io.File
 import java.util.UUID
+import kotlinx.coroutines.withTimeoutOrNull
 
 enum class UriGrantMode {
     READ,
@@ -128,6 +130,7 @@ object AlphaIntentUriGrants {
     class SavedScreenshots(private val capacity: Int) {
         private val images = LinkedHashSet<Uri>()
         private var session: ResidentSession? = null
+        private var startup: ResidentSessions.FirstOwner? = null
         private var startedAt = 0L
 
         val pending get() = images.isNotEmpty()
@@ -136,7 +139,7 @@ object AlphaIntentUriGrants {
             packageName: String,
             intent: Intent,
             owner: ResidentSession?,
-            coldStart: Boolean,
+            firstOwner: ResidentSessions.FirstOwner?,
             attached: List<String?>,
             now: Long,
         ): Boolean {
@@ -154,11 +157,12 @@ object AlphaIntentUriGrants {
                 IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java) != uri
             ) return false
             if (pending && owner !== session) return false
-            if (!pending && owner == null && !coldStart) return false
+            if (!pending && owner == null && firstOwner?.retired != false) return false
             if (uri in images || uri.toString() in attached) return true
             if (images.size + attached.size >= capacity) return false
             if (!pending) {
                 session = owner
+                startup = firstOwner.takeIf { owner == null }
                 startedAt = now
             }
             images += uri
@@ -166,14 +170,24 @@ object AlphaIntentUriGrants {
         }
 
         fun expire(now: Long): Boolean {
-            if (!pending || session != null || now - startedAt in 0L until OWNER_WAIT_MS) return false
+            val waiting = startup ?: return false
+            if (!waiting.retired && now - startedAt in 0L until OWNER_WAIT_MS) return false
             clear()
             return true
         }
 
+        suspend fun awaitExpiry(): Boolean {
+            val waiting = startup ?: return false
+            withTimeoutOrNull(OWNER_WAIT_MS) { waiting.awaitRetirement() }
+            return startup === waiting && expire(SystemClock.elapsedRealtime())
+        }
+
         fun next(owner: ResidentSession, now: Long): Uri? {
             if (!pending || expire(now)) return null
-            if (session == null) session = owner
+            if (startup?.admits(owner) == true) {
+                session = owner
+                startup = null
+            }
             if (session !== owner) {
                 clear()
                 return null
@@ -191,10 +205,11 @@ object AlphaIntentUriGrants {
         fun clear() {
             images.clear()
             session = null
+            startup = null
         }
 
         companion object {
-            const val OWNER_WAIT_MS = 3_000L
+            const val OWNER_WAIT_MS = 20_000L
         }
     }
 

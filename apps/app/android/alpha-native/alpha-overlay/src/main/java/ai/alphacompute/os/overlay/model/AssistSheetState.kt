@@ -121,6 +121,8 @@ data class AssistSheetState(
     internal val canAddSavedScreenshot: Boolean
         get() = copy(screenshotRead = null, attachedScreenshots = emptyList(), attachSheetOpen = false).plainDraft
 
+    internal val waitingForScreenshotOwner: Boolean get() = screenshotRead != null && !brokerConnected
+
     val canSendDictation: Boolean get() = composerFree && !attachSheetOpen
 
     val canReadAloud: Boolean
@@ -174,7 +176,7 @@ internal class OwnerComposerVisit {
         session: ResidentSession? = null,
         conversation: String? = null,
     ): AssistSheetState {
-        if (text == state.composerText) return state
+        if (state.waitingForScreenshotOwner || text == state.composerText) return state
         startedHere = session != null && state.plainDraft && (state.composerText.isEmpty() || startedHere && editedText == state.composerText)
         editedText = text
         unverifiedEdit = session == null && text.isNotEmpty()

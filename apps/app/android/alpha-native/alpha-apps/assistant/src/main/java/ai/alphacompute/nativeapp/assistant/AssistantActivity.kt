@@ -729,7 +729,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
         store.cancelAttachmentRead()
     }
 
-    private fun readAttachments(cleanup: () -> Unit = {}, read: suspend (Long) -> Unit) {
+    private fun readAttachments(cleanup: () -> Unit = {}, read: suspend (AttachmentRead) -> Unit) {
         val ticket = store.beginAttachmentRead()
         if (ticket == null) {
             cleanup()
@@ -921,7 +921,11 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
         store.setAttachSheetOpen(false)
         readAttachments { ticket ->
             while (savedScreenshots.pending) {
-                val image = savedScreenshots.next(session, SystemClock.elapsedRealtime()) ?: break
+                val image = savedScreenshots.next(session, SystemClock.elapsedRealtime())
+                if (image == null) {
+                    store.setAttachmentNotice("Could not add the screenshot to this draft.")
+                    break
+                }
                 val existing = store.uiState.value.attachedScreenshots
                 val decoded = withContext(Dispatchers.IO) {
                     AssistantScreenshotCodec.decodeBatch(existing, 1) { _, limit ->
@@ -957,16 +961,21 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
             val state = store.currentScreenState()
             if (state == null || picker.pending || !state.canAddSavedScreenshot(savedScreenshots.pending) ||
                 !savedScreenshots.offer(
-                    packageName, intent, owner, coldStart, state.attachedScreenshots.map { it.sourceUri },
+                    packageName, intent, owner, if (coldStart) broker.firstOwner else null,
+                    state.attachedScreenshots.map { it.sourceUri },
                     SystemClock.elapsedRealtime(),
                 )
             ) {
                 store.setAttachmentNotice("Could not add the screenshot to this draft.")
             } else if (coldStart && owner == null) {
+                val ticket = store.beginAttachmentRead(waitingForOwner = true)
+                if (ticket == null) {
+                    savedScreenshots.clear()
+                    return
+                }
                 lifecycleScope.launch {
-                    delay(AlphaIntentUriGrants.SavedScreenshots.OWNER_WAIT_MS)
-                    if (savedScreenshots.expire(SystemClock.elapsedRealtime())) {
-                        store.setAttachmentNotice("Reconnect to Alpha, then share again.")
+                    if (savedScreenshots.awaitExpiry()) {
+                        store.finishAttachmentRead(ticket, emptyList(), "Reconnect to Alpha, then share again.")
                     }
                 }
             } else importSavedScreenshots()

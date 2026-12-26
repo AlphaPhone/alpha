@@ -1400,6 +1400,7 @@ internal fun AssistantBottomDock(
                         value = uiState.composerText,
                         hasAttachments = uiState.attachedScreenshots.isNotEmpty(),
                         attachEnabled = uiState.canOpenAttachments,
+                        waitingForOwner = uiState.attachmentRead?.waitingForOwner == true,
                         rightAction = uiState.composerRightAction,
                         onValueChange = onComposerChange,
                         onOpenAttachSheet = onOpenAttachSheet,
@@ -1489,6 +1490,7 @@ internal fun AssistantBottomComposer(
     onStopSending: () -> Unit,
     onStartVoice: () -> Unit,
     editorVisit: Long = 0L,
+    waitingForOwner: Boolean = false,
 ) {
     val input = rememberComposerInput(value, onValueChange, editorVisit)
     Surface(
@@ -1531,7 +1533,11 @@ internal fun AssistantBottomComposer(
             ) {
                 if (value.isEmpty()) {
                     Text(
-                        text = if (hasAttachments) "Add a note" else AssistantComposerControl.label,
+                        text = when {
+                            waitingForOwner -> "Adding screenshot…"
+                            hasAttachments -> "Add a note"
+                            else -> AssistantComposerControl.label
+                        },
                         modifier = Modifier.clearAndSetSemantics {},
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1542,6 +1548,7 @@ internal fun AssistantBottomComposer(
                 BasicTextField(
                     value = input.value,
                     onValueChange = input.change,
+                    enabled = !waitingForOwner,
                     decorationBox = { field -> AssistantFieldTarget(field) },
                     singleLine = compact,
                     maxLines = if (compact) 1 else 4,
@@ -1559,7 +1566,7 @@ internal fun AssistantBottomComposer(
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .assistantControl(navigation, AssistantComposerControl)
+                        .then(if (waitingForOwner) Modifier else Modifier.assistantControl(navigation, AssistantComposerControl))
                         .ownerTextField(AssistantComposerControl.label),
                 )
             }

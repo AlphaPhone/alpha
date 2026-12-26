@@ -100,6 +100,8 @@ class AssistantNoticePage(
     val later: String?,
 )
 
+class AttachmentRead internal constructor(internal val waitingForOwner: Boolean = false)
+
 data class AssistantUiState(
     val threads: List<AssistantThread> = emptyList(),
     val activeThreadId: String = "",
@@ -114,7 +116,7 @@ data class AssistantUiState(
     val isSpeakerMuted: Boolean = false,
     val isAttachSheetOpen: Boolean = false,
     val attachmentNotice: String? = null,
-    internal val attachmentRead: Long? = null,
+    internal val attachmentRead: AttachmentRead? = null,
     val selectedTurnId: String? = null,
     val replyingToTurn: AssistantTurn? = null,
     val editingTurn: AssistantTurn? = null,
@@ -399,7 +401,6 @@ class AssistantStore(
     internal val noticeRead = MutableStateFlow<Any?>(null)
     private var activeSession = transport.ownerSession.value
     private var waitingDraft: PlainDraft? = null
-    private var nextAttachmentRead = 0L
     private var epochClock = System.currentTimeMillis() / 1_000L
     private var voiceAutoSubmitCallback: ((Long, String) -> Unit)? = null
     private class Send(val talk: Boolean)
@@ -532,6 +533,7 @@ class AssistantStore(
     fun updateComposer(text: String) = editComposer(text, null)
 
     internal fun editComposer(text: String, visit: Any?) {
+        if (_uiState.value.attachmentRead?.waitingForOwner == true) return
         retireWaitingDraft()
         _uiState.update {
             it.copy(
@@ -601,28 +603,28 @@ class AssistantStore(
     }
 
     // spec/app/assistant/attachments.md, "Story: Choose files to attach"
-    internal fun beginAttachmentRead(): Long? {
+    internal fun beginAttachmentRead(waitingForOwner: Boolean = false): AttachmentRead? {
         val state = currentScreenState() ?: return null
         if (state.attachmentRead != null || state.isSending || state.isVoiceSheetOpen || state.remainingAttachmentSlots == 0) return null
-        val ticket = ++nextAttachmentRead
+        val ticket = AttachmentRead(waitingForOwner)
         _uiState.value = state.copy(attachmentRead = ticket, attachmentNotice = null)
         return ticket
     }
 
-    internal fun cancelAttachmentRead(ticket: Long? = _uiState.value.attachmentRead) {
+    internal fun cancelAttachmentRead(ticket: AttachmentRead? = _uiState.value.attachmentRead) {
         if (ticket == null) return
         _uiState.update { state -> if (state.attachmentRead == ticket) state.copy(attachmentRead = null) else state }
     }
 
     internal fun finishAttachmentRead(
-        ticket: Long,
+        ticket: AttachmentRead,
         decoded: List<AssistantScreenshotAttachment>,
         notice: String? = null,
     ) {
         if (_uiState.value.attachmentRead != ticket) return
         cancelAttachmentRead(ticket)
         if (activeSession !== transport.ownerSession.value) return
-        if (decoded.isNotEmpty()) attachScreenshots(decoded)
+        if (!ticket.waitingForOwner && decoded.isNotEmpty()) attachScreenshots(decoded)
         if (notice != null) setAttachmentNotice(notice)
     }
 
