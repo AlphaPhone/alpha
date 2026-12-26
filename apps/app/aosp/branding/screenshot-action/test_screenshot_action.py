@@ -63,25 +63,27 @@ class ScreenshotActionPlanTest(unittest.TestCase):
                 self.assertEqual((BASE / row['path']).read_bytes(), (STAGED / row['path']).read_bytes())
                 preserved.append(row['path'])
         for required in [
-            'ScreenshotActionsController.kt',
             'ReferenceScreenshotModule.java',
             'ScreenshotController.kt',
             'ActionExecutor.kt',
             'ScreenshotSavedResult.kt',
-            'ScreenshotData.kt',
         ]:
             self.assertTrue(any(p.endswith('/' + required) for p in preserved), required)
+        for name, addition in {
+            'ScreenshotData.kt': '    var alphaDraftEligible = false\n\n',
+            'ScreenshotActionsController.kt': '        fun isCurrentScreenshot(): Boolean = screenshotId == currentScreenshotId\n\n',
+        }.items():
+            path = SYSUI + 'src/com/android/systemui/screenshot/' + name
+            staged = read(STAGED, path)
+            self.assertEqual(staged.count(addition), 1)
+            self.assertEqual(staged.replace(addition, ''), read(BASE, path))
 
-    def test_overlay_flags_resources_and_brand_mark_vector_match_exact_contract(self):
+    def test_overlay_enables_drafts_only_for_guarded_system_receivers(self):
         defaults = ET.fromstring(read(STAGED, SYSUI + 'res/values/alpha_screenshot_action.xml'))
         self.assertEqual(
             [n.text for n in defaults.findall('bool') if n.attrib.get('name') == 'config_alpha_screenshot_action_enabled'],
             ['false'],
         )
-        strings = {n.attrib['name']: n.text for n in defaults.findall('string')}
-        self.assertEqual(strings['alpha_screenshot_add_to_chat_label'], 'Add to chat')
-        self.assertIn('Add screenshot to Alpha chat', strings['alpha_screenshot_add_to_chat_description'])
-
         overlay = ROOT / MANIFEST['productOverlay']['path']
         self.assertEqual(sha(overlay), MANIFEST['productOverlay']['sha256'])
         self.assertEqual((DATA / MANIFEST['productOverlay']['path']).read_bytes(), overlay.read_bytes())
@@ -95,35 +97,58 @@ class ScreenshotActionPlanTest(unittest.TestCase):
             {'config_alpha_screenshot_action_enabled': 'true'},
         )
 
-        svg = ET.fromstring((REPO / MANIFEST['identity']['source']).read_text())
-        vector = ET.fromstring(read(STAGED, SYSUI + 'res/drawable/ic_screenshot_add_to_chat.xml'))
-        self.assertEqual(svg.attrib['viewBox'], '0 0 120 120')
-        self.assertEqual(vector.attrib[ANDROID + 'viewportWidth'], '120')
-        self.assertEqual(vector.attrib[ANDROID + 'viewportHeight'], '120')
-        self.assertEqual(vector.find('path').attrib[ANDROID + 'pathData'], next(iter(svg)).attrib['d'])
+        for directory, target in {
+            'alpha-native/alpha-overlay/src/main': '.AlphaAssistSheetActivity',
+            'alpha-native/alpha-apps/assistant/src/main': '.AssistantActivity',
+            'app/manifests/launcher': '.AlphaScreenshotIntakeActivity',
+        }.items():
+            manifest = ET.parse(REPO / 'apps/app/android' / directory / 'AndroidManifest.xml')
+            aliases = [
+                node for node in manifest.findall('application/activity-alias')
+                if node.get(ANDROID + 'name') == '${applicationId}.AlphaSavedScreenshot'
+            ]
+            self.assertEqual(len(aliases), 1, directory)
+            alias = aliases[0]
+            self.assertEqual(alias.get(ANDROID + 'targetActivity'), target)
+            self.assertEqual(alias.get(ANDROID + 'exported'), 'true')
+            self.assertEqual(alias.get(ANDROID + 'permission'), 'android.permission.STATUS_BAR_SERVICE')
+            self.assertIsNone(alias.find('intent-filter'))
 
     def test_systemui_and_wms_patches_preserve_preview_share_and_safety_invariants(self):
         provider = read(STAGED, SYSUI + 'src/com/android/systemui/screenshot/ScreenshotActionsProvider.kt')
         self.assertIn('actionsCallback.providePreviewAction(', provider)
         self.assertIn('actionIntentCreator.createEdit(result.uri)', provider)
         self.assertIn('R.string.screenshot_share_label', provider)
-        self.assertIn('actionIntentCreator.resolveAddToChatTarget(', provider)
-        self.assertIn('actionIntentCreator.createAddToChat(', provider)
-        self.assertIn('R.drawable.ic_screenshot_add_to_chat', provider)
-        self.assertIn('R.string.alpha_screenshot_add_to_chat_label', provider)
-        self.assertIn('SCREENSHOT_SMART_ACTION_TAPPED', provider)
-        self.assertIn('actionExecutor.startSharedTransition(addToChatIntent, result.user, false)', provider)
+        self.assertIn('R.bool.config_alpha_screenshot_action_enabled', provider)
+        self.assertIn('request.alphaDraftEligible', provider)
+        self.assertIn('request.customSaveUri == null', provider)
+        self.assertIn('ActivityManager.getCurrentUser() == owner.identifier', provider)
+        self.assertIn('!keyguard.isKeyguardLocked', provider)
+        self.assertIn('!keyguard.isDeviceLocked(owner.identifier)', provider)
+        self.assertIn('isUserUnlocked(owner) == true', provider)
+        saved = provider[provider.index('override fun setCompletedScreenshot('):provider.index('override fun onAssistContent(')]
+        self.assertIn('if (this.result != null)', saved)
+        self.assertIn('result.user != request.userHandle', saved)
+        self.assertIn('actionIntentCreator.createAddToChat(result, request.packageNameString)', saved)
+        self.assertIn('actionsCallback.isCurrentScreenshot()', saved)
+        self.assertIn('!actionExecutor.viewProxy.isDismissing', saved)
+        self.assertIn('unlockedOwner()', saved)
+        self.assertIn('context.startActivityAsUser(intent, result.user)', saved)
+        self.assertEqual(provider.count('createAddToChat('), 1)
+        self.assertNotIn('provideAddToChatButton', provider)
 
         creator = read(STAGED, SYSUI + 'src/com/android/systemui/screenshot/ActionIntentCreator.kt')
         for required in [
-            'R.bool.config_alpha_screenshot_action_enabled',
             'AlphaScreenshotActionPolicy.ACTION_ADD_SCREENSHOT_TO_CHAT',
             'AlphaScreenshotActionPolicy.EXTRA_SOURCE_PACKAGE',
             'AlphaScreenshotActionPolicy.isAdmittedTarget(',
-            'AlphaScreenshotActionPolicy.targetPriority(',
-            'packageManager.queryIntentActivitiesAsUser(',
-            'uriWithoutUserId(rawUri)',
+            'PackageManager.MATCH_SYSTEM_ONLY',
+            'UserHandle.getUserId(app.uid)',
+            'ContentProvider.getUserIdFromUri(result.uri, owner) != owner',
+            'uriWithoutUserId(result.uri)',
+            'uri.authority != "media"',
             'putExtra(Intent.EXTRA_STREAM, uri)',
+            'ClipData.Item(uri)',
             'Intent.FLAG_GRANT_READ_URI_PERMISSION',
             'Intent.FLAG_ACTIVITY_NEW_TASK',
             'Intent.FLAG_ACTIVITY_SINGLE_TOP',
@@ -132,6 +157,15 @@ class ScreenshotActionPlanTest(unittest.TestCase):
         add_fn = creator[creator.index('fun createAddToChat('):creator.index('fun createLongScreenshotIntent(')]
         self.assertNotIn('FLAG_GRANT_WRITE_URI_PERMISSION', add_fn)
         self.assertNotIn('FLAG_ACTIVITY_CLEAR_TASK', add_fn)
+        self.assertNotIn('FLAG_GRANT_PERSISTABLE_URI_PERMISSION', add_fn)
+        self.assertNotIn('Intent.createChooser', add_fn)
+
+        processor = read(STAGED, SYSUI + 'src/com/android/systemui/screenshot/policy/PolicyRequestProcessor.kt')
+        self.assertIn('type.type is FullScreen', processor)
+        self.assertIn('type.owner == defaultOwner', processor)
+        self.assertIn('!displayContent.systemUiState.shadeExpanded', processor)
+        self.assertIn('root.childTasksTopDown().all', processor)
+        self.assertIn('AlphaScreenshotActionPolicy.isEligibleTask(', processor)
 
         policy = read(STAGED, SYSUI + 'src/com/android/systemui/screenshot/policy/ScreenshotPolicy.kt')
         self.assertIn('AlphaScreenshotActionPolicy.isChatOverlayTask(it.topActivity?.packageName)', policy)
@@ -188,44 +222,54 @@ public class PolicyTest {
         check(!AlphaScreenshotActionPolicy.isChatOnlyScreenshot("com.android.chrome"), "chrome is allowed");
         check(!AlphaScreenshotActionPolicy.isChatOnlyScreenshot(""), "empty source is allowed");
 
-        check(AlphaScreenshotActionPolicy.targetPriority(overlay) == 0, "overlay priority 0");
-        check(AlphaScreenshotActionPolicy.targetPriority(assistant) == 1, "assistant priority 1");
-        check(AlphaScreenshotActionPolicy.targetPriority(core) == 2, "core priority 2");
-        check(AlphaScreenshotActionPolicy.targetPriority("com.evil.clone") == -1, "unknown priority -1");
-        check(AlphaScreenshotActionPolicy.targetPriority(null) == -1, "null priority -1");
+        check(AlphaScreenshotActionPolicy.TARGETS.equals(java.util.List.of(overlay, assistant, core)),
+                "admitted target priority");
+        String permission = "android.permission.STATUS_BAR_SERVICE";
+        String alias = ".AlphaSavedScreenshot";
+        for (String pkg : java.util.List.of(overlay, assistant, core)) {
+            check(AlphaScreenshotActionPolicy.isAdmittedTarget(
+                    10, 10, pkg, pkg + alias, true, true, permission, true, true, false),
+                    "guarded intake for same user " + pkg);
+        }
 
-        check(AlphaScreenshotActionPolicy.isCallablePermission(null), "null permission callable");
-        check(AlphaScreenshotActionPolicy.isCallablePermission(""), "empty permission callable");
-        check(AlphaScreenshotActionPolicy.isCallablePermission("android.permission.STATUS_BAR_SERVICE"), "status bar perm callable");
-        check(!AlphaScreenshotActionPolicy.isCallablePermission("ai.alphacompute.permission.AGENT_IPC"), "agent ipc not callable by SystemUI");
-
-        for (int mask = 0; mask < 128; mask++) {
-            boolean enabled = (mask & 1) != 0;
+        for (String pkg : java.util.List.of(core, overlay, "com.android.chrome")) {
+            check(AlphaScreenshotActionPolicy.isEligibleTask(pkg, 10, 10), "eligible task " + pkg);
+            check(!AlphaScreenshotActionPolicy.isEligibleTask(pkg, 10, 0), "mixed profile " + pkg);
+            check(!AlphaScreenshotActionPolicy.isEligibleTask(pkg, -1, -1), "unknown owner " + pkg);
+        }
+        for (String pkg : new String[]{null, "", " ", assistant, "com.android.systemui",
+                "com.android.credentialmanager", "com.android.permissioncontroller",
+                "com.google.android.setupwizard", "com.x8bit.bitwarden",
+                "com.google.android.apps.authenticator2"}) {
+            check(!AlphaScreenshotActionPolicy.isEligibleTask(pkg, 0, 0), "protected task " + pkg);
+        }
+        for (int mask = 0; mask < 512; mask++) {
+            boolean sameUser = (mask & 1) != 0;
             boolean actEnabled = (mask & 2) != 0;
             boolean exported = (mask & 4) != 0;
             boolean appEnabled = (mask & 8) != 0;
             boolean systemApp = (mask & 16) != 0;
             boolean suspended = (mask & 32) != 0;
             boolean validPkg = (mask & 64) != 0;
-            boolean expected = enabled && actEnabled && exported && appEnabled && systemApp && !suspended && validPkg;
+            boolean guarded = (mask & 128) != 0;
+            boolean exactClass = (mask & 256) != 0;
+            String pkg = validPkg ? overlay : "com.evil.fake";
             boolean actual = AlphaScreenshotActionPolicy.isAdmittedTarget(
-                    enabled, 0, "com.android.chrome",
-                    validPkg ? overlay : "com.evil.fake",
-                    "ai.alphacompute.os.overlay.AlphaAssistSheetActivity",
-                    actEnabled, exported, null, appEnabled, systemApp, suspended);
-            check(actual == expected, "matrix mask " + mask);
+                    0, sameUser ? 0 : 10, pkg,
+                    pkg + (exactClass ? alias : ".AddScreenshotToChatAlias"),
+                    actEnabled, exported, guarded ? permission : null, appEnabled, systemApp, suspended);
+            check(actual == (mask == (511 ^ 32)), "matrix mask " + mask);
         }
-
         check(!AlphaScreenshotActionPolicy.isAdmittedTarget(
-                true, -1, "com.android.chrome", overlay, "Activity", true, true, null, true, true, false), "negative user rejected");
+                -1, -1, overlay, overlay + alias, true, true, permission, true, true, false),
+                "negative user rejected");
         check(!AlphaScreenshotActionPolicy.isAdmittedTarget(
-                true, 0, assistant, overlay, "Activity", true, true, null, true, true, false), "chat-only source rejected");
-        check(!AlphaScreenshotActionPolicy.isAdmittedTarget(
-                true, 0, "com.android.chrome", overlay, "", true, true, null, true, true, false), "blank class rejected");
-        check(!AlphaScreenshotActionPolicy.isAdmittedTarget(
-                true, 0, "com.android.chrome", core, "Intake", true, true, "ai.alphacompute.permission.AGENT_IPC", true, true, false), "signature perm rejected");
-        check(AlphaScreenshotActionPolicy.isAdmittedTarget(
-                true, 10, "com.android.chrome", core, "ai.alphacompute.alphaphone.AlphaScreenshotIntakeActivity", true, true, null, true, true, false), "secondary user core admitted");
+                0, 0, overlay, "", true, true, permission, true, true, false), "blank class rejected");
+        for (String denied : java.util.List.of("", "ai.alphacompute.permission.AGENT_IPC")) {
+            check(!AlphaScreenshotActionPolicy.isAdmittedTarget(
+                    0, 0, core, core + alias, true, true, denied, true, true, false),
+                    "untrusted permission rejected");
+        }
 
         check(AlphaScreenshotExclusionPolicy.FIRST_APPLICATION_WINDOW == WindowManager.LayoutParams.FIRST_APPLICATION_WINDOW, "first app matches sdk");
         check(AlphaScreenshotExclusionPolicy.LAST_APPLICATION_WINDOW == WindowManager.LayoutParams.LAST_APPLICATION_WINDOW, "last app matches sdk");

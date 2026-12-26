@@ -643,6 +643,7 @@ fun AssistSheetScreen(
                                 input = input,
                                 compact = compact,
                                 hasAttachments = state.attachedScreenshots.isNotEmpty(),
+                                addingScreenshot = state.screenshotRead != null,
                                 canAttachMore = state.canAttachMore,
                                 isSending = state.isSending,
                                 onSubmit = {
@@ -2035,6 +2036,7 @@ private fun ComposerRow(
     input: ComposerInput,
     compact: Boolean,
     hasAttachments: Boolean,
+    addingScreenshot: Boolean,
     canAttachMore: Boolean,
     isSending: Boolean,
     onSubmit: () -> Unit,
@@ -2045,7 +2047,7 @@ private fun ComposerRow(
 ) {
     val value = input.value.text
     val tokens = LocalAlphaOverlayDockTokens.current
-    val canSend = (value.isNotBlank() || hasAttachments) && !isSending
+    val canSend = (value.isNotBlank() || hasAttachments) && !isSending && !addingScreenshot
 
     Surface(
         modifier = modifier
@@ -2110,6 +2112,14 @@ private fun ComposerRow(
             Spacer(modifier = Modifier.width(4.dp))
 
             when {
+                addingScreenshot -> {
+                    Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                        androidx.compose.material3.CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp).semantics { contentDescription = "Adding screenshot" },
+                            color = tokens.alphaBlue,
+                        )
+                    }
+                }
                 isSending -> {
                     Surface(
                         onClick = onStopSending,

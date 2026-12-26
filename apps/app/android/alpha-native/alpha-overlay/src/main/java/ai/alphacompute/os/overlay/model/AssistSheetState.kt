@@ -1,5 +1,7 @@
 package ai.alphacompute.os.overlay.model
 
+import ai.alphacompute.nativeapp.common.ipc.AlphaIntentUriGrants
+
 import ai.alphacompute.ipc.AlphaIpcContract
 import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.os.overlay.ipc.AlphaOverlayBrokerProtocol
@@ -101,12 +103,13 @@ data class AssistSheetState(
     val selectedActionMessageKey: String? = null,
     val hasOriginal: Boolean = false,
     internal val conversationVisit: Long = 0L,
+    internal val screenshotRead: AlphaIntentUriGrants.SavedScreenshots? = null,
 ) {
     internal val composerNotice: String?
         get() = statusMessage?.takeUnless { notice -> turns.lastOrNull()?.let { it.isError && it.answer == notice } == true }
 
     private val textOnly: Boolean
-        get() = !isSending && pendingApproval == null && attachedScreenshots.isEmpty() &&
+        get() = screenshotRead == null && !isSending && pendingApproval == null && attachedScreenshots.isEmpty() &&
             sharedAttachments.isEmpty() && editingTurnId == null && replyQuoteText == null
 
     private val composerFree: Boolean get() = textOnly && composerText.isEmpty()
@@ -115,6 +118,9 @@ data class AssistSheetState(
         get() = textOnly && !isVoiceSessionActive && voicePartialTranscript.isEmpty() && !attachSheetOpen
 
     val canSwitchChat: Boolean get() = composerFree && !isVoiceSessionActive
+
+    internal val canAddSavedScreenshot: Boolean
+        get() = copy(screenshotRead = null, attachedScreenshots = emptyList(), attachSheetOpen = false).plainDraft
 
     val canSendDictation: Boolean get() = composerFree && !attachSheetOpen
 
@@ -129,10 +135,10 @@ data class AssistSheetState(
         get() = activeContext?.takeIf { seeScreenEnabled && !it.isSensitive }
 
     val canSendPrompt: Boolean
-        get() = !isSending && (composerText.isNotBlank() || attachedScreenshots.isNotEmpty())
+        get() = screenshotRead == null && !isSending && (composerText.isNotBlank() || attachedScreenshots.isNotEmpty())
 
     val canAttachMore: Boolean
-        get() = attachedScreenshots.size < ScreenshotAttachmentCodec.MAX_ATTACHMENTS
+        get() = screenshotRead == null && attachedScreenshots.size < ScreenshotAttachmentCodec.MAX_ATTACHMENTS
 
     val isVoiceSessionActive: Boolean
         get() = isVoiceListening || voicePhase != OverlayVoiceUiPhase.IDLE
@@ -392,6 +398,7 @@ object AssistSheetReducer {
         if (state.selectedActionMessageKey == null) state else state.copy(selectedActionMessageKey = null)
 
     fun quoteMessage(state: AssistSheetState, text: String): AssistSheetState {
+        if (state.screenshotRead != null) return dismissMessageActions(state)
         val clean = text.trim()
         if (clean.isEmpty()) return dismissMessageActions(state)
         return state.copy(
@@ -405,6 +412,7 @@ object AssistSheetReducer {
         if (state.replyQuoteText == null) state else state.copy(replyQuoteText = null)
 
     fun startEditingTurn(state: AssistSheetState, turnId: Int): AssistSheetState {
+        if (state.screenshotRead != null) return dismissMessageActions(state)
         val turn = state.turns.firstOrNull { it.id == turnId } ?: return dismissMessageActions(state)
         return state.copy(
             composerText = turn.userPrompt,
@@ -596,7 +604,9 @@ object AssistSheetReducer {
         rawPrompt: String = state.composerText,
         origin: SubmissionOrigin = SubmissionOrigin.Owner,
     ): Submission? {
-        if (state.isSending || origin == SubmissionOrigin.ReviewedEmail && (!state.canSwitchChat || state.attachSheetOpen)) return null
+        if (state.screenshotRead != null || state.isSending ||
+            origin == SubmissionOrigin.ReviewedEmail && (!state.canSwitchChat || state.attachSheetOpen)
+        ) return null
         val trimmed = rawPrompt.trim()
         val screenshots = state.attachedScreenshots
         if (trimmed.isEmpty() && screenshots.isEmpty()) return null

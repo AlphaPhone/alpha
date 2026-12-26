@@ -210,6 +210,10 @@ data class AssistantUiState(
         get() = canChangeThread && !isRuntimeSheetOpen && lastError == null &&
             retryablePrompt == null && retryableAttachments.isEmpty()
 
+    internal fun canAddSavedScreenshot(loading: Boolean): Boolean =
+        (attachmentRead == null || loading) && noticePage == null && !unclaimedVoiceDraft &&
+            copy(composerText = "", attachedScreenshots = emptyList(), attachmentRead = null).canStartEmptyThread
+
     val activeThread: AssistantThread?
         get() = threads.firstOrNull { it.id == activeThreadId } ?: threads.firstOrNull()
 

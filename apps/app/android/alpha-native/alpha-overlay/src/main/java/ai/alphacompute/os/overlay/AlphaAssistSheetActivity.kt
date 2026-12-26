@@ -68,6 +68,7 @@ import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -315,13 +316,14 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         }
         screenOff = AlphaCrossAppIntents.onScreenOff(this) {
             choiceForeground = null
+            sheetState = sheetState.copy(screenshotRead = null)
             calendarPull?.cancel()
             sheetState = AssistSheetReducer.leaveForeground(sheetState)
             retireEmail()
             keepLaunchDraft()
             ownerComposer.leaveForeground(connected = false)
         }
-        if (shouldConsumeLaunch(intent?.flags ?: 0, restored = savedInstanceState != null)) applyIncomingIntent(intent)
+        if (shouldConsumeLaunch(intent?.flags ?: 0, restored = savedInstanceState != null)) applyIncomingIntent(intent, coldStart = true)
 
         setContent {
             AlphaOverlayTheme {
@@ -538,6 +540,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         }
         sheetState = AssistSheetReducer.setBrokerConnected(sheetState, next != null)
         if (!picker.ownerChanged(next)) camera.finish(false)
+        if (next != null) sheetState.screenshotRead?.let(::importSavedScreenshots)
         takeReviewedEmail()
         takeLaunchPrompt()
         takeVoiceEntry()
@@ -658,6 +661,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         val source = voiceHandoffSource(sheetState, attachmentDecodeJobs.any { it.isActive })
         attachmentDecodeJobs.toList().forEach { it.cancel() }
         attachmentDecodeJobs.clear()
+        sheetState = sheetState.copy(screenshotRead = null)
         val heard = voiceController.handoffTranscript()
         val exit = voiceExit(
             heard, voiceController.hasHandoff, voiceAccess.allowed() && voiceController.hasRecordAudioPermission(),
@@ -1113,6 +1117,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     }
 
     private fun submitOwnerComposer() {
+        if (sheetState.screenshotRead != null) return
         val typed = ownerComposer.ownsPlainInput(sheetState)
         when (val submission = ownerComposer.submit(sheetState, ::isLocalComposerForeground)) {
             OwnerComposerVisit.Submission.Send -> submitAndPersist(sheetState.composerText, ownerInput = typed)
@@ -1285,9 +1290,72 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         }
     }
 
-    private fun applyIncomingIntent(intent: Intent?) {
+    // spec/app/assistant/attachments.md, "Story: Choose files to attach"
+    private fun addSavedScreenshot(request: Intent, coldStart: Boolean) {
+        setIntent(Intent())
+        val pending = sheetState.screenshotRead
+        val batch = pending ?: AlphaIntentUriGrants.SavedScreenshots(ScreenshotAttachmentCodec.MAX_ATTACHMENTS)
+        if (owner !== agentClient.ownerSession.value || !sheetState.canAddSavedScreenshot || picker.pending ||
+            pending == null && attachmentDecodeJobs.any { it.isActive } ||
+            !batch.offer(
+                packageName, request, owner, coldStart, sheetState.attachedScreenshots.map { it.sourceUri },
+                SystemClock.elapsedRealtime(),
+            )
+        ) {
+            sheetState = sheetState.copy(statusMessage = "Could not add the screenshot to this draft.")
+            return
+        }
+        if (pending != null || !batch.pending) return
+        ownerComposer.retire()
+        sheetState = AssistSheetReducer.incomingContext(sheetState, null, true).copy(
+            screenshotRead = batch, attachSheetOpen = false, selectedActionMessageKey = null, statusMessage = null,
+        )
+        if (owner == null) {
+            lifecycleScope.launch {
+                delay(AlphaIntentUriGrants.SavedScreenshots.OWNER_WAIT_MS)
+                if (sheetState.screenshotRead === batch && batch.expire(SystemClock.elapsedRealtime())) {
+                    sheetState = sheetState.copy(screenshotRead = null, statusMessage = "Reconnect to Alpha, then share again.")
+                }
+            }
+        } else importSavedScreenshots(batch)
+    }
+
+    private fun importSavedScreenshots(batch: AlphaIntentUriGrants.SavedScreenshots) {
+        val session = owner ?: return
+        val conversation = sheetState.conversationVisit
+        fun current() = session === owner && isCurrentOwner() && sheetState.screenshotRead === batch &&
+            sheetState.conversationVisit == conversation && !isFinishing && !isDestroyed &&
+            AlphaCrossAppIntents.isUnlocked(this)
+        trackDecodeJob {
+            try {
+                while (current() && batch.pending) {
+                    val image = batch.next(session, SystemClock.elapsedRealtime()) ?: break
+                    val existing = sheetState.attachedScreenshots
+                    val budget = ScreenshotAttachmentCodec.MAX_BATCH_BASE64_CHARS - existing.sumOf { it.base64Data.length }
+                    val decoded = withContext(Dispatchers.IO) {
+                        ScreenshotAttachmentCodec.decodeFromContentUri(
+                            applicationContext, image, fallbackIndex = existing.size + 1,
+                            maxRawBytes = minOf(ScreenshotAttachmentCodec.MAX_ENCODED_RAW_BYTES, budget / 4 * 3),
+                        )
+                    }
+                    if (!current() || !batch.finish(image, session)) return@trackDecodeJob
+                    sheetState = if (decoded == null) sheetState.copy(statusMessage = "Could not attach the screenshot.")
+                    else AssistSheetReducer.attachScreenshots(sheetState, listOf(decoded))
+                }
+            } finally {
+                if (sheetState.screenshotRead === batch) sheetState = sheetState.copy(screenshotRead = null)
+            }
+        }
+    }
+
+    private fun applyIncomingIntent(intent: Intent?, coldStart: Boolean = false) {
         if (intent == null) return
         if (!AlphaCrossAppIntents.isUnlocked(this)) return
+        if (AlphaIntentUriGrants.isSavedScreenshot(packageName, intent)) {
+            addSavedScreenshot(intent, coldStart)
+            return
+        }
+        if (sheetState.screenshotRead != null) return
         val trusted = AlphaCrossAppIntents.isTrustedAsk(this, intent)
         if (intent.action == ReviewedEmailTurn.ACTION || (trusted && AlphaAppAsk.requiresOwner(intent))) {
             setIntent(Intent())

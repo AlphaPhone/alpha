@@ -101,8 +101,8 @@ optional default `ro.boot.vendor.overlay.theme?=com.android.internal.systemui.na
 every image (deduplicating cleanly when `branding.mk` also sets `=`) and checks both in
 `pnpm aosp launcher-check --out`, the Alpha dark default only where the source's LatinIME carries
 that patch: Cuttlefish's does not, so it keeps the upstream default theme. Likewise, the Launcher3
-Home/Back-only portion (`launcher-home-back-only/`) and SystemUI screenshot `[ Add to chat ]`
-action (`screenshot-action/`) are listed in `pixel-image-patches.json`, and
+Home/Back-only portion (`launcher-home-back-only/`) and automatic SystemUI screenshot
+drafts in Ask Alpha (`screenshot-action/`) are listed in `pixel-image-patches.json`, and
 `apps/app/scripts/aosp.ts` stages `navigation-overlay` (`config_alpha_home_back_only=true`,
 transparent SystemUI home handle colors, and `config_alpha_screenshot_action_enabled=true`) and
 verifies them in `launcher-check` and `pilot-input-check`.

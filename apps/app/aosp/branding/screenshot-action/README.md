@@ -1,4 +1,4 @@
-# Alpha OS screenshot-to-chat action and overlay exclusion
+# Automatic screenshot drafts in Ask Alpha
 
 This is an additive source packet for `platform/frameworks/base` revision
 `94b4c163b7dfe5ce3607f7bb8456f9573f7de57d` (Android 17). Its reviewed patch hash is
@@ -8,7 +8,7 @@ receipts.
 
 ## Behavior
 
-1. **Never screenshot chat itself; capture the app underneath:**
+1. **Capture the app beneath the Ask Alpha overlay.**
    - `WindowManagerService.captureDisplay` / `getCaptureArgs` uses
      `AlphaScreenshotExclusionPolicy` to exclude visible SurfaceFlinger layers owned by
      `ai.alphacompute.os.overlay` (translucent Ask Alpha sheet and HUD) and overlay /
@@ -23,22 +23,30 @@ receipts.
    - `ScreenshotPolicy` skips `ai.alphacompute.os.overlay` translucent tasks when
      selecting `topRootTask` and `contentTask`, attributing the screenshot and
      `AssistContent` to the underlying app.
-2. **Save normally and show `[ Share ]` + `[ Add to chat ]`:**
-   - Upstream `ScreenshotController` MediaStore saving, thumbnail preview Edit action,
-     `[ Share ]` action, and long-screenshot scroll capture stay completely untouched.
-   - When `R.bool.config_alpha_screenshot_action_enabled` is true (default false in
-     upstream source, enabled via `AlphaSystemUIOverlay`), `DefaultScreenshotActionsProvider`
-     resolves an admitted preinstalled system Alpha chat target for the screenshot's user
-     in priority order `ai.alphacompute.os.overlay` -> `ai.alphacompute.native.assistant`
-     -> `ai.alphacompute.alphaphone` for `ai.alphacompute.action.ADD_SCREENSHOT_TO_CHAT`
-     (`image/png`).
-   - On phones, `[ Add to chat ]` pairs with `[ Share ]` while tapping the screenshot
-     thumbnail preview continues to open Edit. When the flag is off, no admitted target
-     is installed/enabled/unsuspended, or the screenshot is a standalone chat screen,
-     SystemUI falls back to stock `[ Share ]` + `[ Edit ]`.
-   - Tapping `[ Add to chat ]` launches an explicit verified component Intent carrying
-     `Intent.EXTRA_STREAM`, matching `ClipData`, `Intent.EXTRA_SUBJECT`,
-     `ai.alphacompute.extra.SCREENSHOT_SOURCE_PACKAGE`, and read-only URI permission
+2. **Save normally and offer the saved image as an unsent draft.**
+   - The Alpha product overlay enables `config_alpha_screenshot_action_enabled`.
+     On the default display, a full-screen capture from the screenshot keys,
+     a vendor gesture, Global Actions or the screen capture UI can open Ask Alpha.
+     Android still owns capture and MediaStore saving. The handoff performs no
+     image read, upload or model request. The user decides whether to send.
+   - The capture must have an identified app task, a closed notification shade
+     and only eligible tasks from one user, including split screen and
+     picture-in-picture. Provided images, custom save locations, standalone chat,
+     protected tasks and locked or other profiles retain Android's normal controls.
+   - The provider accepts one save result for the active screenshot. It checks the
+     owner and lock state again before launching. An intervening Share, Edit,
+     Copy, Open, scroll capture, dismissal or newer capture cancels the handoff.
+     On success the screenshot shelf yields keyboard focus and retains Share and
+     Edit. Failure leaves the normal shelf in place without a retry or chooser.
+   - SystemUI resolves the explicit `.AlphaSavedScreenshot` alias off the UI thread
+     in order of `ai.alphacompute.os.overlay`, `ai.alphacompute.native.assistant`
+     and `ai.alphacompute.alphaphone`. The app must be an enabled, unsuspended
+     system install for the owner. Its exported alias must require
+     `android.permission.STATUS_BAR_SERVICE`.
+   - The `ai.alphacompute.action.ADD_SCREENSHOT_TO_CHAT` intent carries one
+     `image/png` MediaStore content URI as data, `Intent.EXTRA_STREAM` and
+     `ClipData`, with `Intent.EXTRA_SUBJECT` and
+     `ai.alphacompute.extra.SCREENSHOT_SOURCE_PACKAGE`. The grant is read-only
      (`FLAG_GRANT_READ_URI_PERMISSION | FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_SINGLE_TOP`).
 
 ## Reproduce and verify

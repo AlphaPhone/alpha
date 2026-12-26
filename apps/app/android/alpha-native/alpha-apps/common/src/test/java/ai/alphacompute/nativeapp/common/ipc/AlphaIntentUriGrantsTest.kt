@@ -5,8 +5,10 @@ import android.net.Uri
 import android.provider.MediaStore
 import androidx.core.content.IntentCompat
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -16,6 +18,49 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class AlphaIntentUriGrantsTest {
+    // spec/app/assistant/attachments.md, "Story: Choose files to attach"
+    @Test
+    fun systemScreenshotsJoinOneDraftInOrderOnlyForItsCurrentOwner() {
+        val owner = requireNotNull(ResidentSession.read("""{"state":"running","ownerScope":"${"a".repeat(64)}","epoch":1}"""))
+        val other = requireNotNull(ResidentSession.read("""{"state":"running","ownerScope":"${"b".repeat(64)}","epoch":2}"""))
+        for (target in listOf("ai.alphacompute.os.overlay", "ai.alphacompute.native.assistant")) {
+            val batch = AlphaIntentUriGrants.SavedScreenshots(4)
+            val first = Uri.parse("content://media/external/images/media/1")
+            val second = Uri.parse("content://media/external/images/media/2")
+            fun shot(uri: Uri): Intent = AlphaIntentUriGrants.buildShareSingleIntent(uri, "image/png")
+                .setClassName(target, "$target.AlphaSavedScreenshot")
+                .setAction(AlphaBinderContract.ACTION_ADD_SCREENSHOT_TO_CHAT)
+                .setDataAndType(uri, "image/png")
+                .putExtra(AlphaBinderContract.EXTRA_SCREENSHOT_SOURCE_PACKAGE, "com.android.settings")
+            fun offer(intent: Intent, session: ResidentSession? = owner, cold: Boolean = false) =
+                batch.offer(target, intent, session, cold, listOf(null, "content://media/external/images/media/0"), 10L)
+            assertFalse(offer(shot(first).setClassName(target, "$target.AddScreenshotToChatAlias")))
+            assertFalse(offer(shot(first).putExtra(Intent.EXTRA_TEXT, "replace draft")))
+            assertFalse(offer(shot(first).putExtra(AlphaBinderContract.EXTRA_SCREENSHOT_SOURCE_PACKAGE, target)))
+            assertFalse(offer(shot(first).setFlags(0)))
+            assertFalse(offer(shot(first).addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)))
+            assertFalse(offer(shot(first).putExtra(Intent.EXTRA_STREAM, second)))
+            assertFalse(offer(shot(first), null))
+            assertFalse(batch.pending)
+            assertTrue(offer(shot(first), null, cold = true))
+            val ticket = requireNotNull(batch.next(owner, 15L))
+            assertEquals(first, ticket)
+            assertTrue(offer(shot(first)))
+            assertTrue(offer(shot(second)))
+            assertFalse(offer(shot(Uri.parse("content://media/external/images/media/3"))))
+            assertFalse(batch.finish(second, owner))
+            assertFalse(batch.finish(ticket, other))
+            assertTrue(batch.finish(ticket, owner))
+            assertFalse(batch.finish(ticket, owner))
+            assertEquals(second, batch.next(owner, 17L))
+            assertNull(batch.next(other, 18L))
+            assertFalse(batch.pending)
+            assertTrue(offer(shot(first), null, cold = true))
+            assertNull(batch.next(owner, 10L + AlphaIntentUriGrants.SavedScreenshots.OWNER_WAIT_MS))
+            assertFalse(batch.pending)
+        }
+    }
+
     @Test
     fun cameraCaptureCanBeCreatedBeforeAndroidAttachesTheActivityContext() {
         val activity = android.content.ContextWrapper(null)

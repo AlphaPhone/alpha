@@ -1,10 +1,12 @@
 package ai.alphacompute.nativeapp.common.ipc
 
 import android.content.ClipData
+import android.content.ComponentName
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.core.content.IntentCompat
 import androidx.core.content.FileProvider
 import java.io.File
 import java.util.UUID
@@ -112,6 +114,86 @@ object AlphaIntentUriGrants {
             data = uri
         }
         return attachReadUri(intent, uri, label)
+    }
+
+    fun isChatSource(source: String?): Boolean = when (source?.trim()) {
+        "ai.alphacompute.os.overlay", "ai.alphacompute.native.assistant" -> true
+        else -> false
+    }
+
+    fun isSavedScreenshot(packageName: String, intent: Intent) =
+        intent.component == ComponentName(packageName, "$packageName.AlphaSavedScreenshot")
+
+    // spec/app/assistant/attachments.md, "Story: Choose files to attach"
+    class SavedScreenshots(private val capacity: Int) {
+        private val images = LinkedHashSet<Uri>()
+        private var session: ResidentSession? = null
+        private var startedAt = 0L
+
+        val pending get() = images.isNotEmpty()
+
+        fun offer(
+            packageName: String,
+            intent: Intent,
+            owner: ResidentSession?,
+            coldStart: Boolean,
+            attached: List<String?>,
+            now: Long,
+        ): Boolean {
+            if (!isSavedScreenshot(packageName, intent) || intent.action != AlphaBinderContract.ACTION_ADD_SCREENSHOT_TO_CHAT ||
+                intent.type != "image/png" || intent.flags and FLAG_READ_WRITE != FLAG_READ ||
+                intent.hasExtra(Intent.EXTRA_TEXT) || isChatSource(intent.getStringExtra(AlphaBinderContract.EXTRA_SCREENSHOT_SOURCE_PACKAGE)) ||
+                isChatSource(intent.getStringExtra("alpha.screenshot.sourcePackage")) ||
+                isChatSource(intent.getStringExtra("assist_package"))
+            ) return false
+            val uri = intent.data ?: return false
+            val clip = intent.clipData ?: return false
+            if (uri.scheme != ContentResolver.SCHEME_CONTENT || uri.authority.isNullOrBlank() || uri.pathSegments.isEmpty() ||
+                clip.itemCount != 1 || clip.getItemAt(0).uri != uri ||
+                IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java) != uri
+            ) return false
+            if (pending && owner !== session || owner == null && !coldStart && !pending) return false
+            if (uri in images || uri.toString() in attached) return true
+            if (images.size + attached.size >= capacity) return false
+            if (!pending) {
+                session = owner
+                startedAt = now
+            }
+            images += uri
+            return true
+        }
+
+        fun expire(now: Long): Boolean {
+            if (!pending || session != null || now - startedAt in 0L until OWNER_WAIT_MS) return false
+            clear()
+            return true
+        }
+
+        fun next(owner: ResidentSession, now: Long): Uri? {
+            if (!pending || expire(now)) return null
+            if (session == null) session = owner
+            if (session !== owner) {
+                clear()
+                return null
+            }
+            return images.first()
+        }
+
+        fun finish(uri: Uri, owner: ResidentSession?): Boolean {
+            if (owner == null || owner !== session || images.firstOrNull() !== uri) return false
+            images.remove(uri)
+            if (!pending) clear()
+            return true
+        }
+
+        fun clear() {
+            images.clear()
+            session = null
+        }
+
+        companion object {
+            const val OWNER_WAIT_MS = 3_000L
+        }
     }
 
     // spec/app/assistant/attachments.md, "Story: Choose files to attach"

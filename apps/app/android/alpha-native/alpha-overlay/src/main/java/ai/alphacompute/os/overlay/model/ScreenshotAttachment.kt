@@ -71,10 +71,6 @@ object ScreenshotAttachmentCodec {
     const val DEFAULT_SINGLE_FILE_PROMPT: String = "Summarize this attachment."
     const val DEFAULT_MULTI_FILE_PROMPT: String = "Summarize these attachments."
 
-    private val SELF_CHAT_PACKAGES: Set<String> = setOf(
-        "ai.alphacompute.os.overlay",
-        "ai.alphacompute.native.assistant",
-    )
     private val EDGE_LADDER: IntArray = intArrayOf(2048, 1600, 1280, 1024, 768)
     private val JPEG_QUALITY_LADDER: IntArray = intArrayOf(85, 72, 60)
     private val SUPPORTED_IMAGE_MIMES: Set<String> = setOf("image/jpeg", "image/jpg", "image/png", "image/gif", "image/webp")
@@ -126,10 +122,8 @@ object ScreenshotAttachmentCodec {
     fun isSupportedDocumentMime(rawMime: String?, displayName: String? = null): Boolean =
         normalizeDocumentMimeType(rawMime, displayName) != null
 
-    fun isSelfScreenshotSource(sourcePackage: String?): Boolean {
-        val clean = sourcePackage?.trim().orEmpty()
-        return clean.isNotEmpty() && clean in SELF_CHAT_PACKAGES
-    }
+    fun isSelfScreenshotSource(sourcePackage: String?): Boolean =
+        ai.alphacompute.nativeapp.common.ipc.AlphaIntentUriGrants.isChatSource(sourcePackage)
 
     fun isAllowedAttachmentUri(rawUri: String?): Boolean {
         val trimmed = rawUri?.trim().orEmpty()
