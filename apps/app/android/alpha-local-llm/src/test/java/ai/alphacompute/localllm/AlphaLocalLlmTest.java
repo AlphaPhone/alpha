@@ -1508,10 +1508,26 @@ public final class AlphaLocalLlmTest {
         CountDownLatch releaseDecode = new CountDownLatch(1);
         CountDownLatch secondDecode = new CountDownLatch(1);
         CountDownLatch releaseSecond = new CountDownLatch(1);
+        CountDownLatch inVision = new CountDownLatch(1);
+        CountDownLatch releaseVision = new CountDownLatch(1);
+        Path projector = manager.optionalArtifactFile(gemma, gemma.optionalArtifacts().get(1)).toPath();
+        Files.createDirectories(projector.getParent());
+        Files.write(projector, new byte[] { 5, 6, 7, 8 });
         AtomicInteger openContexts = new AtomicInteger(0);
         AlphaLocalInferenceHost.NativeLlmEngine slowEngine = new AlphaLocalInferenceHost.NativeLlmEngine() {
             private int step;
             @Override public boolean isAvailable() { return true; }
+            @Override public boolean isVisionAvailable() { return true; }
+            @Override public String describeImage(long handle, byte[] image, String projector, String prompt) throws IOException {
+                inVision.countDown();
+                try {
+                    assertTrue(releaseVision.await(5, TimeUnit.SECONDS));
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException(interrupted);
+                }
+                return "New timer";
+            }
             @Override public long openContext(String bundleDir) {
                 openContexts.incrementAndGet();
                 return 301L;
@@ -1540,7 +1556,7 @@ public final class AlphaLocalLlmTest {
             @Override public void closeStream(long streamHandle) {}
         };
 
-        AlphaLocalInferenceHost host = new AlphaLocalInferenceHost(socketPath, manager, slowEngine, hostUnixSocketServerFactory());
+        AlphaLocalInferenceHost host = hostWithPinnedCompanions(socketPath, manager, slowEngine, AlphaLocalInferenceHost.DEFAULT_IDLE_UNLOAD_MS);
         host.start();
         ExecutorService exec = Executors.newSingleThreadExecutor();
         try {
@@ -1608,6 +1624,17 @@ public final class AlphaLocalLlmTest {
             assertEquals("CANCELLED", firstFrame(socketPath, generation).getString("code"));
             generation.put("id", "waiting").put("timeoutMs", 50);
             assertEquals("TIMEOUT", firstFrame(socketPath, generation).getString("code"));
+            JSONObject image = new JSONObject().put("op", "describe_image").put("id", "image-wait")
+                .put("modelId", gemma.id()).put("imageBase64", "not-base64").put("timeoutMs", 0);
+            assertEquals("INVALID_TIMEOUT", firstFrame(socketPath, image).getString("code"));
+            JSONObject expired = firstFrame(socketPath, image.put("timeoutMs", 50));
+            assertEquals("image-wait", expired.getString("id"));
+            assertEquals("TIMEOUT", expired.getString("code"));
+            assertFalse(expired.has("text"));
+            assertTrue(firstFrame(socketPath, cancel.put("targetId", "image-early")).getBoolean("ok"));
+            image.remove("timeoutMs");
+            assertEquals("CANCELLED", firstFrame(socketPath, image.put("id", "image-early")).getString("code"));
+            assertEquals(1L, inVision.getCount());
             assertFalse(generateFuture.isDone());
             releaseDecode.countDown();
             JSONObject done = generateFuture.get(5, TimeUnit.SECONDS);
@@ -1637,9 +1664,21 @@ public final class AlphaLocalLlmTest {
             assertEquals("error", stopped.getString("event"));
             assertEquals("CANCELLED", stopped.getString("code"));
             assertFalse(stopped.has("text"));
+
+            image.put("id", "image-live").put("imageBase64", "AQ==").put("timeoutMs", 90000);
+            Future<JSONObject> reading = exec.submit(() -> firstFrame(socketPath, image));
+            assertTrue(inVision.await(5, TimeUnit.SECONDS));
+            assertTrue(firstFrame(socketPath, cancel.put("targetId", "image-live")).getBoolean("cancelled"));
+            releaseVision.countDown();
+            JSONObject discarded = reading.get(5, TimeUnit.SECONDS);
+            assertEquals("image-live", discarded.getString("id"));
+            assertEquals("CANCELLED", discarded.getString("code"));
+            assertFalse(discarded.has("text"));
+            assertEquals("New timer", firstFrame(socketPath, image.put("id", "image-next")).getString("text"));
         } finally {
             releaseDecode.countDown();
             releaseSecond.countDown();
+            releaseVision.countDown();
             exec.shutdownNow();
             host.stop();
         }

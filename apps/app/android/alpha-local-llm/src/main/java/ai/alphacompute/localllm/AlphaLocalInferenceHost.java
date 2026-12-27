@@ -49,6 +49,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -196,6 +197,8 @@ public final class AlphaLocalInferenceHost {
         default int resetStreamKeep(long streamHandle, int nKeep) { return -1; }
         /** Closes a generation stream. */
         void closeStream(long streamHandle);
+        /** Prepares the image before the final cancellation check at the native boundary. */
+        default byte[] prepareVisionImage(byte[] image) throws IOException { return image; }
         /** Describes raw image bytes using {@code mmprojPath} over the resident text model context. */
         default String describeImage(long contextHandle, byte[] imageBytes, String mmprojPath, String prompt) throws IOException { return null; }
         /** Computes a pooled float embedding vector for UTF-8 text on an embedding context. */
@@ -259,6 +262,10 @@ public final class AlphaLocalInferenceHost {
 
         boolean stopped() {
             return cancelled.get() || expired() || Thread.currentThread().isInterrupted();
+        }
+
+        void requireActive() throws IOException {
+            if (cancellable && stopped()) throw new IOException("Local request stopped");
         }
     }
 
@@ -880,6 +887,11 @@ public final class AlphaLocalInferenceHost {
         if (imageBytes == null || imageBytes.length == 0) {
             throw new IOException("Image bytes are required");
         }
+        return describeImage(requestedModelId, () -> imageBytes, prompt, new TextTurn(false));
+    }
+
+    private String describeImage(String requestedModelId, Supplier<byte[]> decodeImage, String prompt, TextTurn turn)
+        throws IOException {
         String modelId = requestedModelId == null || requestedModelId.isBlank()
             ? modelManager.activeModelId()
             : requestedModelId.trim();
@@ -887,11 +899,15 @@ public final class AlphaLocalInferenceHost {
         if (entry == null) throw new IOException("Unknown vision model");
         String imagePrompt = AlphaLocalChatTemplate.formatImagePrompt(entry.family(), prompt);
         cancelIdleUnload();
-        TextTurn visionTurn = new TextTurn(false);
-        acquireTextTurn(visionTurn);
-        boolean visionAttempted = false;
+        if (!acquireTextTurn(turn)) {
+            scheduleIdleUnloadIfIdle();
+            throw new IOException("Local request stopped");
+        }
         try {
             cancelIdleUnload();
+            turn.requireActive();
+            byte[] imageBytes = decodeImage.get();
+            turn.requireActive();
             if (!engine.isVisionAvailable()) {
                 throw new IOException("Native libelizainference vision support is unavailable");
             }
@@ -899,6 +915,7 @@ public final class AlphaLocalInferenceHost {
             if (mmprojPath.isEmpty()) {
                 throw new IOException("Vision projector is missing or failed verification for " + modelId);
             }
+            turn.requireActive();
             if (shouldReleaseVisionProjectorAfterTurn()) {
                 closeStreamLocked();
             }
@@ -919,19 +936,23 @@ public final class AlphaLocalInferenceHost {
                     throw new IOException("Vision projector changed during model load for " + modelId);
                 }
             }
+            turn.requireActive();
+            byte[] prepared = engine.prepareVisionImage(imageBytes);
             engine.configureVisionContextTokens(resolveVisionContextTokens());
-            visionAttempted = true;
-            String result = engine.describeImage(textContext.handle(), imageBytes, mmprojPath, imagePrompt);
-            var answer = AlphaLocalChatTemplate.parseOutput(entry.family(), result, 0, 0);
-            if (answer.text().isBlank() || !answer.toolCalls().isEmpty()) {
-                throw new IOException("Local vision returned no usable description");
+            turn.requireActive();
+            try {
+                String result = engine.describeImage(textContext.handle(), prepared, mmprojPath, imagePrompt);
+                turn.requireActive();
+                var answer = AlphaLocalChatTemplate.parseOutput(entry.family(), result, 0, 0);
+                if (answer.text().isBlank() || !answer.toolCalls().isEmpty()) {
+                    throw new IOException("Local vision returned no usable description");
+                }
+                return answer.text();
+            } finally {
+                if (shouldReleaseVisionProjectorAfterTurn()) closeContextLocked();
             }
-            return answer.text();
         } finally {
-            if (visionAttempted && shouldReleaseVisionProjectorAfterTurn()) {
-                closeContextLocked();
-            }
-            releaseTextTurn(visionTurn);
+            releaseTextTurn(turn);
             scheduleIdleUnloadIfIdle();
         }
     }
@@ -1602,9 +1623,7 @@ public final class AlphaLocalInferenceHost {
                     boolean matched = cancel(req.optString("targetId", null));
                     writeLine(writer, new JSONObject().put("id", id).put("ok", true).put("cancelled", matched));
                 }
-                case "generate" -> handleGenerate(id, req, false, writer);
-                case "generate_stream" -> handleGenerate(id, req, true, writer);
-                case "describe_image" -> handleDescribeImage(id, req, writer);
+                case "generate", "generate_stream", "describe_image" -> handleGenerate(id, op, req, writer);
                 case "embed" -> handleEmbed(id, req, writer);
                 case "warmPii" -> handleWarmPii(id, req, writer);
                 case "scanPii" -> handleScanPii(id, req, writer);
@@ -1623,8 +1642,15 @@ public final class AlphaLocalInferenceHost {
         }
     }
 
-    private void handleGenerate(String id, JSONObject req, boolean stream, BufferedWriter writer)
+    private static JSONObject stoppedReply(TextTurn turn) throws JSONException {
+        return (turn.expired()
+            ? errorJson("TIMEOUT", "Local generation timed out")
+            : errorJson("CANCELLED", "Local generation cancelled")).put("id", turn.requestId);
+    }
+
+    private void handleGenerate(String id, String op, JSONObject req, BufferedWriter writer)
         throws IOException, JSONException {
+        boolean stream = "generate_stream".equals(op);
         long timeoutMs = 0L;
         if (req.has("timeoutMs")) {
             Object value = req.opt("timeoutMs");
@@ -1637,6 +1663,10 @@ public final class AlphaLocalInferenceHost {
             timeoutMs = req.getLong("timeoutMs");
         }
         TextTurn turn = new TextTurn(true, id, timeoutMs);
+        if ("describe_image".equals(op)) {
+            handleDescribeImage(turn, req, writer);
+            return;
+        }
         String modelId = req.optString("modelId", modelManager.activeModelId());
         List<AlphaLocalChatTemplate.ChatMessage> messages = AlphaLocalChatTemplate.parseMessages(req.optJSONArray("messages"));
         List<AlphaLocalChatTemplate.ToolSpec> tools = AlphaLocalChatTemplate.parseTools(req.optJSONArray("tools"));
@@ -1654,9 +1684,7 @@ public final class AlphaLocalInferenceHost {
             } : null;
             AlphaLocalChatTemplate.ParsedCompletion completion = generate(modelId, messages, tools, maxTokens, temperature, consumer, turn);
             if (turn.stopped()) {
-                JSONObject stopped = (turn.expired()
-                    ? errorJson("TIMEOUT", "Local generation timed out")
-                    : errorJson("CANCELLED", "Local generation cancelled")).put("id", id);
+                JSONObject stopped = stoppedReply(turn);
                 if (stream) stopped.put("event", "error");
                 writeLine(writer, stopped);
                 return;
@@ -1697,29 +1725,32 @@ public final class AlphaLocalInferenceHost {
         }
     }
 
-    private void handleDescribeImage(String id, JSONObject req, BufferedWriter writer)
+    private void handleDescribeImage(TextTurn turn, JSONObject req, BufferedWriter writer)
         throws IOException, JSONException {
+        JSONObject response;
         try {
-            writeLine(writer, describeImage(req).put("id", id));
+            response = describeImage(req, turn);
         } catch (InsufficientMemoryException lowMemory) {
-            writeLine(writer, errorJson(ERROR_INSUFFICIENT_MEMORY, lowMemory.getMessage()).put("id", id));
-        } catch (IllegalArgumentException | IOException failed) {
-            writeLine(writer, errorJson(
-                "VISION_FAILED",
-                failed.getMessage() == null ? "Local vision failed" : failed.getMessage()
-            ).put("id", id));
+            response = errorJson(ERROR_INSUFFICIENT_MEMORY, lowMemory.getMessage());
+        } catch (IllegalArgumentException | IllegalStateException | IOException failed) {
+            response = errorJson("VISION_FAILED", failed.getMessage() == null ? "Local vision failed" : failed.getMessage());
         }
+        writeLine(writer, turn.stopped() ? stoppedReply(turn) : response.put("id", turn.requestId));
     }
 
     JSONObject describeImage(JSONObject request) throws IOException, JSONException {
-        if (!(request.opt("imageBase64") instanceof String image)
+        return describeImage(request, new TextTurn(false));
+    }
+
+    private JSONObject describeImage(JSONObject request, TextTurn turn) throws IOException, JSONException {
+        if (!(request.opt("imageBase64") instanceof String image) || image.isEmpty()
             || (!request.isNull("prompt") && !(request.opt("prompt") instanceof String))
             || (!request.isNull("modelId") && !(request.opt("modelId") instanceof String))) {
             throw new IOException("Invalid image request");
         }
         String modelId = request.isNull("modelId") ? modelManager.activeModelId() : request.getString("modelId");
         String prompt = request.isNull("prompt") ? null : request.getString("prompt");
-        String text = describeImage(modelId, java.util.Base64.getDecoder().decode(image), prompt);
+        String text = describeImage(modelId, () -> java.util.Base64.getDecoder().decode(image), prompt, turn);
         return new JSONObject().put("ok", true).put("modelId", modelId).put("text", text);
     }
 
@@ -2199,7 +2230,15 @@ public final class AlphaLocalInferenceHost {
             }
         }
 
-        private static byte[] prepareVisionImage(byte[] image) throws IOException {
+        @Override public byte[] prepareVisionImage(byte[] image) throws IOException {
+            try {
+                return resizeVisionImage(image);
+            } catch (RuntimeException | OutOfMemoryError failed) {
+                throw new IOException("Image resize failed", failed);
+            }
+        }
+
+        private static byte[] resizeVisionImage(byte[] image) throws IOException {
             BitmapFactory.Options bounds = new BitmapFactory.Options();
             bounds.inJustDecodeBounds = true;
             BitmapFactory.decodeByteArray(image, 0, image.length, bounds);
@@ -2228,7 +2267,7 @@ public final class AlphaLocalInferenceHost {
         @Override public String describeImage(long contextHandle, byte[] imageBytes, String mmprojPath, String prompt) throws IOException {
             if (!ensureResolved() || describeImage == null || contextHandle == 0L) return null;
             try {
-                Object result = describeImage.invoke(null, contextHandle, prepareVisionImage(imageBytes), mmprojPath, prompt);
+                Object result = describeImage.invoke(null, contextHandle, imageBytes, mmprojPath, prompt);
                 return result instanceof String text ? text : null;
             } catch (ReflectiveOperationException | LinkageError | RuntimeException | OutOfMemoryError failed) {
                 throw new IOException("Native image description failed", failed);
