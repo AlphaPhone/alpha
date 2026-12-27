@@ -991,8 +991,8 @@ it('Works the labeled controls of foreground native apps through Ask Alpha (spec
   onTestFinished(() => window.history.replaceState(null, "", originalUrl));
   const { agent } = services(world);
   let receiptsOffline = true;
-  const { alpha } = await openOver(fakeWorld(world, { nativePlugins: { AlphaOverlayHost: endpoint }, agent: async (request) =>
-    receiptsOffline && request.url.endsWith("/receipt") ? new Response(null, { status: 503 }) : agent(request),
+  const { alpha } = await openOver(fakeWorld(world, { nativePlugins: { AlphaOverlayHost: endpoint }, agent: (request) =>
+    receiptsOffline && request.url.endsWith("/receipt") ? Promise.resolve(new Response(null, { status: 503 })) : agent(request),
   }), only("assistant"), { world, surface: { mode: "overlay" } });
   const runtime = assistant.runtime(alpha);
   await until(alpha, runtime, Conversation, (state) => state.ready && state.observing);
@@ -1029,7 +1029,8 @@ it('Works the labeled controls of foreground native apps through Ask Alpha (spec
       }));
       expect(review.journal.get(id)?.acknowledged).toBe(false);
       receiptsOffline = false;
-      await drawn(() => runtime.runPromise(MediaReview.use((media) => media.history(Effect.succeed(true)))));
+      const activity = (await import("../src/settings/index.tsx")).default.runtime(alpha);
+      await drawn(() => activity.runPromise(MediaReview.use((media) => media.history(Effect.succeed(true)))));
       expect(review.journal.get(id)?.acknowledged).toBe(true);
       expect(review.claims).toEqual([id]);
     }

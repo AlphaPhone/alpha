@@ -37,7 +37,7 @@ import { nativeReadingAvailable } from "../platform/index.vibe"
 import { ownerAt } from "../platform/index.vibe"
 import { Telephony, telephony as callTelephony } from "../platform/index.vibe"
 import { MediaExecutors } from "./executors.vibe"
-import { Talk, keepUpTo } from "./talk.vibe"
+import { Talk, keepUpTo, talk } from "./talk.vibe"
 import { sameBrowserPage } from "./words.ts"
 import { navigateFilesForReply, opensAtOnce } from "./views.vibe"
 import { isScreenOperation, sameInboxScreenDraft, screenCarded, screenGoesAhead, screenRunNow, screenSpotNow, screenWords, type InboxScreenDraft, type ScreenOperation, type ScreenVisit } from "./screen-control.vibe"
@@ -1699,12 +1699,10 @@ effect function hasReceipt(opened: Session, proposal: Proposal): boolean!! {
 }
 
 // spec/app/assistant/reply.md, "A receipt that could not reach the agent keeps its result and says it is not synced yet, until it is uploaded"
-effect function syncReceipts(opened: Session, source: "Enrollment" | "History"): void!! {
-  const board = Option.getOrUndefined(try Effect.serviceOption(Talk))?.board
-  const pending = board?.snapshot().mediaNotes.filter((note) => note.pendingSync !== undefined) ?? []
+effect function syncReceipts(opened: Session, board: Talk.Shape["board"], source: "Enrollment" | "History"): void!! {
+  const pending = board.snapshot().mediaNotes.filter((note) => note.pendingSync !== undefined)
   if (source === "History" && pending.length === 0) return
   try ignore(tryPromise(() => opened.execute.sync()))
-  if (board === undefined) return
   for (const note of pending) {
     if (note.offer === undefined || note.pendingSync === undefined) continue
     const entry = try boundReceipt(opened, note.offer.card, note.pendingSync.digest)
@@ -1716,6 +1714,7 @@ effect function syncReceipts(opened: Session, source: "Enrollment" | "History"):
 }
 
 const mediaReviewContext = effect {
+  const { board } = try Talk
   const agent = try Agent
   const { runtime, life } = agent
   const executors = try MediaExecutors
@@ -1785,7 +1784,7 @@ const mediaReviewContext = effect {
         try Effect.logWarning("Device action enrollment failed", cause instanceof Error ? cause.message : typeof cause)
         return undefined
       }))
-      if (fresh !== undefined) try syncReceipts(fresh, "Enrollment")
+      if (fresh !== undefined) try syncReceipts(fresh, board, "Enrollment")
       return latest
     })
   }
@@ -1911,7 +1910,7 @@ const mediaReviewContext = effect {
       const previous = latest
       const opened = try session()
       if (opened === undefined || !(try enrollmentIsCurrent(opened))) return undefined
-      if (opened === previous) try syncReceipts(opened, "History")
+      if (opened === previous) try syncReceipts(opened, board, "History")
       const answer = try proposals(opened)
       if (answer === undefined || new Set(answer.map((p) => p.id)).size !== answer.length || !(try current)) return undefined
       const shown = new Map<string, ListedAction>()
@@ -2138,7 +2137,7 @@ function makeChoosePhone(deps: {
   }
 }
 
-export const mediaReview = Layer.effect(MediaReview, effect {
+export const mediaReview = Layer.provide(Layer.effect(MediaReview, effect {
   const {
     executors, device, telephony, shell, layers, preferences, sameSms, voicemailTarget, lock, isLatest, scopes, pinnedFiles,
     messageTarget, session, proposals, enrollmentIsCurrent, reviewContext, readAttempt, postReadCompletion, history, workflowOffers, decideWorkflow, recipientName,
@@ -2369,4 +2368,4 @@ export const mediaReview = Layer.effect(MediaReview, effect {
       }) |> ensuring(%, clearPendingReadFor(board, card.id)))
     },
   }
-})
+}), talk)
