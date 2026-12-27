@@ -5,7 +5,7 @@ import { Agent } from "../platform/index.vibe"
 import { Documents, type DocumentAttachment } from "../platform/index.vibe"
 import type { NoteStore } from "../platform/index.vibe"
 import { launchOwnerAt } from "../platform/index.vibe"
-import { batchFits, fileBase64Cap, fits, imageBase64Cap, nameLimit, reencoded } from "../../gen/app__assistant__attachments.effect.vibe"
+import { batchFits, chatImageBase64Cap, fileBase64Cap, fits, imageBase64Cap, nameLimit, reencoded } from "../../gen/app__assistant__attachments.effect.vibe"
 import * as Composer from "../../gen/app__assistant__composer.effect.vibe"
 import { Machine as Conversation, inFlight } from "../../gen/app__assistant.effect.vibe"
 import { currentSurface, drawnView } from "../surface.ts"
@@ -144,7 +144,7 @@ effect function encoded(file: File, id: string, original?: string): (Attached | 
   if (!supportedAttachment(file.name, mimeType, file.size)) return undefined
   const convert = reencoded(image ? "Image" : "Document", file.size, images.includes(mimeType))
   return effect {
-    const fitted = convert ? try tryPromise(() => reencodeImage(file, [2048, 1600, 1280, 1024], [85, 72, 60], imageBase64Cap)) : file
+    const fitted = convert ? try tryPromise(() => reencodeImage(file, [2048, 1600, 1280, 1024, 768, 512], [85, 72, 60], chatImageBase64Cap)) : file
     if (fitted === undefined) return undefined
     const data = !convert && original !== undefined ? original : try tryPromise(() => read(fitted))
     if (data === "") return undefined

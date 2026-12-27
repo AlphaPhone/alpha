@@ -771,10 +771,10 @@ public final class AlphaLocalLlmTest {
 
     // spec/agent/index.md, "In local mode the phone fetches the chosen on-device model over an unmetered network"
     @Test public void inferenceHostSupportsMtpVisionAndIsolatedEmbeddingsWithoutEvictingTextContext() throws Exception {
-        assertNull(AlphaLocalInferenceHost.GemmaVisionResize.forBounds(480, 1344));
-        assertEquals(new AlphaLocalInferenceHost.GemmaVisionResize(528, 1173, 1),
+        assertNull(AlphaLocalInferenceHost.GemmaVisionResize.forBounds(336, 960));
+        assertEquals(new AlphaLocalInferenceHost.GemmaVisionResize(367, 816, 2),
             AlphaLocalInferenceHost.GemmaVisionResize.forBounds(810, 1800));
-        assertEquals(new AlphaLocalInferenceHost.GemmaVisionResize(1173, 528, 4),
+        assertEquals(new AlphaLocalInferenceHost.GemmaVisionResize(816, 367, 4),
             AlphaLocalInferenceHost.GemmaVisionResize.forBounds(4800, 2160));
         Path tempDir = Files.createTempDirectory("llm-");
         Path modelsDir = tempDir.resolve("models");

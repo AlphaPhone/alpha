@@ -1998,10 +1998,10 @@ public final class AlphaLocalInferenceHost {
         };
     }
 
-    /** Gemma 4 E2B config.json specifies 280 soft tokens with 3 by 3 pooling over 16-pixel patches. */
+    /** Gemma 4 pools three by three 16-pixel patches per visual token in the local inference copy. */
     record GemmaVisionResize(int width, int height, int sampleSize) {
         private static final int TOKEN_EDGE = 16 * 3;
-        private static final int IMAGE_TOKENS = 280;
+        private static final int IMAGE_TOKENS = 140;
 
         static GemmaVisionResize forBounds(int width, int height) {
             if (width <= 0 || height <= 0) throw new IllegalArgumentException("Invalid image dimensions");
