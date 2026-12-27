@@ -4538,11 +4538,17 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           messages: [
             { role: "user", content: earlier + overlay.replace("Press Delete", "Previous screen ".repeat(160)) },
             { role: "user", content: ownerRequest + overlay + note },
+            { role: "user", content: [
+              { type: "text", text: "Describe this" + overlay.slice(0, 11) },
+              { type: "text", text: overlay.slice(11) + note },
+              { type: "image", image: Buffer.from("earlier"), description: "A green door." },
+            ] },
             current, ...continuation,
           ],
         });
         expect(requests[5]?.messages).toMatchObject([
-          { content: earlier }, { content: ownerRequest + note }, current, ...continuation,
+          { content: earlier }, { content: ownerRequest + note },
+          { content: "Describe this" + note + "\n[Earlier image data: A green door.]" }, current, ...continuation,
         ]);
       },
     );

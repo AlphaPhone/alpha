@@ -26,6 +26,7 @@ import {
   type LocalWireTool,
   MAX_LOCAL_PROMPT_CHARS,
   MAX_LOCAL_TOOLS_CHARS,
+  ownerPrefix,
   parseJsonRecord,
   withoutOverlayContext,
 } from "./local-compactor.ts";
@@ -525,8 +526,13 @@ async function wireMessagesOf(
   }
   const messageList = params.messages ?? [];
   const files = (params.attachments ?? []).map((file) => ({ type: "file", ...file }));
-  const owner = messageList.findLastIndex((msg) => msg.role === "user"
-    && !(typeof msg.content === "string" && msg.content.startsWith(HOST_CUE_PREFIX)));
+  const owner = messageList.findLastIndex(({ role, content }) => role === "user"
+    && (typeof content !== "string" || !content.startsWith(HOST_CUE_PREFIX) || content.includes(HOST_NOTE_SEPARATOR)));
+  const turnText = (index: number, content: string): string => {
+    if (index >= owner || messageList[index]?.role !== "user") return content;
+    const words = ownerPrefix({ role: "user", content }) || content;
+    return withoutOverlayContext(words) + content.slice(words.length);
+  };
   const question = messageList[owner]?.content;
   const followUp = !files.length && typeof question === "string" ? visionPromptFromText(question) : "";
   const prior = /^(?:please )?(?:read|describe|what .{0,100}(?:in|on|from)) (?:the )?(?:previous|earlier|last) (?:screenshot|image|photo|picture)[?.!]?$/iu.test(followUp)
@@ -548,7 +554,7 @@ async function wireMessagesOf(
         else images.add(partImage(p, current && (parts.length === 2 || hasGuidance) && textPieces.length === 1));
       } else otherPart = true;
     }
-    const text = textPieces.join("");
+    const text = turnText(index, textPieces.join(""));
     const rendered = text ? [text] : [];
     if (earlier.length) {
       const summary = compactLocalPromptText(earlier.join("\n"), LOCAL_PROMPT_HEAD_CHARS);
@@ -576,7 +582,7 @@ async function wireMessagesOf(
     const parts: readonly unknown[] = Array.isArray(rawContent) ? rawContent : [{ type: "text", text }];
     const content = (index === owner && files.length) || Array.isArray(rawContent)
       ? await renderParts(index === owner ? [...parts, ...files] : parts, index)
-      : text;
+      : turnText(index, text);
     const rawCalls: readonly unknown[] = Array.isArray(msg.toolCalls) ? (msg.toolCalls as readonly unknown[]) : [];
     const calls = rawCalls.map((call) => {
       const c = asRecord(call);
