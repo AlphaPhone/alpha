@@ -1,7 +1,7 @@
 // spec/app/browser/index.md, "Story: Let the agent open a page"; spec/app/browser/index.md, "A page the owner's whole message asked for opens at once, typed or spoken, and any other page waits for the owner's Open"; spec/app/photos/agent.md, "Story: Let Alpha read my library"; spec/app/messages/composer.md, "The agent's draft goes into the open conversation's draft only while it is empty, and never sends"; spec/app/assistant/index.md, "Alpha asks the agent to warm up at launch, on return to the foreground, after a sign-in and when Ask Alpha is raised from its bar, only while the agent can answer, and shows nothing of it"
 // spec/app/camera/agent.md, "A capture is taken only when the phone saved a photo it names; any other answer, or the camera released first, is uncertain"
 // spec/app/contacts/agent.md, "Only the owner approves, only what is shown as it is now, and only when the phone has ruled out an emergency call"
-import { DeviceExecution, NOT_DISPATCHED, RuntimeRequestError, type ConversationRecord, type DeviceAgent, type ExecutorCall, type JournalIdentity, type RuntimeRequestHeaders } from "@elizaos/agent"
+import { DeviceExecution, NOT_DISPATCHED, RuntimeRequestError, type ApproveResult, type ConversationRecord, type DeviceAgent, type ExecutorCall, type JournalIdentity, type RuntimeRequestHeaders } from "@elizaos/agent"
 import { capabilityNamesOf, mayRunDirectly, readOperation, readResult, type DeviceOperation } from "@elizaos/agent"
 import { contactWriteAdvertised } from "@elizaos/os-bridges"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
@@ -10,6 +10,7 @@ import { PHONE_WORKFLOW_CALENDAR_ANCHOR_PROTOCOL, type PhoneDeviceTarget, type W
 import { Machine as Conversation } from "../../gen/app__assistant.effect.vibe"
 import { pageReviewChoice } from "../../gen/app__assistant__cards.effect.vibe"
 import { Machine as Chats } from "../../gen/app__assistant__chats.effect.vibe"
+import { unsynced } from "../../gen/app__assistant__reply.effect.vibe"
 import { Machine as Messages } from "../../gen/app__messages.effect.vibe"
 import { Machine as Shell, type Detent, type View, agentOpenView, canAgentOpenFilesFrom, showing } from "../../gen/app__shell.effect.vibe"
 import * as Layers from "../../gen/app__shell__layers.effect.vibe"
@@ -196,7 +197,7 @@ const claim = Schema.Struct({ digest: Schema.NonEmptyString, proposal: Schema.St
 const journalBinding = Schema.Struct({
   proposalId: Schema.NonEmptyString, digest: Schema.NonEmptyString, ownerId: Schema.NonEmptyString,
   agentId: Schema.NonEmptyString, origin: Schema.NonEmptyString, installationId: Schema.NonEmptyString,
-  enrollmentId: Schema.NonEmptyString, agentAttemptId: Schema.optionalKey(Schema.NonEmptyString),
+  enrollmentId: Schema.NonEmptyString, agentAttemptId: Schema.optionalKey(Schema.NonEmptyString), acknowledged: Schema.Boolean,
 })
 const readReceipt = Schema.Struct({ ...journalBinding.fields, operationId: Schema.NonEmptyString, operation: Schema.NonEmptyString,
   agentAttemptId: Schema.NonEmptyString, acknowledged: Schema.Literal(true), evidence: Schema.Struct({ result: Schema.Unknown }),
@@ -655,6 +656,7 @@ export interface MediaNote {
   readonly conversation: number
   readonly text: string
   readonly offer?: OfferedBy & { readonly card: string }
+  readonly pendingSync?: { readonly digest: string; readonly result: string }
 }
 
 /** The notes that stand under the reply that offered their card. */
@@ -934,9 +936,15 @@ export interface SpokenReadOutcome {
   readonly notes: readonly string[]
 }
 
-interface ScreenReceipt {
+interface ScreenReceipt extends Pick<MediaNote, "text" | "pendingSync"> {
   readonly offer: NonNullable<MediaNote["offer"]>
-  readonly text: string
+}
+
+// spec/app/assistant/reply.md, "A receipt that could not reach the agent keeps its result and says it is not synced yet, until it is uploaded"
+function screenResult(text: string, digest: string, result: ApproveResult | undefined): Pick<MediaNote, "text" | "pendingSync"> {
+  return result?.kind === "settled" && unsynced(result.synced, false)
+    ? { text: `${text} Receipt not synced yet.`, pendingSync: { digest, result: text } }
+    : { text }
 }
 
 interface OpenOutcome {
@@ -1424,7 +1432,7 @@ function askedOpens(context: AskedOpenContext): MediaReview.Shape["openAsked"] {
             : outcome === "NoEffect" ? "Nothing changed."
             : done?.kind === "invalid" || done?.kind === "noAuthority" ? notStarted
             : "Alpha couldn’t confirm the screen action."
-          receipts.push({ text, offer: { ...offered, card: id } })
+          receipts.push({ ...screenResult(text, offer.digest, done), offer: { ...offered, card: id } })
         }
         if (outcome !== "Applied") return stopped
       }
@@ -1677,14 +1685,34 @@ function pendingProposals(context: PendingReviewContext): MediaReview.Shape["pen
 const readyToDecline = (proposal: Proposal, at: number) => proposal.state === "pending" && Date.parse(proposal.expiresAt) > at
 const toSettle = (proposal: Proposal) => proposal.state === "executing" || proposal.state === "reconciliation_required"
 
-effect function hasReceipt(opened: Session, proposal: Proposal): boolean!! {
-  if (proposal.execution === undefined) return false
-  const decoded = (tryPromise(() => journal().get(proposal.id)) |> flatMap(%, Schema.decodeUnknownEffect(journalBinding))) catch () => undefined
-  if (decoded === undefined) return false
+effect function boundReceipt(opened: Session, id: string, digest: string) {
+  const decoded = (tryPromise(() => journal(registered("ElizaActionJournal")).get(id)) |> flatMap(%, Schema.decodeUnknownEffect(journalBinding))) catch () => undefined
+  if (decoded === undefined) return undefined
   const { identity } = opened
-  return decoded.proposalId === proposal.id && decoded.digest === proposal.digest && decoded.ownerId === identity.ownerId
+  return decoded.proposalId === id && decoded.digest === digest && decoded.ownerId === identity.ownerId
     && decoded.agentId === identity.agentId && decoded.origin === identity.origin && decoded.installationId === identity.installationId
-    && decoded.enrollmentId === identity.enrollmentId && decoded.agentAttemptId === proposal.execution.attemptId
+    && decoded.enrollmentId === identity.enrollmentId ? decoded : undefined
+}
+
+effect function hasReceipt(opened: Session, proposal: Proposal): boolean!! {
+  return proposal.execution !== undefined && (try boundReceipt(opened, proposal.id, proposal.digest))?.agentAttemptId === proposal.execution.attemptId
+}
+
+// spec/app/assistant/reply.md, "A receipt that could not reach the agent keeps its result and says it is not synced yet, until it is uploaded"
+effect function syncReceipts(opened: Session, source: "Enrollment" | "History"): void!! {
+  const board = Option.getOrUndefined(try Effect.serviceOption(Talk))?.board
+  const pending = board?.snapshot().mediaNotes.filter((note) => note.pendingSync !== undefined) ?? []
+  if (source === "History" && pending.length === 0) return
+  try ignore(tryPromise(() => opened.execute.sync()))
+  if (board === undefined) return
+  for (const note of pending) {
+    if (note.offer === undefined || note.pendingSync === undefined) continue
+    const entry = try boundReceipt(opened, note.offer.card, note.pendingSync.digest)
+    if (!entry?.acknowledged) continue
+    const notes = board.snapshot().mediaNotes
+    const synced = { conversation: note.conversation, offer: note.offer, text: note.pendingSync.result }
+    if (notes.includes(note)) board.change({ mediaNotes: notes.map((one) => one === note ? synced : one) })
+  }
 }
 
 const mediaReviewContext = effect {
@@ -1757,7 +1785,7 @@ const mediaReviewContext = effect {
         try Effect.logWarning("Device action enrollment failed", cause instanceof Error ? cause.message : typeof cause)
         return undefined
       }))
-      if (fresh !== undefined) try ignore(tryPromise(() => fresh.execute.sync()))
+      if (fresh !== undefined) try syncReceipts(fresh, "Enrollment")
       return latest
     })
   }
@@ -1880,8 +1908,10 @@ const mediaReviewContext = effect {
   const history: Pick<MediaReview.Shape, "history" | "settle"> = {
     effect history(current) {
       if (!(try current)) return undefined
+      const previous = latest
       const opened = try session()
       if (opened === undefined || !(try enrollmentIsCurrent(opened))) return undefined
+      if (opened === previous) try syncReceipts(opened, "History")
       const answer = try proposals(opened)
       if (answer === undefined || new Set(answer.map((p) => p.id)).size !== answer.length || !(try current)) return undefined
       const shown = new Map<string, ListedAction>()
@@ -2255,11 +2285,12 @@ export const mediaReview = Layer.effect(MediaReview, effect {
         }
         if (!board.snapshot().media.includes(deciding ?? card)) return
         if (deciding === undefined) replace(card)
-        const report = (text: string) => {
+        const report = (text: string, result?: ApproveResult) => {
           const { media, mediaNotes } = board.snapshot()
           const offer = card.offeredBy === undefined || media.some((one) => one.id === card.id) ? undefined : { ...card.offeredBy, card: card.id }
           if (text.trim() === "" && offer === undefined) return
-          board.change({ mediaNotes: noted(mediaNotes, { conversation: card.conversation, text, ...(offer === undefined ? {} : { offer }) }) })
+          const receipt = isScreenOperation(card.operation) && offer !== undefined ? screenResult(text, card.digest, result) : { text }
+          board.change({ mediaNotes: noted(mediaNotes, { conversation: card.conversation, ...receipt, ...(offer === undefined ? {} : { offer }) }) })
         }
         if (!live || held === undefined) {
           if (deciding !== undefined) replace(deciding)
@@ -2334,7 +2365,7 @@ export const mediaReview = Layer.effect(MediaReview, effect {
           : filesOutcome !== undefined ? filesCompletion(filesOutcome)
           : result.result.tag === "Applied" ? completion(card.operation, resolvedContactMode)
           : card.operation.type === "calendar_availability" ? "Nothing was shared." : "Nothing changed."
-        report(note)
+        report(note, result)
       }) |> ensuring(%, clearPendingReadFor(board, card.id)))
     },
   }

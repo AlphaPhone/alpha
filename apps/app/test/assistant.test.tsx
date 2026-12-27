@@ -31,6 +31,7 @@ import { answerChoice } from "../src/assistant/assistant.vibe";
 import type { ScreenOperation } from "../src/assistant/screen-control.vibe";
 import { openingReceipt, screenViewIds } from "../src/assistant/views.vibe";
 import { Talk } from "../src/assistant/talk.vibe";
+import { MediaReview } from "../src/assistant/media-review.vibe";
 import { CalendarReviews } from "../src/calendar/reviews.vibe";
 import { sameBrowserPage } from "../src/assistant/words.ts";
 import { MailQuestions } from "../src/inbox/mail-context.vibe";
@@ -43,7 +44,7 @@ import { calendarThenReminders, draftKey, untoldStep } from "./fakes/ask.ts";
 import { tapNotice } from "./fakes/messaging.ts";
 import { prepared } from "./fakes/notes.ts";
 import { type Faked, listenerCount } from "./fakes/phone.ts";
-import { installSmsDefault, scene } from "./fakes/scene.ts";
+import { installSmsDefault, scene, services } from "./fakes/scene.ts";
 import { bindDirect } from "./review-support.tsx";
 import { alsoPending, textReview } from "./fakes/text-review.ts";
 import { fakeWorld } from "./fakes/world.vibe";
@@ -988,7 +989,11 @@ it('Works the labeled controls of foreground native apps through Ask Alpha (spec
   const originalUrl = window.location.href;
   window.history.replaceState(null, "", "?surface=overlay");
   onTestFinished(() => window.history.replaceState(null, "", originalUrl));
-  const { alpha } = await openOver(fakeWorld(world, { nativePlugins: { AlphaOverlayHost: endpoint } }), only("assistant"), { world, surface: { mode: "overlay" } });
+  const { agent } = services(world);
+  let receiptsOffline = true;
+  const { alpha } = await openOver(fakeWorld(world, { nativePlugins: { AlphaOverlayHost: endpoint }, agent: async (request) =>
+    receiptsOffline && request.url.endsWith("/receipt") ? new Response(null, { status: 503 }) : agent(request),
+  }), only("assistant"), { world, surface: { mode: "overlay" } });
   const runtime = assistant.runtime(alpha);
   await until(alpha, runtime, Conversation, (state) => state.ready && state.observing);
   // spec/app/assistant/entry.md, "Story: Summon my assistant from anywhere on the phone"
@@ -1014,11 +1019,26 @@ it('Works the labeled controls of foreground native apps through Ask Alpha (spec
     await until(alpha, runtime, Composer, (state) => state.draft.sync === "Kept" && state.editor.text);
     await press("Send");
     await vi.waitFor(() => expect(world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "notes" } }));
+    // spec/app/assistant/reply.md, "A receipt that could not reach the agent keeps its result and says it is not synced yet, until it is uploaded"
+    if (receiptsOffline) {
+      await drawn(() => vi.waitFor(() => {
+        const text = document.querySelector("[data-alpha-device-receipt]")?.textContent;
+        expect(text).toContain(operation.label);
+        expect(text).toMatch(/not synced yet/iu);
+        expect(text).not.toContain(fillSearch.value);
+      }));
+      expect(review.journal.get(id)?.acknowledged).toBe(false);
+      receiptsOffline = false;
+      await drawn(() => runtime.runPromise(MediaReview.use((media) => media.history(Effect.succeed(true)))));
+      expect(review.journal.get(id)?.acknowledged).toBe(true);
+      expect(review.claims).toEqual([id]);
+    }
     await vi.waitFor(() => expect(review.receipts.at(-1)).toMatchObject({ outcome, operationId: id }), { timeout: 10_000 });
     await drawn(() => vi.waitFor(() => {
       const shown = [...document.querySelectorAll("[data-alpha-device-receipt]")];
       expect(shown).toHaveLength(review.receipts.length);
       const text = shown.at(-1)?.textContent;
+      expect(text).not.toMatch(/not synced yet/iu);
       if (outcome === "applied") expect(text).toContain(operation.label);
       else expect(text).toMatch(/couldn’t confirm/u);
       if (operation.type === "screen_fill") expect(text).not.toContain(operation.value);
