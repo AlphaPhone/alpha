@@ -1759,7 +1759,10 @@ is open and which fields are on it?” also ask for the current screen.
 A standalone request to list the visible fields, buttons or controls
 reads those same public labels locally. When I ask for just fields or
 just buttons in the launcher, I hear the labels of that kind in view,
-without unrelated controls or body text. A question about available
+without unrelated controls or body text. A plain question about a
+mounted launcher screen can be answered from that view without waiting
+for device action enrollment, chat binding or saved note folders.
+A question about available
 timer presets reads the visible, enabled durations. It never starts a
 timer, presses a control or waits for chat. A request that also asks for an action is not a screen read.
 In native Browser a question about its controls uses the mounted controls even

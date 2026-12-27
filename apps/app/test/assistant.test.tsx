@@ -807,6 +807,26 @@ it('Describe Home, then press the Notes control explicitly named by the owner (s
   }));
   expect(document.querySelector("section[aria-label='Ask Alpha'] [data-screen-withheld]")).toBeNull();
 
+  await drawn(() => vi.waitFor(() => expect(button("New note")).toBeDefined(), { timeout: 10_000 }));
+  // spec/app/shell/index.md, "Opening an app shows it on top, with Ask Alpha where it was unless the full screen would hide the app"
+  await until(alpha, alpha.runtime, Shell, (s) => s.assistant !== "Bar" && s.assistant !== "Full");
+  await until(alpha, runtime, Conversation, (s) => s.observing && s.context.showing.tag === "App" && s.context.showing.view === "Notes");
+  await until(alpha, runtime, Composer, (s) => s.slot === "Open" && s.away === "Free");
+  // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": an answer from the Notes controls need not wait for Android's device action capabilities.
+  const contacts = Promise.withResolvers<void>();
+  world.telephony.contactStatusGate = contacts.promise;
+  try {
+    write("What buttons are available?");
+    await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept" && s.editor.text);
+    await press("Send");
+    await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 3 && s.turn.reply === "Complete");
+    await drawn(() => vi.waitFor(() => expect([...document.querySelectorAll("[role='log'] article")].at(-1)?.textContent).toContain("New note")));
+    expect(world.ask.said).toEqual(["What is on Home?", "Press Notes"]);
+  } finally {
+    contacts.resolve();
+    delete world.telephony.contactStatusGate;
+  }
+  await until(alpha, runtime, Composer, (s) => s.slot === "Open" && s.away === "Free");
   Object.assign(review.proposal, { id: "press-new-note", state: "pending" });
   review.proposal.payload.operation = { type: "screen_press", label: "New note" };
   world.ask.nextReplyChunks = ["Review it on your phone."];
@@ -814,9 +834,6 @@ it('Describe Home, then press the Notes control explicitly named by the owner (s
     review.proposal.payload.requestMessageId = undefined;
     return [{ action: "PROPOSE_DEVICE_ACTION", data: { proposalId: review.proposal.id, state: "pending", executed: false, approvalRequired: true, awaitingUserInput: true } }];
   };
-  await drawn(() => vi.waitFor(() => expect(button("New note")).toBeDefined(), { timeout: 10_000 }));
-  // spec/app/shell/index.md, "Opening an app shows it on top, with Ask Alpha where it was unless the full screen would hide the app"
-  await until(alpha, alpha.runtime, Shell, (s) => s.assistant !== "Bar" && s.assistant !== "Full");
   write("Start a fresh one");
   await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept");
   await press("Send");

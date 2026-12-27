@@ -68,7 +68,7 @@ import { Job, answer, applying, asides, contained, fieldsOf, filledStore, follow
 import { Time } from "../runtime/index.vibe"
 import { type SpokenChatContext, type SpokenChatLease, type TalkTurnGuard, VoiceWords, noteTalkTurn } from "../voice/voice.vibe"
 import { FileContext, documentObservation } from "./file-context.vibe"
-import { inboxDraftOnScreen, nativeScreenShown, screenReadCommand, screenReadReply, screenPanelCommand, screenSensitive, screenShown, screenVisit, type CapturedScreen, type InboxScreenDraft, type ScreenVisit } from "./screen-control.vibe"
+import { inboxDraftOnScreen, nativeScreenShown, publicScreenFocus, screenReadCommand, screenReadReply, screenPanelCommand, screenSensitive, screenShown, screenVisit, type CapturedScreen, type InboxScreenDraft, type ScreenVisit } from "./screen-control.vibe"
 import { MapsContext, mapsDirectionsIn, openMapsDirections, relayingMaps } from "./maps-context.vibe"
 import { type MediaCard, MediaReview, mediaReview, noted, ranDirect, recordScreenReceipts, standing } from "./media-review.vibe"
 import {
@@ -1134,6 +1134,7 @@ function phoneCommandForTurn<F extends { readonly id: string; readonly mimeType:
   captured: Parameters<typeof screenReadCommand>[1],
   review: ReturnType<typeof screenPanelCommand>,
   pending: PendingReviewSnapshot,
+  mountedRead: ReturnType<typeof screenReadCommand>,
 ) {
   const finish: Conversation.Event = request === undefined ? { type: "finishCommand", ticket } : { type: "finishCommsCommand", ticket }
   const mayFinish = Conversation.enabled(current, finish)
@@ -1146,7 +1147,7 @@ function phoneCommandForTurn<F extends { readonly id: string; readonly mimeType:
   })
   const plainScreen = mayFinish && (plainWords !== undefined || (request !== undefined && request.reviewed === undefined))
     && attachedPage === undefined && !attachesOpenFile
-  const screenRead = plainScreen ? screenReadCommand(text, captured) : undefined
+  const screenRead = plainScreen ? mountedRead ?? screenReadCommand(text, captured) : undefined
   const ownerReview = plainCommand && plainScreen && /^(?:approve it|(?:tap|press|click) approve)[.!]?$/iu.test(text)
     && pending.summaries.some((item) => item.status === "awaiting_decision" && pending.targets.get(item.id)?.target === "media")
   const command = mode !== undefined ? { kind: "mode", mode } as const
@@ -1311,15 +1312,25 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
     const review = try MediaReview
     const transcript = staged?.transcript
     const needsStructured = held.mail || held.transcript || attachedPage !== undefined
+    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
+    const view = viewOf(context.showing)
+    const surface = currentSurface().mode
+    const candidate = told && plainWords !== undefined && attachedPage === undefined && localPanel === undefined
+      && !context.sensitive && view !== "files" && (surface === "launcher" || surface === "integrated")
+      && publicScreenFocus(plainWords) !== undefined ? try conversation.get() : undefined
+    const mounted = candidate?.observing === true && candidate.context.revision === context.revision && !candidate.context.sensitive
+      && Conversation.enabled(candidate, { type: "finishCommand", ticket }) && (try screenReadingAllowed(context))
+      ? screenShown(view, context.revision, context.sensitive, told, true, text) : undefined
+    const local = mounted?.place?.kind === "dom" ? screenReadCommand(text, mounted) : undefined
     // spec/app/files/index.md, "An explicit request to open or filter Files may act directly on the same idle Files view"
-    const mayAskFilesBase = !context.sensitive && choice === undefined && request === undefined && told && !held.mail && !held.transcript && files.length === 0 && quoted === undefined
+    const mayAskFilesBase = local === undefined && !context.sensitive && plainWords !== undefined && told
     const [enrolled, requestedFilesRaw, outsideOriginRaw, optionalFieldsOk, observed] = try Effect.all([
-      context.sensitive || choice !== undefined ? succeed(undefined) : review.session(),
-      mayAskFilesBase && viewOf(context.showing) === "files" ? review.filesContext() : succeed(undefined),
-      mayAskFilesBase && viewOf(context.showing) !== "files" ? review.filesOrigin() : succeed(undefined),
+      context.sensitive || choice !== undefined || local !== undefined ? succeed(undefined) : review.session(),
+      mayAskFilesBase && view === "files" ? review.filesContext() : succeed(undefined),
+      mayAskFilesBase && view !== "files" ? review.filesOrigin() : succeed(undefined),
       choice === undefined ? ensureOptionalFieldsSupport(told, needsStructured) : succeed(false),
       files.length === 0 ? succeed(undefined) : (board.draftSeat === seat ? succeed(seat.authority) : attachmentAuthority()),
-      controller.conversation?.id !== known.record.id ? ignore(tryPromise(() => controller.bind(known.record))) : Effect.void,
+      local === undefined && controller.conversation?.id !== known.record.id ? ignore(tryPromise(() => controller.bind(known.record))) : Effect.void,
     ], { concurrency: "unbounded" })
     const requestedFiles = enrolled !== undefined ? requestedFilesRaw : undefined
     const outsideOrigin = enrolled !== undefined ? outsideOriginRaw : undefined
@@ -1340,7 +1351,10 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
     }
     // spec/app/assistant/context.md, "A reviewed email or voice-note transcript flag travels in structured turn context, never inside the owner's request text"
     const pendingBeforeTurn = try turnReviews(board, chats.chosen, known.record.id, context.revision, context.sensitive, effectiveTold)
-    const { metadata: screen, captured, sms, attachment: openFile } = try screenTold(effectiveTold, context, pendingBeforeTurn.summaries.length > 0, reading, transcript?.offered, mailReview.email, attachedPage?.offered, attachedPage === undefined ? plainWords : undefined)
+    const turnScreen: ScreenTold = local === undefined
+      ? try screenTold(effectiveTold, context, pendingBeforeTurn.summaries.length > 0, reading, transcript?.offered, mailReview.email, attachedPage?.offered, attachedPage === undefined ? plainWords : undefined)
+      : { captured: mounted, metadata: undefined, sms: undefined, attachment: undefined }
+    const { metadata: screen, captured, sms, attachment: openFile } = turnScreen
     const visit = screenVisit(captured, choice === undefined && request === undefined ? text : "")
     const inboxDraft = screen?.screen?.view === "inbox" ? inboxDraftOnScreen() : undefined
     const selected = screen?.observation?.selectedObject
@@ -1365,8 +1379,9 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
     // spec/app/assistant/index.md, "An explicit voice mode command can answer on this phone"
     // spec/app/assistant/index.md, "A screen command from Messages, Phone or Contacts can finish on this phone"
     const { readableOpenFile, attachesOpenFile, command, finish } = phoneCommandForTurn(
-      plainWords, request, current, ticket, text, context, attachedPage, openFile, files, captured, localPanel, pendingBeforeTurn,
+      plainWords, request, current, ticket, text, context, attachedPage, openFile, files, captured, localPanel, pendingBeforeTurn, local,
     )
+    if (local !== undefined && command?.kind !== "screen") return try endRefused(queue, ticket, true)
     const mine = outgoingLine(ticket, text, quoted?.text, files, command !== undefined)
     board.append(pageTicket, chats.chosen, mine)
     board.lastSent = text

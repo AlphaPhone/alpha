@@ -158,6 +158,15 @@ function hasScreenWords(description: ScreenDescription): boolean {
   return description.controls.length > 0 || description.text.trim() !== ""
 }
 
+/** Whole questions that ask only for the mounted screen, independent of the app or layer. */
+export function publicScreenFocus(request: string): ScreenList | "screen" | undefined {
+  const topic = (controlQuestion.exec(request) ?? listControls.exec(request))?.[1]?.toLowerCase()
+  if (topic === "fields" || topic === "buttons") return {
+    role: topic === "fields" ? "field" : "button", enabledOnly: /\b(?:available|enabled)\b/iu.test(request),
+  }
+  return topic || explicitScreenRead.test(request) || panelQuestion.test(request) ? "screen" : undefined
+}
+
 /** A whole request to read the active view from the same observation the turn could send. */
 export function screenReadCommand(words: string, captured: CapturedScreen | undefined): ScreenRead | undefined {
   const request = words.trim()
@@ -165,15 +174,12 @@ export function screenReadCommand(words: string, captured: CapturedScreen | unde
   const listNotes = pair && captured?.description.view === "notes" && captured.place?.kind === "dom"
     && captured.place.layer === undefined && captured.description.text.split("\n").includes("No notes")
     && captured.place.root.querySelector('[data-alpha-subview="notes-list"]') !== null
-  const topic = (controlQuestion.exec(request) ?? listControls.exec(request))?.[1]?.toLowerCase()
-  let focus: ScreenFocus = "screen"
+  const direct = publicScreenFocus(request)
+  let focus: ScreenFocus = direct ?? "screen"
   if (readAgenda.test(request)) focus = "agenda"
   else if (listSections.test(request) || (pair && !listNotes)) focus = "sections"
-  else if (topic === "fields" || topic === "buttons") focus = {
-    role: topic === "fields" ? "field" : "button", enabledOnly: /\b(?:available|enabled)\b/iu.test(request),
-  }
   else if (timerPresets.test(request) && (!captured || captured.description.view === "clock")) focus = { role: "preset", enabledOnly: true }
-  else if (!listNotes && !topic && !explicitScreenRead.test(request) && !panelQuestion.test(request)) return undefined
+  else if (!listNotes && direct === undefined) return undefined
   if (focus === "sections" && captured !== undefined && captured.description.layer !== walletSectionsLayer) return undefined
   if (captured === undefined || !hasScreenWords(captured.description)) return { kind: "unavailable" }
   if (focus === "agenda" && (captured.description.view !== "home" || captured.description.layer !== undefined)) return { kind: "unavailable" }
