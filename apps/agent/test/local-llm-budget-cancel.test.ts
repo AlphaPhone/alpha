@@ -2,9 +2,11 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { runWithTrajectoryContext, type IAgentRuntime } from "@elizaos/core";
+import { deviceOwner, deviceTurnPort } from "@elizaos/agent-host";
+import { type AgentRuntime, type IAgentRuntime, runWithTrajectoryContext, SecretSwapSession, stringToUuid } from "@elizaos/core";
+import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
-import { compactLocalUdsTools } from "../src/plugins/local-compactor.ts";
+import { compactLocalUdsTools, HOST_CONTACT_GUIDANCE } from "../src/plugins/local-compactor.ts";
 import {
   AlphaLocalLlmController,
   compactLocalPromptText,
@@ -117,6 +119,60 @@ function buildOversizedProposalTool(includeScreenBranches: boolean): {
 }
 
 describe('Local UDS tool-schema budget, abort cancel, and warm-up (spec/agent/index.md, "In local mode a text turn is answered on the phone or not at all")', () => {
+  it("recovers only the current device turn's exact screenshot when privacy filtering rewrites its data URL", async () => {
+    const agentId = stringToUuid("vision-agent");
+    const entityId = stringToUuid("vision-owner");
+    const roomId = stringToUuid("vision-room");
+    const text = "What is the title on this screenshot?";
+    const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    const url = `data:image/png;base64,${data}`;
+    const secretSwapSession = new SecretSwapSession({ knownSecrets: { token: data }, stableKey: roomId });
+    const protectedUrl = secretSwapSession.substituteText(url);
+    const phone = secretSwapSession.substituteText("+12025550123");
+    expect(protectedUrl).not.toBe(url);
+    const frames: Record<string, unknown>[] = [];
+    await withUdsHost("alpha-local-image-", (frame, socket) => {
+      frames.push(frame);
+      socket.end(`${JSON.stringify({ id: frame.id, ok: true, text: "Clock" })}\n`);
+    }, async (controller) => {
+      const ask = async (image: string, session = secretSwapSession, expired = false, guidance = false) => {
+        const id = stringToUuid(`image-${image}-${expired}`);
+        const saved = { id, roomId, agentId, entityId, content: { source: "device", text } };
+        const runtime = {
+          agentId, character: { name: "Alpha" }, adapter: {},
+          getMemoryById: (key: string) => Promise.resolve(key === id ? saved : null),
+        } as unknown as AgentRuntime;
+        const port = deviceTurnPort(runtime, () => Effect.succeed(deviceOwner(agentId, entityId)), { viewsAllowed: true, completesReads: false });
+        const live = await port.begin({
+          headers: new Map(), conversationId: roomId, requestId: id, signal: new AbortController().signal,
+          message: { ...saved, ...(expired ? { createdAt: 1 } : {}), content: {
+            ...saved.content, attachments: [{ id: "one", mimeType: "image/png", url }],
+          } },
+        });
+        if (!live) throw new Error("Missing device turn");
+        try {
+          return await live.run(async () => runWithTrajectoryContext({ roomId, messageId: id, secretSwapSession: session }, () =>
+            controller.generate({ messages: [{ role: "user", content: [
+              { type: "text", text: `${text}\n\nNote from the agent host, not the person:\nScreen context.` },
+              { type: "image", mediaType: "image/png", image },
+              ...(guidance ? [{ type: "text", text: `${HOST_CONTACT_GUIDANCE.trimStart()}${phone}: phone.` }] : []),
+            ] }] }, runtime)));
+        } finally {
+          await live.end();
+        }
+      };
+      await ask(protectedUrl, new SecretSwapSession({ stableKey: roomId }));
+      await ask(`${protectedUrl}AA`);
+      await ask(url.replace("iVBOR", "iVBOT"));
+      await expect(ask(protectedUrl, secretSwapSession, true)).rejects.toThrow("expired");
+      expect(frames).toEqual([]);
+      await expect(ask(protectedUrl)).resolves.toContain("Clock");
+      await expect(ask(protectedUrl, secretSwapSession, false, true)).resolves.toContain("Clock");
+      const expected = { op: "describe_image", imageBase64: data, prompt: text };
+      expect(frames).toMatchObject([expected, expected]);
+    });
+  });
+
   // spec/agent/index.md, "Story: Run Alpha's agent on the phone"; spec/agent/index.md, "In local mode a text turn is answered on the phone or not at all"
   it("preserves the planner's short answer and tool cue boundary across local prompt compaction", async () => {
     const rule = "Begin all text with one tag the person never sees: [promise] when saying you heard a request or will act (only in the cue field of the first tool call), or [answer] for your complete reply";

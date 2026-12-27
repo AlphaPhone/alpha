@@ -9,7 +9,7 @@ import { capabilitiesHeader, defineRoutes, type ScreenControl } from "@elizaos/a
 import { configurePlannerProfile, deviceOwner, deviceTurnPort, turnNotes, viewHostServiceKey } from "@elizaos/agent-host";
 import {
   attestDeliveryAudienceFromCanonicalRoom, beginTrustedDeliveryAudienceTurn, buildPlannerToolsFromActions, ChannelType, OWNER_EXCLUSIVE_DISCLOSURE_GATE,
-  runWithTrajectoryContext, SecretSwapSession, stringToUuid, validateToolArgs, type AgentRuntime, type Memory,
+  runWithTrajectoryContext, SecretSwapSession, stringToUuid, validateToolArgs, wrapExternalContent, type AgentRuntime, type Memory,
 } from "@elizaos/core";
 import { Effect, Schema } from "effect";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
@@ -4374,6 +4374,38 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           return { text: "1,2" };
         };
         expect(await ask(fields, { ...city, displayed: [action, ...city.displayed] })).toMatchObject(unavailable);
+        // spec/agent/index.md, "In local mode a text turn is answered on the phone or not at all"
+        const units = "Which units of time can I adjust here? Name just the units.";
+        const timerScreen = (listed: string) => wrapExternalContent([
+          "view: clock", "in front of the view: clock-new-timer", "controls:", listed, "visible text:", "New timer",
+        ].join("\n"), { source: "device_screen" });
+        selection = () => ({ text: "Minutes." });
+        expect(await ask(units, {
+          view: "clock", reading: { layer: "clock-new-timer", text: "New timer" },
+          displayed: [
+            { role: "button", label: "Increase minutes" }, { role: "button", label: "Increase hours" },
+            { role: "field", label: "Timer label", value: "Private draft" },
+          ],
+          history: [{ role: "user", content: "Earlier\n\nNote from the agent host, not the person:\n" + timerScreen('- button "Increase hours"') }],
+          system: "You are Alpha. ".repeat(100),
+          tools: [{ name: "run_action", parameters: { type: "object", properties: { action: { type: "string" }, args: { type: "object" } } } }],
+          hostScreen: [
+            "[ctx view=clock]", "screen is what the view in front of the owner's phone shows as they sent this message.",
+            timerScreen('- button "Increase minutes"\n- field "Timer label"'), "Historical device outcomes. ".repeat(70),
+            "[retrieved_tools]", "Call run_action directly.", "- CLOCK_TIMER(action:start|list)",
+            "- CLOCK_WORLD(action:list)\n".repeat(80),
+          ].join("\n"),
+        })).toMatchObject({ text: "Minutes.", toolCalls: [] });
+        const frame = selections.at(-1);
+        expect(frame).toMatchObject({ tools: [{ function: { name: "run_action" } }] });
+        const wire = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({ content: Schema.String })))(frame?.messages);
+        const latest = wire.at(-1)?.content;
+        expect(latest).toContain(units);
+        expect(latest).toContain("Increase minutes");
+        expect(latest).toMatch(/\[retrieved_tools\][\s\S]*CLOCK_TIMER/u);
+        const sent = wire.map(({ content }) => content).join("");
+        expect(sent).not.toMatch(/Increase hours|Private draft/u);
+        expect(sent.length).toBeLessThanOrEqual(MAX_LOCAL_PROMPT_CHARS);
         selection = () => {
           stored.clear();
           return { text: "1,2" };

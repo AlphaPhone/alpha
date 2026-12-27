@@ -7,13 +7,14 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { readTurnContext } from "@elizaos/agent";
 import type { DeviceTurn } from "@elizaos/agent-host";
-import { type IAgentRuntime, validateSchema } from "@elizaos/core";
+import { getTrajectoryContext, type IAgentRuntime, validateSchema } from "@elizaos/core";
 import { brainPin, localLlmControlLimit, localTextProvider, localTimeLeft } from "../../gen/agent.ts";
 import {
   compactLocalPromptText,
   compactLocalUdsMessages,
   compactLocalUdsTools,
   DEFAULT_LOCAL_MAX_TOKENS,
+  HOST_CONTACT_GUIDANCE,
   HOST_CUE_PREFIX,
   HOST_NOTE_SEPARATOR,
   LOCAL_PROMPT_HEAD_CHARS,
@@ -30,6 +31,7 @@ import {
 } from "./local-compactor.ts";
 import {
   completeExactScreenTool,
+  currentScreenMessages,
   type ExactScreenCall,
   exactScreenTool,
   liveDeviceTurn,
@@ -443,23 +445,57 @@ function imageBase64Of(source: unknown): string | undefined {
   return base64.length > 0 ? base64 : undefined;
 }
 
+type ImageInput = string | { readonly url: string; readonly mediaType: string };
 type VisionRead = { description: string } | { unavailable: string };
 type ImageRead = { question: string; read: VisionRead };
 const unavailableVision = { unavailable: "Local vision unavailable" };
 const missingGemmaVision = "Vision projector is missing or failed verification for gemma-4-e2b-it-q4";
 const imageQuestion = /^(?:please )?(?:describe|read|what(?: is|['’]s)(?: the (?:dialog |screen |page )?(?:title|heading|text))? (?:on|in)|what (?:do|can) you see in) (?:the |this |my )?(?:attached )?(?:image|screenshot|photo|picture)[.?!]?$/iu;
 
-function partImage(part: Record<string, unknown>): string | undefined {
+function partImage(part: Record<string, unknown>, current: boolean): ImageInput | undefined {
   if (part.type === "image_url") return imageBase64Of(asRecord(part.image_url).url);
   const source = part.image ?? part.data ?? part.url;
+  if (current && part.type === "image" && typeof part.image === "string" && typeof part.mediaType === "string"
+    && /^image\/(?:png|jpeg|webp|gif)$/u.test(part.mediaType) && part.image.startsWith(`data:${part.mediaType};base64,`)) {
+    return { url: part.image, mediaType: part.mediaType };
+  }
   if (typeof source === "string" && /^[A-Za-z0-9+/]+={0,2}$/u.test(source)) return source;
   return imageBase64Of(source);
+}
+
+function currentImageBytes(input: ImageInput, turn: DeviceTurn | undefined, prompt: string): string | undefined {
+  if (typeof input === "string") return input;
+  const content = turn?.message.content;
+  const file = content?.attachments?.length === 1 ? content.attachments[0] : undefined;
+  if (!turn || !file || file.url === input.url) return imageBase64Of(input.url);
+  const metadata = asRecord(content?.metadata);
+  const owner = metadata.overlayContext ? withoutOverlayContext(turn.ownerText) : turn.ownerText;
+  const context = getTrajectoryContext();
+  if (!context || turn.by.agentId !== turn.runtime.agentId || turn.message.agentId !== turn.runtime.agentId
+    || turn.message.entityId !== turn.by.actorId || turn.message.roomId !== context.roomId
+    || content?.source !== "device" || content.task || content.inReplyTo || metadata.quote !== undefined
+    || metadata.replyToMessageId !== undefined || metadata.pendingReviews !== undefined
+    || (owner !== prompt && !(owner === "" && prompt === VISION_DEFAULT_PROMPT))
+    || file.mimeType !== input.mediaType || !file.url.startsWith(`data:${input.mediaType};base64,`)) return undefined;
+  const unmasked = context.piiSwapSession?.restoreText(input.url) ?? input.url;
+  const restored = context.secretSwapSession?.restoreText(unmasked, { failOnUnresolved: true }) ?? unmasked;
+  return restored === file.url ? imageBase64Of(file.url) : undefined;
 }
 
 function isImagePart(part: unknown): boolean {
   const p = asRecord(part);
   const mime = readString(p, "mediaType") ?? readString(p, "mimeType") ?? readString(p, "contentType");
   return p.type === "image" || p.type === "image_url" || mime?.toLowerCase().startsWith("image/") === true;
+}
+
+function isContactGuidance(value: unknown): boolean {
+  const part = asRecord(value);
+  const prefix = HOST_CONTACT_GUIDANCE.trimStart();
+  if (part.type !== "text" || typeof part.text !== "string" || !part.text.startsWith(prefix) || !part.text.endsWith(".")) return false;
+  const entries = getTrajectoryContext()?.secretSwapSession?.entries ?? [];
+  const kinds = new Set(entries.filter(({ placeholder }) => placeholder.startsWith("__ELIZA_CONTACT_"))
+    .map(({ placeholder, kind }) => `${placeholder}: ${kind}`));
+  return part.text.slice(prefix.length, -1).split(", ").every((entry) => kinds.has(entry));
 }
 
 function visionPromptFromText(text: string): string {
@@ -473,7 +509,7 @@ function visionPromptFromText(text: string): string {
 
 async function wireMessagesOf(
   params: LocalModelParams,
-  describeImage: (imageBase64: string, prompt: string) => Promise<VisionRead>,
+  describeImage: (image: ImageInput, prompt: string) => Promise<VisionRead>,
 ): Promise<{ messages: readonly Record<string, unknown>[]; imageRead: ImageRead | undefined }> {
   const out: Record<string, unknown>[] = [];
   let imageRead: ImageRead | undefined;
@@ -491,7 +527,9 @@ async function wireMessagesOf(
     : -1;
   const renderParts = async (parts: readonly unknown[], index: number): Promise<string> => {
     const textPieces: string[] = [];
-    const images = new Set<string | undefined>();
+    const images = new Set<ImageInput | undefined>();
+    const current = index === owner && index === messageList.length - 1 && !files.length;
+    const hasGuidance = current && parts.length === 3 && isContactGuidance(parts[2]);
     const earlier: string[] = [];
     let otherPart = false;
     for (const part of parts) {
@@ -500,7 +538,7 @@ async function wireMessagesOf(
       else if (isImagePart(p)) {
         const caption = readString(p, "description") ?? readString(p, "caption");
         if (index < owner && (index !== prior || caption)) earlier.push(caption ?? "No description available.");
-        else images.add(partImage(p));
+        else images.add(partImage(p, current && (parts.length === 2 || hasGuidance) && textPieces.length === 1));
       } else otherPart = true;
     }
     const text = textPieces.join("");
@@ -515,7 +553,7 @@ async function wireMessagesOf(
     const budget = Math.floor(LOCAL_PROMPT_HEAD_CHARS / images.size);
     for (const image of images) {
       const read = image === undefined ? unavailableVision : await describeImage(image, prompt);
-      if ((!messageList.length || (index === owner && index === messageList.length - 1)) && !otherPart && textPieces.length <= 1
+      if ((!messageList.length || (index === owner && index === messageList.length - 1)) && !otherPart && (textPieces.length <= 1 || hasGuidance)
         && images.size === 1 && (prompt === VISION_DEFAULT_PROMPT || imageQuestion.test(prompt))) imageRead = { question: prompt, read };
       rendered.push("description" in read
         ? `[Attached image: ${compactLocalPromptText(read.description, budget).replaceAll("<", "\\u003c").replaceAll("]", "\\u005d")}]`
@@ -927,10 +965,11 @@ export class AlphaLocalLlmController {
     if (socket === undefined) throw new Error("Local LLM socket is not configured");
     const streamed = params.stream === true || params.onStreamChunk !== undefined;
     const reqId = randomUUID();
-    const compactMessages = localUdsMessagesFor(messages, tools);
+    const turn = runtime && await liveDeviceTurn(runtime, params.signal);
+    const screen = purpose === "chat" && params.responseSchema === undefined ? currentScreenMessages(messages, turn) : undefined;
+    const compactMessages = localUdsMessagesFor(screen?.messages ?? messages, tools, screen);
     const systemPrompts = [...collectSystemPrompts(messages), ...collectSystemPrompts(compactMessages)];
     const maxTokens = params.maxTokens === undefined ? DEFAULT_LOCAL_MAX_TOKENS : params.maxTokens;
-    const turn = runtime && await liveDeviceTurn(runtime, params.signal);
     // spec/agent/index.md, "In local mode a text turn is answered on the phone or not at all"
     const boundedTurn = (streamed && params.signal !== undefined) || Boolean(turn && readTurnContext(turn.message).screen);
     const timeoutMs = boundedTurn
@@ -1291,11 +1330,13 @@ export class AlphaLocalLlmController {
     return { title, description };
   }
 
-  private async describeImageOverUds(imageBase64: string, prompt: string, signal?: AbortSignal, runtime?: IAgentRuntime): Promise<string> {
+  private async describeImageOverUds(input: ImageInput, prompt: string, signal?: AbortSignal, runtime?: IAgentRuntime): Promise<string> {
     const turn = runtime && await liveDeviceTurn(runtime, signal);
+    const remaining = localTimeLeft(turn ? Date.now() - turn.startedAt : 0);
+    if (turn?.signal.aborted || !remaining) throw new Error("The local request expired");
+    const imageBase64 = currentImageBytes(input, turn, prompt);
+    if (imageBase64 === undefined) throw new Error("The attached image is unavailable");
     if (!runtime || !turn) return this.requestImageDescription(imageBase64, prompt, signal);
-    const remaining = localTimeLeft(Date.now() - turn.startedAt);
-    if (turn.signal.aborted || !remaining) throw new Error("The local request expired");
     const files = turn.message.content.attachments;
     const owner = withoutOverlayContext(turn.ownerText);
     if (files?.length === 1 && ((imageQuestion.test(prompt) && owner === prompt)

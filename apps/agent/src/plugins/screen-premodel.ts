@@ -2,7 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { chooseScreenControl, literalScreenFill, readTurnContext, screenControlRun, type DeviceOperation, type ScreenControl, type ScreenDescription } from "@elizaos/agent";
 import { deviceTurnFor, GET_LIVE_CONTEXT_NAME, plannerProfileOf, RUN_ACTION_NAME, turnNotes, viewHostServiceKey, type DeviceTurn } from "@elizaos/agent-host";
-import { getTrajectoryContext, SecretSwapSession, serviceOf, validateUuid, type IAgentRuntime, type Memory } from "@elizaos/core";
+import { getTrajectoryContext, SecretSwapSession, serviceOf, validateUuid, wrapExternalContent, type IAgentRuntime, type Memory } from "@elizaos/core";
 import { Option, Schema } from "effect";
 import { localTimeLeft } from "../../gen/agent.ts";
 import { currentHomeInstructions, homeEditTarget, launcherPanels } from "./app-guide.ts";
@@ -1307,6 +1307,42 @@ function screenFacts(screen: ScreenDescription, read: NonNullable<ReturnType<typ
     facts.push(fact);
   }
   return { facts, partial: screen.truncated || facts.length < total };
+}
+
+const [screenStart, screenEnd] = wrapExternalContent("PHONE_SCREEN", { source: "device_screen", includeWarning: false }).split("PHONE_SCREEN");
+
+// spec/agent/index.md, "In local mode a text turn is answered on the phone or not at all"
+/** Keep only information the live device and the masked host note agree to share. */
+export function currentScreenMessages(messages: readonly Record<string, unknown>[], turn: DeviceTurn | undefined) {
+  let facts: readonly string[] = [];
+  let partial = false;
+  const cleaned = messages.map((message, index) => {
+    const owner = ownerPrefix(message);
+    const content = message.content;
+    if (!owner || typeof content !== "string") return message;
+    const offset = owner.length + HOST_NOTE_SEPARATOR.length;
+    const start = content.indexOf(screenStart, offset);
+    if (start < 0) return message;
+    const end = content.indexOf(screenEnd, start + screenStart.length);
+    const unique = end >= 0 && content.lastIndexOf(screenStart) === start;
+    const trimmed = { ...message, content: content.slice(0, start) + (unique ? content.slice(end + screenEnd.length) : "") };
+    if (!unique || index !== messages.length - 1 || !turn || turn.signal.aborted || turn.message.content.source !== "device"
+      || localTimeLeft(Date.now() - turn.startedAt) === 0 || turn.ownerText !== turn.message.content.text?.trim()) return trimmed;
+    const context = getTrajectoryContext();
+    if (!context || turn.message.roomId !== context.roomId || turn.message.agentId !== turn.runtime.agentId
+      || turn.message.entityId !== turn.by.actorId || turn.by.agentId !== turn.runtime.agentId) return trimmed;
+    const request = context.piiSwapSession?.restoreText(owner.trim()) ?? owner.trim();
+    if (request !== turn.ownerText && request !== context.secretSwapSession?.substituteText(turn.ownerText)) return trimmed;
+    const { observation, screen } = readTurnContext(turn.message);
+    const shared = content.slice(start + screenStart.length, end);
+    if (observation?.sensitive !== false || !screen || !shared.startsWith(`view: ${screen.view}\n`)) return trimmed;
+    const listed = screenFacts(screen, "screen", shared);
+    const text = screen.text && shared.endsWith("\n" + screen.text) ? screen.text : "";
+    facts = text && !listed.facts.includes(text) ? [...listed.facts, text] : listed.facts;
+    partial = listed.partial || (screen.text !== "" && !text);
+    return trimmed;
+  });
+  return { messages: cleaned, facts, partial };
 }
 
 function selectedFacts(answer: string, facts: readonly string[], nameView: boolean): string | undefined {

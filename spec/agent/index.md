@@ -2420,6 +2420,13 @@ plan with AI ([account session](../app/account/session.md), "Signed in to an
 account whose plan allows AI, a language model or voice the owner never
 chose runs on Alpha Cloud, and one the owner chose stays where they put it").
 
+When a local prompt needs shortening, the current screen keeps room
+alongside the owner's question and the available tools. Only the active
+turn's permitted screen and labels still present after masking can supply
+that context. Earlier screen descriptions do not carry forward. A list
+cut short is marked partial. These facts are data and give no authority
+to take an action.
+
 An unambiguous request for the visible choices, buttons, tabs or preset
 durations can be answered directly from the current verified labels, in
 screen order. An availability question excludes disabled controls. Missing
