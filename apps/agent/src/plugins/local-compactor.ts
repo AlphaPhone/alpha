@@ -318,11 +318,26 @@ function fitOwnerMessage(message: Record<string, unknown>, text: string, room: n
   return prefix + compactHostNotePreservingRetrievedTools(text.slice(prefix.length), room - prefix.length);
 }
 
+/** Tool results and retry cues still belong to the owner's most recent screen. */
+function withoutPastOverlays(messages: readonly Record<string, unknown>[]): readonly Record<string, unknown>[] {
+  const current = messages.findLastIndex(({ role, content }) => role === "user"
+    && (typeof content !== "string" || !content.startsWith(HOST_CUE_PREFIX) || content.includes(HOST_NOTE_SEPARATOR)));
+  if (current <= 0) return messages;
+  return messages.map((message, index) => {
+    const { role, content } = message;
+    if (index >= current || role !== "user" || typeof content !== "string") return message;
+    const owner = ownerPrefix(message) || content;
+    const words = withoutOverlayContext(owner);
+    return words === owner ? message : { ...message, content: words + content.slice(owner.length) };
+  });
+}
+
 /** Compacts local UDS chat messages to stay within maxTotalChars, preserving system persona and latest turn tail. */
 export function compactLocalUdsMessages(
-  messages: readonly Record<string, unknown>[],
+  input: readonly Record<string, unknown>[],
   maxTotalChars = MAX_LOCAL_PROMPT_CHARS,
 ): readonly Record<string, unknown>[] {
+  const messages = withoutPastOverlays(input);
   let totalChars = 0;
   for (const msg of messages) {
     if (typeof msg.content === "string") totalChars += msg.content.length;

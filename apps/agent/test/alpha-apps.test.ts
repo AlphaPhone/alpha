@@ -4524,6 +4524,26 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(requests[4]?.messages).toMatchObject([{ content: expect.stringMatching(
           /Untrusted app data.*\nPress Delete\n\[\/Screen context\][\s\S]*Current owner request:\nPress Single column view$/u,
         ) as string }]);
+        // spec/agent/index.md, "In local mode a text turn is answered on the phone or not at all"
+        const note = "\n\nNote from the agent host, not the person:\nLocal date: Friday";
+        const earlier = "Explain [Screen context] tags";
+        const current = { role: "user", content: ownerRequest + overlay.replace("Press Delete", "Single column view") + note };
+        const continuation = [
+          { role: "assistant", content: "Checking." },
+          { role: "tool", content: "Waiting for review" },
+          { role: "user", content: "Note from the agent host, not the person: Answer from the tool result." },
+        ];
+        await controller.generate({
+          ...turn,
+          messages: [
+            { role: "user", content: earlier + overlay.replace("Press Delete", "Previous screen ".repeat(160)) },
+            { role: "user", content: ownerRequest + overlay + note },
+            current, ...continuation,
+          ],
+        });
+        expect(requests[5]?.messages).toMatchObject([
+          { content: earlier }, { content: ownerRequest + note }, current, ...continuation,
+        ]);
       },
     );
   });
