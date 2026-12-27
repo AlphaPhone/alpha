@@ -9866,8 +9866,10 @@ public final class AlphaFloatingOverlayController implements
                 attLp.leftMargin = dp(48);
                 attLp.bottomMargin = dp(4);
                 wrapper.addView(attBadges, attLp);
+            } else if (safeText.isEmpty() && (quoteText == null || quoteText.isBlank())) {
+                bubble.setText(str(R.string.alpha_overlay_message_without_text));
             }
-            if (!safeText.isEmpty()) {
+            if (bubble.length() > 0) {
                 bubble.setTextColor(activePalette.onAlphaBlue());
                 bubble.setPadding(dp(14), dp(10), dp(14), dp(10));
                 bubble.setBackground(userBubbleRect(activePalette.alphaBlue(), dp(20), dp(6)));

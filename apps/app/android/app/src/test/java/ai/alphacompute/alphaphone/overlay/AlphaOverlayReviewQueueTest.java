@@ -83,6 +83,13 @@ public final class AlphaOverlayReviewQueueTest {
                     "Lunch?\n[CHOICE:maps-share id=lunch]\nLunch please=Lunch\nNo lunch=Skip lunch\n[/CHOICE]", 3, null);
                 showSavedMessages(overlay, first, next);
                 assertFalse(findTextView(root, "Coffee").isEnabled());
+                // spec/app/assistant/chats.md, "Only text in the recorded message showing can be copied; only an answer from Alpha can be offered to Inbox"
+                showSavedMessages(overlay, first, new AlphaOverlayChatClient.StoredMessage("image", true, "", 2, null));
+                var captionless = findTextView(root, activity.get().getString(R.string.alpha_overlay_message_without_text));
+                assertNotNull(captionless);
+                assertFalse(captionless.performClick());
+                assertFalse(captionless.isLongClickable());
+                assertFalse(findTextView(root, "Coffee").isEnabled());
                 showSavedMessages(overlay, first, next, last);
                 var older = findTextView(root, "Coffee");
                 var original = findTextView(root, "Lunch");

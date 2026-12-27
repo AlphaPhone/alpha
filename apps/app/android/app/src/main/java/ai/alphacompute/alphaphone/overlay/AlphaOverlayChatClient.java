@@ -3463,14 +3463,14 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             if (!context.isEmpty()) {
                 String untrusted = sanitizePlainLines(context.replace("[", "\\u005b").replace("]", "\\u005d"),
                     MAX_BROWSER_A11Y_TEXT_CHARS).text();
-                text = baseText + "\n\n" + SCREEN_DATA + untrusted + SCREEN_DATA_END;
+                text = (baseText.isBlank() ? "" : baseText + "\n\n") + SCREEN_DATA + untrusted + SCREEN_DATA_END;
             }
         }
         return turnPayload(text, metadata, quotedText, images);
     }
 
     private static JSONObject turnPayload(String text, JSONObject metadata, String quotedText, JSONArray images) throws JSONException {
-        JSONObject payload = new JSONObject().put("text", text);
+        JSONObject payload = new JSONObject().put("text", text.strip());
         if (quotedText != null && !quotedText.isBlank()) {
             metadata.put("quote", truncate(quotedText.trim(), 500));
         }
@@ -5682,8 +5682,9 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             if (user) text = ownerMessage(text);
             TurnError failure = "assistant".equals(role) ? storedFailure(obj, text) : null;
             if (failure != null) text = failure.message();
-            if (text.isEmpty()) continue;
             String id = obj.optString("id", "").trim();
+            if (text.isEmpty() && !(user && !id.isEmpty() && obj.opt("text") instanceof String sent
+                && sent.equals(sent.strip()) && !obj.has("truncated"))) continue;
             long createdAt = parseTimestampMillis(obj.isNull("timestamp") ? obj.opt("createdAt") : obj.opt("timestamp"));
             parsed.add(new StoredMessage(id, user, text, createdAt, failure));
         }
