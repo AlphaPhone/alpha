@@ -945,6 +945,9 @@ public final class AlphaCoreSheetTest {
             searchClose.performClick();
             assertEquals(View.GONE, searchBar.getVisibility());
             assertFalse(controller.isSheetSearchOpen());
+            clearEditBtn.performClick();
+            assertEquals("", controller.currentQuotedText());
+            assertEquals(View.GONE, quoteBar.getVisibility());
         } finally {
             controller.cancelChatClientTurnForTest();
             controller.chatClientForTest().configureAgentForTest(null, null, null, 15_000L, 200L);
