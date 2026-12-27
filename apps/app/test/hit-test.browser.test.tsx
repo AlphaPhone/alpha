@@ -696,8 +696,8 @@ describe("Browser hit-test", () => {
     await expect.poll(() => world.clock.alarms[0]).toMatchObject({ id: saved.id, minute: 16, revision: 2, enabled: false, fireAtMs: null });
   }, 45_000);
 
-  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
-  it('Works the World Clock city search (spec/app/clock/world.md, "Story: Track times around the world"; spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone")', async () => {
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone"
+  it('Works the World Clock city search (spec/app/clock/world.md, "Story: Track times around the world")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true, image: true };
     holdHomeRole(world);
@@ -741,7 +741,10 @@ describe("Browser hit-test", () => {
     await expect.element(search).toHaveValue("Tokyo");
     await expect.poll(() => hitAtCenter(search.element())[0]).toBe(search.element());
     const log = dock.getByRole("log");
-    const reply = log.getByText("Searching for Tokyo.", { exact: true });
+    const answer = log.getByRole("article", { name: "Alpha", exact: true });
+    const reply = answer.getByText("Filled “Search cities”.", { exact: true });
+    await expect.element(reply).toBeVisible();
+    await expect.element(answer).not.toHaveTextContent("Tokyo");
     await expect.poll(() => {
       const line = reply.element().getBoundingClientRect();
       const viewport = log.element().getBoundingClientRect();

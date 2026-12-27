@@ -3,6 +3,8 @@ package ai.alphacompute.localllm;
 import ai.alphacompute.localllm.AlphaLocalModelManager.Activation;
 import ai.alphacompute.localllm.AlphaLocalModelManager.ModelRefusedException;
 import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.net.LocalServerSocket;
 import android.net.LocalSocket;
 import android.net.LocalSocketAddress;
@@ -12,6 +14,7 @@ import android.system.Os;
 import android.system.OsConstants;
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
+import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
 import java.io.File;
 import java.io.IOException;
@@ -194,7 +197,7 @@ public final class AlphaLocalInferenceHost {
         /** Closes a generation stream. */
         void closeStream(long streamHandle);
         /** Describes raw image bytes using {@code mmprojPath} over the resident text model context. */
-        default String describeImage(long contextHandle, byte[] imageBytes, String mmprojPath, String prompt) { return null; }
+        default String describeImage(long contextHandle, byte[] imageBytes, String mmprojPath, String prompt) throws IOException { return null; }
         /** Computes a pooled float embedding vector for UTF-8 text on an embedding context. */
         default float[] embed(long contextHandle, byte[] textUtf8, int pooling) { return null; }
     }
@@ -881,6 +884,8 @@ public final class AlphaLocalInferenceHost {
             ? modelManager.activeModelId()
             : requestedModelId.trim();
         AlphaLocalLlmCatalog.ModelEntry entry = modelById.apply(modelId);
+        if (entry == null) throw new IOException("Unknown vision model");
+        String imagePrompt = AlphaLocalChatTemplate.formatImagePrompt(entry.family(), prompt);
         cancelIdleUnload();
         TextTurn visionTurn = new TextTurn(false);
         acquireTextTurn(visionTurn);
@@ -916,16 +921,12 @@ public final class AlphaLocalInferenceHost {
             }
             engine.configureVisionContextTokens(resolveVisionContextTokens());
             visionAttempted = true;
-            String result = engine.describeImage(
-                textContext.handle(),
-                imageBytes,
-                mmprojPath,
-                prompt == null || prompt.isBlank() ? "Describe this image." : prompt
-            );
-            if (result == null) {
-                throw new IOException("Native describeImage returned null");
+            String result = engine.describeImage(textContext.handle(), imageBytes, mmprojPath, imagePrompt);
+            var answer = AlphaLocalChatTemplate.parseOutput(entry.family(), result, 0, 0);
+            if (answer.text().isBlank() || !answer.toolCalls().isEmpty()) {
+                throw new IOException("Local vision returned no usable description");
             }
-            return result;
+            return answer.text();
         } finally {
             if (visionAttempted && shouldReleaseVisionProjectorAfterTurn()) {
                 closeContextLocked();
@@ -1698,17 +1699,8 @@ public final class AlphaLocalInferenceHost {
 
     private void handleDescribeImage(String id, JSONObject req, BufferedWriter writer)
         throws IOException, JSONException {
-        String modelId = req.optString("modelId", modelManager.activeModelId());
-        String imageBase64 = req.optString("imageBase64", "");
-        String prompt = req.optString("prompt", "Describe this image.");
         try {
-            byte[] imageBytes = java.util.Base64.getDecoder().decode(imageBase64);
-            String description = describeImage(modelId, imageBytes, prompt);
-            writeLine(writer, new JSONObject()
-                .put("id", id)
-                .put("ok", true)
-                .put("modelId", modelId)
-                .put("text", description));
+            writeLine(writer, describeImage(req).put("id", id));
         } catch (InsufficientMemoryException lowMemory) {
             writeLine(writer, errorJson(ERROR_INSUFFICIENT_MEMORY, lowMemory.getMessage()).put("id", id));
         } catch (IllegalArgumentException | IOException failed) {
@@ -1717,6 +1709,18 @@ public final class AlphaLocalInferenceHost {
                 failed.getMessage() == null ? "Local vision failed" : failed.getMessage()
             ).put("id", id));
         }
+    }
+
+    JSONObject describeImage(JSONObject request) throws IOException, JSONException {
+        if (!(request.opt("imageBase64") instanceof String image)
+            || (!request.isNull("prompt") && !(request.opt("prompt") instanceof String))
+            || (!request.isNull("modelId") && !(request.opt("modelId") instanceof String))) {
+            throw new IOException("Invalid image request");
+        }
+        String modelId = request.isNull("modelId") ? modelManager.activeModelId() : request.getString("modelId");
+        String prompt = request.isNull("prompt") ? null : request.getString("prompt");
+        String text = describeImage(modelId, java.util.Base64.getDecoder().decode(image), prompt);
+        return new JSONObject().put("ok", true).put("modelId", modelId).put("text", text);
     }
 
     private void handleEmbed(String id, JSONObject req, BufferedWriter writer)
@@ -1963,6 +1967,27 @@ public final class AlphaLocalInferenceHost {
         };
     }
 
+    /** Gemma 4 E2B config.json specifies 280 soft tokens with 3 by 3 pooling over 16-pixel patches. */
+    record GemmaVisionResize(int width, int height, int sampleSize) {
+        private static final int TOKEN_EDGE = 16 * 3;
+        private static final int IMAGE_TOKENS = 280;
+
+        static GemmaVisionResize forBounds(int width, int height) {
+            if (width <= 0 || height <= 0) throw new IllegalArgumentException("Invalid image dimensions");
+            long columns = Math.max(1, Math.round((double) width / TOKEN_EDGE));
+            long rows = Math.max(1, Math.round((double) height / TOKEN_EDGE));
+            if (columns * rows <= IMAGE_TOKENS) return null;
+
+            int small = Math.min(width, height);
+            int large = Math.max(width, height);
+            int across = Math.max(1, (int) Math.round(Math.sqrt(IMAGE_TOKENS * (double) small / large)));
+            double scale = Math.min(across * TOKEN_EDGE / (double) small,
+                (IMAGE_TOKENS / across) * TOKEN_EDGE / (double) large);
+            return new GemmaVisionResize(Math.max(1, (int) Math.round(width * scale)),
+                Math.max(1, (int) Math.round(height * scale)), Integer.highestOneBit((int) (1 / scale)));
+        }
+    }
+
     /** Reflection adapter invoking {@code ai.eliza.voice.VoiceNative} without modifying {@code .eliza/}. */
     static final class VoiceNativeReflectionEngine implements NativeLlmEngine {
         private static final String VOICE_NATIVE_CLASS = "ai.eliza.voice.VoiceNative";
@@ -2174,13 +2199,39 @@ public final class AlphaLocalInferenceHost {
             }
         }
 
-        @Override public String describeImage(long contextHandle, byte[] imageBytes, String mmprojPath, String prompt) {
+        private static byte[] prepareVisionImage(byte[] image) throws IOException {
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(image, 0, image.length, bounds);
+            boolean png = "image/png".equals(bounds.outMimeType);
+            if (!png && !"image/jpeg".equals(bounds.outMimeType)) return image;
+            var resize = GemmaVisionResize.forBounds(bounds.outWidth, bounds.outHeight);
+            if (resize == null) return image;
+
+            BitmapFactory.Options options = new BitmapFactory.Options();
+            options.inSampleSize = resize.sampleSize();
+            Bitmap decoded = BitmapFactory.decodeByteArray(image, 0, image.length, options);
+            if (decoded == null) throw new IOException("Image decode failed");
+            Bitmap scaled = null;
+            try {
+                scaled = Bitmap.createScaledBitmap(decoded, resize.width(), resize.height(), true);
+                var encoded = new ByteArrayOutputStream();
+                if (!scaled.compress(png ? Bitmap.CompressFormat.PNG : Bitmap.CompressFormat.JPEG, 85, encoded)
+                    || encoded.size() == 0) throw new IOException("Image resize failed");
+                return encoded.toByteArray();
+            } finally {
+                if (scaled != null && scaled != decoded) scaled.recycle();
+                decoded.recycle();
+            }
+        }
+
+        @Override public String describeImage(long contextHandle, byte[] imageBytes, String mmprojPath, String prompt) throws IOException {
             if (!ensureResolved() || describeImage == null || contextHandle == 0L) return null;
             try {
-                Object result = describeImage.invoke(null, contextHandle, imageBytes, mmprojPath == null ? "" : mmprojPath, prompt == null ? "" : prompt);
+                Object result = describeImage.invoke(null, contextHandle, prepareVisionImage(imageBytes), mmprojPath, prompt);
                 return result instanceof String text ? text : null;
-            } catch (ReflectiveOperationException | LinkageError failed) {
-                throw new IllegalStateException("nativeDescribeImage failed", failed);
+            } catch (ReflectiveOperationException | LinkageError | RuntimeException | OutOfMemoryError failed) {
+                throw new IOException("Native image description failed", failed);
             }
         }
 
