@@ -288,6 +288,8 @@ describe("screen-dom and screen-control security hardening", () => {
     };
     const fields = list("List the visible fields");
     expect(fields).toContain("Instructions (field)");
+    expect(list("What fields are visible here?")).toBe(fields);
+    expect(list("Which fields can you see here?")).toBe(fields);
     expect(fields).not.toMatch(/Choose a swatch|Next|Apply|Private|Medium/u);
     const buttons = list("Which buttons are visible?");
     expect(buttons).toContain("Apply");

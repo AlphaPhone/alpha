@@ -1753,7 +1753,8 @@ not use a previous screen from the conversation to answer the request.
 The launcher handles the same explicit request in its composer and in Talk,
 including “What do you see on screen?”, “What am I looking at?” and
 “What controls are visible?” In the launcher, Core and the split overlay,
-“Which fields are visible?”, “What buttons are available?” and “Which panel
+“Which fields are visible?”, “What fields are visible here?”,
+“What buttons are available?” and “Which panel
 is open and which fields are on it?” also ask for the current screen.
 A standalone request to list the visible fields, buttons or controls
 reads those same public labels locally. When I ask for just fields or

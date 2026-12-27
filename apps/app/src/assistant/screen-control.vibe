@@ -83,9 +83,9 @@ export interface ScreenVisit {
 }
 
 const explicitScreenRead = /^(?:(?:(?:Please |Can you )?Describe|What (?:is|(?:do|can) you see) on|What['’]s on) (?:(?:the current|the|this|my) )?screen|Look at my screen|What (?:do|can) you see|What am I looking at)(?: right now)?[?.!]?$/iu
-const controlQuestion = /^(?:what|which) (controls|buttons|fields) (?:are (?:visible|available|enabled)|(?:are (?:(?:visible|available|enabled) )?on|can you see on) (?:(?:the current|the|this|my) )?screen)(?: right now)?[?.!]?$/iu
+const controlQuestion = /^(?:what|which) (controls|buttons|fields) (?:(?:are (?:visible|available|enabled|shown)|can you see)(?: here)?|(?:are (?:(?:visible|available|enabled|shown) )?on|can you see on) (?:(?:the current|the|this|my) )?screen)(?: right now)?[?.!]?$/iu
 const panelQuestion = /^(?:which|what) (?:panel|screen|view) is (?:open|visible)(?: right now)?(?: and which fields are on it)?[?.!]?$/iu
-const listControls = /^(?:please )?(?:list|name) (?:the )?(?:visible|available|enabled) (controls|buttons|fields)[?.!]?$/iu
+const listControls = /^(?:please )?(?:list|name) (?:the )?(?:visible|available|enabled) (controls|buttons|fields)(?: here)?[?.!]?$/iu
 const timerPresets = /^(?:please )?(?:(?:which|what) (?:timer )?preset durations (?:can I choose|are available)|(?:list|name) (?:the )?(?:available )?(?:timer )?preset durations)(?: here)?[?.!]?$/iu
 const listSections = /^(?:please )?(?:(?:name|list|show) (?:the |my )?(?:wallet )?(?:tabs|sections)|(?:what|which) (?:wallet )?(?:tabs|sections) (?:are (?:visible|available)|can (?:I|you) see))(?: here)?[.!?]?$/iu
 const nameViewAndPair = /^(?:please )?(?:name|describe|identify) (?:this|the current|my current) (?:view|screen|app) and (?:list|name|show) (?:two|2) (?:controls|things I can interact with)(?: here)?[.!?]?$/iu

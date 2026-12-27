@@ -2490,6 +2490,10 @@ tools, field contents or previous screen. It checks the selection before
 showing an answer. A selection outside the offered list cannot introduce
 a new label, claim an action or change anything on screen.
 
+A request for a list of visible or available fields uses the verified
+field labels directly. It needs no model selection, including when the
+owner asks “What fields are visible here?”
+
 When the owner asks for field names or for a panel and its fields, only
 fields compete for space below the heading. A long list of result buttons
 cannot crowd out a search field. A question about buttons and fields

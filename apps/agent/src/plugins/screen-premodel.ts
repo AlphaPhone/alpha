@@ -1206,7 +1206,7 @@ function sharedScreenText(screen: ScreenDescription, askingMenu: boolean): strin
 const screenNoun = /^(?:app|screen|view|panel|dialog|sheet|menu|tab|window|button|control|field|input|option|label|form|page|heading|title)s?$/u;
 const wordCounts = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
 const oneLabel = /^(?:please )?(?:name|identify|list|tell me) (?:one|an?) (?:enabled|available) (button|field|tab)(?: here| on (?:this|the|my) screen)?(?: in ([1-9]|one|two|three|four|five|six|seven|eight|nine) words?)?[.?!]?$/u;
-const listQuestion = /^(?:please )?(?:(?:what|which)(?: are)?|name|list|show me) (?:all )?(?:the )?(?:(visible|available|enabled) )?(buttons|actions|tabs|options|choices|(?:timer )?(?:preset )?durations|timer presets|snooze durations)(?: (are (?:visible|shown|available|enabled)|can i (?:choose|select|press|tap|use)(?: from)?|can you see))?(?: here| on (?:this|the|my) (?:screen|page))?[.?!]?$/u;
+const listQuestion = /^(?:please )?(?:(?:what|which)(?: are)?|name|list|show me) (?:all )?(?:the )?(?:(visible|available|enabled) )?(buttons|actions|fields|tabs|options|choices|(?:timer )?(?:preset )?durations|timer presets|snooze durations)(?: (are (?:visible|shown|available|enabled)|can i (?:choose|select|press|tap|use)(?: from)?|can you see))?(?: here| on (?:this|the|my) (?:screen|page))?[.?!]?$/u;
 const durationLabel = /^(?:start )?\d{1,3} ?(?:s|m|h|sec(?:ond)?s?|min(?:ute)?s?|hours?)(?: timer)?$/iu;
 const readWords = new Set((
   "what which where is are am do does can could i you see visible open available shown displayed looking at on the it its " +
@@ -1229,7 +1229,7 @@ function screenReadKind(request: string) {
   const list = listQuestion.exec(request.toLowerCase());
   if (list) {
     const [, prefix, subject, qualifier] = list;
-    const role = subject === "buttons" || subject === "actions" ? "button" : subject === "tabs" ? "tab"
+    const role = subject === "buttons" || subject === "actions" ? "button" : subject === "fields" ? "field" : subject === "tabs" ? "tab"
       : subject === "options" || subject === "choices" ? "option" : "duration";
     const enabledOnly = prefix === "available" || prefix === "enabled"
       || (qualifier !== undefined && /^(?:are (?:available|enabled)|can i )/u.test(qualifier));
