@@ -59,6 +59,7 @@ export function InboxRecipientField({ label, recipients, value, onValueChange, o
           <button
             key={address}
             type="button"
+            data-screen-withheld=""
             aria-label={valid ? `Remove ${address}` : `Remove invalid address ${address}`}
             onClick={() => onRemove(address)}
             className={cn(focusRing, "flex min-h-8.5 max-w-full min-w-0 items-center gap-1.5 rounded-full bg-secondary py-1.5 pr-2 pl-3 text-left text-sm font-semibold text-secondary-foreground", !valid && "text-destructive ring-1 ring-destructive")}

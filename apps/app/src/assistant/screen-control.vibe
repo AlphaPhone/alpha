@@ -461,7 +461,7 @@ function answering(control: ScreenControl, answers: boolean): ScreenControl {
 function forAssistant(seen: SeenScreen, reviewWaits = false): SeenScreen {
   const controls = seen.controls.map((one) => {
     const { value, answers, ...base } = one.control
-    const publicValue = base.role !== "field" || one.element.tagName === "SELECT" || closedChoice(one.element) !== undefined
+    const publicValue = base.role !== "field" || one.element.matches("select,button[role='combobox']:not([contenteditable])")
     return {
       ...one,
       control: {

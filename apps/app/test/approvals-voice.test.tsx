@@ -20,7 +20,7 @@ import { closeAll, drawn, later, only, press, underAct, until } from "./alpha.ts
 import { prepared } from "./fakes/notes.ts";
 import { scene, type Scene } from "./fakes/scene.ts";
 import { alsoPending, textReview, type TextReviewScene } from "./fakes/text-review.ts";
-import { approveButtons, discardQuestion, bindDirect, directProposal, lastOwnerTurn, openAssistant, reviewProposal, sendTyped, setAskFirst, speak, startVoice } from "./review-support.tsx";
+import { approveButtons, discardQuestion, bindDirect, deviceReceipts, directProposal, lastOwnerTurn, openAssistant, reviewProposal, sendTyped, setAskFirst, speak, startVoice } from "./review-support.tsx";
 
 underAct();
 afterEach(closeAll);
@@ -168,9 +168,9 @@ describe("Approvals mode, Legible text consequence, compound reviews, and Voice 
     world.ask.nextReplyChunks = ["I’ve prepared that action."];
     world.ask.nextActions = () => bindDirect(world, review);
     await drawn(() => speak(world, "Yes, discard it"));
-    await until(alpha, area, Voice.Machine, (s) => s.sent === 2 && !s.reviewPending && s.phase === "Listening");
     const direct: unknown = expect.objectContaining({ outcome: "applied", operationId: "voice-answered-discard" });
-    expect(review.receipts).toEqual([direct]);
+    await deviceReceipts(alpha, review).toEqual([direct]);
+    await until(alpha, area, Voice.Machine, (s) => s.sent === 2 && !s.reviewPending && s.phase === "Listening");
     expect(question.discarded()).toBe(1);
     const said = world.voice.spoken.slice(spokenBefore).map(({ text }) => text).join(" ");
     expect(said).toContain("Discard");

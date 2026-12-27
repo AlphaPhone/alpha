@@ -562,7 +562,9 @@ tree: each control a person could press or fill, by its role
 its own text), with the label of a selected fixed choice, whether a toggle
 is on, which tab or option is chosen and whether it is disabled. Free text
 in an editor stays on the phone for local checks. It does not ride along
-as a value, label or nearby text with a message. The description includes
+as a value, label or nearby text with a message. In the email composer,
+recipient chips and the sender address stay private, including the value
+of a From account selector. The description includes
 the chosen tab and the title of a
 dialog, sheet or menu in front of the view, whose controls and text are then
 the ones described; the first heading; and the visible text beside the

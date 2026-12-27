@@ -794,7 +794,11 @@ handoff.
 
 Taking a screenshot on an eligible Alpha system opens Ask Alpha with the
 saved image already in the draft. The owner can still use Android Share.
-Neither path sends anything. Screenshots arrive in capture order as
+Neither path sends anything. The receiving app checks the explicit Android
+read grant for each MediaStore image, even when the app has access to the
+photo library. A saved capture requires the protected system entry point
+and the same image in the URI, stream and clip.
+Screenshots arrive in capture order as
 removable thumbnails, including when chat is starting or the owner has
 already typed a message. The launcher checks the owner, agent, session,
 visible screen and conversation again after reading the image. It retires

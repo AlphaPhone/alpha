@@ -10,6 +10,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import java.io.IOException;
 import java.io.InputStream;
@@ -55,9 +56,10 @@ public final class AlphaScreenshotIntakeActivity extends Activity {
         accept(incoming, false);
     }
 
-    private boolean readableFromCaller(Uri source, boolean initial) {
+    /** MediaStore issues per-item grants. Android 16 can deny its launch-time caller snapshot under the window lock. */
+    private boolean hasReadGrant(Uri source, boolean initial) {
         int read = Intent.FLAG_GRANT_READ_URI_PERMISSION;
-        if (Build.VERSION.SDK_INT >= 35) {
+        if (Build.VERSION.SDK_INT >= 35 && !MediaStore.AUTHORITY.equals(source.getAuthority())) {
             var caller = initial ? getInitialCaller() : getCurrentCaller();
             return caller.checkContentUriPermission(source, read) == PackageManager.PERMISSION_GRANTED;
         }
@@ -68,11 +70,11 @@ public final class AlphaScreenshotIntakeActivity extends Activity {
     private void accept(Intent incoming, boolean initial) {
         try {
             if (BuildConfig.ALPHA_CORE_HEADLESS || isFinishing() || !AlphaAssistActivity.unlocked(this)) return;
-            Uri source = PendingScreenshotHandoff.sharedUri(incoming);
-            if (source == null || !readableFromCaller(source, initial)) return;
+            if (incoming == null) return;
             boolean automatic = incoming.getComponent() != null
                 && (getPackageName() + ".AlphaSavedScreenshot").equals(incoming.getComponent().getClassName());
-            if (automatic && !PendingScreenshotHandoff.isSavedScreenshot(incoming, source)) return;
+            Uri source = automatic ? PendingScreenshotHandoff.savedUri(incoming) : PendingScreenshotHandoff.sharedUri(incoming);
+            if (source == null || !hasReadGrant(source, initial)) return;
             String origin = readStringExtra(incoming, PendingScreenshotHandoff.EXTRA_SOURCE_PACKAGE);
             if (PendingScreenshotHandoff.isBlockedSourcePackage(origin) || origin != null && origin.length() > 255) return;
             String type = incoming.getType();
