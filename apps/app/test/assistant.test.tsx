@@ -753,6 +753,8 @@ it('Describe Home, then press the Notes control explicitly named by the owner (s
   const world = { ...scene(), phone: true, image: true };
   const review = textReview(world.notes.owner, "press-notes", { type: "screen_press", label: "Notes" });
   world.telephony.textReview = review;
+  const support = Promise.withResolvers<void>();
+  world.ask.beforeStatus = () => support.promise;
   const { alpha } = await open(world, [...mounts, { at: "home", load: () => import("../src/home/index.tsx") }, { at: "view:Notes", load: () => import("../src/notes/index.tsx") }]);
   const runtime = assistant.runtime(alpha);
   await until(alpha, runtime, Composer, (s) => s.slot === "Open");
@@ -767,9 +769,23 @@ it('Describe Home, then press the Notes control explicitly named by the owner (s
   world.ask.nextActions = proposeNotes;
   write("What is on Home?");
   await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept" && s.editor.text);
-  await press("Send");
+  // spec/app/assistant/index.md, "The screen is told only to an agent that said, on this connection, that it takes it": support arrives after Send while the phone is preparing the first turn.
+  const capabilities = Promise.withResolvers<void>();
+  world.telephony.contactStatusGate = capabilities.promise;
+  try {
+    await press("Send");
+    await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 1 && s.turn.send.outcome === "Sent" && s.support.status === "Loading");
+    support.resolve();
+    await until(alpha, runtime, Conversation, (s) => s.observing);
+  } finally {
+    support.resolve();
+    capabilities.resolve();
+    delete world.ask.beforeStatus;
+    delete world.telephony.contactStatusGate;
+  }
   await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 1 && s.turn.reply === "Complete");
   await vi.waitFor(() => expect(review.pendingReads).toBeGreaterThan(0));
+  expect(world.ask.said).toEqual(["What is on Home?"]);
   expect(review.receipts).toEqual([]);
   expect((await alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.get()))).trail).toEqual([]);
   await until(alpha, runtime, Composer, (s) => s.slot === "Open" && s.away === "Free");

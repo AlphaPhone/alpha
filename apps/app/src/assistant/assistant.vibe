@@ -523,12 +523,12 @@ type TurnRead = { readonly opening: true } | { readonly opening: false; readonly
 
 // spec/app/assistant/context.md, "Opening an app does not wait for a new position or Android status"
 /** Start the permission check alongside turn preparation. Opening another app needs no device reads. */
-effect function turnRead(allowed: boolean, words?: string): TurnRead!!(Shell | Locator.Machine | Prefs.Machine) {
-  if (allowed && words !== undefined) {
+effect function turnRead(locate: boolean, words?: string): TurnRead!!(Shell | Locator.Machine | Prefs.Machine) {
+  if (words !== undefined) {
     const shell = try (try Shell).get()
     if (openingReceipt(words, screenViewIds(shell.image, shell.contacts)) !== undefined) return { opening: true }
   }
-  return { opening: false, locationTicket: allowed ? try refresh(false) : undefined }
+  return { opening: false, locationTicket: locate ? try refresh(false) : undefined }
 }
 
 type ScreenContext = Locator.Machine | Prefs.Machine | MessagingBridge | Location | Time | Talk | NotesSelection | NoteStore | SmsSelectionContext | Telephony | TabHost | SafariExtension | Shell | Layers | Dock.Machine | OverlayScreen
@@ -1310,13 +1310,14 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
     const reading = try turnRead(choice === undefined && told && !context.sensitive, request !== undefined && reviewed === undefined ? text : plainWords)
     const review = try MediaReview
     const transcript = staged?.transcript
+    const needsStructured = held.mail || held.transcript || attachedPage !== undefined
     // spec/app/files/index.md, "An explicit request to open or filter Files may act directly on the same idle Files view"
     const mayAskFilesBase = !context.sensitive && choice === undefined && request === undefined && told && !held.mail && !held.transcript && files.length === 0 && quoted === undefined
     const [enrolled, requestedFilesRaw, outsideOriginRaw, optionalFieldsOk, observed] = try Effect.all([
       context.sensitive || choice !== undefined ? succeed(undefined) : review.session(),
       mayAskFilesBase && viewOf(context.showing) === "files" ? review.filesContext() : succeed(undefined),
       mayAskFilesBase && viewOf(context.showing) !== "files" ? review.filesOrigin() : succeed(undefined),
-      choice === undefined ? ensureOptionalFieldsSupport(told, held.mail || held.transcript || attachedPage !== undefined) : succeed(false),
+      choice === undefined ? ensureOptionalFieldsSupport(told, needsStructured) : succeed(false),
       files.length === 0 ? succeed(undefined) : (board.draftSeat === seat ? succeed(seat.authority) : attachmentAuthority()),
       controller.conversation?.id !== known.record.id ? ignore(tryPromise(() => controller.bind(known.record))) : Effect.void,
     ], { concurrency: "unbounded" })
@@ -1324,7 +1325,12 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
     const outsideOrigin = enrolled !== undefined ? outsideOriginRaw : undefined
     try ignore(reply.send({ type: "begin", turn: ticket }))
     board.change({ steps: [] })
-    const effectiveTold = choice === undefined && optionalFieldsOk
+    // spec/app/assistant/index.md, "The screen is told only to an agent that said, on this connection, that it takes it"
+    const prepared = !told && !needsStructured && choice === undefined && !context.sensitive && board.draftSeat === seat
+      ? try conversation.get() : undefined
+    const lateSupport = prepared?.observing === true && Conversation.canFinish(prepared, ticket) && !prepared.turn.stopping
+      && !prepared.context.sensitive && prepared.context.revision === context.revision
+    const effectiveTold = optionalFieldsOk || lateSupport
     const mailReview = try reviewedEmailForSend(held.mail, staged?.mail, effectiveTold)
     if (!mailReview.ok || (held.transcript && !effectiveTold)) return try endRefused(queue, ticket, true)
     const authority = staged?.authority
@@ -1479,7 +1485,7 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
       try settleReplied({
         newNote: plainWords !== undefined && !context.sensitive && attachedPage === undefined && openFile === undefined
           && pendingBeforeTurn.summaries.length === 0 && /^open notes and (?:press|tap|click) (?:the )?new note(?: button)?[.!]?$/iu.test(plainWords.trim()),
-        ticket, told: choice === undefined && told, context, seat, chosen: chats.chosen, conversationId: known.record.id, pageTicket, mine, visit, asked,
+        ticket, told: choice === undefined && (told || lateSupport), context, seat, chosen: chats.chosen, conversationId: known.record.id, pageTicket, mine, visit, asked,
         directFiles, requestedFiles, outsideOrigin, enrolled, messageTarget, voicemail, sms, inboxDraft, transcript, result, untold, pendingBeforeTurn,
       })
     } else if (result?.kind === "AgentFailed" && finishing && result.reply?.userMessageId !== undefined && result.reply.userMessageId !== "") {

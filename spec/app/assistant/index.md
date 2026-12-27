@@ -211,9 +211,11 @@ pure def stepARestartNeverPostsAgain(before: Conversation, via: str, after: Conv
 
 ### The screen is told only to an agent that said, on this connection, that it takes it
 
-An agent that does not, or whose answer has not come, gets the plain
-message when no reviewed email or saved voice-note transcript is attached;
-a turn carrying a reviewed email or saved voice-note transcript checks
+If the agent confirms support while the phone prepares an ordinary
+message, the phone can include the screen for that same turn and view.
+It does not wait for the answer. If support is still unknown or the
+agent declines, the phone sends the message without screen context.
+A turn carrying a reviewed email or saved voice-note transcript checks
 support before sending and is refused if the agent does not take optional
 turn-context fields rather than concatenating untrusted data into the
 owner's text (see [context](./context.md)). Only an agent within reach is
