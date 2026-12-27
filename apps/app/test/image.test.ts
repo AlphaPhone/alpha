@@ -76,6 +76,14 @@ const descriptor = (overrides: Record<string, unknown>) => ({
   apkSha256: digest("launcher"), certificateSha256: digest("signer"), ...overrides,
 });
 
+const commit = (root: string) => {
+  const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Alpha", "-c", "user.email=alpha@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "-C", root, ...args], { encoding: "utf8" }).trim();
+  git("init", "--quiet");
+  git("add", ".");
+  git("commit", "--quiet", "-m", "Pin source fixture");
+  return git("rev-parse", "HEAD");
+};
+
 describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alpha into an image\")", () => {
   const stage = (...argv: string[]) => run("stage", "--apk", "launcher.apk", "--aosp-source", "aosp", "--output", "staged", ...argv);
 
@@ -87,13 +95,6 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
       mkdirSync(dirname(path), { recursive: true });
       writeFileSync(path, bytes);
       return { path: name, sizeBytes: Buffer.byteLength(bytes), sha256: digest(bytes) };
-    };
-    const commit = (root: string) => {
-      const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Alpha", "-c", "user.email=alpha@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "-C", root, ...args], { encoding: "utf8" }).trim();
-      git("init", "--quiet");
-      git("add", ".");
-      git("commit", "--quiet", "-m", "Pin source fixture");
-      return git("rev-parse", "HEAD");
     };
     const board = "build/release/flag_values/cp2a/RELEASE_BOARD_API_LEVEL.textproto";
     const vendor = "vendor/google_devices/stallion/vintf/vendor/manifest.xml";
@@ -1658,10 +1659,22 @@ else:
     expect(verifySigner).toThrow(/has no successful main push CI/);
   });
 
+  const imageChecks = [
+    "apps/app/scripts/aosp.ts",
+    "packages/cli/src/commands/pixel-release.ts",
+    "packages/cli/src/commands/pixel-image-policy.ts",
+    "apps/app/aosp/pixel10a-qualification.json",
+    "apps/app/aosp/branding/keyboard-overlay",
+    "apps/app/aosp/branding/navigation-overlay",
+    "apps/app/aosp/branding/branding.mk",
+    "apps/app/aosp/branding/require-system-updater.mk",
+  ];
+
   it("selects a successful main build with matching inputs after Pixel image or launcher changes", () => {
     // spec/release/index.md, "The versioned release opens to downloads only for the signed launcher and production Pixel files it identifies"
     const { sha, save, unsignedReceipt, handoff, osSource, osCI, published } = pixelDelivery();
     for (const input of [
+      ...imageChecks,
       "apps/app/aosp/branding/pixel-image-patches.json",
       "apps/app/aosp/branding/usb-debugging/alpha-usb-debugging.patch",
       "apps/app/aosp/branding/usb-debugging/manifest.json",
@@ -1673,6 +1686,37 @@ else:
     }
     save({ ...published, rawInputs: { [sha]: { "package.json": { packageManager: "pnpm@10.23.0" } } }, ciRuns: [osCI] });
     expect(handoff(40, unsignedReceipt)).toEqual({ era: "versioned", launcher: sha, source: osSource });
+  });
+
+  it("refuses explicit Pixel sources missing the controller's image checks or migration patches", () => {
+    // spec/release/index.md, "The versioned release opens to downloads only for the signed launcher and production Pixel files it identifies"
+    const cwd = scratch();
+    const branding = "apps/app/aosp/branding";
+    const patch = "gesture-navigation/alpha-gesture-navigation.patch";
+    mkdirSync(join(cwd, branding), { recursive: true });
+    write(cwd, "apps/app/aosp/pixel10a.json", { releaseConfig: "bd3a" });
+    write(cwd, `${branding}/pixel-image-patches.json`, [patch]);
+    write(cwd, "package.json", { packageManager: "pnpm@10.23.0" });
+    const check = (source: string, controller: string) => spawnSync("bash", [place("../../.github/actions/pixel-vm/source.sh")], {
+      cwd, encoding: "utf8", env: { ...process.env, GITHUB_SHA: controller, PIXEL_SOURCE: source },
+    });
+    let source = commit(cwd);
+    for (const input of [...imageChecks, `${branding}/${patch}`, `${branding}/gesture-navigation/manifest.json`]) {
+      const file = input.endsWith("-overlay") ? `${input}/res/values/config.xml` : input;
+      mkdirSync(dirname(join(cwd, file)), { recursive: true });
+      writeFileSync(join(cwd, file), "reviewed");
+      const controller = commit(cwd);
+      const result = check(source, controller);
+      expect([result.status, result.stdout.trim()]).toEqual([1, file]);
+      source = controller;
+    }
+    write(cwd, "package.json", { packageManager: "pnpm@10.24.0" });
+    const updated = commit(cwd);
+    expect(check(source, updated).status).toBe(1);
+    write(cwd, "package.json", { packageManager: "pnpm@10.24.0", version: "1.2.3" });
+    const controller = commit(cwd);
+    expect(check(updated, controller).status).toBe(0);
+    expect(check(controller, controller).status).toBe(0);
   });
 
   it("checks Pixel pins, CI results and main history before handing off the OS build", () => {
