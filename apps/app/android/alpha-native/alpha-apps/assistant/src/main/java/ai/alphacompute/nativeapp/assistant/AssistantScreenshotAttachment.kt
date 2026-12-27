@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.assistant
 
+import ai.alphacompute.ipc.AlphaIpcContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaIntentUriGrants
 import ai.alphacompute.nativeapp.common.ipc.ChatImageAttachment
@@ -93,7 +94,7 @@ object AssistantScreenshotCodec {
     const val MAX_LONG_EDGE_PX: Int = ChatAttachmentImages.MAX_EDGE
     const val MAX_SOURCE_FILE_BYTES: Long = ChatAttachmentImages.MAX_SOURCE_BYTES
     const val MAX_IMAGE_BASE64_CHARS: Int = ChatAttachmentImages.MAX_BASE64_CHARS
-    const val MAX_ENCODED_RAW_BYTES: Int = (MAX_IMAGE_BASE64_CHARS / 4) * 3
+    const val MAX_ENCODED_RAW_BYTES: Int = AlphaIpcContract.MAX_CHAT_IMAGE_BYTES
     const val MAX_DOCUMENT_BASE64_CHARS: Int = 15 * 1024 * 1024
     const val MAX_DOCUMENT_RAW_BYTES: Int = (MAX_DOCUMENT_BASE64_CHARS / 4) * 3
     const val MAX_BATCH_BASE64_CHARS: Int = 15 * 1024 * 1024
@@ -130,7 +131,7 @@ object AssistantScreenshotCodec {
         "image/svg+xml",
     )
 
-    private val EDGE_LADDER: IntArray = intArrayOf(2048, 1600, 1280, 1024, 768)
+    private val EDGE_LADDER: IntArray = intArrayOf(2048, 1600, 1280, 1024, 768, 512)
     private val JPEG_QUALITY_LADDER: IntArray = intArrayOf(85, 72, 60)
     private val SUPPORTED_IMAGE_MIMES: Set<String> = setOf(
         "image/jpeg",
@@ -223,7 +224,7 @@ object AssistantScreenshotCodec {
         candidate: AssistantScreenshotAttachment,
     ): Boolean {
         if (existing.size >= MAX_ATTACHMENTS) return false
-        val itemCap = if (candidate.isDocument) MAX_DOCUMENT_BASE64_CHARS else MAX_IMAGE_BASE64_CHARS
+        val itemCap = if (candidate.isDocument) MAX_DOCUMENT_BASE64_CHARS else AlphaIpcContract.MAX_CHAT_IMAGE_BASE64_CHARS
         if (candidate.base64Data.length > itemCap) return false
         val total = existing.sumOf { it.base64Data.length } + candidate.base64Data.length
         return total <= MAX_BATCH_BASE64_CHARS
@@ -266,7 +267,7 @@ object AssistantScreenshotCodec {
         if (maxRawBytes <= 0) return null
         for (quality in JPEG_QUALITY_LADDER) {
             val encoded = encodeAtQuality(quality) ?: continue
-            if (encoded.isNotEmpty() && encoded.size <= maxRawBytes) {
+            if (encoded.isNotEmpty() && encoded.size <= minOf(maxRawBytes, MAX_ENCODED_RAW_BYTES)) {
                 return encoded
             }
         }

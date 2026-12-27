@@ -11,6 +11,7 @@ import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.R;
 import android.app.Application;
 import android.content.ClipboardManager;
+import android.graphics.Bitmap;
 import android.provider.Settings;
 import android.view.MotionEvent;
 import android.view.View;
@@ -18,6 +19,7 @@ import android.view.ViewGroup;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -326,6 +328,19 @@ public final class AlphaCoreSheetTest {
         assertTrue(AlphaOverlayAttachments.isSupportedMimeType("text/markdown"));
         assertFalse(AlphaOverlayAttachments.isSupportedMimeType("video/mp4"));
         assertFalse(AlphaOverlayAttachments.isSupportedMimeType("audio/mpeg"));
+
+        int[] pixels = new java.util.Random(42).ints(512 * 512).map(pixel -> pixel | 0xff000000).toArray();
+        var bitmap = Bitmap.createBitmap(pixels, 512, 512, Bitmap.Config.ARGB_8888);
+        var original = new ByteArrayOutputStream();
+        try {
+            assertTrue(bitmap.compress(Bitmap.CompressFormat.JPEG, 100, original));
+        } finally {
+            bitmap.recycle();
+        }
+        assertTrue(original.size() > 180 * 1024);
+        var screenshot = AlphaOverlayAttachments.fromJpegBytes(original.toByteArray(), "screenshot.jpg");
+        assertNotNull(screenshot);
+        assertTrue(screenshot.base64Length() <= 240 * 1024);
 
         byte[] docBytes = "Quarterly roadmap summary".getBytes(StandardCharsets.UTF_8);
         List<AlphaOverlayAttachments.AttachmentItem> batch = new ArrayList<>();

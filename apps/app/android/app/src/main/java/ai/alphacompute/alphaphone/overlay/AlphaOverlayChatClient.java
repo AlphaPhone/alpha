@@ -35,7 +35,6 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.SystemClock;
-import android.util.Base64;
 import android.util.Log;
 import android.view.Display;
 import java.io.IOException;
@@ -3416,8 +3415,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             var target = screen;
             byte[] jpeg = observeExternal(() -> captureScreenJpegForPrompt(target), null);
             if (jpeg != null && jpeg.length > 0 && jpeg.length <= MAX_SCREEN_JPEG_BYTES) {
-                images.put(new JSONObject().put("data", Base64.encodeToString(jpeg, Base64.NO_WRAP))
-                    .put("mimeType", "image/jpeg").put("name", "screen.jpg"));
+                var capture = AlphaOverlayAttachments.fromJpegBytes(jpeg, "screen.jpg");
+                if (capture != null) images = AlphaOverlayAttachments.toTurnImagesJson(List.of(capture));
             }
         }
         if (shareScreen && !listener.isSeeScreenEnabled()) return null;

@@ -696,6 +696,51 @@ describe("Browser hit-test", () => {
     await expect.poll(() => world.clock.alarms[0]).toMatchObject({ id: saved.id, minute: 16, revision: 2, enabled: false, fireAtMs: null });
   }, 45_000);
 
+  it(`Fits a large screenshot to the phone privacy limit (spec/app/assistant/attachments.md, "Each file is checked against its limits: an image is made to fit, audio and video never go, and the message's files fit together")`, async () => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true, image: true };
+    holdHomeRole(world);
+    world.ask.spokenFiles = [];
+    const canvas = document.createElement("canvas");
+    canvas.width = 512;
+    canvas.height = 512;
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("Missing canvas");
+    const pixels = context.createImageData(canvas.width, canvas.height);
+    const colors = new Uint32Array(pixels.data.buffer);
+    for (let i = 0; i < colors.length; i++) colors[i] = Math.imul(i ^ (i >>> 5), i + 1) | 0xff000000;
+    context.putImageData(pixels, 0, 0);
+    const data = canvas.toDataURL().split(",")[1] ?? "";
+    expect(data.length).toBeGreaterThan(262144);
+    const shot = { id: "saved", name: "Screen.png", mimeType: "image/png", data };
+    const device = plugins(world, services(world)).AlphaDevice;
+    let pending = true;
+    const AlphaDevice: Faked = (emit, cleanup) => ({
+      ...device?.(emit, cleanup),
+      hasPendingScreenshot: async () => ({ pending }),
+      peekPendingScreenshot: async () => ({ screenshot: pending ? shot : null }),
+      acknowledgePendingScreenshot: async () => {
+        pending = false;
+        return { acknowledged: true };
+      },
+    });
+    const { alpha } = await openOver(fakeWorld(world, { nativePlugins: { AlphaDevice } }), only("home", "assistant", "notice"), world);
+    await coverLifted(alpha);
+    await expect.element(page.getByRole("button", { name: "Preview Screen.jpg" })).toBeVisible();
+    expect(world.ask.spokenFiles).toHaveLength(0);
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await expect.poll(() => world.ask.spokenFiles).toHaveLength(1);
+    const sent = world.ask.spokenFiles.at(0)?.images;
+    expect(sent).toMatchObject([{ name: "Screen.jpg", mimeType: "image/jpeg" }]);
+    const image = sent?.[0];
+    if (!image || typeof image !== "object" || !("data" in image) || typeof image.data !== "string") throw new Error("Missing picture");
+    const frame = JSON.stringify({ texts: [`data:image/jpeg;base64,${image.data}`] });
+    expect(frame.length).toBeLessThanOrEqual(262144);
+    const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(image.data), (char) => char.charCodeAt(0))], { type: "image/jpeg" }));
+    expect([bitmap.width, bitmap.height]).toEqual([512, 512]);
+    bitmap.close();
+  });
+
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone"
   it('Works the World Clock city search (spec/app/clock/world.md, "Story: Track times around the world")', async () => {
     await page.viewport(390, 844);

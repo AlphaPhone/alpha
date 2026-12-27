@@ -132,6 +132,9 @@ public final class AlphaIpcContract {
     public static final int MAX_CONTEXT_SNAPSHOT_BYTES = 32_768;
     public static final int MAX_INTENT_PAYLOAD_BYTES = 32_768;
     public static final int MAX_PFD_BODY_BYTES = 16 * 1024 * 1024;
+    /** Leave space for the image data URL and JSON frame inside a single 256 KiB vault request. */
+    public static final int MAX_CHAT_IMAGE_BYTES = 180 * 1024;
+    public static final int MAX_CHAT_IMAGE_BASE64_CHARS = (MAX_CHAT_IMAGE_BYTES + 2) / 3 * 4;
     public static final long DEFAULT_CONTEXT_LEASE_MS = 30_000L;
     public static final long MAX_CONTEXT_LEASE_MS = 300_000L;
 

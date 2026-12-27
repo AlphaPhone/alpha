@@ -1,5 +1,6 @@
 package ai.alphacompute.os.overlay.model
 
+import ai.alphacompute.ipc.AlphaIpcContract
 import ai.alphacompute.os.overlay.ipc.AlphaOverlayBrokerProtocol
 import ai.alphacompute.nativeapp.common.ipc.AlphaIntentUriGrants
 import ai.alphacompute.nativeapp.common.ui.ChatAttachmentImages
@@ -49,11 +50,7 @@ data class ScreenshotIntentPayload(
         get() = imageUris + nonImageUris
 }
 
-/**
- * Pure-Kotlin and Android codec aligned with `spec/app/assistant/attachments.md` and
- * `apps/app/src/assistant/attachments.vibe`: up to 4 images, 20 MiB intake, 5 MiB base64 per image,
- * edge ladder `[2048, 1600, 1280, 1024, 768]`, quality ladder `[85, 72, 60]`, and 15 MiB batch budget.
- */
+/** Fits the image shown in the draft within the resident chat budget. */
 object ScreenshotAttachmentCodec {
     const val ACTION_ADD_SCREENSHOT_TO_CHAT: String = "ai.alphacompute.action.ADD_SCREENSHOT_TO_CHAT"
     const val EXTRA_SCREENSHOT_SOURCE_PACKAGE: String = "ai.alphacompute.extra.SCREENSHOT_SOURCE_PACKAGE"
@@ -62,7 +59,7 @@ object ScreenshotAttachmentCodec {
     const val MAX_LONG_EDGE_PX: Int = ChatAttachmentImages.MAX_EDGE
     const val MAX_SOURCE_FILE_BYTES: Long = ChatAttachmentImages.MAX_SOURCE_BYTES
     const val MAX_IMAGE_BASE64_CHARS: Int = ChatAttachmentImages.MAX_BASE64_CHARS
-    const val MAX_ENCODED_RAW_BYTES: Int = (MAX_IMAGE_BASE64_CHARS / 4) * 3
+    const val MAX_ENCODED_RAW_BYTES: Int = AlphaIpcContract.MAX_CHAT_IMAGE_BYTES
     const val MAX_FILE_BASE64_CHARS: Int = 15 * 1024 * 1024
     const val MAX_DOCUMENT_RAW_BYTES: Int = (MAX_FILE_BASE64_CHARS / 4) * 3
     const val MAX_BATCH_BASE64_CHARS: Int = 15 * 1024 * 1024
@@ -72,7 +69,7 @@ object ScreenshotAttachmentCodec {
     const val DEFAULT_SINGLE_FILE_PROMPT: String = "Summarize this attachment."
     const val DEFAULT_MULTI_FILE_PROMPT: String = "Summarize these attachments."
 
-    private val EDGE_LADDER: IntArray = intArrayOf(2048, 1600, 1280, 1024, 768)
+    private val EDGE_LADDER: IntArray = intArrayOf(2048, 1600, 1280, 1024, 768, 512)
     private val JPEG_QUALITY_LADDER: IntArray = intArrayOf(85, 72, 60)
     private val SUPPORTED_IMAGE_MIMES: Set<String> = setOf("image/jpeg", "image/jpg", "image/png", "image/gif", "image/webp")
     val SUPPORTED_DOCUMENT_MIMES: Set<String> = setOf(
@@ -149,7 +146,7 @@ object ScreenshotAttachmentCodec {
 
     fun batchFits(existing: List<ScreenshotAttachment>, candidate: ScreenshotAttachment): Boolean {
         if (existing.size >= MAX_ATTACHMENTS) return false
-        val perFileCap = if (candidate.isImage) MAX_IMAGE_BASE64_CHARS else MAX_FILE_BASE64_CHARS
+        val perFileCap = if (candidate.isImage) AlphaIpcContract.MAX_CHAT_IMAGE_BASE64_CHARS else MAX_FILE_BASE64_CHARS
         if (candidate.base64Data.length > perFileCap) return false
         val total = existing.sumOf { it.base64Data.length } + candidate.base64Data.length
         return total <= MAX_BATCH_BASE64_CHARS
@@ -253,7 +250,7 @@ object ScreenshotAttachmentCodec {
         if (maxRawBytes <= 0) return null
         for (quality in JPEG_QUALITY_LADDER) {
             val encoded = encodeAtQuality(quality) ?: continue
-            if (encoded.isNotEmpty() && encoded.size <= maxRawBytes) {
+            if (encoded.isNotEmpty() && encoded.size <= minOf(maxRawBytes, MAX_ENCODED_RAW_BYTES)) {
                 return encoded
             }
         }
@@ -434,7 +431,7 @@ object ScreenshotAttachmentCodec {
         )
     }
 
-    /** Encodes a captured camera bitmap directly into a bounded JPEG attachment (<= 2048px, 5 MiB base64). */
+    /** Encodes a captured camera bitmap directly into a bounded JPEG attachment. */
     fun encodeBitmapAsAttachment(
         bitmap: Bitmap,
         displayName: String = "Photo.jpg",

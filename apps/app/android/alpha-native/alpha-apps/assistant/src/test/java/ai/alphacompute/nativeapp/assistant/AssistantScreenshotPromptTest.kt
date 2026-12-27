@@ -533,6 +533,10 @@ class AssistantScreenshotPromptTest {
         }
         assertNotNull(encoded)
         assertEquals(48, encoded!!.size)
+        val screenshot = AssistantScreenshotCodec.encodeWithinBudget(maxRawBytes = 1024 * 1024) { quality ->
+            ByteArray(if (quality == 85) 796_540 else 180 * 1024)
+        }
+        assertEquals(180 * 1024, screenshot?.size)
         assertNull(AssistantScreenshotCodec.encodeWithinBudget(maxRawBytes = 8) { ByteArray(32) })
         assertEquals("capture.jpg", AssistantScreenshotCodec.sanitizeDisplayName("capture.png", ensureJpgExtension = true))
     }

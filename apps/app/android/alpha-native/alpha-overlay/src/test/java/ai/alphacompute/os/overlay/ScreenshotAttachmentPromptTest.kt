@@ -87,6 +87,10 @@ class ScreenshotAttachmentPromptTest {
         }
         assertNotNull(stepped)
         assertEquals(80, stepped!!.size)
+        val screenshot = ScreenshotAttachmentCodec.encodeWithinBudget { quality ->
+            ByteArray(if (quality == 85) 796_540 else 180 * 1024)
+        }
+        assertEquals(180 * 1024, screenshot?.size)
 
         val impossible = ScreenshotAttachmentCodec.encodeWithinBudget(maxRawBytes = 10) { ByteArray(50) }
         assertNull(impossible)
