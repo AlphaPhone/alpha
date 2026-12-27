@@ -376,6 +376,12 @@ public final class AlphaScreenshotActionPolicy {
                 && !PROTECTED_TASKS.contains(packageName);
     }
 
+    public static boolean isEligibleActivity(
+            String topPackage, int taskUser, int owner, String appPackage, int appUser, boolean locked) {
+        return !locked && appUser == owner && isEligibleTask(topPackage, taskUser, owner)
+                && topPackage.equals(appPackage);
+    }
+
     public static boolean isAdmittedTarget(
             int userId,
             int targetUserId,
@@ -475,6 +481,13 @@ edit(
 processor_path = screenshot_pkg + 'policy/PolicyRequestProcessor.kt'
 processor_text = replace_once(
     original(processor_path),
+    'import android.app.ActivityTaskManager.RootTaskInfo\n',
+    'import android.app.ActivityTaskManager\n'
+    'import android.app.ActivityTaskManager.RootTaskInfo\n'
+    'import android.app.TaskInfo\n',
+)
+processor_text = replace_once(
+    processor_text,
     'import com.android.systemui.screenshot.ImageCapture\n',
     'import com.android.systemui.screenshot.AlphaScreenshotActionPolicy\n'
     'import com.android.systemui.screenshot.ImageCapture\n',
@@ -526,8 +539,8 @@ processor_text = replace_once(
             val draft = ScreenshotData.AlphaDraft(requestedAt) {
                 try {
                     val after = displayTasks.getDisplayContent(sourceDisplay)
-                    SystemClock.elapsedRealtime() - requestedAt in 0L until ALPHA_DRAFT_MAX_AGE_MS &&
-                        before == after.draftWindows(sourceDisplay)
+                    before == after.draftWindows(sourceDisplay) &&
+                        SystemClock.elapsedRealtime() - requestedAt in 0L until ALPHA_DRAFT_MAX_AGE_MS
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -539,55 +552,88 @@ processor_text = replace_once(
         return screenshot
     }
 
-    private data class DraftWindow(
-        val taskId: Int,
-        val activity: ComponentName,
+    private data class DraftActivity(
+        val component: ComponentName,
+        val uid: Int,
+        val visible: Boolean,
         val focused: Boolean,
-        val windowingMode: Int,
-        val bounds: Rect,
         val frame: Rect?,
-        val children: List<ChildTaskModel>,
     )
 
-    private fun DisplayContentModel.draftWindows(expectedDisplay: Int): List<DraftWindow>? {
+    private data class DraftLeaf(val task: ChildTaskModel, val activity: DraftActivity)
+
+    private data class DraftWindow(
+        val taskId: Int,
+        val activity: DraftActivity,
+        val windowingMode: Int,
+        val bounds: Rect,
+        val children: List<DraftLeaf>,
+    )
+
+    private fun TaskInfo.draftActivity(expectedDisplay: Int, owner: Int): DraftActivity? {
+        val top = topActivity ?: return null
+        val app = topActivityInfo?.applicationInfo ?: return null
+        if (
+            displayId != expectedDisplay ||
+                app.uid < 0 ||
+                isVisible != isVisibleRequested ||
+                !AlphaScreenshotActionPolicy.isEligibleActivity(
+                    top.packageName,
+                    userId,
+                    owner,
+                    app.packageName,
+                    UserHandle.getUserId(app.uid),
+                    isRealActivityAppLockEnabled,
+                )
+        ) return null
+        return DraftActivity(
+            top, app.uid, isVisible, isFocused, topActivityMainWindowFrame?.let { Rect(it) }
+        )
+    }
+
+    private suspend fun DisplayContentModel.draftWindows(expectedDisplay: Int): List<DraftWindow>? {
         if (displayId != expectedDisplay || systemUiState.shadeExpanded) return null
+        val roots = rootTasks.filter { it.isVisible }
+        if (roots.isEmpty()) return null
+        val running = try {
+            withContext(background) {
+                val limit = roots.sumOf { it.childTaskIds.size } + 1
+                ActivityTaskManager.getInstance().getTasks(limit, false, false, expectedDisplay)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return null
+        }
+        val leaves = mutableMapOf<Int, TaskInfo>()
+        for (task in running) {
+            if (leaves.put(task.taskId, task) != null) return null
+        }
         val owner = defaultOwner.identifier
         val windows = mutableListOf<DraftWindow>()
-        for (root in rootTasks) {
-            if (!root.isVisible) continue
-            val top = root.topActivity ?: return null
-            val app = root.topActivityInfo?.applicationInfo ?: return null
-            if (
-                root.displayId != displayId ||
-                    root.isRealActivityAppLockEnabled ||
-                    top.packageName != app.packageName ||
-                    UserHandle.getUserId(app.uid) != owner ||
-                    !AlphaScreenshotActionPolicy.isEligibleTask(top.packageName, root.userId, owner)
-            ) return null
-            val children = root.childTasksTopDown().toList()
-            if (
-                children.isEmpty() ||
-                    !children.all {
-                        AlphaScreenshotActionPolicy.isEligibleTask(
-                            it.componentName?.packageName,
-                            it.userId,
-                            owner,
-                        )
-                    }
-            ) return null
+        for (root in roots) {
+            val activity = root.draftActivity(expectedDisplay, owner) ?: return null
+            val children = mutableListOf<DraftLeaf>()
+            for (child in root.childTasksTopDown()) {
+                if (
+                    !AlphaScreenshotActionPolicy.isEligibleTask(
+                        child.componentName?.packageName,
+                        child.userId,
+                        owner,
+                    )
+                ) return null
+                val task = leaves.remove(child.id) ?: return null
+                val top = task.draftActivity(expectedDisplay, owner) ?: return null
+                children.add(DraftLeaf(child, top))
+            }
+            if (children.none { it.activity.visible && it.activity.component == activity.component }) {
+                return null
+            }
             windows.add(
-                DraftWindow(
-                    root.taskId,
-                    top,
-                    root.isFocused,
-                    root.windowingMode,
-                    Rect(root.bounds),
-                    root.topActivityMainWindowFrame?.let { Rect(it) },
-                    children,
-                )
+                DraftWindow(root.taskId, activity, root.windowingMode, Rect(root.bounds), children)
             )
         }
-        return windows.takeIf { it.isNotEmpty() }''',
+        return windows.takeUnless { leaves.values.any { it.isVisible || it.isVisibleRequested } }''',
 )
 edit(processor_path, processor_text)
 

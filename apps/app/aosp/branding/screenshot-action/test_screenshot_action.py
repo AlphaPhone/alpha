@@ -184,11 +184,18 @@ class ScreenshotActionPlanTest(unittest.TestCase):
         self.assertIn('type.type is FullScreen', processor)
         self.assertIn('type.owner == defaultOwner', processor)
         self.assertIn('displayId != expectedDisplay || systemUiState.shadeExpanded', processor)
-        self.assertIn('root.topActivity ?: return null', processor)
-        self.assertIn('root.isRealActivityAppLockEnabled', processor)
-        self.assertIn('isEligibleTask(top.packageName, root.userId, owner)', processor)
-        self.assertIn('root.childTasksTopDown()', processor)
-        self.assertIn('!children.all', processor)
+        self.assertIn('topActivity ?: return null', processor)
+        self.assertIn('topActivityInfo?.applicationInfo ?: return null', processor)
+        self.assertIn('isRealActivityAppLockEnabled', processor)
+        self.assertIn('!AlphaScreenshotActionPolicy.isEligibleActivity(', processor)
+        self.assertIn('root.draftActivity(expectedDisplay, owner) ?: return null', processor)
+        self.assertIn('getTasks(limit, false, false, expectedDisplay)', processor)
+        self.assertIn('for (child in root.childTasksTopDown())', processor)
+        self.assertIn('!AlphaScreenshotActionPolicy.isEligibleTask(', processor)
+        self.assertIn('leaves.remove(child.id) ?: return null', processor)
+        self.assertIn('task.draftActivity(expectedDisplay, owner) ?: return null', processor)
+        self.assertIn('children.add(DraftLeaf(child, top))', processor)
+        self.assertIn('leaves.values.any { it.isVisible || it.isVisibleRequested }', processor)
         self.assertLess(processor.index('val screenshot = modify(original, type)'),
                         processor.index('val after = displayTasks.getDisplayContent(sourceDisplay)'))
         self.assertIn('before == after.draftWindows(sourceDisplay)', processor)
@@ -266,6 +273,14 @@ public class PolicyTest {
             check(AlphaScreenshotActionPolicy.isEligibleTask(pkg, 10, 10), "eligible task " + pkg);
             check(!AlphaScreenshotActionPolicy.isEligibleTask(pkg, 10, 0), "mixed profile " + pkg);
             check(!AlphaScreenshotActionPolicy.isEligibleTask(pkg, -1, -1), "unknown owner " + pkg);
+            for (int mask = 0; mask < 16; mask++) {
+                boolean unlocked = (mask & 1) != 0;
+                int taskUser = (mask & 2) != 0 ? 10 : 0;
+                int appUser = (mask & 4) != 0 ? 10 : 0;
+                String app = (mask & 8) != 0 ? pkg : "com.example.other";
+                check(AlphaScreenshotActionPolicy.isEligibleActivity(pkg, taskUser, 10, app, appUser, !unlocked)
+                        == (mask == 15), "live task activity " + pkg + " mask " + mask);
+            }
         }
         for (String pkg : new String[]{null, "", " ", assistant, "com.android.systemui",
                 "com.android.credentialmanager", "com.android.permissioncontroller",
@@ -278,6 +293,8 @@ public class PolicyTest {
                 "com.google.android.apps.walletnfcrel", "ai.alphacompute.wallet",
                 "ai.alphacompute.native.wallet"}) {
             check(!AlphaScreenshotActionPolicy.isEligibleTask(pkg, 0, 0), "protected task " + pkg);
+            check(!AlphaScreenshotActionPolicy.isEligibleActivity(pkg, 0, 0, pkg, 0, false),
+                    "protected activity in a child task " + pkg);
         }
         for (int mask = 0; mask < 512; mask++) {
             boolean sameUser = (mask & 1) != 0;
