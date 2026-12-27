@@ -5,8 +5,11 @@ import android.content.ComponentName
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Process
 import android.os.SystemClock
+import android.provider.MediaStore
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.FileProvider
 import androidx.core.content.IntentCompat
@@ -126,6 +129,22 @@ object AlphaIntentUriGrants {
     fun isSavedScreenshot(packageName: String, intent: Intent) =
         intent.component == ComponentName(packageName, "$packageName.AlphaSavedScreenshot")
 
+    fun canReadSharedMedia(context: Context, intent: Intent, attachments: List<String>): Boolean =
+        attachments.all { raw ->
+            val uri = Uri.parse(raw)
+            if (uri.authority?.substringAfterLast('@') != MediaStore.AUTHORITY) return@all true
+            val clip = intent.clipData
+            intent.flags and FLAG_READ != 0 && intent.flags and Intent.FLAG_GRANT_PREFIX_URI_PERMISSION == 0 &&
+                (uri == intent.data || clip != null && (0 until clip.itemCount).any { clip.getItemAt(it).uri == uri }) &&
+                hasMediaGrant(context, uri)
+        }
+
+    private fun hasMediaGrant(context: Context, uri: Uri): Boolean =
+        uri.scheme == ContentResolver.SCHEME_CONTENT && uri.authority == MediaStore.AUTHORITY && uri.pathSegments.isNotEmpty() &&
+            runCatching {
+                context.checkUriPermission(uri, Process.myPid(), Process.myUid(), FLAG_READ) == PackageManager.PERMISSION_GRANTED
+            }.getOrDefault(false)
+
     // spec/app/assistant/attachments.md, "Story: Choose files to attach"
     class SavedScreenshots(private val capacity: Int) {
         private val images = LinkedHashSet<Uri>()
@@ -136,7 +155,7 @@ object AlphaIntentUriGrants {
         val pending get() = images.isNotEmpty()
 
         fun offer(
-            packageName: String,
+            context: Context,
             intent: Intent,
             owner: ResidentSession?,
             firstOwner: ResidentSessions.FirstOwner?,
@@ -144,17 +163,18 @@ object AlphaIntentUriGrants {
             now: Long,
         ): Boolean {
             val source = intent.getStringExtra(AlphaBinderContract.EXTRA_SCREENSHOT_SOURCE_PACKAGE)
-            if (!isSavedScreenshot(packageName, intent) || intent.action != AlphaBinderContract.ACTION_ADD_SCREENSHOT_TO_CHAT ||
-                intent.type != "image/png" || intent.flags and FLAG_READ_WRITE != FLAG_READ ||
+            val grantFlags = FLAG_READ_WRITE or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+            if (!isSavedScreenshot(context.packageName, intent) || intent.action != AlphaBinderContract.ACTION_ADD_SCREENSHOT_TO_CHAT ||
+                intent.type != "image/png" || intent.flags and grantFlags != FLAG_READ ||
                 intent.hasExtra(Intent.EXTRA_TEXT) || source.isNullOrBlank() || isChatSource(source) ||
                 isChatSource(intent.getStringExtra("alpha.screenshot.sourcePackage")) ||
                 isChatSource(intent.getStringExtra(AlphaBinderContract.EXTRA_ASSIST_PACKAGE))
             ) return false
             val uri = intent.data ?: return false
             val clip = intent.clipData ?: return false
-            if (uri.scheme != ContentResolver.SCHEME_CONTENT || uri.authority != "media" || uri.pathSegments.isEmpty() ||
-                clip.itemCount != 1 || clip.getItemAt(0).uri != uri ||
-                IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java) != uri
+            if (clip.itemCount != 1 || clip.getItemAt(0).uri != uri ||
+                IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java) != uri ||
+                !hasMediaGrant(context, uri)
             ) return false
             if (pending && owner !== session) return false
             if (!pending && owner == null && firstOwner?.retired != false) return false
@@ -182,13 +202,13 @@ object AlphaIntentUriGrants {
             return startup === waiting && expire(SystemClock.elapsedRealtime())
         }
 
-        fun next(owner: ResidentSession, now: Long): Uri? {
+        fun next(context: Context, owner: ResidentSession, now: Long): Uri? {
             if (!pending || expire(now)) return null
             if (startup?.admits(owner) == true) {
                 session = owner
                 startup = null
             }
-            if (session !== owner) {
+            if (session !== owner || !hasMediaGrant(context, images.first())) {
                 clear()
                 return null
             }

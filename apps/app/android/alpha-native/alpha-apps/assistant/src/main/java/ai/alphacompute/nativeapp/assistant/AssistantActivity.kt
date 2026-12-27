@@ -922,7 +922,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
         store.setAttachSheetOpen(false)
         readAttachments { ticket ->
             while (savedScreenshots.pending) {
-                val image = savedScreenshots.next(session, SystemClock.elapsedRealtime())
+                val image = savedScreenshots.next(this@AssistantActivity, session, SystemClock.elapsedRealtime())
                 if (image == null) {
                     store.setAttachmentNotice("Could not add the screenshot to this draft.")
                     break
@@ -962,7 +962,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
             val state = store.currentScreenState()
             if (state == null || picker.pending || !state.canAddSavedScreenshot(savedScreenshots.pending) ||
                 !savedScreenshots.offer(
-                    packageName, intent, owner, if (coldStart) broker.firstOwner else null,
+                    this, intent, owner, if (coldStart) broker.firstOwner else null,
                     state.attachedScreenshots.map { it.sourceUri },
                     SystemClock.elapsedRealtime(),
                 )
@@ -1017,6 +1017,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
                 alternateSourcePackage = intent.getStringExtra(AssistantScreenshotCodec.EXTRA_ALTERNATE_SOURCE_PACKAGE),
             )
             if (share == null || share.blockedSelfCapture ||
+                !AlphaIntentUriGrants.canReadSharedMedia(this, intent, share.imageUris + share.nonImageUris) ||
                 (streamUris.isNotEmpty() && share.imageUris.isEmpty() && share.nonImageUris.isEmpty())
             ) {
                 store.setAttachmentNotice("This attachment could not be opened.")

@@ -1307,7 +1307,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         if (owner !== agentClient.ownerSession.value || !sheetState.canAddSavedScreenshot || picker.pending ||
             pending == null && attachmentDecodeJobs.any { it.isActive } ||
             !batch.offer(
-                packageName, request, owner, if (coldStart) agentClient.firstOwner else null,
+                this, request, owner, if (coldStart) agentClient.firstOwner else null,
                 sheetState.attachedScreenshots.map { it.sourceUri },
                 SystemClock.elapsedRealtime(),
             )
@@ -1338,7 +1338,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         trackDecodeJob {
             try {
                 while (current() && batch.pending) {
-                    val image = batch.next(session, SystemClock.elapsedRealtime())
+                    val image = batch.next(this@AlphaAssistSheetActivity, session, SystemClock.elapsedRealtime())
                     if (image == null) {
                         sheetState = sheetState.copy(statusMessage = "Could not add the screenshot to this draft.")
                         break
@@ -1422,7 +1422,9 @@ class AlphaAssistSheetActivity : ComponentActivity() {
             assistPackage = assistPackage,
         )
         if (isShare) {
-            if (!ownerComposer.beginShare(screenshotIntent, hasStreams = streamUris.isNotEmpty())) {
+            if (screenshotIntent == null || !AlphaIntentUriGrants.canReadSharedMedia(this, intent, screenshotIntent.allAttachmentUris) ||
+                !ownerComposer.beginShare(screenshotIntent, hasStreams = streamUris.isNotEmpty())
+            ) {
                 sheetState = sheetState.copy(statusMessage = "This attachment could not be opened.")
                 return
             }
