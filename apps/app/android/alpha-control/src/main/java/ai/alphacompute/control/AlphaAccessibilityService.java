@@ -192,17 +192,23 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             }
         }
 
-        /** Reads only visible words from the original app under Ask Alpha, without acquiring control handles or taking focus. */
+        public boolean canCaptureImage() {
+            var visible = visibleWindow();
+            return visible != null && clearImageTree(visible.root(), visible.window());
+        }
+
+        /** An empty list is a clear window without labels. A lost or refused window returns null. */
         public List<SerializedNode> readVisible(int maxNodes) {
             var visible = visibleWindow();
-            if (visible == null || maxNodes <= 0 || Thread.currentThread().isInterrupted()) return List.of();
+            if (visible == null || maxNodes <= 0 || Thread.currentThread().isInterrupted()) return null;
             var bounds = new Rect();
             visible.window().getBoundsInScreen(bounds);
-            if (bounds.isEmpty()) return List.of();
+            if (bounds.isEmpty()) return null;
             List<SerializedNode> words = new ArrayList<>();
             collectNodes(visible.root(), observation.primaryWindowId, false,
                 Math.min(maxNodes, AlphaControlPolicy.MAX_OBSERVED_NODES), words, null, observation.packageName, bounds);
-            return words.isEmpty() || !isVisibleCurrent() ? List.of() : List.copyOf(words);
+            if (words.isEmpty()) return canCaptureImage() ? List.of() : null;
+            return isVisibleCurrent() ? List.copyOf(words) : null;
         }
 
         public boolean isFocusedCurrent() {
@@ -950,14 +956,14 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         collectNodes(root, primary.getId(), false, Math.min(maxNodes, AlphaControlPolicy.MAX_OBSERVED_NODES),
             visible, nodes, pkg, bounds);
         if (LIVE.get() != this) return UnavailableOwnerWindow.REFUSED;
-        if (visible.isEmpty()) {
-            Log.d(TAG_SERVICE, "event=owner_screen_capture status=no_visible_nodes");
-            return UnavailableOwnerWindow.EMPTY_TREE;
-        }
         String activity = pkg.equals(activePackage) ? activityOnWindow(pkg, activeActivity, restrictedWindow, primary.getId()) : "";
         if (AlphaControlPolicy.isBlockedObservation(pkg, activity)
             || original != null && !AlphaControlPolicy.matchesObservedActivity(original.observation.activityName, activity)) {
             return UnavailableOwnerWindow.REFUSED;
+        }
+        if (visible.isEmpty()) {
+            if (original != null) return UnavailableOwnerWindow.EMPTY_TREE;
+            if (!clearImageTree(root, primary)) return UnavailableOwnerWindow.REFUSED;
         }
         var observation = new CapturedObservation(0, pkg, activity, null, AlphaControlPolicy.ScreenProtection.ScreenClear,
             windows.size(), primary.getId(), List.copyOf(visible));
@@ -2816,18 +2822,25 @@ public final class AlphaAccessibilityService extends AccessibilityService {
                 AccessibilityNodeInfo root = window.getRoot();
                 if (root == null) continue;
                 scannedAnyWindow = true;
-                int scanned = scanSensitiveNodes(root, remaining);
+                int scanned = scanSensitiveNodes(root, remaining, false);
                 if (scanned < 0) return true;
                 remaining -= scanned;
             }
         }
         if (!scannedAnyWindow && primaryRoot != null) {
-            return scanSensitiveNodes(primaryRoot, maxVisited) < 0;
+            return scanSensitiveNodes(primaryRoot, maxVisited, false) < 0;
         }
         return false;
     }
 
-    private static int scanSensitiveNodes(AccessibilityNodeInfo root, int maxVisited) {
+    private static boolean clearImageTree(AccessibilityNodeInfo root, AccessibilityWindowInfo window) {
+        Rect bounds = new Rect();
+        root.getBoundsInScreen(bounds);
+        return root.isVisibleToUser() && root.getWindowId() == window.getId() && intersectsWindow(bounds, window)
+            && scanSensitiveNodes(root, AlphaControlPolicy.MAX_OBSERVED_NODES * 2, true) >= 0;
+    }
+
+    private static int scanSensitiveNodes(AccessibilityNodeInfo root, int maxVisited, boolean forImage) {
         if (root == null || maxVisited <= 0) return 0;
         if (isNodeSensitive(root)) return -1;
         List<AccessibilityNodeInfo> stack = new ArrayList<>();
@@ -2838,10 +2851,12 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             if (current == null) continue;
             visited++;
             if (isNodeAccessibilityDataSensitive(current)) return -1;
-            if (isNodeSensitive(current) && (current.isFocused() || current.isAccessibilityFocused())) return -1;
+            if (isNodeSensitive(current) && (forImage || current.isFocused() || current.isAccessibilityFocused())) return -1;
             int childCount = current.getChildCount();
+            if (forImage && (Thread.currentThread().isInterrupted() || childCount > maxVisited - visited - stack.size())) return -1;
             for (int c = childCount - 1; c >= 0; c--) {
                 AccessibilityNodeInfo child = current.getChild(c);
+                if (forImage && (child == null || child.getWindowId() != root.getWindowId())) return -1;
                 if (child != null) stack.add(child);
             }
         }

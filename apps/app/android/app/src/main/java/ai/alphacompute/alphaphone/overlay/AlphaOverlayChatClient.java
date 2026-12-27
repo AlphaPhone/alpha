@@ -484,6 +484,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private final AtomicReference<CountDownLatch> activeReadyLatch = new AtomicReference<>();
     private final AtomicReference<LeaseTurn> activeLeaseTurn = new AtomicReference<>();
     private final AtomicBoolean readingExternal = new AtomicBoolean();
+    private final AtomicBoolean capturingExternal = new AtomicBoolean();
     private final AtomicReference<FutureTask<Void>> warming = new AtomicReference<>();
     private final AtomicReference<Object> controlStopping = new AtomicReference<>();
     private final AtomicReference<Object> controlStateRead = new AtomicReference<>();
@@ -2774,7 +2775,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             } else if (!readingScreen || !ownedScreen) {
                 BooleanSupplier visibleNow = () -> consent.getAsBoolean() && leaseSourceCurrent.getAsBoolean() && !isActiveContextSensitive();
                 var visible = !browser && !ownedScreen && screen != null && screen.canShare() && !screen.ownedDirectActionApp
-                    ? observeExternal(() -> visibleNow.getAsBoolean() ? externalTurnScreen(screen, hasUserAttachments) : null, null) : null;
+                    ? observeExternal(() -> visibleNow.getAsBoolean() ? externalTurnScreen(screen, prompt, hasUserAttachments) : null, null) : null;
                 payload = existingTurnPayload(prompt, visible, seeScreen, readingScreen, userAttachments, quotedText, forkContext);
                 if (visible != null) shared = new SharedScreen(epoch, () -> observeExternal(() -> visibleNow.getAsBoolean()
                     && (visible.prepared == null || visible.prepared.isVisibleCurrent()), false));
@@ -2898,13 +2899,17 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
 
     private <T> T observeExternal(Supplier<T> read, T unavailable) {
-        if (closed.get() || readingExternal.get()) return unavailable;
+        return observeExternal(readingExternal, read, unavailable);
+    }
+
+    private <T> T observeExternal(AtomicBoolean busy, Supplier<T> read, T unavailable) {
+        if (closed.get() || busy.get()) return unavailable;
         var task = new FutureTask<>(() -> {
-            if (!readingExternal.compareAndSet(false, true)) return unavailable;
+            if (!busy.compareAndSet(false, true)) return unavailable;
             try {
                 return closed.get() ? unavailable : read.get();
             } finally {
-                readingExternal.set(false);
+                busy.set(false);
             }
         });
         CompletableFuture.runAsync(task);
@@ -2920,10 +2925,11 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         }
     }
 
-    private static ScreenSnapshot externalTurnScreen(ScreenSnapshot source, boolean hasUserAttachments) {
+    private static ScreenSnapshot externalTurnScreen(ScreenSnapshot source, String prompt, boolean hasUserAttachments) {
         if (source.prepared == null) return source.primaryWindowId > 0 && !hasUserAttachments ? source : null;
         var words = source.prepared.readVisible(120);
-        return words.isEmpty() ? null : summarizeExternalScreen(source.prepared, source.appLabel, "", words);
+        if (words == null || words.isEmpty() && !wantsScreenImage(prompt, source, hasUserAttachments)) return null;
+        return summarizeExternalScreen(source.prepared, source.appLabel, "", words);
     }
 
     private String readExternalScreen(ScreenSnapshot source, BooleanSupplier current, Supplier<Runnable> reveal) {
@@ -3409,11 +3415,9 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             return null;
         }
         JSONArray images = AlphaOverlayAttachments.toTurnImagesJson(safeUser);
-        if (shareScreen && !screen.ownedDirectActionApp && !hasUserAttachments && prompt != null
-            && prompt.length() <= MAX_SCREEN_REQUEST_UNITS && VISUAL_QUESTION.matcher(prompt.trim()).find()
-            && shouldAttachScreenVisual(prompt, screen)) {
+        if (shareScreen && wantsScreenImage(prompt, screen, hasUserAttachments)) {
             var target = screen;
-            byte[] jpeg = observeExternal(() -> captureScreenJpegForPrompt(target), null);
+            byte[] jpeg = observeExternal(capturingExternal, () -> captureScreenJpegForPrompt(target), null);
             if (jpeg != null && jpeg.length > 0 && jpeg.length <= MAX_SCREEN_JPEG_BYTES) {
                 var capture = AlphaOverlayAttachments.fromJpegBytes(jpeg, "screen.jpg");
                 if (capture != null) images = AlphaOverlayAttachments.toTurnImagesJson(List.of(capture));
@@ -3662,6 +3666,12 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         "(?i)^(?:please\\s+)?(?:(?:can|could|would)\\s+you\\s+)?find\\s+\\S.*\\s+on\\s+(?:this|the)\\s+(?:web)?page[.!?]?$"
     );
 
+    private static boolean wantsScreenImage(String prompt, ScreenSnapshot screen, boolean hasUserAttachments) {
+        return !screen.ownedDirectActionApp && !hasUserAttachments && prompt != null
+            && prompt.length() <= MAX_SCREEN_REQUEST_UNITS && VISUAL_QUESTION.matcher(prompt.trim()).find()
+            && shouldAttachScreenVisual(prompt, screen);
+    }
+
     static boolean shouldAttachScreenVisual(String prompt, ScreenSnapshot screen) {
         if (screen == null || !screen.canShare() || prompt == null || prompt.isBlank()) return false;
         if (NATIVE_BROWSER_PACKAGE.equals(screen.packageName) && screen.browserPage == null) return false;
@@ -3716,7 +3726,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private boolean observesClearCaptureTarget(ScreenSnapshot screen) {
         if (!listener.isSeeScreenEnabled() || isScreenProtectedOrBlocked(screen)) return false;
         var live = screenObservation.get();
-        return exactNamedWindow(screen, live) && canCaptureForegroundScreen(screen, live.packageName);
+        return exactNamedWindow(screen, live) && canCaptureForegroundScreen(screen, live.packageName)
+            && (screen.prepared == null || screen.prepared.canCaptureImage());
     }
 
     private byte[] captureScreenJpegForPrompt(ScreenSnapshot screen) {
