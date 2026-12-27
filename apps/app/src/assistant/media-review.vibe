@@ -1713,6 +1713,27 @@ effect function syncReceipts(opened: Session, board: Talk.Shape["board"], source
   }
 }
 
+function guardedExecution(scopes: ReadonlyMap<string, ApprovalScope>, executors: MediaExecutors.Shape): Action {
+  return (operation, call) => runPromise(effect {
+    const scope = scopes.get(call.proposalId)
+    if (scope === undefined || !(try scope.active) || (scope.beforeDispatch !== undefined && !(try scope.beforeDispatch))) return { kind: "refused", code: NOT_DISPATCHED }
+    const foreground = scope.foregroundFiles === undefined ? undefined : try scope.foregroundFiles
+    if (scope.foregroundFiles !== undefined && foreground === undefined) return { kind: "refused", code: NOT_DISPATCHED }
+    const continueDraft = scope.continueDraft
+    const current = foreground?.current ?? scope.active
+    const files = foreground?.files ?? scope.files
+    if (foreground !== undefined && !(try current)) return { kind: "refused", code: NOT_DISPATCHED }
+    return try executors.execute(operation, call, { current: () => runPromise(current), ...(scope.target === undefined ? {} : { target: scope.target }),
+      ...(continueDraft === undefined ? {} : { continueDraft: () => runPromise(continueDraft) }),
+      ...(scope.voicemail === undefined ? {} : { voicemail: scope.voicemail }), ...(scope.voicemailDeletion === undefined ? {} : { voicemailDeletion: scope.voicemailDeletion }),
+      ...(scope.sms === undefined ? {} : { sms: scope.sms }), ...(files === undefined ? {} : { files }),
+      ...(scope.approvedText === undefined ? {} : { approvedText: scope.approvedText }), ...(scope.composeLine === undefined ? {} : { composeLine: scope.composeLine }),
+      ...(scope.reportFiles === undefined ? {} : { reportFiles: scope.reportFiles }), ...(scope.phone === undefined ? {} : { phone: scope.phone }),
+      ...(scope.workflow === undefined ? {} : { workflow: scope.workflow }), ...(scope.screenVisit === undefined ? {} : { screenVisit: scope.screenVisit }),
+      ...(scope.contactCreateMode === undefined ? {} : { contactCreateMode: scope.contactCreateMode }), ...(scope.reviewed === undefined ? {} : { reviewed: scope.reviewed }) })
+  })
+}
+
 const mediaReviewContext = effect {
   const { board } = try Talk
   const agent = try Agent
@@ -1738,24 +1759,7 @@ const mediaReviewContext = effect {
   const isLatest = (opened: Session) => opened === latest
   const scopes = new Map<string, ApprovalScope>()
   const pinnedFiles = new Map<string, PinnedFileReview>()
-  const guarded = (operation: DeviceOperation, call: ExecutorCall) => runPromise(effect {
-    const scope = scopes.get(call.proposalId)
-    if (scope === undefined || !(try scope.active) || (scope.beforeDispatch !== undefined && !(try scope.beforeDispatch))) return { kind: "refused", code: NOT_DISPATCHED }
-    const foreground = scope.foregroundFiles === undefined ? undefined : try scope.foregroundFiles
-    if (scope.foregroundFiles !== undefined && foreground === undefined) return { kind: "refused", code: NOT_DISPATCHED }
-    const continueDraft = scope.continueDraft
-    const current = foreground?.current ?? scope.active
-    const files = foreground?.files ?? scope.files
-    if (foreground !== undefined && !(try current)) return { kind: "refused", code: NOT_DISPATCHED }
-    return try executors.execute(operation, call, { current: () => runPromise(current), ...(scope.target === undefined ? {} : { target: scope.target }),
-      ...(continueDraft === undefined ? {} : { continueDraft: () => runPromise(continueDraft) }),
-      ...(scope.voicemail === undefined ? {} : { voicemail: scope.voicemail }), ...(scope.voicemailDeletion === undefined ? {} : { voicemailDeletion: scope.voicemailDeletion }),
-      ...(scope.sms === undefined ? {} : { sms: scope.sms }), ...(files === undefined ? {} : { files }),
-      ...(scope.approvedText === undefined ? {} : { approvedText: scope.approvedText }), ...(scope.composeLine === undefined ? {} : { composeLine: scope.composeLine }),
-      ...(scope.reportFiles === undefined ? {} : { reportFiles: scope.reportFiles }), ...(scope.phone === undefined ? {} : { phone: scope.phone }),
-      ...(scope.workflow === undefined ? {} : { workflow: scope.workflow }), ...(scope.screenVisit === undefined ? {} : { screenVisit: scope.screenVisit }),
-      ...(scope.contactCreateMode === undefined ? {} : { contactCreateMode: scope.contactCreateMode }), ...(scope.reviewed === undefined ? {} : { reviewed: scope.reviewed }) })
-  })
+  const guarded = guardedExecution(scopes, executors)
   const readBack = (operation: DeviceOperation, call: ExecutorCall) => operation.type === "sms_send"
     ? runPromise(readAgentSms(operation, call) |> Effect.provideService(%, Device, device) |> Effect.provideService(%, Telephony, telephony))
     : Promise.resolve(undefined)
