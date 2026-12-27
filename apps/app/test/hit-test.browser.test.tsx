@@ -718,11 +718,11 @@ describe("Browser hit-test", () => {
     let pending = true;
     const AlphaDevice: Faked = (emit, cleanup) => ({
       ...device?.(emit, cleanup),
-      hasPendingScreenshot: async () => ({ pending }),
-      peekPendingScreenshot: async () => ({ screenshot: pending ? shot : null }),
-      acknowledgePendingScreenshot: async () => {
+      hasPendingScreenshot: () => Promise.resolve({ pending }),
+      peekPendingScreenshot: () => Promise.resolve({ screenshot: pending ? shot : null }),
+      acknowledgePendingScreenshot: () => {
         pending = false;
-        return { acknowledged: true };
+        return Promise.resolve({ acknowledged: true });
       },
     });
     const { alpha } = await openOver(fakeWorld(world, { nativePlugins: { AlphaDevice } }), only("home", "assistant", "notice"), world);
