@@ -41,7 +41,8 @@ function sampleScreenshot(id: string, name = "Screenshot.png"): PendingScreensho
   };
 }
 
-async function openAssistantReady(pending: PendingScreenshot[] = [], world = { ...scene(), phone: true }) {
+async function openAssistantReady(initial: readonly PendingScreenshot[] = [], world = { ...scene(), phone: true }) {
+  const pending = [...initial];
   vi.stubGlobal("indexedDB", memoryIndexedDB());
   const device = plugins(world, services(world)).AlphaDevice;
   const refused: string[] = [];
@@ -255,10 +256,11 @@ describe('Core screenshot intake into Photos -> Chat composer (spec/app/assistan
 
   it('enforces the four-attachment limit and reports an attachment notice when full (spec/app/assistant/composer.md, "Files chosen are added up to the upload limit of four")', async () => {
     const shots = [1, 2, 3, 4].map((i) => sampleScreenshot(`shot-${i}`, `Shot-${i}.png`));
-    const { alpha, runtime, capture } = await openAssistantReady(shots);
+    const { alpha, runtime, capture, refused } = await openAssistantReady(shots);
     await until(alpha, runtime, AssistantComposer, (state) => state.editor.files === 4);
 
     await capture(sampleScreenshot("shot-5", "Shot-5.png"));
+    expect(refused).toEqual(["shot-5"]);
     const files = await runtime.runPromise(Effect.map(Talk, ({ board }) => board.snapshot().files));
     expect(files.map((file) => file.id)).toEqual(shots.map((file) => file.id));
     const notice = await runtime.runPromise(Effect.map(Talk, ({ board }) => board.snapshot().attachmentNotice));

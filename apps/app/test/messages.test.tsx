@@ -267,7 +267,8 @@ describe("Messages on an Alpha image", () => {
     expect(document.querySelector("[role=group][aria-label='Message draft to Maya Chen · +14155550100']")).not.toBeNull();
     await press("Don’t send");
     await ready(alpha.runtime, Composer, "Composer state", (s) => s.slot.author === "Nobody");
-    await fill("Text Maya", "On my way");
+    const ownerDraft = "On my way";
+    await fill("Text Maya", ownerDraft);
     await ready(alpha.runtime, Composer, "Composer state", (s) => s.slot.author === "OwnerWrote");
     expect(world.telephony.sent).toEqual([]);
 
@@ -290,7 +291,12 @@ describe("Messages on an Alpha image", () => {
     if (!call || !draftSend) throw new Error("Missing the contact's Call or the draft's Send");
     expect(isScreenTargetProtected(call)).toBe(true);
     expect(isScreenTargetProtected(draftSend)).toBe(true);
-    expect(seeScreen(document)?.controls.some(({ element }) => element === call || element === draftSend)).toBe(false);
+    expect(document.querySelector('[data-alpha-draft-bubble="owner"]')?.textContent).toContain(ownerDraft);
+    const visibleDraft = seeScreen(document);
+    expect(visibleDraft?.controls.some(({ element }) => element === call || element === draftSend)).toBe(false);
+    expect(visibleDraft?.controls.some(({ element }) => element.hasAttribute("data-alpha-draft-edit"))).toBe(true);
+    expect(visibleDraft?.text).not.toContain(ownerDraft);
+    expect(JSON.stringify(visibleDraft?.controls.map(({ control }) => control))).not.toContain(ownerDraft);
     const beforePhone = alpha.runtime.runSync(Messages.use((machine) => machine.get()));
     await press("Call Maya Chen");
     await ready(alpha.runtime, Shell, "Phone on the same Ask Alpha sheet", (state) => state.trail.at(-1) === "Phone" && state.assistant === "Sheet");
@@ -310,12 +316,12 @@ describe("Messages on an Alpha image", () => {
     await press("Back to texting Maya Chen");
     await ready(alpha.runtime, Shell, "Alpha image admitted", (s) => s.assistant === "Bar");
     expect([document.querySelectorAll("[data-alpha-composer]:not([hidden])").length, document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Text Maya"]')?.value, world.telephony.sent])
-      .toEqual([1, "On my way", []]);
+      .toEqual([1, ownerDraft, []]);
 
     // spec/app/voice/index.md, "Using the transcript fills the field dictation started in, and dictation never sends"
     const openedChats = world.ask.opened;
     await dictateToMaya(alpha);
-    const dictated = "On my way Dictated note";
+    const dictated = `${ownerDraft} Dictated note`;
     await vi.waitFor(async () => {
       await drawn(() => undefined);
       expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Text Maya"]')?.value).toBe(dictated);
@@ -512,10 +518,9 @@ describe("Messages on an Alpha image", () => {
     await press("Open Alpha");
     await ready(alpha.runtime, Shell, "Ask Alpha over the restored draft", (s) => s.assistant === "Sheet");
     // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
-    await vi.waitFor(() => expect(document.querySelector("[data-alpha-draft-bubble]")?.textContent).toContain(dictated));
     const visibleDraft = seeScreen(document);
-    expect(visibleDraft?.controls.some(({ element }) => element.hasAttribute("data-alpha-draft-edit"))).toBe(true);
     expect(visibleDraft?.text).not.toContain(dictated);
+    expect(JSON.stringify(visibleDraft?.controls.map(({ control }) => control))).not.toContain(dictated);
     await fill("Ask Alpha", "What do you see on screen?");
     await vi.waitFor(() => expect(button("Send")?.disabled).toBe(false));
     await press("Send");
