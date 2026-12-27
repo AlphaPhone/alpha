@@ -696,7 +696,8 @@ describe("Browser hit-test", () => {
     await expect.poll(() => world.clock.alarms[0]).toMatchObject({ id: saved.id, minute: 16, revision: 2, enabled: false, fireAtMs: null });
   }, 45_000);
 
-  it(`Fits a large screenshot to the phone privacy limit (spec/app/assistant/attachments.md, "Each file is checked against its limits: an image is made to fit, audio and video never go, and the message's files fit together")`, async () => {
+  // spec/app/assistant/attachments.md, "Each file is checked against its limits: an image is made to fit, audio and video never go, and the message's files fit together"
+  it('Fits a large screenshot in chat (spec/app/assistant/attachments.md, "Story: Choose files to attach")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true, image: true };
     holdHomeRole(world);
