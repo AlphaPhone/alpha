@@ -170,6 +170,10 @@ describe('Local UDS tool-schema budget, abort cancel, and warm-up (spec/agent/in
       await expect(ask(protectedUrl, secretSwapSession, false, true)).resolves.toContain("Clock");
       const expected = { op: "describe_image", imageBase64: data, prompt: text };
       expect(frames).toMatchObject([expected, expected]);
+      for (const frame of frames) {
+        expect(frame.timeoutMs).toBeGreaterThan(0);
+        expect(frame.timeoutMs).toBeLessThanOrEqual(180_000);
+      }
     });
   });
 
@@ -479,7 +483,7 @@ describe('Local UDS tool-schema budget, abort cancel, and warm-up (spec/agent/in
     ]);
   });
 
-  it('sends UDS cancel on AbortSignal abort without waiting for prefill completion (spec/agent/index.md, "In local mode a text turn is answered on the phone or not at all")', async () => {
+  it.each(["generate_stream", "describe_image"])('cancels %s without waiting for completion (spec/agent/index.md, "In local mode a text turn is answered on the phone or not at all")', async (operation) => {
     const frames: Record<string, unknown>[] = [];
     let generateStarted!: () => void;
     const startedPromise = new Promise<void>((resolve) => { generateStarted = resolve; });
@@ -490,7 +494,7 @@ describe('Local UDS tool-schema budget, abort cancel, and warm-up (spec/agent/in
       "alpha-local-cancel-",
       (frame, socket) => {
         frames.push(frame);
-        if (frame.op === "generate_stream" || frame.op === "generate") {
+        if (frame.op === operation) {
           generateStarted();
           return;
         }
@@ -501,17 +505,15 @@ describe('Local UDS tool-schema budget, abort cancel, and warm-up (spec/agent/in
       },
       async (controller) => {
         const abort = new AbortController();
-        const pending = controller.generate({
-          messages: [{ role: "user", content: "Long prefill turn" }],
-          stream: true,
-          signal: abort.signal,
-        });
+        const pending = operation === "describe_image"
+          ? controller.describeImage({ imageUrl: "data:image/png;base64,aW1hZ2U=", signal: abort.signal })
+          : controller.generate({ messages: [{ role: "user", content: "Long prefill turn" }], stream: true, signal: abort.signal });
         await startedPromise;
         abort.abort();
         await expect(pending).rejects.toThrow("The local model call was aborted");
         const cancelFrame = await cancelPromise;
-        const generateFrame = frames.find((entry) => entry.op === "generate_stream");
-        expect(generateFrame?.timeoutMs).toBe(180_000);
+        const generateFrame = frames.find((entry) => entry.op === operation);
+        expect(generateFrame?.timeoutMs).toBe(operation === "describe_image" ? 90_000 : 180_000);
         expect(cancelFrame.op).toBe("cancel");
         expect(cancelFrame.targetId).toBe(generateFrame?.id);
       },

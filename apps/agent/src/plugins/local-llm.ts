@@ -445,6 +445,13 @@ function imageBase64Of(source: unknown): string | undefined {
   return base64.length > 0 ? base64 : undefined;
 }
 
+type LocalCommand = { readonly id: string } & (
+  | { readonly op: "status" }
+  | { readonly op: "load" | "unload"; readonly modelId: string }
+  | { readonly op: "cancel"; readonly targetId: string }
+  | { readonly op: "describe_image"; readonly modelId: string; readonly imageBase64: string; readonly prompt: string; readonly timeoutMs: number }
+);
+
 type ImageInput = string | { readonly url: string; readonly mediaType: string };
 type VisionRead = { description: string } | { unavailable: string };
 type ImageRead = { question: string; read: VisionRead };
@@ -1348,7 +1355,7 @@ export class AlphaLocalLlmController {
     const reads = this.imageReads.get(turn) ?? new Map<string, Promise<string>>();
     this.imageReads.set(turn, reads);
     const read = reads.get(key) ?? this.requestImageDescription(imageBase64, prompt,
-      withDeadline(signal ? AbortSignal.any([turn.signal, signal]) : turn.signal, remaining));
+      signal ? AbortSignal.any([turn.signal, signal]) : turn.signal, remaining);
     reads.set(key, read);
     const text = await read;
     signal?.throwIfAborted();
@@ -1357,10 +1364,11 @@ export class AlphaLocalLlmController {
     return text;
   }
 
-  private async requestImageDescription(imageBase64: string, prompt: string, signal?: AbortSignal): Promise<string> {
+  private async requestImageDescription(imageBase64: string, prompt: string, signal?: AbortSignal, timeoutMs = 90_000): Promise<string> {
     const reply = await this.udsExchange({
       id: randomUUID(),
       op: "describe_image",
+      timeoutMs,
       modelId: this.currentModelId,
       imageBase64,
       prompt,
@@ -1373,19 +1381,25 @@ export class AlphaLocalLlmController {
     return text;
   }
 
-  private udsExchange(frame: Record<string, unknown>, caller?: AbortSignal): Promise<Record<string, unknown>> {
+  private udsExchange(frame: LocalCommand, caller?: AbortSignal): Promise<Record<string, unknown>> {
     const socket = this.socketPath;
     if (socket === undefined) return Promise.reject(new Error("No local LLM socket"));
     if (caller?.aborted) return Promise.reject(new Error("The local model call was aborted"));
-    const signal = withDeadline(caller, frame.op === "status" || frame.op === "cancel" ? 3_000 : frame.op === "unload" ? 4_000 : 90_000);
+    const timeoutMs = frame.op === "describe_image" ? frame.timeoutMs
+      : frame.op === "status" || frame.op === "cancel" ? 3_000 : frame.op === "unload" ? 4_000 : 90_000;
+    const signal = withDeadline(caller, timeoutMs);
     return new Promise((resolve, reject) => {
       const conn = net.createConnection(socket);
       let buf = "";
       let done = false;
+      let sent = false;
       const onAbort = () => {
         if (done) return;
         done = true;
         conn.destroy();
+        if (sent && frame.op === "describe_image") {
+          void this.udsExchange({ id: randomUUID(), op: "cancel", targetId: frame.id }).catch(() => undefined);
+        }
         reject(new Error(caller?.aborted ? "The local model call was aborted" : "The local model call timed out"));
       };
       const settle = (fn: () => void) => {
@@ -1397,7 +1411,11 @@ export class AlphaLocalLlmController {
       };
       signal.addEventListener("abort", onAbort, { once: true });
       conn.setEncoding("utf8");
-      conn.on("connect", () => conn.write(`${JSON.stringify(frame)}\n`));
+      conn.on("connect", () => {
+        if (done) return;
+        sent = true;
+        conn.write(`${JSON.stringify(frame)}\n`);
+      });
       conn.on("data", (chunk: string) => {
         if (done) return;
         buf += chunk;
@@ -1410,7 +1428,7 @@ export class AlphaLocalLlmController {
           settle(() => {
             try {
               const reply = asRecord(JSON.parse(buf.slice(0, idx)) as unknown);
-              if (reply.id !== frame.id || (reply.modelId !== undefined && frame.modelId !== undefined && reply.modelId !== frame.modelId)) {
+              if (reply.id !== frame.id || (reply.modelId !== undefined && "modelId" in frame && reply.modelId !== frame.modelId)) {
                 throw new Error("Unexpected local model reply");
               }
               resolve(reply);

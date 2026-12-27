@@ -2438,7 +2438,9 @@ message and question. A question about a single picture can use that
 answer directly without another generation. The vision request contains
 the owner's question, without host instructions. If the phone cannot
 inspect an image it says so. A read of the current controls never reopens
-old images.
+old images. Image inspection shares the remaining time of its turn.
+Stopping a request cancels its queued image inspection. An inspection
+already running cannot supply an answer to a cancelled or expired turn.
 
 If a waiting local text request expires, is cancelled or is interrupted
 before its turn, the phone leaves the model's stream untouched. An
