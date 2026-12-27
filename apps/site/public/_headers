@@ -6,3 +6,9 @@
 
 /privacy
   Cache-Control: public, max-age=0, must-revalidate, no-transform
+
+/llms.txt
+  Content-Type: text/plain; charset=utf-8
+
+/SKILL.md
+  Content-Type: text/markdown; charset=utf-8

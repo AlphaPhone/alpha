@@ -1,0 +1,25 @@
+# Alpha
+
+> Alpha is an open-source, MIT-licensed Android system with an AI agent that lives on the phone. It works across your apps and asks before it sends a message or an email. Made by Alpha Compute and built on elizaOS.
+
+## What it is
+
+- Alpha launcher: a free, signed APK for 64-bit phones with Android 10 and up. Get it from GitHub Releases. It is not on Google Play. It updates itself.
+- On the phone: the agent, its memory and its database run on the device. There is no hosted agent and no pairing step.
+- Offline chat: works without an account. The first question downloads a 2.84 GB model (Gemma 4 E2B). A phone sold with 8 GB of memory is the safe choice.
+- With an account: Gmail, Google Calendar and Google Maps, and cloud models unless you choose On-Device. The privacy policy names every service that sees content.
+- Alpha OS: a full Android image for the Pixel 10a. Calls and texts by the agent need it. Read the newest release notes before you install it.
+- Asking first: texts and emails always wait for the owner. Alarms, timers and reminders the owner asks for run at once. "Ask before Alpha acts" in Settings adds a review for web, camera, photo and file actions. The agent never places emergency calls.
+- Language: English only today.
+- No crypto token or wallet is needed.
+
+## Links
+
+- [Website](https://alphaphone.dev/)
+- [Source code](https://github.com/AlphaPhone/alpha)
+- [Newest release](https://github.com/AlphaPhone/alpha/releases/latest)
+- [Security policy and private reports](https://github.com/AlphaPhone/alpha/security/policy)
+- [Privacy](https://alphaphone.dev/privacy)
+- [Terms and plans](https://alphaphone.dev/terms)
+- [Guide for AI agents](https://alphaphone.dev/SKILL.md)
+- Company enquiries: inquiries@alphaphone.dev
