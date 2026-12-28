@@ -805,7 +805,7 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
                     new Step("Press Clear address", AlphaScreenContextActivity.Access.BLOCKED)
                 )) {
                     var access = new AlphaOverlayChatClient.CoreScreenAccess(() -> true, () -> true, () -> false,
-                        turn -> { throw new AssertionError("A command without agent support cannot run"); }, () -> null, step::permission);
+                        turn -> { throw new AssertionError("A command without agent support cannot run"); }, () -> null, step::permission, null);
                     var settled = new CountDownLatch(1);
                     listener.nextSettled.set(settled);
                     client.sendPrompt(step.prompt(), null, true, false, offer, access);
@@ -864,7 +864,7 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
                     turn -> { throw new AssertionError("A heading cannot authorize a screen action"); }, () -> null, () -> {
                         if (step.evidence() == Evidence.EXPIRES) visible.set(false);
                         return step.permission();
-                    });
+                    }, null);
                 var settled = new CountDownLatch(1);
                 listener.nextSettled.set(settled);
                 client.sendPrompt(step.prompt(), null, true, false, read, access);

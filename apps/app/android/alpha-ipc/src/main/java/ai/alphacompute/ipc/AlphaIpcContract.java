@@ -176,8 +176,8 @@ public final class AlphaIpcContract {
             + "what else (?:is (?:visible )?on|can you see on) (?:(?:this|the|my) )?screen\\??"
     );
     private static final Pattern TIMER_PRESET_QUESTION = Pattern.compile(
-        "(?i)(?:please )?(?:(?:which|what) (?:timer )?preset durations (?:can I choose|are available)"
-            + "|(?:list|name) (?:the )?(?:available )?(?:timer )?preset durations)(?: here)?[?.!]?"
+        "(?i)(?:please )?(?:(?:which|what) (?:(?:timer )?preset durations|timer presets) (?:can I choose|are available)"
+            + "|(?:list|name) (?:the )?(?:available )?(?:(?:timer )?preset durations|timer presets))(?: here)?[?.!]?"
     );
 
     private static final Pattern NAMED_SCREEN_REQUEST = Pattern.compile(

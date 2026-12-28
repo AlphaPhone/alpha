@@ -9496,7 +9496,7 @@ public final class AlphaFloatingOverlayController implements
         AlphaOverlayChatClient.CoreScreenAccess core = visit == null ? null
             : new AlphaOverlayChatClient.CoreScreenAccess(permitted,
                 visit::hasAdmittedOwnedApp, visit::hasUnsupportedAospHome, visit::run,
-                () -> yieldScreenFocus(visit), visit::screenAccess);
+                () -> yieldScreenFocus(visit), visit::screenAccess, visit.admittedView());
         var leaseSource = capturedScreen;
         Object leasePresentation = sheetPresentation;
         chatClient.sendPrompt(

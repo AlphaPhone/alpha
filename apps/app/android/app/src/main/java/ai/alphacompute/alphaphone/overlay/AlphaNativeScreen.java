@@ -1723,6 +1723,12 @@ final class AlphaNativeScreen {
         return suiteProfile == null ? null : new App(component, suiteProfile.app().view(), Map.of());
     }
 
+    String targetView(ControlInstance deferred, ComponentName initial) {
+        if (deferred == null && foreground != null) return foreground.app().view();
+        var app = appAt(deferred != null ? deferred.component() : initial);
+        return app == null ? null : app.view();
+    }
+
     boolean isSignedOwnedActivity(ComponentName component) {
         return component != null && appAt(component) != null && hasOwnerSignature(component);
     }
