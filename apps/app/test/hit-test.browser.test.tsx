@@ -3430,10 +3430,14 @@ describe("Browser hit-test", () => {
   it('Reads further back in standalone Inbox (spec/app/inbox/index.md, "Story: Read further back")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true };
-    for (let at = 10; at <= 30; at += 1) world.inbox.mail.push(letter(at, `Private Inbox newsletter ${at}`, at === 30 ? ["INBOX", "UNREAD"] : ["INBOX"]));
+    for (let at = 10; at <= 30; at += 1) {
+      const mail = letter(at, `Private Inbox newsletter ${at}`, at === 30 ? ["INBOX", "UNREAD"] : ["INBOX"]);
+      if (at === 30) mail.card = { ...mail.card, cc: ["Private guest <guest@mail.test>", "Another guest <other@mail.test>"] };
+      world.inbox.mail.push(mail);
+    }
     const { cloud } = services(world);
     const heldPage = Promise.withResolvers<void>();
-    await openOver(fakeWorld(world, { cloud: async (request) => {
+    const { alpha } = await openOver(fakeWorld(world, { cloud: async (request) => {
       const url = new URL(request.url);
       const answer = await cloud(request);
       if (url.pathname.endsWith("/gmail/search") && url.searchParams.get("pageToken") === "p25") await heldPage.promise;
@@ -3493,6 +3497,35 @@ describe("Browser hit-test", () => {
       await actThin(target, undefined, true);
       await expect.element(page.getByRole("main", { name: "Private Inbox newsletter 30", exact: true })).toBeVisible();
       await expect.poll(() => world.inbox.changes).toEqual(["mark-read g30"]);
+      // spec/app/inbox/drafts.md, "Story: Write a message"; spec/app/inbox/letter.md, "Every change to what would be sent is a new revision"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+      const subject = page.getByRole("textbox", { name: "Subject", exact: true });
+      const body = page.getByRole("textbox", { name: "Message", exact: true });
+      const options = page.getByRole("button", { name: "More actions", exact: true });
+      const reviewedFields = ["Subject", "Message"].map((label) => ({ label, role: "field", consequence: "destructive", id: expect.any(String) as unknown }));
+      for (const [action, layer] of [["Reply", "inbox-reply"], ["Reply all", "inbox-reply-all"], ["Forward", "inbox-forward"]] as const) {
+        await options.click();
+        await page.getByRole("menuitem", { name: action, exact: true }).click();
+        await expect.element(subject).toHaveValue(`${action === "Forward" ? "Fwd" : "Re"}: Private Inbox newsletter 30`);
+        await expect.poll(() => suiteOffer()?.layer).toBe(layer);
+        const draft = suiteOffer();
+        expect(draft?.controls).toEqual(reviewedFields);
+        expect(JSON.stringify(draft)).not.toMatch(/Private|newsletter|@mail.test|g30|Forwarded message/u);
+        const stale = draft?.controls.find(({ label }) => label === "Message")?.id ?? "";
+        await subject.fill("Owner subject");
+        expect(suiteBridge()?.perform(stale, "Earlier version", true)).toBe("refused");
+        await actThin("Subject", "This week", true);
+        await expect.element(subject).toHaveValue("This week");
+        if (action === "Forward") expect(body.element()).toHaveProperty("value", expect.stringContaining("About Private Inbox newsletter 30"));
+        else await expect.element(body).toHaveValue("");
+        const reply = `Thanks for the update.\n\t${action} draft`;
+        await actThin("Message", reply, true);
+        await expect.element(body).toHaveValue(reply);
+        expect(JSON.stringify(suiteBridge()?.read())).not.toMatch(/This week|Thanks for|Private|newsletter|@mail.test/u);
+        await later(alpha, 2_000);
+        await page.getByRole("button", { name: "Back from draft", exact: true }).click();
+        await expect.element(options).toBeEnabled();
+      }
+      expect([world.inbox.drafts.size, world.inbox.attached]).toEqual([0, []]);
       await actThin("Back to the list");
       expect(messages.element()).toBe(mounted);
       expect(world.inbox.changes).toEqual(["mark-read g30"]);

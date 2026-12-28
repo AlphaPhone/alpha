@@ -33,6 +33,8 @@ import { MailSignIn } from "./mailbox.vibe";
 import { gmailAuthorizationWindow } from "./authorization.vibe";
 import { From } from "../runtime/index.vibe";
 import { bindInboxReview } from "../assistant/screen-control.vibe";
+import { bindScreenControlVisit, bindScreenFill, isScreenTargetProtected } from "../assistant/screen-dom.ts";
+import { inboxResponseLayers } from "../assistant/suite-web-screen.ts";
 
 export interface ComposeProps {
   runtime: ManagedRuntime.ManagedRuntime<List | Writing | Changes | Adding | Incoming | ContactAddresses | Offering | Offers | Letters | Mail | Time | Shell | Telephony | MailSignIn, unknown>;
@@ -171,13 +173,18 @@ export function Compose({ runtime, list, backLayer }: ComposeProps) {
   const morePeople = { type: "morePeople", draft } as const;
   const write = { type: "write", now: untimed } as const;
   // spec/app/inbox/letter.md, "Story: Change a draft"
-  const change = (next: Partial<Words>) => {
+  const change = (next: Partial<Words>, current?: (live: Composer) => boolean) => {
     if (!can(write, "Owner")) return;
     const before = lettersStore.words(draft);
-    lettersStore.set(draft, { ...before, ...next });
-    void send(write, From.owner).then((outcome) => {
-      if (Exit.isFailure(outcome)) lettersStore.set(draft, before);
+    const changed = { ...before, ...next };
+    lettersStore.set(draft, changed);
+    const result = current
+      ? runtime.runPromiseExit(Writing.use((machine) => machine.send(write, From.owner, (live) => lettersStore.words(draft) === changed && current(live))))
+      : send(write, From.owner);
+    void result.then((outcome) => {
+      if (Exit.isFailure(outcome) && lettersStore.words(draft) === changed) lettersStore.set(draft, before);
     });
+    return changed;
   };
   const line = (name: "to" | "cc" | "bcc") => ({
     recipients: words[name].map((address) => ({ address, valid: acceptable(address) })),
@@ -265,13 +272,40 @@ export function Compose({ runtime, list, backLayer }: ComposeProps) {
   const reviewing = ops.state.review.showing && ops.state.draft === draft && reviewed;
   const confirming = ops.state.draft === draft && (ops.state.attempt.outcome === "Recorded" || ops.state.attempt.outcome === "Sent");
   const outcomeKind = outcomeOf(ops.state, state);
-  const newMessage = letter.kind === "Fresh" && !clash && letter.sent === 0 && letter.doubt.revision === 0 && outcomeKind === undefined
+  const plainDraft = !clash && letter.sent === 0 && letter.doubt.revision === 0 && outcomeKind === undefined
     && words.files.length === 0 && !contactsOpen && contactState.picker.status !== "Loading" && contactState.thing === 0
     && !ops.state.review.showing && !state.leaving && state.lookup.status !== "Loading";
-  const thinDraft = newMessage && letter.gmail === 0 && !letter.unsure && letter.draft.sync !== "Saving"
+  const thinDraft = plainDraft && letter.gmail === 0 && !letter.unsure && letter.draft.sync !== "Saving"
     && letter.sending === 0 && !confirming && can(write, "Owner");
-  const describeCopy = standalone && newMessage && !state.discarding && !thinDraft && ready(state) && list.selected.account === letter.account
-    && mail.ownerConfirmed() && access.grant.read && (letter.sending === 0 || letter.use !== "ToSend");
+  const readable = standalone && !state.discarding && ready(state) && list.signedIn && list.selected.account === letter.account
+    && mail.ownerConfirmed() && access.grant.read;
+  const describeCopy = readable && letter.kind === "Fresh" && plainDraft && !thinDraft && (letter.sending === 0 || letter.use !== "ToSend");
+  const layer = !thinDraft ? undefined : letter.kind === "Fresh" ? inboxComposeLayer
+    : readable && letter.kind !== "Saved" ? inboxResponseLayers[letter.kind] : undefined;
+  const generation = mail.generation(letter.account);
+  const responseField = (field: "subject" | "text") => (input: HTMLInputElement | HTMLTextAreaElement | null) => {
+    if (!input) return;
+    const release = bindScreenControlVisit(input, words);
+    const unbind = bindScreenFill(input, (value) => {
+      const current = (live: Composer, revision: number) => {
+        const mailbox = runtime.runSync(List.use((machine) => machine.get()));
+        return live.open && !live.leaving && !live.discarding && live.session === state.session
+          && live.letter.id === draft && live.letter.account === letter.account && live.letter.revision === revision
+          && mailbox.signedIn && mailbox.selected.account === letter.account && accessOf(mailbox, letter.account).grant.read
+          && mail.ownerConfirmed() && mail.generation(letter.account) === generation && !isScreenTargetProtected(input);
+      };
+      const writing = () => runtime.runSync(Writing.use((machine) => machine.get()));
+      if (input.value !== words[field] || lettersStore.words(draft) !== words || !current(writing(), letter.revision)) return undefined;
+      let changed: Words | undefined;
+      return {
+        retainedField: true,
+        apply: () => { changed = change({ [field]: value }, (live) => current(live, letter.revision)); },
+        confirmed: () => changed !== undefined && lettersStore.words(draft) === changed && input.value === value
+          && current(writing(), letter.revision + 1),
+      };
+    });
+    return () => { unbind(); release(); };
+  };
   const checkingSent = state.checking === draft && state.check.status === "Loading";
   const outcomeProps: InboxSendOutcomeProps | undefined = outcomeKind === undefined ? undefined : {
     outcome: outcomeKind,
@@ -313,12 +347,13 @@ export function Compose({ runtime, list, backLayer }: ComposeProps) {
   const offerReview = contactsOpen || ops.state.review.showing || state.discarding || state.leaving ? undefined
     : draftReviewRef({ runtime, state, operations: ops.state, words, canDiscard, sending: reviewable ? sending : undefined });
   return (
-    <div ref={offerReview} data-alpha-subview="inbox-composing" data-screen-withheld={standalone && contactsOpen ? "inbox-contacts" : undefined} data-alpha-suite-layer={thinDraft ? inboxComposeLayer : undefined}
-      data-alpha-draft={`${state.session}/${letter.account}/${draft}`}
+    <div ref={offerReview} data-alpha-subview="inbox-composing" data-screen-withheld={standalone && contactsOpen ? "inbox-contacts" : undefined} data-alpha-suite-layer={layer}
+      data-alpha-draft={`${state.session}/${letter.account}/${draft}/${generation}`}
       data-alpha-draft-revision={letter.revision} data-inbox-discarding={state.discarding ? "" : undefined} className="min-h-0 min-w-0 flex-1">
       <InboxComposer
         kind={titles[letter.kind]}
-        thin={thinDraft ? { backLayer } : undefined}
+        thin={layer === undefined ? undefined : layer === inboxComposeLayer ? { backLayer }
+          : { response: { subject: responseField("subject"), text: responseField("text") } }}
         accounts={accounts}
         from={String(letter.account)}
         onFromChange={accounts.length > 1 ? (id) => {

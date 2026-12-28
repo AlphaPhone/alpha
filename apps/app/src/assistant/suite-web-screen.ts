@@ -51,6 +51,8 @@ type Readback = {
 
 export const automationDraftLayer = "workflows-automation-draft";
 export const workflowRenameEditedLayer = "workflows-rename-edited";
+export const inboxResponseLayers = { Reply: "inbox-reply", ReplyAll: "inbox-reply-all", Forward: "inbox-forward" } as const;
+const inboxResponses: ReadonlySet<string> = new Set(Object.values(inboxResponseLayers));
 const layerMarker = "data-alpha-suite-layer";
 const controlMarker = "data-alpha-suite-control";
 const rowSelector = "[data-alpha-suite-row]";
@@ -328,6 +330,7 @@ function storedNotesLabels(displayed: Displayed): readonly string[] | undefined 
 }
 
 function ownerReviewConsequence(view: string, layer: string, { role, label }: ScreenControl): ScreenControl["consequence"] {
+  if (view === "inbox" && inboxResponses.has(layer) && role === "field" && (label === "Subject" || label === "Message")) return "destructive";
   if (view === "inbox" && (layer === "inbox-search" || layer === "inbox-list") && role === "button"
     && /^Open email in position [1-9][0-9]{0,8}$/u.test(label)) return "destructive";
   if (view === "reminders" && layer === "reminders-task-list" && role === "button"
@@ -615,7 +618,10 @@ export function exposeSuiteWebScreen(node: HTMLElement, view: View): (() => void
         const hasLineFeedOrTab = /[\t\n]/u.test(value);
         if (hasLineFeedOrTab && !(live.element instanceof HTMLTextAreaElement)) return "refused";
         const owned = prepareOwnedScreenFill(live.element, value);
-        if (owned === null || (hasLineFeedOrTab && owned !== undefined && (!owned.acceptsTab || value.includes("\n")))) return "refused";
+        if (owned === null) return "refused";
+        if (wireView === "inbox" && inboxResponses.has(screen.layer)) {
+          if (!target.ownerReview || !owned || (hasLineFeedOrTab && live.control.label !== "Message")) return "refused";
+        } else if (hasLineFeedOrTab && owned !== undefined && (!owned.acceptsTab || value.includes("\n"))) return "refused";
         if (wireView === "messages" && target.ownerReview && !owned?.retainedField) return "refused";
         const fieldIsCurrent = (latest: Displayed) => sameVisit(latest, capture)
           && latest.controls.some(({ element }) => element === live.element);
