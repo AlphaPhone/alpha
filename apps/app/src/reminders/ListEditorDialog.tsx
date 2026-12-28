@@ -129,6 +129,7 @@ export function ListEditorDialog({
             <Label htmlFor="reminder-list-name">Name</Label>
             <Input
               id="reminder-list-name"
+              ref={returnTo === undefined ? undefined : (element) => element ? bindScreenControlVisit(element, submitting ? false : draft) : undefined}
               data-alpha-suite-control=""
               value={name}
               placeholder="List name"

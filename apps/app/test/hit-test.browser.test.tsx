@@ -1837,12 +1837,14 @@ describe("Browser hit-test", () => {
     await expect.element(page.getByRole("heading", { name: "New timer", exact: true })).toBeVisible();
     const stepper = (name: string) => suiteOffer()?.controls.find((control) => control.label === name);
     const minutesField = page.getByRole("textbox", { name: "Minutes", exact: true });
-    const beforeEdit = stepper("Increase minutes")?.id ?? "";
-    expect(beforeEdit).not.toBe("");
-    await minutesField.fill("6");
-    await minutesField.fill("5");
-    expect(suiteBridge()?.perform(beforeEdit)).toBe("refused");
-    await expect.element(minutesField).toHaveValue("5");
+    for (const [control, value] of [["Increase minutes", undefined], ["Back to timers", undefined], ["Minutes", "9"], ["Timer label", "Obsolete"]] as const) {
+      const beforeEdit = stepper(control)?.id ?? "";
+      expect(beforeEdit).not.toBe("");
+      await minutesField.fill("6");
+      await minutesField.fill("5");
+      expect(suiteBridge()?.perform(beforeEdit, value)).toBe("refused");
+      await expect.element(minutesField).toHaveValue("5");
+    }
     for (const [name, maximum] of [["Hours", 23], ["Minutes", 59], ["Seconds", 59]] as const) {
       const input = page.getByRole("textbox", { name, exact: true });
       const decrease = `Decrease ${name.toLowerCase()}`;

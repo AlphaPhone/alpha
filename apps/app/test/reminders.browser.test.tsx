@@ -275,11 +275,14 @@ it('Works a packaged Reminders list draft (spec/app/reminders/index.md, "Story: 
   await renameFromList();
   await editName.fill("Discard this name");
   await expect.poll(() => closeId("Cancel")).toBeDefined();
-  const staleCancel = closeId("Cancel") ?? "";
-  await editName.fill("Keep this draft");
-  await editName.fill("Discard this name");
-  expect(bridge()?.perform(staleCancel)).toBe("refused");
-  await expect.element(editName).toHaveValue("Discard this name");
+  for (const [control, value] of [["Cancel", undefined], ["Name", "Obsolete"]] as const) {
+    const staleEdit = closeId(control) ?? "";
+    expect(staleEdit).not.toBe("");
+    await editName.fill("Keep this draft");
+    await editName.fill("Discard this name");
+    expect(bridge()?.perform(staleEdit, value)).toBe("refused");
+    await expect.element(editName).toHaveValue("Discard this name");
+  }
   const cancel = closeId("Cancel") ?? "";
   const cancelled = bridge()?.perform(cancel);
   await expect.poll(() => cancelled === "pending" ? bridge()?.status(cancel) : cancelled).toBe("applied");

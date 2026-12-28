@@ -43,8 +43,17 @@ export function NewTimerPage({ runtime }: NewTimerPageProps) {
   const savingRef = useRef(false);
   const { hours, minutes, seconds, label } = draft;
   const edit = (key: keyof typeof draft, value: string) => setDraft((before) => ({ ...before, [key]: value }));
-  const bindDraft = (button: HTMLButtonElement | null) => {
-    if (button && !standalone) return bindScreenControlVisit(button, saving ? false : draft);
+  const bindDraft = (element: HTMLElement | null) => {
+    if (element) return bindScreenControlVisit(element, saving ? false : draft);
+  };
+  const bindBack = (button: HTMLButtonElement | null) => {
+    if (!standalone) return bindDraft(button);
+    if (!button || saving) return;
+    return suiteScreenDestination(button, () => {
+      const pane = button.closest(`[data-alpha-suite-layer="${timerLayer}"]`);
+      if (!pane || savingRef.current) return;
+      return () => !pane.isConnected;
+    }, draft);
   };
   const bindStep = (id: string, value: string, next: string) => (button: HTMLButtonElement | null) => {
     if (!standalone) return bindDraft(button);
@@ -88,7 +97,7 @@ export function NewTimerPage({ runtime }: NewTimerPageProps) {
       detail
       data-alpha-suite-layer={saving ? undefined : timerLayer}
       className="in-data-[alpha-launcher]:pt-[max(--spacing(11),var(--alpha-safe-top))] in-data-[alpha-launcher]:[&>header]:min-h-14 in-data-[alpha-launcher]:[&>header]:gap-1 in-data-[alpha-launcher]:[&>header]:pr-4"
-      leading={<Button ref={bindDraft} variant="ghost" size="icon" aria-label="Back to timers" data-alpha-suite-control="clock-timers" className="rounded-tile in-data-[alpha-launcher]:size-11! in-data-[alpha-launcher]:min-w-11! in-data-[alpha-launcher]:rounded-full" disabled={!canClose} onClick={close}><ChevronLeft aria-hidden /></Button>}
+      leading={<Button ref={bindBack} variant="ghost" size="icon" aria-label="Back to timers" data-alpha-suite-control="clock-timers" className="rounded-tile in-data-[alpha-launcher]:size-11! in-data-[alpha-launcher]:min-w-11! in-data-[alpha-launcher]:rounded-full" disabled={!canClose} onClick={close}><ChevronLeft aria-hidden /></Button>}
       actions={<Button ref={bindDraft} size="sm" data-consequence="outward" data-alpha-suite-control="" disabled={!canCreate || saving} onClick={start}>Start</Button>}
     >
       <div className="grid grid-cols-3 gap-3 pt-2">
@@ -114,6 +123,7 @@ export function NewTimerPage({ runtime }: NewTimerPageProps) {
               </Button>
               <Input
                 id={id}
+                ref={standalone ? bindDraft : undefined}
                 aria-label={field.label}
                 data-alpha-suite-control=""
                 inputMode="numeric"
@@ -128,7 +138,7 @@ export function NewTimerPage({ runtime }: NewTimerPageProps) {
           );
         })}
       </div>
-      <Input id="timer-label" aria-label="Timer label" data-alpha-suite-control="" placeholder="Label" maxLength={120} value={label} onChange={(e) => edit("label", e.target.value)} />
+      <Input id="timer-label" ref={standalone ? bindDraft : undefined} aria-label="Timer label" data-alpha-suite-control="" placeholder="Label" maxLength={120} value={label} onChange={(e) => edit("label", e.target.value)} />
     </Screen>
   );
 }
