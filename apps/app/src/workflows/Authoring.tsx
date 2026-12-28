@@ -215,6 +215,7 @@ function StepInput({ standalone, options, prior, notes, calendars, list, calenda
       if (chosen === undefined || !form || !choiceShown(operationPicker, form, button, titles[selected], revision, false)) return undefined;
       return {
         apply: () => chooseStep(chosen),
+        waitForReadback: true,
         confirmed: () => choiceShown(operationPicker, form, button, value, revision + (chosen === selected ? 0 : 1), false),
       };
     }, pickerOpener(operationPicker, button));
@@ -232,6 +233,7 @@ function StepInput({ standalone, options, prior, notes, calendars, list, calenda
       if (!form || !heldSource || !chosen || chosen === heldSource || !choiceShown(sourcePicker, form, button, heldSource.label, revision, false)) return undefined;
       return {
         apply: () => chooseSource(chosen.value),
+        waitForReadback: true,
         confirmed: () => choiceShown(sourcePicker, form, button, chosen.label, revision + 1, false),
       };
     }, pickerOpener(sourcePicker, button)) : undefined;
@@ -550,6 +552,7 @@ function useAuthoringScreenBindings({
         || before.review.showing || !canSetTime(before, edit.hour, edit.minute)) return undefined;
       return {
         apply: () => tell(edit),
+        waitForReadback: true,
         confirmed: () => {
           const after = readBuilder();
           return builderRef.current === form && form.contains(input) && input.value === value && confirmsDraftEdit(before, after)

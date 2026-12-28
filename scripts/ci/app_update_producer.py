@@ -49,9 +49,14 @@ PIXEL_BOARD = "apps/app/aosp/pixel10a.json"
 PIXEL_BRANDING = "apps/app/aosp/branding"
 PIXEL_PATCH_LIST = f"{PIXEL_BRANDING}/pixel-image-patches.json"
 PIXEL_ENROLLMENT = "apps/app/aosp/pixel10a-enrollment.json"
-PIXEL_INPUTS = (".nvmrc", "eliza.lock.json", "apps/app/scripts/pixel-source.ts", "apps/app/aosp/pixel10a-release.json",
-                "apps/app/aosp/pixel10a-ota-channel.json", PIXEL_ENROLLMENT,
-                "apps/app/aosp/pilot-system-update-enrollment.json", "apps/app/aosp/signing")
+PIXEL_INPUTS = (
+    ".nvmrc", "eliza.lock.json", "apps/app/scripts/pixel-source.ts", "apps/app/scripts/aosp.ts",
+    "packages/cli/src/commands/pixel-release.ts", "packages/cli/src/commands/pixel-image-policy.ts",
+    "apps/app/aosp/pixel10a-release.json", "apps/app/aosp/pixel10a-ota-channel.json", PIXEL_ENROLLMENT,
+    "apps/app/aosp/pixel10a-qualification.json", "apps/app/aosp/pilot-system-update-enrollment.json", "apps/app/aosp/signing",
+    f"{PIXEL_BRANDING}/keyboard-overlay", f"{PIXEL_BRANDING}/navigation-overlay",
+    f"{PIXEL_BRANDING}/branding.mk", f"{PIXEL_BRANDING}/require-system-updater.mk", PIXEL_PATCH_LIST,
+)
 SHA = re.compile(r"[0-9a-f]{64}")
 COMMIT = re.compile(r"[0-9a-f]{40}")
 NUMBER = re.compile(r"[1-9][0-9]{0,15}")
@@ -724,6 +729,17 @@ def release_ancestor(older, newer):
     require(descends(older, newer), "Release is outside main history")
 
 
+def pixel_input_paths(patches):
+    if patches is None:
+        return PIXEL_INPUTS
+    require(type(patches) is list and all(isinstance(p, str) and p.endswith(".patch") and
+            not Path(p).is_absolute() and ".." not in Path(p).parts for p in patches), "Invalid Pixel image patch inventory")
+    paths = list(PIXEL_INPUTS)
+    for patch in patches:
+        paths.extend((f"{PIXEL_BRANDING}/{patch}", f"{PIXEL_BRANDING}/{Path(patch).parent}/manifest.json"))
+    return paths
+
+
 @cache
 def pixel_inputs(commit):
     def read(path, raw=False):
@@ -738,15 +754,9 @@ def pixel_inputs(commit):
             return found
         return sorted((e["name"], e["type"], e["sha"]) for e in found) if type(found) is list else found["sha"]
 
-    patches = read(PIXEL_PATCH_LIST, raw=True)
-    files = []
-    if patches is not None:
-        require(type(patches) is list and all(isinstance(p, str) and p.endswith(".patch") and
-                not Path(p).is_absolute() and ".." not in Path(p).parts for p in patches), "Invalid Pixel image patch inventory")
-        for patch in patches:
-            files.extend((f"{PIXEL_BRANDING}/{patch}", f"{PIXEL_BRANDING}/{Path(patch).parent}/manifest.json"))
+    paths = pixel_input_paths(read(PIXEL_PATCH_LIST, raw=True))
     return [read(PIXEL_BOARD, raw=True)["releaseConfig"], read("package.json", raw=True)["packageManager"],
-            read(PIXEL_PATCH_LIST), *map(read, (*PIXEL_INPUTS, *files))]
+            *map(read, paths)]
 
 
 PIXEL_CI_WAIT_SECONDS = 25 * 60
@@ -1146,6 +1156,13 @@ def launcher_command(argv):
         return
     if argv[0] == "launcher-publication-inputs" and len(argv) == 4:
         publication_inputs(argv[1], argv[2], Path(argv[3]))
+        return
+    if argv[0] == "launcher-pixel-check-source" and len(argv) == 3:
+        controller, source = argv[1:]
+        require(matches(COMMIT, controller) and matches(COMMIT, source), "Invalid Pixel revisions")
+        patches = decode(subprocess.check_output(["git", "show", f"{controller}:{PIXEL_PATCH_LIST}"]))
+        subprocess.run(["git", "--literal-pathspecs", "diff", "--exit-code", "--name-only", controller, source, "--",
+                        *pixel_input_paths(patches)], check=True)
         return
     if argv[0] in ("launcher-pixel-source", "launcher-pixel-signing-source") and len(argv) == 5:
         print(json.dumps(pixel_product(decode(Path(argv[1]).read_bytes()), *argv[2:], signer=argv[0] == "launcher-pixel-signing-source")))
