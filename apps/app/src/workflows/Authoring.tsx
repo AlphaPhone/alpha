@@ -88,7 +88,9 @@ interface StepPicker {
   readonly held: PickerChoice | undefined;
 }
 
-function usePickerReadback(screen: StepScreen | undefined, revision: number, permitsPicker: boolean) {
+function usePickerReadback(screen: StepScreen | undefined, revision: number, { permitsPicker, standalone }: {
+  permitsPicker: boolean; standalone: boolean;
+}) {
   const draft = screen?.draft;
   const pickerVisit = useMemo(() => draft === undefined ? undefined : { draft, revision }, [draft, revision]);
   const stepFormRef = useRef<HTMLFormElement>(null);
@@ -111,7 +113,46 @@ function usePickerReadback(screen: StepScreen | undefined, revision: number, per
       };
     };
   };
-  return { stepFormRef, choiceShown, pickerOpener, pickerVisit };
+  const pickerOption = (picker: StepPicker, choice: PickerChoice, offered: boolean) => {
+    const { held } = picker;
+    if (!offered || !pickerVisit || !held) return {
+      "data-alpha-suite-control": screen && picker.layer === operationChoicesLayer ? "" : undefined,
+      "data-screen-observe-only": "",
+    };
+    const keeping = choice === held;
+    const capture = (element: HTMLButtonElement) => {
+      const form = stepFormRef.current;
+      const trigger = picker.trigger.current;
+      const dialog = element.closest(`[data-alpha-choice-dialog][data-alpha-suite-layer='${picker.layer}'][data-state='open']`);
+      if (!form || !trigger || !dialog?.id || trigger.getAttribute("aria-controls") !== dialog.id
+        || element.getAttribute("aria-selected") !== String(keeping)
+        || !choiceShown(picker, form, trigger, held.label, revision, true)) return undefined;
+      return (anchor: Element | undefined) => !dialog.isConnected && anchor?.contains(form) === true
+        && choiceShown(picker, form, trigger, choice.label, revision + (keeping ? 0 : 1), false);
+    };
+    return {
+      "data-alpha-suite-control": builderLayer,
+      "data-screen-press-receipt": standalone ? undefined : "",
+      ref: (element: HTMLButtonElement | null) => {
+        if (!element) return;
+        if (!standalone) return bindScreenControlVisit(element, pickerVisit);
+        const visit = JSON.stringify([pickerVisit.draft, revision, held.value, choice.value, ...picker.choices.map(({ value }) => value)]);
+        return suiteScreenDestination(element, () => capture(element), visit, "local-draft");
+      },
+      onClick: (event: MouseEvent<HTMLButtonElement>) => {
+        const option = event.currentTarget;
+        claimScreenPress(option, () => {
+          const arrived = capture(option);
+          if (!arrived) {
+            event.preventDefault();
+            return Promise.resolve(false);
+          }
+          return Promise.resolve({ destination: "same-view", confirmed: () => arrived(seeScreen(option.ownerDocument)?.root) });
+        });
+      },
+    };
+  };
+  return { stepFormRef, choiceShown, pickerOpener, pickerOption };
 }
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
@@ -142,7 +183,7 @@ function StepInput({ standalone, options, prior, notes, calendars, list, calenda
   const [days, setDays] = useState("1");
   const [revision, setRevision] = useState(0);
   const permitsPicker = !standalone && !loading && !relative && days === "1";
-  const { stepFormRef, choiceShown, pickerOpener, pickerVisit } = usePickerReadback(screen, revision, permitsPicker);
+  const { stepFormRef, choiceShown, pickerOpener, pickerOption } = usePickerReadback(screen, revision, { permitsPicker, standalone });
   const sourceTriggerRef = useRef<HTMLButtonElement>(null);
   const operationTriggerRef = useRef<HTMLButtonElement>(null);
   const revised = () => setRevision((current) => current + 1);
@@ -238,45 +279,6 @@ function StepInput({ standalone, options, prior, notes, calendars, list, calenda
     return () => {
       release?.();
       if (sourceTriggerRef.current === button) sourceTriggerRef.current = null;
-    };
-  };
-  const pickerOption = (picker: StepPicker, choice: PickerChoice, offered: boolean) => {
-    const { held } = picker;
-    if (!offered || !pickerVisit || !held) return {
-      "data-alpha-suite-control": screen && picker === operationPicker ? "" : undefined,
-      "data-screen-observe-only": "",
-    };
-    const keeping = choice === held;
-    const capture = (element: HTMLButtonElement) => {
-      const form = stepFormRef.current;
-      const trigger = picker.trigger.current;
-      const dialog = element.closest(`[data-alpha-choice-dialog][data-alpha-suite-layer='${picker.layer}'][data-state='open']`);
-      if (!form || !trigger || !dialog?.id || trigger.getAttribute("aria-controls") !== dialog.id
-        || element.getAttribute("aria-selected") !== String(keeping)
-        || !choiceShown(picker, form, trigger, held.label, revision, true)) return undefined;
-      return (anchor: Element | undefined) => !dialog.isConnected && anchor?.contains(form) === true
-        && choiceShown(picker, form, trigger, choice.label, revision + (keeping ? 0 : 1), false);
-    };
-    return {
-      "data-alpha-suite-control": builderLayer,
-      "data-screen-press-receipt": standalone ? undefined : "",
-      ref: (element: HTMLButtonElement | null) => {
-        if (!element) return;
-        if (!standalone) return bindScreenControlVisit(element, pickerVisit);
-        const visit = JSON.stringify([pickerVisit.draft, revision, held.value, choice.value, ...picker.choices.map(({ value }) => value)]);
-        return suiteScreenDestination(element, () => capture(element), visit, "local-draft");
-      },
-      onClick: (event: MouseEvent<HTMLButtonElement>) => {
-        const option = event.currentTarget;
-        claimScreenPress(option, () => {
-          const arrived = capture(option);
-          if (!arrived) {
-            event.preventDefault();
-            return Promise.resolve(false);
-          }
-          return Promise.resolve({ destination: "same-view", confirmed: () => arrived(seeScreen(option.ownerDocument)?.root) });
-        });
-      },
     };
   };
   const trigger = (ref: typeof bindStep, offered: boolean) => ({
