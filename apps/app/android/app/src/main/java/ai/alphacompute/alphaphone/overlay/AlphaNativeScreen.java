@@ -867,6 +867,18 @@ final class AlphaNativeScreen {
         }
 
         String summary(ScreenRead read, String app) {
+            if (read == ScreenRead.TIMER_PRESETS && "clock".equals(view)) {
+                var durations = new ArrayList<String>();
+                if ("clock-timer".equals(layer) || "clock-timers".equals(layer)) {
+                    actions.forEach((control, action) -> {
+                        if ("option".equals(control.role()) && !action.disabled() && action.action() == null) {
+                            durations.add(control.label());
+                        }
+                    });
+                }
+                return durations.isEmpty() ? "I don’t see any available preset durations here."
+                    : "Available timer presets include " + String.join(", ", durations) + ".";
+            }
             String visibleText = read.controlsOnly() ? Objects.toString(title, "").strip() : text().strip();
             if (actions.isEmpty() && (!read.controlsOnly() || !visibleText.isEmpty())) return visibleText;
             if (actions.isEmpty() && text().isBlank()) return "";

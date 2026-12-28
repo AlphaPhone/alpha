@@ -9,6 +9,7 @@ import static org.robolectric.util.ReflectionHelpers.ClassParameter.from;
 import static org.robolectric.util.ReflectionHelpers.callStaticMethod;
 import static org.robolectric.util.ReflectionHelpers.getField;
 
+import ai.alphacompute.ipc.AlphaIpcContract;
 import android.app.DirectAction;
 import android.content.ComponentName;
 import android.os.Bundle;
@@ -262,6 +263,7 @@ public final class NativeAppScreensTest {
         assertNull(parse("maps", "maps-results", search, press));
     }
 
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test public void onlyFiniteNativeEnumsAndApplicableLayersAreAccepted() throws Exception {
         for (String label : List.of("0.5x", "1x", "2x")) {
             assertNotNull(parse("camera", "camera-photo", button(label)));
@@ -296,10 +298,12 @@ public final class NativeAppScreensTest {
         assertNull(parse("files", "files-library", button("Browse storage")));
         assertNotNull(parse("clock", "clock-stopwatch", button("Pause")));
         assertNull(parse("clock", "clock-alarms", button("Pause")));
+        var durations = AlphaIpcContract.screenRead("Which preset durations can I choose here?");
         for (String label : List.of("1m", "3m", "5m", "10m", "15m", "30m")) {
             var preset = new Control("option", label);
             var offer = parse("clock", "clock-timer", preset, button("New timer"));
             var option = screen(offer).getJSONArray("controls").getJSONObject(0);
+            assertEquals("Available timer presets include " + label + ".", offer.summary(durations, "Clock"));
             assertEquals("option", option.getString("role"));
             assertEquals(label, option.getString("label"));
             assertEquals(2, option.length());
@@ -317,7 +321,11 @@ public final class NativeAppScreensTest {
         for (String label : List.of("Alarms", "Timers", "Stopwatch", "World", "New timer")) full.add(button(label));
         for (int row = 1; row <= 16; row++) full.add(button("Pause timer in row " + row));
         for (String label : List.of("1m", "3m", "5m", "10m", "15m", "30m")) full.add(new Control("option-disabled", label));
-        var fullScreen = screen(parse("clock", "clock-timer", full.toArray(Control[]::new)));
+        var atLimit = parse("clock", "clock-timer", full.toArray(Control[]::new));
+        var fullScreen = screen(atLimit);
+        assertEquals("I don’t see any available preset durations here.", atLimit.summary(durations, "Clock"));
+        var snooze = parse("clock", "clock-snooze", button("Close snooze duration"), selected("10m"), button("15m"));
+        assertEquals(atLimit.summary(durations, "Clock"), snooze.summary(durations, "Clock"));
         assertFalse(fullScreen.getBoolean("truncated"));
         var visible = fullScreen.getJSONArray("controls");
         assertEquals(27, visible.length());

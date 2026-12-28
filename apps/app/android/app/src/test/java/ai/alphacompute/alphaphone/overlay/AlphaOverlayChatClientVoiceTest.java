@@ -764,6 +764,38 @@ public final class AlphaOverlayChatClientVoiceTest {
             }
         }
 
+        String presets = "Name the available timer preset durations";
+        assertEquals(AlphaIpcContract.ScreenRead.NONE, AlphaIpcContract.screenRead(presets + " and start a timer"));
+        assertFalse(AlphaNativeScreen.BrowserCommand.readsControls(presets, false));
+        assertNull(AlphaNativeScreen.AssistantCommand.parse(presets));
+        var clock = new ComponentName("ai.alphacompute.clock", AlphaSuitePolicy.SUITE_ACTIVITY);
+        var extras = new Bundle();
+        extras.putString(SuiteScreenObservation.OFFER, """
+            {"protocol":"ai.alphacompute.screen.v1","view":"clock","layer":"clock-timers","revision":3,"controls":[
+                {"role":"tab","label":"Timers"},
+                {"role":"option","label":"3m"},{"role":"option","label":"10m"},
+                {"role":"button","label":"New timer","id":"21d7c33a-9d67-4247-9ec7-b3ec42cad453"}]}
+            """);
+        var host = new DirectAction.Builder(SuiteScreenObservation.APP_ACTION).setExtras(extras).build();
+        var timers = AlphaNativeScreen.Offer.parse(clock, List.of(host), 3);
+        assertNotNull(timers);
+        var metadata = AlphaNativeScreen.metadata(timers, null, null, 0L);
+        for (boolean currentOffer : new boolean[]{true, false}) {
+            var listener = new RecordingListener();
+            try (var client = new AlphaOverlayChatClient(app, listener)) {
+                var access = new AlphaOverlayChatClient.CoreScreenAccess(() -> true, () -> true, () -> false,
+                    turn -> { throw new AssertionError("A preset question cannot start a timer"); }, () -> null);
+                client.sendPrompt(presets, null, true, false,
+                    (current, reply) -> reply.accept(new AlphaNativeScreen.Description(metadata,
+                        timers.summary(AlphaIpcContract.screenRead(presets), "Clock"), () -> current.getAsBoolean() && currentOffer)),
+                    access, () -> false, null);
+                assertTrue(listener.assistantSettled.await(5, TimeUnit.SECONDS));
+                assertEquals(List.of(currentOffer ? "Available timer presets include 3m, 10m."
+                    : "I couldn’t see the active app screen. Reopen Ask Alpha and try again."), listener.assistantReplies);
+                assertTrue(listener.assistantErrors.isEmpty());
+            }
+        }
+
         try (var client = new AlphaOverlayChatClient(app, new RecordingListener())) {
             var unobserved = new AlphaOverlayChatClient.ScreenSnapshot(
                 "com.example.calendar", "Calendar", null, false, false, "App: Calendar", 0);

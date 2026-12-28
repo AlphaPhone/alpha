@@ -175,6 +175,10 @@ public final class AlphaIpcContract {
         "(?i)(?:please )?(scroll (?:down|up)(?: *[-–—,.] *| (?:and|then) ))?"
             + "what else (?:is (?:visible )?on|can you see on) (?:(?:this|the|my) )?screen\\??"
     );
+    private static final Pattern TIMER_PRESET_QUESTION = Pattern.compile(
+        "(?i)(?:please )?(?:(?:which|what) (?:timer )?preset durations (?:can I choose|are available)"
+            + "|(?:list|name) (?:the )?(?:available )?(?:timer )?preset durations)(?: here)?[?.!]?"
+    );
 
     private static final Pattern NAMED_SCREEN_REQUEST = Pattern.compile(
         "(?i:please )?(?:(?i:press|tap|click) (\\S.{0,119})|(?i:fill) (\\S.{0,119}?) (?i:with) (\\S.*))"
@@ -220,14 +224,19 @@ public final class AlphaIpcContract {
     }
 
     public enum ScreenRead {
-        NONE, CURRENT, WITH_SCROLL_REQUEST, CONTROLS, AVAILABLE_CONTROLS, FIELDS, AVAILABLE_FIELDS, BUTTONS, AVAILABLE_BUTTONS;
+        NONE, CURRENT, WITH_SCROLL_REQUEST, CONTROLS, AVAILABLE_CONTROLS, FIELDS, AVAILABLE_FIELDS, BUTTONS, AVAILABLE_BUTTONS,
+        TIMER_PRESETS;
+
+        public boolean forAnyApp() {
+            return this != NONE && this != TIMER_PRESETS;
+        }
 
         public boolean controlsOnly() {
-            return this == CONTROLS || this == AVAILABLE_CONTROLS || role() != null;
+            return this == CONTROLS || this == AVAILABLE_CONTROLS || this == TIMER_PRESETS || role() != null;
         }
 
         public boolean enabledOnly() {
-            return this == AVAILABLE_CONTROLS || this == AVAILABLE_FIELDS || this == AVAILABLE_BUTTONS;
+            return this == AVAILABLE_CONTROLS || this == AVAILABLE_FIELDS || this == AVAILABLE_BUTTONS || this == TIMER_PRESETS;
         }
 
         public String role() {
@@ -259,13 +268,14 @@ public final class AlphaIpcContract {
             return enabled ? ScreenRead.AVAILABLE_CONTROLS : ScreenRead.CONTROLS;
         }
         if (command.length() > 160) return ScreenRead.NONE;
+        if (TIMER_PRESET_QUESTION.matcher(command).matches()) return ScreenRead.TIMER_PRESETS;
         var followUp = SCREEN_FOLLOW_UP.matcher(command);
         if (!followUp.matches()) return ScreenRead.NONE;
         return followUp.group(1) == null ? ScreenRead.CURRENT : ScreenRead.WITH_SCROLL_REQUEST;
     }
 
     public static boolean isExplicitScreenRead(String request) {
-        return screenRead(request) != ScreenRead.NONE;
+        return screenRead(request).forAnyApp();
     }
 
     public static Matcher namedScreenRequest(String prompt) {
@@ -276,7 +286,7 @@ public final class AlphaIpcContract {
 
     // spec/app/assistant/reply.md, "A recognized tool block outside a fence becomes its card; inside a fence every line stays code"
     public static boolean isScreenCommandChoice(String value) {
-        return value != null && (isExplicitScreenRead(value) || namedScreenRequest(value) != null
+        return value != null && (screenRead(value) != ScreenRead.NONE || namedScreenRequest(value) != null
             || localComposerDraft(value) != null);
     }
 

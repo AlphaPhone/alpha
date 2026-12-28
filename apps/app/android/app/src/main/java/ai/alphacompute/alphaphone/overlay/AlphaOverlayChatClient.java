@@ -2609,10 +2609,12 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             }
             var calendarRead = listener.captureCalendarRead();
             boolean hasUserAttachments = userAttachments != null && !userAttachments.isEmpty();
-            boolean readingScreen = !hasUserAttachments && screenRead != AlphaIpcContract.ScreenRead.NONE;
+            boolean readingScreen = !hasUserAttachments && screenRead.forAnyApp();
+            boolean readingPresets = !hasUserAttachments && screenRead == AlphaIpcContract.ScreenRead.TIMER_PRESETS
+                && notes != null && coreScreen != null && coreScreen.admittedOwnedApp().getAsBoolean();
             NamedPhoneUse named = hasUserAttachments ? null : namedPhoneUse(prompt);
             boolean nativePage = seeScreen && screen != null && screen.canShare() && NATIVE_BROWSER_PACKAGE.equals(screen.packageName);
-            if (readingScreen && !seeScreen) {
+            if ((readingScreen || readingPresets) && !seeScreen) {
                 finishLocal(screenRead.reply("Turn on See screen to describe the active app screen."), speakReply, turnCurrent);
                 return;
             }
@@ -2636,18 +2638,22 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 finishLocal(screenRead, observed, speakReply, turnCurrent, source);
                 return;
             }
-            if (readingScreen && notes != null) {
+            AlphaNativeScreen.Description inspected = null;
+            if ((readingScreen || readingPresets) && notes != null) {
                 BooleanSupplier current = () -> !closed.get() && turnCurrent.getAsBoolean() && coreScreen != null
                     && coreScreen.current().getAsBoolean() && coreScreen.admittedOwnedApp().getAsBoolean();
                 var shown = readNativeOffer(notes, current, CONTROL_TIMEOUT_MS);
-                if (!closed.get() && turnCurrent.getAsBoolean()) {
-                    boolean visible = shown != null && current.getAsBoolean()
-                        && shown.current().getAsBoolean() && !shown.summary().isBlank();
+                if (closed.get() || !turnCurrent.getAsBoolean()) return;
+                boolean visible = shown != null && current.getAsBoolean()
+                    && shown.current().getAsBoolean() && !shown.summary().isBlank();
+                var observed = readingPresets && visible ? shown.metadata().optJSONObject("screen") : null;
+                if (observed == null || "clock".equals(observed.optString("view"))) {
                     if (BuildConfig.DEBUG && shown != null && !visible) Log.d(TAG, "event=screen_read reason=NOT_DISPLAYABLE");
                     finishLocal(screenRead, visible ? shown.summary() : unavailableAppScreen(coreScreen, ScreenIssue.UNSEEN),
                         speakReply, turnCurrent, visible ? () -> current.getAsBoolean() && shown.current().getAsBoolean() : null);
+                    return;
                 }
-                return;
+                inspected = shown;
             }
             var initial = submission.launch().epoch() > 0L ? submission.launch()
                 : new AlphaHeadlessViewOpenHandler.ViewOrigin(channelSupplier.get());
@@ -2684,7 +2690,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             boolean acceptsContext = peer != null && peer.opt("serverInstanceId") instanceof String instance && !instance.isEmpty();
             if (BuildConfig.DEBUG && readScreen && !acceptsContext) Log.d(TAG, "event=screen_read reason=AGENT_UNCONFIRMED");
             AlphaNativeScreen.Description description = acceptsContext && readScreen
-                ? readNativeOffer(notes, consent, named != null ? CONTROL_TIMEOUT_MS : SCREEN_CONTEXT_TIMEOUT_MS) : null;
+                ? inspected != null ? inspected : readNativeOffer(notes, consent, named != null ? CONTROL_TIMEOUT_MS : SCREEN_CONTEXT_TIMEOUT_MS) : null;
             if (!continueScreenTurn(turnCurrent, origin)) return;
             JSONObject shown = description == null ? null : description.metadata().optJSONObject("screen");
             JSONArray controls = shown == null ? null : shown.optJSONArray("controls");
