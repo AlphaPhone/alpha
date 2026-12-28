@@ -304,6 +304,13 @@ describe("screen-dom and screen-control security hardening", () => {
     expect(enabled).toContain("Next (3) (selected)");
     expect(enabled).not.toMatch(/Choose a swatch|Export|Locked format|Private|Medium/u);
     expect(list("List the enabled controls and press Apply")).toBeUndefined();
+    const panel = "Which panel is open and which fields are on it?";
+    expect(list(panel)?.match(/Style choices/gu)).toHaveLength(1);
+    dialog.setAttribute("aria-label", "Swatch editor");
+    const current = list(panel);
+    expect(current).toContain("Swatch editor");
+    expect(current).toContain("Instructions (field)");
+    expect(current).not.toMatch(/Private|Background title|Decorative title|Medium/u);
 
     document.body.innerHTML = "";
     const phone = createRoot(mountPage(""));
@@ -674,16 +681,24 @@ describe("screen-dom and screen-control security hardening", () => {
 
       const cities = document.createElement("select");
       cities.setAttribute("aria-label", "City");
-      cities.innerHTML = '<option value="home">Home</option><option value="il">Springfield</option><option value="ma">Springfield</option><optgroup disabled><option value="ny">New York</option><option value="la">Hidden</option></optgroup><option value="la">Los Angeles</option>';
+      cities.innerHTML = [
+        '<option value="home">Home</option><option value="il">Springfield</option><option value="ma">Springfield</option>',
+        '<optgroup disabled><option value="ny">New York</option><option value="la">Hidden</option></optgroup>',
+        '<option value="la">Los Angeles</option><option hidden>Detroit</option><option value="sf" label="San Francisco">Alias</option>',
+      ].join("");
       page.querySelector("main")?.appendChild(cities);
       const cityVisit = screenVisit(screenShown("clock", 1, false, true, false), "Fill City");
       const cityFill = { type: "screen_fill", label: "City" } as const;
-      for (const value of ["New York", "Springfield", "Los Angeles"]) {
+      for (const value of ["New York", "Springfield", "Los Angeles", "Detroit", "il", "sf", "Alias"]) {
         expect(await runtime.runPromise(screenAction({ ...cityFill, value }, owner, false, cityVisit))).toEqual({ kind: "refused", code: NOT_DISPATCHED });
       }
       expect(cities.value).toBe("home");
-      expect(await runtime.runPromise(screenAction({ ...cityFill, value: "il" }, owner, false, cityVisit))).toEqual({ kind: "applied" });
-      expect(cities.value).toBe("il");
+      expect(await runtime.runPromise(screenAction({ ...cityFill, value: "San Francisco" }, owner, false, cityVisit))).toEqual({ kind: "applied" });
+      expect(cities.value).toBe("sf");
+      cities.addEventListener("change", () => { cities.options[0]?.setAttribute("label", "Office"); }, { once: true });
+      const changedCity = screenVisit(screenShown("clock", 1, false, true, false), "Fill City with Home");
+      expect(await runtime.runPromise(screenAction({ ...cityFill, value: "Home" }, owner, false, changedCity))).toBeUndefined();
+      expect(cities.value).toBe("home");
       cities.remove();
 
       const choices = document.createElement("div");
@@ -932,6 +947,13 @@ describe("what Ask Alpha sees and presses under its own chat", () => {
       expect(answer).toContain("Crypto (selected)");
       expect(answer).toContain("Passes & Cards");
       expect(answer).not.toMatch(/balance|address|Receive|Add|0x5290|7EcDhSYG/iu);
+    });
+    expect(world.ask.metadata).toHaveLength(0);
+    await askInHost("List the visible buttons");
+    await vi.waitFor(() => {
+      const answer = [...document.querySelectorAll("[role='log'] article")].at(-1)?.textContent;
+      expect(answer).toContain("Receive");
+      expect(answer).not.toMatch(/wallet-sections|balance|address|0x5290/iu);
     });
     expect(world.ask.metadata).toHaveLength(0);
     world.ask.nextReplyChunks = ["I can see the Wallet tabs and Receive."];

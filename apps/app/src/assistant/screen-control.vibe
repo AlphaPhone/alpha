@@ -367,7 +367,7 @@ function readControl({ label, role, value, disabled }: ScreenControl): string {
   return details.length === 0 ? label : `${label} (${details.join(", ")})`
 }
 
-function screenListReply({ role, enabledOnly }: ScreenList, seen: SeenScreen, description: ScreenDescription, heading?: string): string {
+function screenListReply({ role, enabledOnly }: ScreenList, seen: SeenScreen, description: ScreenDescription, context: string): string {
   const described = new Set(description.controls)
   const labels = seen.controls.flatMap(({ control, element, near }) => {
     if (!near || !described.has(control) || (enabledOnly && control.disabled)) return []
@@ -378,7 +378,6 @@ function screenListReply({ role, enabledOnly }: ScreenList, seen: SeenScreen, de
     }
     return role === "control" || control.role === role ? [readControl(control)] : []
   })
-  const context = [...new Set([heading, description.layer ?? description.tab ?? seen.heading])].filter(Boolean).join(" · ")
   const subject = role === "preset" ? "preset durations" : `${role}s`
   return [context, labels.length ? labels.join(", ") : `I don’t see any ${enabledOnly ? "available " : ""}${subject} here.`,
     description.truncated ? "Some screen content was omitted." : ""].filter(Boolean).join("\n\n")
@@ -397,12 +396,15 @@ export function screenReadReply(read: ScreenRead, allowed: boolean): string {
     return card && !another ? card.control.label : "I can’t see an agenda card on Home."
   }
   const heading = read.view === "home" ? "Home" : parseView(read.view)
-  if (typeof read.focus === "object") return screenListReply(read.focus, seen, description, heading)
+  const listing = typeof read.focus === "object"
+  const lines = description.text.split("\n")
+  const context = [...new Set([heading, seen.panelTitle ?? (listing ? description.tab ?? seen.heading : undefined)])]
+    .filter((part) => part && (listing || !lines.includes(part))).join(" · ")
+  if (typeof read.focus === "object") return screenListReply(read.focus, seen, description, context)
   const offered = read.focus === "sections" ? description.controls.filter(({ role }) => role === "tab") : description.controls
   const controls = offered.map(readControl)
   if (read.focus === "sections") return controls.length === 0 ? unavailable : `${description.text}. ${controls.join(" and ")}.`
-  return [heading === undefined || description.text.split("\n").includes(heading) ? "" : heading,
-    description.text, controls.length === 0 ? "" : `Controls: ${controls.join(", ")}.`,
+  return [context, description.text, controls.length === 0 ? "" : `Controls: ${controls.join(", ")}.`,
     description.truncated ? "Some screen content was omitted." : ""].filter(Boolean).join("\n\n")
 }
 

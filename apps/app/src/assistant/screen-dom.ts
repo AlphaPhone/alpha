@@ -16,6 +16,7 @@ export interface SeenScreen {
   readonly root?: Element;
   readonly tab?: string;
   readonly layer?: string;
+  readonly panelTitle?: string;
   readonly heading?: string;
   readonly controls: readonly SeenControl[];
   readonly text: string;
@@ -341,6 +342,7 @@ function chosen(element: Element): boolean {
 
 function valueOf(element: Element, role: Role, surface: VisibleSurface): string | undefined {
   if (role === "toggle") {
+    if (element.hasAttribute("aria-pressed") && element.hasAttribute("data-screen-value-withheld")) return undefined;
     const stated = element.getAttribute("aria-checked") ?? element.getAttribute("aria-pressed");
     if (stated === "mixed") return "mixed";
     return stated === "true" || (stated === null && element instanceof HTMLInputElement && element.checked) ? "on" : "off";
@@ -617,10 +619,11 @@ export function seeScreen(doc: Document): SeenScreen | undefined {
   breakLine(reading);
   const controls = toldApart(rawControls);
   const tab = controls.find(({ control }) => control.role === "tab" && control.value === "selected")?.control.label;
+  const panelTitle = front === undefined ? undefined : layerName(front, surface);
   return {
     root,
     ...(tab === undefined ? {} : { tab }),
-    ...(front === undefined ? {} : { layer: layerName(front, surface) }),
+    ...(panelTitle === undefined ? {} : { layer: panelTitle, panelTitle }),
     ...(reading.heading === undefined || reading.heading === "" ? {} : { heading: reading.heading }),
     controls,
     text: reading.lines.join("\n"),
@@ -798,17 +801,17 @@ export function prepareOwnedScreenFill(element: HTMLElement, value: string): Own
   return binding === undefined ? prepareNamedChoice(element, value) : binding.prepare(value) ?? null;
 }
 
+function namedOption(select: HTMLSelectElement, value: string): HTMLOptionElement | undefined {
+  if (select.multiple || disabledOf(select, "field") || !plain(value)) return undefined;
+  const surface = visibleSurface(select);
+  const options = Array.from(select.options);
+  const [option, duplicate] = options.filter((entry) => sameWords(surface.words(entry, "option"), value));
+  if (!option || duplicate || disabledOf(option, "option") || option.closest("optgroup[disabled]")) return undefined;
+  return options.some((entry) => entry !== option && entry.value === option.value) ? undefined : option;
+}
+
 function fieldValue(element: HTMLElement, value: string): string | undefined {
   if (readOnlyField(element)) return undefined;
-  if (element instanceof HTMLSelectElement) {
-    if (element.multiple) return undefined;
-    const options = Array.from(element.options);
-    const choices = options.filter((option) => !option.disabled && option.closest("optgroup[disabled]") === null);
-    const exact = choices.filter((option) => option.value === value);
-    const matching = exact.length > 0 ? exact : choices.filter((option) => sameWords(option.textContent ?? "", value));
-    const option = matching.length === 1 ? matching[0] : undefined;
-    return option !== undefined && options.find((entry) => entry.value === option.value) === option ? option.value : undefined;
-  }
   if (element instanceof HTMLInputElement) {
     if (secret(element) || (!typed.has(element.type) && element.type !== "range")) return undefined;
     if (textInputs.has(element.type) && element.maxLength >= 0 && value.length > element.maxLength) return undefined;
@@ -825,21 +828,25 @@ function fieldValue(element: HTMLElement, value: string): string | undefined {
 /** Resolves the field value before typing and checks what the same input retains. @throws {never} */
 export function prepareHtmlScreenFill(element: HTMLElement, value: string): OwnedScreenFill | undefined {
   const view = element.ownerDocument.defaultView;
-  const next = fieldValue(element, value);
+  const select = element instanceof HTMLSelectElement ? element : undefined;
+  const option = select && namedOption(select, value);
+  const next = select ? option?.value : fieldValue(element, value);
   if (view === null || next === undefined) return undefined;
   if (element instanceof HTMLSelectElement || element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
     const proto = element instanceof HTMLSelectElement ? view.HTMLSelectElement.prototype
       : element instanceof HTMLInputElement ? view.HTMLInputElement.prototype : view.HTMLTextAreaElement.prototype;
     const descriptor = Object.getOwnPropertyDescriptor(proto, "value");
     if (!descriptor?.set) return undefined;
+    const current = () => !select || (option?.value === next && namedOption(select, value) === option);
     return {
       apply: () => {
         element.focus({ preventScroll: true });
+        if (!current()) return;
         descriptor.set?.call(element, next);
         element.dispatchEvent(new Event("input", { bubbles: true }));
         element.dispatchEvent(new Event("change", { bubbles: true }));
       },
-      confirmed: () => element.value === next,
+      confirmed: () => element.value === next && (!select || (select.selectedOptions[0] === option && current())),
     };
   }
   return {
