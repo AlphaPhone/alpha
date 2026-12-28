@@ -21,14 +21,14 @@ export type MenuItemProps = ComponentProps<typeof MenuPrimitive.Item> & {
   destructive?: boolean;
 };
 
-const MenuScope = createContext<"withheld" | "modal" | "nonmodal" | undefined>(undefined);
+const MenuScopeContext = createContext<"withheld" | "modal" | "nonmodal" | undefined>(undefined);
 
 /** The actions of one thing, opened from a button: holds a `MenuTrigger` and a `MenuContent`. */
 export function Menu({ modal = true, withheld = false, ...props }: MenuProps) {
   const companion = use(LayerCompanionContext);
   const beside = !withheld && companion?.menuDock !== undefined;
   const scope = withheld ? "withheld" : beside ? (modal ? "modal" : "nonmodal") : undefined;
-  return <MenuScope value={scope}><MenuPrimitive.Root modal={modal && !beside} {...props} /></MenuScope>;
+  return <MenuScopeContext value={scope}><MenuPrimitive.Root modal={modal && !beside} {...props} /></MenuScopeContext>;
 }
 
 /** Opens the menu; pass `asChild` to use a `Button`. */
@@ -61,7 +61,7 @@ function shareFocus(node: HTMLElement, dock: () => HTMLElement | null) {
 
 /** The floating list of `MenuItem`s. Escape, a press outside and choosing an item close it. */
 export function MenuContent({ align = "end", sideOffset = 0, collisionPadding = 8, container, overChat, className, ref, onPointerDownOutside, onInteractOutside, onFocusOutside, onEscapeKeyDown, children, ...props }: MenuContentProps) {
-  const scope = use(MenuScope);
+  const scope = use(MenuScopeContext);
   const companion = use(LayerCompanionContext);
   const dock = scope === "modal" || scope === "nonmodal" ? companion?.menuDock : undefined;
   const surface = useLayerSurface("MenuLayer", { container, ref, onPointerDownOutside, onInteractOutside, companion: dock });
@@ -115,7 +115,7 @@ export function MenuContent({ align = "end", sideOffset = 0, collisionPadding = 
  */
 export function MenuItem({ destructive = false, className, onPointerDown, onPointerUp, onPointerCancel, onPointerMove, onPointerLeave, onClick, ...props }: MenuItemProps) {
   const pressedRef = useRef(false);
-  const scope = use(MenuScope);
+  const scope = use(MenuScopeContext);
   const companion = use(LayerCompanionContext);
   return (
     <MenuPrimitive.Item
