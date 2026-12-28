@@ -1011,7 +1011,7 @@ function Conversation({ runtime, desk, shown, dismissed, onDismiss, thinList }: 
             <MenuTrigger asChild>
               <Button {...options?.trigger} variant="ghost" size="icon" aria-label="Conversation options"><Ellipsis aria-hidden /></Button>
             </MenuTrigger>
-            <MenuContent {...options?.menu} sideOffset={8}>
+            <MenuContent {...options?.menu} sideOffset={8} overChat>
               <MenuItem onSelect={info.onOwnerOpen}>
                 <Info aria-hidden />
                 <span>{isChannel ? "Channel info" : "Conversation info"}</span>

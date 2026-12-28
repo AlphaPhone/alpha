@@ -1,7 +1,7 @@
 import type { SlackConversationView, SlackMessageView } from "@elizaos/plugin-slack-client";
 import type { TelegramChat, TelegramChatPhoto, TelegramMessage } from "@elizaos/plugin-telegram-client";
 import { afterEach, describe, expect, it } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { defaults } from "../gen/app__home__tiles.effect.vibe";
 import { savedKey, written } from "../src/home/saved.vibe";
 import { button, closeAll, coverLifted, only, openOver } from "./alpha.tsx";
@@ -261,6 +261,18 @@ describe("Messaging E2E", () => {
     expect(composerBar.getBoundingClientRect().bottom).toBeGreaterThan(860);
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(document.documentElement.clientWidth);
 
+    const message = composerBar.querySelector("textarea");
+    if (!message) throw new Error("Missing Telegram composer");
+    await userEvent.type(message, "My unsent message");
+    await page.getByRole("button", { name: "Chat options" }).click();
+    await expect.element(page.getByRole("menuitem", { name: "Search in chat" })).toBeVisible();
+    await expect.poll(() => getComputedStyle(restingDock!).visibility).toBe("visible");
+    const behind = composerBar.getBoundingClientRect();
+    expect(composerBar.contains(document.elementFromPoint(behind.right - 40, behind.bottom - 55))).toBe(false);
+    await userEvent.keyboard("{Escape}");
+    await expect.poll(() => getComputedStyle(restingDock!).visibility).toBe("hidden");
+    expect(message.value).toBe("My unsent message");
+    await userEvent.clear(message);
     await page.getByRole("button", { name: "Ask Alpha" }).click();
     await expect.poll(() => {
       const sheet = document.querySelector<HTMLElement>('section[aria-label="Ask Alpha"][data-alpha-detent="sheet"]');

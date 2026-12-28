@@ -1391,7 +1391,7 @@ function ChannelFooter({
     <div
       ref={coversDock}
       data-alpha-channel-footer=""
-      className="mx-auto w-full max-w-(--breakpoint-md) shrink-0 bg-background px-[3.9%] pt-1.5 pb-[max(clamp(1.25rem,5.5vw,1.5rem),calc(var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px))+0.625rem))] in-data-[alpha-surface=app]:pb-2"
+      className="in-data-[alpha-menu-over-chat]:invisible mx-auto w-full max-w-(--breakpoint-md) shrink-0 bg-background px-[3.9%] pt-1.5 pb-[max(clamp(1.25rem,5.5vw,1.5rem),calc(var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px))+0.625rem))] in-data-[alpha-surface=app]:pb-2"
     >
       <div className="flex min-h-[clamp(3.75rem,16vw,4.25rem)] items-center gap-1.5 rounded-dock bg-secondary py-1.5 pr-2 pl-2.25 shadow-dock dark:shadow-dock-dark">
         <Button
@@ -1470,7 +1470,7 @@ function ChatOptionsMenu({
         <Button ref={thin?.trigger} variant="ghost" size="icon" aria-label="Chat options"
           data-alpha-suite-control={thin ? "telegram-chat-options" : undefined}><Ellipsis aria-hidden /></Button>
       </MenuTrigger>
-      <MenuContent ref={thin?.menu} sideOffset={8} data-alpha-suite-layer={thin ? "telegram-chat-options" : undefined}>
+      <MenuContent ref={thin?.menu} sideOffset={8} overChat data-alpha-suite-layer={thin ? "telegram-chat-options" : undefined}>
         <MenuItem ref={thin?.search} data-alpha-suite-control={thin ? "telegram-chat-search" : undefined} onSelect={onOpenSearch}>
           <Search aria-hidden />
           <span>Search in chat</span>
