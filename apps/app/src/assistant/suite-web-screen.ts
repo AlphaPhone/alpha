@@ -93,9 +93,9 @@ export function suiteScreenDestination(
   return () => { if (destinations.get(element) === binding) destinations.delete(element); };
 }
 
-/** Offers a menu opener and confirms its own visible panel on the same visit. The items stay owner-only. */
+/** Offers a menu opener and confirms its own visible panel on the same visit. */
 export function suiteScreenMenu({ layer, source, current }: {
-  readonly layer: "photos-viewer-actions" | "slack-options" | "slack-conversation-options" | "telegram-options";
+  readonly layer: "clock-options" | "photos-viewer-actions" | "slack-options" | "slack-conversation-options" | "telegram-options";
   readonly source: NonNullable<Destination["source"]>;
   readonly current: (trigger: HTMLButtonElement) => boolean;
 }) {
@@ -107,7 +107,7 @@ export function suiteScreenMenu({ layer, source, current }: {
         && menu.id !== "" && trigger.getAttribute("aria-controls") === menu.id
         && menu.matches("[data-state='open']:is([role='menu'],[role='dialog'][data-alpha-menu-dialog])")
         && screenFullyVisible(menu) && current(trigger);
-    }, source);
+    }, source, layer === "clock-options" ? "layout" : undefined);
   };
   return {
     trigger: { ref, [controlMarker]: layer },

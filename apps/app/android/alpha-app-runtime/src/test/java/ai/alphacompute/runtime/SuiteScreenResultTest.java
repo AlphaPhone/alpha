@@ -205,21 +205,25 @@ public final class SuiteScreenResultTest {
     }
 
     // spec/app/clock/world.md, "Story: Track times around the world"
-    @Test public void waitsForTheOriginalAddCitySheetWithoutRepeatingThePress() {
+    @Test public void waitsForTheOriginalClockPanelWithoutRepeatingThePress() {
         var clock = new SuiteScreenObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Clock"), SuiteScreenObservation.APP_ACTION);
         var offer = SuiteScreenObservation.offer(clock, """
             {"protocol":"ai.alphacompute.screen.v1","view":"clock","layer":"clock-world","revision":1,
              "controls":[{"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2","role":"button","label":"Add city"},
+                         {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c4","role":"button","label":"Clock options"},
                          {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c3","role":"button","label":"City options in position 1"}]}
             """);
         var add = offer.controls().getFirst();
+        var options = offer.controls().get(1);
         long expiry = AlphaBaseActivity.screenReadbackDuration(clock, offer, add, false, false);
         assertEquals(SuiteScreenObservation.FOCUSED_ACTION_LIMIT_MS, expiry);
+        assertEquals(expiry, AlphaBaseActivity.screenReadbackDuration(clock, offer, options, false, false));
         assertEquals(DEADLINE, AlphaBaseActivity.screenReadbackDuration(clock, offer, offer.controls().getLast(), false, false));
         var otherCarrier = new SuiteScreenObservation.Profile(clock.app(), SuiteScreenObservation.ACTION);
         var otherApp = new SuiteScreenObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Browser"), clock.carrier());
         for (var other : List.of(otherCarrier, otherApp)) {
             assertEquals(DEADLINE, AlphaBaseActivity.screenReadbackDuration(other, offer, add, false, false));
+            assertEquals(DEADLINE, AlphaBaseActivity.screenReadbackDuration(other, offer, options, false, false));
         }
         assertFalse(SuiteScreenObservation.opensClockCityPicker(clock, "clock-add-city", "button", "Add city"));
         assertFalse(SuiteScreenObservation.opensClockCityPicker(clock, "clock-world", "field", "Add city"));

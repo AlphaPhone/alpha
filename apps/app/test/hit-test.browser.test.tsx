@@ -1052,6 +1052,29 @@ describe("Browser hit-test", () => {
     expect(worldButtons()).toEqual(["Rome options", "Paris options"]);
     await expect.element(add).toBeVisible();
     await expect.poll(() => suiteOffer()?.layer).toBe("clock-world");
+    const optionsItem = page.getByRole("menuitem", { name: "Select", exact: true });
+    await actThin("Clock options");
+    await expect.element(optionsItem).toBeVisible();
+    const options = suiteOffer();
+    expect(options).toMatchObject({ layer: "clock-options", controls: [{ role: "button", label: "Select", id: expect.any(String) as unknown }] });
+    await userEvent.keyboard("{Escape}");
+    await expect.element(optionsItem).not.toBeInTheDocument();
+    await page.getByRole("button", { name: "Clock options", exact: true }).click();
+    await expect.element(optionsItem).toBeVisible();
+    expect(suiteBridge()?.perform(options?.controls[0]?.id ?? "")).toBe("refused");
+    await actThin("Select");
+    const rome = worldClock.getByRole("checkbox", { name: "Select Rome", exact: true });
+    await expect.element(rome).toBeVisible();
+    const empty = suiteOffer();
+    expect(empty).toMatchObject({ layer: "clock-selection-empty", controls: [{ role: "button", label: "Done", id: expect.any(String) as unknown }] });
+    await rome.click();
+    await expect.element(page.getByRole("button", { name: "Delete selected" })).toBeEnabled();
+    expect(suiteBridge()?.perform(empty?.controls[0]?.id ?? "")).toBe("refused");
+    expect(suiteOffer()).toMatchObject({ layer: "clock-selection", controls: [] });
+    await rome.click();
+    await actThin("Done");
+    await expect.element(rome).not.toBeInTheDocument();
+    expect([suiteOffer()?.layer, world.clock.world, worldClock.element() === retainedWorld]).toEqual(["clock-world", pinned, true]);
     const sheet = page.getByRole("dialog", { name: "Add city", exact: true });
     const close = sheet.getByRole("button", { name: "Close add city", exact: true });
     const search = sheet.getByRole("searchbox", { name: "Search cities", exact: true });
@@ -1157,6 +1180,24 @@ describe("Browser hit-test", () => {
       .toEqual([true, ["Rome options", "Paris options", "Tokyo options"], "refused"]);
     await expect.poll(() => world.clock.world.map(({ id, order }) => [id, order]), { timeout: 4_000 })
       .toEqual([["city-54", 0], ["city-45", 1], ["city-118", 2]]);
+
+    const movingMenu = document.createElement("style");
+    movingMenu.textContent = '[data-alpha-suite-layer="clock-options"] { translate: -200vw 0 !important; }';
+    document.head.append(movingMenu);
+    const openOptions = suiteOffer()?.controls.find(({ label }) => label === "Clock options")?.id ?? "";
+    try {
+      expect(suiteBridge()?.perform(openOptions)).toBe("pending");
+      const pressed = performance.now();
+      await expect.poll(() => performance.now() - pressed, { timeout: 2_500 }).toBeGreaterThan(1_300);
+      expect(optionsItem.element().getBoundingClientRect().right).toBeLessThan(0);
+      expect(suiteBridge()?.status(openOptions)).toBe("pending");
+    } finally {
+      movingMenu.remove();
+    }
+    await expect.poll(() => suiteBridge()?.status(openOptions)).toBe("applied");
+    await actThin("Select");
+    await actThin("Done");
+    expect(worldButtons()).toEqual(["Rome options", "Paris options", "Tokyo options"]);
 
     await actThin("Add city");
     await actThin("Search cities", "Tokyo");
@@ -1325,6 +1366,10 @@ describe("Browser hit-test", () => {
     await actThin("Alarms");
     await expect.element(alarms).toHaveAttribute("aria-selected", "true");
     expect(suiteOffer()?.layer).toBe("clock-alarms");
+    await actThin("Clock options");
+    await actThin("Select");
+    await actThin("Done");
+    expect([suiteOffer()?.layer, clockWrites]).toEqual(["clock-alarms", []]);
     await actThin("Add alarm");
 
     const draft = page.getByRole("dialog", { name: "New alarm", exact: true });
@@ -1818,6 +1863,9 @@ describe("Browser hit-test", () => {
       ["1m", "3m", "5m", "10m", "15m", "30m"].map((label) => ({ role: "option", label, disabled: true })),
     );
     expect(suiteBridge()?.perform("30m")).toBe("refused");
+    await actThin("Clock options");
+    await actThin("Select");
+    await actThin("Done");
     last.element().scrollIntoView({ block: "center" });
     await expect.poll(() => last.element().contains(hitAtCenter(last.element())[0] ?? null)).toBe(true);
     const worldTab = page.getByRole("tab", { name: "World", exact: true });
@@ -1841,6 +1889,7 @@ describe("Browser hit-test", () => {
     const opener = page.getByRole("button", { name: "New timer", exact: true });
     await expect.element(opener).toBeEnabled();
     const timerTab = suiteOffer();
+    expect(timerTab?.controls.some(({ label }) => label === "Clock options")).toBe(false);
     expect(timerTab).toMatchObject({ view: "clock", layer: "clock-timers", controls: expect.arrayContaining([
       expect.objectContaining({ role: "button", label: "New timer", id: expect.any(String) as unknown }) as unknown,
     ]) as unknown });

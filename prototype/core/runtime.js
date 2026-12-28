@@ -895,7 +895,7 @@ function bootPrototype(config = {}) {
     const list = /^(?:please )?(?:list|name) (?:the )?(?:visible|available|enabled) (controls|buttons|fields)(?: here)?[?.!]?$/iu.exec(text)
       ?? /^(?:what|which) (controls|buttons|fields) (?:(?:are (?:visible|available|enabled|shown)|can you see)(?: here)?|(?:are (?:(?:visible|available|enabled|shown) )?on|can you see on) (?:(?:the current|the|this|my) )?screen)(?: right now)?[?.!]?$/iu.exec(text);
     const topic = list?.[1].toLowerCase();
-    const presets = S.view === "Clock" && /^(?:please )?(?:(?:which|what) (?:timer )?preset durations (?:can I choose|are available)|(?:list|name) (?:the )?(?:available )?(?:timer )?preset durations)(?: here)?[?.!]?$/i.test(text);
+    const presets = S.view === "Clock" && /^(?:please )?(?:(?:which|what) (?:(?:timer )?preset durations|timer presets) (?:can I choose|are available)|(?:list|name) (?:the )?(?:available )?(?:(?:timer )?preset durations|timer presets))(?: here)?[?.!]?$/i.test(text);
     const read = presets || topic || /^(?:describe (?:the |this |my )?screen|what do you see(?: on (?:the )?screen)?)[.?!]?$/i.test(text)
       || /^(?:which|what) (?:panel|screen|view) is (?:open|visible)(?: right now)?(?: and which fields are on it)?[?.!]?$/i.test(text);
     const command = text.replace(/^(?:please[ ,]+|(?:can|could|would) you (?:please )?)/iu, "");

@@ -822,6 +822,9 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["clock-timer-draft", "New timer"],
     ["clock-add-city", "Add city"],
     ["clock-city-options", "City options"],
+    ["clock-options", "Clock options"],
+    ["clock-selection-empty", "Clock selection"],
+    ["clock-selection", "Clock selection"],
   ])],
   ["phone", new Map([["phone-voicemail-playback", "Voicemail playback"], ["phone-contact-details", "Contact details"]])],
   ["contacts", new Map([
@@ -1164,7 +1167,7 @@ function screenTitles(screen: ScreenDescription) {
 
 const menuTitles = new Set([
   "Home menu", "Browser menu", "Photos tools", "Chat options", "Notes options", "Note actions", "Files tools", "File actions",
-  "Mail options", "Note options", "Telegram options", "Slack options", "Conversation options", "Photo actions", "City options", "Sort and filter",
+  "Mail options", "Note options", "Telegram options", "Slack options", "Conversation options", "Photo actions", "City options", "Clock options", "Sort and filter",
 ]);
 
 function publicControlState(screen: ScreenDescription, panel: string | undefined, { role, label, value, disabled, consequence }: ScreenControl) {

@@ -8958,7 +8958,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     /** A saved system image can only join the still mounted draft where the owner took it. */
-    Consumer<AlphaOverlayAttachments.AttachmentItem> reserveSavedScreenshot(long capturedAt, String sourcePackage) {
+    Consumer<AlphaOverlayAttachments.AttachmentItem> reserveSavedScreenshot(long capturedAt, String sourcePackage, Runnable onAttached) {
         if (capturedAt < screenshotDraftStarted || capturedAt <= lastSavedCapture || mode != Mode.SHEET || inputField == null
             || (screenshotRequest != null && !(screenshotRequest instanceof SavedCaptures))) return null;
         var binding = currentDraftBinding();
@@ -8990,8 +8990,8 @@ public final class AlphaFloatingOverlayController implements
             if (batch != screenshotRequest) return;
             if (--batch.loading == 0) screenshotRequest = null;
             if (current.getAsBoolean()) {
-                if (item != null && item.isImage() && AlphaOverlayAttachments.canAddToBatch(pendingAttachments, item)) {
-                    addPendingAttachment(item);
+                if (item != null && item.isImage() && addPendingAttachment(item)) {
+                    onAttached.run();
                 } else {
                     Toast.makeText(appContext, R.string.alpha_overlay_toast_attachment_unavailable, Toast.LENGTH_SHORT).show();
                 }
@@ -9168,12 +9168,12 @@ public final class AlphaFloatingOverlayController implements
         updateComposerActionButton();
     }
 
-    private void addPendingAttachment(AlphaOverlayAttachments.AttachmentItem item) {
-        if (AlphaOverlayAttachments.canAddToBatch(pendingAttachments, item)) {
-            pendingAttachments.add(item);
-            renderPendingAttachmentsStrip();
-            updateComposerActionButton();
-        }
+    private boolean addPendingAttachment(AlphaOverlayAttachments.AttachmentItem item) {
+        if (!AlphaOverlayAttachments.canAddToBatch(pendingAttachments, item)) return false;
+        pendingAttachments.add(item);
+        renderPendingAttachmentsStrip();
+        updateComposerActionButton();
+        return true;
     }
 
     private void removePendingAttachment(String id) {
@@ -9496,7 +9496,7 @@ public final class AlphaFloatingOverlayController implements
         AlphaOverlayChatClient.CoreScreenAccess core = visit == null ? null
             : new AlphaOverlayChatClient.CoreScreenAccess(permitted,
                 visit::hasAdmittedOwnedApp, visit::hasUnsupportedAospHome, visit::run,
-                () -> yieldScreenFocus(visit), visit::screenAccess);
+                () -> yieldScreenFocus(visit), visit::screenAccess, visit.admittedView());
         var leaseSource = capturedScreen;
         Object leasePresentation = sheetPresentation;
         chatClient.sendPrompt(

@@ -304,10 +304,10 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     notesPanel = "editor";
     askFirst = false;
     const existingTitle = noteTitle;
-    const title = "Draft from Ask Alpha";
+    const title = "Draft  with Ask Alpha";
     const fill = { type: "screen_fill", label: "Title", value: title } as const;
     card = undefined;
-    const request = "Fill the Title with Draft from Ask Alpha";
+    const request = `Fill the Title with ${title}`;
     await prompt("approve-note", request, fill);
     const exact = { lease, role: "field", label: "Title", value: title };
     const reviewing = { card: () => card, replies, exchanges };

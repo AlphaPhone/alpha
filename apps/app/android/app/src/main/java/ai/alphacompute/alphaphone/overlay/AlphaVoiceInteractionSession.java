@@ -465,6 +465,10 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
             return admittedOwnedApp;
         }
 
+        String admittedView() {
+            return open() && admittedOwnedApp ? nativeScreen.targetView(controlsToCheck, initialComponent) : null;
+        }
+
         boolean initialAssistOpen() {
             return open() && acceptsInitialAssist;
         }

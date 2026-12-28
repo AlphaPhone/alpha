@@ -64,9 +64,13 @@ public final class AlphaSavedScreenshotService extends Service {
             || checkUriPermission(source, Process.myPid(), Process.myUid(), Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 != PackageManager.PERMISSION_GRANTED) return;
         var editor = AlphaFloatingOverlayController.savedScreenshotEditor(capturedAt);
-        claim.send(editor == null ? Activity.RESULT_CANCELED : Activity.RESULT_OK, null);
-        if (editor == null || reading.size() >= AlphaOverlayAttachments.MAX_ATTACHMENTS) return;
-        var accept = editor.reserveSavedScreenshot(capturedAt, intent.getStringExtra(PendingScreenshotHandoff.EXTRA_SOURCE_PACKAGE));
+        if (editor == null) {
+            claim.send(Activity.RESULT_CANCELED, null);
+            return;
+        }
+        if (reading.size() >= AlphaOverlayAttachments.MAX_ATTACHMENTS) return;
+        var accept = editor.reserveSavedScreenshot(capturedAt, intent.getStringExtra(PendingScreenshotHandoff.EXTRA_SOURCE_PACKAGE),
+            () -> claim.send(Activity.RESULT_OK, null));
         if (accept != null) load(source, accept, capturedAt + LIFETIME_MS);
     }
 

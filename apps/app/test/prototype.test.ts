@@ -814,7 +814,7 @@ it('Opens and fills a launcher alarm chooser through Ask Alpha and controls visi
   await phone.getByRole("button", { name: "Cancel", exact: true }).click();
   await phone.getByRole("tab", { name: "Timers" }).click();
   const button = (name: string) => phone.getByRole("button", { name, exact: true });
-  for (const question of ["Which preset durations can I choose here?", "Name the available preset durations"]) {
+  for (const question of ["Which preset durations can I choose here?", "Name the available preset durations", "What timer presets are available?"]) {
     const choices = await ask(question);
     expect(choices).toContain("1m, 3m, 5m, 10m, 15m, 30m");
     expect(choices).not.toMatch(/Pour-over|Stretch|Start|New timer/);

@@ -19,7 +19,7 @@ import { Machine as Shell, showing } from "../gen/app__shell.effect.vibe";
 import { Machine as Speaker } from "../gen/app__voice__output.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
 import { Views } from "../src/assistant/views.vibe";
-import { screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
+import { type ScreenOperation, screenAction, screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
 import { runBrowserControl } from "../src/browser/agent.vibe";
 import { Pages, inputOf, openFindFromMenu, toggleDesktopSite } from "../src/browser/browser.vibe";
 import browser from "../src/browser/index.tsx";
@@ -32,7 +32,7 @@ import inbox from "../src/inbox/index.tsx";
 import { Offers } from "../src/inbox/suggestion.vibe";
 import { say } from "../src/notices/toasts.vibe";
 import { TabHost } from "../src/platform/browser.vibe";
-import { button, closeAll, drawn, fill, hardware, later, layOutNativePage, only, open, openOver, pick, press, pressOnTop, readInboxFirst, seen, typeInto, underAct, until } from "./alpha.tsx";
+import { button, closeAll, drawn, fill, hardware, later, layOutNativePage, only, open, openOver, press, pressOnTop, readInboxFirst, seen, typeInto, underAct, until } from "./alpha.tsx";
 import { memoryIndexedDB } from "./fakes/indexeddb.ts";
 import { prepared } from "./fakes/notes.ts";
 import { publish } from "./fakes/platform.ts";
@@ -186,10 +186,11 @@ const placeNative = () => {
   Object.defineProperty(surface, "getBoundingClientRect", { value: () => new DOMRect(0, 104, 390, 650) });
 };
 
-/** The time range history clears over, picked from the Select's list by the keyboard, as a person can. */
+/** Open the history range with the keyboard and pick the named option. */
 const historyRange = async (label: string) => {
-  const trigger = document.querySelector<HTMLButtonElement>("#alpha-history-range");
-  await pick(trigger, label);
+  const trigger = button("Time range");
+  await drawn(() => trigger?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true })));
+  await pressOnTop(label);
   await vi.waitFor(() => expect(trigger?.textContent).toBe(label));
 };
 
@@ -235,7 +236,7 @@ async function openHydratedPhoneBrowser() {
 
 describe("The Browser on a phone", () => {
   it("Opens the saved Library (spec/app/browser/library.md, \"Story: Keep bookmarks\"; spec/app/browser/library.md, \"Story: Look back through history\"; spec/app/browser/address.md, \"Story: Go where I typed\")", async () => {
-    const { alpha, runtime, world } = await openHydratedPhoneBrowser();
+    const { alpha, runtime, world, asking } = await askingOnBrowser();
     // spec/app/browser/address.md, "A tab with no page says "Search or address" in its bar, a private tab as a normal one, and only the private mark tells them apart"
     expect(button(/^Edit address/)?.textContent).toBe("Edit addressSearch or address");
     await press(/^Edit address/);
@@ -297,6 +298,52 @@ describe("The Browser on a phone", () => {
 
     // spec/app/browser/library.md, "Clearing history asks first, and can be cancelled"
     await press("Clear history");
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    layOutNativePage((node) => {
+      if (node.matches("[role=listbox]")) return new DOMRect(20, 100, 320, 300);
+      if (node.matches("[role=option]") && node.parentElement) {
+        const row = [...node.parentElement.children].indexOf(node);
+        return new DOMRect(20, 100 + row * 48, 320, 48);
+      }
+      return undefined;
+    });
+    const shown = (words?: string) => {
+      const { context, observing } = asking.runSync(Effect.flatMap(Conversation, (machine) => machine.get()));
+      return screenShown("browser", context.revision, context.sensitive, observing, false, words);
+    };
+    const selectedRange = () => shown()?.description.controls.find(({ label }) => label === "Time range");
+    const actOnRange = async (operation: ScreenOperation) => {
+      const words = operation.type === "screen_fill" ? `Fill ${operation.label} with ${operation.value}` : `Press ${operation.label}`;
+      const visit = screenVisit(shown(words), words);
+      const run = () => asking.runPromise(screenAction(operation, () => Promise.resolve(true), false, visit));
+      let receipt: ReturnType<typeof run> | undefined;
+      await drawn(() => { receipt = run(); });
+      await later(alpha, 150);
+      return receipt;
+    };
+    const range = { type: "screen_fill", label: "Time range" } as const;
+    const openRange = { type: "screen_press", label: "Time range" } as const;
+    const chooseWeek = { type: "screen_press", label: "Last week" } as const;
+    expect(selectedRange()).toMatchObject({ role: "field", value: "Last 15 minutes" });
+    expect(await actOnRange({ ...range, value: "Last day" })).toEqual({ kind: "applied" });
+    for (const value of ["Last w", "week"]) {
+      expect(await actOnRange({ ...range, value })).toMatchObject({ kind: "refused" });
+    }
+    expect(selectedRange()?.value).toBe("Last day");
+    expect(shown("Press Time range")?.description.controls).toContainEqual({ role: "button", label: "Time range" });
+    expect(await actOnRange(openRange)).toEqual({ kind: "applied" });
+    const options = shown("Press Last week");
+    expect(options?.description.controls).toContainEqual({ role: "option", label: "Last day", value: "selected" });
+    const visit = screenVisit(options, "Press Last week");
+    expect(screenRunNow(chooseWeek, false, visit)).toBe("ControlRunsNow");
+    expect(await actOnRange({ type: "screen_press", label: "Close Time range" })).toEqual({ kind: "applied" });
+    expect(selectedRange()?.value).toBe("Last day");
+    expect(await actOnRange(openRange)).toEqual({ kind: "applied" });
+    expect(screenRunNow(chooseWeek, false, visit)).toBe("ControlNotRun");
+    expect(await actOnRange(chooseWeek)).toEqual({ kind: "applied" });
+    expect(selectedRange()?.value).toBe("Last week");
+    expect(runtime.runSync(Library.use((machine) => machine.get()))).toMatchObject({ confirming: false, history: 2, job: "Idle" });
+    expect(world.browser.saved.history).toEqual([kept, other]);
     await historyRange("All time");
     await clearHistoryOver();
     await until(alpha, runtime, Library, (s) => s.confirming);

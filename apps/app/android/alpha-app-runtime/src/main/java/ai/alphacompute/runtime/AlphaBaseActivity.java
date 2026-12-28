@@ -507,6 +507,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
             || SuiteScreenObservation.retriesCalendarDay(profile, layer, role, label)
             || SuiteScreenObservation.resumesCalendarEventDraft(profile, layer, role, label)
             || SuiteScreenObservation.opensClockCityPicker(profile, layer, role, label)
+            || SuiteScreenObservation.opensClockOptions(profile, layer, role, label)
             || SuiteScreenObservation.waitsForMapsSheet(profile, layer, role, label)
             || SuiteScreenObservation.opensReminderPosition(profile, layer, role, label)
             || SuiteScreenObservation.returnsFromReminderEditor(profile, layer, role, label)

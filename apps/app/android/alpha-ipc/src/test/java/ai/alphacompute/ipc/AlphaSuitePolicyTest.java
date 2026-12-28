@@ -1443,6 +1443,67 @@ public final class AlphaSuitePolicyTest {
         assertNull(SuiteScreenObservation.offer(clock, onlyResult.replace("Add city", "add city")));
     }
 
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test public void clockSelectionStopsAtRowsChosenByTheOwner() {
+        var policy = AlphaSuitePolicy.defaults();
+        var clock = new SuiteScreenObservation.Profile(policy.ruleForView("Clock"), SuiteScreenObservation.APP_ACTION);
+        var otherCarrier = new SuiteScreenObservation.Profile(clock.app(), SuiteScreenObservation.ACTION);
+        var app = clock.app();
+        var otherPackage = new SuiteScreenObservation.Profile(new AlphaSuitePolicy.AppRule(app.id(), app.view(), app.surface(),
+            "com.example.clock", app.agentRoutePrefixes(), app.cloudRoutePrefixes(), app.secureStoreSlots(), app.imageOnly()),
+            SuiteScreenObservation.APP_ACTION);
+        var files = new SuiteScreenObservation.Profile(policy.ruleForView("Files"), SuiteScreenObservation.APP_ACTION);
+        String template = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"clock","layer":"%s","revision":4,"controls":[%s]}
+            """;
+        String id = "21d7c33a-9d67-4247-9ec7-b3ec42cad453";
+        String button = """
+            {"role":"button","label":"%s","id":"%s"}
+            """.strip();
+        String opener = button.formatted("Clock options", id);
+        for (String layer : List.of("clock-world", "clock-alarms", "clock-timers")) {
+            assertNotNull(SuiteScreenObservation.offer(clock, template.formatted(layer, opener)));
+            for (String label : List.of("Select", "Done", "Delete selected", "clock options")) {
+                assertNull(SuiteScreenObservation.offer(clock, template.formatted(layer, button.formatted(label, id))));
+            }
+        }
+        for (String layer : List.of("clock-stopwatch", "clock-city-options", "clock-alarm-draft", "clock-add-city")) {
+            assertNull(SuiteScreenObservation.offer(clock, template.formatted(layer, opener)));
+        }
+        Map.of("clock-world", "Clock options", "clock-options", "Select", "clock-selection-empty", "Done").forEach((layer, label) -> {
+            String offered = template.formatted(layer, button.formatted(label, id));
+            var parsed = SuiteScreenObservation.offer(clock, offered);
+            assertNotNull(parsed);
+            assertEquals(List.of(new SuiteScreenObservation.Control(id, "button", label, null, false)), parsed.controls());
+            if (!layer.equals("clock-world")) {
+                assertEquals(layer.equals("clock-options") ? "Clock options" : "Clock selection", parsed.publicTitle());
+                assertNull(SuiteScreenObservation.offer(clock, template.formatted(layer, "")));
+                assertNull(SuiteScreenObservation.offer(clock, template.formatted(layer, button.formatted(label, id)
+                    + "," + button.formatted("Delete selected", "c54c40df-7eb4-4cfe-ad11-6095294b63c2"))));
+                for (String other : List.of("Delete selected", "Select alarm 09:15", "Select", "Done", "Clock options")) {
+                    if (!other.equals(label)) assertNull(SuiteScreenObservation.offer(clock, template.formatted(layer, button.formatted(other, id))));
+                }
+            }
+            assertNull(SuiteScreenObservation.offer(otherCarrier, offered));
+            assertNull(SuiteScreenObservation.offer(otherPackage, offered));
+            assertNull(SuiteScreenObservation.offer(files, offered.replace("\"clock\"", "\"files\"")));
+            assertNull(SuiteScreenObservation.offer(clock, offered.replace("button", "toggle")));
+            assertNull(SuiteScreenObservation.offer(clock, offered.replace(id, "invalid")));
+            assertNull(SuiteScreenObservation.offer(clock, offered.replace(",\"id\":\"" + id + "\"", "")));
+            for (String extra : List.of("\"value\":\"Private title\"", "\"disabled\":true", "\"consequence\":\"destructive\"")) {
+                assertNull(SuiteScreenObservation.offer(clock, offered.replace("\"role\"", extra + ",\"role\"")));
+            }
+        });
+        String selected = template.formatted("clock-selection", "");
+        assertEquals(new SuiteScreenObservation.Offer(4, "clock-selection", List.of(), "Clock selection"), SuiteScreenObservation.offer(clock, selected));
+        assertNull(SuiteScreenObservation.offer(otherCarrier, selected));
+        assertNull(SuiteScreenObservation.offer(otherPackage, selected));
+        assertNull(SuiteScreenObservation.offer(files, selected.replace("\"clock\"", "\"files\"")));
+        for (String label : List.of("Done", "Select", "Delete selected", "Select Private timer")) {
+            assertNull(SuiteScreenObservation.offer(clock, template.formatted("clock-selection", button.formatted(label, id))));
+        }
+    }
+
     @Test public void admitsOnlyPinnedCityOptionsAndMovesOnTheSignedClock() {
         var policy = AlphaSuitePolicy.defaults();
         var clock = new SuiteScreenObservation.Profile(policy.ruleForView("Clock"), SuiteScreenObservation.APP_ACTION);
@@ -1655,6 +1716,19 @@ public final class AlphaSuitePolicyTest {
         assertNull(SuiteScreenObservation.offer(clock, template.formatted(resumeThird + "," + pause.replace("Pause", "Resume"))));
         assertNotNull(SuiteScreenObservation.offer(clock, numbered.replace("row 3", "row 16")));
         assertNull(SuiteScreenObservation.offer(clock, numbered.replace("row 3", "row 17")));
+        var fullTab = new ArrayList<>(List.of(navigation, resume.replace("Resume", "Clock options")));
+        for (String tab : List.of("World", "Alarms", "Stopwatch")) {
+            fullTab.add("{\"role\":\"tab\",\"label\":\"" + tab + "\",\"id\":\"" + new UUID(0, fullTab.size()) + "\"}");
+        }
+        for (String duration : List.of("1m", "3m", "5m", "10m", "15m", "30m")) fullTab.add(preset.replace("3m", duration));
+        for (int row = 1; row <= 16; row++) {
+            fullTab.add(pause.replace("Pause", "Pause timer in row " + row)
+                .replace("c54c40df-7eb4-4cfe-ad11-6095294b63c2", new UUID(1, row).toString()));
+        }
+        var complete = SuiteScreenObservation.offer(clock, template.formatted(String.join(",", fullTab)));
+        assertNotNull(complete);
+        assertEquals(28, complete.controls().size());
+        assertNull(SuiteScreenObservation.offer(clock, template.formatted(String.join(",", fullTab) + "," + pause)));
         assertNull(SuiteScreenObservation.offer(clock, numbered.replace("row 3", "row 2")));
         assertNull(SuiteScreenObservation.offer(clock, numbered.replace("Pause timer in row 2", "Pause")));
         assertNull(SuiteScreenObservation.offer(clock, numbered.replace("clock-timers", "clock-stopwatch")));

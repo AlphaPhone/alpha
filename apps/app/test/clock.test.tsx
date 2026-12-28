@@ -1570,7 +1570,7 @@ describe("Clock journeys", () => {
     const read = (words: string) => screenReadCommand(words, screenShown("clock", 1, false, true, false, words));
     const question = "Which preset durations can I choose here?";
     const pending = read(question);
-    for (const request of [pending, read("Name the available preset durations")]) {
+    for (const request of [pending, read("Name the available preset durations"), read("What timer presets are available?")]) {
       const answer = request && screenReadReply(request, true);
       expect(answer).toContain("1m, 3m, 5m, 10m, 15m, 30m");
       expect(answer).not.toMatch(/New timer|Start|Delete|Alarms/u);

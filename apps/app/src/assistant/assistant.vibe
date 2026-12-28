@@ -1147,7 +1147,7 @@ function phoneCommandForTurn<F extends { readonly id: string; readonly mimeType:
   })
   const plainScreen = mayFinish && (plainWords !== undefined || (request !== undefined && request.reviewed === undefined))
     && attachedPage === undefined && !attachesOpenFile
-  const screenRead = plainScreen ? mountedRead ?? screenReadCommand(text, captured) : undefined
+  const screenRead = plainScreen ? mountedRead ?? screenReadCommand(text, captured, context.showing) : undefined
   const ownerReview = plainCommand && plainScreen && /^(?:approve it|(?:tap|press|click) approve)[.!]?$/iu.test(text)
     && pending.summaries.some((item) => item.status === "awaiting_decision" && pending.targets.get(item.id)?.target === "media")
   const command = mode !== undefined ? { kind: "mode", mode } as const
@@ -1317,7 +1317,7 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
     const surface = currentSurface().mode
     const candidate = told && plainWords !== undefined && attachedPage === undefined && localPanel === undefined
       && !context.sensitive && view !== "files" && (surface === "launcher" || surface === "integrated")
-      && publicScreenFocus(plainWords) !== undefined ? try conversation.get() : undefined
+      && publicScreenFocus(plainWords, view) !== undefined ? try conversation.get() : undefined
     const mounted = candidate?.observing === true && candidate.context.revision === context.revision && !candidate.context.sensitive
       && Conversation.enabled(candidate, { type: "finishCommand", ticket }) && (try screenReadingAllowed(context))
       ? screenShown(view, context.revision, context.sensitive, told, true, text) : undefined

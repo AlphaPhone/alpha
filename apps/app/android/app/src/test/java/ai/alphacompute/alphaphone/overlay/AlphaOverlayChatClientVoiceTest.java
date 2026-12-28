@@ -764,6 +764,58 @@ public final class AlphaOverlayChatClientVoiceTest {
             }
         }
 
+        String presets = "Name the available timer preset durations";
+        assertEquals(AlphaIpcContract.ScreenRead.NONE, AlphaIpcContract.screenRead(presets + " and start a timer"));
+        assertFalse(AlphaNativeScreen.BrowserCommand.readsControls(presets, false));
+        assertNull(AlphaNativeScreen.AssistantCommand.parse(presets));
+        var clock = new ComponentName("ai.alphacompute.clock", AlphaSuitePolicy.SUITE_ACTIVITY);
+        var extras = new Bundle();
+        extras.putString(SuiteScreenObservation.OFFER, """
+            {"protocol":"ai.alphacompute.screen.v1","view":"clock","layer":"clock-timers","revision":3,"controls":[
+                {"role":"tab","label":"Timers"},
+                {"role":"option","label":"3m"},{"role":"option","label":"10m"},
+                {"role":"button","label":"New timer","id":"21d7c33a-9d67-4247-9ec7-b3ec42cad453"}]}
+            """);
+        var host = new DirectAction.Builder(SuiteScreenObservation.APP_ACTION).setExtras(extras).build();
+        var timers = AlphaNativeScreen.Offer.parse(clock, List.of(host), 3);
+        assertNotNull(timers);
+        var metadata = AlphaNativeScreen.metadata(timers, null, null, 0L);
+        var notes = new JSONObject().put("screen", new JSONObject().put("view", "notes"));
+        var access = new AlphaOverlayChatClient.CoreScreenAccess(() -> true, () -> true, () -> false,
+            turn -> { throw new AssertionError("A preset question cannot start a timer"); }, () -> null,
+            () -> AlphaScreenContextActivity.Access.HIDDEN, "clock");
+        record PresetRead(String prompt, JSONObject offer, boolean current) {}
+        for (var read : List.of(new PresetRead(presets, metadata, true),
+            new PresetRead("What timer presets are available?", metadata, true),
+            new PresetRead(presets, metadata, false), new PresetRead(presets, notes, true))) {
+            var listener = new RecordingListener();
+            try (var client = new AlphaOverlayChatClient(app, listener)) {
+                client.setAiEngineConfiguredSupplierForTest(() -> false);
+                client.sendPrompt(read.prompt(), null, true, false,
+                    (current, reply) -> reply.accept(new AlphaNativeScreen.Description(read.offer(),
+                        timers.summary(AlphaIpcContract.screenRead(read.prompt()), "Clock"), () -> current.getAsBoolean() && read.current())),
+                    access, () -> false, null);
+                assertTrue(listener.assistantSettled.await(5, TimeUnit.SECONDS));
+                assertEquals(List.of(read.current() && read.offer() == metadata ? "Available timer presets include 3m, 10m."
+                    : "I couldn’t see the active app screen. Reopen Ask Alpha and try again."), listener.assistantReplies);
+                assertTrue(listener.assistantErrors.isEmpty());
+            }
+        }
+
+        for (var view : List.of("notes", "assistant")) {
+            var other = new AlphaOverlayChatClient.CoreScreenAccess(() -> true, () -> true, () -> false,
+                access.run(), () -> null, access.access(), view);
+            var elsewhere = new RecordingListener();
+            try (var client = new AlphaOverlayChatClient(app, elsewhere)) {
+                client.setAiEngineConfiguredSupplierForTest(() -> false);
+                client.sendPrompt(presets, null, true, false, (current, reply) -> reply.accept(view.equals("assistant")
+                    ? null : new AlphaNativeScreen.Description(notes, "Notes", current)), other);
+                assertTrue(elsewhere.assistantSettled.await(5, TimeUnit.SECONDS));
+                assertEquals(List.of(AlphaOverlayChatClient.NO_AI_PROVIDER_ERROR), elsewhere.assistantErrors);
+                assertTrue(elsewhere.assistantReplies.isEmpty());
+            }
+        }
+
         try (var client = new AlphaOverlayChatClient(app, new RecordingListener())) {
             var unobserved = new AlphaOverlayChatClient.ScreenSnapshot(
                 "com.example.calendar", "Calendar", null, false, false, "App: Calendar", 0);

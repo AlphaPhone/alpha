@@ -890,6 +890,7 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: OpenTabProps)
       {tabs.layer === "Menu" && <BrowserMenu items={offered} onClose={uncover}
         thinClose={menuInFront && surface ? { returnTo: surface.returnTo, ref: bindMenuDestination("Uncovered") } : undefined} />}
       {tabs.layer === "Library" && <Library runtime={runtime} onBack={uncover} onOpen={submit} onResetData={tell({ type: "askErase" })}
+        askHistoryRange={!standalone && !screenWithheld}
         thin={loadedLayer === "browser-library" && surface ? {
           returnTo: surface.returnTo, visit: surface.visit, backRef: bindMenuDestination("Uncovered"),
           current: (root) => currentSurface(root, "Library") !== undefined,
@@ -1024,7 +1025,8 @@ type LibraryRetry = { readonly source: (state: LibraryState) => boolean; accepte
 const retryRead = { type: "askRead" } as const;
 const shownLibraryRead = ({ ticket, status }: LibraryState["read"]) => JSON.stringify([ticket, status]);
 
-function Library({ runtime, onBack, onOpen, onResetData, thin }: Pick<BrowserProps, "runtime"> & {
+function Library({ runtime, onBack, onOpen, onResetData, askHistoryRange, thin }: Pick<BrowserProps, "runtime"> & {
+  askHistoryRange: boolean;
   onBack: () => void; onOpen: (url: string) => void; onResetData?: () => void; thin?: LibraryVisit;
 }) {
   const { state, can, send } = useLibrary(runtime);
@@ -1092,7 +1094,7 @@ function Library({ runtime, onBack, onOpen, onResetData, thin }: Pick<BrowserPro
         const exact = history.find((row) => row.url === url);
         if (exact) void runtime.runPromise(editHistory(exact.stamp));
       } : undefined}
-      historyRanges={historyRanges}
+      historyRanges={historyRanges} askHistoryRange={askHistoryRange}
       onClearHistory={can({ type: "askClear" }) || reviewing ? (id) => {
         if (!can({ type: "askClear" })) return;
         setClearing(historyRanges.find((range) => range.id === id) ?? historyRanges[0]);

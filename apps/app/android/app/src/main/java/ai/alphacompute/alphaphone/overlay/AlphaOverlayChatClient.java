@@ -160,10 +160,11 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
 
     record CoreScreenAccess(BooleanSupplier current, BooleanSupplier admittedOwnedApp, BooleanSupplier unsupportedAospHome,
-        Consumer<AlphaCoreScreenTurn> run, Supplier<Runnable> yieldFocus, Supplier<AlphaScreenContextActivity.Access> access) {
+        Consumer<AlphaCoreScreenTurn> run, Supplier<Runnable> yieldFocus, Supplier<AlphaScreenContextActivity.Access> access,
+        String viewAtSubmission) {
         CoreScreenAccess(BooleanSupplier current, BooleanSupplier admittedOwnedApp, BooleanSupplier unsupportedAospHome,
             Consumer<AlphaCoreScreenTurn> run, Supplier<Runnable> yieldFocus) {
-            this(current, admittedOwnedApp, unsupportedAospHome, run, yieldFocus, () -> AlphaScreenContextActivity.Access.HIDDEN);
+            this(current, admittedOwnedApp, unsupportedAospHome, run, yieldFocus, () -> AlphaScreenContextActivity.Access.HIDDEN, null);
         }
     }
 
@@ -2609,10 +2610,12 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             }
             var calendarRead = listener.captureCalendarRead();
             boolean hasUserAttachments = userAttachments != null && !userAttachments.isEmpty();
-            boolean readingScreen = !hasUserAttachments && screenRead != AlphaIpcContract.ScreenRead.NONE;
+            boolean readingScreen = !hasUserAttachments && screenRead.forAnyApp();
+            boolean readingPresets = !hasUserAttachments && screenRead == AlphaIpcContract.ScreenRead.TIMER_PRESETS
+                && notes != null && coreScreen != null && "clock".equals(coreScreen.viewAtSubmission());
             NamedPhoneUse named = hasUserAttachments ? null : namedPhoneUse(prompt);
             boolean nativePage = seeScreen && screen != null && screen.canShare() && NATIVE_BROWSER_PACKAGE.equals(screen.packageName);
-            if (readingScreen && !seeScreen) {
+            if ((readingScreen || readingPresets) && !seeScreen) {
                 finishLocal(screenRead.reply("Turn on See screen to describe the active app screen."), speakReply, turnCurrent);
                 return;
             }
@@ -2636,17 +2639,18 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 finishLocal(screenRead, observed, speakReply, turnCurrent, source);
                 return;
             }
-            if (readingScreen && notes != null) {
+            if ((readingScreen || readingPresets) && notes != null) {
                 BooleanSupplier current = () -> !closed.get() && turnCurrent.getAsBoolean() && coreScreen != null
                     && coreScreen.current().getAsBoolean() && coreScreen.admittedOwnedApp().getAsBoolean();
                 var shown = readNativeOffer(notes, current, CONTROL_TIMEOUT_MS);
-                if (!closed.get() && turnCurrent.getAsBoolean()) {
-                    boolean visible = shown != null && current.getAsBoolean()
-                        && shown.current().getAsBoolean() && !shown.summary().isBlank();
-                    if (BuildConfig.DEBUG && shown != null && !visible) Log.d(TAG, "event=screen_read reason=NOT_DISPLAYABLE");
-                    finishLocal(screenRead, visible ? shown.summary() : unavailableAppScreen(coreScreen, ScreenIssue.UNSEEN),
-                        speakReply, turnCurrent, visible ? () -> current.getAsBoolean() && shown.current().getAsBoolean() : null);
-                }
+                if (closed.get() || !turnCurrent.getAsBoolean()) return;
+                var observed = readingPresets && shown != null ? shown.metadata().optJSONObject("screen") : null;
+                boolean visible = shown != null && current.getAsBoolean()
+                    && shown.current().getAsBoolean() && !shown.summary().isBlank()
+                    && (!readingPresets || observed != null && "clock".equals(observed.opt("view")));
+                if (BuildConfig.DEBUG && shown != null && !visible) Log.d(TAG, "event=screen_read reason=NOT_DISPLAYABLE");
+                finishLocal(screenRead, visible ? shown.summary() : unavailableAppScreen(coreScreen, ScreenIssue.UNSEEN),
+                    speakReply, turnCurrent, visible ? () -> current.getAsBoolean() && shown.current().getAsBoolean() : null);
                 return;
             }
             var initial = submission.launch().epoch() > 0L ? submission.launch()
