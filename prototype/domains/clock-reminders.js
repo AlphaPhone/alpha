@@ -406,6 +406,16 @@ function renderAlarmsTab(clk) {
   </div>`;
 }
 
+function canCreateTimer(clk, totalSec) {
+  return clk.timers.length < 16 && totalSec >= 1 && totalSec <= 86400;
+}
+
+function createTimer(clk, totalSec, label) {
+  if (!canCreateTimer(clk, totalSec)) return false;
+  clk.timers = [{ id: `tm-${Date.now()}`, label, totalSec, remainSec: totalSec, status: "Running" }, ...clk.timers];
+  return true;
+}
+
 function renderTimersTab(clk) {
   const rows = clockRows(clk);
   return `<div class="prod-stack" data-proto-id="clk-timers-tab">
@@ -414,7 +424,7 @@ function renderTimersTab(clk) {
         ${TIMER_PRESETS.map((p) => ui.chip({
           label: p.label,
           act: "clk-timer-preset",
-          attrs: { "data-sec": String(p.sec), "data-label": `${p.label} timer` },
+          attrs: { "data-sec": String(p.sec), "data-label": `${p.label} timer`, disabled: !canCreateTimer(clk, p.sec), ...ui.native(p.label) },
           id: `clk-preset-${p.label}`,
         })).join("")}
       </div>
@@ -666,7 +676,7 @@ function renderNewTimerPage(clk) {
       backLabel: "Back to timers",
       backAttrs: ui.native("Back to timers"),
       id: "clk-nt-header",
-      actions: ui.button({ label: "Start", size: "sm", act: "clk-timer-new-start", disabled: totalSec <= 0, id: "clk-nt-start" }),
+      actions: ui.button({ label: "Start", size: "sm", act: "clk-timer-new-start", disabled: !canCreateTimer(clk, totalSec), id: "clk-nt-start" }),
     })}
     <div class="screen-scroll">
       <div class="prod-stack">
@@ -1521,9 +1531,8 @@ P.registerDomain("clock-reminders", {
 
     /* Timers */
     "clk-timer-preset": (S, el, ctx) => {
-      const sec = Number(el.dataset.sec || 60);
-      S.clk.timers = [{ id: `tm-${Date.now()}`, label: el.dataset.label || "Timer", totalSec: sec, remainSec: sec, status: "Running" }, ...S.clk.timers];
-      ctx.showToast(`Started ${el.dataset.label}`);
+      const label = el.dataset.label || "Timer";
+      if (createTimer(S.clk, Number(el.dataset.sec), label)) ctx.showToast(`Started ${label}`);
     },
     "clk-timer-new-open": (S) => {
       S.clk.newTimerPage = S.clk.timerDraft || { h: 0, m: 5, s: 0, label: "" };
@@ -1543,8 +1552,7 @@ P.registerDomain("clock-reminders", {
       const nt = S.clk.newTimerPage;
       if (!nt) return;
       const total = (Number(nt.h) || 0) * 3600 + (Number(nt.m) || 0) * 60 + (Number(nt.s) || 0);
-      if (total <= 0) return;
-      S.clk.timers = [{ id: `tm-${Date.now()}`, label: nt.label.trim() || `${fmtTime(total)} timer`, totalSec: total, remainSec: total, status: "Running" }, ...S.clk.timers];
+      if (!createTimer(S.clk, total, nt.label.trim() || `${fmtTime(total)} timer`)) return;
       if (P.nativeSuite) S.clk.timerDraft = { ...nt, label: "" };
       S.clk.newTimerPage = null;
       ctx.showToast("Timer started");

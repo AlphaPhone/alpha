@@ -902,7 +902,7 @@ final class AlphaNativeScreen {
             int controlLimit = switch (app.activity().getPackageName()) {
                 case NATIVE_NOTES, REMINDERS_PACKAGE, CALENDAR_PACKAGE -> SAVED_ROWS_CONTROL_LIMIT;
                 case NATIVE_PHONE -> app.layers().get(NATIVE_PHONE_KEYPAD).size();
-                default -> NATIVE_CLOCK.equals(activity) ? CLOCK_ALARM_DRAFT.size() - 1 : 16;
+                default -> NATIVE_CLOCK.equals(activity) ? Math.max(CLOCK_ALARM_DRAFT.size() - 1, SuiteScreenObservation.ClockRows.TIMER_CONTROL_LIMIT) : 16;
             };
             if (actions == null || actions.isEmpty() || actions.size() > controlLimit) return null;
             SuiteScreenObservation.Profile suiteProfile = SuiteScreenObservation.profileFor(app.activity());
@@ -947,6 +947,13 @@ final class AlphaNativeScreen {
                     || FILES_NAME_DRAFTS.contains(place) || BROWSER_FIND.equals(place))
                     && extras.size() != 6) return null;
                 if (!(extras.get("label") instanceof String label)) return null;
+                boolean disabledPreset = "option-disabled".equals(extras.get("role"));
+                if (clockRows != null && "clock-timer".equals(place) && (disabledPreset || "option".equals(extras.get("role")))) {
+                    if (extras.size() != 6 || !clockRows.addTimerPreset(label, disabledPreset)) return null;
+                    var preset = new Control("option", label);
+                    if (byControl.put(preset, new OfferedAction(null, null, null, null, disabledPreset, null)) != null) return null;
+                    continue;
+                }
                 Set<String> group = null;
                 if (NATIVE_REMINDERS.equals(activity) && REMINDERS_FILTERS.equals(place)) {
                     if (REMINDER_SORTS.contains(label)) group = REMINDER_SORTS;
@@ -1069,7 +1076,9 @@ final class AlphaNativeScreen {
                 }
             }
             if (NATIVE_CLOCK.equals(activity)) {
-                if (!clockAlarmDraft(layer) && actions.size() > 16) return null;
+                int limit = clockAlarmDraft(layer) ? CLOCK_ALARM_DRAFT.size() - 1
+                    : "clock-timer".equals(layer) ? SuiteScreenObservation.ClockRows.TIMER_CONTROL_LIMIT : 16;
+                if (actions.size() > limit) return null;
                 if (byControl.containsKey(new Control("button", "AM")) && byControl.containsKey(new Control("button", "PM"))) return null;
                 if (CLOCK_SNOOZE.equals(layer) && !byControl.containsKey(CLOSE_SNOOZE)) return null;
                 if (cityResult && !byControl.containsKey(SEARCH_CITIES)) return null;

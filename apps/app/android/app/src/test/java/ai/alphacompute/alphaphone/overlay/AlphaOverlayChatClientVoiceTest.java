@@ -18,6 +18,7 @@ import ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService;
 import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
 import ai.alphacompute.control.AlphaAccessibilityService;
 import ai.alphacompute.control.AlphaControlPolicy;
+import ai.alphacompute.control.AlphaUiControlExecutor;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.alphacompute.ipc.IAlphaActionCallback;
@@ -732,6 +733,8 @@ public final class AlphaOverlayChatClientVoiceTest {
             "Turn on See screen to describe the active app screen.");
         assertScreenReadReply("Which fields are visible?", visible, false,
             "Turn on See screen to describe the active app screen.");
+        assertScreenReadReply("List the visible fields", visible, false,
+            "Turn on See screen to describe the active app screen.");
         String followUp = "Scroll down — what else is on this screen?";
         assertScreenReadReply(followUp, visible, false, "I haven’t scrolled. Turn on See screen to describe the active app screen.");
         assertScreenReadReply(followUp, hidden, true, "I haven’t scrolled. I couldn’t see the active app screen. Reopen Ask Alpha and try again.");
@@ -741,6 +744,7 @@ public final class AlphaOverlayChatClientVoiceTest {
 
         var browser = new AlphaOverlayChatClient.ScreenSnapshot("ai.alphacompute.browser", "Browser", null, false, true, "", 0);
         for (String question : List.of("Describe the screen", "What else is on this screen?", followUp,
+            "List the visible fields", "Please list visible buttons!", "List the visible controls",
             "Which fields are visible?", "What buttons are available?", "Which panel is open and which fields are on it?")) {
             for (boolean currentOffer : new boolean[]{true, false}) {
                 RecordingListener listener = new RecordingListener();
@@ -3341,7 +3345,7 @@ public final class AlphaOverlayChatClientVoiceTest {
         }
     }
 
-    private static void assertSplitDockReport(AlphaFloatingOverlayController controller, boolean owner) {
+    private static String assertSplitDockReport(AlphaFloatingOverlayController controller, boolean owner) {
         var output = new java.io.StringWriter();
         controller.dumpState(new java.io.PrintWriter(output));
         String report = output.toString();
@@ -3349,6 +3353,7 @@ public final class AlphaOverlayChatClientVoiceTest {
         assertFalse(report.contains(AlphaIpcContract.OS_OVERLAY_PACKAGE));
         assertFalse(report.contains("screenCurrent=true"));
         assertFalse(report.contains("screenControlTarget=true"));
+        return report;
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
@@ -3362,7 +3367,10 @@ public final class AlphaOverlayChatClientVoiceTest {
         ShadowSettings.setCanDrawOverlays(true);
         ShadowChoreographer.setPaused(true);
         ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
-        var controller = AlphaFloatingOverlayController.shared(app);
+        AlphaFloatingOverlayController previous =
+            ReflectionHelpers.getStaticField(AlphaFloatingOverlayController.class, "instance");
+        var controller = new AlphaFloatingOverlayController(app, null);
+        ReflectionHelpers.setStaticField(AlphaFloatingOverlayController.class, "instance", controller);
         try {
             var registry = IAlphaContextRegistry.Stub.asInterface(registryHost.get().onBind(new Intent()));
             var packages = Shadows.shadowOf(app.getPackageManager());
@@ -3376,13 +3384,15 @@ public final class AlphaOverlayChatClientVoiceTest {
             drainOverlayFrame();
             assertTrue(controller.isSheetExpanded());
             assertFalse(controller.debugSheetWindowRoot().hasWindowFocus());
+            android.widget.EditText empty = controller.debugSheetWindowRoot().findViewById(R.id.alpha_overlay_input);
+            assertEquals(0, empty.length());
             var split = new OverlayFixtureBar(22_025);
             split.report(registry, true);
             drainOverlayFrame();
             assertTrue(AlphaContextRegistryService.splitSheetOwnsRestingDock());
-            assertSplitDockReport(controller, true);
+            String report = assertSplitDockReport(controller, true);
             assertEquals("", AlphaContextRegistryService.currentForegroundRegisteredPackage());
-            assertFalse(controller.isSheetExpanded());
+            assertFalse(report, controller.isSheetExpanded());
 
             controller.expandFromAssist("gesture", null, false);
             drainOverlayFrame();
@@ -3397,12 +3407,50 @@ public final class AlphaOverlayChatClientVoiceTest {
             controller.expandFromAssist("gesture", null, false);
             drainOverlayFrame();
             assertTrue(controller.isSheetExpanded());
+
+            var sheet = controller.debugSheetWindowRoot();
+            Object host = ReflectionHelpers.callInstanceMethod(sheet, "getViewRootImpl");
+            org.robolectric.shadows.ShadowViewRootImpl window = org.robolectric.shadow.api.Shadow.extract(host);
+            window.callWindowFocusChanged(true);
+            drainOverlayFrame();
+            assertTrue(sheet.hasWindowFocus());
+            window.callWindowFocusChanged(false);
+            drainOverlayFrame();
+            assertFalse(sheet.hasWindowFocus());
+            var laterSplit = new OverlayFixtureBar(22_025);
+            laterSplit.report(registry, true);
+            drainOverlayFrame();
+            assertTrue(AlphaContextRegistryService.splitSheetOwnsRestingDock());
+            assertTrue(controller.isSheetExpanded());
+            laterSplit.report(registry, false);
+            controller.collapseToPill();
+            drainOverlayFrame();
+
+            controller.expandFromAssist("gesture", null, false);
+            drainOverlayFrame();
+            assertTrue(controller.isSheetExpanded());
+            assertFalse(controller.debugSheetWindowRoot().hasWindowFocus());
+            android.widget.EditText input = controller.debugSheetWindowRoot().findViewById(R.id.alpha_overlay_input);
+            input.setText("Unsent while opening");
+            var finalSplit = new OverlayFixtureBar(22_025);
+            finalSplit.report(registry, true);
+            drainOverlayFrame();
+            assertTrue(AlphaContextRegistryService.splitSheetOwnsRestingDock());
+            assertTrue(controller.isSheetExpanded());
+            assertEquals("Unsent while opening", input.getText().toString());
+            input.setText("");
+            finalSplit.report(registry, false);
+            drainOverlayFrame();
         } finally {
             ShadowBinder.reset();
             controller.collapseToPill();
             controller.detachFallbackService(app);
             registryHost.destroy();
             drainOverlayFrame();
+            ReflectionHelpers.setStaticField(AlphaFloatingOverlayController.class, "instance", previous);
+            AlphaAccessibilityService.setOverlayLifecycleListener(previous);
+            AlphaUiControlExecutor.setOverlayBridge(previous);
+            controller.chatClientForTest().close();
             ShadowSettings.setCanDrawOverlays(false);
             ShadowChoreographer.reset();
         }

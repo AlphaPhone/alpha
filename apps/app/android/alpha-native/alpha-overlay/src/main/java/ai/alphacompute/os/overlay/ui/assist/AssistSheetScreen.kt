@@ -52,6 +52,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -643,6 +644,8 @@ fun AssistSheetScreen(
                                 input = input,
                                 compact = compact,
                                 hasAttachments = state.attachedScreenshots.isNotEmpty(),
+                                addingScreenshot = state.screenshotRead != null,
+                                waitingForOwner = state.waitingForScreenshotOwner,
                                 canAttachMore = state.canAttachMore,
                                 isSending = state.isSending,
                                 onSubmit = {
@@ -2035,6 +2038,8 @@ private fun ComposerRow(
     input: ComposerInput,
     compact: Boolean,
     hasAttachments: Boolean,
+    addingScreenshot: Boolean,
+    waitingForOwner: Boolean,
     canAttachMore: Boolean,
     isSending: Boolean,
     onSubmit: () -> Unit,
@@ -2045,7 +2050,7 @@ private fun ComposerRow(
 ) {
     val value = input.value.text
     val tokens = LocalAlphaOverlayDockTokens.current
-    val canSend = (value.isNotBlank() || hasAttachments) && !isSending
+    val canSend = (value.isNotBlank() || hasAttachments) && !isSending && !addingScreenshot
 
     Surface(
         modifier = modifier
@@ -2084,7 +2089,11 @@ private fun ComposerRow(
             ) {
                 if (value.isEmpty()) {
                     Text(
-                        text = if (hasAttachments) "Add a note or send" else "Message Alpha",
+                        text = when {
+                            waitingForOwner -> "Adding screenshot…"
+                            hasAttachments -> "Add a note or send"
+                            else -> "Message Alpha"
+                        },
                         style = MaterialTheme.typography.bodyLarge,
                         color = tokens.muted,
                         maxLines = 1,
@@ -2094,6 +2103,7 @@ private fun ComposerRow(
                 BasicTextField(
                     value = input.value,
                     onValueChange = input.change,
+                    enabled = !waitingForOwner,
                     singleLine = compact,
                     maxLines = if (compact) 1 else 4,
                     textStyle = MaterialTheme.typography.bodyLarge.copy(color = tokens.ink),
@@ -2110,7 +2120,7 @@ private fun ComposerRow(
             Spacer(modifier = Modifier.width(4.dp))
 
             when {
-                isSending -> {
+                addingScreenshot || isSending -> {
                     Surface(
                         onClick = onStopSending,
                         shape = CircleShape,
@@ -2118,9 +2128,12 @@ private fun ComposerRow(
                         modifier = Modifier.size(48.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
+                            if (addingScreenshot) {
+                                CircularProgressIndicator(modifier = Modifier.size(32.dp), color = tokens.onAlphaBlue)
+                            }
                             Icon(
                                 imageVector = AlphaLucideIcons.SquareFilled,
-                                contentDescription = "Stop reply",
+                                contentDescription = if (addingScreenshot) "Cancel adding screenshot" else "Stop reply",
                                 tint = tokens.onAlphaBlue,
                                 modifier = Modifier.size(14.dp),
                             )

@@ -311,15 +311,6 @@ private fun rememberClockPalette(): ClockPalette {
     }
 }
 
-private val TimerPresetsSec: List<Pair<String, Long>> = listOf(
-    "1m" to 60L,
-    "3m" to 180L,
-    "5m" to 300L,
-    "10m" to 600L,
-    "15m" to 900L,
-    "30m" to 1800L,
-)
-
 private val TabOrder: List<ClockTab> = listOf(
     ClockTab.WORLD,
     ClockTab.ALARMS,
@@ -1358,18 +1349,19 @@ private fun TimerTabContent(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                for ((label, seconds) in TimerPresetsSec) {
+                for (preset in remember(page) { page.timerPresets() }) {
                     Surface(
-                        onClick = { onStartPreset(seconds * 1000L, "$label timer") },
+                        onClick = { onStartPreset(preset.minutes * 60_000L, "${preset.duration} timer") },
                         shape = CircleShape,
                         color = palette.secondary,
                         modifier = Modifier
                             .weight(1f)
+                            .clockControl(preset.label, preset, drawing = preset) { list.showsItem("presets-row", 0) }
                             .height(44.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Text(
-                                text = label,
+                                text = preset.duration,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = palette.foreground,

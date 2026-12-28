@@ -83,12 +83,17 @@ function formatGigabytes(bytes: number): string {
   return `${Math.round(bytes / (1024 * 1024))} MB`;
 }
 
+function downloadSize(model: LocalLlmModel): string {
+  return model.role === "vision" ? `${(model.sizeBytes / 1_000_000).toFixed(1)} MB` : formatGigabytes(model.sizeBytes);
+}
+
 function fitBadge(model: LocalLlmModel, blocked: boolean): { readonly status: "ok" | "warn" | "off"; readonly label: string } {
   if (blocked) return { status: "off", label: "Needs more RAM" };
   if (model.active) return { status: "ok", label: "Active" };
   if (model.installPhase === "downloading") return { status: "warn", label: `${model.downloadProgress ?? 0}%` };
   if (model.installPhase === "verifying") return { status: "warn", label: "Verifying" };
   if (model.downloaded) return { status: "ok", label: "Ready" };
+  if (model.fit === "needs-storage") return { status: "warn", label: "Needs space" };
   if (model.fit === "tight") return { status: "warn", label: "Tight RAM" };
   return { status: "ok", label: "Fits" };
 }
@@ -2885,32 +2890,31 @@ function LocalModelsSection({
 }) {
   const { status: llmStatus, models } = localLlm.catalog;
   const deleteTarget = models.find((model) => model.id === localLlm.deletePromptModelId && model.downloaded);
+  const companion = deleteTarget && models.find((model) => model.parentModelId === deleteTarget.id && model.installPhase !== "absent");
+  const meteredTarget = models.find((model) => model.id === localLlm.meteredPromptModelId && model.sizeBytes > 0 &&
+    model.fit !== "needs-storage" && !model.downloaded && model.installPhase !== "downloading" && model.installPhase !== "verifying");
   return (
     <>
       {localLlm.notice ? (
-        <Banner
-          variant={localLlm.meteredPromptModelId ? "warn" : "info"}
-          action={(
-            <div className="flex flex-wrap gap-2">
-              {localLlm.meteredPromptModelId ? (
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => {
-                    const target = localLlm.meteredPromptModelId;
-                    if (target) void localLlm.download(target, true);
-                  }}
-                >
-                  Download on cellular
-                </Button>
-              ) : null}
-              <Button size="sm" variant="ghost" onClick={localLlm.dismissNotice}>
-                Dismiss
-              </Button>
-            </div>
-          )}
-        >
+        <Banner variant={localLlm.meteredPromptModelId ? "warn" : "info"}>
+          {meteredTarget ? <p>{meteredTarget.name} · {downloadSize(meteredTarget)}</p> : null}
           {localLlm.notice}
+          <div className="mt-2 flex flex-wrap gap-2">
+            {meteredTarget ? (
+              <Button
+                size="sm"
+                variant="secondary"
+                data-screen-observe-only=""
+                disabled={localLlm.loading || localLlm.busyModelId !== undefined}
+                onClick={() => { void localLlm.download(meteredTarget.id, true); }}
+              >
+                Download on cellular
+              </Button>
+            ) : null}
+            <Button size="sm" variant="ghost" onClick={localLlm.dismissNotice}>
+              Dismiss
+            </Button>
+          </div>
         </Banner>
       ) : null}
 
@@ -2929,11 +2933,14 @@ function LocalModelsSection({
           const badge = fitBadge(model, blocked);
           const busy = localLlm.busyModelId === model.id;
           const downloading = model.installPhase === "downloading" || model.installPhase === "verifying";
+          const childDownloading = models.some((child) => child.parentModelId === model.id &&
+            (child.installPhase === "downloading" || child.installPhase === "verifying"));
           const detailParts = [
-            formatGigabytes(model.sizeBytes),
+            downloadSize(model),
+            model.role === "vision" ? "Optional" : undefined,
             model.license,
             model.recommended && !blocked ? "Recommended" : model.role === "embedding" ? "Embeddings" : undefined,
-            blocked ? undefined : model.fitReason,
+            blocked || model.role === "vision" ? undefined : model.fitReason,
           ].filter(Boolean);
           return (
             <div key={model.id} className="border-t border-border first:border-t-0">
@@ -2942,6 +2949,9 @@ function LocalModelsSection({
                 detail={detailParts.join(" · ")}
                 trailing={<StatusDot status={badge.status} label={badge.label} showLabel />}
               />
+              {model.role === "vision" && model.summary ? (
+                <p className="px-4 pb-2 text-caption text-muted-foreground">{model.summary}</p>
+              ) : null}
               {downloading ? (
                 <div className="px-4 pb-2">
                   <Progress
@@ -2967,8 +2977,9 @@ function LocalModelsSection({
                   <Button
                     size="sm"
                     variant={model.recommended && !blocked ? "primary" : "secondary"}
+                    data-screen-observe-only={model.role === "vision" ? "" : undefined}
                     loading={busy}
-                    disabled={busy || blocked || localLlm.loading}
+                    disabled={busy || blocked || model.fit === "needs-storage" || localLlm.loading}
                     onClick={() => { void localLlm.download(model.id, false); }}
                   >
                     {model.installPhase === "partial" || model.installPhase === "cancelled" ? "Resume download" : "Download"}
@@ -3001,7 +3012,8 @@ function LocalModelsSection({
                     <Button
                       size="sm"
                       variant="ghost"
-                      disabled={busy || (model.active && turn.busy)}
+                      aria-label={model.role === "vision" ? `Delete ${model.name}` : undefined}
+                      disabled={busy || childDownloading || (model.active && turn.busy)}
                       onClick={() => { localLlm.askDelete(model.id); }}
                     >
                       Delete
@@ -3025,7 +3037,7 @@ function LocalModelsSection({
         onCancel={localLlm.cancelDelete}
       >
         {deleteTarget
-          ? `Removes ${formatGigabytes(deleteTarget.sizeBytes)} from this phone.`
+          ? `Removes ${downloadSize(deleteTarget)} from this phone.${companion ? ` Also removes ${companion.name}.` : ""}`
           : undefined}
       </ConfirmDialog>
     </>

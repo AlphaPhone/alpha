@@ -144,6 +144,13 @@ jobs:
         env:
           GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx4096m -Dorg.gradle.caching=true"
         run: ./gradlew --no-daemon --build-cache assembleDebug testDebugUnitTest
+      - name: Verify the pinned SystemUI screenshot handoff and Android policies
+        if: github.event_name == 'workflow_dispatch' && inputs.flavor == 'core'
+        working-directory: apps/app/aosp/branding/screenshot-action
+        run: |
+          python3 fetch.py
+          python3 prepare.py
+          python3 test_screenshot_action.py
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -387,9 +394,36 @@ jobs:
             apps/app/android/app/build/reports/
             apps/app/android/alpha-local-llm/build/reports/tests/
           retention-days: 3
-      - name: Exercise the launcher's screen controls and the resident Core bridge
-        if: github.event_name == 'workflow_dispatch' && inputs.flavor == 'core'
+
+  screen-journeys:
+    if: github.event_name == 'workflow_dispatch' && inputs.flavor == 'core'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          job: app-test-browser
+          verification: "false"
+          eliza: "true"
+          playwright: "true"
+      - name: Prepare the phone and resident agent
+        id: prepare
         run: |
+          pnpm eliza
           node vibestack/spec.ts tasks //#gen @repo/agent#build @repo/deployment#build @repo/design-system#build @repo/eliza-harness#build @repo/cloud#build --concurrency=4 --log-order=stream
-          pnpm --filter @repo/agent exec vitest run --project node test/alpha-apps.test.ts
-          pnpm --filter @repo/app exec vitest run --project node test/screen-control.test.tsx test/core-screen test/drive.test.tsx
+      - name: Exercise the local model and screen planner
+        run: pnpm --filter @repo/agent exec vitest run --project node test/alpha-apps.test.ts test/local-llm-budget-cancel.test.ts
+      - name: Exercise the launcher and Core screen bridges
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: pnpm --filter @repo/app exec vitest run --project node test/screen-control.test.tsx test/core-screen test/drive.test.tsx test/screenshot-intake.test.tsx
+      - name: Exercise typed and spoken turns
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          pnpm --filter @repo/app exec vitest run --project node test/assistant.test.tsx test/voice.test.tsx test/account.test.tsx test/approvals-voice.test.tsx \
+            -t 'Describe Home, then press|Works the labeled controls|in Voice under|answers typed and spoken screen reads|adds and removes image understanding'
+      - name: Verify the field and reply with the keyboard open
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: pnpm --filter @repo/app exec vitest run --project browser test/hit-test.browser.test.tsx -t 'Works the World Clock city search|Fits a large screenshot'

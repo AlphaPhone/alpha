@@ -17,7 +17,7 @@ import { attachmentPhotoAccess, listAttachmentPhotos, openAttachmentPhotoSetting
 import { attachmentDocumentsAccess, listAttachmentDocuments, openAttachmentDocumentSettings, readPickedDocument, reviewPickedDocument,
   type AttachmentDocumentLocation, type AttachmentDocumentRow, type PickedAttachmentDocument } from "./attachment-documents.vibe"
 import { attachmentAuthority, chooseDocument, insertPickedFiles, readChosenDocument, sameBinding, supportedAttachment, type PickerTarget } from "./attachments.vibe"
-import { contactFileTarget, contactFileTargetCurrent, sameContactFileTarget, type ContactAttachmentScope } from "./contact-attachments.vibe"
+import { contactFileTarget, subjectFileTargetCurrent, sameSubjectFileTarget, type SubjectAttachmentScope } from "./contact-attachments.vibe"
 import { Talk } from "./talk.vibe"
 
 export interface AttachmentPickerRowView {
@@ -169,11 +169,11 @@ function folderNumber(visit: Visit, location: AttachmentDocumentLocation): numbe
   return id
 }
 
-type PickerShell = AttachmentPicker | Picker.Machine | Composer | ContactAttachmentScope
+type PickerShell = AttachmentPicker | Picker.Machine | Composer | SubjectAttachmentScope
 type PickerNeeds = PickerShell | Agent | Device | Documents | Files | PhotosPort
 
-effect function targetCurrent(target: PickerTarget): boolean!!(Composer | ContactAttachmentScope) {
-  if ("about" in target) return try contactFileTargetCurrent(target)
+effect function targetCurrent(target: PickerTarget): boolean!!(Composer | SubjectAttachmentScope) {
+  if ("about" in target) return try subjectFileTargetCurrent(target)
   const writing = try (try Composer).get()
   const context = (try (try Conversation).get()).context
   const seat = (try Talk).board.draftSeat
@@ -215,9 +215,9 @@ export effect function openAttachmentPicker(target: PickerTarget, room: number, 
   if (authority === undefined || !Picker.sameArchiveAuthority(target.authority, authority)) return false
   return try writer.withPermits(1)(effect {
     const state = try machine.get()
-    const draft = "about" in target ? (try Talk).board.snapshot().contactDraft : undefined
+    const draft = "about" in target ? (try Talk).board.snapshot().subjectDraft : undefined
     const used = "about" in target
-      ? draft !== undefined && sameContactFileTarget(draft.target, target) ? draft.files.length : 0
+      ? draft !== undefined && sameSubjectFileTarget(draft.target, target) ? draft.files.length : 0
       : (try (try Composer).get()).editor.files
     const available = Math.min(room, maxFiles - used)
     if (!Picker.canOpenPicker(state, available) || !(try device.showing()) || !(try targetCurrent(target)) || (try shell.get()).route !== source.route) return false

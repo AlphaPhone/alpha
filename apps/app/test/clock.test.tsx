@@ -13,7 +13,7 @@ import * as Toasts from "../gen/app__notices__toasts.effect.vibe";
 import { Machine as Home } from "../gen/app__home.effect.vibe";
 import * as Shell from "../gen/app__shell.effect.vibe";
 import { at } from "../src/areas.ts";
-import { screenRunNow, screenShown, screenVisit, type ScreenOperation } from "../src/assistant/screen-control.vibe";
+import { screenReadCommand, screenReadReply, screenRunNow, screenShown, screenVisit, type ScreenOperation } from "../src/assistant/screen-control.vibe";
 import alertOverlayArea from "../src/clock/alertOverlay.tsx";
 import clockCardsArea from "../src/clock/cards.tsx";
 import { WORLD_CITIES } from "../src/clock/cities.ts";
@@ -1547,6 +1547,7 @@ describe("Clock journeys", () => {
     await session.waitFor(Toasts.Machine, (t) => !t.showing && t.undos.length === 0);
   });
 
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
   it('Shows a single New timer action in the top-right header in both empty and populated Timers states (spec/app/clock/timers.md, "Story: Run multiple countdown timers")', async () => {
     const startMs = new Date(2026, 10, 24, 9, 0, 0, 0).getTime();
     const session = await mountClock(startMs, emptyRemote(startMs));
@@ -1565,6 +1566,24 @@ describe("Clock journeys", () => {
     };
 
     expectHeaderNewTimer();
+
+    const read = (words: string) => screenReadCommand(words, screenShown("clock", 1, false, true, false, words));
+    const question = "Which preset durations can I choose here?";
+    const pending = read(question);
+    for (const request of [pending, read("Name the available preset durations")]) {
+      const answer = request && screenReadReply(request, true);
+      expect(answer).toContain("1m, 3m, 5m, 10m, 15m, 30m");
+      expect(answer).not.toMatch(/New timer|Start|Delete|Alarms/u);
+    }
+    expect(read("Name the available preset durations and start a timer")).toBeUndefined();
+    expect((await session.runtime.runPromise(Timers.Machine.use((machine) => machine.get()))).items).toHaveLength(0);
+    await press("New timer");
+    await session.waitFor(ClockView.Machine, (s) => s.sheet.tag === "NewTimer");
+    expect(pending && screenReadReply(pending, true)).not.toContain("5m");
+    const nested = read(question);
+    expect(nested && screenReadReply(nested, true)).toContain("don’t see any available preset durations");
+    await press("Back to timers");
+    await session.waitFor(ClockView.Machine, (s) => s.sheet.tag === "NoSheet");
 
     await press("Start 1m timer");
     await session.waitFor(Timers.Machine, (s) => s.items.length === 1);

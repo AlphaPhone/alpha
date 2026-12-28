@@ -54,6 +54,7 @@ public final class SuiteScreenObservation {
     private static final Set<String> CLOCK_ALARM_TIME_STEPS = Set.of("Increase hour", "Decrease hour", "Increase minute",
         "Decrease minute", "Toggle AM or PM");
     private static final int MAX_CLOCK_TIMERS = 16;
+    private static final Set<String> CLOCK_TIMER_PRESETS = Set.of("1m", "3m", "5m", "10m", "15m", "30m");
     private static final int MAX_CLOCK_ALARMS = 64;
     private static final Pattern CLOCK_ROW_LABEL = Pattern.compile("(Pause timer|Resume timer|Edit alarm) in row ([1-9][0-9]?)");
     private static final String CLOCK_CITY_RESULT_PREFIX = "Add city in result position";
@@ -1019,7 +1020,7 @@ public final class SuiteScreenObservation {
             if ((alarmDraft || savedAlarm || alarmPicker != null || cityPicker || cityOptionsMenu || clockTimers || clockAlarms) && !signedClock) return null;
             if (savedAlarm && controls.length() > CLOCK_ALARM_TIME_STEPS.size() + 3) return null;
             if (cityOptionsMenu && controls.length() > CLOCK_CITY_MOVES.size() + 1) return null;
-            if (clockTimers && controls.length() > 5 + MAX_CLOCK_TIMERS) return null;
+            if (clockTimers && controls.length() > ClockRows.TIMER_CONTROL_LIMIT) return null;
             if (settingsTitle != null && (!"settings".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier())
                 || controls.length() > maxSettingsControls || (!appPermissions && controls.length() == 0))) return null;
             if (display && (!"settings".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
@@ -1313,6 +1314,7 @@ public final class SuiteScreenObservation {
                         : id == null || !CLOCK_CITY_MOVES.contains(label)) return null;
                 } else if (clock && ("Move up".equalsIgnoreCase(label) || "Move down".equalsIgnoreCase(label)
                     || REMOVE_CLOCK_CITY.equalsIgnoreCase(label))) return null;
+                if (clock && !clockTimers && alarmPicker == null && CLOCK_TIMER_PRESETS.contains(label)) return null;
                 if (clockRows != null && !validClockTabControl(control, role, label, id, clockTimers, clockRows)) return null;
                 if (clockRows == null && CLOCK_ROW_LABEL.matcher(label).matches()) return null;
                 if ("Edit alarm".equals(label) && !clockAlarms) return null;
@@ -1982,16 +1984,27 @@ public final class SuiteScreenObservation {
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     public static final class ClockRows {
+        public static final int TIMER_CONTROL_LIMIT = 5 + MAX_CLOCK_TIMERS + CLOCK_TIMER_PRESETS.size();
         private final Map<String, Boolean> numberedFamilies = new HashMap<>();
         private final Set<Integer> positions = new HashSet<>();
+        private int timerCount;
+        private Boolean presetsDisabled;
 
         public boolean addAlarm(String label) {
             return "Edit alarm".equals(label) ? add(label, 0) : addNumbered(label, false);
         }
 
         public boolean addTimer(String label) {
-            if ("Pause".equals(label) || "Resume".equals(label)) return add(label + " timer", 0);
-            return addNumbered(label, true);
+            if (timerCount >= MAX_CLOCK_TIMERS) return false;
+            boolean accepted = "Pause".equals(label) || "Resume".equals(label) ? add(label + " timer", 0) : addNumbered(label, true);
+            if (accepted) timerCount++;
+            return accepted;
+        }
+
+        public boolean addTimerPreset(String label, boolean disabled) {
+            if (!CLOCK_TIMER_PRESETS.contains(label) || presetsDisabled != null && presetsDisabled != disabled) return false;
+            presetsDisabled = disabled;
+            return true;
         }
 
         private boolean addNumbered(String label, boolean timers) {
@@ -2012,6 +2025,10 @@ public final class SuiteScreenObservation {
     }
 
     private static boolean validClockTabControl(JSONObject control, String role, String label, String id, boolean timers, ClockRows rows) {
+        if ("option".equals(role)) {
+            boolean disabled = Boolean.TRUE.equals(control.opt("disabled"));
+            return timers && control.length() == (disabled ? 3 : 2) && rows.addTimerPreset(label, disabled);
+        }
         if (control.has("consequence") || control.has("value")) return false;
         boolean button = "button".equals(role);
         boolean action = button && control.length() == 3 && id != null;

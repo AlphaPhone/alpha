@@ -17,6 +17,7 @@ import java.util.UUID
 // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front"
 sealed class ScreenControl(val label: String, val role: String) {
     class Heading(label: String) : ScreenControl(label, "heading")
+    class ReadOnlyOption(label: String, disabled: Boolean) : ScreenControl(label, if (disabled) "option-disabled" else "option")
     class SelectedOption(label: String) : ScreenControl(label, "selected")
     class Button(label: String, val press: suspend () -> Boolean?) : ScreenControl(label, "button")
     class Toggle(label: String, checked: Boolean, val press: suspend () -> Boolean?) :
@@ -89,7 +90,7 @@ class ScreenActions<Caller : Any, State : Any>(private val describe: (State) -> 
                 val fill: suspend () -> Boolean? = { control.fill(value) }
                 fill
             }
-            is ScreenControl.Heading, is ScreenControl.SelectedOption, null -> null
+            is ScreenControl.Heading, is ScreenControl.ReadOnlyOption, is ScreenControl.SelectedOption, null -> null
         } ?: return false
         invalidate()
         return run()

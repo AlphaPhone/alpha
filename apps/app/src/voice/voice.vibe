@@ -19,7 +19,7 @@ import { Views, delivery, isGenericViewAcknowledgment, openingReceipt, pageIn, p
 import { currentSurface } from "../surface.ts"
 export { placeOf, viewOfPlace }
 import { screenReadCommand, screenReadCurrent, screenReadReply, screenVisit, type CapturedScreen, type ScreenRead } from "../assistant/screen-control.vibe"
-import { MediaReview, proposedReview, ranDirect, standing } from "../assistant/media-review.vibe"
+import { MediaReview, proposedReview, ranDirect, recordScreenReceipts, standing } from "../assistant/media-review.vibe"
 import {
   applyPendingReviewDecisions, capturePendingReviews, emptyPendingReviews, hasPendingEmailDraftForReply,
   hasSlackSendDraft, hasTelegramSendProposal, parsePendingReviewDecisions,
@@ -903,13 +903,17 @@ interface SpokenDirectsInput {
   readonly visit: ReturnType<typeof screenVisit>
 }
 
-effect function runSpokenDirects(input: SpokenDirectsInput): { readonly pageOpened: boolean; readonly readRan: boolean; readonly readReport?: string }!! {
+effect function runSpokenDirects(input: SpokenDirectsInput): { readonly pageOpened: boolean; readonly readRan: boolean; readonly directReport?: string }!! {
   const { review, opener, canRead, streamed, result, recordId, conversation, chat, chats, pageTicket, atSource, stillTalking, visit } = input
   if (review === undefined || opener === undefined || !streamed || result?.kind !== "Replied"
     || result.reply.userMessageId === undefined || result.reply.failureKind !== undefined || !ranDirect(result.reply.actionResults)) {
     return { pageOpened: false, readRan: false }
   }
-  const pageOpened = try review.openAsked(opener, result.reply.userMessageId, result.reply.actionResults, atSource, visit)
+  const { ran: pageOpened, receipts } = try review.openAsked(opener, result.reply.userMessageId, result.reply, atSource, visit)
+  if (receipts.length > 0 && (try stillTalking)) {
+    const report = recordScreenReceipts(chat, conversation, receipts)
+    if (report !== undefined) return { pageOpened, readRan: false, directReport: report }
+  }
   if (!canRead) return { pageOpened, readRan: false }
   const readReply = try review.spokenReads(opener, result.reply.userMessageId, {
     clientMessageId: result.clientMessageId, conversationId: recordId, pageTicket: pageTicket ?? 0,
@@ -929,8 +933,8 @@ effect function runSpokenDirects(input: SpokenDirectsInput): { readonly pageOpen
     }
   }
   const reported = [...readReply.replies.map(({ text }) => text), ...readReply.notes]
-  const readReport = reported.length === 0 ? undefined : reported.join("\n\n")
-  return { pageOpened, readRan: readReply.ran, ...(readReport === undefined ? {} : { readReport }) }
+  const directReport = reported.length === 0 ? undefined : reported.join("\n\n")
+  return { pageOpened, readRan: readReply.ran, ...(directReport === undefined ? {} : { directReport }) }
 }
 
 /** Settle a spoken turn's stored reply (or user message on failure), surface any live failure card, and retire the interim bubble. */
@@ -1489,7 +1493,7 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
     conversation, screen, session, turn, atSource, stillTalking, memory, voice, shell,
   })
   // spec/app/browser/index.md, "A page the owner's whole message asked for opens at once, typed or spoken, and any other page waits for the owner's Open"
-  const { pageOpened, readRan, readReport } = try runSpokenDirects({ review, opener: output.usedDirect ? direct : enrolled, canRead: !output.usedDirect || files === undefined, streamed, result, recordId: record.id, conversation: lease.conversation, chat, chats, pageTicket: chatPage?.page.ticket, atSource, stillTalking, visit })
+  const { pageOpened, readRan, directReport } = try runSpokenDirects({ review, opener: output.usedDirect ? direct : enrolled, canRead: !output.usedDirect || files === undefined, streamed, result, recordId: record.id, conversation: lease.conversation, chat, chats, pageTicket: chatPage?.page.ticket, atSource, stillTalking, visit })
   if (!Voice.canSentence(try voice.get(), session, turn)) {
     if (targetsFiber !== undefined) fork.detached Fiber.interrupt(targetsFiber)
     return undefined
@@ -1514,7 +1518,7 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
   const smsShown = smsOutcome.smsShown
   let expectedRoute = smsOutcome.smsRoute
   const hasNonMediaReview = try syncNonMediaVoiceReviews(chat, lease.conversation, record.id, result)
-  const finalText = filesReport ?? readReport ?? decisionResult.note ?? (result?.kind === "Replied" ? result.reply.text : "")
+  const finalText = filesReport ?? directReport ?? decisionResult.note ?? (result?.kind === "Replied" ? result.reply.text : "")
   let navigatedByTurn = false
   if (!filesRan && !smsShown && !hasNonMediaReview && !decisionResult.handled && result?.kind === "Replied" && result.reply.failureKind === undefined) {
     const nav = early ?? (try navigate(result.reply.actionResults, expectedRoute))
@@ -1543,7 +1547,7 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
   const claimed = directAction
     || (texter !== undefined && textSession !== undefined && proposedReview(replied) && (try texter.proposedText(textSession, replied)))
   const says = Voice.replySaid(claimed, asks, filesRan || pageOpened || readRan || decisionResult.handled,
-    filesReport !== undefined || readReport !== undefined || decisionResult.note !== undefined)
+    filesReport !== undefined || directReport !== undefined || decisionResult.note !== undefined)
   return { type: "replyEnds", session, turn, asks, says: says && (try sayViewReply(replied, finalText, navigatedByTurn)) }
 }
 

@@ -32,8 +32,8 @@ export type AiMode = "local" | "cloud" | "own-key"
 /** Active Voice backend mode persisted in `AlphaPreferences` independently of `AiMode`. */
 export type VoiceMode = "local" | "cloud"
 
-/** Memory fit classification for an on-device GGUF model relative to device RAM. */
-export type LocalModelFit = "fits" | "tight" | "insufficient"
+/** Hardware fit for an on-device GGUF model and its remaining download. */
+export type LocalModelFit = "fits" | "tight" | "insufficient" | "needs-storage"
 
 /** Catalog entry describing one on-device GGUF model. */
 export interface LocalLlmModel {
@@ -45,7 +45,8 @@ export interface LocalLlmModel {
   readonly sizeBytes: number
   readonly minRamMb: number
   readonly recommended: boolean
-  readonly role: "chat" | "embedding"
+  readonly role: "chat" | "embedding" | "vision"
+  readonly parentModelId?: string
   readonly summary: string
   readonly downloaded: boolean
   readonly active: boolean
@@ -287,11 +288,9 @@ function decodeFit(
     const fitsRam = boolField(obj, "fitsRam", true)
     const fits = boolField(obj, "fits", fitsRam)
     const reason = stringField(obj, "reason")
-    const fit: LocalModelFit = !fitsRam
-      ? "insufficient"
-      : !fits
-        ? "tight"
-        : fitForRam(minRamMb, totalRamMb)
+    const fit: LocalModelFit = !fitsRam ? "insufficient"
+      : obj.fitsDisk === false ? "needs-storage"
+      : !fits ? "tight" : fitForRam(minRamMb, totalRamMb)
     return reason !== "" ? { fit, fitReason: reason } : { fit }
   }
   if (typeof raw === "string") {
@@ -308,6 +307,11 @@ function decodeModel(raw: unknown, activeModelId: string, totalRamMb: number): L
   const pinned = PINNED_LOCAL_MODELS.find((entry) => entry.id === id)
   const minRamMb = numberField(rec, "minRamMb", pinned?.minRamMb ?? 6144)
   const roleRaw = stringField(rec, "role", pinned?.role ?? "chat")
+  const role = roleRaw === "embeddings" ? "embedding" : roleRaw
+  if (role !== "chat" && role !== "embedding" && role !== "vision") return undefined
+  const parentModelId = stringField(rec, "parentModelId")
+  const sizeBytes = numberField(rec, "sizeBytes", pinned?.sizeBytes ?? 0)
+  if (role === "vision" && (!parentModelId || sizeBytes <= 0)) return undefined
   const downloaded = boolField(rec, "installed", boolField(rec, "downloaded", false))
   const progressRaw = rec.percent ?? rec.downloadProgress
   const { fit, fitReason } = decodeFit(rec.fit ?? rec.deviceFit, minRamMb, totalRamMb)
@@ -318,13 +322,14 @@ function decodeModel(raw: unknown, activeModelId: string, totalRamMb: number): L
     family: stringField(rec, "family", pinned?.family ?? "gemma4"),
     quantization: stringField(rec, "quantization", pinned?.quantization ?? "Q4_0"),
     license: stringField(rec, "license", pinned?.license ?? "Apache-2.0"),
-    sizeBytes: numberField(rec, "sizeBytes", pinned?.sizeBytes ?? 0),
+    sizeBytes,
     minRamMb,
     recommended: boolField(rec, "recommended", pinned?.recommended ?? false),
-    role: roleRaw === "embedding" || roleRaw === "embeddings" ? "embedding" : "chat",
+    role,
+    ...(role === "vision" ? { parentModelId } : {}),
     summary: stringField(rec, "description", stringField(rec, "summary", pinned?.summary ?? "")),
     downloaded,
-    active: boolField(rec, "active", id === activeModelId && downloaded),
+    active: role === "chat" && boolField(rec, "active", id === activeModelId && downloaded),
     installPhase: parseInstallPhase(stringField(rec, "installPhase"), downloaded),
     fit,
     ...(fitReason !== undefined ? { fitReason } : {}),
@@ -635,7 +640,14 @@ export effect function downloadLocalModel(
     return { ok: false, meteredRequired: false, error: "On-device model downloads require an Android Alpha phone." }
   }
   return effect {
-    try timeout(tryPromise(() => localLlmPlugin().download({ modelId, allowMetered })), "10 seconds")
+    const result = try timeout(tryPromise({
+      try: () => localLlmPlugin().download({ modelId, allowMetered }),
+      catch: (cause) => cause,
+    }), "10 seconds")
+    const receipt = asRecord(result)
+    if (receipt?.ok !== true || receipt.modelId !== modelId) {
+      return { ok: false, meteredRequired: false, error: "Couldn’t confirm the download. Check its progress." }
+    }
     return { ok: true, meteredRequired: false }
   } catch (err) => {
     const { code, message } = readRejection(err)

@@ -47,6 +47,7 @@
     <string name="alpha_overlay_loading_chats">Loading chats…</string>
     <string name="alpha_overlay_history_load_error">Could not load chat history.</string>
     <string name="alpha_overlay_no_saved_chats">No saved chats yet.</string>
+    <string name="alpha_overlay_message_without_text">Message without text</string>
     <string name="alpha_overlay_open_chat_desc">Open chat %1$s</string>
     <string name="alpha_overlay_current">Current</string>
     <string name="alpha_overlay_voice_conversation">Voice conversation</string>

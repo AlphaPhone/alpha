@@ -380,6 +380,7 @@ it('Keeps See screen with the owner and withholds native Ask Alpha reads and pre
   await sharing.click();
   expect(await ask("What controls are visible")).toContain("Turn on See screen");
   expect(await ask("Which fields are visible?")).toContain("Turn on See screen");
+  expect(await ask("List the visible fields")).toContain("Turn on See screen");
   expect(await ask("Press Back")).toContain("Turn on See screen");
   const local = "Fill Message Alpha with private text";
   await submit(local);
@@ -781,6 +782,13 @@ it('Opens and fills a launcher alarm chooser through Ask Alpha and controls visi
   await phone.getByRole("button", { name: "Cancel", exact: true }).click();
   await phone.getByRole("tab", { name: "Timers" }).click();
   const button = (name: string) => phone.getByRole("button", { name, exact: true });
+  for (const question of ["Which preset durations can I choose here?", "Name the available preset durations"]) {
+    const choices = await ask(question);
+    expect(choices).toContain("1m, 3m, 5m, 10m, 15m, 30m");
+    expect(choices).not.toMatch(/Pour-over|Stretch|Start|New timer/);
+  }
+  expect(await ask("Press 5m")).toContain("couldn’t find");
+  expect(await button("Start").count()).toBe(2);
   expect(await ask("Press Resume")).toContain("couldn’t find");
   await button("Start").first().click();
   await button("Start").click();
@@ -809,6 +817,7 @@ it('Opens and fills a launcher alarm chooser through Ask Alpha and controls visi
   await receipt("Resume");
   await button("New timer").click();
   expect(await ask("What controls are visible")).not.toMatch(/Pause|Resume|Start/);
+  expect(await ask("Which preset durations can I choose here?")).toContain("don’t see any available preset durations");
   await button("Back to timers").click();
   expect(await button("Pause").count()).toBe(2);
 });
@@ -830,7 +839,14 @@ it('Reviews the draft name and cancels without renaming the selected folder (spe
   const approve = phone.getByRole("button", { name: "Approve", exact: true });
   await approve.click();
   expect(await name.inputValue()).toBe("Orchard");
-  for (const question of ["Which fields are visible?", "What buttons are available?", "Which controls can you see on the current screen right now?", "Which panel is open and which fields are on it?"]) {
+  for (const question of ["Which fields are visible?", "List the visible fields"]) {
+    expect((await ask(question)).trim()).toMatch(/^Rename\s+Name \(field\)$/);
+  }
+  for (const question of ["What buttons are available?", "Please list visible buttons."]) {
+    expect((await ask(question)).trim()).toMatch(/^Rename\s+Cancel$/);
+  }
+  for (const question of ["Which controls can you see on the current screen right now?",
+    "Which panel is open and which fields are on it?", "Please list visible controls!"]) {
     expect((await ask(question)).trim()).toBe(controls);
   }
   expect(await name.inputValue()).toBe("Orchard");
@@ -2177,6 +2193,11 @@ it('Shows the installed model only while it is active on this phone (spec/app/ac
   await gemma.getByRole("button", { name: "Activate" }).click();
   await card.getByText("Gemma 4 E2B IT (Q4_0) runs on this phone.").waitFor();
   expect(await unload.count()).toBe(1);
+  const images = catalog.locator('[data-proto-id="ai-model-gemma-4-e2b-it-q4-vision"]');
+  await images.getByRole("button", { name: "Download" }).click();
+  await images.getByRole("button", { name: /Delete/ }).waitFor();
+  expect(await images.getByRole("button", { name: "Activate" }).count()).toBe(0);
+  expect(await gemma.getByRole("button", { name: "Unload" }).count()).toBe(1);
   const cloud = card.getByRole("tab", { name: "Alpha Cloud" });
   const review = phone.locator('[data-proto-id="ai-switch-cloud-dialog"]');
   await cloud.click();
@@ -2203,6 +2224,9 @@ it('Shows the installed model only while it is active on this phone (spec/app/ac
   await activate.waitFor();
   expect(await activate.isDisabled()).toBe(true);
   expect(await unload.count()).toBe(0);
+  await gemma.getByRole("button", { name: /Delete/ }).click();
+  await phone.locator('[data-proto-id="ai-model-delete-dialog"]').getByRole("button", { name: "Delete", exact: true }).click();
+  expect(await images.count()).toBe(0);
 });
 
 it.each(accountBuilds)('Only the owner can release a Stop in %s Account (spec/app/account/index.md, "Story: Have the agent running")', async (build) => {

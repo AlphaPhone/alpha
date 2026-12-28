@@ -232,6 +232,7 @@ public final class AlphaVoiceNoiseGateTest {
         assertTrue("Expected realistic AEC speech peak (0.11) after warmup to trigger barge-in", triggered);
     }
 
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
     public void screenAttachmentRequiresTheSameClearWindowThroughoutCapture() throws JSONException {
         var captured = new java.util.concurrent.atomic.AtomicInteger();
@@ -244,7 +245,7 @@ public final class AlphaVoiceNoiseGateTest {
                 captured.incrementAndGet();
                 assertEquals(source.packageName, packageName);
                 assertEquals(source.primaryWindowId, windowId);
-                window.incrementAndGet();
+                if (captured.get() == 1) window.incrementAndGet();
                 return new byte[] { 1, 2, 3, 4 };
             });
         try {
@@ -256,6 +257,21 @@ public final class AlphaVoiceNoiseGateTest {
             window.set(7);
             assertNull(client.existingTurnPayload("What's on screen?", source, true).optJSONArray("images"));
             assertEquals(1, captured.get());
+            window.set(7);
+            for (String prompt : List.of("Summarize this page", "What's this article about?", "Describe this",
+                "Save a screenshot later", "What is a screenshot?", "Explain how to take a screenshot")) {
+                assertFalse(client.existingTurnPayload(prompt, source, true).has("images"));
+            }
+            String question = "What color is the banner on my screen?";
+            var image = new AlphaOverlayAttachments.AttachmentItem("chosen", "screenshot.jpg", "image/jpeg", "YWJj", true);
+            var chosen = client.existingTurnPayload(question, source, true, List.of(image), "");
+            assertEquals(1, chosen.getJSONArray("images").length());
+            assertEquals("YWJj", chosen.getJSONArray("images").getJSONObject(0).getString("data"));
+            assertEquals(1, captured.get());
+            var visual = client.existingTurnPayload(question, source, true);
+            assertEquals(1, visual.getJSONArray("images").length());
+            assertEquals("AQIDBA==", visual.getJSONArray("images").getJSONObject(0).getString("data"));
+            assertEquals(2, captured.get());
         } finally {
             client.close();
         }

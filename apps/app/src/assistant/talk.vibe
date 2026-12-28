@@ -1,6 +1,7 @@
 // spec/app/assistant/chats.md, "Story: Find my conversations"; spec/app/assistant/composer.md, "Story: Keep what I am writing"
 import type { BrowserPage, ClientMessageId, ConversationRecord, ShownStep } from "@elizaos/agent"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
+import type { Tab } from "../../gen/app__phone.effect.vibe"
 import type { Binding } from "../../gen/app__assistant__composer.effect.vibe"
 import { sameArchiveAuthority, type ArchiveAuthority } from "../../gen/app__assistant__attachments.effect.vibe"
 import { pageReviewChoice } from "../../gen/app__assistant__cards.effect.vibe"
@@ -16,6 +17,14 @@ import type { NoteTranscript } from "../notes/selection.vibe"
 import type { RecordingSummary } from "./recording-summary.vibe"
 import { sameBrowserPage } from "./words.ts"
 
+/** Each change of the board, from the moment it is run. */
+export function boardChanges(board: Board): Stream.Stream<void> {
+  return Stream.callback<void>((queue) => acquireRelease(
+    sync(() => board.subscribe(() => { Queue.offerUnsafe(queue, undefined) })),
+    (off) => sync(off),
+  ))
+}
+
 export type PhotoDraft =
   | { readonly kind: "ViewedPhoto"; readonly close: void!! }
   | { readonly kind: "CapturedPhoto" }
@@ -29,28 +38,30 @@ export interface Attached {
   readonly origin?: PhotoDraft
 }
 
-/** The exact Contact card and owner that opened the attachment review. */
-export interface ContactFileTarget {
-  readonly person: string
-  readonly card: number
+interface SubjectScope {
   readonly about: string
+  readonly chosen: number
   readonly revision: number
   readonly authority: ArchiveAuthority
 }
 
-export interface ContactAttachmentDraft {
-  readonly target: ContactFileTarget
+/** Only a reviewed Contact can open the file picker. Other subjects receive screenshots only. */
+export type ContactFileTarget = SubjectScope & { readonly kind: "Contact"; readonly person: string; readonly card: number }
+export type SubjectFileTarget = ContactFileTarget | (SubjectScope & { readonly kind: "Screenshots"; readonly tab?: Tab })
+
+export interface SubjectAttachmentDraft {
+  readonly target: SubjectFileTarget
   readonly files: readonly Attached[]
 }
 
-/** Pressing Send freezes a card's reviewed files and the current shell route. */
-export interface ContactFileSend {
+/** Pressing Send freezes the reviewed files and the current shell route. */
+export interface SubjectFileSend {
   readonly route: number
-  readonly draft: ContactAttachmentDraft
+  readonly draft: SubjectAttachmentDraft
 }
 
 export interface CommsRequest extends CommsPrompt {
-  readonly contact?: ContactFileSend
+  readonly reviewed?: SubjectFileSend
 }
 
 /** The batch staged for one concrete send and its exact draft. */
@@ -63,7 +74,7 @@ export interface StagedFiles {
   readonly authority?: ArchiveAuthority
   readonly mail?: MailQuestion
   readonly transcript?: TranscriptAttachment
-  readonly contactDraft?: ContactAttachmentDraft
+  readonly subjectDraft?: SubjectAttachmentDraft
 }
 
 /** The exact note accepted into this composer's conversation. */
@@ -167,7 +178,7 @@ export interface Seen {
   readonly files: readonly Attached[]
   readonly filesBinding: Binding | undefined
   readonly filesAuthority: ArchiveAuthority | undefined
-  readonly contactDraft: ContactAttachmentDraft | undefined
+  readonly subjectDraft: SubjectAttachmentDraft | undefined
   readonly transcript: TranscriptAttachment | undefined
   readonly page: BrowserPageAttachment | undefined
   readonly attachmentNotice: string
@@ -350,7 +361,7 @@ function singlePendingPagePerChat(media: ReadonlyArray<MediaCard>): ReadonlyArra
 function emptySeen(titles: ReadonlyMap<number, string> = new Map(), emailDrafts: ReadonlyArray<EmailDraftOffer> = []): Seen {
   return {
     pages: new Map(), reply: "", replyUntold: [], label: "", steps: [], failure: undefined, waitingToSend: undefined, typed: "", files: [],
-    filesBinding: undefined, filesAuthority: undefined, contactDraft: undefined, transcript: undefined, page: undefined,
+    filesBinding: undefined, filesAuthority: undefined, subjectDraft: undefined, transcript: undefined, page: undefined,
     attachmentNotice: "", preview: undefined, recordingSummary: undefined, pendingReads: [], media: [], mediaNotes: [],
     emailDrafts, saved: "", hits: [], titles, mending: undefined,
   }

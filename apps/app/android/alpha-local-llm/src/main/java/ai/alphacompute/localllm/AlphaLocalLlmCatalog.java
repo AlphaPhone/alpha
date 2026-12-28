@@ -40,6 +40,10 @@ public final class AlphaLocalLlmCatalog {
         long sizeBytes,
         String sha256
     ) {
+        String downloadId(String owner) {
+            return owner + "-" + role;
+        }
+
         /** Serializes this companion artifact to JSON. */
         public JSONObject toJson() throws JSONException {
             return new JSONObject()
@@ -195,14 +199,49 @@ public final class AlphaLocalLlmCatalog {
         )
     );
 
+    record Companion(ModelEntry parent, Artifact artifact, ModelEntry download) {
+        Companion(ModelEntry parent, Artifact artifact) {
+            this(parent, artifact, new ModelEntry(artifact.downloadId(parent.id()), "Gemma image understanding",
+                parent.family(), artifact.role(), parent.license(), parent.repo(), artifact.fileName(), artifact.url(),
+                artifact.sizeBytes(), artifact.sha256(), parent.minRamMb(), parent.contextLength(), false, List.of(),
+                "Read photos and screenshots on this phone with " + parent.displayName() + "."));
+        }
+    }
+
     private static final Map<String, ModelEntry> BY_ID;
+    private static final Map<String, Companion> COMPANIONS;
+    private static final List<ModelEntry> DOWNLOADS;
 
     static {
         Map<String, ModelEntry> index = new LinkedHashMap<>();
+        Map<String, Companion> companions = new LinkedHashMap<>();
+        var downloads = new java.util.ArrayList<ModelEntry>();
         for (ModelEntry entry : ENTRIES) {
             index.put(entry.id(), entry);
+            downloads.add(entry);
+            for (var artifact : entry.optionalArtifacts()) {
+                if (!"vision".equals(artifact.role())) continue;
+                var companion = new Companion(entry, artifact);
+                companions.put(companion.download().id(), companion);
+                downloads.add(companion.download());
+            }
         }
         BY_ID = Collections.unmodifiableMap(index);
+        COMPANIONS = Map.copyOf(companions);
+        DOWNLOADS = List.copyOf(downloads);
+    }
+
+    static List<ModelEntry> downloads() {
+        return DOWNLOADS;
+    }
+
+    static Companion companion(String id) {
+        return id == null ? null : COMPANIONS.get(id.trim());
+    }
+
+    static ModelEntry downloadById(String id) {
+        var companion = companion(id);
+        return companion == null ? byId(id) : companion.download();
     }
 
     private AlphaLocalLlmCatalog() {}

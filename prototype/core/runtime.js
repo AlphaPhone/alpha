@@ -804,6 +804,7 @@ function bootPrototype(config = {}) {
     if (alarm?.id && (S.scenario === "loading" || S.clk.tab !== "Alarms" || alarm.original?.status !== "Idle" ||
         alarm.original.id !== alarm.id || !S.clk.alarms.includes(alarm.original))) return;
     const controls = [];
+    const presets = [];
     let placedRows = 0;
     const candidates = page.querySelectorAll('button[data-act],[role="button"][data-act],[role="tab"][data-act],[role="switch"][data-act],input[data-input],textarea[data-input],select[data-change]');
     const viewport = phone.getBoundingClientRect();
@@ -858,6 +859,10 @@ function bootPrototype(config = {}) {
         el.querySelector(".home-tile-label,.list-row-title")?.innerText || el.placeholder || el.innerText || el.title || "").replace(/\s+/g, " ").trim();
       if (!name || name.length > 120 || (field && /password|passcode|recovery|verification code|one.time code|secret|private key|card number|security code|\bpin\b|token|api key/i.test(name + " " + action))) continue;
       const disabled = el.matches(':disabled,[readonly],[aria-disabled="true"]') || el.closest("[data-screen-observe-only]") !== null;
+      if (S.view === "Clock" && action === "clk-timer-preset") {
+        presets.push({ label: name, disabled });
+        if (native) continue;
+      }
       if (native && controls.length >= limit) break;
       const choice = native && !field && (S.view === "Settings" || S.view === "Workflows" || action === "phone-filter" ||
         action === "clk-ed-day" || action === "clk-ed-vibrate" || action === "clk-ed-choice-pick");
@@ -883,12 +888,15 @@ function bootPrototype(config = {}) {
       : S.view === "Wallet" ? "Wallet sections" : front?.getAttribute("aria-label") || page.dataset.nativeTitle || page.querySelector("h1")?.innerText || S.view;
     if (fixed && !controls.length && !fixedTitle) return;
     if (native && S.view === "Clock" && title === "Snooze duration" && !assigned.has("close snooze duration")) return;
-    return { page, title, controls, native };
+    return { page, title, controls, native, presets };
   }
 
   function screenReply(text) {
-    const read = /^(?:describe (?:the |this |my )?screen|what do you see(?: on (?:the )?screen)?)[.?!]?$/i.test(text)
-      || /^(?:what|which) (?:controls|buttons|fields) (?:are (?:visible|available)|(?:are (?:(?:visible|available) )?on|can you see on) (?:(?:the current|the|this|my) )?screen)(?: right now)?[?.!]?$/i.test(text)
+    const list = /^(?:please )?(?:list|name) (?:the )?(?:visible|available|enabled) (controls|buttons|fields)(?: here)?[?.!]?$/iu.exec(text)
+      ?? /^(?:what|which) (controls|buttons|fields) (?:(?:are (?:visible|available|enabled|shown)|can you see)(?: here)?|(?:are (?:(?:visible|available|enabled|shown) )?on|can you see on) (?:(?:the current|the|this|my) )?screen)(?: right now)?[?.!]?$/iu.exec(text);
+    const topic = list?.[1].toLowerCase();
+    const presets = S.view === "Clock" && /^(?:please )?(?:(?:which|what) (?:timer )?preset durations (?:can I choose|are available)|(?:list|name) (?:the )?(?:available )?(?:timer )?preset durations)(?: here)?[?.!]?$/i.test(text);
+    const read = presets || topic || /^(?:describe (?:the |this |my )?screen|what do you see(?: on (?:the )?screen)?)[.?!]?$/i.test(text)
       || /^(?:which|what) (?:panel|screen|view) is (?:open|visible)(?: right now)?(?: and which fields are on it)?[?.!]?$/i.test(text);
     const press = /^(?:press|tap|click) (.+)$/i.exec(text);
     const clear = S.view === "Clock" && S.clk.alarmEditor?.id && /^clear alarm label[.?!]?$/i.test(text);
@@ -900,8 +908,18 @@ function bootPrototype(config = {}) {
     }
     if (!seen) return "I can’t use this screen.";
     if (read) {
-      const labels = seen.controls.map(({ label, field, disabled, detail }) =>
+      if (presets) {
+        const available = seen.presets.filter(({ disabled }) => !disabled).map(({ label }) => label);
+        return seen.title + "\n\n" + (available.join(", ") || "I don’t see any available preset durations here.");
+      }
+      const scoped = topic === "fields" || topic === "buttons";
+      const enabledOnly = /\b(?:available|enabled)\b/i.test(text);
+      const offered = scoped ? seen.controls.filter(({ el, field, disabled }) => (!enabledOnly || !disabled)
+        && (topic === "fields" ? field : !field && el.matches('button:not([role]):not([aria-pressed]),[role="button"],[role="menuitem"]'))) : seen.controls;
+      const visible = !scoped && seen.native ? offered.concat(seen.presets) : offered;
+      const labels = visible.map(({ label, field, disabled, detail }) =>
         label + (field ? " (field)" : "") + (detail ? " (" + detail + ")" : "") + (disabled ? " (disabled)" : ""));
+      if (scoped && !labels.length) return seen.title + "\n\nI don’t see any " + (enabledOnly ? "available " : "") + topic + " here.";
       return seen.title + (labels.length ? "\n\n" + labels.join(", ") : "\n\nNo controls are available.");
     }
     const requested = (press || fill)[1].trim().toLowerCase();

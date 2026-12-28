@@ -22,6 +22,7 @@ import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
 import ai.alphacompute.nativeapp.common.ipc.NativeVoiceAccess
+import ai.alphacompute.nativeapp.common.ipc.awaitConnectionAttempt
 import android.os.SystemClock
 import android.Manifest
 import android.app.Application
@@ -162,6 +163,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     private var screenshotDecodeJob: Job? = null
     private var activeSendJob: Job? = null
     private val picker = AlphaIntentUriGrants.PendingPicker()
+    private val savedScreenshots = AlphaIntentUriGrants.SavedScreenshots(AssistantScreenshotCodec.MAX_ATTACHMENTS)
     private val camera = AlphaIntentUriGrants.CameraCapture(this, "assistant_captures")
 
     private val voiceEntry = AlphaCrossAppIntents.VoiceEntry()
@@ -433,6 +435,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
         navigation.retire()
         if (owner != null) {
             discardAgentOpen()
+            savedScreenshots.clear()
             activeSendJob?.cancel()
             camera.finish(false)
             voiceEntry.retire()
@@ -448,8 +451,9 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
             next,
             visible = screenVisit.token != null && AlphaCrossAppIntents.isUnlocked(this),
         )
-        cancelAttachmentRead()
+        cancelAttachmentRead(discardSaved = false)
         if (!picker.ownerChanged(next)) camera.finish(false)
+        importSavedScreenshots()
         takeShare()
         takeAgentOpen()
         takeVoiceEntry()
@@ -719,13 +723,14 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
         }
     }
 
-    private fun cancelAttachmentRead() {
+    private fun cancelAttachmentRead(discardSaved: Boolean = true) {
+        if (discardSaved) savedScreenshots.clear()
         screenshotDecodeJob?.cancel()
         screenshotDecodeJob = null
         store.cancelAttachmentRead()
     }
 
-    private fun readAttachments(cleanup: () -> Unit = {}, read: suspend (Long) -> Unit) {
+    private fun readAttachments(cleanup: () -> Unit = {}, read: suspend (AttachmentRead) -> Unit) {
         val ticket = store.beginAttachmentRead()
         if (ticket == null) {
             cleanup()
@@ -737,6 +742,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
+                if (store.uiState.value.attachmentRead == ticket) savedScreenshots.clear()
                 store.finishAttachmentRead(ticket, emptyList(), "Could not read the attachment.")
             } finally {
                 store.cancelAttachmentRead(ticket)
@@ -905,6 +911,42 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
         }
     }
 
+    // spec/app/assistant/attachments.md, "Story: Choose files to attach"
+    private fun importSavedScreenshots() {
+        val session = owner ?: return
+        if (!savedScreenshots.pending || !isCurrentOwner() || store.uiState.value.attachmentRead != null) return
+        if (!store.uiState.value.canAddSavedScreenshot(false) || !AlphaCrossAppIntents.isUnlocked(this)) {
+            savedScreenshots.clear()
+            return
+        }
+        store.setAttachSheetOpen(false)
+        readAttachments { ticket ->
+            while (savedScreenshots.pending) {
+                val image = savedScreenshots.next(this@AssistantActivity, session, SystemClock.elapsedRealtime())
+                if (image == null) {
+                    store.setAttachmentNotice("Could not add the screenshot to this draft.")
+                    break
+                }
+                val existing = store.uiState.value.attachedScreenshots
+                val decoded = withContext(Dispatchers.IO) {
+                    AssistantScreenshotCodec.decodeBatch(existing, 1) { _, limit ->
+                        AssistantScreenshotCodec.decodeFromContentUri(
+                            applicationContext, image, fallbackIndex = existing.size + 1,
+                            maxRawBytes = minOf(AssistantScreenshotCodec.MAX_ENCODED_RAW_BYTES, limit),
+                        )
+                    }
+                }
+                if (store.currentScreenState()?.attachmentRead != ticket || session !== owner) return@readAttachments
+                if (!AlphaCrossAppIntents.isUnlocked(this) || !savedScreenshots.finish(image, session)) {
+                    savedScreenshots.clear()
+                    return@readAttachments
+                }
+                if (decoded.isEmpty()) store.setAttachmentNotice("Could not attach the screenshot.")
+                else store.attachScreenshots(decoded)
+            }
+        }
+    }
+
     private fun handleIncomingIntent(intent: Intent?, coldStart: Boolean = false) {
         store.discardShare()
         discardAgentOpen()
@@ -915,6 +957,38 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
             return
         }
         if (!AlphaCrossAppIntents.isUnlocked(this)) return
+        if (AlphaIntentUriGrants.isSavedScreenshot(packageName, intent)) {
+            setIntent(Intent())
+            val state = store.currentScreenState()
+            if (state == null || picker.pending || !state.canAddSavedScreenshot(savedScreenshots.pending) ||
+                !savedScreenshots.offer(
+                    this, intent, owner, if (coldStart) broker.firstOwner else null,
+                    state.attachedScreenshots.map { it.sourceUri },
+                    SystemClock.elapsedRealtime(),
+                )
+            ) {
+                store.setAttachmentNotice("Could not add the screenshot to this draft.")
+            } else if (coldStart && owner == null) {
+                val ticket = store.beginAttachmentRead(waitingForOwner = true)
+                if (ticket == null) {
+                    savedScreenshots.clear()
+                    return
+                }
+                lifecycleScope.launch {
+                    transport.awaitConnectionAttempt {
+                        screenVisit.token != null && store.currentScreenState()?.attachmentRead === ticket &&
+                            savedScreenshots.pending && AlphaCrossAppIntents.isUnlocked(this@AssistantActivity)
+                    }
+                }
+                lifecycleScope.launch {
+                    if (savedScreenshots.awaitExpiry()) {
+                        store.finishAttachmentRead(ticket, emptyList(), "Reconnect to Alpha, then share again.")
+                    }
+                }
+            } else importSavedScreenshots()
+            return
+        }
+        if (savedScreenshots.pending) return
         val explicitPrompt = intent.getStringExtra(EXTRA_PROMPT)
             ?: intent.getStringExtra(EXTRA_OVERLAY_INITIAL_QUERY)
         val streamUris = extractStreamUris(intent)
@@ -943,6 +1017,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
                 alternateSourcePackage = intent.getStringExtra(AssistantScreenshotCodec.EXTRA_ALTERNATE_SOURCE_PACKAGE),
             )
             if (share == null || share.blockedSelfCapture ||
+                !AlphaIntentUriGrants.canReadSharedMedia(this, intent, share.imageUris + share.nonImageUris) ||
                 (streamUris.isNotEmpty() && share.imageUris.isEmpty() && share.nonImageUris.isEmpty())
             ) {
                 store.setAttachmentNotice("This attachment could not be opened.")

@@ -16,7 +16,7 @@ import { Letters, begin } from "../src/inbox/composer.vibe";
 import { emailDraftIn } from "../src/inbox/handoff.vibe";
 import type { Alpha } from "../src/runtime/area.tsx";
 import { untimed } from "../src/runtime/reactor.vibe";
-import { closeAll, drawn, fill, later, only, open, press, typeInto, underAct, until } from "./alpha.tsx";
+import { button, closeAll, drawn, fill, later, only, open, press, typeInto, underAct, until } from "./alpha.tsx";
 import { scene, type Scene } from "./fakes/scene.ts";
 import { textReview } from "./fakes/text-review.ts";
 import * as From from "../src/runtime/senders.auth.vibe";
@@ -183,7 +183,8 @@ describe("Ask Alpha inline email draft card", () => {
 
   it('Changes a new draft’s title, exact text and rewritten text through Inbox without sending (spec/app/inbox/drafts.md, "Story: Write a message"; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner\'s own tap and typing reach, and a consequential one only after its review or as the answer the owner\'s words chose to the question in front")', async () => {
     const world = { ...scene(), phone: true, image: true };
-    world.ask.metadata = [];
+    const sender = world.inbox.google?.email;
+    if (!sender) throw new Error("Missing Inbox sender fixture");
     const address = "shawmakesmagic@gmail.com";
     const title = "test input";
     const body = "Hey this is a test email";
@@ -207,6 +208,7 @@ describe("Ask Alpha inline email draft card", () => {
     const currentDraft = () => alpha.runtime.runPromise(Effect.flatMap(Drafts, (machine) => machine.get()));
     const draftId = (await currentDraft()).letter.id;
     expect(draftId).toBeGreaterThan(0);
+    world.ask.metadata = [];
 
     for (const step of steps) {
       world.telephony.textReview = step.review;
@@ -260,6 +262,8 @@ describe("Ask Alpha inline email draft card", () => {
       expect({ id: (await currentDraft()).letter.id, to: words.to, subject: words.subject, text: words.text }).toEqual({
         id: draftId, to: [address], subject: step.subject, text: step.text,
       });
+      expect(document.body.textContent).toContain(`From ${sender}`);
+      expect(button(`Remove ${address}`)?.disabled).toBe(false);
       await drawn(() => alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "goBack" }))));
       await vi.waitFor(async () => {
         const state = await alpha.runtime.runPromise(Shell.use((shell) => shell.get()));
@@ -267,9 +271,17 @@ describe("Ask Alpha inline email draft card", () => {
       }, { timeout: 10_000 });
     }
 
-    const { screen } = readTurnContext({ content: { metadata: world.ask.metadata.at(-2) } });
-    expect({ view: screen?.view, subject: screen?.controls.find(({ label }) => label === "Subject")?.value,
-      message: screen?.controls.find(({ label }) => label === "Message")?.value }).toEqual({ view: "inbox", subject: title, message: body });
+    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
+    expect(world.ask.metadata).toHaveLength(steps.length);
+    for (const metadata of world.ask.metadata) {
+      const { screen } = readTurnContext({ content: { metadata } });
+      expect(screen?.view).toBe("inbox");
+      expect(screen?.controls.filter(({ label }) => ["To", "Subject", "Message"].includes(label))).toEqual([
+        { role: "field", label: "To" }, { role: "field", label: "Subject" }, { role: "field", label: "Message" },
+      ]);
+      const description = JSON.stringify(screen);
+      for (const privateText of [sender, address, title, body, rewritten]) expect(description).not.toContain(privateText);
+    }
     expect(world.inbox.changes).toEqual([]);
   }, 180_000);
 

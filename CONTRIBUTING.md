@@ -603,9 +603,13 @@ required or has expired.
 
 For a Core device replay, run **Android foundation** with the branch under
 test and the **core** flavor. The run archives the debug Core and the native
-companion debug APKs from that revision. It also runs the launcher screen
-control and resident Core journeys. Check their result separately from the
-APK archives and the Android JVM reports. Install the selected APKs on an
+companion debug APKs from that revision. It also exercises the launcher's
+screen controls, screenshot intake, action receipts, local image settings
+and resident Core bridge. The native suite tests the SystemUI patch against
+pinned Android sources and compiles its policies against the Android SDK.
+That check still needs a system build and a device replay to establish what
+happens when the owner takes a screenshot. Check the journey results
+separately from the APK archives and Android JVM reports. Install the selected APKs on an
 isolated lab device with a shared lab signer where signature permissions
 require it. Keep the original artifact and the installed digest in the
 replay evidence.

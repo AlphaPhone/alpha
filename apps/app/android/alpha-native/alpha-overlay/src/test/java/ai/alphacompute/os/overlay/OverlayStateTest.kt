@@ -713,6 +713,8 @@ class OverlayStateTest {
         val followUp = AssistSheetReducer.executeChatTurn(spoken, liveTransport, "Scroll down — what else is on this screen?")
         assertTrue(followUp.turns.last().let { it.isLocal && !it.isPending && it.receipts.isEmpty() && it.answer.contains("couldn’t see") })
         assertTrue(followUp.turns.last().answer.startsWith("I haven’t scrolled. "))
+        val fields = AssistSheetReducer.executeChatTurn(followUp, liveTransport, "List the visible fields")
+        assertTrue(fields.turns.last().let { it.isLocal && !it.isPending && it.receipts.isEmpty() && it.answer.contains("couldn’t see") })
         assertEquals(1, sentPrompts.size)
 
         val stagedRead = AssistSheetReducer.beginSubmission(prepared, "Look at my screen", AssistSheetReducer.SubmissionOrigin.Launch)
@@ -840,6 +842,7 @@ class OverlayStateTest {
         val window = Any()
         for (command in listOf(
             "Describe the screen", "What do you see?", "Please click Next", "Fill Message Alpha with text",
+            "List the visible fields",
             "Fill Message Alpha with  private draft", "Please fill Message Alpha on the Ask Alpha sheet with  private draft",
             "Fill Message Alpha on the Ask Alpha sheet with: private draft", "Fill Message Alpha with\tprivate draft",
         )) {

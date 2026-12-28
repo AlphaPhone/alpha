@@ -6,11 +6,10 @@ import difflib
 import hashlib
 import json
 import sys
-import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT.parent / 'system-entry'))
-from portable_tools import find_repo_root, reject_symlinks, require, safe_relative_path
+from portable_tools import reject_symlinks, require, safe_relative_path
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--inputs-root', type=Path, default=ROOT / '.cache')
@@ -21,14 +20,12 @@ parser.add_argument(
 )
 args = parser.parse_args()
 DATA = args.inputs_root.resolve()
-REPO = find_repo_root(ROOT)
 BASE = DATA / 'baseline'
 OUT = DATA / 'staged'
 INPUTS = json.loads((ROOT / 'SOURCE-INPUTS.json').read_text())
 SYSUI = 'packages/SystemUI/'
 WINDOW = 'core/java/android/window/'
 WM = 'services/core/java/com/android/server/wm/'
-IDENTITY_SOURCE = 'packages/design-system/brand/mark.svg'
 changes = {}
 
 
@@ -302,18 +299,63 @@ add(
  * Licensed under the Apache License, Version 2.0. */
 package com.android.systemui.screenshot;
 
-/** Pure policy for Alpha screenshot task attribution and Add to chat target admission. */
+import java.util.List;
+import java.util.Set;
+
 public final class AlphaScreenshotActionPolicy {
     public static final String ACTION_ADD_SCREENSHOT_TO_CHAT =
             "ai.alphacompute.action.ADD_SCREENSHOT_TO_CHAT";
     public static final String EXTRA_SOURCE_PACKAGE =
             "ai.alphacompute.extra.SCREENSHOT_SOURCE_PACKAGE";
+    public static final String EXTRA_SCREENSHOT_AT = "ai.alphacompute.extra.SCREENSHOT_AT";
+    public static final String EXTRA_SCREENSHOT_CLAIM = "ai.alphacompute.extra.SCREENSHOT_CLAIM";
     public static final String MIME_PNG = "image/png";
     public static final String PACKAGE_OVERLAY = "ai.alphacompute.os.overlay";
     public static final String PACKAGE_ASSISTANT = "ai.alphacompute.native.assistant";
     public static final String PACKAGE_CORE = "ai.alphacompute.alphaphone";
+    public static final String EDITOR_SERVICE = PACKAGE_CORE + ".overlay.AlphaSavedScreenshotService";
+    public static final List<String> TARGETS =
+            List.of(PACKAGE_OVERLAY, PACKAGE_ASSISTANT, PACKAGE_CORE);
+    public static final String ALIAS = ".AlphaSavedScreenshot";
     public static final String STATUS_BAR_SERVICE_PERMISSION =
             "android.permission.STATUS_BAR_SERVICE";
+    private static final Set<String> PROTECTED_TASKS = Set.of(
+            "com.android.systemui",
+            "com.android.packageinstaller",
+            "com.google.android.packageinstaller",
+            "com.android.credentialmanager",
+            "com.android.permissioncontroller",
+            "com.google.android.permissioncontroller",
+            "com.android.vpndialogs",
+            "com.android.certinstaller",
+            "com.android.keychain",
+            "com.android.emergency",
+            "com.google.android.apps.safetyhub",
+            "com.google.android.setupwizard",
+            "com.android.setupwizard",
+            "com.android.provision",
+            "com.google.android.apps.restore",
+            "com.android.managedprovisioning",
+            "com.google.android.onetimeinitializer",
+            "com.google.android.apps.walletnfcrel",
+            "ai.alphacompute.wallet",
+            "ai.alphacompute.native.wallet",
+            "proton.android.pass",
+            "com.x8bit.bitwarden",
+            "com.onepassword.android",
+            "com.agilebits.onepassword",
+            "keepass2android.keepass2android",
+            "org.keepassxc.android",
+            "com.kunzisoft.keepass.free",
+            "com.kunzisoft.keepass.libre",
+            "com.lastpass.lpandroid",
+            "com.dashlane",
+            "com.nordpass.android.app.password.manager",
+            "com.google.android.apps.authenticator2",
+            "com.authy.authy",
+            "com.azure.authenticator",
+            "com.yubico.yubioath",
+            "com.beemdevelopment.aegis");
 
     private AlphaScreenshotActionPolicy() {}
 
@@ -325,29 +367,24 @@ public final class AlphaScreenshotActionPolicy {
         return PACKAGE_OVERLAY.equals(packageName) || PACKAGE_ASSISTANT.equals(packageName);
     }
 
-    public static int targetPriority(String packageName) {
-        if (PACKAGE_OVERLAY.equals(packageName)) {
-            return 0;
-        }
-        if (PACKAGE_ASSISTANT.equals(packageName)) {
-            return 1;
-        }
-        if (PACKAGE_CORE.equals(packageName)) {
-            return 2;
-        }
-        return -1;
+    public static boolean isEligibleTask(String packageName, int taskUser, int owner) {
+        return owner >= 0
+                && taskUser == owner
+                && packageName != null
+                && !packageName.isBlank()
+                && !PACKAGE_ASSISTANT.equals(packageName)
+                && !PROTECTED_TASKS.contains(packageName);
     }
 
-    public static boolean isCallablePermission(String permission) {
-        return permission == null
-                || permission.isEmpty()
-                || STATUS_BAR_SERVICE_PERMISSION.equals(permission);
+    public static boolean isEligibleActivity(
+            String topPackage, int taskUser, int owner, String appPackage, int appUser, boolean locked) {
+        return !locked && appUser == owner && isEligibleTask(topPackage, taskUser, owner)
+                && topPackage.equals(appPackage);
     }
 
     public static boolean isAdmittedTarget(
-            boolean enabled,
             int userId,
-            String sourcePackage,
+            int targetUserId,
             String targetPackage,
             String targetClass,
             boolean activityEnabled,
@@ -356,15 +393,15 @@ public final class AlphaScreenshotActionPolicy {
             boolean appEnabled,
             boolean systemApp,
             boolean suspended) {
-        return enabled
-                && userId >= 0
-                && !isChatOnlyScreenshot(sourcePackage)
-                && targetPriority(targetPackage) >= 0
-                && targetClass != null
-                && !targetClass.isEmpty()
+        return userId >= 0
+                && userId == targetUserId
+                && targetPackage != null
+                && TARGETS.contains(targetPackage)
+                && ((targetPackage + ALIAS).equals(targetClass)
+                        || (PACKAGE_CORE.equals(targetPackage) && EDITOR_SERVICE.equals(targetClass)))
                 && activityEnabled
                 && exported
-                && isCallablePermission(activityPermission)
+                && STATUS_BAR_SERVICE_PERMISSION.equals(activityPermission)
                 && appEnabled
                 && systemApp
                 && !suspended;
@@ -427,244 +464,399 @@ policy_text = replace_once(
 )
 edit(policy_path, policy_text)
 
+data_path = screenshot_pkg + 'ScreenshotData.kt'
+edit(
+    data_path,
+    replace_once(
+        original(data_path),
+        '    val packageNameString\n',
+        '''    class AlphaDraft(val at: Long, val stillCurrent: suspend () -> Boolean)
+    var alphaDraft: AlphaDraft? = null
+
+    val packageNameString
+''',
+    ),
+)
+
+processor_path = screenshot_pkg + 'policy/PolicyRequestProcessor.kt'
+processor_text = replace_once(
+    original(processor_path),
+    'import android.app.ActivityTaskManager.RootTaskInfo\n',
+    'import android.app.ActivityTaskManager\n'
+    'import android.app.ActivityTaskManager.RootTaskInfo\n'
+    'import android.app.TaskInfo\n',
+)
+processor_text = replace_once(
+    processor_text,
+    'import com.android.systemui.screenshot.ImageCapture\n',
+    'import com.android.systemui.screenshot.AlphaScreenshotActionPolicy\n'
+    'import com.android.systemui.screenshot.ImageCapture\n',
+)
+processor_text = replace_once(
+    processor_text,
+    'import com.android.systemui.screenshot.data.repository.DisplayContentRepository\n',
+    'import com.android.systemui.screenshot.data.model.ChildTaskModel\n'
+    'import com.android.systemui.screenshot.data.model.DisplayContentModel\n'
+    'import com.android.systemui.screenshot.data.repository.DisplayContentRepository\n',
+)
+processor_text = replace_once(
+    processor_text,
+    'import kotlinx.coroutines.CoroutineDispatcher\n',
+    'import kotlinx.coroutines.CancellationException\nimport kotlinx.coroutines.CoroutineDispatcher\n',
+)
+processor_text = replace_once(
+    processor_text,
+    'import android.os.UserHandle\n',
+    'import android.os.SystemClock\nimport android.os.UserHandle\n',
+)
+processor_text = replace_once(
+    processor_text,
+    '        val displayContent = displayTasks.getDisplayContent(original.displayId)',
+    '        val requestedAt = SystemClock.elapsedRealtime()\n'
+    '        val displayContent = displayTasks.getDisplayContent(original.displayId)',
+)
+processor_text = replace_once(
+    processor_text,
+    'private const val TAG = "PolicyRequestProcessor"',
+    'private const val TAG = "PolicyRequestProcessor"\n'
+    'private const val ALPHA_DRAFT_MAX_AGE_MS = 8_000L',
+)
+processor_text = replace_once(
+    processor_text,
+    '        return modify(original, type)',
+    '''        val sourceDisplay = original.displayId
+        val before =
+            if (
+                type.type is FullScreen &&
+                    type.owner == defaultOwner &&
+                    type.contentTask.taskId >= 0 &&
+                    !AlphaScreenshotActionPolicy.isChatOnlyScreenshot(type.contentTask.component?.packageName)
+            ) {
+                displayContent.draftWindows(sourceDisplay)
+            } else null
+        val screenshot = modify(original, type)
+        if (before != null) {
+            val draft = ScreenshotData.AlphaDraft(requestedAt) {
+                try {
+                    val after = displayTasks.getDisplayContent(sourceDisplay)
+                    before == after.draftWindows(sourceDisplay) &&
+                        SystemClock.elapsedRealtime() - requestedAt in 0L until ALPHA_DRAFT_MAX_AGE_MS
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    false
+                }
+            }
+            if (draft.stillCurrent()) screenshot.alphaDraft = draft
+        }
+        return screenshot
+    }
+
+    private data class DraftActivity(
+        val component: ComponentName,
+        val uid: Int,
+        val visible: Boolean,
+        val focused: Boolean,
+        val frame: Rect?,
+    )
+
+    private data class DraftLeaf(val task: ChildTaskModel, val activity: DraftActivity)
+
+    private data class DraftWindow(
+        val taskId: Int,
+        val activity: DraftActivity,
+        val windowingMode: Int,
+        val bounds: Rect,
+        val children: List<DraftLeaf>,
+    )
+
+    private fun TaskInfo.draftActivity(expectedDisplay: Int, owner: Int): DraftActivity? {
+        val top = topActivity ?: return null
+        val app = topActivityInfo?.applicationInfo ?: return null
+        if (
+            displayId != expectedDisplay ||
+                app.uid < 0 ||
+                isVisible != isVisibleRequested ||
+                !AlphaScreenshotActionPolicy.isEligibleActivity(
+                    top.packageName,
+                    userId,
+                    owner,
+                    app.packageName,
+                    UserHandle.getUserId(app.uid),
+                    isRealActivityAppLockEnabled,
+                )
+        ) return null
+        return DraftActivity(
+            top, app.uid, isVisible, isFocused, topActivityMainWindowFrame?.let { Rect(it) }
+        )
+    }
+
+    private suspend fun DisplayContentModel.draftWindows(expectedDisplay: Int): List<DraftWindow>? {
+        if (displayId != expectedDisplay || systemUiState.shadeExpanded) return null
+        val roots = rootTasks.filter { it.isVisible }
+        if (roots.isEmpty()) return null
+        val running = try {
+            withContext(background) {
+                val limit = roots.sumOf { it.childTaskIds.size } + 1
+                ActivityTaskManager.getInstance().getTasks(limit, false, false, expectedDisplay)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return null
+        }
+        val leaves = mutableMapOf<Int, TaskInfo>()
+        for (task in running) {
+            if (leaves.put(task.taskId, task) != null) return null
+        }
+        val owner = defaultOwner.identifier
+        val windows = mutableListOf<DraftWindow>()
+        for (root in roots) {
+            val activity = root.draftActivity(expectedDisplay, owner) ?: return null
+            val children = mutableListOf<DraftLeaf>()
+            for (child in root.childTasksTopDown()) {
+                if (
+                    !AlphaScreenshotActionPolicy.isEligibleTask(
+                        child.componentName?.packageName,
+                        child.userId,
+                        owner,
+                    )
+                ) return null
+                val task = leaves.remove(child.id) ?: return null
+                val top = task.draftActivity(expectedDisplay, owner) ?: return null
+                children.add(DraftLeaf(child, top))
+            }
+            if (children.none { it.activity.visible && it.activity.component == activity.component }) {
+                return null
+            }
+            windows.add(
+                DraftWindow(root.taskId, activity, root.windowingMode, Rect(root.bounds), children)
+            )
+        }
+        return windows.takeUnless { leaves.values.any { it.isVisible || it.isVisibleRequested } }''',
+)
+edit(processor_path, processor_text)
+
 creator_path = screenshot_pkg + 'ActionIntentCreator.kt'
-creator_text = original(creator_path)
 creator_text = replace_once(
-    creator_text,
+    original(creator_path),
     'import android.content.pm.PackageManager\n',
-    'import android.content.pm.ApplicationInfo\nimport android.content.pm.PackageManager\n',
+    'import android.content.pm.ApplicationInfo\nimport android.content.pm.ComponentInfo\n'
+    'import android.content.pm.PackageManager\n',
 )
 creator_text = replace_once(
     creator_text,
     '    /** @return an Intent to start the LongScreenshotActivity */',
-    '''    /**
-     * Resolves the highest-priority preinstalled system Alpha chat target for the screenshot user.
-     */
-    fun resolveAddToChatTarget(user: UserHandle, sourcePackage: String?): ComponentName? {
-        val enabled =
-            runCatching {
-                    context.resources.getBoolean(R.bool.config_alpha_screenshot_action_enabled)
-                }
-                .getOrDefault(false)
+    '''    suspend fun createAddToChat(
+        result: ScreenshotSavedResult,
+        sourcePackage: String,
+        checkEditor: Boolean,
+    ): Intent? = withContext(backgroundDispatcher) {
+        val owner = result.user.identifier
+        val uri = uriWithoutUserId(result.uri)
         if (
-            !enabled ||
-                user.identifier < 0 ||
-                AlphaScreenshotActionPolicy.isChatOnlyScreenshot(sourcePackage)
+            ContentProvider.getUserIdFromUri(result.uri, owner) != owner ||
+                uri.scheme != "content" ||
+                uri.authority != "media"
         ) {
-            return null
+            return@withContext null
         }
-        val probe =
-            Intent(AlphaScreenshotActionPolicy.ACTION_ADD_SCREENSHOT_TO_CHAT).apply {
-                type = AlphaScreenshotActionPolicy.MIME_PNG
-            }
-        val resolved =
-            try {
-                packageManager.queryIntentActivitiesAsUser(
-                    probe,
-                    PackageManager.MATCH_DEFAULT_ONLY,
-                    user,
-                )
-            } catch (_: SecurityException) {
-                return null
-            }
-        var bestComponent: ComponentName? = null
-        var bestPriority = Int.MAX_VALUE
-        for (candidate in resolved) {
-            val info = candidate.activityInfo ?: continue
-            val app = info.applicationInfo ?: continue
-            val systemApp =
-                app.flags and
-                    (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
-            val suspended = app.flags and ApplicationInfo.FLAG_SUSPENDED != 0
-            if (
-                !AlphaScreenshotActionPolicy.isAdmittedTarget(
-                    enabled,
-                    user.identifier,
-                    sourcePackage,
+        val intent = Intent(AlphaScreenshotActionPolicy.ACTION_ADD_SCREENSHOT_TO_CHAT)
+            .setDataAndType(uri, AlphaScreenshotActionPolicy.MIME_PNG)
+            .putExtra(Intent.EXTRA_STREAM, uri)
+            .putExtra(Intent.EXTRA_SUBJECT, result.subject)
+            .putExtra(AlphaScreenshotActionPolicy.EXTRA_SOURCE_PACKAGE, sourcePackage)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        intent.clipData = ClipData(
+            ClipDescription("screenshot", arrayOf(AlphaScreenshotActionPolicy.MIME_PNG)),
+            ClipData.Item(uri),
+        )
+        fun admitted(info: ComponentInfo, permission: String?): Boolean {
+            val app = info.applicationInfo ?: return false
+            return intent.component == ComponentName(info.packageName, info.name) &&
+                app.packageName == info.packageName &&
+                AlphaScreenshotActionPolicy.isAdmittedTarget(
+                    owner,
+                    UserHandle.getUserId(app.uid),
                     info.packageName,
                     info.name,
                     info.enabled,
                     info.exported,
-                    info.permission,
+                    permission,
                     app.enabled,
-                    systemApp,
-                    suspended,
+                    app.flags and
+                        (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0,
+                    app.flags and ApplicationInfo.FLAG_SUSPENDED != 0,
                 )
-            ) {
-                continue
-            }
-            val priority = AlphaScreenshotActionPolicy.targetPriority(info.packageName)
-            if (priority < bestPriority) {
-                bestPriority = priority
-                bestComponent = ComponentName(info.packageName, info.name)
+        }
+        if (checkEditor) {
+            intent.component = ComponentName(
+                AlphaScreenshotActionPolicy.PACKAGE_CORE,
+                AlphaScreenshotActionPolicy.EDITOR_SERVICE,
+            )
+            val service = packageManager.resolveServiceAsUser(
+                intent,
+                PackageManager.MATCH_SYSTEM_ONLY,
+                owner,
+            )?.serviceInfo
+            if (service != null && admitted(service, service.permission)) return@withContext intent
+        }
+        for (pkg in AlphaScreenshotActionPolicy.TARGETS) {
+            intent.component = ComponentName(pkg, pkg + AlphaScreenshotActionPolicy.ALIAS)
+            val info = packageManager.resolveActivityAsUser(
+                intent,
+                PackageManager.MATCH_SYSTEM_ONLY,
+                owner,
+            )?.activityInfo ?: continue
+            if (admitted(info, info.permission)) {
+                return@withContext intent
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
             }
         }
-        return bestComponent
-    }
-
-    /** @return an explicit Intent to stage the saved screenshot in Alpha chat with read-only URI grant. */
-    fun createAddToChat(
-        rawUri: Uri,
-        target: ComponentName,
-        subject: String? = null,
-        sourcePackage: String? = null,
-    ): Intent {
-        val uri = uriWithoutUserId(rawUri)
-        return Intent(AlphaScreenshotActionPolicy.ACTION_ADD_SCREENSHOT_TO_CHAT).apply {
-            component = target
-            setDataAndType(uri, AlphaScreenshotActionPolicy.MIME_PNG)
-            putExtra(Intent.EXTRA_STREAM, uri)
-            clipData =
-                ClipData(
-                    ClipDescription(
-                        "screenshot",
-                        arrayOf(AlphaScreenshotActionPolicy.MIME_PNG),
-                    ),
-                    ClipData.Item(uri),
-                )
-            subject?.let { putExtra(Intent.EXTRA_SUBJECT, it) }
-            if (!sourcePackage.isNullOrEmpty()) {
-                putExtra(AlphaScreenshotActionPolicy.EXTRA_SOURCE_PACKAGE, sourcePackage)
-            }
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
-        }
+        null
     }
 
     /** @return an Intent to start the LongScreenshotActivity */''',
 )
 edit(creator_path, creator_text)
 
+controller_path = screenshot_pkg + 'ScreenshotActionsController.kt'
+edit(
+    controller_path,
+    replace_once(
+        original(controller_path),
+        '        fun providePreviewAction(previewAction: PreviewAction) {',
+        '''        fun isCurrentScreenshot(): Boolean = screenshotId == currentScreenshotId
+
+        fun providePreviewAction(previewAction: PreviewAction) {''',
+    ),
+)
+
 provider_path = screenshot_pkg + 'ScreenshotActionsProvider.kt'
-provider_text = original(provider_path)
 provider_text = replace_once(
-    provider_text,
+    original(provider_path),
     'import android.app.assist.AssistContent\n',
-    'import android.app.assist.AssistContent\nimport android.content.ComponentName\n',
+    '''import android.app.Activity
+import android.app.ActivityManager
+import android.app.KeyguardManager
+import android.app.ServiceStartNotAllowedException
+import android.app.assist.AssistContent
+import android.content.ActivityNotFoundException
+''',
 )
 provider_text = replace_once(
     provider_text,
-    'import com.android.systemui.screenshot.ScreenshotEvent.SCREENSHOT_SHARE_TAPPED\n',
-    'import com.android.systemui.screenshot.ScreenshotEvent.SCREENSHOT_SHARE_TAPPED\n'
-    'import com.android.systemui.screenshot.ScreenshotEvent.SCREENSHOT_SMART_ACTION_TAPPED\n',
+    'import android.provider.DocumentsContract\nimport android.util.Log\n',
+    '''import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.ResultReceiver
+import android.os.UserManager
+import android.provider.DocumentsContract
+import android.util.Log
+import android.view.Display
+import android.view.WindowManager.ScreenshotSource
+''',
 )
 provider_text = replace_once(
     provider_text,
-    '''        if (screenCaptureRecordFeaturesInteractor.isLargeScreenScreencaptureEnabled) {
-            actionsCallback.provideActionButton(
-                ActionButtonAppearance(
-                    AppCompatResources.getDrawable(context, R.drawable.ic_content_copy),
-                    context.resources.getString(R.string.screenshot_copy_label),
-                    context.resources.getString(R.string.screenshot_copy_description),
-                ),
-                showDuringEntrance = true,
-            ) {
-                debugLog(LogConfig.DEBUG_ACTIONS) { "Copy tapped" }
-                uiEventLogger.log(SCREENSHOT_COPY_TAPPED, 0, request.packageNameString)
-                onDeferrableActionTapped { result ->
-                    actionExecutor.copyScreenshotToClipboard(result.uri)
-                }
-            }
-        } else {
-            // The edit button is intentionally hidden on large-screen devices since the screenshot
-            // thumbnail serves the same action.
-            actionsCallback.provideActionButton(
-                ActionButtonAppearance(
-                    AppCompatResources.getDrawable(context, R.drawable.ic_screenshot_edit),
-                    context.resources.getString(R.string.screenshot_edit_label),
-                    context.resources.getString(R.string.screenshot_edit_description),
-                ),
-                showDuringEntrance = true,
-            ) {
-                debugLog(LogConfig.DEBUG_ACTIONS) { "Edit tapped" }
-                uiEventLogger.log(SCREENSHOT_EDIT_TAPPED, 0, request.packageNameString)
-                onDeferrableActionTapped { result ->
-                    actionExecutor.startSharedTransition(
-                        actionIntentCreator.createEdit(result.uri),
-                        result.user,
-                        true,
-                    )
-                }
-            }
-        }''',
-    '''        val addToChatTarget =
-            actionIntentCreator.resolveAddToChatTarget(
-                request.userHandle,
-                request.packageNameString,
-            )
-        if (screenCaptureRecordFeaturesInteractor.isLargeScreenScreencaptureEnabled) {
-            actionsCallback.provideActionButton(
-                ActionButtonAppearance(
-                    AppCompatResources.getDrawable(context, R.drawable.ic_content_copy),
-                    context.resources.getString(R.string.screenshot_copy_label),
-                    context.resources.getString(R.string.screenshot_copy_description),
-                ),
-                showDuringEntrance = true,
-            ) {
-                debugLog(LogConfig.DEBUG_ACTIONS) { "Copy tapped" }
-                uiEventLogger.log(SCREENSHOT_COPY_TAPPED, 0, request.packageNameString)
-                onDeferrableActionTapped { result ->
-                    actionExecutor.copyScreenshotToClipboard(result.uri)
-                }
-            }
-            if (addToChatTarget != null) {
-                provideAddToChatButton(addToChatTarget)
-            }
-        } else if (addToChatTarget != null) {
-            // On Alpha phones, Add to chat pairs with Share while the thumbnail preview keeps Edit.
-            provideAddToChatButton(addToChatTarget)
-        } else {
-            // The edit button is intentionally hidden on large-screen devices since the screenshot
-            // thumbnail serves the same action.
-            actionsCallback.provideActionButton(
-                ActionButtonAppearance(
-                    AppCompatResources.getDrawable(context, R.drawable.ic_screenshot_edit),
-                    context.resources.getString(R.string.screenshot_edit_label),
-                    context.resources.getString(R.string.screenshot_edit_description),
-                ),
-                showDuringEntrance = true,
-            ) {
-                debugLog(LogConfig.DEBUG_ACTIONS) { "Edit tapped" }
-                uiEventLogger.log(SCREENSHOT_EDIT_TAPPED, 0, request.packageNameString)
-                onDeferrableActionTapped { result ->
-                    actionExecutor.startSharedTransition(
-                        actionIntentCreator.createEdit(result.uri),
-                        result.user,
-                        true,
-                    )
-                }
-            }
-        }''',
-)
-provider_text = replace_once(
-    provider_text,
-    '    private fun onDeferrableActionTapped(',
-    '''    private fun provideAddToChatButton(target: ComponentName) {
-        actionsCallback.provideActionButton(
-            ActionButtonAppearance(
-                AppCompatResources.getDrawable(context, R.drawable.ic_screenshot_add_to_chat),
-                context.resources.getString(R.string.alpha_screenshot_add_to_chat_label),
-                context.resources.getString(R.string.alpha_screenshot_add_to_chat_description),
-            ),
-            showDuringEntrance = true,
-        ) {
-            debugLog(LogConfig.DEBUG_ACTIONS) { "Add to chat tapped" }
-            uiEventLogger.log(SCREENSHOT_SMART_ACTION_TAPPED, 0, request.packageNameString)
-            onDeferrableActionTapped { result ->
-                val addToChatIntent =
-                    actionIntentCreator.createAddToChat(
-                        result.uri,
-                        target,
-                        result.subject,
-                        request.packageNameString,
-                    )
-                actionExecutor.startSharedTransition(addToChatIntent, result.user, false)
-            }
+    '    private var webUri: Uri? = null',
+    '''    private var webUri: Uri? = null
+    private var allowDraft =
+        request.alphaDraft != null &&
+            request.customSaveUri == null &&
+            request.displayId == Display.DEFAULT_DISPLAY &&
+            context.resources.getBoolean(R.bool.config_alpha_screenshot_action_enabled) &&
+            when (request.source) {
+                ScreenshotSource.SCREENSHOT_KEY_CHORD,
+                ScreenshotSource.SCREENSHOT_KEY_OTHER,
+                ScreenshotSource.SCREENSHOT_GLOBAL_ACTIONS,
+                ScreenshotSource.SCREENSHOT_VENDOR_GESTURE,
+                ScreenshotSource.SCREENSHOT_SCREEN_CAPTURE_UI -> true
+                else -> false
+            } &&
+            unlockedOwner()
+
+    private fun unlockedOwner(): Boolean {
+        val owner = request.userHandle
+        return try {
+            val keyguard = context.getSystemService(KeyguardManager::class.java) ?: return false
+            ActivityManager.getCurrentUser() == owner.identifier &&
+                !keyguard.isKeyguardLocked &&
+                !keyguard.isDeviceLocked(owner.identifier) &&
+                context.getSystemService(UserManager::class.java)?.isUserUnlocked(owner) == true
+        } catch (_: SecurityException) {
+            false
         }
+    }''',
+)
+provider_text = replace_once(
+    provider_text,
+    '                if (Flags.deleteAfterScrollCapture()) {',
+    '                allowDraft = false\n                if (Flags.deleteAfterScrollCapture()) {',
+)
+provider_text = replace_once(
+    provider_text,
+    '        pendingAction?.also { applicationScope.launch { it.invoke(result) } }',
+    '''        pendingAction?.also { applicationScope.launch { it.invoke(result) } }
+        val draft = request.alphaDraft ?: return
+        request.alphaDraft = null
+        if (!allowDraft || result.user != request.userHandle) return
+        offerDraft(result, draft, checkEditor = true)
     }
 
-    private fun onDeferrableActionTapped(''',
+    private fun draftIsCurrent(): Boolean =
+        allowDraft &&
+            actionsCallback.isCurrentScreenshot() &&
+            !actionExecutor.viewProxy.isDismissing &&
+            unlockedOwner()
+
+    private fun offerDraft(
+        result: ScreenshotSavedResult,
+        draft: ScreenshotData.AlphaDraft,
+        checkEditor: Boolean,
+    ) {
+        applicationScope.launch {
+            try {
+                val intent =
+                    actionIntentCreator.createAddToChat(result, request.packageNameString, checkEditor)
+                        ?: return@launch
+                if (!draft.stillCurrent() || !draftIsCurrent()) return@launch
+                if (intent.component?.className == AlphaScreenshotActionPolicy.EDITOR_SERVICE) {
+                    val claim = object : ResultReceiver(Handler(Looper.getMainLooper())) {
+                        private var answered = false
+
+                        override fun onReceiveResult(code: Int, data: Bundle?) {
+                            if (answered) return
+                            answered = true
+                            if (!draftIsCurrent()) return
+                            when (code) {
+                                Activity.RESULT_CANCELED -> offerDraft(result, draft, checkEditor = false)
+                                Activity.RESULT_OK -> actionExecutor.viewProxy.callbacks?.onTouchOutside()
+                            }
+                        }
+                    }
+                    intent.putExtra(AlphaScreenshotActionPolicy.EXTRA_SCREENSHOT_CLAIM, claim)
+                    intent.putExtra(AlphaScreenshotActionPolicy.EXTRA_SCREENSHOT_AT, draft.at)
+                    context.startServiceAsUser(intent, result.user)
+                } else {
+                    context.startActivityAsUser(intent, result.user)
+                    actionExecutor.viewProxy.callbacks?.onTouchOutside()
+                }
+            } catch (_: ActivityNotFoundException) {
+                Log.w(TAG, "Screenshot draft target unavailable")
+            } catch (_: ServiceStartNotAllowedException) {
+                Log.w(TAG, "Screenshot draft editor unavailable")
+            } catch (_: SecurityException) {
+                Log.w(TAG, "Screenshot draft declined")
+            }
+        }''',
+)
+provider_text = replace_once(
+    provider_text,
+    '        result?.let { applicationScope.launch { onResult.invoke(it) } }',
+    '        allowDraft = false\n        result?.let { applicationScope.launch { onResult.invoke(it) } }',
 )
 edit(provider_path, provider_text)
 
@@ -672,29 +864,8 @@ add(
     SYSUI + 'res/values/alpha_screenshot_action.xml',
     '''<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Default off; AlphaSystemUIOverlay enables the Add to chat screenshot action. -->
     <bool name="config_alpha_screenshot_action_enabled">false</bool>
-    <string name="alpha_screenshot_add_to_chat_label">Add to chat</string>
-    <string name="alpha_screenshot_add_to_chat_description">Add screenshot to Alpha chat button</string>
 </resources>
-''',
-)
-
-logo = REPO / IDENTITY_SOURCE
-svg = ET.fromstring(logo.read_text())
-require(svg.attrib.get('viewBox') == '0 0 120 120', 'Unexpected brand mark viewBox')
-paths = [x.attrib['d'] for x in svg if x.tag.endswith('path')]
-require(len(paths) == 1, 'Expected single emblem path in brand mark SVG')
-add(
-    SYSUI + 'res/drawable/ic_screenshot_add_to_chat.xml',
-    '''<?xml version="1.0" encoding="utf-8"?>
-<!-- Exact emblem-only path from packages/design-system/brand/mark.svg; tinted by SystemUI. -->
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="24dp" android:height="24dp" android:viewportWidth="120" android:viewportHeight="120">
-    <path android:fillColor="#FFFFFFFF" android:pathData="'''
-    + paths[0]
-    + '''" />
-</vector>
 ''',
 )
 
@@ -750,7 +921,7 @@ if args.write_manifest:
     (ROOT / reviewed['patch']).write_bytes(patch_bytes)
     reviewed['patchSha256'] = sha(patch_bytes)
     reviewed['files'] = manifest_files
-    reviewed['identity'] = {'source': IDENTITY_SOURCE}
+    reviewed.pop('identity', None)
     reviewed['productOverlay'] = {
         'path': 'product-overlay/values/alpha-screenshot-action.xml',
         'sha256': sha(overlay_text.encode()),

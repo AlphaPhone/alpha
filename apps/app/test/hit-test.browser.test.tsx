@@ -13,7 +13,7 @@ import { Machine as Passes } from "../gen/app__wallet__passes.effect.vibe";
 import { Machine as WorkflowClock } from "../gen/app__workflows__clock.effect.vibe";
 import { typingPause } from "../gen/kit__read.ts";
 import assistant from "../src/assistant/index.tsx";
-import { screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
+import { screenReadCommand, screenReadReply, screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
 import { seeScreen } from "../src/assistant/screen-dom.ts";
 import type { SuiteWebScreenBridge } from "../src/assistant/suite-web-screen.ts";
 import { civilDay, dayStart } from "../src/calendar/time.ts";
@@ -294,7 +294,8 @@ describe("Browser hit-test", () => {
     form.setAttribute("aria-label", "設定".repeat(60));
     form.style.cssText = "position: fixed; top: 0; left: 0; height: 48px; overflow-y: auto";
     const label = (row: number) => `${"項目名".repeat(39)} ${row}`;
-    for (let row = 1; row <= 8; row++) {
+    const rows = 24;
+    for (let row = 1; row <= rows; row++) {
       const field = document.createElement("input");
       field.setAttribute("aria-label", label(row));
       field.value = "東京".repeat(100);
@@ -307,8 +308,13 @@ describe("Browser hit-test", () => {
       const captured = screenShown("clock", 1, false, true, false);
       const visit = screenVisit(captured, "What is on screen?");
       expect(captured?.description.truncated).toBe(true);
+      expect(JSON.stringify(captured?.description)).not.toContain("東京");
       expect(new TextEncoder().encode(JSON.stringify(captured?.description)).byteLength).toBeLessThanOrEqual(8192);
-      expect(screenRunNow({ type: "screen_fill", label: label(8), value: "京都" }, false, visit)).toBe("ControlRunsNow");
+      const read = screenReadCommand("List the visible fields", captured);
+      const reply = read && screenReadReply(read, true);
+      expect(reply).toContain(label(rows));
+      expect(reply).not.toContain(label(1));
+      expect(screenRunNow({ type: "screen_fill", label: label(rows), value: "京都" }, false, visit)).toBe("ControlRunsNow");
     } finally {
       form.remove();
     }
@@ -545,9 +551,11 @@ describe("Browser hit-test", () => {
     await expect.element(draftMinute).toHaveTextContent("00");
     const advance = await askFrom(draftDock, "press-increase-minute", { type: "screen_press", label: "Increase minute" });
     expect(advance).toMatchObject({ screen: { ...alarmScreen, controls: expect.arrayContaining([
-      expect.objectContaining({ role: "field", label: "Alarm label", value: "Morning walk" }) as unknown,
+      expect.objectContaining({ role: "field", label: "Alarm label" }) as unknown,
       expect.objectContaining({ role: "button", label: "Increase minute" }) as unknown,
     ]) as unknown } });
+    expect(JSON.stringify(advance)).not.toContain("Morning walk");
+    await expect.element(draftLabel).toHaveValue("Morning walk");
     await expect.element(draftMinute).toHaveTextContent("01");
 
     const sound = alarm.getByRole("combobox", { name: "Alarm sound", exact: true });
@@ -688,8 +696,54 @@ describe("Browser hit-test", () => {
     await expect.poll(() => world.clock.alarms[0]).toMatchObject({ id: saved.id, minute: 16, revision: 2, enabled: false, fireAtMs: null });
   }, 45_000);
 
-  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
-  it('Works the World Clock city search (spec/app/clock/world.md, "Story: Track times around the world"; spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone")', async () => {
+  // spec/app/assistant/attachments.md, "Each file is checked against its limits: an image is made to fit, audio and video never go, and the message's files fit together"
+  it('Fits a large screenshot in chat (spec/app/assistant/attachments.md, "Story: Choose files to attach")', async () => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true, image: true };
+    holdHomeRole(world);
+    world.ask.spokenFiles = [];
+    const canvas = document.createElement("canvas");
+    canvas.width = 512;
+    canvas.height = 512;
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("Missing canvas");
+    const pixels = context.createImageData(canvas.width, canvas.height);
+    const colors = new Uint32Array(pixels.data.buffer);
+    for (let i = 0; i < colors.length; i++) colors[i] = Math.imul(i ^ (i >>> 5), i + 1) | 0xff000000;
+    context.putImageData(pixels, 0, 0);
+    const data = canvas.toDataURL().split(",")[1] ?? "";
+    expect(data.length).toBeGreaterThan(262144);
+    const shot = { id: "saved", name: "Screen.png", mimeType: "image/png", data };
+    const device = plugins(world, services(world)).AlphaDevice;
+    let pending = true;
+    const AlphaDevice: Faked = (emit, cleanup) => ({
+      ...device?.(emit, cleanup),
+      hasPendingScreenshot: () => Promise.resolve({ pending }),
+      peekPendingScreenshot: () => Promise.resolve({ screenshot: pending ? shot : null }),
+      acknowledgePendingScreenshot: () => {
+        pending = false;
+        return Promise.resolve({ acknowledged: true });
+      },
+    });
+    const { alpha } = await openOver(fakeWorld(world, { nativePlugins: { AlphaDevice } }), only("home", "assistant", "notice"), world);
+    await coverLifted(alpha);
+    await expect.element(page.getByRole("button", { name: "Preview Screen.jpg" })).toBeVisible();
+    expect(world.ask.spokenFiles).toHaveLength(0);
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await expect.poll(() => world.ask.spokenFiles).toHaveLength(1);
+    const sent = world.ask.spokenFiles.at(0)?.images;
+    expect(sent).toMatchObject([{ name: "Screen.jpg", mimeType: "image/jpeg" }]);
+    const image = sent?.[0];
+    if (!image || typeof image !== "object" || !("data" in image) || typeof image.data !== "string") throw new Error("Missing picture");
+    const frame = JSON.stringify({ texts: [`data:image/jpeg;base64,${image.data}`] });
+    expect(frame.length).toBeLessThanOrEqual(262144);
+    const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(image.data), (char) => char.charCodeAt(0))], { type: "image/jpeg" }));
+    expect([bitmap.width, bitmap.height]).toEqual([512, 512]);
+    bitmap.close();
+  });
+
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone"
+  it('Works the World Clock city search (spec/app/clock/world.md, "Story: Track times around the world")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true, image: true };
     holdHomeRole(world);
@@ -733,7 +787,10 @@ describe("Browser hit-test", () => {
     await expect.element(search).toHaveValue("Tokyo");
     await expect.poll(() => hitAtCenter(search.element())[0]).toBe(search.element());
     const log = dock.getByRole("log");
-    const reply = log.getByText("Searching for Tokyo.", { exact: true });
+    const answer = log.getByRole("article", { name: "Alpha", exact: true });
+    const reply = answer.getByText("Filled “Search cities”.", { exact: true });
+    await expect.element(reply).toBeVisible();
+    await expect.element(answer).not.toHaveTextContent("Tokyo");
     await expect.poll(() => {
       const line = reply.element().getBoundingClientRect();
       const viewport = log.element().getBoundingClientRect();
@@ -1741,6 +1798,10 @@ describe("Browser hit-test", () => {
     await actThin("Timers");
     const last = page.getByRole("button", { name: /^Delete Private timer /u }).nth(15);
     await expect.element(last).toBeInTheDocument();
+    await expect.poll(() => suiteOffer()?.controls.filter(({ role }) => role === "option")).toEqual(
+      ["1m", "3m", "5m", "10m", "15m", "30m"].map((label) => ({ role: "option", label, disabled: true })),
+    );
+    expect(suiteBridge()?.perform("30m")).toBe("refused");
     last.element().scrollIntoView({ block: "center" });
     await expect.poll(() => last.element().contains(hitAtCenter(last.element())[0] ?? null)).toBe(true);
     const worldTab = page.getByRole("tab", { name: "World", exact: true });
@@ -1748,12 +1809,14 @@ describe("Browser hit-test", () => {
     const offer = suiteOffer();
     expect(offer?.layer).toBe("clock-timers");
     expect(JSON.stringify(offer)).not.toMatch(/Private timer|Start|Delete/u);
+    expect(offer?.controls.filter(({ role }) => role === "option")).toEqual([]);
     await actThin("World");
     await expect.element(worldTab).toHaveAttribute("aria-selected", "true");
     expect(world.clock.timers).toHaveLength(16);
     expect(world.clock.timers.every((timer) => timer.status === "ready")).toBe(true);
   });
 
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
   it('Works the Clock timer draft and Stopwatch (spec/app/clock/timers.md, "Story: Run multiple countdown timers")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true };
@@ -1761,9 +1824,15 @@ describe("Browser hit-test", () => {
     await actThin("Timers");
     const opener = page.getByRole("button", { name: "New timer", exact: true });
     await expect.element(opener).toBeEnabled();
-    expect(suiteOffer()).toMatchObject({ view: "clock", layer: "clock-timers", controls: expect.arrayContaining([
+    const timerTab = suiteOffer();
+    expect(timerTab).toMatchObject({ view: "clock", layer: "clock-timers", controls: expect.arrayContaining([
       expect.objectContaining({ role: "button", label: "New timer", id: expect.any(String) as unknown }) as unknown,
     ]) as unknown });
+    expect(timerTab?.controls.filter(({ role }) => role === "option")).toEqual(
+      ["1m", "3m", "5m", "10m", "15m", "30m"].map((label) => ({ role: "option", label })),
+    );
+    expect(suiteBridge()?.perform("5m")).toBe("refused");
+    expect(world.clock.timers).toEqual([]);
     await actThin("New timer");
     await expect.element(page.getByRole("heading", { name: "New timer", exact: true })).toBeVisible();
     const fields = [["Hours", "1"], ["Minutes", "7"], ["Seconds", "8"], ["Timer label", "Tea"]] as const;
@@ -1776,6 +1845,7 @@ describe("Browser hit-test", () => {
       expect.objectContaining({ role: "button", label: "Start", consequence: "outward" }) as unknown,
     ]) as unknown });
     expect(draft?.controls.find(({ label }) => label === "Start")?.id).toBeUndefined();
+    expect(draft?.controls.filter(({ role }) => role === "option")).toEqual([]);
     expect(JSON.stringify(draft)).not.toContain("Tea");
     expect(suiteBridge()?.read()?.reviewOffer).toBeUndefined();
     await expect.element(page.getByRole("button", { name: "Start", exact: true })).toBeEnabled();

@@ -72,6 +72,7 @@ const headings = "h1,h2,h3,[role='heading']";
 const groups = "form,fieldset,[role='group'],[role='row'],[role='listitem'],li,article,section,[role='dialog'],[role='alertdialog']";
 const rows = "li,[role='row'],[role='listitem']";
 const leaves = new Set(["INPUT", "TEXTAREA", "SELECT"]);
+const textEditor = "[contenteditable]:not([contenteditable='false']),[role='textbox'],[role='searchbox'],[role='combobox'],[role='spinbutton']";
 const labelUnits = 120;
 const valueUnits = 200;
 const textUnits = 2000;
@@ -229,27 +230,28 @@ function visibleSurface(root: Element) {
       || (element.hasAttribute("data-screen-fully-visible") && !screenFullyVisible(element));
   }
 
-  function collect(node: Node, selected?: Element): string {
+  function collect(node: Node, source?: "option" | "field"): string {
     if (node.nodeType === 3) return node.nodeValue ?? "";
     if (node.nodeType !== 1) return "";
     const element = node as Element;
-    if (omitted(element) || leaves.has(element.tagName) || (element !== selected && !rendered(element))) return "";
-    if (element === selected) {
-      const style = selected.ownerDocument.defaultView?.getComputedStyle(selected);
+    if (omitted(element) || leaves.has(element.tagName) || (source !== "field" && element.matches(textEditor))
+      || (source !== "option" && !rendered(element))) return "";
+    if (source === "option") {
+      const style = element.ownerDocument.defaultView?.getComputedStyle(element);
       if (style?.display === "none" || style?.visibility === "hidden" || style?.visibility === "collapse") return "";
-      if (selected.hasAttribute("label")) return selected.getAttribute("label") ?? "";
+      if (element.hasAttribute("label")) return element.getAttribute("label") ?? "";
     }
     if (element.tagName === "IMG") return element.getAttribute("alt") ?? "";
     const parts = Array.from(element.childNodes, (child) => ({ text: collect(child), joined: child.nodeType === 3 && child.previousSibling?.nodeType === 3 }));
     return parts.map(({ text, joined }, at) => (at === 0 || joined ? text : ` ${text}`)).join("");
   }
 
-  function words(element: Element | null | undefined, selectedOption = false): string {
+  function words(element: Element | null | undefined, source?: "option" | "field"): string {
     if (!element || !root.contains(element)) return "";
     for (let at = element; at !== root && at.parentElement; at = at.parentElement) {
-      if (omitted(at.parentElement)) return "";
+      if (omitted(at.parentElement) || at.parentElement.matches(textEditor)) return "";
     }
-    return collect(element, selectedOption ? element : undefined);
+    return collect(element, source);
   }
 
   function referenced(element: Element): string {
@@ -355,10 +357,10 @@ function valueOf(element: Element, role: Role, surface: VisibleSurface): string 
   if (role !== "field") return undefined;
   if (element instanceof HTMLSelectElement) {
     const selected = element.selectedOptions[0];
-    return cut(plain(surface.words(selected, true)), valueUnits);
+    return cut(plain(surface.words(selected, "option")), valueUnits);
   }
   if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) return cut(plain(element.value), valueUnits);
-  return cut(plain(element.getAttribute("aria-valuetext") ?? element.getAttribute("aria-valuenow") ?? surface.words(element)), valueUnits);
+  return cut(plain(element.getAttribute("aria-valuetext") ?? element.getAttribute("aria-valuenow") ?? surface.words(element, "field")), valueUnits);
 }
 
 /** Whether `element` takes no tap only because Ask Alpha stands at full height over the whole page it is on, which a press or fill lowers first; a page Talk covers beside Home stays out of reach. @throws {never} */
@@ -457,7 +459,7 @@ function read(node: Node, surface: VisibleSurface, reading: Reading, quiet: bool
   const silent = quiet || control !== undefined || !rendered(element);
   if (!silent && reading.heading === undefined && element.matches(headings)) reading.heading = cut(plain(surface.words(element)), labelUnits);
   if (element.tagName === "IMG" && !silent) reading.line += ` ${element.getAttribute("alt") ?? ""} `;
-  const leaf = leaves.has(element.tagName) || control?.control.role === "field";
+  const leaf = leaves.has(element.tagName) || control?.control.role === "field" || element.matches(textEditor);
   if (!leaf) for (const child of element.childNodes) read(child, surface, reading, silent);
   if (block && !quiet) breakLine(reading);
 }
@@ -666,9 +668,7 @@ function toldApart(controls: readonly SeenControl[]): SeenControl[] {
   });
 }
 
-function bytes(description: ScreenDescription): number {
-  return new TextEncoder().encode(JSON.stringify(description)).byteLength;
-}
+const encoder = new TextEncoder();
 
 /** The bounded description of `seen`, retaining the control the owner named and preferring controls in the viewport when space is limited. @throws {never} */
 export function describeScreen(seen: SeenScreen, view: string, revision: number, requested?: SeenControl): ScreenDescription {
@@ -688,12 +688,13 @@ export function describeScreen(seen: SeenScreen, view: string, revision: number,
   let controls = inScreenOrder(controlsMost);
   let text = whole.length <= textUnits ? whole : `${whole.slice(0, textUnits - 6).trimEnd()} [...]`;
   let description = fitted(controls, text, seen.partial === true || controls.length < seen.controls.length || text !== whole);
-  while (bytes(description) > screenBytes && (text.length > 200 || controls.length > 1)) {
+  while (encoder.encode(JSON.stringify(description)).byteLength > screenBytes) {
     if (text.length > 200) text = `${text.slice(0, Math.floor(text.length / 2)).trimEnd()} [...]`;
-    else controls = inScreenOrder(Math.floor(controls.length * 3 / 4));
+    else if (controls.length > 1) controls = inScreenOrder(Math.floor(controls.length * 3 / 4));
+    else return fitted([], "", true);
     description = fitted(controls, text, true);
   }
-  return bytes(description) <= screenBytes ? description : fitted([], "", true);
+  return description;
 }
 
 function pointer(element: HTMLElement, type: string): void {

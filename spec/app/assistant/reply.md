@@ -726,6 +726,11 @@ A result is shown only once its journal entry and receipt settled, each
 opens its own view, and one that could not reach the agent keeps its
 result and says it is not synced yet.
 
+A direct press or fill leaves the phone's result under that reply. Only a
+confirmed action says it was pressed, filled or cleared. When that was
+the only offer, its result replaces the proposal and Talk speaks the
+result. A fill receipt names the field without repeating its value.
+
 ```quint
 type Result = Pending | Succeeded | Failed
 
