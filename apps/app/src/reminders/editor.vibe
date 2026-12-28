@@ -226,8 +226,8 @@ export effect function beginNewReminder(
   const store = (try RemindersShelf).store
   const listSpecId = Math.max(1, store.specIdForList(listId))
   const cur = try editor.get()
-  if (cur.open && Editor.canClose(cur)) try contained(editor.send({ type: "close" }), "closing previous editor")
-  try contained(editor.send({ type: "openNew", listId: listSpecId }), "opening new reminder editor")
+  if (cur.open && !(try closeReminderEditor())) return
+  if (!(try contained(editor.send({ type: "openNew", listId: listSpecId }), "opening new reminder editor"))) return
   const presetDueDate = presets.dueDate ?? null
   const initial: ReminderEditorFields = {
     ...blankEditorFields(listId),

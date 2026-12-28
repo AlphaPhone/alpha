@@ -23,7 +23,7 @@ import { PhoneReminders, RemindersUnread } from "../src/platform/reminders.vibe"
 import { syncAlertsWithSnapshot } from "../src/reminders/alerts.vibe";
 import alertOverlayArea from "../src/reminders/alertOverlay.tsx";
 import { agentReminderLists } from "../src/reminders/agent.vibe";
-import { beginEditReminder, updateEditorDraft } from "../src/reminders/editor.vibe";
+import { beginEditReminder, beginNewReminder, updateEditorDraft } from "../src/reminders/editor.vibe";
 import remindersArea from "../src/reminders/index.tsx";
 import { advanceDueDate, civilDateAt, dueInstantMs, formatCivilDate, formatRelativeDue, quickDatePresets, snoozeTargetMs } from "../src/reminders/recurrence.ts";
 import {
@@ -654,6 +654,22 @@ describe("Reminders full journeys", () => {
     await later(alpha, 5_000);
     expect({ shown: shown(), agent: recorder.snapshot.items.map((item) => item.completed), said: said("Reminders couldn't confirm the change") })
       .toEqual({ shown: ["Buy milk"], agent: [false], said: true });
+
+    // spec/app/reminders/editor.md, "Story: Create and edit a reminder safely"
+    await drawn(() => runtime.runPromise(beginNewReminder()));
+    await drawn(() => runtime.runPromise(updateEditorDraft({ title: "Pick up keys" })));
+    for (const status of [409, 503]) {
+      recorder.refuseWrites = status;
+      await drawn(() => runtime.runPromise(saveReminderDraft()));
+      await ended(status === 409 ? "Refused" : "Unknown");
+      expect(document.querySelector<HTMLInputElement>("input[aria-label='Title']")?.value).toBe("Pick up keys");
+      expect(shown()).toEqual(["Buy milk"]);
+    }
+    recorder.refuseWrites = undefined;
+    await drawn(() => runtime.runPromise(saveReminderDraft()));
+    await ended("Confirmed");
+    expect(recorder.snapshot.items.map((item) => item.title)).toEqual(["Buy milk", "Pick up keys"]);
+    expect(document.querySelector("input[aria-label='Title']")).toBeNull();
   });
 
   // spec/app/reminders/alerts.md, "Story: Alert on due reminders and act from the banner"

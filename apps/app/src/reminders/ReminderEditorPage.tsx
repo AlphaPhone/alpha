@@ -136,7 +136,8 @@ function ListChoices({ runtime, desk, storeView, standalone, state, fields }: Ed
   const ready = desk.front && desk.owner > 0 && desk.sync.status === "Loaded" && desk.write.outcome !== "Sent" && storeView.syncError === null
     && state.draft.sync !== "Saving" && state.draft.sync !== "Conflicted" && state.draft.base === fields.revision
     && storeView.listSpecIds.get(fields.listId) === state.listId
-    && (fields.itemId === null ? state.itemId === 0 : storeView.itemSpecIds.get(fields.itemId) === state.itemId
+    && (fields.itemId === null ? state.itemId === 0 && fields.revision === 0
+      : (state.itemId === 0 ? state.draft.base > 0 && storeView.itemSpecIds.has(fields.itemId) : storeView.itemSpecIds.get(fields.itemId) === state.itemId)
       && !storeView.hiddenIds.has(fields.itemId) && store.findItem(fields.itemId)?.revision === fields.revision);
   return (
     <ListGroup>

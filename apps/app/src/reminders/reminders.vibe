@@ -650,11 +650,11 @@ function replaceItemInSnapshot(current: RemindersSnapshot, updated: ReminderItem
   }
 }
 
-function sameDatedFields(item: ReminderItemRecord, fields: DatedReminderFields): boolean {
+function sameDatedFields(item: ReminderItemRecord, fields: Pick<ReminderItemRecord, keyof DatedReminderFields>): boolean {
   return item.title === fields.title && item.notes === fields.notes && !changedTiming(item, fields)
 }
 
-function changedTiming(item: ReminderItemRecord, fields: DatedReminderFields): boolean {
+function changedTiming(item: ReminderItemRecord, fields: Pick<ReminderItemRecord, keyof DatedReminderFields>): boolean {
   return item.dueDate !== fields.dueDate || item.dueMinute !== fields.dueMinute || item.alertMinutes !== fields.alertMinutes || item.recurrence !== fields.recurrence
 }
 
@@ -855,11 +855,24 @@ effect function saveReminderDraftNow(fields: ReminderEditorFields): (ReminderIte
   }
   const saved = fields.itemId === null ? try createReminderItemNow(payload) : try updateReminderItem(fields.itemId, payload)
   if (saved !== undefined) {
-    try landReminderDraft(saved)
-  } else {
-    try contained(editor.send({ type: "reopen" }), "releasing failed reminder save")
+    const machine = try Reminders.Machine
+    const sent = try machine.get()
+    try writeAnswered()
+    const answered = try machine.get()
+    if (answered.write.outcome === "Unknown" && answered.sync.status === "Loading") {
+      try Stream.runHead(Stream.filter(machine.changes, (live) => live.owner !== sent.owner || live.sync.status !== "Loading"))
+    }
+    const after = try machine.get()
+    const stored = (try RemindersShelf).store.findItem(saved.id)
+    const readBack = after.write.outcome === "Unknown" && after.sync.status === "Loaded" && stored?.revision === saved.revision
+      && stored.listId === saved.listId && stored.priority === saved.priority && sameDatedFields(stored, saved)
+    if (after.owner === sent.owner && after.write.id === sent.write.id && (after.write.outcome === "Confirmed" || readBack)) {
+      try landReminderDraft(saved)
+      return saved
+    }
   }
-  return saved
+  try contained(editor.send({ type: "reopen" }), "releasing failed reminder save")
+  return undefined
 }
 
 /** Save the current Editor draft (creating or updating the reminder), detecting conflicts and settling the Editor machine. */

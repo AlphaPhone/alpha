@@ -20,7 +20,7 @@ import { closeAll, coverLifted, later, only, open, openOver, until } from "./alp
 
 async function openRemindersOnHome(
   world: ReturnType<typeof scene>,
-  mode: "launcher" | "watch-launcher" | "watch-app",
+  mode: "watch-launcher" | "watch-app",
   held?: { readonly path: string; readonly release: Promise<void> },
 ) {
   const writes: string[] = [];
@@ -33,11 +33,9 @@ async function openRemindersOnHome(
     }
     return agent(request);
   };
-  const opened = mode === "launcher"
-    ? await open(world, only("home", "assistant", "notice", "view:Reminders"))
-    : mode === "watch-app"
-      ? await openOver(fakeWorld(world, { agent: watchAgent }), only("view:Reminders", "notice"), { world, surface: { mode: "app", view: "Reminders" } })
-      : await openOver(fakeWorld(world, { agent: watchAgent }), only("home", "assistant", "notice", "view:Reminders"), { world });
+  const opened = mode === "watch-app"
+    ? await openOver(fakeWorld(world, { agent: watchAgent }), only("view:Reminders", "notice"), { world, surface: { mode: "app", view: "Reminders" } })
+    : await openOver(fakeWorld(world, { agent: watchAgent }), only("home", "assistant", "notice", "view:Reminders"), { world });
   const { alpha } = opened;
   const asking = mode === "watch-app" ? undefined : assistant.runtime(alpha);
   if (asking !== undefined) {
@@ -341,7 +339,10 @@ it('Ask Alpha from a reminder and its repeat page (spec/app/reminders/editor.md,
   const review = textReview(world.notes.owner, "fill-reminder-title", { type: "screen_fill", label: "Title", value: title });
   world.telephony.textReview = review;
   world.ask.metadata = [];
-  const { alpha, asking } = await openRemindersOnHome(world, "launcher");
+  const creating = Promise.withResolvers<void>();
+  onTestFinished(() => creating.resolve());
+  const path = "/api/alpha/reminders/items";
+  const { alpha, asking, writes } = await openRemindersOnHome(world, "watch-launcher", { path, release: creating.promise });
   if (!asking) throw new Error("Expected launcher assistant runtime");
   await page.getByRole("button", { name: "New reminder", exact: true }).click();
   const form = page.getByRole("main", { name: "New reminder", exact: true });
@@ -437,7 +438,26 @@ it('Ask Alpha from a reminder and its repeat page (spec/app/reminders/editor.md,
   await expect.element(approve).not.toBeInTheDocument();
   await expect.element(name).toHaveValue(updated);
   expect(world.reminders.items).toEqual([]);
-});
+
+  const runtime = reminders.runtime(alpha);
+  const saving = runtime.runPromise(saveReminderDraft());
+  await expect.poll(() => writes).toEqual([`POST ${path}`]);
+  await send("Fill Due time with 16:15", propose("edit-during-create", { type: "screen_fill", label: "Due time", value: "16:15" }));
+  await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "edit-during-create", outcome: "applied" }));
+  creating.resolve();
+  await saving;
+  expect(world.reminders.items).toMatchObject([{ title: updated, revision: 1, dueMinute: 870, listId: list.id }]);
+  const id = world.reminders.items[0].id;
+  await send("Press List", propose("open-list-after-create", { type: "screen_press", label: "List" }));
+  await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "open-list-after-create", outcome: "applied" }));
+  const first = "Select list in position 1";
+  await send(`Press ${first}`, propose("move-after-create", { type: "screen_press", label: first }));
+  await approve.click();
+  await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "move-after-create", outcome: "applied" }));
+  await runtime.runPromise(saveReminderDraft());
+  expect(world.reminders.items).toMatchObject([{ id, title: updated, revision: 2, dueMinute: 975, listId: world.reminders.lists[0].id }]);
+  expect(writes).toEqual([`POST ${path}`, `PATCH ${path}/${id}`]);
+}, 45_000);
 
 it('Opens saved reminders by their visible position from Launcher (spec/app/reminders/editor.md, "Story: Create and edit a reminder safely")', async () => {
   onTestFinished(closeAll);
