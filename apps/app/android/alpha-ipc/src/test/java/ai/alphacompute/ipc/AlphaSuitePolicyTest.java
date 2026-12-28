@@ -1448,6 +1448,10 @@ public final class AlphaSuitePolicyTest {
         var policy = AlphaSuitePolicy.defaults();
         var clock = new SuiteScreenObservation.Profile(policy.ruleForView("Clock"), SuiteScreenObservation.APP_ACTION);
         var otherCarrier = new SuiteScreenObservation.Profile(clock.app(), SuiteScreenObservation.ACTION);
+        var app = clock.app();
+        var otherPackage = new SuiteScreenObservation.Profile(new AlphaSuitePolicy.AppRule(app.id(), app.view(), app.surface(),
+            "com.example.clock", app.agentRoutePrefixes(), app.cloudRoutePrefixes(), app.secureStoreSlots(), app.imageOnly()),
+            SuiteScreenObservation.APP_ACTION);
         var files = new SuiteScreenObservation.Profile(policy.ruleForView("Files"), SuiteScreenObservation.APP_ACTION);
         String template = """
             {"protocol":"ai.alphacompute.screen.v1","view":"clock","layer":"%s","revision":4,"controls":[%s]}
@@ -1481,6 +1485,7 @@ public final class AlphaSuitePolicyTest {
                 }
             }
             assertNull(SuiteScreenObservation.offer(otherCarrier, offered));
+            assertNull(SuiteScreenObservation.offer(otherPackage, offered));
             assertNull(SuiteScreenObservation.offer(files, offered.replace("\"clock\"", "\"files\"")));
             assertNull(SuiteScreenObservation.offer(clock, offered.replace("button", "toggle")));
             assertNull(SuiteScreenObservation.offer(clock, offered.replace(id, "invalid")));
@@ -1492,6 +1497,7 @@ public final class AlphaSuitePolicyTest {
         String selected = template.formatted("clock-selection", "");
         assertEquals(new SuiteScreenObservation.Offer(4, "clock-selection", List.of(), "Clock selection"), SuiteScreenObservation.offer(clock, selected));
         assertNull(SuiteScreenObservation.offer(otherCarrier, selected));
+        assertNull(SuiteScreenObservation.offer(otherPackage, selected));
         assertNull(SuiteScreenObservation.offer(files, selected.replace("\"clock\"", "\"files\"")));
         for (String label : List.of("Done", "Select", "Delete selected", "Select Private timer")) {
             assertNull(SuiteScreenObservation.offer(clock, template.formatted("clock-selection", button.formatted(label, id))));
@@ -1712,11 +1718,12 @@ public final class AlphaSuitePolicyTest {
         assertNull(SuiteScreenObservation.offer(clock, numbered.replace("row 3", "row 17")));
         var fullTab = new ArrayList<>(List.of(navigation, resume.replace("Resume", "Clock options")));
         for (String tab : List.of("World", "Alarms", "Stopwatch")) {
-            fullTab.add("{\"role\":\"tab\",\"label\":\"" + tab + "\",\"id\":\"" + UUID.randomUUID() + "\"}");
+            fullTab.add("{\"role\":\"tab\",\"label\":\"" + tab + "\",\"id\":\"" + new UUID(0, fullTab.size()) + "\"}");
         }
         for (String duration : List.of("1m", "3m", "5m", "10m", "15m", "30m")) fullTab.add(preset.replace("3m", duration));
         for (int row = 1; row <= 16; row++) {
-            fullTab.add(pause.replace("Pause", "Pause timer in row " + row).replace("c54c40df-7eb4-4cfe-ad11-6095294b63c2", UUID.randomUUID().toString()));
+            fullTab.add(pause.replace("Pause", "Pause timer in row " + row)
+                .replace("c54c40df-7eb4-4cfe-ad11-6095294b63c2", new UUID(1, row).toString()));
         }
         var complete = SuiteScreenObservation.offer(clock, template.formatted(String.join(",", fullTab)));
         assertNotNull(complete);
