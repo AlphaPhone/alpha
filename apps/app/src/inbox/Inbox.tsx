@@ -4,7 +4,7 @@ import {
   InboxLinkReview, type InboxListRow, InboxListScreen, type InboxListStateKind, InboxMessageScreen, type InboxMessageFaultKind, InboxNotice,
   type InboxNoticeKind, InboxSendOutcome, ToastRegion, cn, dateFormat, dockClearance,
 } from "@repo/ui";
-import type { MailCard } from "@elizaos/cloud";
+import type { MailCard, MailMessage } from "@elizaos/cloud";
 import { Effect, type ManagedRuntime } from "effect";
 import { type ReactNode, type RefCallback, type RefObject, use, useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { type Folder, type Mailbox, accessOf, chooseFolder, clearSearch, closeSearch as leaveSearch, loadMore, readable, refresh as readFirstPage, searchOpen, searchableIn, showsAttachment } from "../../gen/app__inbox.ts";
@@ -446,12 +446,129 @@ function StandaloneChat({ runtime, state }: { runtime: Runtime; state: MessageVi
   );
 }
 
-/** The message open: its body, links and attachments each reviewed before use, its marks, Archive and Trash, Retry and Ask Alpha. */
-function Opened({ runtime, list, onRefresh, onBegin, thinList }: {
-  runtime: Runtime; list: Mailbox; onRefresh: (() => void) | undefined; onBegin: (beginning: Beginning) => (() => Promise<boolean>) | undefined; thinList?: InboxListVisit;
+type ResponseKind = keyof typeof inboxResponseLayers;
+type ResponsePress = { readonly kind: ResponseKind; readonly item: HTMLDivElement; accepted: boolean };
+type ReaderProps = {
+  readonly runtime: Runtime;
+  readonly list: Mailbox;
+  readonly onBegin: (beginning: Beginning) => (() => Promise<boolean>) | undefined;
+  readonly thinList?: InboxListVisit;
+};
+
+function readerActions({ runtime, list, onBegin, thinList, readerRef, opening, state, mail, read, card, visit }: ReaderProps & {
+  readonly readerRef: RefObject<HTMLDivElement | null>;
+  readonly opening: RefObject<ResponsePress | undefined>;
+  readonly state: MessageView;
+  readonly mail: Effect.Success<typeof Mail>;
+  readonly read: MailMessage | undefined;
+  readonly card: MailCard | undefined;
+  readonly visit: string | undefined;
 }) {
-  type Response = keyof typeof inboxResponseLayers;
-  const opening = useRef<{ readonly kind: Response; readonly item: HTMLDivElement; accepted: boolean } | undefined>(undefined);
+  const searching = searchOpen(list);
+  const currentReader = () => {
+    const retained = thinList?.pane.current;
+    const source = readerRef.current;
+    if (!thinList || !visit || !source?.isConnected || !retained?.isConnected
+      || retained.dataset.alphaSuiteReady !== thinList.visit || !mail.ownerConfirmed()) return undefined;
+    const [current, selected, operations] = runtime.runSync(Effect.all([
+      Effect.flatMap(Shown, (machine) => machine.get()),
+      Effect.flatMap(List, (machine) => machine.get()),
+      Effect.flatMap(Changes, (machine) => machine.get()),
+    ]));
+    const available = current.fromPhone ? mail.savedBody(selected, current.message) : mail.body(current.body.ticket);
+    if (available === undefined || !ordinaryMessage(current) || operations.review.showing || searchOpen(selected) !== searching) return undefined;
+    const currentCard = mail.card(current.message) ?? (typeof available === "string" ? undefined : available.message);
+    const owner = mail.generation(), generation = mail.generation(current.account);
+    if (messageVisitOf(current, currentCard) !== visit || listVisitOf(selected, owner, generation) !== thinList.visit) return undefined;
+    return { source, retained, selected, owner, generation, available };
+  };
+  const bindBack = (button: HTMLButtonElement | null) => {
+    if (button === null || thinList === undefined || visit === undefined) return;
+    return suiteScreenDestination(button, () => {
+      const reader = currentReader();
+      if (!reader?.source.contains(button)) return undefined;
+      const { source, retained, owner, generation } = reader;
+      return (anchor) => (searching ? anchor.parentElement === retained && anchor.querySelector("input[type='search']") !== null : anchor === retained)
+        && thinList.pane.current === retained
+        && retained.dataset.alphaSuiteReady === thinList.visit && !retained.inert && !source.isConnected
+        && mail.ownerConfirmed() && mail.generation() === owner && mail.generation(state.account) === generation;
+    }, JSON.stringify([thinList.visit, visit]));
+  };
+  const original = read?.message;
+  const replyTo = original && "replyTo" in original && typeof original.replyTo === "string" ? original.replyTo : undefined;
+  const answered = original === undefined || read === undefined ? undefined : {
+    id: original.id, from: original.from, replyTo, others: [...original.to, ...original.cc], subject: original.subject,
+    body: read.bodyText, historyId: original.metadata.historyId, files: read.attachments,
+  };
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/inbox/letter.md, "Story: Begin a draft"
+  const online = thinList && visit && answered && !state.fromPhone && !list.saved && list.signedIn && accessOf(list, state.account).grant.read && mail.ownerConfirmed()
+    ? thinList : undefined;
+  const writable = (drafts: Composer) => {
+    if (!online || drafts.open || drafts.session !== online.drafts.session || drafts.made !== online.drafts.made) return false;
+    const reader = currentReader();
+    return reader !== undefined && reader.available === read && reader.selected.signedIn && !reader.selected.saved
+      && accessOf(reader.selected, state.account).grant.read;
+  };
+  const response = (kind: ResponseKind) => {
+    const open = read ? onBegin({ kind, account: state.account, message: answered, ...(online && { current: writable }) }) : undefined;
+    if (!open) return undefined;
+    return () => {
+      const press = opening.current;
+      opening.current = undefined;
+      if (!press?.item.isConnected || press.kind !== kind) void open();
+      else void open().then((accepted) => { press.accepted = accepted; });
+    };
+  };
+  const onReply = response("Reply");
+  const onReplyAll = new Set([...(card?.to ?? []), ...(card?.cc ?? [])].map((one) => one.toLowerCase())).size > 1 ? response("ReplyAll") : undefined;
+  const onForward = response("Forward");
+  const canReply = answered && (acceptable(answered.replyTo ?? "") || acceptable(addressOf(answered.from)));
+  const canForward = onForward && answered?.files.length === 0;
+  const messageActions = () => {
+    if (!online || !(canReply && onReply) && !canForward) return undefined;
+    const { made, session } = online.drafts;
+    const source = JSON.stringify([online.visit, visit, session, made]);
+    const writing = () => runtime.runSync(Effect.flatMap(Writing, (machine) => machine.get()));
+    const menu = suiteScreenMenu({
+      layer: "inbox-message-actions", source,
+      current: (trigger) => readerRef.current?.contains(trigger) === true && writable(writing()),
+    });
+    const choice = (kind: ResponseKind) => {
+      const ref = (item: HTMLDivElement | null) => {
+        if (!item) return;
+        return suiteScreenDestination(item, () => {
+          const panel = item.closest("[data-alpha-suite-layer='inbox-message-actions'][data-state='open']");
+          const opener = readerRef.current?.querySelector("[data-alpha-suite-control='inbox-message-actions']");
+          if (!panel?.id || opener?.getAttribute("aria-controls") !== panel.id || opener.getAttribute("aria-expanded") !== "true"
+            || !screenFullyVisible(item) || !writable(writing())) return undefined;
+          const generation = mail.generation(state.account), owner = mail.generation();
+          const press = { kind, item, accepted: false };
+          opening.current = press;
+          return (anchor) => {
+            const after = writing();
+            return press.accepted && !panel.isConnected && after.open && after.session === session && after.letter.kind === kind
+              && after.letter.account === state.account && after.letter.id === made + 1
+              && anchor.getAttribute("data-alpha-draft") === `${session}/${state.account}/${made + 1}/${generation}`
+              && mail.ownerConfirmed() && mail.generation() === owner && mail.generation(state.account) === generation;
+          };
+        }, source, "local-draft");
+      };
+      return { ref, "data-alpha-suite-control": inboxResponseLayers[kind] };
+    };
+    return { ...menu, choices: {
+      ...(canReply && onReply && { Reply: choice("Reply") }),
+      ...(canReply && onReplyAll && { ReplyAll: choice("ReplyAll") }),
+      ...(canForward && { Forward: choice("Forward") }),
+    } };
+  };
+  const thinBack = visit === undefined ? undefined : { to: searching ? "inbox-search" : "inbox-list", bind: bindBack } as const;
+  return { thinBack, thinActions: messageActions(), onReply, onReplyAll, onForward, replyTo };
+}
+
+/** The message open: its body, links and attachments each reviewed before use, its marks, Archive and Trash, Retry and Ask Alpha. */
+function Opened(props: ReaderProps & { onRefresh: (() => void) | undefined }) {
+  const { runtime, list, onRefresh, thinList } = props;
+  const opening = useRef<ResponsePress | undefined>(undefined);
   const { state, can, send } = useMessage(runtime);
   const standalone = use(StandaloneView) === "Inbox";
   const readerRef = useRef<HTMLDivElement>(null);
@@ -475,36 +592,8 @@ function Opened({ runtime, list, onRefresh, onBegin, thinList }: {
   const loaded = state.body.status === "Loaded" && read !== undefined;
   const savedBody = state.fromPhone ? mail.savedBody(list, state.message) : undefined;
   const close = { type: "close" } as const;
-  const searching = searchOpen(list);
   const visit = thinList !== undefined && (loaded || savedBody !== undefined) && ordinaryMessage(state)
     && changes.state?.review.showing === false && can(close) ? messageVisitOf(state, card) : undefined;
-  const currentReader = () => {
-    const retained = thinList?.pane.current;
-    const source = readerRef.current;
-    if (!thinList || !visit || !source?.isConnected || !retained?.isConnected
-      || retained.dataset.alphaSuiteReady !== thinList.visit || !mail.ownerConfirmed()) return undefined;
-    const [current, selected, operations] = runtime.runSync(Effect.all([
-      Shown.use((machine) => machine.get()), List.use((machine) => machine.get()), Changes.use((machine) => machine.get()),
-    ]));
-    const available = current.fromPhone ? mail.savedBody(selected, current.message) : mail.body(current.body.ticket);
-    if (available === undefined || !ordinaryMessage(current) || operations.review.showing || searchOpen(selected) !== searching) return undefined;
-    const currentCard = mail.card(current.message) ?? (typeof available === "string" ? undefined : available.message);
-    const owner = mail.generation(), generation = mail.generation(current.account);
-    if (messageVisitOf(current, currentCard) !== visit || listVisitOf(selected, owner, generation) !== thinList.visit) return undefined;
-    return { source, retained, selected, owner, generation, available };
-  };
-  const bindBack = (button: HTMLButtonElement | null) => {
-    if (button === null || thinList === undefined || visit === undefined) return;
-    return suiteScreenDestination(button, () => {
-      const reader = currentReader();
-      if (!reader?.source.contains(button)) return undefined;
-      const { source, retained, owner, generation } = reader;
-      return (anchor) => (searching ? anchor.parentElement === retained && anchor.querySelector("input[type='search']") !== null : anchor === retained)
-        && thinList.pane.current === retained
-        && retained.dataset.alphaSuiteReady === thinList.visit && !retained.inert && !source.isConnected
-        && mail.ownerConfirmed() && mail.generation() === owner && mail.generation(state.account) === generation;
-    }, JSON.stringify([thinList.visit, visit]));
-  };
   const unread = card?.isUnread ?? false;
   const mark = { type: "mark", access, account: state.account, message: state.message, unread: !unread } as const;
   const retry = { type: "retry", access, remote } as const;
@@ -620,77 +709,12 @@ function Opened({ runtime, list, onRefresh, onBegin, thinList }: {
     return [{ position, sender: senderName(message.from), date: arrived(message.receivedAt, today), snippet: decodeHtmlEntities(message.snippet), onOpen: selectPosition(position, false) }];
   });
   const from = addressOf(card?.from ?? "");
-  const replyTo = original && "replyTo" in original && typeof original.replyTo === "string" ? original.replyTo : undefined;
-  const answered = original === undefined || read === undefined ? undefined : {
-    id: original.id, from: original.from, replyTo, others: [...original.to, ...original.cc], subject: original.subject,
-    body: read.bodyText, historyId: original.metadata.historyId, files,
-  };
-  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/inbox/letter.md, "Story: Begin a draft"
-  const online = thinList && visit && answered && !state.fromPhone && !list.saved && list.signedIn && access.grant.read && mail.ownerConfirmed()
-    ? thinList : undefined;
-  const writable = (drafts: Composer) => {
-    if (!online || drafts.open || drafts.session !== online.drafts.session || drafts.made !== online.drafts.made) return false;
-    const reader = currentReader();
-    return reader !== undefined && reader.available === read && reader.selected.signedIn && !reader.selected.saved
-      && accessOf(reader.selected, state.account).grant.read;
-  };
-  const response = (kind: Response) => {
-    const open = loaded ? onBegin({ kind, account: state.account, message: answered, ...(online && { current: writable }) }) : undefined;
-    if (!open) return undefined;
-    return () => {
-      const press = opening.current;
-      opening.current = undefined;
-      if (!press?.item.isConnected || press.kind !== kind) void open();
-      else void open().then((accepted) => { press.accepted = accepted; });
-    };
-  };
-  const onReply = response("Reply");
-  const onReplyAll = new Set([...(card?.to ?? []), ...(card?.cc ?? [])].map((one) => one.toLowerCase())).size > 1 ? response("ReplyAll") : undefined;
-  const onForward = response("Forward");
-  const canReply = answered && (acceptable(answered.replyTo ?? "") || acceptable(addressOf(answered.from)));
-  const messageActions = () => {
-    if (!online || !(canReply && onReply) && !(onForward && files.length === 0)) return undefined;
-    const { made, session } = online.drafts;
-    const source = JSON.stringify([online.visit, visit, session, made]);
-    const writing = () => runtime.runSync(Writing.use((machine) => machine.get()));
-    const menu = suiteScreenMenu({
-      layer: "inbox-message-actions", source,
-      current: (trigger) => readerRef.current?.contains(trigger) === true && writable(writing()),
-    });
-    const choice = (kind: Response) => {
-      const ref = (item: HTMLDivElement | null) => {
-        if (!item) return;
-        return suiteScreenDestination(item, () => {
-          const panel = item.closest("[data-alpha-suite-layer='inbox-message-actions'][data-state='open']");
-          const opener = readerRef.current?.querySelector("[data-alpha-suite-control='inbox-message-actions']");
-          if (!panel?.id || opener?.getAttribute("aria-controls") !== panel.id || opener.getAttribute("aria-expanded") !== "true"
-            || !screenFullyVisible(item) || !writable(writing())) return undefined;
-          const generation = mail.generation(state.account), owner = mail.generation();
-          const press = { kind, item, accepted: false };
-          opening.current = press;
-          return (anchor) => {
-            const after = writing();
-            return press.accepted && !panel.isConnected && after.open && after.session === session && after.letter.kind === kind
-              && after.letter.account === state.account && after.letter.id === made + 1
-              && anchor.getAttribute("data-alpha-draft") === `${session}/${state.account}/${made + 1}/${generation}`
-              && mail.ownerConfirmed() && mail.generation() === owner && mail.generation(state.account) === generation;
-          };
-        }, source, "local-draft");
-      };
-      return { ref, "data-alpha-suite-control": inboxResponseLayers[kind] };
-    };
-    return { ...menu, choices: {
-      ...(canReply && onReply && { Reply: choice("Reply") }),
-      ...(canReply && onReplyAll && { ReplyAll: choice("ReplyAll") }),
-      ...(onForward && files.length === 0 && { Forward: choice("Forward") }),
-    } };
-  };
+  const { replyTo, ...actions } = readerActions({ ...props, readerRef, opening, state, mail, read, card, visit });
   return (
     <>
       <InboxMessageScreen
         readerRef={readerRef}
-        thinActions={messageActions()}
-        thinBack={visit === undefined ? undefined : { to: searching ? "inbox-search" : "inbox-list", bind: bindBack }}
+        {...actions}
         subject={card?.subject || "(no subject)"}
         sender={senderName(card?.from ?? "")}
         address={from}
@@ -728,9 +752,6 @@ function Opened({ runtime, list, onRefresh, onBegin, thinList }: {
         onArchive={changing("Archive")}
         onTrash={changing("Trash")}
         onAskAlpha={can({ type: "askAlpha" }) ? () => void send({ type: "askAlpha" }) : undefined}
-        onReply={onReply}
-        onReplyAll={onReplyAll}
-        onForward={onForward}
       >
         <div data-screen-withheld="" className="contents">
           {state.fromPhone ? <p className="whitespace-pre-wrap wrap-anywhere">{savedBody ?? "Not saved offline"}</p> : null}
@@ -1236,8 +1257,7 @@ function InboxReady({
   const onBegin = (beginning: Beginning) => {
     const event = { type: "compose", kind: beginning.kind, account: beginning.account, others: 0, files: 0, mib: 0 } as const;
     return beginning.account !== 0 && drafts.can({ ...event, replyTo: false, addressable: true, forwardable: false, policy: { files: 0, mib: 0 } }, "Owner")
-      ? () => runtime.runPromise(begin(beginning))
-      : undefined;
+      ? () => runtime.runPromise(begin(beginning)) : undefined;
   };
   const cards = (number: number) => mail.card(number);
   const canRefresh = can({ type: "refresh" });
@@ -1252,6 +1272,7 @@ function InboxReady({
   const draftsFolder = folder === "DraftsFolder";
   const shelf = draftsState.shelfSelection;
   const selectingDrafts = draftsFolder && shelf.account === account && readable(state);
+  const compose = selectingDrafts ? undefined : onBegin({ kind: "Fresh", account });
   const startDrafts = { type: "startShelfSelection", account } as const;
   const finishDrafts = { type: "endShelfSelection" } as const;
   const reviewDrafts = { type: "reviewShelfDiscard" } as const;
@@ -1406,7 +1427,7 @@ function InboxReady({
           onMarkUnread={chosenChange("MarkUnread")}
           onRefresh={refresh}
           thinOptions={optionsVisit === undefined ? undefined : { open: bindOptions, refresh: bindRefresh }}
-          onCompose={selectingDrafts ? undefined : onBegin({ kind: "Fresh", account })}
+          onCompose={compose ? () => void compose() : undefined}
           composeLayer={readable(state) && !readerOpen && !selecting && !selectingDrafts ? inboxComposeLayer : undefined}
           accounts={accounts}
           onChooseAccount={chooseAccount}
