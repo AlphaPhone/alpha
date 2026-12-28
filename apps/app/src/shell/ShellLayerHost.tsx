@@ -16,6 +16,7 @@ export interface ShellLayerHostProps {
   portalContainer: HTMLElement | null;
   /** Whether this renderer can offer its Ask Alpha dock inside an ordinary layer. */
   offersLayerAssistant?: boolean;
+  onMenuShieldChange?: (covered: boolean) => void;
   children: ReactNode;
 }
 
@@ -23,13 +24,14 @@ export interface ShellLayerHostProps {
  * Contract C2 bridge: connects `@repo/ui`'s `PortalContainerProvider` and `LayerObserverProvider`
  * to shell Back routing (`ui-layer`) without duplicating explicit `Layers.Machine` registrations.
  */
-export function ShellLayerHost({ alpha, portalContainer, offersLayerAssistant = false, children }: ShellLayerHostProps) {
+export function ShellLayerHost({ alpha, portalContainer, offersLayerAssistant = false, onMenuShieldChange, children }: ShellLayerHostProps) {
   const stackRef = useRef<LayerEntry[]>([]);
   const stopDragRef = useRef<(() => void) | undefined>(undefined);
   const [assistantOutlets, setAssistantOutlets] = useState<readonly HTMLDivElement[]>([]);
   const onLayerChange = useCallback((entry: LayerEntry) => {
     stackRef.current = stackRef.current.filter((item) => item.id !== entry.id);
     if (entry.open) stackRef.current.push(entry);
+    onMenuShieldChange?.(stackRef.current.some((layer) => layer.shieldsPage));
     stopDragRef.current?.();
     const front = stackRef.current.at(-1);
     stopDragRef.current = front?.sheet
@@ -48,7 +50,7 @@ export function ShellLayerHost({ alpha, portalContainer, offersLayerAssistant = 
       }
       return Promise.resolve(false);
     });
-  }, [alpha]);
+  }, [alpha, onMenuShieldChange]);
   const assistantOutlet = useMemo(() => ({
     attach: (node: HTMLDivElement | null) => {
       if (!node) return undefined;

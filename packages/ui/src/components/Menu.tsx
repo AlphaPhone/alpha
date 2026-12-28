@@ -82,6 +82,7 @@ export function MenuContent({ align = "end", sideOffset = 0, collisionPadding = 
         sticky={dock ? "always" : undefined}
         className={cn(floatingPanel, "flex min-w-54 flex-col", className, dock && "pointer-events-auto max-h-(--radix-dropdown-menu-content-available-height) overflow-y-auto overscroll-contain in-data-[alpha-menu-beside-sheet]:max-h-full in-data-[alpha-menu-beside-sheet]:max-w-full")}
         data-screen-scrollport={dock ? "" : undefined}
+        data-alpha-menu-modal={scope === "modal" ? "" : undefined}
         {...surface.contentProps}
         {...props}
         {...(scope === "withheld" ? { "data-screen-withheld": "" } : {})}

@@ -744,6 +744,7 @@ function IntegratedApp({ alpha, surface: given }: { readonly alpha: Alpha; reado
   const launcher = canvas?.launcher ?? false;
   const coarse = useSyncExternalStore(watchPrimaryPointer, coarsePointer, () => false);
   const [portalNode, setPortalNode] = useState<HTMLElement | null>(null);
+  const [menuShield, setMenuShield] = useState(false);
   const frame = useCallback((node: HTMLElement | null) => {
     if (!node) return;
     const stopChrome = watchChrome(node, (event) => { void alpha.runtime.runPromise(measureChrome(event)); });
@@ -819,11 +820,12 @@ function IntegratedApp({ alpha, surface: given }: { readonly alpha: Alpha; reado
   const assistantCoversAccess = pageReady && accessCoveredAt(state, false, false);
   const assistantHidden = signingIn || (accessHolding && !assistantCoversAccess);
   const assistantHeld = shellFailed || (layers !== undefined && layers.assistantInert);
+  const pageInert = signingIn ? updating : inert || fullScreen || voiceOverHome;
   const frameStyle = preview
     ? { left: preview.left, top: preview.top, width: preview.width, height: preview.height, transform: `scale(${preview.scale})`, transformOrigin: "top left" }
     : canvas?.covered ? { height: canvas.visible } : undefined;
   return (
-    <ShellLayerHost alpha={alpha} portalContainer={portalNode} offersLayerAssistant={!assistantHidden && !assistantHeld}>
+    <ShellLayerHost alpha={alpha} portalContainer={portalNode} offersLayerAssistant={!assistantHidden && !assistantHeld} onMenuShieldChange={setMenuShield}>
       <main
         data-alpha-native={phone ? "" : undefined}
         data-alpha-launcher={launcher ? "" : undefined}
@@ -848,7 +850,8 @@ function IntegratedApp({ alpha, surface: given }: { readonly alpha: Alpha; reado
             nativeHomeSide && "[--alpha-dock-overlap:0px]",
             nativeHomeSide && !launcher && "[&_[data-alpha-apps-drawer]]:top-0",
           )}
-          inert={signingIn ? updating : inert || fullScreen || voiceOverHome}
+          inert={pageInert || menuShield}
+          data-alpha-menu-background={menuShield && !pageInert ? "" : undefined}
           data-screen-shown={!signingIn && !inert && (fullScreen || voiceOverHome) ? "" : undefined}
           data-screen-lowers={!signingIn && !inert && fullScreen ? "" : undefined}
         >

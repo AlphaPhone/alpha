@@ -470,8 +470,9 @@ function menuTriggerLabel(layer: Element): string {
   const id = layer.getAttribute("aria-labelledby")?.trim();
   if (!id || layer.id === "") return "";
   const trigger = layer.ownerDocument.getElementById(id);
+  const inert = layer.hasAttribute("data-alpha-menu-modal") ? "[inert]:not([data-alpha-shell-page][data-alpha-menu-background])" : "[inert]";
   if (!(trigger instanceof HTMLButtonElement) || !trigger.matches(":is([aria-haspopup='menu'],[aria-haspopup='dialog'])[aria-expanded='true']")
-    || trigger.getAttribute("aria-controls") !== layer.id || trigger.closest(`${outside},[data-secret],[hidden],[inert]`) !== null
+    || trigger.getAttribute("aria-controls") !== layer.id || trigger.closest(`${outside},[data-secret],[hidden],${inert}`) !== null
     || !rendered(trigger)) return "";
   return plain(trigger.getAttribute("aria-label") ?? "");
 }

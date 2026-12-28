@@ -115,6 +115,8 @@ describe("Ask Alpha dock", () => {
     const newFolder = menu.getByRole("menuitem", { name: "New folder", exact: true });
     await expect.element(newFolder).toBeVisible();
     await expect.poll(() => menu.element().contains(document.activeElement)).toBe(true);
+    button.focus();
+    expect(menu.element().contains(document.activeElement)).toBe(true);
     expect(menu.element().querySelector("[data-alpha-menu-dock], [data-alpha-assistant-in-layer]")).toBeNull();
     const dock = document.querySelector('section[aria-label="Ask Alpha"]');
     expect(dock).not.toBeNull();

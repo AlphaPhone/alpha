@@ -10,6 +10,8 @@ export interface LayerEntry {
   open: boolean;
   dismiss: () => void;
   active?: () => boolean;
+  /** The shell page behind this menu must not be focusable through the assistant's shared focus scope. */
+  shieldsPage?: boolean;
   /** Grip-bearing panel, so its host can route a drag through this same layer's dismissal. */
   sheet?: HTMLElement;
 }
@@ -128,7 +130,8 @@ export function useLayerRef<T extends HTMLElement>(kind: LayerKind, forwarded?: 
     activeRef.current = { node, dismiss, cleanup };
     if (kind === "DialogLayer") drawDialog(node, true);
     const sheet = node.hasAttribute("data-alpha-sheet") ? node : undefined;
-    onLayerChange?.({ id, kind, open: true, dismiss, active: () => node.isConnected, sheet });
+    const shieldsPage = kind === "MenuLayer" && node.hasAttribute("data-alpha-menu-modal");
+    onLayerChange?.({ id, kind, open: true, dismiss, active: () => node.isConnected, sheet, shieldsPage });
   }, [id, kind, onLayerChange, forwarded]);
 }
 
