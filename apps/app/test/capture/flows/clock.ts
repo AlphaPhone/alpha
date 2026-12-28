@@ -343,7 +343,11 @@ export const clock: AreaFlows = {
         await page.getByRole("dialog").getByLabel("Search cities").fill("Tokyo");
         await shot("Tokyo is already pinned: Added, not offered again");
         await page.keyboard.press("Escape");
-        await chooseOption(page, "London options", "Move up");
+        await tap(page, "London options");
+        const moveUp = page.getByRole("menuitem", { name: "Move up", exact: true });
+        await moveUp.waitFor();
+        await shot("London city options before moving up");
+        await moveUp.click();
         await page.getByRole("button", { name: /^(London|Tokyo) options$/ }).first().and(page.getByRole("button", { name: "London options" })).waitFor();
         await shot("London moved up");
         await chooseOption(page, "Tokyo options", "Remove");

@@ -16,6 +16,7 @@ export interface SeenScreen {
   readonly root?: Element;
   readonly tab?: string;
   readonly layer?: string;
+  readonly panelTitle?: string;
   readonly heading?: string;
   readonly controls: readonly SeenControl[];
   readonly text: string;
@@ -617,10 +618,11 @@ export function seeScreen(doc: Document): SeenScreen | undefined {
   breakLine(reading);
   const controls = toldApart(rawControls);
   const tab = controls.find(({ control }) => control.role === "tab" && control.value === "selected")?.control.label;
+  const panelTitle = front === undefined ? undefined : layerName(front, surface);
   return {
     root,
     ...(tab === undefined ? {} : { tab }),
-    ...(front === undefined ? {} : { layer: layerName(front, surface) }),
+    ...(panelTitle === undefined ? {} : { layer: panelTitle, panelTitle }),
     ...(reading.heading === undefined || reading.heading === "" ? {} : { heading: reading.heading }),
     controls,
     text: reading.lines.join("\n"),

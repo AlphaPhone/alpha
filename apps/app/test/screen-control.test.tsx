@@ -304,6 +304,13 @@ describe("screen-dom and screen-control security hardening", () => {
     expect(enabled).toContain("Next (3) (selected)");
     expect(enabled).not.toMatch(/Choose a swatch|Export|Locked format|Private|Medium/u);
     expect(list("List the enabled controls and press Apply")).toBeUndefined();
+    const panel = "Which panel is open and which fields are on it?";
+    expect(list(panel)?.match(/Style choices/gu)).toHaveLength(1);
+    dialog.setAttribute("aria-label", "Swatch editor");
+    const current = list(panel);
+    expect(current).toContain("Swatch editor");
+    expect(current).toContain("Instructions (field)");
+    expect(current).not.toMatch(/Private|Background title|Decorative title|Medium/u);
 
     document.body.innerHTML = "";
     const phone = createRoot(mountPage(""));
@@ -932,6 +939,13 @@ describe("what Ask Alpha sees and presses under its own chat", () => {
       expect(answer).toContain("Crypto (selected)");
       expect(answer).toContain("Passes & Cards");
       expect(answer).not.toMatch(/balance|address|Receive|Add|0x5290|7EcDhSYG/iu);
+    });
+    expect(world.ask.metadata).toHaveLength(0);
+    await askInHost("List the visible buttons");
+    await vi.waitFor(() => {
+      const answer = [...document.querySelectorAll("[role='log'] article")].at(-1)?.textContent;
+      expect(answer).toContain("Receive");
+      expect(answer).not.toMatch(/wallet-sections|balance|address|0x5290/iu);
     });
     expect(world.ask.metadata).toHaveLength(0);
     world.ask.nextReplyChunks = ["I can see the Wallet tabs and Receive."];
