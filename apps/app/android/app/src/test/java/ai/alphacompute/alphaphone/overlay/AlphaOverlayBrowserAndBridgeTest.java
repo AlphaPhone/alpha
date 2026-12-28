@@ -15,6 +15,7 @@ import static org.robolectric.util.ReflectionHelpers.setField;
 import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
 import ai.alphacompute.control.AlphaAccessibilityService;
 import ai.alphacompute.control.AlphaControlPolicy;
+import ai.alphacompute.ipc.AlphaIpcContract;
 import android.app.Activity;
 import android.app.Application;
 import android.content.Context;
@@ -525,6 +526,19 @@ public final class AlphaOverlayBrowserAndBridgeTest {
         );
         assertEquals("com.example.reader", liveExternal.packageName);
         assertNull(liveExternal.browserPage);
+        // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+        var bounds = new Rect(0, 0, 100, 40);
+        var nodes = List.of(node("Page text"),
+            new AlphaAccessibilityService.SerializedNode("n2", "EditText", "", "Private draft", "", "Find", bounds, true, true, false, false),
+            new AlphaAccessibilityService.SerializedNode("n3", "Button", "", "Next", "", "", bounds, true, false, false, false),
+            new AlphaAccessibilityService.SerializedNode("n4", "Button", "", "Previous", "", "", bounds, false, false, false, false),
+            new AlphaAccessibilityService.SerializedNode("n5", "EditText", "", "", "", "Secret", bounds, false, true, false, true));
+        assertEquals("Reader\n\nField “Find”.",
+            AlphaOverlayChatClient.externalControls("Reader", nodes, AlphaIpcContract.screenRead("Which fields are visible?")));
+        assertEquals("Reader\n\nButton “Next”.",
+            AlphaOverlayChatClient.externalControls("Reader", nodes, AlphaIpcContract.screenRead("List the enabled buttons")));
+        assertEquals("Reader\n\nField “Find”. Button “Next”. Button “Previous” (disabled).",
+            AlphaOverlayChatClient.externalControls("Reader", nodes, AlphaIpcContract.screenRead("What controls are visible?")));
 
         AlphaAccessibilityService.CapturedObservation protectedNoPrimary = new AlphaAccessibilityService.CapturedObservation(
             0, "", "", null, AlphaControlPolicy.ScreenProtection.ScreenLocked, 0, -1, List.of()

@@ -220,7 +220,11 @@ public final class AlphaIpcContract {
     }
 
     public enum ScreenRead {
-        NONE, CURRENT, WITH_SCROLL_REQUEST, AVAILABLE_CONTROLS, FIELDS, AVAILABLE_FIELDS, BUTTONS, AVAILABLE_BUTTONS;
+        NONE, CURRENT, WITH_SCROLL_REQUEST, CONTROLS, AVAILABLE_CONTROLS, FIELDS, AVAILABLE_FIELDS, BUTTONS, AVAILABLE_BUTTONS;
+
+        public boolean controlsOnly() {
+            return this == CONTROLS || this == AVAILABLE_CONTROLS || role() != null;
+        }
 
         public boolean enabledOnly() {
             return this == AVAILABLE_CONTROLS || this == AVAILABLE_FIELDS || this == AVAILABLE_BUTTONS;
@@ -252,7 +256,8 @@ public final class AlphaIpcContract {
             boolean enabled = words.contains("available") || words.contains("enabled");
             if (words.contains("fields")) return enabled ? ScreenRead.AVAILABLE_FIELDS : ScreenRead.FIELDS;
             if (words.contains("buttons")) return enabled ? ScreenRead.AVAILABLE_BUTTONS : ScreenRead.BUTTONS;
-            return enabled ? ScreenRead.AVAILABLE_CONTROLS : ScreenRead.CURRENT;
+            if (words.contains("controls")) return enabled ? ScreenRead.AVAILABLE_CONTROLS : ScreenRead.CONTROLS;
+            return ScreenRead.CURRENT;
         }
         if (command.length() > 160) return ScreenRead.NONE;
         var followUp = SCREEN_FOLLOW_UP.matcher(command);

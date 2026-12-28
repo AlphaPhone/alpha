@@ -2629,7 +2629,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             if (readingScreen && screen != null && screen.canShare()
                 && (nativePage || (!screen.ownedDirectActionApp
                     && (coreScreen == null || !coreScreen.admittedOwnedApp().getAsBoolean())))) {
-                String observed = readExternalScreen(screen, leaseSourceCurrent, reveal);
+                String observed = readExternalScreen(screen, screenRead, leaseSourceCurrent, reveal);
                 BooleanSupplier source = SCREEN_UNAVAILABLE.equals(observed) ? null : () ->
                     leaseSourceCurrent.getAsBoolean() && (!nativePage ||
                         sameBrowserPage(screen, AlphaContextRegistryService.currentActiveContextJson()));
@@ -2932,9 +2932,26 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         return summarizeExternalScreen(source.prepared, source.appLabel, "", words);
     }
 
-    private String readExternalScreen(ScreenSnapshot source, BooleanSupplier current, Supplier<Runnable> reveal) {
+    static String externalControls(String app, List<AlphaAccessibilityService.SerializedNode> nodes, AlphaIpcContract.ScreenRead read) {
+        List<String> labels = new ArrayList<>();
+        for (var node : nodes) {
+            if (node == null || node.sensitive) continue;
+            boolean field = node.editable || "EditText".equals(node.role);
+            boolean enabled = field ? node.editable : node.clickable;
+            if (!field && !enabled && !"Button".equals(node.role) && !"ImageButton".equals(node.role)) continue;
+            if (read.enabledOnly() && !enabled) continue;
+            if (read.role() != null && !read.role().equals(field ? "field" : "button")) continue;
+            String name = sanitizePlainLine(firstNonBlank(field ? null : node.text, node.contentDescription, node.hintText), 120);
+            if (name.isBlank()) continue;
+            labels.add((field ? "Field" : "Button") + " “" + name + "”" + (enabled ? "." : " (disabled)."));
+            if (labels.size() == MAX_CONTEXT_NODES) break;
+        }
+        return app + "\n\n" + (labels.isEmpty() ? "I don’t see any matching controls on this screen." : String.join(" ", labels));
+    }
+
+    private String readExternalScreen(ScreenSnapshot source, AlphaIpcContract.ScreenRead read, BooleanSupplier current, Supplier<Runnable> reveal) {
         if (NATIVE_BROWSER_PACKAGE.equals(source.packageName)) {
-            if (!current.getAsBoolean()) return SCREEN_UNAVAILABLE;
+            if (read.controlsOnly() || !current.getAsBoolean()) return SCREEN_UNAVAILABLE;
             var fresh = pageReader.apply(source);
             if (fresh == null || !current.getAsBoolean()) return SCREEN_UNAVAILABLE;
             String text = fresh.browserPage.text();
@@ -2948,8 +2965,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             var shown = prepared == null ? null : summarizeExternalScreen(prepared, source.appLabel, "", prepared.observation().nodes);
             String status = shown == null ? "window_changed" : shown.readableNodes == 0 ? "no_visible_text" : "available";
             Log.d(TAG, "event=external_screen_read status=" + status);
-            return shown != null && shown.readableNodes > 0 && prepared.isFocusedCurrent() && current.getAsBoolean()
-                ? shown.summary : SCREEN_UNAVAILABLE;
+            if (shown == null || shown.readableNodes == 0 || !prepared.isFocusedCurrent() || !current.getAsBoolean()) return SCREEN_UNAVAILABLE;
+            return read.controlsOnly() ? externalControls(shown.appLabel, prepared.observation().nodes, read) : shown.summary;
         } finally {
             restore.run();
         }

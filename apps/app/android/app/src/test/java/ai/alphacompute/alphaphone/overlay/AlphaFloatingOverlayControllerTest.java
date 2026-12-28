@@ -2259,6 +2259,8 @@ public final class AlphaFloatingOverlayControllerTest {
         var cancel = nativeAction("notes", draft, "button", "Cancel");
         var dialog = AlphaNativeScreen.Offer.parse(notes, List.of(name, cancel), 1);
         assertEquals("New folder", dialog.text());
+        assertEquals("New folder is open in Notes. Field “Folder name”.",
+            dialog.summary(AlphaIpcContract.screenRead("Which panel is open and which fields are on it?"), "Notes"));
         JSONObject metadata = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, dialog));
         var controls = metadata.getJSONObject("screen").getJSONArray("controls");
         assertEquals(2, controls.length());

@@ -843,7 +843,11 @@ final class AlphaNativeScreen {
         }
     }
 
-    record Offer(String view, String layer, long revision, Map<Control, OfferedAction> actions, String text) {
+    record Offer(String view, String layer, long revision, Map<Control, OfferedAction> actions, String title, String labels) {
+        String text() {
+            return title == null ? labels : title;
+        }
+
         String localAssistantSummary(ScreenRead read) {
             String panel = switch (layer) {
                 case ASSISTANT_CHAT -> "Chat";
@@ -854,7 +858,7 @@ final class AlphaNativeScreen {
                 case ASSISTANT_VOICE_FALLBACK -> "Voice input";
                 default -> null;
             };
-            if (panel == null || !"assistant".equals(view) || actions.isEmpty() || !text.isBlank()) return ASSISTANT_UNSEEN;
+            if (panel == null || !"assistant".equals(view) || actions.isEmpty() || !text().isBlank()) return ASSISTANT_UNSEEN;
             return "The Assistant app is showing " + panel + ". " + controlNames(read);
         }
 
@@ -863,11 +867,12 @@ final class AlphaNativeScreen {
         }
 
         String summary(ScreenRead read, String app) {
-            String visibleText = text.strip();
-            if (actions.isEmpty() && (visibleText.isEmpty() || read.role() == null)) return visibleText;
+            String visibleText = read.controlsOnly() ? Objects.toString(title, "").strip() : text().strip();
+            if (actions.isEmpty() && (!read.controlsOnly() || !visibleText.isEmpty())) return visibleText;
+            if (actions.isEmpty() && text().isBlank()) return "";
             String names = controlNames(read);
             if (read.role() != null) {
-                String heading = visibleText.isEmpty() || visibleText.equals(app) || "notes".equals(view)
+                String heading = visibleText.isEmpty() || visibleText.equals(app)
                     ? "The current view is " + app : visibleText + " is open in " + app;
                 return heading + ". " + names;
             }
@@ -961,7 +966,7 @@ final class AlphaNativeScreen {
                 if ("heading".equals(extras.get("role"))) {
                     if (actions.size() != 1 || extras.size() != 6 || !(extras.get("label") instanceof String heading)
                         || !app.layers().getOrDefault(place, Set.of()).contains(new Control("heading", heading))) return null;
-                    return new Offer(app.view(), place, version, Map.of(), heading);
+                    return new Offer(app.view(), place, version, Map.of(), heading, "");
                 }
                 if ((NATIVE_NOTES_OPTIONS.equals(place) || NATIVE_NOTES_SELECTION.equals(place) || NATIVE_NOTES_FOLDER.equals(place)
                     || FILES_NAME_DRAFTS.contains(place) || BROWSER_FIND.equals(place))
@@ -1293,7 +1298,7 @@ final class AlphaNativeScreen {
                 case HUD_DIGEST -> "Digest";
                 default -> NativeSettingsScreen.OWNER_PAGES.getOrDefault(layer, "");
             };
-            return new Offer(app.view(), layer, revision, byControl, title);
+            return new Offer(app.view(), layer, revision, byControl, title, "");
         }
 
         private static Offer suiteWeb(App app, SuiteScreenObservation.Profile profile, List<DirectAction> actions, long generation) {
@@ -1305,7 +1310,7 @@ final class AlphaNativeScreen {
                 ? SuiteScreenObservation.labels(extras.getString(SuiteScreenObservation.LABELS)) : null;
             String text = labels == null ? "" : String.join("\n", labels);
             if (!extras.containsKey(SuiteScreenObservation.OFFER)) {
-                return labels == null ? null : new Offer(app.view(), "notes-list", generation, Map.of(), text);
+                return labels == null ? null : new Offer(app.view(), "notes-list", generation, Map.of(), null, text);
             }
             SuiteScreenObservation.Offer offer = SuiteScreenObservation.offer(profile, extras.getString(SuiteScreenObservation.OFFER));
             if (offer == null) return null;
@@ -1317,7 +1322,7 @@ final class AlphaNativeScreen {
                     control.id() == null && reviewId == null ? null : action,
                     control.id(), reviewId, control.consequence(), control.disabled(), control.value()));
             }
-            return new Offer(app.view(), offer.layer(), offer.revision(), byControl, offer.publicTitle() == null ? text : offer.publicTitle());
+            return new Offer(app.view(), offer.layer(), offer.revision(), byControl, offer.publicTitle(), text);
         }
 
         private static boolean admitted(App app, String layer, Control control) {
