@@ -1247,8 +1247,10 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
   const standalone = use(StandaloneView) === "Reminders";
   const [searchDraft, setSearchDraft] = useState<SearchDraft>({ query: "", revision: 0 });
   const shownSearch = useDeferredValue(searchDraft);
-  const [listDialog, setListDialog] = useState<{ readonly open: boolean; readonly editing: ReminderListRecord | null }>({ open: false, editing: null });
-  const { snapshot, hiddenIds, syncError } = storeView;
+  const [listDialog, setListDialog] = useState<
+    { readonly open: false; readonly editing: null } | { readonly open: true; readonly editing: ReminderListRecord | null; readonly owner: number | null }
+  >({ open: false, editing: null });
+  const { snapshot, hiddenIds, syncError, source } = storeView;
   const { review, deletingList, confirmClear, reviewDeletion, reviewClear, closeReview } = useBulkReview(state, snapshot);
   const listNames = useMemo(() => new Map(snapshot.lists.map((list) => [list.id, list.name])), [snapshot.lists]);
   const counts = useMemo(() => computeSmartCounts(snapshot.items, hiddenIds, nowMs), [snapshot.items, hiddenIds, nowMs]);
@@ -1309,8 +1311,9 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
   const listEditorReturn = buildRemindersListEditorReturn({
     runtime, state, store, storeView, standalone, open: listDialog.open, ordinaryList, listLayer, marker, editing: listDialog.editing,
   });
-  const refreshingOverview = standalone && !drilledIn && state.sync.status === "Loading";
-  const searchScoped = !drilledIn && state.front && (state.sync.status === "Loaded" || refreshingOverview) && syncError === null
+  const refreshing = standalone && state.sync.status === "Loading";
+  const readyOrRefreshing = (state.sync.status === "Loaded" || refreshing) && syncError === null;
+  const searchScoped = !drilledIn && state.front && readyOrRefreshing
     && !listDialog.open && deletingList === null && !confirmClear;
   const settledSearch = searchScoped && shownSearch === searchDraft && searching === state.searchOpen;
   const searchVisit = JSON.stringify([marker, snapshot.version]);
@@ -1349,7 +1352,7 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
   const handleQuickAdd = (title: string, dueDate: string | null): Promise<boolean> =>
     runtime.runPromise(createReminderItem({ listId: activeListId, title, dueDate })).then((created) => created !== undefined, () => false);
   const quickReady = drilledIn
-    ? (activeView.tag === "Smart" || shownCustomList) && state.sync.status === "Loaded" && syncError === null
+    ? (activeView.tag === "Smart" || shownCustomList) && readyOrRefreshing
     : searchBindings !== undefined && searchDraft.query === "";
   const quickAdd = (
     <QuickAddBar key={state.owner} nowMs={nowMs} defaultDate={defaultQuickDue} canCreate={canCreateItem} layer={listLayer}
@@ -1361,7 +1364,9 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
   );
   const handleListSubmit = (name: string, color: ReminderListColor, icon: ReminderListIcon): Promise<boolean> =>
     runtime.runPromise(listDialog.editing ? updateReminderList(listDialog.editing.id, name, color, icon) : createReminderList(name, color, icon)).then((saved) => saved !== undefined, () => false);
-  const openListDialog = (editingList: ReminderListRecord | null) => setListDialog({ open: true, editing: editingList });
+  const openListDialog = (editingList: ReminderListRecord | null) => setListDialog({
+    open: true, editing: editingList, owner: source === "cache" ? null : state.owner,
+  });
   const sharedItemProps = { listNames, nowMs, canCompleteItem, canModifyItem, canDeleteItem, onToggleComplete: handleToggleComplete, onSnooze: handleSnoozeItem, onToggleFlag: handleToggleFlag, onDelete: handleDeleteItem, onEdit: openEditEditor };
   const groupsFor = (model: RemindersState, read: typeof storeView, time: number) => {
     const { view, sort, filter } = model;
@@ -1391,7 +1396,7 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
   ) : (
     <>
       <section aria-label="Reminders" data-alpha-suite-layer={retainedSearch === undefined ? listLayer : remindersSearch}
-        aria-busy={refreshingOverview || undefined}
+        aria-busy={refreshing || undefined}
         data-alpha-suite-ready={retainedSearch?.mark ?? readiness} data-alpha-reminders-row-visit={rowVisit?.mark}
         className={cn("flex min-h-0 flex-1 flex-col", launcherTop)}>
         <RemindersHeader
@@ -1488,7 +1493,7 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
       />
     </>
   );
-  const { source } = storeView;
-  const unverified = source === "cache" || (source === "empty" ? editing : source.owner !== state.owner);
+  const unverified = source === "cache" || (typeof source === "object" && source.owner !== state.owner)
+    || (listDialog.open && listDialog.owner !== state.owner);
   return <div className="contents" data-screen-withheld-view={unverified ? "" : undefined}>{content}</div>;
 }

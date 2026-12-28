@@ -853,25 +853,55 @@ it('Opens a custom list from standalone Ask Alpha when there are no reminders ye
   await expect.element(page.getByRole("heading", { name: "Private errands", exact: true })).toBeVisible();
 
   // spec/app/reminders/index.md, "Story: Sync with the resident agent and recover across restarts"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+  const back = page.getByRole("button", { name: "Back", exact: true });
+  const cached = page.getByRole("button", { name: "Private errands 0", exact: true });
+  await back.click();
+  await expect.element(cached).toBeVisible();
   await initial.close();
   world.reminders.failStatus = 503;
   const restored = await openRemindersOnHome(world, "watch-app");
   await expect.element(page.getByText("Offline", { exact: true })).toBeVisible();
-  const cached = page.getByRole("button", { name: "Private errands 0", exact: true });
   await expect.element(cached).toBeVisible();
-  expect(bridge()?.read()).toBeNull();
-  expect(screenShown("reminders", 2, false, true, false)).toBeUndefined();
+  const privateScreen = () => {
+    expect(bridge()?.read()).toBeNull();
+    expect(screenShown("reminders", 2, false, true, false)).toBeUndefined();
+  };
+  privateScreen();
   expect(bridge()?.perform(handle)).toBe("refused");
   await cached.click();
   await expect.element(page.getByRole("heading", { name: "Private errands", exact: true })).toBeVisible();
-  expect(bridge()?.read()).toBeNull();
-  await page.getByRole("button", { name: "Back", exact: true }).click();
+  privateScreen();
+  await back.click();
+  await page.getByRole("button", { name: "Manage Private errands", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Rename list", exact: true }).click();
+  const rename = page.getByRole("dialog", { name: "Edit list", exact: true });
+  await expect.element(rename).toBeVisible();
   world.reminders.lists.splice(1);
   world.reminders.failStatus = undefined;
   const runtime = reminders.runtime(restored.alpha);
   await runtime.runPromise(syncRemindersNow());
   await until(restored.alpha, runtime, Reminders, (state) => state.sync.status === "Loaded" && !state.again);
+  await expect.element(rename.getByRole("textbox", { name: "Name", exact: true })).toHaveValue("Private errands");
+  privateScreen();
+  await rename.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect.element(cached).not.toBeInTheDocument();
-  await expect.poll(() => bridge()?.read()?.offer?.controls.find(({ label }) => label === "Quick add reminder")?.id).toBeDefined();
-  expect(restored.writes).toEqual([]);
+  const quick = () => bridge()?.read()?.offer?.controls.find(({ label }) => label === "Quick add reminder")?.id;
+  await expect.poll(quick).toBeDefined();
+
+  // spec/app/reminders/editor.md, "Closing discards the open editor from any of its pages, and reopening after a restart keeps an open unsaved draft editable"
+  await page.getByRole("button", { name: "New reminder", exact: true }).click();
+  const title = page.getByRole("textbox", { name: "Title", exact: true });
+  await title.fill("Private unsaved errand");
+  await until(restored.alpha, runtime, Editor, (state) => state.open && state.draft.edits > 0);
+  await restored.close();
+  const reopened = await openRemindersOnHome(world, "watch-app");
+  await until(reopened.alpha, reminders.runtime(reopened.alpha), Reminders, (state) => state.sync.status === "Loaded" && !state.again);
+  await expect.element(title).toHaveValue("Private unsaved errand");
+  privateScreen();
+  await title.fill("Still editable");
+  await expect.element(title).toHaveValue("Still editable");
+  privateScreen();
+  await back.click();
+  await expect.poll(quick).toBeDefined();
+  expect([initial.writes, restored.writes, reopened.writes]).toEqual([[], [], []]);
 }, 20_000);
