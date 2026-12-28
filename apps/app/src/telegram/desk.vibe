@@ -69,6 +69,11 @@ export interface TelegramListRead {
   started(ticket: number): void
 }
 
+export interface TelegramRetry {
+  readonly failed: TelegramShown
+  readonly started?: (loaded: () => boolean) => void
+}
+
 type TrackedListRead = Extract<ChatListMachine.Event, { type: "search" | "loadMore" }>
 
 /** The owner's Telegram account as the agent holds it, and what the Telegram screen shows of it. */
@@ -114,7 +119,7 @@ export service TelegramDesk {
   approve(): void!!
   decline(): void!!
   /** Read the sign-in, the list and the open chat again, and show what changed. */
-  look(): void!!
+  look(retry?: TelegramRetry): void!!
 }
 
 /** The client of eliza's Telegram routes, carried to the agent through the page's agent service. */
@@ -524,6 +529,7 @@ const made = effect {
   const media = createShelf<TelegramMedia>(new Map())
   let photoSession = ""
   let photoGeneration = 0
+  let statusTicket = 0
 
   let typed = 0
   let chatSearchTicket = 0
@@ -556,7 +562,7 @@ const made = effect {
   })
 
   // spec/app/telegram/index.md, "The chats show only while the agent says the account is signed in, and sign-in shows otherwise"
-  effect function took(status: Status): void!! {
+  effect function took(status: Status): (number | undefined)!! {
     const signedIn = telegramShowsChats(status.auth.stage)
     const changedAccount = setPhotoAccount(telegramSession(status))
     const generation = photoGeneration
@@ -564,11 +570,17 @@ const made = effect {
     if (changedAccount && (try lists.view()).state.credentialRev > 0) try lists.send({ type: "sessionChanged", credentialRev: 0, signedIn: false })
     if (changedAccount && (try chats.view()).state.signedIn) try chats.send({ type: "sessionChanged", signedIn: false })
     const list = (try lists.view()).state
-    if (signedIn && status.auth.credentialRev > list.credentialRev) try lists.send({ type: "sessionChanged", credentialRev: status.auth.credentialRev, signedIn: true })
+    let opened: number | undefined
+    if (signedIn && status.auth.credentialRev > list.credentialRev) {
+      const credentialRev = status.auth.credentialRev
+      if (try lists.send({ type: "sessionChanged", credentialRev, signedIn: true })) {
+        opened = ChatListMachine.sessionChanged(list, credentialRev, true).state.list.ticket
+      }
+    }
     if (!signedIn && list.credentialRev > 0) try lists.send({ type: "sessionChanged", credentialRev: 0, signedIn: false })
     if (signedIn !== (try chats.view()).state.signedIn) try chats.send({ type: "sessionChanged", signedIn })
     const proposals = signedIn ? (client.proposals() catch () => undefined) : undefined
-    if (generation !== photoGeneration) return
+    if (generation !== photoGeneration) return undefined
     if (changedAccount) {
       chatSearchTicket += 1
       profileTicket += 1
@@ -581,6 +593,7 @@ const made = effect {
       ...(changedAccount ? { found: undefined, chatFound: undefined, chatSearching: false, person: undefined, missing: false, profile: undefined, profileLoading: false, profileError: undefined, meAbout: undefined, pinnedByChat: {}, openedFrom: undefined, botCommands: [] } : {}),
       proposal: proposals === undefined ? (signedIn && !changedAccount ? shown.get().proposal : undefined) : proposals.pending,
     })
+    return opened
   }
 
   // spec/app/telegram/index.md, "The open chat is read again when its row in the list names a newer message than the chat shows"
@@ -597,10 +610,13 @@ const made = effect {
   }
 
   // spec/app/telegram/index.md, "Telegram says it is not on the phone while the agent answers that it has no Telegram, instead of waiting for a sign-in"
-  effect function look(): void!! {
+  effect function look(retry?: TelegramRetry): void!! {
+    if (retry && (shown.get() !== retry.failed || !retry.failed.unreachable || retry.failed.absent || retry.failed.status !== undefined)) return
+    const mine = ++statusTicket
     const generation = photoGeneration
+    if (retry) try show({ unreachable: false })
     const status = client.status() catch effect (failure) => {
-      if (generation !== photoGeneration) return undefined
+      if (mine !== statusTicket || generation !== photoGeneration) return undefined
       if (failure instanceof TelegramAccountRefused && !telegramOffered(failure.status)) {
         if (setPhotoAccount("")) typed += 1
         try show({ status: undefined, absent: true, unreachable: false, found: undefined, person: undefined, openedFrom: undefined })
@@ -609,10 +625,23 @@ const made = effect {
       }
       return undefined
     }
-    if (generation !== photoGeneration) return
-    if (status !== undefined) try took(status)
+    if (mine !== statusTicket || generation !== photoGeneration) return
+    if (status === undefined && shown.get().status === undefined) return
+    let opened = status === undefined ? undefined : try took(status)
+    if (mine !== statusTicket) return
     const list = (try lists.view()).state
-    if (ChatListMachine.enabled(list, { type: "refresh" })) try lists.send({ type: "refresh" })
+    if ((!retry || opened === undefined) && ChatListMachine.enabled(list, { type: "refresh" })) {
+      const refreshed = try lists.send({ type: "refresh" })
+      if (refreshed && retry) opened = ChatListMachine.refresh(list).state.list.ticket
+    }
+    if (retry?.started && status !== undefined && opened !== undefined) {
+      const issued = opened
+      retry.started(() => {
+        const current = shown.get()
+        return mine === statusTicket && current.status === status && current.list.state.credentialRev === status.auth.credentialRev
+          && current.list.state.list.ticket === issued && current.list.state.list.status === "Loaded"
+      })
+    }
     try caughtUp()
     try show({})
   }

@@ -91,6 +91,7 @@ import {
   type TelegramMedia,
   type TelegramMediaEntry,
   type TelegramPhotos,
+  type TelegramRetry,
   type TelegramShown,
   isDownloadableMedia,
   isInlineImageMedia,
@@ -245,6 +246,42 @@ function Field({ id, label, children }: { id: string; label: string; children: R
   );
 }
 
+function TelegramUnreachable({ runtime, shown }: { runtime: TelegramRuntime; shown: TelegramShown }) {
+  const standalone = use(StandaloneView) === "Telegram";
+  const retryRead = useRef<TelegramRetry | undefined>(undefined);
+  const bindRetry: RefCallback<HTMLButtonElement> = (button) => {
+    if (!button) return;
+    return suiteScreenDestination(button, () => {
+      const desk = runtime.runSync(TelegramDesk);
+      if (!button.isConnected || desk.shown.get() !== shown) return undefined;
+      let loaded: (() => boolean) | undefined;
+      retryRead.current = { failed: shown, started: (current) => { loaded = current; } };
+      return (anchor) => {
+        const latest = desk.shown.get();
+        const visit = telegramListVisit(latest);
+        const list = anchor.querySelector("[data-alpha-telegram-list-read]");
+        return !button.isConnected && loaded?.() === true && visit !== undefined && hasMessagingListVisit(anchor, visit)
+          && !latest.unreachable && latest.proposal === undefined && latest.conversation.state.chat === ""
+          && list !== null && list.getAttribute("data-alpha-telegram-list-read") === String(latest.list.state.list.ticket)
+          && (list.checkVisibility?.() ?? list.getClientRects().length > 0);
+      };
+    }, shown, "read");
+  };
+  const retry = () => {
+    const read = retryRead.current ?? { failed: shown };
+    retryRead.current = undefined;
+    run(runtime, (desk) => desk.look(read));
+  };
+  return (
+    <EmptyState title="Telegram unreachable" icon={<MessageSquare />}
+      data-alpha-suite-layer={standalone ? "telegram-list-unreachable" : undefined} data-alpha-suite-describe="notice">
+      <p className="text-sm text-muted-foreground">Could not reach the Alpha agent. Start Alpha or try again.</p>
+      <Button variant="secondary" onClick={retry} ref={standalone ? bindRetry : undefined}
+        data-alpha-suite-control={standalone ? "telegram-chat-filters" : undefined} data-consequence="none">Try again</Button>
+    </EmptyState>
+  );
+}
+
 function SignIn({ runtime, shown, onBack }: { runtime: TelegramRuntime; shown: TelegramShown; onBack?: (() => void) | undefined }) {
   const [countryCode, setCountryCode] = useState(DEFAULT_TELEGRAM_COUNTRY.code);
   const [phone, setPhone] = useState("");
@@ -257,12 +294,7 @@ function SignIn({ runtime, shown, onBack }: { runtime: TelegramRuntime; shown: T
         {shown.absent
           ? <EmptyState title="Telegram isn’t on this phone yet" icon={<MessageSquare />} />
           : shown.unreachable
-            ? (
-              <EmptyState title="Telegram unreachable" icon={<MessageSquare />}>
-                <p className="text-sm text-muted-foreground">Could not reach the Alpha agent. Start Alpha or try again.</p>
-                <Button variant="secondary" onClick={() => run(runtime, (desk) => desk.look())}>Try again</Button>
-              </EmptyState>
-            )
+            ? <TelegramUnreachable runtime={runtime} shown={shown} />
             : <div className="flex justify-center py-8"><Spinner label="Loading Telegram" /></div>}
       </Screen>
     );
