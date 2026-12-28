@@ -48,9 +48,22 @@ effect function persistEditorDraft(fields: ReminderEditorFields): void!!(KeyValu
 }
 
 /** Clear any saved draft fields from `KeyValueStore`. */
-export effect function clearPersistedDraft(): void!!(KeyValueStore.KeyValueStore | EditorDraftShelf) {
+effect function clearPersistedDraft(): void!!(KeyValueStore.KeyValueStore | EditorDraftShelf) {
   ;(try EditorDraftShelf).shelf.reset()
   try ignore((try KeyValueStore.KeyValueStore).remove(draftKey))
+}
+
+/** Land the submitted revision and keep any edits made since Save bound to the same reminder. */
+export effect function landReminderDraft(saved: ReminderItemRecord): void!!(Editor.Machine | KeyValueStore.KeyValueStore | EditorDraftShelf) {
+  const editor = try Editor.Machine
+  const landed = editor.send({ type: "landed" }) catch () => undefined
+  if (landed === undefined || (try editor.get()) !== landed) return
+  if (!landed.open) {
+    try clearPersistedDraft()
+    return
+  }
+  const latest = (try EditorDraftShelf).shelf.snapshot()
+  try persistEditorDraft({ ...latest, itemId: saved.id, revision: saved.revision })
 }
 
 /** Close the editor page cleanly and discard any persisted draft in `KeyValueStore`. */
