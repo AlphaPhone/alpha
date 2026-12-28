@@ -1,6 +1,6 @@
 // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front"
 import type { ScreenControl, ScreenDescription } from "@elizaos/agent";
-import { prepareNamedChoice } from "@repo/ui";
+import { closedChoice, prepareNamedChoice } from "@repo/ui";
 
 /** A control the view in front draws, with the element a press or fill reaches and whether it lies in the visible part of the screen. */
 export interface SeenControl {
@@ -776,18 +776,26 @@ export interface OwnedScreenFill {
 }
 
 type PrepareScreenFill = (value: string) => OwnedScreenFill | undefined;
-const ownedFills = new WeakMap<HTMLElement, PrepareScreenFill>();
+type PrepareScreenChoice = () => ReturnType<typeof closedChoice>;
+const ownedFills = new WeakMap<HTMLElement, { prepare: PrepareScreenFill; prepareOpen?: PrepareScreenChoice }>();
 
-/** Registers the mounted field's own input and readback. @throws {never} */
-export function bindScreenFill(element: HTMLElement, prepare: PrepareScreenFill): () => void {
-  ownedFills.set(element, prepare);
-  return () => { if (ownedFills.get(element) === prepare) ownedFills.delete(element); };
+/** Registers the mounted field's input, readback and optional picker opener. @throws {never} */
+export function bindScreenFill(element: HTMLElement, prepare: PrepareScreenFill, prepareOpen?: PrepareScreenChoice): () => void {
+  const binding = { prepare, prepareOpen };
+  ownedFills.set(element, binding);
+  return () => { if (ownedFills.get(element) === binding) ownedFills.delete(element); };
+}
+
+/** Only the mounted field can authorize opening its picker. @throws {never} */
+export function closedScreenChoice(element: HTMLElement) {
+  const binding = ownedFills.get(element);
+  return binding === undefined ? closedChoice(element) : binding.prepareOpen?.();
 }
 
 /** Prepares a fill. Undefined selects the HTML path, and null records the mounted field's refusal. @throws {never} */
 export function prepareOwnedScreenFill(element: HTMLElement, value: string): OwnedScreenFill | null | undefined {
-  const prepare = ownedFills.get(element);
-  return prepare === undefined ? prepareNamedChoice(element, value) : prepare(value) ?? null;
+  const binding = ownedFills.get(element);
+  return binding === undefined ? prepareNamedChoice(element, value) : binding.prepare(value) ?? null;
 }
 
 function fieldValue(element: HTMLElement, value: string): string | undefined {

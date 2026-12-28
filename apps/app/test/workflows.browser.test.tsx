@@ -150,13 +150,24 @@ it('Choose the date range in a launcher Calendar step (spec/app/workflows/builde
       await deviceReceipts(alpha, review).toHaveLength(count + 1);
       expect(review.receipts.at(-1)).toMatchObject({ outcome, operationId: id, ...(outcome === "failed" ? { code: NOT_DISPATCHED } : {}) });
     }
-    if (outcome === "applied" && choice === undefined) await expect.element(page.getByRole("dialog", { name: field, exact: true })).toBeVisible();
+    if (outcome === "applied" && choice === undefined) {
+      if (field === label) await expect.element(page.getByRole("dialog", { name: field, exact: true })).toBeVisible();
+      else {
+        const picker = page.getByRole("listbox", { name: field, exact: true });
+        await expect.element(picker).toBeVisible();
+        await userEvent.keyboard("{Escape}");
+        await expect.element(picker).not.toBeInTheDocument();
+      }
+    }
     if (outcome === "applied" && choice !== undefined) await expect.element(trigger).toHaveTextContent(choice);
     if ((await alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.get()))).assistant !== "Bar") await alpha.back();
     await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
   };
   const requests = world.calendar.asked;
   await askChoice("Step", review.proposal.id, "Calendar");
+  await askChoice("Step", "open-workflow-step");
+  const step = page.getByRole("combobox", { name: "Step", exact: true });
+  await expect.element(step).toHaveTextContent("Calendar");
   expect([world.calendar.asked, world.calendar.eventReads]).toEqual([requests, []]);
   const range = page.getByRole("combobox", { name: label, exact: true });
   await page.getByRole("button", { name: "Allow calendar access", exact: true }).click();
@@ -175,7 +186,6 @@ it('Choose the date range in a launcher Calendar step (spec/app/workflows/builde
   await page.getByRole("option", { name: value, exact: true }).click();
   const days = page.getByRole("spinbutton", { name: "Days", exact: true });
   await days.fill("4");
-  const step = page.getByRole("combobox", { name: "Step", exact: true });
   await step.click();
   await page.getByRole("option", { name: "Supplied text", exact: true }).click();
   await page.getByRole("textbox", { name: "Text", exact: true }).fill("First step");
@@ -189,6 +199,21 @@ it('Choose the date range in a launcher Calendar step (spec/app/workflows/builde
   await page.getByRole("option", { name: "Calendar", exact: true }).click();
   await expect.element(days).toHaveValue(4);
   await expect.element(prior).toHaveTextContent("Supplied text");
+  await days.fill("1");
+  await range.click();
+  await page.getByRole("option", { name: "Fixed dates", exact: true }).click();
+  await step.click();
+  await page.getByRole("option", { name: "Supplied text", exact: true }).click();
+  await page.getByRole("textbox", { name: "Text", exact: true }).fill("Second step");
+  await page.getByRole("button", { name: "Add step", exact: true }).click();
+  await expect.poll(() => prior.elements().length).toBe(2);
+  await askChoice("Step", "compose-workflow-step", "Compose text");
+  const input = page.getByRole("combobox", { name: "Input from", exact: true });
+  await expect.element(input).toHaveTextContent("Step 2");
+  await askChoice("Input from", "open-workflow-input");
+  await expect.element(input).toHaveTextContent("Step 2");
+  await askChoice("Input from", "fill-workflow-input", "Step 1");
+  expect(prior.elements()).toHaveLength(2);
   expect([world.workflows.created, world.workflows.changes, world.workflows.run, world.calendar.eventReads]).toEqual([[], [], false, []]);
 }, 30_000);
 
