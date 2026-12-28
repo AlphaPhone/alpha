@@ -8,7 +8,7 @@ import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import { clearedSlackSignIn, slackAskedAfter, slackAsksDirectory, slackHandsBack, slackNoticeOpens, slackSearchGoesOut, slackSearchWait, slackSeenThrough } from "../../gen/app__slack.effect.vibe"
 import { waiting } from "../home/waiting.vibe"
 import type { Messaging } from "../../gen/app__home__cards.effect.vibe"
-import { MessagingBridge, type MessagingContextSnapshot, contextTeller } from "../messaging/bridge.vibe"
+import { MessagingBridge, type MessagingContextSnapshot, type MessagingRetry, connectionNotice, contextTeller } from "../messaging/bridge.vibe"
 import { Agent, Device, type MessagingSlot, type NoticeLinkFor, type Reached, Refused, Vault, agentHttp, agentOrigin, authorizeSlack, cancelSlackAuthorization } from "../platform/index.vibe"
 import { type Shelf, Time, createShelf, shelfChanges, started, together } from "../runtime/index.vibe"
 import { followAgentNotices } from "../shell/index.vibe"
@@ -114,11 +114,6 @@ export interface SlackSearchRead {
   readonly started: (ticket: number) => void
 }
 
-export interface SlackRetry {
-  readonly failed: SlackShown
-  readonly started?: (loaded: () => boolean) => void
-}
-
 /** The owner's Slack workspaces as the agent holds them, and what the Slack screen shows of them. */
 export service SlackDesk {
   readonly shown: Shelf<SlackShown>
@@ -156,7 +151,7 @@ export service SlackDesk {
   /** Read what changed since the newest change the screen saw, and show it. */
   look(): void!!
   /** Read the workspaces, the drafts and the unread counts again. */
-  reload(retry?: SlackRetry): void!!
+  reload(retry?: MessagingRetry<SlackShown>): void!!
   /** Show what the Slack notice the owner tapped is about, as the owner would open it. */
   openNotice(link: NoticeLinkFor<"Slack">): void!!
   /** Slack left the front: the open conversation no longer holds back its notices. */
@@ -165,6 +160,7 @@ export service SlackDesk {
 
 /** What Ask Alpha may be told of Slack as it shows now: nothing secret, and only that it is sensitive while connecting. */
 function contextOf(shown: SlackShown, account: SlackAccountView | undefined): MessagingContextSnapshot {
+  if (shown.signIn === "unknown" && shown.accounts.length === 0 && !shown.joining && shown.trouble === undefined) return connectionNotice("slack")
   const { screen, open } = shown
   const connected = account !== undefined && !shown.joining
   const messages = screen.thread > 0 ? shown.replies : shown.messages
@@ -773,7 +769,7 @@ const made = effect {
     return try syncSlackAccounts({ client, shown, workspaces, asked, show, sent, current: () => ticket === accountsTicket })
   }
 
-  effect function reload(retry?: SlackRetry): void!! {
+  effect function reload(retry?: MessagingRetry<SlackShown>): void!! {
     if (retry) {
       if (shown.get() !== retry.failed || !retry.failed.unreachable) return
       try show({ unreachable: false })

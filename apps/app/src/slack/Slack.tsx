@@ -50,12 +50,12 @@ import { slackMentionOpensProfile, slackMentionReads, slackPinsToBottom } from "
 import { bindScreenControlVisit, bindScreenFill, claimScreenPress, screenControlVisit } from "../assistant/screen-dom.ts";
 import { suiteScreenDestination, suiteScreenMenu, useChatSheet } from "../assistant/suite-web-screen.ts";
 import { useAttachmentTask } from "../messaging/attachments.ts";
-import { BackButton, CopyToast, backButton, hasMessagingListVisit, messagingClockNow, openMessagingAlpha, useCopyToast, useMessagingListVisit } from "../messaging/back.tsx";
+import { BackButton, CopyToast, MessagingUnreachable, backButton, hasMessagingListVisit, messagingClockNow, openMessagingAlpha, useCopyToast, useMessagingListVisit } from "../messaging/back.tsx";
 import { JumpToLatestButton, useChatScroll } from "../messaging/timeline.tsx";
 import { useStore } from "../runtime/ui.tsx";
 import { launcherTop } from "../shell/ui.tsx";
 import { StandaloneView } from "../surface.ts";
-import { SlackDesk, type SlackPerson, type SlackRetry, type SlackSearchRead, type SlackShown, type SlackUploadOutcome, sectionCounts } from "./desk.vibe";
+import { SlackDesk, type SlackPerson, type SlackSearchRead, type SlackShown, type SlackUploadOutcome, sectionCounts } from "./desk.vibe";
 import {
   formatSlackSearchChannel,
   formatSlackStatusEmoji,
@@ -1538,7 +1538,7 @@ function Workspace({ runtime, desk, shown, dismissed, onDismiss, onBack }: {
       className={launcherTop}
       data-alpha-slack-list
       data-alpha-suite-layer={standalone ? "slack-sections" : undefined}
-      data-alpha-slack-read={standalone && loaded ? screen.listTicket : undefined}
+      data-alpha-slack-read={loaded ? screen.listTicket : undefined}
       actions={(
         <div className="flex shrink-0 items-center">
           <Button variant="ghost" size="icon" aria-label="New message" disabled={account === undefined}
@@ -1690,38 +1690,6 @@ function Workspace({ runtime, desk, shown, dismissed, onDismiss, onBack }: {
   );
 }
 
-function SlackUnreachable({ runtime, desk, shown }: { runtime: SlackRuntime; desk: Desk; shown: SlackShown }) {
-  const offersRetry = use(StandaloneView) === "Slack" && !shown.joining && shown.trouble === undefined && shown.screen.workspace === 0;
-  const retryRead = useRef<SlackRetry | undefined>(undefined);
-  const bindRetry = (button: HTMLButtonElement | null) => {
-    if (!button) return undefined;
-    return suiteScreenDestination(button, () => {
-      if (!button.isConnected || desk.shown.get() !== shown) return undefined;
-      let loaded: (() => boolean) | undefined;
-      retryRead.current = { failed: shown, started: (current) => { loaded = current; } };
-      return (anchor) => {
-        const latest = desk.shown.get();
-        const visit = slackListVisit(latest, desk.accountShown());
-        return !button.isConnected && loaded?.() === true && visit !== undefined && hasMessagingListVisit(anchor, visit)
-          && latest.screen.channel === 0 && anchor.getAttribute("data-alpha-slack-read") === String(latest.screen.listTicket)
-          && anchor.querySelector("[data-alpha-slack-result]")?.checkVisibility() === true;
-      };
-    }, shown, "read");
-  };
-  const retry = () => {
-    const read = retryRead.current ?? { failed: shown };
-    retryRead.current = undefined;
-    run(runtime, (d) => d.reload(read));
-  };
-  return (
-    <EmptyState title="Slack unreachable" icon={<Hash />} data-alpha-suite-layer={offersRetry ? "slack-list-unreachable" : undefined}>
-      <p className="text-sm text-muted-foreground">Could not reach the Alpha agent. Start Alpha or try again.</p>
-      <Button variant="secondary" onClick={retry} ref={offersRetry ? bindRetry : undefined}
-        data-alpha-suite-control={offersRetry ? "slack-sections" : undefined} data-consequence="none">Try again</Button>
-    </EmptyState>
-  );
-}
-
 /**
  * Slack on the phone: the owner's workspaces as the agent holds them, read through eliza's Slack client and screen
  * machine. Each control is offered only when that machine allows its event.
@@ -1736,7 +1704,15 @@ export function SlackScreen({ runtime, onBack }: SlackScreenProps) {
   if (shown.signIn === "unknown" && shown.accounts.length === 0) {
     return (
       <Screen as="div" title="Slack" leading={backButton(onBack)} className={launcherTop}>
-        {shown.unreachable ? <SlackUnreachable runtime={runtime} desk={desk} shown={shown} /> : (
+        {shown.unreachable ? (
+          <MessagingUnreachable app="Slack" failed={shown} current={desk.shown.get}
+            eligible={!shown.joining && shown.trouble === undefined && shown.screen.workspace === 0}
+            retry={(read) => run(runtime, (d) => d.reload(read))}
+            result={(anchor, latest) => latest.screen.channel === 0 && !latest.unreachable
+              && anchor.getAttribute("data-alpha-slack-read") === String(latest.screen.listTicket)
+              && anchor.querySelector("[data-alpha-slack-result]")?.checkVisibility()
+              ? slackListVisit(latest, desk.accountShown()) : undefined} />
+        ) : (
           <div className="flex justify-center py-8"><Spinner label="Loading Slack" /></div>
         )}
       </Screen>

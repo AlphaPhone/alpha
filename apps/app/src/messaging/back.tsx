@@ -1,11 +1,14 @@
-import { Button, Toast, ToastRegion } from "@repo/ui";
+import { Button, EmptyState, Toast, ToastRegion } from "@repo/ui";
 import { Effect } from "effect";
-import { ChevronLeft } from "lucide-react";
-import { type RefCallback, useCallback, useRef, useState } from "react";
+import { ChevronLeft, Hash, MessageSquare } from "lucide-react";
+import { type RefCallback, use, useCallback, useRef, useState } from "react";
 import { Machine as ShellMachine, canRaise } from "../../gen/app__shell.effect.vibe";
+import { bindScreenControlVisit, claimScreenPress, seeScreen } from "../assistant/screen-dom.ts";
+import { suiteScreenDestination } from "../assistant/suite-web-screen.ts";
 import { openAlphaOverlay } from "../platform/index.vibe";
 import { Time } from "../runtime/index.vibe";
-import { currentSurface } from "../surface.ts";
+import { StandaloneView, currentSurface } from "../surface.ts";
+import type { MessagingRetry } from "./bridge.vibe";
 
 /** Runtime subset needed to raise Ask Alpha or read the app clock from a messaging screen. */
 export interface MessagingAlphaRuntime {
@@ -44,6 +47,66 @@ export function useMessagingListVisit(visit: string | undefined): RefCallback<HT
 /** The visible list belongs to the expected owner and route of the conversation just closed. */
 export function hasMessagingListVisit(element: Element | null, visit: string): boolean {
   return element !== null && listVisits.get(element) === visit;
+}
+
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+export function MessagingUnreachable<Shown extends object>({ app, failed, eligible, current, retry, result }: {
+  app: "Slack" | "Telegram";
+  failed: Shown;
+  eligible: boolean;
+  current: () => Shown;
+  retry: (read: MessagingRetry<Shown>) => void;
+  result: (anchor: Element, shown: Shown) => string | undefined;
+}) {
+  const standalone = use(StandaloneView) === app;
+  const prepared = useRef<MessagingRetry<Shown> | undefined>(undefined);
+  const view = app.toLowerCase();
+  const capture = (button: HTMLButtonElement) => {
+    if (!eligible || !button.isConnected || current() !== failed) return undefined;
+    let loaded: (() => boolean) | undefined;
+    const read: MessagingRetry<Shown> = { failed, started: (check) => { loaded = check; } };
+    const arrived = (anchor: Element) => {
+      if (button.isConnected || !loaded?.()) return false;
+      const visit = result(anchor, current());
+      return visit !== undefined && hasMessagingListVisit(anchor, visit);
+    };
+    return { read, arrived };
+  };
+  const bind: RefCallback<HTMLButtonElement> = (button) => {
+    if (!button) return;
+    if (!standalone) return bindScreenControlVisit(button, eligible ? failed : false);
+    if (!eligible) return;
+    return suiteScreenDestination(button, () => {
+      const attempt = capture(button);
+      prepared.current = attempt?.read;
+      return attempt?.arrived;
+    }, failed, "read");
+  };
+  const press = (button: HTMLButtonElement) => {
+    if (claimScreenPress(button, async () => {
+      const page = button.closest("[data-alpha-shell-page]");
+      const attempt = capture(button);
+      if (!attempt || !page) return false;
+      retry(attempt.read);
+      return { destination: "same-view", confirmed: () => {
+        if (seeScreen(button.ownerDocument)?.root !== page) return false;
+        const list = page.querySelector(`[data-alpha-${view}-list]`);
+        return list !== null && attempt.arrived(list);
+      } };
+    })) return;
+    const read = prepared.current ?? { failed };
+    prepared.current = undefined;
+    retry(read);
+  };
+  return (
+    <EmptyState title={`${app} unreachable`} icon={app === "Slack" ? <Hash /> : <MessageSquare />}
+      data-alpha-suite-layer={standalone && eligible ? `${view}-list-unreachable` : undefined} data-alpha-suite-describe="notice">
+      <p className="text-sm text-muted-foreground">Could not reach the Alpha agent. Start Alpha or try again.</p>
+      <Button variant="secondary" onClick={(event) => press(event.currentTarget)} ref={bind} data-consequence="none"
+        data-screen-press-receipt={standalone ? undefined : ""}
+        data-alpha-suite-control={standalone && eligible ? app === "Slack" ? "slack-sections" : "telegram-chat-filters" : undefined}>Try again</Button>
+    </EmptyState>
+  );
 }
 
 /** Reads the app's Time service when mounted, falling back to `fallbackMs` in isolated runtimes without a clock. */

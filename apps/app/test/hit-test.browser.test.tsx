@@ -9375,9 +9375,17 @@ describe("Browser hit-test", () => {
     await page.viewport(390, 844);
     for (const { view, signIn } of [{ view: "Telegram", signIn: "Sign in to Telegram" }, { view: "Slack", signIn: "Connect workspace" }] as const) {
       const disconnected = { ...scene(), phone: true };
+      const service = view === "Telegram" ? disconnected.telegram : disconnected.slack;
+      service.unreachable = true;
       const app = await openOver(fakeWorld(disconnected), only(`view:${view}`, "notice"), { world: disconnected, surface: { mode: "app", view } });
+      await expect.element(page.getByRole("button", { name: "Try again", exact: true })).toBeEnabled();
+      const retry = suiteOffer()?.controls[0]?.id ?? "";
+      service.unreachable = false;
+      expect(suiteBridge()?.perform(retry)).toBe("pending");
       await expect.element(page.getByText(signIn, { exact: true })).toBeVisible();
-      expect(suiteOffer()).toBeUndefined();
+      expect(suiteBridge()?.status(retry)).not.toBe("applied");
+      expect(suiteBridge()?.read()).toBeNull();
+      expect(suiteBridge()?.perform(retry)).toBe("refused");
       await app.close();
     }
   }, 30_000);
