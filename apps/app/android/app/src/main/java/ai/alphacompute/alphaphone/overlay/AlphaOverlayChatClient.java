@@ -2644,16 +2644,17 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                     && coreScreen.current().getAsBoolean() && coreScreen.admittedOwnedApp().getAsBoolean();
                 var shown = readNativeOffer(notes, current, CONTROL_TIMEOUT_MS);
                 if (closed.get() || !turnCurrent.getAsBoolean()) return;
+                var observed = readingPresets && shown != null ? shown.metadata().optJSONObject("screen") : null;
                 boolean visible = shown != null && current.getAsBoolean()
-                    && shown.current().getAsBoolean() && !shown.summary().isBlank();
-                var observed = readingPresets && visible ? shown.metadata().optJSONObject("screen") : null;
-                if (observed == null || "clock".equals(observed.optString("view"))) {
+                    && shown.current().getAsBoolean() && !shown.summary().isBlank() && (!readingPresets || observed != null);
+                if (visible && observed != null && !"clock".equals(observed.opt("view"))) {
+                    inspected = shown;
+                } else {
                     if (BuildConfig.DEBUG && shown != null && !visible) Log.d(TAG, "event=screen_read reason=NOT_DISPLAYABLE");
                     finishLocal(screenRead, visible ? shown.summary() : unavailableAppScreen(coreScreen, ScreenIssue.UNSEEN),
                         speakReply, turnCurrent, visible ? () -> current.getAsBoolean() && shown.current().getAsBoolean() : null);
                     return;
                 }
-                inspected = shown;
             }
             var initial = submission.launch().epoch() > 0L ? submission.launch()
                 : new AlphaHeadlessViewOpenHandler.ViewOrigin(channelSupplier.get());
@@ -2689,8 +2690,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 ? residentStatus(channel, epoch, readScreen && named != null ? CONTROL_TIMEOUT_MS : 750L) : null;
             boolean acceptsContext = peer != null && peer.opt("serverInstanceId") instanceof String instance && !instance.isEmpty();
             if (BuildConfig.DEBUG && readScreen && !acceptsContext) Log.d(TAG, "event=screen_read reason=AGENT_UNCONFIRMED");
-            AlphaNativeScreen.Description description = acceptsContext && readScreen
-                ? inspected != null ? inspected : readNativeOffer(notes, consent, named != null ? CONTROL_TIMEOUT_MS : SCREEN_CONTEXT_TIMEOUT_MS) : null;
+            AlphaNativeScreen.Description description = !acceptsContext || !readScreen ? null : inspected != null ? inspected
+                : readNativeOffer(notes, consent, named != null ? CONTROL_TIMEOUT_MS : SCREEN_CONTEXT_TIMEOUT_MS);
             if (!continueScreenTurn(turnCurrent, origin)) return;
             JSONObject shown = description == null ? null : description.metadata().optJSONObject("screen");
             JSONArray controls = shown == null ? null : shown.optJSONArray("controls");

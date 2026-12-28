@@ -780,11 +780,12 @@ public final class AlphaOverlayChatClientVoiceTest {
         var timers = AlphaNativeScreen.Offer.parse(clock, List.of(host), 3);
         assertNotNull(timers);
         var metadata = AlphaNativeScreen.metadata(timers, null, null, 0L);
+        var access = new AlphaOverlayChatClient.CoreScreenAccess(() -> true, () -> true, () -> false,
+            turn -> { throw new AssertionError("A preset question cannot start a timer"); }, () -> null);
         for (boolean currentOffer : new boolean[]{true, false}) {
             var listener = new RecordingListener();
             try (var client = new AlphaOverlayChatClient(app, listener)) {
-                var access = new AlphaOverlayChatClient.CoreScreenAccess(() -> true, () -> true, () -> false,
-                    turn -> { throw new AssertionError("A preset question cannot start a timer"); }, () -> null);
+                client.setAiEngineConfiguredSupplierForTest(() -> false);
                 client.sendPrompt(presets, null, true, false,
                     (current, reply) -> reply.accept(new AlphaNativeScreen.Description(metadata,
                         timers.summary(AlphaIpcContract.screenRead(presets), "Clock"), () -> current.getAsBoolean() && currentOffer)),
@@ -794,6 +795,17 @@ public final class AlphaOverlayChatClientVoiceTest {
                     : "I couldn’t see the active app screen. Reopen Ask Alpha and try again."), listener.assistantReplies);
                 assertTrue(listener.assistantErrors.isEmpty());
             }
+        }
+
+        var elsewhere = new RecordingListener();
+        try (var client = new AlphaOverlayChatClient(app, elsewhere)) {
+            client.setAiEngineConfiguredSupplierForTest(() -> false);
+            var notes = new JSONObject().put("screen", new JSONObject().put("view", "notes"));
+            client.sendPrompt(presets, null, true, false,
+                (current, reply) -> reply.accept(new AlphaNativeScreen.Description(notes, "Notes", current)), access);
+            assertTrue(elsewhere.assistantSettled.await(5, TimeUnit.SECONDS));
+            assertEquals(List.of(AlphaOverlayChatClient.NO_AI_PROVIDER_ERROR), elsewhere.assistantErrors);
+            assertTrue(elsewhere.assistantReplies.isEmpty());
         }
 
         try (var client = new AlphaOverlayChatClient(app, new RecordingListener())) {
