@@ -329,6 +329,18 @@ function storedNotesLabels(displayed: Displayed): readonly string[] | undefined 
   return ["Notes", ...new Set(labels)];
 }
 
+function prepareField(view: string, layer: string, live: SuiteControl, value: string, reviewed: boolean) {
+  const hasLineFeedOrTab = /[\t\n]/u.test(value);
+  if (hasLineFeedOrTab && !(live.element instanceof HTMLTextAreaElement)) return null;
+  const owned = prepareOwnedScreenFill(live.element, value);
+  if (owned === null) return null;
+  if (view === "inbox" && inboxResponses.has(layer)) {
+    if (!reviewed || !owned || (hasLineFeedOrTab && live.control.label !== "Message")) return null;
+  } else if (hasLineFeedOrTab && owned !== undefined && (!owned.acceptsTab || value.includes("\n"))) return null;
+  if (view === "messages" && reviewed && !owned?.retainedField) return null;
+  return owned;
+}
+
 function ownerReviewConsequence(view: string, layer: string, { role, label }: ScreenControl): ScreenControl["consequence"] {
   if (view === "inbox" && inboxResponses.has(layer) && role === "field" && (label === "Subject" || label === "Message")) return "destructive";
   if (view === "inbox" && (layer === "inbox-search" || layer === "inbox-list") && role === "button"
@@ -615,14 +627,8 @@ export function exposeSuiteWebScreen(node: HTMLElement, view: View): (() => void
       if (action.kind === "cameraCapture" || action.kind === "cameraReturn") return "refused";
       if (action.kind === "fill") {
         if (typeof value !== "string" || /[^\P{Cc}\t\n]|[\u2028\u2029]/u.test(value)) return "refused";
-        const hasLineFeedOrTab = /[\t\n]/u.test(value);
-        if (hasLineFeedOrTab && !(live.element instanceof HTMLTextAreaElement)) return "refused";
-        const owned = prepareOwnedScreenFill(live.element, value);
+        const owned = prepareField(wireView, screen.layer, live, value, target.ownerReview);
         if (owned === null) return "refused";
-        if (wireView === "inbox" && inboxResponses.has(screen.layer)) {
-          if (!target.ownerReview || !owned || (hasLineFeedOrTab && live.control.label !== "Message")) return "refused";
-        } else if (hasLineFeedOrTab && owned !== undefined && (!owned.acceptsTab || value.includes("\n"))) return "refused";
-        if (wireView === "messages" && target.ownerReview && !owned?.retainedField) return "refused";
         const fieldIsCurrent = (latest: Displayed) => sameVisit(latest, capture)
           && latest.controls.some(({ element }) => element === live.element);
         if (owned !== undefined) {
