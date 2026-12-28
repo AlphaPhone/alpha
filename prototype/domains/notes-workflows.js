@@ -502,7 +502,7 @@ function renderNoteDetail(nt, note, canDictate) {
           <span class="prod-meta">Saved · ${esc(note.updated)}</span>
         </div>
 
-        <input class="field" style="font-weight:var(--weight-semibold)" placeholder="Note title" value="${esc(note.title)}" data-input="note-title" data-id="${esc(note.id)}" data-proto-id="note-ed-title"${editable ? ' data-native-control="Title"' : ""} aria-label="Note title">
+        <input class="field" style="font-weight:var(--weight-semibold)" placeholder="Note title" value="${esc(note.title)}" data-input="note-title" data-id="${esc(note.id)}" data-proto-id="note-ed-title" data-screen-label="Title"${editable ? ' data-native-control="Title"' : ""} aria-label="Note title">
 
         ${note.type === "checklist" ? `<div class="prod-inline-panel" data-proto-id="note-checklist-box">
           ${note.items.map((it, index) => `<div class="note-check-item" data-proto-id="note-ci-${esc(it.id)}">
@@ -521,7 +521,7 @@ function renderNoteDetail(nt, note, canDictate) {
             <input class="field" placeholder="New item" value="${esc(nt.newItemText)}" data-input="note-new-item" data-enter="note-ci-add" data-note="${esc(note.id)}" data-proto-id="note-ci-input" aria-label="New checklist item">
             ${ui.button({ label: "Add", size: "sm", variant: "secondary", act: "note-ci-add", attrs: { "data-note": note.id }, id: "note-ci-add" })}
           </div>`}
-        </div>` : `<textarea class="field" style="min-height:11rem" placeholder="Start writing…" data-input="note-body" data-id="${esc(note.id)}" data-proto-id="note-ed-body"${editable ? ' data-native-control="Note"' : ""} aria-label="Note body">${esc(note.body)}</textarea>`}
+        </div>` : `<textarea class="field" style="min-height:11rem" placeholder="Start writing…" data-input="note-body" data-id="${esc(note.id)}" data-proto-id="note-ed-body" data-screen-label="Note"${editable ? ' data-native-control="Note"' : ""} aria-label="Note body">${esc(note.body)}</textarea>`}
 
         <div class="prod-wrap">
           ${ui.button({
@@ -788,6 +788,7 @@ function renderNotesView(S) {
     </section>`;
   };
 
+  const newNoteAction = { "data-story": 'spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"', "data-quint": "screenStepAllowed" };
   return `<div class="view-layer" data-alpha-view="Notes" data-proto-id="view-notes"${list || selection ? ` data-native-title="${selection ? "Select notes" : "Notes"}"` : ""}>
     ${ui.header({
       title: nt.selectMode ? `${nt.selectedIds.length} selected` : "Notes",
@@ -802,7 +803,7 @@ function renderNotesView(S) {
         : [
           list && nt.notes.length ? ui.iconBtn({ icon: "search", ariaLabel: "Search notes", act: "note-search-open", attrs: ui.native("Search notes") }) : "",
           ui.iconBtn({ icon: "mic", ariaLabel: "Record voice note", act: "note-rec-start", id: "note-rec-btn" }),
-          ui.iconBtn({ icon: "plus", ariaLabel: "New note", act: "note-new", id: "note-new-btn", attrs: ui.native(list && "New note") }),
+          ui.iconBtn({ icon: "plus", ariaLabel: "New note", act: "note-new", id: "note-new-btn", attrs: { ...newNoteAction, ...ui.native(list && "New note") } }),
           ui.iconBtn({ icon: "more", ariaLabel: "Notes options", act: "note-options-toggle", attrs: ui.native(list && "Notes options"), id: "note-opt-btn" }),
         ].join(""),
     })}
@@ -873,7 +874,7 @@ function renderNotesView(S) {
             label: "Show all notes", size: "sm", variant: "secondary", act: "note-set-folder", id: "note-show-all",
             attrs: { "data-folder": "All", ...ui.native(list && "Show all notes") },
           }) : `<div class="prod-row">
-            ${ui.button({ label: "New note", size: "sm", icon: "plus", act: "note-new", id: "note-empty-new" })}
+            ${ui.button({ label: "New note", size: "sm", icon: "plus", act: "note-new", id: "note-empty-new", attrs: newNoteAction })}
             ${ui.button({ label: "Record voice", size: "sm", variant: "secondary", icon: "mic", act: "note-rec-start", id: "note-empty-rec" })}
           </div>`,
         }) : ""}

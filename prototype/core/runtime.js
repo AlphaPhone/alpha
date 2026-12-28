@@ -898,9 +898,10 @@ function bootPrototype(config = {}) {
     const presets = S.view === "Clock" && /^(?:please )?(?:(?:which|what) (?:timer )?preset durations (?:can I choose|are available)|(?:list|name) (?:the )?(?:available )?(?:timer )?preset durations)(?: here)?[?.!]?$/i.test(text);
     const read = presets || topic || /^(?:describe (?:the |this |my )?screen|what do you see(?: on (?:the )?screen)?)[.?!]?$/i.test(text)
       || /^(?:which|what) (?:panel|screen|view) is (?:open|visible)(?: right now)?(?: and which fields are on it)?[?.!]?$/i.test(text);
-    const press = /^(?:press|tap|click) (.+)$/i.exec(text);
+    const command = text.replace(/^(?:please[ ,]+|(?:can|could|would) you (?:please )?)/iu, "");
+    const press = /^(?:press|tap|click) (.+)$/i.exec(command);
     const clear = S.view === "Clock" && S.clk.alarmEditor?.id && /^clear alarm label[.?!]?$/i.test(text);
-    const fill = clear ? [text, "Alarm label", ""] : /^fill (.+?) with ([\s\S]+)$/i.exec(text);
+    const fill = clear ? [text, "Alarm label", ""] : /^fill (.+?) with ([\s\S]+)$/i.exec(command);
     if (!read && !press && !fill) return;
     const seen = screenControls();
     if (!seen && P.nativeSuite && !S.sys.privacy.seeScreen) {
@@ -923,7 +924,8 @@ function bootPrototype(config = {}) {
       if ((scoped || enabledOnly) && !labels.length) return seen.title + "\n\nI don’t see any " + (enabledOnly ? "available " : "") + topic + " here.";
       return seen.title + (labels.length ? "\n\n" + labels.join(", ") : "\n\nNo controls are available.");
     }
-    const requested = (press || fill)[1].trim().toLowerCase();
+    const literal = (press || fill)[1].trim().toLowerCase();
+    const requested = press && !seen.controls.some(c => c.label.toLowerCase() === literal) ? literal.replace(/[.!?]+$/u, "") : literal;
     const find = view => view?.controls.find(c => !c.disabled && c.label.toLowerCase() === requested &&
       (c.field === Boolean(fill) || (c.chooser && view.controls.filter(other => other.name.toLowerCase() === requested).length === 1)) &&
       !(view.native && c.detail === "selected" && c.el.dataset.act === "clk-ed-choice-pick"));
