@@ -250,6 +250,7 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
       expect(kbManifest.files.map((row) => row.path)).toEqual([
         "java/res/values/config.xml",
         "java/src/com/android/inputmethod/keyboard/KeyboardTheme.java",
+        "java/src/com/android/inputmethod/keyboard/AlphaKeyboardTheme.java",
         "java/src/com/android/inputmethod/latin/utils/ImportantNoticeUtils.java",
         "java/src/com/android/inputmethod/latin/LatinIME.java",
       ]);
@@ -573,11 +574,17 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     const dex = mkdtempSync(join(directory, "dex-"));
     writeFileSync(join(dex, "Input.java"), [
       'class Old { static String key() { return "old"; } }',
-      'class Keyboard { static String key() { return "alpha_keyboard_theme_v1"; } }',
-      'class Navigation { static String key() { return "alpha_gesture_navigation_v1"; } }',
+      'class LegacyKeyboard { static String key() { return "alpha_keyboard_theme_v1"; } }',
+      'class BuildKeyboard { static String key() { return "alpha_keyboard_theme_build"; } }',
+      'class Keyboard { static String key(boolean legacy) { return legacy ? "alpha_keyboard_theme_v1" : "alpha_keyboard_theme_build"; } }',
+      'class LegacyNavigation { static String key() { return "alpha_gesture_navigation_v1"; } }',
+      'class Navigation { static String key() { return "alpha_gesture_navigation_build"; } }',
     ].join("\n"));
     execFileSync(join(dirname(tools.keytool), "javac"), ["--release", "8", "Input.java"], { cwd: dex });
-    execFileSync(join(dirname(tools.aapt2), "d8"), ["--min-api", "30", "--file-per-class", "Old.class", "Keyboard.class", "Navigation.class"], { cwd: dex });
+    execFileSync(join(dirname(tools.aapt2), "d8"), [
+      "--min-api", "30", "--file-per-class", "Old.class", "Keyboard.class",
+      "LegacyKeyboard.class", "BuildKeyboard.class", "LegacyNavigation.class", "Navigation.class",
+    ], { cwd: dex });
     const includeDex = (apk: string, source: string, entry = "classes.dex") => {
       mkdirSync(dirname(join(dex, entry)), { recursive: true });
       copyFileSync(join(dex, source), join(dex, entry));
@@ -585,8 +592,11 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     };
     includeDex(keyboardApk, "Keyboard.dex");
     includeDex(keyboardApk, "Keyboard.dex", "assets/classes.dex");
-    includeDex(systemUiApk, "Old.dex");
-    includeDex(systemUiApk, "Navigation.dex", "classes2.dex");
+    const includeNavigationDex = () => {
+      includeDex(systemUiApk, "LegacyNavigation.dex");
+      includeDex(systemUiApk, "Navigation.dex", "classes2.dex");
+    };
+    includeNavigationDex();
     const pilot = JSON.parse(readFileSync(place("aosp/pilot-system-update-enrollment.json"), "utf8")) as { product: string; device: string; manifestUrl: string; hosts: string[]; otaCertificateSha256: string };
     const updaterManifest = readFileSync(new URL(import.meta.resolve("@elizaos/os/aosp/system-updater/AndroidManifest.xml")), "utf8");
     const pilotUpdater = (enabled: boolean, versionCode = 219148658) => resourceApk("product/priv-app/ElizaSystemUpdater/ElizaSystemUpdater.apk",
@@ -635,10 +645,24 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
       keyMap: {},
     });
     expect(await run("sign", "--request", request, "--dry-run")).toMatchObject(staleKeyboard);
+    for (const [file, missing] of [["LegacyKeyboard.dex", "alpha_keyboard_theme_build"], ["BuildKeyboard.dex", "alpha_keyboard_theme_v1"]] as const) {
+      includeDex(keyboardApk, file);
+      const incomplete = { ok: false, problems: [expect.stringContaining(`LatinIME is missing its settings migration (${missing})`)] };
+      expect(await checkPilot()).toMatchObject(incomplete);
+      expect(await run("sign-input-check", "--target-files", pilotTargets)).toMatchObject(incomplete);
+    }
     includeDex(keyboardApk, "Keyboard.dex");
+    const staleNavigation = { ok: false, problems: [expect.stringContaining("SystemUI is missing its settings migration (alpha_gesture_navigation_build)")] };
+    includeDex(systemUiApk, "Old.dex");
+    const incompatibleNavigation = { ok: false, problems: [expect.stringContaining("SystemUI is missing its settings migration (alpha_gesture_navigation_v1)")] };
+    expect(await checkPilot()).toMatchObject(incompatibleNavigation);
+    expect(await run("sign-input-check", "--target-files", pilotTargets)).toMatchObject(incompatibleNavigation);
     includeDex(systemUiApk, "Keyboard.dex", "classes2.dex");
-    expect(await checkPilot()).toMatchObject({ ok: false, problems: [expect.stringContaining("SystemUI is missing its settings migration")] });
-    includeDex(systemUiApk, "Navigation.dex", "classes2.dex");
+    expect(await checkPilot()).toMatchObject(staleNavigation);
+    includeDex(systemUiApk, "LegacyNavigation.dex", "classes2.dex");
+    expect(await checkPilot()).toMatchObject(staleNavigation);
+    expect(await run("sign-input-check", "--target-files", pilotTargets)).toMatchObject(staleNavigation);
+    includeNavigationDex();
     const admittedPilot = await checkPilot();
     expect(admittedPilot, admittedPilot.ok ? undefined : admittedPilot.said).toMatchObject({ ok: true, value: { verified: true } });
     pilotUpdater(true, 37);
@@ -697,24 +721,21 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
       "color/navigation_bar_home_handle_light_color": "#ebffffff",
       "bool/config_alpha_screenshot_action_enabled": "true",
     });
-    includeDex(systemUiApk, "Old.dex");
-    includeDex(systemUiApk, "Navigation.dex", "classes2.dex");
+    includeNavigationDex();
     await refused("navigation_bar_home_handle_dark_color");
     resourceApk(systemUiApk, '<manifest package="com.android.systemui"><application /></manifest>', {
       "color/navigation_bar_home_handle_dark_color": "#00000000",
       "color/navigation_bar_home_handle_light_color": "#00000000",
       "bool/config_alpha_screenshot_action_enabled": "false",
     });
-    includeDex(systemUiApk, "Old.dex");
-    includeDex(systemUiApk, "Navigation.dex", "classes2.dex");
+    includeNavigationDex();
     await refused("config_alpha_screenshot_action_enabled is false");
     resourceApk(systemUiApk, '<manifest package="com.android.systemui"><application /></manifest>', {
       "color/navigation_bar_home_handle_dark_color": "#00000000",
       "color/navigation_bar_home_handle_light_color": "#00000000",
       "bool/config_alpha_screenshot_action_enabled": "true",
     });
-    includeDex(systemUiApk, "Old.dex");
-    includeDex(systemUiApk, "Navigation.dex", "classes2.dex");
+    includeNavigationDex();
     expect(await built()).toMatchObject({ ok: true, value: { built: true, problems: [] } });
     rmSync(product);
     const features = join(held.root, "brand/image-features");

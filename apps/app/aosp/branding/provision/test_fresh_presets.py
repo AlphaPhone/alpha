@@ -1,4 +1,4 @@
-"""Host JVM checks for AlphaFreshSetupPolicy and AlphaFreshPresets (including OverlayManager RuntimeException fallback)."""
+"""Host JVM checks for fresh setup and Pixel navigation and keyboard migrations."""
 from pathlib import Path
 import subprocess
 import sys
@@ -14,6 +14,8 @@ from portable_tools import java_binary
 STUBS = {
     "android/content/Context.java": """package android.content;
 public class Context {
+  public int userId;
+  public int getUserId() { return userId; }
   public ContentResolver contentResolver = new ContentResolver();
   public Object overlayManager;
   public Object inputMethodManager;
@@ -35,9 +37,33 @@ import android.content.Context;
 public class Activity extends Context {}
 """,
     "android/app/admin/DevicePolicyManager.java": """package android.app.admin;
+import android.content.ComponentName;
+import java.util.List;
 public class DevicePolicyManager {
   public Object deviceOwner;
+  public List<ComponentName> activeAdmins;
+  public List<ComponentName> getActiveAdmins() { return activeAdmins; }
+  public boolean isDeviceManaged() { return deviceOwner != null; }
   public Object getDeviceOwnerComponentOnCallingUser() { return deviceOwner; }
+}
+""",
+    "android/content/ComponentName.java": """package android.content;
+public final class ComponentName {}
+""",
+    "android/content/SharedPreferences.java": """package android.content;
+import java.util.HashMap;
+import java.util.Map;
+public final class SharedPreferences {
+  private final Map<String, Object> values = new HashMap<>();
+  public Map<String, ?> getAll() { return Map.copyOf(values); }
+  public String getString(String key, String fallback) { return (String) values.getOrDefault(key, fallback); }
+  public Editor edit() { return new Editor(); }
+  public final class Editor {
+    private final Map<String, Object> pending = new HashMap<>();
+    public Editor putString(String key, String value) { pending.put(key, value); return this; }
+    public Editor putBoolean(String key, boolean value) { pending.put(key, value); return this; }
+    public void apply() { values.putAll(pending); pending.clear(); }
+  }
 }
 """,
     "android/content/ContentResolver.java": """package android.content;
@@ -50,18 +76,28 @@ public class ContentResolver {
 """,
     "android/content/om/OverlayInfo.java": """package android.content.om;
 public class OverlayInfo {
+  public static final int STATE_NO_IDMAP = 1, STATE_DISABLED = 2, STATE_ENABLED = 3;
+  public int state;
+  public boolean isMutable = true;
   public final String packageName;
   public final String targetPackageName;
   public final String category;
-  private boolean enabled;
   public OverlayInfo(String packageName, String targetPackageName, String category, boolean enabled) {
     this.packageName = packageName;
     this.targetPackageName = targetPackageName;
     this.category = category;
-    this.enabled = enabled;
+    setEnabled(enabled);
   }
-  public boolean isEnabled() { return enabled; }
-  public void setEnabled(boolean enabled) { this.enabled = enabled; }
+  public boolean isEnabled() { return state == STATE_ENABLED; }
+  public void setEnabled(boolean enabled) { state = enabled ? STATE_ENABLED : STATE_DISABLED; }
+}
+""",
+    "android/content/om/IOverlayManager.java": """package android.content.om;
+import android.os.RemoteException;
+import java.util.List;
+public interface IOverlayManager {
+  List<OverlayInfo> getOverlayInfosForTarget(String target, int user) throws RemoteException;
+  boolean setEnabledExclusiveInCategory(String pkg, int user) throws RemoteException;
 }
 """,
     "android/content/om/OverlayManager.java": """package android.content.om;
@@ -70,9 +106,24 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-public class OverlayManager {
+public class OverlayManager implements IOverlayManager {
   public final Map<String, OverlayInfo> overlays = new HashMap<>();
   public RuntimeException failure;
+  public RuntimeException selectionFailure;
+  public int requests;
+  public boolean refuse;
+  public List<OverlayInfo> getOverlayInfosForTarget(String target, int user) {
+    if (user != UserHandle.USER_SYSTEM) throw new AssertionError("wrong overlay user");
+    return getOverlayInfosForTarget(target, new UserHandle());
+  }
+  public boolean setEnabledExclusiveInCategory(String pkg, int user) {
+    if (user != UserHandle.USER_SYSTEM) throw new AssertionError("wrong overlay user");
+    requests++;
+    if (selectionFailure != null) throw selectionFailure;
+    if (refuse) return false;
+    setEnabledExclusiveInCategory(pkg, new UserHandle());
+    return true;
+  }
   public OverlayInfo getOverlayInfo(String pkg, UserHandle user) {
     if (failure != null) throw failure;
     return overlays.get(pkg);
@@ -108,6 +159,20 @@ public class ServiceInfo {
   public ApplicationInfo applicationInfo = new ApplicationInfo();
 }
 """,
+    "android/os/Build.java": """package android.os;
+public final class Build { public static String FINGERPRINT; }
+""",
+    "android/os/RemoteException.java": """package android.os;
+public class RemoteException extends Exception {}
+""",
+    "android/view/WindowManagerPolicyConstants.java": """package android.view;
+public interface WindowManagerPolicyConstants {
+  int NAV_BAR_MODE_3BUTTON = 0, NAV_BAR_MODE_2BUTTON = 1, NAV_BAR_MODE_GESTURAL = 2;
+  String NAV_BAR_MODE_3BUTTON_OVERLAY = "com.android.internal.systemui.navbar.threebutton";
+  String NAV_BAR_MODE_2BUTTON_OVERLAY = "com.android.internal.systemui.navbar.twobutton";
+  String NAV_BAR_MODE_GESTURAL_OVERLAY = "com.android.internal.systemui.navbar.gestural";
+}
+""",
     "android/os/Process.java": """package android.os;
 public final class Process {
   public static UserHandle myUserHandle() { return new UserHandle(); }
@@ -115,6 +180,7 @@ public final class Process {
 """,
     "android/os/UserHandle.java": """package android.os;
 public final class UserHandle {
+  public static final int USER_SYSTEM = 0;
   public boolean isSystem() { return true; }
 }
 """,
@@ -180,19 +246,47 @@ public class InputMethodManager {
 }
 
 
+def write_stubs(root):
+    for rel, code in STUBS.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(code)
+
+
 class FreshPresetsHostTest(unittest.TestCase):
+    def check_update(self, patch, policy, driver):
+        with tempfile.TemporaryDirectory(prefix="alpha-input-update-") as d:
+            root = Path(d)
+            subprocess.run(["git", "apply", "--include=" + policy, str(BRAND / patch)], cwd=d, check=True)
+            write_stubs(root)
+            fixture = BRAND.parents[1] / "test/fixtures" / (driver.rsplit(".", 1)[-1] + ".java")
+            subprocess.run([java_binary("javac"), "--release", "11", "-d", d, "-sourcepath", d,
+                            str(root / policy), str(fixture)], check=True)
+            subprocess.run([java_binary("java"), "-cp", d, driver], check=True)
+
+    def test_pixel_gestures_after_preserving_updates(self):
+        self.check_update(
+            "gesture-navigation/alpha-gesture-navigation.patch",
+            "packages/SystemUI/src/com/android/systemui/navigationbar/AlphaGestureNavigation.java",
+            "com.android.systemui.navigationbar.GestureNavigationTest",
+        )
+
+    def test_pixel_keyboard_after_preserving_updates(self):
+        self.check_update(
+            "keyboard-default-theme/alpha-latinime-default-theme.patch",
+            "java/src/com/android/inputmethod/keyboard/AlphaKeyboardTheme.java",
+            "com.android.inputmethod.keyboard.KeyboardThemeTest",
+        )
+
     def test_gesture_overlay_default_and_runtime_exception_fallback(self):
         with tempfile.TemporaryDirectory(prefix="alpha-fresh-presets-") as d:
             root = Path(d)
+            write_stubs(root)
             sources = [
                 str(PROVISION / "AlphaFreshSetupPolicy.java"),
                 str(PROVISION / "AlphaFreshPresets.java"),
+                *(str(root / rel) for rel in STUBS),
             ]
-            for rel, code in STUBS.items():
-                path = root / rel
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(code)
-                sources.append(str(path))
             driver = root / "com/android/provision/FreshPresetsDriver.java"
             driver.parent.mkdir(parents=True, exist_ok=True)
             driver.write_text(

@@ -4,8 +4,8 @@
   "revision": "afe0d5c261c3a0c88b38894981a7b332da93e7dd",
   "baselineLockSha256": "b7041cce4faf186f5c6e410694b52d8ee4ef2edab8edbef58119e943089d2ce3",
   "patch": "alpha-latinime-default-theme.patch",
-  "patchSha256": "f50916fd39062ae1f098ce3a8284e0cd884b0c01af92c836d90bc4db0028bc3e",
-  "purpose": "Use the Alpha product keyboard theme for new installs and migrate the previous stock light theme on a primary unmanaged user's preserving update, retaining subsequent theme choices.",
+  "patchSha256": "4ffd1f896083da5576b60f19c0529aec2f7415bf8a407f6e761c8cb07f0485e2",
+  "purpose": "Use Alpha dark by default, repair the retained stock light theme for the primary unmanaged owner on each Pixel OS upgrade and keep subsequent choices on that build.",
   "files": [
     {
       "path": "java/res/values/config.xml",
@@ -15,7 +15,12 @@
     {
       "path": "java/src/com/android/inputmethod/keyboard/KeyboardTheme.java",
       "beforeSha256": "585d5233317385cd1a6b6ee8c89f9320dc9893a6c43a3567d9eb7139c54f2920",
-      "afterSha256": "5152534a49b63c451e9c81dedcdd1baaa6cece1a67582c41d3f0d5187e59c086"
+      "afterSha256": "071fa20c233b4088890b3c202698c6aacaed8e7f8236c7c7f6441e77d19e7a7c"
+    },
+    {
+      "path": "java/src/com/android/inputmethod/keyboard/AlphaKeyboardTheme.java",
+      "beforeSha256": null,
+      "afterSha256": "6d989a8a0bebea474eb89749aea98547ab99dee8c6f244cf550cbf5c03850f06"
     },
     {
       "path": "java/src/com/android/inputmethod/latin/utils/ImportantNoticeUtils.java",

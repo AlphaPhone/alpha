@@ -12,43 +12,12 @@ diff --git a/java/res/values/config.xml b/java/res/values/config.xml
 diff --git a/java/src/com/android/inputmethod/keyboard/KeyboardTheme.java b/java/src/com/android/inputmethod/keyboard/KeyboardTheme.java
 --- a/java/src/com/android/inputmethod/keyboard/KeyboardTheme.java
 +++ b/java/src/com/android/inputmethod/keyboard/KeyboardTheme.java
-@@ -16,10 +16,13 @@
- 
- package com.android.inputmethod.keyboard;
- 
-+import android.app.admin.DevicePolicyManager;
-+import android.content.ComponentName;
- import android.content.Context;
- import android.content.SharedPreferences;
- import android.os.Build;
- import android.os.Build.VERSION_CODES;
-+import android.os.UserManager;
- import android.preference.PreferenceManager;
- import android.util.Log;
- 
-@@ -28,12 +31,15 @@
- 
- import java.util.ArrayList;
- import java.util.Arrays;
-+import java.util.List;
- 
- public final class KeyboardTheme implements Comparable<KeyboardTheme> {
-     private static final String TAG = KeyboardTheme.class.getSimpleName();
- 
-     static final String KLP_KEYBOARD_THEME_KEY = "pref_keyboard_layout_20110916";
-     static final String LXX_KEYBOARD_THEME_KEY = "pref_keyboard_theme_20140509";
-+
-+    private static final String ALPHA_THEME_MIGRATED = "alpha_keyboard_theme_v1";
- 
-     // These should be aligned with Keyboard.themeId and Keyboard.Case.keyboardTheme
-     // attributes' values in attrs.xml.
-@@ -163,13 +169,39 @@
+@@ -163,13 +163,26 @@
      static void saveKeyboardThemeId(final int themeId, final SharedPreferences prefs,
              final int sdkVersion) {
          final String prefKey = getPreferenceKey(sdkVersion);
 -        prefs.edit().putString(prefKey, Integer.toString(themeId)).apply();
-+        prefs.edit().putString(prefKey, Integer.toString(themeId))
-+                .putBoolean(ALPHA_THEME_MIGRATED, true).apply();
++        AlphaKeyboardTheme.save(prefs, prefKey, themeId);
      }
  
      public static KeyboardTheme getKeyboardTheme(final Context context) {
@@ -58,7 +27,10 @@ diff --git a/java/src/com/android/inputmethod/keyboard/KeyboardTheme.java b/java
 +        final KeyboardTheme preferred = searchKeyboardThemeById(
 +                context.getResources().getInteger(R.integer.config_default_keyboard_theme),
 +                availableThemeArray);
-+        if (preferred != null) migrateAlphaTheme(context, prefs, preferred);
++        if (preferred != null) {
++            AlphaKeyboardTheme.migrate(context, prefs, LXX_KEYBOARD_THEME_KEY,
++                    THEME_ID_LXX_LIGHT, preferred.mThemeId);
++        }
 +        final KeyboardTheme saved = getKeyboardTheme(prefs, BuildCompatUtils.EFFECTIVE_SDK_INT,
 +                availableThemeArray);
 +        if (preferred != null
@@ -66,24 +38,55 @@ diff --git a/java/src/com/android/inputmethod/keyboard/KeyboardTheme.java b/java
 +            return preferred;
 +        }
 +        return saved;
-+    }
-+
-+    private static void migrateAlphaTheme(final Context context, final SharedPreferences prefs,
-+            final KeyboardTheme preferred) {
-+        if (prefs.getBoolean(ALPHA_THEME_MIGRATED, false)) return;
-+        final UserManager users = context.getSystemService(UserManager.class);
-+        final DevicePolicyManager policy = context.getSystemService(DevicePolicyManager.class);
-+        if (users == null || !users.isSystemUser() || policy == null) return;
-+        final List<ComponentName> admins = policy.getActiveAdmins();
-+        if (admins != null && !admins.isEmpty()) return;
-+        final SharedPreferences.Editor migration = prefs.edit();
-+        if (Integer.toString(THEME_ID_LXX_LIGHT).equals(prefs.getString(LXX_KEYBOARD_THEME_KEY, null))) {
-+            migration.putString(LXX_KEYBOARD_THEME_KEY, Integer.toString(preferred.mThemeId));
-+        }
-+        migration.putBoolean(ALPHA_THEME_MIGRATED, true).apply();
      }
  
      /* package private for testing */
+diff --git a/java/src/com/android/inputmethod/keyboard/AlphaKeyboardTheme.java b/java/src/com/android/inputmethod/keyboard/AlphaKeyboardTheme.java
+new file mode 100644
+--- /dev/null
++++ b/java/src/com/android/inputmethod/keyboard/AlphaKeyboardTheme.java
+@@ -0,0 +1,41 @@
++// SPDX-License-Identifier: Apache-2.0
++package com.android.inputmethod.keyboard;
++
++import android.app.admin.DevicePolicyManager;
++import android.content.ComponentName;
++import android.content.Context;
++import android.content.SharedPreferences;
++import android.os.Build;
++import android.os.UserManager;
++
++import java.util.List;
++
++/** Applies the product keyboard theme on each new build and keeps later choices on that build. */
++final class AlphaKeyboardTheme {
++    private static final String BUILD_KEY = "alpha_keyboard_theme_build";
++    private static final String LEGACY_KEY = "alpha_keyboard_theme_v1";
++
++    private AlphaKeyboardTheme() {}
++
++    private static SharedPreferences.Editor forCurrentBuild(SharedPreferences prefs) {
++        return prefs.edit().putBoolean(LEGACY_KEY, true).putString(BUILD_KEY, Build.FINGERPRINT);
++    }
++
++    static void save(SharedPreferences prefs, String key, int themeId) {
++        forCurrentBuild(prefs).putString(key, Integer.toString(themeId)).apply();
++    }
++
++    static void migrate(Context context, SharedPreferences prefs, String key, int light, int preferred) {
++        if (Build.FINGERPRINT.equals(prefs.getString(BUILD_KEY, null))) return;
++        UserManager users = context.getSystemService(UserManager.class);
++        DevicePolicyManager policy = context.getSystemService(DevicePolicyManager.class);
++        if (users == null || !users.isSystemUser() || policy == null) return;
++        List<ComponentName> admins = policy.getActiveAdmins();
++        if (admins != null && !admins.isEmpty()) return;
++        SharedPreferences.Editor migration = forCurrentBuild(prefs);
++        if (Integer.toString(light).equals(prefs.getString(key, null))) {
++            migration.putString(key, Integer.toString(preferred));
++        }
++        migration.apply();
++    }
++}
 diff --git a/java/src/com/android/inputmethod/latin/utils/ImportantNoticeUtils.java b/java/src/com/android/inputmethod/latin/utils/ImportantNoticeUtils.java
 --- a/java/src/com/android/inputmethod/latin/utils/ImportantNoticeUtils.java
 +++ b/java/src/com/android/inputmethod/latin/utils/ImportantNoticeUtils.java
