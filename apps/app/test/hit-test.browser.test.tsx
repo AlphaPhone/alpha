@@ -7394,7 +7394,7 @@ describe("Browser hit-test", () => {
     const placeSettled = () => Math.abs(placePane.getBoundingClientRect().bottom - placeMap.getBoundingClientRect().bottom) <= 1;
     const placeResizeId = () => suiteOffer()?.controls.find(({ label }) => label === "Resize place sheet")?.id;
     const resizeInShortWindow = async (label: string, pane: Element) => {
-      const height = () => pane.getBoundingClientRect().height;
+      const height = () => Number.parseFloat(getComputedStyle(pane).height);
       const tall = height();
       await page.viewport(390, 427);
       await expect.poll(height).toBeLessThan(tall);
@@ -7596,7 +7596,7 @@ describe("Browser hit-test", () => {
     const offeredKinds = categories.map((label) => ({ role: "button", label, id: expect.any(String) as unknown }));
     await expect.poll(chips).toEqual(offeredKinds);
     // spec/app/maps/index.md, "The sheet can be raised or lowered in search, on a place and on directions"
-    const height = () => openedSearch.getBoundingClientRect().height;
+    const height = () => Number.parseFloat(getComputedStyle(openedSearch).height);
     const fullWindowHalf = height();
     await page.viewport(390, 520);
     await expect.poll(height).toBeLessThan(fullWindowHalf);
