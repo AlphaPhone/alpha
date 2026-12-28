@@ -7,6 +7,7 @@ import android.os.PowerManager;
 import android.os.UserManager;
 import android.content.pm.PackageManager;
 import android.net.Uri;
+import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -164,9 +165,9 @@ public final class AlphaIpcContract {
             + "|Look at my screen|What (?:do|can) you see|What am I looking at)(?: right now)?[?.!]?"
     );
     private static final Pattern CONTROL_QUESTION = Pattern.compile(
-        "(?i)(?:(?:please )?list (?:the )?visible (?:controls|buttons|fields)"
-            + "|(?:what|which) (?:(?:controls|buttons|fields) (?:are (?:visible|available)|"
-            + "(?:are (?:(?:visible|available) )?on|can you see on)" + SCREEN + ")(?: right now)?"
+        "(?i)(?:(?:please )?list (?:the )?(?:visible|available|enabled) (?:controls|buttons|fields)"
+            + "|(?:what|which) (?:(?:controls|buttons|fields) (?:are (?:visible|available|enabled)|"
+            + "(?:are (?:(?:visible|available|enabled) )?on|can you see on)" + SCREEN + ")(?: here)?(?: right now)?"
             + "|(?:panel|screen|view) is (?:open|visible)(?: right now)?(?: and which fields are on it)?))[?.!]?"
     );
 
@@ -219,7 +220,19 @@ public final class AlphaIpcContract {
     }
 
     public enum ScreenRead {
-        NONE, CURRENT, WITH_SCROLL_REQUEST;
+        NONE, CURRENT, WITH_SCROLL_REQUEST, AVAILABLE_CONTROLS, FIELDS, AVAILABLE_FIELDS, BUTTONS, AVAILABLE_BUTTONS;
+
+        public boolean enabledOnly() {
+            return this == AVAILABLE_CONTROLS || this == AVAILABLE_FIELDS || this == AVAILABLE_BUTTONS;
+        }
+
+        public String role() {
+            return switch (this) {
+                case FIELDS, AVAILABLE_FIELDS -> "field";
+                case BUTTONS, AVAILABLE_BUTTONS -> "button";
+                default -> null;
+            };
+        }
 
         public String reply(String outcome) {
             return this == WITH_SCROLL_REQUEST ? "I haven’t scrolled. " + outcome : outcome;
@@ -233,7 +246,14 @@ public final class AlphaIpcContract {
     public static ScreenRead screenRead(String request) {
         if (request == null) return ScreenRead.NONE;
         String command = request.trim();
-        if (EXPLICIT_SCREEN_READ.matcher(command).matches() || asksForScreenControls(command)) return ScreenRead.CURRENT;
+        if (EXPLICIT_SCREEN_READ.matcher(command).matches()) return ScreenRead.CURRENT;
+        if (asksForScreenControls(command)) {
+            String words = command.toLowerCase(Locale.ROOT);
+            boolean enabled = words.contains("available") || words.contains("enabled");
+            if (words.contains("fields")) return enabled ? ScreenRead.AVAILABLE_FIELDS : ScreenRead.FIELDS;
+            if (words.contains("buttons")) return enabled ? ScreenRead.AVAILABLE_BUTTONS : ScreenRead.BUTTONS;
+            return enabled ? ScreenRead.AVAILABLE_CONTROLS : ScreenRead.CURRENT;
+        }
         if (command.length() > 160) return ScreenRead.NONE;
         var followUp = SCREEN_FOLLOW_UP.matcher(command);
         if (!followUp.matches()) return ScreenRead.NONE;

@@ -9491,7 +9491,7 @@ public final class AlphaFloatingOverlayController implements
                     reply.accept(null);
                     return;
                 }
-                visit.describe(() -> current.getAsBoolean() && permitted.getAsBoolean(), reply);
+                visit.describe(AlphaIpcContract.screenRead(text), () -> current.getAsBoolean() && permitted.getAsBoolean(), reply);
             });
         AlphaOverlayChatClient.CoreScreenAccess core = visit == null ? null
             : new AlphaOverlayChatClient.CoreScreenAccess(permitted,
@@ -9555,7 +9555,7 @@ public final class AlphaFloatingOverlayController implements
         BooleanSupplier live = () -> currentComposer(visit, speakReply) && assist.localBrowser() && consent.getAsBoolean()
             && revision == composerRevision && !controlActive && !protectedForeground && origin.equals(chatOrigin());
         if (read) {
-            assist.describe(live, shown -> {
+            assist.describe(screenRead, live, shown -> {
                 if (!live.getAsBoolean()) return;
                 var observation = shown == null ? null : shown.metadata().optJSONObject("observation");
                 boolean available = observation != null && "browser".equals(observation.optString("view"))
@@ -9591,7 +9591,7 @@ public final class AlphaFloatingOverlayController implements
         } else {
             ChatOrigin origin = chatOrigin();
             BooleanSupplier consent = currentAssistConsent(assist);
-            assist.localAssistantControl(command,
+            assist.localAssistantControl(command, screenRead,
                 () -> currentComposer(visit) && consent.getAsBoolean() && origin.equals(chatOrigin()),
                 text -> showLocalAssistantReply(screenRead.reply(text), speakReply));
         }

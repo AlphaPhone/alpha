@@ -6,6 +6,7 @@ import ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService;
 import ai.alphacompute.control.AlphaControlPolicy;
 import ai.alphacompute.ipc.AlphaCameraCaptureHandoff;
 import ai.alphacompute.ipc.AlphaIpcContract;
+import ai.alphacompute.ipc.AlphaIpcContract.ScreenRead;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.alphacompute.ipc.IAlphaActionCallback;
 import ai.alphacompute.ipc.IAlphaCameraCaptureSource;
@@ -843,7 +844,7 @@ final class AlphaNativeScreen {
     }
 
     record Offer(String view, String layer, long revision, Map<Control, OfferedAction> actions, String text) {
-        String localAssistantSummary() {
+        String localAssistantSummary(ScreenRead read) {
             String panel = switch (layer) {
                 case ASSISTANT_CHAT -> "Chat";
                 case ASSISTANT_ATTACH -> "Actions";
@@ -854,25 +855,44 @@ final class AlphaNativeScreen {
                 default -> null;
             };
             if (panel == null || !"assistant".equals(view) || actions.isEmpty() || !text.isBlank()) return ASSISTANT_UNSEEN;
-            return "The Assistant app is showing " + panel + ". " + summary();
+            return "The Assistant app is showing " + panel + ". " + controlNames(read);
         }
 
         String summary() {
+            return summary(ScreenRead.CURRENT, view);
+        }
+
+        String summary(ScreenRead read, String app) {
             String visibleText = text.strip();
-            if (actions.isEmpty()) return visibleText;
+            if (actions.isEmpty() && (visibleText.isEmpty() || read.role() == null)) return visibleText;
+            String names = controlNames(read);
+            if (read.role() != null) {
+                String heading = visibleText.isEmpty() || visibleText.equals(app) || "notes".equals(view)
+                    ? "The current view is " + app : visibleText + " is open in " + app;
+                return heading + ". " + names;
+            }
+            return visibleText.isEmpty() ? names : visibleText + "\n\n" + names;
+        }
+
+        private String controlNames(ScreenRead read) {
             Set<String> controls = new LinkedHashSet<>();
             for (var entry : actions.entrySet()) {
                 var control = entry.getKey();
                 var action = entry.getValue();
+                if (read.enabledOnly() && action.disabled()) continue;
+                if (read.role() != null && !read.role().equals(control.role())) continue;
                 String value = "field".equals(control.role()) ? "" : Objects.toString(action.value(), "");
                 String state = action.disabled() ? "disabled" : switch (value) {
                     case "on", "off", "selected" -> action.value();
                     default -> "";
                 };
-                controls.add(state.isEmpty() ? control.label() : control.label() + " (" + state + ")");
+                String label = read.role() == null ? control.label()
+                    : ("field".equals(read.role()) ? "Field" : "Button") + " “" + control.label() + "”";
+                controls.add(state.isEmpty() ? label : label + " (" + state + ")");
             }
-            String names = "Visible controls include " + String.join(", ", controls) + ".";
-            return visibleText.isEmpty() ? names : visibleText + "\n\n" + names;
+            if (controls.isEmpty()) return "I don’t see any matching controls on this screen.";
+            if (read.role() != null) return String.join(". ", controls) + ".";
+            return "Visible controls include " + String.join(", ", controls) + ".";
         }
 
         Map.Entry<Control, OfferedAction> measured(Operation operation) {
@@ -1391,7 +1411,7 @@ final class AlphaNativeScreen {
     /** The pinned SDK's screen observation with no Android action handles or credentials. */
     record Description(JSONObject metadata, String summary, BooleanSupplier current) {}
 
-    record DescriptionRequest(BooleanSupplier current, Consumer<Description> reply) {}
+    record DescriptionRequest(ScreenRead read, BooleanSupplier current, Consumer<Description> reply) {}
 
     private static JSONObject described(Offer offer) throws JSONException {
         JSONArray controls = new JSONArray();
@@ -1969,7 +1989,7 @@ final class AlphaNativeScreen {
                 String activeContextJson = shareContext ? AlphaContextRegistryService.currentActiveContextJson() : null;
                 reply.accept(new Description(
                     metadata(offer, target.app().activity().getPackageName(), activeContextJson, System.currentTimeMillis()),
-                    offer.summary(),
+                    offer.summary(request.read(), target.app().name()),
                     () -> request.current().getAsBoolean() && generation == foregroundGeneration
                         && SystemClock.elapsedRealtime() < expires && unlockedOwner() && !PasswordSurfaces.visible()
                         && (session.getUserDisabledShowContext() & VoiceInteractionSession.SHOW_WITH_ASSIST) == 0));
@@ -2005,7 +2025,7 @@ final class AlphaNativeScreen {
         });
     }
 
-    void localAssistantControl(AssistantCommand command, BooleanSupplier live, Consumer<String> reply) {
+    void localAssistantControl(AssistantCommand command, ScreenRead read, BooleanSupplier live, Consumer<String> reply) {
         Target target = foreground;
         if (!live.getAsBoolean() || !current(target) || !target.app().localAssistant() || readBusy()) {
             reply.accept(ASSISTANT_UNSEEN);
@@ -2019,7 +2039,7 @@ final class AlphaNativeScreen {
                 return;
             }
             if (command == AssistantNavigation.READ) {
-                reply.accept(offer.localAssistantSummary());
+                reply.accept(offer.localAssistantSummary(read));
                 return;
             }
             OfferedAction action = command.layers().contains(offer.layer()) ? offer.actions().get(command.control()) : null;

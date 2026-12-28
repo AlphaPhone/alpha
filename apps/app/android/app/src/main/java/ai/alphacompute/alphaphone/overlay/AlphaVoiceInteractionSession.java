@@ -911,15 +911,15 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
             if (localBrowser()) nativeScreen.browserControl(command, live, reply);
         }
 
-        void localAssistantControl(AlphaNativeScreen.AssistantCommand command, BooleanSupplier live, Consumer<String> reply) {
+        void localAssistantControl(AlphaNativeScreen.AssistantCommand command, AlphaIpcContract.ScreenRead read, BooleanSupplier live, Consumer<String> reply) {
             if (!open() || !localAssistant || !live.getAsBoolean()) return;
             if (controlsToCheck == null) {
-                nativeScreen.localAssistantControl(command, live, reply);
+                nativeScreen.localAssistantControl(command, read, live, reply);
                 return;
             }
             recheckControls(observed -> {
                 if (!open() || !live.getAsBoolean()) return;
-                if (observed && localAssistant) nativeScreen.localAssistantControl(command, live, reply);
+                if (observed && localAssistant) nativeScreen.localAssistantControl(command, read, live, reply);
                 else reply.accept(AlphaNativeScreen.ASSISTANT_UNSEEN);
             });
         }
@@ -932,12 +932,12 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
             else waiting.reply().accept(null);
         }
 
-        void describe(BooleanSupplier current, Consumer<AlphaNativeScreen.Description> reply) {
+        void describe(AlphaIpcContract.ScreenRead read, BooleanSupplier current, Consumer<AlphaNativeScreen.Description> reply) {
             if (!open() || localAssistant || !current.getAsBoolean()) {
                 reply.accept(null);
                 return;
             }
-            var request = new AlphaNativeScreen.DescriptionRequest(current, reply);
+            var request = new AlphaNativeScreen.DescriptionRequest(read, current, reply);
             if (deferredDescription != null) {
                 if (deferredDescription.current().getAsBoolean()) reply.accept(null);
                 else deferredDescription = request;
