@@ -7393,6 +7393,21 @@ describe("Browser hit-test", () => {
     const placeHeight = () => Number.parseFloat(getComputedStyle(placePane).height);
     const placeSettled = () => Math.abs(placePane.getBoundingClientRect().bottom - placeMap.getBoundingClientRect().bottom) <= 1;
     const placeResizeId = () => suiteOffer()?.controls.find(({ label }) => label === "Resize place sheet")?.id;
+    const resizeInShortWindow = async (label: string, pane: Element) => {
+      const height = () => Number.parseFloat(getComputedStyle(pane).height);
+      const tall = height();
+      await page.viewport(390, 427);
+      await expect.poll(height).toBeLessThan(tall);
+      const half = height();
+      await actThin(label);
+      expect(height()).toBeGreaterThan(half);
+      await actThin(label);
+      expect(height()).toBeLessThan(half);
+      await actThin(label);
+      expect(height()).toBe(half);
+      await page.viewport(390, 844);
+      await expect.poll(height).toBe(tall);
+    };
     await expect.poll(() => placeSettled() ? placeResizeId() : undefined, { timeout: 4_000 }).toBeDefined();
     const halfPlace = placeHeight();
     const halfPlaceLayout = placePane.style.minHeight;
@@ -7411,6 +7426,7 @@ describe("Browser hit-test", () => {
     expect(placePane.style.minHeight).toBe(halfPlaceLayout);
     expect(placeHeight()).toBeCloseTo(halfPlace, 2);
     expect(placeSettled()).toBe(true);
+    await resizeInShortWindow("Resize place sheet", placePane);
     expect(savedPlace.element()).toBe(placePane);
     await expect.element(savedPlace.getByRole("heading", { name: savedName, exact: true })).toBeVisible();
     expect(maps.maps.asked).toEqual(providerBeforeResize);
@@ -7519,6 +7535,7 @@ describe("Browser hit-test", () => {
     expect(pane.style.minHeight).toBe(halfSize);
     expect(shownHeight()).toBe(half);
     expect(flushWithMap()).toBe(true);
+    await resizeInShortWindow("Resize directions sheet", pane);
     expect(directions.element()).toBe(pane);
     expect(resize.element()).toBe(grabber);
     expect(routeChoices.element()).toBe(routeOrder);
@@ -7579,7 +7596,7 @@ describe("Browser hit-test", () => {
     const offeredKinds = categories.map((label) => ({ role: "button", label, id: expect.any(String) as unknown }));
     await expect.poll(chips).toEqual(offeredKinds);
     // spec/app/maps/index.md, "The sheet can be raised or lowered in search, on a place and on directions"
-    const height = () => openedSearch.getBoundingClientRect().height;
+    const height = () => Number.parseFloat(getComputedStyle(openedSearch).height);
     const fullWindowHalf = height();
     await page.viewport(390, 520);
     await expect.poll(height).toBeLessThan(fullWindowHalf);

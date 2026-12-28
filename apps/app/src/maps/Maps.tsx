@@ -44,11 +44,12 @@ const kindsOfPlace = [
 
 const peekHeight = 250;
 const searchHalfHeight = 520;
-const searchHeights: Record<Sheet, string> = {
+const sheetLimits: Record<Sheet, string> = {
   Peek: `min(${peekHeight}px, ${mapsSheetLimit} / 2)`,
-  Half: `min(${searchHalfHeight}px, ${mapsSheetLimit} * 3 / 4)`,
+  Half: `calc(${mapsSheetLimit} * 3 / 4)`,
   Full: mapsSheetLimit,
 };
+const searchHeights = { ...sheetLimits, Half: `min(${searchHalfHeight}px, ${sheetLimits.Half})` };
 const sheetOrder: readonly Sheet[] = ["Peek", "Half", "Full"];
 /** The highest the floating Recenter and map credits rise: clear of the status bar, search bar and chips beneath it. */
 const floatCeiling = "calc(100% - var(--alpha-safe-top, 0px) - 176px)";
@@ -1217,7 +1218,7 @@ function PlaceSheet({ screen, state, spot, kept, height, back, outside, returnLa
   const resizeFrame: SheetResizeFrame | undefined = thinRuntime !== undefined && placeReady !== ""
     ? { layer: "maps-place", runtime: thinRuntime, state } : undefined;
   return (
-    <MapsSheet aria-label="Place details" height={height} grows className="z-sheet"
+    <MapsSheet aria-label="Place details" height={height} growTo={editingName ? mapsSheetLimit : sheetLimits[state.sheet]} className="z-sheet"
       data-alpha-suite-layer={placeLayer} data-alpha-suite-ready={placeLayer === undefined ? undefined : placeReady}
       data-alpha-draft-revision={placeLayer === "maps-place-name" ? draft.revision : undefined} data-alpha-maps-place-visit={sharingPlace || state.renaming ? undefined : visit}>
       <SheetGrabber screen={screen} sheet={state.sheet} label="Resize place sheet" resizeFrame={resizeFrame} />
@@ -1429,7 +1430,7 @@ function bindSheetResize(button: HTMLButtonElement | null, frame: SheetResizeFra
     return (latest) => {
       const after = currentSheetResize(frame);
       const drawn = pane.getBoundingClientRect().height;
-      if (search && !(target === "Peek" ? drawn < height : drawn > height)) return false;
+      if (!(target === "Peek" ? drawn < height : drawn > height)) return false;
       return latest === anchor && pane.contains(button) && after !== undefined && visitOf(after) === expected
         && pane.getAttribute("data-alpha-suite-ready") === target && pane.style[dimension] !== "" && pane.style[dimension] !== size && laidOut();
     };
@@ -1447,7 +1448,7 @@ function DirectionsSheet({ screen, state, store, way, alternatives, height, onSc
   const thin = settledRoute && thinRuntime !== undefined && ordinaryDirections(state)
     ? { runtime: thinRuntime, state, store, routes: alternatives } : undefined;
   return (
-    <MapsSheet aria-label="Directions" height={height} grows className="z-sheet" data-alpha-suite-ready={thin === undefined ? undefined : state.sheet}>
+    <MapsSheet aria-label="Directions" height={height} growTo={sheetLimits[state.sheet]} className="z-sheet" data-alpha-suite-ready={thin === undefined ? undefined : state.sheet}>
       <SheetGrabber screen={screen} sheet={state.sheet} label="Resize directions sheet"
         resizeFrame={thin === undefined ? undefined : { layer: "maps-directions", mount: thin }} />
       <div className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto px-5", dockClearance)}>
