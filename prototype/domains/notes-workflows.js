@@ -1116,9 +1116,10 @@ function updateBuilder(S, changes) {
   const b = wf.builder;
   if (wf.screen !== "Builder" || !b || b.blocked || builderProblem(S, b.target)) return;
   wf.builder = { ...b, ...changes, discarding: false };
-  if (changes.steps && !changes.steps.includes(b.input)) {
+  if (changes.steps && !READ_OPS.includes(b.newOp) && !changes.steps.includes(b.input ?? b.steps.at(-1))) {
     delete wf.builder.input;
-    if (!changes.steps.length && !READ_OPS.includes(b.newOp)) wf.builder.newOp = "Supplied text";
+    wf.builder.newText = "";
+    if (!changes.steps.length) wf.builder.newOp = "Supplied text";
   }
   wf.keptDraft = wf.builder;
 }
@@ -1154,7 +1155,7 @@ function chooseBuilderOption(S, el) {
   if (!choice || (!wf.builderPicker && !field.allowed.includes(choice))) return;
   wf.builderPicker = null;
   if (choice !== field.value) updateBuilder(S, field.id === "wf-bld-op"
-    ? { newOp: choice, input: undefined } : { input: b.steps[field.options.indexOf(choice)] });
+    ? { newOp: choice, input: undefined, newText: "" } : { input: b.steps[field.options.indexOf(choice)] });
 }
 
 function renderBuilderChoice({ id, title, value, allowed }, picker) {

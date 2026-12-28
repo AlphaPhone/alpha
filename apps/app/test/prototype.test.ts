@@ -1785,6 +1785,18 @@ it('Leaves untouched steps without a draft and prevents stale edits (spec/app/wo
   expect(await details.inputValue()).toBe("Keep the amounts");
   await phone.getByRole("button", { name: "Add step", exact: true }).click();
   await phone.getByText("Step 2 · Keep the amounts", { exact: true }).waitFor();
+  const remove = phone.getByRole("button", { name: "Remove last step", exact: true });
+  await details.fill("Only for the second step");
+  await remove.click();
+  await remove.click();
+  expect(await details.inputValue()).toBe("Only for the second step");
+  await remove.click();
+  expect(await source.innerText()).toContain("Step 1");
+  expect(await details.inputValue()).toBe("");
+  await details.fill("Only for Compose text");
+  await step.click();
+  await phone.getByRole("option", { name: "Supplied text", exact: true }).click();
+  expect(await details.inputValue()).toBe("");
 });
 
 it('Stops the pending run from Workflows (spec/app/workflows/runs.md, "Story: Stop a run")', async () => {
