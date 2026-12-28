@@ -122,7 +122,10 @@ export effect function keepMineReminderDraft(): boolean!!(Editor.Machine | KeyVa
 
 /** Resolve an editor save conflict by reloading the latest saved reminder fields. */
 export effect function takeSavedReminderDraft(): boolean!!(Editor.Machine | KeyValueStore.KeyValueStore | EditorDraftShelf | RemindersShelf) {
-  return try resolveConflictDraft("takeSaved", (_current, latest) => fieldsFromItem(latest))
+  return try resolveConflictDraft("takeSaved", (current, latest) => ({
+    ...fieldsFromItem(latest),
+    ...(current.creationId === latest.id ? { creationId: latest.id } : {}),
+  }))
 }
 
 // spec/app/reminders/editor.md, "Editing any field marks the draft edited and keeps the time and repeat dependent on a date"
