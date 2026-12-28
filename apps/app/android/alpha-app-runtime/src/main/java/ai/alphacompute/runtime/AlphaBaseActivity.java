@@ -502,6 +502,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
             || SuiteScreenObservation.retriesMessagesThreads(profile, layer, role, label)
             || SuiteScreenObservation.loadsMoreInbox(profile, layer, role, label)
             || SuiteScreenObservation.readsInboxFolder(profile, layer, role, label)
+            || SuiteScreenObservation.opensInboxResponse(profile, layer, role, label)
             || (reviewed && SuiteScreenObservation.opensInboxEmail(profile, layer, role, label))
             || (reviewed && SuiteScreenObservation.editsInboxResponse(profile, layer, role, label))
             || SuiteScreenObservation.refreshesInbox(profile, layer, role, label)

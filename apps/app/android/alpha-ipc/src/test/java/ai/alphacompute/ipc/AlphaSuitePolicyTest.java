@@ -3657,7 +3657,8 @@ public final class AlphaSuitePolicyTest {
         }
     }
 
-    @Test public void admitsOnlyBackFromAnInboxMessage() {
+    // spec/app/inbox/message.md, "Story: Read a message"
+    @Test public void admitsBackAndAnOptionalMenuBeforeOpeningALocalInboxResponse() {
         var policy = AlphaSuitePolicy.defaults();
         var inbox = new SuiteScreenObservation.Profile(policy.ruleForView("Inbox"), SuiteScreenObservation.APP_ACTION);
         var otherCarrier = new SuiteScreenObservation.Profile(inbox.app(), SuiteScreenObservation.ACTION);
@@ -3679,6 +3680,50 @@ public final class AlphaSuitePolicyTest {
         assertNull(SuiteScreenObservation.offer(inbox, offered.replace("\"button\"", "\"field\"")));
         assertNull(SuiteScreenObservation.offer(inbox, message.formatted(back + ",{\"role\":\"button\",\"label\":\"Private subject\"}")));
         assertNull(SuiteScreenObservation.offer(inbox, message.formatted("{\"role\":\"button\",\"label\":\"Back to the list\"}")));
+
+        String moreId = "c54c40df-7eb4-4cfe-ad11-6095294b63c3";
+        String more = back.replace("Back to the list", "More actions").replace(id, moreId);
+        String reader = message.formatted(back + "," + more);
+        assertEquals(List.of("Back to the list", "More actions"), SuiteScreenObservation.offer(inbox, reader)
+            .controls().stream().map(SuiteScreenObservation.Control::label).toList());
+        assertNull(SuiteScreenObservation.offer(inbox, message.formatted(more)));
+        String actions = message.replace("inbox-message", "inbox-message-actions");
+        String reply = back.replace("Back to the list", "Reply");
+        String replyAll = more.replace("More actions", "Reply all");
+        String forward = reply.replace("Reply", "Forward").replace(id, "c54c40df-7eb4-4cfe-ad11-6095294b63c4");
+        String menu = actions.formatted(reply + "," + replyAll + "," + forward);
+        var choices = SuiteScreenObservation.offer(inbox, menu);
+        assertNotNull(choices);
+        assertEquals("Message actions", choices.publicTitle());
+        assertEquals(List.of("Reply", "Reply all", "Forward"), choices.controls().stream().map(SuiteScreenObservation.Control::label).toList());
+        assertNotNull(SuiteScreenObservation.offer(inbox, actions.formatted(replyAll + "," + forward)));
+        assertNull(SuiteScreenObservation.offer(inbox, actions.formatted("")));
+        for (String choice : List.of(reply, replyAll, forward)) {
+            assertNotNull(SuiteScreenObservation.offer(inbox, actions.formatted(choice)));
+            assertNull(SuiteScreenObservation.offer(inbox, message.formatted(back + "," + choice.replace(id, moreId))));
+        }
+        var app = inbox.app();
+        var wrongPackage = new SuiteScreenObservation.Profile(new AlphaSuitePolicy.AppRule(app.id(), app.view(), app.surface(),
+            "com.example.other", app.agentRoutePrefixes(), app.cloudRoutePrefixes(), app.secureStoreSlots(), false), inbox.carrier());
+        for (String offeredLayer : List.of(reader, menu)) {
+            assertNull(SuiteScreenObservation.offer(wrongPackage, offeredLayer));
+            assertNull(SuiteScreenObservation.offer(otherCarrier, offeredLayer));
+            assertNull(SuiteScreenObservation.offer(settings, offeredLayer.replace("\"view\":\"inbox\"", "\"view\":\"settings\"")));
+            assertNull(SuiteScreenObservation.offer(inbox, offeredLayer.replace(moreId, id)));
+            assertNull(SuiteScreenObservation.offer(inbox, offeredLayer.replace(",\"id\":\"" + moreId + "\"", "")));
+            assertNull(SuiteScreenObservation.offer(inbox, offeredLayer.replace("\"button\"", "\"option\"")));
+            assertNull(SuiteScreenObservation.offer(inbox, offeredLayer.replace("\"role\"", "\"disabled\":true,\"role\"")));
+            assertNull(SuiteScreenObservation.offer(inbox, offeredLayer.replace("\"role\"", "\"value\":\"private\",\"role\"")));
+            assertNull(SuiteScreenObservation.offer(inbox, offeredLayer.replace("\"role\"", "\"consequence\":\"destructive\",\"role\"")));
+        }
+        assertNull(SuiteScreenObservation.offer(inbox, reader.replace("More actions", "Back to the list")));
+        assertNull(SuiteScreenObservation.offer(inbox, menu.replace("Reply all", "Reply")));
+        for (String other : List.of("Back to the list", "More actions", "Archive", "Trash", "Send", "Reply to Alice")) {
+            assertNull(SuiteScreenObservation.offer(inbox, menu.replace("Forward", other)));
+        }
+        for (String button : List.of(back, more, reply, replyAll, forward)) {
+            assertNull(SuiteScreenObservation.offer(inbox, message.replace("inbox-message", "inbox-compose").formatted(button)));
+        }
     }
 
     @Test public void admitsBrowserAddressDraftsWithoutTheirValueOrSubmission() {
