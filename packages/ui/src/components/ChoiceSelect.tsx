@@ -18,7 +18,7 @@ interface ChoiceControl {
 
 interface OwnedChoice {
   readonly layer?: string;
-  readonly trigger: ChoiceControl & { readonly "data-story": string; readonly "data-quint": string };
+  readonly trigger: ChoiceControl;
   readonly option: (choice: Choice) => ChoiceControl & {
     readonly "data-screen-press-receipt"?: string;
     readonly onClick?: MouseEventHandler<HTMLButtonElement>;
@@ -34,7 +34,7 @@ export type ChoiceSelectProps = {
   readonly className?: string;
 } & (
   | { readonly thin?: { readonly layer: string; readonly returnLayer: string }; readonly owned?: never }
-  | { readonly thin?: never; readonly owned: OwnedChoice }
+  | { readonly thin?: never; readonly owned: OwnedChoice; readonly "data-story": string; readonly "data-quint": string }
 );
 
 interface ChoiceField {
@@ -123,7 +123,7 @@ function focus(option: HTMLButtonElement | undefined) {
 }
 
 /** A named choice that opens its own dialog and can offer the current Ask Alpha composer beside the options. */
-export function ChoiceSelect({ id, label, value, choices, onValueChange, className, thin, owned }: ChoiceSelectProps) {
+export function ChoiceSelect({ id, label, value, choices, onValueChange, className, thin, owned, ...story }: ChoiceSelectProps) {
   const ownerRef = useRef({});
   const triggerRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -190,7 +190,7 @@ export function ChoiceSelect({ id, label, value, choices, onValueChange, classNa
   return (
     <Dialog onOpenChange={() => { typedRef.current = { text: "", at: 0 }; }}>
       <DialogTrigger asChild>
-        <button id={id} type="button" role="combobox" aria-label={label} onKeyDown={triggerKeys}
+        <button {...story} id={id} type="button" role="combobox" aria-label={label} onKeyDown={triggerKeys}
           {...(owned?.trigger ?? { ref: register, "data-alpha-suite-control": thin === undefined ? undefined : "" })}
           className={cn(choiceField, "flex h-12 items-center justify-between gap-2 text-left", className)}>
           <span className="truncate">{selected?.label}</span>

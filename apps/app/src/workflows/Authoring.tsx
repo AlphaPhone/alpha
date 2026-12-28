@@ -279,10 +279,8 @@ function StepInput({ standalone, options, prior, notes, calendars, list, calenda
       },
     };
   };
-  const trigger = (ref: typeof bindStep | undefined, offered: boolean) => ({
+  const trigger = (ref: typeof bindStep, offered: boolean) => ({
     ref, "data-alpha-suite-control": offered ? "" : undefined, "data-screen-observe-only": offered ? undefined : "",
-    "data-story": 'spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"',
-    "data-quint": "screenStepAllowed",
   });
   return (
     <form ref={stepFormRef} data-alpha-draft-revision={screen ? revision : undefined} className="flex flex-col gap-3" onSubmit={(event) => {
@@ -290,18 +288,22 @@ function StepInput({ standalone, options, prior, notes, calendars, list, calenda
       void submit();
     }}>
       <label className="grid gap-1 text-sm">Step
-        <ChoiceSelect label="Step" value={selected} choices={operationChoices} onValueChange={chooseStep} owned={{
-          trigger: trigger(offersStep ? bindStep : undefined, offersStep),
-          layer: screen ? operationChoicesLayer : undefined,
-          option: (choice) => pickerOption(operationPicker, choice, offersStep && options.some((op) => op === choice.value && stepOperations.has(op))),
-        }} />
+        <ChoiceSelect label="Step" value={selected} choices={operationChoices} onValueChange={chooseStep}
+          data-story='spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"' data-quint="screenStepAllowed"
+          owned={{
+            trigger: trigger(bindStep, offersStep),
+            layer: screen ? operationChoicesLayer : undefined,
+            option: (choice) => pickerOption(operationPicker, choice, offersStep && options.some((op) => op === choice.value && stepOperations.has(op))),
+          }} />
       </label>
       {!first && <label className="grid gap-1 text-sm">Input from
-        <ChoiceSelect label="Input from" value={sourceValue} choices={sourceChoices} onValueChange={chooseSource} owned={{
-          trigger: trigger(offersInput ? bindSource : undefined, offersSource),
-          layer: offersInput ? inputChoicesLayer : undefined,
-          option: (choice) => pickerOption(sourcePicker, choice, offersInput),
-        }} />
+        <ChoiceSelect label="Input from" value={sourceValue} choices={sourceChoices} onValueChange={chooseSource}
+          data-story='spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"' data-quint="screenStepAllowed"
+          owned={{
+            trigger: trigger(bindSource, offersSource),
+            layer: offersInput ? inputChoicesLayer : undefined,
+            option: (choice) => pickerOption(sourcePicker, choice, offersInput),
+          }} />
       </label>}
       {resources ? (
         <fieldset className="flex flex-col gap-2">
