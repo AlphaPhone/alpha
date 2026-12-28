@@ -109,6 +109,7 @@ const SCENARIOS = [
   ...(P.nativeSuite ? [
     ["agent-local", "Account / Signed out, local agent retries exhausted"],
   ] : [
+    ["list-recovery", "Ask Alpha / Retry Slack, Telegram and Notes"],
     ["stop-change", "Account / Reopen during a sign-in change"],
     ["stop-held", "Account / Reopen with a separate owner Stop"],
     ["stop-cancelled", "Account / Reopen during a cancelled start"],
@@ -731,6 +732,7 @@ function bootPrototype(config = {}) {
         d.scenarios[name](S, ctx);
       }
     }
+    S.retryOwner = name === "list-recovery" ? P.reviewOwner(S) : null;
     if (name === "deletions-undo") {
       showToast("Moved item to Trash", "Undo", () => { showToast("Restored item"); });
     }
@@ -797,7 +799,7 @@ function bootPrototype(config = {}) {
       .filter(el => !el.closest('.asst-sheet-scrim,.asst-typing-scrim,[data-proto-id="screen-review"],[hidden],[inert],[aria-hidden="true"]') && el.getClientRects().length).at(-1);
     const page = front || phone.querySelector(native ? ".view-layer, .full-overlay-pane[data-native-title]" : ".view-layer");
     if (!page || page.closest('[data-proto-id^="asst-"],[data-proto-id^="pw-"],[data-proto-id^="approval"]') ||
-        page.querySelector('[type="password"],[autocomplete="one-time-code"],[data-input^="pw-"],[data-input*="signin"],[data-input*="stepup"],[data-proto-id="approvals-body"]') ||
+        page.querySelector('.auth-step-frame[data-alpha-sensitive="true"],[type="password"],[autocomplete="one-time-code"],[data-input^="pw-"],[data-input*="signin"],[data-input*="stepup"],[data-proto-id="approvals-body"]') ||
         (S.view === "Wallet" && front && !native)) return;
     if (native && page.hasAttribute("data-screen-withheld")) return;
     const alarm = S.view === "Clock" && S.clk.alarmEditor;
