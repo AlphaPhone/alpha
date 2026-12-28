@@ -190,9 +190,6 @@ export function Clock({ runtime, alpha }: ClockProps) {
     if (!hasSelectableItems) return;
     setSelection({ tab: state.tab, ids: [] });
   };
-  const exitSelection = () => {
-    setSelection(undefined);
-  };
   const toggleSelect = (id: number) => {
     setSelection((current) => {
       if (current === undefined || current.tab !== state.tab) return current;
@@ -246,7 +243,7 @@ export function Clock({ runtime, alpha }: ClockProps) {
             className="h-11 px-3 font-semibold"
             disabled={deleting}
             {...controls.done}
-            onClick={exitSelection}
+            onClick={() => setSelection(undefined)}
           >
             Done
           </Button>
