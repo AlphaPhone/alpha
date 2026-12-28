@@ -30,7 +30,7 @@ import { native } from "../platform/index.vibe";
 import { NoteDevice } from "../platform/index.vibe";
 import { unfinished } from "../../gen/app__notes__recording.ts";
 import { type Alpha, type Readable, shallow, useStore } from "../runtime/ui.tsx";
-import { bindScreenControlVisit, bindScreenFill, pressElement, reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
+import { bindScreenControlVisit, bindScreenFill, claimScreenPress, isScreenTargetProtected, pressElement, reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
 import { bindNoteDiscard } from "../assistant/screen-control.vibe";
 import { suiteScreenDestination, suiteScreenReview, suiteScreenRowAt } from "../assistant/suite-web-screen.ts";
 import { StandaloneView } from "../surface.ts";
@@ -42,7 +42,7 @@ import { launcherFirstHeader, launcherInnerHeader, launcherTop } from "../shell/
 import { type Collection, type DraftWords, NoteContent, audioIdOf, fromSaved, hasContent, numberOf, savedVoice, sourced } from "./content.vibe";
 import { reviewSaved } from "./actions.vibe";
 import { NoteEditor } from "./editor.vibe";
-import { deleteSelection, discardNote, enter } from "./notes.vibe";
+import { deleteSelection, discardNote, enter, retryList } from "./notes.vibe";
 import { record } from "./recording.vibe";
 import { Previous } from "./Previous.tsx";
 import { savedImportReadLoaded } from "./previous.vibe";
@@ -61,6 +61,7 @@ type RenameFolder = { readonly op: "RenameFolder"; readonly folder: Notes.Folder
 type Form = { readonly op: "AddFolder"; readonly owner: number } | RenameFolder;
 const renameFolderLayer = "notes-folder-rename";
 const emptySelectionLayer = "notes-selection-empty";
+const unavailableLayer = "notes-list-unavailable";
 const editorActionsLayer = "notes-editor-actions";
 const detailActionsLayer = "notes-detail-actions";
 const linkRemoveReviewLayer = "notes-link-remove-review";
@@ -1718,7 +1719,8 @@ const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hi
     : shown;
   const clear = { type: "clearFilter" } as const;
   const canClear = can(clear);
-  const offersClear = exposeClear && !covered && available && canClear && !Notes.writing(state) && !state.review.showing;
+  const ordinaryList = exposeClear && !covered && !selecting && !Notes.writing(state) && !state.review.showing;
+  const offersClear = ordinaryList && available && canClear;
   const bindClear = (button: HTMLButtonElement | null) => {
     if (!button) return;
     return suiteScreenDestination(button, () => {
@@ -1747,8 +1749,67 @@ const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hi
   const first = visible[0];
   const canOpen = first !== undefined && can({ type: "openRow", id: first.id, covered });
   const sameOwner = collection.owner !== "" && numberOf("owner", collection.owner) === state.owner;
-  const offerRows = standalone && canOpen && exposeClear && !covered && available && !selecting && !searching
-    && !Notes.writing(state) && !state.review.showing && state.version === collection.version && state.shelf === collection.shelf && sameOwner;
+  const unavailable = state.read.status === "Failed" || collection.ownerUnavailable;
+  const offersRetry = ordinaryList && state.read.status === "Failed" && !collection.ownerUnavailable
+    && can({ type: "refresh" }) && runtime.runSync(NoteContent).boundTo(state.owner);
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+  const captureRetry = (button: HTMLButtonElement) => {
+    const pane = button.closest('[data-alpha-subview="notes-list"]');
+    const rows = button.closest(`[data-alpha-suite-layer="${unavailableLayer}"]`);
+    if (!offersRetry || !pane || !rows) return undefined;
+    const content = runtime.runSync(NoteContent);
+    const machine = runtime.runSync(NotesMachine);
+    const current = (now: Notes.Notes) => now.owner === state.owner && now.read.status === "Failed"
+      && now.read.ticket === state.read.ticket && now.version === state.version && now.shelf === state.shelf
+      && now.selection === "NoSelection" && !Notes.writing(now) && !now.review.showing
+      && content.snapshot().collection === collection && content.boundTo(now.owner) && rows.contains(button) && pane.contains(rows)
+      && rows.getAttribute("data-alpha-suite-layer") === unavailableLayer && button.isConnected && !isScreenTargetProtected(button);
+    if (!current(runtime.runSync(machine.get()))) return undefined;
+    let ticket: number | undefined;
+    const send = async () => {
+      const read = await runtime.runPromise(retryList(current));
+      if (!read || read.owner !== state.owner || read.ticket !== state.read.ticket + 1) return false;
+      ticket = read.ticket;
+      return true;
+    };
+    const arrived = (anchor: Element) => {
+      if (ticket === undefined || pane !== anchor || !pane.contains(rows) || button.isConnected || !rows.checkVisibility()
+        || rows.getAttribute("data-alpha-notes-read") !== String(ticket)) return false;
+      const now = runtime.runSync(machine.get());
+      const loaded = content.snapshot().collection;
+      return now.owner === state.owner && now.read.ticket === ticket && now.read.status === "Loaded"
+        && loaded.owner !== "" && numberOf("owner", loaded.owner) === now.owner
+        && loaded.version === now.version && loaded.shelf === now.shelf;
+    };
+    return { send, arrived };
+  };
+  const bindRetry = (button: HTMLButtonElement | null) => {
+    if (!button) return;
+    if (!standalone) return bindScreenControlVisit(button, state);
+    const prepared = preparedRef.current;
+    const release = suiteScreenDestination(button, () => {
+      const attempt = captureRetry(button);
+      if (!attempt) return undefined;
+      prepared.set(button, () => void attempt.send());
+      return attempt.arrived;
+    }, state, "read");
+    return () => { prepared.delete(button); release(); };
+  };
+  const reconnect: NonNullable<ComponentProps<typeof NoteRows>["onRetry"]> = ({ currentTarget: button, isTrusted }) => {
+    const prepared = preparedRef.current.get(button);
+    preparedRef.current.delete(button);
+    if (prepared && !isTrusted) return prepared();
+    if (claimScreenPress(button, async () => {
+      const attempt = captureRetry(button);
+      return !!attempt && await attempt.send() && {
+        destination: "same-view" as const,
+        confirmed: () => showsNotesLayer(button, "notes-list", attempt.arrived),
+      };
+    })) return;
+    void runtime.runPromise(enter());
+  };
+  const offerRows = standalone && canOpen && ordinaryList && available && !searching
+    && state.version === collection.version && state.shelf === collection.shelf && sameOwner;
   const row = (entry: Notes.Row, index: number) => {
     const note = collection.noteByNumber.get(entry.id);
     if (note === undefined) return null;
@@ -1802,7 +1863,10 @@ const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hi
     </div>
   ) : undefined;
   return <NoteRows data-screen-withheld={selecting ? "" : undefined} screenScrollport={standalone}
-    state={state.read.status === "Failed" || collection.ownerUnavailable ? "unavailable"
+    data-alpha-suite-layer={unavailable && exposeClear && !selecting ? unavailableLayer : undefined}
+    data-alpha-suite-describe={unavailable ? "notice" : undefined}
+    data-alpha-notes-read={ordinaryList && sameOwner && !unavailable && state.read.status === "Loaded" ? state.read.ticket : undefined}
+    state={unavailable ? "unavailable"
       : sameOwner && (state.read.status === "Loaded" || state.rows.length > 0 || refreshingEmpty) ? "listed" : "loading"}
     message="Notes unavailable"
     layout={layout}
@@ -1813,7 +1877,8 @@ const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hi
     filter={sameOwner ? state.folders.find((item) => item.id === state.filter)?.name : undefined}
     onClearFilter={canClear ? () => listEvent(clear) : undefined}
     clearFilterButtonProps={offersClear ? { ref: bindClear, "data-alpha-suite-control": "notes-list", "data-consequence": "none" } : undefined}
-    onRetry={() => void runtime.runPromise(enter())}
+    retryButtonProps={offersRetry ? { ref: bindRetry, "data-alpha-suite-control": "notes-list", "data-screen-press-receipt": "", "data-consequence": "none" } : undefined}
+    onRetry={reconnect}
     emptyActions={emptyActions}
   />;
 });
@@ -2279,9 +2344,10 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
     && Notes.shown(state).every((item) => item.id === hiddenNote)
     && (canNewNote || canStartRecord);
   const hasOptionsMenu = canImport || canSelect || canOpenTrash || canShowPrevious || canAddFolder || rename !== undefined || canRemoveFolder;
+  const unavailable = state.read.status === "Failed" || collection.ownerUnavailable;
   return <Layers>
     <Under covered={over !== undefined}>
-    <section ref={listRef} aria-label="Notes" data-alpha-subview="notes-list" data-alpha-suite-layer={selectionLayer ?? (!selecting && !form ? "notes-list" : undefined)}
+    <section ref={listRef} aria-label="Notes" data-alpha-subview="notes-list" data-alpha-suite-layer={selectionLayer ?? (!selecting && !form && !unavailable ? "notes-list" : undefined)}
       data-alpha-suite-ready={`${state.owner}:${state.filter}:${state.shelf}`} className="flex min-h-0 flex-1 flex-col">
       {selecting ? <AppHeader detail className={launcherInnerHeader} title={selected === 0 ? "Select notes" : `${selected} selected`}>
         <Button size="icon" variant="ghost" aria-label="Delete selected notes" data-screen-withheld=""
@@ -2367,7 +2433,7 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
         searchQuery={searchQuery}
         onClearSearch={() => setSearchQuery("")}
         layout={layout}
-        toolbar={!selecting && state.read.status !== "Failed" && !collection.ownerUnavailable && (state.rows.length > 0 || searchQuery !== "")
+        toolbar={!selecting && !unavailable && (state.rows.length > 0 || searchQuery !== "")
           ? <NotesSearchToolbar query={searchQuery} onQueryChange={setSearchQuery} layout={layout} onToggleLayout={toggleLayout} />
           : undefined}
       />

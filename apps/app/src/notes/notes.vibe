@@ -270,6 +270,17 @@ export effect function discardNote(id: number, revision: number, recording: numb
   return true
 }
 
+// spec/app/notes/index.md, "Opening Notes, or trying again, reads the owner's notes"
+/** Recheck the owner on the failed list's next read without reopening drafts or resuming any writes. */
+export effect function retryList(current: (state: Notes.Notes) => boolean) {
+  const editor = try (try Editor.Machine).get()
+  if (editor.showing || Editor.waiting(editor) || !(try inFront())) return undefined
+  try forgetOwner()
+  const sent = (try Notes.Machine).send({ type: "refresh" }, From.owner, current) catch () => undefined
+  const read = sent?.out[0]
+  return read?.tag === "Lists" ? read : undefined
+}
+
 export effect function enter<R = never>(sameVisit?: () => boolean!!R) {
   const content = try NoteContent
   const list = try Notes.Machine

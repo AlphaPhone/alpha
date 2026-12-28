@@ -647,6 +647,7 @@ it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Selec
   onTestFinished(closeAll);
   await page.viewport(390, 844);
   const world = { ...scene(), phone: true };
+  world.notes.authMeFailures = 100;
   const mutations: string[] = [];
   let listReads = 0;
   const { agent } = services(world);
@@ -656,6 +657,43 @@ it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Selec
     if (request.method !== "GET" && path.startsWith("/api/notes/")) mutations.push(path);
     return agent(request);
   } }), only("view:Notes", "notice"), { world, surface: { mode: "app", view: "Notes" } });
+  // spec/app/notes/index.md, "Story: See my notes"; spec/app/notes/index.md, "Opening Notes, or trying again, reads the owner's notes"
+  const reconnect = page.getByRole("button", { name: "Reconnect", exact: true });
+  await expect.element(reconnect).toBeEnabled();
+  await expect.poll(read).toEqual({ offer: expect.objectContaining({ view: "notes", layer: "notes-list-unavailable", controls: [] }) as unknown });
+  delete world.notes.authMeFailures;
+  world.notes.failing = true;
+  await reconnect.click();
+  await expect.poll(read).toEqual({ offer: expect.objectContaining({ view: "notes", layer: "notes-list-unavailable", controls: [
+    { id: expect.any(String) as unknown, role: "button", label: "Reconnect" },
+  ] }) as unknown });
+  const staleRetry = read()?.offer?.controls[0]?.id ?? "";
+  expect(staleRetry).not.toBe("");
+  const failedReads = listReads;
+  await reconnect.click();
+  await expect.poll(() => listReads).toBeGreaterThan(failedReads);
+  await expect.element(reconnect).toBeEnabled();
+  expect(host.alphaSuiteScreen?.perform(staleRetry)).toBe("refused");
+
+  const retry = read()?.offer?.controls[0]?.id ?? "";
+  const beforeRetry = listReads;
+  const recovery = Promise.withResolvers<void>();
+  world.notes.failing = false;
+  world.notes.stateGate = recovery.promise;
+  try {
+    expect(host.alphaSuiteScreen?.perform(retry)).toBe("pending");
+    await expect.poll(() => listReads).toBe(beforeRetry + 1);
+    await expect.element(page.getByRole("status", { name: "Loading notes", exact: true })).toBeVisible();
+    expect(host.alphaSuiteScreen?.status(retry)).toBe("pending");
+    expect(host.alphaSuiteScreen?.perform(retry)).toBe("refused");
+  } finally {
+    delete world.notes.stateGate;
+    recovery.resolve();
+  }
+  await expect.poll(() => host.alphaSuiteScreen?.status(retry)).toBe("applied");
+  await expect.element(page.getByRole("button", { name: "Open Groceries", exact: true })).toBeVisible();
+  expect(read()?.offer?.layer).toBe("notes-list");
+  expect(listReads).toBe(beforeRetry + 1);
   const options = page.getByRole("button", { name: "Notes options", exact: true });
   await expect.element(options).toBeVisible();
   await expect.poll(() => read()?.labels).toEqual(expect.arrayContaining(["Notes", "Notes options"]) as unknown);
