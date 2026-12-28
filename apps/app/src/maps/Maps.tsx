@@ -1136,7 +1136,7 @@ function bindPlaceNavigation(button: HTMLButtonElement | null, source: "maps-pla
       && anchor.getAttribute("data-alpha-maps-place-visit") === visit
       && (destination !== "maps-place" || (root !== null && anchor instanceof HTMLElement
         && sheetAtRest(root, anchor) && visiblePlaceClose(anchor)));
-  }, JSON.stringify([source, visit]));
+  }, JSON.stringify([source, visit]), destination === "maps-place" ? "layout" : undefined);
 }
 
 const cardVisit = (state: State) => JSON.stringify([placeResizeVisit(state), state.link.session, state.searching, state.search.ticket]);

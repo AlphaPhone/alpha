@@ -248,6 +248,7 @@ public final class SuiteScreenResultTest {
         for (var sheet : List.of(
             new Sheet("maps-place", "Resize place sheet", "Close place"),
             new Sheet("maps-directions", "Resize directions sheet", "Steps"),
+            new Sheet("maps-directions", "Back to place", "Steps"),
             new Sheet("maps-search", "Raise the search", "Clear search"),
             new Sheet("maps-search", "Gas", "Back"),
             new Sheet("maps-browse", "Recenter", "Map credits"),
