@@ -17,8 +17,8 @@ Alpha is an open-source, MIT-licensed Android system with an AI agent that lives
 
 ## Do not claim
 
-- That it works fully offline, or that nothing leaves the phone. Offline chat stays on the phone. Signed in, cloud services see content, as the privacy policy says.
-- That it asks before every action. Texts and emails always wait for the owner. Alarms, timers and reminders run at once.
+- That everything works without internet, or that nothing leaves the phone. With On-Device chosen, the phone itself writes the text answers. Mail, calendar, maps and other online features still send data.
+- That it asks before every action. Texts and emails always wait for the owner. New alarms, timers and reminders are made at once.
 - Numbers of users, certifications, benchmark results or prices. Point to https://alphaphone.dev/terms for plans.
 
 ## Where to send people
