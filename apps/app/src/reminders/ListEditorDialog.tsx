@@ -4,6 +4,7 @@ import { Button, Dialog, DialogContent, DialogDescription, DialogTitle, Input, L
 import { useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import type { DeleteMode } from "../../gen/app__reminders.ts";
+import { bindScreenControlVisit } from "../assistant/screen-dom.ts";
 import { suiteScreenDestination, suiteScreenReview } from "../assistant/suite-web-screen.ts";
 import type { ReviewedReminderListResult } from "./reminders.vibe";
 import { LIST_COLORS, LIST_ICONS, ListIcon, listColorBadgeClass, listColorLabel, listIconLabel } from "./visuals.tsx";
@@ -44,7 +45,8 @@ export function ListEditorDialog({
   const saveLabel = initial ? "Save list" : "Create list";
 
   const bindClose = (button: HTMLButtonElement | null) => {
-    if (button === null || returnTo === undefined) return;
+    if (button === null) return;
+    if (returnTo === undefined || submitting) return bindScreenControlVisit(button, submitting ? false : draft);
     return suiteScreenDestination(button, () => {
       const dialog = dialogRef.current;
       const app = button.closest('main[data-alpha-view="Reminders"]');
@@ -54,10 +56,12 @@ export function ListEditorDialog({
         && list.getAttribute("data-alpha-suite-ready") === returnTo.marker;
     }, draft);
   };
-  const closeControl = returnTo === undefined || submitting ? undefined : { ref: bindClose, "data-alpha-suite-control": returnTo.layer };
+  const closeControl = returnTo === undefined || submitting ? { ref: bindClose } : { ref: bindClose, "data-alpha-suite-control": returnTo.layer };
 
   const bindSave = (button: HTMLButtonElement | null) => {
-    if (button === null || returnTo?.save === undefined || trimmed === "") return;
+    if (button === null) return;
+    if (returnTo === undefined) return bindScreenControlVisit(button, submitting ? false : draft);
+    if (returnTo.save === undefined || trimmed === "") return;
     const { save, layer, current } = returnTo;
     mountedDraftRef.current = draft;
     const retire = suiteScreenReview(button, draft, () => {
@@ -113,9 +117,9 @@ export function ListEditorDialog({
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
       <DialogContent ref={dialogRef} closeLabel="Close list editor" aria-describedby={undefined} withAskAlpha data-alpha-suite-layer="reminders-list-draft"
-        closeButtonProps={closeControl} className="overflow-hidden">
+        closeButtonProps={closeControl}>
         <DialogTitle className="shrink-0">{initial ? "Edit list" : "New list"}</DialogTitle>
-        <div data-screen-scrollport="" className="flex min-h-0 flex-col gap-4 overflow-y-auto overscroll-contain scroll-pb-4 [&>*]:shrink-0">
+        <div data-screen-scrollport="" className="flex min-h-28 flex-col gap-4 overflow-y-auto scroll-pb-4 [&>*]:shrink-0">
           <div className="flex justify-center in-data-[alpha-covered]:hidden in-data-[alpha-native-keyboard=true]:hidden">
             <span className={cn("flex size-14 items-center justify-center rounded-full shadow-sm", listColorBadgeClass(color))}>
               <ListIcon icon={icon} className="size-7" />

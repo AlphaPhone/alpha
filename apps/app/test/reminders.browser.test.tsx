@@ -6,6 +6,7 @@ import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Reminders } from "../gen/app__reminders.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
+import { screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
 import { seeScreen } from "../src/assistant/screen-dom.ts";
 import type { SuiteWebScreenBridge } from "../src/assistant/suite-web-screen.ts";
 import reminders from "../src/reminders/index.tsx";
@@ -101,6 +102,14 @@ it('Ask while making a Reminders list (spec/app/reminders/index.md, "Story: Orga
 
   await until(alpha, assistant.runtime(alpha), Conversation, (state) => state.turn.reply === "Complete");
   const createList = editor.getByRole("button", { name: "Create list", exact: true });
+  await page.viewport(390, 320);
+  name.element().scrollIntoView({ block: "center" });
+  await expect.poll(() => reachable(name.element())).toBe(true);
+  createList.element().scrollIntoView({ block: "center" });
+  await expect.poll(() => reachable(createList.element())).toBe(true);
+  composer.element().scrollIntoView({ block: "nearest" });
+  await expect.poll(() => reachable(composer.element())).toBe(true);
+  await page.viewport(390, 550);
   createList.element().scrollIntoView({ block: "nearest" });
   await expect.poll(() => reachable(createList.element()) && reachable(composer.element())).toBe(true);
   Object.assign(review.proposal, { id: "review-create-list", state: "pending" });
@@ -124,6 +133,16 @@ it('Ask while making a Reminders list (spec/app/reminders/index.md, "Story: Orga
   window.dispatchEvent(new CustomEvent("alpha-insets", { detail: { keyboard: false } }));
   await page.viewport(390, 844);
   await expect.element(name).toHaveValue("Weekend errands");
+  const visit = () => screenVisit(screenShown("reminders", 1, false, true, false), "Press Cancel");
+  const before = visit();
+  await name.fill("Different list");
+  await name.fill("Weekend errands");
+  const restored = visit();
+  for (const label of ["Cancel", "Close list editor", "Create list"]) {
+    const action = { type: "screen_press", label } as const;
+    expect(screenRunNow(action, true, before)).toBe("ControlNotRun");
+    expect(screenRunNow(action, false, restored)).toBe(label === "Create list" ? "ControlNeedsReview" : "ControlRunsNow");
+  }
   await userEvent.keyboard("{Escape}");
   await expect.element(editor).not.toBeInTheDocument();
 

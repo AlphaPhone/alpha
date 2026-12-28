@@ -3,13 +3,15 @@
 import { Button, Input, Label, Screen } from "@repo/ui";
 import type { ManagedRuntime } from "effect";
 import { ChevronLeft, Minus, Plus } from "lucide-react";
-import { useRef, useState } from "react";
+import { use, useRef, useState } from "react";
 import type { Machine as ClockViewMachine } from "../../gen/app__clock.effect.vibe";
 import { useMachine as useClockView } from "../../gen/app__clock.react.ts";
 import { useMachine as useTimers } from "../../gen/app__clock__timers.react.ts";
+import { bindScreenControlVisit } from "../assistant/screen-dom.ts";
 import { suiteScreenDestination } from "../assistant/suite-web-screen.ts";
 import { untimed } from "../runtime/index.vibe";
 import { useTimed } from "../runtime/ui.tsx";
+import { StandaloneView } from "../surface.ts";
 import type { ClockResident } from "./sync.vibe";
 import { createTimer } from "./timers.vibe";
 
@@ -35,12 +37,17 @@ function clampField(raw: string, max: number): number {
 export function NewTimerPage({ runtime }: NewTimerPageProps) {
   const view = useClockView(runtime);
   const timers = useTimed(runtime, useTimers);
+  const standalone = use(StandaloneView) === "Clock";
   const [draft, setDraft] = useState({ hours: "0", minutes: "5", seconds: "0", label: "" });
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
   const { hours, minutes, seconds, label } = draft;
   const edit = (key: keyof typeof draft, value: string) => setDraft((before) => ({ ...before, [key]: value }));
+  const bindDraft = (button: HTMLButtonElement | null) => {
+    if (button && !standalone) return bindScreenControlVisit(button, saving ? false : draft);
+  };
   const bindStep = (id: string, value: string, next: string) => (button: HTMLButtonElement | null) => {
+    if (!standalone) return bindDraft(button);
     if (!button || button.disabled) return;
     return suiteScreenDestination(button, () => {
       const pane = button.closest(`[data-alpha-suite-layer="${timerLayer}"]`);
@@ -81,8 +88,8 @@ export function NewTimerPage({ runtime }: NewTimerPageProps) {
       detail
       data-alpha-suite-layer={saving ? undefined : timerLayer}
       className="in-data-[alpha-launcher]:pt-[max(--spacing(11),var(--alpha-safe-top))] in-data-[alpha-launcher]:[&>header]:min-h-14 in-data-[alpha-launcher]:[&>header]:gap-1 in-data-[alpha-launcher]:[&>header]:pr-4"
-      leading={<Button variant="ghost" size="icon" aria-label="Back to timers" data-alpha-suite-control="clock-timers" className="rounded-tile in-data-[alpha-launcher]:size-11! in-data-[alpha-launcher]:min-w-11! in-data-[alpha-launcher]:rounded-full" disabled={!canClose} onClick={close}><ChevronLeft aria-hidden /></Button>}
-      actions={<Button size="sm" data-consequence="outward" data-alpha-suite-control="" disabled={!canCreate || saving} onClick={start}>Start</Button>}
+      leading={<Button ref={bindDraft} variant="ghost" size="icon" aria-label="Back to timers" data-alpha-suite-control="clock-timers" className="rounded-tile in-data-[alpha-launcher]:size-11! in-data-[alpha-launcher]:min-w-11! in-data-[alpha-launcher]:rounded-full" disabled={!canClose} onClick={close}><ChevronLeft aria-hidden /></Button>}
+      actions={<Button ref={bindDraft} size="sm" data-consequence="outward" data-alpha-suite-control="" disabled={!canCreate || saving} onClick={start}>Start</Button>}
     >
       <div className="grid grid-cols-3 gap-3 pt-2">
         {fields.map((field) => {

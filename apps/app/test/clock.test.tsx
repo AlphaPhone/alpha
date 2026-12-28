@@ -1641,6 +1641,7 @@ describe("Clock journeys", () => {
     }
   });
 
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
   it('Provides tactile +/- steppers for hours, minutes, and seconds on NewTimerPage (spec/app/clock/timers.md, "Story: Run multiple countdown timers")', async () => {
     const startMs = new Date(2026, 10, 24, 10, 0, 0, 0).getTime();
     await mountClock(startMs, emptyRemote(startMs));
@@ -1651,6 +1652,17 @@ describe("Clock journeys", () => {
     const secondsInput = () => document.querySelector<HTMLInputElement>("#timer-seconds")?.value;
     expect([hoursInput(), minutesInput(), secondsInput()]).toEqual(["0", "5", "0"]);
 
+    const visit = () => screenVisit(screenShown("clock", 1, false, true, false), "Press Increase minutes");
+    const actions = ["Increase minutes", "Back to timers", "Start"].map((label) => ({ type: "screen_press", label } as const));
+    const before = visit();
+    await press("Increase minutes");
+    await press("Decrease minutes");
+    expect(minutesInput()).toBe("5");
+    const restored = visit();
+    for (const action of actions) {
+      expect(screenRunNow(action, true, before)).toBe("ControlNotRun");
+      expect(screenRunNow(action, false, restored)).toBe(action.label === "Start" ? "ControlNeedsReview" : "ControlRunsNow");
+    }
     await press("Increase hours");
     await press("Decrease minutes");
     await press("Increase seconds");
