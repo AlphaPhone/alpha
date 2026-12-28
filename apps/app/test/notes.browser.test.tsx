@@ -659,14 +659,16 @@ it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Selec
   } }), only("view:Notes", "notice"), { world, surface: { mode: "app", view: "Notes" } });
   // spec/app/notes/index.md, "Story: See my notes"; spec/app/notes/index.md, "Opening Notes, or trying again, reads the owner's notes"
   const reconnect = page.getByRole("button", { name: "Reconnect", exact: true });
+  const unavailable = (controls: readonly unknown[]) => expect.poll(read).toEqual({
+    offer: expect.objectContaining({ view: "notes", layer: "notes-list-unavailable", controls }) as unknown,
+  });
+  const retryable = () => unavailable([{ id: expect.any(String) as unknown, role: "button", label: "Reconnect" }]);
   await expect.element(reconnect).toBeEnabled();
-  await expect.poll(read).toEqual({ offer: expect.objectContaining({ view: "notes", layer: "notes-list-unavailable", controls: [] }) as unknown });
+  await unavailable([]);
   delete world.notes.authMeFailures;
   world.notes.failing = true;
   await reconnect.click();
-  await expect.poll(read).toEqual({ offer: expect.objectContaining({ view: "notes", layer: "notes-list-unavailable", controls: [
-    { id: expect.any(String) as unknown, role: "button", label: "Reconnect" },
-  ] }) as unknown });
+  await retryable();
   const staleRetry = read()?.offer?.controls[0]?.id ?? "";
   expect(staleRetry).not.toBe("");
   const failedReads = listReads;
@@ -674,6 +676,23 @@ it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Selec
   await expect.poll(() => listReads).toBeGreaterThan(failedReads);
   await expect.element(reconnect).toBeEnabled();
   expect(host.alphaSuiteScreen?.perform(staleRetry)).toBe("refused");
+
+  // spec/app/notes/index.md, "Story: Another owner never sees my notes"
+  const originalOwner = world.notes.owner;
+  for (const loss of ["unavailable", "changed"]) {
+    const lostOwnerRetry = read()?.offer?.controls[0]?.id ?? "";
+    const before = listReads;
+    if (loss === "unavailable") world.notes.authMeFailures = 100;
+    else world.notes.owner = "another-owner";
+    expect(host.alphaSuiteScreen?.perform(lostOwnerRetry)).toBe("pending");
+    await unavailable([]);
+    expect(listReads).toBe(before);
+    expect(host.alphaSuiteScreen?.perform(lostOwnerRetry)).toBe("refused");
+    delete world.notes.authMeFailures;
+    world.notes.owner = originalOwner;
+    await reconnect.click();
+    await retryable();
+  }
 
   const retry = read()?.offer?.controls[0]?.id ?? "";
   const beforeRetry = listReads;

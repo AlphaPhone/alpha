@@ -191,6 +191,7 @@ export service NoteContent {
   folderList(owner: string): (readonly NoteFolder[] | undefined)!!
   publish(owner: string, state: NotesSnapshot): Collection!UnreadableNotes
   bindOwner(owner: string): void!!
+  confirmOwner(collection: Collection, identity: string): boolean!!
   draft(): (DraftWords | undefined)!!
   showDraft(draft: DraftWords | undefined): void!!
   keepDraft(draft: DraftWords): boolean!!
@@ -279,6 +280,14 @@ export const noteContent = Layer.effect(NoteContent, effect {
       saves.clear()
       written = undefined
       emit()
+    }),
+    confirmOwner: (collection: Collection, identity: string) => sync(() => {
+      if (state.collection !== collection) return false
+      if (identity !== "" && session?.owner === identity) return true
+      session = undefined
+      state = { ...state, collection: { ...empty(), ownerUnavailable: true } }
+      emit()
+      return false
     }),
     draft: () => sync(() => state.draft),
     showDraft: (draft: DraftWords | undefined) => sync(() => { state = { ...state, draft }; emit() }),
