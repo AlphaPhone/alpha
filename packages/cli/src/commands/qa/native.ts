@@ -1186,8 +1186,9 @@ const contactLabels = ["Name", "Phone", "Second phone (optional)", "Email", "Com
 
 function contactFields({ has, contactViewport, fields }: LiveWindow) {
   if (!contactViewport || fields.length > contactLabels.length) return [];
-  const visible = fields.filter((field) => field.bottom <= contactViewport.bottom);
-  if (visible.length < 4 || fields.length > visible.length + 1 || !fields.every((field, index) =>
+  const intersecting = fields.filter((field) => field.top < contactViewport.bottom);
+  const visible = intersecting.filter((field) => field.bottom <= contactViewport.bottom);
+  if (visible.length < 4 || intersecting.length > visible.length + 1 || !fields.every((field, index) =>
     field.attrs.includes('enabled="true"') && field.top >= (fields[index - 1]?.bottom ?? contactViewport.top))) return [];
   const labels = contactLabels.slice(0, visible.length);
   return labels.every(has) ? labels : [];
