@@ -4,7 +4,7 @@ import { Alert, Button, Chip, Input, ListGroup, ListRow, Screen, Switch, Textare
 import { Effect, type ManagedRuntime } from "effect";
 import type * as KeyValueStore from "effect/persistence/KeyValueStore";
 import { Check, ChevronLeft, ChevronRight, Trash2 } from "lucide-react";
-import { type ReactNode, type RefCallback, useMemo, useSyncExternalStore } from "react";
+import { type ChangeEvent, type ReactNode, type RefCallback, useMemo, useSyncExternalStore } from "react";
 import { Machine as Desk } from "../../gen/app__reminders.effect.vibe";
 import { hasList, morningMinute, type Reminders } from "../../gen/app__reminders.ts";
 import * as Editor from "../../gen/app__reminders__editor.effect.vibe";
@@ -204,6 +204,51 @@ function ListChoices({ runtime, desk, storeView, standalone, state, fields }: Ed
   );
 }
 
+function timingField({ runtime, fields, snapshot, today, canEdit }: {
+  readonly runtime: EditorSource["runtime"];
+  readonly fields: ReminderEditorFields;
+  readonly snapshot: () => ReminderEditorFields;
+  readonly today: string;
+  readonly canEdit: boolean;
+}) {
+  const timingChange = (input: HTMLInputElement, value: string) => {
+    if (input.type === "date") return parseCivilDate(value) ? { dueDate: value } : undefined;
+    const minute = inputTimeToMinute(value);
+    return minute === null ? undefined : { dueMinute: minute };
+  };
+  const bindSavedTiming: RefCallback<HTMLInputElement> = (input) => {
+    if (!input || fields.itemId === null) return;
+    const unbind = bindScreenControlVisit(input, fields);
+    const current = (draft: ReminderEditorFields) => snapshot() === draft && screenControlVisit(input) === draft
+      && !input.disabled && !isScreenTargetProtected(input);
+    const unfill = bindScreenFill(input, (value) => {
+      const change = timingChange(input, value);
+      if (!change || !canEdit || !current(fields)) return undefined;
+      const edit = prepareEditorEdit(fields, change, today);
+      return {
+        nextVisit: edit.next,
+        apply: () => {
+          input.focus({ preventScroll: true });
+          if (current(fields)) void runtime.runPromise(edit.apply);
+        },
+        confirmed: () => current(edit.next) && input.value === value,
+        waitForReadback: true,
+      };
+    });
+    return () => { unfill(); unbind(); };
+  };
+  return {
+    ref: bindSavedTiming,
+    disabled: !canEdit,
+    "data-alpha-suite-control": "",
+    "data-screen-value-withheld": fields.itemId === null ? undefined : "",
+    onChange: ({ currentTarget }: ChangeEvent<HTMLInputElement>) => {
+      const change = timingChange(currentTarget, currentTarget.value);
+      if (change && canEdit) void runtime.runPromise(updateEditorDraft(change));
+    },
+  };
+}
+
 /** The whole-screen page that creates or edits a reminder, backed by the persisted Editor draft machine; each choice is a page of its own with Back. */
 export function ReminderEditorPage({
   runtime,
@@ -334,36 +379,7 @@ export function ReminderEditorPage({
   const timed = fields.dueMinute !== null;
   const title = fields.itemId === null ? "New reminder" : "Edit reminder";
   const savedValueWithheld = fields.itemId === null ? undefined : "";
-  const timingChange = (input: HTMLInputElement, value: string) => {
-    if (input.type === "date") return parseCivilDate(value) ? { dueDate: value } : undefined;
-    const minute = inputTimeToMinute(value);
-    return minute === null ? undefined : { dueMinute: minute };
-  };
-  const changeTiming = (input: HTMLInputElement) => {
-    const change = timingChange(input, input.value);
-    if (change) patch(change);
-  };
-  const bindSavedTiming: RefCallback<HTMLInputElement> = (input) => {
-    if (!input || fields.itemId === null) return;
-    const unbind = bindScreenControlVisit(input, fields);
-    const current = (draft: ReminderEditorFields) => draftShelf.snapshot() === draft && screenControlVisit(input) === draft
-      && !input.disabled && !isScreenTargetProtected(input);
-    const unfill = bindScreenFill(input, (value) => {
-      const change = timingChange(input, value);
-      if (!change || !canEdit || !current(fields)) return undefined;
-      const edit = prepareEditorEdit(fields, change, today);
-      return {
-        nextVisit: edit.next,
-        apply: () => {
-          input.focus({ preventScroll: true });
-          if (current(fields)) void runtime.runPromise(edit.apply);
-        },
-        confirmed: () => current(edit.next) && input.value === value,
-        waitForReadback: true,
-      };
-    });
-    return () => { unfill(); unbind(); };
-  };
+  const timing = timingField({ runtime, fields, snapshot: draftShelf.snapshot, today, canEdit });
   const draftRevision = `${state.itemId}:${state.draft.base}:${state.draft.edits}`;
   const setting = (to: ChoicePage, value: string) => (
     <ListRow title={PAGE_TITLES[to]} data-screen-label={PAGE_TITLES[to]} data-alpha-suite-control={EDITOR_LAYERS[to]}
@@ -420,8 +436,7 @@ export function ReminderEditorPage({
         </div>
         {dated ? (
           <div className="px-4 pb-3">
-            <Input ref={bindSavedTiming} type="date" aria-label="Due date" data-alpha-suite-control="" data-screen-value-withheld={savedValueWithheld}
-              disabled={!canEdit} value={fields.dueDate ?? today} onChange={(event) => changeTiming(event.currentTarget)} />
+            <Input {...timing} type="date" aria-label="Due date" value={fields.dueDate ?? today} />
           </div>
         ) : null}
         <SwitchRow
@@ -446,8 +461,7 @@ export function ReminderEditorPage({
         </div>
         {timed ? (
           <div className="px-4 pb-3">
-            <Input ref={bindSavedTiming} type="time" aria-label="Due time" data-alpha-suite-control="" data-screen-value-withheld={savedValueWithheld}
-              disabled={!canEdit} value={minuteToInputTime(fields.dueMinute)} onChange={(event) => changeTiming(event.currentTarget)} />
+            <Input {...timing} type="time" aria-label="Due time" value={minuteToInputTime(fields.dueMinute)} />
           </div>
         ) : null}
         {dated ? (
