@@ -57,6 +57,8 @@ public final class SuiteScreenObservation {
     private static final Set<String> CLOCK_TIMER_PRESETS = Set.of("1m", "3m", "5m", "10m", "15m", "30m");
     private static final int MAX_CLOCK_ALARMS = 64;
     private static final Pattern CLOCK_ROW_LABEL = Pattern.compile("(Pause timer|Resume timer|Edit alarm) in row ([1-9][0-9]?)");
+    private static final String CLOCK_OPTIONS_LABEL = "Clock options";
+    private static final String CLOCK_SELECTION_TITLE = "Clock selection";
     private static final String CLOCK_CITY_RESULT_PREFIX = "Add city in result position";
     private static final Pattern CLOCK_CITY_RESULT_LABEL = Pattern.compile(CLOCK_CITY_RESULT_PREFIX + " [1-9][0-9]{0,2}");
     private static final String CLOCK_CITY_OPTIONS = "clock-city-options";
@@ -482,9 +484,13 @@ public final class SuiteScreenObservation {
         return "files-scan-document".equals(layer) && label != null && READ_SCANNER_PAGE.matcher(label).matches();
     }
 
+    private static boolean signedClockApp(Profile profile) {
+        return profile != null && !profile.cameraCapture() && "clock".equals(profile.app().id())
+            && "ai.alphacompute.clock".equals(profile.app().applicationId()) && APP_ACTION.equals(profile.carrier());
+    }
+
     public static boolean opensClockCityPicker(Profile profile, String layer, String role, String label) {
-        return APP_ACTION.equals(profile.carrier()) && "clock".equals(profile.app().id())
-            && "ai.alphacompute.clock".equals(profile.app().applicationId()) && "clock-world".equals(layer)
+        return signedClockApp(profile) && "clock-world".equals(layer)
             && "button".equals(role) && "Add city".equals(label);
     }
 
@@ -930,7 +936,16 @@ public final class SuiteScreenObservation {
             boolean alarmDraft = "clock-alarm-draft".equals(layer);
             var alarmPicker = CLOCK_ALARM_PICKERS.get(layer);
             boolean clock = "clock".equals(profile.app().id());
-            boolean signedClock = clock && APP_ACTION.equals(profile.carrier());
+            boolean signedClock = signedClockApp(profile);
+            String clockSelectionAction = switch (layer) {
+                case "clock-options" -> "Select";
+                case "clock-selection-empty" -> "Done";
+                default -> null;
+            };
+            if ("clock-selection".equals(layer)) {
+                return signedClock && controls.length() == 0 ? new Offer(revision.longValue(), layer, List.of(), CLOCK_SELECTION_TITLE) : null;
+            }
+            if (clockSelectionAction != null && (!signedClock || controls.length() != 1)) return null;
             boolean cityPicker = "clock-add-city".equals(layer);
             boolean cityOptionsMenu = CLOCK_CITY_OPTIONS.equals(layer);
             boolean clockTimers = "clock-timers".equals(layer);
@@ -1021,7 +1036,7 @@ public final class SuiteScreenObservation {
             if ((alarmDraft || savedAlarm || alarmPicker != null || cityPicker || cityOptionsMenu || clockTimers || timerDraft || clockAlarms) && !signedClock) return null;
             if (savedAlarm && controls.length() > CLOCK_ALARM_TIME_STEPS.size() + 3) return null;
             if (cityOptionsMenu && controls.length() > CLOCK_CITY_MOVES.size() + 1) return null;
-            if (clockTimers && controls.length() > ClockRows.TIMER_CONTROL_LIMIT) return null;
+            if (clockTimers && controls.length() > ClockRows.TIMER_CONTROL_LIMIT + 1) return null;
             if (settingsTitle != null && (!"settings".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier())
                 || controls.length() > maxSettingsControls || (!appPermissions && controls.length() == 0))) return null;
             if (display && (!"settings".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
@@ -1089,6 +1104,8 @@ public final class SuiteScreenObservation {
                 case "clock-alarm-draft" -> "New alarm";
                 case "clock-add-city" -> "Add city";
                 case CLOCK_CITY_OPTIONS -> "City options";
+                case "clock-options" -> CLOCK_OPTIONS_LABEL;
+                case "clock-selection-empty" -> CLOCK_SELECTION_TITLE;
                 case "clock-alarms" -> "Alarms";
                 case "clock-timers" -> "Timers";
                 case "clock-timer-draft" -> "New timer";
@@ -1304,6 +1321,12 @@ public final class SuiteScreenObservation {
                     if (control.length() != 3 || id == null || !alarmPicker.accepts(role, label)) return null;
                 } else if (label.stripLeading().regionMatches(true, 0, "Close ", 0, 6)
                     && CLOCK_ALARM_PICKERS.values().stream().anyMatch(picker -> picker.closeLabel().equalsIgnoreCase(label.strip()))) return null;
+                if (CLOCK_OPTIONS_LABEL.equalsIgnoreCase(label.strip()) && (!signedClock || !namedButton || !CLOCK_OPTIONS_LABEL.equals(label)
+                    || !(clockTimers || clockAlarms || "clock-world".equals(layer)))) return null;
+                if (clockSelectionAction != null) {
+                    if (!namedButton || !clockSelectionAction.equals(label)) return null;
+                } else if (clock && ("Select".equalsIgnoreCase(label.strip()) || "Done".equalsIgnoreCase(label.strip())
+                    || "Delete selected".equalsIgnoreCase(label.strip()))) return null;
                 boolean cityResult = label.regionMatches(true, 0, CLOCK_CITY_RESULT_PREFIX, 0, CLOCK_CITY_RESULT_PREFIX.length());
                 if (cityResult && (!addsClockCity(layer, role, label) || control.length() != 3 || id == null
                     || disabled || consequence != null)) return null;
@@ -2051,6 +2074,7 @@ public final class SuiteScreenObservation {
         boolean action = button && control.length() == 3 && id != null;
         if (switch (label) {
             case "World", "Alarms", "Timers", "Stopwatch" -> "tab".equals(role);
+            case CLOCK_OPTIONS_LABEL -> action;
             case "New timer" -> timers && button;
             case "Add alarm" -> !timers && button;
             default -> false;

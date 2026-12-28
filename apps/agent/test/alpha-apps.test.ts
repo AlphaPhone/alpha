@@ -3359,6 +3359,27 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         });
         expect(await ask("Press Increase minutes", timerDraft)).toMatchObject(proposal({ type: "screen_press", label: "Increase minutes" }));
         expect(await ask("Fill Minutes with 7", timerDraft)).toMatchObject(proposal({ type: "screen_fill", label: "Minutes", value: "7" }));
+        // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+        for (const [layer, text] of [["clock-world", "World Clock"], ["clock-alarms", "Alarms"], ["clock-timers", "Timers"]] as const) {
+          expect(await ask("Press Clock options", { view: "clock", reading: { layer, text },
+            displayed: [{ role: "button", label: "Clock options" }] })).toMatchObject(proposal({ type: "screen_press", label: "Clock options" }));
+        }
+        const clockOptions = { view: "clock", reading: { layer: "clock-options", text: "Clock options" },
+          displayed: [{ role: "button", label: "Select" }] } as const;
+        expect(await ask("Which menu is open?", clockOptions)).toMatchObject({ text: "[answer] Clock options is open.", toolCalls: [] });
+        expect(await ask("Press Select", clockOptions)).toMatchObject(proposal({ type: "screen_press", label: "Select" }));
+        const emptySelection = { view: "clock", reading: { layer: "clock-selection-empty", text: "Clock selection" },
+          displayed: [{ role: "button", label: "Done" }] } as const;
+        expect(await ask(readClock, emptySelection)).toMatchObject({
+          text: "[answer] Clock selection is open in Clock. I can see Done.", toolCalls: [],
+        });
+        expect(await ask("Press Done", emptySelection)).toMatchObject(proposal({ type: "screen_press", label: "Done" }));
+        const selectedRows = { view: "clock", reading: { layer: "clock-selection", text: "Clock selection" }, displayed: [] } as const;
+        expect(await ask("What is on this screen", selectedRows)).toMatchObject({ text: "[answer] Clock selection is open in Clock.", toolCalls: [] });
+        expect(await ask("What is on this screen", { ...selectedRows, reading: { layer: "clock-selection", text: "Private timer label" } }))
+          .toMatchObject({ text: "[answer] The current view is Clock.", toolCalls: [] });
+        await expectUnavailable("Press Done", selectedRows);
+        await expectUnavailable("Press Delete selected", selectedRows);
         const settingsCalendar = { ...nestedNotifications, reading: { layer: "settings-privacy-calendar", text: "Calendar" } };
         expect(await ask("Press Back to Privacy", settingsCalendar)).toMatchObject(proposal({
           type: "screen_press", label: "Back to Privacy",
