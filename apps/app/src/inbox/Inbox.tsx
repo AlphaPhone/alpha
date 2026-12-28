@@ -455,9 +455,9 @@ type ReaderProps = {
   readonly thinList?: InboxListVisit;
 };
 
-function readerActions({ runtime, list, onBegin, thinList, readerRef, opening, state, mail, read, card, visit }: ReaderProps & {
+function readerActions({ runtime, list, onBegin, thinList, readerRef, openingRef, state, mail, read, card, visit }: ReaderProps & {
   readonly readerRef: RefObject<HTMLDivElement | null>;
-  readonly opening: RefObject<ResponsePress | undefined>;
+  readonly openingRef: RefObject<ResponsePress | undefined>;
   readonly state: MessageView;
   readonly mail: Effect.Success<typeof Mail>;
   readonly read: MailMessage | undefined;
@@ -513,8 +513,8 @@ function readerActions({ runtime, list, onBegin, thinList, readerRef, opening, s
     const open = read ? onBegin({ kind, account: state.account, message: answered, ...(online && { current: writable }) }) : undefined;
     if (!open) return undefined;
     return () => {
-      const press = opening.current;
-      opening.current = undefined;
+      const press = openingRef.current;
+      openingRef.current = undefined;
       if (!press?.item.isConnected || press.kind !== kind) void open();
       else void open().then((accepted) => { press.accepted = accepted; });
     };
@@ -543,7 +543,7 @@ function readerActions({ runtime, list, onBegin, thinList, readerRef, opening, s
             || !screenFullyVisible(item) || !writable(writing())) return undefined;
           const generation = mail.generation(state.account), owner = mail.generation();
           const press = { kind, item, accepted: false };
-          opening.current = press;
+          openingRef.current = press;
           return (anchor) => {
             const after = writing();
             return press.accepted && !panel.isConnected && after.open && after.session === session && after.letter.kind === kind
@@ -568,7 +568,7 @@ function readerActions({ runtime, list, onBegin, thinList, readerRef, opening, s
 /** The message open: its body, links and attachments each reviewed before use, its marks, Archive and Trash, Retry and Ask Alpha. */
 function Opened(props: ReaderProps & { onRefresh: (() => void) | undefined }) {
   const { runtime, list, onRefresh, thinList } = props;
-  const opening = useRef<ResponsePress | undefined>(undefined);
+  const openingRef = useRef<ResponsePress | undefined>(undefined);
   const { state, can, send } = useMessage(runtime);
   const standalone = use(StandaloneView) === "Inbox";
   const readerRef = useRef<HTMLDivElement>(null);
@@ -709,7 +709,7 @@ function Opened(props: ReaderProps & { onRefresh: (() => void) | undefined }) {
     return [{ position, sender: senderName(message.from), date: arrived(message.receivedAt, today), snippet: decodeHtmlEntities(message.snippet), onOpen: selectPosition(position, false) }];
   });
   const from = addressOf(card?.from ?? "");
-  const { replyTo, ...actions } = readerActions({ ...props, readerRef, opening, state, mail, read, card, visit });
+  const { replyTo, ...actions } = readerActions({ ...props, readerRef, openingRef, state, mail, read, card, visit });
   return (
     <>
       <InboxMessageScreen
