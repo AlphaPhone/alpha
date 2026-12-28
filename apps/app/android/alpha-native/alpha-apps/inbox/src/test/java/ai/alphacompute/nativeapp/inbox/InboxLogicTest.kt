@@ -261,10 +261,10 @@ class InboxLogicTest {
     @Test
     fun unlinkedAccountShowsConnectPromptWithoutFakeMail() = runTest {
         val connect = CompletableDeferred<Unit>()
-        var expired = false
+        var accounts = CloudResponseFrame("fixture", 0, "", "sign-in-required")
         val probe = FakeCloudProbe { frame ->
             when (frame.path) {
-                AlphaCloudBrokerContract.PATH_GOOGLE_ACCOUNTS -> CloudResponseFrame(frame.callId, if (expired) 401 else 200, "[]")
+                AlphaCloudBrokerContract.PATH_GOOGLE_ACCOUNTS -> accounts.copy(callId = frame.callId)
                 AlphaCloudBrokerContract.PATH_GOOGLE_CONNECT -> {
                     connect.await()
                     CloudResponseFrame(
@@ -277,8 +277,9 @@ class InboxLogicTest {
             }
         }
         val store = InboxStore(InboxCloudClient(probe), InMemoryInboxCachePersistence())
-        assertTrue(store.refreshAll())
+        assertFalse(store.refreshAll())
         assertEquals(InboxConnectionStatus.UNLINKED, store.uiState.value.connectionStatus)
+        assertNull(store.uiState.value.statusNotice)
         assertTrue(store.uiState.value.messages.isEmpty())
 
         val assistant = Any()
@@ -299,6 +300,11 @@ class InboxLogicTest {
         assertEquals("heading", target.role)
         assertEquals(false, actions.perform(assistant, frame, target.id, ScreenInput.Press))
         assertEquals(false, actions.perform(assistant, frame, target.id, ScreenInput.Fill("hidden")))
+        accounts = CloudResponseFrame("fixture", 200, "[]")
+        assertTrue(store.refreshAll())
+        assertEquals(InboxConnectionStatus.UNLINKED, store.uiState.value.connectionStatus)
+        assertTrue(store.uiState.value.messages.isEmpty())
+        assertEquals("inbox-signed-out", actions.offer(assistant, landing())?.layer)
         store.setSearchOpen(true)
         assertNull(actions.offer(assistant, landing()))
         store.setSearchOpen(false)
@@ -322,7 +328,11 @@ class InboxLogicTest {
         assertTrue(InboxContextBuilder.fromState(store.uiState.value).sensitive)
         assertNull(actions.offer(assistant, landing()))
         store.consumePendingAuthUrl()
-        expired = true
+        accounts = CloudResponseFrame("fixture", 401, "[]")
+        assertFalse(store.refreshAll())
+        assertEquals(InboxConnectionStatus.REAUTH_REQUIRED, store.uiState.value.connectionStatus)
+        assertNull(actions.offer(assistant, landing()))
+        accounts = CloudResponseFrame("fixture", 0, "", "sign-in-required")
         assertFalse(store.refreshAll())
         assertEquals(InboxConnectionStatus.REAUTH_REQUIRED, store.uiState.value.connectionStatus)
         assertNull(actions.offer(assistant, landing()))
