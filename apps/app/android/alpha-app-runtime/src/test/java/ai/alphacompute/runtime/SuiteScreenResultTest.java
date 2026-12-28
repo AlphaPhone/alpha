@@ -145,7 +145,7 @@ public final class SuiteScreenResultTest {
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
-    @Test public void backFromMailResultsWaitsForTheMailboxWithoutRepeatingThePress() {
+    @Test public void waitsForInboxNavigationAndReviewedEditsWithoutRepeatingTheAction() {
         var inbox = new SuiteScreenObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Inbox"), SuiteScreenObservation.APP_ACTION);
         var offer = SuiteScreenObservation.offer(inbox, """
             {"protocol":"ai.alphacompute.screen.v1","view":"inbox","layer":"inbox-search","revision":1,
@@ -154,14 +154,26 @@ public final class SuiteScreenResultTest {
                          {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c4","role":"button","label":"Clear search"},
                          {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c5","role":"button","label":"Open email in position 4","consequence":"destructive"}]}
             """);
-        for (var button : List.of(offer.controls().getFirst(), offer.controls().get(2), offer.controls().getLast())) {
-            var pending = new WebViewBoundary();
-            pending.start(AlphaBaseActivity.screenReadbackDuration(inbox, offer, button, false, button.consequence() != null));
-            pending.respond(0, "\"pending\"");
-            while (pending.scheduled != null && pending.now < 1_800) pending.nextPoll();
-            pending.respond(pending.calls.size() - 1, "\"applied\"");
-            assertEquals(List.of("applied"), pending.replies);
-            assertEquals(1, pending.scripts().stream().filter(DISPATCH::equals).count());
+        var forward = SuiteScreenObservation.offer(inbox, """
+            {"protocol":"ai.alphacompute.screen.v1","view":"inbox","layer":"inbox-forward","revision":2,
+             "controls":[{"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c6","role":"field","label":"Subject","consequence":"destructive"},
+                         {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c7","role":"field","label":"Message","consequence":"destructive"}]}
+            """);
+        for (var screen : List.of(offer, forward)) {
+            for (var control : screen.controls()) {
+                long duration = AlphaBaseActivity.screenReadbackDuration(inbox, screen, control, false, control.consequence() != null);
+                if ("Search mail".equals(control.label())) {
+                    assertEquals(DEADLINE, duration);
+                    continue;
+                }
+                var pending = new WebViewBoundary();
+                pending.start(duration);
+                pending.respond(0, "\"pending\"");
+                while (pending.scheduled != null && pending.now < 1_800) pending.nextPoll();
+                pending.respond(pending.calls.size() - 1, "\"applied\"");
+                assertEquals(List.of("applied"), pending.replies);
+                assertEquals(1, pending.scripts().stream().filter(DISPATCH::equals).count());
+            }
         }
     }
 

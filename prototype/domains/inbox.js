@@ -1112,7 +1112,8 @@ P.registerDomain("inbox", {
         cc: kind === "ReplyAll" ? (m.cc || []) : [], ccInput: "", bcc: [], bccInput: "",
         subject: kind === "Forward" ? `Fwd: ${m.subject}` : (m.subject.startsWith("Re:") ? m.subject : `Re: ${m.subject}`),
         body: kind === "Forward" ? `\n\n--- Forwarded message ---\n${m.body}` : "",
-        attachments: [], keeping: "kept", gmailSync: "none", refusal: null,
+        attachments: kind === "Forward" ? (m.attachments ?? []).map(({ name, size }) => ({ name, size })) : [],
+        keeping: "kept", gmailSync: "none", refusal: null,
       };
     },
     "inbox-resume-shelf": (S, el) => {

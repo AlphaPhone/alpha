@@ -422,6 +422,10 @@ public final class SuiteScreenObservation {
         return "field".equals(role) && ("Subject".equals(label) || "Message".equals(label));
     }
 
+    public static boolean editsInboxResponse(Profile profile, String layer, String role, String label) {
+        return inboxResponseTitle(layer) != null && signedInboxApp(profile) && inboxDraftField(role, label);
+    }
+
     public static boolean isInboxEmailPosition(String layer, String role, String label) {
         return ("inbox-list".equals(layer) || "inbox-search".equals(layer)) && "button".equals(role)
             && label != null && INBOX_EMAIL_LABEL.matcher(label).matches();
@@ -1768,7 +1772,7 @@ public final class SuiteScreenObservation {
 
     public static String ownerReviewConsequence(Profile profile, String layer, String role, String label) {
         if (opensInboxEmail(profile, layer, role, label)) return "destructive";
-        if (inboxResponseTitle(layer) != null && signedInboxApp(profile) && inboxDraftField(role, label)) return "destructive";
+        if (editsInboxResponse(profile, layer, role, label)) return "destructive";
         if (selectsReminderList(layer, role, label) && signedRemindersApp(profile)) return "destructive";
         if (savedAlarmLabel(profile, layer, role, label)) return "destructive";
         if (WORKFLOWS_RENAME_EDITED.equals(layer)) {

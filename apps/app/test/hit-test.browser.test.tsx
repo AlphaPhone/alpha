@@ -3431,7 +3431,8 @@ describe("Browser hit-test", () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true };
     for (let at = 10; at <= 30; at += 1) {
-      const mail = letter(at, `Private Inbox newsletter ${at}`, at === 30 ? ["INBOX", "UNREAD"] : ["INBOX"]);
+      const mail = letter(at, `Private Inbox newsletter ${at}`, at === 30 ? ["INBOX", "UNREAD"] : ["INBOX"],
+        at === 30 ? "About Private Inbox newsletter 30\r\nNext edition on Thursday" : undefined);
       if (at === 30) mail.card = { ...mail.card, cc: ["Private guest <guest@mail.test>", "Another guest <other@mail.test>"] };
       world.inbox.mail.push(mail);
     }
@@ -3515,7 +3516,7 @@ describe("Browser hit-test", () => {
         expect(suiteBridge()?.perform(stale, "Earlier version", true)).toBe("refused");
         await actThin("Subject", "This week", true);
         await expect.element(subject).toHaveValue("This week");
-        if (action === "Forward") expect(body.element()).toHaveProperty("value", expect.stringContaining("About Private Inbox newsletter 30"));
+        if (action === "Forward") expect(body.element()).toHaveProperty("value", expect.stringContaining("About Private Inbox newsletter 30\nNext edition on Thursday"));
         else await expect.element(body).toHaveValue("");
         const reply = `Thanks for the update.\n\t${action} draft`;
         await actThin("Message", reply, true);

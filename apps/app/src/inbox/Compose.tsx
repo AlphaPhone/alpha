@@ -181,10 +181,11 @@ export function Compose({ runtime, list, backLayer }: ComposeProps) {
     const result = current
       ? runtime.runPromiseExit(Writing.use((machine) => machine.send(write, From.owner, (live) => lettersStore.words(draft) === changed && current(live))))
       : send(write, From.owner);
-    void result.then((outcome) => {
-      if (Exit.isFailure(outcome) && lettersStore.words(draft) === changed) lettersStore.set(draft, before);
+    return result.then((outcome) => {
+      if (Exit.isSuccess(outcome)) return changed;
+      if (lettersStore.words(draft) === changed) lettersStore.set(draft, before);
+      return undefined;
     });
-    return changed;
   };
   const line = (name: "to" | "cc" | "bcc") => ({
     recipients: words[name].map((address) => ({ address, valid: acceptable(address) })),
@@ -295,11 +296,14 @@ export function Compose({ runtime, list, backLayer }: ComposeProps) {
           && mail.ownerConfirmed() && mail.generation(letter.account) === generation && !isScreenTargetProtected(input);
       };
       const writing = () => runtime.runSync(Writing.use((machine) => machine.get()));
-      if (input.value !== words[field] || lettersStore.words(draft) !== words || !current(writing(), letter.revision)) return undefined;
+      const shown = field === "text" ? words.text.replace(/\r\n?/gu, "\n") : words.subject;
+      if (input.value !== shown || lettersStore.words(draft) !== words || !current(writing(), letter.revision)) return undefined;
       let changed: Words | undefined;
       return {
         retainedField: true,
-        apply: () => { changed = change({ [field]: value }, (live) => current(live, letter.revision)); },
+        apply: () => {
+          void change({ [field]: value }, (live) => current(live, letter.revision))?.then((written) => { changed = written; });
+        },
         confirmed: () => changed !== undefined && lettersStore.words(draft) === changed && input.value === value
           && current(writing(), letter.revision + 1),
       };
