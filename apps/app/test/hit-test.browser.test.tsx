@@ -1181,6 +1181,24 @@ describe("Browser hit-test", () => {
     await expect.poll(() => world.clock.world.map(({ id, order }) => [id, order]), { timeout: 4_000 })
       .toEqual([["city-54", 0], ["city-45", 1], ["city-118", 2]]);
 
+    const movingMenu = document.createElement("style");
+    movingMenu.textContent = '[data-alpha-suite-layer="clock-options"] { translate: -200vw 0 !important; }';
+    document.head.append(movingMenu);
+    const openOptions = suiteOffer()?.controls.find(({ label }) => label === "Clock options")?.id ?? "";
+    try {
+      expect(suiteBridge()?.perform(openOptions)).toBe("pending");
+      const pressed = performance.now();
+      await expect.poll(() => performance.now() - pressed, { timeout: 2_500 }).toBeGreaterThan(1_300);
+      expect(optionsItem.element().getBoundingClientRect().right).toBeLessThan(0);
+      expect(suiteBridge()?.status(openOptions)).toBe("pending");
+    } finally {
+      movingMenu.remove();
+    }
+    await expect.poll(() => suiteBridge()?.status(openOptions)).toBe("applied");
+    await actThin("Select");
+    await actThin("Done");
+    expect(worldButtons()).toEqual(["Rome options", "Paris options", "Tokyo options"]);
+
     await actThin("Add city");
     await actThin("Search cities", "Tokyo");
     await expect.element(tokyo).toBeDisabled();

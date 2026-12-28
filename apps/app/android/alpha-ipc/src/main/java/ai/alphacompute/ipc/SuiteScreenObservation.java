@@ -494,6 +494,11 @@ public final class SuiteScreenObservation {
             && "button".equals(role) && "Add city".equals(label);
     }
 
+    public static boolean opensClockOptions(Profile profile, String layer, String role, String label) {
+        return signedClockApp(profile) && "button".equals(role) && CLOCK_OPTIONS_LABEL.equals(label)
+            && ("clock-world".equals(layer) || "clock-alarms".equals(layer) || "clock-timers".equals(layer));
+    }
+
     public static boolean addsClockCity(String layer, String role, String label) {
         return "clock-add-city".equals(layer) && "button".equals(role)
             && label != null && CLOCK_CITY_RESULT_LABEL.matcher(label).matches();
@@ -1321,8 +1326,7 @@ public final class SuiteScreenObservation {
                     if (control.length() != 3 || id == null || !alarmPicker.accepts(role, label)) return null;
                 } else if (label.stripLeading().regionMatches(true, 0, "Close ", 0, 6)
                     && CLOCK_ALARM_PICKERS.values().stream().anyMatch(picker -> picker.closeLabel().equalsIgnoreCase(label.strip()))) return null;
-                if (CLOCK_OPTIONS_LABEL.equalsIgnoreCase(label.strip()) && (!signedClock || !namedButton || !CLOCK_OPTIONS_LABEL.equals(label)
-                    || !(clockTimers || clockAlarms || "clock-world".equals(layer)))) return null;
+                if (CLOCK_OPTIONS_LABEL.equalsIgnoreCase(label.strip()) && (!namedButton || !opensClockOptions(profile, layer, role, label))) return null;
                 if (clockSelectionAction != null) {
                     if (!namedButton || !clockSelectionAction.equals(label)) return null;
                 } else if (clock && ("Select".equalsIgnoreCase(label.strip()) || "Done".equalsIgnoreCase(label.strip())

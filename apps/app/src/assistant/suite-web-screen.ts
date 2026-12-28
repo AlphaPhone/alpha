@@ -107,7 +107,7 @@ export function suiteScreenMenu({ layer, source, current }: {
         && menu.id !== "" && trigger.getAttribute("aria-controls") === menu.id
         && menu.matches("[data-state='open']:is([role='menu'],[role='dialog'][data-alpha-menu-dialog])")
         && screenFullyVisible(menu) && current(trigger);
-    }, source);
+    }, source, layer === "clock-options" ? "layout" : undefined);
   };
   return {
     trigger: { ref, [controlMarker]: layer },
