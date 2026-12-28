@@ -886,10 +886,10 @@ describe("Browser hit-test", () => {
     expect(options.element().querySelector("[data-alpha-menu-dock], [data-alpha-assistant-in-layer]")).toBeNull();
     const menu = screenReadCommand("Which panel is open?", screenShown("clock", 1, false, true, false));
     if (!menu) throw new Error("Expected the open city menu");
-    const answer = screenReadReply(menu, true);
-    expect(answer).toContain("City options");
-    expect(answer).toContain("Move up");
-    expect(answer).not.toMatch(/Osaka|clock-city-options/u);
+    const panelAnswer = screenReadReply(menu, true);
+    expect(panelAnswer).toContain("City options");
+    expect(panelAnswer).toContain("Move up");
+    expect(panelAnswer).not.toMatch(/Osaka|clock-city-options/u);
     await options.getByRole("menuitem", { name: "Move up", exact: true }).click();
     await expect.element(options).not.toBeInTheDocument();
     expect(screenReadReply(menu, true)).not.toContain("City options");
