@@ -1054,7 +1054,9 @@ public final class AlphaFloatingOverlayControllerTest {
             }
             var image = new AlphaOverlayAttachments.AttachmentItem("saved-1", "First.png", "image/png", "AQ==", true);
             var other = new AlphaOverlayAttachments.AttachmentItem("saved-2", "Second.png", "image/png", "Ag==", true);
-            var stale = overlay.reserveSavedScreenshot(SystemClock.elapsedRealtime(), source.packageName);
+            var receipts = new ArrayList<Integer>();
+            Runnable attached = () -> receipts.add(overlay.pendingAttachmentCount());
+            var stale = overlay.reserveSavedScreenshot(SystemClock.elapsedRealtime(), source.packageName, attached);
             assertNotNull(stale);
             serving.set(new ai.alphacompute.alphaphone.AlphaAgentService.Session(6, "other"));
             stale.accept(image);
@@ -1062,20 +1064,31 @@ public final class AlphaFloatingOverlayControllerTest {
             serving.set(owner);
             handler.idleFor(java.time.Duration.ofMillis(32));
             long taken = SystemClock.elapsedRealtime();
-            assertNull(overlay.reserveSavedScreenshot(taken, "another.app"));
-            var first = overlay.reserveSavedScreenshot(taken, source.packageName);
+            assertNull(overlay.reserveSavedScreenshot(taken, "another.app", attached));
+            var first = overlay.reserveSavedScreenshot(taken, source.packageName, attached);
             assertNotNull(first);
-            assertNull(overlay.reserveSavedScreenshot(taken, source.packageName));
+            assertNull(overlay.reserveSavedScreenshot(taken, source.packageName, attached));
             handler.idleFor(java.time.Duration.ofMillis(32));
-            var next = overlay.reserveSavedScreenshot(SystemClock.elapsedRealtime(), source.packageName);
+            var next = overlay.reserveSavedScreenshot(SystemClock.elapsedRealtime(), source.packageName, attached);
             assertNotNull(next);
             View send = getField(overlay, "sendButton");
             assertFalse(send.isEnabled());
+            assertTrue(receipts.isEmpty());
             field.append(" and this");
             first.accept(image);
+            assertEquals(List.of(2), receipts);
             assertFalse(send.isEnabled());
             next.accept(other);
+            assertEquals(List.of(2, 3), receipts);
             assertTrue(send.isEnabled());
+            for (var rejected : java.util.Arrays.asList(image, null)) {
+                handler.idleFor(java.time.Duration.ofMillis(32));
+                var read = overlay.reserveSavedScreenshot(SystemClock.elapsedRealtime(), source.packageName, attached);
+                assertNotNull(read);
+                read.accept(rejected);
+                assertEquals(List.of(2, 3), receipts);
+                assertTrue(send.isEnabled());
+            }
             assertEquals("keep this and this", field.getText().toString());
             List<AlphaOverlayAttachments.AttachmentItem> files = getField(overlay, "pendingAttachments");
             assertEquals(List.of(image, other), files.subList(1, files.size()));
