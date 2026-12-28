@@ -318,6 +318,7 @@ export function ReminderEditorPage({
     detail: true,
     className: innerPage,
     "data-alpha-suite-layer": EDITOR_LAYERS[page],
+    "data-screen-withheld-view": fields.screenOwner === desk.owner ? undefined : "",
     "data-alpha-suite-ready": page === "FormPage" ? choiceWitness(publicChoices) : undefined,
     actions,
     leading: <Button variant="ghost" size="icon" aria-label="Back" data-alpha-suite-control={page === "FormPage" ? returnLayer : EDITOR_LAYERS.FormPage}

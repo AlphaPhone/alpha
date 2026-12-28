@@ -99,7 +99,7 @@ function initialRemindersState() {
     showCompleted: false,
     sortMenuOpen: false,
     quickTitle: "",
-    quickDay: P.nativeSuite ? "none" : "today",
+    quickDay: "none",
     manageListId: null,
     listDialog: null, // null | { id, name, color, icon }
     deleteListId: null,
@@ -1081,7 +1081,7 @@ ${esc(rem.agentProposal.dueLabel)} · ${esc(rem.agentProposal.listName)} · ${es
             </div>` : ""}
 
             ${smarts.length > 0 ? `<div class="prod-wrap" role="region" aria-label="Smart lists" data-proto-id="rem-smart-grid">
-              ${smarts.map((t) => `<button type="button" class="chip" style="${t.overdue ? "color:var(--destructive)" : ""}" data-act="rem-open-view" data-view="${esc(t.id)}"${P.nativeSuite ? ` data-native-control="${esc(t.label)}"` : ""} data-proto-id="rem-smart-${t.label.toLowerCase()}">
+              ${smarts.map((t) => `<button type="button" class="chip" style="${t.overdue ? "color:var(--destructive)" : ""}" data-act="rem-open-view" data-screen-label="${esc(t.label)}" data-view="${esc(t.id)}"${P.nativeSuite ? ` data-native-control="${esc(t.label)}"` : ""} data-proto-id="rem-smart-${t.label.toLowerCase()}">
                 <span>${esc(t.label)}</span>
                 <span class="tabular" style="opacity:0.75">${t.count}</span>
               </button>`).join("")}
@@ -1090,13 +1090,13 @@ ${esc(rem.agentProposal.dueLabel)} · ${esc(rem.agentProposal.listName)} · ${es
             <div class="prod-inline-panel" data-proto-id="rem-quick-add">
               <div class="prod-row">
                 <input class="field" placeholder="New reminder…" value="${esc(rem.quickTitle)}" data-input="rem-quick" data-enter="rem-quick-submit" data-proto-id="rem-quick-input" aria-label="${P.nativeSuite ? "New reminder..." : "Quick add reminder"}">
-                ${ui.button({ label: "Add", size: "sm", act: "rem-quick-submit", disabled: !rem.quickTitle.trim(), id: "rem-quick-submit" })}
+                ${ui.button({ label: "Add", size: "sm", act: "rem-quick-submit", attrs: { "data-screen-observe-only": "" }, disabled: !rem.quickTitle.trim(), id: "rem-quick-submit" })}
               </div>
               <div class="prod-row">
                 ${["Today", "Tomorrow"].map(label => {
                   const day = label.toLowerCase();
                   return ui.chip({ label, active: rem.quickDay === day, act: "rem-quick-day",
-                    attrs: { "data-day": day }, id: "rem-qday-" + day });
+                    attrs: { "data-day": day, "data-screen-label": smarts.some(t => t.label === label) ? "Quick add " + day : label }, id: "rem-qday-" + day });
                 }).join("")}
               </div>
             </div>
@@ -1224,7 +1224,7 @@ ${esc(rem.agentProposal.dueLabel)} · ${esc(rem.agentProposal.listName)} · ${es
         ${!isCompletedView ? `<div class="prod-inline-panel" data-proto-id="rem-quick-add">
           <div class="prod-row">
             <input class="field" placeholder="New reminder…" value="${esc(rem.quickTitle)}" data-input="rem-quick" data-enter="rem-quick-submit" data-proto-id="rem-quick-input" aria-label="${P.nativeSuite ? "New reminder..." : "Quick add reminder"}"${P.nativeSuite && !rem.sortMenuOpen ? ' data-native-control="New reminder..."' : ""}>
-            ${ui.button({ label: "Add", size: "sm", act: "rem-quick-submit", disabled: !rem.quickTitle.trim(), id: "rem-quick-submit" })}
+            ${ui.button({ label: "Add", size: "sm", act: "rem-quick-submit", attrs: { "data-screen-observe-only": "" }, disabled: !rem.quickTitle.trim(), id: "rem-quick-submit" })}
           </div>
           <div class="prod-row">
             ${["Today", "Tomorrow"].map(label => {
@@ -1606,13 +1606,15 @@ P.registerDomain("clock-reminders", {
       S.rem.view = el.dataset.view || "Overview";
       S.rem.sortMenuOpen = false;
       S.rem.manageListId = null;
-      if (P.nativeSuite) S.rem.quickDay = "none";
+      if (!P.nativeSuite) S.rem.quickTitle = "";
+      S.rem.quickDay = "none";
     },
     "rem-clear-search": (S) => { S.rem.searchQuery = ""; },
     "rem-back-overview": (S) => {
       S.rem.view = "Overview";
       S.rem.sortMenuOpen = false;
-      if (P.nativeSuite) { S.rem.quickTitle = ""; S.rem.quickDay = "none"; }
+      S.rem.quickTitle = "";
+      S.rem.quickDay = "none";
     },
     "rem-sort-toggle": (S) => { S.rem.sortMenuOpen = !S.rem.sortMenuOpen; },
     "rem-set-sort": (S, el) => {
@@ -1633,7 +1635,7 @@ P.registerDomain("clock-reminders", {
       const title = S.rem.quickTitle.trim();
       if (!title) return;
       const listId = S.rem.view.startsWith("List:") ? S.rem.view.slice(5) : "default";
-      const defaultToday = P.nativeSuite && ["Smart:Today", "Smart:Scheduled", "Smart:Overdue"].includes(S.rem.view);
+      const defaultToday = ["Smart:Today", "Smart:Scheduled"].includes(S.rem.view) || (P.nativeSuite && S.rem.view === "Smart:Overdue");
       const dueDate = S.rem.quickDay === "tomorrow" ? "2026-12-10" : S.rem.quickDay === "today" || defaultToday ? "2026-12-09" : "";
       S.rem.items = [{
         ...(P.nativeSuite && { revision: nextRevision(S) }),
@@ -1642,7 +1644,7 @@ P.registerDomain("clock-reminders", {
         flagged: S.rem.view === "Smart:Flagged", done: false, snoozed: false, createdOrder: S.rem.items.length + 1,
       }, ...S.rem.items];
       S.rem.quickTitle = "";
-      if (P.nativeSuite) S.rem.quickDay = "none";
+      S.rem.quickDay = "none";
       ctx.showToast(`Added "${title}"`);
     },
     "rem-toggle-done": (S, el, ctx) => {
@@ -1935,7 +1937,8 @@ P.registerDomain("clock-reminders", {
       }
       if (P.nativeSuite && S.rem.sortMenuOpen) { S.rem.sortMenuOpen = false; return true; }
       if (S.rem.view !== "Overview") {
-        if (P.nativeSuite) { S.rem.quickTitle = ""; S.rem.quickDay = "none"; }
+        S.rem.quickTitle = "";
+        S.rem.quickDay = "none";
         S.rem.view = "Overview";
         return true;
       }

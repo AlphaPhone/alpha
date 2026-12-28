@@ -868,7 +868,7 @@ function bootPrototype(config = {}) {
       if (native && controls.length >= limit) break;
       const choice = native && !field && (S.view === "Settings" || S.view === "Workflows" || action === "phone-filter" ||
         action === "clk-ed-day" || action === "clk-ed-vibrate" || action === "clk-ed-choice-pick");
-      const checked = native && action === "rem-quick-day" ? el.getAttribute("aria-pressed") : choice && el.getAttribute("aria-checked");
+      const checked = action === "rem-quick-day" ? el.getAttribute("aria-pressed") : choice && el.getAttribute("aria-checked");
       const selected = choice && el.getAttribute("aria-pressed") === "true" || el.dataset.choiceReturn && el.getAttribute("aria-selected") === "true";
       const detail = chooser ? el.value : checked === "true" ? "on" : checked === "false" ? "off" : selected ? "selected" : "";
       controls.push({ el, name, field, chooser, disabled, detail, clockRow, browserTab });

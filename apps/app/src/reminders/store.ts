@@ -200,6 +200,7 @@ export function selectViewItems(
 /** External store state observed synchronously by React screens via `useSyncExternalStore`. */
 export interface RemindersStoreView {
   readonly snapshot: RemindersSnapshot;
+  readonly source: "empty" | "cache" | { readonly owner: number };
   readonly hiddenIds: ReadonlySet<string>;
   readonly syncError: string | null;
   readonly listSpecIds: ReadonlyMap<string, number>;
@@ -210,6 +211,7 @@ export interface RemindersStoreView {
 export function emptyStoreView(): RemindersStoreView {
   return {
     snapshot: { version: 0, updatedAtMs: 0, lists: [createDefaultList(0)], items: [] },
+    source: "empty",
     hiddenIds: new Set(),
     syncError: null,
     listSpecIds: new Map([[DEFAULT_LIST_ID, 1]]),
@@ -297,7 +299,7 @@ export interface RemindersStoreApi {
   /** @throws {never} */
   readonly reset: () => void;
   /** @throws {never} */
-  readonly replace: (snapshot: RemindersSnapshot, syncError?: string | null, minNextListId?: number, minNextItemId?: number) => RemindersStoreView;
+  readonly replace: (snapshot: RemindersSnapshot, syncError?: string | null, minNextListId?: number, minNextItemId?: number, source?: RemindersStoreView["source"]) => RemindersStoreView;
   /** @throws {never} */
   readonly replaceWithIds: (snapshot: RemindersSnapshot, listSpecIds: ReadonlyMap<string, number>, itemSpecIds: ReadonlyMap<string, number>, syncError?: string | null) => RemindersStoreView;
   /** @throws {never} */
@@ -332,12 +334,13 @@ export function createRemindersStore(shelf: Shelf<RemindersStoreView>): Reminder
     reset(): void {
       shelf.reset();
     },
-    replace(snapshot: RemindersSnapshot, syncError: string | null = null, minNextListId = 2, minNextItemId = 1): RemindersStoreView {
+    replace(snapshot: RemindersSnapshot, syncError: string | null = null, minNextListId = 2, minNextItemId = 1, source = shelf.snapshot().source): RemindersStoreView {
       const normalized = normalizeSnapshot(snapshot);
       const { listSpecIds, itemSpecIds, hiddenIds } = shelf.snapshot();
       const ids = assignSpecIds(normalized.lists, normalized.items, listSpecIds, itemSpecIds, minNextListId, minNextItemId);
       const next: RemindersStoreView = {
         snapshot: normalized,
+        source,
         hiddenIds,
         syncError,
         listSpecIds: ids.listSpecIds,
@@ -353,9 +356,10 @@ export function createRemindersStore(shelf: Shelf<RemindersStoreView>): Reminder
       syncError: string | null = null,
     ): RemindersStoreView {
       const normalized = normalizeSnapshot(snapshot);
-      const { hiddenIds } = shelf.snapshot();
+      const { hiddenIds, source } = shelf.snapshot();
       const next: RemindersStoreView = {
         snapshot: normalized,
+        source,
         hiddenIds,
         syncError,
         listSpecIds: new Map(listSpecIds),
