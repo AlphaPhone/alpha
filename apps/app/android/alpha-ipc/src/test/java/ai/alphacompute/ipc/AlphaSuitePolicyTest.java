@@ -1184,6 +1184,46 @@ public final class AlphaSuitePolicyTest {
         assertNull(SuiteScreenObservation.offer(inbox, offered.replace("\"role\":\"button\",\"label\":\"Try again\"", "\"role\":\"field\",\"label\":\"Try again\"")));
     }
 
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test public void aFailedListCanOfferOnlyItsOwnPublicRecoveryButton() {
+        var policy = AlphaSuitePolicy.defaults();
+        var other = new SuiteScreenObservation.Profile(policy.ruleForView("Inbox"), SuiteScreenObservation.APP_ACTION);
+        record Notice(String view, String layer, String title, String label, String list) {}
+        for (var notice : List.of(
+            new Notice("Slack", "slack-list-unreachable", "Slack unreachable", "Try again", "slack-sections"),
+            new Notice("Telegram", "telegram-list-unreachable", "Telegram unreachable", "Try again", "telegram-chat-filters"),
+            new Notice("Notes", "notes-list-unavailable", "Notes unavailable", "Reconnect", "notes-list")
+        )) {
+            var app = policy.ruleForView(notice.view());
+            boolean notes = "Notes".equals(notice.view());
+            var profile = new SuiteScreenObservation.Profile(app, notes ? SuiteScreenObservation.ACTION : SuiteScreenObservation.APP_ACTION);
+            var wrongCarrier = new SuiteScreenObservation.Profile(app, notes ? SuiteScreenObservation.APP_ACTION : SuiteScreenObservation.ACTION);
+            var wrongPackage = new SuiteScreenObservation.Profile(new AlphaSuitePolicy.AppRule(app.id(), app.view(), app.surface(),
+                "com.example.other", app.agentRoutePrefixes(), app.cloudRoutePrefixes(), app.secureStoreSlots(), false), profile.carrier());
+            String id = "c54c40df-7eb4-4cfe-ad11-6095294b63c3";
+            String control = "{\"role\":\"button\",\"label\":\"%s\",\"id\":\"%s\"}".formatted(notice.label(), id);
+            String offered = """
+                {"protocol":"ai.alphacompute.screen.v1","view":"%s","layer":"%s","revision":12,"controls":[%s]}
+                """.formatted(app.id(), notice.layer(), control);
+            var button = new SuiteScreenObservation.Control(id, "button", notice.label(), null, false);
+            assertEquals(new SuiteScreenObservation.Offer(12, notice.layer(), List.of(button), notice.title()),
+                SuiteScreenObservation.offer(profile, offered));
+            assertEquals(notes ? new SuiteScreenObservation.Offer(12, notice.layer(), List.of(), notice.title()) : null,
+                SuiteScreenObservation.offer(profile, offered.replace(control, "")));
+            assertNull(SuiteScreenObservation.offer(wrongCarrier, offered));
+            assertNull(SuiteScreenObservation.offer(wrongPackage, offered));
+            assertNull(SuiteScreenObservation.offer(other, offered.replace("\"" + app.id() + "\"", "\"inbox\"")));
+            assertNull(SuiteScreenObservation.offer(profile, offered.replace(notice.layer(), notice.list())));
+            assertNull(SuiteScreenObservation.offer(profile, offered.replace(notice.layer(), app.id() + "-login")));
+            assertNull(SuiteScreenObservation.offer(profile, offered.replace(notice.label(), "Sign in")));
+            assertNull(SuiteScreenObservation.offer(profile, offered.replace(id, "invalid")));
+            assertNull(SuiteScreenObservation.offer(profile, offered.replace("\"button\"", "\"field\"")));
+            assertNull(SuiteScreenObservation.offer(profile, offered.replace("\"id\":", "\"value\":\"private account\",\"id\":")));
+            assertNull(SuiteScreenObservation.offer(profile, offered.replace("\"revision\":", "\"text\":\"private error\",\"revision\":")));
+            assertNull(SuiteScreenObservation.offer(profile, offered.replace(control, control + "," + control.replace("b63c3", "b63c4"))));
+        }
+    }
+
     @Test public void admitsOnlyTheSignedInboxSearchDraftAndBack() {
         var policy = AlphaSuitePolicy.defaults();
         var inbox = new SuiteScreenObservation.Profile(policy.ruleForView("Inbox"), SuiteScreenObservation.APP_ACTION);

@@ -791,7 +791,10 @@ function renderNotesView(S) {
     </section>`;
   };
 
-  return `<div class="view-layer" data-alpha-view="Notes" data-proto-id="view-notes"${list || selection ? ` data-native-title="${selection ? "Select notes" : "Notes"}"` : ""}>
+  const unavailable = !P.nativeSuite && nt.loadError;
+  const unknownOwner = unavailable && !S.retryOwner?.();
+  const title = unavailable ? "Notes unavailable" : selection ? "Select notes" : list ? "Notes" : "";
+  return `<div class="view-layer" data-alpha-view="Notes" data-proto-id="view-notes"${title ? ` data-native-title="${title}"` : ""}${unknownOwner ? " data-screen-withheld" : ""}>
     ${ui.header({
       title: nt.selectMode ? `${nt.selectedIds.length} selected` : "Notes",
       view: "Notes",
@@ -810,13 +813,13 @@ function renderNotesView(S) {
         ].join(""),
     })}
 
-    ${search || !P.nativeSuite ? `<div class="search-wrap" data-proto-id="note-search-wrap">
+    ${search || !P.nativeSuite && !nt.loadError ? `<div class="search-wrap" data-proto-id="note-search-wrap">
       <span class="search-ico">${ui.icon("search", "ico-sm")}</span>
       <input class="search-input" placeholder="Search notes" value="${esc(nt.searchQuery)}" data-input="note-search" data-proto-id="note-search-input" aria-label="Search notes"${search ? ' data-native-control="Search your notes"' : ""}>
       ${search && nt.searchQuery ? ui.iconBtn({ icon: "x", ariaLabel: "Clear search", act: "note-search-clear", attrs: ui.native("Clear search") }) : ""}
     </div>` : ""}
 
-    ${P.nativeSuite && nt.selectMode ? "" : `<nav class="chip-row" aria-label="Note folders" data-proto-id="note-folders-nav">
+    ${unavailable || P.nativeSuite && nt.selectMode ? "" : `<nav class="chip-row" aria-label="Note folders" data-proto-id="note-folders-nav">
       ${filteredFolder ? ui.chip({
         label: nt.folder, active: true, icon: "x", act: "note-set-folder", id: "note-folder-clear",
         attrs: { "data-folder": "All", "aria-label": "Clear folder filter", ...ui.native(list && "Clear folder filter") },
@@ -852,7 +855,9 @@ function renderNotesView(S) {
           id: "note-load-err",
           variant: "destructive",
           text: "Notes unavailable",
-          action: ui.button({ label: "Retry", size: "sm", variant: "secondary", act: "note-retry", id: "note-retry-btn" }),
+          action: ui.button({ label: P.nativeSuite ? "Retry" : "Reconnect", size: "sm", variant: "secondary", act: "note-retry", id: "note-retry-btn",
+            attrs: !P.nativeSuite && !unknownOwner && !nt.unsavedDraft && !nt.optionsOpen && !nt.folderForm && !nt.selectMode
+              ? screenStep : { "data-screen-withheld": true } }),
         }) : ""}
 
         ${nt.unsavedDraft ? ui.banner({
@@ -2152,7 +2157,11 @@ P.registerDomain("notes-workflows", {
       S.nt.openNoteId = id;
     },
     "note-draft-discard": (S, _el, ctx) => { S.nt.unsavedDraft = null; ctx.showToast("Draft discarded"); },
-    "note-retry": (S, _el, ctx) => { S.nt.loadError = false; ctx.showToast("Reloaded notes"); },
+    "note-retry": (S, _el, ctx) => {
+      if (!S.nt.loadError || S.scenario === "list-recovery" && !S.retryOwner?.()) return false;
+      S.nt.loadError = false;
+      ctx.showToast("Reloaded notes");
+    },
 
     /* Workflows actions */
     "wf-back-list": (S) => { S.wf.screen = "List"; S.wf.selectedId = null; S.wf.selectedRunId = null; S.wf.actionMenuOpen = false; S.wf.renaming = false; S.wf.confirmRunId = null; },
@@ -2591,8 +2600,6 @@ P.registerDomain("notes-workflows", {
       S.wf.digests.results = [];
     },
     offline: (S) => {
-      S.nt = initialNotesState();
-      S.nt.loadError = true;
       S.wf = initialWorkflowsState();
       S.wf.freshness = "NotCurrent";
       S.wf.digests.loadState = "Partial";
@@ -2602,8 +2609,11 @@ P.registerDomain("notes-workflows", {
       S.wf = initialWorkflowsState();
       S.wf.digests.loadState = "Unavailable";
     },
-    "*": (S) => {
-      S.nt.loadError = false;
+    "*": (S, name) => {
+      if (name === "offline" || name === "list-recovery") {
+        S.nt = initialNotesState();
+        S.nt.loadError = true;
+      } else S.nt.loadError = false;
       S.wf.loadError = false;
       S.wf.freshness = "UpToDate";
       S.wf.digests.loadState = "Loaded";

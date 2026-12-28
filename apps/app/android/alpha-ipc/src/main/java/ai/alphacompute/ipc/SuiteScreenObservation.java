@@ -167,6 +167,10 @@ public final class SuiteScreenObservation {
     private static final String SLACK_PERSON = "Find a person";
     private static final Map<String, String> SLACK_NEW_DM_ROLES = Map.of(SLACK_PERSON, "field", "Close new message", "button");
     private static final Set<String> TELEGRAM_LIST_FILTERS = Set.of("All", "Unread", "Personal", "Groups", "Channels");
+    private static final Map<String, ListRecovery> LIST_RECOVERIES = Map.of(
+        "slack-list-unreachable", new ListRecovery("slack", APP_ACTION, "Try again", "Slack unreachable"),
+        "telegram-list-unreachable", new ListRecovery("telegram", APP_ACTION, "Try again", "Telegram unreachable"),
+        "notes-list-unavailable", new ListRecovery(VIEW, ACTION, "Reconnect", "Notes unavailable"));
     private static final Pattern WORKFLOW_STEP_ORDINAL = Pattern.compile("Step (?:[1-9]|[12][0-9]|3[0-2])");
     private static final Set<String> WORKFLOW_STEP_OPERATIONS = Set.of("Supplied text", "Selected notes", "Reminders", "Calendar",
         "Check for text", "Compose text", "Draft with Alpha", "Save a note", "Notify me", "Read aloud");
@@ -657,6 +661,18 @@ public final class SuiteScreenObservation {
                 || "button".equals(role) && ("Clear search".equals(label) || "Load more".equals(label)));
     }
 
+    private record ListRecovery(String app, String carrier, String button, String title) {
+        boolean matches(Profile profile) {
+            return profile != null && !profile.cameraCapture() && carrier.equals(profile.carrier())
+                && app.equals(profile.app().id()) && ("ai.alphacompute." + app).equals(profile.app().applicationId());
+        }
+    }
+
+    public static boolean retriesListRead(Profile profile, String layer, String role, String label) {
+        var recovery = layer == null ? null : LIST_RECOVERIES.get(layer);
+        return recovery != null && recovery.matches(profile) && "button".equals(role) && recovery.button().equals(label);
+    }
+
     public static boolean stepsBrowserFind(Profile profile, String layer, String role, String label) {
         return profile != null && "browser".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
             && "browser-find".equals(layer) && "button".equals(role) && label != null && BROWSER_FIND_STEPS.contains(label);
@@ -720,6 +736,12 @@ public final class SuiteScreenObservation {
             JSONArray controls = json.optJSONArray("controls");
             if (controls == null || controls.length() > 60) return null;
             if (profile.cameraCapture() || cameraCaptureLayer(layer)) return cameraCaptureOffer(profile, revision.longValue(), layer, controls);
+            var recovery = LIST_RECOVERIES.get(layer);
+            if (recovery != null) {
+                if (!recovery.matches(profile)) return null;
+                if (VIEW.equals(recovery.app()) && controls.length() == 0) return new Offer(revision.longValue(), layer, List.of(), recovery.title());
+                return singleButtonOffer(revision.longValue(), layer, controls, recovery.button(), recovery.title());
+            }
             if (layer.endsWith("-image-unavailable")) {
                 return APP_ACTION.equals(profile.carrier()) && profile.app().imageOnly()
                     && layer.equals(profile.app().id() + "-image-unavailable") && controls.length() == 0
@@ -755,11 +777,8 @@ public final class SuiteScreenObservation {
                 boolean discard = "calendar-reminder-discard".equals(layer);
                 String label = discard ? "Cancel" : "Close calendars";
                 String title = discard ? "Discard calendar draft?" : "Calendars";
-                if (!"calendar".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1) return null;
-                JSONObject close = controls.optJSONObject(0);
-                if (close == null || close.length() != 3 || !"button".equals(close.opt("role")) || !label.equals(close.opt("label"))
-                    || !(close.opt(ID) instanceof String id) || !validHandle(id)) return null;
-                return new Offer(revision.longValue(), layer, List.of(new Control(id, "button", label, null, false)), title);
+                if (!"calendar".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier())) return null;
+                return singleButtonOffer(revision.longValue(), layer, controls, label, title);
             }
             if (wallet || WALLET_SECTIONS.equals(layer) || WALLET_ADD_PASS.equals(layer)
                     || WALLET_PASS_DETAIL.equals(layer) || WALLET_RECEIVE.equals(layer) || WALLET_TRANSFER_DRAFT.equals(layer)) {
@@ -767,9 +786,9 @@ public final class SuiteScreenObservation {
                 return switch (layer) {
                     case WALLET_SECTIONS -> walletSections(revision.longValue(), controls);
                     case WALLET_ADD_PASS -> walletAddPass(revision.longValue(), controls);
-                    case WALLET_PASS_DETAIL -> walletCloseOnly(revision.longValue(), layer, controls, "Close pass", "Pass details");
-                    case WALLET_RECEIVE -> walletCloseOnly(revision.longValue(), layer, controls, "Close receive", "Receive");
-                    case WALLET_TRANSFER_DRAFT -> walletCloseOnly(revision.longValue(), layer, controls, "Close transfer draft", "Send");
+                    case WALLET_PASS_DETAIL -> singleButtonOffer(revision.longValue(), layer, controls, "Close pass", "Pass details");
+                    case WALLET_RECEIVE -> singleButtonOffer(revision.longValue(), layer, controls, "Close receive", "Receive");
+                    case WALLET_TRANSFER_DRAFT -> singleButtonOffer(revision.longValue(), layer, controls, "Close transfer draft", "Send");
                     default -> null;
                 };
             }
@@ -1194,6 +1213,8 @@ public final class SuiteScreenObservation {
                     || !labels.add(("field".equals(role) ? "field " : "press ") + label)) return null;
                 String id = control.opt(ID) instanceof String value ? value : null;
                 boolean namedButton = id != null && control.length() == 3 && "button".equals(role);
+                if ((slackApp || telegramApp) && "Try again".equalsIgnoreCase(label.strip())
+                    || (slackApp || telegramApp || VIEW.equals(profile.app().id())) && "Reconnect".equalsIgnoreCase(label.strip())) return null;
                 if (CARRIER_SETUP.equals(label) && !(namedButton && "settings-general".equals(layer)
                     && "settings".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier()))) return null;
                 if (label.stripLeading().regionMatches(true, 0, MAPS_RESULT_PREFIX, 0, MAPS_RESULT_PREFIX.length())) {
@@ -2108,16 +2129,16 @@ public final class SuiteScreenObservation {
         if (selectedCount != 1) return null;
         if (controls.length() > WALLET_TABS.size()) {
             boolean passesSelected = "selected".equals(tabs.get(1).value());
-            var open = walletControl(controls.optJSONObject(WALLET_TABS.size()), "button", passesSelected ? "Add pass" : "Receive");
+            var open = exactControl(controls.optJSONObject(WALLET_TABS.size()), "button", passesSelected ? "Add pass" : "Receive");
             if (open == null || open.id().equals(tabs.get(passesSelected ? 0 : 1).id())) return null;
             tabs.add(open);
         }
         return new Offer(revision, WALLET_SECTIONS, List.copyOf(tabs), "Wallet sections");
     }
 
-    private static Offer walletCloseOnly(long revision, String layer, JSONArray controls, String label, String title) {
-        var close = controls.length() == 1 ? walletControl(controls.optJSONObject(0), "button", label) : null;
-        return close == null ? null : new Offer(revision, layer, List.of(close), title);
+    private static Offer singleButtonOffer(long revision, String layer, JSONArray controls, String label, String title) {
+        var button = controls.length() == 1 ? exactControl(controls.optJSONObject(0), "button", label) : null;
+        return button == null ? null : new Offer(revision, layer, List.of(button), title);
     }
 
     private static Offer walletAddPass(long revision, JSONArray controls) {
@@ -2128,8 +2149,8 @@ public final class SuiteScreenObservation {
             var entry = controls.optJSONObject(index);
             if (entry == null || !(entry.opt("label") instanceof String label)) return null;
             boolean kind = WALLET_MANUAL_PASS_KINDS.contains(label);
-            var control = kind ? walletControl(entry, "toggle", label) : WALLET_PASS_TEXT_LIMITS.containsKey(label)
-                ? walletControl(entry, "field", label) : walletControl(entry, "button", "Close add pass");
+            var control = kind ? exactControl(entry, "toggle", label) : WALLET_PASS_TEXT_LIMITS.containsKey(label)
+                ? exactControl(entry, "field", label) : exactControl(entry, "button", "Close add pass");
             if (control == null || allowed.stream().anyMatch(prior -> prior.label().equals(control.label()) || prior.id().equals(control.id()))) return null;
             if (kind && ++kinds >= WALLET_MANUAL_PASS_KINDS.size()) return null;
             allowed.add(control);
@@ -2139,7 +2160,7 @@ public final class SuiteScreenObservation {
         return new Offer(revision, WALLET_ADD_PASS, List.copyOf(allowed), "Add to Passes");
     }
 
-    private static Control walletControl(JSONObject input, String role, String label) {
+    private static Control exactControl(JSONObject input, String role, String label) {
         return input != null && input.length() == 3 && role.equals(input.opt("role")) && label.equals(input.opt("label"))
             && input.opt(ID) instanceof String id && validHandle(id) ? new Control(id, role, label, null, false) : null;
     }

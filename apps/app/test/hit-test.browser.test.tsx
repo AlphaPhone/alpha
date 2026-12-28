@@ -9375,12 +9375,34 @@ describe("Browser hit-test", () => {
     await page.viewport(390, 844);
     for (const { view, signIn } of [{ view: "Telegram", signIn: "Sign in to Telegram" }, { view: "Slack", signIn: "Connect workspace" }] as const) {
       const disconnected = { ...scene(), phone: true };
+      const service = view === "Telegram" ? disconnected.telegram : disconnected.slack;
+      service.unreachable = true;
       const app = await openOver(fakeWorld(disconnected), only(`view:${view}`, "notice"), { world: disconnected, surface: { mode: "app", view } });
+      await expect.element(page.getByRole("button", { name: "Try again", exact: true })).toBeEnabled();
+      const retry = suiteOffer()?.controls[0]?.id ?? "";
+      service.unreachable = false;
+      expect(suiteBridge()?.perform(retry)).toBe("pending");
       await expect.element(page.getByText(signIn, { exact: true })).toBeVisible();
-      expect(suiteOffer()).toBeUndefined();
+      expect(suiteBridge()?.status(retry)).not.toBe("applied");
+      expect(suiteBridge()?.read()).toBeNull();
+      expect(suiteBridge()?.perform(retry)).toBe("refused");
       await app.close();
     }
   }, 30_000);
+
+  const suiteMessagingRetry = async (view: "slack" | "telegram") => {
+    const retry = page.getByRole("button", { name: "Try again", exact: true });
+    await expect.element(retry).toBeEnabled();
+    const failed = suiteBridge()?.read();
+    expect(failed).toEqual({ offer: {
+      protocol: "ai.alphacompute.screen.v1", view, layer: `${view}-list-unreachable`, revision: expect.any(Number) as unknown,
+      controls: [{ role: "button", label: "Try again", id: expect.any(String) as unknown }],
+    } });
+    await retry.click();
+    await expect.element(retry).toBeEnabled();
+    expect(suiteBridge()?.perform(failed?.offer?.controls[0]?.id ?? "")).toBe("refused");
+    return suiteOffer()?.controls[0]?.id ?? "";
+  };
 
   const suiteTelegramFixture = () => {
     const telegram = { ...scene(), phone: true };
@@ -9405,7 +9427,6 @@ describe("Browser hit-test", () => {
       const telegramApp = await openOver(fakeWorld(telegram, { agent }), only("view:Telegram", "notice"),
         { world: telegram, surface: { mode: "app", view: "Telegram" } });
       const contact = page.getByRole("button", { name: new RegExp(title) });
-      await expect.element(contact).toBeVisible();
       return { telegramApp, contact };
     };
     return { mount, telegram, tg, chat, title, telegramChannel, channelTitle, fileName, fileText, fileMedia, filePayload };
@@ -9426,6 +9447,9 @@ describe("Browser hit-test", () => {
     await page.viewport(390, 844);
     const { mount, telegram, tg, title, channelTitle } = suiteTelegramFixture();
     const { agent: telegramAgent } = services(telegram);
+    tg.unreachable = true;
+    let chatsRequested = false;
+    const chatsAvailable = Promise.withResolvers<void>();
     const filteredSearch = Promise.withResolvers<void>();
     const filteredAnswer = Promise.withResolvers<void>();
     const clearedList = Promise.withResolvers<void>();
@@ -9441,6 +9465,10 @@ describe("Browser hit-test", () => {
       const query = url.searchParams.get("query") ?? "";
       if (url.pathname === "/api/telegram/account/resolve") contactLookups.push(url.searchParams.get("name") ?? "");
       if (url.pathname === "/api/telegram/account/chats") {
+        if (!chatsRequested) {
+          chatsRequested = true;
+          await chatsAvailable.promise;
+        }
         const cursor = url.searchParams.get("cursor");
         if (cursor) {
           pages.push([url.searchParams.get("filter") ?? "all", cursor]);
@@ -9462,6 +9490,19 @@ describe("Browser hit-test", () => {
       }
       return telegramAgent(request);
     });
+    const retryTelegram = await suiteMessagingRetry("telegram");
+    tg.unreachable = false;
+    try {
+      expect(suiteBridge()?.perform(retryTelegram)).toBe("pending");
+      expect(suiteBridge()?.perform(retryTelegram)).toBe("refused");
+      await expect.poll(() => chatsRequested).toBe(true);
+      await expect.element(contact).not.toBeInTheDocument();
+      expect(suiteBridge()?.status(retryTelegram)).toBe("pending");
+    } finally {
+      chatsAvailable.resolve();
+    }
+    await expect.poll(() => suiteBridge()?.status(retryTelegram), { timeout: 4_000 }).toBe("applied");
+    await expect.element(contact).toBeVisible();
     const listSearch = page.getByRole("searchbox", { name: "Search Telegram", exact: true });
     const clearListSearch = page.getByRole("button", { name: "Clear search", exact: true });
     await expect.element(listSearch).toBeEnabled();
@@ -9762,6 +9803,7 @@ describe("Browser hit-test", () => {
       }
       return telegramAgent(request);
     });
+    await expect.element(contact).toBeVisible();
     const telegramField = await openTelegramContact(contact);
     await inspectAttachments("telegram", telegramField);
     const conversation = suiteBridge()?.read();
@@ -10005,9 +10047,10 @@ describe("Browser hit-test", () => {
     await telegramApp.close();
   }, 30_000);
 
-  const openSuiteSlack = async () => {
+  const openSuiteSlack = async (start: "ready" | "unreachable" = "ready") => {
     await page.viewport(390, 844);
     const slack = { ...scene(), phone: true };
+    slack.slack.unreachable = start === "unreachable";
     const workspace = "Fixture confidential workspace";
     const slackAccount = "T724311", slackOwner = "U724392";
     slack.slack.accounts = [{ accountId: slackAccount, teamId: slackAccount, teamName: workspace, userId: slackOwner, userName: "fixtureOwner" }];
@@ -10022,6 +10065,24 @@ describe("Browser hit-test", () => {
     }]);
     const slackApp = await openOver(fakeWorld(slack), only("view:Slack", "notice"), { world: slack, surface: { mode: "app", view: "Slack" } });
     const channel = page.getByRole("button", { name: /fixture-confidential-channel/ });
+    if (start === "unreachable") {
+      const retrySlack = await suiteMessagingRetry("slack");
+      const conversations = Promise.withResolvers<void>();
+      slack.slack.holdConversations = new Map([[slackAccount, conversations.promise]]);
+      slack.slack.unreachable = false;
+      try {
+        expect(suiteBridge()?.perform(retrySlack)).toBe("pending");
+        await expect.poll(() => slack.slack.holdConversations?.has(slackAccount)).toBe(false);
+        await expect.element(channel).not.toBeInTheDocument();
+        expect(suiteBridge()?.perform(retrySlack)).toBe("refused");
+        expect(slack.slack.accountReads).toBe(1);
+        expect(suiteBridge()?.status(retrySlack)).toBe("pending");
+      } finally {
+        conversations.resolve();
+      }
+      await expect.poll(() => suiteBridge()?.status(retrySlack), { timeout: 4_000 }).toBe("applied");
+      expect(suiteOffer()?.layer).toBe("slack-sections");
+    }
     await expect.element(channel).toBeVisible();
     const slackSearch = page.getByRole("searchbox", { name: "Search Slack", exact: true });
     await expect.element(slackSearch).toBeEnabled();
@@ -10159,7 +10220,7 @@ describe("Browser hit-test", () => {
 
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
   it('Uses suite messaging tabs and drafts in Slack channels and threads (spec/app/slack/index.md, "Story: See what changed in Slack while it is open")', async () => {
-    const { slack, channel } = await openSuiteSlack();
+    const { slack, channel } = await openSuiteSlack("unreachable");
     await actThin("DMs");
     await expect.element(page.getByRole("tab", { name: "DMs", exact: true })).toHaveAttribute("aria-selected", "true");
     await expect.element(channel).not.toBeInTheDocument();

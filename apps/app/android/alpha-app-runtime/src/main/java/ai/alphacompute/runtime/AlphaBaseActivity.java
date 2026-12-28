@@ -526,6 +526,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
             || SuiteScreenObservation.opensBrowserTabPosition(profile, layer, role, label)
             || SuiteScreenObservation.readsSlackSearch(profile, layer, role, label)
             || SuiteScreenObservation.readsTelegramList(profile, layer, role, label)
+            || SuiteScreenObservation.retriesListRead(profile, layer, role, label)
             || SuiteScreenObservation.refreshesFiles(profile, layer, role, label)
             || SuiteScreenObservation.readsFilesLibraryPosition(profile, layer, role, label)
             || SuiteScreenObservation.readsFilesDestinationParent(profile, layer, role, label);

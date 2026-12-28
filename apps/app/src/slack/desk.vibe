@@ -8,7 +8,7 @@ import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import { clearedSlackSignIn, slackAskedAfter, slackAsksDirectory, slackHandsBack, slackNoticeOpens, slackSearchGoesOut, slackSearchWait, slackSeenThrough } from "../../gen/app__slack.effect.vibe"
 import { waiting } from "../home/waiting.vibe"
 import type { Messaging } from "../../gen/app__home__cards.effect.vibe"
-import { MessagingBridge, type MessagingContextSnapshot, contextTeller } from "../messaging/bridge.vibe"
+import { MessagingBridge, type MessagingContextSnapshot, type MessagingRetry, connectionNotice, contextTeller } from "../messaging/bridge.vibe"
 import { Agent, Device, type MessagingSlot, type NoticeLinkFor, type Reached, Refused, Vault, agentHttp, agentOrigin, authorizeSlack, cancelSlackAuthorization } from "../platform/index.vibe"
 import { type Shelf, Time, createShelf, shelfChanges, started, together } from "../runtime/index.vibe"
 import { followAgentNotices } from "../shell/index.vibe"
@@ -151,7 +151,7 @@ export service SlackDesk {
   /** Read what changed since the newest change the screen saw, and show it. */
   look(): void!!
   /** Read the workspaces, the drafts and the unread counts again. */
-  reload(): void!!
+  reload(retry?: MessagingRetry<SlackShown>): void!!
   /** Show what the Slack notice the owner tapped is about, as the owner would open it. */
   openNotice(link: NoticeLinkFor<"Slack">): void!!
   /** Slack left the front: the open conversation no longer holds back its notices. */
@@ -160,6 +160,7 @@ export service SlackDesk {
 
 /** What Ask Alpha may be told of Slack as it shows now: nothing secret, and only that it is sensitive while connecting. */
 function contextOf(shown: SlackShown, account: SlackAccountView | undefined): MessagingContextSnapshot {
+  if (shown.signIn === "unknown" && shown.accounts.length === 0 && !shown.joining && shown.trouble === undefined) return connectionNotice("slack")
   const { screen, open } = shown
   const connected = account !== undefined && !shown.joining
   const messages = screen.thread > 0 ? shown.replies : shown.messages
@@ -409,10 +410,21 @@ interface SyncContext {
   readonly sent: (event: SlackScreenEvent) => (readonly SlackScreenEffect[])!!
 }
 
-type SyncedAccounts = { readonly accounts: readonly SlackAccountView[]; readonly effects: readonly SlackScreenEffect[] }
+type SyncedAccounts = { readonly accounts: readonly SlackAccountView[]; readonly effects: readonly SlackScreenEffect[]; readonly current: () => boolean }
 
 function sameSlackAccount(account: SlackAccountView, other: SlackAccountView | undefined): boolean {
   return other !== undefined && account.accountId === other.accountId && account.teamId === other.teamId && account.userId === other.userId
+}
+
+function trackSlackRecovery(desk: SlackDesk.Shape, synced: SyncedAccounts, retry: MessagingRetry<SlackShown>): void {
+  const account = desk.accountShown()
+  const list = synced.effects.find((fx) => fx.tag === "ListSlackConversations")
+  if (!account || !list || list.workspace !== desk.shown.get().screen.workspace) return
+  retry.started?.(() => {
+    const latest = desk.shown.get()
+    return synced.current() && sameSlackAccount(account, desk.accountShown())
+      && latest.screen.listTicket === list.ticket && latest.loadedListTicket === list.ticket
+  })
 }
 
 effect function syncSlackAccounts(ctx: SyncContext): (SyncedAccounts | undefined)!! {
@@ -439,7 +451,7 @@ effect function syncSlackAccounts(ctx: SyncContext): (SyncedAccounts | undefined
     if (slackScreenEnabled(ctx.shown.get().screen, choose)) effects.push(...(try ctx.sent(choose)))
   }
   try ctx.show({ accounts: listed.accounts, signIn: listed.signIn, directory, unreachable: false })
-  return { accounts: listed.accounts, effects }
+  return { accounts: listed.accounts, effects, current: ctx.current }
 }
 
 // spec/app/slack/index.md, "A Slack notice opens its conversation in its workspace, and its thread for a reply in one, while the agent holds that workspace; any other opens the list where the drafts wait"
@@ -768,9 +780,14 @@ const made = effect {
     return try syncSlackAccounts({ client, shown, workspaces, asked, show, sent, current: () => ticket === accountsTicket })
   }
 
-  effect function reload(): void!! {
+  effect function reload(retry?: MessagingRetry<SlackShown>): void!! {
+    if (retry) {
+      if (shown.get() !== retry.failed || !retry.failed.unreachable) return
+      try show({ unreachable: false })
+    }
     const synced = try syncAccounts()
     if (synced === undefined) return
+    if (retry?.started) trackSlackRecovery(desk, synced, retry)
     try carry(synced.effects)
     const active = shownAccount()
     if (active !== undefined) try ensureCommands(active.accountId)
