@@ -1813,12 +1813,12 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(liveUi(core, liveField("Message Alpha", "&amp;#10;")).field?.text).toBe("&#10;");
   expect(passes.after(liveUi("ai.alphacompute.native.wallet", liveNode("Crypto")
     + liveNode("", 'content-desc="Passes &amp; Cards"') + liveNode("Add pass") + liveNode("No passes yet")))).toBe(true);
-  const contact = (phone: boolean, email: boolean, bottom = 993, last = "", dock = 993) => liveUi("ai.alphacompute.native.contacts",
+  const contact = (phone: boolean, email: boolean, bottom = 993, last = "", dock = 993, below?: string) => liveUi("ai.alphacompute.native.contacts",
     liveNode("New contact") + liveNode("Cancel") + liveNode("Save") + liveNode("Mobile")
     + liveNode("", 'scrollable="true"', "ScrollView").replace("[2,4][12,16]", `[0,225][540,${bottom}]`)
     + ["Name", "Phone", "Second phone (optional)", "Email", "Company", "Job title", "Address", "Notes"].map((label, index) => {
       const base = [335, 440, 628, 733, 921, 1026, 1131, 1250][index] ?? 0;
-      if (base - 88 >= bottom) return "";
+      if (base - 88 >= bottom) return below === undefined ? "" : liveField("", below).replace("[2,4][12,16]", `[28,${base - 88}][512,${base}]`);
       return liveNode(label) + liveField("", label === "Job title" ? last : "").replace("[2,4][12,16]", `[28,${base - 88}][512,${base}]`);
     }).join("")
     + choice("Phone Mobile", !phone) + choice("Phone Work", phone)
@@ -1836,6 +1836,10 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(typed.reply.test(listing)).toBe(true);
   expect(typed.reply.test(listing.replace("Company,", "Company, Job title,"))).toBe(false);
   expect(typed.reply.test(listing.replace("Company, ", ""))).toBe(false);
+  const clipped = liveStep("contacts-types", -1, contact(true, true, 1100, "", 1100, ""));
+  expect(clipped.reply.test(listing.replace("Company,", "Company, Job title,"))).toBe(true);
+  expect(clipped.reply.test(listing.replace("Company,", "Company, Job title, Address,"))).toBe(false);
+  expect(clipped.after(contact(true, true, 1100, "", 1100, "Private notes"))).toBe(false);
   const tall = liveStep("contacts-types", -1, contact(true, true, 1275, "", 1275));
   expect(tall.reply.test(listing.replace("Company,", "Company, Job title, Address, Notes,"))).toBe(true);
   expect(tall.reply.test(listing)).toBe(false);
