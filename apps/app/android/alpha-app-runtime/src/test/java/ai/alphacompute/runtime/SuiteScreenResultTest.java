@@ -165,6 +165,38 @@ public final class SuiteScreenResultTest {
         }
     }
 
+    @Test public void waitsForTheOriginalListRecoveryWithoutRepeatingThePress() {
+        record Retry(String view, String layer, String label) {}
+        for (var retry : List.of(
+            new Retry("Slack", "slack-list-unreachable", "Try again"),
+            new Retry("Telegram", "telegram-list-unreachable", "Try again"),
+            new Retry("Notes", "notes-list-unavailable", "Reconnect")
+        )) {
+            var app = AlphaSuitePolicy.defaults().ruleForView(retry.view());
+            boolean notes = "Notes".equals(retry.view());
+            var profile = new SuiteScreenObservation.Profile(app, notes ? SuiteScreenObservation.ACTION : SuiteScreenObservation.APP_ACTION);
+            var other = new SuiteScreenObservation.Profile(app, notes ? SuiteScreenObservation.APP_ACTION : SuiteScreenObservation.ACTION);
+            var offer = SuiteScreenObservation.offer(profile, """
+                {"protocol":"ai.alphacompute.screen.v1","view":"%s","layer":"%s","revision":1,
+                 "controls":[{"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2","role":"button","label":"%s"}]}
+                """.formatted(app.id(), retry.layer(), retry.label()));
+            var button = offer.controls().getFirst();
+            long expiry = AlphaBaseActivity.screenReadbackDuration(profile, offer, button, false, false);
+            assertEquals(SuiteScreenObservation.FOCUSED_ACTION_LIMIT_MS, expiry);
+            assertEquals(DEADLINE, AlphaBaseActivity.screenReadbackDuration(other, offer, button, false, false));
+            for (boolean sameVisit : List.of(true, false)) {
+                var pending = new WebViewBoundary();
+                pending.start(expiry);
+                pending.respond(0, "\"pending\"");
+                while (pending.scheduled != null && pending.now < 1_800) pending.nextPoll();
+                pending.current = sameVisit;
+                pending.respond(pending.calls.size() - 1, "\"applied\"");
+                assertEquals(List.of(sameVisit ? "applied" : "uncertain"), pending.replies);
+                assertEquals(1, pending.scripts().stream().filter(DISPATCH::equals).count());
+            }
+        }
+    }
+
     @Test public void waitsForTheOriginalBrowserPageToConfirmAnEditorPressWithoutRepeatingIt() {
         var browser = new SuiteScreenObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Browser"), SuiteScreenObservation.APP_ACTION);
         var other = new SuiteScreenObservation.Profile(browser.app(), SuiteScreenObservation.ACTION);
