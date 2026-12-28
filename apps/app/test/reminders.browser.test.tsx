@@ -333,6 +333,7 @@ it('Ask Alpha from a reminder and its repeat page (spec/app/reminders/editor.md,
   const world = { ...scene(), phone: true, image: true };
   holdHomeRole(world);
   const title = "Pack passport";
+  world.reminders.mirrorDatedItems = true;
   const list = { id: "private-travel", name: "Confidential travel", color: "accent", icon: "list", isDefault: false, order: 1, createdAtMs: world.now, updatedAtMs: world.now } as const;
   world.reminders.lists.push(list);
   const schedules = [...world.reminders.scheduled];
@@ -446,7 +447,7 @@ it('Ask Alpha from a reminder and its repeat page (spec/app/reminders/editor.md,
   await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "edit-during-create", outcome: "applied" }));
   creating.resolve();
   await saving;
-  expect(world.reminders.items).toMatchObject([{ title: updated, revision: 1, dueMinute: 870, listId: list.id }]);
+  expect(world.reminders.items).toMatchObject([{ title: updated, revision: 2, dueMinute: 870, listId: list.id }]);
   const id = world.reminders.items[0].id;
   await send("Press List", propose("open-list-after-create", { type: "screen_press", label: "List" }));
   await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "open-list-after-create", outcome: "applied" }));
@@ -455,7 +456,7 @@ it('Ask Alpha from a reminder and its repeat page (spec/app/reminders/editor.md,
   await approve.click();
   await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "move-after-create", outcome: "applied" }));
   await runtime.runPromise(saveReminderDraft());
-  expect(world.reminders.items).toMatchObject([{ id, title: updated, revision: 2, dueMinute: 975, listId: world.reminders.lists[0].id }]);
+  expect(world.reminders.items).toMatchObject([{ id, title: updated, revision: 3, agentTaskId: `task-${id}`, dueMinute: 975, listId: world.reminders.lists[0].id }]);
   expect(writes).toEqual([`POST ${path}`, `PATCH ${path}/${id}`]);
 }, 45_000);
 

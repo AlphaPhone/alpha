@@ -17,7 +17,7 @@ import { Attempts, attemptKey, fresh } from "../runtime/index.vibe"
 import { type Job, answer, applying, contained, due, fieldsOf, filledStore, hearing, reacting, started, stop, together, untimed, withFields, withoutFields } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
 import { buildMachineSyncArgs, reminderAlerts, syncAlertsWithSnapshot } from "./alerts.vibe"
-import { landReminderDraft, reminderEditor } from "./editor.vibe"
+import { reminderEditor, settleReminderDraft } from "./editor.vibe"
 import {
   civilDateAt,
   civilDayFromString,
@@ -833,8 +833,9 @@ effect function saveReminderDraftNow(fields: ReminderEditorFields): (ReminderIte
   if (!Editor.canSave(state)) return undefined
   const current = (live: Editor.Editor) => live === state && shelf.snapshot() === fields
   if (!(try contained(editor.send({ type: "save" }, current), "saving reminder draft"))) return undefined
-  if (fields.itemId !== null) {
-    const existing = (try RemindersShelf).store.findItem(fields.itemId)
+  const target = fields.itemId ?? fields.creationId
+  if (target !== undefined) {
+    const existing = (try RemindersShelf).store.findItem(target)
     if (existing !== undefined && existing.revision > fields.revision) {
       const savingState = try editor.get()
       if (Editor.canConflicted(savingState, existing.revision)) {
@@ -853,22 +854,23 @@ effect function saveReminderDraftNow(fields: ReminderEditorFields): (ReminderIte
     recurrence: fields.recurrence,
     priority: fields.priority,
   }
-  const saved = fields.itemId === null ? try createReminderItemNow(payload) : try updateReminderItem(fields.itemId, payload)
+  const saved = fields.itemId === null ? try createReminderItemNow({ ...payload, id: fields.creationId }) : try updateReminderItem(fields.itemId, payload)
   if (saved !== undefined) {
     const machine = try Reminders.Machine
     const sent = try machine.get()
     try writeAnswered()
     const answered = try machine.get()
-    if (answered.write.outcome === "Unknown" && answered.sync.status === "Loading") {
+    if (answered.write.outcome !== "Confirmed" && answered.sync.status === "Loading") {
       try Stream.runHead(Stream.filter(machine.changes, (live) => live.owner !== sent.owner || live.sync.status !== "Loading"))
     }
     const after = try machine.get()
     const stored = (try RemindersShelf).store.findItem(saved.id)
-    const readBack = after.write.outcome === "Unknown" && after.sync.status === "Loaded" && stored?.revision === saved.revision
-      && stored.listId === saved.listId && stored.priority === saved.priority && sameDatedFields(stored, saved)
-    if (after.owner === sent.owner && after.write.id === sent.write.id && (after.write.outcome === "Confirmed" || readBack)) {
-      try landReminderDraft(saved)
-      return saved
+    if (after.owner === sent.owner && after.write.id === sent.write.id && (after.write.outcome === "Confirmed" || after.sync.status === "Loaded")
+      && stored !== undefined && stored.revision >= saved.revision && stored.listId === saved.listId && stored.priority === saved.priority
+      && stored.completed === saved.completed && sameDatedFields(stored, saved)) {
+      const confirmed = after.write.outcome === "Confirmed" || (after.write.outcome === "Unknown" && (stored.dueDate === null || stored.agentTaskId !== null))
+      try settleReminderDraft(stored, confirmed)
+      return confirmed ? stored : undefined
     }
   }
   try contained(editor.send({ type: "reopen" }), "releasing failed reminder save")

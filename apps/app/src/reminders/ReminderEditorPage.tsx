@@ -134,10 +134,10 @@ function ListChoices({ runtime, desk, storeView, standalone, state, fields }: Ed
   const readEditor = () => runtime.runSync(Effect.flatMap(Editor.Machine, (machine) => machine.get()));
   const sameLists = () => store.snapshot() === storeView && runtime.runSync(Effect.flatMap(Desk, (machine) => machine.get())) === desk;
   const ready = desk.front && desk.owner > 0 && desk.sync.status === "Loaded" && desk.write.outcome !== "Sent" && storeView.syncError === null
-    && state.draft.sync !== "Saving" && state.draft.sync !== "Conflicted" && state.draft.base === fields.revision
+    && state.draft.sync !== "Saving" && state.draft.sync !== "Conflicted" && state.draft.base === (fields.draftBase ?? fields.revision)
     && storeView.listSpecIds.get(fields.listId) === state.listId
     && (fields.itemId === null ? state.itemId === 0 && fields.revision === 0
-      : (state.itemId === 0 ? state.draft.base > 0 && storeView.itemSpecIds.has(fields.itemId) : storeView.itemSpecIds.get(fields.itemId) === state.itemId)
+      : (state.itemId === 0 ? fields.creationId === fields.itemId && storeView.itemSpecIds.has(fields.itemId) : storeView.itemSpecIds.get(fields.itemId) === state.itemId)
       && !storeView.hiddenIds.has(fields.itemId) && store.findItem(fields.itemId)?.revision === fields.revision);
   return (
     <ListGroup>
