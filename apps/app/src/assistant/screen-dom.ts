@@ -474,8 +474,7 @@ function menuTriggerLabel(layer: Element): string {
   return plain(trigger.getAttribute("aria-label") ?? "");
 }
 
-function layerName(surface: VisibleSurface): string {
-  const layer = surface.root;
+function layerName(layer: Element, surface: VisibleSurface): string {
   const stated = surface.referenced(layer) || plain(layer.getAttribute("aria-label") ?? "");
   if (layer.getAttribute("role") === "menu" || layer.hasAttribute("data-alpha-menu-dialog")) return cut(stated || menuTriggerLabel(layer) || "Menu", labelUnits);
   return cut(stated || Array.from(layer.querySelectorAll("h1,h2,h3,[role='heading']"), (heading) => plain(surface.words(heading))).find(Boolean) || "Dialog", labelUnits);
@@ -609,7 +608,7 @@ export function seeScreen(doc: Document): SeenScreen | undefined {
   if (contact !== null) return contactsCardScreen(contact);
   const credits = front === undefined ? page.querySelector(`[data-alpha-suite-layer="${mapsCreditsLayer}"]`) : null;
   if (credits !== null) return mapsCreditsScreen(credits);
-  const root = front ?? page;
+  const root = front?.parentElement?.hasAttribute("data-screen-backdrop") ? front.parentElement : front ?? page;
   const asks = front !== undefined && front.hasAttribute("data-screen-asks");
   const rawControls: SeenControl[] = [];
   const reading: Reading = { controls: rawControls, asks, lines: [], line: "", left: elementsMost };
@@ -621,7 +620,7 @@ export function seeScreen(doc: Document): SeenScreen | undefined {
   return {
     root,
     ...(tab === undefined ? {} : { tab }),
-    ...(front === undefined ? {} : { layer: layerName(surface) }),
+    ...(front === undefined ? {} : { layer: layerName(front, surface) }),
     ...(reading.heading === undefined || reading.heading === "" ? {} : { heading: reading.heading }),
     controls,
     text: reading.lines.join("\n"),
