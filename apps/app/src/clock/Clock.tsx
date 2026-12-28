@@ -230,7 +230,8 @@ export function Clock({ runtime, alpha }: ClockProps) {
       className={cn("flex min-h-0 flex-1 flex-col overflow-hidden", launcherTop)}
     >
       {selecting ? (
-        <AppHeader {...controls.header} detail className={launcherInnerHeader} title={selectedCount === 0 ? selectionTitles[state.tab] : `${selectedCount} selected`}>
+        <AppHeader key="selection" {...controls.header} detail className={launcherInnerHeader}
+          title={selectedCount === 0 ? selectionTitles[state.tab] : `${selectedCount} selected`}>
           <Button
             size="icon"
             variant="ghost"
