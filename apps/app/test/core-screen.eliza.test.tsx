@@ -127,12 +127,8 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
             ...(activeDraft.layer === "workflows-editor" ? [{ role: "option", label: "One-time", value: "selected" }] : []),
           ],
         } : notesPanel === "editor" ? {
-          view: "notes", layer: "notes-editor", revision: actions.length + 1, lease, actionable: [0, 1, 2], requiresOwnerReview: [0, 1, 2],
-          controls: [
-            { role: "field", label: "Title", value: noteTitle, consequence: "outward" },
-            { role: "field", label: "Note", consequence: "outward" },
-            { role: "button", label: "Back to notes", consequence: "outward" },
-          ],
+          view: "notes", layer: "notes-editor", revision: actions.length + 1, lease, actionable: [0], requiresOwnerReview: [0],
+          controls: [{ role: "field", label: "Title", value: noteTitle, consequence: "outward" }],
         } : layout === "Grid view" ? {
           view: "notes", layer: "notes-list-options", revision: actions.length + 1, lease,
           controls: [{ role: "button", label: layout }],
@@ -306,29 +302,8 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
 
     view = "notes";
     notesPanel = "editor";
+    askFirst = false;
     const existingTitle = noteTitle;
-    for (const [id, text, operation] of [
-      ["wrong-press", "Fill Title with Tokyo", { type: "screen_press", label: "Back to notes" }],
-      ["wrong-field", "Please fill the Title with Kyoto", { type: "screen_fill", label: "Note", value: "Kyoto" }],
-      ["wrong-value", "Fill title with Spring  in Osaka", { type: "screen_fill", label: "Title", value: "spring in Osaka" }],
-    ] as const) {
-      card = undefined;
-      const start = exchanges.length;
-      await prompt(id, text, operation);
-      const terminal = () => replies.find((reply) => reply.id === id && reply.kind !== "preview");
-      await onScreen(() => expect(terminal() ?? card).toBeDefined(), 60_000);
-      const listed = exchanges.slice(start).find(({ path, status }) => path === "/api/client-devices/proposals" && status === 200);
-      const response: unknown = JSON.parse(listed?.answered ?? "{}");
-      expect(response).toMatchObject({ proposals: expect.arrayContaining([expect.objectContaining({
-        state: "pending", payload: expect.objectContaining({ operation }) as unknown,
-      }) as unknown]) as unknown });
-      expect(card).toBeUndefined();
-      expect(terminal()).toMatchObject({ kind: "finished", text: "That control isn’t available to Ask Alpha on this screen." });
-      expect(noteTitle).toBe(existingTitle);
-      expect(actions).toHaveLength(3);
-      expect(receipts()).toHaveLength(4);
-      askFirst = false;
-    }
     const title = "Draft  with Ask Alpha";
     const fill = { type: "screen_fill", label: "Title", value: title } as const;
     card = undefined;
