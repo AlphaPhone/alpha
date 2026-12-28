@@ -2209,6 +2209,14 @@ public final class AlphaFloatingOverlayControllerTest {
     }
 
     @Test public void readsNativeNotesCardsAndOnlyMountedControlsFromCoveredLayers() throws Exception {
+        var standalone = new ComponentName("ai.alphacompute.notes", AlphaSuitePolicy.SUITE_ACTIVITY);
+        var labels = new Bundle();
+        labels.putString(SuiteScreenObservation.LABELS, "[\"Notes\",\"New note\"]");
+        var host = new DirectAction.Builder(SuiteScreenObservation.ACTION).setExtras(labels).build();
+        var labelsOnly = AlphaNativeScreen.Offer.parse(standalone, List.of(host), 1);
+        assertEquals("Notes\nNew note", labelsOnly.summary());
+        assertEquals("Notes\n\nI don’t see any matching controls on this screen.",
+            labelsOnly.summary(AlphaIpcContract.screenRead("Which panel is open?"), "Notes"));
         var notes = new ComponentName("ai.alphacompute.native.notes", "ai.alphacompute.nativeapp.notes.NotesActivity");
         var sibling = new ComponentName(notes.getPackageName(), "ai.alphacompute.nativeapp.notes.OtherActivity");
         var list = "notes-list";

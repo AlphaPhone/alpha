@@ -165,9 +165,9 @@ public final class AlphaIpcContract {
             + "|Look at my screen|What (?:do|can) you see|What am I looking at)(?: right now)?[?.!]?"
     );
     private static final Pattern CONTROL_QUESTION = Pattern.compile(
-        "(?i)(?:(?:please )?list (?:the )?(?:visible|available|enabled) (?:controls|buttons|fields)"
-            + "|(?:what|which) (?:(?:controls|buttons|fields) (?:are (?:visible|available|enabled)|"
-            + "(?:are (?:(?:visible|available|enabled) )?on|can you see on)" + SCREEN + ")(?: here)?(?: right now)?"
+        "(?i)(?:(?:please )?(?:list|name) (?:the )?(?:visible|available|enabled) (?:controls|buttons|fields)(?: here)?"
+            + "|(?:what|which) (?:(?:controls|buttons|fields) (?:are (?:visible|available|enabled|shown)|can you see|"
+            + "(?:are (?:(?:visible|available|enabled|shown) )?on|can you see on)" + SCREEN + ")(?: here)?(?: right now)?"
             + "|(?:panel|screen|view) is (?:open|visible)(?: right now)?(?: and which fields are on it)?))[?.!]?"
     );
 
@@ -256,8 +256,7 @@ public final class AlphaIpcContract {
             boolean enabled = words.contains("available") || words.contains("enabled");
             if (words.contains("fields")) return enabled ? ScreenRead.AVAILABLE_FIELDS : ScreenRead.FIELDS;
             if (words.contains("buttons")) return enabled ? ScreenRead.AVAILABLE_BUTTONS : ScreenRead.BUTTONS;
-            if (words.contains("controls")) return enabled ? ScreenRead.AVAILABLE_CONTROLS : ScreenRead.CONTROLS;
-            return ScreenRead.CURRENT;
+            return enabled ? ScreenRead.AVAILABLE_CONTROLS : ScreenRead.CONTROLS;
         }
         if (command.length() > 160) return ScreenRead.NONE;
         var followUp = SCREEN_FOLLOW_UP.matcher(command);

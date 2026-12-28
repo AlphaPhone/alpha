@@ -870,6 +870,7 @@ final class AlphaNativeScreen {
             String visibleText = read.controlsOnly() ? Objects.toString(title, "").strip() : text().strip();
             if (actions.isEmpty() && (!read.controlsOnly() || !visibleText.isEmpty())) return visibleText;
             if (actions.isEmpty() && text().isBlank()) return "";
+            if (read.controlsOnly() && visibleText.isEmpty() && !labels.isBlank()) visibleText = app;
             String names = controlNames(read);
             if (read.role() != null) {
                 String heading = visibleText.isEmpty() || visibleText.equals(app)

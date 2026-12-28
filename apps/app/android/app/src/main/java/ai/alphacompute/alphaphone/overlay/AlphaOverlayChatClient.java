@@ -2941,9 +2941,14 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             if (!field && !enabled && !"Button".equals(node.role) && !"ImageButton".equals(node.role)) continue;
             if (read.enabledOnly() && !enabled) continue;
             if (read.role() != null && !read.role().equals(field ? "field" : "button")) continue;
-            String name = sanitizePlainLine(firstNonBlank(field ? null : node.text, node.contentDescription, node.hintText), 120);
-            if (name.isBlank()) continue;
-            labels.add((field ? "Field" : "Button") + " “" + name + "”" + (enabled ? "." : " (disabled)."));
+            for (String candidate : new String[]{field ? null : node.text, node.contentDescription, node.hintText}) {
+                if (candidate == null || candidate.isBlank()) continue;
+                String name = sanitizePlainLine(candidate, candidate.length());
+                if (name.isEmpty() || name.length() > 120) continue;
+                if (enabled && (node.nodeId == null || !node.nodeId.equals(AlphaAccessibilityService.matchControlByLabel(nodes, name, field).nodeId))) continue;
+                labels.add((field ? "Field" : "Button") + " “" + name + "”" + (enabled ? "." : " (disabled)."));
+                break;
+            }
             if (labels.size() == MAX_CONTEXT_NODES) break;
         }
         return app + "\n\n" + (labels.isEmpty() ? "I don’t see any matching controls on this screen." : String.join(" ", labels));

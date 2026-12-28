@@ -539,6 +539,14 @@ public final class AlphaOverlayBrowserAndBridgeTest {
             AlphaOverlayChatClient.externalControls("Reader", nodes, AlphaIpcContract.screenRead("List the enabled buttons")));
         assertEquals("Reader\n\nField “Find”. Button “Next”. Button “Previous” (disabled).",
             AlphaOverlayChatClient.externalControls("Reader", nodes, AlphaIpcContract.screenRead("What controls are visible?")));
+        var prefix = "A".repeat(120);
+        var similar = List.of(
+            new AlphaAccessibilityService.SerializedNode("n6", "Button", "", prefix + "B", "Next page", "", bounds, true, false, false, false),
+            new AlphaAccessibilityService.SerializedNode("n7", "Button", "", prefix, "", "", bounds, true, false, false, false));
+        assertEquals("Reader\n\nButton “Next page”. Button “" + prefix + "”.",
+            AlphaOverlayChatClient.externalControls("Reader", similar, AlphaIpcContract.screenRead("List the enabled buttons here")));
+        assertEquals("Reader\n\nField “Find”.",
+            AlphaOverlayChatClient.externalControls("Reader", nodes, AlphaIpcContract.screenRead("Name visible fields")));
 
         AlphaAccessibilityService.CapturedObservation protectedNoPrimary = new AlphaAccessibilityService.CapturedObservation(
             0, "", "", null, AlphaControlPolicy.ScreenProtection.ScreenLocked, 0, -1, List.of()
