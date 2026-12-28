@@ -523,6 +523,25 @@ it('Keeps a native Browser tab pick between two permitted pages and withholds a 
   expect(await offer()).toContain("can’t use this screen");
 });
 
+it.each(accountBuilds)('Opens and titles a new note in %s through Ask Alpha (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async build => {
+  const { page, phone, submit, ask } = await preview("index");
+  if (build === "native") await selectNativeBuild(page);
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Notes");
+  await submit("Could you press New note?");
+  const title = phone.locator('[data-proto-id="note-ed-title"]');
+  expect(await title.inputValue()).toBe("");
+  expect(await ask("What fields are visible here?")).toContain("Title (field)");
+  await submit("Please fill title with Weekend plans!");
+  expect(await title.inputValue()).toBe("Weekend plans!");
+  const body = phone.locator('[data-proto-id="note-ed-body"]');
+  expect(await body.inputValue()).toBe("");
+  if (build === "launcher") {
+    await submit("Fill Note body with Pack snacks");
+    expect(await body.inputValue()).toBe("Pack snacks");
+    expect(await title.inputValue()).toBe("Weekend plans!");
+  }
+});
+
 it('Keeps native Notes editable without offering dictation while the resident is stopped (spec/app/voice/index.md, "Using the transcript fills the field dictation started in, and dictation never sends")', async () => {
   const { page, phone, scenario } = await preview("index");
   await selectNativeBuild(page);

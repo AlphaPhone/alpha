@@ -41,7 +41,7 @@ export function BrowserMenu({ items, onClose, thinClose }: BrowserMenuProps) {
     return cleanup;
   }, [layerRef]);
   return (
-    <div className="pointer-events-none absolute inset-0"
+    <div className="pointer-events-none absolute inset-0" data-screen-backdrop=""
       data-alpha-suite-layer={thinClose !== undefined || items.some(({ thin }) => thin !== undefined) ? "browser-menu" : undefined}>
       <button ref={thinClose?.ref} type="button" tabIndex={-1} aria-label="Close menu" onClick={onClose}
         data-alpha-suite-control={thinClose?.returnTo}
@@ -49,6 +49,7 @@ export function BrowserMenu({ items, onClose, thinClose }: BrowserMenuProps) {
       <div
         ref={panelRef}
         role="dialog"
+        data-state="open"
         aria-label="Browser menu"
         onKeyDown={(event) => {
           if (event.key !== "Escape" || event.defaultPrevented) return;

@@ -19,7 +19,7 @@ import { Machine as Shell, showing } from "../gen/app__shell.effect.vibe";
 import { Machine as Speaker } from "../gen/app__voice__output.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
 import { Views } from "../src/assistant/views.vibe";
-import { screenShown } from "../src/assistant/screen-control.vibe";
+import { screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
 import { runBrowserControl } from "../src/browser/agent.vibe";
 import { Pages, inputOf, openFindFromMenu, toggleDesktopSite } from "../src/browser/browser.vibe";
 import browser from "../src/browser/index.tsx";
@@ -602,7 +602,12 @@ describe("The Browser on a phone", () => {
     await goSecure(alpha, runtime, "https://example.test/article", "normal");
     placeNative();
 
+    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
+    const toolbar = screenVisit(screenShown("browser", 1, false, true, false), "Press Menu");
+    const openMenu = { type: "screen_press", label: "Menu" } as const;
+    expect(screenRunNow(openMenu, false, toolbar)).toBe("ControlRunsNow");
     await press("Menu");
+    expect(screenRunNow(openMenu, true, toolbar)).toBe("ControlNotRun");
     const menuItems = [...document.querySelectorAll<HTMLButtonElement>("[role='dialog'][aria-label='Browser menu'] button")].map((item) => item.getAttribute("aria-label") ?? item.textContent?.trim() ?? "");
     expect(menuItems).toEqual([
       "Reload page",
@@ -616,6 +621,9 @@ describe("The Browser on a phone", () => {
       "Read aloud",
       "Ask about page",
     ]);
+    const menu = screenShown("browser", 1, false, true, false)?.description;
+    expect(menu?.layer).toBe("Browser menu");
+    expect(menu?.controls.map(({ label }) => label)).toEqual(["Close menu", ...menuItems]);
     await pressOnTop("Ask about page");
     await until(alpha, alpha.runtime, Shell, (s) => s.assistant === "Sheet");
     expect(modalReads).toBe(0);
@@ -727,6 +735,7 @@ describe("The Browser on a phone", () => {
     placeNative();
     const binding = runtime.runSync(Effect.map(TabHost, (h) => h.session.pageBinding(`tab${selected}`, { https: true })));
     await press("Menu");
+    expect(screenShown("browser", 1, false, true, false)).toBeUndefined();
     await runtime.runPromise(offerNativeHandoff(binding));
     await until(alpha, runtime, Share, (s) => s.handoff.showing);
     expect(document.querySelector("[role=alertdialog]")?.textContent).toContain("Leave private browsing?");

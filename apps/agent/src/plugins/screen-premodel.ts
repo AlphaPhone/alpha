@@ -64,6 +64,10 @@ const pendingScreenResult = Schema.decodeUnknownOption(Schema.fromJsonString(Sch
 const dedicatedPress = /^(?:send|resend|call|dial|place call|voice call|video call|approve|confirm|allow|authorize)$/iu;
 const withheldFill: UnavailableControl = { type: "unavailable", action: "screen_fill", label: "" };
 
+function screenWords(text: string): string {
+  return text.replace(/^(?:please[ ,]+|(?:can|could|would) you (?:please )?)(?=(?:press|tap|click|fill) )/iu, "");
+}
+
 /** Resolve field aliases and reviewed qualifiers against the current screen only. */
 function namedScreenRequest(request: string, { controls, view, layer, truncated }: ScreenDescription): string | undefined {
   if (view === "inbox") {
@@ -98,7 +102,8 @@ function namedScreenRequest(request: string, { controls, view, layer, truncated 
     });
     const [literal, overlap] = fields("fill ");
     if (overlap) return undefined;
-    if (literal || truncated || !/^fill the /iu.test(request)) return request;
+    if (literal) return "Fill " + literal.label + request.slice("fill ".length + literal.label.length);
+    if (truncated || !/^fill the /iu.test(request)) return request;
     const [target, other] = fields("fill the ");
     if (!target || other || screenControlRun(target, false) !== "ControlNeedsReview") return undefined;
     return "Fill " + target.label + request.slice("fill the ".length + target.label.length);
@@ -114,9 +119,11 @@ function namedScreenRequest(request: string, { controls, view, layer, truncated 
 
 function screenCommand(original: string, screen: ScreenDescription): NamedScreenOperation | UnavailableControl | undefined {
   const { controls, truncated } = screen;
-  const request = namedScreenRequest(original, screen);
+  const request = namedScreenRequest(screenWords(original), screen);
   if (request === undefined) return withheldFill;
-  const press = /^(?:press|tap|click) (.+)$/iu.exec(request)?.[1];
+  const button = /^(?:press|tap|click) (.+)$/iu.exec(request)?.[1];
+  const press = button && /[.!?]$/u.test(button) && !truncated && !controls.some(({ label }) => label.toLowerCase() === button.toLowerCase())
+    ? button.replace(/[.!?]+$/u, "") : button;
   const fill = literalScreenFill(controls, request);
   const named = press && !controls.some((control) => control.label.toLowerCase() === press.toLowerCase())
     ? /^(?:the )?(.+?) (button|tab)$/iu.exec(press) : undefined;
@@ -140,6 +147,7 @@ function screenCommand(original: string, screen: ScreenDescription): NamedScreen
     && controls.filter((c) => c.role === "field" && /\bsearch\b/iu.test(c.label)).length === 1;
   if (target.toLowerCase() !== label.toLowerCase() && !pluralTab && !uniqueSearch) return unavailable;
   if (press !== undefined) {
+    if (controls.some((other) => other !== choice.control && other.role !== "field" && other.label.toLowerCase() === target.toLowerCase())) return unavailable;
     if (choice.control.answers || dedicatedPress.test(target)) return undefined;
     return { type: "screen_press", label: target };
   }
@@ -149,7 +157,7 @@ function screenCommand(original: string, screen: ScreenDescription): NamedScreen
 
 function exactScreenRequest(request: string): boolean {
   return request.length <= 4_500 && !/[\r\n\u2028\u2029]/u.test(request)
-    && /^(?:press|tap|click|fill|type|enter|set|edit (?:the )?email|draft email) .+/iu.test(request);
+    && /^(?:press|tap|click|fill|type|enter|set|edit (?:the )?email|draft email) .+/iu.test(screenWords(request));
 }
 
 function contactReference({ placeholder, kind }: DeviceTurn["swapped"][number]): boolean {
@@ -447,7 +455,7 @@ async function screenTarget(
   const turn = deviceTurnFor(runtime, message);
   if (!turn || turn.message.content.inReplyTo || turn.message.content.attachments?.length || localTimeLeft(Date.now() - turn.startedAt) === 0) return undefined;
   const { observation, screen, voiceUi, browserPage, reviewedEmail, useSelectedVoiceNoteTranscript } = readTurnContext(turn.message);
-  if (observation?.sensitive === true && /^fill /iu.test(request) && /^fill /iu.test(turn.ownerText)) return withheldFill;
+  if (observation?.sensitive === true && /^fill /iu.test(screenWords(request)) && /^fill /iu.test(screenWords(turn.ownerText))) return withheldFill;
   if (observation?.sensitive !== false) return undefined;
   if (systemCheck) {
     const metadata = asRecord(turn.message.content.metadata);

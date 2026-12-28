@@ -1657,6 +1657,30 @@ function VoiceNote(props: NoteDetailProps) {
   />;
 }
 
+// spec/app/notes/editor.md, "Story: Write a note"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+const newTextNote = (state: Notes.Notes, covered: boolean) =>
+  ({ type: "newNote", kind: "Text", available: Notes.readyForNew(state), covered, folder: state.filter } as const);
+
+function openNewNote(button: HTMLButtonElement, { runtime, state, owner, covered }: {
+  readonly runtime: Runtime;
+  readonly state: Notes.Notes;
+  readonly owner: string;
+  readonly covered: boolean;
+}) {
+  const content = runtime.runSync(NoteContent);
+  const opened = runtime.runPromise(runtime.runSync(NoteEditor).newNote(newTextNote(state, covered), owner));
+  reportScreenPress(button, opened.then((creation) => {
+    if (creation === undefined) return false;
+    return { destination: "same-view" as const, confirmed: () => {
+      const latest = content.snapshot();
+      return latest.collection.owner === owner && latest.draft?.creation === creation
+        && seeScreen(button.ownerDocument)?.controls.some(({ control, element, near }) => near && control.role === "field"
+          && control.label === "Title" && !control.disabled && element instanceof HTMLInputElement
+          && element.value === "" && element.closest('[data-alpha-subview="notes-editor"]') !== null) === true;
+    } };
+  }));
+}
+
 /**
  * The rows of the list, drawn again only when the list, the notes or the waiting draft change, never as the open
  * note is typed. `hidden` is the note whose unsaved draft waits above the list; `covered` says a draft waits at all.
@@ -1680,7 +1704,6 @@ const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hi
   const standalone = use(StandaloneView) === "Notes";
   const preparedRef = useRef(new WeakMap<HTMLButtonElement, () => void>());
   const list = useNotes(runtime);
-  const writer = runtime.runSync(NoteEditor);
   const state = list.state;
   if (state === undefined) return null;
   const listEvent = (event: Notes.Event) => void list.send(event, From.owner);
@@ -1766,7 +1789,8 @@ const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hi
     <div key={`${state.owner}/${state.version}/${state.shelf}`} data-alpha-notes-empty-actions="" className="flex flex-wrap items-center justify-center gap-2.5">
       {(canNewNote || refreshingEmpty) && (
         <Button disabled={!canNewNote} data-alpha-suite-control={canNewNote ? "notes-editor" : undefined}
-          onClick={canNewNote ? () => void runtime.runPromise(writer.newNote("Text", available, state.filter, covered)) : undefined}>
+          data-story='spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"' data-quint="screenStepAllowed"
+          data-screen-press-receipt="" onClick={canNewNote ? (event) => openNewNote(event.currentTarget, { runtime, state, owner: collection.owner, covered }) : undefined}>
           <Plus aria-hidden className="size-5" />New note
         </Button>
       )}
@@ -2173,8 +2197,7 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
   }
   const available = Notes.readyForNew(state);
   const draftWaiting = Editor.waiting(writing);
-  const newNote = { type: "newNote", kind: "Text", available, covered: draftWaiting, folder: state.filter } as const;
-  const canNewNote = editor.can(newNote, "Owner");
+  const canNewNote = editor.can(newTextNote(state, draftWaiting), "Owner");
   const openTrash = { type: "show", covered: draftWaiting } as const;
   const showPrevious = { type: "show", covered: draftWaiting } as const;
   const rescueDraft = { type: "rescueDraft", note: writing.note, unreadable: writing.unreadable } as const;
@@ -2270,7 +2293,9 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
         {!shownEmptyActions && (canStartRecord || canNewNote) && (
           <div className="flex shrink-0 items-center gap-2">
             {canStartRecord && <Button size="icon" variant="secondary" aria-label="Record voice note" onClick={() => void runtime.runPromise(record)}><Mic aria-hidden className="size-5" /></Button>}
-            {canNewNote && <Button size="icon" variant="primary" aria-label="New note" data-alpha-suite-control="notes-editor" onClick={() => void runtime.runPromise(writer.newNote("Text", available, state.filter, draftWaiting))}><Plus aria-hidden className="size-5" /></Button>}
+            {canNewNote && <Button size="icon" variant="primary" aria-label="New note" data-alpha-suite-control="notes-editor"
+              data-story='spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"' data-quint="screenStepAllowed"
+              data-screen-press-receipt="" onClick={(event) => openNewNote(event.currentTarget, { runtime, state, owner: collection.owner, covered: draftWaiting })}><Plus aria-hidden className="size-5" /></Button>}
           </div>
         )}
         {hasOptionsMenu && <Menu>

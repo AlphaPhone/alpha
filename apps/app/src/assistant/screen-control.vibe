@@ -1,13 +1,12 @@
 // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front"; spec/app/clock/alarms.md, "Story: Manage my alarms"
 import { NOT_DISPATCHED, chooseScreenControl, screenControlRun, type DeviceOperation, type ScreenControl, type ScreenDescription } from "@elizaos/agent"
-import { closedChoice } from "@repo/ui"
 import { Machine as Conversation, type Showing } from "../../gen/app__assistant.effect.vibe"
 import { describesAnswer, describesScreen, screenStepAllowed, statesSensitive, type ScreenView } from "../../gen/app__assistant__context.effect.vibe"
 import { Machine as Shell } from "../../gen/app__shell.effect.vibe"
 import { type Agent, performNativeScreenAction, type NativeScreenOffer } from "../platform/index.vibe"
 import { contained } from "../runtime/index.vibe"
 import { parseView } from "../surface.ts"
-import { cameraSettingOf, describeScreen, frontDocument, isScreenTargetProtected, layerVisit, prepareHtmlScreenFill, prepareOwnedScreenFill, pressElement, pressWithScreenReceipt, scanPageMoveOf, screenCovered, screenObserveOnly, screenControlVisit, screenSpot, screenSubviews, screenWithheld, seeScreen, walletPassDetailLayer, walletPassDraftLayer, walletReceiveLayer, walletSectionsLayer, walletTransferDraftLayer, workflowRepeatValue, type SeenControl, type SeenScreen } from "./screen-dom.ts"
+import { cameraSettingOf, closedScreenChoice, describeScreen, frontDocument, isScreenTargetProtected, layerVisit, prepareHtmlScreenFill, prepareOwnedScreenFill, pressElement, pressWithScreenReceipt, scanPageMoveOf, screenCovered, screenObserveOnly, screenControlVisit, screenSpot, screenSubviews, screenWithheld, seeScreen, walletPassDetailLayer, walletPassDraftLayer, walletReceiveLayer, walletSectionsLayer, walletTransferDraftLayer, workflowRepeatValue, type SeenControl, type SeenScreen } from "./screen-dom.ts"
 
 export type ScreenOperation = Extract<DeviceOperation, { type: "screen_press" | "screen_fill" }>
 
@@ -115,7 +114,7 @@ export function nativePressTarget(offer: NativeScreenOffer, words: string): Scre
 }
 
 interface OfferedControl extends SeenControl {
-  readonly choice?: ReturnType<typeof closedChoice>
+  readonly choice?: ReturnType<typeof closedScreenChoice>
 }
 
 function controlsForPress(seen: SeenScreen, press: string | undefined): readonly OfferedControl[] {
@@ -124,7 +123,7 @@ function controlsForPress(seen: SeenScreen, press: string | undefined): readonly
   const [field, duplicate] = seen.controls.filter(({ control, sharedLabel }) => requested === normalLabel(control.label)
     || sharedLabel !== undefined && requested === normalLabel(sharedLabel))
   if (field === undefined || duplicate !== undefined || !field.near || field.control.disabled || field.control.role !== "field") return seen.controls
-  const choice = closedChoice(field.element)
+  const choice = closedScreenChoice(field.element)
   if (choice === undefined) return seen.controls
   const { value: _value, ...control } = field.control
   return seen.controls.map((one) => one === field ? { ...one, choice, control: { ...control, role: "button" as const } } : one)
