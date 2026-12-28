@@ -4,13 +4,14 @@ import { expect, it, onTestFinished } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Reminders } from "../gen/app__reminders.effect.vibe";
+import { Machine as Editor } from "../gen/app__reminders__editor.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
 import { screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
 import { seeScreen } from "../src/assistant/screen-dom.ts";
 import type { SuiteWebScreenBridge } from "../src/assistant/suite-web-screen.ts";
 import reminders from "../src/reminders/index.tsx";
-import { syncRemindersNow } from "../src/reminders/reminders.vibe";
+import { saveReminderDraft, syncRemindersNow, toggleReminderFlag } from "../src/reminders/reminders.vibe";
 import { bindDirect, deviceReceipts, directProposal, proposeDirect, reviewProposal, setAskFirst } from "./review-support.tsx";
 import { fakeWorld } from "./fakes/world.vibe";
 import { textReview } from "./fakes/text-review.ts";
@@ -20,12 +21,16 @@ import { closeAll, coverLifted, later, only, open, openOver, until } from "./alp
 async function openRemindersOnHome(
   world: ReturnType<typeof scene>,
   mode: "launcher" | "watch-launcher" | "watch-app",
+  held?: { readonly path: string; readonly release: Promise<void> },
 ) {
   const writes: string[] = [];
   const { agent } = services(world);
-  const watchAgent = (request: Request) => {
+  const watchAgent = async (request: Request) => {
     const pathname = new URL(request.url).pathname;
-    if (pathname.startsWith("/api/alpha/reminders/") && request.method !== "GET") writes.push(`${request.method} ${pathname}`);
+    if (pathname.startsWith("/api/alpha/reminders/") && request.method !== "GET") {
+      writes.push(`${request.method} ${pathname}`);
+      if (held?.path === pathname) await held.release;
+    }
     return agent(request);
   };
   const opened = mode === "launcher"
@@ -437,7 +442,7 @@ it('Ask Alpha from a reminder and its repeat page (spec/app/reminders/editor.md,
 it('Opens saved reminders by their visible position from Launcher (spec/app/reminders/editor.md, "Story: Create and edit a reminder safely")', async () => {
   onTestFinished(closeAll);
   await page.viewport(412, 915);
-  const world = { ...scene(), phone: true, image: true };
+  const world = { ...scene(), phone: true, image: true, now: new Date(2026, 11, 19, 10, 0).getTime() };
   holdHomeRole(world);
   const list = { id: "lab-errands", name: "Synthetic errands", color: "accent", icon: "list", isDefault: false, order: 1, createdAtMs: world.now, updatedAtMs: world.now } as const;
   const first = {
@@ -446,7 +451,7 @@ it('Opens saved reminders by their visible position from Launcher (spec/app/remi
     completed: false, completedAtMs: null, snoozedUntilMs: null, notifiedAtMs: null, agentTaskId: null,
     revision: 1, createdAtMs: world.now, updatedAtMs: world.now,
   } as const;
-  const second = { ...first, id: "saved-fixture-second", title: "Private second errand", notes: "Private second notes", dueDate: "2026-12-20", dueMinute: 720 } as const;
+  const second = { ...first, id: "saved-fixture-second", title: "Private second errand", notes: "Private second notes", dueDate: "2026-12-20", dueMinute: 540 } as const;
   const defaultItem = { ...first, id: "saved-fixture-default", listId: "default", title: "Private default task", notes: "Private default notes", dueDate: "2026-12-21" } as const;
   world.reminders.lists.push(list);
   world.reminders.items.push(second, defaultItem, first);
@@ -454,7 +459,10 @@ it('Opens saved reminders by their visible position from Launcher (spec/app/remi
   const review = textReview(world.notes.owner, "open-second-reminder", opening);
   world.telephony.textReview = review;
   world.ask.metadata = [];
-  const { alpha, asking, writes } = await openRemindersOnHome(world, "watch-launcher");
+  const prior = Promise.withResolvers<void>();
+  onTestFinished(() => prior.resolve());
+  const path = `/api/alpha/reminders/items/${first.id}`;
+  const { alpha, asking, writes } = await openRemindersOnHome(world, "watch-launcher", { path, release: prior.promise });
   if (!asking) throw new Error("Expected launcher assistant runtime");
   await page.getByRole("button", { name: `${list.name} 2`, exact: true }).click();
   const heading = page.getByRole("heading", { name: list.name, exact: true });
@@ -537,18 +545,39 @@ it('Opens saved reminders by their visible position from Launcher (spec/app/remi
   const date = editor.getByLabelText("Due date", { exact: true });
   const time = editor.getByLabelText("Due time", { exact: true });
   await expect.element(date).toHaveValue(second.dueDate);
-  await expect.element(time).toHaveValue("12:00");
+  await expect.element(time).toHaveValue("09:00");
   for (const [operationId, label, value] of [["edit-saved-date", "Due date", "2026-12-23"], ["edit-saved-time", "Due time", "14:30"]] as const) {
     await send(`Fill ${label} with ${value}`, proposeDirect(world, review, operationId, { type: "screen_fill", label, value }));
     await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId, outcome: "applied" }));
     const turn = world.ask.metadata.at(-1);
     expect(turn).toHaveProperty("screen.controls", expect.arrayContaining([{ role: "field", label }]) as unknown);
-    expect(JSON.stringify(turn)).not.toMatch(/Private second|2026-12-2[03]|12:00|14:30/u);
+    expect(turn).toHaveProperty("screen.controls", expect.arrayContaining([
+      { role: "toggle", label: "Tomorrow" }, { role: "toggle", label: "Morning (9 AM)" },
+    ]) as unknown);
+    expect(JSON.stringify(turn)).not.toMatch(/Private second|2026-12-2[03]|09:00|12:00|14:30/u);
   }
   await expect.element(date).toHaveValue("2026-12-23");
   await expect.element(time).toHaveValue("14:30");
   expect([...world.reminders.scheduled]).toEqual(schedules);
   expect([writes, world.reminders.items]).toEqual([[], [second, defaultItem, first]]);
+
+  const runtime = reminders.runtime(alpha);
+  await runtime.runPromise(toggleReminderFlag(first.id));
+  await expect.poll(() => writes).toEqual([`PATCH ${path}`]);
+  const saving = runtime.runPromise(saveReminderDraft());
+  await until(alpha, runtime, Editor, (state) => state.draft.sync === "Saving");
+  await send("Fill Due time with 16:45", proposeDirect(world, review, "edit-during-save", { type: "screen_fill", label: "Due time", value: "16:45" }));
+  await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "edit-during-save", outcome: "applied" }));
+  prior.resolve();
+  await saving;
+  const saved = () => world.reminders.items.find((item) => item.id === second.id);
+  await expect.poll(saved).toMatchObject({ revision: 2, dueMinute: 870 });
+  await expect.element(time).toHaveValue("16:45");
+  await expect.element(editor.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(second.title);
+  await minimize.click();
+  await editor.getByRole("button", { name: "Save", exact: true }).click();
+  await expect.poll(saved).toMatchObject({ revision: 3, dueMinute: 1005 });
+  await expect.element(editor).not.toBeInTheDocument();
 }, 45_000);
 
 it('Opens grouped and completed reminders (spec/app/reminders/editor.md, "Story: Create and edit a reminder safely")', async () => {

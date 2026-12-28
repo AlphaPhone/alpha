@@ -427,6 +427,7 @@ export function ReminderEditorPage({
             <Chip
               key={preset.label}
               disabled={!canEdit}
+              data-screen-value-withheld={savedValueWithheld}
               pressed={fields.dueDate === preset.value}
               onPressedChange={() => patch({ dueDate: preset.value, alertMinutes: fields.alertMinutes ?? 0 })}
             >
@@ -452,6 +453,7 @@ export function ReminderEditorPage({
             <Chip
               key={preset.label}
               disabled={!canEdit}
+              data-screen-value-withheld={savedValueWithheld}
               pressed={fields.dueMinute === preset.minute}
               onPressedChange={() => patch({ dueMinute: preset.minute })}
             >
