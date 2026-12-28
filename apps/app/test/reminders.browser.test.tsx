@@ -67,10 +67,20 @@ it('Ask while making a Reminders list (spec/app/reminders/index.md, "Story: Orga
   const dock = editor.getByRole("region", { name: "Ask Alpha", exact: true });
   const composer = dock.getByRole("textbox", { name: "Message Alpha" });
   const send = dock.getByRole("button", { name: "Send", exact: true });
-  await dock.getByRole("button", { name: "Open conversation" }).click();
+  const opener = dock.getByRole("button", { name: "Open conversation" });
+  const reachable = (target: Element) => {
+    const box = target.getBoundingClientRect();
+    return target.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+  };
+  await name.click();
+  await page.viewport(390, 550);
+  window.dispatchEvent(new CustomEvent("alpha-insets", { detail: { keyboard: true } }));
+  await expect.poll(() => reachable(name.element()) && reachable(opener.element())).toBe(true);
+  await opener.click();
   await composer.click();
   await userEvent.keyboard("Fill Name with Weekend errands");
   await expect.element(name).toHaveValue("");
+  await expect.poll(() => reachable(name.element()) && reachable(send.element())).toBe(true);
 
   world.ask.metadata = [];
   world.ask.nextReplyChunks = ["Filling the list name."];
@@ -90,6 +100,9 @@ it('Ask while making a Reminders list (spec/app/reminders/index.md, "Story: Orga
   expect(world.reminders.lists.map(({ name }) => name)).toEqual(original);
 
   await until(alpha, assistant.runtime(alpha), Conversation, (state) => state.turn.reply === "Complete");
+  const createList = editor.getByRole("button", { name: "Create list", exact: true });
+  createList.element().scrollIntoView({ block: "nearest" });
+  await expect.poll(() => reachable(createList.element()) && reachable(composer.element())).toBe(true);
   Object.assign(review.proposal, { id: "review-create-list", state: "pending" });
   review.proposal.payload.operation = { type: "screen_press", label: "Create list" };
   review.proposal.payload.requestMessageId = undefined;
@@ -108,6 +121,8 @@ it('Ask while making a Reminders list (spec/app/reminders/index.md, "Story: Orga
 
   await userEvent.keyboard("{Escape}");
   await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
+  window.dispatchEvent(new CustomEvent("alpha-insets", { detail: { keyboard: false } }));
+  await page.viewport(390, 844);
   await expect.element(name).toHaveValue("Weekend errands");
   await userEvent.keyboard("{Escape}");
   await expect.element(editor).not.toBeInTheDocument();

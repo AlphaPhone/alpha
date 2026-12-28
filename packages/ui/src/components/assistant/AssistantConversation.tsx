@@ -84,7 +84,7 @@ export function AssistantConversation({ header, contextAction, attachmentNotice,
         data-alpha-detent={detent}
         className={cn(
           "relative flex flex-col text-foreground",
-          resting ? "z-dock in-data-[alpha-covers-dock]:invisible in-data-[alpha-field-keyboard]:not-data-[alpha-typing]:invisible" : "z-assistant-sheet overflow-hidden contain-content bg-popover text-popover-foreground",
+          resting ? "z-dock in-data-[alpha-covers-dock]:invisible in-data-[alpha-field-keyboard]:not-in-data-[alpha-assistant-in-layer]:not-data-[alpha-typing]:invisible" : "z-assistant-sheet overflow-hidden contain-content bg-popover text-popover-foreground",
           resting && "in-data-[alpha-covered]:data-[alpha-typing]:bg-linear-to-b in-data-[alpha-covered]:data-[alpha-typing]:from-transparent in-data-[alpha-covered]:data-[alpha-typing]:to-background in-data-[alpha-covered]:data-[alpha-typing]:to-70%",
           full
             ? "h-full rounded-none pt-[calc(var(--alpha-safe-top)+--spacing(1))] in-data-[alpha-native]:pt-[calc(var(--alpha-safe-top)+--spacing(4))]"

@@ -113,10 +113,10 @@ export function ListEditorDialog({
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
       <DialogContent ref={dialogRef} closeLabel="Close list editor" aria-describedby={undefined} withAskAlpha data-alpha-suite-layer="reminders-list-draft"
-        closeButtonProps={closeControl}>
-        <DialogTitle>{initial ? "Edit list" : "New list"}</DialogTitle>
-        <div className="flex flex-col gap-4">
-          <div className="flex justify-center">
+        closeButtonProps={closeControl} className="overflow-hidden">
+        <DialogTitle className="shrink-0">{initial ? "Edit list" : "New list"}</DialogTitle>
+        <div data-screen-scrollport="" className="flex min-h-0 flex-col gap-4 overflow-y-auto overscroll-contain scroll-pb-4 [&>*]:shrink-0">
+          <div className="flex justify-center in-data-[alpha-covered]:hidden in-data-[alpha-native-keyboard=true]:hidden">
             <span className={cn("flex size-14 items-center justify-center rounded-full shadow-sm", listColorBadgeClass(color))}>
               <ListIcon icon={icon} className="size-7" />
             </span>
