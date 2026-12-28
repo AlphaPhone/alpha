@@ -147,6 +147,7 @@ function screenCommand(original: string, screen: ScreenDescription): NamedScreen
     && controls.filter((c) => c.role === "field" && /\bsearch\b/iu.test(c.label)).length === 1;
   if (target.toLowerCase() !== label.toLowerCase() && !pluralTab && !uniqueSearch) return unavailable;
   if (press !== undefined) {
+    if (controls.some((other) => other !== choice.control && other.role !== "field" && other.label.toLowerCase() === target.toLowerCase())) return unavailable;
     if (choice.control.answers || dedicatedPress.test(target)) return undefined;
     return { type: "screen_press", label: target };
   }

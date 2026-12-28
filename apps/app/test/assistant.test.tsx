@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { readPhoneStatus } from "@elizaos/agent";
+import { NOT_DISPATCHED, readPhoneStatus } from "@elizaos/agent";
 import { systemNoticeText } from "@elizaos/core";
 import { Effect } from "effect";
 import { act } from "react";
@@ -836,13 +836,15 @@ it('Describe Home, then press the Notes control explicitly named by the owner (s
   }, { once: true });
   Object.assign(review.proposal, { id: "press-new-note-unavailable", state: "pending" });
   review.proposal.payload.operation = { type: "screen_press", label: "New note" };
+  world.ask.nextReplyChunks = ["Opening a new note."];
   world.ask.nextActions = proposeNotes;
   write("Press New note");
   await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept" && s.editor.text);
   await press("Send");
+  await vi.waitFor(() => expect(review.claims).toContain("press-new-note-unavailable"));
   await vi.waitFor(async () => {
     await later(alpha, 50);
-    expect(review.receipts).toContainEqual(expect.objectContaining({ operationId: "press-new-note-unavailable", outcome: "failed" }));
+    expect(review.receipts).toContainEqual(expect.objectContaining({ operationId: "press-new-note-unavailable", outcome: "failed", code: NOT_DISPATCHED }));
   }, { timeout: 10_000 });
   expect(world.notes.authMeFailures).toBe(0);
   expect(title()).toBeNull();
