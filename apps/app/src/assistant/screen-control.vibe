@@ -191,8 +191,9 @@ export function publicScreenFocus(request: string): ScreenList | "screen" | unde
 }
 
 /** A whole request to read the active view from the same observation the turn could send. */
-export function screenReadCommand(words: string, captured: CapturedScreen | undefined): ScreenRead | undefined {
+export function screenReadCommand(words: string, captured: CapturedScreen | undefined, showing?: Showing): ScreenRead | undefined {
   const request = words.trim()
+  const view = captured?.description.view ?? (showing && viewNamed(showing))
   const pair = nameViewAndPair.test(request)
   const listNotes = pair && captured?.description.view === "notes" && captured.place?.kind === "dom"
     && captured.place.layer === undefined && captured.description.text.split("\n").includes("No notes")
@@ -201,7 +202,7 @@ export function screenReadCommand(words: string, captured: CapturedScreen | unde
   let focus: ScreenFocus = direct ?? "screen"
   if (readAgenda.test(request)) focus = "agenda"
   else if (listSections.test(request) || (pair && !listNotes)) focus = "sections"
-  else if (timerPresets.test(request) && (!captured || captured.description.view === "clock")) focus = { role: "preset", enabledOnly: true }
+  else if (timerPresets.test(request) && (view === undefined || view === "clock")) focus = { role: "preset", enabledOnly: true }
   else if (!listNotes && direct === undefined) return undefined
   if (focus === "sections" && captured !== undefined && captured.description.layer !== walletSectionsLayer) return undefined
   if (captured === undefined || !hasScreenWords(captured.description)) return { kind: "unavailable" }

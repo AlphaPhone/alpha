@@ -1147,7 +1147,7 @@ function phoneCommandForTurn<F extends { readonly id: string; readonly mimeType:
   })
   const plainScreen = mayFinish && (plainWords !== undefined || (request !== undefined && request.reviewed === undefined))
     && attachedPage === undefined && !attachesOpenFile
-  const screenRead = plainScreen ? mountedRead ?? screenReadCommand(text, captured) : undefined
+  const screenRead = plainScreen ? mountedRead ?? screenReadCommand(text, captured, context.showing) : undefined
   const ownerReview = plainCommand && plainScreen && /^(?:approve it|(?:tap|press|click) approve)[.!]?$/iu.test(text)
     && pending.summaries.some((item) => item.status === "awaiting_decision" && pending.targets.get(item.id)?.target === "media")
   const command = mode !== undefined ? { kind: "mode", mode } as const

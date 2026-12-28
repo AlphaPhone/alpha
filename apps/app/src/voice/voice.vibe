@@ -1336,7 +1336,7 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
     readable: observed?.attachment?.mimeType === "text/plain", sensitive: screen?.context.sensitive ?? true,
     currentTurn: Voice.canSentence(try voice.get(), session, turn),
   })
-  const screenRead = carriesDocument ? undefined : screenReadCommand(spoken, observed?.captured)
+  const screenRead = carriesDocument ? undefined : screenReadCommand(spoken, observed?.captured, showingAtSource)
   if (screenRead !== undefined) return try spokenCommand(post, { kind: "screen", read: screenRead, revision: screen?.context.revision }, sourceRoute)
   const existing = chat?.snapshot().media
   // spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open": pending spoken SMS reviews stay live during the turn for DECIDE_PENDING_REVIEW and are settled or withdrawn once the reply returns.

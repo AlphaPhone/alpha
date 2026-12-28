@@ -3056,7 +3056,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     alpha: Awaited<ReturnType<typeof onComposer>>["alpha"],
     area: Awaited<ReturnType<typeof onComposer>>["area"],
     prompt: string,
-    id: 1 | 2,
+    id: number,
   ) {
     await drawnUntil(alpha, area, Composer, (state) => state.binding.owner > 0 && state.slot === "Open" && state.away === "Free");
     const field = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message Alpha"]');
@@ -3089,7 +3089,13 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     network.resolve();
     expect(world.ask.kept.get("c1")?.messages.at(-1)?.text).toBe(oldReply);
 
-    await sendScreenTurn(alpha, area, "Describe the screen", 2);
+    const presets = "What timer presets are available?";
+    const reply = "We discussed five and ten minutes.";
+    world.ask.nextReplyChunks = [reply];
+    await sendScreenTurn(alpha, area, presets, 2);
+    expect(world.ask.kept.get("c1")?.messages.at(-1)?.text).toBe(reply);
+
+    await sendScreenTurn(alpha, area, "Describe the screen", 3);
     await drawn(() => vi.waitFor(() => expect(answers()).toBe(1)));
 
     await press("Talk");
@@ -3097,8 +3103,8 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     speakUtterance(world, "What do you see?");
     await drawn(() => vi.waitFor(() => expect(answers()).toBe(2)));
     await drawnUntil(alpha, area, Voice.Machine, listening);
-    expect(world.ask.said).toEqual([earlier]);
-    expect(world.ask.kept.get("c1")?.messages.at(-1)?.text).toBe(oldReply);
+    expect(world.ask.said).toEqual([earlier, presets]);
+    expect(world.ask.kept.get("c1")?.messages.at(-1)?.text).toBe(reply);
   });
 
   it('answers typed and spoken screen reads from the current Calendar editor without sending or reading its draft value (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
