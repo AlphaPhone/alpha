@@ -3504,8 +3504,19 @@ describe("Browser hit-test", () => {
       const options = page.getByRole("button", { name: "More actions", exact: true });
       const reviewedFields = ["Subject", "Message"].map((label) => ({ label, role: "field", consequence: "destructive", id: expect.any(String) as unknown }));
       for (const [action, layer] of [["Reply", "inbox-reply"], ["Reply all", "inbox-reply-all"], ["Forward", "inbox-forward"]] as const) {
-        await options.click();
-        await page.getByRole("menuitem", { name: action, exact: true }).click();
+        await actThin("More actions");
+        const menu = suiteOffer();
+        expect(menu).toMatchObject({ layer: "inbox-message-actions", controls: ["Reply", "Reply all", "Forward"]
+          .map((label) => ({ label, role: "button", id: expect.any(String) as unknown })) });
+        expect(JSON.stringify(menu)).not.toMatch(/Private|newsletter|@mail.test|g30|Mark read|Trash|Archive|Send/u);
+        if (action === "Reply") {
+          const retired = menu?.controls[0]?.id ?? "";
+          await userEvent.keyboard("{Escape}");
+          await expect.element(options).toHaveAttribute("aria-expanded", "false");
+          await actThin("More actions");
+          expect(suiteBridge()?.perform(retired)).toBe("refused");
+        }
+        await actThin(action);
         await expect.element(subject).toHaveValue(`${action === "Forward" ? "Fwd" : "Re"}: Private Inbox newsletter 30`);
         await expect.poll(() => suiteOffer()?.layer).toBe(layer);
         const draft = suiteOffer();
@@ -3925,7 +3936,7 @@ describe("Browser hit-test", () => {
     await actThin(emailInPosition(openedPosition).label, undefined, true);
     await expect.element(standupMessage.getByText(/Quick notes from standup/)).toBeVisible();
     await expect.element(standup).toHaveAttribute("aria-current", "true");
-    expect(suiteOffer()?.controls.map(({ label }) => label)).toEqual(["Back to the list"]);
+    expect(suiteOffer()?.controls.map(({ label }) => label)).toEqual(["Back to the list", "More actions"]);
     await actThin("Back to the list");
     await expect.element(standup).toBeEnabled();
     expect(list.element()).toBe(retained);
@@ -3936,6 +3947,7 @@ describe("Browser hit-test", () => {
     const captured = suiteBridge()?.read();
     expect(captured?.offer).toMatchObject({ view: "inbox", layer: "inbox-message", controls: [
       { role: "button", label: "Back to the list", id: expect.any(String) as unknown },
+      { role: "button", label: "More actions", id: expect.any(String) as unknown },
     ] });
     expect(JSON.stringify(captured)).not.toMatch(/Standup notes|Quick notes from standup|sam@okafor|Reply|Archive/u);
     const retired = captured?.offer?.controls[0]?.id ?? "";
@@ -3945,6 +3957,11 @@ describe("Browser hit-test", () => {
     await expect.element(revisedMessage.getByText(/Need your eyes by Friday/)).toBeVisible();
     expect(suiteBridge()?.perform(retired)).toBe("refused");
 
+    await actThin("More actions");
+    await expect.element(page.getByRole("menuitem", { name: "Forward", exact: true })).toBeVisible();
+    expect(suiteOffer()?.controls.map(({ label }) => label)).toEqual(["Reply"]);
+    await userEvent.keyboard("{Escape}");
+    await expect.poll(() => suiteOffer()?.layer).toBe("inbox-message");
     const beforeReview = suiteOffer()?.controls[0]?.id ?? "";
     expect(beforeReview).not.toBe("");
     const attachment = page.getByRole("button", { name: /^Open Term sheet v3\.pdf/ });
