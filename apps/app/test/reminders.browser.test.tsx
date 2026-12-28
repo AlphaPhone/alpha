@@ -543,6 +543,26 @@ it('Opens saved reminders by their visible position from Launcher (spec/app/remi
   await minimize.click();
   await savedRows.getByRole("button", { name: "Back", exact: true }).click();
   await expect.element(smartLists).toBeVisible();
+  // spec/app/reminders/index.md, "Creating, updating and moving a reminder validates its list, due time and recurrence and sends one write at a time"
+  const quick = resultsArea.getByRole("textbox", { name: "Quick add reminder", exact: true });
+  const quickTitle = "Pack the spare key";
+  await openConversation.click();
+  await send(`Fill Quick add reminder with ${quickTitle}`, proposeDirect(world, review, "draft-quick", {
+    type: "screen_fill", label: "Quick add reminder", value: quickTitle,
+  }));
+  await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "draft-quick", outcome: "applied" }));
+  await expect.element(quick).toHaveValue(quickTitle);
+  await send("Press Quick add today", proposeDirect(world, review, "date-quick", { type: "screen_press", label: "Quick add today" }));
+  await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "date-quick", outcome: "applied" }));
+  expect(JSON.stringify(world.ask.metadata.at(-1))).not.toContain(quickTitle);
+  await minimize.click();
+  await expect.element(resultsArea.getByRole("button", { name: "Today", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect.element(quick).toHaveValue(quickTitle);
+  const add = screenVisit(screenShown("reminders", 1, false, true, false), "Press Add");
+  expect(screenRunNow({ type: "screen_press", label: "Add" }, true, add)).toBe("ControlNotRun");
+  expect(writes).toEqual([]);
+  await quick.fill("");
+  await resultsArea.getByRole("button", { name: "Today", exact: true }).click();
   await smartLists.getByRole("button", { name: /^All \d+$/u }).click();
   const allHeading = resultsArea.getByRole("heading", { name: "All", exact: true });
   await expect.element(allHeading).toBeVisible();
@@ -666,6 +686,32 @@ it('Opens grouped and completed reminders (spec/app/reminders/editor.md, "Story:
     .filter(({ control }) => ["Today", "Scheduled", "All", "Completed"].includes(control.label))
     .map(({ control }) => [control.label, control.value]);
   expect(smartOffer).toEqual([["Today", undefined], ["Scheduled", undefined], ["All", undefined], ["Completed", undefined]]);
+  // spec/app/reminders/index.md, "Creating, updating and moving a reminder validates its list, due time and recurrence and sends one write at a time"
+  const quick = page.getByRole("textbox", { name: "Quick add reminder", exact: true });
+  const quickToday = page.getByRole("button", { name: "Today", exact: true });
+  const quickTomorrow = page.getByRole("button", { name: "Tomorrow", exact: true });
+  const originalQuick = id("Quick add reminder");
+  if (!originalQuick) throw new Error("Expected the overview quick entry");
+  await quick.fill("Owner edit");
+  await quick.fill("");
+  expect(bridge()?.perform(originalQuick, "Stale title")).toBe("refused");
+  await expect.element(quick).toHaveValue("");
+  await press("Quick add reminder", "Bring spare keys");
+  await press("Quick add today");
+  await expect.element(quickToday).toHaveAttribute("aria-pressed", "true");
+  await press("Quick add tomorrow");
+  await expect.element(quickToday).toHaveAttribute("aria-pressed", "false");
+  await expect.element(quickTomorrow).toHaveAttribute("aria-pressed", "true");
+  await expect.element(quick).toHaveValue("Bring spare keys");
+  expect(JSON.stringify(bridge()?.read())).not.toContain("Bring spare keys");
+  await expect.element(page.getByRole("button", { name: "Add", exact: true })).toBeEnabled();
+  expect(id("Add")).toBeUndefined();
+  expect(writes).toEqual([]);
+  await press("Quick add tomorrow");
+  await quick.fill("");
+  await press("Today");
+  await expect.element(page.getByRole("heading", { name: "Today", exact: true })).toBeVisible();
+  await press("Back");
   await press("Scheduled");
   const today = page.getByRole("region", { name: "Today", exact: true });
   const tomorrow = page.getByRole("region", { name: "Tomorrow", exact: true });
