@@ -54,6 +54,7 @@ export function ListEditorDialog({
         && list.getAttribute("data-alpha-suite-ready") === returnTo.marker;
     }, draft);
   };
+  const closeControl = returnTo === undefined || submitting ? undefined : { ref: bindClose, "data-alpha-suite-control": returnTo.layer };
 
   const bindSave = (button: HTMLButtonElement | null) => {
     if (button === null || returnTo?.save === undefined || trimmed === "") return;
@@ -112,7 +113,7 @@ export function ListEditorDialog({
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
       <DialogContent ref={dialogRef} closeLabel="Close list editor" aria-describedby={undefined} withAskAlpha data-alpha-suite-layer="reminders-list-draft"
-        closeButtonProps={returnTo === undefined || submitting ? undefined : { ref: bindClose, "data-alpha-suite-control": returnTo.layer }}>
+        closeButtonProps={closeControl}>
         <DialogTitle>{initial ? "Edit list" : "New list"}</DialogTitle>
         <div className="flex flex-col gap-4">
           <div className="flex justify-center">
@@ -179,7 +180,7 @@ export function ListEditorDialog({
             </div>
           </div>
           <div className="grid grid-cols-2 gap-2 pt-2">
-            <Button type="button" variant="secondary" data-alpha-suite-control="reminders-lists" onClick={onClose}>Cancel</Button>
+            <Button type="button" variant="secondary" {...closeControl} onClick={onClose}>Cancel</Button>
             <Button type="button" ref={bindSave} data-alpha-suite-control="" data-consequence="outward" disabled={!canSubmit || submitting || trimmed === ""} onClick={() => { void handleSave(); }}>{saveLabel}</Button>
           </div>
         </div>
