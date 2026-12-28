@@ -885,10 +885,13 @@ attempts. If both attempts uploaded a receipt, the publisher uses the immutable
 artifact ID and digest recorded by the successful signing job. A fresh run is
 needed if those records are missing or the failed continuation deleted its builder.
 For a versioned release, the automatic Pixel build uses the launcher's verified
-commit when its Pixel release inputs (board release configuration, `eliza.lock.json`,
-the Pixel descriptor, channel and enrollment records and `apps/app/aosp/signing`)
-equal the `main` controller's, which [the source check](../.github/actions/pixel-vm/source.sh)
-requires. Otherwise it takes the newest commit with a successful main-push CI run
+commit when its board release configuration, package manager and
+[Pixel release inputs](../scripts/ci/app_update_producer.py) match the `main` controller.
+These inputs include the image verification tools, keyboard and navigation overlays,
+the updater requirement, and every listed image patch and its manifest.
+[Source admission](../.github/actions/pixel-vm/source.sh) checks those files again
+before allocating a builder, including for explicit OS CI selections and retries.
+If the launcher source differs on these inputs, automatic selection takes the newest commit with a successful main-push CI run
 that descends from the launcher, is in the controller's history and has the
 controller's inputs, and stops before allocating a VM if there is none. To choose
 another OS source, add `-f os_ci_run="$OS_CI_RUN" -f os_ci_attempt="$OS_CI_ATTEMPT"`
