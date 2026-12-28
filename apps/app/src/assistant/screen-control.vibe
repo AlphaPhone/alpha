@@ -1,5 +1,5 @@
 // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front"; spec/app/clock/alarms.md, "Story: Manage my alarms"
-import { NOT_DISPATCHED, chooseScreenControl, screenControlRun, type DeviceOperation, type ScreenControl, type ScreenDescription } from "@elizaos/agent"
+import { NOT_DISPATCHED, chooseScreenControl, literalScreenFill, screenControlRun, type DeviceOperation, type ScreenControl, type ScreenDescription } from "@elizaos/agent"
 import { Machine as Conversation, type Showing } from "../../gen/app__assistant.effect.vibe"
 import { describesAnswer, describesScreen, screenStepAllowed, statesSensitive, type ScreenView } from "../../gen/app__assistant__context.effect.vibe"
 import { Machine as Shell } from "../../gen/app__shell.effect.vibe"
@@ -111,6 +111,30 @@ export function nativePressTarget(offer: NativeScreenOffer, words: string): Scre
   const { control } = choice
   if (lens && (control.role !== "button" || control.disabled || offer.actionable?.includes(offer.controls.indexOf(control)) === false)) return "unavailable"
   return control
+}
+
+/** Bind a whole named command to its offered control and the owner's literal, leaving conversational requests to the resident. */
+export function nativeScreenRequest(offer: NativeScreenOffer, words: string): ScreenOperation | "unavailable" | undefined {
+  const press = nativePressTarget(offer, words)
+  if (press === "unavailable") return press
+  if (press !== undefined) return { type: "screen_press", label: press.label }
+  const command = words.trimStart()
+  const body = explicitFill.exec(command)?.[1]
+  let request = command
+  if (body !== undefined) {
+    const [field, other] = offer.controls.flatMap((control) => {
+      if (control.role !== "field") return []
+      const prefix = ["", "the ", "my ", "this "].map((article) => `${article}${control.label} with `)
+        .find((name) => body.slice(0, name.length).toLowerCase() === name.toLowerCase())
+      return prefix === undefined ? [] : [{ control, prefix }]
+    })
+    if (field === undefined) return undefined
+    if (other !== undefined || field.control.disabled || offer.actionable?.includes(offer.controls.indexOf(field.control)) === false) return "unavailable"
+    request = `Fill ${field.control.label} with ${body.slice(field.prefix.length)}`
+  }
+  const fill = literalScreenFill(offer.controls, request)
+  if (fill === undefined) return body === undefined ? undefined : "unavailable"
+  return { type: "screen_fill", ...fill }
 }
 
 interface OfferedControl extends SeenControl {
