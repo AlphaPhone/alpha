@@ -1738,11 +1738,17 @@ it('Edits a stopped workflow in place and turns it off only on confirmation (spe
   await rows.filter({ hasText: "Morning review" }).waitFor();
 });
 
-it('Leaves untouched steps without a draft and prevents stale edits (spec/app/workflows/builder.md, "Story: Write a workflow step by step")', async () => {
-  const { action, phone, page } = await preview("workflows");
+it('Leaves untouched steps without a draft and prevents stale edits (spec/app/workflows/builder.md, "Story: Write a workflow step by step"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+  const { action, phone, page, ask, submit } = await preview("workflows");
   const toggle = phone.getByRole("switch", { name: "Toggle Receipt Note Archiver" });
   await phone.getByRole("button", { name: /^Receipt Note Archiver/ }).click();
   await action("openBuilder").click();
+  const step = phone.getByRole("combobox", { name: "Step", exact: true });
+  await step.scrollIntoViewIfNeeded();
+  await submit("Press Step");
+  await phone.getByRole("option", { name: "Calendar" }).waitFor();
+  await page.keyboard.press("Escape");
+  await step.waitFor();
   await page.keyboard.press("Escape");
   await toggle.click();
   await action("openBuilder").click();
@@ -1758,6 +1764,39 @@ it('Leaves untouched steps without a draft and prevents stale edits (spec/app/wo
   await phone.getByRole("button", { name: "Confirm discard" }).click();
   await action("openBuilder").click();
   expect(await name.inputValue()).toBe("Receipt Note Archiver");
+  await step.scrollIntoViewIfNeeded();
+  await submit("Fill Step with Calendar");
+  expect(await step.innerText()).toContain("Calendar");
+  await submit("Press Step");
+  expect(await ask("Press Selected notes")).toContain("couldn’t find");
+  await submit("Press Compose text");
+  const source = phone.getByRole("combobox", { name: "Input from", exact: true });
+  await source.scrollIntoViewIfNeeded();
+  expect(await source.innerText()).toContain("Step 3");
+  await submit("Press Input from");
+  await submit("Press Step 1");
+  expect(await source.innerText()).toContain("Step 1");
+  await submit("Fill Input from with Step 2");
+  expect(await source.innerText()).toContain("Step 2");
+  const details = phone.getByLabel("Step details");
+  await details.fill("Keep the amounts");
+  await step.scrollIntoViewIfNeeded();
+  expect(await ask("Fill Step with Calendar")).toContain("couldn’t find");
+  expect(await details.inputValue()).toBe("Keep the amounts");
+  await phone.getByRole("button", { name: "Add step", exact: true }).click();
+  await phone.getByText("Step 2 · Keep the amounts", { exact: true }).waitFor();
+  const remove = phone.getByRole("button", { name: "Remove last step", exact: true });
+  await details.fill("Only for the second step");
+  await remove.click();
+  await remove.click();
+  expect(await details.inputValue()).toBe("Only for the second step");
+  await remove.click();
+  expect(await source.innerText()).toContain("Step 1");
+  expect(await details.inputValue()).toBe("");
+  await details.fill("Only for Compose text");
+  await step.click();
+  await phone.getByRole("option", { name: "Supplied text", exact: true }).click();
+  expect(await details.inputValue()).toBe("");
 });
 
 it('Stops the pending run from Workflows (spec/app/workflows/runs.md, "Story: Stop a run")', async () => {
