@@ -512,58 +512,26 @@ effect function startTelegramListRead(
   return true
 }
 
-const made = effect {
-  const time = try Time
-  const client = clientOver(try Agent)
-  const lists: ChatListScreen = try chatListScreen(client)
-  const chats: ConversationScreen = try conversationScreen(client)
-  const shown = createShelf<TelegramShown>({
-    status: undefined, absent: false, unreachable: false, asking: false, list: try lists.view(), conversation: try chats.view(), proposal: undefined, decided: undefined, found: undefined, chatFound: undefined, chatSearching: false, person: undefined, missing: false,
-    profile: undefined, profileLoading: false, profileError: undefined, meAbout: undefined, pinnedByChat: {}, openedFrom: undefined, botCommands: [],
-  })
-  const photos = createShelf<TelegramPhotos>(new Map())
-  const media = createShelf<TelegramMedia>(new Map())
-  let photoSession = ""
-  let photoGeneration = 0
+function makeStatusReader(deps: {
+  readonly client: TelegramAccountClient
+  readonly lists: ChatListScreen
+  readonly chats: ConversationScreen
+  readonly shown: Shelf<TelegramShown>
+  readonly show: (patch: Partial<TelegramShown>) => void!!
+  readonly setPhotoAccount: (account: string) => boolean
+  readonly getPhotoGeneration: () => number
+  readonly retireAccountReads: () => void
+}) {
+  const { client, lists, chats, shown, show, setPhotoAccount, getPhotoGeneration, retireAccountReads } = deps
   let statusTicket = 0
-
-  let typed = 0
-  let chatSearchTicket = 0
-  let profileTicket = 0
-  let botCommandTicket = 0
-  let uploadCounter = 0
-  const uploadSession = (try Random.nextIntBetween(0, 2 ** 31)).toString(36)
-
-  effect function show(patch: Partial<TelegramShown>): void!! {
-    shown.set({ ...shown.get(), ...patch, list: try lists.view(), conversation: try chats.view() })
-  }
-
-  function setPhotoAccount(account: string): boolean {
-    if (account === photoSession) return false
-    photoSession = account
-    photoGeneration += 1
-    photos.set(new Map())
-    media.set(new Map())
-    return true
-  }
-
-  const { readMedia, readPhotos } = makeMediaReaders({
-    time,
-    client,
-    shown,
-    photos,
-    media,
-    getPhotoSession: () => photoSession,
-    getPhotoGeneration: () => photoGeneration,
-  })
 
   // spec/app/telegram/index.md, "The chats show only while the agent says the account is signed in, and sign-in shows otherwise"
   effect function took(status: Status, mine = ++statusTicket): (number | undefined)!! {
     const signedIn = telegramShowsChats(status.auth.stage)
-    const changedAccount = setPhotoAccount(telegramSession(status))
-    const generation = photoGeneration
-    const current = () => mine === statusTicket && generation === photoGeneration
-    if (changedAccount) typed += 1
+    const session = telegramSession(status)
+    const changedAccount = setPhotoAccount(session)
+    const generation = getPhotoGeneration()
+    const current = () => mine === statusTicket && generation === getPhotoGeneration()
     if (changedAccount && (try lists.view()).state.credentialRev > 0) try lists.send({ type: "sessionChanged", credentialRev: 0, signedIn: false })
     if (changedAccount && (try chats.view()).state.signedIn) try chats.send({ type: "sessionChanged", signedIn: false })
     const list = (try lists.view()).state
@@ -579,12 +547,8 @@ const made = effect {
     if (signedIn !== (try chats.view()).state.signedIn) try chats.send({ type: "sessionChanged", signedIn })
     const proposals = signedIn ? (client.proposals() catch () => undefined) : undefined
     if (!current()) return undefined
-    const replaceAccount = changedAccount || telegramSession(shown.get().status) !== photoSession
-    if (replaceAccount) {
-      chatSearchTicket += 1
-      profileTicket += 1
-      botCommandTicket += 1
-    }
+    const replaceAccount = changedAccount || telegramSession(shown.get().status) !== session
+    if (replaceAccount) retireAccountReads()
     try show({
       status,
       absent: false,
@@ -612,19 +576,19 @@ const made = effect {
   effect function look(retry?: MessagingRetry<TelegramShown>): void!! {
     if (retry && (shown.get() !== retry.failed || !retry.failed.unreachable || retry.failed.absent || retry.failed.status !== undefined)) return
     const mine = ++statusTicket
-    const generation = photoGeneration
+    const generation = getPhotoGeneration()
     if (retry) try show({ unreachable: false })
     const status = client.status() catch effect (failure) => {
-      if (mine !== statusTicket || generation !== photoGeneration) return undefined
+      if (mine !== statusTicket || generation !== getPhotoGeneration()) return undefined
       if (failure instanceof TelegramAccountRefused && !telegramOffered(failure.status)) {
-        if (setPhotoAccount("")) typed += 1
+        setPhotoAccount("")
         try show({ status: undefined, absent: true, unreachable: false, found: undefined, person: undefined, openedFrom: undefined })
       } else {
         try show({ unreachable: true })
       }
       return undefined
     }
-    if (mine !== statusTicket || generation !== photoGeneration) return
+    if (mine !== statusTicket || generation !== getPhotoGeneration()) return
     if (status === undefined && shown.get().status === undefined) return
     let opened = status === undefined ? undefined : try took(status, mine)
     if (mine !== statusTicket) return
@@ -644,6 +608,64 @@ const made = effect {
     try caughtUp()
     try show({})
   }
+
+  return { took, look }
+}
+
+const made = effect {
+  const time = try Time
+  const client = clientOver(try Agent)
+  const lists: ChatListScreen = try chatListScreen(client)
+  const chats: ConversationScreen = try conversationScreen(client)
+  const shown = createShelf<TelegramShown>({
+    status: undefined, absent: false, unreachable: false, asking: false, list: try lists.view(), conversation: try chats.view(), proposal: undefined, decided: undefined, found: undefined, chatFound: undefined, chatSearching: false, person: undefined, missing: false,
+    profile: undefined, profileLoading: false, profileError: undefined, meAbout: undefined, pinnedByChat: {}, openedFrom: undefined, botCommands: [],
+  })
+  const photos = createShelf<TelegramPhotos>(new Map())
+  const media = createShelf<TelegramMedia>(new Map())
+  let photoSession = ""
+  let photoGeneration = 0
+
+  let typed = 0
+  let chatSearchTicket = 0
+  let profileTicket = 0
+  let botCommandTicket = 0
+  let uploadCounter = 0
+  const uploadSession = (try Random.nextIntBetween(0, 2 ** 31)).toString(36)
+
+  effect function show(patch: Partial<TelegramShown>): void!! {
+    shown.set({ ...shown.get(), ...patch, list: try lists.view(), conversation: try chats.view() })
+  }
+
+  function setPhotoAccount(account: string): boolean {
+    if (account === photoSession) return false
+    photoSession = account
+    photoGeneration += 1
+    typed += 1
+    photos.set(new Map())
+    media.set(new Map())
+    return true
+  }
+
+  const { readMedia, readPhotos } = makeMediaReaders({
+    time,
+    client,
+    shown,
+    photos,
+    media,
+    getPhotoSession: () => photoSession,
+    getPhotoGeneration: () => photoGeneration,
+  })
+
+  const { took, look } = makeStatusReader({
+    client, lists, chats, shown, show, setPhotoAccount,
+    getPhotoGeneration: () => photoGeneration,
+    retireAccountReads: () => {
+      chatSearchTicket += 1
+      profileTicket += 1
+      botCommandTicket += 1
+    },
+  })
 
   const storedSlot: MessagingSlot = "messaging-sessions:telegram:v2"
   if (storedSlot === clearedTelegramSignIn) (try Vault).remove(storedSlot) catch () => undefined

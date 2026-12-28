@@ -2208,7 +2208,6 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
   const transfer = useTransfer(runtime);
   const hasDocuments = runtime.runSync(NoteDocuments).available;
   const noteDevice = runtime.runSync(NoteDevice);
-  const hasMic = noteDevice.available;
   const writer = runtime.runSync(NoteEditor);
   const content = runtime.runSync(NoteContent);
   const collectionNow = () => content.snapshot().collection;
@@ -2267,8 +2266,8 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
   const showPrevious = { type: "show", covered: draftWaiting } as const;
   const rescueDraft = { type: "rescueDraft", note: writing.note, unreadable: writing.unreadable } as const;
   const reopen = { type: "reopenDraft", covered: false } as const;
-  const room = { allowed: mic.state?.mic.grant === "Granted", free: hasMic, front: true, silent: voice.state?.play.status !== "Loading" } as const;
-  const canStartRecord = hasMic && (
+  const room = { allowed: mic.state?.mic.grant === "Granted", free: noteDevice.available, front: true, silent: voice.state?.play.status !== "Loading" } as const;
+  const canStartRecord = noteDevice.available && (
     recorder.can({ type: "start", room, available, folder: state.filter, covered: draftWaiting }, "Owner")
     || mic.can({ type: "ask", available, folder: state.filter, covered: draftWaiting, browser: noteDevice.onWeb }, "Owner")
     || mic.can({ type: "showBrowserDenial", available, covered: draftWaiting }, "Owner")

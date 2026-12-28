@@ -416,6 +416,17 @@ function sameSlackAccount(account: SlackAccountView, other: SlackAccountView | u
   return other !== undefined && account.accountId === other.accountId && account.teamId === other.teamId && account.userId === other.userId
 }
 
+function trackSlackRecovery(desk: SlackDesk.Shape, synced: SyncedAccounts, retry: MessagingRetry<SlackShown>): void {
+  const account = desk.accountShown()
+  const list = synced.effects.find((fx) => fx.tag === "ListSlackConversations")
+  if (!account || !list || list.workspace !== desk.shown.get().screen.workspace) return
+  retry.started?.(() => {
+    const latest = desk.shown.get()
+    return synced.current() && sameSlackAccount(account, desk.accountShown())
+      && latest.screen.listTicket === list.ticket && latest.loadedListTicket === list.ticket
+  })
+}
+
 effect function syncSlackAccounts(ctx: SyncContext): (SyncedAccounts | undefined)!! {
   const listed = ctx.client.accounts() catch () => undefined
   if (!ctx.current()) return undefined
@@ -776,14 +787,7 @@ const made = effect {
     }
     const synced = try syncAccounts()
     if (synced === undefined) return
-    if (retry?.started) {
-      const account = shownAccount()
-      const list = synced.effects.find((fx) => fx.tag === "ListSlackConversations")
-      if (account && list && list.workspace === shown.get().screen.workspace) {
-        retry.started(() => synced.current() && sameSlackAccount(account, shownAccount())
-          && shown.get().screen.listTicket === list.ticket && shown.get().loadedListTicket === list.ticket)
-      }
-    }
+    if (retry?.started) trackSlackRecovery(desk, synced, retry)
     try carry(synced.effects)
     const active = shownAccount()
     if (active !== undefined) try ensureCommands(active.accountId)

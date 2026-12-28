@@ -59,7 +59,7 @@ export function MessagingUnreachable<Shown extends object>({ app, failed, eligib
   result: (anchor: Element, shown: Shown) => string | undefined;
 }) {
   const standalone = use(StandaloneView) === app;
-  const prepared = useRef<MessagingRetry<Shown> | undefined>(undefined);
+  const preparedRef = useRef<MessagingRetry<Shown> | undefined>(undefined);
   const view = app.toLowerCase();
   const capture = (button: HTMLButtonElement) => {
     if (!eligible || !button.isConnected || current() !== failed) return undefined;
@@ -78,24 +78,24 @@ export function MessagingUnreachable<Shown extends object>({ app, failed, eligib
     if (!eligible) return;
     return suiteScreenDestination(button, () => {
       const attempt = capture(button);
-      prepared.current = attempt?.read;
+      preparedRef.current = attempt?.read;
       return attempt?.arrived;
     }, failed, "read");
   };
   const press = (button: HTMLButtonElement) => {
-    if (claimScreenPress(button, async () => {
+    if (claimScreenPress(button, () => {
       const page = button.closest("[data-alpha-shell-page]");
       const attempt = capture(button);
-      if (!attempt || !page) return false;
+      if (!attempt || !page) return Promise.resolve(false as const);
       retry(attempt.read);
-      return { destination: "same-view", confirmed: () => {
+      return Promise.resolve({ destination: "same-view" as const, confirmed: () => {
         if (seeScreen(button.ownerDocument)?.root !== page) return false;
         const list = page.querySelector(`[data-alpha-${view}-list]`);
         return list !== null && attempt.arrived(list);
-      } };
+      } });
     })) return;
-    const read = prepared.current ?? { failed };
-    prepared.current = undefined;
+    const read = preparedRef.current ?? { failed };
+    preparedRef.current = undefined;
     retry(read);
   };
   return (

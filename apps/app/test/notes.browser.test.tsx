@@ -648,15 +648,7 @@ it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Selec
   await page.viewport(390, 844);
   const world = { ...scene(), phone: true };
   world.notes.authMeFailures = 100;
-  const mutations: string[] = [];
-  let listReads = 0;
-  const { agent } = services(world);
-  const { alpha, close } = await openOver(fakeWorld(world, { agent: (request) => {
-    const path = new URL(request.url).pathname;
-    if (request.method === "GET" && path === "/api/notes/state") listReads += 1;
-    if (request.method !== "GET" && path.startsWith("/api/notes/")) mutations.push(path);
-    return agent(request);
-  } }), only("view:Notes", "notice"), { world, surface: { mode: "app", view: "Notes" } });
+  const { alpha, close, mutations, listReads } = await openNotesAppTrackingMutations(world);
   // spec/app/notes/index.md, "Story: See my notes"; spec/app/notes/index.md, "Opening Notes, or trying again, reads the owner's notes"
   const reconnect = page.getByRole("button", { name: "Reconnect", exact: true });
   const unavailable = (controls: readonly unknown[]) => expect.poll(read).toEqual({
@@ -671,9 +663,9 @@ it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Selec
   await retryable();
   const staleRetry = read()?.offer?.controls[0]?.id ?? "";
   expect(staleRetry).not.toBe("");
-  const failedReads = listReads;
+  const failedReads = listReads();
   await reconnect.click();
-  await expect.poll(() => listReads).toBeGreaterThan(failedReads);
+  await expect.poll(listReads).toBeGreaterThan(failedReads);
   await expect.element(reconnect).toBeEnabled();
   expect(host.alphaSuiteScreen?.perform(staleRetry)).toBe("refused");
 
@@ -681,12 +673,12 @@ it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Selec
   const originalOwner = world.notes.owner;
   for (const loss of ["unavailable", "changed"]) {
     const lostOwnerRetry = read()?.offer?.controls[0]?.id ?? "";
-    const before = listReads;
+    const before = listReads();
     if (loss === "unavailable") world.notes.authMeFailures = 100;
     else world.notes.owner = "another-owner";
     expect(host.alphaSuiteScreen?.perform(lostOwnerRetry)).toBe("pending");
     await unavailable([]);
-    expect(listReads).toBe(before);
+    expect(listReads()).toBe(before);
     expect(host.alphaSuiteScreen?.perform(lostOwnerRetry)).toBe("refused");
     delete world.notes.authMeFailures;
     world.notes.owner = originalOwner;
@@ -695,13 +687,13 @@ it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Selec
   }
 
   const retry = read()?.offer?.controls[0]?.id ?? "";
-  const beforeRetry = listReads;
+  const beforeRetry = listReads();
   const recovery = Promise.withResolvers<void>();
   world.notes.failing = false;
   world.notes.stateGate = recovery.promise;
   try {
     expect(host.alphaSuiteScreen?.perform(retry)).toBe("pending");
-    await expect.poll(() => listReads).toBe(beforeRetry + 1);
+    await expect.poll(listReads).toBe(beforeRetry + 1);
     await expect.element(page.getByRole("status", { name: "Loading notes", exact: true })).toBeVisible();
     expect(host.alphaSuiteScreen?.status(retry)).toBe("pending");
     expect(host.alphaSuiteScreen?.perform(retry)).toBe("refused");
@@ -712,7 +704,7 @@ it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Selec
   await expect.poll(() => host.alphaSuiteScreen?.status(retry)).toBe("applied");
   await expect.element(page.getByRole("button", { name: "Open Groceries", exact: true })).toBeVisible();
   expect(read()?.offer?.layer).toBe("notes-list");
-  expect(listReads).toBe(beforeRetry + 1);
+  expect(listReads()).toBe(beforeRetry + 1);
   const options = page.getByRole("button", { name: "Notes options", exact: true });
   await expect.element(options).toBeVisible();
   await expect.poll(() => read()?.labels).toEqual(expect.arrayContaining(["Notes", "Notes options"]) as unknown);
@@ -921,12 +913,12 @@ it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Selec
   expect(host.alphaSuiteScreen?.perform(initialClear?.id ?? "")).toBe("refused");
   await expect.element(page.getByRole("heading", { name: "No matches", exact: true })).toBeVisible();
   expect(JSON.stringify(read())).not.toContain(firstFolder);
-  const readsBeforeClear = listReads;
+  const readsBeforeClear = listReads();
   await pressNamed("Clear filter");
   await expect.element(clear).not.toBeInTheDocument();
   await expect.element(ordinaryRow).toBeVisible();
   expect(ordinaryRow.element().closest('[data-alpha-subview="notes-list"]')).toBe(shelf);
-  expect(listReads).toBe(readsBeforeClear);
+  expect(listReads()).toBe(readsBeforeClear);
   expect(folders()).toEqual(persisted);
   expect(mutations).toEqual([]);
   await close();
@@ -935,13 +927,15 @@ it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Selec
 
 async function openNotesAppTrackingMutations(world: ReturnType<typeof scene>) {
   const mutations: string[] = [];
+  let reads = 0;
   const { agent } = services(world);
   const opened = await openOver(fakeWorld(world, { agent: (request) => {
     const path = new URL(request.url).pathname;
+    if (request.method === "GET" && path === "/api/notes/state") reads += 1;
     if (request.method !== "GET" && path.startsWith("/api/notes/")) mutations.push(path);
     return agent(request);
   } }), only("view:Notes", "notice"), { world, surface: { mode: "app", view: "Notes" } });
-  return { ...opened, mutations };
+  return { ...opened, mutations, listReads: () => reads };
 }
 
 async function openNotesOptionsMenu() {
