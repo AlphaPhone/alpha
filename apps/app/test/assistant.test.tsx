@@ -36,7 +36,7 @@ import { CalendarReviews } from "../src/calendar/reviews.vibe";
 import { sameBrowserPage } from "../src/assistant/words.ts";
 import { MailQuestions } from "../src/inbox/mail-context.vibe";
 import { MessagingBridge } from "../src/messaging/bridge.vibe";
-import { Agent, type LocalLlmCatalogSnapshot, PINNED_LOCAL_MODELS } from "../src/platform/index.vibe";
+import { Agent, forgetOwner, type LocalLlmCatalogSnapshot, PINNED_LOCAL_MODELS } from "../src/platform/index.vibe";
 import { untimed } from "../src/runtime/reactor.vibe";
 import type { Alpha } from "../src/runtime/area.tsx";
 import { button, chatAction, closeAll, drawn, fill, hardware, later, only, open, openOver, press, pressOnTop, seen, typeInto, underAct, until } from "./alpha.tsx";
@@ -828,8 +828,27 @@ it('Describe Home, then press the Notes control explicitly named by the owner (s
     delete world.telephony.contactStatusGate;
   }
   await until(alpha, runtime, Composer, (s) => s.slot === "Open" && s.away === "Free");
-  Object.assign(review.proposal, { id: "press-new-note", state: "pending" });
+  // spec/app/notes/editor.md, "Story: Write a note"; spec/app/notes/index.md, "Story: Another owner never sees my notes"
+  const title = () => document.querySelector<HTMLInputElement>('[data-alpha-subview="notes-editor"] input[aria-label="Title"]');
+  button("New note")?.addEventListener("pointerdown", () => {
+    runtime.runSync(forgetOwner());
+    world.notes.authMeFailures = 1;
+  }, { once: true });
+  Object.assign(review.proposal, { id: "press-new-note-unavailable", state: "pending" });
   review.proposal.payload.operation = { type: "screen_press", label: "New note" };
+  world.ask.nextActions = proposeNotes;
+  write("Press New note");
+  await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept" && s.editor.text);
+  await press("Send");
+  await vi.waitFor(async () => {
+    await later(alpha, 50);
+    expect(review.receipts).toContainEqual(expect.objectContaining({ operationId: "press-new-note-unavailable", outcome: "failed" }));
+  }, { timeout: 10_000 });
+  expect(world.notes.authMeFailures).toBe(0);
+  expect(title()).toBeNull();
+  await until(alpha, runtime, Conversation, (s) => s.turn.reply === "Complete");
+  await until(alpha, runtime, Composer, (s) => s.slot === "Open" && s.away === "Free");
+  Object.assign(review.proposal, { id: "press-new-note", state: "pending" });
   world.ask.nextReplyChunks = ["Review it on your phone."];
   world.ask.nextActions = () => {
     review.proposal.payload.requestMessageId = undefined;
@@ -840,13 +859,16 @@ it('Describe Home, then press the Notes control explicitly named by the owner (s
   await press("Send");
   // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front": a press the owner's words did not name waits for its card, then runs where the card showed it.
   await vi.waitFor(() => expect(button("Approve")).toBeDefined(), { timeout: 10_000 });
-  expect(review.receipts).toHaveLength(1);
+  expect(review.receipts).toHaveLength(2);
   await press("Approve");
   await vi.waitFor(async () => {
-    if (review.receipts.length < 2) await later(alpha, 50);
+    if (review.receipts.length < 3) await later(alpha, 50);
     expect(review.receipts).toEqual([
-      expect.objectContaining({ operationId: "press-notes" }), expect.objectContaining({ outcome: "applied", operationId: "press-new-note" }),
+      expect.objectContaining({ operationId: "press-notes" }),
+      expect.objectContaining({ outcome: "failed", operationId: "press-new-note-unavailable" }),
+      expect.objectContaining({ outcome: "applied", operationId: "press-new-note" }),
     ]);
+    expect(title()?.value).toBe("");
   }, { timeout: 10_000 });
 });
 

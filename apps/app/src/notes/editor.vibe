@@ -46,16 +46,17 @@ function savedWords(draft: DraftWords, collection: Collection): DraftWords {
   return draft.id === "" && !hasContent(draft) ? { ...draft, title: startingTitle(collection) } : draft
 }
 
-effect function freshEditor(kind: Fields["kind"], available: boolean, folder: number, covered: boolean) {
+type NewNote = Extract<Editor.Event, { type: "newNote" }> & { readonly kind: Fields["kind"] }
+
+effect function freshEditor(event: NewNote, owner: string) {
   const editor = try Editor.Machine
   const content = try NoteContent
-  const collection = try content.collection()
-  const owner = collection.owner
-  if (owner === "") return
-  const active = ownerAt() catch () => ""
-  if (active !== owner) return
-  const opened = (editor.send({ type: "newNote", kind, available, folder, covered }, From.owner) catch () => undefined)?.state
-  if (opened !== undefined) try content.showDraft(newWords(owner, opened.made, folder, kind))
+  if (owner === "" || (ownerAt() catch () => "") !== owner || (try content.collection()).owner !== owner) return undefined
+  const opened = (editor.send(event, From.owner, (live) => live.owner === numberOf("owner", owner)) catch () => undefined)?.state
+  if (opened === undefined) return undefined
+  const draft = newWords(owner, opened.made, event.folder, event.kind)
+  try content.showDraft(draft)
+  return draft.creation
 }
 
 effect function oldEditor() {
@@ -91,7 +92,7 @@ effect function saveDraft(by: Sender<"Owner" | "Phone">) {
 }
 
 export service NoteEditor {
-  newNote(kind: Fields["kind"], available: boolean, folder: number, covered: boolean): void!!(Agent | Editor.Machine | NoteContent)
+  newNote(event: NewNote, owner: string): (DraftWords["creation"] | undefined)!!(Agent | Editor.Machine | NoteContent)
   typed(fields: Partial<Fields>): void!!
   syncEdit(draft: DraftWords): void!!
   save(): void!!(Editor.Machine | NoteContent)
@@ -165,7 +166,7 @@ const typing = Layer.effect(NoteEditor, effect {
   }
 
   return {
-    newNote: (kind: Fields["kind"], available: boolean, folder: number, covered: boolean) => turn.withPermit(freshEditor(kind, available, folder, covered)),
+    newNote: (event: NewNote, owner: string) => turn.withPermit(freshEditor(event, owner)),
     typed: (fields: Partial<Fields>) => turn.withPermit(typed(fields)),
     syncEdit: (draft: DraftWords) => turn.withPermit(commitEdit(draft)),
     save: () => turn.withPermit(saveDraft(From.owner)),
