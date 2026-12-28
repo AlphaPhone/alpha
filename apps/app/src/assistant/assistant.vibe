@@ -1317,7 +1317,7 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
     const surface = currentSurface().mode
     const candidate = told && plainWords !== undefined && attachedPage === undefined && localPanel === undefined
       && !context.sensitive && view !== "files" && (surface === "launcher" || surface === "integrated")
-      && publicScreenFocus(plainWords) !== undefined ? try conversation.get() : undefined
+      && publicScreenFocus(plainWords, view) !== undefined ? try conversation.get() : undefined
     const mounted = candidate?.observing === true && candidate.context.revision === context.revision && !candidate.context.sensitive
       && Conversation.enabled(candidate, { type: "finishCommand", ticket }) && (try screenReadingAllowed(context))
       ? screenShown(view, context.revision, context.sensitive, told, true, text) : undefined

@@ -756,7 +756,7 @@ it('Describe Home, then press the Notes control explicitly named by the owner (s
   world.telephony.textReview = review;
   const support = Promise.withResolvers<void>();
   world.ask.beforeStatus = () => support.promise;
-  const { alpha } = await open(world, [...mounts, { at: "home", load: () => import("../src/home/index.tsx") }, { at: "view:Notes", load: () => import("../src/notes/index.tsx") }]);
+  const { alpha } = await open(world, [...mounts, ...only("home", "view:Notes", "view:Clock")]);
   const runtime = assistant.runtime(alpha);
   await until(alpha, runtime, Composer, (s) => s.slot === "Open");
   await until(alpha, runtime, Conversation, (s) => s.ready);
@@ -872,6 +872,33 @@ it('Describe Home, then press the Notes control explicitly named by the owner (s
     ]);
     expect(title()?.value).toBe("");
   }, { timeout: 10_000 });
+
+  // spec/app/clock/timers.md, "Story: Run multiple countdown timers"
+  await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Clock" }))));
+  await until(alpha, runtime, Conversation, (s) => s.observing && s.context.showing.tag === "App" && s.context.showing.view === "Clock");
+  await drawn(() => vi.waitFor(() => {
+    const tab = [...document.querySelectorAll<HTMLElement>("[role=tab]")].find((item) => item.textContent === "Timers");
+    if (!tab) throw new Error("Missing the Timers tab");
+    tab.focus();
+    tab.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+    tab.click();
+  }));
+  await drawn(() => vi.waitFor(() => expect(button("Start 5m timer")).toBeDefined()));
+  await until(alpha, runtime, Composer, (s) => s.slot === "Open" && s.away === "Free");
+  const stalled = Promise.withResolvers<void>();
+  world.telephony.contactStatusGate = stalled.promise;
+  try {
+    const question = "What timer presets are available?";
+    write(question);
+    await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept" && s.editor.text);
+    await press("Send");
+    await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 6 && s.turn.reply === "Complete");
+    await drawn(() => vi.waitFor(() => expect([...document.querySelectorAll("[role='log'] article")].at(-1)?.textContent).toContain("1m, 3m, 5m, 10m, 15m, 30m")));
+    expect(world.ask.said).not.toContain(question);
+  } finally {
+    stalled.resolve();
+    delete world.telephony.contactStatusGate;
+  }
 });
 
 it('Confirms the Home edit buttons from the landscape Ask sheet when Home performs their work (spec/app/home/index.md, "Story: What Alpha\'s agent may do on Home"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {

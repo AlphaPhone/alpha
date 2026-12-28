@@ -181,8 +181,9 @@ function hasScreenWords(description: ScreenDescription): boolean {
   return description.controls.length > 0 || description.text.trim() !== ""
 }
 
-/** Whole questions that ask only for the mounted screen, independent of the app or layer. */
-export function publicScreenFocus(request: string): ScreenList | "screen" | undefined {
+/** Whole questions that the mounted screen can answer without enrolling for device actions. */
+export function publicScreenFocus(request: string, view: string | undefined): ScreenList | "screen" | undefined {
+  if ((view === undefined || view === "clock") && timerPresets.test(request)) return { role: "preset", enabledOnly: true }
   const topic = (controlQuestion.exec(request) ?? listControls.exec(request))?.[1]?.toLowerCase()
   const enabledOnly = /\b(?:available|enabled)\b/iu.test(request)
   if (topic === "controls" && enabledOnly) return { role: "control", enabledOnly }
@@ -198,11 +199,10 @@ export function screenReadCommand(words: string, captured: CapturedScreen | unde
   const listNotes = pair && captured?.description.view === "notes" && captured.place?.kind === "dom"
     && captured.place.layer === undefined && captured.description.text.split("\n").includes("No notes")
     && captured.place.root.querySelector('[data-alpha-subview="notes-list"]') !== null
-  const direct = publicScreenFocus(request)
+  const direct = publicScreenFocus(request, view)
   let focus: ScreenFocus = direct ?? "screen"
   if (readAgenda.test(request)) focus = "agenda"
   else if (listSections.test(request) || (pair && !listNotes)) focus = "sections"
-  else if (timerPresets.test(request) && (view === undefined || view === "clock")) focus = { role: "preset", enabledOnly: true }
   else if (!listNotes && direct === undefined) return undefined
   if (focus === "sections" && captured !== undefined && captured.description.layer !== walletSectionsLayer) return undefined
   if (captured === undefined || !hasScreenWords(captured.description)) return { kind: "unavailable" }
