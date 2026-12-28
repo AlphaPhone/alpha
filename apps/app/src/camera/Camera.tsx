@@ -715,7 +715,8 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
       )}
 
       {!inProgress && (
-        <div role="radiogroup" aria-label="Camera mode" data-alpha-camera="modes" className={cn("absolute inset-x-0 z-10 flex h-11 items-center justify-center gap-2 landscape:top-auto landscape:bottom-[calc(var(--alpha-dock-bar-clearance,0px)+--spacing(2))]", bands.modes, railed)}>
+        <div role="radiogroup" aria-label="Camera mode" data-alpha-camera="modes" data-screen-observe-only={active ? undefined : ""}
+          className={cn("absolute inset-x-0 z-10 flex h-11 items-center justify-center gap-2 landscape:top-auto landscape:bottom-[calc(var(--alpha-dock-bar-clearance,0px)+--spacing(2))]", bands.modes, railed)}>
           {(["Video", "Photo"] satisfies Mode[]).map((mode) => (
             <button
               key={mode}

@@ -436,7 +436,14 @@ it('Picks a visible Browser tab by its original position in the launcher (spec/a
   await submit("Press New tab");
   expect(await control("browser-address-input").inputValue()).toBe("");
   await page.keyboard.press("Escape");
+  expect(await offer()).not.toMatch(/\bGo\b/);
+  const available = await ask("Which controls are available?");
+  expect(available).toContain("Search Google or type a URL (field)");
+  expect(available).not.toMatch(/\bGo\b|\(disabled\)/);
   await search.fill("local unsent words");
+  const enabled = await ask("List the enabled controls");
+  expect(enabled).toContain("Clear search");
+  expect(enabled).not.toMatch(/\bGo\b|local unsent words/);
   await submit("Press Tabs");
   const onBlank = await offer();
   expect(onBlank).toContain("Open tab in position 1");
@@ -729,6 +736,12 @@ it.each(accountBuilds)('Reviews the exact unsaved Alarm label in %s (spec/app/cl
 it('Opens and fills a launcher alarm chooser through Ask Alpha and controls visible native alarm and timer rows (spec/app/clock/alarms.md, "Story: Manage my alarms"; spec/app/clock/timers.md, "Story: Run multiple countdown timers"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
   const { phone, page, submit, ask } = await preview("index");
   await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Clock");
+  await phone.getByRole("tab", { name: "Stopwatch" }).click();
+  expect(await ask("What controls are visible")).toContain("Reset (disabled)");
+  const available = await ask("Which controls are available?");
+  expect(available).toContain("Start");
+  expect(available).not.toMatch(/\bReset\b|\(disabled\)/);
+  expect(await ask("Press Reset")).toContain("couldn’t find");
   await phone.getByRole("tab", { name: "Alarms" }).click();
   await phone.getByRole("button", { name: "Add alarm", exact: true }).click();
   const sound = phone.getByRole("combobox", { name: "Alarm sound" });

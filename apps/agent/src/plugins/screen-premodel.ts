@@ -811,6 +811,7 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["clock-alarm-draft", "New alarm"],
     ["clock-alarm-sound", "Alarm sound"],
     ["clock-alarm-snooze", "Snooze duration"],
+    ["clock-timer-draft", "New timer"],
     ["clock-add-city", "Add city"],
     ["clock-city-options", "City options"],
   ])],

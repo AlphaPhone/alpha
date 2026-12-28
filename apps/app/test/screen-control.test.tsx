@@ -295,6 +295,15 @@ describe("screen-dom and screen-control security hardening", () => {
     expect(buttons).toContain("Apply");
     expect(buttons).not.toMatch(/Choose a swatch|Next \(3\)|Instructions|Private|Medium/u);
     expect(list("List the visible buttons and press Apply")).toBeUndefined();
+    dialog.insertAdjacentHTML("beforeend", '<button disabled>Export</button><input disabled aria-label="Locked format">');
+    expect(list("What controls are visible?")).toContain("Export (unavailable)");
+    const enabled = list("Which controls are available?");
+    expect(list("List the enabled controls")).toBe(enabled);
+    expect(enabled).toContain("Apply");
+    expect(enabled).toContain("Instructions (field)");
+    expect(enabled).toContain("Next (3) (selected)");
+    expect(enabled).not.toMatch(/Choose a swatch|Export|Locked format|Private|Medium/u);
+    expect(list("List the enabled controls and press Apply")).toBeUndefined();
 
     document.body.innerHTML = "";
     const phone = createRoot(mountPage(""));

@@ -768,7 +768,7 @@ function bootPrototype(config = {}) {
     for (let parent = el; parent && !parent.classList.contains("phone-main"); parent = parent.parentElement) {
       const css = getComputedStyle(parent);
       if (css.visibility !== "visible" || css.opacity === "0" || (css.pointerEvents === "none" &&
-          !(parent === el && el.matches("[data-native-control]:disabled,[data-native-control][aria-disabled=true]")))) return false;
+          !(parent === el && el.matches(":disabled,[aria-disabled=true]")))) return false;
       if (parent !== el && (css.overflowX !== "visible" || css.overflowY !== "visible") &&
           !fits(parent.getBoundingClientRect(), css.overflowX !== "visible", css.overflowY !== "visible")) return false;
     }
@@ -913,13 +913,14 @@ function bootPrototype(config = {}) {
         return seen.title + "\n\n" + (available.join(", ") || "I don’t see any available preset durations here.");
       }
       const scoped = topic === "fields" || topic === "buttons";
-      const enabledOnly = /\b(?:available|enabled)\b/i.test(text);
-      const offered = scoped ? seen.controls.filter(({ el, field, disabled }) => (!enabledOnly || !disabled)
-        && (topic === "fields" ? field : !field && el.matches('button:not([role]):not([aria-pressed]),[role="button"],[role="menuitem"]'))) : seen.controls;
-      const visible = !scoped && seen.native ? offered.concat(seen.presets) : offered;
+      const enabledOnly = topic && /\b(?:available|enabled)\b/i.test(text);
+      const offered = scoped ? seen.controls.filter(({ el, field }) => topic === "fields" ? field
+        : !field && el.matches('button:not([role]):not([aria-pressed]),[role="button"],[role="menuitem"]')) : seen.controls;
+      const all = !scoped && seen.native ? offered.concat(seen.presets) : offered;
+      const visible = enabledOnly ? all.filter(({ disabled }) => !disabled) : all;
       const labels = visible.map(({ label, field, disabled, detail }) =>
         label + (field ? " (field)" : "") + (detail ? " (" + detail + ")" : "") + (disabled ? " (disabled)" : ""));
-      if (scoped && !labels.length) return seen.title + "\n\nI don’t see any " + (enabledOnly ? "available " : "") + topic + " here.";
+      if ((scoped || enabledOnly) && !labels.length) return seen.title + "\n\nI don’t see any " + (enabledOnly ? "available " : "") + topic + " here.";
       return seen.title + (labels.length ? "\n\n" + labels.join(", ") : "\n\nNo controls are available.");
     }
     const requested = (press || fill)[1].trim().toLowerCase();

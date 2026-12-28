@@ -1580,6 +1580,27 @@ public final class AlphaSuitePolicyTest {
         String template = """
             {"protocol":"ai.alphacompute.screen.v1","view":"clock","layer":"clock-timers","revision":3,"controls":[%s]}
             """;
+        String timerDraft = template.replace("clock-timers", "clock-timer-draft").formatted("""
+            {"role":"button","label":"Back to timers","id":"21d7c33a-9d67-4247-9ec7-b3ec42cad453"},
+            {"role":"button","label":"Start","consequence":"outward"},
+            {"role":"button","label":"Increase minutes","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"},
+            {"role":"field","label":"Minutes","id":"d1222868-ee84-4b79-8f3b-85504961a3b0"},
+            {"role":"button","label":"Decrease minutes","disabled":true},
+            {"role":"field","label":"Timer label","id":"d1222868-ee84-4b79-8f3b-85504961a3b1"}
+            """);
+        var draft = SuiteScreenObservation.offer(clock, timerDraft);
+        assertNotNull(draft);
+        assertEquals("New timer", draft.publicTitle());
+        assertNull(draft.controls().get(1).id());
+        assertNotNull(draft.controls().get(2).id());
+        assertNotNull(draft.controls().get(3).id());
+        assertTrue(draft.controls().get(4).disabled());
+        assertNull(SuiteScreenObservation.offer(otherCarrier, timerDraft));
+        assertNull(SuiteScreenObservation.offer(files, timerDraft.replace("\"clock\"", "\"files\"")));
+        assertNull(SuiteScreenObservation.offer(clock, timerDraft.replace("Increase minutes", "Increase alarm")));
+        assertNull(SuiteScreenObservation.offer(clock, timerDraft.replace("Minutes", "Increase seconds")));
+        assertNull(SuiteScreenObservation.offer(clock, timerDraft.replace("\"Minutes\"", "\"Minutes\",\"value\":\"5\"")));
+        assertNull(SuiteScreenObservation.offer(clock, timerDraft.replace("\"consequence\":\"outward\"", "\"id\":\"d1222868-ee84-4b79-8f3b-85504961a3b2\"")));
         var paused = SuiteScreenObservation.offer(clock, template.formatted(navigation + "," + pause));
         assertNotNull(paused);
         assertEquals("Timers", paused.publicTitle());

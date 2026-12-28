@@ -6,6 +6,7 @@ import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Reminders } from "../gen/app__reminders.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
+import { screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
 import { seeScreen } from "../src/assistant/screen-dom.ts";
 import type { SuiteWebScreenBridge } from "../src/assistant/suite-web-screen.ts";
 import reminders from "../src/reminders/index.tsx";
@@ -67,10 +68,20 @@ it('Ask while making a Reminders list (spec/app/reminders/index.md, "Story: Orga
   const dock = editor.getByRole("region", { name: "Ask Alpha", exact: true });
   const composer = dock.getByRole("textbox", { name: "Message Alpha" });
   const send = dock.getByRole("button", { name: "Send", exact: true });
-  await dock.getByRole("button", { name: "Open conversation" }).click();
+  const opener = dock.getByRole("button", { name: "Open conversation" });
+  const reachable = (target: Element) => {
+    const box = target.getBoundingClientRect();
+    return target.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+  };
+  await name.click();
+  await page.viewport(390, 550);
+  window.dispatchEvent(new CustomEvent("alpha-insets", { detail: { keyboard: true } }));
+  await expect.poll(() => reachable(name.element()) && reachable(opener.element())).toBe(true);
+  await opener.click();
   await composer.click();
   await userEvent.keyboard("Fill Name with Weekend errands");
   await expect.element(name).toHaveValue("");
+  await expect.poll(() => reachable(name.element()) && reachable(send.element())).toBe(true);
 
   world.ask.metadata = [];
   world.ask.nextReplyChunks = ["Filling the list name."];
@@ -90,6 +101,17 @@ it('Ask while making a Reminders list (spec/app/reminders/index.md, "Story: Orga
   expect(world.reminders.lists.map(({ name }) => name)).toEqual(original);
 
   await until(alpha, assistant.runtime(alpha), Conversation, (state) => state.turn.reply === "Complete");
+  const createList = editor.getByRole("button", { name: "Create list", exact: true });
+  await page.viewport(390, 320);
+  name.element().scrollIntoView({ block: "center" });
+  await expect.poll(() => reachable(name.element())).toBe(true);
+  createList.element().scrollIntoView({ block: "center" });
+  await expect.poll(() => reachable(createList.element())).toBe(true);
+  composer.element().scrollIntoView({ block: "nearest" });
+  await expect.poll(() => reachable(composer.element())).toBe(true);
+  await page.viewport(390, 550);
+  createList.element().scrollIntoView({ block: "nearest" });
+  await expect.poll(() => reachable(createList.element()) && reachable(composer.element())).toBe(true);
   Object.assign(review.proposal, { id: "review-create-list", state: "pending" });
   review.proposal.payload.operation = { type: "screen_press", label: "Create list" };
   review.proposal.payload.requestMessageId = undefined;
@@ -108,7 +130,19 @@ it('Ask while making a Reminders list (spec/app/reminders/index.md, "Story: Orga
 
   await userEvent.keyboard("{Escape}");
   await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
+  window.dispatchEvent(new CustomEvent("alpha-insets", { detail: { keyboard: false } }));
+  await page.viewport(390, 844);
   await expect.element(name).toHaveValue("Weekend errands");
+  const visit = () => screenVisit(screenShown("reminders", 1, false, true, false), "Press Cancel");
+  const before = visit();
+  await name.fill("Different list");
+  await name.fill("Weekend errands");
+  const restored = visit();
+  for (const label of ["Cancel", "Close list editor", "Create list"]) {
+    const action = { type: "screen_press", label } as const;
+    expect(screenRunNow(action, true, before)).toBe("ControlNotRun");
+    expect(screenRunNow(action, false, restored)).toBe(label === "Create list" ? "ControlNeedsReview" : "ControlRunsNow");
+  }
   await userEvent.keyboard("{Escape}");
   await expect.element(editor).not.toBeInTheDocument();
 
@@ -157,20 +191,20 @@ it('Works a packaged Reminders list draft (spec/app/reminders/index.md, "Story: 
   const close = editor.getByRole("button", { name: "Close list editor", exact: true });
   const host: Window & { alphaSuiteScreen?: SuiteWebScreenBridge } = window;
   const bridge = () => host.alphaSuiteScreen;
-  const closeId = () => bridge()?.read()?.offer?.controls.find(({ label }) => label === "Close list editor")?.id;
+  const closeId = (target = "Close list editor") => bridge()?.read()?.offer?.controls.find(({ label }) => label === target)?.id;
   await expect.element(openList).toBeEnabled();
   const originalView = view();
   await openList.click();
   await expect.element(close).toBeEnabled();
   await name.fill("An unsaved old list");
-  await expect.poll(closeId, { timeout: 3_000 }).toBeDefined();
+  await expect.poll(() => closeId(), { timeout: 3_000 }).toBeDefined();
   const stale = closeId() ?? "";
   await close.click();
   await expect.element(editor).not.toBeInTheDocument();
   await openList.click();
   await expect.element(name).toHaveValue("");
   await name.fill("An unsaved current list");
-  await expect.poll(closeId).toBeDefined();
+  await expect.poll(() => closeId()).toBeDefined();
   const current = closeId() ?? "";
   expect(current).not.toBe(stale);
   expect(bridge()?.perform(stale)).toBe("refused");
@@ -233,8 +267,29 @@ it('Works a packaged Reminders list draft (spec/app/reminders/index.md, "Story: 
   await lists.getByRole("button", { name: /^Weekend errands/u }).click();
   await expect.element(lists.getByRole("heading", { name: "Weekend errands", exact: true })).toBeVisible();
   const itemsView = document.querySelector('[data-alpha-suite-layer="reminders-items"]');
-  await lists.getByRole("button", { name: "List options", exact: true }).click();
-  await page.getByRole("menuitem", { name: "Rename list", exact: true }).click();
+  const renameFromList = async () => {
+    await lists.getByRole("button", { name: "List options", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Rename list", exact: true }).click();
+    await expect.element(editName).toHaveValue("Weekend errands");
+  };
+  await renameFromList();
+  await editName.fill("Discard this name");
+  await expect.poll(() => closeId("Cancel")).toBeDefined();
+  for (const [control, value] of [["Cancel", undefined], ["Name", "Obsolete"]] as const) {
+    const staleEdit = closeId(control) ?? "";
+    expect(staleEdit).not.toBe("");
+    await editName.fill("Keep this draft");
+    await editName.fill("Discard this name");
+    expect(bridge()?.perform(staleEdit, value)).toBe("refused");
+    await expect.element(editName).toHaveValue("Discard this name");
+  }
+  const cancel = closeId("Cancel") ?? "";
+  const cancelled = bridge()?.perform(cancel);
+  await expect.poll(() => cancelled === "pending" ? bridge()?.status(cancel) : cancelled).toBe("applied");
+  await expect.element(listEdit).not.toBeInTheDocument();
+  expect(document.querySelector('[data-alpha-suite-layer="reminders-items"]')).toBe(itemsView);
+  expect(world.reminders.lists).toMatchObject([kept[0], { id: "archived", name: "Weekend errands" }]);
+  await renameFromList();
   await editName.fill("Trip errands");
   const insideList = await prepareSave("Weekend errands", "Trip errands");
   expect(insideList.currentBridge.commit(insideList.nonce)).toBe("pending");

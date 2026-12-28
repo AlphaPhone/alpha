@@ -1835,6 +1835,29 @@ describe("Browser hit-test", () => {
     expect(world.clock.timers).toEqual([]);
     await actThin("New timer");
     await expect.element(page.getByRole("heading", { name: "New timer", exact: true })).toBeVisible();
+    const stepper = (name: string) => suiteOffer()?.controls.find((control) => control.label === name);
+    const minutesField = page.getByRole("textbox", { name: "Minutes", exact: true });
+    for (const [control, value] of [["Increase minutes", undefined], ["Back to timers", undefined], ["Minutes", "9"], ["Timer label", "Obsolete"]] as const) {
+      const beforeEdit = stepper(control)?.id ?? "";
+      expect(beforeEdit).not.toBe("");
+      await minutesField.fill("6");
+      await minutesField.fill("5");
+      expect(suiteBridge()?.perform(beforeEdit, value)).toBe("refused");
+      await expect.element(minutesField).toHaveValue("5");
+    }
+    for (const [name, maximum] of [["Hours", 23], ["Minutes", 59], ["Seconds", 59]] as const) {
+      const input = page.getByRole("textbox", { name, exact: true });
+      const decrease = `Decrease ${name.toLowerCase()}`;
+      const increase = `Increase ${name.toLowerCase()}`;
+      await actThin(name, "1");
+      await actThin(decrease);
+      await expect.element(input).toHaveValue("0");
+      expect(stepper(decrease)).toEqual({ role: "button", label: decrease, disabled: true });
+      await actThin(name, String(maximum - 1));
+      await actThin(increase);
+      await expect.element(input).toHaveValue(String(maximum));
+      expect(stepper(increase)).toEqual({ role: "button", label: increase, disabled: true });
+    }
     const fields = [["Hours", "1"], ["Minutes", "7"], ["Seconds", "8"], ["Timer label", "Tea"]] as const;
     for (const [label, value] of fields) {
       await actThin(label, value);
@@ -1851,12 +1874,18 @@ describe("Browser hit-test", () => {
     await expect.element(page.getByRole("button", { name: "Start", exact: true })).toBeEnabled();
 
     const back = page.getByRole("button", { name: "Back to timers", exact: true });
-    const staleLabel = suiteOffer()?.controls.find(({ label }) => label === "Timer label")?.id ?? "";
+    const beforeClose = suiteOffer();
+    const staleLabel = beforeClose?.controls.find(({ label }) => label === "Timer label")?.id ?? "";
+    const staleStep = beforeClose?.controls.find(({ label }) => label === "Increase minutes")?.id ?? "";
+    expect(staleLabel).not.toBe("");
+    expect(staleStep).not.toBe("");
     await back.click();
     await opener.click();
     const label = page.getByRole("textbox", { name: "Timer label", exact: true });
     await expect.element(label).toHaveValue("");
     expect(suiteBridge()?.perform(staleLabel, "Old timer")).toBe("refused");
+    expect(suiteBridge()?.perform(staleStep)).toBe("refused");
+    await expect.element(minutesField).toHaveValue("5");
     await expect.element(label).toHaveValue("");
     await actThin("Back to timers");
     await expect.element(opener).toBeVisible();

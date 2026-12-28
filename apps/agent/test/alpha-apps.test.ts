@@ -3349,6 +3349,16 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           toolCalls: [], finishReason: "stop",
         });
         expect(await ask("Press 15m", snooze)).toMatchObject(proposal({ type: "screen_press", label: "15m" }));
+        const timerDraft = { view: "clock", reading: { layer: "clock-timer-draft", text: "New timer" }, displayed: [
+          { role: "button", label: "Increase minutes" }, { role: "field", label: "Minutes", value: "5" },
+          { role: "field", label: "Timer label", value: "Private label" },
+        ] } as const;
+        expect(await ask(readClock, timerDraft)).toMatchObject({
+          text: "[answer] New timer is open in Clock. I can see Increase minutes, Minutes, and Timer label.",
+          toolCalls: [], finishReason: "stop",
+        });
+        expect(await ask("Press Increase minutes", timerDraft)).toMatchObject(proposal({ type: "screen_press", label: "Increase minutes" }));
+        expect(await ask("Fill Minutes with 7", timerDraft)).toMatchObject(proposal({ type: "screen_fill", label: "Minutes", value: "7" }));
         const settingsCalendar = { ...nestedNotifications, reading: { layer: "settings-privacy-calendar", text: "Calendar" } };
         expect(await ask("Press Back to Privacy", settingsCalendar)).toMatchObject(proposal({
           type: "screen_press", label: "Back to Privacy",
@@ -4300,6 +4310,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         })).toMatchObject({ text: "[answer] Priority is open in Reminders.", toolCalls: [] });
         for (const [view, layer, text, label, expected] of [
           ["clock", "clock-timers", "Timers", "Pause", "Timers is open in Clock."],
+          ["clock", "clock-timer-draft", "New timer", "Increase minutes", "New timer is open in Clock."],
           ["messages", "messages-search", "Search conversations", "Clear search", "Search conversations is open in Messages."],
           ["files", "files-preview-audio", "Audio preview", "Pause audio", "Audio preview is open in Files."],
           ["photos", "photos-camera-video", "Camera video", "Play video", "Camera video is open in Photos."],
