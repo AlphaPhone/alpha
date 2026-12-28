@@ -4187,6 +4187,31 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           expect(await ask(words, { ...nativeDraft, hosted: true })).toMatchObject(hostedFill(label, value));
         }
         const subjectField = nativeDraft.displayed[1];
+        for (const [layer, text] of [["inbox-reply", "Reply"], ["inbox-reply-all", "Reply all"], ["inbox-forward", "Forward"]] as const) {
+          const response = { ...nativeDraft, reading: { layer, text }, displayed: [subjectField, reviewedField] };
+          expect(await ask("What is on this screen", response)).toMatchObject({
+            text: `[answer] ${text} is open in Inbox. I can see Subject and Message.`, toolCalls: [],
+          });
+          expect(await ask('Edit the email subject to "Friday plans"', response))
+            .toMatchObject(proposal({ type: "screen_fill", label: "Subject", value: "Friday plans" }));
+          expect(await ask("Draft email body “Read and send.”", { ...response, hosted: true }))
+            .toMatchObject(hostedFill("Message", "Read and send."));
+          expect(await ask('Fill Message with "Friday works."', { ...response, displayed: [reviewedField] }))
+            .toMatchObject(proposal({ type: "screen_fill", label: "Message", value: '"Friday works."' }));
+        }
+        const reply = { ...nativeDraft, reading: { layer: "inbox-reply", text: "Reply" }, displayed: [subjectField, reviewedField] };
+        for (const change of [
+          { view: "messages" }, { reading: { ...reply.reading, text: "Forward" } }, { reading: { ...reply.reading, truncated: true } },
+          { displayed: [reviewedField] }, { displayed: [subjectField, reviewedField, reviewedField] },
+          { displayed: [subjectField, { ...reviewedField, disabled: true }] }, { displayed: [subjectField, { ...reviewedField, value: "Private draft" }] },
+          { displayed: composing.displayed }, { displayed: nativeDraft.displayed },
+        ] as const) {
+          await expectUnavailable("Draft email text Tuesday works", { ...reply, ...change });
+        }
+        await expectUnavailable('Draft email body "Tuesday works" and press Send', reply);
+        await expectUnavailable("Fill Message with Friday works", { ...reply, displayed: composing.displayed });
+        await expectUnavailable("Fill To with Sam", { ...reply, displayed: nativeDraft.displayed });
+        await expectUnavailable("Press Send", reply);
         for (const context of [
           { reading: { ...nativeDraft.reading, truncated: true } },
           { reading: { layer: "inbox-list", text: "Inbox" } },

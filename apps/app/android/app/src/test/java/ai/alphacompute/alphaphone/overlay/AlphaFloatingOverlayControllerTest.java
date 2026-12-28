@@ -3565,6 +3565,42 @@ public final class AlphaFloatingOverlayControllerTest {
         }
     }
 
+    // spec/app/inbox/drafts.md, "Story: Write a message"
+    @Test public void reviewsTheExactReplacementInAnOpenReplyOrForwardWithoutSending() throws Exception {
+        var inbox = new ComponentName("ai.alphacompute.inbox", AlphaSuitePolicy.SUITE_ACTIVITY);
+        var request = new JSONObject().put("lease", "00000000-0000-4000-8000-000000000001").put("role", "field");
+        for (var draft : Map.of("inbox-reply", "Reply", "inbox-reply-all", "Reply all", "inbox-forward", "Forward").entrySet()) {
+            var extras = new Bundle();
+            extras.putString(SuiteScreenObservation.OFFER, """
+                {"protocol":"ai.alphacompute.screen.v1","view":"inbox","layer":"%s","revision":8,"controls":[
+                  {"role":"field","label":"Subject","consequence":"destructive","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"},
+                  {"role":"field","label":"Message","consequence":"destructive","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c3"}]}
+                """.formatted(draft.getKey()));
+            var host = new DirectAction.Builder(SuiteScreenObservation.APP_ACTION).setExtras(extras).build();
+            var offer = AlphaNativeScreen.Offer.parse(inbox, List.of(host), 1);
+            assertNotNull(offer);
+            var screen = AlphaNativeScreen.metadata(offer, null, null, 0L).getJSONObject("screen");
+            assertEquals(draft.getValue(), screen.getString("text"));
+            var controls = screen.getJSONArray("controls");
+            assertEquals(2, controls.length());
+            for (int index = 0; index < controls.length(); index++) {
+                var control = controls.getJSONObject(index);
+                assertEquals("destructive", control.getString("consequence"));
+                assertFalse(control.has("value"));
+                assertFalse(control.has("id"));
+                String label = control.getString("label");
+                String text = "Message".equals(label) ? "  Here it is.\n\tThank you!  " : "Revised subject";
+                var fill = AlphaNativeScreen.Operation.parse(request.put("label", label).put("value", text));
+                assertNotNull(offer.measured(fill));
+                String review = fill.draftReviewDetail(offer.view(), offer.layer());
+                assertTrue(review.startsWith(text + "\n\n"));
+                assertTrue(review.contains("won’t send the email"));
+                assertEquals("inbox-forward".equals(offer.layer()) && "Message".equals(label), review.contains("forwarded text"));
+            }
+            assertNull(offer.measured(AlphaNativeScreen.Operation.parse(request.put("label", "To"))));
+        }
+    }
+
     @Test public void distinguishesMailboxNavigationFromChangesToAnOpenEmail() throws Exception {
         var inbox = new ComponentName("ai.alphacompute.native.inbox", "ai.alphacompute.nativeapp.inbox.InboxActivity");
         var standalone = new ComponentName("ai.alphacompute.inbox", AlphaSuitePolicy.SUITE_ACTIVITY);

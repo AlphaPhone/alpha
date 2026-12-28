@@ -51,6 +51,8 @@ type Readback = {
 
 export const automationDraftLayer = "workflows-automation-draft";
 export const workflowRenameEditedLayer = "workflows-rename-edited";
+export const inboxResponseLayers = { Reply: "inbox-reply", ReplyAll: "inbox-reply-all", Forward: "inbox-forward" } as const;
+const inboxResponses: ReadonlySet<string> = new Set(Object.values(inboxResponseLayers));
 const layerMarker = "data-alpha-suite-layer";
 const controlMarker = "data-alpha-suite-control";
 const rowSelector = "[data-alpha-suite-row]";
@@ -327,7 +329,20 @@ function storedNotesLabels(displayed: Displayed): readonly string[] | undefined 
   return ["Notes", ...new Set(labels)];
 }
 
+function prepareField(view: string, layer: string, live: SuiteControl, value: string, reviewed: boolean) {
+  const hasLineFeedOrTab = /[\t\n]/u.test(value);
+  if (hasLineFeedOrTab && !(live.element instanceof HTMLTextAreaElement)) return null;
+  const owned = prepareOwnedScreenFill(live.element, value);
+  if (owned === null) return null;
+  if (view === "inbox" && inboxResponses.has(layer)) {
+    if (!reviewed || !owned || (hasLineFeedOrTab && live.control.label !== "Message")) return null;
+  } else if (hasLineFeedOrTab && owned !== undefined && (!owned.acceptsTab || value.includes("\n"))) return null;
+  if (view === "messages" && reviewed && !owned?.retainedField) return null;
+  return owned;
+}
+
 function ownerReviewConsequence(view: string, layer: string, { role, label }: ScreenControl): ScreenControl["consequence"] {
+  if (view === "inbox" && inboxResponses.has(layer) && role === "field" && (label === "Subject" || label === "Message")) return "destructive";
   if (view === "inbox" && (layer === "inbox-search" || layer === "inbox-list") && role === "button"
     && /^Open email in position [1-9][0-9]{0,8}$/u.test(label)) return "destructive";
   if (view === "reminders" && layer === "reminders-task-list" && role === "button"
@@ -612,11 +627,8 @@ export function exposeSuiteWebScreen(node: HTMLElement, view: View): (() => void
       if (action.kind === "cameraCapture" || action.kind === "cameraReturn") return "refused";
       if (action.kind === "fill") {
         if (typeof value !== "string" || /[^\P{Cc}\t\n]|[\u2028\u2029]/u.test(value)) return "refused";
-        const hasLineFeedOrTab = /[\t\n]/u.test(value);
-        if (hasLineFeedOrTab && !(live.element instanceof HTMLTextAreaElement)) return "refused";
-        const owned = prepareOwnedScreenFill(live.element, value);
-        if (owned === null || (hasLineFeedOrTab && owned !== undefined && (!owned.acceptsTab || value.includes("\n")))) return "refused";
-        if (wireView === "messages" && target.ownerReview && !owned?.retainedField) return "refused";
+        const owned = prepareField(wireView, screen.layer, live, value, target.ownerReview);
+        if (owned === null) return "refused";
         const fieldIsCurrent = (latest: Displayed) => sameVisit(latest, capture)
           && latest.controls.some(({ element }) => element === live.element);
         if (owned !== undefined) {

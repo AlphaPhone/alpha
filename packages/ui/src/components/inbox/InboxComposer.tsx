@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { type RefCallback, useState } from "react";
 import { ChevronDown, ChevronLeft, Cloud, CloudOff, Ellipsis, Mail, Paperclip, Send, Trash2, TriangleAlert, UserRound, X } from "lucide-react";
 import { cn, focusRing } from "../../lib/cn.ts";
 import { dockClearance } from "../../lib/styles.ts";
@@ -20,7 +20,8 @@ export type InboxComposerProps = Pick<InboxDraftStatusProps, "keeping" | "gmail"
   Partial<Pick<InboxDraftClashProps, "onRestoreMine" | "onUseSaved">> & {
     /** How the draft began, which is the screen's one title. */
     kind: keyof typeof titles;
-    thin?: { readonly backLayer?: string };
+    thin?: { readonly backLayer?: string; readonly response?: never }
+      | { readonly backLayer?: never; readonly response: { readonly subject: RefCallback<HTMLInputElement>; readonly text: RefCallback<HTMLTextAreaElement> } };
     /** The accounts the message may be sent from. */
     accounts: InboxAccount[];
     /** The account it is sent from. */
@@ -175,6 +176,8 @@ export function InboxComposer({
             <InboxDraftStatus keeping={keeping} gmail={gmail} sent={sent} onRetry={onKeepAgain} describeCopy={!!describeCopy && !unsure} />
             <input
               aria-label="Subject"
+              ref={thin?.response?.subject}
+              data-screen-value-withheld={thin?.response ? "" : undefined}
               data-alpha-suite-control={thin ? "" : undefined}
               placeholder="Subject"
               value={subject}
@@ -195,6 +198,8 @@ export function InboxComposer({
             <div className="flex min-h-41 flex-1 flex-col">
               <textarea
                 aria-label="Message"
+                ref={thin?.response?.text}
+                data-screen-value-withheld={thin?.response ? "" : undefined}
                 data-alpha-suite-control={thin ? "" : undefined}
                 placeholder="Message"
                 value={text}
