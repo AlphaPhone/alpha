@@ -533,7 +533,13 @@ it.each(accountBuilds)('Opens and titles a new note in %s through Ask Alpha (spe
   expect(await ask("What fields are visible here?")).toContain("Title (field)");
   await submit("Please fill title with Weekend plans!");
   expect(await title.inputValue()).toBe("Weekend plans!");
-  expect(await phone.locator('[data-proto-id="note-ed-body"]').inputValue()).toBe("");
+  const body = phone.locator('[data-proto-id="note-ed-body"]');
+  expect(await body.inputValue()).toBe("");
+  if (build === "launcher") {
+    await submit("Fill Note body with Pack snacks");
+    expect(await body.inputValue()).toBe("Pack snacks");
+    expect(await title.inputValue()).toBe("Weekend plans!");
+  }
 });
 
 it('Keeps native Notes editable without offering dictation while the resident is stopped (spec/app/voice/index.md, "Using the transcript fills the field dictation started in, and dictation never sends")', async () => {

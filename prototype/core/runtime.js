@@ -925,7 +925,10 @@ function bootPrototype(config = {}) {
       return seen.title + (labels.length ? "\n\n" + labels.join(", ") : "\n\nNo controls are available.");
     }
     const literal = (press || fill)[1].trim().toLowerCase();
-    const requested = press && !seen.controls.some(c => c.label.toLowerCase() === literal) ? literal.replace(/[.!?]+$/u, "") : literal;
+    const exact = seen.controls.some(c => c.label.toLowerCase() === literal);
+    const [alias, other] = !exact && fill && !seen.native && S.view === "Notes"
+      ? seen.controls.filter(c => c.field && c.el.dataset.screenLabel && c.el.getAttribute("aria-label")?.toLowerCase() === literal) : [];
+    const requested = alias && !other ? alias.label.toLowerCase() : press && !exact ? literal.replace(/[.!?]+$/u, "") : literal;
     const find = view => view?.controls.find(c => !c.disabled && c.label.toLowerCase() === requested &&
       (c.field === Boolean(fill) || (c.chooser && view.controls.filter(other => other.name.toLowerCase() === requested).length === 1)) &&
       !(view.native && c.detail === "selected" && c.el.dataset.act === "clk-ed-choice-pick"));
