@@ -1375,24 +1375,20 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
     runtime, state, store, storeView, nowShelf, nowMs, standalone, marker, readiness, shownCustomList, retainedSearch, groups, groupsFor,
   });
 
-  if (editing) {
-    return (
-      <ReminderEditorPage
-        runtime={runtime}
-        desk={state}
-        storeView={storeView}
-        standalone={standalone}
-        returnLayer={!drilledIn && searching ? remindersSearch : listLayer}
-        returnMark={retainedSearch?.mark ?? (rowVisit === undefined ? undefined : readiness)}
-        returnDrawn={retainedSearch === undefined ? undefined : (root) => drawnReminderSearch(root, retainedSearch.draft) !== undefined}
-        canDelete={state.selectedId === 0 || offersDeleteItem(state, state.selectedId)}
-        onSave={handleSaveDraft}
-        onDelete={handleDeleteItem}
-      />
-    );
-  }
-
-  return (
+  const content = editing ? (
+    <ReminderEditorPage
+      runtime={runtime}
+      desk={state}
+      storeView={storeView}
+      standalone={standalone}
+      returnLayer={!drilledIn && searching ? remindersSearch : listLayer}
+      returnMark={retainedSearch?.mark ?? (rowVisit === undefined ? undefined : readiness)}
+      returnDrawn={retainedSearch === undefined ? undefined : (root) => drawnReminderSearch(root, retainedSearch.draft) !== undefined}
+      canDelete={state.selectedId === 0 || offersDeleteItem(state, state.selectedId)}
+      onSave={handleSaveDraft}
+      onDelete={handleDeleteItem}
+    />
+  ) : (
     <>
       <section aria-label="Reminders" data-alpha-suite-layer={retainedSearch === undefined ? listLayer : remindersSearch}
         aria-busy={refreshingOverview || undefined}
@@ -1492,4 +1488,7 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
       />
     </>
   );
+  const { source } = storeView;
+  const unverified = source === "cache" || (source === "empty" ? editing : source.owner !== state.owner);
+  return <div className="contents" data-screen-withheld-view={unverified ? "" : undefined}>{content}</div>;
 }

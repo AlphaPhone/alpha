@@ -44,7 +44,7 @@ async function openRemindersOnHome(
     await page.getByRole("navigation", { name: "Apps on Home" }).getByRole("button", { name: "Reminders", exact: true }).click();
     await until(alpha, asking, Conversation, (state) => state.ready && state.context.showing.tag === "App" && state.context.showing.view === "Reminders");
   }
-  return { alpha, asking, writes };
+  return { alpha, asking, writes, close: opened.close };
 }
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone"
@@ -694,8 +694,7 @@ it('Opens grouped and completed reminders (spec/app/reminders/editor.md, "Story:
   expect(smartOffer).toEqual([["Today", undefined], ["Scheduled", undefined], ["All", undefined], ["Completed", undefined]]);
   // spec/app/reminders/index.md, "Creating, updating and moving a reminder validates its list, due time and recurrence and sends one write at a time"
   const quick = page.getByRole("textbox", { name: "Quick add reminder", exact: true });
-  const quickToday = page.getByRole("button", { name: "Today", exact: true });
-  const quickTomorrow = page.getByRole("button", { name: "Tomorrow", exact: true });
+  const dateChoice = (name: "Today" | "Tomorrow") => page.getByRole("button", { name, exact: true });
   const originalQuick = id("Quick add reminder");
   if (!originalQuick) throw new Error("Expected the overview quick entry");
   await quick.fill("Owner edit");
@@ -704,10 +703,10 @@ it('Opens grouped and completed reminders (spec/app/reminders/editor.md, "Story:
   await expect.element(quick).toHaveValue("");
   await press("Quick add reminder", "Bring spare keys");
   await press("Quick add today");
-  await expect.element(quickToday).toHaveAttribute("aria-pressed", "true");
+  await expect.element(dateChoice("Today")).toHaveAttribute("aria-pressed", "true");
   await press("Tomorrow");
-  await expect.element(quickToday).toHaveAttribute("aria-pressed", "false");
-  await expect.element(quickTomorrow).toHaveAttribute("aria-pressed", "true");
+  await expect.element(dateChoice("Today")).toHaveAttribute("aria-pressed", "false");
+  await expect.element(dateChoice("Tomorrow")).toHaveAttribute("aria-pressed", "true");
   await expect.element(quick).toHaveValue("Bring spare keys");
   expect(JSON.stringify(bridge()?.read())).not.toContain("Bring spare keys");
   await expect.element(page.getByRole("button", { name: "Add", exact: true })).toBeEnabled();
@@ -842,7 +841,7 @@ it('Opens a custom list from standalone Ask Alpha when there are no reminders ye
     createdAtMs: world.now,
     updatedAtMs: world.now,
   });
-  await openRemindersOnHome(world, "watch-app");
+  const initial = await openRemindersOnHome(world, "watch-app");
   const host: Window & { alphaSuiteScreen?: SuiteWebScreenBridge } = window;
   const bridge = () => host.alphaSuiteScreen;
   const openSecond = () => bridge()?.read()?.offer?.controls.find((control) => control.label === "Open list in position 2")?.id;
@@ -852,4 +851,27 @@ it('Opens a custom list from standalone Ask Alpha when there are no reminders ye
   const outcome = bridge()?.perform(handle);
   await expect.poll(() => outcome === "pending" ? bridge()?.status(handle) : outcome, { timeout: 4_000 }).toBe("applied");
   await expect.element(page.getByRole("heading", { name: "Private errands", exact: true })).toBeVisible();
+
+  // spec/app/reminders/index.md, "Story: Sync with the resident agent and recover across restarts"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+  await initial.close();
+  world.reminders.failStatus = 503;
+  const restored = await openRemindersOnHome(world, "watch-app");
+  await expect.element(page.getByText("Offline", { exact: true })).toBeVisible();
+  const cached = page.getByRole("button", { name: "Private errands 0", exact: true });
+  await expect.element(cached).toBeVisible();
+  expect(bridge()?.read()).toBeNull();
+  expect(screenShown("reminders", 2, false, true, false)).toBeUndefined();
+  expect(bridge()?.perform(handle)).toBe("refused");
+  await cached.click();
+  await expect.element(page.getByRole("heading", { name: "Private errands", exact: true })).toBeVisible();
+  expect(bridge()?.read()).toBeNull();
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  world.reminders.lists.splice(1);
+  world.reminders.failStatus = undefined;
+  const runtime = reminders.runtime(restored.alpha);
+  await runtime.runPromise(syncRemindersNow());
+  await until(restored.alpha, runtime, Reminders, (state) => state.sync.status === "Loaded" && !state.again);
+  await expect.element(cached).not.toBeInTheDocument();
+  await expect.poll(() => bridge()?.read()?.offer?.controls.find(({ label }) => label === "Quick add reminder")?.id).toBeDefined();
+  expect(restored.writes).toEqual([]);
 }, 20_000);
