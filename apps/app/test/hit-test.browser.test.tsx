@@ -10786,6 +10786,10 @@ describe("Browser hit-test", () => {
     await expect.element(chooser.getByRole("button", { name: "Wednesday November 25", exact: true })).toHaveAttribute("aria-current", "date");
     expect([world.calendar.phoneSaves, world.calendar.writes]).toEqual([0, []]);
 
+    const monthId = suiteOffer()?.controls.find(({ label }) => label === "Calendar month")?.id ?? "";
+    expect(monthId).not.toBe("");
+    expect(suiteBridge()?.perform(monthId, "1")).toBe("refused");
+    await expect.element(month).toHaveValue("10");
     await actThin("Calendar year", "2027");
     await expect.element(year).toHaveValue("2027");
     await actThin("Calendar year", "2026");
