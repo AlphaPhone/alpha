@@ -60,7 +60,7 @@ function shareFocus(node: HTMLElement, dock: () => HTMLElement | null) {
 }
 
 /** The floating list of `MenuItem`s. Escape, a press outside and choosing an item close it. */
-export function MenuContent({ align = "end", sideOffset = 0, collisionPadding = 8, container, overChat, className, ref, onPointerDownOutside, onInteractOutside, onEscapeKeyDown, children, ...props }: MenuContentProps) {
+export function MenuContent({ align = "end", sideOffset = 0, collisionPadding = 8, container, overChat, className, ref, onPointerDownOutside, onInteractOutside, onFocusOutside, onEscapeKeyDown, children, ...props }: MenuContentProps) {
   const scope = use(MenuScope);
   const companion = use(LayerCompanionContext);
   const dock = scope === "modal" || scope === "nonmodal" ? companion?.menuDock : undefined;
@@ -85,6 +85,10 @@ export function MenuContent({ align = "end", sideOffset = 0, collisionPadding = 
         {...surface.contentProps}
         {...props}
         {...(scope === "withheld" ? { "data-screen-withheld": "" } : {})}
+        onFocusOutside={(event) => {
+          onFocusOutside?.(event);
+          if (scope === "modal") event.preventDefault();
+        }}
         onEscapeKeyDown={(event) => {
           onEscapeKeyDown?.(event);
           if (dock && !event.defaultPrevented) companion?.escape(event);

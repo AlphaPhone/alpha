@@ -39,6 +39,13 @@ export const LayerCompanionContext = createContext<{
   readonly menuDock?: () => HTMLElement | null;
 } | undefined>(undefined);
 
+/** A dialog or sheet hosts its own assistant. Its menus keep focus inside the layer. */
+export function LayerContents({ children }: { children: ReactNode }) {
+  const companion = use(LayerCompanionContext);
+  const nested = companion?.menuDock ? { attach: companion.attach, escape: companion.escape } : companion;
+  return <LayerCompanionContext value={nested}>{children}</LayerCompanionContext>;
+}
+
 /** Provides the portal mount target for floating `@repo/ui` surfaces. */
 export function PortalContainerProvider({ container, children }: PortalContainerProviderProps) {
   return <PortalContainerContext value={container ?? undefined}>{children}</PortalContainerContext>;

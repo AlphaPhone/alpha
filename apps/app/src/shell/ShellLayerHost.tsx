@@ -66,14 +66,14 @@ export function ShellLayerHost({ alpha, portalContainer, offersLayerAssistant = 
   }), [alpha]);
   const companion = useMemo(() => {
     if (!offersLayerAssistant) return undefined;
-    if (!portalContainer || assistantOutlets.length) return assistantOutlet;
+    if (!portalContainer || !alpha.slot("assistant")) return assistantOutlet;
     return {
       ...assistantOutlet,
       menuDock: () => portalContainer.parentElement?.querySelector<HTMLElement>(
         "[data-alpha-assistant-host]:not([hidden],[inert],[data-alpha-assistant-in-layer]) [data-alpha-detent]:not([inert])",
       ) ?? null,
     };
-  }, [assistantOutlet, assistantOutlets.length, offersLayerAssistant, portalContainer]);
+  }, [alpha, assistantOutlet, offersLayerAssistant, portalContainer]);
 
   return (
     <PortalContainerProvider container={portalContainer}>
