@@ -741,6 +741,7 @@ it('Opens and fills a launcher alarm chooser through Ask Alpha and controls visi
   const available = await ask("Which controls are available?");
   expect(available).toContain("Start");
   expect(available).not.toMatch(/\bReset\b|\(disabled\)/);
+  expect(await ask("Press Reset")).toContain("couldn’t find");
   await phone.getByRole("tab", { name: "Alarms" }).click();
   await phone.getByRole("button", { name: "Add alarm", exact: true }).click();
   const sound = phone.getByRole("combobox", { name: "Alarm sound" });

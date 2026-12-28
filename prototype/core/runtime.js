@@ -768,7 +768,7 @@ function bootPrototype(config = {}) {
     for (let parent = el; parent && !parent.classList.contains("phone-main"); parent = parent.parentElement) {
       const css = getComputedStyle(parent);
       if (css.visibility !== "visible" || css.opacity === "0" || (css.pointerEvents === "none" &&
-          !(parent === el && el.matches("[data-native-control]:disabled,[data-native-control][aria-disabled=true]")))) return false;
+          !(parent === el && el.matches(":disabled,[aria-disabled=true]")))) return false;
       if (parent !== el && (css.overflowX !== "visible" || css.overflowY !== "visible") &&
           !fits(parent.getBoundingClientRect(), css.overflowX !== "visible", css.overflowY !== "visible")) return false;
     }
