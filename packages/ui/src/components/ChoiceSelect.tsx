@@ -209,7 +209,7 @@ export function ChoiceSelect({ id, label, value, choices, onValueChange, classNa
         }}>
         <DialogTitle className="shrink-0">{label}</DialogTitle>
         <div ref={listRef} role="listbox" aria-label={owned ? label : `${label} options`} data-alpha-choice-list="" data-screen-scrollport="" onKeyDown={optionKeys}
-          className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          className="-my-1 min-h-0 flex-1 overflow-y-auto overscroll-contain scroll-py-1 py-1">
           {choices.map((choice) => {
             const control = owned?.option(choice);
             return (

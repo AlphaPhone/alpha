@@ -158,11 +158,21 @@ it('Choose the date range in a launcher Calendar step (spec/app/workflows/builde
       if (option !== undefined) {
         const nested = picker.getByRole("region", { name: "Ask Alpha", exact: true });
         const prompt = nested.getByRole("textbox", { name: "Message Alpha" });
-        await expect.element(picker.getByRole("listbox", { name: field, exact: true })).toBeVisible();
+        const list = picker.getByRole("listbox", { name: field, exact: true });
+        await expect.element(list).toBeVisible();
         await expect.element(prompt).toBeVisible();
         expect(prompt.element()).toBe(composer);
         const operationId = `${id}-option`;
         await prompt.fill(`Press ${option}`);
+        if (option === "Calendar") {
+          const port = list.element();
+          if (!(port instanceof HTMLElement)) throw new Error("Step options need a scrollable list");
+          port.style.maxHeight = "65.75px";
+          const visible = () => seeScreen(document)?.controls.filter(({ control }) => control.role === "option").map(({ control }) => control.label);
+          expect(visible()).not.toContain(option);
+          list.getByRole("option", { name: option, exact: true }).element().scrollIntoView({ block: "nearest" });
+          await expect.poll(visible).toEqual([option]);
+        }
         world.ask.nextReplyChunks = [`Choosing ${option}.`];
         world.ask.nextActions = proposeDirect(world, review, operationId, { type: "screen_press", label: option });
         await nested.getByRole("button", { name: "Send", exact: true }).click();
@@ -184,6 +194,8 @@ it('Choose the date range in a launcher Calendar step (spec/app/workflows/builde
   await askChoice("Step", review.proposal.id, "Calendar");
   await askChoice("Step", "open-workflow-step", undefined, "applied", "Supplied text");
   await askChoice("Step", "restore-calendar-step", "Calendar");
+  await askChoice("Step", "reset-step", "Supplied text");
+  await askChoice("Step", "open-compact-step", undefined, "applied", "Calendar");
   const step = page.getByRole("combobox", { name: "Step", exact: true });
   await expect.element(step).toHaveTextContent("Calendar");
   expect([world.calendar.asked, world.calendar.eventReads]).toEqual([requests, []]);
