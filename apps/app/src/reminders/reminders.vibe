@@ -17,7 +17,7 @@ import { Attempts, attemptKey, fresh } from "../runtime/index.vibe"
 import { type Job, answer, applying, contained, due, fieldsOf, filledStore, hearing, reacting, started, stop, together, untimed, withFields, withoutFields } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
 import { buildMachineSyncArgs, reminderAlerts, syncAlertsWithSnapshot } from "./alerts.vibe"
-import { clearPersistedDraft, reminderEditor } from "./editor.vibe"
+import { reminderEditor, settleReminderDraft } from "./editor.vibe"
 import {
   civilDateAt,
   civilDayFromString,
@@ -650,11 +650,11 @@ function replaceItemInSnapshot(current: RemindersSnapshot, updated: ReminderItem
   }
 }
 
-function sameDatedFields(item: ReminderItemRecord, fields: DatedReminderFields): boolean {
+function sameDatedFields(item: ReminderItemRecord, fields: Pick<ReminderItemRecord, keyof DatedReminderFields>): boolean {
   return item.title === fields.title && item.notes === fields.notes && !changedTiming(item, fields)
 }
 
-function changedTiming(item: ReminderItemRecord, fields: DatedReminderFields): boolean {
+function changedTiming(item: ReminderItemRecord, fields: Pick<ReminderItemRecord, keyof DatedReminderFields>): boolean {
   return item.dueDate !== fields.dueDate || item.dueMinute !== fields.dueMinute || item.alertMinutes !== fields.alertMinutes || item.recurrence !== fields.recurrence
 }
 
@@ -826,14 +826,16 @@ effect function updateReminderItem(id: string, patch: Partial<CreateReminderInpu
   return try commitItemMutation(ctx, updated, { kind: "updateItem", item: updated })
 }
 
-effect function saveReminderDraftNow(): (ReminderItemRecord | undefined)!!(RemindersEnv | Editor.Machine | EditorDraftShelf) {
+effect function saveReminderDraftNow(fields: ReminderEditorFields): (ReminderItemRecord | undefined)!!(RemindersEnv | Editor.Machine | EditorDraftShelf) {
   const editor = try Editor.Machine
-  const fields: ReminderEditorFields = (try EditorDraftShelf).shelf.snapshot()
+  const shelf = (try EditorDraftShelf).shelf
   const state = try editor.get()
   if (!Editor.canSave(state)) return undefined
-  try contained(editor.send({ type: "save" }), "saving reminder draft")
-  if (fields.itemId !== null) {
-    const existing = (try RemindersShelf).store.findItem(fields.itemId)
+  const current = (live: Editor.Editor) => live === state && shelf.snapshot() === fields
+  if (!(try contained(editor.send({ type: "save" }, current), "saving reminder draft"))) return undefined
+  const target = fields.itemId ?? fields.creationId
+  if (target !== undefined) {
+    const existing = (try RemindersShelf).store.findItem(target)
     if (existing !== undefined && existing.revision > fields.revision) {
       const savingState = try editor.get()
       if (Editor.canConflicted(savingState, existing.revision)) {
@@ -852,21 +854,32 @@ effect function saveReminderDraftNow(): (ReminderItemRecord | undefined)!!(Remin
     recurrence: fields.recurrence,
     priority: fields.priority,
   }
-  const saved = fields.itemId === null ? try createReminderItemNow(payload) : try updateReminderItem(fields.itemId, payload)
+  const saved = fields.itemId === null ? try createReminderItemNow({ ...payload, id: fields.creationId }) : try updateReminderItem(fields.itemId, payload)
   if (saved !== undefined) {
-    const after = try editor.get()
-    if (Editor.canLanded(after)) try contained(editor.send({ type: "landed" }), "landing reminder draft")
-    else if (Editor.canClose(after)) try contained(editor.send({ type: "close" }), "closing reminder draft")
-    try clearPersistedDraft()
-  } else {
-    try contained(editor.send({ type: "reopen" }), "releasing failed reminder save")
+    const machine = try Reminders.Machine
+    const sent = try machine.get()
+    try writeAnswered()
+    const answered = try machine.get()
+    if (answered.write.outcome !== "Confirmed" && answered.sync.status === "Loading") {
+      try Stream.runHead(Stream.filter(machine.changes, (live) => live.owner !== sent.owner || live.sync.status !== "Loading"))
+    }
+    const after = try machine.get()
+    const stored = (try RemindersShelf).store.findItem(saved.id)
+    if (after.owner === sent.owner && after.write.id === sent.write.id && (after.write.outcome === "Confirmed" || after.sync.status === "Loaded")
+      && stored !== undefined && stored.revision >= saved.revision && stored.listId === saved.listId && stored.priority === saved.priority
+      && stored.completed === saved.completed && sameDatedFields(stored, saved)) {
+      const confirmed = after.write.outcome === "Confirmed" || (after.write.outcome === "Unknown" && (stored.dueDate === null || stored.agentTaskId !== null))
+      try settleReminderDraft(stored, confirmed)
+      return confirmed ? stored : undefined
+    }
   }
-  return saved
+  try contained(editor.send({ type: "reopen" }), "releasing failed reminder save")
+  return undefined
 }
 
 /** Save the current Editor draft (creating or updating the reminder), detecting conflicts and settling the Editor machine. */
 export effect function saveReminderDraft(): (ReminderItemRecord | undefined)!!(RemindersEnv | Editor.Machine | EditorDraftShelf) {
-  return try inTurn(saveReminderDraftNow())
+  return try inTurn(saveReminderDraftNow((try EditorDraftShelf).shelf.snapshot()))
 }
 
 effect function toggleReminderCompleteNow(id: string, expectedRevision?: number): void!!RemindersEnv {

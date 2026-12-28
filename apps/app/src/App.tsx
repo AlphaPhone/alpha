@@ -744,6 +744,7 @@ function IntegratedApp({ alpha, surface: given }: { readonly alpha: Alpha; reado
   const launcher = canvas?.launcher ?? false;
   const coarse = useSyncExternalStore(watchPrimaryPointer, coarsePointer, () => false);
   const [portalNode, setPortalNode] = useState<HTMLElement | null>(null);
+  const [menuShield, setMenuShield] = useState(false);
   const frame = useCallback((node: HTMLElement | null) => {
     if (!node) return;
     const stopChrome = watchChrome(node, (event) => { void alpha.runtime.runPromise(measureChrome(event)); });
@@ -808,6 +809,7 @@ function IntegratedApp({ alpha, surface: given }: { readonly alpha: Alpha; reado
   const comms = !accessOnly && isCommsView(showing);
   const side = state.textAsk.tag === "NoTextAsk" && showing === undefined && canvas?.landscape === true && (phone || coarse);
   const nativeHomeSide = phone && side;
+  const sideDock = phone && canvas?.landscape && showing !== undefined && !comms;
   const inboxLandscapeBar = !phone && showing === "Inbox" && state.assistant === "Bar" && state.textAsk.tag === "NoTextAsk"
     && canvas?.landscape === true && coarse;
   const fullScreen = state.assistant === "Full" && (phone || !side);
@@ -818,14 +820,16 @@ function IntegratedApp({ alpha, surface: given }: { readonly alpha: Alpha; reado
   const assistantCoversAccess = pageReady && accessCoveredAt(state, false, false);
   const assistantHidden = signingIn || (accessHolding && !assistantCoversAccess);
   const assistantHeld = shellFailed || (layers !== undefined && layers.assistantInert);
+  const pageInert = signingIn ? updating : inert || fullScreen || voiceOverHome;
   const frameStyle = preview
     ? { left: preview.left, top: preview.top, width: preview.width, height: preview.height, transform: `scale(${preview.scale})`, transformOrigin: "top left" }
     : canvas?.covered ? { height: canvas.visible } : undefined;
   return (
-    <ShellLayerHost alpha={alpha} portalContainer={portalNode} offersLayerAssistant={!assistantHidden && !assistantHeld}>
+    <ShellLayerHost alpha={alpha} portalContainer={portalNode} offersLayerAssistant={!assistantHidden && !assistantHeld} onMenuShieldChange={setMenuShield}>
       <main
         data-alpha-native={phone ? "" : undefined}
         data-alpha-launcher={launcher ? "" : undefined}
+        data-alpha-menu-beside-sheet={state.assistant === "Sheet" ? "" : undefined}
         data-alpha-desktop-preview={preview ? "" : undefined}
         ref={frame}
         {...swipeHandlers}
@@ -833,20 +837,21 @@ function IntegratedApp({ alpha, surface: given }: { readonly alpha: Alpha; reado
         onKeyDownCapture={(event) => choosing(event, false)}
         onFocusCapture={(event) => choosing(event, true)}
         style={frameStyle}
-        className={cn("relative mx-auto flex h-dvh w-full flex-col overflow-hidden bg-background font-sans text-base text-foreground [--alpha-call-inset-top:max(var(--alpha-native-inset-top,0px),env(safe-area-inset-top))] in-data-[alpha-camera-native]:bg-transparent in-data-[alpha-browser-under]:bg-transparent in-data-[alpha-browser-under]:bg-[linear-gradient(to_bottom,var(--background)_var(--alpha-browser-under-top),transparent_0_var(--alpha-browser-under-bottom),var(--background)_0),linear-gradient(to_right,var(--background)_var(--alpha-browser-under-left),transparent_0_var(--alpha-browser-under-right),var(--background)_0)] in-data-[alpha-call-strip-over]:pt-[calc(var(--alpha-call-inset-top)_+_4rem)]", showing === "Camera" && "bg-camera-panel", !phone && "sm:pointer-fine:max-w-103 sm:pointer-fine:border-x sm:pointer-fine:border-border/60", side && "flex-row", nativeHomeSide && "gap-4 [--alpha-home-ask-width:min(400px,46%)]", preview && "absolute m-0 rounded-panel")}
+        className={cn("relative mx-auto flex h-dvh w-full flex-col overflow-hidden bg-background font-sans text-base text-foreground [--alpha-call-inset-top:max(var(--alpha-native-inset-top,0px),env(safe-area-inset-top))] in-data-[alpha-camera-native]:bg-transparent in-data-[alpha-browser-under]:bg-transparent in-data-[alpha-browser-under]:bg-[linear-gradient(to_bottom,var(--background)_var(--alpha-browser-under-top),transparent_0_var(--alpha-browser-under-bottom),var(--background)_0),linear-gradient(to_right,var(--background)_var(--alpha-browser-under-left),transparent_0_var(--alpha-browser-under-right),var(--background)_0)] in-data-[alpha-call-strip-over]:pt-[calc(var(--alpha-call-inset-top)_+_4rem)]", showing === "Camera" && "bg-camera-panel", !phone && "sm:pointer-fine:max-w-103 sm:pointer-fine:border-x sm:pointer-fine:border-border/60", side && "flex-row", sideDock && "[--alpha-side-dock-width:min(400px,46%)] [--alpha-menu-bottom:0px]", nativeHomeSide && "gap-4 [--alpha-home-ask-width:min(400px,46%)]", preview && "absolute m-0 rounded-panel")}
       >
         <div
           data-alpha-shell-page=""
           data-alpha-comms-stage={comms ? "" : undefined}
           ref={markPage}
           className={cn(
-            "relative flex min-h-0 min-w-0 flex-1 flex-col in-data-[alpha-call-strip-over]:[--alpha-native-inset-top:0px] in-data-[alpha-call-strip-over]:[--alpha-safe-top:0px]",
+            "relative flex min-h-0 min-w-0 flex-1 flex-col in-data-[alpha-menu-shield]:isolate in-data-[alpha-call-strip-over]:[--alpha-native-inset-top:0px] in-data-[alpha-call-strip-over]:[--alpha-safe-top:0px]",
             showing !== undefined && "overflow-auto overscroll-contain",
             strip && "overflow-hidden",
             nativeHomeSide && "[--alpha-dock-overlap:0px]",
             nativeHomeSide && !launcher && "[&_[data-alpha-apps-drawer]]:top-0",
           )}
-          inert={signingIn ? updating : inert || fullScreen || voiceOverHome}
+          inert={pageInert || menuShield}
+          data-alpha-menu-background={menuShield && !pageInert ? "" : undefined}
           data-screen-shown={!signingIn && !inert && (fullScreen || voiceOverHome) ? "" : undefined}
           data-screen-lowers={!signingIn && !inert && fullScreen ? "" : undefined}
         >
@@ -905,8 +910,8 @@ function IntegratedApp({ alpha, surface: given }: { readonly alpha: Alpha; reado
             comms && state.assistant === "Bar" && "pointer-events-none",
             sheetBeside && "[&>[data-alpha-chat-scrim]]:hidden",
             !comms && "[&>:is([data-alpha-detent],[data-alpha-ghost])]:absolute [&>:is([data-alpha-detent],[data-alpha-ghost])]:inset-x-0 [&>:is([data-alpha-detent],[data-alpha-ghost])]:bottom-0 [&>:is([data-alpha-detent],[data-alpha-ghost])]:max-w-none",
-            phone && canvas?.landscape && showing !== undefined && !comms && [
-              "[&&>:is([data-alpha-detent],[data-alpha-ghost])]:start-auto [&>:is([data-alpha-detent],[data-alpha-ghost])]:w-[min(400px,46%)]",
+            sideDock && [
+              "[&&>:is([data-alpha-detent],[data-alpha-ghost])]:start-auto [&>:is([data-alpha-detent],[data-alpha-ghost])]:w-[var(--alpha-side-dock-width)]",
               "[&&>:is([data-alpha-detent],[data-alpha-ghost]):not([data-alpha-detent=bar])]:h-full [&>:is([data-alpha-detent],[data-alpha-ghost]):not([data-alpha-detent=bar])]:max-h-full",
               "[&>:is([data-alpha-detent],[data-alpha-ghost]):not([data-alpha-detent=bar])]:rounded-none [&>:is([data-alpha-detent],[data-alpha-ghost]):not([data-alpha-detent=bar])]:shadow-none",
             ],

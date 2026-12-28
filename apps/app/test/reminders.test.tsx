@@ -23,7 +23,7 @@ import { PhoneReminders, RemindersUnread } from "../src/platform/reminders.vibe"
 import { syncAlertsWithSnapshot } from "../src/reminders/alerts.vibe";
 import alertOverlayArea from "../src/reminders/alertOverlay.tsx";
 import { agentReminderLists } from "../src/reminders/agent.vibe";
-import { beginEditReminder, updateEditorDraft } from "../src/reminders/editor.vibe";
+import { beginEditReminder, beginNewReminder, updateEditorDraft } from "../src/reminders/editor.vibe";
 import remindersArea from "../src/reminders/index.tsx";
 import { advanceDueDate, civilDateAt, dueInstantMs, formatCivilDate, formatRelativeDue, quickDatePresets, snoozeTargetMs } from "../src/reminders/recurrence.ts";
 import {
@@ -65,6 +65,7 @@ const labelled = (name: string) => {
 interface AgentRecorder {
   snapshot: RemindersSnapshot;
   refuseWrites?: number;
+  refuseScheduling?: boolean;
   readsOffline?: boolean;
   readonly calls: { readonly method: string; readonly path: string; readonly query: string; readonly key: string | undefined; readonly body: Record<string, unknown> }[];
 }
@@ -138,6 +139,9 @@ function makeFakeAgentReminders(initialNowMs: number, held: readonly ReminderIte
       if (path === "/api/alpha/reminders/items" && method === "POST") {
         const item = parsed as unknown as ReminderItemRecord;
         recorder.snapshot = { ...recorder.snapshot, version: recorder.snapshot.version + 1, items: [...recorder.snapshot.items, item] };
+        if (recorder.refuseScheduling && item.dueDate !== null) {
+          return HttpClientResponse.fromWeb(request, Response.json({ error: "scheduled_task_kept" }, { status: 409 }));
+        }
         return HttpClientResponse.fromWeb(request, new Response(JSON.stringify(item), { status: 200, headers: { "content-type": "application/json" } }));
       }
       if (path.startsWith("/api/alpha/reminders/items/") && method === "PATCH") {
@@ -654,6 +658,39 @@ describe("Reminders full journeys", () => {
     await later(alpha, 5_000);
     expect({ shown: shown(), agent: recorder.snapshot.items.map((item) => item.completed), said: said("Reminders couldn't confirm the change") })
       .toEqual({ shown: ["Buy milk"], agent: [false], said: true });
+
+    // spec/app/reminders/editor.md, "Story: Create and edit a reminder safely"
+    await drawn(() => runtime.runPromise(beginNewReminder()));
+    await drawn(() => runtime.runPromise(updateEditorDraft({ title: "Pick up keys" })));
+    for (const status of [409, 503]) {
+      recorder.refuseWrites = status;
+      await drawn(() => runtime.runPromise(saveReminderDraft()));
+      await ended(status === 409 ? "Refused" : "Unknown");
+      expect(document.querySelector<HTMLInputElement>("input[aria-label='Title']")?.value).toBe("Pick up keys");
+      expect(shown()).toEqual(["Buy milk"]);
+    }
+    recorder.refuseWrites = undefined;
+    await drawn(() => runtime.runPromise(saveReminderDraft()));
+    await ended("Confirmed");
+    expect(recorder.snapshot.items.map((item) => item.title)).toEqual(["Buy milk", "Pick up keys"]);
+    expect(document.querySelector("input[aria-label='Title']")).toBeNull();
+    const creates = recorder.calls.filter((request) => request.method === "POST" && request.path === "/api/alpha/reminders/items");
+    const keys = recorder.snapshot.items[1].id;
+    expect(creates.slice(-3).map((request) => request.body.id)).toEqual([keys, keys, keys]);
+
+    recorder.refuseScheduling = true;
+    await drawn(() => runtime.runPromise(beginNewReminder()));
+    await drawn(() => runtime.runPromise(updateEditorDraft({ title: "Call", dueDate: "2026-12-24", dueMinute: 960 })));
+    await drawn(() => runtime.runPromise(saveReminderDraft()));
+    await ended("Refused");
+    const kept = recorder.snapshot.items[2];
+    expect(kept).toMatchObject({ title: "Call", revision: 1 });
+    expect(document.querySelector<HTMLInputElement>("input[aria-label='Title']")?.value).toBe("Call");
+    recorder.refuseScheduling = false;
+    await drawn(() => runtime.runPromise(updateEditorDraft({ title: "Call tomorrow" })));
+    await drawn(() => runtime.runPromise(saveReminderDraft()));
+    await ended("Confirmed");
+    expect(recorder.snapshot.items).toMatchObject([{}, {}, { id: kept.id, title: "Call tomorrow", revision: 2 }]);
   });
 
   // spec/app/reminders/alerts.md, "Story: Alert on due reminders and act from the banner"

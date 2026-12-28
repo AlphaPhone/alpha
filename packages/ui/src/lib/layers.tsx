@@ -10,6 +10,8 @@ export interface LayerEntry {
   open: boolean;
   dismiss: () => void;
   active?: () => boolean;
+  /** The shell page behind this menu must not be focusable through the assistant's shared focus scope. */
+  shieldsPage?: boolean;
   /** Grip-bearing panel, so its host can route a drag through this same layer's dismissal. */
   sheet?: HTMLElement;
 }
@@ -36,7 +38,15 @@ const LayerObserverContext = createContext<LayerObserver | undefined>(undefined)
 export const LayerCompanionContext = createContext<{
   readonly attach: (node: HTMLDivElement | null) => (() => void) | undefined;
   readonly escape: (event: KeyboardEvent) => void;
+  readonly menuDock?: () => HTMLElement | null;
 } | undefined>(undefined);
+
+/** A dialog or sheet hosts its own assistant. Its menus keep focus inside the layer. */
+export function LayerContents({ children }: { children: ReactNode }) {
+  const companion = use(LayerCompanionContext);
+  const nested = companion?.menuDock ? { attach: companion.attach, escape: companion.escape } : companion;
+  return <LayerCompanionContext value={nested}>{children}</LayerCompanionContext>;
+}
 
 /** Provides the portal mount target for floating `@repo/ui` surfaces. */
 export function PortalContainerProvider({ container, children }: PortalContainerProviderProps) {
@@ -120,7 +130,8 @@ export function useLayerRef<T extends HTMLElement>(kind: LayerKind, forwarded?: 
     activeRef.current = { node, dismiss, cleanup };
     if (kind === "DialogLayer") drawDialog(node, true);
     const sheet = node.hasAttribute("data-alpha-sheet") ? node : undefined;
-    onLayerChange?.({ id, kind, open: true, dismiss, active: () => node.isConnected, sheet });
+    const shieldsPage = kind === "MenuLayer" && node.hasAttribute("data-alpha-menu-modal");
+    onLayerChange?.({ id, kind, open: true, dismiss, active: () => node.isConnected, sheet, shieldsPage });
   }, [id, kind, onLayerChange, forwarded]);
 }
 
@@ -132,6 +143,7 @@ export function useLayerSurface<T extends HTMLElement, P extends OutsideEvent = 
   options: {
     container?: HTMLElement;
     ref?: Ref<T>;
+    companion?: () => HTMLElement | null;
     onPointerDownOutside?: (event: P) => void;
     onInteractOutside?: (event: I) => void;
   },
@@ -147,7 +159,7 @@ export function useLayerSurface<T extends HTMLElement, P extends OutsideEvent = 
     node?.addEventListener("pointerdown", rememberPointer, true);
     register(node);
   }, [register, rememberPointer]);
-  const isInside = ({ target, detail }: OutsideEvent) => (target instanceof Node && contentRef.current?.contains(target))
+  const isInside = ({ target, detail }: OutsideEvent) => (target instanceof Node && (contentRef.current?.contains(target) || options.companion?.()?.contains(target)))
     || (detail !== undefined && insideEventsRef.current.has(detail.originalEvent));
   return {
     container: options.container ?? defaultContainer,

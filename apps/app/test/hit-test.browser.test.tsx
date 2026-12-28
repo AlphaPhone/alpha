@@ -894,6 +894,13 @@ describe("Browser hit-test", () => {
     await expect.element(options).not.toBeInTheDocument();
     expect(screenReadReply(menu, true)).not.toContain("City options");
     expect(cards()).toEqual([tokyo, osaka]);
+    await pressFrom(mainDock, "launcher-world-first-options", "Tokyo options");
+    await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ outcome: "applied", operationId: "launcher-world-first-options" }));
+    await expect.element(options.getByRole("menuitem", { name: "Move down", exact: true })).toBeVisible();
+    await pressFrom(mainDock, "launcher-world-move-down", "Move down");
+    await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ outcome: "applied", operationId: "launcher-world-move-down" }));
+    await expect.element(options).not.toBeInTheDocument();
+    expect(cards()).toEqual([osaka, tokyo]);
   });
 
   // spec/app/home/index.md, "Story: What Alpha's agent may do on Home"
