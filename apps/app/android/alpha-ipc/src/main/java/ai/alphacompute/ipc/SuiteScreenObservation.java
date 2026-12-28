@@ -409,6 +409,19 @@ public final class SuiteScreenObservation {
             && "inbox".equals(profile.app().id()) && "ai.alphacompute.inbox".equals(profile.app().applicationId());
     }
 
+    public static String inboxResponseTitle(String layer) {
+        return layer == null ? null : switch (layer) {
+            case "inbox-reply" -> "Reply";
+            case "inbox-reply-all" -> "Reply all";
+            case "inbox-forward" -> "Forward";
+            default -> null;
+        };
+    }
+
+    private static boolean inboxDraftField(String role, String label) {
+        return "field".equals(role) && ("Subject".equals(label) || "Message".equals(label));
+    }
+
     public static boolean isInboxEmailPosition(String layer, String role, String label) {
         return ("inbox-list".equals(layer) || "inbox-search".equals(layer)) && "button".equals(role)
             && label != null && INBOX_EMAIL_LABEL.matcher(label).matches();
@@ -898,6 +911,9 @@ public final class SuiteScreenObservation {
             boolean photoScanReturn = PHOTO_SCAN_RETURN.equals(layer);
             boolean photoSearchableReview = PHOTO_SEARCHABLE_PDF.equals(layer);
             boolean inbox = signedInboxApp(profile);
+            String inboxResponse = inboxResponseTitle(layer);
+            boolean inboxDraft = inboxResponse != null || "inbox-compose".equals(layer);
+            if ((inboxDraft && !inbox) || (inboxResponse != null && controls.length() > 2)) return null;
             if ("inbox-signed-out".equals(layer)) {
                 return inbox && controls.length() == 0
                     ? new Offer(revision.longValue(), layer, List.of(), "Sign in to Alpha") : null;
@@ -1082,7 +1098,8 @@ public final class SuiteScreenObservation {
             };
             if (mediaInfoTitle != null && (!photos || controls.length() != 1)) return null;
             String closeMediaInfo = mediaInfoTitle == null ? null : "Close " + mediaInfoTitle.toLowerCase(Locale.ROOT);
-            String publicTitle = contactsTitle != null ? contactsTitle : alarmPicker != null ? alarmPicker.title() : switch (layer) {
+            String publicTitle = inboxResponse != null ? inboxResponse : contactsTitle != null ? contactsTitle
+                : alarmPicker != null ? alarmPicker.title() : switch (layer) {
                 case "notes-options" -> "Notes options";
                 case "notes-editor-actions", "notes-detail-actions" -> "Note actions";
                 case "notes-selection-empty", "notes-selection" -> "Select notes";
@@ -1425,6 +1442,8 @@ public final class SuiteScreenObservation {
                 if (label.regionMatches(true, 0, SCAN_MOVE_PREFIX, 0, SCAN_MOVE_PREFIX.length()) && !scannerMove) return null;
                 if (scanDocument && !scannerMove && ++scannerControls > 41) return null;
                 String requiredReview = ownerReviewConsequence(profile, layer, role, label);
+                if (inboxResponse != null && (id == null || requiredReview == null)) return null;
+                if ("inbox".equals(profile.app().id()) && !inboxDraft && inboxDraftField(role, label)) return null;
                 boolean alarmReview = savedAlarm && control.length() == 3 && clockAlarmReviewControl(role, label, id, consequence, disabled);
                 boolean photoTools = id != null && "button".equals(role) && "Photos tools".equals(label);
                 boolean photoTab = "tab".equals(role) && ("Library".equals(label) || "Albums".equals(label)) && consequence == null;
@@ -1749,6 +1768,7 @@ public final class SuiteScreenObservation {
 
     public static String ownerReviewConsequence(Profile profile, String layer, String role, String label) {
         if (opensInboxEmail(profile, layer, role, label)) return "destructive";
+        if (inboxResponseTitle(layer) != null && signedInboxApp(profile) && inboxDraftField(role, label)) return "destructive";
         if (selectsReminderList(layer, role, label) && signedRemindersApp(profile)) return "destructive";
         if (savedAlarmLabel(profile, layer, role, label)) return "destructive";
         if (WORKFLOWS_RENAME_EDITED.equals(layer)) {
@@ -1899,6 +1919,12 @@ public final class SuiteScreenObservation {
     }
 
     public static boolean acceptsInput(Profile profile, String layer, String role, String label, String value) {
+        if ("inbox-compose".equals(layer) || inboxResponseTitle(layer) != null) {
+            return signedInboxApp(profile) && inboxDraftField(role, label) && value != null && value.length() <= 4_000
+                && value.codePoints().noneMatch(code -> (Character.isISOControl(code) && !("Message".equals(label) && (code == '\n' || code == '\t')))
+                    || code == 0x2028 || code == 0x2029 || Character.getType(code) == Character.SURROGATE);
+        }
+        if (profile != null && "inbox".equals(profile.app().id()) && inboxDraftField(role, label)) return false;
         if (SLACK_NEW_DM.equals(layer) || SLACK_PERSON.equals(label)) {
             return profile != null && APP_ACTION.equals(profile.carrier()) && "slack".equals(profile.app().id())
                 && SLACK_NEW_DM.equals(layer) && "field".equals(role) && SLACK_PERSON.equals(label)

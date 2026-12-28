@@ -1650,8 +1650,13 @@ final class AlphaNativeScreen {
                     : "Notes\n\nGoing back can save changes to the note.";
             }
             String text = value.isEmpty() ? "Clear the field." : value;
-            if ("inbox".equals(app) && INBOX_COMPOSE.equals(layer)) {
-                return text + "\n\nInbox\n\nThis replaces the field in the open draft. It won’t send the email.";
+            String response = SuiteScreenObservation.inboxResponseTitle(layer);
+            if ("inbox".equals(app) && (response != null || INBOX_COMPOSE.equals(layer))) {
+                String draft = response == null ? "Inbox" : "Inbox · " + response;
+                String change = "inbox-forward".equals(layer) && "Message".equals(control.label())
+                    ? "This replaces the entire message, including the forwarded text."
+                    : "This replaces the field in the open draft.";
+                return text + "\n\n" + draft + "\n\n" + change + " It won’t send the email.";
             }
             if ("workflows".equals(app) && (WORKFLOWS_EDITOR.equals(layer) || SuiteScreenObservation.WORKFLOWS_AUTOMATION_DRAFT.equals(layer))) {
                 return text + "\n\nWorkflows\n\nThis edits the new draft. It won’t save, schedule or run it.";

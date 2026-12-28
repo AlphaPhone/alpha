@@ -63,17 +63,27 @@ const pendingScreenResult = Schema.decodeUnknownOption(Schema.fromJsonString(Sch
 
 const dedicatedPress = /^(?:send|resend|call|dial|place call|voice call|video call|approve|confirm|allow|authorize)$/iu;
 const withheldFill: UnavailableControl = { type: "unavailable", action: "screen_fill", label: "" };
+const inboxResponseTitles: ReadonlyMap<string, string> = new Map([
+  ["inbox-reply", "Reply"],
+  ["inbox-reply-all", "Reply all"],
+  ["inbox-forward", "Forward"],
+]);
 
 function screenWords(text: string): string {
   return text.replace(/^(?:please[ ,]+|(?:can|could|would) you (?:please )?)(?=(?:press|tap|click|fill) )/iu, "");
 }
 
 /** Resolve field aliases and reviewed qualifiers against the current screen only. */
-function namedScreenRequest(request: string, { controls, view, layer, truncated }: ScreenDescription): string | undefined {
+function namedScreenRequest(request: string, { controls, view, layer, text, truncated }: ScreenDescription): string | undefined {
+  const response = layer === undefined ? undefined : inboxResponseTitles.get(layer);
+  if (response && (view !== "inbox" || text !== response || truncated
+    || controls.some(({ role, label, consequence, disabled, value, answers }) => role !== "field" || (label !== "Subject" && label !== "Message")
+      || consequence !== "destructive" || disabled || value !== undefined || answers)
+    || new Set(controls.map(({ label }) => label)).size !== controls.length)) return undefined;
   if (view === "inbox") {
     const edit = /^(?:(edit (?:the )?email (?:title|subject) to(?: be)?)|draft email (?:text|body))(?: (.*))?$/iu.exec(request);
     if (edit) {
-      if (truncated || (layer !== undefined && layer !== "inbox-compose")) return undefined;
+      if (truncated || (layer !== undefined && layer !== "inbox-compose" && !response)) return undefined;
       for (const name of ["Subject", "Message"]) {
         const [field, duplicate] = controls.filter((c) => c.label.toLowerCase() === name.toLowerCase());
         if (!field || duplicate || field.role !== "field" || field.label !== name || field.disabled) return undefined;
@@ -1026,6 +1036,7 @@ const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
   ])],
   ["inbox", new Map([
     ["inbox-compose", "Compose email"],
+    ...inboxResponseTitles,
     ["inbox-list", "Inbox"],
     ["inbox-menu", "Mail options"],
     ["inbox-message", "Email"],

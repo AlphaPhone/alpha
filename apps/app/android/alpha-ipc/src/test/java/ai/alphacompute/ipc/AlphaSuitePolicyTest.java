@@ -1296,6 +1296,65 @@ public final class AlphaSuitePolicyTest {
         assertNull(SuiteScreenObservation.offer(inbox, list.replace("Search email", "Private subject")));
     }
 
+    // spec/app/inbox/drafts.md, "Story: Write a message"
+    @Test public void admitsOnlyReviewedSubjectAndMessageOnSignedRepliesAndForwards() {
+        var app = AlphaSuitePolicy.defaults().ruleForView("Inbox");
+        var inbox = new SuiteScreenObservation.Profile(app, SuiteScreenObservation.APP_ACTION);
+        var wrongPackage = new SuiteScreenObservation.Profile(new AlphaSuitePolicy.AppRule(app.id(), app.view(), app.surface(),
+            "com.example.other", app.agentRoutePrefixes(), app.cloudRoutePrefixes(), app.secureStoreSlots(), false), inbox.carrier());
+        String draft = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"inbox","layer":"%s","revision":10,"controls":[%s]}
+            """;
+        String field = """
+            {"role":"field","label":"%s","consequence":"destructive","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c%s"}
+            """;
+        String subject = field.formatted("Subject", 1);
+        String message = field.formatted("Message", 2);
+        String fields = subject + "," + message;
+        for (String layer : List.of("inbox-reply", "inbox-reply-all", "inbox-forward")) {
+            String offered = draft.formatted(layer, fields);
+            assertEquals(2, SuiteScreenObservation.offer(inbox, offered).controls().size());
+            for (String single : List.of(subject, message)) {
+                var visible = SuiteScreenObservation.offer(inbox, draft.formatted(layer, single)).controls().get(0);
+                assertEquals("destructive", SuiteScreenObservation.ownerReviewConsequence(inbox, layer, visible.role(), visible.label()));
+                assertTrue(SuiteScreenObservation.acceptsInput(inbox, layer, visible.role(), visible.label(), "New text"));
+            }
+            for (var other : List.of(wrongPackage, new SuiteScreenObservation.Profile(app, SuiteScreenObservation.ACTION),
+                new SuiteScreenObservation.Profile(app, inbox.carrier(), true))) {
+                assertNull(SuiteScreenObservation.offer(other, offered));
+                assertNull(SuiteScreenObservation.ownerReviewConsequence(other, layer, "field", "Message"));
+                assertFalse(SuiteScreenObservation.acceptsInput(other, layer, "field", "Message", "Text"));
+            }
+            for (String invalid : List.of("", fields.replace("Subject", "Message"), fields.replace("b63c1", "b63c2"),
+                fields.replace("Subject", "To"), fields.replace("Message", "Cc"), fields.replace("Subject", "Send"),
+                fields.replace("\"field\"", "\"button\""), fields.replace("destructive", "outward"),
+                fields.replace(",\"consequence\":\"destructive\"", ""), fields.replace(",\"id\"", ",\"value\":\"private\",\"id\""),
+                fields.replace(",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c1\"", ""),
+                fields.replace(",\"id\"", ",\"disabled\":true,\"id\""),
+                message + ",{\"role\":\"button\",\"label\":\"Back from draft\",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c1\"}")) {
+                assertNull(SuiteScreenObservation.offer(inbox, draft.formatted(layer, invalid)));
+            }
+            for (String separator : List.of("\n", "\t")) {
+                assertTrue(SuiteScreenObservation.acceptsInput(inbox, layer, "field", "Message", "First" + separator + "second"));
+                assertFalse(SuiteScreenObservation.acceptsInput(inbox, layer, "field", "Subject", "First" + separator + "second"));
+            }
+            for (String invalid : List.of("\r", "\u2028", "\u2029", "a".repeat(4_001))) {
+                assertFalse(SuiteScreenObservation.acceptsInput(inbox, layer, "field", "Subject", invalid));
+                assertFalse(SuiteScreenObservation.acceptsInput(inbox, layer, "field", "Message", invalid));
+            }
+            assertFalse(SuiteScreenObservation.acceptsInput(inbox, layer, "field", "To", "Text"));
+            assertFalse(SuiteScreenObservation.acceptsInput(inbox, layer, "button", "Subject", "Text"));
+        }
+        String fresh = fields.replace(",\"consequence\":\"destructive\"", "");
+        assertNotNull(SuiteScreenObservation.offer(inbox, draft.formatted("inbox-compose", fresh)));
+        assertNull(SuiteScreenObservation.offer(inbox, draft.formatted("inbox-compose", fields)));
+        for (String other : List.of("inbox-reply-draft", "inbox-message", "inbox-forwarded")) {
+            assertNull(SuiteScreenObservation.offer(inbox, draft.formatted(other, fields)));
+            assertNull(SuiteScreenObservation.offer(inbox, draft.formatted(other, fresh)));
+            assertFalse(SuiteScreenObservation.acceptsInput(inbox, other, "field", "Message", "Text"));
+        }
+    }
+
     @Test public void admitsFixedDraftControlsOnTheSignedSavedAlarmEditor() {
         var policy = AlphaSuitePolicy.defaults();
         var clock = new SuiteScreenObservation.Profile(policy.ruleForView("Clock"), SuiteScreenObservation.APP_ACTION);
