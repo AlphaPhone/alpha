@@ -342,6 +342,7 @@ function chosen(element: Element): boolean {
 
 function valueOf(element: Element, role: Role, surface: VisibleSurface): string | undefined {
   if (role === "toggle") {
+    if (element.hasAttribute("aria-pressed") && element.hasAttribute("data-screen-value-withheld")) return undefined;
     const stated = element.getAttribute("aria-checked") ?? element.getAttribute("aria-pressed");
     if (stated === "mixed") return "mixed";
     return stated === "true" || (stated === null && element instanceof HTMLInputElement && element.checked) ? "on" : "off";
