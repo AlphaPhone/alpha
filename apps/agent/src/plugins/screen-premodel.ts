@@ -73,18 +73,19 @@ const nativeMessageTitle = "Email";
 const inboxActionsTitle = "Message actions";
 const inboxActions = new Set(inboxResponseTitles.values());
 const inboxReaderButtons = new Set(["Back to the list", "More actions"]);
+const nativeInboxButtons = new Set(["Back", ...inboxActions, "Restore to Inbox"]);
 
 function validInboxReader({ view, layer, text, controls, truncated }: ScreenDescription): boolean {
   const menu = layer === "inbox-message-actions";
   if (!menu && layer !== "inbox-message") return true;
-  if (view !== "inbox") return false;
-  if (!menu && text === nativeMessageTitle) return !controls.some(({ label }) => inboxReaderButtons.has(label));
-  if (truncated || text !== (menu ? inboxActionsTitle : inboxMessageTitle)) return false;
-  const allowed = menu ? inboxActions : inboxReaderButtons;
+  if (view !== "inbox" || truncated || controls.length === 0) return false;
+  const native = !menu && text === nativeMessageTitle;
+  if (!native && text !== (menu ? inboxActionsTitle : inboxMessageTitle)) return false;
+  const allowed = native ? nativeInboxButtons : menu ? inboxActions : inboxReaderButtons;
   const labels = new Set(controls.map(({ label }) => label));
-  return labels.size === controls.length && (menu ? labels.size > 0 : labels.has("Back to the list"))
+  return labels.size === controls.length && (native || menu || labels.has("Back to the list"))
     && controls.every(({ role, label, disabled, value, answers, consequence }) => role === "button" && allowed.has(label)
-      && !disabled && value === undefined && !answers && consequence === undefined);
+      && !disabled && value === undefined && !answers && consequence === (label === "Restore to Inbox" ? "outward" : undefined));
 }
 
 function screenWords(text: string): string {

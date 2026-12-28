@@ -4213,8 +4213,17 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           }
         }
         const replyAction = messageActions.displayed[0];
-        expect(await ask("Press Reply", { ...reader, reading: { ...reader.reading, text: "Email" }, displayed: [replyAction] }))
-          .toMatchObject(proposal({ type: "screen_press", label: "Reply" }));
+        const nativeReader = { ...reader, reading: { ...reader.reading, text: "Email" },
+          displayed: [replyAction, { role: "button", label: "Restore to Inbox", consequence: "outward" }] } as const;
+        expect(await ask("Press Reply", nativeReader)).toMatchObject(proposal({ type: "screen_press", label: "Reply" }));
+        for (const extra of [
+          { role: "field", label: "Message" }, { role: "button", label: "Private mail" }, { role: "button", label: "Restore to Inbox" },
+          { ...replyAction, value: "Private reply" },
+        ] as const) {
+          const malformed = { ...nativeReader, displayed: [replyAction, extra] };
+          await expectUnavailable("Press Reply", malformed);
+          expect(await ask("What is on this screen", malformed)).toMatchObject(unavailable);
+        }
         const onlyReplyAll = { ...messageActions, displayed: [messageActions.displayed[1]] };
         expect(await ask("Press Reply all", onlyReplyAll)).toMatchObject(proposal({ type: "screen_press", label: "Reply all" }));
         await expectUnavailable("Press Reply", onlyReplyAll);

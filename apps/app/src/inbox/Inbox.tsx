@@ -47,7 +47,7 @@ import type { Offers } from "./suggestion.vibe";
 import type { Machine as Offering } from "../../gen/app__inbox__suggestion.effect.vibe";
 import type { ContactAddresses, Incoming } from "./adding.vibe";
 import type { Machine as Adding } from "../../gen/app__inbox__adding.effect.vibe";
-import { type Beginning, Letters, acceptable, begin, openGmailDraft } from "./composer.vibe";
+import { type Beginning, Letters, acceptable, addressOf, begin, openGmailDraft } from "./composer.vibe";
 import { type Letter, Mail, revisionOf } from "./gmail.vibe";
 import { gmailAuthorizationWindow } from "./authorization.vibe";
 import { MailSignIn } from "./mailbox.vibe";
@@ -109,7 +109,6 @@ const besideTheLetter = (previous: Composer | undefined, next: Composer | undefi
 
 /** The name a sender wrote, else the address. */
 const senderName = (from: string) => from.replace(/<[^>]*>/u, "").replace(/"/gu, "").trim() || from;
-const senderAddress = (from: string) => /<([^>]+)>/u.exec(from)?.[1] ?? from;
 
 /** Why the list has nothing to show, as the list's state says it, else that the accounts are being checked or could not be; none where it has rows to show or is reading. */
 function emptyOf(s: Mailbox): InboxListStateKind | undefined {
@@ -449,8 +448,10 @@ function StandaloneChat({ runtime, state }: { runtime: Runtime; state: MessageVi
 
 /** The message open: its body, links and attachments each reviewed before use, its marks, Archive and Trash, Retry and Ask Alpha. */
 function Opened({ runtime, list, onRefresh, onBegin, thinList }: {
-  runtime: Runtime; list: Mailbox; onRefresh: (() => void) | undefined; onBegin: (beginning: Beginning) => (() => void) | undefined; thinList?: InboxListVisit;
+  runtime: Runtime; list: Mailbox; onRefresh: (() => void) | undefined; onBegin: (beginning: Beginning) => (() => Promise<boolean>) | undefined; thinList?: InboxListVisit;
 }) {
+  type Response = keyof typeof inboxResponseLayers;
+  const opening = useRef<{ readonly kind: Response; readonly item: HTMLDivElement; accepted: boolean } | undefined>(undefined);
   const { state, can, send } = useMessage(runtime);
   const standalone = use(StandaloneView) === "Inbox";
   const readerRef = useRef<HTMLDivElement>(null);
@@ -618,14 +619,13 @@ function Opened({ runtime, list, onRefresh, onBegin, thinList }: {
     const position = threadPage.offset + at;
     return [{ position, sender: senderName(message.from), date: arrived(message.receivedAt, today), snippet: decodeHtmlEntities(message.snippet), onOpen: selectPosition(position, false) }];
   });
-  const from = senderAddress(card?.from ?? "");
+  const from = addressOf(card?.from ?? "");
   const replyTo = original && "replyTo" in original && typeof original.replyTo === "string" ? original.replyTo : undefined;
   const answered = original === undefined || read === undefined ? undefined : {
     id: original.id, from: original.from, replyTo, others: [...original.to, ...original.cc], subject: original.subject,
     body: read.bodyText, historyId: original.metadata.historyId, files,
   };
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/inbox/letter.md, "Story: Begin a draft"
-  type Response = keyof typeof inboxResponseLayers;
   const online = thinList && visit && answered && !state.fromPhone && !list.saved && list.signedIn && access.grant.read && mail.ownerConfirmed()
     ? thinList : undefined;
   const writable = (drafts: Composer) => {
@@ -634,11 +634,20 @@ function Opened({ runtime, list, onRefresh, onBegin, thinList }: {
     return reader !== undefined && reader.available === read && reader.selected.signedIn && !reader.selected.saved
       && accessOf(reader.selected, state.account).grant.read;
   };
-  const response = (kind: Response) => loaded ? onBegin({ kind, account: state.account, message: answered, ...(online && { current: writable }) }) : undefined;
+  const response = (kind: Response) => {
+    const open = loaded ? onBegin({ kind, account: state.account, message: answered, ...(online && { current: writable }) }) : undefined;
+    if (!open) return undefined;
+    return () => {
+      const press = opening.current;
+      opening.current = undefined;
+      if (!press?.item.isConnected || press.kind !== kind) void open();
+      else void open().then((accepted) => { press.accepted = accepted; });
+    };
+  };
   const onReply = response("Reply");
   const onReplyAll = new Set([...(card?.to ?? []), ...(card?.cc ?? [])].map((one) => one.toLowerCase())).size > 1 ? response("ReplyAll") : undefined;
   const onForward = response("Forward");
-  const canReply = answered && (acceptable(answered.replyTo ?? "") || acceptable(senderAddress(answered.from).trim()));
+  const canReply = answered && (acceptable(answered.replyTo ?? "") || acceptable(addressOf(answered.from)));
   const messageActions = () => {
     if (!online || !(canReply && onReply) && !(onForward && files.length === 0)) return undefined;
     const { made, session } = online.drafts;
@@ -657,9 +666,11 @@ function Opened({ runtime, list, onRefresh, onBegin, thinList }: {
           if (!panel?.id || opener?.getAttribute("aria-controls") !== panel.id || opener.getAttribute("aria-expanded") !== "true"
             || !screenFullyVisible(item) || !writable(writing())) return undefined;
           const generation = mail.generation(state.account), owner = mail.generation();
+          const press = { kind, item, accepted: false };
+          opening.current = press;
           return (anchor) => {
             const after = writing();
-            return !panel.isConnected && after.open && after.session === session && after.letter.kind === kind
+            return press.accepted && !panel.isConnected && after.open && after.session === session && after.letter.kind === kind
               && after.letter.account === state.account && after.letter.id === made + 1
               && anchor.getAttribute("data-alpha-draft") === `${session}/${state.account}/${made + 1}/${generation}`
               && mail.ownerConfirmed() && mail.generation() === owner && mail.generation(state.account) === generation;
@@ -1225,7 +1236,7 @@ function InboxReady({
   const onBegin = (beginning: Beginning) => {
     const event = { type: "compose", kind: beginning.kind, account: beginning.account, others: 0, files: 0, mib: 0 } as const;
     return beginning.account !== 0 && drafts.can({ ...event, replyTo: false, addressable: true, forwardable: false, policy: { files: 0, mib: 0 } }, "Owner")
-      ? () => void runtime.runPromise(begin(beginning))
+      ? () => runtime.runPromise(begin(beginning))
       : undefined;
   };
   const cards = (number: number) => mail.card(number);
