@@ -436,7 +436,14 @@ it('Picks a visible Browser tab by its original position in the launcher (spec/a
   await submit("Press New tab");
   expect(await control("browser-address-input").inputValue()).toBe("");
   await page.keyboard.press("Escape");
+  expect(await offer()).toContain("Go (disabled)");
+  const available = await ask("Which controls are available?");
+  expect(available).toContain("Search Google or type a URL (field)");
+  expect(available).not.toMatch(/\bGo\b|\(disabled\)/);
   await search.fill("local unsent words");
+  const enabled = await ask("List the enabled controls");
+  expect(enabled).toMatch(/\bGo\b/);
+  expect(enabled).not.toContain("local unsent words");
   await submit("Press Tabs");
   const onBlank = await offer();
   expect(onBlank).toContain("Open tab in position 1");

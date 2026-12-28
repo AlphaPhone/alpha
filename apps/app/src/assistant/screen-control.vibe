@@ -142,7 +142,7 @@ function requestedControl(seen: SeenScreen, words: string, press: string | undef
     ? match : undefined
 }
 
-type ScreenList = { readonly role: "field" | "button" | "preset"; readonly enabledOnly: boolean }
+type ScreenList = { readonly role: "field" | "button" | "preset" | "control"; readonly enabledOnly: boolean }
 type ScreenFocus = "screen" | "sections" | "agenda" | ScreenList
 
 export type ScreenRead = { readonly kind: "unavailable" } | {
@@ -161,9 +161,9 @@ function hasScreenWords(description: ScreenDescription): boolean {
 /** Whole questions that ask only for the mounted screen, independent of the app or layer. */
 export function publicScreenFocus(request: string): ScreenList | "screen" | undefined {
   const topic = (controlQuestion.exec(request) ?? listControls.exec(request))?.[1]?.toLowerCase()
-  if (topic === "fields" || topic === "buttons") return {
-    role: topic === "fields" ? "field" : "button", enabledOnly: /\b(?:available|enabled)\b/iu.test(request),
-  }
+  const enabledOnly = /\b(?:available|enabled)\b/iu.test(request)
+  if (topic === "controls" && enabledOnly) return { role: "control", enabledOnly }
+  if (topic === "fields" || topic === "buttons") return { role: topic === "fields" ? "field" : "button", enabledOnly }
   return topic || explicitScreenRead.test(request) || panelQuestion.test(request) ? "screen" : undefined
 }
 
@@ -377,7 +377,7 @@ function screenListReply({ role, enabledOnly }: ScreenList, seen: SeenScreen, de
       const duration = /^Start (\d{1,3}m) timer$/u.exec(control.label)?.[1]
       return duration && element.textContent?.trim() === duration ? [duration] : []
     }
-    return control.role === role ? [readControl(control)] : []
+    return role === "control" || control.role === role ? [readControl(control)] : []
   })
   const context = [...new Set([heading, description.layer ?? description.tab ?? seen.heading])].filter(Boolean).join(" · ")
   const subject = role === "preset" ? "preset durations" : `${role}s`
