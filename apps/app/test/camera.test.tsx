@@ -18,6 +18,7 @@ import { openChatCamera } from "../src/assistant/chat-camera.vibe";
 import { MediaReview } from "../src/assistant/media-review.vibe";
 import type { Place } from "../src/areas.ts";
 import { CameraAssets, capturedPhotoName, requestCapture, type CaptureAnswer } from "../src/camera/camera.vibe";
+import { screenReadCommand, screenReadReply, screenShown } from "../src/assistant/screen-control.vibe";
 import { seeScreen } from "../src/assistant/screen-dom.ts";
 import camera from "../src/camera/index.tsx";
 import photosArea from "../src/photos/index.tsx";
@@ -639,6 +640,13 @@ describe("Camera on a phone", () => {
     const runtime = camera.runtime(alpha);
     await press("Camera");
     await until(alpha, runtime, Machine, (state) => state.showing && state.phase === "Starting");
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    const available = () => {
+      const words = "Which controls are available?";
+      const read = screenReadCommand(words, screenShown("camera", 1, false, true, false, words));
+      return read && screenReadReply(read, true);
+    };
+    expect(available()).not.toContain("Video mode");
     const root = document.querySelector<HTMLElement>("[data-alpha-camera-root]");
     const viewfinder = document.querySelector<HTMLElement>("[data-alpha-camera=viewfinder]");
     const video = viewfinder?.querySelector<HTMLVideoElement>("video");
@@ -651,6 +659,7 @@ describe("Camera on a phone", () => {
     ]).toEqual([true, false, true, true, true]);
     await drawn(() => gate.resolve());
     await until(alpha, runtime, Machine, (state) => state.phase === "Ready");
+    expect(available()).toContain("Video mode");
     expect([
       root?.hasAttribute("data-alpha-camera-native"),
       video?.classList.contains("invisible"),
