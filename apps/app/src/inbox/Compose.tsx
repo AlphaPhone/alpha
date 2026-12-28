@@ -98,6 +98,62 @@ function useLettersStore(runtime: ComposeProps["runtime"]) {
   return store;
 }
 
+// spec/app/inbox/letter.md, "Story: Change a draft"
+const write = { type: "write", now: untimed } as const;
+
+function draftEdits({ runtime, state, words, mail, lettersStore, writable }: {
+  runtime: ComposeProps["runtime"];
+  state: Composer;
+  words: Words;
+  mail: Mail.Shape;
+  lettersStore: Letters.Shape;
+  writable: () => boolean;
+}) {
+  const { letter } = state;
+  const draft = letter.id;
+  const writeWords = (next: Partial<Words>, current?: (live: Composer) => boolean) => {
+    if (!writable()) return;
+    const before = lettersStore.words(draft);
+    const changed = { ...before, ...next };
+    lettersStore.set(draft, changed);
+    const guard = current && ((live: Composer) => lettersStore.words(draft) === changed && current(live));
+    return runtime.runPromiseExit(Effect.flatMap(Writing, (machine) => machine.send(write, From.owner, guard))).then((outcome) => {
+      if (Exit.isSuccess(outcome)) return changed;
+      if (lettersStore.words(draft) === changed) lettersStore.set(draft, before);
+      return undefined;
+    });
+  };
+  const generation = mail.generation(letter.account);
+  const responseField = (field: "subject" | "text") => (input: HTMLInputElement | HTMLTextAreaElement | null) => {
+    if (!input) return;
+    const release = bindScreenControlVisit(input, words);
+    const unbind = bindScreenFill(input, (value) => {
+      const current = (live: Composer, revision: number) => {
+        const mailbox = runtime.runSync(Effect.flatMap(List, (machine) => machine.get()));
+        return live.open && !live.leaving && !live.discarding && live.session === state.session
+          && live.letter.id === draft && live.letter.account === letter.account && live.letter.revision === revision
+          && mailbox.signedIn && mailbox.selected.account === letter.account && accessOf(mailbox, letter.account).grant.read
+          && mail.ownerConfirmed() && mail.generation(letter.account) === generation && !isScreenTargetProtected(input);
+      };
+      const writing = () => runtime.runSync(Effect.flatMap(Writing, (machine) => machine.get()));
+      const shown = field === "text" ? words.text.replace(/\r\n?/gu, "\n") : words.subject;
+      if (input.value !== shown || lettersStore.words(draft) !== words || !current(writing(), letter.revision)) return undefined;
+      let changed: Words | undefined;
+      return {
+        retainedField: true,
+        apply: () => {
+          void writeWords({ [field]: value }, (live) => current(live, letter.revision))?.then((written) => { changed = written; });
+        },
+        confirmed: () => changed !== undefined && lettersStore.words(draft) === changed && input.value === value
+          && current(writing(), letter.revision + 1),
+      };
+    });
+    return () => { unbind(); release(); };
+  };
+  const change = (next: Partial<Words>) => { void writeWords(next); };
+  return { change, generation, responseField };
+}
+
 const requestDiscard = { type: "askDiscard" } as const;
 
 // spec/app/inbox/drafts.md, "Discarding asks the owner first, and then forgets the draft on the phone"
@@ -171,22 +227,7 @@ export function Compose({ runtime, list, backLayer }: ComposeProps) {
   const contactTicket = contactState.people.ticket;
   const closeContacts = { type: "closePeople" } as const;
   const morePeople = { type: "morePeople", draft } as const;
-  const write = { type: "write", now: untimed } as const;
-  // spec/app/inbox/letter.md, "Story: Change a draft"
-  const change = (next: Partial<Words>, current?: (live: Composer) => boolean) => {
-    if (!can(write, "Owner")) return;
-    const before = lettersStore.words(draft);
-    const changed = { ...before, ...next };
-    lettersStore.set(draft, changed);
-    const result = current
-      ? runtime.runPromiseExit(Writing.use((machine) => machine.send(write, From.owner, (live) => lettersStore.words(draft) === changed && current(live))))
-      : send(write, From.owner);
-    return result.then((outcome) => {
-      if (Exit.isSuccess(outcome)) return changed;
-      if (lettersStore.words(draft) === changed) lettersStore.set(draft, before);
-      return undefined;
-    });
-  };
+  const { change, generation, responseField } = draftEdits({ runtime, state, words, mail, lettersStore, writable: () => can(write, "Owner") });
   const line = (name: "to" | "cc" | "bcc") => ({
     recipients: words[name].map((address) => ({ address, valid: acceptable(address) })),
     value: typing[name],
@@ -283,33 +324,7 @@ export function Compose({ runtime, list, backLayer }: ComposeProps) {
   const describeCopy = readable && letter.kind === "Fresh" && plainDraft && !thinDraft && (letter.sending === 0 || letter.use !== "ToSend");
   const layer = !thinDraft ? undefined : letter.kind === "Fresh" ? inboxComposeLayer
     : readable && letter.kind !== "Saved" ? inboxResponseLayers[letter.kind] : undefined;
-  const generation = mail.generation(letter.account);
-  const responseField = (field: "subject" | "text") => (input: HTMLInputElement | HTMLTextAreaElement | null) => {
-    if (!input) return;
-    const release = bindScreenControlVisit(input, words);
-    const unbind = bindScreenFill(input, (value) => {
-      const current = (live: Composer, revision: number) => {
-        const mailbox = runtime.runSync(List.use((machine) => machine.get()));
-        return live.open && !live.leaving && !live.discarding && live.session === state.session
-          && live.letter.id === draft && live.letter.account === letter.account && live.letter.revision === revision
-          && mailbox.signedIn && mailbox.selected.account === letter.account && accessOf(mailbox, letter.account).grant.read
-          && mail.ownerConfirmed() && mail.generation(letter.account) === generation && !isScreenTargetProtected(input);
-      };
-      const writing = () => runtime.runSync(Writing.use((machine) => machine.get()));
-      const shown = field === "text" ? words.text.replace(/\r\n?/gu, "\n") : words.subject;
-      if (input.value !== shown || lettersStore.words(draft) !== words || !current(writing(), letter.revision)) return undefined;
-      let changed: Words | undefined;
-      return {
-        retainedField: true,
-        apply: () => {
-          void change({ [field]: value }, (live) => current(live, letter.revision))?.then((written) => { changed = written; });
-        },
-        confirmed: () => changed !== undefined && lettersStore.words(draft) === changed && input.value === value
-          && current(writing(), letter.revision + 1),
-      };
-    });
-    return () => { unbind(); release(); };
-  };
+
   const checkingSent = state.checking === draft && state.check.status === "Loading";
   const outcomeProps: InboxSendOutcomeProps | undefined = outcomeKind === undefined ? undefined : {
     outcome: outcomeKind,
