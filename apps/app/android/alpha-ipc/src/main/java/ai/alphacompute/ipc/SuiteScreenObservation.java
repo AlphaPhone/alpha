@@ -409,13 +409,24 @@ public final class SuiteScreenObservation {
             && "inbox".equals(profile.app().id()) && "ai.alphacompute.inbox".equals(profile.app().applicationId());
     }
 
+    private static final Map<String, String> INBOX_RESPONSE_TITLES = Map.of(
+        "inbox-reply", "Reply", "inbox-reply-all", "Reply all", "inbox-forward", "Forward");
+    private static final String INBOX_MESSAGE = "inbox-message";
+    private static final String INBOX_MESSAGE_ACTIONS = "inbox-message-actions";
+    private static final String INBOX_BACK = "Back to the list";
+
     public static String inboxResponseTitle(String layer) {
-        return layer == null ? null : switch (layer) {
-            case "inbox-reply" -> "Reply";
-            case "inbox-reply-all" -> "Reply all";
-            case "inbox-forward" -> "Forward";
-            default -> null;
-        };
+        return layer == null ? null : INBOX_RESPONSE_TITLES.get(layer);
+    }
+
+    private static String inboxReaderLayer(String label) {
+        if (INBOX_BACK.equals(label) || "More actions".equals(label)) return INBOX_MESSAGE;
+        return label != null && INBOX_RESPONSE_TITLES.containsValue(label) ? INBOX_MESSAGE_ACTIONS : null;
+    }
+
+    public static boolean opensInboxResponse(Profile profile, String layer, String role, String label) {
+        return signedInboxApp(profile) && "button".equals(role) && !INBOX_BACK.equals(label)
+            && layer != null && layer.equals(inboxReaderLayer(label));
     }
 
     private static boolean inboxDraftField(String role, String label) {
@@ -926,7 +937,8 @@ public final class SuiteScreenObservation {
             boolean inboxFolders = "inbox-folders".equals(layer);
             if (inboxFolders && (!inbox || controls.length() > INBOX_MORE_FOLDERS.size())) return null;
             boolean inboxFailedList = "inbox-list-unreachable".equals(layer);
-            boolean inboxMessage = "inbox-message".equals(layer);
+            boolean inboxMessage = INBOX_MESSAGE.equals(layer);
+            boolean inboxMessageActions = INBOX_MESSAGE_ACTIONS.equals(layer);
             boolean inboxSearch = "inbox-search".equals(layer);
             boolean inboxAttachment = "inbox-attachment".equals(layer);
             boolean inboxOptions = "inbox-options".equals(layer);
@@ -1057,7 +1069,8 @@ public final class SuiteScreenObservation {
             if (photoSearchableReview && (!photos || controls.length() < 1)) return null;
             if (inboxList && !inbox) return null;
             if (inboxFailedList && (!inbox || controls.length() > 3)) return null;
-            if ((inboxMessage || inboxAttachment || inboxOptions) && (!inbox || controls.length() != 1)) return null;
+            if ((inboxAttachment || inboxOptions) && (!inbox || controls.length() != 1)) return null;
+            if ((inboxMessage || inboxMessageActions) && (!inbox || controls.length() > (inboxMessage ? 2 : INBOX_RESPONSE_TITLES.size()))) return null;
             if (inboxSearch && (!inbox || controls.length() < 2)) return null;
             if (slackSections && (!slack || controls.length() > SLACK_LIST_FILTERS.size() + 3)) return null;
             if (slackNewDm && (!slack || controls.length() != SLACK_NEW_DM_ROLES.size())) return null;
@@ -1172,7 +1185,8 @@ public final class SuiteScreenObservation {
                 case "photos-clip-editor" -> photos ? "Edit video" : null;
                 case "inbox-list" -> controls.length() == 0 ? "Message list" : null;
                 case "inbox-list-unreachable" -> "Gmail connection error";
-                case "inbox-message" -> "Message details";
+                case INBOX_MESSAGE -> "Message details";
+                case INBOX_MESSAGE_ACTIONS -> "Message actions";
                 case "inbox-attachment" -> "Attachment";
                 case "inbox-options" -> "Mail options";
                 case "inbox-search" -> "Search mail";
@@ -1310,6 +1324,10 @@ public final class SuiteScreenObservation {
                 } else if (label.stripLeading().regionMatches(true, 0, INBOX_EMAIL_POSITION, 0, INBOX_EMAIL_POSITION.length())) return null;
                 if (inboxList && !emailPosition && !(namedButton && INBOX_LIST_BUTTONS.contains(label))
                     && !readsInboxFolder(profile, layer, role, label)) return null;
+                if ("inbox".equals(profile.app().id())) {
+                    String readerLayer = inboxReaderLayer(label);
+                    if ((inboxMessage || inboxMessageActions || readerLayer != null) && (!namedButton || !layer.equals(readerLayer))) return null;
+                }
                 if (workflowActions && (!"button".equals(role) || control.length() != 3 || switch (label) {
                     case "Change" -> id == null;
                     case "Remove workflow" -> id != null || !"destructive".equals(consequence);
@@ -1608,7 +1626,6 @@ public final class SuiteScreenObservation {
                     || (photos && "Cancel searchable PDF".equals(label) && !photoSearchableReview)
                     || ((photosApp || photoClip) && clipControlLayer != null
                         && (!photos || !clipControlLayer.equals(layer) || id == null || !"button".equals(role)))
-                    || (inboxMessage && (id == null || !"button".equals(role) || !"Back to the list".equals(label)))
                     || (inboxAttachment && (id == null || disabled || consequence != null || !"button".equals(role) || !"Close".equals(label)))
                     || (inboxSearch && !emailPosition && (id == null || disabled || consequence != null
                         || !("button".equals(role) && ("Back to inbox".equals(label) || "Clear search".equals(label))
@@ -1732,6 +1749,7 @@ public final class SuiteScreenObservation {
                 || allowed.stream().map(Control::label).distinct().count() != allowed.size())) return null;
             if ((notesChecklist || notesPreviousFailed || notesEditor(profile, layer))
                 && allowed.stream().map(Control::label).distinct().count() != allowed.size()) return null;
+            if (inboxMessage && !labels.contains("press " + INBOX_BACK)) return null;
             if (inboxSearch && (allowed.stream().map(Control::label).distinct().count() != allowed.size()
                 || allowed.stream().noneMatch(control -> "Search mail".equals(control.label()))
                 || allowed.stream().noneMatch(control -> "Back to inbox".equals(control.label())))) return null;

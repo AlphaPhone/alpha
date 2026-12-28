@@ -154,15 +154,26 @@ public final class SuiteScreenResultTest {
                          {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c4","role":"button","label":"Clear search"},
                          {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c5","role":"button","label":"Open email in position 4","consequence":"destructive"}]}
             """);
+        var reader = SuiteScreenObservation.offer(inbox, """
+            {"protocol":"ai.alphacompute.screen.v1","view":"inbox","layer":"inbox-message","revision":2,
+             "controls":[{"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c8","role":"button","label":"Back to the list"},
+                         {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c9","role":"button","label":"More actions"}]}
+            """);
+        var actions = SuiteScreenObservation.offer(inbox, """
+            {"protocol":"ai.alphacompute.screen.v1","view":"inbox","layer":"inbox-message-actions","revision":3,
+             "controls":[{"id":"c54c40df-7eb4-4cfe-ad11-6095294b63ca","role":"button","label":"Reply"},
+                         {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63cb","role":"button","label":"Reply all"},
+                         {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63cc","role":"button","label":"Forward"}]}
+            """);
         var forward = SuiteScreenObservation.offer(inbox, """
-            {"protocol":"ai.alphacompute.screen.v1","view":"inbox","layer":"inbox-forward","revision":2,
+            {"protocol":"ai.alphacompute.screen.v1","view":"inbox","layer":"inbox-forward","revision":4,
              "controls":[{"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c6","role":"field","label":"Subject","consequence":"destructive"},
                          {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c7","role":"field","label":"Message","consequence":"destructive"}]}
             """);
-        for (var screen : List.of(offer, forward)) {
+        for (var screen : List.of(offer, reader, actions, forward)) {
             for (var control : screen.controls()) {
                 long duration = AlphaBaseActivity.screenReadbackDuration(inbox, screen, control, false, control.consequence() != null);
-                if ("Search mail".equals(control.label())) {
+                if ("Search mail".equals(control.label()) || "Back to the list".equals(control.label())) {
                     assertEquals(DEADLINE, duration);
                     continue;
                 }

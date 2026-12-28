@@ -68,6 +68,25 @@ const inboxResponseTitles: ReadonlyMap<string, string> = new Map([
   ["inbox-reply-all", "Reply all"],
   ["inbox-forward", "Forward"],
 ]);
+const inboxMessageTitle = "Message details";
+const nativeMessageTitle = "Email";
+const inboxActionsTitle = "Message actions";
+const inboxActions = new Set(inboxResponseTitles.values());
+const inboxReaderButtons = new Set(["Back to the list", "More actions"]);
+const nativeInboxButtons = new Set(["Back", ...inboxActions, "Restore to Inbox"]);
+
+function validInboxReader({ view, layer, text, controls, truncated }: ScreenDescription): boolean {
+  const menu = layer === "inbox-message-actions";
+  if (!menu && layer !== "inbox-message") return true;
+  if (view !== "inbox" || truncated || controls.length === 0) return false;
+  const native = !menu && text === nativeMessageTitle;
+  if (!native && text !== (menu ? inboxActionsTitle : inboxMessageTitle)) return false;
+  const allowed = native ? nativeInboxButtons : menu ? inboxActions : inboxReaderButtons;
+  const labels = new Set(controls.map(({ label }) => label));
+  return labels.size === controls.length && (native || menu || labels.has("Back to the list"))
+    && controls.every(({ role, label, disabled, value, answers, consequence }) => role === "button" && allowed.has(label)
+      && !disabled && value === undefined && !answers && consequence === (label === "Restore to Inbox" ? "outward" : undefined));
+}
 
 function screenWords(text: string): string {
   return text.replace(/^(?:please[ ,]+|(?:can|could|would) you (?:please )?)(?=(?:press|tap|click|fill) )/iu, "");
@@ -132,6 +151,7 @@ function screenCommand(original: string, screen: ScreenDescription): NamedScreen
   const request = namedScreenRequest(screenWords(original), screen);
   if (request === undefined) return withheldFill;
   const button = /^(?:press|tap|click) (.+)$/iu.exec(request)?.[1];
+  if (!validInboxReader(screen)) return { type: "unavailable", action: button ? "screen_press" : "screen_fill", label: "" };
   const press = button && /[.!?]$/u.test(button) && !truncated && !controls.some(({ label }) => label.toLowerCase() === button.toLowerCase())
     ? button.replace(/[.!?]+$/u, "") : button;
   const fill = literalScreenFill(controls, request);
@@ -667,7 +687,7 @@ export async function planScreenTurn(runtime: IAgentRuntime, params: Record<stri
       params.toolChoice = request ? "required" : "none";
       return;
     }
-    const visible = screen && observation?.sensitive === false && localTimeLeft(Date.now() - turn.startedAt) > 0
+    const visible = screen && validInboxReader(screen) && observation?.sensitive === false && localTimeLeft(Date.now() - turn.startedAt) > 0
       && shared.includes(`view: ${screen.view}`) ? screen : undefined;
     const { facts, partial } = visible ? screenFacts(visible, read, shared) : { facts: [], partial: false };
     const note = facts.length === 0 ? screenReadReply(read) : [
@@ -861,7 +881,15 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["files-scan-searchable-review", "Review text"],
     ["files-destination-folder-draft", "New folder"],
   ])],
-  ["inbox", new Map([["inbox-list", "Message list"], ["inbox-list-unreachable", "Gmail connection error"], ["inbox-message", "Message details"], ["inbox-search", "Search mail"], ["inbox-attachment", "Attachment"], ["inbox-options", "Mail options"]])],
+  ["inbox", new Map([
+    ["inbox-list", "Message list"],
+    ["inbox-list-unreachable", "Gmail connection error"],
+    ["inbox-message", inboxMessageTitle],
+    ["inbox-message-actions", inboxActionsTitle],
+    ["inbox-search", "Search mail"],
+    ["inbox-attachment", "Attachment"],
+    ["inbox-options", "Mail options"],
+  ])],
   ["messages", new Map([["messages-new", "New message"], ["messages-conversation", "Conversation"], ["messages-attachments", "Attachments"]])],
   ["maps", new Map([
     ["maps-search", "Map search"],
@@ -1039,7 +1067,7 @@ const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ...inboxResponseTitles,
     ["inbox-list", "Inbox"],
     ["inbox-menu", "Mail options"],
-    ["inbox-message", "Email"],
+    ["inbox-message", nativeMessageTitle],
     ["inbox-signed-out", "Sign in to Alpha"],
   ])],
   ["maps", new Map([
@@ -1181,7 +1209,7 @@ function screenTitles(screen: ScreenDescription) {
 
 const menuTitles = new Set([
   "Home menu", "Browser menu", "Photos tools", "Chat options", "Notes options", "Note actions", "Files tools", "File actions",
-  "Mail options", "Note options", "Telegram options", "Slack options", "Conversation options", "Photo actions", "City options", "Clock options", "Sort and filter",
+  "Mail options", inboxActionsTitle, "Note options", "Telegram options", "Slack options", "Conversation options", "Photo actions", "City options", "Clock options", "Sort and filter",
 ]);
 
 function publicControlState(screen: ScreenDescription, panel: string | undefined, { role, label, value, disabled, consequence }: ScreenControl) {
@@ -1406,6 +1434,7 @@ export async function localScreenRead(
     || (screen === undefined && observation === undefined && asRecord(message.content.metadata).screen === undefined))) return undefined;
   const answer = (text?: string): LocalGenerateResult =>
     ({ text: `[answer] ${screenReadReply(read, text)}`, toolCalls: [], finishReason: "stop" });
+  if (screen && !validInboxReader(screen)) return answer();
   if (read === "menu" || read === "screen" || read === "more") {
     const startedAt = turn?.startedAt ?? message.createdAt;
     if (screen === undefined || observation?.sensitive !== false) return answer();

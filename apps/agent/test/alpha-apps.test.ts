@@ -4187,6 +4187,59 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           expect(await ask(words, { ...nativeDraft, hosted: true })).toMatchObject(hostedFill(label, value));
         }
         const subjectField = nativeDraft.displayed[1];
+        const reader = {
+          view: "inbox", tools: inbox.tools, reading: { layer: "inbox-message", text: "Message details" },
+          displayed: [{ role: "button", label: "Back to the list" }, { role: "button", label: "More actions" }],
+        } as const;
+        const messageActions = {
+          ...reader, reading: { layer: "inbox-message-actions", text: "Message actions" },
+          displayed: [{ role: "button", label: "Reply" }, { role: "button", label: "Reply all" }, { role: "button", label: "Forward" }],
+        } as const;
+        expect(await ask("What is on this screen", reader)).toMatchObject({
+          text: "[answer] Message details is open in Inbox. I can see Back to the list and More actions.", toolCalls: [],
+        });
+        expect(await ask("Which menu is open?", messageActions)).toMatchObject({ text: "[answer] Message actions is open.", toolCalls: [] });
+        const hostedMenu = await ask("Which menu is open?", { ...messageActions, hosted: true, hostScreen: 'view: inbox\n- button "Reply"' });
+        expect(hostedMenu).toMatchObject({ tools: [], toolChoice: "none" });
+        expect(JSON.stringify(hostedMenu)).toContain("Message actions is open.");
+        for (const panel of [reader, messageActions]) {
+          for (const { label } of panel.displayed) {
+            expect(await ask("Press " + label, panel)).toMatchObject(proposal({ type: "screen_press", label }));
+            expect(await ask("Press " + label, { ...panel, hosted: true })).toMatchObject({
+              toolChoice: "required", tools: [{ name: proposalTool.name, parameters: { properties: {
+                operation: { anyOf: [{ properties: { type: { enum: ["screen_press"] }, label: { enum: [label] } } }] },
+              } } }],
+            });
+          }
+        }
+        const replyAction = messageActions.displayed[0];
+        const nativeReader = { ...reader, reading: { ...reader.reading, text: "Email" },
+          displayed: [replyAction, { role: "button", label: "Restore to Inbox", consequence: "outward" }] } as const;
+        expect(await ask("Press Reply", nativeReader)).toMatchObject(proposal({ type: "screen_press", label: "Reply" }));
+        for (const extra of [
+          { role: "field", label: "Message" }, { role: "button", label: "Private mail" }, { role: "button", label: "Restore to Inbox" },
+          { ...replyAction, value: "Private reply" },
+        ] as const) {
+          const malformed = { ...nativeReader, displayed: [replyAction, extra] };
+          await expectUnavailable("Press Reply", malformed);
+          expect(await ask("What is on this screen", malformed)).toMatchObject(unavailable);
+        }
+        const onlyReplyAll = { ...messageActions, displayed: [messageActions.displayed[1]] };
+        expect(await ask("Press Reply all", onlyReplyAll)).toMatchObject(proposal({ type: "screen_press", label: "Reply all" }));
+        await expectUnavailable("Press Reply", onlyReplyAll);
+        await expectUnavailable("Press Reply", reader);
+        await expectUnavailable("Press More actions", { ...reader, displayed: [reader.displayed[0]] });
+        await expectUnavailable("Press Send", messageActions);
+        expect(await ask("What is on this screen", { ...messageActions, displayed: [replyAction, { role: "button", label: "Private subject" }] }))
+          .toMatchObject(unavailable);
+        for (const change of [
+          { view: "messages" }, { reading: reader.reading }, { reading: { ...messageActions.reading, truncated: true } },
+          { reading: { ...messageActions.reading, text: "Private subject" } }, { displayed: [replyAction, replyAction] },
+          { displayed: [replyAction, { role: "button", label: "Archive" }] }, { displayed: [{ ...replyAction, consequence: "destructive" }] },
+        ] as const) {
+          await expectUnavailable("Press Reply", { ...messageActions, ...change });
+          expect(await ask("Press Reply", { ...messageActions, ...change, hosted: true })).toMatchObject(notOffered);
+        }
         for (const [layer, text] of [["inbox-reply", "Reply"], ["inbox-reply-all", "Reply all"], ["inbox-forward", "Forward"]] as const) {
           const response = { ...nativeDraft, reading: { layer, text }, displayed: [subjectField, reviewedField] };
           expect(await ask("What is on this screen", response)).toMatchObject({
