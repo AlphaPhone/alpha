@@ -862,6 +862,7 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["maps-directions", "Directions"],
   ])],
   ["notes", new Map([
+    ["notes-list-unavailable", "Notes unavailable"],
     ["notes-options", "Notes options"],
     ["notes-editor-actions", "Note actions"],
     ["notes-detail-actions", "Note actions"],
@@ -916,6 +917,7 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["settings-os-sandboxed-play", "Sandboxed Play"],
   ])],
   ["slack", new Map([
+    ["slack-list-unreachable", "Slack unreachable"],
     ["slack-new-dm", "New message"],
     ["slack-thread", "Thread"],
     ["slack-options", "Slack options"],
@@ -924,6 +926,7 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["slack-attachments", "Attachments"],
   ])],
   ["telegram", new Map([
+    ["telegram-list-unreachable", "Telegram unreachable"],
     ["telegram-attachments", "Attachments"],
     ["telegram-chat", "Chat"],
     ["telegram-options", "Telegram options"],
@@ -1209,9 +1212,11 @@ function sharedScreenText(screen: ScreenDescription, askingMenu: boolean): strin
     : fileMenu === undefined ? `The current view is ${view}.` : `I can see the ${fileMenu} menu in ${view}.`;
   const controls = controlList.format(labels);
   const listed = labels.length > 0 ? `I can see ${controls}${controls.endsWith("\u2026") ? "" : "."}` : undefined;
-  const visible = panel === "Page unavailable" ? `The page didn’t load in Browser.${listed === undefined ? "" : ` ${listed}`}`
+  const details = listed === undefined ? "" : ` ${listed}`;
+  const visible = panel === "Page unavailable" ? `The page didn’t load in Browser.${details}`
+    : panel === `${view} unreachable` || panel === "Notes unavailable" ? `The screen says “${panel}”.${details}`
     : panel === undefined ? listed === undefined ? scene : `In ${view}, ${listed}`
-    : `${panel} is open${panel === view ? "" : " in " + view}.${listed === undefined ? "" : ` ${listed}`}`;
+    : `${panel} is open${panel === view ? "" : " in " + view}.${details}`;
   return screen.truncated ? `${visible} The screen description is partial.` : visible;
 }
 
