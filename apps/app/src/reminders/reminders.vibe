@@ -298,20 +298,17 @@ effect function fetchSnapshot(
   const machine = try Reminders.Machine
   const before = try machine.get()
   if (before.write.outcome === "Refused") try applyShownView(store.snapshot(), now)
-  return effect {
-    const raw = try readReminders()
-    const live = try machine.get()
-    if (live.owner !== before.owner || !Reminders.canSynced(live, ticket)) return { type: "synced", ticket, ok: false }
-    const normalized = normalizeSnapshot(raw)
-    try syncMachineFromSnapshot(normalized, now, { owner: live.owner })
-    store.setSyncError(null)
-    fileReceipt("app__reminders", "SyncFetch", proof)
-    return { type: "synced", ticket, ok: true }
-  } catch () => {
-    const live = try machine.get()
-    if (live.owner === before.owner && Reminders.canSynced(live, ticket)) store.setSyncError("Offline")
+  const raw = readReminders() catch () => undefined
+  const live = try machine.get()
+  if (live.owner !== before.owner || !Reminders.canSynced(live, ticket)) return { type: "synced", ticket, ok: false }
+  if (raw === undefined) {
+    store.setSyncError("Offline")
     return { type: "synced", ticket, ok: false }
   }
+  try syncMachineFromSnapshot(normalizeSnapshot(raw), now, { owner: live.owner })
+  store.setSyncError(null)
+  fileReceipt("app__reminders", "SyncFetch", proof)
+  return { type: "synced", ticket, ok: true }
 }
 
 function buildWriteRequest(req: Exclude<PendingRequest, { readonly kind: "clearCompleted" }>, key: string): HttpClientRequest.HttpClientRequest {
