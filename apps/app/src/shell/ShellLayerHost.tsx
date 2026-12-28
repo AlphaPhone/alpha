@@ -64,11 +64,21 @@ export function ShellLayerHost({ alpha, portalContainer, offersLayerAssistant = 
       void alpha.runtime.runPromiseExit(Effect.flatMap(Backs, (backs) => Effect.flatMap(backs.take("assistant"), (taken) => taken ? Effect.void : lower)));
     },
   }), [alpha]);
+  const companion = useMemo(() => {
+    if (!offersLayerAssistant) return undefined;
+    if (!portalContainer || assistantOutlets.length) return assistantOutlet;
+    return {
+      ...assistantOutlet,
+      menuDock: () => portalContainer.parentElement?.querySelector<HTMLElement>(
+        "[data-alpha-assistant-host]:not([hidden],[inert],[data-alpha-assistant-in-layer]) [data-alpha-detent]:not([inert])",
+      ) ?? null,
+    };
+  }, [assistantOutlet, assistantOutlets.length, offersLayerAssistant, portalContainer]);
 
   return (
     <PortalContainerProvider container={portalContainer}>
       <LayerObserverProvider onLayerChange={onLayerChange}>
-        <LayerCompanionContext value={offersLayerAssistant ? assistantOutlet : undefined}>
+        <LayerCompanionContext value={companion}>
           <LayerAssistantTarget value={offersLayerAssistant ? assistantOutlets.at(-1) : undefined}>{children}</LayerAssistantTarget>
         </LayerCompanionContext>
       </LayerObserverProvider>

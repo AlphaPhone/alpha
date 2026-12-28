@@ -36,6 +36,7 @@ const LayerObserverContext = createContext<LayerObserver | undefined>(undefined)
 export const LayerCompanionContext = createContext<{
   readonly attach: (node: HTMLDivElement | null) => (() => void) | undefined;
   readonly escape: (event: KeyboardEvent) => void;
+  readonly menuDock?: () => HTMLElement | null;
 } | undefined>(undefined);
 
 /** Provides the portal mount target for floating `@repo/ui` surfaces. */
@@ -132,6 +133,7 @@ export function useLayerSurface<T extends HTMLElement, P extends OutsideEvent = 
   options: {
     container?: HTMLElement;
     ref?: Ref<T>;
+    companion?: () => HTMLElement | null;
     onPointerDownOutside?: (event: P) => void;
     onInteractOutside?: (event: I) => void;
   },
@@ -147,7 +149,7 @@ export function useLayerSurface<T extends HTMLElement, P extends OutsideEvent = 
     node?.addEventListener("pointerdown", rememberPointer, true);
     register(node);
   }, [register, rememberPointer]);
-  const isInside = ({ target, detail }: OutsideEvent) => (target instanceof Node && contentRef.current?.contains(target))
+  const isInside = ({ target, detail }: OutsideEvent) => (target instanceof Node && (contentRef.current?.contains(target) || options.companion?.()?.contains(target)))
     || (detail !== undefined && insideEventsRef.current.has(detail.originalEvent));
   return {
     container: options.container ?? defaultContainer,
