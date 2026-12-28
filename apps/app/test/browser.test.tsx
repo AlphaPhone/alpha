@@ -308,7 +308,7 @@ describe("The Browser on a phone", () => {
       return undefined;
     });
     const shown = (words?: string) => {
-      const { context, observing } = asking.runSync(Conversation.use((machine) => machine.get()));
+      const { context, observing } = asking.runSync(Effect.flatMap(Conversation, (machine) => machine.get()));
       return screenShown("browser", context.revision, context.sensitive, observing, false, words);
     };
     const selectedRange = () => shown()?.description.controls.find(({ label }) => label === "Time range");

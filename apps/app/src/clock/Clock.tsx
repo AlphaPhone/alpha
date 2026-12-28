@@ -60,29 +60,29 @@ type Selection = { readonly tab: Tab; readonly ids: ReadonlyArray<number> };
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 function useClockOptions(runtime: ClockProps["runtime"], clock: ClockView | undefined, ids: readonly number[], selection: Selection | undefined, deleting: boolean) {
   const standalone = use(StandaloneView) === "Clock";
-  const tabs = useRef<HTMLDivElement>(null);
+  const tabsRef = useRef<HTMLDivElement>(null);
   const order = ids.join(",");
   const visit = useMemo(() => standalone && clock?.sheet.tag === "NoSheet" && !clock.ringingAlarm && !clock.ringingTimer && order && !deleting
     ? { clock, order } : undefined, [standalone, clock, order, deleting]);
-  const mounted = useRef(visit);
+  const mountedRef = useRef(visit);
   const bindTabs = (root: HTMLDivElement | null) => {
-    tabs.current = root;
-    mounted.current = root ? visit : undefined;
+    tabsRef.current = root;
+    mountedRef.current = root ? visit : undefined;
   };
   const tabLayer = clock && `clock-${clock.tab.toLowerCase()}`;
-  const current = (root: HTMLDivElement) => visit !== undefined && mounted.current === visit && tabs.current === root
+  const current = (root: HTMLDivElement) => visit !== undefined && mountedRef.current === visit && tabsRef.current === root
     && runtime.runSync(Effect.flatMap(ClockViewMachine, (machine) => machine.get())) === visit.clock;
   const options = visit && !selection ? suiteScreenMenu({
     layer: "clock-options", source: visit,
     current: (trigger) => {
-      const root = tabs.current;
+      const root = tabsRef.current;
       return !!root && root.contains(trigger) && current(root);
     },
   }) : undefined;
   const select = (item: HTMLDivElement | null) => {
     if (!item || !options) return;
     return suiteScreenDestination(item, () => {
-      const root = tabs.current;
+      const root = tabsRef.current;
       const menu = item.closest("[data-alpha-suite-layer='clock-options']");
       const opener = root?.querySelector("button[data-alpha-suite-control='clock-options'][aria-expanded='true']");
       if (!root || !current(root) || !menu?.id || opener?.getAttribute("aria-controls") !== menu.id || !screenFullyVisible(item)) return undefined;
@@ -94,14 +94,14 @@ function useClockOptions(runtime: ClockProps["runtime"], clock: ClockView | unde
   const done = (button: HTMLButtonElement | null) => {
     if (!button || !empty) return;
     return suiteScreenDestination(button, () => {
-      const root = tabs.current;
+      const root = tabsRef.current;
       if (!root || !current(root) || !root.contains(button) || !screenFullyVisible(button)) return undefined;
       return (anchor) => anchor === root && current(root) && !button.isConnected
         && !!root.querySelector("button[data-alpha-suite-control='clock-options'][aria-expanded='false']:enabled");
     }, empty);
   };
   return {
-    tabs, bindTabs, layer: standalone && selection ? undefined : tabLayer, options,
+    tabsRef, bindTabs, layer: standalone && selection ? undefined : tabLayer, options,
     select: options && { ref: select, "data-alpha-suite-control": "clock-selection-empty" },
     header: standalone ? { "data-alpha-suite-layer": empty ? "clock-selection-empty" : "clock-selection", "data-alpha-suite-describe": "" } : undefined,
     done: empty ? { ref: done, "data-alpha-suite-control": tabLayer } : undefined,
@@ -368,7 +368,7 @@ export function Clock({ runtime, alpha }: ClockProps) {
         )}
         {state.sheet.tag === "EditAlarm" && (
           <AlarmEditorSheet key={`edit-${state.sheet.alarmId}`} runtime={runtime} alarmId={state.sheet.alarmId}
-            onClose={closeSheet} returnTabs={controls.tabs} opening={alarmOpeningRef} />
+            onClose={closeSheet} returnTabs={controls.tabsRef} opening={alarmOpeningRef} />
         )}
       </div>
     </div>
