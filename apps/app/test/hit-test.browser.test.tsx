@@ -10926,6 +10926,7 @@ describe("Browser hit-test", () => {
 
     await launch();
     await expect.poll(suiteOffer).toMatchObject({ view: "calendar", layer: "calendar-day" });
+    await expect.poll(() => suiteOffer()?.controls.some(({ label }) => label === "New event")).toBe(true);
     await expect.element(resume).not.toBeInTheDocument();
     expect(suiteOffer()?.controls.some(({ label }) => label === "Resume event draft")).toBe(false);
     await actThin("New event");

@@ -11,8 +11,8 @@ Settings, SystemUI, the keyguard, navigation controllers, permissions or account
 | Lock/Home wallpaper | Existing Alpha launcher mark and palette; Android WallpaperManager | Alpha starburst artwork on black, shared with the launcher Home screen. Android retains the clock and notifications. |
 | Native Settings, Wi-Fi, screen security | Complete AOSP Settings activities and preference hierarchy | DeviceDefault/Material color roles and app label |
 | Shade and Quick Settings | Complete AOSP SystemUI controllers, tiles and notification layouts | Shared system palette and Alpha labels |
-| Navigation | Existing Android navigation overlays and security gates | Gesture navigation at boot and a one-time correction of the stock three-button mode after a preserving Pixel update |
-| Keyboard | Complete AOSP LatinIME input engine, languages, suggestions and accessibility | Alpha dark keyboard and a one-time transition from the stock light theme on Pixel |
+| Navigation | Existing Android navigation overlays and security gates | Gesture navigation at setup and once per new Pixel OS build, including upgrades from three buttons |
+| Keyboard | Complete AOSP LatinIME input engine, languages, suggestions and accessibility | Alpha dark by default and correction of the stock light theme on each Pixel OS upgrade |
 | Audio | Standard AOSP `/product/media/audio` ringtone, notification and alarm discovery | Minimalist Alpha OGG Vorbis sound pack (`Alpha_Ringtone.ogg`, `Alpha_Notification.ogg`, `Alpha_Alarm.ogg`) wired via `alpha-audio.mk` and `ro.config.*` defaults |
 | First-run setup | Existing Provision enterprise branch, completion and disable logic; existing Alpha account/permission onboarding | An additive welcome step links to the full native Wi-Fi/security screens and then Alpha |
 
@@ -60,11 +60,24 @@ so OverlayManagerService activates Android's standard mutable gestural navigatio
 default at boot whenever no navigation-mode overlay is enabled (covering both fresh installs
 and dirty flashes). The Alpha OS welcome also ensures the gestural overlay during fresh
 primary-user setup while `USER_SETUP_COMPLETE == 0` and retries at setup completion if the
-overlay service was unavailable at first. On Pixel, SystemUI checks the current primary owner's mode when navigation
-initializes. If that owner still has stock three-button navigation, it selects the Android
-gesture overlay and verifies the selection before recording the migration. An unavailable
-overlay can be retried on the next navigation update or boot. Managed devices and other
-users keep their navigation settings, as do owners who later choose another mode. Android owns the gesture regions and dimensions; `AlphaFrameworkOverlay`
+overlay service was unavailable at first.
+
+On Pixel, SystemUI selects Android's gesture overlay for the unmanaged primary owner
+on each new OS fingerprint, including upgrades that kept two or three buttons. It
+keeps writing the old flag for compatibility with earlier builds and the pinned
+Pixel signer. The flag no longer suppresses migration. SystemUI saves the fingerprint
+under the secure setting `alpha_gesture_navigation_build` only after the gesture
+overlay is active and the framework reports mode `2`. The overlay callback confirms
+the change when Android refreshes the resources. Failed changes stay pending for
+the next navigation update or boot. Managed devices, secondary users and custom
+navigation overlays keep their settings.
+
+To switch on an existing phone, open **Alpha Settings → Android settings** under
+**About & System**. Search for **Navigation mode** and select **Gesture navigation**
+(called **Alpha gestures** on some builds). A later choice survives restarts and
+launcher updates until the next OS build.
+
+Android owns the gesture regions and dimensions. `AlphaFrameworkOverlay`
 keeps `config_navBarInteractionMode=0` as the recovery fallback when gesture activation is
 unavailable.
 `home-back-keyboard.patch` keeps its default-off Launcher3 product resource
@@ -81,11 +94,14 @@ product resource (`config_alpha_hide_taskbar_handle`, default `false` in
 Launcher3 taskbar gesture handle. Standard Alpha image staging includes that render-only
 change.
 
-On Pixel the system LatinIME selects the Alpha theme when there is no saved preference.
-On first use after a preserving update it also migrates a saved stock light theme on the
-unmanaged primary user. The migration and the new preference share one write. Choosing a
-theme in keyboard settings records that choice immediately, including before first use.
-The migration runs inside LatinIME, so the owner's selected IME stays selected.
+On Pixel, Alpha Keyboard (LatinIME) defaults to **Alpha dark**. On first use of
+each new OS build it replaces the stock light theme for the unmanaged primary
+user, even if a previous build set `alpha_keyboard_theme_v1`. It saves the
+build fingerprint under `alpha_keyboard_theme_build` in the same preference
+write as the theme. A selection in **Appearance & Layouts → Theme** records
+the current build, including before the first use of the keyboard. Rebooting
+or updating the launcher preserves that selection. Other keyboard apps and
+non-stock themes stay selected.
 The existing Alpha key layout and suggestion strip keep their phone, landscape and tablet
 dimensions. The product turns off the stock Contacts notice in every locale. The Contacts dictionary and its permission still follow the owner's settings.
 LatinIME's overlay is compiled into its APK through the scoped
