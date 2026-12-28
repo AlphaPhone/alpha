@@ -473,6 +473,8 @@ it('Ask Alpha from a reminder and its repeat page (spec/app/reminders/editor.md,
   await runtime.runPromise(syncRemindersNow());
   await until(alpha, runtime, Reminders, (state) => state.sync.status === "Loaded" && !state.again);
   await runtime.runPromise(saveReminderDraft());
+  await dock.getByRole("button", { name: "Minimize chat", exact: true }).click();
+  await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
   await page.getByRole("button", { name: "Use saved", exact: true }).click();
   await expect.element(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(otherTitle);
   await send("Press List", propose("open-list-after-conflict", { type: "screen_press", label: "List" }));
