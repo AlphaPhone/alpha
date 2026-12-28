@@ -7578,10 +7578,22 @@ describe("Browser hit-test", () => {
     const chips = () => suiteOffer()?.controls.filter(({ label }) => categories.includes(label));
     const offeredKinds = categories.map((label) => ({ role: "button", label, id: expect.any(String) as unknown }));
     await expect.poll(chips).toEqual(offeredKinds);
+    // spec/app/maps/index.md, "The sheet can be raised or lowered in search, on a place and on directions"
+    const height = () => openedSearch.getBoundingClientRect().height;
+    const fullWindowHalf = height();
+    await page.viewport(390, 520);
+    await expect.poll(height).toBeLessThan(fullWindowHalf);
+    const compactHalf = height();
     await actThin("Raise the search");
+    expect(height()).toBeGreaterThan(compactHalf);
     await actThin("Lower the search");
+    expect(height()).toBeLessThan(compactHalf);
     expect(suiteOffer()?.controls.some(({ label }) => label === "Recenter")).toBe(false);
     await actThin("Show half the search");
+    expect(height()).toBe(compactHalf);
+    await page.viewport(390, 844);
+    await expect.poll(height).toBe(fullWindowHalf);
+    await expect.poll(chips).toEqual(offeredKinds);
     expect([...maps.maps.watches]).toEqual(quietWatch);
     const requests = () => maps.maps.asked.filter(({ path }) => path === "/api/v1/maps/places/search");
     expect(requests()).toHaveLength(0);
@@ -7606,7 +7618,6 @@ describe("Browser hit-test", () => {
     expect(searched?.controls.find(({ label }) => label === "Clear search")?.id).toBeTypeOf("string");
     expect(JSON.stringify(searched)).not.toMatch(/harbour|private lookout|43\.73/iu);
     // spec/app/maps/index.md, "The sheet can be raised or lowered in search, on a place and on directions"
-    const height = () => openedSearch.getBoundingClientRect().height;
     const half = height();
     const raised = await actThin("Raise the search");
     expect(height()).toBeGreaterThan(half);
