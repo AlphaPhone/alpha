@@ -135,14 +135,25 @@ export effect function selectReminderDraftList(id: string, current?: () => boole
   return closed ?? (chosen === before ? undefined : chosen)
 }
 
-/** Apply field edits to the active draft: shown at once, then the verified Editor machine advanced and the draft persisted. A time set with no date dates it today. */
-export effect function updateEditorDraft(patch: Partial<Omit<ReminderEditorFields, "listId">>): void!!(Editor.Machine | KeyValueStore.KeyValueStore | EditorDraftShelf | RemindersNowShelf) {
-  const draftShelf = (try EditorDraftShelf).shelf
+type DraftPatch = Partial<Omit<ReminderEditorFields, "listId">>
+
+export effect function updateEditorDraft(patch: DraftPatch): void!!(Editor.Machine | KeyValueStore.KeyValueStore | EditorDraftShelf | RemindersNowShelf) {
   const today = formatCivilDate(civilDateAt((try RemindersNowShelf).shelf.snapshot()))
-  const prev = draftShelf.snapshot()
+  const edit = prepareEditorEdit((try EditorDraftShelf).shelf.snapshot(), patch, today)
+  try edit.apply
+}
+
+/** Bind one edit and its exact resulting draft to the form that prepared it. A time set with no date dates it today. */
+export function prepareEditorEdit(prev: ReminderEditorFields, patch: DraftPatch, today: string) {
   const merged: ReminderEditorFields = { ...prev, ...patch }
   const datedByTime = merged.dueDate === null && merged.dueMinute !== null
   const next: ReminderEditorFields = datedByTime ? { ...merged, dueDate: today, alertMinutes: merged.alertMinutes ?? 0 } : merged
+  return { next, apply: applyEditorEdit(prev, patch, next) }
+}
+
+effect function applyEditorEdit(prev: ReminderEditorFields, patch: DraftPatch, next: ReminderEditorFields): void!!(Editor.Machine | KeyValueStore.KeyValueStore | EditorDraftShelf) {
+  const draftShelf = (try EditorDraftShelf).shelf
+  if (draftShelf.snapshot() !== prev) return
   draftShelf.set(next)
   const editor = try Editor.Machine
   if (patch.title !== undefined && patch.title !== prev.title) {
@@ -190,7 +201,7 @@ export effect function updateEditorDraft(patch: Partial<Omit<ReminderEditorField
     const state = try editor.get()
     if (Editor.canEditDetails(state)) try contained(editor.send({ type: "editDetails" }), "marking draft dirty")
   }
-  try persistEditorDraft(next)
+  if (draftShelf.snapshot() === next) try persistEditorDraft(next)
 }
 
 /** Open the editor for a new reminder in `listId` with an optional preset due date. */

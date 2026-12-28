@@ -446,7 +446,7 @@ it('Opens saved reminders by their visible position from Launcher (spec/app/remi
     completed: false, completedAtMs: null, snoozedUntilMs: null, notifiedAtMs: null, agentTaskId: null,
     revision: 1, createdAtMs: world.now, updatedAtMs: world.now,
   } as const;
-  const second = { ...first, id: "saved-fixture-second", title: "Private second errand", notes: "Private second notes", dueDate: "2026-12-20" } as const;
+  const second = { ...first, id: "saved-fixture-second", title: "Private second errand", notes: "Private second notes", dueDate: "2026-12-20", dueMinute: 720 } as const;
   const defaultItem = { ...first, id: "saved-fixture-default", listId: "default", title: "Private default task", notes: "Private default notes", dueDate: "2026-12-21" } as const;
   world.reminders.lists.push(list);
   world.reminders.items.push(second, defaultItem, first);
@@ -466,20 +466,20 @@ it('Opens saved reminders by their visible position from Launcher (spec/app/remi
   const minimize = dock.getByRole("button", { name: "Minimize chat", exact: true });
   const smartLists = resultsArea.getByRole("region", { name: "Smart lists", exact: true });
   await openConversation.click();
-  const send = async (label: string, next: () => readonly unknown[]) => {
+  const send = async (prompt: string, next: () => readonly unknown[]) => {
     Object.assign(world.ask, { nextReplyChunks: ["Working on the visible reminder."], nextActions: next });
-    await dock.getByRole("textbox", { name: "Message Alpha" }).fill(`Press ${label}`);
+    await dock.getByRole("textbox", { name: "Message Alpha" }).fill(prompt);
     await dock.getByRole("button", { name: "Send", exact: true }).click();
     await until(alpha, asking, Conversation, ({ turn }) => turn.reply === "Complete");
   };
 
-  await send(opening.label, () => bindDirect(world, review));
+  await send(`Press ${opening.label}`, () => bindDirect(world, review));
   await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "open-second-reminder", outcome: "applied" }));
   expect(JSON.stringify(world.ask.metadata.at(-1))).toMatch(/Open reminder in position 1.*Open reminder in position 2/u);
   const editor = page.getByRole("group", { name: "Edit reminder", exact: true });
   await expect.element(editor.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(second.title);
   await expect.element(editor.getByRole("textbox", { name: "Notes", exact: true })).toHaveValue(second.notes);
-  await send("Back", proposeDirect(world, review, "back-to-saved-reminders", { type: "screen_press", label: "Back" }));
+  await send("Press Back", proposeDirect(world, review, "back-to-saved-reminders", { type: "screen_press", label: "Back" }));
   await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "back-to-saved-reminders", outcome: "applied" }));
   await expect.element(heading).toBeVisible();
   await expect.element(savedRows.getByText(first.title, { exact: true })).toBeVisible();
@@ -496,13 +496,13 @@ it('Opens saved reminders by their visible position from Launcher (spec/app/remi
   await expect.element(savedRows.getByText(defaultItem.title, { exact: true })).toBeVisible();
   const groupedTurns = world.ask.metadata.length;
   await openConversation.click();
-  await send(opening.label, proposeDirect(world, review, "open-first-in-second-group", opening));
+  await send(`Press ${opening.label}`, proposeDirect(world, review, "open-first-in-second-group", opening));
   await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "open-first-in-second-group", outcome: "applied" }));
   const groupedScreen = JSON.stringify(world.ask.metadata.at(-1));
   expect(groupedScreen).toMatch(/Open reminder in position 1.*Open reminder in position 2/u);
   await expect.element(editor.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(first.title);
   await expect.element(editor.getByRole("textbox", { name: "Notes", exact: true })).toHaveValue(first.notes);
-  await send("Back", proposeDirect(world, review, "back-to-smart-all", { type: "screen_press", label: "Back" }));
+  await send("Press Back", proposeDirect(world, review, "back-to-smart-all", { type: "screen_press", label: "Back" }));
   await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "back-to-smart-all", outcome: "applied" }));
   await expect.element(allHeading).toBeVisible();
   await expect.element(heading).toBeVisible();
@@ -520,17 +520,34 @@ it('Opens saved reminders by their visible position from Launcher (spec/app/remi
   const searchTurns = world.ask.metadata.length;
   const openingSearchResult = { type: "screen_press", label: "Open reminder in position 1" } as const;
   await openConversation.click();
-  await send(openingSearchResult.label, proposeDirect(world, review, "open-first-search-reminder", openingSearchResult));
+  await send(`Press ${openingSearchResult.label}`, proposeDirect(world, review, "open-first-search-reminder", openingSearchResult));
   await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "open-first-search-reminder", outcome: "applied" }));
   await expect.element(editor.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(second.title);
   await expect.element(editor.getByRole("textbox", { name: "Notes", exact: true })).toHaveValue(second.notes);
-  await send("Back", proposeDirect(world, review, "back-to-exact-reminder-search", { type: "screen_press", label: "Back" }));
+  await send("Press Back", proposeDirect(world, review, "back-to-exact-reminder-search", { type: "screen_press", label: "Back" }));
   await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "back-to-exact-reminder-search", outcome: "applied" }));
   await expect.element(search).toHaveValue(query);
   await expect.element(resultsArea.getByText(second.title, { exact: true })).toBeVisible();
   const searchScreen = JSON.stringify(world.ask.metadata.slice(searchTurns));
   expect(searchScreen).toContain(openingSearchResult.label);
   for (const privateValue of [query, list.name, second.title, second.notes, second.dueDate]) expect(searchScreen).not.toContain(privateValue);
+  const schedules = [...world.reminders.scheduled];
+  await send(`Press ${openingSearchResult.label}`, proposeDirect(world, review, "reopen-for-timing", openingSearchResult));
+  await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "reopen-for-timing", outcome: "applied" }));
+  const date = editor.getByLabelText("Due date", { exact: true });
+  const time = editor.getByLabelText("Due time", { exact: true });
+  await expect.element(date).toHaveValue(second.dueDate);
+  await expect.element(time).toHaveValue("12:00");
+  for (const [operationId, label, value] of [["edit-saved-date", "Due date", "2026-12-23"], ["edit-saved-time", "Due time", "14:30"]] as const) {
+    await send(`Fill ${label} with ${value}`, proposeDirect(world, review, operationId, { type: "screen_fill", label, value }));
+    await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId, outcome: "applied" }));
+    const turn = world.ask.metadata.at(-1);
+    expect(turn).toHaveProperty("screen.controls", expect.arrayContaining([{ role: "field", label }]) as unknown);
+    expect(JSON.stringify(turn)).not.toMatch(/Private second|2026-12-2[03]|12:00|14:30/u);
+  }
+  await expect.element(date).toHaveValue("2026-12-23");
+  await expect.element(time).toHaveValue("14:30");
+  expect([...world.reminders.scheduled]).toEqual(schedules);
   expect([writes, world.reminders.items]).toEqual([[], [second, defaultItem, first]]);
 }, 45_000);
 
