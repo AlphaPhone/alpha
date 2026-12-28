@@ -3533,6 +3533,25 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           } } }],
         });
         expect(await ask(typeCity, { ...city, hosted: true })).toMatchObject(hostedFill("Search cities", "Tokyo"));
+        const newNote = { role: "button", label: "New note" } as const;
+        const noteTitle = { role: "field", label: "Title" } as const;
+        const notesList = { displayed: [newNote] };
+        const noteEditor = { displayed: [noteTitle] };
+        const beforeNote = inferred;
+        expect(await ask("Could you press New note?", notesList)).toMatchObject(proposal({ type: "screen_press", label: "New note" }));
+        expect(await ask("Please tap New note?", { displayed: [newNote, { ...newNote, label: "New note?" }] }))
+          .toMatchObject(proposal({ type: "screen_press", label: "New note?" }));
+        expect(await ask("fill title with Weekend plans", noteEditor)).toMatchObject(proposal({
+          type: "screen_fill", label: "Title", value: "Weekend plans",
+        }));
+        expect(await ask("Please fill title with Weekend plans!", { ...noteEditor, hosted: true }))
+          .toMatchObject(hostedFill("Title", "Weekend plans!"));
+        await expectUnavailable("Could you press New note?", { displayed: [newNote, { ...newNote, label: "NEW NOTE" }] });
+        await expectUnavailable("Please fill title with Weekend plans", { displayed: [noteTitle, { ...noteTitle, label: "TITLE" }] });
+        await expectUnavailable("Would you please fill title with Weekend plans", { ...noteEditor, sensitive: true });
+        expect(inferred).toBe(beforeNote);
+        expect(await ask("What is on screen?", { ...notesList, shownPrefix: "Could you press New note?" })).toMatchObject(inference);
+        expect(await ask("Could you press New note?", { ...notesList, signed: false })).toMatchObject(inference);
         const maps = { view: "maps", displayed: [{ role: "field", label: "Search Maps" }] } as const;
         const tapAndType = "Tap the search bar and type coffee";
         expect(await ask(tapAndType, maps)).toMatchObject(proposal({ type: "screen_fill", label: "Search Maps", value: "coffee" }));
