@@ -80,6 +80,9 @@ public final class GestureNavigationTest {
         policy.deviceOwner = new Object();
         update(0);
         policy.deviceOwner = null;
+        policy.organizationOwned = true;
+        update(0);
+        policy.organizationOwned = false;
         OverlayInfo custom = add("vendor.custom", true);
         update(0);
         custom.setEnabled(false);

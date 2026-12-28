@@ -63,6 +63,9 @@ public final class KeyboardThemeTest {
         context.devicePolicyManager = null;
         open(Map.of(THEME, "3"));
         context.devicePolicyManager = policy;
+        policy.organizationOwned = true;
+        open(Map.of(THEME, "3"));
+        policy.organizationOwned = false;
         policy.activeAdmins = List.of(new ComponentName());
         open(Map.of(THEME, "3"));
         policy.activeAdmins = List.of();

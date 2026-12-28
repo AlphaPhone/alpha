@@ -4,7 +4,7 @@
   "revision": "afe0d5c261c3a0c88b38894981a7b332da93e7dd",
   "baselineLockSha256": "b7041cce4faf186f5c6e410694b52d8ee4ef2edab8edbef58119e943089d2ce3",
   "patch": "alpha-latinime-default-theme.patch",
-  "patchSha256": "4ffd1f896083da5576b60f19c0529aec2f7415bf8a407f6e761c8cb07f0485e2",
+  "patchSha256": "6ee542102058976a9973920dfa77a8a87b4c9f61a427a797d29abbadd518747d",
   "purpose": "Use Alpha dark by default, repair the retained stock light theme for the primary unmanaged owner on each Pixel OS upgrade and keep subsequent choices on that build.",
   "files": [
     {
@@ -20,7 +20,7 @@
     {
       "path": "java/src/com/android/inputmethod/keyboard/AlphaKeyboardTheme.java",
       "beforeSha256": null,
-      "afterSha256": "6d989a8a0bebea474eb89749aea98547ab99dee8c6f244cf550cbf5c03850f06"
+      "afterSha256": "60776f95bf6bcc4f240ef83c2aeb65ace0158b1ba9b2211de6231b894b0e9d9b"
     },
     {
       "path": "java/src/com/android/inputmethod/latin/utils/ImportantNoticeUtils.java",

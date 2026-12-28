@@ -21,7 +21,7 @@ diff --git a/packages/SystemUI/src/com/android/systemui/navigationbar/AlphaGestu
 new file mode 100644
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/navigationbar/AlphaGestureNavigation.java
-@@ -0,0 +1,71 @@
+@@ -0,0 +1,72 @@
 +// SPDX-License-Identifier: Apache-2.0
 +package com.android.systemui.navigationbar;
 +
@@ -62,7 +62,8 @@ new file mode 100644
 +                return;
 +            }
 +            DevicePolicyManager policy = context.getSystemService(DevicePolicyManager.class);
-+            if (policy == null || policy.isDeviceManaged()) return;
++            if (policy == null || policy.isDeviceManaged()
++                    || policy.isOrganizationOwnedDeviceWithManagedProfile()) return;
 +
 +            OverlayInfo gestures = null;
 +            boolean buttonsEnabled = false;

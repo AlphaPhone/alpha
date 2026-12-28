@@ -41,6 +41,8 @@ import android.content.ComponentName;
 import java.util.List;
 public class DevicePolicyManager {
   public Object deviceOwner;
+  public boolean organizationOwned;
+  public boolean isOrganizationOwnedDeviceWithManagedProfile() { return organizationOwned; }
   public List<ComponentName> activeAdmins;
   public List<ComponentName> getActiveAdmins() { return activeAdmins; }
   public boolean isDeviceManaged() { return deviceOwner != null; }

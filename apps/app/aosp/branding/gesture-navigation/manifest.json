@@ -14,8 +14,8 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/navigationbar/AlphaGestureNavigation.java",
       "beforeSha256": null,
-      "afterSha256": "e453ab2bbd6b561ff14010691bd1fd4489e038522767c071c12f41ea18374c2e"
+      "afterSha256": "f1e74538bb626ed99dc6faea7c5638af46a234986e1093620f4be149b2033c95"
     }
   ],
-  "patchSha256": "37b02e1e60baf2931d2007decfcbdd26d7ab0c561b0e9fc5a07ea61bcf85a450"
+  "patchSha256": "e8470634aeaf9847693021e8ca0dfd5cce11785d1fea79e6f01ba2909213ce26"
 }

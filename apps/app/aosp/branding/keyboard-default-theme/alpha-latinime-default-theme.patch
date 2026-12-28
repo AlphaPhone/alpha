@@ -45,7 +45,7 @@ diff --git a/java/src/com/android/inputmethod/keyboard/AlphaKeyboardTheme.java b
 new file mode 100644
 --- /dev/null
 +++ b/java/src/com/android/inputmethod/keyboard/AlphaKeyboardTheme.java
-@@ -0,0 +1,41 @@
+@@ -0,0 +1,42 @@
 +// SPDX-License-Identifier: Apache-2.0
 +package com.android.inputmethod.keyboard;
 +
@@ -77,7 +77,8 @@ new file mode 100644
 +        if (Build.FINGERPRINT.equals(prefs.getString(BUILD_KEY, null))) return;
 +        UserManager users = context.getSystemService(UserManager.class);
 +        DevicePolicyManager policy = context.getSystemService(DevicePolicyManager.class);
-+        if (users == null || !users.isSystemUser() || policy == null) return;
++        if (users == null || !users.isSystemUser() || policy == null
++                || policy.isOrganizationOwnedDeviceWithManagedProfile()) return;
 +        List<ComponentName> admins = policy.getActiveAdmins();
 +        if (admins != null && !admins.isEmpty()) return;
 +        SharedPreferences.Editor migration = forCurrentBuild(prefs);
