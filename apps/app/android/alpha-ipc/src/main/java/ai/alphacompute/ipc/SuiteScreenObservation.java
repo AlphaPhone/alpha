@@ -934,6 +934,7 @@ public final class SuiteScreenObservation {
             boolean cityPicker = "clock-add-city".equals(layer);
             boolean cityOptionsMenu = CLOCK_CITY_OPTIONS.equals(layer);
             boolean clockTimers = "clock-timers".equals(layer);
+            boolean timerDraft = "clock-timer-draft".equals(layer);
             boolean clockAlarms = "clock-alarms".equals(layer);
             boolean activity = "settings-activity".equals(layer);
             boolean appPermissions = "settings-app-permissions".equals(layer);
@@ -1017,7 +1018,7 @@ public final class SuiteScreenObservation {
             if (telegramSearch && (!telegram || controls.length() < 2 || controls.length() > 3)) return null;
             if (telegramList && (!telegram || controls.length() > TELEGRAM_LIST_FILTERS.size() + 4)) return null;
             if (telegramNewChat && (!telegram || controls.length() != 2)) return null;
-            if ((alarmDraft || savedAlarm || alarmPicker != null || cityPicker || cityOptionsMenu || clockTimers || clockAlarms) && !signedClock) return null;
+            if ((alarmDraft || savedAlarm || alarmPicker != null || cityPicker || cityOptionsMenu || clockTimers || timerDraft || clockAlarms) && !signedClock) return null;
             if (savedAlarm && controls.length() > CLOCK_ALARM_TIME_STEPS.size() + 3) return null;
             if (cityOptionsMenu && controls.length() > CLOCK_CITY_MOVES.size() + 1) return null;
             if (clockTimers && controls.length() > ClockRows.TIMER_CONTROL_LIMIT) return null;
@@ -1090,6 +1091,7 @@ public final class SuiteScreenObservation {
                 case CLOCK_CITY_OPTIONS -> "City options";
                 case "clock-alarms" -> "Alarms";
                 case "clock-timers" -> "Timers";
+                case "clock-timer-draft" -> "New timer";
                 case "phone-voicemail-playback" -> "Voicemail playback";
                 case "maps-search" -> "Map search";
                 case "maps-credits" -> "Map credits";
@@ -1632,7 +1634,9 @@ public final class SuiteScreenObservation {
                     || (id != null && (disabled || !Objects.equals(consequence, requiredReview) || id.length() != 36
                         || !UUID.fromString(id).toString().equals(id) || !ids.add(id)))) return null;
                 String visibleValue = remindersSortFilter && id == null ? "selected" : wireValue;
-                allowed.add(new Control(id, role, label, consequence, disabled, visibleValue));
+                var parsed = new Control(id, role, label, consequence, disabled, visibleValue);
+                if (timerDraft && !validTimerDraftControl(parsed)) return null;
+                allowed.add(parsed);
             }
             if (lastEvent > 0 && "calendar-search".equals(layer) && !labels.contains("field Search events")) return null;
             if (labels.contains("field " + VIDEO_POSITION) && labels.contains("press Pause video")) return null;
@@ -2022,6 +2026,19 @@ public final class SuiteScreenObservation {
             if (!numbered) return prior == null;
             return !Boolean.FALSE.equals(prior) && positions.add(position);
         }
+    }
+
+    private static boolean validTimerDraftControl(Control control) {
+        if ("Start".equals(control.label())) {
+            return "button".equals(control.role()) && "outward".equals(control.consequence()) && control.id() == null;
+        }
+        if (control.consequence() != null || (control.id() == null && !control.disabled())) return false;
+        return switch (control.label()) {
+            case "Hours", "Minutes", "Seconds", "Timer label" -> "field".equals(control.role());
+            case "Back to timers", "Increase hours", "Decrease hours", "Increase minutes", "Decrease minutes",
+                "Increase seconds", "Decrease seconds" -> "button".equals(control.role());
+            default -> false;
+        };
     }
 
     private static boolean validClockTabControl(JSONObject control, String role, String label, String id, boolean timers, ClockRows rows) {
