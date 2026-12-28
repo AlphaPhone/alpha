@@ -10,9 +10,9 @@ Alpha is an open-source, MIT-licensed Android system with an AI agent that lives
 ## Help somebody try it
 
 1. Check the phone: 64-bit, Android 10 or newer. Offline chat is safest with 8 GB of memory.
-2. Read the newest release: https://api.github.com/repos/AlphaPhone/alpha/releases/latest
-3. Take the launcher APK named in that release. Obtainium can follow https://github.com/AlphaPhone/alpha for updates.
-4. Before installing, compare the file with the checksum and the signing certificate as described under "Verify your download" in https://github.com/AlphaPhone/alpha#verify-your-download
+2. Read the current launcher release: https://github.com/AlphaPhone/alpha/releases/download/app-stable-alphacompute/alpha-update-stable.json
+3. Download the APK from its `apkUrl`.
+4. Before installing, compare the APK with `sha256` and its signing certificate with `signerSha256` from the same file. The commands are under "Verify your download" in https://github.com/AlphaPhone/alpha#verify-your-download
 5. The person installs it and decides about each Android permission. Do not press those for them.
 
 ## Do not claim
