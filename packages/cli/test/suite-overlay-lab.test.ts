@@ -1639,6 +1639,11 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(increment.after(timer("00:06:00", "Existing label"))).toBe(false);
   expect(liveStep("clock-timer", 4).after(timer("00:05:00"))).toBe(true);
   const clock = (...controls: string[]) => liveUi("ai.alphacompute.native.clock", controls.map((text) => liveNode(text)).join(""));
+  const presetRead = liveStep("clock-timer");
+  const presets = ["1m", "3m", "5m", "10m", "15m", "30m"];
+  expect(presetRead.after(clock("New timer", "No timers", ...presets))).toBe(true);
+  expect(presetRead.after(clock("New timer", "No timers", ...presets.slice(1)))).toBe(false);
+  expect(presetRead.after(clock("New timer", "Pause", "Delete timer", ...presets))).toBe(false);
   const pair = (first: string, second: string) => clock("New timer", "World", "Maple", "Delete timer", first, "Birch", "Delete timer", second);
   const resumeSecond = liveStep("clock-countdowns", 1);
   expect(resumeSecond.after(pair("Resume", "Pause"))).toBe(true);

@@ -2059,7 +2059,7 @@ export const liveJourneys: readonly LiveJourney[] = [
   },
   {
     id: "live-clock-timer", app: "Clock", initial: alarms,
-    criterion: "Ask Alpha opens New timer, identifies the label and steppers, changes only Minutes and restores the draft without starting a timer",
+    criterion: "Ask Alpha identifies and adjusts the Minutes control, returns to Timers and lists the available presets without starting a timer",
     steps: [
       { prompt: "Press Timers", reply: /^Done\.$/u, after: emptyTimers },
       { prompt: "Press New timer", reply: /^Done\.$/u, after: timerDraft("05") },
@@ -2068,6 +2068,8 @@ export const liveJourneys: readonly LiveJourney[] = [
       { prompt: "Press Increase Minutes", reply: /^Done\.$/u, after: timerDraft("06") },
       { prompt: "Press Decrease Minutes", reply: /^Done\.$/u, after: timerDraft("05") },
       { prompt: "Press Back to timers", reply: /^Done\.$/u, after: emptyTimers },
+      { prompt: "List timer preset durations", reply: /^Available timer presets include 1m, 3m, 5m, 10m, 15m, 30m\.$/u,
+        after: (screen) => emptyTimers(screen) && ["1m", "3m", "5m", "10m", "15m", "30m"].every((duration) => screen.has(duration)) },
     ],
   },
   {
