@@ -51,7 +51,7 @@ async function openRemindersOnHome(
 it('Ask while making a Reminders list (spec/app/reminders/index.md, "Story: Organize reminders across smart views and custom lists")', async () => {
   onTestFinished(closeAll);
   await page.viewport(390, 844);
-  const world = { ...scene(), phone: true, image: true };
+  const world = { ...scene(), phone: true, image: true, now: new Date(2026, 11, 8, 23, 59).getTime() };
   world.settings.roles = world.settings.roles.map((role) => role.role === "home" ? { ...role, held: true, holders: ["ai.alphacompute.alphaphone"] } : role);
   world.reminders.lists.push({ id: "archived", name: "Archived errands", color: "accent", icon: "list", isDefault: false, order: 1, createdAtMs: world.now, updatedAtMs: world.now });
   const original = world.reminders.lists.map(({ name }) => name);
@@ -164,6 +164,12 @@ it('Ask while making a Reminders list (spec/app/reminders/index.md, "Story: Orga
   await confirmation.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect.element(confirmation).not.toBeInTheDocument();
   expect(world.reminders.lists.map(({ name }) => name)).toEqual(original);
+  const date = { type: "screen_press", label: "Tomorrow" } as const;
+  const beforeMidnight = screenVisit(screenShown("reminders", 1, false, true, false), "Press Tomorrow");
+  expect(screenRunNow(date, false, beforeMidnight)).toBe("ControlRunsNow");
+  await later(alpha, 120_000);
+  expect(screenRunNow(date, false, beforeMidnight)).toBe("ControlNotRun");
+  expect(screenRunNow(date, false, screenVisit(screenShown("reminders", 1, false, true, false), "Press Tomorrow"))).toBe("ControlRunsNow");
 });
 
 it('Works a packaged Reminders list draft (spec/app/reminders/index.md, "Story: Organize reminders across smart views and custom lists")', async () => {
@@ -699,7 +705,7 @@ it('Opens grouped and completed reminders (spec/app/reminders/editor.md, "Story:
   await press("Quick add reminder", "Bring spare keys");
   await press("Quick add today");
   await expect.element(quickToday).toHaveAttribute("aria-pressed", "true");
-  await press("Quick add tomorrow");
+  await press("Tomorrow");
   await expect.element(quickToday).toHaveAttribute("aria-pressed", "false");
   await expect.element(quickTomorrow).toHaveAttribute("aria-pressed", "true");
   await expect.element(quick).toHaveValue("Bring spare keys");
@@ -707,7 +713,7 @@ it('Opens grouped and completed reminders (spec/app/reminders/editor.md, "Story:
   await expect.element(page.getByRole("button", { name: "Add", exact: true })).toBeEnabled();
   expect(id("Add")).toBeUndefined();
   expect(writes).toEqual([]);
-  await press("Quick add tomorrow");
+  await press("Tomorrow");
   await quick.fill("");
   await press("Today");
   await expect.element(page.getByRole("heading", { name: "Today", exact: true })).toBeVisible();

@@ -5286,11 +5286,14 @@ describe("Browser hit-test", () => {
     expect(search.element().closest("[data-alpha-suite-layer='reminders-lists']")).toBe(home);
     expect([writes, [...world.reminders.scheduled]]).toEqual([[], schedules]);
 
-    const viewHandles = () => suiteOffer()?.controls.filter(({ label }) => allSmartViews.some((view) => view === label));
+    const viewHandles = () => suiteOffer()?.controls.filter(({ role, label }) => role === "button" && allSmartViews.some((view) => view === label));
     await expect.poll(() => viewHandles()?.length).toBe(smartViews.length);
     expect(viewHandles()?.map(({ role, label, id }) => ({ role, label, actionable: id !== undefined })))
       .toEqual(smartViews.map((label) => ({ role: "button", label, actionable: true })));
     const overviewOffer = suiteOffer();
+    expect(overviewOffer?.controls.filter(({ role }) => role === "toggle")).toEqual(["Today", "Tomorrow"].map((label) => ({
+      role: "toggle", label, id: expect.any(String) as unknown,
+    })));
     const staleScheduled = overviewOffer?.controls.find(({ label }) => label === "Scheduled")?.id ?? "";
     const staleSearch = overviewOffer?.controls.find(({ label }) => label === "Search reminders")?.id ?? "";
     expect(staleSearch).not.toBe("");

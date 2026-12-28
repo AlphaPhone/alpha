@@ -43,7 +43,7 @@ import { canOpenItem, canSelectCustomList, type DeleteMode, offersDeleteItem, of
 import { Machine as RemindersMachine } from "../../gen/app__reminders.effect.vibe";
 import { useMachine as useRemindersMachine } from "../../gen/app__reminders.react.ts";
 import { useMachine as useEditorMachine } from "../../gen/app__reminders__editor.react.ts";
-import { bindScreenControlVisit, bindScreenFill, claimScreenPress, isScreenTargetProtected, screenFullyVisible } from "../assistant/screen-dom.ts";
+import { bindScreenControlVisit, bindScreenFill, claimScreenPress, isScreenTargetProtected, screenControlVisit, screenFullyVisible } from "../assistant/screen-dom.ts";
 import { suiteScreenDestination, suiteScreenRowAt } from "../assistant/suite-web-screen.ts";
 import type { Alpha, Resident, Shown } from "../runtime/ui.tsx";
 import { useStore, useTimed } from "../runtime/ui.tsx";
@@ -360,13 +360,14 @@ const ReminderRow = memo(function ReminderRow({
   );
 });
 
-type QuickDraft = { readonly title: string; readonly preset: "default" | "today" | "tomorrow"; readonly revision: number };
+type QuickDraft = { readonly title: string; readonly preset: "default" | "today" | "tomorrow"; readonly revision: number; readonly edit: number };
 
 function QuickAddBar({
   nowMs,
   defaultDate,
   canCreate,
   layer,
+  hasTodayList,
   visit,
   onAdd,
 }: {
@@ -374,32 +375,35 @@ function QuickAddBar({
   readonly defaultDate: string | null;
   readonly canCreate: boolean;
   readonly layer: ListEditorReturn["layer"];
+  readonly hasTodayList: boolean;
   readonly visit?: Pick<ListEditorReturn, "marker" | "current"> & { readonly version: string };
   readonly onAdd: (title: string, dueDate: string | null) => Promise<boolean>;
 }) {
-  const [draft, setDraft] = useState<QuickDraft>({ title: "", preset: "default", revision: 0 });
+  const [draft, setDraft] = useState<QuickDraft>({ title: "", preset: "default", revision: 0, edit: 0 });
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
   const resolvedDue = draft.preset === "default" ? defaultDate : quickDatePresets(nowMs)[draft.preset];
-  const overview = layer === remindersLists;
   const active = canCreate && !submitting ? visit : undefined;
+  const marker = active?.marker;
+  const version = active?.version;
+  const titleVisit = useMemo(() => ({ marker, version, edit: draft.edit }), [marker, version, draft.edit]);
+  const dayVisit = useMemo(() => ({ draft, titleVisit }), [draft, titleVisit]);
   const change = (edit: Partial<Pick<QuickDraft, "title" | "preset">>) =>
-    setDraft((previous) => ({ ...previous, ...edit, revision: previous.revision + 1 }));
+    setDraft((previous) => ({ ...previous, ...edit, revision: previous.revision + 1, edit: previous.revision + 1 }));
   const bindDay: RefCallback<HTMLButtonElement> = (button) =>
-    button ? bindScreenControlVisit(button, active ? draft : false) : undefined;
+    button ? bindScreenControlVisit(button, active ? dayVisit : false) : undefined;
   const bindTitle = (input: HTMLInputElement | null) => {
     if (input === null) return;
-    const unbind = bindScreenControlVisit(input, active ? draft : false);
+    const unbind = bindScreenControlVisit(input, active ? titleVisit : false);
     if (!active) return unbind;
     const unfill = bindScreenFill(input, (title) => {
       const list = input.closest<HTMLElement>(`[data-alpha-suite-layer='${layer}']`);
       if (list === null) return undefined;
       const rendered = (expected: QuickDraft) => list.isConnected && list.contains(input)
-        && list.dataset.alphaSuiteReady === active.marker && active.current() && !submittingRef.current
+        && list.dataset.alphaSuiteReady === marker && active.current() && !submittingRef.current && screenControlVisit(input) === titleVisit
         && input.value === expected.title && input.dataset.alphaDraftRevision === String(expected.revision);
       const next = { ...draft, title, revision: draft.revision + 1 };
       return rendered(draft) ? {
-        nextVisit: next,
         apply: () => setDraft(next),
         confirmed: () => rendered(next),
       } : undefined;
@@ -444,9 +448,9 @@ function QuickAddBar({
         </Button>
       </div>
       <div className="flex flex-wrap items-center gap-1.5">
-        <Chip ref={bindDay} data-screen-label={overview ? "Quick add today" : undefined} data-alpha-suite-control={active ? "" : undefined} disabled={!canCreate}
+        <Chip ref={bindDay} data-screen-label={hasTodayList ? "Quick add today" : undefined} data-alpha-suite-control={active ? "" : undefined} disabled={!canCreate}
           pressed={draft.preset === "today"} onPressedChange={(on) => change({ preset: on ? "today" : "default" })}>Today</Chip>
-        <Chip ref={bindDay} data-screen-label={overview ? "Quick add tomorrow" : undefined} data-alpha-suite-control={active ? "" : undefined} disabled={!canCreate}
+        <Chip ref={bindDay} data-alpha-suite-control={active ? "" : undefined} disabled={!canCreate}
           pressed={draft.preset === "tomorrow"} onPressedChange={(on) => change({ preset: on ? "tomorrow" : "default" })}>Tomorrow</Chip>
       </div>
     </div>
@@ -1344,9 +1348,12 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
   const handleToggleFlag = (id: string) => { runVoid(toggleReminderFlag(id, store.findItem(id)?.revision)); };
   const handleQuickAdd = (title: string, dueDate: string | null): Promise<boolean> =>
     runtime.runPromise(createReminderItem({ listId: activeListId, title, dueDate })).then((created) => created !== undefined, () => false);
-  const quickReady = drilledIn ? activeView.tag === "Smart" || shownCustomList : searchBindings !== undefined && searchDraft.query === "";
+  const quickReady = drilledIn
+    ? (activeView.tag === "Smart" || shownCustomList) && state.sync.status === "Loaded" && syncError === null
+    : searchBindings !== undefined && searchDraft.query === "";
   const quickAdd = (
     <QuickAddBar key={state.owner} nowMs={nowMs} defaultDate={defaultQuickDue} canCreate={canCreateItem} layer={listLayer}
+      hasTodayList={!drilledIn && counts.TodayView > 0}
       visit={quickReady && readiness !== undefined && state.owner > 0 ? {
         marker, version: JSON.stringify([snapshot.version, todayStr]), current: () => currentView(marker),
       } : undefined}
