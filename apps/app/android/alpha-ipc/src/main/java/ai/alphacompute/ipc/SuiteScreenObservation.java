@@ -1818,7 +1818,7 @@ public final class SuiteScreenObservation {
             || ("maps-place".equals(layer) && "Resize place sheet".equals(label))
             || ("maps-search".equals(layer) && (MAPS_SEARCH_RESIZES.contains(label) || MAPS_CATEGORIES.contains(label)
                 || MAPS_RESULT.matcher(label).matches()))
-            || ("maps-directions".equals(layer) && "Resize directions sheet".equals(label)));
+            || ("maps-directions".equals(layer) && ("Resize directions sheet".equals(label) || "Back to place".equals(label))));
     }
 
     private static boolean mapsControl(Profile profile, String layer, String role, String label) {

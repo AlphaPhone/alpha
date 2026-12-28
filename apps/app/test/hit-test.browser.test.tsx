@@ -77,7 +77,9 @@ async function expectPlaceToSettle(current: string) {
   document.head.append(hold);
   try {
     expect(suiteBridge()?.perform(current)).toBe("pending");
+    const pressed = performance.now();
     await expect.element(close).toBeVisible();
+    await expect.poll(() => performance.now() - pressed, { timeout: 2_500 }).toBeGreaterThan(1_300);
     const moving = details.element();
     if (!(moving instanceof HTMLElement) || !moving.offsetParent) throw new Error("Missing place card");
     expect(moving.getBoundingClientRect().bottom).toBeGreaterThan(moving.offsetParent.getBoundingClientRect().bottom + 1);
