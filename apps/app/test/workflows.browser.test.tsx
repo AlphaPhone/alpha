@@ -6,6 +6,7 @@ import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { Machine as Clock } from "../gen/app__workflows__clock.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
+import { screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
 import { fillElement, seeScreen } from "../src/assistant/screen-dom.ts";
 import type { SuiteWebScreenBridge } from "../src/assistant/suite-web-screen.ts";
 import workflows from "../src/workflows/index.tsx";
@@ -65,6 +66,67 @@ it('Ask to refresh Workflows from the filter sheet (spec/app/workflows/list.md, 
     changes: [], created: [], run: false,
   });
 });
+
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+it('Ask to go Back from a saved routine to the filtered Launcher list (spec/app/workflows/list.md, "Story: Find a workflow")', async () => {
+  onTestFinished(closeAll);
+  await page.viewport(390, 844);
+  const operation = { type: "screen_press", label: "Back" } as const;
+  const operationId = "launcher-workflow-back";
+  const { alpha, world, review } = await openWorkflowControl(operationId, operation);
+  await setAskFirst(alpha, false);
+  const rows = page.getByRole("list", { name: "Workflows", exact: true });
+  const routine = rows.getByText("Monthly statement", { exact: true });
+  const search = page.getByRole("searchbox", { name: "Search workflows", exact: true });
+  await expect.element(routine).toBeVisible();
+  await search.fill("Monthly");
+  const visit = () => screenVisit(screenShown("workflows", 1, false, true, false), "Press Back");
+  const openRoutine = async () => {
+    await routine.click();
+    await expect.poll(() => screenRunNow(operation, false, visit())).toBe("ControlRunsNow");
+  };
+  await openRoutine();
+  const previous = visit();
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await openRoutine();
+  expect(screenRunNow(operation, false, previous)).toBe("ControlNotRun");
+
+  const dock = page.getByRole("region", { name: "Ask Alpha", exact: true });
+  const askBack = async (id: string) => {
+    await expect.poll(() => screenRunNow(operation, false, visit())).toBe("ControlRunsNow");
+    await dock.getByRole("button", { name: "Open conversation", exact: true }).click();
+    await dock.getByRole("textbox", { name: "Message Alpha", exact: true }).fill("Press Back");
+    world.ask.metadata = [];
+    world.ask.nextReplyChunks = ["Going back."];
+    world.ask.nextActions = id === operationId ? () => bindDirect(world, review) : proposeDirect(world, review, id, operation);
+    await dock.getByRole("button", { name: "Send", exact: true }).click();
+    await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ outcome: "applied", operationId: id }) as unknown);
+    expect(world.ask.metadata.at(-1)).toHaveProperty("screen.controls", expect.arrayContaining([
+      expect.objectContaining({ label: "Back", role: "button" }) as unknown,
+    ]) as unknown);
+    await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Sheet");
+    await dock.getByRole("button", { name: "Minimize chat", exact: true }).click();
+    await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
+  };
+  await askBack(operationId);
+  await expect.element(search).toHaveValue("Monthly");
+  await expect.element(routine).toBeVisible();
+  const prompt = rows.getByText("Desk check", { exact: true });
+  await expect.element(prompt).not.toBeInTheDocument();
+  await search.fill("");
+  await prompt.click();
+  await askBack("prompt-back");
+  await expect.element(prompt).toBeVisible();
+  await page.getByRole("button", { name: "Add to Workflows", exact: true }).click();
+  const digests = page.getByRole("button", { name: "Scheduled digest", exact: true });
+  await digests.click();
+  await expect.element(page.getByRole("heading", { name: "Scheduled digests", exact: true })).toBeVisible();
+  await askBack("digest-back");
+  await expect.element(digests).toBeVisible();
+  await askBack("add-back");
+  await expect.element(prompt).toBeVisible();
+  expect(world.workflows.changes).toEqual([]);
+}, 30_000);
 
 // spec/app/workflows/builder.md, "A step is removed from the end, so no step loses what it reads"
 it.each([
