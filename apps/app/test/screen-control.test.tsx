@@ -297,6 +297,7 @@ describe("screen-dom and screen-control security hardening", () => {
     expect(list("List the visible buttons and press Apply")).toBeUndefined();
     dialog.insertAdjacentHTML("beforeend", '<button disabled>Export</button><input disabled aria-label="Locked format">');
     expect(list("What controls are visible?")).toContain("Export (unavailable)");
+    expect(list("What controls are visible?")).not.toMatch(/Choose a swatch|Private|Medium/u);
     const enabled = list("Which controls are available?");
     expect(list("List the enabled controls")).toBe(enabled);
     expect(enabled).toContain("Apply");
@@ -620,9 +621,11 @@ describe("screen-dom and screen-control security hardening", () => {
 
   it('presses the visible control under Ask Alpha and refuses a withheld view (spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner\'s own tap and typing reach, and a consequential one only after its review or as the answer the owner\'s words chose to the question in front")', async () => {
     let clicks = 0;
-    const page = mountPage('<main><button type="button">Next</button></main>');
+    const page = mountPage('<main data-alpha-subview="timers"><section data-alpha-subview="timer-details"><button type="button">Next</button></section><aside data-alpha-subview="timer-summary"></aside></main>');
+    const timers = page.querySelector("main");
+    const summary = page.querySelector("aside");
     const next = page.querySelector("button");
-    if (!next) throw new Error("expected the next button");
+    if (!timers || !summary || !next) throw new Error("expected timer details and summary");
     next.addEventListener("click", () => { clicks += 1; });
 
     const runtime = ManagedRuntime.make(Layer.merge(Conversation.machine({
@@ -645,17 +648,33 @@ describe("screen-dom and screen-control security hardening", () => {
         expect(await runtime.runPromise(screenAction(press, owner, false, stale))).toEqual(refusal);
       }
       expect(clicks).toBe(0);
-      const clock = screenVisit(screenShown("clock", 1, false, true, false), "Press Next");
-      const pressed = await runtime.runPromise(screenAction(press, owner, false, clock));
-      expect(pressed).toEqual({ kind: "applied" });
-      expect(clicks).toBe(1);
-
       const timer = document.createElement("input");
       timer.setAttribute("aria-label", "Timer label");
       timer.maxLength = 4;
       timer.value = "Tea";
-      page.querySelector("main")?.appendChild(timer);
+      next.after(timer);
       const timerFill = { type: "screen_fill", label: "Timer label", value: "🚀🚀" } as const;
+      const before = screenShown("clock", 1, false, true, false);
+      const stalePress = screenVisit(before, "Press Next");
+      const staleFill = screenVisit(before, "Fill Timer label");
+      timers.setAttribute("inert", "");
+      timers.setAttribute("aria-hidden", "true");
+      timers.removeAttribute("inert");
+      timers.removeAttribute("aria-hidden");
+      expect(await runtime.runPromise(screenAction(press, owner, false, stalePress))).toEqual(refusal);
+      expect(await runtime.runPromise(screenAction(timerFill, owner, false, staleFill))).toEqual(refusal);
+      expect([clicks, timer.value]).toEqual([0, "Tea"]);
+
+      const current = screenShown("clock", 1, false, true, false);
+      const clock = screenVisit(current, "Press Next");
+      const timerVisit = screenVisit(current, "Fill Timer label");
+      summary.hidden = true;
+      summary.hidden = false;
+      summary.textContent = "Ready";
+      const pressed = await runtime.runPromise(screenAction(press, owner, false, clock));
+      expect(pressed).toEqual({ kind: "applied" });
+      expect(clicks).toBe(1);
+
       for (const attribute of ["readonly", "aria-readonly"]) {
         const writable = screenVisit(screenShown("clock", 1, false, true, false), "Fill Timer label");
         timer.setAttribute(attribute, "true");
@@ -668,7 +687,6 @@ describe("screen-dom and screen-control security hardening", () => {
         expect(await runtime.runPromise(screenAction(timerFill, owner, false, stale))).toEqual(refusal);
         expect(timer.value).toBe("Tea");
       }
-      const timerVisit = screenVisit(screenShown("clock", 1, false, true, false), "Fill Timer label");
       expect(await runtime.runPromise(screenAction({ ...timerFill, value: "🚀🚀x" }, owner, false, timerVisit))).toEqual({ kind: "refused", code: NOT_DISPATCHED });
       expect(timer.value).toBe("Tea");
       expect(await runtime.runPromise(screenAction(timerFill, owner, false, timerVisit))).toEqual({ kind: "applied" });
@@ -677,6 +695,13 @@ describe("screen-dom and screen-control security hardening", () => {
       const replaced = screenVisit(screenShown("clock", 1, false, true, false), "Fill Timer label");
       expect(await runtime.runPromise(screenAction({ ...timerFill, value: "Time" }, owner, false, replaced))).toBeUndefined();
       expect(timer.value).toBe("Tea");
+      timer.addEventListener("input", () => {
+        timers.hidden = true;
+        timers.hidden = false;
+      }, { once: true });
+      const reopened = screenVisit(screenShown("clock", 1, false, true, false), "Fill Timer label");
+      expect(await runtime.runPromise(screenAction(timerFill, owner, false, reopened))).toBeUndefined();
+      expect(timer.value).toBe("🚀🚀");
       timer.remove();
 
       const cities = document.createElement("select");
@@ -997,7 +1022,7 @@ describe("what Ask Alpha sees and presses under its own chat", () => {
       layer: "camera-photo",
       revision: 3,
       lease,
-      actionable: [0, 1, 2, 4],
+      actionable: [0, 1, 2, 4, 6],
       requiresOwnerReview: [0],
       controls: [
         { role: "button" as const, label: "Video", consequence: "outward" as const },
@@ -1005,6 +1030,8 @@ describe("what Ask Alpha sees and presses under its own chat", () => {
         { role: "option" as const, label: "Flash off" },
         { role: "option" as const, label: "Flash auto", value: "selected" },
         { role: "option" as const, label: "Flash on", value: "private-ignored" },
+        { role: "option" as const, label: "1x", value: "selected" },
+        { role: "option" as const, label: "2x" },
       ],
     };
     const capturedPhoto = nativeScreenShown(photoOffer, "camera", 3, false, true);
@@ -1014,6 +1041,8 @@ describe("what Ask Alpha sees and presses under its own chat", () => {
       { role: "option", label: "Flash off" },
       { role: "option", label: "Flash auto", value: "selected" },
       { role: "option", label: "Flash on" },
+      { role: "option", label: "1x", value: "selected" },
+      { role: "option", label: "2x" },
     ]);
     const photoVisit = screenVisit(capturedPhoto, "Turn on the flash");
     expect(screenRunNow({ type: "screen_press", label: "Flash on" }, false, photoVisit)).toBe("ControlRunsNow");
@@ -1023,6 +1052,18 @@ describe("what Ask Alpha sees and presses under its own chat", () => {
     expect(screenRunNow({ type: "screen_press", label: "Video" }, false, photoVisit)).toBe("ControlNeedsReview");
     expect(nativePressTarget(photoOffer, "Press Switch to front camera")).toEqual(photoOffer.controls[1]);
     expect(nativePressTarget(photoOffer, "Press Switch to back camera")).toBe("unavailable");
+    expect(nativePressTarget(photoOffer, "Press 1x")).toBe("unavailable");
+    expect(nativePressTarget(photoOffer, "Press 2x")).toEqual(photoOffer.controls[6]);
+    for (const [view, layer, label] of [
+      ["contacts", "contacts-list", "All"],
+      ["contacts", "contacts-favorites", "Favorites"],
+      ["notes", "notes-editor", "Default tint"],
+    ] as const) {
+      const selected = { role: "option" as const, label, value: "selected" };
+      const offer = { view, layer, lease, revision: 3, actionable: [], controls: [selected] };
+      expect(nativeScreenShown(offer, view, 3, false, true)?.description.controls).toEqual([selected]);
+      expect(nativePressTarget(offer, "Press " + label)).toBe("unavailable");
+    }
 
     const videoOffer = {
       view: "camera",

@@ -655,7 +655,13 @@ describe("The Browser on a phone", () => {
     expect(screenRunNow(openMenu, false, toolbar)).toBe("ControlRunsNow");
     await press("Menu");
     expect(screenRunNow(openMenu, true, toolbar)).toBe("ControlNotRun");
-    const menuItems = [...document.querySelectorAll<HTMLButtonElement>("[role='dialog'][aria-label='Browser menu'] button")].map((item) => item.getAttribute("aria-label") ?? item.textContent?.trim() ?? "");
+    const panel = document.querySelector<HTMLElement>("[role='dialog'][aria-label='Browser menu']");
+    if (!panel) throw new Error("Browser menu did not open");
+    Object.defineProperty(panel, "getBoundingClientRect", { value: () => new DOMRect(144, 98, 236, 512) });
+    const menuItems = [...panel.querySelectorAll("button")].map((item, index) => {
+      Object.defineProperty(item, "getBoundingClientRect", { value: () => new DOMRect(150, 104 + 50 * index, 224, 50) });
+      return item.getAttribute("aria-label") ?? item.textContent?.trim() ?? "";
+    });
     expect(menuItems).toEqual([
       "Reload page",
       "New tab",

@@ -80,6 +80,7 @@ final class AlphaNativeScreen {
     private static final String HUD_PHONE = "phone-use-hud-phone";
     private static final String HUD_DIGEST = "phone-use-hud-digest";
     private static final String NATIVE_NOTES = "ai.alphacompute.native.notes";
+    private static final Set<String> NOTE_TINTS = Set.of("Default tint", "Sage tint", "Sand tint", "Mist tint", "Terracotta tint");
     private static final String NATIVE_NOTES_OPTIONS = "notes-list-options";
     private static final String NATIVE_NOTES_SELECTION = "notes-selection";
     private static final String NATIVE_NOTES_FOLDER = "notes-folder-draft";
@@ -172,8 +173,9 @@ final class AlphaNativeScreen {
     private static final Set<String> CONTACT_PHONE_KINDS = Set.of("Phone Mobile", "Phone Home", "Phone Work", "Phone Other");
     private static final Set<String> PHONE_FILTERS = Set.of("All calls", "Missed");
     private static final Set<String> CONTACT_EMAIL_KINDS = Set.of("Email Personal", "Email Work", "Email Other");
+    private static final Set<String> CONTACT_FILTERS = Set.of("All", "Favorites");
     private static final Set<Control> CONTACTS_DIRECTORY = Set.of(CLEAR_SEARCH, new Control("field", "Search contacts"),
-        new Control("button", "All"), new Control("button", "Favorites"), new Control("button", "New contact"));
+        new Control("button", "New contact"));
     private static final Control CONTACTS_CANCEL = new Control("button", "Cancel");
     private static final Set<Control> CONTACTS_DRAFT = Set.of(CONTACTS_CANCEL, new Control("field", "Name"),
         new Control("field", "Phone"), new Control("field", "Second phone (optional)"), new Control("field", "Email"),
@@ -232,8 +234,9 @@ final class AlphaNativeScreen {
         "ai.alphacompute.nativeapp.camera.CameraActivity");
     private static final Set<String> CAMERA_PHOTO_FLASH = Set.of("Flash off", "Flash auto", "Flash on");
     private static final Set<String> CAMERA_VIDEO_LIGHTS = Set.of("Light off", "Light on");
+    private static final Set<String> CAMERA_ZOOM = Set.of("0.5x", "1x", "2x");
     private static final Set<Control> CAMERA_PREVIEW = withButtons(Set.of(), "Switch to front camera",
-        "Switch to back camera", "0.5x", "1x", "2x", "Timer: Off", "Timer: 3s", "Timer: 10s");
+        "Switch to back camera", "Timer: Off", "Timer: 3s", "Timer: 10s");
     private static final ComponentName NATIVE_FILES = new ComponentName("ai.alphacompute.native.files",
         "ai.alphacompute.nativeapp.files.FilesActivity");
     private static final Set<Control> FILES_CATEGORIES = withButtons(Set.of(), "Files tools", "All files",
@@ -475,9 +478,7 @@ final class AlphaNativeScreen {
                 Map.entry(NATIVE_NOTE_KEEP, Set.of(new Control("button", "Keep"))),
                 Map.entry("notes-editor", Set.of(new Control("field", "Title"), new Control("field", "Note"),
                     new Control("button", "Back"), new Control("button", "More options"), new Control("button", MOVE_TO_FOLDER),
-                    new Control("button", "Add checklist"), new Control("button", "List item"),
-                    new Control("button", "Default tint"), new Control("button", "Sage tint"), new Control("button", "Sand tint"),
-                    new Control("button", "Mist tint"), new Control("button", "Terracotta tint"))))),
+                    new Control("button", "Add checklist"), new Control("button", "List item"))))),
         new App(new ComponentName(NATIVE_PHONE, "ai.alphacompute.nativeapp.phone.PhoneActivity"),
             "Phone", Map.of(
                 NATIVE_PHONE_RECENTS, withButtons(PHONE_LIST, "Contact", "Save"),
@@ -929,7 +930,10 @@ final class AlphaNativeScreen {
                 var control = entry.getKey();
                 var action = entry.getValue();
                 if (read.enabledOnly() && action.disabled()) continue;
-                if (read.role() != null && !read.role().equals(control.role())) continue;
+                if (read.role() != null && !read.role().equals(control.role())) {
+                    if (!"button".equals(read.role()) || action.action() == null
+                        || !("option".equals(control.role()) || "toggle".equals(control.role()) || "tab".equals(control.role()))) continue;
+                }
                 String value = "field".equals(control.role()) ? "" : Objects.toString(action.value(), "");
                 String state = action.disabled() ? "disabled" : switch (value) {
                     case "on", "off", "selected" -> action.value();
@@ -1032,11 +1036,19 @@ final class AlphaNativeScreen {
                 } else if (NATIVE_CONTACTS.equals(activity) && CONTACTS_NEW.equals(place)) {
                     if (CONTACT_PHONE_KINDS.contains(label)) group = CONTACT_PHONE_KINDS;
                     if (CONTACT_EMAIL_KINDS.contains(label)) group = CONTACT_EMAIL_KINDS;
+                } else if (NATIVE_CONTACTS.equals(activity) && (CONTACTS_LIST.equals(place) || CONTACTS_FAVORITES.equals(place))
+                        && CONTACT_FILTERS.contains(label)) {
+                    group = CONTACT_FILTERS;
+                } else if (NATIVE_NOTES.equals(activity.getPackageName()) && "notes-editor".equals(place) && NOTE_TINTS.contains(label)) {
+                    group = NOTE_TINTS;
                 } else if (NATIVE_WORKFLOWS.equals(activity) && WORKFLOWS_EDITOR.equals(place) && WORKFLOW_PRESETS.contains(label)) {
                     group = WORKFLOW_PRESETS;
                 } else if (NATIVE_PHONE.equals(activity.getPackageName()) && NATIVE_PHONE_RECENTS.equals(place)
                         && PHONE_FILTERS.contains(label)) {
                     group = PHONE_FILTERS;
+                } else if (NATIVE_CAMERA.equals(activity) && ("camera-photo".equals(place) || "camera-video".equals(place))
+                        && CAMERA_ZOOM.contains(label)) {
+                    group = CAMERA_ZOOM;
                 } else if (NATIVE_CAMERA.equals(activity) && "camera-photo".equals(place) && CAMERA_PHOTO_FLASH.contains(label)) {
                     group = CAMERA_PHOTO_FLASH;
                 } else if (NATIVE_CAMERA.equals(activity) && "camera-video".equals(place) && CAMERA_VIDEO_LIGHTS.contains(label)) {
@@ -1128,6 +1140,12 @@ final class AlphaNativeScreen {
                 }
                 var described = state == null ? control : new Control("toggle", label);
                 byControl.put(described, new OfferedAction(action, null, null, consequence(app, place, control), false, state));
+            }
+            if (CONTACTS_LIST.equals(layer) || CONTACTS_FAVORITES.equals(layer)) {
+                var all = byControl.get(new Control("option", "All"));
+                var favorites = byControl.get(new Control("option", "Favorites"));
+                if ((all == null) != (favorites == null)) return null;
+                if (all != null && !"selected".equals((CONTACTS_LIST.equals(layer) ? all : favorites).value())) return null;
             }
             if (NATIVE_PHONE_RECENTS.equals(layer)) {
                 boolean all = byControl.containsKey(new Control("option", "All calls"));

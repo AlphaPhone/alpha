@@ -2711,7 +2711,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             Map<String, Object> preparedHeaders = null;
             if (!browser && !hasUserAttachments && !readingScreen && description != null
                 && description.current().getAsBoolean() && epoch == channel.policy().servingEpoch()) {
-                if (coreScreen != null && controls != null && controls.length() > 0 && coreScreen.current().getAsBoolean()) {
+                if (coreScreen != null && controls != null && controls.length() > 0
+                    && coreScreen.current().getAsBoolean() && coreScreen.admittedOwnedApp().getAsBoolean()) {
                     String convId = ensureConversationId(turnGen, channel, epoch, readyDeadlineNanos, submission.pending());
                     if (!continueScreenTurn(turnCurrent, origin)) return;
                     if (!convId.isEmpty() && !conversationRoom.isEmpty()) {

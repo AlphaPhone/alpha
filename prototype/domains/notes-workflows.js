@@ -553,7 +553,7 @@ function renderNoteDetail(nt, note, canDictate) {
         </div>
         ${P.nativeSuite ? `<div class="prod-wrap">${Object.keys(noteTints).map(name => ui.chip({
           label: name + " tint", active: name === tint, act: "note-tint",
-          attrs: { "data-id": note.id, "data-tint": name, ...ui.native(editable && name !== tint && name + " tint") },
+          attrs: { "data-id": note.id, "data-tint": name, "data-native-visit": tint, ...ui.native(editable && name + " tint", name !== tint) },
         })).join("")}</div>` : ""}
       </div>
     </div>

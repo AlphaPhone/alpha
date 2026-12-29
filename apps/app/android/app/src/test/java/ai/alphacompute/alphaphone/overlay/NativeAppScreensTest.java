@@ -265,10 +265,48 @@ public final class NativeAppScreensTest {
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test public void onlyFiniteNativeEnumsAndApplicableLayersAreAccepted() throws Exception {
+        var available = AlphaIpcContract.screenRead("What buttons are available?");
+        var zoom = new JSONObject().put("lease", "2a2892d9-1cd3-4d88-a01a-d26744f13616").put("role", "button");
+        for (String layer : List.of("camera-photo", "camera-video")) {
+            var camera = parse("camera", layer, selected("1x"), button("2x"));
+            var visibleZoom = screen(camera).getJSONArray("controls");
+            assertEquals("selected", visibleZoom.getJSONObject(0).getString("value"));
+            assertEquals("option", visibleZoom.getJSONObject(1).getString("role"));
+            assertTrue(camera.summary(available, "Camera").contains("Button “2x”"));
+            assertEquals(camera.summary(available, "Camera"),
+                camera.summary(AlphaIpcContract.screenRead("What buttons are visible?"), "Camera"));
+            assertFalse(camera.summary(available, "Camera").contains("1x"));
+            assertNull(camera.measured(AlphaNativeScreen.Operation.parse(zoom.put("label", "1x"))));
+            assertNotNull(camera.measured(AlphaNativeScreen.Operation.parse(zoom.put("label", "2x"))));
+            assertNull(parse("camera", layer, selected("1x"), selected("2x")));
+            assertNull(parse("camera", layer, field("1x")));
+        }
         for (String label : List.of("0.5x", "1x", "2x")) {
             assertNotNull(parse("camera", "camera-photo", button(label)));
         }
         assertNotNull(parse("camera", "camera-photo", selected("Flash auto"), button("Flash off"), button("Flash on")));
+        var preview = parse("camera", "camera-photo", selected("1x"), button("2x"),
+            selected("Flash auto"), button("Flash off"), button("Flash on"));
+        assertTrue(preview.summary().contains("1x (selected)"));
+        assertTrue(preview.summary().contains("Flash auto (selected)"));
+        var tints = parse("notes", "notes-editor", selected("Default tint"), button("Sage tint"));
+        var choices = screen(tints).getJSONArray("controls");
+        assertEquals("selected", choices.getJSONObject(0).getString("value"));
+        assertFalse(choices.getJSONObject(0).has("consequence"));
+        assertEquals("outward", choices.getJSONObject(1).getString("consequence"));
+        assertNull(parse("notes", "notes-list", selected("Default tint")));
+        assertNull(parse("notes", "notes-editor", selected("Default tint"), selected("Sage tint")));
+        assertNull(parse("notes", "notes-editor", selected("Private tint")));
+        for (String layer : List.of("contacts-list", "contacts-favorites")) {
+            String active = "contacts-list".equals(layer) ? "All" : "Favorites";
+            String other = "All".equals(active) ? "Favorites" : "All";
+            var directory = parse("contacts", layer, selected(active), button(other));
+            assertEquals("selected", screen(directory).getJSONArray("controls").getJSONObject(0).getString("value"));
+            assertTrue(directory.summary(available, "Contacts").contains("Button “" + other + "”"));
+            assertNull(parse("contacts", layer, selected(other), button(active)));
+            assertNull(parse("contacts", layer, selected(active)));
+            assertNull(parse("contacts", layer, button(active), button(other)));
+        }
         assertNull(parse("camera", "camera-photo", button("Flash auto"), button("Flash off"), button("Flash on")));
         assertNull(parse("camera", "camera-photo", selected("Flash auto"), selected("Flash on"), button("Flash off")));
         assertNull(parse("camera", "camera-photo", selected("Flash auto"), button("Flash on")));
@@ -311,6 +349,7 @@ public final class NativeAppScreensTest {
             var offer = parse("clock", "clock-timer", preset, button("New timer"));
             var option = screen(offer).getJSONArray("controls").getJSONObject(0);
             assertEquals("Available timer presets include " + label + ".", offer.summary(durations, "Clock"));
+            assertFalse(offer.summary(available, "Clock").contains("Button “" + label + "”"));
             assertEquals("option", option.getString("role"));
             assertEquals(label, option.getString("label"));
             assertEquals(2, option.length());

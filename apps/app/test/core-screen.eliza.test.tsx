@@ -258,7 +258,14 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     const filters = exchanges.find(({ path, asked }) => path.endsWith("/messages/stream") && asked.includes("Press Prompts"));
     expect(filters?.asked).toContain("workflows-filters");
     expect(filters?.asked).toMatch(/"value"\s*:\s*"selected"/u);
-    await prompt("observed", "Press All types", { type: "screen_press", label: "All types" });
+    const beforeSelected = exchanges.filter(({ path }) => path.endsWith("/messages/stream")).length;
+    lease = crypto.randomUUID();
+    sendEvent?.("turn", { id: "already-selected", text: "Press All types", conversation });
+    await onScreen(() => expect(replies.find(({ id }) => id === "already-selected"))
+      .toMatchObject({ kind: "finished", text: "That control isn’t available to Ask Alpha on this screen." }));
+    expect(exchanges.filter(({ path }) => path.endsWith("/messages/stream"))).toHaveLength(beforeSelected);
+    expect(actions).toHaveLength(3);
+    await prompt("observed", "Select All types", { type: "screen_press", label: "All types" });
     const observedReply = () => replies.find(({ id, kind }) => id === "observed" && kind !== "preview");
     await onScreen(() => expect(observedReply()).toBeDefined(), 60_000);
     const offered = exchanges.findLast(({ path, status }) => path === "/api/client-devices/proposals" && status === 200);

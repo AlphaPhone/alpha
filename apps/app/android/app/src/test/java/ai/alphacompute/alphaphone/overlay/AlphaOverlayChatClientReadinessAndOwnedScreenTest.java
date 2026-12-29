@@ -253,6 +253,7 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent read the page I have open in Browser"
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
     public void captureUnderlyingScreenWithSeeScreenOffDropsActiveContext() throws Exception {
         Class<?> recordClass = Class.forName(AlphaContextRegistryService.class.getName() + "$ActiveContext");
@@ -334,13 +335,40 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
 
             var menuOfferLatch = new CountDownLatch(1);
             listener.nextSettled.set(menuOfferLatch);
-            var menuMeta = new JSONObject().put("screen", new JSONObject().put("view", "browser")
-                .put("layer", "browser-menu").put("controls", new JSONArray()));
+            var menuMeta = new JSONObject("""
+                {"observation":{"view":"browser","revision":3,"sensitive":false},
+                 "screen":{"view":"browser","layer":"browser-menu","revision":3,
+                           "controls":[{"role":"button","label":"Find in page"}]}}
+                """);
             AlphaOverlayChatClient.NotesReader menuOffer = (current, reply) -> reply.accept(
                 new AlphaNativeScreen.Description(menuMeta, "Browser menu", current));
             client.sendPrompt("Summarize this page", shared, true, false, menuOffer, access, () -> true, null);
             assertTrue(menuOfferLatch.await(5, TimeUnit.SECONDS));
             assertEquals(2, requests.size());
+
+            ReflectionHelpers.setStaticField(AlphaContextRegistryService.class, "currentContext", null);
+            var noWindow = client.captureUnderlyingScreen(true);
+            assertEquals("", noWindow.packageName);
+            String prompt = "How can I search this document?";
+            for (boolean admitted : List.of(false, true)) {
+                var menuAccess = new AlphaOverlayChatClient.CoreScreenAccess(() -> true, () -> admitted, () -> false,
+                    turn -> turn.end(AlphaCoreScreenTurn.End.FINISHED, "Suite Browser"), () -> null);
+                var done = new CountDownLatch(1);
+                listener.nextSettled.set(done);
+                listener.replies.clear();
+                client.sendPrompt(prompt, noWindow, true, false, menuOffer, menuAccess);
+                assertTrue(done.await(5, TimeUnit.SECONDS));
+                assertEquals(List.of(admitted ? "Suite Browser" : "Article summary"), listener.replies);
+                assertEquals(3, requests.size());
+            }
+            var sent = requests.get(2);
+            assertEquals(prompt, sent.getString("text"));
+            var context = sent.getJSONObject("metadata");
+            assertEquals("browser-menu", context.getJSONObject("screen").getString("layer"));
+            assertEquals(3, context.getJSONObject("observation").getInt("revision"));
+            assertFalse(context.has("browserPage"));
+            assertFalse(sent.has("images"));
+            assertTrue(listener.errors.isEmpty());
         } finally {
             ReflectionHelpers.setStaticField(AlphaContextRegistryService.class, "currentContext", previous);
         }

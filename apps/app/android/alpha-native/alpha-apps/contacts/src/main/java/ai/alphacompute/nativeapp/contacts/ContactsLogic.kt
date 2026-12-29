@@ -188,6 +188,9 @@ data class ContactsUiState(
 
     val favoriteContacts: List<ContactRecord>
         get() = contacts.filter { it.isFavorite }
+
+    internal val showsFilters: Boolean
+        get() = filter == ContactsFilter.FAVORITES || contacts.any { it.isFavorite }
 }
 
 data class ParsedContactsIntent(
