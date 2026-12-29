@@ -8,7 +8,10 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.robolectric.Shadows.shadowOf;
 
+import android.app.KeyguardManager;
 import android.graphics.Rect;
+import android.os.PowerManager;
+import android.os.UserManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
 import java.util.ArrayList;
@@ -17,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.Implementation;
@@ -266,6 +270,96 @@ public final class AlphaAccessibilityScreenPrivacyTest {
 
     @Test public void aOneWayLabelProtectsBothSiblingsInEitherOrder() throws Exception {
         checkOneWayLabels();
+    }
+
+    @Test public void shortEntriesKeepTheirFieldNamesButStillHideValueEchoes() throws Exception {
+        var node = field();
+        node.setEditable(true);
+        node.setHintText("Search");
+        node.setText("a");
+        var handles = new HashMap<String, Object>();
+        var search = AlphaAccessibilityService.matchControlByLabel(capture(node, true, handles), "Search", true);
+        assertTrue(handles.containsKey(search.nodeId));
+        node.setText("1");
+        var caption = label("Address line 1");
+        shadowOf(node).setLabeledBy(caption);
+        handles.clear();
+        var address = AlphaAccessibilityService.matchControlByLabel(capture(siblings(node, caption), true, handles), "Address line 1", true);
+        assertTrue(handles.containsKey(address.nodeId));
+        for (var echo : List.of("1", "Value: 1", "1 (unsaved)")) {
+            caption.setText(echo);
+            shadowOf(node).setLabeledBy(caption);
+            assertPrivateSiblings(node, caption);
+        }
+    }
+
+    @Test public void aLatePinCaptionProtectsOtherControlsUnderEitherKindOfFocus() {
+        var controller = Robolectric.buildService(AlphaAccessibilityService.class).create();
+        try {
+            var service = controller.get();
+            var owner = shadowOf(service.getSystemService(UserManager.class));
+            owner.setIsSystemUser(true);
+            owner.setUserUnlocked(true);
+            owner.setUserForeground(true);
+            shadowOf(service.getSystemService(PowerManager.class)).setIsInteractive(true);
+            var lock = shadowOf(service.getSystemService(KeyguardManager.class));
+            lock.setKeyguardLocked(false);
+            lock.setIsDeviceLocked(false);
+            var number = field();
+            number.setEditable(true);
+            number.setHintText("Number");
+            number.setFocused(true);
+            var save = label("Save");
+            save.setClickable(true);
+            var root = siblings(number, save);
+            for (int i = 0; i < AlphaControlPolicy.MAX_OBSERVED_NODES * 2; i++) shadowOf(root).addChild(label(""));
+            shadowOf(service).setRootInActiveWindow(root);
+            var ordinary = service.peekObservation(false, 12);
+            assertEquals(AlphaControlPolicy.ScreenProtection.ScreenClear, ordinary.protection);
+            assertTrue(ordinary.nodes.stream().anyMatch(node -> node.clickable && "Save".equals(node.text)));
+            var pin = label("PIN");
+            shadowOf(pin).setLabelFor(number);
+            shadowOf(root).addChild(pin);
+            shadowOf(service).setRootInActiveWindow(root);
+            for (var input : List.of(true, false)) {
+                number.setFocused(input);
+                number.setAccessibilityFocused(!input);
+                var protectedView = service.peekObservation(false, 12);
+                assertEquals(AlphaControlPolicy.ScreenProtection.SensitiveView, protectedView.protection);
+                assertTrue(protectedView.nodes.isEmpty());
+            }
+            var incomplete = siblings(number, save);
+            shadowOf(incomplete).addChild(number);
+            shadowOf(service).setRootInActiveWindow(incomplete);
+            assertEquals(AlphaControlPolicy.ScreenProtection.SensitiveView, service.peekObservation(false, 12).protection);
+        } finally {
+            controller.destroy();
+        }
+    }
+
+    @Implements(AccessibilityNodeInfo.class)
+    public static class RelinkedCaption extends ShadowAccessibilityNodeInfo {
+        @Override @Implementation
+        protected boolean refresh() {
+            if ("PIN".equals(getText())) setLabelFor(getParent().getChild(0));
+            return super.refresh();
+        }
+    }
+
+    @Test @Config(sdk = 32, shadows = RelinkedCaption.class)
+    public void aNewlyLinkedCaptionCanRetireAnAlreadyPreparedFill() throws Exception {
+        var number = field();
+        number.setEditable(true);
+        number.setHintText("Number");
+        var caption = label("Reference");
+        var handles = new HashMap<String, Object>();
+        var items = capture(siblings(number, caption), true, handles);
+        var captured = handles.get(AlphaAccessibilityService.matchControlByLabel(items, "Number", true).nodeId);
+        var current = AlphaAccessibilityService.class.getDeclaredMethod("samePreparedField", captured.getClass(), AccessibilityNodeInfo.class);
+        current.setAccessible(true);
+        assertEquals(true, current.invoke(null, captured, number));
+        caption.setText("PIN");
+        assertEquals(false, current.invoke(null, captured, number));
     }
 
     @Implements(AccessibilityNodeInfo.class)

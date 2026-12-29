@@ -292,6 +292,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
     private static final String INTENT_RESOLVER_PACKAGE = "com.android.intentresolver";
     private static final String GOOGLE_INTENT_RESOLVER_PACKAGE = "com.google.android.intentresolver";
     private static final int MAX_SYSTEM_SHEET_SCAN_NODES = 64;
+    private static final int MAX_WINDOW_NODES = AlphaControlPolicy.MAX_OBSERVED_NODES * 16;
     private static final long RETRY_OBSERVE_INTERVAL_MS = 400L;
     private static final long OVERLAY_ENV_POLL_INTERVAL_MS = 150L;
     private static final long ACTION_FOCUS_LIMIT_MS = 500L;
@@ -1169,9 +1170,8 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             Thread.currentThread().interrupt();
             return NamedPressOutcome.REFUSED;
         }
-        if (!node.refresh()) return NamedPressOutcome.REFUSED;
-        boolean editable = isEditableNode(node);
-        if (!observed.equals(namedControlIdentity(node, currentWords(target.cached(), node), editable))) return NamedPressOutcome.REFUSED;
+        var words = currentWords(target.cached(), node);
+        if (!observed.equals(namedControlIdentity(node, words, isEditableNode(node)))) return NamedPressOutcome.REFUSED;
         ActionWindow current = focusedActionWindow(root, expectedPackage);
         if (current == null || node.getWindowId() != current.window().getId()
             || !intersectsWindow(observed.bounds(), current.window()) || stale.getAsBoolean()) {
@@ -1204,7 +1204,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             Thread.currentThread().interrupt();
             return TextFillOutcome.REFUSED;
         }
-        if (!refreshTextField(node, root, expectedPackage) || !samePreparedField(target.cached(), node)
+        if (!samePreparedField(target.cached(), node) || !nodeBelongsTo(node, expectedPackage)
             || !sameFocusedActionRoot(root, expectedPackage) || stale.getAsBoolean()) {
             return TextFillOutcome.REFUSED;
         }
@@ -1232,10 +1232,9 @@ public final class AlphaAccessibilityService extends AccessibilityService {
 
     private static ScreenNodeWords currentWords(CachedNode captured, AccessibilityNodeInfo node) {
         var root = captured.root();
-        if (!node.equals(captured.node()) || !root.equals(node) && !root.refresh()) return null;
-        var target = new CachedNode(node, captured.namedControl(), root);
-        var window = WindowLabels.read(root, AlphaControlPolicy.MAX_OBSERVED_NODES * 16, true, target);
-        return window == null || !window.nodes.containsKey(node) ? null : window.words(node);
+        if (!node.equals(captured.node())) return null;
+        var window = WindowLabels.read(root, MAX_WINDOW_NODES, node);
+        return window == null || !window.nodes.containsKey(node) || window.sensitive(root, false) ? null : window.words(node);
     }
 
     private boolean awaitEditedText(
@@ -2823,25 +2822,26 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         if (inputFocus != null && isNodeSensitive(inputFocus)) return true;
         AccessibilityNodeInfo a11yFocus = findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY);
         if (a11yFocus != null && isNodeSensitive(a11yFocus)) return true;
-        int maxVisited = AlphaControlPolicy.MAX_OBSERVED_NODES * 2;
         boolean scannedAnyWindow = false;
         if (windows != null && !windows.isEmpty()) {
-            int remaining = maxVisited;
+            int remaining = MAX_WINDOW_NODES;
             for (AccessibilityWindowInfo window : windows) {
-                if (remaining <= 0) break;
                 if (window.getType() != AccessibilityWindowInfo.TYPE_APPLICATION || shouldSkipWindowRoot(window)) continue;
                 AccessibilityNodeInfo root = window.getRoot();
-                if (root == null) continue;
+                if (root == null) {
+                    if (window.isFocused() || inputFocus != null && inputFocus.getWindowId() == window.getId()
+                        || a11yFocus != null && a11yFocus.getWindowId() == window.getId()) return true;
+                    continue;
+                }
                 scannedAnyWindow = true;
-                int scanned = scanSensitiveNodes(root, remaining, false);
+                int scanned = scanSensitiveNodes(root, remaining, false, inputFocus, a11yFocus);
                 if (scanned < 0) return true;
                 remaining -= scanned;
             }
         }
-        if (!scannedAnyWindow && primaryRoot != null) {
-            return scanSensitiveNodes(primaryRoot, maxVisited, false) < 0;
-        }
-        return false;
+        if (scannedAnyWindow) return false;
+        if (primaryRoot == null) return inputFocus != null || a11yFocus != null;
+        return scanSensitiveNodes(primaryRoot, MAX_WINDOW_NODES, false, inputFocus, a11yFocus) < 0;
     }
 
     private static boolean clearImageTree(AccessibilityNodeInfo root, AccessibilityWindowInfo window) {
@@ -2851,16 +2851,10 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             && scanSensitiveNodes(root, AlphaControlPolicy.MAX_OBSERVED_NODES * 2, true) >= 0;
     }
 
-    private static int scanSensitiveNodes(AccessibilityNodeInfo root, int maxVisited, boolean forImage) {
-        if (root == null || maxVisited <= 0) return 0;
-        var window = WindowLabels.read(root, maxVisited, forImage, null);
-        if (window == null) return -1;
-        for (var current : window.nodes.keySet()) {
-            if (isNodeAccessibilityDataSensitive(current)) return -1;
-            if ((forImage || current == root || current.isFocused() || current.isAccessibilityFocused())
-                && window.words(current).sensitive()) return -1;
-        }
-        return window.nodes.size();
+    private static int scanSensitiveNodes(AccessibilityNodeInfo root, int maxVisited, boolean forImage,
+        AccessibilityNodeInfo... focused) {
+        var window = WindowLabels.read(root, maxVisited, null);
+        return window == null || window.sensitive(root, forImage, focused) ? -1 : window.nodes.size();
     }
 
     private static boolean isNodeAccessibilityDataSensitive(AccessibilityNodeInfo node) {
@@ -2896,7 +2890,11 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         final Map<AccessibilityNodeInfo, AccessibilityNodeInfo> fields = new HashMap<>();
         final Set<AccessibilityNodeInfo> withheld = new HashSet<>();
 
-        static WindowLabels read(AccessibilityNodeInfo root, int limit, boolean requireComplete, CachedNode target) {
+        static WindowLabels read(AccessibilityNodeInfo root, int limit, AccessibilityNodeInfo target) {
+            if (root == null || limit <= 0) return null;
+            var service = target == null ? null : LIVE.get();
+            boolean refreshPeers = target != null && (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
+                || service == null || !service.clearCachedSubtree(root));
             var window = new WindowLabels();
             var stack = new ArrayList<WindowNode>();
             stack.add(new WindowNode(root, 0));
@@ -2905,24 +2903,18 @@ public final class AlphaAccessibilityService extends AccessibilityService {
                 var entry = stack.remove(stack.size() - 1);
                 var node = entry.node();
                 if (target != null) {
-                    if (node.equals(target.node())) {
-                        node = target.node();
+                    if (node.equals(target)) {
+                        node = target;
                         entry = new WindowNode(node, entry.depth());
-                    } else if (target.namedControl().words().related().contains(node) && !node.refresh()) return null;
-                }
-                if (window.nodes.putIfAbsent(node, entry) != null) {
-                    if (requireComplete) return null;
-                    continue;
-                }
-                int count = node.getChildCount();
-                int remaining = limit - window.nodes.size() - stack.size();
-                if (requireComplete && count > remaining) return null;
-                for (int i = Math.min(count, remaining) - 1; i >= 0; i--) {
-                    var child = node.getChild(i);
-                    if (child == null || child.getWindowId() != root.getWindowId()) {
-                        if (requireComplete) return null;
-                        continue;
                     }
+                    if ((node == root || node == target || refreshPeers) && !node.refresh()) return null;
+                }
+                if (window.nodes.putIfAbsent(node, entry) != null) return null;
+                int count = node.getChildCount();
+                if (count > limit - window.nodes.size() - stack.size()) return null;
+                for (int i = count - 1; i >= 0; i--) {
+                    var child = node.getChild(i);
+                    if (child == null || child.getWindowId() != root.getWindowId()) return null;
                     stack.add(new WindowNode(child, entry.depth() + 1));
                 }
             }
@@ -2960,6 +2952,20 @@ public final class AlphaAccessibilityService extends AccessibilityService {
                 if (forward != null && !forward.contains(node)) window.withheld.add(field);
             }
             return window;
+        }
+
+        boolean sensitive(AccessibilityNodeInfo root, boolean forImage, AccessibilityNodeInfo... focused) {
+            for (var focus : focused) {
+                if (focus == null || focus.getWindowId() != root.getWindowId()) continue;
+                var entry = nodes.get(focus);
+                if (entry == null || words(entry.node()).sensitive()) return true;
+            }
+            for (var node : nodes.keySet()) {
+                if (isNodeAccessibilityDataSensitive(node)) return true;
+                if ((forImage || node.equals(root) || node.isFocused() || node.isAccessibilityFocused())
+                    && words(node).sensitive()) return true;
+            }
+            return false;
         }
 
         private void link(AccessibilityNodeInfo field, AccessibilityNodeInfo caption) {
@@ -3012,7 +3018,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         String packageName,
         Rect ownerBounds
     ) {
-        var window = WindowLabels.read(root, Math.max(limit * 16, 1024), true, null);
+        var window = WindowLabels.read(root, Math.max(limit * 16, 1024), null);
         if (window == null) return null;
         String detectedUrl = null;
         int index = 0;
@@ -3169,7 +3175,21 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         var value = field.getText();
         if (words == null || field.isShowingHintText() || value == null) return false;
         String draft = value.toString().strip();
-        return !draft.isEmpty() && words.contains(draft);
+        if (draft.isEmpty()) return false;
+        String label = words.strip();
+        if (label.equals(draft)) return true;
+        for (int start = label.indexOf(draft); start >= 0; start = label.indexOf(draft, start + 1)) {
+            int end = start + draft.length();
+            if (start > 0 && Character.isLetterOrDigit(label.codePointBefore(start))
+                || end < label.length() && Character.isLetterOrDigit(label.codePointAt(end))) continue;
+            if (draft.codePointCount(0, draft.length()) > 1) return true;
+            int left = start;
+            while (left > 0 && Character.isWhitespace(label.charAt(left - 1))) left--;
+            while (end < label.length() && Character.isWhitespace(label.charAt(end))) end++;
+            if (left > 0 && !Character.isLetterOrDigit(label.codePointBefore(left))
+                || end < label.length() && !Character.isLetterOrDigit(label.codePointAt(end))) return true;
+        }
+        return false;
     }
 
     private static String nodeText(CharSequence text) {
