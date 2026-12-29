@@ -547,6 +547,8 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
             placed.visit === state.editor?.visit && placed.coordinates.isAttached && placed.current() && when (control) {
                 is NotesScreenControl.SavedCard ->
                     viewport != null && placed.coordinates.drawnInside(viewport, rowBottom, listObstructions)
+                NotesScreenControl.TITLE, NotesScreenControl.BODY ->
+                    placed.coordinates.visibleWindowBounds()?.let { it.top < rowBottom } == true
                 is NotesScreenControl.ChecklistField, is NotesScreenControl.ChecklistToggle,
                 is NotesScreenControl.FolderChip, NotesScreenControl.CLEAR_FOLDER, NotesScreenControl.SHOW_ALL,
                 NotesScreenControl.PIN, NotesScreenControl.MOVE_CHIP, NotesScreenControl.MOVE_MENU, NotesScreenControl.CLOSE_MOVE,
