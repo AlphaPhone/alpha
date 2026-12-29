@@ -580,13 +580,7 @@ async function runCiPrecomputeSimulations(root: string, args: string[], prepareS
   return failed.length ? 1 : 0;
 }
 
-export interface ProofPrepFn {
-  (root: string, specs: Spec[], targets: readonly string[], seedParent: string, mode?: TestProfile): Promise<{
-    results: CommandResult[];
-    seedDirectory?: string;
-    partialDirectory?: string;
-  }>;
-}
+export type ProofPrepFn = SimulationPrepFn;
 
 export interface CiCacheSyncOptions {
   readonly root: string;
