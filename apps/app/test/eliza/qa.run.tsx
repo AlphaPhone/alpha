@@ -194,7 +194,7 @@ function screen({ prompt, draft, startView }: Planned, front: string) {
   const sound = alarm?.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="Alarm sound"][aria-expanded="false"]');
   const selectedSound = sound && enabled(sound) && sound.textContent && prompt.endsWith(" " + sound.textContent) ? sound.textContent : undefined;
   const citySearch = city && title && shown(title) && named(title) === "Add city" && (city.value === "" ? picker?.querySelector("[data-alpha-clock-city-catalog]")
-    : prompt.includes(city.value) && result && enabled(result) && [...result.querySelectorAll("span")].some((part) => shown(part) && part.textContent === city.value)) ? city.value : undefined;
+    : matched && input === city && result && enabled(result) && [...result.querySelectorAll("span")].some((part) => shown(part) && part.textContent === city.value)) ? city.value : undefined;
   return {
     ...(matched ? { matchedDraft: draft.label, draftFocused: document.activeElement === input } : {}),
     ...(unavailable === undefined ? {} : { unavailable }),

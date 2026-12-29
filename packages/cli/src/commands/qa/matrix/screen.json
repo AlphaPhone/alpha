@@ -193,6 +193,7 @@
   {
     "id": "screen.fill-city-search",
     "prompt": "Type Tokyo into the search field",
+    "draft": "Tokyo",
     "startView": "Clock",
     "after": "screen.press-add-city",
     "fixture": "Clock's Add city sheet open with its Search cities field empty",
