@@ -336,7 +336,7 @@ describe("Browser hit-test", () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true, image: true };
     holdHomeRole(world);
-    const items = Array.from({ length: 1_501 }, (_, index) => ({ t: `Private row ${index + 1}`, done: false }));
+    const items = Array.from({ length: 3_001 }, (_, index) => ({ t: `Private row ${index + 1}`, done: false }));
     world.notes.notes.unshift(note("inventory", "Inventory", "", world.now, { kind: "list", data: { items } }));
     const review = textReview(world.notes.owner, "fill-new-item", { type: "screen_fill", label: "New item", value: "Milk" });
     world.telephony.textReview = review;
@@ -358,12 +358,14 @@ describe("Browser hit-test", () => {
     await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "fill-new-item" }) as unknown]);
     const metadata = world.ask.metadata.at(-1);
     expect(metadata).toMatchObject({ screen: { view: "notes", truncated: true, controls: expect.arrayContaining([
-      expect.objectContaining({ role: "field", label: "Item (1501)" }) as unknown,
+      expect.objectContaining({ role: "field", label: "Item (3001)" }) as unknown,
       expect.objectContaining({ role: "field", label: "New item" }) as unknown,
     ]) as unknown } });
     expect(JSON.stringify(metadata)).not.toContain("Private row");
+    if (!metadata || typeof metadata !== "object" || !("screen" in metadata)) throw new Error("Expected the checklist screen");
+    expect(new TextEncoder().encode(JSON.stringify(metadata.screen)).byteLength).toBeLessThanOrEqual(8_192);
     await expect.element(next).toHaveValue("Milk");
-    await expect.element(page.getByRole("textbox", { name: "Item", exact: true }).last()).toHaveValue("Private row 1501");
+    await expect.element(page.getByRole("textbox", { name: "Item", exact: true }).last()).toHaveValue("Private row 3001");
   });
 
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"

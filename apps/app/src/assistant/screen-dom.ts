@@ -329,7 +329,7 @@ function labelled(element: HTMLInputElement | HTMLTextAreaElement | HTMLSelectEl
 
 function labelOf(element: Element, role: Role, surface: VisibleSurface): string {
   const labelledPublicly = element instanceof HTMLButtonElement
-    || (element instanceof HTMLTextAreaElement && element.hasAttribute("data-screen-value-withheld"));
+    || ((element instanceof HTMLTextAreaElement || element instanceof HTMLInputElement) && element.hasAttribute("data-screen-value-withheld"));
   const publicLabel = labelledPublicly ? plain(element.dataset.screenLabel ?? "") : "";
   const stated = publicLabel || surface.referenced(element) || plain(element.getAttribute("aria-label") ?? "");
   if (stated !== "") return cut(stated, labelUnits);
@@ -430,6 +430,7 @@ interface Reading {
   heading?: string;
   textLeft: number;
   controlsOnlyLeft: number;
+  partial?: true;
 }
 
 function breakLine(reading: Reading): void {
@@ -454,6 +455,28 @@ function readFrame(frame: HTMLIFrameElement, reading: Reading, quiet: boolean): 
   reading.textLeft = inside.textLeft;
 }
 
+/** The intersecting children of a long vertical list whose rows supply their own public control names. */
+function visibleRows(element: Element): Element[] | undefined {
+  if (element.getAttribute("data-screen-scrollport") !== "rows" || element.childElementCount <= controlsMost) return undefined;
+  const box = element.getBoundingClientRect();
+  if (box.height <= 0) return undefined;
+  const children = element.children;
+  let start = 0;
+  let end = children.length;
+  while (start < end) {
+    const middle = Math.floor((start + end) / 2);
+    if (children[middle].getBoundingClientRect().bottom <= box.top) start = middle + 1;
+    else end = middle;
+  }
+  const visible: Element[] = [];
+  for (let i = start; i < children.length && visible.length < controlsMost; i++) {
+    const child = children[i];
+    if (child.getBoundingClientRect().top >= box.bottom) break;
+    visible.push(child);
+  }
+  return visible;
+}
+
 function read(node: Node, surface: VisibleSurface, reading: Reading, quiet: boolean): void {
   const controlsOnly = reading.textLeft === 0;
   if (node.nodeType === 3) {
@@ -474,7 +497,9 @@ function read(node: Node, surface: VisibleSurface, reading: Reading, quiet: bool
   if (!silent && reading.heading === undefined && element.matches(headings)) reading.heading = cut(plain(surface.words(element)), labelUnits);
   if (element.tagName === "IMG" && !silent) reading.line += ` ${element.getAttribute("alt") ?? ""} `;
   const leaf = leaves.has(element.tagName) || control?.control.role === "field" || element.matches(textEditor);
-  if (!leaf) for (const child of element.childNodes) {
+  const windowed = leaf ? undefined : visibleRows(element);
+  if (windowed) reading.partial = true;
+  if (!leaf) for (const child of windowed ?? element.childNodes) {
     if (reading.textLeft === 0 && (reading.controlsOnlyLeft === 0 || reading.controls?.length === elementsMost)) break;
     read(child, surface, reading, silent);
   }
@@ -643,7 +668,7 @@ export function seeScreen(doc: Document): SeenScreen | undefined {
     ...(reading.heading === undefined || reading.heading === "" ? {} : { heading: reading.heading }),
     controls,
     text: reading.lines.join("\n"),
-    ...(reading.textLeft === 0 ? { partial: true as const } : {}),
+    ...(reading.textLeft === 0 || reading.partial ? { partial: true as const } : {}),
   };
 }
 
