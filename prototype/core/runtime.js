@@ -814,6 +814,7 @@ function bootPrototype(config = {}) {
     const candidates = page.querySelectorAll('button[data-act],[role="button"][data-act],[role="tab"][data-act],[role="switch"][data-act],input[data-input],textarea[data-input],select[data-change]');
     const viewport = phone.getBoundingClientRect();
     const fixedTitle = response?.title || page.dataset.nativeTitle || page.querySelector("[data-native-title]")?.dataset.nativeTitle;
+    const photoGrid = !native && !front && S.view === "Photos" ? P.capturePhotoGrid(S, page) : undefined;
     const rows = native && !front && S.view === "Clock" ? P.clockRows(S.clk) : [];
     const list = clockList ?? restingClockList(rows);
     const current = list && rows.length === list.rows.length && rows.every(({ item, action, endpoint }, index) => {
@@ -837,6 +838,9 @@ function bootPrototype(config = {}) {
           !el.getClientRects().length || getComputedStyle(el).visibility !== "visible") continue;
       const bounds = el.getBoundingClientRect();
       if (!fullyPlaced(el, viewport, bounds)) continue;
+      const tile = !native && el.matches(".mw-photo-tile");
+      const media = tile && photoGrid?.(el, bounds);
+      if (tile && !media) continue;
       if (action === "cal-open-invitation" && !fullyPlaced(el.parentElement, viewport, el.parentElement.getBoundingClientRect())) continue;
       if (!native && action === "inbox-folder" && el.dataset.folder === S.inbox.folder) continue;
       let browserTab;
@@ -861,7 +865,7 @@ function bootPrototype(config = {}) {
       const row = native && / in position (.*)$/s.exec(el.dataset.nativeControl);
       if (row && (field || !/^[1-9][0-9]{0,8}$/.test(row[1]) || ++placedRows > rowLimit)) continue;
       const labelled = (el.getAttribute("aria-labelledby") || "").split(/\s+/).map(id => document.getElementById(id)?.textContent).join(" ").trim();
-      const name = fixed ? declared : (el.dataset.screenLabel || el.getAttribute("aria-label") || labelled || el.labels?.[0]?.innerText ||
+      const name = fixed ? declared : (media?.label || el.dataset.screenLabel || el.getAttribute("aria-label") || labelled || el.labels?.[0]?.innerText ||
         el.querySelector(".home-tile-label,.list-row-title")?.innerText || el.placeholder || el.innerText || el.title || "").replace(/\s+/g, " ").trim();
       if (!name || name.length > 120 || (field && /password|passcode|recovery|verification code|one.time code|secret|private key|card number|security code|\bpin\b|token|api key/i.test(name + " " + action))) continue;
       const disabled = el.matches(':disabled,[readonly],[aria-disabled="true"]') || el.closest("[data-screen-observe-only]") !== null;
@@ -875,7 +879,7 @@ function bootPrototype(config = {}) {
       const checked = action === "rem-quick-day" ? el.getAttribute("aria-pressed") : choice && el.getAttribute("aria-checked");
       const selected = choice && el.getAttribute("aria-pressed") === "true" || el.dataset.choiceReturn && el.getAttribute("aria-selected") === "true";
       const detail = chooser ? el.value : checked === "true" ? "on" : checked === "false" ? "off" : selected ? "selected" : "";
-      controls.push({ el, name, field, chooser, disabled, detail, clockRow, browserTab });
+      controls.push({ el, name, field, chooser, disabled, detail, clockRow, browserTab, media });
     }
     const names = new Set(controls.map(control => control.name.toLowerCase()));
     const assigned = new Set();
@@ -963,7 +967,7 @@ function bootPrototype(config = {}) {
         (value.length > 255 || ["", ".", ".."].includes(value.trim()) || /[\\/\p{Cc}]/u.test(value))) {
       return "That value doesn’t fit this field.";
     }
-    const apply = ({ el, label, chooser, clockRow, browserTab }) => {
+    const apply = ({ el, label, chooser, clockRow, browserTab, media }) => {
       S.assistantDetent = "Bar";
       if (press) {
         const before = seen.page.innerHTML;
@@ -974,6 +978,7 @@ function bootPrototype(config = {}) {
         if (browserTab) browserTab.press();
         else el.click();
         const after = screenControls();
+        if (media && !media.arrived(after?.page)) return "I couldn’t confirm that action.";
         if (browserTab && !browserTab.arrived(after)) return "I couldn’t confirm that action.";
         if (resumed && !resumed(after?.page)) return "I couldn’t confirm that action.";
         if (el.dataset.act === "cal-search-reset") {
