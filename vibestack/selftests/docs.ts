@@ -146,9 +146,20 @@ describe("the documents name what exists", () => {
       assert.match(release, /^ +pnpm android verify(?: --release-only)?$/m);
     }
     const fuzz = read(".github/workflows/fuzz.yml");
-    const nightly = fuzz.match(/^  vibestack-nightly-check:\n((?: {4}.*\n|\n)*)/m)?.[1] ?? "";
-    assert.match(nightly, /^ +- run: pnpm eliza\n[\s\S]*?^ +- run: pnpm all check --continue(?: --concurrency=[1-9][0-9]*)? -- --nightly$/m);
-    assert.deepEqual(fuzz.match(/^ +shard: \[(.+)\]$/m)?.[1].split(", "), shards.map((task) => task.split(":")[2]), "the nightly run names every shard");
+    const fuzzDoc = parseDocument(fuzz);
+    const fuzzJob = (name: string) => fuzz.match(new RegExp(`^  ${name}:\\n((?: {4}.*\\n|\\n)*)`, "m"))?.[1] ?? "";
+    assert.match(fuzzJob("prepare-eliza"), /^ +- run: pnpm eliza$/m);
+    assert.match(fuzzJob("fuzz-simulate"), /node vibestack\/spec\.ts ci precompute-simulations --nightly\b/);
+    assert.match(fuzzJob("fuzz-prove"), /node vibestack\/spec\.ts ci precompute-proofs --nightly\b/);
+    assert.match(fuzzJob("fuzz-app-test"), /^ +- run: pnpm eliza\n[\s\S]*?vitest\.mjs run --project node --mode nightly --shard=/m);
+    assert.match(fuzzJob("fuzz-non-app"), /^ +- run: pnpm eliza\n[\s\S]*?node vibestack\/spec\.ts check --nightly --only /m);
+    assert.match(fuzzJob("fuzz-conformance"), /node vibestack\/spec\.ts conformance "\$module" --nightly\b/);
+    assert.match(fuzzJob("fuzz-explore"), /node vibestack\/spec\.ts explore --nightly\b/);
+    assert.match(fuzzJob("fuzz-studio"), /node \.\.\/spec\.ts check --nightly\b/);
+    assert.match(fuzzJob("counterexamples-pr"), /\*\*\/test\/counterexamples\/\*\*/);
+    const fuzzSelftestShards = fuzzDoc.getIn(["jobs", "vibestack-fixture-selftests", "strategy", "matrix", "shard"]);
+    assert.ok(isSeq(fuzzSelftestShards), "the nightly run defines selftest shards");
+    assert.deepEqual(fuzzSelftestShards.toJSON(), shards.map((task) => task.split(":")[2]), "the nightly run names every shard");
     const [first, ...others] = shards.map((task) => JSON.parse(read("turbo.json")).tasks[`//#${task}`].dependsOn);
     assert.deepEqual(others, others.map(() => first), "the shards wait for the same integration prerequisites");
     assert.deepEqual(fs.readdirSync(path.join(project, ".github/workflows")).filter((flow) => /\bdevelop\b/.test(read(`.github/workflows/${flow}`).replace(/^ +branches: \[[\w, -]+\]$/gm, ""))), [], "develop is named only where a workflow lists the branches that trigger it");
