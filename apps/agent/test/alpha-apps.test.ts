@@ -3496,7 +3496,8 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         const panelAnswer = "[answer] Add city is open in Clock. Field “Search cities”.";
         const localPicker = { ...picker, hosted: "generate" } as const;
         expect(await ask(cityQuestion, localPicker)).toBe(panelAnswer);
-        for (const change of [{ expired: true }, { staleReadback: true }, { hostScreen: "view: clock\nin front of the view: Add city" }]) {
+        for (const change of [{ expired: true }, { staleReadback: true }, { readingSource: "telegram" },
+          { hostScreen: "view: clock\nin front of the view: Add city" }] as const) {
           expect(await ask(cityQuestion, { ...localPicker, ...change })).toBe("[answer] The current screen description is unavailable.");
         }
         const slimmed = await ask(cityQuestion, { ...picker, system: "You are Alpha. " + "x".repeat(4000), maxTokens: 4096 });

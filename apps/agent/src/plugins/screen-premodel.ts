@@ -1455,20 +1455,20 @@ export async function localScreenRead(
   if (!read) return undefined;
   if (!select && (typeof read !== "object" || read.kind !== "panelFields" || params.toolChoice !== "none"
     || params.tools?.length || params.messages?.length !== 1)) return undefined;
+  const answer = (text?: string): LocalGenerateResult =>
+    ({ text: `[answer] ${screenReadReply(read, text)}`, toolCalls: [], finishReason: "stop" });
   const message = await liveTurnMessage(runtime, params.signal);
   if (message?.content.text !== request || message.agentId !== runtime.agentId || message.entityId === runtime.agentId
-    || message.content.source !== "device" || (message.content.attachments?.length ?? 0) !== 0) return undefined;
+    || message.content.source !== "device" || (message.content.attachments?.length ?? 0) !== 0) return select ? undefined : answer();
   const turn = deviceTurnFor(runtime, message);
   if (turn && (turn.message.agentId !== message.agentId || turn.message.entityId !== message.entityId
     || turn.message.roomId !== message.roomId || turn.message.content.source !== "device"
-    || turn.message.content.inReplyTo || turn.message.content.attachments?.length)) return undefined;
+    || turn.message.content.inReplyTo || turn.message.content.attachments?.length)) return select ? undefined : answer();
   const signed = message.content.metadata === undefined ? turn?.message : undefined;
   const { observation, screen, browserPage, reviewedEmail, useSelectedVoiceNoteTranscript } = readTurnContext(signed ?? message);
   if (unqualifiedQuestion.test(request) && (browserPage !== undefined || reviewedEmail !== undefined
     || useSelectedVoiceNoteTranscript === true || message.content.inReplyTo !== undefined
     || (screen === undefined && observation === undefined && asRecord(message.content.metadata).screen === undefined))) return undefined;
-  const answer = (text?: string): LocalGenerateResult =>
-    ({ text: `[answer] ${screenReadReply(read, text)}`, toolCalls: [], finishReason: "stop" });
   if (screen && !validInboxReader(screen)) return answer();
   if (read === "menu" || read === "screen" || read === "more") {
     const startedAt = turn?.startedAt ?? message.createdAt;
@@ -1479,7 +1479,7 @@ export async function localScreenRead(
     return answer(sharedScreenText(screen, read === "menu"));
   }
   if (browserPage !== undefined || reviewedEmail !== undefined || useSelectedVoiceNoteTranscript === true
-    || message.content.inReplyTo !== undefined) return undefined;
+    || message.content.inReplyTo !== undefined) return select ? undefined : answer();
   if (turn === undefined || turn.ownerText !== request || screen === undefined || observation?.sensitive !== false
     || turn.signal.aborted || localTimeLeft(Date.now() - turn.startedAt) === 0) return answer();
   if (params.maxTokens !== undefined && (!Number.isSafeInteger(params.maxTokens) || params.maxTokens <= 0)) return answer();
