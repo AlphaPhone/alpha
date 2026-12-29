@@ -1,0 +1,29 @@
+# Alpha
+
+> Alpha is an open-source, MIT-licensed Android system with an AI agent that lives on the phone. It works across your apps and asks before it sends a message or an email. Made by Alpha Compute and built on elizaOS.
+
+## What it is
+
+- Alpha launcher: a free, signed APK for 64-bit phones with Android 10 and up. The launcher update manifest on GitHub Releases has the current APK and its checksum. It is not on Google Play. Updates arrive inside the app. On Android 12 and up it can install them by itself once you allow it. The launcher and its updates were checked on Android 14 and up.
+- On the phone: the agent, its memory and its database run on the device. There is no hosted agent and no pairing step.
+- Offline chat: works without an account, after the phone has downloaded a 2.84 GB model (Gemma 4 E2B). It downloads over Wi-Fi unless you approve mobile data. A phone sold with 8 GB of memory is the safe choice.
+- With an account: Gmail, Google Calendar and Google Maps. With a paid plan or credits, cloud models answer unless you choose On-Device.
+- What leaves the phone: cloud models get your message and its context. With On-Device chosen, the phone itself writes the text answers, but mail, calendar, maps and other online features still send data. While you are signed in, a photo you share can also go to Alpha Cloud. The privacy policy names the main providers behind Alpha Cloud.
+- Alpha OS: a full Android image for the Pixel 10a. Calls and texts by the agent need it. Read the newest release notes before you install it.
+- Asking first: texts and emails always wait for the owner. New alarms, timers and reminders the owner asks for are made at once. "Ask before Alpha acts" in Settings adds a review for web, camera, photo and file actions, and for destructive local actions such as deletions. The agent never places emergency calls.
+- Language: English only today.
+- No crypto token or wallet is needed.
+
+## Links
+
+- [Website](https://alphaphone.dev/)
+- [Source code](https://github.com/AlphaPhone/alpha)
+- [Install the launcher](https://github.com/AlphaPhone/alpha#try-alpha-on-your-android-phone)
+- [Launcher update manifest](https://github.com/AlphaPhone/alpha/releases/download/app-stable-alphacompute/alpha-update-stable.json)
+- [Verify your download](https://github.com/AlphaPhone/alpha#verify-your-download)
+- [Pixel 10a OS releases](https://github.com/AlphaPhone/alpha/releases/latest)
+- [Security policy and private reports](https://github.com/AlphaPhone/alpha/security/policy)
+- [Privacy](https://alphaphone.dev/privacy)
+- [Terms and plans](https://alphaphone.dev/terms)
+- [Guide for AI agents](https://alphaphone.dev/SKILL.md)
+- Company inquiries: inquiries@alphaphone.dev
