@@ -1557,10 +1557,15 @@ export async function completeExactScreenTool(
   if (!turn || turn.signal.aborted || localTimeLeft(Date.now() - turn.startedAt) === 0) return undefined;
   const sent = calls.get(turn);
   if (!sent) return undefined;
+  let pending: PendingScreenReply | undefined;
+  if ("pending" in sent) {
+    if (prompt !== pendingPrompt + sent.pending) return undefined;
+    pending = sent.pending;
+  } else {
+    if (exchange?.id !== sent.id) return undefined;
+    pending = pendingScreenReply(exchange, turn, sent.operation);
+  }
   calls.delete(turn);
-  const pending = "pending" in sent
-    ? prompt === pendingPrompt + sent.pending ? sent.pending : undefined
-    : exchange?.id === sent.id ? pendingScreenReply(exchange, turn, sent.operation) : undefined;
   return pending ? { text: "[answer] " + pending, toolCalls: [], finishReason: "stop" } : undefined;
 }
 

@@ -3049,11 +3049,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
             if (continuation === undefined) return reply;
             const call = typeof reply === "string" ? undefined : reply.toolCalls[0];
             if (call === undefined) throw new Error("The screen command was not proposed");
-            const toolCall: LocalToolCall = {
-              ...call, id: continuation.callId ?? call.id,
-              ...(continuation.operation === undefined ? {} : { arguments: { operation: continuation.operation } }),
-            };
-            return controller.generate({
+            const resume = (toolCall: LocalToolCall) => controller.generate({
               ...turn,
               messages: [
                 ...messages,
@@ -3062,6 +3058,14 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
                 ...(continuation.hostCue === undefined ? [] : [{ role: "user", content: continuation.hostCue }]),
               ],
             }, runtime);
+            const response = await resume({
+              ...call, id: continuation.callId ?? call.id,
+              ...(continuation.operation === undefined ? {} : { arguments: { operation: continuation.operation } }),
+            });
+            if (continuation.callId !== undefined && continuation.callId !== call.id) {
+              expect(await resume(call)).toMatchObject({ text: "[answer] I’ve prepared that action.", toolCalls: [], finishReason: "stop" });
+            }
+            return response;
           });
           try {
             return await (session === undefined ? run() : session.run(async () => run()));
