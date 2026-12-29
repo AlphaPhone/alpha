@@ -1068,7 +1068,11 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
   const scrollport = clipTile.element().closest("[data-alpha-app-scroll='photos']");
   if (!scrollport) throw new Error("The Library needs its scrolling grid");
   try {
-    await page.viewport(560, Math.ceil(clipTile.element().getBoundingClientRect().bottom) + 40);
+    const lastTile = page.getByRole("button", { name: "Original.jpg", exact: true }).element();
+    const { top, height } = lastTile.getBoundingClientRect();
+    await page.viewport(560, Math.ceil(top + height / 2));
+    scrollport.scrollTop = 0;
+    await expect.poll(() => seenOf(clipTile.element())).toEqual(box(clipTile.element()));
     await expect.poll(() => id(openFirstMedia)).not.toBe("");
     const beforeScroll = id(openFirstMedia);
     scrollport.scrollTop = 12;
