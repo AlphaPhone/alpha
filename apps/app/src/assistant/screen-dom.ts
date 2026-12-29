@@ -428,7 +428,8 @@ interface Reading {
   readonly lines: string[];
   line: string;
   heading?: string;
-  left: number;
+  textLeft: number;
+  controlsOnlyLeft: number;
 }
 
 function breakLine(reading: Reading): void {
@@ -438,7 +439,7 @@ function breakLine(reading: Reading): void {
 }
 
 function readFrame(frame: HTMLIFrameElement, reading: Reading, quiet: boolean): void {
-  if (quiet || frame.matches(`${away},${withheld}`) || secret(frame) || !rendered(frame)) return;
+  if (quiet || reading.textLeft === 0 || frame.matches(`${away},${withheld}`) || secret(frame) || !rendered(frame)) return;
   let body: HTMLElement | null | undefined;
   try {
     body = frame.contentDocument?.body;
@@ -447,32 +448,37 @@ function readFrame(frame: HTMLIFrameElement, reading: Reading, quiet: boolean): 
   }
   if (body === null || body === undefined) return;
   breakLine(reading);
-  const inside: Reading = { lines: reading.lines, line: "", left: reading.left };
+  const inside: Reading = { lines: reading.lines, line: "", textLeft: reading.textLeft, controlsOnlyLeft: 0 };
   read(body, visibleSurface(body), inside, false);
   breakLine(inside);
-  reading.left = inside.left;
+  reading.textLeft = inside.textLeft;
 }
 
 function read(node: Node, surface: VisibleSurface, reading: Reading, quiet: boolean): void {
+  const controlsOnly = reading.textLeft === 0;
   if (node.nodeType === 3) {
-    if (!quiet) reading.line += ` ${node.nodeValue ?? ""}`;
+    if (!quiet && !controlsOnly) reading.line += ` ${node.nodeValue ?? ""}`;
     return;
   }
-  if (node.nodeType !== 1 || reading.left <= 0) return;
-  reading.left -= 1;
+  if (node.nodeType !== 1) return;
+  if (controlsOnly) reading.controlsOnlyLeft -= 1;
+  else reading.textLeft -= 1;
   const element = node as Element;
   if (element.tagName === "IFRAME" && element !== surface.root) return readFrame(element as HTMLIFrameElement, reading, quiet);
-  if ((element !== surface.root && surface.omitted(element)) || secret(element) || !boxed(element)) return;
-  const block = blocks.has(element.tagName);
-  if (block && !quiet) breakLine(reading);
+  if ((element === surface.root ? secret(element) : surface.omitted(element)) || !boxed(element)) return;
+  const block = !controlsOnly && !quiet && blocks.has(element.tagName);
+  if (block) breakLine(reading);
   const control = reading.controls === undefined ? undefined : controlOf(element, surface, reading.asks === true);
   if (control !== undefined) reading.controls?.push(control);
-  const silent = quiet || control !== undefined || !rendered(element);
+  const silent = controlsOnly || quiet || control !== undefined || !rendered(element);
   if (!silent && reading.heading === undefined && element.matches(headings)) reading.heading = cut(plain(surface.words(element)), labelUnits);
   if (element.tagName === "IMG" && !silent) reading.line += ` ${element.getAttribute("alt") ?? ""} `;
   const leaf = leaves.has(element.tagName) || control?.control.role === "field" || element.matches(textEditor);
-  if (!leaf) for (const child of element.childNodes) read(child, surface, reading, silent);
-  if (block && !quiet) breakLine(reading);
+  if (!leaf) for (const child of element.childNodes) {
+    if (reading.textLeft === 0 && (reading.controlsOnlyLeft === 0 || reading.controls?.length === elementsMost)) break;
+    read(child, surface, reading, silent);
+  }
+  if (block) breakLine(reading);
 }
 
 function menuTriggerLabel(layer: Element): string {
@@ -623,7 +629,7 @@ export function seeScreen(doc: Document): SeenScreen | undefined {
   const root = front?.parentElement?.hasAttribute("data-screen-backdrop") ? front.parentElement : front ?? page;
   const asks = front !== undefined && front.hasAttribute("data-screen-asks");
   const rawControls: SeenControl[] = [];
-  const reading: Reading = { controls: rawControls, asks, lines: [], line: "", left: elementsMost };
+  const reading: Reading = { controls: rawControls, asks, lines: [], line: "", textLeft: elementsMost, controlsOnlyLeft: elementsMost };
   const surface = visibleSurface(root);
   read(root, surface, reading, false);
   breakLine(reading);
@@ -637,7 +643,7 @@ export function seeScreen(doc: Document): SeenScreen | undefined {
     ...(reading.heading === undefined || reading.heading === "" ? {} : { heading: reading.heading }),
     controls,
     text: reading.lines.join("\n"),
-    ...(reading.left <= 0 ? { partial: true as const } : {}),
+    ...(reading.textLeft === 0 ? { partial: true as const } : {}),
   };
 }
 
