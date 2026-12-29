@@ -5579,6 +5579,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
     const seenAuth: string[] = [];
     const batchSizes: number[] = [];
     let batchReply: unknown;
+    let disconnects = 0;
     const readRequest = Schema.decodeUnknownSync(Schema.Union([
       Schema.Struct({ text: Schema.String }),
       Schema.Struct({ texts: Schema.Array(Schema.String) }),
@@ -5611,6 +5612,11 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           return;
         }
         const request = readRequest(JSON.parse(body));
+        if (disconnects > 0) {
+          disconnects -= 1;
+          req.socket.destroy();
+          return;
+        }
         res.writeHead(200, { "content-type": "application/json" });
         if ("texts" in request) {
           batchSizes.push(request.texts.length);
@@ -5667,9 +5673,16 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
     expect(batchSizes.slice(batchStart)).toEqual([256, 256, 256, 256, 153]);
 
     let occurrence = 0;
+    disconnects = 1;
+    const beforeDrop = seenAuth.length;
     const repeated = await batch([texts[255], "middle", texts[255]], () => `<${++occurrence}>`);
+    expect(seenAuth.slice(beforeDrop)).toEqual([`Bearer ${token}`, `Bearer ${token}`]);
     expect(repeated.map((item) => item.redacted)).toEqual(["🔑 <1>", "middle", "🔑 <2>"]);
     expect(batchSizes.at(-1)).toBe(2);
+    disconnects = 2;
+    const beforeOutage = seenAuth.length;
+    await expect(batch([texts[255]])).rejects.toThrow();
+    expect(seenAuth.length - beforeOutage).toBe(2);
 
     const edgeStart = batchSizes.length;
     const prefix = '💬"\n'.repeat(100);
@@ -5695,7 +5708,9 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
 
     const badAuthSvc = await createAlphaKnownSecretRedactorService(createLoopbackPasswordsRedactorBackend(baseUrl, "wrong")!).start({} as never);
     expect(await badAuthSvc.redactKnownSecrets("keep s3cr3t-vau1t-pw")).toEqual({ redacted: "keep s3cr3t-vau1t-pw", replacementCount: 0 });
+    const beforeRefusal = seenAuth.length;
     await expect(badAuthSvc.getRedactor().redactKnownSecretsBatchAsync?.(["s3cr3t-vau1t-pw"])).rejects.toThrow();
+    expect(seenAuth.length - beforeRefusal).toBe(1);
   });
 
   it("uses HTTP keep-alive on loopback passwords bridge without caching newly added vault secrets", async () => {
