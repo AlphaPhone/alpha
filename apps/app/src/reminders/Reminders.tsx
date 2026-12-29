@@ -134,6 +134,7 @@ interface SavedReminderListVisit {
   readonly mark: string;
   readonly standalone: boolean;
   readonly source: { readonly kind: "list"; readonly quickAdd: "blank" | "absent" }
+    | { readonly kind: "overview"; readonly draft: SearchDraft }
     | { readonly kind: "search"; readonly draft: SearchDraft };
   readonly current: (item: ReminderItemRecord, index: number, group: string, opened: boolean) => boolean;
 }
@@ -148,21 +149,23 @@ const openingReminderRows = new WeakMap<HTMLButtonElement, () => Promise<boolean
 
 function captureReminderRow(button: HTMLButtonElement, item: ReminderItemRecord, { index, group, visit }: ReminderRowPosition, open: OpenReminderRow) {
   const { source } = visit;
-  const layer = source.kind === "search" ? remindersSearch : remindersItems;
+  const layer = source.kind === "search" ? remindersSearch : source.kind === "overview" ? remindersLists : remindersItems;
   const row = button.closest("[data-alpha-suite-row]");
   const list = row?.closest<HTMLElement>(`[data-alpha-suite-layer='${layer}']`);
   const app = list?.closest("[data-alpha-view='Reminders']");
-  if (!row || !list || !app) return undefined;
+  const rows = source.kind === "overview" ? row?.closest("[data-reminders-overview-items]") : list;
+  if (!row || !list || !app || !rows) return undefined;
   const quickAdd = list.querySelector<HTMLElement>("[data-alpha-reminders-quick-add]");
   const quickTitle = quickAdd?.querySelector<HTMLInputElement>('input[aria-label="Quick add reminder"]');
   const sourceReady = () => {
     if (source.kind === "search") return drawnReminderSearch(list, source.draft) !== undefined;
-    if (source.quickAdd === "absent") return quickAdd === null;
+    if (source.kind === "overview" && !drawnReminderSearch(list, source.draft)?.panel.contains(rows)) return false;
+    if (source.kind === "list" && source.quickAdd === "absent") return quickAdd === null;
     return quickAdd?.dataset.alphaRemindersQuickAdd === "ready" && quickTitle?.value === "" && list.contains(quickAdd);
   };
   const current = () => list.dataset.alphaRemindersRowVisit === visit.mark && row.contains(button) && !button.disabled
     && sourceReady() && visit.current(item, index, group, false)
-    && suiteScreenRowAt(list, row, index) && screenFullyVisible(button) && !isScreenTargetProtected(button);
+    && suiteScreenRowAt(rows, row, index) && screenFullyVisible(button) && !isScreenTargetProtected(button);
   if (!current()) return undefined;
   let accepted = false;
   return {
@@ -370,6 +373,7 @@ function QuickAddBar({
   hasTodayList,
   visit,
   onAdd,
+  children,
 }: {
   readonly nowMs: number;
   readonly defaultDate: string | null;
@@ -378,6 +382,7 @@ function QuickAddBar({
   readonly hasTodayList: boolean;
   readonly visit?: Pick<ListEditorReturn, "marker" | "current"> & { readonly version: string };
   readonly onAdd: (title: string, dueDate: string | null) => Promise<boolean>;
+  readonly children?: (blank: boolean) => ReactElement;
 }) {
   const [draft, setDraft] = useState<QuickDraft>({ title: "", preset: "default", revision: 0, edit: 0 });
   const [submitting, setSubmitting] = useState(false);
@@ -426,8 +431,9 @@ function QuickAddBar({
     }
   }
 
-  return (
-    <div data-alpha-reminders-quick-add={draft.title === "" && draft.preset === "default" && !submitting ? "ready" : "draft"}
+  const blank = draft.title === "" && draft.preset === "default" && !submitting;
+  return <>
+    <div data-alpha-reminders-quick-add={blank ? "ready" : "draft"}
       data-alpha-suite-ready={active?.version}
       className="flex flex-col gap-2 rounded-tile border border-border bg-card p-3">
       <div className="flex items-center gap-2">
@@ -454,7 +460,8 @@ function QuickAddBar({
           pressed={draft.preset === "tomorrow"} onPressedChange={(on) => change({ preset: on ? "tomorrow" : "default" })}>Tomorrow</Chip>
       </div>
     </div>
-  );
+    {children?.(blank)}
+  </>;
 }
 
 interface ReminderItemsGroup {
@@ -495,7 +502,7 @@ function ReminderItemsCard({
 }) {
   const { key, heading, withholdHeading, items, start } = group;
   return (
-    <ListGroup heading={heading} withholdHeading={withholdHeading}>
+    <ListGroup heading={heading} withholdHeading={withholdHeading} data-reminders-overview-items={rowVisit?.source.kind === "overview" ? "" : undefined}>
       {items.map((item, index) => (
         <ReminderRow
           key={item.id}
@@ -522,7 +529,8 @@ function ReminderItemsCard({
 function RemindersOverview({
   counts,
   lists,
-  activeItems,
+  activeGroup,
+  rowVisit,
   snapshot,
   hiddenIds,
   quickAdd,
@@ -540,10 +548,11 @@ function RemindersOverview({
 }: ReminderListItemProps & {
   readonly counts: Readonly<Record<SmartView, number>>;
   readonly lists: readonly ReminderListRecord[];
-  readonly activeItems: readonly ReminderItemRecord[];
+  readonly activeGroup: ReminderItemsGroup;
+  readonly rowVisit?: SavedReminderListVisit;
   readonly snapshot: RemindersSnapshot;
   readonly hiddenIds: ReadonlySet<string>;
-  readonly quickAdd: ReactElement;
+  readonly quickAdd: (children: (blank: boolean) => ReactElement) => ReactElement;
   readonly canCreateList: boolean;
   readonly canRenameList: (list: ReminderListRecord) => boolean;
   readonly canDeleteList: (list: ReminderListRecord) => boolean;
@@ -585,13 +594,12 @@ function RemindersOverview({
         </section>
       ) : null}
 
-      {quickAdd}
-
-      {activeItems.length > 0 ? (
+      {quickAdd((blank) => activeGroup.items.length > 0 ? (
         <ReminderItemsCard
-          group={{ key: "overview", start: 0, items: activeItems }}
+          group={activeGroup}
           showListBadge={hasCustomLists}
           privateRows
+          rowVisit={blank ? rowVisit : undefined}
           {...shared}
         />
       ) : (
@@ -599,7 +607,7 @@ function RemindersOverview({
           icon={<ListChecks aria-hidden />}
           title={counts.CompletedView > 0 ? "All clear" : "No reminders"}
         />
-      )}
+      ))}
 
       {hasCustomLists ? (
         <>
@@ -1109,6 +1117,11 @@ function searchGroup(items: readonly ReminderItemRecord[]): ReminderItemsGroup {
   return { key: "search", start: 0, heading: `${items.length} ${items.length === 1 ? "match" : "matches"}`, withholdHeading: true, items };
 }
 
+function overviewGroup({ snapshot, hiddenIds }: ReturnType<typeof useRemindersShelves>["storeView"], nowMs: number): ReminderItemsGroup {
+  const items = selectViewItems(snapshot.items, { kind: "smart", view: "AllView" }, { showCompleted: false, priority: "none" }, "SortDue", hiddenIds, nowMs);
+  return { key: "overview", start: 0, items };
+}
+
 function RemindersSearchView({ standalone, results, rowVisit, ...shared }: ReminderListItemProps & {
   readonly standalone: boolean;
   readonly results: ReminderItemsGroup;
@@ -1194,23 +1207,25 @@ function buildSavedReminderListVisit(input: {
   readonly marker: string;
   readonly readiness: string | undefined;
   readonly shownCustomList: boolean;
+  readonly overviewDraft: SearchDraft | undefined;
   readonly retainedSearch: { readonly draft: SearchDraft; readonly mark: string } | undefined;
-  readonly groups: readonly ReturnType<typeof searchGroup>[];
-  readonly groupsFor: (model: RemindersState, read: ReturnType<typeof useRemindersShelves>["storeView"], time: number) => readonly ReturnType<typeof searchGroup>[];
+  readonly groups: readonly ReminderItemsGroup[];
+  readonly groupsFor: (model: RemindersState, read: ReturnType<typeof useRemindersShelves>["storeView"], time: number) => readonly ReminderItemsGroup[];
 }): SavedReminderListVisit | undefined {
-  const { runtime, state, store, storeView, nowShelf, nowMs, standalone, marker, readiness, shownCustomList, retainedSearch, groups, groupsFor } = input;
+  const { runtime, state, store, storeView, nowShelf, nowMs, standalone, marker, readiness, shownCustomList, overviewDraft, retainedSearch, groups, groupsFor } = input;
   const activeView = state.view;
-  if (retainedSearch === undefined && (readiness === undefined || (!shownCustomList && activeView.tag !== "Smart"))) return undefined;
+  if (retainedSearch === undefined && (readiness === undefined || (!shownCustomList && activeView.tag !== "Smart" && !overviewDraft))) return undefined;
   return {
-    mark: JSON.stringify([marker, state.sync.ticket, storeView.snapshot.version, retainedSearch?.draft.revision]),
+    mark: JSON.stringify([marker, state.sync.ticket, storeView.snapshot.version, retainedSearch?.draft.revision ?? overviewDraft?.revision]),
     standalone,
-    source: retainedSearch === undefined ? {
+    source: overviewDraft ? { kind: "overview", draft: overviewDraft } : retainedSearch === undefined ? {
       kind: "list", quickAdd: activeView.tag === "Smart" && activeView.view === "CompletedView" ? "absent" : "blank",
     } : { kind: "search", draft: retainedSearch.draft },
     current: (item, index, group, opened) => {
       const live = runtime.runSync(Effect.flatMap(RemindersMachine, (machine) => machine.get()));
       const current = store.snapshot();
       const itemId = store.specIdForItem(item.id);
+      if (overviewDraft && (typeof current.source !== "object" || current.source.owner !== live.owner)) return false;
       if (!(live.front && live.searchOpen === (retainedSearch !== undefined) && live.sync.status === "Loaded"
         && live.sync.ticket === state.sync.ticket && live.write.outcome !== "Sent"
         && listMark(live) === marker && current.syncError === null && current.snapshot.version === storeView.snapshot.version
@@ -1257,10 +1272,7 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
   const searchingShown = shownSearch.query.trim() !== "";
   const sort = state?.sort;
   const searchMatches = useMemo(() => (searchingShown && sort !== undefined ? sortReminders(searchReminders(snapshot.items, shownSearch.query, hiddenIds), sort) : []), [searchingShown, sort, snapshot.items, shownSearch.query, hiddenIds]);
-  const overviewItems = useMemo(
-    () => selectViewItems(snapshot.items, { kind: "smart", view: "AllView" }, { showCompleted: false, priority: "none" }, "SortDue", hiddenIds, nowMs),
-    [snapshot.items, hiddenIds, nowMs],
-  );
+  const overview = useMemo(() => overviewGroup(storeView, nowMs), [storeView, nowMs]);
   const handleToggleComplete = useCallback((id: string) => { void runtime.runPromise(toggleReminderComplete(id, store.findItem(id)?.revision)); }, [runtime, store]);
   const openEditEditor: OpenReminderRow = useCallback((item, current) => runtime.runPromise(Effect.gen(function* () {
     const specId = store.specIdForItem(item.id);
@@ -1318,6 +1330,8 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
   const settledSearch = searchScoped && shownSearch === searchDraft && searching === state.searchOpen;
   const searchVisit = JSON.stringify([marker, snapshot.version]);
   const retainedSearch = settledSearch && searching ? { draft: shownSearch, mark: JSON.stringify([searchVisit, shownSearch.revision]) } : undefined;
+  const overviewDraft = settledSearch && searchDraft.query === "" && state.write.outcome !== "Sent"
+    && typeof source === "object" && source.owner === state.owner ? searchDraft : undefined;
   const currentView = (mark: string, open = false) => {
     const live = runtime.runSync(Effect.flatMap(RemindersMachine, (machine) => machine.get()));
     return live.front && live.searchOpen === open && live.selectedId === 0 && live.sync.status === "Loaded"
@@ -1354,13 +1368,13 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
   const quickReady = drilledIn
     ? (activeView.tag === "Smart" || shownCustomList) && readyOrRefreshing
     : searchBindings !== undefined && searchDraft.query === "";
-  const quickAdd = (
+  const quickAdd = (children?: (blank: boolean) => ReactElement) => (
     <QuickAddBar key={state.owner} nowMs={nowMs} defaultDate={defaultQuickDue} canCreate={canCreateItem} layer={listLayer}
       hasTodayList={!drilledIn && counts.TodayView > 0}
       visit={quickReady && readiness !== undefined && state.owner > 0 ? {
         marker, version: JSON.stringify([snapshot.version, todayStr]), current: () => currentView(marker),
       } : undefined}
-      onAdd={handleQuickAdd} />
+      onAdd={handleQuickAdd}>{children}</QuickAddBar>
   );
   const handleListSubmit = (name: string, color: ReminderListColor, icon: ReminderListIcon): Promise<boolean> =>
     runtime.runPromise(listDialog.editing ? updateReminderList(listDialog.editing.id, name, color, icon) : createReminderList(name, color, icon)).then((saved) => saved !== undefined, () => false);
@@ -1370,15 +1384,17 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
   const sharedItemProps = { listNames, nowMs, canCompleteItem, canModifyItem, canDeleteItem, onToggleComplete: handleToggleComplete, onSnooze: handleSnoozeItem, onToggleFlag: handleToggleFlag, onDelete: handleDeleteItem, onEdit: openEditEditor };
   const groupsFor = (model: RemindersState, read: typeof storeView, time: number) => {
     const { view, sort, filter } = model;
+    if (view.tag === "Overview") return [overviewGroup(read, time)];
     const source = view.tag === "Smart" ? { kind: "smart" as const, view: view.view } : { kind: "list" as const, listId: activeListId };
     const items = selectViewItems(read.snapshot.items, source, { showCompleted: filter.showCompleted, priority: specToPriority(filter.priority) }, sort, read.hiddenIds, time);
     return detailGroups(items, view, read.snapshot.lists, time);
   };
   const results = searchGroup(searchMatches);
-  const groups = retainedSearch !== undefined ? [results] : drilledIn && !searchingShown ? groupsFor(state, storeView, nowMs) : [];
+  const groups = retainedSearch !== undefined ? [results] : !drilledIn ? [overview] : !searchingShown ? groupsFor(state, storeView, nowMs) : [];
   const rowVisit = buildSavedReminderListVisit({
-    runtime, state, store, storeView, nowShelf, nowMs, standalone, marker, readiness, shownCustomList, retainedSearch, groups, groupsFor,
+    runtime, state, store, storeView, nowShelf, nowMs, standalone, marker, readiness, shownCustomList, overviewDraft, retainedSearch, groups, groupsFor,
   });
+  const returnDraft = retainedSearch?.draft ?? overviewDraft;
 
   const content = editing ? (
     <ReminderEditorPage
@@ -1388,7 +1404,8 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
       standalone={standalone}
       returnLayer={!drilledIn && searching ? remindersSearch : listLayer}
       returnMark={retainedSearch?.mark ?? (rowVisit === undefined ? undefined : readiness)}
-      returnDrawn={retainedSearch === undefined ? undefined : (root) => drawnReminderSearch(root, retainedSearch.draft) !== undefined}
+      returnDrawn={returnDraft === undefined ? undefined : (root) => drawnReminderSearch(root, returnDraft) !== undefined
+        && (!overviewDraft || root.getAttribute("data-alpha-reminders-row-visit") === rowVisit?.mark)}
       canDelete={state.selectedId === 0 || offersDeleteItem(state, state.selectedId)}
       onSave={handleSaveDraft}
       onDelete={handleDeleteItem}
@@ -1453,7 +1470,7 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
               rowVisit={retainedSearch === undefined ? undefined : rowVisit} />
           ) : activeView.tag === "Overview" ? (
             <RemindersOverview
-              counts={counts} lists={snapshot.lists} activeItems={overviewItems} snapshot={snapshot} hiddenIds={hiddenIds}
+              counts={counts} lists={snapshot.lists} activeGroup={overview} rowVisit={rowVisit} snapshot={snapshot} hiddenIds={hiddenIds}
               quickAdd={quickAdd} canCreateList={canCreateList} canRenameList={canRenameListRecord} canDeleteList={canDeleteListRecord}
               thinSmartList={thinSmartList} thinCustomList={thinCustomList}
               onOpenSmart={openSmart} onOpenCustomList={openCustomList} onNewList={() => openListDialog(null)}
@@ -1462,7 +1479,7 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
           ) : (
             <RemindersDetail
               viewTag={activeView.tag} smartView={activeView.tag === "Smart" ? activeView.view : null} activeList={activeList}
-              groups={groups} completedCount={counts.CompletedView} quickAdd={quickAdd} canClearCompleted={canClearCompleted}
+              groups={groups} completedCount={counts.CompletedView} quickAdd={quickAdd()} canClearCompleted={canClearCompleted}
               canRenameActive={activeList ? canRenameListRecord(activeList) : false}
               canDeleteActive={activeList ? canDeleteListRecord(activeList) : false}
               onClearCompleted={reviewClear}

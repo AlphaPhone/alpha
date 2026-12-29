@@ -549,10 +549,25 @@ it('Opens saved reminders by their visible position from Launcher (spec/app/remi
   await minimize.click();
   await savedRows.getByRole("button", { name: "Back", exact: true }).click();
   await expect.element(smartLists).toBeVisible();
+  const overviewFirst = { type: "screen_press", label: "Open reminder in position 1" } as const;
+  await openConversation.click();
+  await send(`Press ${overviewFirst.label}`, proposeDirect(world, review, "open-overview-reminder", overviewFirst));
+  await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "open-overview-reminder", outcome: "applied" }));
+  const overviewTurn = JSON.stringify(world.ask.metadata.at(-1));
+  expect(overviewTurn).toContain(overviewFirst.label);
+  for (const item of [first, second, defaultItem]) {
+    for (const value of [item.id, item.title, item.notes, item.dueDate]) expect(overviewTurn).not.toContain(value);
+  }
+  await expect.element(editor.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(first.title);
+  await expect.element(editor.getByRole("textbox", { name: "Notes", exact: true })).toHaveValue(first.notes);
+  await send("Press Back", proposeDirect(world, review, "back-to-overview", { type: "screen_press", label: "Back" }));
+  await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "back-to-overview", outcome: "applied" }));
+  await expect.element(smartLists).toBeVisible();
+  const beforeQuick = screenVisit(screenShown("reminders", 1, false, true, false), `Press ${overviewFirst.label}`);
+  expect(screenRunNow(overviewFirst, false, beforeQuick)).toBe("ControlRunsNow");
   // spec/app/reminders/index.md, "Creating, updating and moving a reminder validates its list, due time and recurrence and sends one write at a time"
   const quick = resultsArea.getByRole("textbox", { name: "Quick add reminder", exact: true });
   const quickTitle = "Pack the spare key";
-  await openConversation.click();
   await send(`Fill Quick add reminder with ${quickTitle}`, proposeDirect(world, review, "draft-quick", {
     type: "screen_fill", label: "Quick add reminder", value: quickTitle,
   }));
@@ -568,7 +583,9 @@ it('Opens saved reminders by their visible position from Launcher (spec/app/remi
   expect(screenRunNow({ type: "screen_press", label: "Add" }, true, add)).toBe("ControlNotRun");
   expect(writes).toEqual([]);
   await quick.fill("");
+  expect(screenRunNow(overviewFirst, false, beforeQuick)).toBe("ControlNotRun");
   await resultsArea.getByRole("button", { name: "Today", exact: true }).click();
+  expect(screenRunNow(overviewFirst, false, beforeQuick)).toBe("ControlNotRun");
   await smartLists.getByRole("button", { name: /^All \d+$/u }).click();
   const allHeading = resultsArea.getByRole("heading", { name: "All", exact: true });
   await expect.element(allHeading).toBeVisible();
@@ -692,6 +709,32 @@ it('Opens grouped and completed reminders (spec/app/reminders/editor.md, "Story:
     .filter(({ control }) => ["Today", "Scheduled", "All", "Completed"].includes(control.label))
     .map(({ control }) => [control.label, control.value]);
   expect(smartOffer).toEqual([["Today", undefined], ["Scheduled", undefined], ["All", undefined], ["Completed", undefined]]);
+  const editor = page.getByRole("group", { name: "Edit reminder", exact: true });
+  const overview = offer();
+  expect(overview?.controls.filter(({ label }) => label.startsWith("Open reminder in position ")).map(({ label }) => label))
+    .toEqual([firstPosition, secondPosition]);
+  expect(JSON.stringify(overview)).not.toMatch(/Private|grouped-schedule|2026-12-0/u);
+  const toHide = id(secondPosition);
+  if (!toHide) throw new Error("Expected the second active reminder");
+  await page.viewport(412, 340);
+  expect(bridge()?.perform(toHide)).toBe("refused");
+  expect(id(secondPosition)).toBeUndefined();
+  await page.viewport(412, 1000);
+  await press(secondPosition);
+  await expect.element(editor.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(future.title);
+  await expect.element(editor.getByRole("textbox", { name: "Notes", exact: true })).toHaveValue(future.notes);
+  await press("Back");
+  await expect.element(page.getByRole("region", { name: "Smart lists", exact: true })).toBeVisible();
+  await expect.poll(() => id(firstPosition)).toBeDefined();
+  const beforeSearch = id(firstPosition);
+  if (!beforeSearch) throw new Error("Expected the first active reminder");
+  const search = page.getByRole("searchbox", { name: "Search reminders", exact: true });
+  await search.fill("Private noon");
+  await expect.element(page.getByText(future.title, { exact: true })).not.toBeInTheDocument();
+  await search.fill("");
+  await expect.element(page.getByText(future.title, { exact: true })).toBeVisible();
+  expect(bridge()?.perform(beforeSearch)).toBe("refused");
+  expect([writes, world.reminders.items]).toEqual([[], [future, completed, first]]);
   // spec/app/reminders/index.md, "Creating, updating and moving a reminder validates its list, due time and recurrence and sends one write at a time"
   const quick = page.getByRole("textbox", { name: "Quick add reminder", exact: true });
   const dateChoice = (name: "Today" | "Tomorrow") => page.getByRole("button", { name, exact: true });
@@ -702,6 +745,7 @@ it('Opens grouped and completed reminders (spec/app/reminders/editor.md, "Story:
   expect(bridge()?.perform(originalQuick, "Stale title")).toBe("refused");
   await expect.element(quick).toHaveValue("");
   await press("Quick add reminder", "Bring spare keys");
+  expect(id(firstPosition)).toBeUndefined();
   await press("Quick add today");
   await expect.element(dateChoice("Today")).toHaveAttribute("aria-pressed", "true");
   await press("Tomorrow");
@@ -734,7 +778,6 @@ it('Opens grouped and completed reminders (spec/app/reminders/editor.md, "Story:
   await expect.element(overdue.getByText(first.title, { exact: true })).toBeVisible();
   expect(bridge()?.perform(beforeDue)).toBe("refused");
   await press(secondPosition);
-  const editor = page.getByRole("group", { name: "Edit reminder", exact: true });
   await expect.element(editor.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(future.title);
   await expect.element(editor.getByRole("textbox", { name: "Notes", exact: true })).toHaveValue(future.notes);
   for (const value of privateValues) expect(privateDescription()).not.toContain(value);
@@ -759,7 +802,6 @@ it('Opens grouped and completed reminders (spec/app/reminders/editor.md, "Story:
   await press("Back");
   await expect.element(page.getByRole("heading", { name: "All", exact: true })).toBeVisible();
   await press("Back");
-  const search = page.getByRole("searchbox", { name: "Search reminders", exact: true });
   const searchHandle = id("Search reminders");
   if (!searchHandle) throw new Error("Expected the overview search field");
   await refresh();
