@@ -47,7 +47,7 @@ import { StandaloneView } from "../surface.ts";
 import { Filters, kinds, statuses } from "./Filters.tsx";
 import { History, WorkflowPower } from "./History.tsx";
 import { HistoryWordsPort } from "./history.vibe";
-import { DefinitionWords, toggleListRow } from "./lifecycle.vibe";
+import { type DefinitionSnapshot, DefinitionWords, toggleListRow } from "./lifecycle.vibe";
 import { Rows, type RefreshSource, type Snapshot, type WorkflowRow, listReadVisit, refresh, shownUnder } from "./list.vibe";
 
 const remoteConnection = "Agent disconnected";
@@ -423,6 +423,65 @@ function useDigestNavigation({ runtime, state, readListing, screenRef, addRef }:
   };
 }
 
+// spec/app/workflows/list.md, "From the list the owner can open a row, Add to Workflows, or the digests; Back returns to the same filters"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+function useWorkflowBack({
+  runtime, state, source, standalone, screenRef, addRef, digest, readListing, rowsSnapshot, definitionSnapshot,
+}: {
+  readonly runtime: WorkflowsProps["runtime"];
+  readonly state: Listing | undefined;
+  readonly source: HTMLElement | string | ReturnType<typeof useDigestNavigation>["backVisit"] | null;
+  readonly standalone: boolean;
+  readonly screenRef: RefObject<HTMLDivElement | null>;
+  readonly addRef: RefObject<HTMLDivElement | null>;
+  readonly digest: ReturnType<typeof useDigestNavigation>;
+  readonly readListing: () => Listing;
+  readonly rowsSnapshot: Snapshot;
+  readonly definitionSnapshot: DefinitionSnapshot;
+}) {
+  const openAddRef = useRef<HTMLButtonElement>(null);
+  const backVisit = useMemo(() => source && state ? { state, source, rowsSnapshot, definitionSnapshot } : undefined,
+    [source, state, rowsSnapshot, definitionSnapshot]);
+  const captureBack = (button: HTMLButtonElement) => {
+    const frame = screenRef.current;
+    if (!backVisit || !frame) return undefined;
+    const { state, source } = backVisit;
+    const digests = state.place.tag === "ListingDigests";
+    const pane = source instanceof HTMLElement ? source : digests ? digest.panelRef.current : addRef.current;
+    if (!pane) return undefined;
+    const current = (live: Listing) => live === state && screenRef.current === frame && frame.contains(button)
+      && frame.contains(pane) && !pane.querySelector("form") && (standalone || screenControlVisit(button) === backVisit)
+      && runtime.runSync(Rows).snapshot() === rowsSnapshot && runtime.runSync(DefinitionWords).snapshot() === definitionSnapshot
+      && (!digests || digest.backCurrent())
+      && runtime.runSync(Effect.gen(function* () {
+        const automation = yield* (yield* AutomationsMachine).get();
+        return !automation.editing && !automation.review.showing && !(yield* (yield* BuilderMachine).get()).open
+          && !(yield* (yield* ClockMachine).get()).open && (yield* (yield* RunSheet).get()).runId === 0;
+      }));
+    if (!current(readListing())) return undefined;
+    const expected = listReadVisit(closePlace(state));
+    const arrived = (anchor: Element) => anchor === frame && screenRef.current === frame && !pane.isConnected
+      && listReadVisit(readListing()) === expected && runtime.runSync(Rows).snapshot() === rowsSnapshot
+      && (digests ? frame.contains(addRef.current) : frame.contains(openAddRef.current)
+        && (state.owner === 0 || frame.dataset.alphaWorkflowsRead === expected));
+    return { frame, current, arrived };
+  };
+  const bindDetailBack = (button: HTMLButtonElement | null) =>
+    button ? suiteScreenDestination(button, () => captureBack(button)?.arrived, definitionSnapshot.seen) : undefined;
+  const screenBack: ComponentProps<typeof AppBack>["screenBack"] = !backVisit ? false : {
+    visit: backVisit,
+    press: async (button) => {
+      const front = seeScreen(button.ownerDocument)?.root;
+      const captured = captureBack(button);
+      if (!front || !captured || !front.contains(captured.frame)) return false;
+      const moved = await runtime.runPromiseExit(Effect.flatMap(Machine, (machine) => machine.send({ type: "closePlace" }, captured.current)));
+      if (Exit.isFailure(moved)) return false;
+      return { destination: "same-view", confirmed: () => seeScreen(button.ownerDocument)?.root === front
+        && front.contains(captured.frame) && captured.arrived(captured.frame) };
+    },
+  };
+  return { openAddRef, bindDetailBack, screenBack };
+}
+
 function WorkflowsApprovalsBanner({ count, onReview }: { readonly count: number; readonly onReview?: () => void }) {
   return (
     <div
@@ -514,7 +573,6 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
   const screenRef = useRef<HTMLDivElement>(null);
   const [detailPane, setDetailPane] = useState<HTMLElement | null>(null);
   const addRef = useRef<HTMLDivElement>(null);
-  const openAddRef = useRef<HTMLButtonElement>(null);
   const proposedReadRef = useRef<PendingListRead | undefined>(undefined);
   const automations = useAutomations(runtime, selectAutomations, shallow).state;
   const workflowFiles = useWorkflow(runtime, selectWorkflowFiles).state;
@@ -619,47 +677,10 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
   const source = place?.tag === "ListingDetail" ? detailRef && detailPane
     : place?.tag === "ListingDigests" ? digest.backVisit
     : place?.tag === "ListingAdd" && (state?.list.status === "Loaded" || owner === 0) ? addLayer : undefined;
-  const backVisit = useMemo(() => idle && source && state ? { state, source, rowsSnapshot, definitionSnapshot } : undefined,
-    [idle, source, state, rowsSnapshot, definitionSnapshot]);
-  const detail = standalone && !!detailRef && backVisit !== undefined;
-  const captureBack = (button: HTMLButtonElement) => {
-    const frame = screenRef.current;
-    if (!backVisit || !frame) return undefined;
-    const { state } = backVisit;
-    const digests = state.place.tag === "ListingDigests";
-    const pane = state.place.tag === "ListingAdd" ? addRef.current : digests ? digest.panelRef.current : detailPane;
-    if (!pane) return undefined;
-    const current = (live: Listing) => live === state && screenRef.current === frame && frame.contains(button)
-      && frame.contains(pane) && !pane.querySelector("form") && (standalone || screenControlVisit(button) === backVisit)
-      && runtime.runSync(Rows).snapshot() === rowsSnapshot && runtime.runSync(DefinitionWords).snapshot() === definitionSnapshot
-      && (!digests || digest.backCurrent())
-      && runtime.runSync(Effect.gen(function* () {
-        const automation = yield* (yield* AutomationsMachine).get();
-        return !automation.editing && !automation.review.showing && !(yield* (yield* BuilderMachine).get()).open
-          && !(yield* (yield* ClockMachine).get()).open && (yield* (yield* RunSheet).get()).runId === 0;
-      }));
-    if (!current(readListing())) return undefined;
-    const expected = listReadVisit(closePlace(state));
-    const arrived = (anchor: Element) => anchor === frame && screenRef.current === frame && !pane.isConnected
-      && listReadVisit(readListing()) === expected && runtime.runSync(Rows).snapshot() === rowsSnapshot
-      && (digests ? frame.contains(addRef.current) : frame.contains(openAddRef.current)
-        && (state.owner === 0 || frame.dataset.alphaWorkflowsRead === expected));
-    return { frame, current, arrived };
-  };
-  const bindDetailBack = (button: HTMLButtonElement | null) =>
-    button ? suiteScreenDestination(button, () => captureBack(button)?.arrived, seen) : undefined;
-  const screenBack: ComponentProps<typeof AppBack>["screenBack"] = listing ? undefined : !backVisit ? false : {
-    visit: backVisit,
-    press: async (button) => {
-      const front = seeScreen(button.ownerDocument)?.root;
-      const captured = captureBack(button);
-      if (!front || !captured || !front.contains(captured.frame)) return false;
-      const moved = await runtime.runPromiseExit(Effect.flatMap(Machine, (machine) => machine.send({ type: "closePlace" }, captured.current)));
-      if (Exit.isFailure(moved)) return false;
-      return { destination: "same-view", confirmed: () => seeScreen(button.ownerDocument)?.root === front
-        && front.contains(captured.frame) && captured.arrived(captured.frame) };
-    },
-  };
+  const detail = standalone && detailRef !== undefined && detailPane !== null;
+  const { openAddRef, bindDetailBack, screenBack } = useWorkflowBack({
+    runtime, state, source: idle ? source : undefined, standalone, screenRef, addRef, digest, readListing, rowsSnapshot, definitionSnapshot,
+  });
   const layer = listing ? "workflows-list" : detail ? "workflows-detail" : place?.tag === "ListingAdd" && !editingAutomation
     ? editingWorkflow ? "workflows-step-draft" : addLayer : digest.layer;
   const backLayer = layer === "workflows-step-draft" || layer === digestListLayer ? addLayer : layer === addLayer || detail ? "workflows-list" : undefined;
@@ -671,7 +692,7 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
       data-alpha-suite-ready={digest.ticket}
       data-alpha-suite-describe={digest.layer !== undefined || detail ? "" : undefined}
       leading={<AppBack alpha={alpha} firstPage={listing} label={detail ? "Back to workflows" : undefined} thinDestination={backLayer}
-        screenBack={screenBack} ref={detail ? bindDetailBack : digest.backRef} />}
+        screenBack={listing ? undefined : screenBack} ref={detail ? bindDetailBack : digest.backRef} />}
       className={listing ? launcherHeader.list : selected?.kind === "Routine" ? launcherHeader.routine : launcherHeader.page}
       actions={<>
       {place?.tag === "ListingRows" && <Button ref={openAddRef} variant="ghost" size="icon" aria-label="Add to Workflows" data-alpha-suite-control={addLayer} disabled={!can(add)} className="in-data-[alpha-launcher]:size-11! in-data-[alpha-launcher]:min-w-11!" onClick={() => dispatch(add)}><Plus aria-hidden /></Button>}
