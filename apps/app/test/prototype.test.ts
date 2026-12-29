@@ -423,7 +423,10 @@ it('Opens a reminder by its current position in the overview, search and All wit
   expect(await time.inputValue()).toBe("13:00");
   await submit("Press Next week");
   expect(await date.inputValue()).toBe("2026-12-16");
-  expect(await ask("Press Next week")).toContain("Pressed");
+  await submit("Press Next week");
+  await phone.getByRole("button", { name: "Open Ask Alpha" }).click();
+  expect(await phone.locator("[data-screen-reply]").last().innerText()).toContain("Pressed “Next week”");
+  await phone.getByRole("button", { name: "Minimize Ask Alpha" }).click();
   await submit("Fill Due time with 14:30");
   await phone.getByRole("button", { name: "Approve" }).click();
   expect(await time.inputValue()).toBe("14:30");

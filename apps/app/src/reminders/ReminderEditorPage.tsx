@@ -386,7 +386,8 @@ export function ReminderEditorPage({
   const presetControl = (change: { readonly dueDate: string; readonly alertMinutes: number } | { readonly dueMinute: number }) => {
     let prepared: ReturnType<typeof prepareEditorEdit> | undefined;
     const bind: RefCallback<HTMLButtonElement> = (button) => {
-      if (!button || !standalone) return;
+      if (!button) return;
+      if (!standalone) return bindScreenControlVisit(button, presetVisit);
       return suiteScreenDestination(button, () => {
         const form = button.closest(`[data-alpha-suite-layer='${reminderDraftLayer}']`);
         const live = runtime.runSync(Effect.flatMap(Desk, (machine) => machine.get()));
