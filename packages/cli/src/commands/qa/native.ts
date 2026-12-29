@@ -1006,8 +1006,8 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
     return !!last && expected.test(last.label) && last.bottom > viewport.top
       && last.bottom <= Math.min(viewport.bottom, footer.top, field.top);
   };
-  const selected = (description: string) => {
-    const matches = controls.filter((node) => node.description === description);
+  const selected = (label: string, source: "description" | "text" = "description") => {
+    const matches = controls.filter((node) => node[source] === label);
     const target = matches[0];
     if (matches.length !== 1 || !target || !target.attrs.includes('enabled="true"')) return undefined;
     const control = target.attrs.includes('clickable="true"') ? target.attrs : target.parent;
@@ -1103,9 +1103,7 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
   const rowHeight = Math.max(0, ...rows.map((row) => row.height));
   const visibleRows = rows.filter((row) => row.clear && row.height === rowHeight).map((row) => row.position);
   const overlapsFolder = rows.some((row) => row.behindBar);
-  const markedFolder = pkg === nativePackage("Files") && has("1 selected")
-    ? controls.find(({ text, parent }) => /^Row \d{2}$/u.test(text) && parent?.includes('selected="true"'))?.text : undefined;
-  return { visibleRows, markedFolder, searchKeyboard, overlapsFolder, aboveDock, rowAboveDock, contactViewport, labels, has, showsReplyEnd, selected, disabled, buttonEnabled, dialReadout, exposes, button, field, fields, review, dates,
+  return { visibleRows, searchKeyboard, overlapsFolder, aboveDock, rowAboveDock, contactViewport, labels, has, showsReplyEnd, selected, disabled, buttonEnabled, dialReadout, exposes, button, field, fields, review, dates,
     selectedDate: selectedDates.length === 1 ? selectedDates[0] : undefined };
 }
 
@@ -1157,7 +1155,7 @@ function offeredFolders(ui: LiveWindow): readonly number[] {
   return ui.visibleRows.slice(0, maxControls - browseControls);
 }
 const firstFolders: Matches = (ui) => folderList(ui) && ui.overlapsFolder && ui.visibleRows[0] === 1;
-const selectedFolder: Matches = ({ has, fields, markedFolder }) => fields.length === 0 && markedFolder === "Row 01"
+const selectedFolder: Matches = ({ has, fields, selected }) => fields.length === 0 && selected("Row 01", "text") === true
   && ["1 selected", "Cancel selection", "Details"].every(has) && !has("Location") && !has("Orchard") && !has("Files options");
 const cancelSelection: LiveStep = {
   prompt: "Press Cancel selection", reply: /^Done\.$/u,
@@ -1726,7 +1724,7 @@ const mapMain = (query = ""): Matches => ({ has, field }) =>
   && has("Search Maps") === (query === "") && has("Center on my location")
   && !has("Zoom in") && !has("Zoom out") && !has("Light map") && !has("Dark map");
 const droppedPin: Matches = ({ has }) => has("Dropped Pin") && has("Rename") && has("Close place detail")
-  && has("Save") && !has("Rename place");
+  && has("Save place") && !has("Remove from saved places") && !has("Rename place");
 const placeName = (value: string): Matches => ({ has, field }) => has("Rename place") && has("Cancel") && has("Apply")
   && field?.description === "Place name" && field.text === value;
 const inboxPage = (loaded: boolean): Matches => ({ has, field }) => field?.description === "Search messages" && !field.text

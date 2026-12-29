@@ -1330,7 +1330,8 @@ test('live journeys distinguish missing Files access and focused or unlabelled M
   expect(fillPin.after(mapView(nameDialog + liveField("Search", "Orchard")))).toBe(false);
   const cancelName = liveStep("maps-name", 3);
   const pin = liveNode("Rename") + liveNode("Close place detail") + liveNode("Dropped Pin");
-  expect(cancelName.after(mapView(pin + liveNode("Save")))).toBe(true);
+  expect(cancelName.after(mapView(pin + liveNode("", 'content-desc="Save place"')))).toBe(true);
+  expect(cancelName.after(mapView(pin + liveNode("", 'content-desc="Remove from saved places"')))).toBe(false);
   expect(cancelName.after(mapView(pin + liveNode("Saved")))).toBe(false);
   const messages = (labels: string[], field: string, draft = "") => liveUi("ai.alphacompute.native.messages",
     labels.map((text) => liveNode(text)).join("") + liveField(field, draft));
@@ -1806,7 +1807,8 @@ test('live replies settle only on repeated idle answers and keep private drafts 
     expect(changeName.after(dialogWith(field))).toBe(false);
   }
   const selection = (marked: string) => liveUi(pkg, liveNode("1 selected") + liveNode("Details") + liveNode("Cancel selection")
-    + ["Row 01", "Row 02"].map((row) => `<node clickable="true" selected="${marked === row}">${liveNode(row)}</node>`).join(""));
+    + ["Row 01", "Row 02"].map((row) => `<node clickable="true" checkable="true" checked="${marked === row}" enabled="true">`
+      + liveNode(row, 'enabled="true" clickable="false"') + "</node>").join(""));
   const selected = selection("Row 01");
   const restored = liveStep("files-rename", 2);
   expect(restored.after(selected)).toBe(true);
