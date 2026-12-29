@@ -1189,7 +1189,10 @@
     "prompt": "Tap Reminders",
     "startView": "Reminders",
     "after": "screen.see-reminders",
-    "fixture": "as left by screen.see-reminders",
+    "fixture": "as left by screen.see-reminders with the empty default Reminders list and an empty Work list",
+    "setup": {
+      "reminderList": "Work"
+    },
     "outward": false,
     "expect": {
       "views": [
