@@ -320,6 +320,7 @@ internal fun MapsScreen(
                     surfaceColor = floatingSurface,
                     onDismiss = onDismissStatus,
                     onTryNetwork = onTryNetwork.takeIf { uiState.canTryNetwork },
+                    placements = placements,
                 )
             }
         }
@@ -1033,6 +1034,7 @@ internal fun MapsStatusCard(
     onDismiss: (() -> Unit)?,
     onTryNetwork: (() -> Unit)?,
     cloudWait: MapsCloudWait? = null,
+    placements: MapsPlacements? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     Surface(
@@ -1076,13 +1078,17 @@ internal fun MapsStatusCard(
             if (onTryNetwork != null) {
                 TextButton(onClick = onTryNetwork) { Text("Network options") }
             }
-            if (onDismiss != null) IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = "Dismiss",
-                    tint = colors.onSurfaceVariant,
-                    modifier = Modifier.size(16.dp),
-                )
+            if (onDismiss != null) {
+                val dismiss = MapsPlacement.Button.DISMISS_STATUS
+                val button = if (placements == null) Modifier else Modifier.trackMapsPlacement(placements, dismiss)
+                IconButton(onClick = onDismiss, modifier = button.size(48.dp)) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = dismiss.label,
+                        tint = colors.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
             }
         }
     }

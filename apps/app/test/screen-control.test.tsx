@@ -291,11 +291,22 @@ describe("screen-dom and screen-control security hardening", () => {
     expect(list("What fields are visible here?")).toBe(fields);
     expect(list("Which fields can you see here?")).toBe(fields);
     expect(fields).not.toMatch(/Choose a swatch|Next|Apply|Private|Medium/u);
+    dialog.insertAdjacentHTML("beforeend", [
+      '<button aria-pressed="true">Contrast</button>',
+      '<button role="option" aria-selected="true">Solid</button><button role="option">Striped</button>',
+      '<button role="switch" aria-checked="false" data-screen-observe-only>Sync colors</button>',
+      '<button disabled>Export</button><input disabled aria-label="Locked format">',
+    ].join(""));
     const buttons = list("Which buttons are visible?");
     expect(buttons).toContain("Apply");
-    expect(buttons).not.toMatch(/Choose a swatch|Next \(3\)|Instructions|Private|Medium/u);
+    expect(buttons).toContain("Contrast (on), Striped, Export (unavailable)");
+    expect(buttons).not.toMatch(/Choose a swatch|Next \(3\)|Solid|Sync colors|Instructions|Private|Medium/u);
+    const availableButtons = list("What buttons are available?");
+    expect(list("Which buttons can I tap?")).toBe(availableButtons);
+    expect(list("What buttons can I press on this screen?")).toBe(availableButtons);
+    expect(availableButtons).toContain("Contrast (on), Striped");
+    expect(availableButtons).not.toMatch(/Export|Solid|Sync colors|Locked format|Private/u);
     expect(list("List the visible buttons and press Apply")).toBeUndefined();
-    dialog.insertAdjacentHTML("beforeend", '<button disabled>Export</button><input disabled aria-label="Locked format">');
     expect(list("What controls are visible?")).toContain("Export (unavailable)");
     expect(list("What controls are visible?")).not.toMatch(/Choose a swatch|Private|Medium/u);
     const enabled = list("Which controls are available?");
@@ -977,8 +988,9 @@ describe("what Ask Alpha sees and presses under its own chat", () => {
     await askInHost("List the visible buttons");
     await vi.waitFor(() => {
       const answer = [...document.querySelectorAll("[role='log'] article")].at(-1)?.textContent;
+      expect(answer).toContain("Passes & Cards");
       expect(answer).toContain("Receive");
-      expect(answer).not.toMatch(/wallet-sections|balance|address|0x5290/iu);
+      expect(answer).not.toMatch(/Crypto \(selected\)|wallet-sections|balance|address|0x5290/iu);
     });
     expect(world.ask.metadata).toHaveLength(0);
     world.ask.nextReplyChunks = ["I can see the Wallet tabs and Receive."];

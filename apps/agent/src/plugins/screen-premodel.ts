@@ -1380,6 +1380,7 @@ function screenFacts(screen: ScreenDescription, read: NonNullable<ReturnType<typ
   const { view, panel } = screenTitles(screen);
   const list = typeof read === "object" && read.kind === "list" ? read : undefined;
   const clockTabs = list?.role === "tab" && screen.view === "clock" && /^clock-(?:alarms|timers?|stopwatch|world)$/u.test(screen.layer ?? "");
+  const timerPresets = screen.view === "clock" && /^clock-timers?$/u.test(screen.layer ?? "");
   const requested = screen.controls.flatMap((control) => {
     const { role, label, disabled } = control;
     if (typeof read === "object") {
@@ -1390,7 +1391,9 @@ function screenFacts(screen: ScreenDescription, read: NonNullable<ReturnType<typ
       } else if (read.role !== undefined && role !== read.role) {
         const nativeTab = clockTabs && role === "button" && /^(?:Alarms|Timers|Stopwatch|World)$/u.test(label);
         const snooze = list?.role === "option" && panel === "Snooze duration" && role === "button" && durationLabel.test(label);
-        if (!nativeTab && !snooze) return [];
+        const pressableChoice = read.role === "button" && read.kind !== "label" && !disabled && (role === "toggle"
+          || ((role === "tab" || (role === "option" && !timerPresets)) && control.value !== "selected"));
+        if (!nativeTab && !snooze && !pressableChoice) return [];
       }
       if (read.kind === "label" && (screenControlRun(control, false) !== "ControlRunsNow"
         || (read.words !== undefined && label.trim().split(/\s+/u).length !== read.words))) return [];

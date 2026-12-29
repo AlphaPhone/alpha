@@ -200,9 +200,12 @@ public final class AlphaControlPolicyTest {
     @Test
     public void restrictedAppsNeedTheirOwnCurrentActivityAfterAProtectedWindow() {
         int state = android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED;
-        for (String pkg : List.of("com.android.vending", "com.google.android.gms")) {
-            String browse = pkg + ".BrowseActivity";
-            String blocked = pkg + ".AuthActivity";
+        for (String pkg : List.of("com.android.vending", "com.google.android.gms", "com.android.documentsui", "com.google.android.documentsui")) {
+            boolean documents = pkg.endsWith(".documentsui");
+            String browse = documents ? "com.android.documentsui.files.FilesActivity" : pkg + ".BrowseActivity";
+            String blocked = documents ? "com.android.documentsui.picker.PickActivity" : pkg + ".AuthActivity";
+            check(AlphaControlPolicy.isBlockedTarget(pkg, blocked), "protected activity");
+            check(!AlphaControlPolicy.isBlockedObservation(pkg, browse), "ordinary browsing");
             check(!AlphaControlPolicy.isBlockedTarget(pkg, null), "package discovery");
             var visit = AlphaAccessibilityService.nextActivityWindow(null, state, pkg, browse, 42, 0, (p, a) -> true);
             check(browse.equals(AlphaAccessibilityService.activityOnWindow(pkg, browse, visit, 42)), "declared activity");

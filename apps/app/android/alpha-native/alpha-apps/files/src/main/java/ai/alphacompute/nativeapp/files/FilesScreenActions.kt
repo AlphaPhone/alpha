@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.first
 internal const val FILES_SEARCH_LABEL = "Search files"
 internal const val FILES_OPEN_SAF_LABEL = "Pick document"
 internal const val FILES_SCAN_DOCUMENT_LABEL = "Scan document"
+internal const val FILES_OPEN_DOCUMENT_LABEL = "Open a file"
 internal const val FILES_UP_FOLDER_LABEL = "Parent folder"
 internal const val FILES_BROWSE_STORAGE_LABEL = "Browse storage"
 internal const val FILES_NEW_FOLDER_LABEL = "New folder"
@@ -146,6 +147,7 @@ internal class FilesScreenHandlers(
     val closePreview: () -> Unit,
     val stepPage: (Int) -> Boolean,
     val scanDocument: () -> Boolean,
+    val openDocument: () -> Boolean,
     val reviewDelete: suspend (FileEntry) -> Unit,
     val newFolder: () -> Unit,
 )
@@ -399,6 +401,10 @@ internal fun FilesStore.filesScreenSurface(
                 button(FILES_SCAN_DOCUMENT_LABEL) {
                     setMenu(null)
                     handlers.scanDocument()
+                }
+                button(FILES_OPEN_DOCUMENT_LABEL) {
+                    setMenu(null)
+                    handlers.openDocument()
                 }
             } else {
                 val target = if (state.layoutMode == FilesLayoutMode.LIST) FilesLayoutMode.GRID else FilesLayoutMode.LIST

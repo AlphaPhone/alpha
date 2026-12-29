@@ -1,10 +1,15 @@
 package ai.alphacompute.nativeapp.slack
 
-import ai.alphacompute.nativeapp.chatkit.ChatComposerBar
+import ai.alphacompute.nativeapp.chatkit.BinderResidentAgentClient
+import ai.alphacompute.nativeapp.common.screen.ScreenActions
+import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import android.os.Looper
 import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -15,13 +20,24 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
+import java.time.Duration
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowChoreographer
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w320dp-h640dp-mdpi")
@@ -30,37 +46,89 @@ class SlackAccessibilityTest {
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
-    fun composerKeepsItsLabelAfterTypingAndNamesTheBusySendButton() {
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun composerKeepsItsLabelAfterTypingAndNamesTheBusySendButton() = runTest {
+        ShadowChoreographer.setPaused(true)
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
+        val probe = SlackAppTest.FakeSlackProbe().apply {
+            connectedWorkspace = true
+            draftOpen = false
+        }
+        val store = SlackStore(SlackApiClient(BinderResidentAgentClient(probe, "slack-composer")))
+        store.refreshAll()
+        store.openConversation("C1")
         Robolectric.buildActivity(ComponentActivity::class.java).setup().use { controller ->
             val view = ComposeView(controller.get())
             controller.get().setContentView(view)
-            val placeholder = "Message Private channel"
+            val mounts = SlackMounts {}.apply { frames.foregroundChanged(true) }
+            val assistant = Any()
+            val actions = ScreenActions<Any, SlackScreenFrame> { store.slackScreenSurface(it, mounts.frames) }
+            var sending: Deferred<Boolean>? = null
             view.setContent {
-                Column {
-                    ChatComposerBar(
-                        visit = Unit, value = "", placeholder = placeholder, fieldLabel = SLACK_MESSAGE_FIELD_LABEL,
-                        onValueChange = {}, onSend = {},
-                    )
-                    ChatComposerBar(
-                        visit = Unit, value = "Unsent", placeholder = "Reply in thread",
-                        onValueChange = {}, onSend = {}, isSending = true,
-                    )
-                }
+                SlackScreen(
+                    mounts = mounts, uiState = store.uiState.collectAsState().value,
+                    onRetry = {}, onConnectWorkspace = {}, onCancelConnect = {}, onSelectWorkspace = {},
+                    onWorkspaceSwitcherChange = {}, onMenuChange = {}, onToggleChannelsCollapsed = {},
+                    onToggleDirectMessagesCollapsed = {}, onSectionChange = {}, onSearchChange = {}, onRunSearch = {},
+                    onOpenConversation = {}, onCloseConversation = {}, onOpenThread = {}, onCloseThread = {},
+                    onComposerChange = store::updateComposer,
+                    onSendMessage = { sending = async(start = CoroutineStart.UNDISPATCHED) { store.sendMessage() } },
+                    onRequestAiDraft = {}, onMessageActionTargetChange = {}, onToggleMute = {},
+                    onToggleReaction = { _, _, _ -> }, onNewDmDialogChange = {}, onNewDmQueryChange = {},
+                    onSelectDmUser = {}, onMemberProfile = {}, onMessageProfile = {}, onApproveDraft = {},
+                    onDeclineDraft = {}, onSignOutConfirmChange = {}, onSignOut = {}, onDismissBanner = {},
+                )
             }
-            view.measure(
-                View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec(640, View.MeasureSpec.EXACTLY),
-            )
-            view.layout(0, 0, 320, 640)
-            val nodes = (view.getChildAt(0) as ViewRootForTest).semanticsOwner.rootSemanticsNode.walk()
-            val fields = nodes.filter { it.config.contains(SemanticsProperties.EditableText) }
-            fun label(text: String) = fields.single {
-                it.config[SemanticsProperties.EditableText].text == text
-            }.config[SemanticsProperties.ContentDescription]
-            assertEquals(listOf(SLACK_MESSAGE_FIELD_LABEL), label(""))
-            assertEquals(listOf("Reply in thread"), label("Unsent"))
-            assertTrue(nodes.any { it.config.getOrNull(SemanticsProperties.ContentDescription) == listOf("Sending") })
-            assertTrue(nodes.none { it.config.getOrNull(SemanticsProperties.Text)?.any { text -> text.text == placeholder } == true })
+            fun draw(): List<SemanticsNode> {
+                Snapshot.sendApplyNotifications()
+                shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
+                view.measure(
+                    View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(640, View.MeasureSpec.EXACTLY),
+                )
+                view.layout(0, 0, 320, 640)
+                val root = view.getChildAt(0) as ViewRootForTest
+                root.measureAndLayoutForTest()
+                val nodes = root.semanticsOwner.rootSemanticsNode.walk()
+                val field = nodes.single { it.config.contains(SemanticsProperties.EditableText) }
+                assertEquals(listOf(SLACK_MESSAGE_FIELD_LABEL), field.config[SemanticsProperties.ContentDescription])
+                assertEquals(store.uiState.value.composerText, field.config[SemanticsProperties.EditableText].text)
+                assertTrue(nodes.none {
+                    it.config.getOrNull(SemanticsProperties.Text)?.any { text -> text.text == SLACK_MESSAGE_FIELD_LABEL } == true
+                })
+                return nodes
+            }
+            fun frame() = mounts.frame(store.uiState.value)
+            for (thread in listOf(null, "1700000002.000100")) {
+                if (thread != null) store.openThread(thread)
+                draw()
+                val before = frame()
+                val offer = requireNotNull(actions.offer(assistant, before))
+                assertEquals(if (thread == null) "slack-conversation" else "slack-thread", offer.layer)
+                val field = offer.targets.single { it.role == "field" }
+                assertEquals(SLACK_MESSAGE_FIELD_LABEL, field.label)
+                val text = if (thread == null) "Channel draft" else "Thread draft"
+                val filled = async(start = CoroutineStart.UNDISPATCHED) {
+                    actions.perform(assistant, before, field.id, ScreenInput.Fill(text))
+                }
+                draw()
+                assertTrue(field.label in requireNotNull(frame()).visible)
+                assertEquals(true, filled.await())
+                assertEquals(text, store.uiState.value.composerText)
+                assertEquals(thread, store.uiState.value.activeThreadTs)
+                assertNull(sending)
+                assertTrue(probe.postedMessages.isEmpty())
+            }
+            val gate = CompletableDeferred<Unit>()
+            probe.sendGate = gate
+            val send = draw().single { it.config.getOrNull(SemanticsProperties.ContentDescription) == listOf("Send") }
+            assertTrue(requireNotNull(send.config[SemanticsActions.OnClick].action).invoke())
+            val busy = draw()
+            assertTrue(busy.any { it.config.getOrNull(SemanticsProperties.ContentDescription) == listOf("Sending") })
+            assertNull(actions.offer(assistant, frame()))
+            gate.complete(Unit)
+            assertTrue(requireNotNull(sending).await())
+            assertEquals(listOf("C1@1700000002.000100:Thread draft"), probe.postedMessages)
         }
     }
 

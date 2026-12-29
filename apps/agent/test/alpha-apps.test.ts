@@ -4213,9 +4213,55 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask("Which choices can I select here?", sorting)).toMatchObject({
           text: "[answer] Option “Sort by Title”. Option “High priority”.", toolCalls: [],
         });
-        expect(await ask("Which buttons can I tap?", slackList)).toMatchObject({
+        const tapTargets = "Which buttons can I tap?";
+        expect(await ask(tapTargets, slackList)).toMatchObject({
           text: "[answer] Button “Back”. Button “New message”.", toolCalls: [],
         });
+        expect(await ask(tapTargets, { ...slackList, displayed: [...slackList.displayed,
+          { role: "tab", label: "Mentions" }, { role: "tab", label: "Saved", disabled: true },
+        ] })).toMatchObject({ text: "[answer] Button “Back”. Button “New message”. Tab “Mentions”.", toolCalls: [] });
+        expect(await ask(tapTargets, nativeAlarm)).toMatchObject({
+          text: "[answer] Toggle “Repeat on Monday” (on). Toggle “Vibrate” (off). Toggle “Repeat on Mon”.", toolCalls: [],
+        });
+        expect(await ask(tapTargets, snooze)).toMatchObject({
+          text: "[answer] Option “15m”. Button “Close snooze duration”.", toolCalls: [],
+        });
+        expect(await ask(tapTargets, presets)).toMatchObject({
+          text: "[answer] Button “Start 5m timer”. Button “Add 1 minute”.", toolCalls: [],
+        });
+        const notificationChoices = {
+          view: "settings", reading: { layer: "settings-os-notifications", text: "Notifications" },
+          displayed: [
+            { role: "button", label: "Back" },
+            { role: "toggle", label: "Notification summaries", value: "on", disabled: true },
+            { role: "toggle", label: "Smart bundles", value: "off" },
+            { role: "option", label: "Eliza Cloud fallback", disabled: true },
+          ],
+        } as const;
+        expect(await ask(tapTargets, notificationChoices)).toMatchObject({
+          text: "[answer] Button “Back”. Toggle “Smart bundles” (off).", toolCalls: [],
+        });
+        expect(await ask("What controls are visible?", notificationChoices)).toMatchObject({
+          text: "[answer] Notifications is open in Settings. I can see Back, Notification summaries (on, disabled), Smart bundles (off), and Eliza Cloud fallback (not selected, disabled).",
+          toolCalls: [],
+        });
+        for (const [availability, text] of [
+          [{}, "[answer] Button “Back”. Option “Tokyo Night”."],
+          [{ disabled: true }, "[answer] Button “Back”."],
+        ] as const) {
+          expect(await ask(tapTargets, {
+            view: "settings", reading: { layer: "settings-os-themes", text: "Themes & navigation" },
+            displayed: [
+              { role: "button", label: "Back" }, { role: "option", label: "Ink Dark", value: "selected" },
+              { role: "option", label: "Tokyo Night", ...availability },
+              { role: "option", label: "Focused Home & Back", disabled: true },
+            ],
+          })).toMatchObject({ text, toolCalls: [] });
+        }
+        const sharedButtons = await ask(tapTargets, { ...snooze, hosted: true, hostScreen: 'view: clock\n- option "15m"' });
+        expect(sharedButtons).toMatchObject({ tools: [], toolChoice: "none" });
+        expect(JSON.stringify(sharedButtons)).toMatch(/15m.*partial/u);
+        expect(JSON.stringify(sharedButtons)).not.toMatch(/10m|Close snooze duration/u);
         expect(await ask("List the tabs", { ...slackList, reading: { ...slackList.reading, truncated: true } })).toMatchObject({
           text: "[answer] Tab “All” (selected). The screen description is partial.", toolCalls: [],
         });

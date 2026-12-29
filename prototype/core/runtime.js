@@ -920,7 +920,7 @@ function bootPrototype(config = {}) {
 
   function screenReply(text) {
     const list = /^(?:please )?(?:list|name) (?:the )?(?:visible|available|enabled) (controls|buttons|fields)(?: here)?[?.!]?$/iu.exec(text)
-      ?? /^(?:what|which) (controls|buttons|fields) (?:(?:are (?:visible|available|enabled|shown)|can you see)(?: here)?|(?:are (?:(?:visible|available|enabled|shown) )?on|can you see on) (?:(?:the current|the|this|my) )?screen)(?: right now)?[?.!]?$/iu.exec(text);
+      ?? /^(?:what|which) (controls|buttons|fields) (?:(?:are (?:visible|available|enabled|shown)|can you see|can I (?:tap|press|use))(?: here)?|(?:are (?:(?:visible|available|enabled|shown) )?on|can you see on|can I (?:tap|press|use) on) (?:(?:the current|the|this|my) )?screen)(?: right now)?[?.!]?$/iu.exec(text);
     const panelFields = /^(?:which|what) (?:panel|screen|view) is (?:open|visible)(?: right now)?,? and what (?:is the (?:exact )?label of its (?:text )?field|are the (?:exact )?labels of its (?:text )?fields)[?.!]?$/iu.test(text);
     const topic = panelFields ? "fields" : list?.[1].toLowerCase();
     const presets = S.view === "Clock" && /^(?:please )?(?:(?:which|what) (?:(?:timer )?preset durations|timer presets) (?:can I choose|are available)|(?:list|name) (?:the )?(?:available )?(?:(?:timer )?preset durations|timer presets))(?: here)?[?.!]?$/i.test(text);
@@ -949,10 +949,16 @@ function bootPrototype(config = {}) {
         return seen.title + "\n\n" + (available.join(", ") || "I don’t see any available preset durations here.");
       }
       const scoped = topic === "fields" || topic === "buttons";
-      const enabledOnly = topic && /\b(?:available|enabled)\b/i.test(text);
-      const offered = scoped ? seen.controls.filter(({ el, field, detail }) => topic === "fields" ? field
-        : !field && (seen.native ? detail !== "selected"
-          : el.matches('button:not([role]):not([aria-pressed]),[role="button"],[role="menuitem"]'))) : seen.controls;
+      const enabledOnly = topic && /\b(?:available|enabled|can I)\b/i.test(text);
+      const offered = scoped ? seen.controls.filter(({ el, field, detail, disabled }) => {
+        if (topic === "fields") return field;
+        if (field || detail === "selected") return false;
+        if (el.matches('[aria-pressed],[role="switch"],[role="checkbox"],[role="menuitemcheckbox"]')) return !disabled;
+        if (el.matches('[role="tab"],[role="option"],[role="radio"],[role="menuitemradio"]')) {
+          return !disabled && !el.matches('[aria-selected="true"],[aria-checked="true"],[aria-current]:not([aria-current="false"]),[data-state="active"]');
+        }
+        return seen.native || el.matches('button:not([role]),[role="button"],[role="menuitem"]');
+      }) : seen.controls;
       const all = !scoped && seen.native ? offered.concat(seen.presets) : offered;
       const visible = enabledOnly ? all.filter(({ disabled }) => !disabled) : all;
       const labels = visible.map(({ label, field, disabled, detail }) =>

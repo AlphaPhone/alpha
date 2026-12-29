@@ -127,6 +127,7 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
         closePreview = ::closePreview,
         stepPage = ::stepPdfPage,
         scanDocument = ::launchDocumentScanner,
+        openDocument = ::launchSafPicker,
         newFolder = {
             if (store.uiState.value.atHome) {
                 store.openNewFolderFromHome()

@@ -83,7 +83,7 @@ export interface ScreenVisit {
 }
 
 const explicitScreenRead = /^(?:(?:(?:Please |Can you )?Describe|What (?:is|(?:do|can) you see) on|What['’]s on) (?:(?:the current|the|this|my) )?screen|Look at my screen|What (?:do|can) you see|What am I looking at)(?: right now)?[?.!]?$/iu
-const controlQuestion = /^(?:what|which) (controls|buttons|fields) (?:(?:are (?:visible|available|enabled|shown)|can you see)(?: here)?|(?:are (?:(?:visible|available|enabled|shown) )?on|can you see on) (?:(?:the current|the|this|my) )?screen)(?: right now)?[?.!]?$/iu
+const controlQuestion = /^(?:what|which) (controls|buttons|fields) (?:(?:are (?:visible|available|enabled|shown)|can you see|can I (?:tap|press|use))(?: here)?|(?:are (?:(?:visible|available|enabled|shown) )?on|can you see on|can I (?:tap|press|use) on) (?:(?:the current|the|this|my) )?screen)(?: right now)?[?.!]?$/iu
 const panelQuestion = /^(?:which|what) (?:panel|screen|view) is (?:open|visible)(?: right now)?(?: and which fields are on it)?[?.!]?$/iu
 const listControls = /^(?:please )?(?:list|name) (?:the )?(?:visible|available|enabled) (controls|buttons|fields)(?: here)?[?.!]?$/iu
 const timerPresets = /^(?:please )?(?:(?:which|what) (?:(?:timer )?preset durations|timer presets) (?:can I choose|are available)|(?:list|name) (?:the )?(?:available )?(?:(?:timer )?preset durations|timer presets))(?: here)?[?.!]?$/iu
@@ -189,7 +189,7 @@ export function publicScreenFocus(request: string, view: string | undefined): Sc
   if (/^(?:which|what) tab is (?:currently )?(?:selected|active)(?: (?:here|right now))?[?.!]?$/iu.test(request)) return "tab"
   if ((view === undefined || view === "clock") && timerPresets.test(request)) return { role: "preset", enabledOnly: true }
   const topic = (controlQuestion.exec(request) ?? listControls.exec(request))?.[1]?.toLowerCase()
-  const enabledOnly = /\b(?:available|enabled)\b/iu.test(request)
+  const enabledOnly = /\b(?:available|enabled|can I)\b/iu.test(request)
   if (topic === "controls") return { role: "control", enabledOnly }
   if (topic === "fields" || topic === "buttons") return { role: topic === "fields" ? "field" : "button", enabledOnly }
   return explicitScreenRead.test(request) || panelQuestion.test(request) ? "screen" : undefined
@@ -405,7 +405,9 @@ function screenListReply({ role, enabledOnly }: ScreenList, seen: SeenScreen, de
       const duration = /^Start (\d{1,3}m) timer$/u.exec(control.label)?.[1]
       return duration && element.textContent?.trim() === duration ? [duration] : []
     }
-    return role === "control" || control.role === role ? [readControl(control)] : []
+    const pressableChoice = role === "button" && !control.disabled && (control.role === "toggle"
+      || ((control.role === "tab" || control.role === "option") && control.value !== "selected"))
+    return role === "control" || control.role === role || pressableChoice ? [readControl(control)] : []
   })
   const subject = role === "preset" ? "preset durations" : `${role}s`
   return [context, labels.length ? labels.join(", ") : `I don’t see any ${enabledOnly ? "available " : ""}${subject} here.`,
