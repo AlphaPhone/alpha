@@ -1178,16 +1178,22 @@ class MapsStore(
         }
     }
 
+    private fun MapsUiState.withoutStatus() = copy(
+        statusMessage = null,
+        isLocatingUser = false,
+        isFollowingUser = isFollowingUser && !isLocatingUser,
+        autoCenterOnFirstFix = autoCenterOnFirstFix && !isLocatingUser,
+    )
+
+    internal fun canDismissNotice(shown: MapsUiState) =
+        shown.statusMessage != null && !shown.isLocatingUser && !previewOnFix
+
+    internal fun dismissNoticeOnScreen(shown: MapsUiState): MapsUiState? =
+        if (canDismissNotice(shown)) replaceScreenState(shown, shown.withoutStatus(), retire = false) else null
+
     fun dismissStatusMessage() {
         previewOnFix = false
-        _uiState.update {
-            it.copy(
-                statusMessage = null,
-                isLocatingUser = false,
-                isFollowingUser = it.isFollowingUser && !it.isLocatingUser,
-                autoCenterOnFirstFix = it.autoCenterOnFirstFix && !it.isLocatingUser,
-            )
-        }
+        _uiState.update { it.withoutStatus() }
     }
 
     fun showStatusMessage(message: String) {

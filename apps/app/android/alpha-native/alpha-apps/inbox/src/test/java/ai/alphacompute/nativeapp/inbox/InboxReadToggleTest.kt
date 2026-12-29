@@ -1,7 +1,16 @@
 package ai.alphacompute.nativeapp.inbox
 
+import ai.alphacompute.nativeapp.common.screen.ScreenActions
+import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
+import android.os.Looper
 import android.view.View
 import androidx.activity.ComponentActivity
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.Role
@@ -9,6 +18,8 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -17,7 +28,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w320dp-h640dp-mdpi")
@@ -25,6 +38,67 @@ class InboxReadToggleTest {
     private fun SemanticsNode.walk(): List<SemanticsNode> = listOf(this) + children.flatMap { it.walk() }
 
     private val account = GoogleMailAccount("a", "", true, listOf("google.gmail.triage", "google.gmail.manage"))
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(qualifiers = "w360dp-h800dp-mdpi")
+    fun aLongReplyRemainsEditableAfterAskAlphaFillsTheVisibleMessageField() = runBlocking {
+        Robolectric.buildActivity(ComponentActivity::class.java).setup().use { controller ->
+            val view = ComposeView(controller.get())
+            controller.get().setContentView(view)
+            val cache = InMemoryInboxCachePersistence().apply { saveAccounts(listOf(account.copy(email = "me@example.org"))) }
+            val store = InboxStore(InboxCloudClient(AndroidPlatformCloudProbe(controller.get()) { false }), cache)
+            val reply = ComposeDraft(mode = ComposeMode.REPLY, toText = "friend@example.org", subject = "Re: Notes", replyMessageId = "first")
+            assertTrue(store.openCompose(reply))
+            val placements = ScreenPlacements(InboxGroup.MAIN) {}
+            view.setContent {
+                val state = store.uiState.collectAsState().value
+                CompositionLocalProvider(LocalInboxPlacements provides placements) {
+                    InboxComposeView(
+                        draft = requireNotNull(state.composeDraft), pendingReplacement = null, unconfirmedSend = null,
+                        canReplace = true, fromEmail = state.composeAccount?.email, senderChoices = emptyList(),
+                        isSending = false, canSend = false, snackbarHostState = remember { SnackbarHostState() },
+                        onSelectSender = {}, onUpdateDraft = store::updateComposeDraft, onSend = { error("Unexpected send") },
+                        onClose = {}, onDiscard = null, onConfirmReplaceDraft = {}, onDismissPendingDraft = {},
+                    )
+                }
+            }
+            val visit = InboxVisit()
+            fun drawn(): InboxScreenFrame {
+                Snapshot.sendApplyNotifications()
+                shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
+                view.measure(
+                    View.MeasureSpec.makeMeasureSpec(360, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY),
+                )
+                view.layout(0, 0, 360, 800)
+                val root = view.getChildAt(0) as ViewRootForTest
+                root.measureAndLayoutForTest()
+                val state = store.uiState.value
+                val message = root.semanticsOwner.rootSemanticsNode.walk().single {
+                    it.config.getOrNull(SemanticsProperties.ContentDescription) == listOf(INBOX_BODY)
+                }
+                assertEquals(requireNotNull(state.composeDraft).bodyText, message.config[SemanticsProperties.EditableText].text)
+                return InboxScreenFrame(state, placements.visible(InboxGroup.MAIN), visit = visit)
+            }
+            val assistant = Any()
+            val actions = ScreenActions<Any, InboxScreenFrame> { frame ->
+                store.inboxScreenSurface(frame, this) { expected, matches ->
+                    val current = drawn()
+                    true.takeIf { current.state === expected && matches(current) }
+                }
+            }
+            for (message in listOf("A private line\n".repeat(50), "Shorter reply")) {
+                val before = drawn()
+                val target = requireNotNull(actions.offer(assistant, before)).targets.single { it.label == INBOX_BODY }
+                assertEquals(true, actions.perform(assistant, before, target.id, ScreenInput.Fill(message)))
+                assertEquals(reply.copy(bodyText = message), store.uiState.value.composeDraft)
+                assertEquals(mapOf("mode" to "reply"), InboxContextBuilder.fromState(store.uiState.value).metadata)
+                assertEquals(false, actions.perform(assistant, before, target.id, ScreenInput.Fill("stale")))
+            }
+        }
+    }
 
     private fun reader(unread: Boolean): InboxUiState {
         val selected = MailSummary(

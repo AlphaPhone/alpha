@@ -4213,9 +4213,26 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask("Which choices can I select here?", sorting)).toMatchObject({
           text: "[answer] Option “Sort by Title”. Option “High priority”.", toolCalls: [],
         });
-        expect(await ask("Which buttons can I tap?", slackList)).toMatchObject({
+        const tapTargets = "Which buttons can I tap?";
+        expect(await ask(tapTargets, slackList)).toMatchObject({
           text: "[answer] Button “Back”. Button “New message”.", toolCalls: [],
         });
+        expect(await ask(tapTargets, { ...slackList, displayed: [...slackList.displayed,
+          { role: "tab", label: "Mentions" }, { role: "tab", label: "Saved", disabled: true },
+        ] })).toMatchObject({ text: "[answer] Button “Back”. Button “New message”. Tab “Mentions”.", toolCalls: [] });
+        expect(await ask(tapTargets, nativeAlarm)).toMatchObject({
+          text: "[answer] Toggle “Repeat on Monday” (on). Toggle “Vibrate” (off). Toggle “Repeat on Mon”.", toolCalls: [],
+        });
+        expect(await ask(tapTargets, snooze)).toMatchObject({
+          text: "[answer] Option “15m”. Button “Close snooze duration”.", toolCalls: [],
+        });
+        expect(await ask(tapTargets, presets)).toMatchObject({
+          text: "[answer] Button “Start 5m timer”. Button “Add 1 minute”.", toolCalls: [],
+        });
+        const sharedButtons = await ask(tapTargets, { ...snooze, hosted: true, hostScreen: 'view: clock\n- option "15m"' });
+        expect(sharedButtons).toMatchObject({ tools: [], toolChoice: "none" });
+        expect(JSON.stringify(sharedButtons)).toMatch(/15m.*partial/u);
+        expect(JSON.stringify(sharedButtons)).not.toMatch(/10m|Close snooze duration/u);
         expect(await ask("List the tabs", { ...slackList, reading: { ...slackList.reading, truncated: true } })).toMatchObject({
           text: "[answer] Tab “All” (selected). The screen description is partial.", toolCalls: [],
         });

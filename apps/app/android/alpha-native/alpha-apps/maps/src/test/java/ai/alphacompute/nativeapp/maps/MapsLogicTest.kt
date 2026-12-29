@@ -56,6 +56,7 @@ class MapsLogicTest {
 
         val frames = MapsScreenFrames()
         val controls = mutableMapOf<MapsPlacement.Target, Any>(MapsPlacement.Button.CLOSE_PLACE to Any())
+        val dismiss = MapsPlacement.Button.DISMISS_STATUS
         val dialog = MapsPlacement.Name.entries.associateWith { Any() }
         fun draw(edit: MapsNameEdit?, owner: MapsVisits.Visit = visit) = frames.capture(
             store.uiState.value, MapTileStyle.LIGHT, null, if (edit == null) controls else controls + dialog, owner, edit,
@@ -64,6 +65,7 @@ class MapsLogicTest {
         var redraw = true
         val actions = ScreenActions<Any, MapsScreenFrame> { before ->
             store.mapsScreenSurface(before, frames) { expected, matches ->
+                if (redraw && expected.statusMessage == null) controls.remove(dismiss)
                 val after = draw(if (redraw) frames.editor else before.editor)
                 true.takeIf { after != null && after.state === expected && matches(after) }
             }
@@ -113,6 +115,43 @@ class MapsLogicTest {
         val after = store.uiState.value
         assertFalse(after.offersSavedPlace(chips, entry))
         assertTrue(after.offersSavedPlace(after, after.savedPlaces.single()))
+
+        store.dropPin(GeoPoint(36.5, -122.5))
+        assertTrue(store.nameSelectedPlace(requireNotNull(store.uiState.value.selectedPlace), "Private gate"))
+        val renamed = store.uiState.value
+        assertNotNull(renamed.statusMessage)
+        assertTrue(offer().targets.none { it.label == "Dismiss" })
+        controls[dismiss] = Any()
+        val firstNotice = offer().targets.single { it.label == "Dismiss" }.id
+        controls[dismiss] = Any()
+        assertEquals(false, actions.perform(assistant, draw(null), firstNotice, ScreenInput.Press))
+        assertEquals(true, use("Rename"))
+        assertTrue(offer().targets.none { it.label == "Dismiss" })
+        assertEquals(true, use("Cancel"))
+        val fresh = offer()
+        assertEquals(setOf("Close place detail", "Rename", "Dismiss"), fresh.targets.map { it.label }.toSet())
+        val id = fresh.targets.single { it.label == "Dismiss" }.id
+        assertEquals(true, actions.perform(assistant, draw(null), id, ScreenInput.Press))
+        assertEquals(renamed.copy(statusMessage = null), store.uiState.value)
+        assertTrue(store.uiState.value.selectedPlace === renamed.selectedPlace)
+        assertEquals(false, actions.perform(assistant, draw(null), id, ScreenInput.Press))
+        assertTrue(offer().targets.none { it.label == "Dismiss" })
+
+        store.showStatusMessage("Private notice")
+        controls[dismiss] = Any()
+        val replaced = offer().targets.single { it.label == "Dismiss" }.id
+        store.showStatusMessage("New notice")
+        assertEquals(false, actions.perform(assistant, draw(null), replaced, ScreenInput.Press))
+        redraw = false
+        assertNull(use("Dismiss"))
+        assertNull(store.uiState.value.statusMessage)
+        store.awaitingLocation(TravelMode.WALK)
+        assertTrue(offer().targets.none { it.label == "Dismiss" })
+        assertTrue(store.previewOnFix)
+        store.dismissStatusMessage()
+        assertFalse(store.recenterOnUserLocation())
+        assertTrue(offer().targets.none { it.label == "Dismiss" })
+        assertTrue(store.uiState.value.isLocatingUser)
     }
 
     @Test

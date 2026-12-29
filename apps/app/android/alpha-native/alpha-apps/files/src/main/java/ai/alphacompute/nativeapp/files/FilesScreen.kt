@@ -929,7 +929,7 @@ private fun FilesOptionsMenu(
             }
             FilesMenuActionRow(
                 palette = palette,
-                label = "Open a file",
+                label = FILES_OPEN_DOCUMENT_LABEL,
                 icon = null,
                 onClick = onOpenDocumentPicker,
             )

@@ -220,7 +220,7 @@ final class AlphaNativeScreen {
     private static final String MAPS_PLACE_NAME = "maps-place-name";
     private static final Set<Control> MAPS_NAME_DRAFT = Set.of(new Control("field", "Place name"), new Control("button", "Cancel"));
     private static final Control MAPS_FIELD = new Control("field", "Search");
-    private static final Set<Control> MAPS_SEARCH = Set.of(MAPS_FIELD, CLEAR_SEARCH);
+    private static final Set<Control> MAPS_SEARCH = withButtons(Set.of(MAPS_FIELD, CLEAR_SEARCH), "Dismiss");
     private static final String MAPS_PANE = "maps-search";
     private static final String MAPS_CREDITS = "maps-credits";
     private static final Control MAPS_OPEN = new Control("button", "Search Maps");
@@ -239,6 +239,9 @@ final class AlphaNativeScreen {
         "Switch to back camera", "Timer: Off", "Timer: 3s", "Timer: 10s");
     private static final ComponentName NATIVE_FILES = new ComponentName("ai.alphacompute.native.files",
         "ai.alphacompute.nativeapp.files.FilesActivity");
+    private static final Map<Control, String> FILES_HANDOFF_REVIEWS = Map.of(
+        new Control("button", "Scan document"), "This opens the document scanner. You choose what to capture.",
+        new Control("button", "Open a file"), "This opens the file picker. You choose the file. Files can keep read access to it.");
     private static final Set<Control> FILES_CATEGORIES = withButtons(Set.of(), "Files tools", "All files",
         "Downloads", "Images", "Videos", "Audio", "Documents", "Trash");
     private static final Set<Control> FILES_LIBRARY = withButtons(Set.of(), "Files options", "Parent folder", "Refresh", "Internal storage");
@@ -561,7 +564,7 @@ final class AlphaNativeScreen {
             TELEGRAM_CONVERSATION, Set.of(TELEGRAM_BACK, TELEGRAM_MESSAGE, TELEGRAM_CHAT_SEARCH, CLEAR_SEARCH,
                 new Control("button", "Search in chat")))),
         new App(NATIVE_MAPS, "Maps", Map.of(
-            "maps-main", Set.of(MAPS_FIELD, CLEAR_SEARCH, MAPS_OPEN, MAPS_INFO, MAPS_RECENTER),
+            "maps-main", withButtons(MAPS_SEARCH, MAPS_OPEN.label(), MAPS_INFO.label(), MAPS_RECENTER.label()),
             MAPS_PANE, mapsSearchControls(),
             MAPS_CREDITS, Set.of(new Control("button", "Close map credits")),
             MAPS_RESULTS, withButtons(MAPS_SEARCH, "Close results"),
@@ -579,8 +582,8 @@ final class AlphaNativeScreen {
             "files-filter", filterControls(),
             FILES_FOLDER_DRAFT, FOLDER_DRAFT,
             FILES_RENAME_DRAFT, withButtons(Set.of(new Control("field", "Name")), "Cancel"),
-            "files-tools", withButtons(Set.of(), "Filter files", "Grid view", "List view", "Date", "Name", "Size",
-                "Scan document", "New folder", "Browse storage", "Select"),
+            "files-tools", withButtons(FILES_HANDOFF_REVIEWS.keySet(), "Filter files", "Grid view", "List view", "Date", "Name", "Size",
+                "New folder", "Browse storage", "Select"),
             "files-selection", withButtons(Set.of(), "Cancel selection", "Select all"),
             "files-preview", withButtons(Set.of(), "Close preview", "File actions", "Previous page", "Next page"),
             "files-preview-actions", withButtons(Set.of(), "Details", "Rename", "Delete"),
@@ -781,7 +784,8 @@ final class AlphaNativeScreen {
                     && Set.of("Light on", "Switch to front camera", "Switch to back camera").contains(control.label()));
         }
         if (NATIVE_FILES.equals(app.activity())) {
-            return FILES_NAME_DRAFTS.contains(layer) || Set.of("Scan document", "New folder", "Rename", "Delete").contains(control.label());
+            return FILES_NAME_DRAFTS.contains(layer) || FILES_HANDOFF_REVIEWS.containsKey(control)
+                || Set.of("New folder", "Rename", "Delete").contains(control.label());
         }
         if (NATIVE_PHOTOS.equals(app.activity())) {
             return PHOTOS_ITEM_POSITION.matcher(control.label()).matches()
@@ -1398,7 +1402,7 @@ final class AlphaNativeScreen {
                     || (NATIVE_NOTES.equals(owner) && NOTE_PIN_ACTIONS.contains(control))
                     || (NATIVE_MAPS.equals(app.activity()) && MAPS_RECENTER.equals(control))
                     || (NATIVE_INBOX.equals(app.activity()) && !INBOX_COMPOSE.equals(layer))
-                    || (NATIVE_FILES.equals(app.activity()) && "Scan document".equals(control.label()))
+                    || (NATIVE_FILES.equals(app.activity()) && FILES_HANDOFF_REVIEWS.containsKey(control))
                     ? "outward" : "destructive";
             }
             if (!NATIVE_NOTES.equals(owner)) return null;
@@ -1606,8 +1610,8 @@ final class AlphaNativeScreen {
                 if ("camera".equals(app) && ("camera-photo".equals(layer) || "camera-video".equals(layer))) {
                     return "Camera\n\nThis can turn on the camera light. It won’t take a photo or start recording.";
                 }
-                if ("files".equals(app) && "files-tools".equals(layer) && "Scan document".equals(control.label())) {
-                    return "Files\n\nThis opens the document scanner. You choose what to capture.";
+                if ("files".equals(app) && "files-tools".equals(layer) && FILES_HANDOFF_REVIEWS.containsKey(control)) {
+                    return "Files\n\n" + FILES_HANDOFF_REVIEWS.get(control);
                 }
                 if ("files".equals(app) && Set.of("files-tools", "files-info", "files-preview-actions").contains(layer)) {
                     return "Files\n\nThis opens the “" + control.label() + "” dialog. Only you can confirm the change.";

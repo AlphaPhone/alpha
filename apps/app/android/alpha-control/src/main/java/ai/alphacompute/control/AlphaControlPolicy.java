@@ -122,6 +122,9 @@ public final class AlphaControlPolicy {
 
         Map<String, List<String>> activities = new HashMap<>();
         activities.put(FILES_PACKAGE, List.of("DriveActivity"));
+        for (String documents : List.of("com.android.documentsui", "com.google.android.documentsui")) {
+            activities.put(documents, List.of("PickActivity", "DocumentsActivity"));
+        }
         activities.put("com.android.vending", List.of("PurchaseActivity", "BillingActivity", "FinskyBilling", "AuthActivity", "VerifyApps"));
         activities.put("com.google.android.gms", List.of("Auth", "Account", "Credential", "Wallet", "TapAndPay", "Fido", "Security", "Lockscreen"));
         BLOCKED_ACTIVITY_SUBSTRINGS = Collections.unmodifiableMap(activities);

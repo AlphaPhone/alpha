@@ -560,6 +560,7 @@ class FilesLogicTest {
         read: (FileEntry) -> FileEntry? = { it },
         readText: (FileEntry) -> TextPreviewLoaded? = { null },
         render: (FileEntry) -> QuickPreviewState = { QuickPreviewState.Pdf(it, pageIndex = 0, pageCount = 5) },
+        openDocument: () -> Boolean = { false },
         scan: () -> Boolean = { false },
     ) = FilesScreenHandlers(
         selectSection = ::selectSection,
@@ -580,6 +581,7 @@ class FilesLogicTest {
             true
         },
         scanDocument = scan,
+        openDocument = openDocument,
         reviewDelete = { openDeleteDialog(it) },
         newFolder = { if (uiState.value.atHome) openNewFolderFromHome() else openNewFolderDialog() },
     )
@@ -1252,7 +1254,8 @@ class FilesLogicTest {
         assertEquals("ai.alphacompute.native.camera", FilesScanContract.NATIVE_CAMERA_PACKAGE)
 
         var cameraAvailable = true
-        val handlers = store.screenHandlers {
+        var pickerAvailable = true
+        val handlers = store.screenHandlers(openDocument = { pickerAvailable }) {
             if (cameraAvailable) scanLaunchedCount++
             cameraAvailable
         }
@@ -1279,6 +1282,25 @@ class FilesLogicTest {
         assertFalse(FilesAgentOpenHandler.apply(store, retry, onLaunchDocumentScan = handlers.scanDocument))
         assertEquals(AlphaAgentOpenContract.FAIL_NOT_READY, scanError)
         assertEquals(2, scanLaunchedCount)
+
+        store.setMenu(FilesMenu.LIBRARY)
+        fun picker() = FilesScreenFrame(store.uiState.value, setOf(FILES_OPEN_DOCUMENT_LABEL))
+        val original = picker()
+        val stale = requireNotNull(actions.offer("caller", original)).targets.single()
+        assertEquals(false, actions.perform("caller", frame(), stale.id, ScreenInput.Press))
+        assertEquals(FilesMenu.LIBRARY, store.uiState.value.menu)
+        assertNull(actions.offer("caller", FilesScreenFrame(original.state.copy(isOpenDocumentMode = true), original.visible)))
+        for (available in listOf(true, false)) {
+            store.setMenu(FilesMenu.LIBRARY)
+            pickerAvailable = available
+            val showing = picker()
+            val open = requireNotNull(actions.offer("caller", showing)).targets.single()
+            assertEquals(FILES_OPEN_DOCUMENT_LABEL, open.label)
+            assertEquals(available, actions.perform("caller", showing, open.id, ScreenInput.Press))
+            assertNull(store.uiState.value.menu)
+            assertEquals(false, actions.perform("caller", showing, open.id, ScreenInput.Press))
+            assertNull(actions.offer("caller", picker()))
+        }
     }
 
     // spec/app/files/index.md, "Another area opens Files at Downloads: the Download folder of the main volume where the phone has one, else the Downloads category; the owner's own move to the top, a volume or a category ends that walk"

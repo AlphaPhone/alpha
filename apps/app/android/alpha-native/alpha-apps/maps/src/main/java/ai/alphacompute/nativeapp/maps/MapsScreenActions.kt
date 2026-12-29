@@ -27,6 +27,7 @@ internal sealed interface MapsPlacement {
 
     enum class Button(val label: String) : Target {
         OPEN_SEARCH("Search Maps"),
+        DISMISS_STATUS("Dismiss"),
         CLOSE_RESULTS("Close results"),
         CLOSE_PLACE("Close place detail"),
         RENAME("Rename"),
@@ -89,19 +90,23 @@ internal class MapsPlacements(private val changed: () -> Unit) {
     fun visibleTargets(rowBottom: Float): Map<MapsPlacement.Target, Any> {
         val viewport = visibleBounds(MapsPlacement.ResultsViewport)
         val top = visibleBounds(MapsPlacement.Top)
+        val bottom = visibleBounds(MapsPlacement.Bottom)
         return placed.keys.filterIsInstance<MapsPlacement.Target>().filter { target ->
             val item = placed.getValue(target)
             val coordinates = item.coordinates
             if (!coordinates.isAttached || !item.current()) return@filter false
             val bounds = coordinates.boundsInWindow()
-            !bounds.isEmpty && bounds.width + 1 >= coordinates.size.width && bounds.height + 1 >= coordinates.size.height &&
-                (target is MapsPlacement.Name || target is MapsPlacement.CloseCredits ||
-                    target == MapsPlacement.Button.OPEN_SEARCH || top == null || bounds.top >= top.bottom) &&
+            if (bounds.isEmpty || bounds.width + 1 < coordinates.size.width || bounds.height + 1 < coordinates.size.height) return@filter false
+            if (target == MapsPlacement.Button.DISMISS_STATUS) {
+                return@filter top != null && bottom != null && top.containsScreenRow(bounds, minOf(rowBottom, bottom.top))
+            }
+            (target is MapsPlacement.Name || target is MapsPlacement.CloseCredits ||
+                target == MapsPlacement.Button.OPEN_SEARCH || top == null || bounds.top >= top.bottom) &&
                 (target !is MapsPlacement.Category && target !is MapsPlacement.Resize &&
                     target !is MapsPlacement.Credits || bounds.bottom <= rowBottom) &&
                 (target != MapsPlacement.Button.RENAME || bounds.bottom <= rowBottom) &&
                 (target !is MapsPlacement.Recenter || bounds.bottom <= rowBottom &&
-                    visibleCenter(visibleBounds(MapsPlacement.Canvas), top, visibleBounds(MapsPlacement.Bottom), rowBottom)) &&
+                    visibleCenter(visibleBounds(MapsPlacement.Canvas), top, bottom, rowBottom)) &&
                 (target !is MapsPlacement.Result || viewport?.containsScreenRow(bounds, rowBottom) == true)
         }.associateWith { placed.getValue(it).visit }
     }
@@ -359,6 +364,16 @@ internal fun MapsStore.mapsScreenSurface(
             }
         }
 
+        val dismiss = MapsPlacement.Button.DISMISS_STATUS
+        if (frame.ordinary && frame.visit != null && dismiss in frame.targets && canDismissNotice(state)) {
+            add(ScreenControl.Button(dismiss.label) {
+                val next = dismissNoticeOnScreen(state) ?: return@Button false
+                confirm(next) { after ->
+                    after.visit === frame.visit && after.ordinary && after.editor == null && after.credits == null &&
+                        after.state === next && dismiss !in after.targets
+                }
+            })
+        }
         when (state.activeSheet) {
             MapsSheet.NONE -> {
                 val field = frame.search

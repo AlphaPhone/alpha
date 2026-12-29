@@ -950,9 +950,15 @@ function bootPrototype(config = {}) {
       }
       const scoped = topic === "fields" || topic === "buttons";
       const enabledOnly = topic && /\b(?:available|enabled)\b/i.test(text);
-      const offered = scoped ? seen.controls.filter(({ el, field, detail }) => topic === "fields" ? field
-        : !field && (seen.native ? detail !== "selected"
-          : el.matches('button:not([role]):not([aria-pressed]),[role="button"],[role="menuitem"]'))) : seen.controls;
+      const offered = scoped ? seen.controls.filter(({ el, field, detail, disabled }) => {
+        if (topic === "fields") return field;
+        if (field || detail === "selected") return false;
+        if (el.matches('[aria-pressed],[role="switch"],[role="checkbox"],[role="menuitemcheckbox"]')) return !disabled;
+        if (el.matches('[role="tab"],[role="option"],[role="radio"],[role="menuitemradio"]')) {
+          return !disabled && !el.matches('[aria-selected="true"],[aria-checked="true"],[aria-current]:not([aria-current="false"]),[data-state="active"]');
+        }
+        return seen.native || el.matches('button:not([role]),[role="button"],[role="menuitem"]');
+      }) : seen.controls;
       const all = !scoped && seen.native ? offered.concat(seen.presets) : offered;
       const visible = enabledOnly ? all.filter(({ disabled }) => !disabled) : all;
       const labels = visible.map(({ label, field, disabled, detail }) =>

@@ -323,6 +323,8 @@ public final class NativeAppScreensTest {
         assertNull(parse("reminders", "reminders-list", button("Reminders")));
         assertNull(parse("reminders", "reminders-overview", field("Reminders")));
         assertNull(parse("reminders", "reminders-overview", button("Private errands")));
+        assertNotNull(parse("maps", "maps-place-detail", button("Dismiss"), button("Rename")));
+        assertNull(parse("maps", "maps-place-name", button("Dismiss"), field("Place name"), button("Cancel")));
         assertNotNull(parse("maps", "maps-main", field("Search"), button("Search Maps")));
         for (String removed : List.of("Zoom in", "Zoom out", "Light map", "Dark map")) {
             assertNull(parse("maps", "maps-main", field("Search"), button(removed)));
@@ -486,6 +488,10 @@ public final class NativeAppScreensTest {
         for (String layer : List.of("clock-new-alarm", "clock-edit-alarm", "calendar-new-event", "calendar-edit-event",
             "contacts-new", "contacts-edit")) checkReview(layer, button("Cancel"));
         for (String layer : List.of("reminders-editor", "reminders-edit-editor", "reminders-list")) checkReview(layer, button("Back"));
+        assertTrue(checkReview("files-tools", button("Open a file")).contains("read access"));
+        assertTrue(checkReview("files-tools", button("Scan document")).contains("scanner"));
+        assertNull(parse("files", "files-home", button("Open a file")));
+        assertNull(parse("files", "files-tools", field("Open a file")));
         checkReview("signal-conversation", button("Back to chats"));
         checkReview("telegram-conversation", button("Back to chats"));
         checkReview("inbox-list", button("Undo"));

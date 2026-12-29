@@ -1799,8 +1799,7 @@ private fun NewTimerPage(
                 BorderlessInputField(
                     value = uiState.timerCreatorLabel,
                     onValueChange = { onUpdateCreator(null, null, null, it) },
-                    placeholder = "Label",
-                    contentDescription = TIMER_LABEL_FIELD,
+                    label = TIMER_LABEL_FIELD,
                     palette = palette,
                 )
             }
@@ -2429,8 +2428,7 @@ private fun AlarmEditorSheetOverlay(
                     BorderlessInputField(
                         value = draft.label,
                         onValueChange = onLabelChange,
-                        placeholder = "Label",
-                        contentDescription = ALARM_LABEL_FIELD,
+                        label = ALARM_LABEL_FIELD,
                         palette = palette,
                     )
 
@@ -2925,8 +2923,7 @@ internal fun RingingAlertScreen(
 private fun BorderlessInputField(
     value: String,
     onValueChange: (String) -> Unit,
-    placeholder: String,
-    contentDescription: String,
+    label: String,
     palette: ClockPalette,
     modifier: Modifier = Modifier,
 ) {
@@ -2946,7 +2943,8 @@ private fun BorderlessInputField(
         ) {
             if (value.isEmpty()) {
                 Text(
-                    text = placeholder,
+                    text = label,
+                    modifier = Modifier.clearAndSetSemantics {},
                     fontSize = 16.sp,
                     color = palette.mutedForeground,
                 )
@@ -2954,7 +2952,7 @@ private fun BorderlessInputField(
             BasicTextField(
                 value = value,
                 onValueChange = onValueChange,
-                onTextLayout = { screenMounts?.textLaidOut(contentDescription, it.layoutInput.text.text) },
+                onTextLayout = { screenMounts?.textLaidOut(label, it.layoutInput.text.text) },
                 singleLine = true,
                 textStyle = TextStyle(
                     fontSize = 16.sp,
@@ -2964,8 +2962,8 @@ private fun BorderlessInputField(
                 cursorBrush = SolidColor(palette.foreground),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clockControl(contentDescription)
-                    .semantics { this.contentDescription = contentDescription },
+                    .clockControl(label)
+                    .semantics { contentDescription = label },
             )
         }
     }

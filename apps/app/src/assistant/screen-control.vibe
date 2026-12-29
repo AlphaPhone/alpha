@@ -405,7 +405,9 @@ function screenListReply({ role, enabledOnly }: ScreenList, seen: SeenScreen, de
       const duration = /^Start (\d{1,3}m) timer$/u.exec(control.label)?.[1]
       return duration && element.textContent?.trim() === duration ? [duration] : []
     }
-    return role === "control" || control.role === role ? [readControl(control)] : []
+    const pressableChoice = role === "button" && !control.disabled && (control.role === "toggle"
+      || ((control.role === "tab" || control.role === "option") && control.value !== "selected"))
+    return role === "control" || control.role === role || pressableChoice ? [readControl(control)] : []
   })
   const subject = role === "preset" ? "preset durations" : `${role}s`
   return [context, labels.length ? labels.join(", ") : `I don’t see any ${enabledOnly ? "available " : ""}${subject} here.`,

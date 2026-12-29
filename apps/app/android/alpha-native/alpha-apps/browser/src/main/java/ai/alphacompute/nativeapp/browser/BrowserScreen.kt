@@ -694,7 +694,8 @@ private fun BrowserAddressEditBar(
             ) {
                 if (value.isEmpty()) {
                     Text(
-                        text = "Search or type address",
+                        text = BROWSER_ADDRESS_FIELD,
+                        modifier = Modifier.clearAndSetSemantics {},
                         color = palette.mutedForeground,
                         fontSize = 15.sp,
                         maxLines = 1,

@@ -15,6 +15,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -116,6 +117,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -145,6 +148,7 @@ private fun Modifier.mailTarget(label: String, group: InboxGroup = InboxGroup.MA
     screenPlacement(LocalInboxPlacements.current, group, label)
 
 private val INBOX_DOCK_CLEARANCE = 96.dp
+private val INBOX_BODY_PADDING = 16.dp
 
 @Composable
 internal fun InboxScreen(
@@ -1968,7 +1972,7 @@ private fun RemoteMessageImageItem(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun InboxComposeView(
+internal fun InboxComposeView(
     draft: ComposeDraft,
     pendingReplacement: ComposeDraft?,
     unconfirmedSend: String?,
@@ -2054,8 +2058,6 @@ private fun InboxComposeView(
             },
         )
     }
-    val density = LocalDensity.current
-    val imeVisible = WindowInsets.ime.getBottom(density) > WindowInsets.navigationBars.getBottom(density)
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -2113,15 +2115,7 @@ private fun InboxComposeView(
             }
         },
     ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
-                .navigationBarsPadding()
-                .imePadding()
-                .padding(bottom = if (imeVisible) 16.dp else INBOX_DOCK_CLEARANCE),
-        ) {
+        ComposeViewport(innerPadding) { bodyHeight ->
             if (unconfirmedSend != null || savedInGmail) {
                 Text(
                     text = if (unconfirmedSend != null) UNCONFIRMED_SEND_NOTICE else SAVED_DRAFT_NOTICE,
@@ -2209,7 +2203,7 @@ private fun InboxComposeView(
                         color = MaterialTheme.colorScheme.onSurface,
                     ),
                     cursorBrush = SolidColor(MaterialTheme.colorScheme.onSurface),
-                    modifier = Modifier.mailTarget("Subject").fillMaxWidth(),
+                    modifier = Modifier.composeField("Subject"),
                 )
             }
             HorizontalDivider(
@@ -2220,8 +2214,7 @@ private fun InboxComposeView(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 240.dp)
-                    .padding(horizontal = 20.dp, vertical = 16.dp),
+                    .padding(horizontal = 20.dp, vertical = INBOX_BODY_PADDING),
             ) {
                 if (draft.bodyText.isEmpty()) {
                     Text(
@@ -2238,7 +2231,7 @@ private fun InboxComposeView(
                         lineHeight = 24.sp,
                     ),
                     cursorBrush = SolidColor(MaterialTheme.colorScheme.onSurface),
-                    modifier = Modifier.mailTarget(INBOX_BODY).fillMaxWidth().heightIn(min = 240.dp),
+                    modifier = Modifier.composeField(INBOX_BODY).height(bodyHeight),
                 )
             }
             draft.forwardAttachments?.attachments?.forEach { att ->
@@ -2288,6 +2281,29 @@ private fun InboxComposeView(
 }
 
 @Composable
+private fun ComposeViewport(innerPadding: PaddingValues, content: @Composable (Dp) -> Unit) {
+    val density = LocalDensity.current
+    val imeVisible = WindowInsets.ime.getBottom(density) > WindowInsets.navigationBars.getBottom(density)
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(innerPadding)
+            .navigationBarsPadding()
+            .imePadding()
+            .padding(bottom = if (imeVisible) 16.dp else INBOX_DOCK_CLEARANCE),
+    ) {
+        val bodyHeight = (maxHeight - INBOX_BODY_PADDING * 2).coerceIn(48.dp, 240.dp)
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+            content(bodyHeight)
+        }
+    }
+}
+
+@Composable
+private fun Modifier.composeField(label: String) =
+    mailTarget(label).fillMaxWidth().semantics { contentDescription = label }
+
+@Composable
 private fun ComposeInlineField(
     label: String,
     value: String,
@@ -2322,7 +2338,7 @@ private fun ComposeInlineField(
                     color = MaterialTheme.colorScheme.onSurface,
                 ),
                 cursorBrush = SolidColor(MaterialTheme.colorScheme.onSurface),
-                modifier = Modifier.mailTarget(label).fillMaxWidth(),
+                modifier = Modifier.composeField(label),
             )
         }
     }

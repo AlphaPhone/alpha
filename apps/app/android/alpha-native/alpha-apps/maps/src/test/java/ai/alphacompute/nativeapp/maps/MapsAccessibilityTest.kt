@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -147,18 +148,27 @@ class MapsAccessibilityTest {
     }
 
     // spec/app/maps/index.md, "A fix goes to whoever holds the location"
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
     fun onlyForegroundGenericStatusIsAPoliteLiveRegion() {
+        val placements = MapsPlacements {}
         render({
             Column {
-                MapsStatusCard(MapsStore.PRECISE_GUIDANCE_MESSAGE, true, false, Color.White, {}, null)
-                MapsStatusCard(MapsStore.WAITING_FOR_GPS_MESSAGE, false, false, Color.White, {}, null)
-                MapsStatusCard("Arrived at Private Place.", true, false, Color.White, {}, null)
+                Column(Modifier.onGloballyPositioned { placements.report(MapsPlacement.Top, placements, it) }) {
+                    MapsStatusCard(MapsStore.PRECISE_GUIDANCE_MESSAGE, true, false, Color.White, {}, null, placements = placements)
+                }
+                Column(Modifier.onGloballyPositioned { placements.report(MapsPlacement.Bottom, placements, it) }) {
+                    MapsStatusCard(MapsStore.WAITING_FOR_GPS_MESSAGE, false, false, Color.White, {}, null)
+                    MapsStatusCard("Arrived at Private Place.", true, false, Color.White, {}, null)
+                }
             }
         }) { nodes ->
             val status = nodes.single { it.config.contains(SemanticsProperties.LiveRegion) }
             assertEquals(LiveRegionMode.Polite, status.config[SemanticsProperties.LiveRegion])
             assertEquals(listOf(MapsStore.PRECISE_GUIDANCE_MESSAGE), status.labels())
+            val dismiss = MapsPlacement.Button.DISMISS_STATUS
+            assertTrue(dismiss in placements.visibleTargets(Float.POSITIVE_INFINITY))
+            assertFalse(dismiss in placements.visibleTargets(status.boundsInWindow.top))
         }
     }
 }
