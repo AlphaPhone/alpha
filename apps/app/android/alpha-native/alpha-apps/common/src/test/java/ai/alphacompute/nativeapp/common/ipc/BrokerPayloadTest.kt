@@ -322,6 +322,15 @@ class BrokerPayloadTest {
             assertEquals(if (value is Long) value else 7L, active.calendarCompletionRevision.value)
         }
         payload.remove("calendarCompletionRevision")
+        payload.put("calendarDeviceOnly", "true")
+        assertSame(active, ResidentSession.read(payload.toString(), active))
+        payload.put("calendarDeviceOnly", true)
+        val local = requireNotNull(ResidentSession.read(payload.toString(), active))
+        assertTrue(local.calendarDeviceOnly)
+        assertFalse(local === active)
+        assertSame(local, ResidentSession.read(payload.toString(), local))
+        payload.remove("calendarDeviceOnly")
+        assertFalse(requireNotNull(ResidentSession.read(payload.toString(), local)).calendarDeviceOnly)
         payload.put("epoch", 8)
         assertEquals(0L, ResidentSession.read(payload.toString(), active)?.calendarCompletionRevision?.value)
     }
