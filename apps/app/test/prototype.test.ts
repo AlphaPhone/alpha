@@ -2636,7 +2636,10 @@ it('Opens Drive navigation and searches the suggested files (spec/app/drive/inde
   expect(await ask("Press Search in Drive")).toContain("couldn’t find");
   await submit("Press Storage");
   await phone.locator('[data-proto-id="drive-storage-view"]').waitFor();
-  expect(await offer()).not.toMatch(/GB|@|Budget/);
+  const storage = await offer();
+  expect(storage).toContain("Drive · Storage");
+  expect(storage).toContain("Back");
+  expect(storage).not.toMatch(/GB|@|Budget/);
   await submit("Press Back");
   await action("openSearch").click();
   const search = phone.getByRole("searchbox", { name: "Search in Drive" });
@@ -2655,6 +2658,9 @@ it('Opens Drive navigation and searches the suggested files (spec/app/drive/inde
     expect(await search.inputValue()).toBe("Budget");
   }
   await submit("Press Back");
+  await submit("Press Starred");
+  expect(await ask("Which tab is active?")).toContain("Starred");
+  expect(await ask("Press Starred")).toContain("couldn’t find");
   await submit("Press Files");
   expect(await offer()).toContain("Files · My Drive");
   await page.reload();

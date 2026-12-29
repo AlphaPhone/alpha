@@ -2768,8 +2768,8 @@ function renderDriveView(S) {
     ["files", "Files", "files", "folderFilled"],
   ];
 
-  const page = drawerTitles[D.drawerSection] || navTabs.find(([id]) => id === D.tab)?.[1];
-  return `<div class="view-layer" data-proto-id="view-drive" data-native-title="Drive · ${esc(page)}">
+  const page = D.drawerSection ? "Drive · " + drawerTitles[D.drawerSection] : "Drive";
+  return `<div class="view-layer" data-proto-id="view-drive" data-native-title="${esc(page)}">
     <div class="drive-root" data-proto-id="drive-root">
       <h1 class="sr-only">Google Drive</h1>
       ${topBarHtml}

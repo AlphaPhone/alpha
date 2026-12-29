@@ -812,9 +812,11 @@ function bootPrototype(config = {}) {
         alarm.original.id !== alarm.id || !S.clk.alarms.includes(alarm.original))) return;
     const controls = [];
     const presets = [];
+    let drivePage;
+    let driveSection;
     let placedRows = 0;
     const candidates = page.querySelectorAll(drive
-      ? 'button[data-act][data-native-control]:not([aria-current="page"],[aria-pressed="true"])'
+      ? 'button[data-act][data-native-control]:not([aria-pressed="true"])'
       : 'button[data-act],[role="button"][data-act],[role="tab"][data-act],[role="switch"][data-act],input[data-input],textarea[data-input],select[data-change]');
     const viewport = phone.getBoundingClientRect();
     const fixedTitle = response?.title || page.dataset.nativeTitle || page.querySelector("[data-native-title]")?.dataset.nativeTitle;
@@ -886,6 +888,11 @@ function bootPrototype(config = {}) {
       const checked = action === "rem-quick-day" ? el.getAttribute("aria-pressed") : choice && el.getAttribute("aria-checked");
       const selected = choice && el.getAttribute("aria-pressed") === "true" ||
         (el.dataset.choiceReturn || el.matches('[role="tab"]')) && el.getAttribute("aria-selected") === "true";
+      if (drive && (selected || el.matches('[aria-current="page"]'))) {
+        if (selected) driveSection = name;
+        else drivePage = name;
+        continue;
+      }
       const detail = chooser ? el.value : checked === "true" ? "on" : checked === "false" ? "off" : selected ? "selected" : "";
       controls.push({ el, name, field, chooser, disabled, detail, clockRow, browserTab, media });
     }
@@ -902,13 +909,12 @@ function bootPrototype(config = {}) {
       assigned.add(label.toLowerCase());
       control.label = label;
     }
-    const activeTab = drive && controls.find(c => c.detail === "selected" && !c.disabled);
-    const title = activeTab ? fixedTitle + " · " + activeTab.label
+    const title = drive ? [fixedTitle, drivePage, driveSection].filter(Boolean).join(" · ")
       : fixed ? fixedTitle || (S.view === "Wallet" && !front ? "Wallet sections" : S.view)
       : S.view === "Wallet" ? "Wallet sections" : front?.getAttribute("aria-label") || page.dataset.nativeTitle || page.querySelector("h1")?.innerText || S.view;
     if (fixed && !controls.length && !fixedTitle) return;
     if (native && S.view === "Clock" && title === "Snooze duration" && !assigned.has("close snooze duration")) return;
-    return { page, title, controls: activeTab ? controls.filter(c => c !== activeTab) : controls, activeTab, native, presets, response };
+    return { page, title, controls, native, presets, response, driveTab: driveSection || drivePage };
   }
 
   function screenReply(text) {
@@ -932,7 +938,7 @@ function bootPrototype(config = {}) {
     if (!seen) return "I can’t use this screen.";
     if (read) {
       if (tabQuestion) {
-        if (seen.activeTab) return S.view + " has the “" + seen.activeTab.label + "” tab selected.";
+        if (seen.driveTab) return S.view + " has the “" + seen.driveTab + "” tab selected.";
         const [active, other] = seen.controls.filter(({ el, detail }) => el.matches('[role="tab"]') && detail === "selected");
         return active && !other && !active.disabled ? S.view + " has the “" + active.label + "” tab selected."
           : "I can’t tell which tab is selected here.";
