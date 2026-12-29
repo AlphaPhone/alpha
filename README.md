@@ -519,7 +519,7 @@ unanswered review, a refusal or a changed foreground cannot pass.
 | `live-calendar-events` | Today with two local all-day events, Willow practice today and Willow exhibition tomorrow. Set their notes to Paper lantern 1 and Paper lantern 2 respectively. | Checks the date in the first event, opens Schedule, returns to Day, fills Search events with Willow and opens and closes the second result |
 | `live-calendar-draft` | Today with an empty visible timeline, including when both the banner and timeline warn of missing events | New event with Title set to Planning after review |
 | `live-calendar-month` | Today with an empty visible timeline | Opens the month picker, selects a different day, verifies the exact date in the week strip and returns to Today |
-| `live-calendar-week` | Today with an empty visible timeline and another date in this month in the week strip | Selects another visible date by year, month and day, verifies the exact selected cell and returns to Today |
+| `live-calendar-week` | Today with an empty visible timeline and another date in the week strip | Selects a visible date, moves forward and back a week on the same weekday, and returns to Today. Each step checks the exact selected date. |
 | `live-calendar-date` | Today on an empty timeline | Changes the selected date in a blank event draft, returns to Today and leaves it unsaved |
 | `live-reminders-draft` | Overview with zero counts | New reminder with Title set to Check calendar after review |
 | `live-reminders-choices` | Empty overview with only the default Reminders list and an unfocused search field | Sets the first draft’s priority to High, describes the list by position and returns to the unsaved draft after review |
