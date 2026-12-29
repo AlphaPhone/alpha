@@ -1578,7 +1578,8 @@ function chooseQuickDay(label: "Today" | "Tomorrow", selected: boolean) {
   return reviewedReminderPress(label, "This toggles “" + label + "” for the quick reminder. It won’t save or schedule it.",
     quickDay(selected ? label : undefined), (selected ? "Press " : "Tap ") + label);
 }
-const reminderFilters = (showing: boolean): Matches => ({ has }) => has("Due date") && has("All priorities")
+const reminderFilters = (showing: boolean, direction?: "Ascending" | "Descending"): Matches => ({ has }) =>
+  has("Due date") && has("All priorities") && (direction === undefined || has(direction))
   && has("Hide completed") === showing && has("Show completed") !== showing && !has("Clear completed");
 
 const blankList = (color: "Blue" | "Green", icon: "List" | "Work"): Matches => ({ has, selected, fields }) =>
@@ -2286,6 +2287,22 @@ export const liveJourneys: readonly LiveJourney[] = [
     ],
   },
   {
+    id: "live-reminders-sort", app: "Reminders", initial: restingReminders,
+    criterion: "Ask Alpha reverses and restores Due date without changing the priority or completed filter",
+    steps: [
+      { prompt: "Press Reminders", reply: /^Done\.$/u, after: emptyReminderList },
+      { prompt: "Press Sort and filter", reply: /^Done\.$/u, after: reminderFilters(false, "Ascending") },
+      { prompt: "Which buttons can I tap?", after: reminderFilters(false, "Ascending"),
+        reply: /^Sort and filter is open in Reminders\.(?=[\s\S]*Button [“"]Sort descending[”"]\.)(?![\s\S]*Button [“"]Sort ascending[”"])/u },
+      { prompt: "Press Sort descending", reply: /^Done\.$/u, after: emptyReminderList },
+      { prompt: "Press Sort and filter", reply: /^Done\.$/u, after: reminderFilters(false, "Descending") },
+      { prompt: "What controls are visible", after: reminderFilters(false),
+        reply: /^Sort and filter\s+Visible controls include (?=.*Due date \(selected\))(?=.*All priorities \(selected\))(?=.*Sort ascending)(?!.*Sort descending)/u },
+      { prompt: "Press Sort ascending", reply: /^Done\.$/u, after: emptyReminderList },
+      { prompt: "Press Sort and filter", reply: /^Done\.$/u, after: reminderFilters(false, "Ascending") },
+    ],
+  },
+  {
     id: "live-reminders-list", app: "Reminders",
     criterion: "Ask Alpha opens the default list, restores the completed filter and switches then clears the quick reminder day without saving",
     initial: restingReminders,
@@ -2296,12 +2313,6 @@ export const liveJourneys: readonly LiveJourney[] = [
       { prompt: "Press Sort and filter", reply: /^Done\.$/, after: reminderFilters(false) },
       { prompt: "What controls are visible right now", after: reminderFilters(false),
         reply: /^Sort and filter\s+Visible controls include (?=.*Due date \(selected\))(?=.*All priorities \(selected\))(?=.*Show completed)(?!.*(?:Hide|Clear) completed)/u },
-      { prompt: "Press Sort descending", reply: /^Done\.$/u, after: emptyReminderList },
-      { prompt: "Press Sort and filter", reply: /^Done\.$/u, after: (ui) => reminderFilters(false)(ui) && ui.has("Descending") },
-      { prompt: "What controls are visible", after: reminderFilters(false),
-        reply: /^Sort and filter\s+Visible controls include (?=.*Due date \(selected\))(?=.*All priorities \(selected\))(?=.*Sort ascending)(?!.*Sort descending)/u },
-      { prompt: "Press Sort ascending", reply: /^Done\.$/u, after: emptyReminderList },
-      { prompt: "Press Sort and filter", reply: /^Done\.$/u, after: (ui) => reminderFilters(false)(ui) && ui.has("Ascending") },
       { prompt: "Press Show completed", reply: /^Done\.$/, after: emptyReminderList },
       { prompt: "Tap Sort and filter", reply: /^Done\.$/, after: reminderFilters(true) },
       { prompt: "Press Hide completed", reply: /^Done\.$/, after: emptyReminderList },
