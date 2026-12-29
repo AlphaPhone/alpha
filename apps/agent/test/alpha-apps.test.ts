@@ -3735,6 +3735,9 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           args: { properties: { operation: { properties: { type: { enum: ["screen_press"] }, label: { enum: ["New note"] } } } } },
         } } }] });
         expect(JSON.stringify(notePress)).not.toMatch(/Quick add reminder|Unlisted/u);
+        expect(notePress).not.toHaveProperty("system", cloudSystem);
+        expect(await ask("Tap the new note button", { ...throughPlanner, system: contactSystem }))
+          .toMatchObject({ system: contactSystem, toolChoice: "required" });
         expect(await ask("Tap the new note button", { ...throughPlanner, signed: false })).toMatchObject({ toolChoice: "auto" });
         const sort = await ask("Press Sort and filter", sortingTurn);
         expect(sort).toHaveProperty("messages.0.content", expect.stringMatching(/^Press Sort and filter\n/u));
