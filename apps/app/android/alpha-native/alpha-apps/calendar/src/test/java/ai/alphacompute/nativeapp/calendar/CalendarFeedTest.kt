@@ -3,11 +3,14 @@ package ai.alphacompute.nativeapp.calendar
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
+import ai.alphacompute.nativeapp.common.ipc.forSession
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZoneOffset
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runTest
 import org.json.JSONObject
@@ -104,6 +107,7 @@ class CalendarFeedTest {
         private val reply: (BrokerRequestFrame) -> BrokerResponseFrame? = { null },
         override val isConnected: Boolean = false,
     ) : BinderBrokerProbe {
+        override val ownerSession = MutableStateFlow<ResidentSession?>(null)
         override fun tryBind(onConnected: (String?) -> Unit, onDisconnected: () -> Unit) = false
         override fun unbind() = Unit
         override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long) = reply(frame)
@@ -186,6 +190,15 @@ class CalendarFeedTest {
         assertFalse(local.syncStatus.cloudConnected)
         assertNull(local.syncStatus.readNotice)
         assertTrue(local.events.isEmpty())
+        suspend fun refreshed() = store.refreshForEdit(store.today(), store.currentZone()) { true }
+        assertNull(refreshed())
+        val status = JSONObject().put("state", "running").put("ownerScope", "a".repeat(64)).put("epoch", 3)
+        val session = requireNotNull(ResidentSession.read(status.put("calendarDeviceOnly", true).toString()))
+        agent.ownerSession.value = session
+        store.setRemoteClient(BinderCalendarRemoteSyncClient(agent.forSession(session)))
+        assertNotNull(refreshed())
+        agent.ownerSession.value = ResidentSession.read(status.put("calendarDeviceOnly", false).toString(), session)
+        assertNull(refreshed())
     }
 
     // spec/app/calendar/index.md, "A read the phone cut short, or Google gave only in part, is shown as limited, never as complete"

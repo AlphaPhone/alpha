@@ -401,8 +401,13 @@ class BinderCalendarRemoteSyncClient(
             } else null
 
             val cloudJob = launchCall {
-                val cloudReady = cloudProbe.isConnected || cloudProbe.awaitReady()
-                if (!cloudReady) return@launchCall CloudSnapshotPart(ready = false, incomplete = cloudProbe !== NoOpCloudBrokerProbe)
+                if (cloudProbe === NoOpCloudBrokerProbe) {
+                    val checked = agentProbe.isConnected && agentProbe.ownerSession.value?.calendarDeviceOnly == true
+                    return@launchCall CloudSnapshotPart(ready = checked)
+                }
+                if (!cloudProbe.isConnected && !cloudProbe.awaitReady()) {
+                    return@launchCall CloudSnapshotPart(ready = false, incomplete = true)
+                }
                 val accountsResp = brokerCall {
                     cloudProbe.request(
                         CloudRequestFrame(
