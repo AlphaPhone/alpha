@@ -838,10 +838,13 @@ function bootPrototype(config = {}) {
           !el.getClientRects().length || getComputedStyle(el).visibility !== "visible") continue;
       const bounds = el.getBoundingClientRect();
       if (!fullyPlaced(el, viewport, bounds)) continue;
+      if (el.hasAttribute("data-list-search") && el.value !== el.defaultValue) continue;
+      if (el.dataset.clearInput && !controls.some(c => !c.disabled && c.el.dataset.input === el.dataset.clearInput && c.el.value)) continue;
       const tile = !native && el.matches(".mw-photo-tile");
       const media = tile && photoGrid?.(el, bounds);
       if (tile && !media) continue;
-      if (action === "cal-open-invitation" && !fullyPlaced(el.parentElement, viewport, el.parentElement.getBoundingClientRect())) continue;
+      if ((action === "cal-open-invitation" || action === "rem-open-editor") &&
+          !fullyPlaced(el.parentElement, viewport, el.parentElement.getBoundingClientRect())) continue;
       if (!native && action === "inbox-folder" && el.dataset.folder === S.inbox.folder) continue;
       let browserTab;
       if (action === "br-switch-tab") {
@@ -958,7 +961,8 @@ function bootPrototype(config = {}) {
     const value = videoPosition ? String(Number(fill[2])) : fill?.[2];
     if (seen.response && !seen.response.accepts(target.label, value)) return "That value doesn’t fit this field.";
     const alarm = S.view === "Clock" && target.el.id === "clk-ed-label" && S.clk.alarmEditor;
-    if (alarm && (value.length > target.el.maxLength || /[\p{Cc}\p{Cs}\u2028\u2029]/u.test(value))) {
+    const listSearch = target.el.hasAttribute("data-list-search");
+    if ((alarm || listSearch) && (value.length > target.el.maxLength || /[\p{Cc}\p{Cs}\u2028\u2029]/u.test(value))) {
       return "That value doesn’t fit this field.";
     }
     if (alarm?.id && target.el.value !== alarm.label) return "The screen changed. Ask again.";
@@ -980,6 +984,7 @@ function bootPrototype(config = {}) {
       if (press) {
         const before = seen.page.innerHTML;
         const view = S.view;
+        const reminder = el.dataset.act === "rem-open-editor" && S.rem.items.find(item => item.id === el.dataset.id);
         const resume = el.dataset.act === "cal-draft-resume";
         const resumed = resume && P.captureCalendarResume(S, el);
         if (resume && !resumed) return "The screen changed. Ask again.";
@@ -989,6 +994,15 @@ function bootPrototype(config = {}) {
         if (media && !media.arrived(after?.page)) return "I couldn’t confirm that action.";
         if (browserTab && !browserTab.arrived(after)) return "I couldn’t confirm that action.";
         if (resumed && !resumed(after?.page)) return "I couldn’t confirm that action.";
+        if (el.dataset.clearInput) {
+          const cleared = after?.controls.some(c => c.el.dataset.input === el.dataset.clearInput && c.el.value === "");
+          if (!cleared || el.isConnected || after.page.dataset.protoId !== seen.page.dataset.protoId ||
+              after.page.querySelector("[data-clear-input]")) return "I couldn’t confirm that action.";
+        }
+        if (reminder && (after?.page.dataset.protoId !== "view-rem-editor" || S.rem.editor?.id !== reminder.id ||
+            !["title", "notes"].every(key => after.controls.some(c => c.el.dataset.field === key && c.el.value === reminder[key])))) {
+          return "I couldn’t confirm that action.";
+        }
         if (el.dataset.act === "cal-search-reset") {
           return !el.isConnected && after?.page.querySelector('[data-input="cal-search"]')?.value === ""
             ? "Pressed “" + label + "”." : "I couldn’t confirm that action.";
@@ -1032,6 +1046,7 @@ function bootPrototype(config = {}) {
       const sameLayer = currentPage && currentPage.dataset.protoId === pageId && (!after || after.title === seen.title || reminderSearch || mapSearch);
       const matches = chooser ? fieldNow?.dataset.screenChoice === el.dataset.screenChoice && fieldNow.value.toLowerCase() === next.trim().toLowerCase()
         : fieldNow?.value === next;
+      if (listSearch && find(after)?.el !== fieldNow) return "I couldn’t confirm that edit.";
       if (seen.response && (!seen.response.current(1) || find(after)?.el !== fieldNow)) return "I couldn’t confirm that edit.";
       if (alarm?.id && (find(after)?.el !== fieldNow || S.clk.alarmEditor !== alarm ||
           S.clk.alarmRevision !== revision + 1 || JSON.stringify(alarm) !== expected)) return "I couldn’t confirm that edit.";
@@ -1043,7 +1058,7 @@ function bootPrototype(config = {}) {
     const opensMail = el.dataset.act === "inbox-open-msg";
     const review = seen.native ? el.dataset.nativeReview === "true" || (fill && !unreviewedField && !/^(search|filter)\b/i.test(label))
       : fill ? !target.chooser && (seen.response || alarm?.id || el.value !== "") && !/search|filter/i.test(label) :
-      opensMail || el.dataset.act !== "inbox-folder" && /\b(?:delete|remove|save|send|share|post|publish|call|pay|buy|transfer|schedule|sign out|discard|record|capture|start recording|take photo|run now|stop run|unsubscribe|block|archive)\b/i.test(label + " " + el.dataset.act);
+      opensMail || el.dataset.act === "note-ci-toggle" || el.dataset.act !== "inbox-folder" && /\b(?:delete|remove|save|send|share|post|publish|call|pay|buy|transfer|schedule|sign out|discard|record|capture|start recording|take photo|run now|stop run|unsubscribe|block|archive)\b/i.test(label + " " + el.dataset.act);
     if (!review) return apply(target);
     const owner = opensMail && P.reviewOwner(S);
     const message = opensMail && S.inbox.mails.find(row => row.id === el.dataset.id);

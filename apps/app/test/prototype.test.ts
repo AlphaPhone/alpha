@@ -397,6 +397,31 @@ it('Keeps See screen with the owner and withholds native Ask Alpha reads and pre
   expect(await ask("Describe this screen")).toContain("Phone Use");
 });
 
+it('Opens the original overview reminder only while quick add and search are untouched (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+  const { ask, phone, page, submit } = await preview("index");
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Reminders");
+  const quick = phone.getByRole("textbox", { name: "Quick add reminder" });
+  const second = phone.getByRole("button", { name: /Review Q1 hardware BOM/ }).and(phone.locator('[data-act="rem-open-editor"]'));
+  const open = "Open reminder in position 2";
+  await second.evaluate(row => row.scrollIntoView({ block: "center" }));
+  const visible = await ask("What controls are visible");
+  expect(visible).toContain(open);
+  expect(visible).not.toMatch(/hardware BOM|module pricing|battery report|curve CSV|dry cleaning|Ticket #418/);
+  await submit("Press " + open);
+  expect(await phone.getByRole("textbox", { name: "Title" }).inputValue()).toBe("Review Q1 hardware BOM");
+  expect(await phone.getByRole("textbox", { name: "Notes" }).inputValue()).toBe("Check camera module pricing.");
+  expect(await ask("What controls are visible")).not.toMatch(/hardware BOM|module pricing/);
+  await submit("Press Back");
+  await quick.fill("Private errand");
+  await second.evaluate(row => row.scrollIntoView({ block: "center" }));
+  expect(await ask("What controls are visible")).not.toMatch(/Private errand|hardware BOM|Open reminder in position/);
+  expect(await ask("Press " + open)).toContain("couldn’t find");
+  expect(await quick.inputValue()).toBe("Private errand");
+  await quick.fill("");
+  await phone.getByRole("textbox", { name: "Search reminders" }).fill(" ");
+  expect(await ask("What controls are visible")).not.toContain(open);
+});
+
 it('Reviews an ordinal on the native List page and changes the unsaved reminder without reporting list names (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
   const { ask, phone, page, submit } = await preview("index");
   await selectNativeBuild(page);
@@ -521,6 +546,36 @@ it('Keeps a native Browser tab pick between two permitted pages and withholds a 
   await phone.getByRole("switch", { name: "Browser page for Alpha" }).click();
   await jump.selectOption("Browser");
   expect(await offer()).toContain("can’t use this screen");
+});
+
+it.each([
+  { view: "Notes", match: "Readiness", title: "Launch Readiness Checklist", row: "note", privateText: /Readiness|Verify offline|Sign off calendar/i },
+  { view: "Workflows", match: "Receipt", title: "Receipt Note Archiver", row: "routine", privateText: /Receipt|Archiver|Daily Morning Brief/i },
+])('Searches %s privately, opens the filtered row and clears either search control (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async ({ view, match, title, row, privateText }) => {
+  const { page, phone, submit, ask } = await preview("index");
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption(view);
+  const label = "Search " + view.toLowerCase();
+  const search = phone.getByRole("searchbox", { name: label });
+  const result = phone.getByText(title, { exact: true });
+  await submit("Fill " + label + " with " + match);
+  expect(await search.inputValue()).toBe(match);
+  expect(await result.isVisible()).toBe(true);
+  const visible = await ask("What controls are visible");
+  expect(visible).not.toMatch(privateText);
+  expect(visible).not.toContain("Clear search (2)");
+  await submit("Press Open " + row + " in position 1");
+  expect(await phone.getByRole("heading", { name: title }).isVisible()).toBe(true);
+  expect(await ask("What controls are visible")).not.toMatch(privateText);
+  await submit("Press Back");
+  expect(await search.inputValue()).toBe(match);
+  await submit("Press Clear search");
+  expect(await search.inputValue()).toBe("");
+  await submit("Fill " + label + " with Private missing itinerary");
+  expect(await result.count()).toBe(0);
+  expect(await ask("What controls are visible")).not.toContain("Private missing itinerary");
+  await submit("Press Clear search (2)");
+  expect(await search.inputValue()).toBe("");
+  expect(await result.isVisible()).toBe(true);
 });
 
 it.each(accountBuilds)('Opens and titles a new note in %s through Ask Alpha (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async build => {

@@ -4,6 +4,21 @@ const { ui } = P;
 const { esc, fmtTime } = ui;
 
 const screenStep = { "data-story": 'spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"', "data-quint": "screenStepAllowed" };
+
+function listSearch({ label, input, clear, query, offered }) {
+  const attrs = offered ? { "data-clear-input": input } : { "data-screen-withheld": true };
+  return {
+    field: `<div class="search-wrap prod-row" data-proto-id="${input}-wrap"${offered ? "" : " data-screen-withheld"}>
+      <span class="search-ico">${ui.icon("search", "ico-sm")}</span>
+      <input type="search" class="search-input" placeholder="${label}" aria-label="${label}" value="${esc(query)}" maxlength="4000"
+        data-input="${input}" data-proto-id="${input}-input" data-list-search>
+      ${query ? ui.iconBtn({ icon: "x", ariaLabel: "Clear search", act: clear, attrs }) : ""}
+    </div>`,
+    empty: query.trim() ? ui.button({ label: "Clear search", size: "sm", variant: "secondary", act: clear,
+      attrs: { ...attrs, "data-screen-label": "Clear search (2)" } }) : "",
+  };
+}
+
 const READ_OPS = ["Supplied text", "Selected notes", "Reminders", "Calendar"];
 const STEP_OPS = [
   ...READ_OPS,
@@ -347,7 +362,7 @@ let checklistSerial = 0;
 
 function renderNoteDetail(nt, note, canDictate) {
   const editor = P.nativeSuite && !nt.editorPanel && !nt.transcriptReviewNoteId && !nt.loadError && !nt.voicePlaying;
-  const title = editor ? ' data-native-title="Note editor"' : "";
+  const title = editor || !P.nativeSuite ? ' data-native-title="Note editor"' : "";
   const folder = P.nativeSuite && nt.folders.includes(note.folder)
     ? ui.chip({ label: note.folder, icon: "files", act: "note-move-open", id: "note-editor-folder",
         attrs: { "aria-label": "Move to folder", ...ui.native(editor && "Move to folder") } })
@@ -482,7 +497,7 @@ function renderNoteDetail(nt, note, canDictate) {
           </div>`,
         }) : ""}
 
-        ${prop ? `<div class="decision-card" data-proto-id="note-diff-proposal">
+        ${prop ? `<div class="decision-card" data-proto-id="note-diff-proposal" data-screen-withheld>
           <div class="decision-body">
             <div class="prod-row-between">
               <span class="decision-title">Alpha proposed edit</span>
@@ -509,13 +524,14 @@ function renderNoteDetail(nt, note, canDictate) {
 
         ${note.type === "checklist" ? `<div class="prod-inline-panel" data-proto-id="note-checklist-box">
           ${note.items.map((it, index) => `<div class="note-check-item" data-proto-id="note-ci-${esc(it.id)}">
-            <button type="button" class="note-checkbox${it.done ? " checked" : ""}" data-act="note-ci-toggle" data-note="${esc(note.id)}" data-item="${esc(it.id)}" aria-label="Toggle ${esc(it.text)}" data-proto-id="note-ci-chk-${esc(it.id)}"${editable ? ` data-native-control="${it.done ? "Uncheck" : "Check"} item ${index + 1}"` : ""}>
+            <button type="button" class="note-checkbox${it.done ? " checked" : ""}" data-act="note-ci-toggle" data-note="${esc(note.id)}" data-item="${esc(it.id)}" aria-label="Toggle ${esc(it.text)}" data-proto-id="note-ci-chk-${esc(it.id)}"
+              ${editable || !P.nativeSuite ? `${P.nativeSuite ? "data-native-control" : "data-screen-label"}="${it.done ? "Uncheck" : "Check"} item ${index + 1}"` : "data-screen-withheld"}>
               ${it.done ? ui.icon("check", "ico-xs") : ""}
             </button>
             ${P.nativeSuite
               ? `<textarea class="field${it.done ? " rem-row-done" : ""}" rows="1" data-input="note-ci-text" data-note="${esc(note.id)}" data-item="${esc(it.id)}" data-proto-id="note-ci-text-${esc(it.id)}" aria-label="Checklist item ${index + 1}"${editable ? ` data-native-control="Checklist item ${index + 1}"` : ""}>${esc(it.text)}</textarea>`
               : `<span style="flex:1;font-size:var(--text-sm)" class="${it.done ? "rem-row-done" : ""}">${esc(it.text)}</span>`}
-            ${ui.iconBtn({ icon: "x", ariaLabel: `Remove ${it.text}`, act: "note-ci-rm", attrs: { "data-note": note.id, "data-item": it.id }, id: `note-ci-rm-${it.id}` })}
+            ${ui.iconBtn({ icon: "x", ariaLabel: `Remove ${it.text}`, act: "note-ci-rm", attrs: { "data-note": note.id, "data-item": it.id, "data-screen-withheld": true }, id: `note-ci-rm-${it.id}` })}
           </div>`).join("")}
           ${P.nativeSuite
             ? ui.button({ label: "List item", icon: "plus", size: "sm", variant: "secondary", act: "note-checklist-add",
@@ -552,7 +568,7 @@ function noteDestinations(nt, note) {
     title: esc(P.nativeSuite ? f : `Move to ${f}`),
     leading: ui.icon("files", "ico-sm"),
     act: "note-move-folder",
-    attrs: { "data-id": note.id, "data-folder": f },
+    attrs: { "data-id": note.id, "data-folder": f, "data-screen-withheld": true },
     id: `note-move-${f.toLowerCase()}`,
   })).join("");
 }
@@ -753,6 +769,10 @@ function renderNotesView(S) {
   const menu = ready && nt.optionsOpen && !nt.folderForm && !nt.selectMode;
   const folder = ready && nt.folderForm && !nt.optionsOpen && !nt.selectMode;
   const search = list && nt.searchOpen;
+  const ordinary = !P.nativeSuite && P.reviewOwner(S) && !nt.loadError && !nt.unsavedDraft && !nt.optionsOpen && !nt.folderForm && !nt.selectMode;
+  const toolbar = !P.nativeSuite && !nt.loadError ? listSearch({
+    label: "Search notes", input: "note-search", clear: "note-search-clear", query: nt.searchQuery, offered: ordinary,
+  }) : null;
   const filteredFolder = P.nativeSuite && nt.folder !== "All";
   const folders = P.nativeSuite ? nt.folders : ["All", ...nt.folders];
   const layout = nt.grid ? "List view" : "Grid view";
@@ -760,6 +780,7 @@ function renderNotesView(S) {
   const noteRow = (n) => {
     position++;
     const selected = nt.selectedIds.includes(n.id);
+    const open = noteHasContent(n) && (list || ordinary && n.type !== "link") && `Open note in position ${position}`;
     const typeIco = n.type === "voice" ? "mic" : n.type === "checklist" ? "reminders" : n.type === "link" ? "link" : "fileText";
     const sub = n.type === "checklist"
       ? `${n.items.filter((i) => i.done).length}/${n.items.length} checked · ${n.updated}`
@@ -777,7 +798,7 @@ function renderNotesView(S) {
         : `<span class="list-row-icon">${ui.icon(typeIco, "ico-sm")}</span>`,
       trailing: `<span class="prod-pill">${esc(n.folder)}</span>`,
       act: nt.selectMode ? "note-sel-toggle" : "note-open",
-      attrs: { "data-id": n.id, ...ui.native(list && noteHasContent(n) && `Open note in position ${position}`) },
+      attrs: { "data-id": n.id, ...ui.native(open), "data-screen-label": open, "data-screen-withheld": !open },
       selected,
     });
   };
@@ -813,11 +834,11 @@ function renderNotesView(S) {
         ].join(""),
     })}
 
-    ${search || !P.nativeSuite && !nt.loadError ? `<div class="search-wrap" data-proto-id="note-search-wrap">
+    ${toolbar?.field ?? (search ? `<div class="search-wrap" data-proto-id="note-search-wrap">
       <span class="search-ico">${ui.icon("search", "ico-sm")}</span>
-      <input class="search-input" placeholder="Search notes" value="${esc(nt.searchQuery)}" data-input="note-search" data-proto-id="note-search-input" aria-label="Search notes"${search ? ' data-native-control="Search your notes"' : ""}>
-      ${search && nt.searchQuery ? ui.iconBtn({ icon: "x", ariaLabel: "Clear search", act: "note-search-clear", attrs: ui.native("Clear search") }) : ""}
-    </div>` : ""}
+      <input class="search-input" placeholder="Search notes" value="${esc(nt.searchQuery)}" data-input="note-search" data-proto-id="note-search-input" aria-label="Search notes" data-native-control="Search your notes">
+      ${nt.searchQuery ? ui.iconBtn({ icon: "x", ariaLabel: "Clear search", act: "note-search-clear", attrs: ui.native("Clear search") }) : ""}
+    </div>` : "")}
 
     ${unavailable || P.nativeSuite && nt.selectMode ? "" : `<nav class="chip-row" aria-label="Note folders" data-proto-id="note-folders-nav">
       ${filteredFolder ? ui.chip({
@@ -827,7 +848,8 @@ function renderNotesView(S) {
         label: f,
         active: nt.folder === f,
         act: "note-set-folder",
-        attrs: { "data-folder": f, ...ui.native(list && `Open folder in position ${index + 1}`) },
+        attrs: { "data-folder": f, ...ui.native(list && `Open folder in position ${index + 1}`),
+          "data-screen-label": !P.nativeSuite && index > 0 && `Open folder in position ${index}` },
         id: `note-fld-${f.toLowerCase().replace(/\s+/g, "-")}`,
       })).join("")}
       ${P.nativeSuite ? "" : ui.chip({ label: `Trash (${nt.trash.length})`, icon: "trash", act: "note-sub-trash", id: "note-fld-trash" })}
@@ -876,14 +898,14 @@ function renderNotesView(S) {
           id: "note-empty",
           icon: "notes",
           title: q ? "No matching notes" : filteredFolder ? "No notes in this folder" : "No notes yet",
-          detail: filteredFolder ? "" : "Write a text note, checklist, or voice recording.",
-          action: filteredFolder && !q ? ui.button({
+          detail: filteredFolder || toolbar?.empty ? "" : "Write a text note, checklist, or voice recording.",
+          action: toolbar?.empty || (filteredFolder && !q ? ui.button({
             label: "Show all notes", size: "sm", variant: "secondary", act: "note-set-folder", id: "note-show-all",
             attrs: { "data-folder": "All", ...ui.native(list && "Show all notes") },
           }) : `<div class="prod-row">
             ${ui.button({ label: "New note", size: "sm", icon: "plus", act: "note-new", id: "note-empty-new", attrs: screenStep })}
             ${ui.button({ label: "Record voice", size: "sm", variant: "secondary", icon: "mic", act: "note-rec-start", id: "note-empty-rec" })}
-          </div>`,
+          </div>`),
         }) : ""}
 
         ${S.scenario !== "loading" && !nt.loadError && pinned.length > 0 ? group(pinned, "Pinned", "note-pinned-grp") : ""}
@@ -1366,7 +1388,7 @@ function renderWorkflowDetail(S, item) {
   const running = activeWorkflowRun(item);
   const isRoutine = item.kind === "Workflow";
   const detail = P.nativeSuite && !wf.renaming && !wf.actionMenuOpen && !wf.confirmRunId && !wf.editingAutomation;
-  return `<div class="view-layer" data-alpha-view="Workflows" data-proto-id="view-wf-detail"${detail ? ' data-native-title="Workflow details"' : ""}>
+  return `<div class="view-layer" data-alpha-view="Workflows" data-proto-id="view-wf-detail"${detail || !P.nativeSuite ? ' data-native-title="Workflow details"' : ""}>
     ${ui.header({
       title: item.name,
       detail: true,
@@ -1376,7 +1398,7 @@ function renderWorkflowDetail(S, item) {
       id: "wf-det-header",
       actions: [
         (isRoutine || item.kind === "Prompt") && item.status !== "Removed"
-          ? ui.switchEl({ checked: item.enabled, ariaLabel: `Toggle ${item.name}`, act: "wf-toggle-enable", attrs: { "data-id": item.id }, id: "wf-det-sw" })
+          ? ui.switchEl({ checked: item.enabled, ariaLabel: `Toggle ${item.name}`, act: "wf-toggle-enable", attrs: { "data-id": item.id, "data-screen-withheld": true }, id: "wf-det-sw" })
           : "",
         ui.iconBtn({ icon: "more", ariaLabel: "Workflow actions", act: "wf-det-menu-toggle", id: "wf-det-menu-btn" }),
       ].join(""),
@@ -1714,7 +1736,12 @@ function renderWorkflowsView(S) {
 
   // Main Workflows List
   const showRuns = P.nativeSuite && !showWorkflowStatus(wf.filterType);
-  const query = P.nativeSuite ? wf.searchQuery.trim().toLowerCase() : "";
+  const ordinary = !P.nativeSuite && listing && S.account.signedIn && !signedOut && P.reviewOwner(S) &&
+    !wf.loadError && wf.freshness === "UpToDate";
+  const toolbar = !P.nativeSuite && S.account.signedIn && !signedOut ? listSearch({
+    label: "Search workflows", input: "wf-search", clear: "wf-clear-search", query: wf.searchQuery, offered: ordinary,
+  }) : null;
+  const query = P.nativeSuite || toolbar ? wf.searchQuery.trim().toLowerCase() : "";
   const showRun = run => wf.filterType === "History" ||
     [run.approval, run.deviceApproval].some(approval => approval?.status === "Pending");
   const filtered = wf.items.filter((i) => {
@@ -1743,6 +1770,7 @@ function renderWorkflowsView(S) {
       id: "wf-header",
       actions: ui.iconBtn({ icon: "plus", ariaLabel: "Add to Workflows", act: "wf-open-add", attrs: ui.native(listing && "Add to Workflows"), id: "wf-add-btn" }),
     })}
+    ${toolbar?.field ?? ""}
     <div class="screen-scroll" data-proto-id="wf-scroll">
       <div class="prod-stack">
         ${signedOut ? ui.alert({ variant: "warn", text: "Agent disconnected — sign in to manage cloud workflows.", id: "wf-signedout-alert" }) : ""}
@@ -1754,7 +1782,7 @@ function renderWorkflowsView(S) {
         }) : ""}
 
         <div class="prod-row-between">
-          ${ui.chip({ label: filterLabel, icon: "filter", act: "wf-filter-open", attrs: ui.native(listing && "Filter workflows"), id: "wf-filter-chip" })}
+          ${ui.chip({ label: filterLabel, icon: "filter", act: "wf-filter-open", attrs: { ...ui.native(listing && "Filter workflows"), "data-screen-label": "Filter workflows" }, id: "wf-filter-chip" })}
           ${ui.button({ label: "Digests", size: "sm", variant: "secondary", icon: "sun", act: "wf-open-digests", id: "wf-digests-entry" })}
         </div>
 
@@ -1763,9 +1791,9 @@ function renderWorkflowsView(S) {
         ${S.scenario !== "loading" && !wf.loadError && filtered.length === 0 ? ui.emptyState({
           id: "wf-empty",
           icon: "workflows",
-          title: wf.filterStatus === "Removed" ? "No removed workflows" : wf.items.length ? "No matches" : "No workflows",
-          detail: "Tap + to add an automation, scheduled digest, or multi-step workflow.",
-          action: ui.button({ label: "Add to Workflows", size: "sm", icon: "plus", act: "wf-open-add", id: "wf-empty-add" }),
+          title: toolbar?.empty ? "No matches" : wf.filterStatus === "Removed" ? "No removed workflows" : wf.items.length ? "No matches" : "No workflows",
+          detail: toolbar?.empty ? "" : "Tap + to add an automation, scheduled digest, or multi-step workflow.",
+          action: toolbar?.empty || ui.button({ label: "Add to Workflows", size: "sm", icon: "plus", act: "wf-open-add", id: "wf-empty-add" }),
         }) : ""}
 
         ${S.scenario !== "loading" && !wf.loadError && filtered.length > 0 ? ui.listGroup({
@@ -1773,13 +1801,15 @@ function renderWorkflowsView(S) {
           rows: showRuns ? filtered.flatMap(item => item.runs.filter(showRun).map(run => ui.listRow({
             title: esc(run.title), detail: esc(run.status), act: "wf-open-run",
             attrs: { "data-id": item.id, "data-run": run.id }, id: `wf-open-run-${esc(run.id)}`,
-          }))) : filtered.map((item) => {
+          }))) : filtered.map((item, index) => {
             const hasPendingAppr = item.runs && item.runs.some((r) => (r.approval && r.approval.status === "Pending") || (r.deviceApproval && r.deviceApproval.status === "Pending"));
             const displayStatus = hasPendingAppr ? "Waiting for you" : item.status;
             // Spec rule: power switch ONLY on non-removed Routine (Workflow) and Prompt rows!
             const showSwitch = item.status !== "Removed" && (item.kind === "Workflow" || item.kind === "Prompt");
+            const open = ordinary && item.kind === "Workflow" && item.status !== "Removed" && !hasPendingAppr;
             return `<div class="list-row" data-proto-id="wf-row-${esc(item.id)}">
-              <button type="button" class="prod-row" style="flex:1;min-width:0;text-align:left;gap:0.75rem" data-act="wf-open-detail" data-id="${esc(item.id)}" data-proto-id="wf-open-${esc(item.id)}">
+              <button type="button" class="prod-row" style="flex:1;min-width:0;text-align:left;gap:0.75rem" data-act="wf-open-detail" data-id="${esc(item.id)}" data-proto-id="wf-open-${esc(item.id)}"
+                ${open ? `data-screen-label="Open routine in position ${index + 1}"` : "data-screen-withheld"}>
                 <span class="list-row-icon">${ui.icon(kindIcon(item.kind), "ico-sm")}</span>
                 <span class="list-row-body">
                   <span class="list-row-title">${esc(item.name)}</span>
@@ -1788,7 +1818,7 @@ function renderWorkflowsView(S) {
               </button>
               <div class="list-row-end">
                 ${showSwitch
-                  ? ui.switchEl({ checked: item.enabled, ariaLabel: `Toggle ${item.name}`, act: "wf-toggle-enable", attrs: { "data-id": item.id }, id: `wf-sw-${item.id}` })
+                  ? ui.switchEl({ checked: item.enabled, ariaLabel: `Toggle ${item.name}`, act: "wf-toggle-enable", attrs: { "data-id": item.id, "data-screen-withheld": true }, id: `wf-sw-${item.id}` })
                   : ui.statusDot({ status: statusDotKind(displayStatus), label: displayStatus })}
               </div>
             </div>`;
@@ -2561,7 +2591,7 @@ P.registerDomain("notes-workflows", {
     },
     "note-new-item": (S, el) => { S.nt.newItemText = el.value; },
     "wf-bld": builderInput,
-    "wf-search": (S, el) => { if (S.wf.filterSheetOpen) S.wf.searchQuery = el.value; },
+    "wf-search": (S, el) => { if (P.nativeSuite ? S.wf.filterSheetOpen : S.wf.screen === "List" && !S.wf.filterSheetOpen) S.wf.searchQuery = el.value; },
     "wf-editor": (S, el) => {
       const draft = workflowDraftAt(S, el);
       const field = el.dataset.field;

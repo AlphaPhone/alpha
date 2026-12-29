@@ -92,6 +92,7 @@ function initialClockState() {
 
 function initialRemindersState() {
   const rem = {
+    owner: "alex@alphacompute.ai",
     view: "Overview", // "Overview" | "Smart:Today" | "Smart:Scheduled" | "Smart:All" | "Smart:Overdue" | "Smart:Flagged" | "Smart:Completed" | "List:<id>"
     searchQuery: "",
     sortBy: "due", // "due" | "priority" | "title" | "created"
@@ -129,7 +130,6 @@ function initialRemindersState() {
     ],
   };
   if (P.nativeSuite) {
-    rem.owner = "alex@alphacompute.ai";
     rem.items.forEach(item => { item.revision = 1; });
     const expense = rem.items.find(r => r.id === "r-5");
     expense.repeat = "None";
@@ -880,13 +880,14 @@ function listIconName(iconId) {
   return (REM_ICONS.find((i) => i.id === iconId) || REM_ICONS[0]).icon;
 }
 
-function renderReminderRow(rem, item, showListPill) {
+function renderReminderRow(rem, item, showListPill, position) {
   const list = rem.lists.find((l) => l.id === item.listId);
   return `<div class="rem-row-wrap" data-proto-id="rem-row-${esc(item.id)}">
-    <button type="button" class="rem-check-btn${item.done ? " checked" : ""}${item.overdue && !item.done ? " overdue" : ""}" data-act="rem-toggle-done" data-id="${esc(item.id)}" aria-label="${item.done ? "Reopen" : "Complete"} ${esc(item.title)}" data-proto-id="rem-chk-${esc(item.id)}">
+    <button type="button" class="rem-check-btn${item.done ? " checked" : ""}${item.overdue && !item.done ? " overdue" : ""}" data-act="rem-toggle-done" data-id="${esc(item.id)}" aria-label="${item.done ? "Reopen" : "Complete"} ${esc(item.title)}" data-proto-id="rem-chk-${esc(item.id)}" data-screen-withheld>
       ${item.done ? ui.icon("check", "ico-xs") : ""}
     </button>
-    <button type="button" class="rem-row-main" data-act="rem-open-editor" data-id="${esc(item.id)}" data-proto-id="rem-open-${esc(item.id)}">
+    <button type="button" class="rem-row-main" data-act="rem-open-editor" data-id="${esc(item.id)}" data-proto-id="rem-open-${esc(item.id)}"
+      ${position && position <= 200 ? `data-screen-label="Open reminder in position ${position}"` : "data-screen-withheld"}>
       <div class="${item.done ? "rem-row-done" : ""}" style="font-size:var(--text-md);font-weight:var(--weight-medium)">
         ${priorityMark(item.priority)}${esc(item.title)}
       </div>
@@ -1038,6 +1039,8 @@ function renderRemindersView(S) {
     const sortedActive = [...activeItems].sort((a, b) =>
       (a.dueDate || "9999").localeCompare(b.dueDate || "9999") || (a.dueTime || "99").localeCompare(b.dueTime || "99")
     );
+    const pristine = !P.nativeSuite && confirmedReminders(S) && rem.searchQuery === "" && rem.quickTitle === "" &&
+      rem.quickDay === "none" && !rem.listDialog && !rem.deleteListId && !rem.manageListId && !rem.dueAlertId;
 
     return `<div class="view-layer" data-alpha-view="Reminders" data-proto-id="view-reminders"${P.nativeSuite ? ` data-native-title="${q ? "Search reminders" : "Reminders"}"` : ""}>
       ${ui.header({
@@ -1065,7 +1068,7 @@ function renderRemindersView(S) {
             })) : ""}
 
           ${S.scenario !== "loading" && !q ? `
-            ${rem.agentProposal && rem.agentProposal.status === "Waiting" ? `<div class="decision-card" data-proto-id="rem-agent-proposal">
+            ${rem.agentProposal && rem.agentProposal.status === "Waiting" ? `<div class="decision-card" data-proto-id="rem-agent-proposal" data-screen-withheld>
               <div class="decision-body">
                 <div class="prod-row-between">
                   <span class="decision-title">Alpha proposed reminder</span>
@@ -1107,7 +1110,7 @@ ${esc(rem.agentProposal.dueLabel)} · ${esc(rem.agentProposal.listName)} · ${es
               title: completedItems.length > 0 ? "All clear" : "No reminders",
             }) : ui.listGroup({
               id: "rem-overview-list",
-              rows: sortedActive.map((it) => renderReminderRow(rem, it, hasCustomLists)),
+              rows: sortedActive.map((it, index) => renderReminderRow(rem, it, hasCustomLists, pristine && index + 1)),
             })}
 
             ${hasCustomLists ? `<div class="prod-row-between" style="padding-top:0.25rem">
