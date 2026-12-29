@@ -1248,7 +1248,7 @@ function renderDocsEditor(S, item) {
         ? `<button type="button" class="drv-doc-edit-fab" style="width:auto;padding:0 1rem;gap:0.5rem;font-size:0.875rem;font-weight:600" data-act="drive-doc-request-write" aria-label="Allow editing" data-proto-id="drive-doc-allow-edit-fab">${icon("pencil", "ico-sm")}<span>Allow editing</span></button>`
         : ""}
 
-    ${E.editing ? `<div class="drv-quick-strip" role="toolbar" aria-label="Formatting" data-proto-id="drive-doc-quick-strip">
+    ${E.editing ? `<div class="drv-quick-strip" role="toolbar" aria-label="Formatting" data-keep-scroll data-proto-id="drive-doc-quick-strip">
       <button type="button" class="drv-fmt-btn${fmt.bold ? " active" : ""}" data-act="drive-doc-fmt" data-k="bold" aria-label="Bold" data-proto-id="drive-doc-bold">${icon("bold", "ico-sm")}</button>
       <button type="button" class="drv-fmt-btn${fmt.italic ? " active" : ""}" data-act="drive-doc-fmt" data-k="italic" aria-label="Italic" data-proto-id="drive-doc-italic">${icon("italic", "ico-sm")}</button>
       <button type="button" class="drv-fmt-btn${fmt.underline ? " active" : ""}" data-act="drive-doc-fmt" data-k="underline" aria-label="Underline" data-proto-id="drive-doc-underline">${icon("underline", "ico-sm")}</button>
@@ -1446,7 +1446,7 @@ function renderSheetsEditor(S, item) {
       <button type="button" class="drv-icon-btn" style="color:var(--drv-sheet);width:2.25rem;height:2.25rem;min-width:2.25rem" data-act="drive-sheet-commit" aria-label="Confirm formula" data-proto-id="drive-sheets-fx-ok">${icon("check", "ico-sm")}</button>
     </div>
 
-    <div class="drv-sheet-tabs" data-proto-id="drive-sheets-tabs">
+    <div class="drv-sheet-tabs" data-keep-scroll data-proto-id="drive-sheets-tabs">
       <button type="button" class="drv-icon-btn" style="width:2.25rem;height:2.25rem;min-width:2.25rem" data-act="drive-sheet-all-tabs" aria-label="All sheets" data-proto-id="drive-sheet-all-tabs">${icon("menu", "ico-sm")}</button>
       ${wb.sheets.map((sh, i) => `<button type="button" class="drv-sheet-tab${i === wb.activeTab ? " active" : ""}" data-act="${i === wb.activeTab ? "drive-sheet-tab-menu" : "drive-sheet-switch"}" data-idx="${i}" data-proto-id="drive-sheet-tab-${i}">
         <span>${esc(sh.name)}</span>
@@ -1617,7 +1617,7 @@ function renderSlidesEditor(S, item) {
       <textarea id="drv-notes-area" placeholder="Add speaker notes..." data-input="drive-slide-notes" data-proto-id="drive-slide-notes-input">${esc(slide.notes || "")}</textarea>
     </div>` : ""}
 
-    <div class="drv-filmstrip" data-proto-id="drive-slides-filmstrip">
+    <div class="drv-filmstrip" data-keep-scroll data-proto-id="drive-slides-filmstrip">
       ${deck.slides.map((sl, i) => {
         const pal = SLIDE_DECK_BG[sl.bg] || SLIDE_DECK_BG.paper;
         const act = i === idx;
@@ -1948,7 +1948,7 @@ function renderSearchView(S) {
       ${D.searchQuery ? `<button type="button" class="drv-icon-btn" data-act="drive-search-clear" aria-label="Clear search" data-proto-id="drive-search-clear">${icon("x", "ico-sm")}</button>` : ""}
     </div>
 
-    <div class="drv-filter-chips" role="toolbar" aria-label="Search filters" data-proto-id="drive-search-filters">
+    <div class="drv-filter-chips" role="toolbar" aria-label="Search filters" data-keep-scroll data-proto-id="drive-search-filters">
       ${[
         ["type", typeLbl],
         ["people", peopleLbl],
@@ -2675,7 +2675,7 @@ function renderDriveView(S) {
     </div>`;
     if (D.homeSub === "suggested") {
       const suggFolders = isEmpty ? [] : sortItems(D.items.filter((i) => !i.trashed && i.kind === "folder"), "openedByMe", false, false).slice(0, 6);
-      const foldersStrip = suggFolders.length ? `<div class="drv-suggested-folders" data-proto-id="drive-suggested-folders">
+      const foldersStrip = suggFolders.length ? `<div class="drv-suggested-folders" data-keep-scroll data-proto-id="drive-suggested-folders">
         ${suggFolders.map((f) => `<button type="button" class="drv-sugg-folder-chip" data-act="drive-open-item" data-id="${esc(f.id)}" data-proto-id="drive-sugg-folder-${esc(f.id)}">${icon(fileIconName(f))}<span>${esc(f.name)}</span></button>`).join("")}
       </div>` : "";
       bodyHtml = (suggFolders.length || visibleItems.length)
@@ -2727,7 +2727,7 @@ function renderDriveView(S) {
       : `<div class="drv-empty" data-proto-id="drive-shared-empty">${icon("users", "ico-xl")}<strong>Nothing shared with you</strong></div>`;
   } else {
     // Files Tab — strictly My Drive and Shared drives (Computers removed)
-    const crumbsHtml = inSubfolder ? `<div class="drv-breadcrumbs" data-proto-id="drive-breadcrumbs">
+    const crumbsHtml = inSubfolder ? `<div class="drv-breadcrumbs" data-keep-scroll data-proto-id="drive-breadcrumbs">
       <button type="button" class="drv-crumb" data-act="drive-crumb" data-depth="0">${D.filesSub === "sharedDrives" ? "Shared drives" : "My Drive"}</button>
       ${D.folderStack.map((fid, i) => {
         const f = getItem(S, fid);

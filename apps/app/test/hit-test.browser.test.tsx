@@ -295,7 +295,11 @@ async function expectReturnedToCrypto(
 describe("Browser hit-test", () => {
   it('keeps the visible field reachable in a scrolled dialog (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => {
     const form = document.createElement("form");
-    form.dataset.alphaShellPage = "";
+    const shell = document.createElement("main");
+    shell.dataset.alphaShellPage = "";
+    const behind = document.createElement("button");
+    behind.textContent = "Behind the dialog";
+    shell.append(behind, form);
     form.dataset.screenScrollport = "";
     form.setAttribute("role", "dialog");
     form.setAttribute("aria-modal", "true");
@@ -303,14 +307,16 @@ describe("Browser hit-test", () => {
     form.style.cssText = "position: fixed; top: 0; left: 0; height: 48px; overflow-y: auto";
     const label = (row: number) => `${"項目名".repeat(39)} ${row}`;
     const rows = 24;
+    const group = document.createElement("div");
     for (let row = 1; row <= rows; row++) {
       const field = document.createElement("input");
       field.setAttribute("aria-label", label(row));
       field.value = "東京".repeat(100);
       field.style.cssText = "display: block; height: 48px";
-      form.append(field);
+      (row === rows ? group : form).append(field);
     }
-    document.body.append(form);
+    form.append(group);
+    document.body.append(shell);
     try {
       form.scrollTop = form.scrollHeight;
       const captured = screenShown("clock", 1, false, true, false);
@@ -325,9 +331,18 @@ describe("Browser hit-test", () => {
         expect(reply).toContain(label(rows));
         expect(reply).not.toContain(label(1));
       }
-      expect(screenRunNow({ type: "screen_fill", label: label(rows), value: "京都" }, false, visit)).toBe("ControlRunsNow");
+      const fill = { type: "screen_fill", label: label(rows), value: "京都" } as const;
+      expect(screenRunNow(fill, false, visit)).toBe("ControlRunsNow");
+      group.style.opacity = "0";
+      expect(screenRunNow(fill, false, visit)).toBe("ControlNotRun");
+      expect(seeScreen(document)?.controls.map(({ control }) => control.label)).not.toContain(label(rows));
+      group.style.opacity = "1";
+      const fresh = screenVisit(screenShown("clock", 1, false, true, false), "What is on screen?");
+      expect(screenRunNow(fill, false, fresh)).toBe("ControlRunsNow");
+      form.style.opacity = "0";
+      expect(seeScreen(document)).toEqual({ controls: [], text: "" });
     } finally {
-      form.remove();
+      shell.remove();
     }
   });
 
@@ -11379,7 +11394,24 @@ describe("Browser hit-test", () => {
     await expect.element(endTime).toHaveValue("11:30");
     const beforeTime = activity();
     const friday = draft.getByRole("button", { name: "Fri 27", exact: true });
-    friday.element().scrollIntoView({ block: "center", inline: "nearest" });
+    const details = draft.getByRole("region", { name: "Event details", exact: true }).element();
+    const originalTop = details.scrollTop;
+    await page.viewport(390, 440);
+    friday.element().scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+    const clipped = suiteOffer()?.controls.find(({ label }) => label === "Fri 27")?.id ?? "";
+    expect(clipped).not.toBe("");
+    const selected = draft.getByRole("button", { name: "Thu 26", exact: true }).element();
+    expect(seeScreen(document)?.controls.some(({ element }) => element === selected)).toBe(true);
+    details.scrollTop += Math.ceil(friday.element().getBoundingClientRect().top - details.getBoundingClientRect().top + 4);
+    const top = friday.element().getBoundingClientRect().top;
+    expect(top).toBeGreaterThan(0);
+    expect(top).toBeLessThan(details.getBoundingClientRect().top);
+    expect(suiteBridge()?.perform(clipped)).toBe("refused");
+    expect(suiteOffer()?.controls.map(({ label }) => label)).not.toContain("Fri 27");
+    expect(seeScreen(document)?.controls.some(({ element }) => element === selected)).toBe(false);
+    await page.viewport(390, 844);
+    details.scrollTop = originalTop;
+    friday.element().scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
     const away = suiteOffer()?.controls.find(({ label }) => label === "Fri 27")?.id ?? "";
     expect(away).not.toBe("");
     draft.getByRole("button", { name: "Wed 9", exact: true }).element().scrollIntoView({ inline: "center", block: "nearest" });

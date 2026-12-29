@@ -764,8 +764,8 @@ function bootPrototype(config = {}) {
   function fullyPlaced(el, viewport, bounds) {
     if (bounds.width < 1 || bounds.height < 1) return false;
     const fits = (clip, x, y) =>
-      (!x || (bounds.left + 1 >= clip.left && bounds.right - 1 <= clip.right)) &&
-      (!y || (bounds.top + 1 >= clip.top && bounds.bottom - 1 <= clip.bottom));
+      (!x || (bounds.left >= clip.left && bounds.right <= clip.right)) &&
+      (!y || (bounds.top >= clip.top && bounds.bottom <= clip.bottom));
     if (!fits(viewport, true, true)) return false;
     for (let parent = el; parent && !parent.classList.contains("phone-main"); parent = parent.parentElement) {
       const css = getComputedStyle(parent);
@@ -802,7 +802,8 @@ function bootPrototype(config = {}) {
     if (response && (front || !response.current())) return;
     const page = response ? phone.querySelector('[data-proto-id="inbox-composer"]')
       : front || phone.querySelector(native ? ".view-layer, .full-overlay-pane[data-native-title]" : ".view-layer");
-    if (!page || page.closest('[data-proto-id^="asst-"],[data-proto-id^="pw-"],[data-proto-id^="approval"]') ||
+    if (!page || page.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) === false ||
+        page.closest('[data-proto-id^="asst-"],[data-proto-id^="pw-"],[data-proto-id^="approval"]') ||
         page.querySelector('.auth-step-frame[data-alpha-sensitive="true"],[type="password"],[autocomplete="one-time-code"],[data-input^="pw-"],[data-input*="signin"],[data-input*="stepup"],[data-proto-id="approvals-body"]') ||
         (S.view === "Wallet" && front && !native)) return;
     if (drive && (!page.dataset.nativeTitle || page.closest('[data-screen-withheld-view],[data-alpha-sensitive="true"]'))) return;

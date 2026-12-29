@@ -1447,6 +1447,11 @@ it.each(accountBuilds)('Resumes one kept event from another day or search in %s 
   await submit("Press Reset event search");
   expect(await search.inputValue()).toBe("");
   await submit("Press New event");
+  const day = phone.locator('[data-act="cal-form-day"]').last();
+  const dayLabel = await day.getAttribute("data-native-control") ?? await day.innerText();
+  expect(await ask("What controls are visible")).not.toContain(dayLabel);
+  await day.evaluate(el => el.scrollIntoView({ block: "nearest", inline: "end", behavior: "instant" }));
+  expect(await ask("What controls are visible")).toContain(dayLabel);
   await title.fill(name);
   await submit("Press Back to calendar");
   expect(await search.count()).toBe(0);

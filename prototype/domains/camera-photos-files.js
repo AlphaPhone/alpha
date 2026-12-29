@@ -1622,7 +1622,7 @@ function renderFiles(S, ctx) {
     const kindChoices = [["", "Any kind"], ["Image", "Images"], ["Video", "Videos"], ["Audio", "Audio"], ["Document", "Documents"], ["Pdf", "PDFs"]];
 
     bodyHtml = `
-      ${loc.kind === "Folder" ? `<nav class="mw-breadcrumbs" aria-label="Folder path" data-proto-id="files-breadcrumbs">
+      ${loc.kind === "Folder" ? `<nav class="mw-breadcrumbs" aria-label="Folder path" data-keep-scroll data-proto-id="files-breadcrumbs">
         ${loc.path.map((seg, i) => `
           ${i > 0 ? `<span aria-hidden="true">›</span>` : ""}
           ${i === loc.path.length - 1
