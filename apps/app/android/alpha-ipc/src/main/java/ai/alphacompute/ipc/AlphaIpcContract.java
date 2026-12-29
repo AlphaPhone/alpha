@@ -164,6 +164,10 @@ public final class AlphaIpcContract {
         "(?i)(?:(?:(?:Please |Can you )?Describe|What (?:is|(?:do|can) you see) on|What['’]s on)" + SCREEN
             + "|Look at my screen|What (?:do|can) you see|What am I looking at)(?: right now)?[?.!]?"
     );
+    private static final Pattern EDITABLE_FIELDS = Pattern.compile(
+        "(?i)(?:please )?(?:(?:list|name|show) (?:the )?editable fields|(?:what|which) fields "
+            + "(?:are editable|can (?:I|you) (?:fill(?: in)?|edit|type in)))(?: here| on" + SCREEN + ")?(?: right now)?[?.!]?"
+    );
     private static final Pattern CONTROL_QUESTION = Pattern.compile(
         "(?i)(?:(?:please )?(?:list|name) (?:the )?(?:visible|available|enabled) (?:controls|buttons|fields)(?: here)?"
             + "|(?:what|which) (?:(?:controls|buttons|fields) (?:are (?:visible|available|enabled|shown)|can you see|can I (?:tap|press|use)|"
@@ -257,14 +261,17 @@ public final class AlphaIpcContract {
     }
 
     public static boolean asksForScreenControls(String request) {
-        return request != null && CONTROL_QUESTION.matcher(request.trim()).matches();
+        if (request == null) return false;
+        String command = request.trim();
+        return EDITABLE_FIELDS.matcher(command).matches() || CONTROL_QUESTION.matcher(command).matches();
     }
 
     public static ScreenRead screenRead(String request) {
         if (request == null) return ScreenRead.NONE;
         String command = request.trim();
         if (EXPLICIT_SCREEN_READ.matcher(command).matches()) return ScreenRead.CURRENT;
-        if (asksForScreenControls(command)) {
+        if (EDITABLE_FIELDS.matcher(command).matches()) return ScreenRead.AVAILABLE_FIELDS;
+        if (CONTROL_QUESTION.matcher(command).matches()) {
             String words = command.toLowerCase(Locale.ROOT);
             boolean enabled = words.contains("available") || words.contains("enabled") || words.contains("can i ");
             if (words.contains("field")) return enabled ? ScreenRead.AVAILABLE_FIELDS : ScreenRead.FIELDS;

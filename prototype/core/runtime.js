@@ -877,7 +877,8 @@ function bootPrototype(config = {}) {
       const name = fixed ? declared : (media?.label || el.dataset.screenLabel || el.getAttribute("aria-label") || labelled || el.labels?.[0]?.innerText ||
         el.querySelector(".home-tile-label,.list-row-title")?.innerText || el.placeholder || el.innerText || el.title || "").replace(/\s+/g, " ").trim();
       if (!name || name.length > 120 || (field && /password|passcode|recovery|verification code|one.time code|secret|private key|card number|security code|\bpin\b|token|api key/i.test(name + " " + action))) continue;
-      const disabled = el.matches(':disabled,[readonly],[aria-disabled="true"]') || el.closest("[data-screen-observe-only]") !== null;
+      const disabled = el.matches(":disabled") || el.closest('[aria-disabled="true"],[data-screen-observe-only]') !== null
+        || field && el.closest('[readonly],[aria-readonly="true"]') !== null;
       if (S.view === "Clock" && action === "clk-timer-preset") {
         presets.push({ label: name, disabled });
         if (native) continue;
@@ -921,8 +922,9 @@ function bootPrototype(config = {}) {
   function screenReply(text) {
     const list = /^(?:please )?(?:list|name) (?:the )?(?:visible|available|enabled) (controls|buttons|fields)(?: here)?[?.!]?$/iu.exec(text)
       ?? /^(?:what|which) (controls|buttons|fields) (?:(?:are (?:visible|available|enabled|shown)|can you see|can I (?:tap|press|use))(?: here)?|(?:are (?:(?:visible|available|enabled|shown) )?on|can you see on|can I (?:tap|press|use) on) (?:(?:the current|the|this|my) )?screen)(?: right now)?[?.!]?$/iu.exec(text);
+    const editableFields = /^(?:please )?(?:(?:list|name|show) (?:the )?editable fields|(?:what|which) fields (?:are editable|can (?:I|you) (?:fill(?: in)?|edit|type in)))(?: here| on (?:(?:the current|the|this|my) )?screen)?(?: right now)?[?.!]?$/iu.test(text);
     const panelFields = /^(?:which|what) (?:panel|screen|view) is (?:open|visible)(?: right now)?,? and what (?:is the (?:exact )?label of its (?:text )?field|are the (?:exact )?labels of its (?:text )?fields)[?.!]?$/iu.test(text);
-    const topic = panelFields ? "fields" : list?.[1].toLowerCase();
+    const topic = panelFields || editableFields ? "fields" : list?.[1].toLowerCase();
     const presets = S.view === "Clock" && /^(?:please )?(?:(?:which|what) (?:(?:timer )?preset durations|timer presets) (?:can I choose|are available)|(?:list|name) (?:the )?(?:available )?(?:(?:timer )?preset durations|timer presets))(?: here)?[?.!]?$/i.test(text);
     const tabQuestion = /^(?:which|what) tab is (?:currently )?(?:selected|active)(?: (?:here|right now))?[?.!]?$/iu.test(text);
     const read = presets || tabQuestion || topic || /^(?:describe (?:the |this |my )?screen|what do you see(?: on (?:the )?screen)?)[.?!]?$/i.test(text)
@@ -949,7 +951,7 @@ function bootPrototype(config = {}) {
         return seen.title + "\n\n" + (available.join(", ") || "I don’t see any available preset durations here.");
       }
       const scoped = topic === "fields" || topic === "buttons";
-      const enabledOnly = topic && /\b(?:available|enabled|can I)\b/i.test(text);
+      const enabledOnly = editableFields || topic && /\b(?:available|enabled|can I)\b/i.test(text);
       const offered = scoped ? seen.controls.filter(({ el, field, detail, disabled }) => {
         if (topic === "fields") return field;
         if (field || detail === "selected") return false;

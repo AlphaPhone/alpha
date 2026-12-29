@@ -3135,7 +3135,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     for (const [question, focus] of [
       ["What controls are visible right now?", "screen"], ["Which fields are visible?", "fields"],
       ["Which panel is open and which fields are on it?", "screen"], ["List the visible fields", "fields"],
-      ["Please list visible buttons.", "buttons"],
+      ["What fields can you edit here?", "fields"], ["Please list visible buttons.", "buttons"],
     ] as const) {
       const matching = focus === "buttons" ? () => [...document.querySelectorAll("[role='log'] article")]
         .filter((message) => message.textContent?.includes("Back to calendar")) : answers;

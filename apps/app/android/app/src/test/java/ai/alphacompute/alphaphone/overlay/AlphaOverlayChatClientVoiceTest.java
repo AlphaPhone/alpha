@@ -731,6 +731,8 @@ public final class AlphaOverlayChatClientVoiceTest {
             "I couldn’t see the active app screen. Reopen Ask Alpha and try again.");
         assertScreenReadReply("What controls are on this screen?", visible, false,
             "Turn on See screen to describe the active app screen.");
+        assertScreenReadReply("Which fields can I fill?", visible, false,
+            "Turn on See screen to describe the active app screen.");
         assertScreenReadReply("Which fields are visible?", visible, false,
             "Turn on See screen to describe the active app screen.");
         assertScreenReadReply("Which tab is selected?", visible, false,
@@ -748,7 +750,7 @@ public final class AlphaOverlayChatClientVoiceTest {
         var browser = new AlphaOverlayChatClient.ScreenSnapshot("ai.alphacompute.browser", "Browser", null, false, true, "", 0);
         for (String question : List.of("Describe the screen", "What else is on this screen?", followUp,
             "List the visible fields", "Please list visible buttons!", "List the visible controls",
-            "Which fields are visible?", "What buttons are available?", "Which panel is open and which fields are on it?")) {
+            "Which fields are visible?", "Which fields can I fill?", "What buttons are available?", "Which panel is open and which fields are on it?")) {
             for (boolean currentOffer : new boolean[]{true, false}) {
                 RecordingListener listener = new RecordingListener();
                 try (var client = new AlphaOverlayChatClient(app, listener)) {

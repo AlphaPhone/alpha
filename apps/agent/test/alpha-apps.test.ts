@@ -4539,6 +4539,14 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask("What fields are visible here?", city)).toMatchObject({
           text: "[answer] Field “Search cities”.", toolCalls: [], finishReason: "stop",
         });
+        const editablePicker = { ...busyPicker, displayed: [
+          ...busyPicker.displayed, { role: "field" as const, label: "Region", disabled: true },
+        ] };
+        for (const question of ["Which fields can I fill?", "List the editable fields", "What fields can you edit on this screen?"]) {
+          expect(await ask(question, editablePicker)).toMatchObject({
+            text: "[answer] Field “Search cities”.", toolCalls: [], finishReason: "stop",
+          });
+        }
         expect(selections).toHaveLength(1);
         expect(await ask(fields, { ...clockDraft, maxTokens: 4096 })).toMatchObject({
           text: "[answer] Field “Alarm time”. Field “Alarm label”.", toolCalls: [],
