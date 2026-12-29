@@ -11400,12 +11400,15 @@ describe("Browser hit-test", () => {
     friday.element().scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
     const clipped = suiteOffer()?.controls.find(({ label }) => label === "Fri 27")?.id ?? "";
     expect(clipped).not.toBe("");
+    const selected = draft.getByRole("button", { name: "Thu 26", exact: true }).element();
+    expect(seeScreen(document)?.controls.some(({ element }) => element === selected)).toBe(true);
     details.scrollTop += Math.ceil(friday.element().getBoundingClientRect().top - details.getBoundingClientRect().top + 4);
     const top = friday.element().getBoundingClientRect().top;
     expect(top).toBeGreaterThan(0);
     expect(top).toBeLessThan(details.getBoundingClientRect().top);
     expect(suiteBridge()?.perform(clipped)).toBe("refused");
     expect(suiteOffer()?.controls.map(({ label }) => label)).not.toContain("Fri 27");
+    expect(seeScreen(document)?.controls.some(({ element }) => element === selected)).toBe(false);
     await page.viewport(390, 844);
     details.scrollTop = originalTop;
     friday.element().scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });

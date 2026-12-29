@@ -37,7 +37,7 @@ export function CalendarFormPage({ onBack, backLayer, backLabel = "Back to calen
         )}
       </div>
       <div className={cn("relative flex min-h-0 grow flex-col", dockReserve)}>
-        <div role="region" aria-label="Event details" data-screen-scrollport="" tabIndex={0} className={cn(focusRing, "min-h-0 grow touch-pan-y overflow-x-hidden overflow-y-auto overscroll-contain pt-1 pb-[max(--spacing(4),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px)))] scroll-pb-[max(--spacing(4),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px)))] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden", aboveDockFootPadding)}>
+        <div role="region" aria-label="Event details" data-screen-scrollport="" tabIndex={0} className={cn(focusRing, "min-h-0 grow touch-pan-y overflow-x-hidden overflow-y-auto overscroll-contain scroll-pt-1 pt-1 pb-[max(--spacing(4),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px)))] scroll-pb-[max(--spacing(4),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px)))] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden", aboveDockFootPadding)}>
           {children}
         </div>
         <div aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 h-3 bg-linear-to-t from-background to-transparent" />
@@ -103,7 +103,7 @@ export function CalendarDayChips({ days, className, ...props }: Omit<ComponentPr
     <div data-screen-scrollport="" className={cn("flex touch-pan-x scroll-px-5 gap-2 overflow-x-auto px-5 pt-2.5 pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden", className)} {...props}>
       {days.map((day) => (
         <button key={day.key} ref={day.thin?.ref} type="button" aria-label={`${day.top} ${day.date}`} aria-description={day.label} aria-pressed={day.chosen}
-          data-alpha-suite-control={day.thin?.layer} data-screen-fully-visible={day.thin ? "" : undefined} disabled={!day.onPick} onClick={day.onPick}
+          data-alpha-suite-control={day.thin?.layer} data-screen-fully-visible="" disabled={!day.onPick} onClick={day.onPick}
           className={cn(focusRing, "box-border flex min-h-13 min-w-14 shrink-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1.5",
             day.chosen ? "bg-alpha text-alpha-foreground" : "bg-secondary")}>
           <span className="text-2xs leading-plain font-medium opacity-75">{day.top}</span>{" "}

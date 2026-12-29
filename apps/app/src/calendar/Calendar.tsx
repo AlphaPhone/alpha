@@ -750,7 +750,7 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
   const page = (
     <div ref={surface} data-alpha-calendar-root="" hidden={!s.front} inert={!s.front} data-alpha-suite-ready={s.front ? returnDay : undefined}
       data-alpha-suite-layer={!s.front || month || pageCovered ? undefined : searching ? "calendar-search" : "calendar-day"}
-      className={cn("absolute inset-0 flex-col overflow-hidden leading-plain", s.front ? "flex" : "hidden", launcherTop)}>
+      className={cn("absolute inset-0 flex-col overflow-clip leading-plain", s.front ? "flex" : "hidden", launcherTop)}>
       <div className="relative shrink-0">
         <CalendarHeader inert={pageCovered} title={title} titleRef={dateButtonRef} titleLayer={month ? undefined : "calendar-date"} expanded={month} onTitle={month ? send({ type: "closeOverlay" }) : view.can({ type: "openMonth" }) ? send({ type: "openMonth" }) : undefined}
           className="pr-2 pl-2" leading={alpha ? <AppBack alpha={alpha} firstPage className="size-13 [&_svg]:size-5.5" /> : null}>
