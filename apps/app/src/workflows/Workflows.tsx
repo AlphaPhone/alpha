@@ -2,7 +2,7 @@
 import { Button, EmptyState, Input, ListRow, Screen, Spinner, StatusDot, Switch, WorkflowChoice, WorkflowRow as WorkflowRowView, cn, focusRing } from "@repo/ui";
 import { Effect, Exit } from "effect";
 import { AlertCircle, Bell, Calendar, ChevronDown, ChevronRight, Clock as ClockIcon, Info, Phone, Plus, Repeat, Search, Sparkles, Sun, Workflow, X } from "lucide-react";
-import { type MouseEvent, type RefCallback, type RefObject, memo, use, useCallback, useMemo, useRef, useState } from "react";
+import { type ComponentProps, type MouseEvent, type RefCallback, type RefObject, memo, use, useCallback, useMemo, useRef, useState } from "react";
 import { Machine } from "../../gen/app__workflows__list.effect.vibe";
 import { useMachine } from "../../gen/app__workflows__list.react.ts";
 import { type Event, type Listing, badge, canDismissFilters, canOpenRow, canReadList, closePlace, dismissFilters, passes } from "../../gen/app__workflows__list.ts";
@@ -32,7 +32,7 @@ import type { Machine as RecapMachine } from "../../gen/app__workflows__recap.ef
 import { useMachine as useClock } from "../../gen/app__workflows__clock.react.ts";
 import { useMachine as useBuilder } from "../../gen/app__workflows__builder.react.ts";
 import { AlarmLabel, clockAvailable } from "./clock.vibe";
-import { workflowsClockLayer } from "../assistant/screen-dom.ts";
+import { screenControlVisit, seeScreen, workflowsClockLayer } from "../assistant/screen-dom.ts";
 import { ClockPage } from "./Clock.tsx";
 import { newPhoneReminder } from "./handoffs.vibe";
 import { Machine as DigestMachine } from "../../gen/app__digests__schedules.effect.vibe";
@@ -566,10 +566,10 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
   const filterVisit = standalone && state?.place.tag === "ListingRows" && canDismissFilters(state) ? listReadVisit(state) : undefined;
   const bindFilterClose = (button: HTMLButtonElement | null) =>
     bindWorkflowFilterClose(button, filterVisit, readListing, screenRef, filterOpenerRef);
-  const listPainted = standalone && state && listing && !state.sheet && state.list.status === "Loaded"
+  const listPainted = state && listing && !state.sheet && state.list.status === "Loaded"
     && snapshot?.rows.length === state.count ? listReadVisit(state) : undefined;
-  const rowVisit = useMemo(() => listPainted === undefined ? undefined : { stamp: listPainted, source: rowsSnapshot, rows, searchQuery },
-    [listPainted, rowsSnapshot, rows, searchQuery]);
+  const rowVisit = useMemo(() => !standalone || listPainted === undefined ? undefined : { stamp: listPainted, source: rowsSnapshot, rows, searchQuery },
+    [standalone, listPainted, rowsSnapshot, rows, searchQuery]);
   const search = rowVisit && suiteListSearch({
     layer: "workflows-list", visit: rowVisit, query: searchQuery, change: setSearchQuery,
     current: () => readListing() === state && runtime.runSync(Rows).snapshot() === rowsSnapshot,
@@ -607,22 +607,40 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
     screenRef, addRef, clockOpenerRef,
   });
   // spec/app/workflows/list.md, "From the list the owner can open a row, Add to Workflows, or the digests; Back returns to the same filters"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
-  const detailRef = standalone && selected?.kind === "Routine" && state?.list.status === "Loaded" && !state.sheet && !editingWorkflow
+  const detailRef = selected?.kind === "Routine" && state?.list.status === "Loaded" && !state.sheet && !editingWorkflow
     && seen?.row === selected.number && seen.workflow.id === selected.id && seen.workflow.versionId === selected.record.versionId
     && !definitionSnapshot.toggling.has(selected.number) ? setDetailPane : undefined;
-  const detail = detailRef !== undefined && detailPane !== null;
-  const bindDetailBack = (button: HTMLButtonElement | null) => {
-    if (!button || !state || !detailPane || !detail) return;
-    return suiteScreenDestination(button, () => {
-      const frame = screenRef.current;
-      if (!frame?.contains(button) || !frame.contains(detailPane) || detailPane.querySelector("form")
-        || readListing() !== state || runtime.runSync(Rows).snapshot() !== rowsSnapshot
-        || runtime.runSync(DefinitionWords).snapshot() !== definitionSnapshot) return undefined;
-      const expected = listReadVisit(closePlace(state));
-      return (anchor) => anchor === frame && screenRef.current === frame && !detailPane.isConnected
-        && frame.dataset.alphaWorkflowsRead === expected && listReadVisit(readListing()) === expected
-        && runtime.runSync(Rows).snapshot() === rowsSnapshot;
-    }, seen);
+  const backVisit = useMemo(() => detailRef && detailPane && state ? { state, detailPane, rowsSnapshot, definitionSnapshot } : undefined,
+    [detailRef, detailPane, state, rowsSnapshot, definitionSnapshot]);
+  const detail = standalone && backVisit !== undefined;
+  const captureDetailBack = (button: HTMLButtonElement) => {
+    const frame = screenRef.current;
+    if (!backVisit || !frame) return undefined;
+    const { state, detailPane } = backVisit;
+    const current = (live: Listing) => live === state && screenRef.current === frame && frame.contains(button)
+      && frame.contains(detailPane) && !detailPane.querySelector("form") && (standalone || screenControlVisit(button) === backVisit)
+      && runtime.runSync(Rows).snapshot() === rowsSnapshot && runtime.runSync(DefinitionWords).snapshot() === definitionSnapshot
+      && runtime.runSync(Effect.flatMap(RunSheet, (machine) => machine.get())).runId === 0;
+    if (!current(readListing())) return undefined;
+    const expected = listReadVisit(closePlace(state));
+    const arrived = (anchor: Element) => anchor === frame && screenRef.current === frame && !detailPane.isConnected
+      && frame.dataset.alphaWorkflowsRead === expected && listReadVisit(readListing()) === expected
+      && runtime.runSync(Rows).snapshot() === rowsSnapshot;
+    return { frame, current, arrived };
+  };
+  const bindDetailBack = (button: HTMLButtonElement | null) =>
+    button ? suiteScreenDestination(button, () => captureDetailBack(button)?.arrived, seen) : undefined;
+  const screenBack: ComponentProps<typeof AppBack>["screenBack"] = selected?.kind !== "Routine" || editingWorkflow ? undefined : !backVisit ? false : {
+    visit: backVisit,
+    press: async (button) => {
+      const front = seeScreen(button.ownerDocument)?.root;
+      const captured = captureDetailBack(button);
+      if (!front || !captured || !front.contains(captured.frame)) return false;
+      const moved = await runtime.runPromiseExit(Effect.flatMap(Machine, (machine) => machine.send({ type: "closePlace" }, captured.current)));
+      if (Exit.isFailure(moved)) return false;
+      return { destination: "same-view", confirmed: () => seeScreen(button.ownerDocument)?.root === front
+        && front.contains(captured.frame) && captured.arrived(captured.frame) };
+    },
   };
   const layer = listing ? "workflows-list" : detail ? "workflows-detail" : place?.tag === "ListingAdd" && !editingAutomation
     ? editingWorkflow ? "workflows-step-draft" : addLayer : digest.layer;
@@ -635,7 +653,7 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
       data-alpha-suite-ready={digest.ticket}
       data-alpha-suite-describe={digest.layer !== undefined || detail ? "" : undefined}
       leading={<AppBack alpha={alpha} firstPage={listing} label={detail ? "Back to workflows" : undefined} thinDestination={backLayer}
-        ref={detail ? bindDetailBack : digest.backRef} />}
+        screenBack={screenBack} ref={detail ? bindDetailBack : digest.backRef} />}
       className={listing ? launcherHeader.list : selected?.kind === "Routine" ? launcherHeader.routine : launcherHeader.page}
       actions={<>
       {place?.tag === "ListingRows" && <Button variant="ghost" size="icon" aria-label="Add to Workflows" data-alpha-suite-control={addLayer} disabled={!can(add)} className="in-data-[alpha-launcher]:size-11! in-data-[alpha-launcher]:min-w-11!" onClick={() => dispatch(add)}><Plus aria-hidden /></Button>}
