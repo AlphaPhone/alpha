@@ -715,9 +715,9 @@ it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Selec
   await expect.element(page.getByRole("button", { name: "Open Enclave launch", exact: true })).toBeVisible();
   await expect.element(groceries).not.toBeInTheDocument();
   expect(host.alphaSuiteScreen?.perform(oldPosition)).toBe("refused");
-  for (const label of ["Search notes", "Clear search"]) {
+  for (const label of ["Search notes", "Clear search", "Open note in position 1"]) {
     const filtered = read();
-    expect(JSON.stringify(filtered)).not.toMatch(/attestation|Enclave launch|Open note in position/iu);
+    expect(JSON.stringify(filtered)).not.toMatch(/attestation|Enclave launch|Open note in position 2/iu);
     const stale = filtered?.offer?.controls.find((control) => control.label === label)?.id ?? "";
     expect(stale).not.toBe("");
     await search.fill("ATTESTATION ");
@@ -737,6 +737,7 @@ it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Selec
   await expect.element(page.getByRole("heading", { name: "No matching notes", exact: true })).toBeVisible();
   const noMatches = read();
   expect(JSON.stringify(noMatches)).not.toContain(missing);
+  expect(noMatches?.offer?.controls.some(({ label }) => label.startsWith("Open note in position"))).toBe(false);
   expect(noMatches?.offer?.controls.filter(({ label }) => label.startsWith("Clear search"))).toEqual([
     { id: expect.any(String) as unknown, role: "button", label: "Clear search" },
     { id: expect.any(String) as unknown, role: "button", label: "Clear search (2)" },
@@ -2021,6 +2022,11 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
   const opener = page.getByRole("button", { name: "Open Groceries", exact: true });
   await expect.element(opener).toBeVisible();
   expect(positionOfNote(opener.element())).toBe("Open note in position 3");
+  const query = "Espresso beans";
+  const searchId = read()?.offer?.controls.find(({ label }) => label === "Search notes")?.id ?? "";
+  expect(host.alphaSuiteScreen?.perform(searchId, query)).toBe("applied");
+  expect(positionOfNote(opener.element())).toBe("Open note in position 1");
+  expect(JSON.stringify(read())).not.toContain(query);
   await openListedNote("Groceries");
   const field = page.getByRole("textbox", { name: "New item", exact: true });
   const title = page.getByRole("textbox", { name: "Title", exact: true });

@@ -117,7 +117,7 @@ export function suiteListSearch({ layer, visit, query, change, current }: {
     return suiteScreenDestination(button, () => {
       const list = button.closest(`[${layerMarker}='${layer}']`);
       const input = list?.querySelector<HTMLInputElement>(`input[type="search"][${controlMarker}]`);
-      if (!input || !query || input.value !== query || !current()) return undefined;
+      if (!input || !query || input.value !== query || screenControlVisit(input) !== visit || !current()) return undefined;
       return (anchor) => anchor === list && current() && anchor.contains(input) && input.value === "" && !button.isConnected;
     }, visit);
   };
@@ -258,7 +258,7 @@ function shown(node: HTMLElement, view: string): Displayed | undefined {
   const visit = seen.layer === undefined ? undefined : layerVisit(root);
   if (seen.layer !== undefined && visit === undefined) return undefined;
   const listbox = anchor.getAttribute("role") === "listbox" ? anchor.getBoundingClientRect() : undefined;
-  const visible = seen.controls.filter(({ element, near }) => {
+  const inView = seen.controls.filter(({ element, near }) => {
     if (!near || !anchor.contains(element) || !element.hasAttribute(controlMarker) || isScreenTargetProtected(element)) return false;
     const row = element.closest(rowSelector);
     if (row !== null && !screenFullyVisible(row)) return false;
@@ -266,12 +266,9 @@ function shown(node: HTMLElement, view: string): Displayed | undefined {
     const box = element.getBoundingClientRect();
     return box.left < listbox.right && box.right > listbox.left && box.top < listbox.bottom && box.bottom > listbox.top;
   });
-  if ((layer === "notes-list" || layer === "workflows-list") && !visible.some(({ element }) => element.matches("input[type='search']"))) {
-    for (let index = visible.length - 1; index >= 0; index--) {
-      const entry = visible[index];
-      if (entry && (entry.sharedLabel ?? entry.control.label) === "Clear search") visible.splice(index, 1);
-    }
-  }
+  const visible = (layer === "notes-list" || layer === "workflows-list") && !inView.some(({ element }) => element.matches("input[type='search']"))
+    ? inView.filter(({ control, sharedLabel }) => (sharedLabel ?? control.label) !== "Clear search")
+    : inView;
   const close = layer === "maps-place" && anchor.matches("section[aria-label='Place details'][data-alpha-maps-place-visit]")
     && visible.find(({ control, element }) => control.role === "button" && control.label === "Close place" && !control.disabled
       && screenFullyVisible(element));

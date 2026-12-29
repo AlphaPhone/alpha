@@ -30,7 +30,7 @@ import { native } from "../platform/index.vibe";
 import { NoteDevice } from "../platform/index.vibe";
 import { unfinished } from "../../gen/app__notes__recording.ts";
 import { type Alpha, type Readable, shallow, useStore } from "../runtime/ui.tsx";
-import { bindScreenControlVisit, bindScreenFill, claimScreenPress, isScreenTargetProtected, pressElement, reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
+import { bindScreenControlVisit, bindScreenFill, claimScreenPress, isScreenTargetProtected, pressElement, reportScreenPress, screenControlVisit, seeScreen } from "../assistant/screen-dom.ts";
 import { bindNoteDiscard } from "../assistant/screen-control.vibe";
 import { suiteListSearch, suiteScreenDestination, suiteScreenReview, suiteScreenRowAt } from "../assistant/suite-web-screen.ts";
 import { StandaloneView } from "../surface.ts";
@@ -83,11 +83,21 @@ function savedNoteDestination(entry: Notes.Row, collection: Collection) {
   return entry.kind === "Text" ? "notes-editor" : checklistDraftLayer;
 }
 
-function bindSavedNoteRow({ runtime, state, collection, entry, index, button, visit, prepare }: {
+type NoteListVisit = { readonly collection: Collection; readonly searchQuery: string; readonly hidden: number | undefined };
+
+function visibleNoteRows(state: Notes.Notes, { collection, searchQuery, hidden }: NoteListVisit) {
+  const searching = searchQuery.trim() !== "";
+  return Notes.shown(state).filter((item) => {
+    if (item.id === hidden) return false;
+    const note = collection.noteByNumber.get(item.id);
+    return note !== undefined && (!searching || matchesNoteQuery(note, searchQuery));
+  });
+}
+
+function bindSavedNoteRow({ runtime, state, entry, index, button, visit, prepare }: {
   readonly runtime: Runtime;
-  readonly visit: object;
+  readonly visit: NoteListVisit;
   readonly state: Notes.Notes;
-  readonly collection: Collection;
   readonly entry: Notes.Row;
   readonly index: number;
   readonly button: HTMLButtonElement;
@@ -96,15 +106,18 @@ function bindSavedNoteRow({ runtime, state, collection, entry, index, button, vi
   return suiteScreenDestination(button, () => {
     const shelf = button.closest('[data-alpha-subview="notes-list"][data-alpha-suite-layer="notes-list"]');
     const shell = shelf?.closest("main");
-    if (!shelf || !shell) return undefined;
+    const input = shelf?.querySelector<HTMLInputElement>('input[type="search"][data-alpha-suite-control]');
+    if (!shelf || !shell || !input) return undefined;
+    const { collection, searchQuery } = visit;
     const content = runtime.runSync(NoteContent);
     const read = () => runtime.runSync(Effect.flatMap(NotesMachine, (machine) => machine.get()));
     const same = (current: Notes.Notes) => current.owner === state.owner && current.filter === state.filter
       && current.shelf === state.shelf && current.read.ticket === state.read.ticket && current.version === entry.revision
       && Notes.readyForNew(current) && !Notes.writing(current) && !current.review.showing
-      && content.snapshot().collection === collection && Notes.shown(current)[index]?.id === entry.id;
+      && content.boundTo(state.owner) && content.snapshot().collection === collection && visibleNoteRows(current, visit)[index]?.id === entry.id;
     const current = (live: Notes.Notes) => same(live) && !button.closest("[inert],[aria-hidden=true]")
       && shelf.matches('[data-alpha-suite-layer="notes-list"]') && noteRowNumbers.get(button) === entry.id
+      && shelf.contains(input) && input.value === searchQuery && screenControlVisit(input) === visit
       && suiteScreenRowAt(shelf, button, index);
     if (!current(read())) return undefined;
     let accepted = false;
@@ -1707,18 +1720,12 @@ const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hi
   const preparedRef = useRef(new WeakMap<HTMLButtonElement, () => void>());
   const list = useNotes(runtime);
   const state = list.state;
-  const visit = useMemo(() => ({ state, collection, searchQuery, layout }), [state, collection, searchQuery, layout]);
+  const visit = useMemo(() => ({ state, collection, searchQuery, layout, hidden }), [state, collection, searchQuery, layout, hidden]);
   if (state === undefined) return null;
   const listEvent = (event: Notes.Event) => void list.send(event, From.owner);
   const can = (event: Notes.Event) => list.can(event, "Owner");
-  const shown = Notes.shown(state).filter((item) => item.id !== hidden);
   const searching = searchQuery.trim() !== "";
-  const visible = searching
-    ? shown.filter((item) => {
-        const note = collection.noteByNumber.get(item.id);
-        return note !== undefined && matchesNoteQuery(note, searchQuery);
-      })
-    : shown;
+  const visible = visibleNoteRows(state, visit);
   const clear = { type: "clearFilter" } as const;
   const canClear = can(clear);
   const ordinaryList = exposeClear && !covered && !selecting && !Notes.writing(state) && !state.review.showing;
@@ -1732,8 +1739,7 @@ const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hi
       const ready = (current: Notes.Notes) => Notes.readyForNew(current) && current.owner === state.owner && current.shelf === state.shelf
         && current.read.ticket === state.read.ticket && !Notes.writing(current) && !current.review.showing;
       const draws = (current: Notes.Notes) => {
-        const visible = Notes.shown(current);
-        const ordered = [...visible.filter((row) => row.pinned), ...visible.filter((row) => !row.pinned)];
+        const ordered = visibleNoteRows(current, visit);
         const nodes = shelf.querySelectorAll<HTMLButtonElement>("button[data-alpha-notes-row]");
         return shelf.getAttribute("data-alpha-suite-ready") === `${current.owner}:${current.filter}:${current.shelf}`
           && nodes.length === ordered.length && Array.from(nodes).every((row, index) => noteRowNumbers.get(row) === ordered[index]?.id);
@@ -1746,7 +1752,7 @@ const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hi
         return anchor === shelf && !button.isConnected && ready(after) && after.filter === expected.filter
           && after.rows === before.rows && draws(after);
       };
-    }, `${state.owner}/${state.shelf}/${state.filter}/${state.read.ticket}`);
+    }, visit);
   };
   const first = visible[0];
   const canOpen = first !== undefined && can({ type: "openRow", id: first.id, covered });
@@ -1818,7 +1824,7 @@ const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hi
     current: () => runtime.runSync(Effect.flatMap(NotesMachine, (machine) => machine.get())) === state
       && content.boundTo(state.owner) && content.snapshot().collection === collection,
   }) : undefined;
-  const offerRows = settled && canOpen && !searching;
+  const offerRows = search !== undefined && canOpen;
   const row = (entry: Notes.Row, index: number) => {
     const note = collection.noteByNumber.get(entry.id);
     if (note === undefined) return null;
@@ -1830,7 +1836,7 @@ const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hi
       noteRowNumbers.set(button, entry.id);
       if (layer === undefined) return;
       const pending = preparedRef.current;
-      const release = bindSavedNoteRow({ runtime, state, collection, entry, index, button, visit, prepare: (send) => pending.set(button, send) });
+      const release = bindSavedNoteRow({ runtime, state, entry, index, button, visit, prepare: (send) => pending.set(button, send) });
       return () => { pending.delete(button); release(); };
     };
     const openNote = (button: HTMLButtonElement) => {
