@@ -367,7 +367,6 @@ function renderNoteDetail(nt, note, canDictate) {
     ? ui.chip({ label: note.folder, icon: "files", act: "note-move-open", id: "note-editor-folder",
         attrs: { "aria-label": "Move to folder", ...ui.native(editor && "Move to folder") } })
     : `<span class="prod-pill">${esc(note.folder)}</span>`;
-  const pin = note.pinned ? "Unpin note" : "Pin note";
   const tint = note.tint || "Default";
   if (note.type === "voice") {
     return `<div class="view-layer" data-alpha-view="Notes" data-proto-id="view-note-voice"${title}>
@@ -477,8 +476,6 @@ function renderNoteDetail(nt, note, canDictate) {
       backAttrs: ui.native(editor && "Back"),
       id: "note-ed-header",
       actions: [
-        P.nativeSuite ? ui.iconBtn({ icon: "pin", ariaLabel: pin, act: "note-pin",
-          attrs: { "data-id": note.id, ...ui.native(editable && pin) }, id: "note-editor-pin" }) : "",
         ui.iconBtn({ icon: "share", ariaLabel: "Share note", act: "note-share", attrs: { "data-id": note.id }, id: "note-ed-share" }),
         ui.iconBtn({ icon: "more", ariaLabel: "Note options", act: "note-more-toggle", attrs: ui.native(editor && "More options"), id: "note-more-btn" }),
       ].join(""),
@@ -616,10 +613,12 @@ function renderNoteDictation(nt, note, canDictate) {
 
 function renderNoteMoreMenu(nt, note, canDictate) {
   if (nt.editorPanel !== "options") return "";
+  const pin = note.pinned ? "Unpin note" : "Pin note";
   const menu = P.nativeSuite && !nt.transcriptReviewNoteId && !nt.loadError && !nt.voicePlaying;
   return `<div class="prod-menu-box" data-proto-id="note-more-menu"${menu ? ' role="menu" data-native-title="Note options"' : ""}>
     ${menu ? ui.button({ label: "Close note options", act: "note-more-toggle", attrs: ui.native("Close note options"), variant: "ghost" }) : ""}
-    ${ui.listRow({ title: note.pinned ? "Unpin" : "Pin", leading: ui.icon("pin", "ico-sm"), act: "note-pin", attrs: { "data-id": note.id }, id: "note-menu-pin" })}
+    ${ui.listRow({ title: P.nativeSuite ? pin : note.pinned ? "Unpin" : "Pin", leading: ui.icon("pin", "ico-sm"), act: "note-pin",
+      attrs: { "data-id": note.id, ...ui.native(menu && !note.conflict && pin, true) }, id: "note-menu-pin" })}
     ${canDictate ? ui.listRow({ title: "Dictate text", leading: ui.icon("mic", "ico-sm"),
       act: "note-dictation-next", attrs: { "data-id": note.id, "data-stage": "options" }, id: "note-menu-dictate" }) : ""}
     ${ui.listRow({ title: "Share", leading: ui.icon("share", "ico-sm"), act: "note-share", attrs: { "data-id": note.id }, id: "note-menu-share" })}
@@ -2002,7 +2001,11 @@ P.registerDomain("notes-workflows", {
     "note-move-close": (S) => { S.nt.editorPanel = null; },
     "note-pin": (S, el, ctx) => {
       const n = S.nt.notes.find((x) => x.id === el.dataset.id);
-      if (n) { n.pinned = !n.pinned; ctx.showToast(n.pinned ? "Pinned note" : "Unpinned note"); }
+      if (n) {
+        if (P.nativeSuite && !n.pinned && n.type === "text" && !n.title.trim() && !n.body.trim()) n.title = "New note";
+        n.pinned = !n.pinned;
+        ctx.showToast(n.pinned ? "Pinned note" : "Unpinned note");
+      }
       S.nt.editorPanel = null;
     },
     "note-move-folder": (S, el, ctx) => {

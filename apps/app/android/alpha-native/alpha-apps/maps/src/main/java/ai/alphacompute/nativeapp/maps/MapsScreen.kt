@@ -471,7 +471,7 @@ private fun MapCreditsPanel(
 @Composable
 internal fun CloseMapCredits(modifier: Modifier, onClose: () -> Unit) {
     IconButton(onClick = onClose, modifier = modifier) {
-        Icon(Icons.Rounded.Close, contentDescription = "Close map credits")
+        Icon(Icons.Rounded.Close, contentDescription = CLOSE_MAP_CREDITS)
     }
 }
 

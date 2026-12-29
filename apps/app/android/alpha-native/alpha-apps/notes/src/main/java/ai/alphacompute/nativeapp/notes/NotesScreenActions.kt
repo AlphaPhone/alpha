@@ -122,8 +122,9 @@ internal class NotesScreenFrames(
             editor != null && placedCover != null && covers.singleOrNull() === placedCover &&
                 editor.visit === placedCover.visit && placedCover.shows(editor) -> buildSet {
                     add(placedCover.close)
-                    if (placedCover is NotesScreenCover.Options && NotesScreenControl.MOVE_MENU in placed) {
-                        add(NotesScreenControl.MOVE_MENU)
+                    if (placedCover is NotesScreenCover.Options) {
+                        if (NotesScreenControl.PIN in placed) add(NotesScreenControl.PIN)
+                        if (NotesScreenControl.MOVE_MENU in placed) add(NotesScreenControl.MOVE_MENU)
                     }
                 }
             covers.isNotEmpty() -> null
@@ -227,6 +228,22 @@ internal fun NotesStore.notesScreenSurface(frame: NotesScreenFrame): ScreenSurfa
         if (state.editor.menuOpen) {
             return ScreenSurface("notes", "notes-editor-options", buildList {
                 add(ScreenControl.Button(NotesScreenControl.CLOSE_OPTIONS.label) { changeOptions(frame, false) })
+                if (NotesScreenControl.PIN in visible) {
+                    add(ScreenControl.Button(pinNoteLabel(note.isPinned)) {
+                        if (uiState.value !== state) return@Button false
+                        setEditorMenuOpen(false)
+                        val closed = uiState.value
+                        if (closed.editor?.menuOpen != false || closed.editor.visit !== state.editor.visit ||
+                            closed.editingNote !== note
+                        ) return@Button false
+                        if (runCatching { togglePin(note.id) }.isFailure) return@Button null
+                        val updated = uiState.value
+                        if (updated.editor?.visit !== state.editor.visit || updated.editingNoteId != note.id ||
+                            updated.editingNote?.isPinned != !note.isPinned
+                        ) return@Button null
+                        if (frame.confirmsControl(updated, NotesScreenControl.MORE_OPTIONS)) true else null
+                    })
+                }
                 if (NotesScreenControl.MOVE_MENU in visible) add(move)
             })
         }
@@ -251,12 +268,6 @@ internal fun NotesStore.notesScreenSurface(frame: NotesScreenFrame): ScreenSurfa
                 add(ScreenControl.Field(NotesScreenControl.BODY.label, multiline = true) { value ->
                     updateNoteBody(note.id, value)
                     uiState.value.editingNote?.body == value
-                })
-            }
-            if (NotesScreenControl.PIN in visible) {
-                add(ScreenControl.Button(pinNoteLabel(note.isPinned)) {
-                    togglePin(note.id)
-                    uiState.value.editingNote?.isPinned == !note.isPinned
                 })
             }
             if (note.canAddChecklist && NotesScreenControl.CHECKLIST in visible) {

@@ -1699,7 +1699,8 @@ function renderMaps(S, ctx) {
       title: "Map credits",
       description: "Map data © OpenFreeMap / OpenStreetMap contributors and Alpha Cloud Maps provider when signed in.",
       scrimAct: "maps-credits-close",
-      actions: ui.button({ label: "Close", variant: "secondary", act: "maps-credits-close", id: "maps-credits-close-btn" }),
+      actions: ui.button({ label: "Close", variant: "secondary", act: "maps-credits-close", id: "maps-credits-close-btn",
+        attrs: P.nativeSuite ? { ...ui.native("Close map credits"), "data-native-title": "Map credits", "aria-label": "Close map credits" } : {} }),
     });
   }
 
@@ -1712,7 +1713,7 @@ function renderMaps(S, ctx) {
       ${renderMapsStatusCard(M)}
 
       ${showFloating ? `
-        <button type="button" class="mw-maps-credits-pill ${floatCls}" data-act="maps-credits-open" data-proto-id="maps-credits-btn">
+        <button type="button" class="mw-maps-credits-pill ${floatCls}" data-act="maps-credits-open" data-proto-id="maps-credits-btn"${title && M.mode === "Browse" ? ' data-native-control="Map credits"' : ""}>
           ${icon("info", "ico-xs")} Map credits
         </button>
         <div class="mw-maps-float-controls ${floatCls}" data-proto-id="maps-float-controls">

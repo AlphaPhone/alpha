@@ -95,6 +95,7 @@ final class AlphaNativeScreen {
     private static final Control NOTES_GRID = new Control("button", "Grid view");
     private static final Control NOTES_LIST = new Control("button", "List view");
     private static final String NATIVE_NOTE_OPTIONS = "notes-editor-options";
+    private static final Set<Control> NOTE_PIN_ACTIONS = withButtons(Set.of(), "Pin note", "Unpin note");
     private static final String NATIVE_NOTE_ANALYSIS = "notes-editor-analysis";
     private static final String NATIVE_NOTE_RECORDING = "notes-recording-active";
     private static final String NATIVE_NOTE_KEEP = "notes-recording-discard-review";
@@ -181,6 +182,9 @@ final class AlphaNativeScreen {
     private static final String REMINDERS_PACKAGE = "ai.alphacompute.native.reminders";
     private static final ComponentName NATIVE_REMINDERS = new ComponentName(REMINDERS_PACKAGE,
         "ai.alphacompute.nativeapp.reminders.RemindersActivity");
+    private static final String REMINDERS_OVERVIEW = "reminders-overview";
+    private static final Pattern REMINDER_OPEN_LIST = Pattern.compile("Open list in position " + ROW_ORDINAL);
+    private static final Control REMINDERS_CLEAR = new Control("button", "Clear");
     private static final String REMINDERS_SEARCH = "reminders-search";
     private static final Control SEARCH_REMINDERS = new Control("field", "Search reminders");
     private static final String REMINDERS_LIST = "reminders-list";
@@ -465,13 +469,12 @@ final class AlphaNativeScreen {
                 Map.entry(NATIVE_NOTES_TRASH, Set.of(new Control("heading", "Recently deleted"), new Control("button", "Close recently deleted"))),
                 Map.entry(NATIVE_NOTES_MOVE, Set.of(new Control("button", "Close move to folder"))),
                 Map.entry(NATIVE_NOTES_FOLDER, FOLDER_DRAFT),
-                Map.entry(NATIVE_NOTE_OPTIONS, withButtons(Set.of(), "Close note options", MOVE_TO_FOLDER)),
+                Map.entry(NATIVE_NOTE_OPTIONS, withButtons(NOTE_PIN_ACTIONS, "Close note options", MOVE_TO_FOLDER)),
                 Map.entry(NATIVE_NOTE_ANALYSIS, Set.of(new Control("button", "Close note analysis"))),
                 Map.entry(NATIVE_NOTE_RECORDING, withButtons(Set.of(), "Pause", "Resume")),
                 Map.entry(NATIVE_NOTE_KEEP, Set.of(new Control("button", "Keep"))),
                 Map.entry("notes-editor", Set.of(new Control("field", "Title"), new Control("field", "Note"),
                     new Control("button", "Back"), new Control("button", "More options"), new Control("button", MOVE_TO_FOLDER),
-                    new Control("button", "Pin note"), new Control("button", "Unpin note"),
                     new Control("button", "Add checklist"), new Control("button", "List item"),
                     new Control("button", "Default tint"), new Control("button", "Sage tint"), new Control("button", "Sand tint"),
                     new Control("button", "Mist tint"), new Control("button", "Terracotta tint"))))),
@@ -531,12 +534,12 @@ final class AlphaNativeScreen {
             CONTACTS_NEW, CONTACTS_DRAFT,
             CONTACTS_EDIT, CONTACTS_DRAFT)),
         new App(NATIVE_REMINDERS, "Reminders", Map.ofEntries(
-            Map.entry("reminders-overview", Set.of(REMINDERS_NEW, SEARCH_REMINDERS, new Control("button", "Clear"),
+            Map.entry(REMINDERS_OVERVIEW, Set.of(REMINDERS_NEW, SEARCH_REMINDERS, REMINDERS_CLEAR,
                 new Control("button", "Reminders"),
                 new Control("button", "Today"), new Control("button", "Scheduled"), new Control("button", "All"),
                 new Control("button", "Overdue"), new Control("button", "Completed"), new Control("button", "New list"))),
             Map.entry(REMINDERS_NEW_LIST, Set.of(REMINDERS_CLOSE_LIST, new Control("field", "List name"))),
-            Map.entry(REMINDERS_SEARCH, Set.of(REMINDERS_NEW, SEARCH_REMINDERS, new Control("button", "Clear"))),
+            Map.entry(REMINDERS_SEARCH, Set.of(REMINDERS_NEW, SEARCH_REMINDERS, REMINDERS_CLEAR)),
             Map.entry(REMINDERS_LIST, Set.of(REMINDERS_NEW, REMINDERS_BACK, new Control("button", "Sort and filter"), new Control("field", "New reminder..."))),
             Map.entry(REMINDERS_FILTERS, REMINDER_COMPLETION),
             Map.entry(REMINDERS_EDITOR, REMINDERS_EDITOR_CONTROLS),
@@ -559,7 +562,7 @@ final class AlphaNativeScreen {
         new App(NATIVE_MAPS, "Maps", Map.of(
             "maps-main", Set.of(MAPS_FIELD, CLEAR_SEARCH, MAPS_OPEN, MAPS_INFO, MAPS_RECENTER),
             MAPS_PANE, mapsSearchControls(),
-            MAPS_CREDITS, Set.of(MAPS_INFO),
+            MAPS_CREDITS, Set.of(new Control("button", "Close map credits")),
             MAPS_RESULTS, withButtons(MAPS_SEARCH, "Close results"),
             "maps-place-detail", withButtons(MAPS_SEARCH, "Close place detail", "Rename"),
             MAPS_PLACE_NAME, MAPS_NAME_DRAFT,
@@ -735,6 +738,7 @@ final class AlphaNativeScreen {
     private static boolean targetsNativeRow(App app, String layer, Control control) {
         if (control == null || !"button".equals(control.role())) return false;
         if (NATIVE_REMINDERS.equals(app.activity())) {
+            if (REMINDERS_OVERVIEW.equals(layer)) return REMINDER_OPEN_LIST.matcher(control.label()).matches();
             if (REMINDERS_PICK_LIST.equals(layer)) return REMINDER_DESTINATION.matcher(control.label()).matches();
             return (REMINDERS_SEARCH.equals(layer) || REMINDERS_LIST.equals(layer))
                 && SuiteScreenObservation.isReminderPosition(control.role(), control.label());
@@ -766,7 +770,9 @@ final class AlphaNativeScreen {
     }
 
     private static boolean requiresNativeReview(App app, String layer, Control control) {
-        if (NATIVE_NOTES.equals(app.activity().getPackageName())) return NATIVE_NOTES_FOLDER.equals(layer);
+        if (NATIVE_NOTES.equals(app.activity().getPackageName())) {
+            return NATIVE_NOTES_FOLDER.equals(layer) || (NATIVE_NOTE_OPTIONS.equals(layer) && NOTE_PIN_ACTIONS.contains(control));
+        }
         if (NATIVE_MAPS.equals(app.activity())) return MAPS_PLACE_NAME.equals(layer) || MAPS_RECENTER.equals(control);
         if (NATIVE_CAMERA.equals(app.activity())) {
             return ("camera-photo".equals(layer) && "Video".equals(control.label()))
@@ -1167,10 +1173,14 @@ final class AlphaNativeScreen {
                 && (byControl.containsKey(AssistantNavigation.PREVIOUS_MATCH.control()) || byControl.containsKey(AssistantNavigation.NEXT_MATCH.control()))
                 && !byControl.keySet().equals(app.layers().get(layer))) return null;
             if (NATIVE_MESSAGES_THREAD.equals(layer) && byControl.containsKey(MESSAGES_EARLIER) && !byControl.containsKey(MESSAGES_BACK)) return null;
-            if (reminderRow && !byControl.containsKey(REMINDERS_SEARCH.equals(layer) ? SEARCH_REMINDERS : REMINDERS_BACK)) return null;
+            if (reminderRow) {
+                if (REMINDERS_OVERVIEW.equals(layer) && byControl.containsKey(REMINDERS_CLEAR)) return null;
+                if (!byControl.containsKey(REMINDERS_SEARCH.equals(layer) || REMINDERS_OVERVIEW.equals(layer) ? SEARCH_REMINDERS : REMINDERS_BACK)) return null;
+            }
             if (REMINDERS_FILTERS.equals(layer) && byControl.keySet().containsAll(REMINDER_COMPLETION)) return null;
             if (BROWSER_FIND.equals(layer) && !byControl.keySet().equals(FIND_CONTROLS) && !byControl.keySet().equals(FIND_WITH_STEPS)) return null;
             if ((NATIVE_NOTE_RECORDING.equals(layer) || NATIVE_NOTE_KEEP.equals(layer)) && byControl.size() != 1) return null;
+            if (NATIVE_NOTE_OPTIONS.equals(layer) && byControl.keySet().containsAll(NOTE_PIN_ACTIONS)) return null;
             if (NATIVE_NOTES_OPTIONS.equals(layer) && byControl.containsKey(NOTES_GRID) && byControl.containsKey(NOTES_LIST)) return null;
             if (NATIVE_TELEGRAM.equals(app.activity()) && byControl.containsKey(CLEAR_SEARCH)
                 && !byControl.containsKey(TELEGRAM_CONVERSATION.equals(layer) ? TELEGRAM_CHAT_SEARCH : TELEGRAM_SEARCH)) return null;
@@ -1306,7 +1316,7 @@ final class AlphaNativeScreen {
                 case "contacts-detail" -> "Contact details";
                 case CONTACTS_NEW -> "New contact";
                 case CONTACTS_EDIT -> "Edit contact";
-                case "reminders-overview", REMINDERS_LIST -> "Reminders";
+                case REMINDERS_OVERVIEW, REMINDERS_LIST -> "Reminders";
                 case REMINDERS_NEW_LIST -> "New list";
                 case REMINDERS_SEARCH -> "Search reminders";
                 case REMINDERS_FILTERS -> "Sort and filter";
@@ -1367,6 +1377,7 @@ final class AlphaNativeScreen {
             String owner = app.activity().getPackageName();
             if (requiresNativeReview(app, layer, control)) {
                 return NATIVE_CAMERA.equals(app.activity()) || NATIVE_PHOTOS.equals(app.activity())
+                    || (NATIVE_NOTES.equals(owner) && NOTE_PIN_ACTIONS.contains(control))
                     || (NATIVE_MAPS.equals(app.activity()) && MAPS_RECENTER.equals(control))
                     || (NATIVE_INBOX.equals(app.activity()) && !INBOX_COMPOSE.equals(layer))
                     || (NATIVE_FILES.equals(app.activity()) && "Scan document".equals(control.label()))
@@ -1563,6 +1574,11 @@ final class AlphaNativeScreen {
                 return change + "\n\n" + owner + "\n\nThis edits the draft only. It won’t create a folder.";
             }
             if (value == null) {
+                if ("notes".equals(app) && NATIVE_NOTE_OPTIONS.equals(layer) && NOTE_PIN_ACTIONS.contains(control)) {
+                    return "Pin note".equals(control.label())
+                        ? "Notes\n\nThis pins the open note and saves the change. An empty note gets a default title."
+                        : "Notes\n\nThis unpins the open note and saves the change.";
+                }
                 if ("maps".equals(app) && MAPS_RECENTER.equals(control)) {
                     return "Maps\n\nCenter the map on the next location from Android. Map providers may receive requests for this area. Ask Alpha receives no coordinates.";
                 }

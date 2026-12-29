@@ -2003,6 +2003,9 @@ private fun NoteEditorScreen(
                                     label = pinNoteLabel(note.isPinned),
                                     icon = if (note.isPinned) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
                                     palette = palette,
+                                    modifier = Modifier.onGloballyPositioned {
+                                        reportControl(NotesScreenControl.PIN, it) { !menuScroll.isScrollInProgress }
+                                    },
                                     onClick = {
                                         onOverflowChange(false)
                                         onTogglePin()

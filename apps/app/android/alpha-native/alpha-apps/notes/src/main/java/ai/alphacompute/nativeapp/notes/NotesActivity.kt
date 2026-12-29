@@ -549,7 +549,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
                     viewport != null && placed.coordinates.drawnInside(viewport, rowBottom, listObstructions)
                 is NotesScreenControl.ChecklistField, is NotesScreenControl.ChecklistToggle,
                 is NotesScreenControl.FolderChip, NotesScreenControl.CLEAR_FOLDER, NotesScreenControl.SHOW_ALL,
-                NotesScreenControl.MOVE_CHIP, NotesScreenControl.MOVE_MENU, NotesScreenControl.CLOSE_MOVE,
+                NotesScreenControl.PIN, NotesScreenControl.MOVE_CHIP, NotesScreenControl.MOVE_MENU, NotesScreenControl.CLOSE_MOVE,
                 NotesScreenControl.PAUSE_RECORDING, NotesScreenControl.RESUME_RECORDING, NotesScreenControl.CLOSE_TRASH ->
                     placed.coordinates.fullyDrawnBounds()?.let { it.bottom <= rowBottom } == true
                 else -> if (placed.visit == null) {

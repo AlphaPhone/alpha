@@ -3227,9 +3227,24 @@ public final class AlphaFloatingOverlayControllerTest {
         assertNotNull(AlphaNativeScreen.Offer.parse(reminders, List.of(overview), 1));
         assertNotNull(AlphaNativeScreen.Offer.parse(reminders, List.of(overview,
             nativeAction("reminders", "reminders-overview", "button", "Clear")), 1));
+        var customList = nativeAction("reminders", "reminders-overview", "button", "Open list in position 82");
+        var customLists = AlphaNativeScreen.Offer.parse(reminders, List.of(overview, customList), 2);
+        assertNotNull(customLists);
+        assertTrue(customLists.summary().contains("Open list in position 82"));
+        assertNull(AlphaNativeScreen.Offer.parse(reminders, List.of(customList), 2));
+        assertNull(AlphaNativeScreen.Offer.parse(reminders, List.of(overview, customList,
+            nativeAction("reminders", "reminders-overview", "button", "Clear")), 2));
+        for (String suffix : List.of("0", "02", "2 Private", "1000000000")) {
+            assertNull(AlphaNativeScreen.Offer.parse(reminders, List.of(overview,
+                nativeAction("reminders", "reminders-overview", "button", "Open list in position " + suffix)), 2));
+        }
+        customList.getExtras().putString("name", "private");
+        assertNull(AlphaNativeScreen.Offer.parse(reminders, List.of(overview, customList), 2));
         for (String layer : List.of("reminders-search", "reminders-list")) {
             var anchor = layer.equals("reminders-search") ? nativeAction("reminders", layer, "field", "Search reminders")
                 : nativeAction("reminders", layer, "button", "Back");
+            assertNull(AlphaNativeScreen.Offer.parse(reminders, List.of(anchor,
+                nativeAction("reminders", layer, "button", "Open list in position 82")), 2));
             var reminderRow = nativeAction("reminders", layer, "button", "Open reminder in position 82");
             var rows = AlphaNativeScreen.Offer.parse(reminders, List.of(anchor, reminderRow), 2);
             assertNotNull(rows);

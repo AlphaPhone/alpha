@@ -1039,7 +1039,8 @@ function renderRemindersView(S) {
 
   const activeItems = rem.items.filter((i) => !i.done);
   const completedItems = rem.items.filter((i) => i.done);
-  const current = !P.nativeSuite && confirmedReminders(S) && !rem.listDialog && !rem.deleteListId && !rem.manageListId && !rem.dueAlertId;
+  const uncovered = !rem.listDialog && !rem.deleteListId && !rem.manageListId && !rem.dueAlertId;
+  const current = !P.nativeSuite && confirmedReminders(S) && uncovered;
   const blankQuickAdd = rem.quickTitle === "" && rem.quickDay === "none";
   const reminderRows = (items, showList, available) => items.map((item, index) =>
     renderReminderRow(rem, item, showList, current && available && index + 1));
@@ -1137,7 +1138,8 @@ ${esc(rem.agentProposal.dueLabel)} · ${esc(rem.agentProposal.listName)} · ${es
 
             ${ui.listGroup({
               id: "rem-my-lists",
-              rows: rem.lists.map((l) => {
+              rows: rem.lists.map((l, index) => {
+                const available = uncovered && !rem.syncError && !rem.searchQuery && blankQuickAdd;
                 const cnt = activeItems.filter((i) => i.listId === l.id).length;
                 return `<div data-proto-id="rem-list-wrap-${esc(l.id)}">
                   <div style="display:flex;align-items:center">
@@ -1148,7 +1150,7 @@ ${esc(rem.agentProposal.dueLabel)} · ${esc(rem.agentProposal.listName)} · ${es
                         leading: `<span class="rem-list-badge rem-color-${esc(l.color)}">${ui.icon(listIconName(l.icon), "ico-sm")}</span>`,
                         trailing: `<span class="tabular prod-meta">${cnt}</span>`,
                         act: "rem-open-view",
-                        attrs: { "data-view": `List:${l.id}` },
+                        attrs: { "data-view": `List:${l.id}`, ...ui.native(available && (l.isDefault ? "Reminders" : `Open list in position ${index + 1}`)) },
                       })}
                     </div>
                     ${!l.isDefault ? `<div style="padding-right:0.5rem">${ui.iconBtn({ icon: "more", ariaLabel: `Manage ${l.name}`, act: "rem-list-manage", attrs: { "data-id": l.id }, id: `rem-list-mng-${l.id}` })}</div>` : ""}

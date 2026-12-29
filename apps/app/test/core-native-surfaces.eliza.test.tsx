@@ -22,7 +22,7 @@ async function exerciseNativeControls(mine: Parameters<typeof mountCoreScreen>[0
       if (step === undefined) return undefined;
       const { view, layer, operation } = step;
       if (view === "reminders") return { view, layer, text: "Reminders", revision: index + 1, lease, actionable: [0, 1, 2],
-        controls: [{ role: "button", label: "New reminder" }, { role: "field", label: "Search reminders" }, { role: "button", label: "Reminders" }] };
+        controls: [{ role: "button", label: "New reminder" }, { role: "field", label: "Search reminders" }, { role: "button", label: operation.label }] };
       const controls = [operation.type === "screen_fill"
         ? { role: "field", label: operation.label, value: drawerSearch }
         : { role: "button", label: operation.label }];
@@ -79,7 +79,7 @@ async function exerciseNativeControls(mine: Parameters<typeof mountCoreScreen>[0
 describe("Native screen controls", () => {
   const nativeOwner = elizaOwner("core-native-surfaces");
 
-  it('Works the native Launcher, Phone Use HUD, Camera, Reminders and Notes controls (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+  it('Works the native Launcher, Phone Use HUD, Camera, Reminders, Maps and Notes controls (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
     const search = await exerciseNativeControls(nativeOwner(), [
       { view: "launcher", layer: "launcher-home-menu", operation: { type: "screen_press", label: "Apps list" } },
       { view: "launcher", layer: "launcher-apps", operation: { type: "screen_fill", label: "Search apps", value: "Alpha Fixture" } },
@@ -89,6 +89,8 @@ describe("Native screen controls", () => {
       { view: "phone-use-hud", layer: "phone-use-hud-phone", operation: { type: "screen_press", label: "Collapse HUD sheet" } },
       { view: "camera", layer: "camera-mode", operation: { type: "screen_press", label: "Switch to front camera" } },
       { view: "reminders", layer: "reminders-overview", operation: { type: "screen_press", label: "Reminders" } },
+      { view: "reminders", layer: "reminders-overview", operation: { type: "screen_press", label: "Open list in position 2" } },
+      { view: "maps", layer: "maps-credits", operation: { type: "screen_press", label: "Close map credits" } },
       { view: "notes", layer: "notes-list", operation: { type: "screen_press", label: "Open note in position 2" } },
       { view: "notes", layer: "notes-editor", operation: { type: "screen_press", label: "More options" } },
       { view: "notes", layer: "notes-editor-options", operation: { type: "screen_press", label: "Close note options" } },

@@ -1159,7 +1159,7 @@ test('live drafts require the exact host controls and an inert Continue (spec/ap
   const video = '<node class="android.view.View" content-desc="Video" clickable="true" enabled="true" bounds="[4,4][64,42]">'
     + liveNode("Video", 'enabled="true" clickable="false"') + "</node>";
   const cameraView = (controls: string) => liveUi("ai.alphacompute.native.camera", controls);
-  const photoScene = (setting: string, dual = true) => cameraView(shutter + video + (dual ? cameraButton("Switch camera") : "")
+  const photoScene = (setting: string, dual = true) => cameraView(shutter + video + (dual ? cameraButton("Switch to front camera") : "")
     + (setting === "Off" ? cameraButton("Timer: Off")
       : '<node class="android.widget.Button" content-desc="Timer: ' + setting + '" enabled="true" clickable="true" bounds="[1,2][80,34]">'
         + liveNode(setting, 'enabled="true" clickable="false"') + "</node>"));
@@ -1180,6 +1180,14 @@ test('live drafts require the exact host controls and an inert Continue (spec/ap
   const timer = liveJourneys.find((entry) => entry.id === "live-camera-timer");
   expect(preview?.initial(photoScene("Off"))).toBe(true);
   expect(preview?.initial(photoScene("Off", false))).toBe(false);
+  const lens = (buttons: string) => preview?.initial(cameraView(shutter + video + buttons));
+  expect(lens(cameraButton("Switch to back camera"))).toBe(true);
+  expect(lens(cameraButton("Switch to front camera", false))).toBe(false);
+  expect(lens(cameraButton("Switch to back camera") + cameraButton("Switch to front camera"))).toBe(false);
+  expect(lens(cameraButton("Switch camera"))).toBe(false);
+  const lensReply = liveStep("camera-preview").reply;
+  expect(lensReply.test("Camera photo mode\nVisible controls include Video, Switch to front camera.")).toBe(true);
+  expect(lensReply.test("Camera photo mode\nVisible controls include Video, Switch camera.")).toBe(false);
   expect(liveStep("camera-preview").reply.test("Camera photo mode\nVisible controls include Video, Timer: Off.")).toBe(false);
   expect(liveStep("camera-preview").after(photoScene("Off", false))).toBe(false);
   expect(timer?.initial(photoScene("Off", false))).toBe(true);

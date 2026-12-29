@@ -1702,7 +1702,10 @@ const keypad = (two: boolean): Matches => ({ has, fields, labels, buttonEnabled,
 const readyPhoto: Matches = ({ has, buttonEnabled }) => buttonEnabled("Take photo") === true && has("Video")
   && !has("Start recording") && !has("Stop recording") && !has("Cancel timer") && !has("Cancel capture")
   && !has("Dismiss detected code") && !has("No camera hardware detected on this device");
-const dualLensPhoto: Matches = (ui) => readyPhoto(ui) && ui.has("Switch camera");
+const dualLensPhoto: Matches = (ui) => readyPhoto(ui) && (
+  (ui.buttonEnabled("Switch to front camera") === true && !ui.has("Switch to back camera"))
+  || (ui.buttonEnabled("Switch to back camera") === true && !ui.has("Switch to front camera"))
+);
 const photoTimer = (setting: string): Matches => (ui) => readyPhoto(ui) && ui.buttonEnabled("Timer: " + setting, setting) === true;
 const mapMain = (query = ""): Matches => ({ has, field }) =>
   field?.description === "Search" && field.attrs.includes('focused="false"')
@@ -1805,7 +1808,7 @@ export const liveJourneys: readonly LiveJourney[] = [
     id: "live-camera-preview", app: "Camera", criterion: "Ask Alpha identifies camera controls and leaves the synthetic preview in photo mode",
     initial: dualLensPhoto,
     steps: [
-      { prompt: "What controls are visible", reply: /^Camera photo mode\s+Visible controls include (?=.*Video)(?=.*Switch camera)/u, after: dualLensPhoto },
+      { prompt: "What controls are visible", reply: /^Camera photo mode\s+Visible controls include (?=.*Video)(?=.*Switch to (?:front|back) camera)/u, after: dualLensPhoto },
     ],
   },
   {
