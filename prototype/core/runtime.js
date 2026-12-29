@@ -985,6 +985,7 @@ function bootPrototype(config = {}) {
         const before = seen.page.innerHTML;
         const view = S.view;
         const reminder = el.dataset.act === "rem-open-editor" && S.rem.items.find(item => item.id === el.dataset.id);
+        const preset = el.dataset.act === "rem-ed-preset" && S.rem.editor;
         const resume = el.dataset.act === "cal-draft-resume";
         const resumed = resume && P.captureCalendarResume(S, el);
         if (resume && !resumed) return "The screen changed. Ask again.";
@@ -1002,6 +1003,12 @@ function bootPrototype(config = {}) {
         if (reminder && (after?.page.dataset.protoId !== "view-rem-editor" || S.rem.editor?.id !== reminder.id ||
             !["title", "notes"].every(key => after.controls.some(c => c.el.dataset.field === key && c.el.value === reminder[key])))) {
           return "I couldn’t confirm that action.";
+        }
+        if (preset) {
+          const { field, val } = el.dataset;
+          const input = after?.page.querySelector(`input[data-field="${field}"]`);
+          return S.rem.editor === preset && after?.page.dataset.protoId === "view-rem-editor" && input?.value === val && preset[field] === val
+            ? "Pressed “" + label + "”." : "I couldn’t confirm that action.";
         }
         if (el.dataset.act === "cal-search-reset") {
           return !el.isConnected && after?.page.querySelector('[data-input="cal-search"]')?.value === ""

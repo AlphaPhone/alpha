@@ -397,7 +397,7 @@ it('Keeps See screen with the owner and withholds native Ask Alpha reads and pre
   expect(await ask("Describe this screen")).toContain("Phone Use");
 });
 
-it('Opens a reminder by its current position in the overview, search and All without moving a draft (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+it('Opens a reminder by its current position in the overview, search and All without moving a draft (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/reminders/editor.md, "Story: Create and edit a reminder safely")', async () => {
   const { ask, phone, page, submit } = await preview("index");
   await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Reminders");
   const quick = phone.getByRole("textbox", { name: "Quick add reminder" });
@@ -415,6 +415,19 @@ it('Opens a reminder by its current position in the overview, search and All wit
     await submit("Press Back");
   };
   await openAt(2);
+  await submit("Press New reminder");
+  const date = phone.getByLabel("Due date", { exact: true });
+  const time = phone.getByLabel("Due time", { exact: true });
+  await submit("Press Afternoon (1 PM)");
+  expect(await date.inputValue()).toBe("2026-12-09");
+  expect(await time.inputValue()).toBe("13:00");
+  await submit("Press Next week");
+  expect(await date.inputValue()).toBe("2026-12-16");
+  expect(await ask("Press Next week")).toContain("Pressed");
+  await submit("Fill Due time with 14:30");
+  await phone.getByRole("button", { name: "Approve" }).click();
+  expect(await time.inputValue()).toBe("14:30");
+  await submit("Press Back");
   await quick.fill("Private errand");
   await second.evaluate(row => row.scrollIntoView({ block: "center" }));
   expect(await ask("What controls are visible")).not.toMatch(/Private errand|hardware BOM|Open reminder in position/);
@@ -1318,13 +1331,20 @@ it('Requires an owner review and limits Undo to five seconds on this visit (spec
   expect(await control("cal-rem-done").isEnabled()).toBe(true);
 });
 
-it('Offers only Back from a native reminder and returns to the same Calendar day (spec/app/calendar/index.md, "Story: See reminders among my events")', async () => {
+it('Offers only Back from a native reminder and returns to the same Calendar day (spec/app/calendar/index.md, "Story: See reminders among my events"; spec/app/calendar/index.md, "Story: Move through the days")', async () => {
   const { page, phone, ask, submit, scenario } = await preview("index");
   await selectNativeBuild(page);
   const jump = page.getByRole("combobox", { name: "Jump to app" });
   await jump.selectOption("Calendar");
   const control = (id: string) => phone.locator(`[data-proto-id="${id}"]`);
   await control("cal-wday-2026-12-08").click();
+  await submit("Press Next week");
+  await control("cal-wday-2026-12-15").waitFor();
+  const nextWeek = await ask("What controls are visible");
+  expect(nextWeek).toContain("Choose date 2026-12-16");
+  expect(nextWeek).not.toContain("Choose date 2026-12-15");
+  await submit("Press Previous week");
+  await control("cal-block-r-5").waitFor();
   expect(await control("cal-block-r-5").getAttribute("aria-label")).toContain("Completed");
   await control("cal-search-btn").click();
   await control("cal-search-input").fill("battery");

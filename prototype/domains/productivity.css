@@ -126,6 +126,13 @@
   flex-shrink: 0;
 }
 
+.cal-week-strip:has(> .icon-btn) {
+  grid-template-columns: auto repeat(7, minmax(0, 1fr)) auto;
+  align-items: center;
+  column-gap: 0;
+  padding-inline: 0;
+}
+
 .cal-day-btn {
   display: flex;
   flex-direction: column;
