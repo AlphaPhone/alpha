@@ -48,6 +48,7 @@ export type ConfirmedPress = (setting: string, press: () => boolean) => Promise<
 interface ExposedControl {
   readonly control: ScreenControl
   readonly controlVisit: object | undefined
+  readonly subviews: ReturnType<typeof controlSubviews>
   readonly choiceOwner?: object
 }
 
@@ -109,7 +110,8 @@ export function nativePressTarget(offer: NativeScreenOffer, words: string): Scre
     return lens || requested === normalLabel(offer.text ?? "") ? "unavailable" : undefined
   }
   const { control } = choice
-  if (control.role === "tab" && control.value === "selected") return "unavailable"
+  if (control.value === "selected" && (control.role === "tab"
+    || (control.role === "option" && offer.actionable?.includes(offer.controls.indexOf(control)) === false))) return "unavailable"
   if (lens && (control.role !== "button" || control.disabled || offer.actionable?.includes(offer.controls.indexOf(control)) === false)) return "unavailable"
   return control
 }
@@ -188,9 +190,9 @@ export function publicScreenFocus(request: string, view: string | undefined): Sc
   if ((view === undefined || view === "clock") && timerPresets.test(request)) return { role: "preset", enabledOnly: true }
   const topic = (controlQuestion.exec(request) ?? listControls.exec(request))?.[1]?.toLowerCase()
   const enabledOnly = /\b(?:available|enabled)\b/iu.test(request)
-  if (topic === "controls" && enabledOnly) return { role: "control", enabledOnly }
+  if (topic === "controls") return { role: "control", enabledOnly }
   if (topic === "fields" || topic === "buttons") return { role: topic === "fields" ? "field" : "button", enabledOnly }
-  return topic || explicitScreenRead.test(request) || panelQuestion.test(request) ? "screen" : undefined
+  return explicitScreenRead.test(request) || panelQuestion.test(request) ? "screen" : undefined
 }
 
 /** A whole request to read the active view from the same observation the turn could send. */
@@ -519,6 +521,14 @@ function forAssistant(seen: SeenScreen, reviewWaits = false): SeenScreen {
   return { ...seen, controls }
 }
 
+function controlSubviews(element: Element) {
+  const visits: { root: Element; layer: number | undefined; mount: number | undefined }[] = []
+  for (let root = element.closest("[data-alpha-subview]"); root !== null; root = root.parentElement?.closest("[data-alpha-subview]") ?? null) {
+    visits.push({ root, layer: layerVisit(root), mount: layerVisit(root, "mount") })
+  }
+  return visits
+}
+
 /** What a told turn sent now tells the agent the view in front draws, bound to the observation's `view` and `revision`; nothing from a sensitive or withheld view, and no answer of the question in front while a review card waits for the owner's yes. */
 export function screenShown(view: string, revision: number, sensitive: boolean, told: boolean, reviewWaits: boolean, ownerWords?: string): CapturedScreen | undefined {
   const page = frontDocument()
@@ -539,7 +549,7 @@ export function screenShown(view: string, revision: number, sensitive: boolean, 
   for (const { element, control, choice } of seen.controls) {
     if (control.disabled || !described.has(control)) continue
     const controlVisit = screenControlVisit(element)
-    if (controlVisit !== false) exposed.set(element, { control, controlVisit, choiceOwner: choice?.owner })
+    if (controlVisit !== false) exposed.set(element, { control, controlVisit, subviews: controlSubviews(element), choiceOwner: choice?.owner })
   }
   return { description, place: { kind: "dom", root, layer, tab, heading, exposed, layerVisit: open,
     homeAddVisit: view === "home" && layer !== undefined ? homeAddVisitOf(root) : undefined } }
@@ -553,13 +563,17 @@ const publicNativeChoices: readonly {
   role: "option" | "toggle" | "tab"
   labels?: ReadonlySet<string>
 }[] = [
-  { view: "camera", layer: "camera-photo", role: "option", labels: new Set(["Flash off", "Flash auto", "Flash on"]) },
-  { view: "camera", layer: "camera-video", role: "option", labels: new Set(["Light off", "Light on"]) },
+  { view: "camera", layer: "camera-photo", role: "option", labels: new Set(["Flash off", "Flash auto", "Flash on", "0.5x", "1x", "2x"]) },
+  { view: "camera", layer: "camera-video", role: "option", labels: new Set(["Light off", "Light on", "0.5x", "1x", "2x"]) },
   { view: "clock", layer: "clock-new-alarm", role: "toggle", labels: alarmSwitches },
   { view: "clock", layer: "clock-edit-alarm", role: "toggle", labels: alarmSwitches },
   { view: "clock", layer: "clock-snooze", role: "option", labels: new Set(["5m", "10m", "15m", "20m", "30m"]) },
+  { view: "contacts", layer: "contacts-list", role: "option", labels: new Set(["All"]) },
+  { view: "contacts", layer: "contacts-favorites", role: "option", labels: new Set(["Favorites"]) },
   { view: "contacts", layer: "contacts-new", role: "option",
     labels: new Set(["Phone Mobile", "Phone Home", "Phone Work", "Phone Other", "Email Personal", "Email Work", "Email Other"]) },
+  { view: "notes", layer: "notes-editor", role: "option",
+    labels: new Set(["Default tint", "Sage tint", "Sand tint", "Mist tint", "Terracotta tint"]) },
   { view: "phone", layer: "phone-recents", role: "option", labels: new Set(["All calls", "Missed"]) },
   { view: "settings", layer: "settings-os-themes", role: "option" },
   { view: "settings", layer: "settings-os-notifications", role: "option" },
@@ -600,7 +614,7 @@ interface Named {
   readonly target: OfferedControl
 }
 
-function named(operation: ScreenOperation, visit: ScreenVisit | undefined, nextVisit?: object): Named | undefined {
+function named(operation: ScreenOperation, visit: ScreenVisit | undefined, readback?: ReturnType<typeof prepareHtmlScreenFill>): Named | undefined {
   const page = frontDocument()
   if (page === undefined || visit?.place.kind !== "dom") return undefined
   const seen = seeScreen(page)
@@ -615,13 +629,18 @@ function named(operation: ScreenOperation, visit: ScreenVisit | undefined, nextV
   if (choice.kind !== "one" || choice.control.label !== operation.label) return undefined
   const { one: target, label, role } = choice.control
   const exposed = place.exposed.get(target.element)
+  if (exposed === undefined) return undefined
+  const subviews = controlSubviews(target.element)
+  const scope = readback === undefined ? "layer" : "mount"
+  if (subviews.length !== exposed.subviews.length || subviews.some((current, index) =>
+    current.root !== exposed.subviews[index]?.root || current[scope] !== exposed.subviews[index]?.[scope])) return undefined
   const controlVisit = screenControlVisit(target.element)
   if (visit.view === "wallet" && role === "tab" && target.control.value === "selected") return undefined
   const closesHomeAdd = role === "button" && label === "Close Add to Home" && target.element.hasAttribute("data-screen-press-receipt")
   const insideHome = homeAdd ? (target.element.hasAttribute("data-home-add-row") || closesHomeAdd) && place.root.contains(target.element)
     : home?.contains(target.element) === true
-  return !target.control.disabled && exposed?.control.label === label && exposed.control.role === role
-    && (nextVisit ?? exposed.controlVisit) === controlVisit && exposed.choiceOwner === target.choice?.owner
+  return !target.control.disabled && exposed.control.label === label && exposed.control.role === role
+    && (readback?.nextVisit ?? exposed.controlVisit) === controlVisit && exposed.choiceOwner === target.choice?.owner
     && !screenObserveOnly(target.element) && (!atHome || (label === visit.homeLabel && insideHome))
     ? { seen: { ...seen, controls }, target: { ...target, control: answering(target.control, exposed.control.answers === true) } } : undefined
 }
@@ -757,7 +776,7 @@ export effect function screenAction(operation: ScreenOperation, current: () => P
         const latest = seeScreen(target.element.ownerDocument)
         const inside = Effect.try(() => place.root.contains(target.element)) catch () => false
         if (!sameScreenPlace(latest, place) || !inside || isScreenTargetProtected(target.element)) return undefined
-      } else if (named(operation, visit, owned.nextVisit)?.target.element !== target.element || isScreenTargetProtected(target.element)) return undefined
+      } else if (named(operation, visit, owned)?.target.element !== target.element || isScreenTargetProtected(target.element)) return undefined
       const confirmed = Effect.try(() => owned.confirmed()) catch () => false
       if (confirmed) return { kind: "applied" } as const
     }

@@ -81,23 +81,28 @@ const controlsMost = 80;
 const screenBytes = 8192;
 const elementsMost = 6000;
 const besideMost = 6;
-const layerVisits = new WeakMap<Element, () => number>();
+type VisitScope = "layer" | "mount";
+const layerVisits = new WeakMap<Element, (scope: VisitScope) => number>();
 
 /** The lifetime of a portal layer, including close and reopen that reuse its node. @throws {never} */
-export function layerVisit(root: Element): number | undefined {
+export function layerVisit(root: Element, scope: VisitScope = "layer"): number | undefined {
   if (root.getAttribute("data-state") === "closed" || root.hasAttribute("hidden")) return undefined;
   const earlier = layerVisits.get(root);
-  if (earlier !== undefined) return earlier();
+  if (earlier !== undefined) return earlier(scope);
   const Observer = root.ownerDocument.defaultView?.MutationObserver;
   if (Observer === undefined) return undefined;
-  let visit = 0;
-  const observer = new Observer((changes) => { visit += changes.length; });
+  const visits = { layer: 0, mount: 0 };
+  const record = (changes: MutationRecord[]) => {
+    visits.layer += changes.length;
+    for (const change of changes) if (change.attributeName !== "data-alpha-suite-layer") visits.mount++;
+  };
+  const observer = new Observer(record);
   const attributeFilter = ["data-state", "hidden", "data-alpha-suite-layer", "data-screen-observe-only"];
   if (root.hasAttribute("data-alpha-subview")) attributeFilter.push("data-alpha-subview", "inert", "aria-hidden");
   observer.observe(root, { attributes: true, attributeFilter });
-  const current = () => { visit += observer.takeRecords().length; return visit; };
+  const current = (which: VisitScope) => { record(observer.takeRecords()); return visits[which]; };
   layerVisits.set(root, current);
-  return current();
+  return current(scope);
 }
 
 /** The document Alpha draws in, or nothing where there is none. @throws {never} */

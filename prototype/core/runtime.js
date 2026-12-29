@@ -849,7 +849,7 @@ function bootPrototype(config = {}) {
       const tile = !native && el.matches(".mw-photo-tile");
       const media = tile && photoGrid?.(el, bounds);
       if (tile && !media) continue;
-      if ((action === "cal-open-invitation" || action === "rem-open-editor") &&
+      if ((action === "cal-open-invitation" || action === "rem-open-editor" || action === "ct-directory-tab") &&
           !fullyPlaced(el.parentElement, viewport, el.parentElement.getBoundingClientRect())) continue;
       if (!native && action === "inbox-folder" && el.dataset.folder === S.inbox.folder) continue;
       let browserTab;
@@ -884,6 +884,7 @@ function bootPrototype(config = {}) {
       }
       if (native && controls.length >= limit) break;
       const choice = native && !field && (S.view === "Settings" || S.view === "Workflows" || action === "phone-filter" ||
+        action === "cam-set-zoom" || action === "note-tint" ||
         action === "clk-ed-day" || action === "clk-ed-vibrate" || action === "clk-ed-choice-pick");
       const checked = action === "rem-quick-day" ? el.getAttribute("aria-pressed") : choice && el.getAttribute("aria-checked");
       const selected = choice && el.getAttribute("aria-pressed") === "true" ||
@@ -949,8 +950,9 @@ function bootPrototype(config = {}) {
       }
       const scoped = topic === "fields" || topic === "buttons";
       const enabledOnly = topic && /\b(?:available|enabled)\b/i.test(text);
-      const offered = scoped ? seen.controls.filter(({ el, field }) => topic === "fields" ? field
-        : !field && el.matches('button:not([role]):not([aria-pressed]),[role="button"],[role="menuitem"]')) : seen.controls;
+      const offered = scoped ? seen.controls.filter(({ el, field, detail }) => topic === "fields" ? field
+        : !field && (seen.native ? detail !== "selected"
+          : el.matches('button:not([role]):not([aria-pressed]),[role="button"],[role="menuitem"]'))) : seen.controls;
       const all = !scoped && seen.native ? offered.concat(seen.presets) : offered;
       const visible = enabledOnly ? all.filter(({ disabled }) => !disabled) : all;
       const labels = visible.map(({ label, field, disabled, detail }) =>
@@ -965,7 +967,7 @@ function bootPrototype(config = {}) {
     const requested = alias && !other ? alias.label.toLowerCase() : press && !exact ? literal.replace(/[.!?]+$/u, "") : literal;
     const find = view => view?.controls.find(c => !c.disabled && c.label.toLowerCase() === requested &&
       (c.field === Boolean(fill) || (c.chooser && view.controls.filter(other => other.name.toLowerCase() === requested).length === 1)) &&
-      !(c.detail === "selected" && (c.el.matches('[role="tab"]') || view.native && c.el.dataset.act === "clk-ed-choice-pick")));
+      !(c.detail === "selected" && (view.native || c.el.matches('[role="tab"]'))));
     const target = find(seen);
     if (!target) return "I couldn’t find that available control on this screen.";
     const videoPosition = seen.native && S.view === "Photos" && seen.title === "Video viewer" &&
@@ -1007,6 +1009,9 @@ function bootPrototype(config = {}) {
         const after = screenControls();
         if (media && !media.arrived(after?.page)) return "I couldn’t confirm that action.";
         if (browserTab && !browserTab.arrived(after)) return "I couldn’t confirm that action.";
+        if (seen.native && (el.dataset.act === "cam-set-zoom" || el.dataset.act === "note-tint") &&
+            !after?.controls.some(c => c.label === label && c.detail === "selected" &&
+              c.el.dataset.act === el.dataset.act && c.el.dataset.id === el.dataset.id)) return "I couldn’t confirm that action.";
         if (resumed && !resumed(after?.page)) return "I couldn’t confirm that action.";
         if (el.dataset.clearInput) {
           const cleared = after?.controls.some(c => c.el.dataset.input === el.dataset.clearInput && c.el.value === "");

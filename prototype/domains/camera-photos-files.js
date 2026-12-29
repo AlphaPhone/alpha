@@ -325,7 +325,7 @@ function renderCamera(S, ctx) {
         ${C.focusPt ? `<span class="mw-camera-focus-box" style="left:${C.focusPt.x}%;top:${C.focusPt.y}%" role="status" aria-label="Camera focus applied" data-proto-id="camera-focus-box"></span>` : ""}
       </button>
       ${!C.recording && (!P.nativeSuite || hasFlash) ? `<div class="mw-camera-zoom-row" role="group" aria-label="Zoom" data-proto-id="camera-zoom-row">
-        ${zoomStops.filter(z => !P.nativeSuite || z.val <= 20).map((z) => `<button type="button" class="mw-camera-zoom-btn${C.zoom === z.val ? " active" : ""}" data-act="cam-set-zoom" data-zoom="${z.val}" aria-pressed="${C.zoom === z.val}" data-proto-id="camera-zoom-${z.val}"${live && C.zoom !== z.val ? ` data-native-control="${z.val / 10}x"` : ""}>${P.nativeSuite ? z.val / 10 + "x" : esc(z.label)}</button>`).join("")}
+        ${zoomStops.filter(z => !P.nativeSuite || z.val <= 20).map((z) => `<button type="button" class="mw-camera-zoom-btn${C.zoom === z.val ? " active" : ""}" data-act="cam-set-zoom" data-zoom="${z.val}" aria-pressed="${C.zoom === z.val}" data-proto-id="camera-zoom-${z.val}"${live ? ` data-native-control="${z.val / 10}x"` : ""}>${P.nativeSuite ? z.val / 10 + "x" : esc(z.label)}</button>`).join("")}
       </div>` : ""}
     </div>`;
   }

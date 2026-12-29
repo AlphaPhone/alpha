@@ -317,10 +317,13 @@ describe("Browser hit-test", () => {
       expect(captured?.description.truncated).toBe(true);
       expect(JSON.stringify(captured?.description)).not.toContain("東京");
       expect(new TextEncoder().encode(JSON.stringify(captured?.description)).byteLength).toBeLessThanOrEqual(8192);
-      const read = screenReadCommand("List the visible fields", captured);
-      const reply = read && screenReadReply(read, true);
-      expect(reply).toContain(label(rows));
-      expect(reply).not.toContain(label(1));
+      expect(captured?.description.controls.map(({ label }) => label)).toContain(label(1));
+      for (const words of ["List the visible fields", "What controls are visible?"]) {
+        const read = screenReadCommand(words, captured);
+        const reply = read && screenReadReply(read, true);
+        expect(reply).toContain(label(rows));
+        expect(reply).not.toContain(label(1));
+      }
       expect(screenRunNow({ type: "screen_fill", label: label(rows), value: "京都" }, false, visit)).toBe("ControlRunsNow");
     } finally {
       form.remove();
@@ -11817,7 +11820,21 @@ describe("Browser hit-test", () => {
     await actThin("Menu");
     const blankMenu = suiteOffer();
     expect(blankMenu?.controls.map(({ label }) => label)).toEqual(["Close menu", "New tab", libraryLabel]);
-    const earlierLibrary = blankMenu?.controls.find(({ label }) => label === libraryLabel)?.id;
+    const clippedLibrary = blankMenu?.controls.find(({ label }) => label === libraryLabel)?.id;
+    expect(clippedLibrary).toBeTypeOf("string");
+    const scrollPanel = menuPanel.element();
+    if (!(scrollPanel instanceof HTMLElement)) throw new Error("Browser menu did not open");
+    const libraryRow = page.getByRole("button", { name: libraryLabel, exact: true }).element();
+    const rowBox = libraryRow.getBoundingClientRect();
+    scrollPanel.style.maxHeight = `${rowBox.top + rowBox.height / 2 - scrollPanel.getBoundingClientRect().top}px`;
+    expect(libraryRow.getBoundingClientRect().top).toBeLessThan(scrollPanel.getBoundingClientRect().bottom);
+    expect(libraryRow.getBoundingClientRect().bottom).toBeGreaterThan(scrollPanel.getBoundingClientRect().bottom);
+    expect(suiteBridge()?.perform(clippedLibrary ?? "")).toBe("refused");
+    expect(suiteOffer()?.controls.map(({ label }) => label)).toEqual(["Close menu", "New tab"]);
+    libraryRow.scrollIntoView({ block: "center" });
+    await expect.poll(() => suiteOffer()?.controls.map(({ label }) => label)).toContain(libraryLabel);
+    scrollPanel.style.removeProperty("max-height");
+    const earlierLibrary = suiteOffer()?.controls.find(({ label }) => label === libraryLabel)?.id;
     expect(earlierLibrary).toBeTypeOf("string");
     await userEvent.keyboard("{Escape}");
     await expect.element(menuPanel).not.toBeInTheDocument();
