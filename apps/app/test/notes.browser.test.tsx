@@ -2335,6 +2335,11 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
   expect(read()?.offer?.layer).toBe("notes-list");
   expect(host.alphaSuiteScreen?.perform(approvedBack, undefined, true)).toBe("refused");
   const reopened = page.getByRole("button", { name: `Open ${renamed}`, exact: true });
+  await expect.element(reopened).toBeVisible();
+  const returnedSearch = page.getByRole("searchbox", { name: "Search notes", exact: true });
+  await expect.element(returnedSearch).toHaveValue(query);
+  await pressNamed("Clear search");
+  await expect.element(returnedSearch).toHaveValue("");
   await reopened.click();
   await expect.element(field).toHaveValue("");
   await expect.poll(() => savedChecklist()?.format?.data.items).toEqual([

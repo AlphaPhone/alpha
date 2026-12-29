@@ -1857,7 +1857,7 @@ const ListedNotes = memo(function ListedNotes({ runtime, visit, covered, availab
   const pinned = visible.filter((item) => item.pinned);
   const others = visible.filter((item) => !item.pinned);
   const emptyActions = searching ? (
-    <Button {...search?.clear} variant="secondary" onClick={() => onQueryChange("")}>Clear search</Button>
+    <Button data-alpha-notes-search="" {...search?.clear} variant="secondary" onClick={() => onQueryChange("")}>Clear search</Button>
   ) : !selecting && state.filter === 0 && (canNewNote || canStartRecord || refreshingEmpty) ? (
     <div key={`${state.owner}/${state.version}/${state.shelf}`} data-alpha-notes-empty-actions="" className="flex flex-wrap items-center justify-center gap-2.5">
       {(canNewNote || refreshingEmpty) && (
@@ -2187,7 +2187,7 @@ function NotesSearchToolbar({ query, onQueryChange, layout, onToggleLayout, sear
   readonly onToggleLayout: () => void;
 }) {
   return (
-    <div className="mb-2 flex items-center gap-2">
+    <div data-alpha-notes-search="" className="mb-2 flex items-center gap-2">
       <SearchField
         {...search?.field}
         clearButtonProps={search?.clear}
