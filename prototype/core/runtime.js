@@ -877,7 +877,8 @@ function bootPrototype(config = {}) {
       const choice = native && !field && (S.view === "Settings" || S.view === "Workflows" || action === "phone-filter" ||
         action === "clk-ed-day" || action === "clk-ed-vibrate" || action === "clk-ed-choice-pick");
       const checked = action === "rem-quick-day" ? el.getAttribute("aria-pressed") : choice && el.getAttribute("aria-checked");
-      const selected = choice && el.getAttribute("aria-pressed") === "true" || el.dataset.choiceReturn && el.getAttribute("aria-selected") === "true";
+      const selected = choice && el.getAttribute("aria-pressed") === "true" ||
+        (el.dataset.choiceReturn || el.matches('[role="tab"]')) && el.getAttribute("aria-selected") === "true";
       const detail = chooser ? el.value : checked === "true" ? "on" : checked === "false" ? "off" : selected ? "selected" : "";
       controls.push({ el, name, field, chooser, disabled, detail, clockRow, browserTab, media });
     }
@@ -906,7 +907,8 @@ function bootPrototype(config = {}) {
       ?? /^(?:what|which) (controls|buttons|fields) (?:(?:are (?:visible|available|enabled|shown)|can you see)(?: here)?|(?:are (?:(?:visible|available|enabled|shown) )?on|can you see on) (?:(?:the current|the|this|my) )?screen)(?: right now)?[?.!]?$/iu.exec(text);
     const topic = list?.[1].toLowerCase();
     const presets = S.view === "Clock" && /^(?:please )?(?:(?:which|what) (?:(?:timer )?preset durations|timer presets) (?:can I choose|are available)|(?:list|name) (?:the )?(?:available )?(?:(?:timer )?preset durations|timer presets))(?: here)?[?.!]?$/i.test(text);
-    const read = presets || topic || /^(?:describe (?:the |this |my )?screen|what do you see(?: on (?:the )?screen)?)[.?!]?$/i.test(text)
+    const tabQuestion = /^(?:which|what) tab is (?:currently )?(?:selected|active)(?: (?:here|right now))?[?.!]?$/iu.test(text);
+    const read = presets || tabQuestion || topic || /^(?:describe (?:the |this |my )?screen|what do you see(?: on (?:the )?screen)?)[.?!]?$/i.test(text)
       || /^(?:which|what) (?:panel|screen|view) is (?:open|visible)(?: right now)?(?: and which fields are on it)?[?.!]?$/i.test(text);
     const command = text.replace(/^(?:please[ ,]+|(?:can|could|would) you (?:please )?)/iu, "");
     const press = /^(?:press|tap|click) (.+)$/i.exec(command);
@@ -919,6 +921,11 @@ function bootPrototype(config = {}) {
     }
     if (!seen) return "I can’t use this screen.";
     if (read) {
+      if (tabQuestion) {
+        const [active, other] = seen.controls.filter(({ el, detail }) => el.matches('[role="tab"]') && detail === "selected");
+        return active && !other && !active.disabled ? S.view + " has the “" + active.label + "” tab selected."
+          : "I can’t tell which tab is selected here.";
+      }
       if (presets) {
         const available = seen.presets.filter(({ disabled }) => !disabled).map(({ label }) => label);
         return seen.title + "\n\n" + (available.join(", ") || "I don’t see any available preset durations here.");
@@ -941,7 +948,7 @@ function bootPrototype(config = {}) {
     const requested = alias && !other ? alias.label.toLowerCase() : press && !exact ? literal.replace(/[.!?]+$/u, "") : literal;
     const find = view => view?.controls.find(c => !c.disabled && c.label.toLowerCase() === requested &&
       (c.field === Boolean(fill) || (c.chooser && view.controls.filter(other => other.name.toLowerCase() === requested).length === 1)) &&
-      !(view.native && c.detail === "selected" && c.el.dataset.act === "clk-ed-choice-pick"));
+      !(c.detail === "selected" && (c.el.matches('[role="tab"]') || view.native && c.el.dataset.act === "clk-ed-choice-pick")));
     const target = find(seen);
     if (!target) return "I couldn’t find that available control on this screen.";
     const videoPosition = seen.native && S.view === "Photos" && seen.title === "Video viewer" &&
