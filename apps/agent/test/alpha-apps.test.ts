@@ -6,7 +6,9 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { capabilitiesHeader, defineRoutes, type ScreenControl } from "@elizaos/agent";
-import { configurePlannerProfile, deviceOwner, deviceTurnPort, turnNotes, viewHostServiceKey } from "@elizaos/agent-host";
+import {
+  configurePlannerProfile, deviceOwner, deviceTurnPort, registerDeviceProposalFamily, turnNotes, unoffered, viewHostServiceKey,
+} from "@elizaos/agent-host";
 import {
   attestDeliveryAudienceFromCanonicalRoom, beginTrustedDeliveryAudienceTurn, buildPlannerToolsFromActions, ChannelType, OWNER_EXCLUSIVE_DISCLOSURE_GATE,
   runWithTrajectoryContext, SecretSwapSession, stringToUuid, validateToolArgs, wrapExternalContent, type AgentRuntime, type Memory,
@@ -4413,6 +4415,54 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask(words, { ...ready, smsCompose: false, hosted: true })).toMatchObject({ toolChoice: "auto" });
         expect(await ask(words + " then approve", ready)).toMatchObject(inference);
         expect(await ask(words, { ...ready, signed: false })).toMatchObject(inference);
+        configurePlannerProfile(runtime, { coreTools: ["DEVICE_CONTROL", "VIEWS"] });
+        const deferredSms = { ...ready, tools: [delegated] };
+        const deferredEmail = { ...inbox, tools: [delegated] };
+        expect(await ask(newMail, { ...deferredEmail, hosted: true })).toMatchObject({ toolChoice: "auto" });
+        const draftAction = { name: draftTool.name, parameters: [
+          { name: "to", description: "Recipient addresses", schema: draftTool.parameters.properties.to },
+        ] };
+        Object.assign(runtime, { actions: [draftAction, { name: proposalTool.name }] });
+        expect(await ask(words, { ...deferredSms, hosted: true })).toMatchObject({ toolChoice: "auto" });
+        Effect.runSync(registerDeviceProposalFamily(runtime, {
+          ...unoffered("telephony"), types: ["sms_compose"], forms: [{
+            types: ["sms_compose"], schema: sms,
+            offered: (device) => device.capabilities.includes("sms.compose.v1") && device.capabilities.includes("sms.compose.v2"),
+          }],
+        }));
+        const smsReview = { type: "sms_compose", target: { kind: "contact", query: "Ada" }, body: "Meet at noon" };
+        expect(await ask(words, deferredSms)).toMatchObject({ toolCalls: [{
+          name: delegated.name, arguments: { action: proposalTool.name, args: { operation: smsReview } },
+        }] });
+        const plannedReview = await ask(words, { ...deferredSms, hosted: true });
+        expect(plannedReview).toMatchObject({ toolChoice: "required", tools: [{ name: delegated.name, parameters: { properties: {
+          action: { enum: [proposalTool.name] }, args: { required: ["operation"], properties: { operation: {
+            required: ["type", "target", "body"], properties: {
+              type: { enum: ["sms_compose"] }, target: { properties: { query: { enum: ["Ada"] } } }, body: { enum: ["Meet at noon"] },
+            },
+          } } },
+        } } }] });
+        expect(JSON.stringify(plannedReview)).not.toMatch(/sms_send|DECIDE_PENDING_REVIEW|"draft"/u);
+        for (const unsafe of [{ smsCompose: false }, { signed: false }, { rendererMetadata: { pendingReviews: [{}] } },
+          { rendererMetadata: { voiceUi: { ...renderer, agentActionMode: "direct-request-v1" } } },
+          { rendererMetadata: { voiceUi: { ...renderer, agentActionMode: "direct-files-only-v1" } } }]) {
+          expect(await ask(words, { ...deferredSms, hosted: true, ...unsafe })).toMatchObject({ toolChoice: "auto" });
+        }
+        expect(await ask(newMail, deferredEmail)).toMatchObject({ toolCalls: [{
+          name: delegated.name, arguments: { action: draftTool.name, args: { to: [emailReference] } },
+        }] });
+        const plannedDraft = await ask(newMail, { ...deferredEmail, hosted: true });
+        expect(plannedDraft).toMatchObject({ toolChoice: "required", tools: [{ name: delegated.name, parameters: { properties: {
+          action: { enum: [draftTool.name] }, args: { required: ["to"], properties: {
+            to: { minItems: 1, maxItems: 1, items: { enum: [emailReference] } },
+          } },
+        } } }] });
+        expect(JSON.stringify(plannedDraft)).not.toContain(email);
+        expect(await ask(newMail + " and send", { ...deferredEmail, hosted: true })).toMatchObject({ toolChoice: "auto" });
+        expect(await ask(newMail, { ...deferredEmail, shownPrefix: newMail, hosted: true })).toMatchObject({ toolChoice: "auto" });
+        Object.assign(runtime, { actions: [{ ...draftAction, parameters: [] }] });
+        expect(await ask(newMail, { ...deferredEmail, hosted: true })).toMatchObject({ toolChoice: "auto" });
+        Reflect.deleteProperty(runtime, "actions");
         configurePlannerProfile(runtime, { coreTools: ["VIEWS", proposalTool.name] });
         expect(await ask("Take me home", timers)).toMatchObject(inference);
         const fields = "Which panel is open and which fields are on it?";

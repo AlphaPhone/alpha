@@ -1,7 +1,10 @@
 // spec/agent/index.md, "A proposed device step goes through eliza's device-action module, and the phone says which steps it takes"
 import { randomUUID } from "node:crypto";
 import { chooseScreenControl, literalScreenFill, readTurnContext, screenControlRun, type DeviceOperation, type ScreenControl, type ScreenDescription } from "@elizaos/agent";
-import { deviceTurnFor, GET_LIVE_CONTEXT_NAME, plannerProfileOf, RUN_ACTION_NAME, turnNotes, viewHostServiceKey, type DeviceTurn } from "@elizaos/agent-host";
+import {
+  deviceTurnFor, directRequests, GET_LIVE_CONTEXT_NAME, offeredDeviceOpTypes, plannerProfileOf, registeredDeviceOpSchemas,
+  RUN_ACTION_NAME, showsReviewCards, turnNotes, viewHostServiceKey, type DeviceTurn,
+} from "@elizaos/agent-host";
 import { getTrajectoryContext, SecretSwapSession, serviceOf, validateUuid, wrapExternalContent, type IAgentRuntime, type Memory } from "@elizaos/core";
 import { Option, Schema } from "effect";
 import { localTimeLeft } from "../../gen/agent.ts";
@@ -259,7 +262,7 @@ type ScreenTarget = { readonly turn: DeviceTurn; readonly tool: Record<string, u
   | { readonly name: "VIEWS"; readonly view: string; readonly navigationOnly: boolean }
   | { readonly name: "INBOX_COMPOSE_EMAIL"; readonly recipient: string }
   | { readonly name: typeof PROPOSE_DEVICE_ACTION; readonly review: Extract<DeviceOperation, { type: "sms_compose"; target: unknown }>; readonly branch: Record<string, unknown> }
-  | { readonly name: typeof PROPOSE_DEVICE_ACTION; readonly operation: NamedScreenOperation; readonly deferred?: boolean }
+  | { readonly name: typeof PROPOSE_DEVICE_ACTION; readonly operation: NamedScreenOperation }
 );
 
 function filesViewFor(request: string): string | undefined {
@@ -490,13 +493,12 @@ async function screenTarget(
   const name = opening || systemCheck ? "VIEWS" : recipient ? "INBOX_COMPOSE_EMAIL" : PROPOSE_DEVICE_ACTION;
   const toolRecords = tools.map(asRecord);
   const [directTool, ...duplicates] = toolRecords.filter((item) => item.name === name);
-  const [runActionTool, ...runActionDuplicates] = name === PROPOSE_DEVICE_ACTION
+  const [runActionTool, duplicateRunAction] = !directTool && name !== "VIEWS"
     ? toolRecords.filter((item) => item.name === RUN_ACTION_NAME)
     : [];
-  const deferredRunAction = directTool === undefined && name === PROPOSE_DEVICE_ACTION
-    && runActionTool !== undefined && runActionDuplicates.length === 0
-    && (homeEdit || !sms)
-    && (!Array.isArray(runtime.actions) || runtime.actions.some((action) => action.name === PROPOSE_DEVICE_ACTION));
+  const [action, duplicateAction] = runActionTool ? runtime.actions?.filter((item) => item.name === name) ?? [] : [];
+  const deferredRunAction = runActionTool !== undefined && !duplicateRunAction && !duplicateAction
+    && (action !== undefined || (!sms && !recipient && !Array.isArray(runtime.actions)));
   const tool = directTool ?? (deferredRunAction ? runActionTool : undefined);
   if (!tool || duplicates.length) return undefined;
   const message = await liveTurnMessage(runtime, signal);
@@ -582,12 +584,29 @@ async function screenTarget(
     return { turn, tool, name: "VIEWS", view, navigationOnly };
   }
   if (!screen) return undefined;
+  if (sms || recipient) {
+    const { content } = turn.message;
+    const metadata = asRecord(content.metadata);
+    if (turn.signal.aborted || turn.message.agentId !== runtime.agentId || message.agentId !== runtime.agentId
+      || message.entityId !== turn.message.entityId || message.roomId !== turn.message.roomId
+      || content.source !== "device" || (message.content.source !== undefined && message.content.source !== "device")
+      || content.task !== undefined || (content.channelType !== undefined && content.channelType !== "DM" && content.channelType !== "VOICE_DM")
+      || content.text !== turn.ownerText || (message.content.text !== turn.ownerText && message.content.text !== request)
+      || browserPage || reviewedEmail || useSelectedVoiceNoteTranscript || metadata.quote !== undefined
+      || metadata.pendingReviews !== undefined || metadata.replyToMessageId !== undefined || screen.view !== observation.view
+      || (message.content.metadata !== undefined && JSON.stringify(readTurnContext(message).screen) !== JSON.stringify(screen))) return undefined;
+    if (deferredRunAction && (!Array.isArray(schema.required) || !schema.required.includes("action") || !schema.required.includes("args")
+      || schema.required.some((key) => key !== "cue" && key !== "action" && key !== "args"))) return undefined;
+  }
   if (sms) {
     const [, query, body] = sms;
-    const offered = asRecord(properties.operation).anyOf;
+    if (deferredRunAction && !offeredDeviceOpTypes(runtime, turn).includes("sms_compose")) return undefined;
+    const offered = deferredRunAction
+      ? registeredDeviceOpSchemas(runtime).filter((op) => op.family === "telephony" && op.type === "sms_compose").map((op) => op.schema)
+      : asRecord(properties.operation).anyOf;
     if (!query || !body?.trim() || query.length > 128 || /\b(?:and|or|then|to|not|all)\b/iu.test(query)
-      || screen.view !== "home" || screen.layer !== undefined || turn.ownerText !== request || turn.message.content.text !== request
-      || asRecord(turn.message.content.metadata).pendingReviews !== undefined || !Array.isArray(offered)
+      || screen.view !== "home" || screen.layer !== undefined || turn.ownerText !== request || !Array.isArray(offered)
+      || !turn.capabilities.includes("sms.compose.v2") || !showsReviewCards(turn)
       || request.includes("__ELIZA_") || new SecretSwapSession().substituteText(request) !== request) return undefined;
     const [branch, other] = offered.map(asRecord).filter((item) => {
       const fields = asRecord(item.properties);
@@ -600,20 +619,22 @@ async function screenTarget(
     });
     if (!branch || other) return undefined;
     const review = { type: "sms_compose", target: { kind: "contact", query }, body } as const satisfies DeviceOperation;
+    if (directRequests(turn, "telephony", review)) return undefined;
     const admitted = turn.admit(review)?.operation;
     if (admitted?.type !== "sms_compose" || !("target" in admitted) || admitted.target.kind !== "contact"
       || admitted.target.query !== query || admitted.body !== body || "draft" in admitted) return undefined;
     return { turn, tool, name: PROPOSE_DEVICE_ACTION, review, branch };
   }
   if (recipient) {
-    const to = asRecord(properties.to);
+    const [address, duplicate] = action?.parameters?.filter((param) => param.name === "to") ?? [];
+    const to = asRecord(deferredRunAction ? address?.schema : properties.to);
     const entry = turn.swapped.find((swap) => swap.kind === "email" && swap.placeholder === recipient);
     const compose = chooseScreenControl(screen.controls, "Compose", false);
     if (screen.view !== "inbox" || screen.layer !== undefined || screen.truncated || compose.kind !== "one"
       || compose.control.role !== "button" || compose.control.disabled || compose.control.label !== "Compose"
-      || to.type !== "array" || asRecord(to.items).type !== "string"
-      || (schema.required !== undefined && (!Array.isArray(schema.required) || schema.required.some((key) => key !== "cue")))
-      || turn.message.content.text !== turn.ownerText) return undefined;
+      || duplicate || to.type !== "array" || asRecord(to.items).type !== "string"
+      || (deferredRunAction ? action?.parameters?.some((param) => param.required && param.name !== "to")
+        : schema.required !== undefined && (!Array.isArray(schema.required) || schema.required.some((key) => key !== "cue")))) return undefined;
     const swaps = getTrajectoryContext()?.secretSwapSession;
     if (entry?.value) {
       if (request.replace(recipient, () => entry.value) !== turn.ownerText) return undefined;
@@ -638,7 +659,7 @@ async function screenTarget(
   const operation = turn.admit(command)?.operation;
   if (operation?.type !== command.type || operation.label !== command.label ||
     (operation.type === "screen_fill" && (command.type !== "screen_fill" || operation.value !== command.value))) return undefined;
-  return { turn, tool, name: PROPOSE_DEVICE_ACTION, operation, ...(deferredRunAction ? { deferred: true } : {}) };
+  return { turn, tool, name: PROPOSE_DEVICE_ACTION, operation };
 }
 
 function slimReadOnlyScreenParams(params: Record<string, unknown>): void {
@@ -762,54 +783,40 @@ export async function planScreenTurn(
   const narrowed: Record<string, unknown> = hasCue
     ? { ...properties, cue: { ...asRecord(properties.cue), enum: [""] } }
     : { ...properties };
+  const deferred = tool.name === RUN_ACTION_NAME;
+  const exactArgs = (fields: Record<string, unknown>) => ({
+    type: "object", additionalProperties: false, required: Object.keys(fields), properties: fields,
+  });
+  let args: Record<string, unknown> | undefined;
   let instruction: string;
   if (target.name === "INBOX_COMPOSE_EMAIL") {
-    const to = { type: "array", minItems: 1, maxItems: 1, items: { type: "string", enum: [target.recipient] } };
-    params.tools = [{ ...tool, parameters: {
-      type: "object",
-      additionalProperties: false,
-      required: hasCue ? ["cue", "to"] : ["to"],
-      properties: hasCue ? { cue: narrowed.cue, to } : { to },
-    } }];
-    params.messages = [{ role: "user", content: request + HOST_NOTE_SEPARATOR + (hasCue
-      ? "Call INBOX_COMPOSE_EMAIL with the exact single recipient in to and an empty cue. Open a local draft only."
-      : "Call INBOX_COMPOSE_EMAIL with the exact single recipient in to. Open a local draft only.") }];
-    params.toolChoice = "required";
-    return;
-  }
-  if ("review" in target) {
+    args = { to: { type: "array", minItems: 1, maxItems: 1, items: { type: "string", enum: [target.recipient] } } };
+    instruction = "Open a local draft only. Copy the single recipient exactly into to.";
+  } else if ("review" in target) {
     const { review, branch } = target;
     if (review.target.kind !== "contact") return;
     const to = { type: "object", additionalProperties: false, required: ["kind", "query"], properties: {
       kind: { type: "string", enum: ["contact"] }, query: { type: "string", enum: [review.target.query] },
     } };
-    narrowed.operation = { anyOf: [{ ...branch, required: ["type", "target", "body"], additionalProperties: false, properties: {
+    const operation = exactArgs({
       type: asRecord(branch.properties).type, target: to, body: { type: "string", enum: [review.body] },
-    } }] };
+    });
+    args = { operation: deferred ? operation : { anyOf: [operation] } };
     instruction = "Propose sms_compose for the owner's review. Copy the contact name and quoted body exactly. No message has been sent.";
   } else if (target.name === "VIEWS") {
     if (target.navigationOnly) localNavigation.set(target.turn, target.view);
     delete narrowed.note;
     narrowed.view = { ...asRecord(properties.view), enum: [target.view] };
     instruction = "Open the requested view with VIEWS using the view id from the schema.";
-  } else if (target.deferred === true) {
+  } else if (deferred) {
     const command = target.operation;
     const opProps: Record<string, unknown> = {
       type: { type: "string", enum: [command.type] },
       label: { type: "string", enum: [command.label] },
       ...(command.type === "screen_fill" ? { value: { type: "string", enum: [command.value] } } : {}),
     };
-    const opRequired = command.type === "screen_fill" ? ["type", "label", "value"] : ["type", "label"];
-    narrowed.action = { type: "string", enum: [PROPOSE_DEVICE_ACTION] };
-    narrowed.args = {
-      type: "object",
-      additionalProperties: false,
-      required: ["operation"],
-      properties: {
-        operation: { type: "object", additionalProperties: false, required: opRequired, properties: opProps },
-      },
-    };
-    instruction = "Call run_action once using the action and operation fixed by its schema. Do not write a reply before the result.";
+    args = { operation: exactArgs(opProps) };
+    instruction = "Use the action and operation fixed by the schema.";
     const system = "You are Alpha. Use the provided function to propose the owner's request. Only the phone can confirm it.";
     if (typeof params.system === "string" && params.system.length > system.length && !params.system.includes("__ELIZA_CONTACT_")) {
       params.system = system;
@@ -832,16 +839,16 @@ export async function planScreenTurn(
       + JSON.stringify({ ...(hasCue ? { cue: "" } : {}), operation: command });
   }
   const cueNote = hasCue ? " Set cue to an empty string." : "";
-  if ("operation" in target) {
-    params.messages = [{ role: "user", content: request + HOST_NOTE_SEPARATOR + instruction + (target.deferred ? cueNote : "") }];
+  let parameters: Record<string, unknown> = { ...schema, properties: narrowed };
+  if (args) {
+    const fields = deferred ? { action: { type: "string", enum: [target.name] }, args: exactArgs(args) } : args;
+    parameters = exactArgs(hasCue ? { cue: narrowed.cue, ...fields } : fields);
+    instruction = "Call " + String(tool.name) + " once. " + instruction + cueNote + " Do not write a reply before the result.";
   } else if (target.name === "VIEWS") {
-    const note = "Only a tool call can perform this request. " + instruction + cueNote + " Do not write a reply before the result.";
-    params.messages = [{ role: "user", content: request + HOST_NOTE_SEPARATOR + note }];
-  } else {
-    const note = "Only a tool call can perform this request. " + instruction + cueNote + " Do not write a reply before the result.";
-    params.messages = [...messages.slice(0, -1), { ...latest, content: String(latest.content) + "\n" + note }];
+    instruction = "Only a tool call can perform this request. " + instruction + cueNote + " Do not write a reply before the result.";
   }
-  params.tools = [{ ...tool, parameters: { ...schema, properties: narrowed } }];
+  params.messages = [{ role: "user", content: request + HOST_NOTE_SEPARATOR + instruction }];
+  params.tools = [{ ...tool, parameters }];
   params.toolChoice = "required";
   const budget = 256 + Buffer.byteLength(JSON.stringify(request));
   if (params.maxTokens === undefined || (typeof params.maxTokens === "number" && params.maxTokens > budget)) params.maxTokens = budget;
@@ -1654,25 +1661,21 @@ export async function exactScreenTool(
     : { text: "[answer] That control isn’t available to Ask Alpha on this screen.", finishReason: "stop", toolCalls: [] };
   const id = `${EXACT_SCREEN_CALL}${randomUUID().replaceAll("-", "")}`;
   const cueArg = asRecord(asRecord(target.tool.parameters).properties).cue !== undefined ? { cue: "" } : {};
-  if (target.name === "INBOX_COMPOSE_EMAIL") {
-    if (!plannerProfileOf(runtime).coreTools?.includes(target.name)) return undefined;
-    return { text: "", finishReason: "tool_calls", toolCalls: [{ id, name: target.name, arguments: { ...cueArg, to: [target.recipient] } }] };
-  }
   if (target.name === "VIEWS") {
     if (!plannerProfileOf(runtime).coreTools?.includes(target.name)) return undefined;
     if (target.navigationOnly) localNavigation.set(target.turn, target.view);
     return { text: "", finishReason: "tool_calls", toolCalls: [{ id, name: target.name, arguments: { ...cueArg, view: target.view } }] };
   }
-  if ("review" in target) {
-    if (!plannerProfileOf(runtime).coreTools?.includes(target.name)) return undefined;
-    return { text: "", finishReason: "tool_calls", toolCalls: [{ id, name: target.name, arguments: { ...cueArg, operation: target.review } }] };
-  }
-  const { turn, operation, deferred } = target;
-  calls.set(turn, { id, operation });
+  const deferred = target.tool.name === RUN_ACTION_NAME;
+  if ("operation" in target) calls.set(target.turn, { id, operation: target.operation });
+  else if (!deferred && !plannerProfileOf(runtime).coreTools?.includes(target.name)) return undefined;
+  const args = target.name === "INBOX_COMPOSE_EMAIL"
+    ? { to: [target.recipient] }
+    : { operation: "review" in target ? target.review : target.operation };
   return {
     text: "", finishReason: "tool_calls",
-    toolCalls: [deferred === true
-      ? { id, name: RUN_ACTION_NAME, arguments: { ...cueArg, action: PROPOSE_DEVICE_ACTION, args: { operation } } }
-      : { id, name: PROPOSE_DEVICE_ACTION, arguments: { ...cueArg, operation } }],
+    toolCalls: [deferred
+      ? { id, name: RUN_ACTION_NAME, arguments: { ...cueArg, action: target.name, args } }
+      : { id, name: target.name, arguments: { ...cueArg, ...args } }],
   };
 }
