@@ -1010,6 +1010,8 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
     const matches = controls.filter((node) => node.description === description);
     const target = matches[0];
     if (matches.length !== 1 || !target || !target.attrs.includes('enabled="true"')) return undefined;
+    if (target.attrs.includes('class="android.widget.RadioButton"') && target.attrs.includes('checkable="true"')
+      && target.attrs.includes('checked="true"') && target.attrs.includes('clickable="false"')) return true;
     const control = target.attrs.includes('clickable="true"') ? target.attrs : target.parent;
     if (!control?.includes(`package="${pkg}"`) || !control.includes('enabled="true"')
       || !control.includes('clickable="true"') || !control.includes('checkable="true"')) return undefined;
@@ -1582,8 +1584,8 @@ const reminderFilters = (showing: boolean, direction?: "Ascending" | "Descending
   has("Due date") && has("All priorities") && (direction === undefined || has(direction))
   && has("Hide completed") === showing && has("Show completed") !== showing && !has("Clear completed");
 
-const blankList = (color: "Blue" | "Green", icon: "List" | "Work"): Matches => ({ has, selected, fields }) =>
-  has("New list") && has("Close list editor") && has("List name") && fields.length === 1 && fields[0]?.text === ""
+const blankList = (color: "Blue" | "Green", icon: "List" | "Work"): Matches => ({ has, selected, field }) =>
+  has("New list") && has("Close list editor") && has("List name") && field?.description === "List name" && field.text === ""
   && selected("Blue") === (color === "Blue") && selected("Green") === (color === "Green")
   && selected("List") === (icon === "List") && selected("Work") === (icon === "Work");
 
