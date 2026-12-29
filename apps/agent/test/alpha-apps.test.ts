@@ -3022,12 +3022,15 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
             if (options.hosted) {
               if (!planner) throw new Error("Missing planner hook");
               const hostedId = "call_hosted_screen";
-              const name = continuation?.pageRead ? "get_live_context" : proposalTool.name;
+              const deferred = options.tools?.some((tool) => tool.name === "run_action");
+              const name = continuation?.pageRead ? "get_live_context" : deferred ? "run_action" : proposalTool.name;
               const params = continuation === undefined ? turn : {
                 ...turn, messages: [
                   ...messages,
                   { role: "assistant", content: null, toolCalls: [{ id: hostedId, name,
-                    arguments: continuation.pageRead ? { scopes: ["browser_page"] } : { operation: continuation.operation } }] },
+                    arguments: continuation.pageRead ? { scopes: ["browser_page"] }
+                      : deferred ? { action: proposalTool.name, args: { operation: continuation.operation } }
+                      : { operation: continuation.operation } }] },
                   { role: "tool", name, toolCallId: continuation.callId ?? hostedId, content: JSON.stringify(continuation.result) },
                   ...(continuation.hostCue === undefined ? [] : [{ role: "user", content: continuation.hostCue }]),
                 ],
@@ -3758,11 +3761,16 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(pendingPress).toMatchObject({ toolChoice: "none", tools: [], messages: [{ role: "user" }] });
         expect(pendingPress).toHaveProperty("messages.0.content", expect.stringContaining("I’ve prepared that action."));
         expect(JSON.stringify(pendingPress)).not.toMatch(/Quick add reminder|Sort and filter|Unlisted|pending-screen-proposal/);
-        const reviewFill = await ask(ownerCommand, { ...phoneDraft, hosted: true, history, continuation: {
+        expect(await ask("Press Sort and filter", { ...sortingTurn, hosted: "generate", tools: [delegated], continuation: finish }))
+          .toBe("[answer] I’ve prepared that action.");
+        const reviewTurn = { ...phoneDraft, history, continuation: {
           operation: phoneFill, hostCue: cueWithContactKinds(phoneReference), result: {
             ...fillPending, data: { proposalId: "review-fill", state: "pending", executed: false, approvalRequired: true, awaitingUserInput: true },
           },
-        } });
+        } };
+        expect(await ask(ownerCommand, { ...reviewTurn, hosted: "generate", tools: [delegated] }))
+          .toBe("[answer] Review this action on your phone.");
+        const reviewFill = await ask(ownerCommand, { ...reviewTurn, hosted: true });
         expect(reviewFill).toMatchObject({ toolChoice: "none", tools: [], messages: [{ role: "user" }] });
         expect(reviewFill).toHaveProperty("messages.0.content", expect.stringContaining("Review this action on your phone."));
         expect(JSON.stringify(reviewFill)).not.toContain(phone);
@@ -3772,6 +3780,8 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           { ...finish, operation: { ...finish.operation, label: "Quick add reminder" } }, { ...finish, result: fillPending },
         ]) {
           expect(await ask("Press Sort and filter", { ...sortingTurn, continuation })).toMatchObject({ toolChoice: "auto", tools: [proposalTool] });
+          expect(await ask("Press Sort and filter", { ...sortingTurn, tools: [delegated], continuation }))
+            .toMatchObject({ toolChoice: "auto", tools: [delegated] });
         }
         expect(await ask(ownerCommand, { ...phoneDraft, shownPrefix: ownerCommand, hosted: true })).toMatchObject({ toolChoice: "auto" });
         for (const invalid of [{ signed: false }, { asReply: true }, { sensitive: true }, { reading: { ...city.reading, revisionOffset: -1 } }]) {

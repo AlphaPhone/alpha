@@ -26,11 +26,14 @@ import { asRecord, type AgentAction } from "./types.ts";
 
 type UnavailableControl = { readonly type: "unavailable"; readonly action: NamedScreenOperation["type"]; readonly label: string };
 
-/** Recorded exact screen tool call tied to one live device turn. */
-export interface ExactScreenCall {
-  readonly id: string;
-  readonly operation: NamedScreenOperation;
-}
+type PendingScreenReply = NonNullable<ReturnType<typeof pendingScreenReply>>;
+
+/** The next step of one authenticated local command, awaiting a proposal or its acknowledgment. */
+export type ExactScreenCall =
+  | { readonly id: string; readonly operation: NamedScreenOperation }
+  | { readonly pending: PendingScreenReply };
+
+const pendingPrompt = "The phone has not reported execution. Reply with exactly these words.\n";
 
 /** Compact system prompt used when local loopback planScreenTurn produced deterministic read-only screen facts. */
 export const SCREEN_READ_SYSTEM_PROMPT = "You are Alpha. Answer concisely using only the host note. Begin your reply with [answer]. Never claim an action was taken.";
@@ -628,7 +631,9 @@ function slimReadOnlyScreenParams(params: Record<string, unknown>): void {
 }
 
 /** Keep screen questions read-only across retries and constrain an explicit command to the owner's one offered target. */
-export async function planScreenTurn(runtime: IAgentRuntime, params: Record<string, unknown>, roomId?: string): Promise<void> {
+export async function planScreenTurn(
+  runtime: IAgentRuntime, params: Record<string, unknown>, roomId?: string,
+): Promise<{ readonly turn: DeviceTurn; readonly pending: PendingScreenReply } | void> {
   if (params.toolChoice !== "auto" || params.responseSchema !== undefined || !Array.isArray(params.tools)
     || !Array.isArray(params.messages) || (Array.isArray(params.attachments) && params.attachments.length)) return;
   const messages = params.messages.map(asRecord);
@@ -715,14 +720,14 @@ export async function planScreenTurn(runtime: IAgentRuntime, params: Record<stri
   if (!request) {
     if (!owner || !("operation" in target)) return;
     const exchange = screenToolExchange(messages);
-    if (!exchange || exchange.owner !== owner) return;
+    if (!exchange || exchange.owner !== owner || exchange.toolName !== target.tool.name) return;
     const pending = pendingScreenReply(exchange, target.turn, target.operation);
     if (!pending) return;
-    params.messages = [{ role: "user", content: "The phone has not reported execution. Reply with exactly these words.\n" + pending }];
+    params.messages = [{ role: "user", content: pendingPrompt + pending }];
     params.tools = [];
     params.toolChoice = "none";
     slimReadOnlyScreenParams(params);
-    return;
+    return { turn: target.turn, pending };
   }
   const { tool } = target;
   const schema = asRecord(tool.parameters);
@@ -1543,14 +1548,19 @@ export async function completeExactScreenTool(
 ): Promise<LocalGenerateResult | undefined> {
   if (runtime === undefined || params.responseSchema !== undefined || params.attachments?.length
     || (params.toolChoice !== "auto" && params.toolChoice !== "none")) return undefined;
+  const message = params.messages?.length === 1 ? params.messages[0] : undefined;
+  const prompt = params.toolChoice === "none" && !params.tools?.length && message?.role === "user"
+    && typeof message.content === "string" && message.content.startsWith(pendingPrompt) ? message.content : undefined;
   const exchange = screenToolExchange(params.messages);
-  if (!exchange?.id.startsWith(EXACT_SCREEN_CALL) || Array.isArray(exchange.owner?.content)) return undefined;
+  if (!prompt && (!exchange?.id.startsWith(EXACT_SCREEN_CALL) || Array.isArray(exchange.owner?.content))) return undefined;
   const turn = await liveDeviceTurn(runtime, params.signal);
-  if (turn === undefined) return undefined;
+  if (!turn || turn.signal.aborted || localTimeLeft(Date.now() - turn.startedAt) === 0) return undefined;
   const sent = calls.get(turn);
-  if (sent?.id !== exchange.id) return undefined;
+  if (!sent) return undefined;
   calls.delete(turn);
-  const pending = pendingScreenReply(exchange, turn, sent.operation);
+  const pending = "pending" in sent
+    ? prompt === pendingPrompt + sent.pending ? sent.pending : undefined
+    : exchange?.id === sent.id ? pendingScreenReply(exchange, turn, sent.operation) : undefined;
   return pending ? { text: "[answer] " + pending, toolCalls: [], finishReason: "stop" } : undefined;
 }
 
