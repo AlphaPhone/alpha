@@ -208,16 +208,17 @@ const Tile = memo(function Tile({ number, row, image, selected, trashed, daysLef
   const kind = video ? "Video" : "Photo";
   const name = row.item.name?.trim() || (captureTime === undefined ? kind : `${kind}, ${captureTime}`);
   const starred = !trashed && row.item.favorite === true;
-  return (
-    <button ref={screen ? (button) => { focus(button); return screen.bind(button); } : focus} type="button"
-      data-alpha-media-key={number} data-alpha-media-position={screen ? position : undefined} aria-label={name} aria-pressed={selected}
-      data-story={screen ? 'spec/app/photos/viewer.md, "Story: Look at a photo or video"' : undefined} data-quint={screen ? "openItem" : undefined}
-      data-screen-label={screen?.label} data-alpha-suite-control={screen?.destination}
-      data-screen-press-receipt={screen ? "" : undefined} data-screen-fully-visible={screen ? "" : undefined}
-      data-screen-withheld={privateLabels && !screen ? "" : undefined}
-      aria-description={daysLeft === undefined ? undefined : trashDaysLabel(daysLeft)}
-      disabled={!interactive}
-      className={cn(focusRing, "relative grid aspect-square min-h-0 min-w-0 touch-pan-y place-items-center overflow-hidden bg-secondary focus-visible:z-10 focus-visible:-outline-offset-2")}>
+  const tile = {
+    type: "button",
+    "data-alpha-media-key": number,
+    "aria-label": name,
+    "aria-pressed": selected,
+    "aria-description": daysLeft === undefined ? undefined : trashDaysLabel(daysLeft),
+    disabled: !interactive,
+    className: cn(focusRing, "relative grid aspect-square min-h-0 min-w-0 touch-pan-y place-items-center overflow-hidden bg-secondary focus-visible:z-10 focus-visible:-outline-offset-2"),
+  } as const;
+  const content = (
+    <>
       {image ? <img src={image} loading="lazy" decoding="async" alt="" className={cn("absolute inset-0 size-full object-cover transition-transform duration-fast", selected && "scale-88 rounded-box")} /> : <Image aria-hidden className="size-6 text-muted-foreground" />}
       {starred && <span aria-label="Favorite"
         // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- design.md, "Dark": favorites on an image keep the dark contrast surface in either theme
@@ -231,8 +232,14 @@ const Tile = memo(function Tile({ number, row, image, selected, trashed, daysLef
       {selected !== undefined && <span aria-hidden
         // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- design.md, "Dark": selection mark keeps a white ring over any frame
         className={cn("dark absolute top-1.5 right-1.5 grid size-5.5 place-items-center rounded-full text-foreground", selected ? "bg-alpha ring-2 ring-foreground" : "bg-background/35 inset-ring-2 inset-ring-foreground")}>{selected && <Check className="size-3.5" />}</span>}
-    </button>
+    </>
   );
+  return screen ? (
+    <button {...tile} ref={(button) => { focus(button); return screen.bind(button); }}
+      data-story='spec/app/photos/viewer.md, "Story: Look at a photo or video"' data-quint="openItem"
+      data-alpha-media-position={position} data-screen-label={screen.label} data-alpha-suite-control={screen.destination}
+      data-screen-press-receipt="" data-screen-fully-visible="">{content}</button>
+  ) : <button {...tile} ref={focus} data-screen-withheld={privateLabels ? "" : undefined}>{content}</button>;
 });
 
 const sizes = {
