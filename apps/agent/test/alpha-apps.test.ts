@@ -3601,6 +3601,8 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           expect(JSON.stringify(result)).not.toContain("coffee");
         }
         await expectUnavailable(tapAndType + " and submit", maps);
+        const delegated = { name: "run_action", parameters: { type: "object", required: ["action", "args"],
+          properties: { action: { type: "string" }, args: { type: "object" } } } };
         const home = { view: "home", displayed: [{ role: "button", label: "Camera" }] } as const;
         await ask("Search my contacts for Nguyen", { ...home, hosted: true, cloudProvider: true });
         expect(currentNote).toContain("CONTACTS_SEARCH");
@@ -3619,6 +3621,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           expect(guidance).toHaveProperty("text", expect.stringContaining(step));
           expect(guidance).toMatchObject({ toolCalls: [] });
           expect(await ask(words, { ...home, hosted: true })).toMatchObject({ tools: [], toolChoice: "none" });
+          expect(guidance).toHaveProperty("text", await ask(words, { ...home, hosted: "generate", tools: [delegated] }));
           await ask(words, { ...home, cloudProvider: true });
           expect(currentNote).toContain("Add to Home");
           expect(currentNote).toContain(step);
@@ -3635,6 +3638,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           expect(guidance).toHaveProperty("text", expect.stringContaining(step));
           expect(guidance).toMatchObject({ toolCalls: [] });
           const hosted = await ask(words, { ...surface, hosted: true });
+          expect(guidance).toHaveProperty("text", await ask(words, { ...surface, hosted: "generate", tools: [delegated] }));
           expect(hosted).toMatchObject({ tools: [], toolChoice: "none", messages: [{}] });
           expect(hosted).toHaveProperty("messages.0.content", expect.stringContaining(step));
           expect(JSON.stringify([guidance, hosted])).not.toMatch(/Add to Home|Tap Done/u);
@@ -3733,8 +3737,6 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         const sortingTurn = {
           hosted: true, history, view: "reminders", displayed: [{ role: "button", label: "Sort and filter" }],
         } as const;
-        const delegated = { name: "run_action", parameters: { type: "object", required: ["action", "args"],
-          properties: { action: { type: "string" }, args: { type: "object" } } } };
         const throughPlanner = { ...notesList, hosted: true, tools: [delegated], history, system: cloudSystem } as const;
         const notePress = await ask("Tap the new note button", throughPlanner);
         expect(notePress).toMatchObject({ toolChoice: "required", tools: [{ name: "run_action", parameters: { properties: {
@@ -4046,6 +4048,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           const answer = await ask(question, updatePage);
           expect(answer).toHaveProperty("toolCalls", []);
           expect(answer).toHaveProperty("text", expect.stringContaining("Android System Update"));
+          expect(answer).toHaveProperty("text", await ask(question, { ...updatePage, hosted: "generate" }));
         }
         for (const question of ["Can Alpha update itself automatically?", "How do I check for updates?", "Are my notes up to date?",
           "Check for updates and install it", "How do I install the update?", "Install the Android update",

@@ -26,14 +26,15 @@ import { asRecord, type AgentAction } from "./types.ts";
 
 type UnavailableControl = { readonly type: "unavailable"; readonly action: NamedScreenOperation["type"]; readonly label: string };
 
-type PendingScreenReply = NonNullable<ReturnType<typeof pendingScreenReply>>;
+type FixedScreenReply = { readonly reply: string };
+type ScreenInstructions = { readonly type: "instructions"; readonly turn: DeviceTurn; readonly instructions: string };
 
-/** The next step of one authenticated local command, awaiting a proposal or its acknowledgment. */
+/** One authenticated local turn can have a proposal in flight or a fixed response ready. */
 export type ExactScreenCall =
   | { readonly id: string; readonly operation: NamedScreenOperation }
-  | { readonly pending: PendingScreenReply };
+  | FixedScreenReply;
 
-const pendingPrompt = "The phone has not reported execution. Reply with exactly these words.\n";
+const fixedPrompt = "No action has been confirmed. Reply with exactly these words.\n";
 
 /** Compact system prompt used when local loopback planScreenTurn produced deterministic read-only screen facts. */
 export const SCREEN_READ_SYSTEM_PROMPT = "You are Alpha. Answer concisely using only the host note. Begin your reply with [answer]. Never claim an action was taken.";
@@ -457,7 +458,7 @@ export function guardFilesPlaces(runtime: IAgentRuntime): void {
 
 async function screenTarget(
   runtime: IAgentRuntime, request: string, tools: readonly unknown[], provider: "local" | "hosted", signal?: AbortSignal, roomId?: string,
-): Promise<ScreenTarget | UnavailableControl | { readonly type: "instructions"; readonly instructions: string } | undefined> {
+): Promise<ScreenTarget | UnavailableControl | ScreenInstructions | undefined> {
   const blankNote = /^open (notes) and (?:press|tap|click) (?:the )?new note(?: button)?[.!]?$/iu.exec(request)?.[1];
   const openUpdates = /^(?:please )?check (?:for (?:alpha )?updates?|(?:if|whether) (?:there(?: is|['’]s) an update|an update is available))(?: for alpha)?[.!?]?$/iu.test(request)
     || /^(?:please )?(?:install (?:the )?(?:alpha )?update|update alpha)(?: now)?[.!]?$/iu.test(request)
@@ -497,14 +498,20 @@ async function screenTarget(
       || browserPage || reviewedEmail || useSelectedVoiceNoteTranscript || metadata.quote !== undefined
       || metadata.pendingReviews !== undefined || metadata.replyToMessageId !== undefined) return undefined;
     return {
-      type: "instructions",
+      type: "instructions", turn,
       instructions: "I can’t check Android updates from chat. In Settings, look for Android System Update if available. The Alpha app check is separate.",
     };
   }
   if (homeEdit) {
-    if (!screen || turn.ownerText !== request || turn.message.content.text !== request) return undefined;
+    const metadata = asRecord(turn.message.content.metadata);
+    if (!screen || screen.view !== observation.view || turn.ownerText !== request || turn.message.content.text !== request
+      || turn.message.content.source !== "device" || message.content.text !== request || turn.message.content.task
+      || message.agentId !== runtime.agentId || message.entityId !== turn.message.entityId || message.roomId !== turn.message.roomId
+      || browserPage || reviewedEmail || useSelectedVoiceNoteTranscript || metadata.quote !== undefined
+      || metadata.pendingReviews !== undefined || metadata.replyToMessageId !== undefined
+      || (message.content.metadata !== undefined && JSON.stringify(readTurnContext(message).screen) !== JSON.stringify(screen))) return undefined;
     const instructions = currentHomeInstructions(request, screen, serviceOf(runtime, viewHostServiceKey)?.declaredNames?.());
-    return instructions ? { type: "instructions", instructions } : undefined;
+    return instructions ? { type: "instructions", turn, instructions } : undefined;
   }
   const schema = asRecord(tool.parameters);
   const properties = asRecord(schema.properties);
@@ -633,7 +640,7 @@ function slimReadOnlyScreenParams(params: Record<string, unknown>): void {
 /** Keep screen questions read-only across retries and constrain an explicit command to the owner's one offered target. */
 export async function planScreenTurn(
   runtime: IAgentRuntime, params: Record<string, unknown>, roomId?: string,
-): Promise<{ readonly turn: DeviceTurn; readonly pending: PendingScreenReply } | void> {
+): Promise<({ readonly turn: DeviceTurn } & FixedScreenReply) | void> {
   if (params.toolChoice !== "auto" || params.responseSchema !== undefined || !Array.isArray(params.tools)
     || !Array.isArray(params.messages) || (Array.isArray(params.attachments) && params.attachments.length)) return;
   const messages = params.messages.map(asRecord);
@@ -708,26 +715,30 @@ export async function planScreenTurn(
   }
   const target = await screenTarget(runtime, question, params.tools, "hosted", signal, roomId);
   if (!target) return;
-  if ("type" in target) {
-    const content = target.type === "instructions"
-      ? `Give only these instructions. No action was taken. ${target.instructions}` : unavailableControlPrompt(target);
-    params.messages = [{ role: "user", content }];
+  if ("type" in target && target.type === "unavailable") {
+    params.messages = [{ role: "user", content: unavailableControlPrompt(target) }];
     params.tools = [];
     params.toolChoice = "none";
     slimReadOnlyScreenParams(params);
     return;
   }
-  if (!request) {
-    if (!owner || !("operation" in target)) return;
-    const exchange = screenToolExchange(messages);
-    if (!exchange || exchange.owner !== owner || exchange.toolName !== target.tool.name) return;
-    const pending = pendingScreenReply(exchange, target.turn, target.operation);
-    if (!pending) return;
-    params.messages = [{ role: "user", content: pendingPrompt + pending }];
+  if ("type" in target || !request) {
+    let reply: string | undefined;
+    if ("type" in target) {
+      if (!request) return;
+      reply = target.instructions;
+    } else {
+      if (!owner || !("operation" in target)) return;
+      const exchange = screenToolExchange(messages);
+      if (!exchange || exchange.owner !== owner || exchange.toolName !== target.tool.name) return;
+      reply = pendingScreenReply(exchange, target.turn, target.operation);
+      if (!reply) return;
+    }
+    params.messages = [{ role: "user", content: fixedPrompt + reply }];
     params.tools = [];
     params.toolChoice = "none";
     slimReadOnlyScreenParams(params);
-    return { turn: target.turn, pending };
+    return { turn: target.turn, reply };
   }
   const { tool } = target;
   const schema = asRecord(tool.parameters);
@@ -1542,7 +1553,7 @@ function screenToolExchange(messages: LocalModelParams["messages"]) {
     ? { id: tool.toolCallId, toolName: tool.name, arguments: call.arguments, result: tool.content, contactKinds, owner: messages?.at(afterCue ? -4 : -3) } : undefined;
 }
 
-/** Completes a pending exact screen tool proposal deterministically once the phone accepts or requests review. */
+/** Return only the response prepared for this turn and this exact prompt or tool exchange. */
 export async function completeExactScreenTool(
   params: LocalModelParams, runtime: IAgentRuntime | undefined, calls: WeakMap<DeviceTurn, ExactScreenCall>,
 ): Promise<LocalGenerateResult | undefined> {
@@ -1550,23 +1561,23 @@ export async function completeExactScreenTool(
     || (params.toolChoice !== "auto" && params.toolChoice !== "none")) return undefined;
   const message = params.messages?.length === 1 ? params.messages[0] : undefined;
   const prompt = params.toolChoice === "none" && !params.tools?.length && message?.role === "user"
-    && typeof message.content === "string" && message.content.startsWith(pendingPrompt) ? message.content : undefined;
+    && typeof message.content === "string" && message.content.startsWith(fixedPrompt) ? message.content : undefined;
   const exchange = screenToolExchange(params.messages);
   if (!prompt && (!exchange?.id.startsWith(EXACT_SCREEN_CALL) || Array.isArray(exchange.owner?.content))) return undefined;
   const turn = await liveDeviceTurn(runtime, params.signal);
   if (!turn || turn.signal.aborted || localTimeLeft(Date.now() - turn.startedAt) === 0) return undefined;
   const sent = calls.get(turn);
   if (!sent) return undefined;
-  let pending: PendingScreenReply | undefined;
-  if ("pending" in sent) {
-    if (prompt !== pendingPrompt + sent.pending) return undefined;
-    pending = sent.pending;
+  let reply: string | undefined;
+  if ("reply" in sent) {
+    if (prompt !== fixedPrompt + sent.reply) return undefined;
+    reply = sent.reply;
   } else {
     if (exchange?.id !== sent.id) return undefined;
-    pending = pendingScreenReply(exchange, turn, sent.operation);
+    reply = pendingScreenReply(exchange, turn, sent.operation);
   }
   calls.delete(turn);
-  return pending ? { text: "[answer] " + pending, toolCalls: [], finishReason: "stop" } : undefined;
+  return reply ? { text: "[answer] " + reply, toolCalls: [], finishReason: "stop" } : undefined;
 }
 
 function pendingScreenReply(

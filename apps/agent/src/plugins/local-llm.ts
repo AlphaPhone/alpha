@@ -760,8 +760,8 @@ export class AlphaLocalLlmController {
         handler: async (agent, context) => {
           if (context.phase !== "pre_model" || context.requestedModelType !== "TEXT_LARGE"
             || context.provider !== localTextProvider) return;
-          const proposal = await planScreenTurn(agent, asRecord(context.params), context.roomId);
-          if (proposal) this.exactScreenCalls.set(proposal.turn, { pending: proposal.pending });
+          const response = await planScreenTurn(agent, asRecord(context.params), context.roomId);
+          if (response) this.exactScreenCalls.set(response.turn, { reply: response.reply });
         },
       });
     }
