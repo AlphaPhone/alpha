@@ -1052,6 +1052,7 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
   const library = seeScreen(document);
   expect(JSON.stringify([bridge?.read(), library?.text, library?.controls.map(({ control }) => control)]))
     .not.toMatch(/Camera\.jpg|Clip\.mp4|Original\.jpg|data:image|external_primary|blob:/u);
+  const libraryGrid = grid();
   const clipTile = page.getByRole("button", { name: "Clip.mp4", exact: true });
   const scrollport = clipTile.element().closest("[data-alpha-app-scroll='photos']");
   if (!scrollport) throw new Error("The Library needs its scrolling grid");
@@ -1072,9 +1073,8 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
     scrollport.scrollTop = 0;
     await page.viewport(560, 915);
   }
-  const openCameraPhoto = async (position: string) => {
+  const openCameraPhoto = async (position: string, source: ReturnType<typeof grid>) => {
     await expect.poll(() => id(position)).not.toBe("");
-    const source = grid();
     const photoRead = Promise.withResolvers<void>();
     world.photos.readGate = photoRead.promise;
     const photoHandle = id(position);
@@ -1097,7 +1097,7 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
     expect(grid()).toBe(source);
     expect(bridge?.perform(photoHandle)).toBe("refused");
   };
-  await openCameraPhoto(openSecondMedia);
+  await openCameraPhoto(openSecondMedia, libraryGrid);
   await expect.element(page.getByRole("tab", { name: "Library", exact: true })).toHaveAttribute("aria-selected", "true");
   await pressOffered("Albums");
   const album = page.getByRole("button", { name: "Outdoor walks", exact: true });
@@ -1155,6 +1155,7 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
   await expect.element(customAlbumPhoto).not.toBeInTheDocument();
   expect(offer()).toMatchObject({ view: "photos", layer: "photos-album-grid" });
   await expect.poll(() => id(openFirstMedia)).not.toBe("");
+  const favoritesGrid = grid();
   const favoriteMedia = id(openFirstMedia);
   const drawn = seeScreen(document);
   expect(drawn?.controls.some(({ control }) => control.label === openFirstMedia)).toBe(true);
@@ -1170,7 +1171,7 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
     await page.viewport(560, 915);
   }
 
-  await openCameraPhoto(openFirstMedia);
+  await openCameraPhoto(openFirstMedia, favoritesGrid);
   await pressOffered("Back to albums");
   await expect.element(page.getByRole("tab", { name: "Albums", exact: true })).toHaveAttribute("aria-selected", "true");
   await expect.poll(() => favoritesCards.elements().length).toBe(2);

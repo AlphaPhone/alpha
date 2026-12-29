@@ -3796,6 +3796,29 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         });
         expect(activeTab).toMatchObject({ toolChoice: "none", tools: [], messages: [{}] });
         expect(activeTab).toHaveProperty("messages.0.content", expect.stringContaining("World” tab selected"));
+        const library = {
+          view: "photos", reading: { layer: "photos-sections", text: "", tab: "Library" },
+          displayed: [
+            { role: "tab", label: "Library", value: "selected" }, { role: "tab", label: "Albums" },
+            { role: "button", label: "Open media in position 3" },
+          ],
+        } as const;
+        const tabReads = inferred;
+        for (const question of ["Which tab is selected?", "What tab is currently active?"]) {
+          expect(await ask(question, library)).toMatchObject({ text: "[answer] Photos has the “Library” tab selected.", toolCalls: [] });
+        }
+        for (const invalid of [
+          { reading: { ...library.reading, tab: "Albums" } },
+          { displayed: [...library.displayed, { role: "tab", label: "Other", value: "selected" }] },
+          { displayed: [{ ...library.displayed[0], disabled: true }] },
+          { sensitive: true },
+        ] as const) expect(await ask("Which tab is selected?", { ...library, ...invalid })).toMatchObject(unavailable);
+        expect(inferred).toBe(tabReads);
+        const hiddenTab = await ask("Which tab is active?", { ...library, hosted: true, hostScreen: 'view: photos\n- tab "Albums"' });
+        expect(hiddenTab).toMatchObject({ toolChoice: "none", tools: [] });
+        expect(JSON.stringify(hiddenTab)).not.toMatch(/Library|Open media/u);
+        expect(await ask("Press Open media in position 3", library)).toMatchObject(proposal({ type: "screen_press", label: "Open media in position 3" }));
+        await expectUnavailable("Press Open media in position 1", library);
         const whichOptions = "Which options are selected?";
         const sorting = {
           view: "reminders", reading: { layer: "Sort and filter", text: "" },
