@@ -4,10 +4,13 @@ package ai.alphacompute.control;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.robolectric.Shadows.shadowOf;
 
 import android.graphics.Rect;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -34,6 +37,16 @@ public final class AlphaAccessibilityScreenPrivacyTest {
         node.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK);
         node.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_TEXT);
         return node;
+    }
+
+    private static AccessibilityNodeInfo label(String name) {
+        var label = AccessibilityNodeInfo.obtain();
+        label.setPackageName(PACKAGE);
+        label.setClassName("android.widget.TextView");
+        label.setVisibleToUser(true);
+        label.setBoundsInScreen(new Rect(48, 3, 180, 43));
+        label.setText(name);
+        return label;
     }
 
     private static List<AlphaAccessibilityService.SerializedNode> capture(AccessibilityNodeInfo node, boolean owner,
@@ -92,6 +105,112 @@ public final class AlphaAccessibilityScreenPrivacyTest {
         node.setEditable(true);
         node.setShowingHintText(true);
         node.setText("Enter verification code");
+        assertWithheld(node);
+    }
+
+    @Test public void aLinkedNameFindsAnEmptyFieldAndStaysPublicWithoutTheDraft() throws Exception {
+        var node = field();
+        node.setEditable(true);
+        shadowOf(node).setLabeledBy(label("Delivery instructions"));
+        var handles = new HashMap<String, Object>();
+        var empty = capture(node, true, handles);
+        var match = AlphaAccessibilityService.matchControlByLabel(empty, "Delivery instructions", true);
+        assertEquals(AlphaAccessibilityService.NamedControlOutcome.APPLIED, match.outcome);
+        assertTrue(handles.containsKey(match.nodeId));
+
+        node.setShowingHintText(true);
+        node.setText("Type here");
+        var hinted = capture(node, true, handles);
+        assertEquals("Delivery instructions", hinted.get(0).contentDescription);
+        assertEquals(AlphaAccessibilityService.NamedControlOutcome.NOT_FOUND,
+            AlphaAccessibilityService.matchControlByLabel(hinted, "Type here", true).outcome);
+
+        node.setShowingHintText(false);
+        node.setText("Owner's private instructions");
+        node.setContentDescription(node.getText());
+        var populated = capture(node, true, null).get(0);
+        assertEquals("Delivery instructions", populated.contentDescription);
+        assertNull(populated.text);
+        assertNull(populated.hintText);
+
+        node.setEnabled(false);
+        handles.clear();
+        var disabled = capture(node, true, handles);
+        assertEquals(AlphaAccessibilityService.NamedControlOutcome.DISABLED,
+            AlphaAccessibilityService.matchControlByLabel(disabled, "Delivery instructions", true).outcome);
+        assertTrue(handles.isEmpty());
+    }
+
+    @Test public void relabelingTheSameFieldRetiresItsPreparedFill() throws Exception {
+        for (boolean owner : List.of(true, false)) {
+            var node = field();
+            node.setEditable(true);
+            shadowOf(node).setLabeledBy(label("Shipping address"));
+            var handles = new HashMap<String, Object>();
+            var visible = capture(node, owner, handles);
+            var captured = handles.get(visible.get(0).nodeId);
+            var current = AlphaAccessibilityService.class.getDeclaredMethod("samePreparedField", captured.getClass(), AccessibilityNodeInfo.class);
+            current.setAccessible(true);
+            assertEquals(true, current.invoke(null, captured, node));
+            shadowOf(node).setLabeledBy(label("Billing address"));
+            assertEquals(false, current.invoke(null, captured, node));
+            var replacement = field();
+            replacement.setEditable(true);
+            replacement.setHintText("Shipping address");
+            assertEquals(false, current.invoke(null, captured, replacement));
+        }
+    }
+
+    @Test public void aLinkedSecretIsWithheldFromBothTheFieldAndItsVisibleCaption() throws Exception {
+        var node = field();
+        node.setEditable(true);
+        node.setHintText("Type here");
+        node.setContentDescription("Number");
+        var pin = label("PIN");
+        shadowOf(node).setLabeledBy(pin);
+        shadowOf(pin).setLabelFor(node);
+        var root = AccessibilityNodeInfo.obtain();
+        root.setPackageName(PACKAGE);
+        shadowOf(root).addChild(pin);
+        shadowOf(root).addChild(node);
+        var handles = new HashMap<String, Object>();
+        assertTrue(capture(root, true, handles).isEmpty());
+        var redacted = capture(root, false, handles);
+        assertEquals(2, redacted.size());
+        assertTrue(redacted.stream().allMatch(item -> item.sensitive));
+        assertEquals("[REDACTED]", redacted.get(0).text);
+        assertEquals("[REDACTED]", redacted.get(1).hintText);
+        assertTrue(handles.isEmpty());
+
+        var other = label("Code");
+        other.setContentDescription("Verification code");
+        shadowOf(node).setLabeledBy(other);
+        assertWithheld(node);
+
+        node.setText("Owner's private draft");
+        shadowOf(node).setLabeledBy(label(node.getText().toString()));
+        assertWithheld(node);
+    }
+
+    @Test public void anInvalidLinkDoesNotFallBackToAnUnrelatedHint() throws Exception {
+        var node = field();
+        node.setEditable(true);
+        node.setHintText("Search");
+        var caption = label("Filter");
+        caption.setVisibleToUser(false);
+        shadowOf(node).setLabeledBy(caption);
+        assertWithheld(node);
+        caption.setVisibleToUser(true);
+        caption.setPackageName("com.example.other");
+        shadowOf(node).setLabeledBy(caption);
+        assertWithheld(node);
+        var overlay = AccessibilityWindowInfo.obtain();
+        shadowOf(overlay).setId(19);
+        caption.setPackageName(PACKAGE);
+        shadowOf(caption).setAccessibilityWindowInfo(overlay);
+        shadowOf(node).setLabeledBy(caption);
+        assertWithheld(node);
+        shadowOf(node).setLabeledBy(field());
         assertWithheld(node);
     }
 }

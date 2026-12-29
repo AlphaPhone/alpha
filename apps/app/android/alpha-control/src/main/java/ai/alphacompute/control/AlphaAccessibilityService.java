@@ -1166,7 +1166,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             Thread.currentThread().interrupt();
             return NamedPressOutcome.REFUSED;
         }
-        if (!node.refresh() || isNodeSensitive(node)) return NamedPressOutcome.REFUSED;
+        if (!node.refresh()) return NamedPressOutcome.REFUSED;
         boolean editable = isEditableNode(node);
         if (!observed.equals(namedControlIdentity(node, screenNodeWords(node, editable), editable))) return NamedPressOutcome.REFUSED;
         ActionWindow current = focusedActionWindow(root, expectedPackage);
@@ -1184,7 +1184,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
 
     enum TextFillOutcome { VERIFIED, REFUSED, UNCONFIRMED }
 
-    private record CachedNode(AccessibilityNodeInfo node, NamedControlIdentity namedControl, boolean ownerPrepared) {}
+    private record CachedNode(AccessibilityNodeInfo node, NamedControlIdentity namedControl) {}
     private record ActionTarget(CachedNode cached, AccessibilityNodeInfo root) {}
 
     TextFillOutcome setNodeText(
@@ -1201,9 +1201,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             Thread.currentThread().interrupt();
             return TextFillOutcome.REFUSED;
         }
-        if (!refreshTextField(node, root, expectedPackage)
-            || !node.getActionList().contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_TEXT)
-            || !samePreparedField(target.cached(), node)
+        if (!refreshTextField(node, root, expectedPackage, target.cached())
             || !sameFocusedActionRoot(root, expectedPackage) || stale.getAsBoolean()) {
             return TextFillOutcome.REFUSED;
         }
@@ -1224,7 +1222,6 @@ public final class AlphaAccessibilityService extends AccessibilityService {
     }
 
     private static boolean samePreparedField(CachedNode captured, AccessibilityNodeInfo node) {
-        if (!captured.ownerPrepared()) return true;
         NamedControlIdentity observed = captured.namedControl();
         return observed != null && observed.setText()
             && observed.equals(namedControlIdentity(node, screenNodeWords(node, true), true));
@@ -1236,9 +1233,9 @@ public final class AlphaAccessibilityService extends AccessibilityService {
     ) throws InterruptedException {
         long deadline = SystemClock.elapsedRealtime() + TEXT_READBACK_LIMIT_MS;
         do {
-            if (interrupted.getAsBoolean() || !refreshTextField(node, root, expectedPackage)) return false;
+            if (interrupted.getAsBoolean() || !refreshTextField(node, root, expectedPackage, null)) return false;
             if (matchesEditedText(text, node.getText(), node.isShowingHintText())) {
-                return sameFocusedActionRoot(root, expectedPackage) && refreshTextField(node, root, expectedPackage)
+                return sameFocusedActionRoot(root, expectedPackage) && refreshTextField(node, root, expectedPackage, null)
                     && matchesEditedText(text, node.getText(), node.isShowingHintText()) && !interrupted.getAsBoolean();
             }
             long remaining = deadline - SystemClock.elapsedRealtime();
@@ -1299,13 +1296,14 @@ public final class AlphaAccessibilityService extends AccessibilityService {
     }
 
     private static boolean refreshTextField(
-        AccessibilityNodeInfo node, AccessibilityNodeInfo root, String expectedPackage
+        AccessibilityNodeInfo node, AccessibilityNodeInfo root, String expectedPackage, CachedNode beforeWrite
     ) {
         if (!node.refresh() || !node.isVisibleToUser() || !node.isEnabled() || !node.isEditable()
-            || node.getWindowId() != root.getWindowId() || !nodeBelongsTo(node, expectedPackage)
-            || isNodeSensitive(node)) {
+            || node.getWindowId() != root.getWindowId() || !nodeBelongsTo(node, expectedPackage)) {
             return false;
         }
+        if (beforeWrite != null) return samePreparedField(beforeWrite, node);
+        if (isNodeSensitive(node)) return false;
         Rect bounds = new Rect();
         node.getBoundsInScreen(bounds);
         return !bounds.isEmpty();
@@ -2851,7 +2849,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             if (current == null) continue;
             visited++;
             if (isNodeAccessibilityDataSensitive(current)) return -1;
-            if (isNodeSensitive(current) && (forImage || current.isFocused() || current.isAccessibilityFocused())) return -1;
+            if ((forImage || current.isFocused() || current.isAccessibilityFocused()) && isNodeSensitive(current)) return -1;
             int childCount = current.getChildCount();
             if (forImage && (Thread.currentThread().isInterrupted() || childCount > maxVisited - visited - stack.size())) return -1;
             for (int c = childCount - 1; c >= 0; c--) {
@@ -2868,19 +2866,19 @@ public final class AlphaAccessibilityService extends AccessibilityService {
     }
 
     private static boolean isNodeSensitive(AccessibilityNodeInfo node) {
-        return isNodeSensitive(node, isEditableNode(node));
+        return screenNodeWords(node, isEditableNode(node)).sensitive();
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
-    private static boolean isNodeSensitive(AccessibilityNodeInfo node, boolean editable) {
+    private static boolean sensitiveMetadata(AccessibilityNodeInfo node, boolean editable, String hint, String description) {
         return AlphaControlPolicy.isSensitiveField(
             node.isPassword(),
             isNodeAccessibilityDataSensitive(node),
             node.getInputType(),
             editable,
             node.getViewIdResourceName(),
-            screenNodeHint(node, editable),
-            nodeText(node.getContentDescription())
+            hint,
+            description
         );
     }
 
@@ -2920,10 +2918,11 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             visited++;
             if (current.getWindowId() != windowId || !nodeBelongsTo(current, packageName)) continue;
             boolean editable = isEditableNode(current);
-            if (owner && isNodeSensitive(current, editable)) continue;
+            ScreenNodeWords words = screenNodeWords(current, editable);
+            boolean sensitive = words.sensitive();
+            if (owner && sensitive) continue;
             boolean visible = current.isVisibleToUser();
             String resId = current.getViewIdResourceName();
-            ScreenNodeWords words = screenNodeWords(current, editable);
             String rawText = words.text();
             String rawDesc = words.description();
             String rawHint = words.hint();
@@ -2932,7 +2931,6 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             boolean interactive = clickable || editable || scrollable;
             boolean hasContent = (rawText != null && !rawText.isBlank()) || (rawDesc != null && !rawDesc.isBlank());
             if (shouldEmitNode(visible, includeNonInteractive, interactive, hasContent, owner)) {
-                boolean sensitive = !owner && isNodeSensitive(current, editable);
                 if (!owner && detectedUrl == null && !editable && !sensitive && nodeBelongsTo(current, packageName)
                     && AlphaControlPolicy.isFirefoxPackage(packageName)) {
                     detectedUrl = extractFirefoxUrl(resId, rawText, rawDesc);
@@ -2942,7 +2940,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
                 if (!owner || !bounds.isEmpty() && Rect.intersects(bounds, ownerBounds)) {
                     String nodeId = "w" + windowId + "_n" + (index++);
                     boolean cacheable = !sensitive && cache != null;
-                    NamedControlIdentity named = cacheable ? namedControlIdentity(current, words, editable) : null;
+                    NamedControlIdentity named = cacheable && (!owner || !words.label().isEmpty()) ? namedControlIdentity(current, words, editable) : null;
                     out.add(new SerializedNode(
                         nodeId,
                         simplifyClassName(current.getClassName()),
@@ -2957,7 +2955,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
                         sensitive
                     ));
                     if (cacheable && (!owner || named != null && (named.click() || named.setText()))) {
-                        cache.put(nodeId, new CachedNode(current, named, owner));
+                        cache.put(nodeId, new CachedNode(current, named));
                     }
                 }
             }
@@ -2971,7 +2969,11 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         return detectedUrl;
     }
 
-    private record ScreenNodeWords(String text, String description, String hint) {
+    private record ScreenNodeWords(String text, String description, String hint, boolean sensitive, boolean linked) {
+        static ScreenNodeWords withheldField(String hint) {
+            return new ScreenNodeWords(null, null, hint, true, false);
+        }
+
         String label() {
             if (text != null && !text.isBlank()) return text.strip();
             if (description != null && !description.isBlank()) return description.strip();
@@ -2981,26 +2983,25 @@ public final class AlphaAccessibilityService extends AccessibilityService {
 
     private record NamedControlIdentity(
         String packageName, String className, String resourceId, String uniqueId, String label, Rect bounds,
-        boolean editable, boolean click, boolean longClick, boolean setText
+        boolean editable, boolean click, boolean longClick, boolean setText, boolean linked
     ) {}
 
     private static NamedControlIdentity namedControlIdentity(
         AccessibilityNodeInfo node, ScreenNodeWords words, boolean editable
     ) {
-        if (!node.isVisibleToUser() || !node.isEnabled()) return null;
+        if (words.sensitive() || !node.isVisibleToUser() || !node.isEnabled()) return null;
         List<AccessibilityNodeInfo.AccessibilityAction> actions = node.getActionList();
-        boolean click = actions.contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK);
-        boolean longClick = actions.contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_LONG_CLICK);
+        String label = words.label();
+        boolean click = !label.isEmpty() && actions.contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK);
+        boolean longClick = !label.isEmpty() && actions.contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_LONG_CLICK);
         boolean setText = editable && node.isEditable() && actions.contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_TEXT);
         if (!click && !longClick && !setText) return null;
-        String label = words.label();
-        if (label.isEmpty()) return null;
         Rect bounds = new Rect();
         node.getBoundsInScreen(bounds);
         if (bounds.isEmpty()) return null;
         String uniqueId = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ? node.getUniqueId() : null;
         return new NamedControlIdentity(nodeText(node.getPackageName()), nodeText(node.getClassName()),
-            node.getViewIdResourceName(), uniqueId, label, bounds, editable, click, longClick, setText);
+            node.getViewIdResourceName(), uniqueId, label, bounds, editable, click, longClick, setText, words.linked());
     }
 
     private static boolean isEditableNode(AccessibilityNodeInfo node) {
@@ -3014,24 +3015,69 @@ public final class AlphaAccessibilityService extends AccessibilityService {
     }
 
     private static ScreenNodeWords screenNodeWords(AccessibilityNodeInfo node, boolean editable) {
-        String text = editable ? null : nodeText(node.getText());
-        String description = editable ? editableFieldLabel(node) : nodeText(node.getContentDescription());
-        return new ScreenNodeWords(text, description, screenNodeHint(node, editable));
+        if (editable) return fieldWords(node);
+        String hint = screenNodeHint(node, false);
+        String description = nodeText(node.getContentDescription());
+        boolean sensitive = sensitiveMetadata(node, false, hint, description);
+        var field = sensitive ? null : node.getLabelFor();
+        if (field != null && isEditableNode(field)) {
+            sensitive = fieldLabel(field, node) == null || fieldWords(field).sensitive();
+        }
+        return new ScreenNodeWords(nodeText(node.getText()), description, hint, sensitive, false);
     }
 
-    private static String editableFieldLabel(AccessibilityNodeInfo node) {
-        CharSequence text = node.getText();
-        if (node.isShowingHintText() || (text != null && text.length() == 0)) {
-            return nodeText(node.getContentDescription());
+    private static ScreenNodeWords fieldWords(AccessibilityNodeInfo node) {
+        String hint = screenNodeHint(node, true);
+        String description = nodeText(node.getContentDescription());
+        if (sensitiveMetadata(node, true, hint, description)) return ScreenNodeWords.withheldField(hint);
+        var labels = fieldLabels(node);
+        if (labels.isEmpty()) {
+            CharSequence value = node.getText();
+            boolean empty = node.isShowingHintText() || value != null && value.length() == 0;
+            return new ScreenNodeWords(null, empty ? description : null, hint, mirrorsValue(node, hint), false);
         }
-        AccessibilityNodeInfo label = node.getLabeledBy();
-        CharSequence packageName = node.getPackageName();
-        if (label == null || packageName == null || isEditableNode(label) || !label.isVisibleToUser()
-            || label.getWindowId() != node.getWindowId() || !nodeBelongsTo(label, packageName.toString()) || isNodeSensitive(label)) {
-            return null;
+        StringBuilder name = new StringBuilder();
+        for (var label : labels) {
+            String part = fieldLabel(node, label);
+            if (part == null) return ScreenNodeWords.withheldField(hint);
+            if (name.length() > 0) name.append(' ');
+            if (name.length() + part.length() > 120) return ScreenNodeWords.withheldField(hint);
+            name.append(part);
         }
-        CharSequence labelText = label.getText();
-        return nodeText(labelText != null ? labelText : label.getContentDescription());
+        String linked = name.toString();
+        return AlphaControlPolicy.isSensitiveFieldLabel(linked) || mirrorsValue(node, linked)
+            ? ScreenNodeWords.withheldField(hint) : new ScreenNodeWords(null, linked, null, false, true);
+    }
+
+    private static List<AccessibilityNodeInfo> fieldLabels(AccessibilityNodeInfo node) {
+        if (Build.VERSION.SDK_INT >= 36) {
+            var labels = node.getLabeledByList();
+            if (!labels.isEmpty()) return labels;
+        }
+        var label = node.getLabeledBy();
+        return label == null ? List.of() : List.of(label);
+    }
+
+    private static String fieldLabel(AccessibilityNodeInfo field, AccessibilityNodeInfo label) {
+        var owner = field.getPackageName();
+        if (label == null || owner == null || label.getWindowId() != field.getWindowId()
+            || !nodeBelongsTo(label, owner.toString()) || !label.isVisibleToUser() || isEditableNode(label)) return null;
+        Rect bounds = new Rect();
+        label.getBoundsInScreen(bounds);
+        if (bounds.isEmpty()) return null;
+        var text = nodeText(label.getText());
+        var description = nodeText(label.getContentDescription());
+        if (sensitiveMetadata(label, true, screenNodeHint(label, false), description)
+            || AlphaControlPolicy.isSensitiveFieldLabel(text) || mirrorsValue(field, text)
+            || mirrorsValue(field, description)) return null;
+        String name = text != null && !text.isBlank() ? text : description;
+        return name == null || name.isBlank() ? null : name.strip();
+    }
+
+    private static boolean mirrorsValue(AccessibilityNodeInfo field, String words) {
+        var value = field.getText();
+        return words != null && !field.isShowingHintText() && value != null && value.length() > 0
+            && words.strip().equals(value.toString().strip());
     }
 
     private static String nodeText(CharSequence text) {
