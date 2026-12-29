@@ -4257,7 +4257,8 @@ public final class AlphaSuitePolicyTest {
         assertTrue(otherLayer.controls().stream().noneMatch(control -> control.value() != null));
     }
 
-    @Test public void admitsPrivateReminderPositionsOnlyInTheSignedItemsList() {
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test public void admitsPrivateReminderAndListPositionsOnlyOnTheirSignedLayers() {
         var policy = AlphaSuitePolicy.defaults();
         var app = policy.ruleForView("Reminders");
         var reminders = new SuiteScreenObservation.Profile(app, SuiteScreenObservation.APP_ACTION);
@@ -4288,6 +4289,22 @@ public final class AlphaSuitePolicyTest {
         var overview = SuiteScreenObservation.offer(reminders, lists);
         assertNotNull(overview);
         assertTrue(SuiteScreenObservation.opensReminderPosition(reminders, overview.layer(), "button", "Open list in position 32"));
+        String lastSynced = "Open reminder in position 200";
+        String mixed = displayed.replace("reminders-items", "reminders-lists").replace("Back", "Open list in position 1").replace(last, lastSynced);
+        var rows = SuiteScreenObservation.offer(reminders, mixed);
+        assertNotNull(rows);
+        assertEquals(List.of(new SuiteScreenObservation.Control(backId, "button", "Open list in position 1", null, false),
+            new SuiteScreenObservation.Control(id, "button", title, null, false),
+            new SuiteScreenObservation.Control(lastId, "button", lastSynced, null, false)), rows.controls());
+        assertTrue(SuiteScreenObservation.opensReminderPosition(reminders, rows.layer(), "button", lastSynced));
+        assertNull(SuiteScreenObservation.offer(mislabeled, mixed));
+        assertNull(SuiteScreenObservation.offer(otherCarrier, mixed));
+        assertNull(SuiteScreenObservation.offer(reminders, mixed.replace("\"button\",\"label\":\"Open reminder", "\"field\",\"label\":\"Open reminder")));
+        assertNull(SuiteScreenObservation.offer(reminders, mixed.replace(",\"id\":\"" + id + "\"", "")));
+        assertNull(SuiteScreenObservation.offer(reminders, mixed.replace(lastSynced, lastSynced + "\",\"value\":\"private")));
+        for (String invalid : List.of("0", "01", "1", "201", "999999999", "200 Private", "200 ")) {
+            assertNull(SuiteScreenObservation.offer(reminders, mixed.replace("position 200", "position " + invalid)));
+        }
         String picker = lists.replace("reminders-lists", "reminders-task-list")
             .replace("\"label\":\"Open list", "\"consequence\":\"destructive\",\"label\":\"Select list");
         var choices = SuiteScreenObservation.offer(reminders, picker);
@@ -5117,6 +5134,68 @@ public final class AlphaSuitePolicyTest {
         assertFalse(SuiteScreenObservation.acceptsInput(notes, checklist.layer(), "field", "New item", "a".repeat(501)));
         assertFalse(SuiteScreenObservation.acceptsInput(notes, checklist.layer(), "field", "New item", "One\nTwo"));
         assertFalse(SuiteScreenObservation.acceptsInput(notes, checklist.layer(), "field", "New item", "One\tTwo"));
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test public void onlyTheSignedListCanOfferItsSearchFieldAndEitherVisibleClearButton() {
+        record Search(String view, String field, String carrier, String otherCarrier, String otherField) {}
+        String fieldId = "c54c40df-7eb4-4cfe-ad11-6095294b63c1";
+        String clearId = "c54c40df-7eb4-4cfe-ad11-6095294b63c2";
+        String secondId = "c54c40df-7eb4-4cfe-ad11-6095294b63c3";
+        String clear = """
+            {"role":"button","label":"Clear search","id":"%s"}""".formatted(clearId);
+        String second = clear.replace("Clear search", "Clear search (2)").replace(clearId, secondId);
+        for (var search : List.of(
+            new Search("Notes", "Search notes", SuiteScreenObservation.ACTION, SuiteScreenObservation.APP_ACTION, "Search workflows"),
+            new Search("Workflows", "Search workflows", SuiteScreenObservation.APP_ACTION, SuiteScreenObservation.ACTION, "Search notes"))) {
+            var app = AlphaSuitePolicy.defaults().ruleForView(search.view());
+            var profile = new SuiteScreenObservation.Profile(app, search.carrier());
+            var wrongCarrier = new SuiteScreenObservation.Profile(app, search.otherCarrier());
+            String layer = app.id() + "-list";
+            String shape = """
+                {"protocol":"ai.alphacompute.screen.v1","view":"%s","layer":"%s","revision":2,"controls":[%%s]}
+                """.formatted(app.id(), layer);
+            String field = """
+                {"role":"field","label":"%s","id":"%s"}""".formatted(search.field(), fieldId);
+            String offered = shape.formatted(field);
+            var both = SuiteScreenObservation.offer(profile, shape.formatted(String.join(",", second, field, clear)));
+            assertNotNull(both);
+            assertEquals(List.of(new SuiteScreenObservation.Control(secondId, "button", "Clear search (2)", null, false),
+                new SuiteScreenObservation.Control(fieldId, "field", search.field(), null, false),
+                new SuiteScreenObservation.Control(clearId, "button", "Clear search", null, false)), both.controls());
+            assertNotNull(SuiteScreenObservation.offer(profile, offered));
+            for (String button : List.of(clear, second)) {
+                String pair = shape.formatted(field + "," + button);
+                assertNotNull(SuiteScreenObservation.offer(profile, pair));
+                assertNull(SuiteScreenObservation.offer(profile, shape.formatted(button)));
+                assertNull(SuiteScreenObservation.offer(profile, pair.replace("\"button\"", "\"field\"")));
+                assertNull(SuiteScreenObservation.offer(profile, pair.replace(button, button.replace("\"id\"", "\"value\""))));
+                assertNull(SuiteScreenObservation.offer(profile, pair.replace(button, button.replace("\"id\"", "\"value\":\"private\",\"id\""))));
+            }
+            assertNull(SuiteScreenObservation.offer(profile, shape.formatted(field + "," + clear.replace(clearId, fieldId))));
+            assertNull(SuiteScreenObservation.offer(profile, shape.formatted(field + "," + second.replace("(2)", "(3)"))));
+            assertNull(SuiteScreenObservation.offer(wrongCarrier, offered));
+            assertNull(SuiteScreenObservation.offer(profile, offered.replace(layer, app.id() + "-options")));
+            assertNull(SuiteScreenObservation.offer(profile, offered.replace("\"revision\":2", "\"revision\":0")));
+            assertNull(SuiteScreenObservation.offer(profile, offered.replace("\"field\"", "\"button\"")));
+            assertNull(SuiteScreenObservation.offer(profile, offered.replace(",\"id\":\"" + fieldId + "\"", "")));
+            for (String label : List.of(search.otherField(), "Search your notes", search.field() + " private")) {
+                assertNull(SuiteScreenObservation.offer(profile, offered.replace(search.field(), label)));
+                assertFalse(SuiteScreenObservation.acceptsInput(profile, layer, "field", label, "query"));
+            }
+            for (String extra : List.of("\"value\":\"private\"", "\"disabled\":true", "\"consequence\":\"outward\"")) {
+                assertNull(SuiteScreenObservation.offer(profile, offered.replace("\"id\"", extra + ",\"id\"")));
+            }
+            for (String value : List.of("", "📚 Reading", "a".repeat(4_000))) {
+                assertTrue(SuiteScreenObservation.acceptsInput(profile, layer, "field", search.field(), value));
+            }
+            for (String value : List.of("a".repeat(4_001), "a\nb", "\t", "\u2028", "\u2029", "\ud800")) {
+                assertFalse(SuiteScreenObservation.acceptsInput(profile, layer, "field", search.field(), value));
+            }
+            assertFalse(SuiteScreenObservation.acceptsInput(wrongCarrier, layer, "field", search.field(), "query"));
+            assertFalse(SuiteScreenObservation.acceptsInput(profile, app.id() + "-options", "field", search.field(), "query"));
+            assertFalse(SuiteScreenObservation.acceptsInput(profile, layer, "button", "Clear search", "query"));
+        }
     }
 
     @Test public void admitsClearFilterAndNotePositionsOnlyInTheSignedNotesList() {

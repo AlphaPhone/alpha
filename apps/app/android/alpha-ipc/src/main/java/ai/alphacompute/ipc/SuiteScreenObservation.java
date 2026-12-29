@@ -147,7 +147,11 @@ public final class SuiteScreenObservation {
     private static final String REMINDERS_SORT_FILTER = "reminders-sort-filter";
     private static final String REMINDERS_SEARCH = "reminders-search";
     private static final String SEARCH_REMINDERS = "Search reminders";
+    private static final String SEARCH_NOTES = "Search notes";
+    private static final String SEARCH_WORKFLOWS = "Search workflows";
+    private static final Set<String> LIST_SEARCH_CLEARS = Set.of("Clear search", "Clear search (2)");
     private static final String REMINDER_POSITION = "Open reminder in position";
+    private static final int REMINDER_SYNC_LIMIT = 200;
     private static final String REMINDER_LIST_POSITION = "Open list in position";
     private static final String REMINDERS_TASK_LIST = "reminders-task-list";
     private static final String SELECT_REMINDER_LIST = "Select list in position";
@@ -616,6 +620,20 @@ public final class SuiteScreenObservation {
             && "workflows".equals(profile.app().id()) && "ai.alphacompute.workflows".equals(profile.app().applicationId());
     }
 
+    private static String listSearchField(Profile profile, String layer) {
+        if (signedNotesList(profile, layer)) return SEARCH_NOTES;
+        return "workflows-list".equals(layer) && signedWorkflowsApp(profile) ? SEARCH_WORKFLOWS : null;
+    }
+
+    private static boolean listSearchLabel(Profile profile, String layer, String label) {
+        if (SEARCH_NOTES.equals(label) || SEARCH_WORKFLOWS.equals(label)) return true;
+        if (profile == null || label == null) return false;
+        if (!VIEW.equals(profile.app().id()) && !"workflows".equals(profile.app().id())
+            && !"notes-list".equals(layer) && !"workflows-list".equals(layer)) return false;
+        String name = label.stripLeading();
+        return name.regionMatches(true, 0, "Search ", 0, 7) || name.regionMatches(true, 0, "Clear search", 0, 12);
+    }
+
     private static boolean workflowRenameLayer(String layer) {
         return WORKFLOWS_RENAME.equals(layer) || WORKFLOWS_RENAME_EDITED.equals(layer);
     }
@@ -642,6 +660,7 @@ public final class SuiteScreenObservation {
         if (!signedRemindersApp(profile)) return false;
         if (REMINDERS_TASK_LIST.equals(layer)) return selectsReminderList(layer, role, label);
         if ("reminders-lists".equals(layer)) {
+            if (isReminderPosition(role, label)) return Integer.parseInt(label.substring(REMINDER_POSITION.length() + 1)) <= REMINDER_SYNC_LIMIT;
             return "button".equals(role) && label != null && REMINDER_LIST_LABEL.matcher(label).matches();
         }
         return ("reminders-items".equals(layer) || REMINDERS_SEARCH.equals(layer)) && isReminderPosition(role, label);
@@ -1242,6 +1261,7 @@ public final class SuiteScreenObservation {
             Set<String> ids = new HashSet<>();
             Set<String> labels = new HashSet<>();
             List<Control> allowed = new ArrayList<>();
+            String searchField = listSearchField(profile, layer);
             boolean hasCameraCapture = false;
             boolean hasSelectedTab = false;
             var singleRemindersRows = EnumSet.noneOf(RemindersMenuRow.class);
@@ -1269,6 +1289,8 @@ public final class SuiteScreenObservation {
                     hasSelectedTab = true;
                 }
                 boolean namedButton = id != null && control.length() == 3 && "button".equals(role);
+                if (listSearchLabel(profile, layer, label) && (searchField == null || id == null || control.length() != 3
+                    || !(searchField.equals(label) && "field".equals(role) || namedButton && LIST_SEARCH_CLEARS.contains(label)))) return null;
                 if ((slackApp || telegramApp) && "Try again".equalsIgnoreCase(label.strip())
                     || (slackApp || telegramApp || VIEW.equals(profile.app().id())) && "Reconnect".equalsIgnoreCase(label.strip())) return null;
                 if (CARRIER_SETUP.equals(label) && !(namedButton && "settings-general".equals(layer)
@@ -1751,6 +1773,8 @@ public final class SuiteScreenObservation {
                 allowed.add(parsed);
             }
             if (lastEvent > 0 && "calendar-search".equals(layer) && !labels.contains("field Search events")) return null;
+            if (searchField != null && !labels.contains("field " + searchField)
+                && LIST_SEARCH_CLEARS.stream().anyMatch(label -> labels.contains("press " + label))) return null;
             if (labels.contains("field " + VIDEO_POSITION) && labels.contains("press Pause video")) return null;
             if (pickingList && !labels.contains("press Back")) return null;
             if (photoSections && !validPhotoSections(allowed, photoMediaPositions)) return null;
@@ -1853,10 +1877,13 @@ public final class SuiteScreenObservation {
         return profile != null && VIEW.equals(profile.app().id()) && ACTION.equals(profile.carrier()) && "notes-editor".equals(layer);
     }
 
+    private static boolean signedNotesList(Profile profile, String layer) {
+        return profile != null && !profile.cameraCapture() && VIEW.equals(profile.app().id())
+            && "ai.alphacompute.notes".equals(profile.app().applicationId()) && ACTION.equals(profile.carrier()) && "notes-list".equals(layer);
+    }
+
     public static boolean opensNotePosition(Profile profile, String layer, String role, String label) {
-        return profile != null && VIEW.equals(profile.app().id()) && "ai.alphacompute.notes".equals(profile.app().applicationId())
-            && ACTION.equals(profile.carrier()) && "notes-list".equals(layer)
-            && "button".equals(role) && label != null && NOTE_POSITION_LABEL.matcher(label).matches();
+        return signedNotesList(profile, layer) && "button".equals(role) && label != null && NOTE_POSITION_LABEL.matcher(label).matches();
     }
 
     public static boolean finishesNotesEditor(Profile profile, String layer, String role, String label) {
@@ -1971,6 +1998,11 @@ public final class SuiteScreenObservation {
     }
 
     public static boolean acceptsInput(Profile profile, String layer, String role, String label, String value) {
+        if (listSearchLabel(profile, layer, label)) {
+            return "field".equals(role) && label.equals(listSearchField(profile, layer)) && value != null && value.length() <= 4_000
+                && value.codePoints().noneMatch(code -> Character.isISOControl(code) || code == 0x2028 || code == 0x2029
+                    || Character.getType(code) == Character.SURROGATE);
+        }
         if ("inbox-compose".equals(layer) || inboxResponseTitle(layer) != null) {
             return signedInboxApp(profile) && inboxDraftField(role, label) && value != null && value.length() <= 4_000
                 && value.codePoints().noneMatch(code -> (Character.isISOControl(code) && !("Message".equals(label) && (code == '\n' || code == '\t')))
