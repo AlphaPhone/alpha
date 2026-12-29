@@ -4242,7 +4242,8 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           text: "[answer] Button “Back”. Toggle “Smart bundles” (off).", toolCalls: [],
         });
         expect(await ask("What controls are visible?", notificationChoices)).toMatchObject({
-          text: expect.stringMatching(/Notification summaries \(on, disabled\).*Eliza Cloud fallback \(not selected, disabled\)/u), toolCalls: [],
+          text: "[answer] Notifications is open in Settings. I can see Back, Notification summaries (on, disabled), Smart bundles (off), and Eliza Cloud fallback (not selected, disabled).",
+          toolCalls: [],
         });
         for (const [availability, text] of [
           [{}, "[answer] Button “Back”. Option “Tokyo Night”."],
