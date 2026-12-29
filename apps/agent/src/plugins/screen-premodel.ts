@@ -150,9 +150,24 @@ function namedScreenRequest(request: string, { controls, view, layer, text, trun
   return "Press " + target.label;
 }
 
+function requestedLens(words: string) {
+  const lens = /^(?:make it|use|(?:change|set|switch|swap)(?: it| the camera)? to) (?:the )?(selfie|front|back|rear) (?:view|camera|lens)[.!]?$/iu.exec(words)?.[1];
+  if (!lens) return undefined;
+  return /^(?:selfie|front)$/iu.test(lens) ? "Switch to front camera" : "Switch to back camera";
+}
+
 function screenCommand(original: string, screen: ScreenDescription): NamedScreenOperation | UnavailableControl | undefined {
   const { controls, truncated } = screen;
-  const request = namedScreenRequest(screenWords(original), screen);
+  const words = screenWords(original);
+  const lens = requestedLens(words);
+  if (lens) {
+    const [button, other] = controls.filter(({ label }) => /^switch to (?:front|back) camera$/iu.test(label));
+    if (screen.view !== "camera" || truncated || (screen.layer !== undefined && !["camera-mode", "camera-photo", "camera-video"].includes(screen.layer))
+      || !button || other || button.label !== lens || button.role !== "button" || button.answers
+      || screenControlRun(button, false) !== "ControlRunsNow") return { type: "unavailable", action: "screen_press", label: lens };
+    return { type: "screen_press", label: button.label };
+  }
+  const request = namedScreenRequest(words, screen);
   if (request === undefined) return withheldFill;
   const button = /^(?:press|tap|click) (.+)$/iu.exec(request)?.[1];
   if (!validInboxReader(screen)) return { type: "unavailable", action: button ? "screen_press" : "screen_fill", label: "" };
@@ -191,7 +206,7 @@ function screenCommand(original: string, screen: ScreenDescription): NamedScreen
 
 function exactScreenRequest(request: string): boolean {
   return request.length <= 4_500 && !/[\r\n\u2028\u2029]/u.test(request)
-    && /^(?:press|tap|click|fill|type|enter|set|edit (?:the )?email|draft email) .+/iu.test(screenWords(request));
+    && (/^(?:press|tap|click|fill|type|enter|set|edit (?:the )?email|draft email) .+/iu.test(screenWords(request)) || requestedLens(request) !== undefined);
 }
 
 function contactReference({ placeholder, kind }: DeviceTurn["swapped"][number]): boolean {

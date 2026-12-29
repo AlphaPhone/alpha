@@ -3737,6 +3737,27 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         const sortingTurn = {
           hosted: true, history, view: "reminders", displayed: [{ role: "button", label: "Sort and filter" }],
         } as const;
+        const selfie = { role: "button", label: "Switch to front camera" } as const;
+        const rear = { role: "button", label: "Switch to back camera" } as const;
+        const cameraTurn = { view: "camera", displayed: [selfie], tools: [delegated],
+          history: [{ role: "user", content: "Open Camera" }, { role: "assistant", content: "Opening Camera." }] } as const;
+        const lensPress = { type: "screen_press", label: selfie.label };
+        const lens = await ask("Make it selfie view", { ...cameraTurn, hosted: true });
+        expect(lens).toMatchObject({ toolChoice: "required", tools: [{ name: "run_action" }] });
+        expect(lens).toHaveProperty("tools.0.parameters.properties.args.properties.operation.properties.label.enum", [selfie.label]);
+        expect(lens).toHaveProperty("messages.0.content", expect.stringContaining("Make it selfie view"));
+        expect(await ask("Make it selfie view", { ...cameraTurn, hosted: "generate", continuation: {
+          operation: lensPress, result: { ...pending, data: { proposalId: "lens-review", state: "pending", executed: false,
+            approvalRequired: true, awaitingUserInput: true } },
+        } })).toBe("[answer] Review this action on your phone.");
+        expect(await ask("Switch to the rear camera", { view: "camera", displayed: [rear] }))
+          .toMatchObject(proposal({ type: "screen_press", label: rear.label }));
+        for (const displayed of [[selfie, rear], [rear], [{ ...selfie, disabled: true }], [selfie, selfie]]) {
+          await expectUnavailable("Make it selfie view", { view: "camera", displayed });
+        }
+        for (const request of ["Take a selfie", "Make it selfie view then take a photo"]) {
+          expect(await ask(request, { ...cameraTurn, hosted: true })).toMatchObject({ toolChoice: "auto" });
+        }
         const throughPlanner = { ...notesList, hosted: true, tools: [delegated], history, system: cloudSystem } as const;
         const notePress = await ask("Tap the new note button", throughPlanner);
         expect(notePress).toMatchObject({ toolChoice: "required", tools: [{ name: "run_action", parameters: { properties: {
