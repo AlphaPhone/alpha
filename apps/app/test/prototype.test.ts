@@ -397,7 +397,7 @@ it('Keeps See screen with the owner and withholds native Ask Alpha reads and pre
   expect(await ask("Describe this screen")).toContain("Phone Use");
 });
 
-it('Opens a reminder by its current position in the overview, search and All without moving a draft (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+it('Opens a reminder by its current position in the overview, search and All without moving a draft (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/reminders/editor.md, "Story: Create and edit a reminder safely")', async () => {
   const { ask, phone, page, submit } = await preview("index");
   await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Reminders");
   const quick = phone.getByRole("textbox", { name: "Quick add reminder" });
@@ -415,6 +415,22 @@ it('Opens a reminder by its current position in the overview, search and All wit
     await submit("Press Back");
   };
   await openAt(2);
+  await submit("Press New reminder");
+  const date = phone.getByLabel("Due date", { exact: true });
+  const time = phone.getByLabel("Due time", { exact: true });
+  await submit("Press Afternoon (1 PM)");
+  expect(await date.inputValue()).toBe("2026-12-09");
+  expect(await time.inputValue()).toBe("13:00");
+  await submit("Press Next week");
+  expect(await date.inputValue()).toBe("2026-12-16");
+  await submit("Press Next week");
+  await phone.getByRole("button", { name: "Open Ask Alpha" }).click();
+  expect(await phone.locator("[data-screen-reply]").last().innerText()).toContain("Pressed “Next week”");
+  await phone.getByRole("button", { name: "Minimize Ask Alpha" }).click();
+  await submit("Fill Due time with 14:30");
+  await phone.getByRole("button", { name: "Approve" }).click();
+  expect(await time.inputValue()).toBe("14:30");
+  await submit("Press Back");
   await quick.fill("Private errand");
   await second.evaluate(row => row.scrollIntoView({ block: "center" }));
   expect(await ask("What controls are visible")).not.toMatch(/Private errand|hardware BOM|Open reminder in position/);
@@ -1318,13 +1334,20 @@ it('Requires an owner review and limits Undo to five seconds on this visit (spec
   expect(await control("cal-rem-done").isEnabled()).toBe(true);
 });
 
-it('Offers only Back from a native reminder and returns to the same Calendar day (spec/app/calendar/index.md, "Story: See reminders among my events")', async () => {
+it('Offers only Back from a native reminder and returns to the same Calendar day (spec/app/calendar/index.md, "Story: See reminders among my events"; spec/app/calendar/index.md, "Story: Move through the days")', async () => {
   const { page, phone, ask, submit, scenario } = await preview("index");
   await selectNativeBuild(page);
   const jump = page.getByRole("combobox", { name: "Jump to app" });
   await jump.selectOption("Calendar");
   const control = (id: string) => phone.locator(`[data-proto-id="${id}"]`);
   await control("cal-wday-2026-12-08").click();
+  await submit("Press Next week");
+  await control("cal-wday-2026-12-15").waitFor();
+  const nextWeek = await ask("What controls are visible");
+  expect(nextWeek).toContain("Choose date 2026-12-16");
+  expect(nextWeek).not.toContain("Choose date 2026-12-15");
+  await submit("Press Previous week");
+  await control("cal-block-r-5").waitFor();
   expect(await control("cal-block-r-5").getAttribute("aria-label")).toContain("Completed");
   await control("cal-search-btn").click();
   await control("cal-search-input").fill("battery");
@@ -2594,19 +2617,64 @@ it('Leaves search and starts a new draft (spec/app/inbox/index.md, "Story: See m
   await phone.getByRole("textbox", { name: "Message body" }).fill("Review the budget");
 });
 
-it('Opens Drive navigation and searches the suggested files (spec/app/drive/index.md, "Story: Browse my Google Drive")', async () => {
-  const { action, phone, page, scenario } = await preview("drive");
+it('Opens Drive navigation and searches the suggested files (spec/app/drive/index.md, "Story: Browse my Google Drive"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+  const { action, ask, phone, page, scenario, submit } = await preview("drive");
+  const offer = () => ask("What controls are visible");
+  const drawer = phone.getByRole("navigation", { name: "Drive navigation" });
   await action("openDrawer").click();
-  await phone.getByRole("navigation", { name: "Drive navigation" }).waitFor();
+  await drawer.waitFor();
   await page.reload();
+  const home = await offer();
+  expect(home).toContain("Home · Suggested");
+  expect(home).toContain("Open navigation drawer");
+  expect(home).not.toMatch(/Budget|Launch Plan|Alex|Rivera|@|Switch Google account/);
+  expect(await ask("Press Suggested")).toContain("couldn’t find");
+  await submit("Press Open navigation drawer");
+  await drawer.waitFor();
+  await phone.getByRole("button", { name: "Open Ask Alpha", exact: true }).click();
+  await phone.getByRole("button", { name: "Minimize Ask Alpha" }).click();
+  const choices = await offer();
+  expect(choices).toMatch(/Recent.*Offline.*Storage/);
+  expect(choices).not.toMatch(/Search in Drive|Starred|Open navigation drawer|GB|@/);
+  expect(await ask("Press Search in Drive")).toContain("couldn’t find");
+  await submit("Press Storage");
+  await phone.locator('[data-proto-id="drive-storage-view"]').waitFor();
+  const storage = await offer();
+  expect(storage).toContain("Drive · Storage");
+  expect(storage).toContain("Back");
+  expect(storage).not.toMatch(/GB|@|Budget/);
+  await submit("Press Back");
   await action("openSearch").click();
-  await phone.getByRole("searchbox", { name: "Search in Drive" }).fill("Budget");
+  const search = phone.getByRole("searchbox", { name: "Search in Drive" });
+  await search.fill("Budget");
   await phone.locator('[data-proto-id="drive-search-results"]').getByText("Q4 Budget & Forecast", { exact: true }).waitFor();
+  const filters = await offer();
+  expect(filters).toMatch(/Back.*Type.*People.*Modified/);
+  expect(filters).not.toMatch(/Budget|Forecast|field|Starred|Open navigation drawer/);
+  expect(await ask("Fill Search in Drive with private")).toContain("couldn’t find");
+  for (const name of ["Type", "People", "Modified"]) {
+    await submit("Press " + name);
+    const sheet = await offer();
+    expect(sheet).toContain("Close " + name + " filter");
+    expect(sheet).not.toMatch(/Back|Budget|Alex|@|Documents|Today|Start date/);
+    await submit("Press Close " + name + " filter");
+    expect(await search.inputValue()).toBe("Budget");
+  }
+  await submit("Press Back");
+  await submit("Press Starred");
+  expect(await ask("Which tab is active?")).toContain("Starred");
+  expect(await ask("Press Starred")).toContain("couldn’t find");
+  await submit("Press Files");
+  expect(await offer()).toContain("Files · My Drive");
   await page.reload();
   await scenario("offline");
   await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Drive");
   await phone.getByRole("button", { name: "View Offline files" }).waitFor();
   expect(await action("openSearch").isDisabled()).toBe(true);
+  await page.reload();
+  await selectNativeBuild(page);
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Drive");
+  expect(await offer()).toContain("can’t use this screen");
 });
 
 it.each(accountBuilds)('Limits Signal read marks to the filtered %s list (spec/app/signal/index.md, "Marking through the displayed message leaves later arrivals unread")', async (build) => {

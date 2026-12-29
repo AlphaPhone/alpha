@@ -1134,6 +1134,18 @@ test('live drafts require the exact host controls and an inert Continue (spec/ap
   expect(choose.after(timeline("Thursday, December 3, 2026"))).toBe(false);
   expect(choose.after(timeline("Wednesday, December 2, 2026, has events"))).toBe(true);
   expect(choose.after(timeline("Wednesday, December 2, 2026, Meeting"))).toBe(false);
+  const yearEnd = timeline("Thursday, December 31, 2026");
+  const followingWeek = timeline("Thursday, January 7, 2027");
+  const advance = liveStep("calendar-week", 1, yearEnd);
+  expect(advance.prompt).toBe("Press Next week");
+  expect(advance.after(followingWeek)).toBe(true);
+  expect(advance.after(yearEnd)).toBe(false);
+  expect(advance.after(timeline("Friday, January 8, 2027"))).toBe(false);
+  const retreat = liveStep("calendar-week", 2, followingWeek);
+  expect(retreat.prompt).toBe("Press Previous week");
+  expect(retreat.after(yearEnd)).toBe(true);
+  expect(retreat.after(followingWeek)).toBe(false);
+  expect(retreat.after(picker)).toBe(false);
   const emptyDraft = [liveNode("Cancel"), liveNode("Save"), liveNode("Date"), liveField("Title"), liveField("Location"), liveField("Notes")].join("");
   const draftDate = liveStep("calendar-date", 1, liveUi(calendar, emptyDraft + selected("Tuesday, December 1, 2026, today")
     + liveNode("", 'clickable="true" content-desc="Wednesday, December 2, 2026"')));

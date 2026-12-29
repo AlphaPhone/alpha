@@ -336,7 +336,7 @@ it('Works a packaged Reminders list draft (spec/app/reminders/index.md, "Story: 
 it('Ask Alpha from a reminder and its repeat page (spec/app/reminders/editor.md, "Story: Create and edit a reminder safely")', async () => {
   onTestFinished(closeAll);
   await page.viewport(412, 915);
-  const world = { ...scene(), phone: true, image: true };
+  const world = { ...scene(), phone: true, image: true, now: new Date(2026, 11, 8, 23, 59).getTime() };
   holdHomeRole(world);
   const title = "Pack passport";
   world.reminders.mirrorDatedItems = true;
@@ -356,6 +356,19 @@ it('Ask Alpha from a reminder and its repeat page (spec/app/reminders/editor.md,
   const form = page.getByRole("main", { name: "New reminder", exact: true });
   const repeat = page.getByRole("main", { name: "Repeat", exact: true });
   const name = form.getByRole("textbox", { name: "Title", exact: true });
+  await expect.element(name).toBeEnabled();
+  const tomorrow = { type: "screen_press", label: "Tomorrow" } as const;
+  const visit = () => screenVisit(screenShown("reminders", 1, false, true, false), "Press Tomorrow");
+  const beforeEdit = visit();
+  expect(screenRunNow(tomorrow, false, beforeEdit)).toBe("ControlRunsNow");
+  await name.fill("Owner edit");
+  expect(screenRunNow(tomorrow, false, beforeEdit)).toBe("ControlNotRun");
+  const beforeMidnight = visit();
+  expect(screenRunNow(tomorrow, false, beforeMidnight)).toBe("ControlRunsNow");
+  await later(alpha, 120_000);
+  expect(screenRunNow(tomorrow, false, beforeMidnight)).toBe("ControlNotRun");
+  expect(screenRunNow(tomorrow, false, visit())).toBe("ControlRunsNow");
+  await name.fill("");
   await form.getByRole("switch", { name: "Date", exact: true }).click();
   await expect.element(form.getByRole("button", { name: /^Repeat/ })).toBeVisible();
 

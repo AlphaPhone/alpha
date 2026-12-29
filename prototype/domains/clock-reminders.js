@@ -904,15 +904,32 @@ function renderReminderRow(rem, item, showListPill, position) {
 }
 
 const datePresets = [["Today", "2026-12-09"], ["Tomorrow", "2026-12-10"], ["Next week", "2026-12-16"]];
-const timePresets = [["9:00 AM", "09:00"], ["12:00 PM", "12:00"], ["3:00 PM", "15:00"], ["6:00 PM", "18:00"]];
+const timePresets = P.nativeSuite
+  ? [["9:00 AM", "09:00"], ["12:00 PM", "12:00"], ["3:00 PM", "15:00"], ["6:00 PM", "18:00"]]
+  : [["Morning (9 AM)", "09:00"], ["Afternoon (1 PM)", "13:00"], ["Evening (6 PM)", "18:00"]];
 
-function nativeReminderPresets(ed, field, presets) {
-  if (!P.nativeSuite) return "";
-  return `<div class="prod-wrap">${presets.map(([label, value]) =>
+function enableReminderDate(ed) {
+  Object.assign(ed, { hasDate: true, date: datePresets[0][1], alert: "At due time" });
+}
+
+function reminderScheduleField(ed, field) {
+  const date = field === "date";
+  const enabled = date ? ed.hasDate : ed.hasTime;
+  if (P.nativeSuite && !enabled) return "";
+  const presets = date ? datePresets : timePresets;
+  const input = enabled ? `<input type="${field}" class="field" value="${esc(ed[field])}" data-${P.nativeSuite ? "change" : "input"}="rem-ed" data-field="${field}" data-proto-id="rem-ed-${field}-input" aria-label="Due ${field}">` : "";
+  const group = P.nativeSuite ? "" : ` role="group" aria-label="Quick ${field} presets"`;
+  const story = {
+    "data-story": 'spec/app/reminders/editor.md, "Story: Create and edit a reminder safely"',
+    "data-quint": date ? (enabled ? "setDueDay" : "toggleDueDate") : (enabled ? "setDueMinute" : "toggleDueTime"),
+  };
+  const chips = `<div class="prod-wrap"${group}>${presets.map(([label, value]) =>
     ui.chip({
-      label, active: ed[field] === value, act: "rem-ed-preset",
-      attrs: { "data-field": field, "data-val": value, ...(ed[field] !== value && ui.native(label)) },
+      label, active: enabled && ed[field] === value, act: "rem-ed-preset",
+      id: !P.nativeSuite && "rem-ed-" + label.split(" (")[0].toLowerCase().replaceAll(" ", "-"),
+      attrs: { "data-field": field, "data-val": value, ...(P.nativeSuite ? ed[field] !== value && ui.native(label) : story) },
     })).join("")}</div>`;
+  return P.nativeSuite ? input + chips : chips + input;
 }
 
 function renderReminderEditorPage(rem) {
@@ -986,16 +1003,14 @@ function renderReminderEditorPage(rem) {
         <div class="prod-inline-panel" data-proto-id="rem-ed-schedule">
           <div class="prod-row-between">
             <span style="font-weight:var(--weight-medium)">Date</span>
-            ${ui.switchEl({ checked: ed.hasDate, ariaLabel: P.nativeSuite ? "Date" : "Has due date", act: "rem-ed-toggle", attrs: { "data-field": "hasDate", ...ui.native("Date", true) }, id: "rem-ed-date-sw" })}
+            ${ui.switchEl({ checked: ed.hasDate, ariaLabel: "Date", act: "rem-ed-toggle", attrs: { "data-field": "hasDate", ...ui.native("Date", true) }, id: "rem-ed-date-sw" })}
           </div>
-          ${ed.hasDate ? `<input type="date" class="field" value="${esc(ed.date)}" data-change="rem-ed" data-field="date" data-proto-id="rem-ed-date-input" aria-label="Due date">` : ""}
-          ${ed.hasDate ? nativeReminderPresets(ed, "date", datePresets) : ""}
+          ${reminderScheduleField(ed, "date")}
           <div class="prod-row-between">
             <span style="font-weight:var(--weight-medium)">Time</span>
-            ${ui.switchEl({ checked: ed.hasTime, ariaLabel: P.nativeSuite ? "Time" : "Has due time", act: "rem-ed-toggle", attrs: { "data-field": "hasTime", ...ui.native("Time", true) }, id: "rem-ed-time-sw" })}
+            ${ui.switchEl({ checked: ed.hasTime, ariaLabel: "Time", act: "rem-ed-toggle", attrs: { "data-field": "hasTime", ...ui.native("Time", true) }, id: "rem-ed-time-sw" })}
           </div>
-          ${ed.hasTime ? `<input type="time" class="field" value="${esc(ed.time)}" data-change="rem-ed" data-field="time" data-proto-id="rem-ed-time-input" aria-label="Due time">` : ""}
-          ${ed.hasTime ? nativeReminderPresets(ed, "time", timePresets) : ""}
+          ${reminderScheduleField(ed, "time")}
           <div class="prod-row-between">
             <span style="font-weight:var(--weight-medium)">Flagged</span>
             ${ui.switchEl({ checked: ed.flagged, ariaLabel: "Flagged", act: "rem-ed-toggle", attrs: { "data-field": "flagged" }, id: "rem-ed-flag-sw" })}
@@ -1005,8 +1020,8 @@ function renderReminderEditorPage(rem) {
         ${ui.listGroup({
           id: "rem-ed-options",
           rows: [
-            !P.nativeSuite || ed.hasDate ? ui.listRow({ title: "Repeat", trailing: `${P.nativeSuite && ed.repeat === "None" ? "Never" : esc(ed.repeat)}${ui.icon("chevronRight", "ico-sm")}`, act: "rem-ed-sub", attrs: { "data-sub": "Repeat", ...ui.native("Repeat") }, id: "rem-ed-opt-repeat" }) : "",
-            !P.nativeSuite || ed.hasDate ? ui.listRow({ title: "Alert", trailing: `${esc(ed.alert)}${ui.icon("chevronRight", "ico-sm")}`, act: "rem-ed-sub", attrs: { "data-sub": "Alert", ...ui.native("Alert") }, id: "rem-ed-opt-alert" }) : "",
+            ed.hasDate ? ui.listRow({ title: "Repeat", trailing: `${P.nativeSuite && ed.repeat === "None" ? "Never" : esc(ed.repeat)}${ui.icon("chevronRight", "ico-sm")}`, act: "rem-ed-sub", attrs: { "data-sub": "Repeat", ...ui.native("Repeat") }, id: "rem-ed-opt-repeat" }) : "",
+            ed.hasDate ? ui.listRow({ title: "Alert", trailing: `${esc(ed.alert)}${ui.icon("chevronRight", "ico-sm")}`, act: "rem-ed-sub", attrs: { "data-sub": "Alert", ...ui.native("Alert") }, id: "rem-ed-opt-alert" }) : "",
             ui.listRow({ title: "List", trailing: `${esc(listObj.name)}${ui.icon("chevronRight", "ico-sm")}`, act: "rem-ed-sub", attrs: { "data-sub": "List", ...ui.native("List") }, id: "rem-ed-opt-list" }),
             ui.listRow({ title: "Priority", trailing: `${esc(ed.priority)}${ui.icon("chevronRight", "ico-sm")}`, act: "rem-ed-sub", attrs: { "data-sub": "Priority", ...ui.native("Priority") }, id: "rem-ed-opt-priority" }),
           ],
@@ -1684,7 +1699,7 @@ P.registerDomain("clock-reminders", {
     },
     "rem-new-editor": (S) => {
       const listId = S.rem.view.startsWith("List:") ? S.rem.view.slice(5) : "default";
-      const hasDate = !P.nativeSuite || ["Smart:Today", "Smart:Scheduled", "Smart:Overdue"].includes(S.rem.view);
+      const hasDate = ["Smart:Today", "Smart:Scheduled"].includes(S.rem.view) || (P.nativeSuite && S.rem.view === "Smart:Overdue");
       S.rem.editor = {
         id: null, title: "", notes: "", hasDate, date: "2026-12-09", hasTime: false, time: "09:00",
         repeat: "None", alert: hasDate ? "At due time" : "No alert", listId, priority: "None", flagged: false, subpage: null, conflict: false,
@@ -1705,20 +1720,24 @@ P.registerDomain("clock-reminders", {
       if (!ed) return;
       const field = el.dataset.field;
       ed[field] = !ed[field];
-      if (!P.nativeSuite) return;
       if (field === "hasDate" && !ed.hasDate) {
         Object.assign(ed, { hasTime: false, repeat: "None", alert: "No alert" });
       } else if (field === "hasDate" || (field === "hasTime" && ed.hasTime && !ed.hasDate)) {
-        Object.assign(ed, { hasDate: true, date: datePresets[0][1], alert: "At due time" });
+        enableReminderDate(ed);
       }
       if (field === "hasTime" && ed.hasTime) ed.time = timePresets[0][1];
     },
     "rem-ed-preset": (S, el) => {
       const ed = S.rem.editor;
       const { field, val } = el.dataset;
-      if (!P.nativeSuite || !ed || ed.subpage || !ed.hasDate) return;
-      if (field === "date" && datePresets.some(([, value]) => value === val)) ed.date = val;
-      if (field === "time" && ed.hasTime && timePresets.some(([, value]) => value === val)) ed.time = val;
+      if (!ed || ed.subpage || S.view !== "Reminders") return;
+      const presets = field === "date" ? datePresets : field === "time" ? timePresets : [];
+      if (!presets.some(([, value]) => value === val)) return;
+      if (P.nativeSuite && (!ed.hasDate || (field === "time" && !ed.hasTime))) return;
+      if (!ed.hasDate) enableReminderDate(ed);
+      if (!P.nativeSuite && field === "date" && ed.alert === "No alert") ed.alert = "At due time";
+      if (field === "time") ed.hasTime = true;
+      ed[field] = val;
     },
     "rem-ed-sub": (S, el) => { if (S.rem.editor) S.rem.editor.subpage = el.dataset.sub; },
     "rem-ed-sub-close": (S) => { if (S.rem.editor) S.rem.editor.subpage = null; },

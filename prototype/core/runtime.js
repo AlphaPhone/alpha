@@ -789,10 +789,11 @@ function bootPrototype(config = {}) {
 
   function screenControls() {
     if (S.view === "Settings" && S.sys.page === "Carrier") return;
-    if (S.view === "Drive" || (P.nativeSuite && !S.sys.privacy.seeScreen)) return;
+    const drive = S.view === "Drive";
+    if ((drive && P.nativeSuite) || ((drive || P.nativeSuite) && !S.sys.privacy.seeScreen)) return;
     const native = P.nativeSuite && signedViews.has(S.view);
     const response = !native && S.view === "Inbox" && P.captureInboxResponse(S);
-    const fixed = native || S.view === "Browser" || response;
+    const fixed = native || drive || S.view === "Browser" || response;
     const phone = root.querySelector(".phone-main");
     if (!phone || S.shadeOpen || S.sharePanel || S.confirmDialog || S.assistant.composerMode === "sensitive" ||
         (S.view === "Signal" && !native) || !askAlphaDrawn(S)) return;
@@ -804,14 +805,19 @@ function bootPrototype(config = {}) {
     if (!page || page.closest('[data-proto-id^="asst-"],[data-proto-id^="pw-"],[data-proto-id^="approval"]') ||
         page.querySelector('.auth-step-frame[data-alpha-sensitive="true"],[type="password"],[autocomplete="one-time-code"],[data-input^="pw-"],[data-input*="signin"],[data-input*="stepup"],[data-proto-id="approvals-body"]') ||
         (S.view === "Wallet" && front && !native)) return;
+    if (drive && (!page.dataset.nativeTitle || page.closest('[data-screen-withheld-view],[data-alpha-sensitive="true"]'))) return;
     if (native && page.hasAttribute("data-screen-withheld")) return;
     const alarm = S.view === "Clock" && S.clk.alarmEditor;
     if (alarm?.id && (S.scenario === "loading" || S.clk.tab !== "Alarms" || alarm.original?.status !== "Idle" ||
         alarm.original.id !== alarm.id || !S.clk.alarms.includes(alarm.original))) return;
     const controls = [];
     const presets = [];
+    let drivePage;
+    let driveSection;
     let placedRows = 0;
-    const candidates = page.querySelectorAll('button[data-act],[role="button"][data-act],[role="tab"][data-act],[role="switch"][data-act],input[data-input],textarea[data-input],select[data-change]');
+    const candidates = page.querySelectorAll(drive
+      ? 'button[data-act][data-native-control]:not([aria-pressed="true"])'
+      : 'button[data-act],[role="button"][data-act],[role="tab"][data-act],[role="switch"][data-act],input[data-input],textarea[data-input],select[data-change]');
     const viewport = phone.getBoundingClientRect();
     const fixedTitle = response?.title || page.dataset.nativeTitle || page.querySelector("[data-native-title]")?.dataset.nativeTitle;
     const photoGrid = !native && !front && S.view === "Photos" ? P.capturePhotoGrid(S, page) : undefined;
@@ -882,6 +888,11 @@ function bootPrototype(config = {}) {
       const checked = action === "rem-quick-day" ? el.getAttribute("aria-pressed") : choice && el.getAttribute("aria-checked");
       const selected = choice && el.getAttribute("aria-pressed") === "true" ||
         (el.dataset.choiceReturn || el.matches('[role="tab"]')) && el.getAttribute("aria-selected") === "true";
+      if (drive && (selected || el.matches('[aria-current="page"]'))) {
+        if (selected) driveSection = name;
+        else drivePage = name;
+        continue;
+      }
       const detail = chooser ? el.value : checked === "true" ? "on" : checked === "false" ? "off" : selected ? "selected" : "";
       controls.push({ el, name, field, chooser, disabled, detail, clockRow, browserTab, media });
     }
@@ -898,11 +909,12 @@ function bootPrototype(config = {}) {
       assigned.add(label.toLowerCase());
       control.label = label;
     }
-    const title = fixed ? fixedTitle || (S.view === "Wallet" && !front ? "Wallet sections" : S.view)
+    const title = drive ? [fixedTitle, drivePage, driveSection].filter(Boolean).join(" · ")
+      : fixed ? fixedTitle || (S.view === "Wallet" && !front ? "Wallet sections" : S.view)
       : S.view === "Wallet" ? "Wallet sections" : front?.getAttribute("aria-label") || page.dataset.nativeTitle || page.querySelector("h1")?.innerText || S.view;
     if (fixed && !controls.length && !fixedTitle) return;
     if (native && S.view === "Clock" && title === "Snooze duration" && !assigned.has("close snooze duration")) return;
-    return { page, title, controls, native, presets, response };
+    return { page, title, controls, native, presets, response, driveTab: driveSection || drivePage };
   }
 
   function screenReply(text) {
@@ -920,12 +932,13 @@ function bootPrototype(config = {}) {
     const fill = clear ? [text, "Alarm label", ""] : /^fill (.+?) with ([\s\S]+)$/i.exec(command);
     if (!read && !press && !fill) return;
     const seen = screenControls();
-    if (!seen && P.nativeSuite && !S.sys.privacy.seeScreen) {
+    if (!seen && (P.nativeSuite || S.view === "Drive") && !S.sys.privacy.seeScreen) {
       return read ? "Turn on See screen to describe the active app screen." : "Turn on See screen to use the app’s controls.";
     }
     if (!seen) return "I can’t use this screen.";
     if (read) {
       if (tabQuestion) {
+        if (seen.driveTab) return S.view + " has the “" + seen.driveTab + "” tab selected.";
         const [active, other] = seen.controls.filter(({ el, detail }) => el.matches('[role="tab"]') && detail === "selected");
         return active && !other && !active.disabled ? S.view + " has the “" + active.label + "” tab selected."
           : "I can’t tell which tab is selected here.";
@@ -985,6 +998,7 @@ function bootPrototype(config = {}) {
         const before = seen.page.innerHTML;
         const view = S.view;
         const reminder = el.dataset.act === "rem-open-editor" && S.rem.items.find(item => item.id === el.dataset.id);
+        const preset = el.dataset.act === "rem-ed-preset" && S.rem.editor;
         const resume = el.dataset.act === "cal-draft-resume";
         const resumed = resume && P.captureCalendarResume(S, el);
         if (resume && !resumed) return "The screen changed. Ask again.";
@@ -1002,6 +1016,12 @@ function bootPrototype(config = {}) {
         if (reminder && (after?.page.dataset.protoId !== "view-rem-editor" || S.rem.editor?.id !== reminder.id ||
             !["title", "notes"].every(key => after.controls.some(c => c.el.dataset.field === key && c.el.value === reminder[key])))) {
           return "I couldn’t confirm that action.";
+        }
+        if (preset) {
+          const { field, val } = el.dataset;
+          const input = after?.page.querySelector(`input[data-field="${field}"]`);
+          return S.rem.editor === preset && after?.page.dataset.protoId === "view-rem-editor" && input?.value === val && preset[field] === val
+            ? "Pressed “" + label + "”." : "I couldn’t confirm that action.";
         }
         if (el.dataset.act === "cal-search-reset") {
           return !el.isConnected && after?.page.querySelector('[data-input="cal-search"]')?.value === ""

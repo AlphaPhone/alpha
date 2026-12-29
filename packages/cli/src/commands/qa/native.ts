@@ -1485,6 +1485,22 @@ const returnToToday: LiveStep = {
   prompt: "Press Today", reply: /^Done\.$/, after: (ui) => calendarDay(ui) && ui.selectedDate?.today === true,
 };
 
+const calendarTimeline = (iso: string): Matches => ({ has, fields, selectedDate }) =>
+  has("Open month picker") && has("Today") && has("New event") && !has("Close event") && fields.length === 0
+  && selectedDate?.iso === iso && !selectedDate.today;
+
+function shiftCalendarWeek(direction: "Previous" | "Next") {
+  return ({ selectedDate }: LiveWindow): LiveStep => {
+    if (!selectedDate) throw new LivePrerequisite("Open the Day timeline with the selected date visible.");
+    const target = new Date(selectedDate.iso);
+    target.setUTCDate(target.getUTCDate() + (direction === "Next" ? 7 : -7));
+    return {
+      prompt: "Press " + direction + " week", reply: /^Done\.$/u,
+      after: calendarTimeline(target.toISOString().slice(0, 10)),
+    };
+  };
+}
+
 const emptyEvent: Matches = ({ has, fields, selectedDate }) => has("Cancel") && has("Save") && has("Date")
   && fields.length === 3 && fields.every((field) => field.text === "") && selectedDate !== undefined;
 
@@ -2271,17 +2287,15 @@ export const liveJourneys: readonly LiveJourney[] = [
   },
   {
     id: "live-calendar-week", app: "Calendar", initial: calendarDay,
-    criterion: "Ask Alpha chooses a visible week date and returns to Today without opening an event",
+    criterion: "Ask Alpha picks a day, moves one week forward and back on the same weekday, then returns to Today without opening an event",
     steps: [
       ({ dates, selectedDate }) => {
-        const target = dates.find((date) => !date.selected && !date.today && date.month === selectedDate?.month);
-        if (!selectedDate?.today || !target) throw new LivePrerequisite("Start on Today with another day of this month in the week strip.");
-        return {
-          prompt: "Press Choose date " + target.iso, reply: /^Done\.$/,
-          after: ({ has, selectedDate: current }) => has("Open month picker") && has("Today") && has("New event")
-            && current?.iso === target.iso && !current.today,
-        };
+        const target = dates.find((date) => !date.selected && !date.today);
+        if (!selectedDate?.today || !target) throw new LivePrerequisite("Start on Today with another date visible in the week strip.");
+        return { prompt: "Press Choose date " + target.iso, reply: /^Done\.$/u, after: calendarTimeline(target.iso) };
       },
+      shiftCalendarWeek("Next"),
+      shiftCalendarWeek("Previous"),
       returnToToday,
     ],
   },

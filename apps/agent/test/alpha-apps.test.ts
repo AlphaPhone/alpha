@@ -6,7 +6,9 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { capabilitiesHeader, defineRoutes, type ScreenControl } from "@elizaos/agent";
-import { configurePlannerProfile, deviceOwner, deviceTurnPort, turnNotes, viewHostServiceKey } from "@elizaos/agent-host";
+import {
+  configurePlannerProfile, deviceOwner, deviceTurnPort, registerDeviceProposalFamily, turnNotes, unoffered, viewHostServiceKey,
+} from "@elizaos/agent-host";
 import {
   attestDeliveryAudienceFromCanonicalRoom, beginTrustedDeliveryAudienceTurn, buildPlannerToolsFromActions, ChannelType, OWNER_EXCLUSIVE_DISCLOSURE_GATE,
   runWithTrajectoryContext, SecretSwapSession, stringToUuid, validateToolArgs, wrapExternalContent, type AgentRuntime, type Memory,
@@ -3022,12 +3024,15 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
             if (options.hosted) {
               if (!planner) throw new Error("Missing planner hook");
               const hostedId = "call_hosted_screen";
-              const name = continuation?.pageRead ? "get_live_context" : proposalTool.name;
+              const deferred = options.tools?.some((tool) => tool.name === "run_action");
+              const name = continuation?.pageRead ? "get_live_context" : deferred ? "run_action" : proposalTool.name;
               const params = continuation === undefined ? turn : {
                 ...turn, messages: [
                   ...messages,
                   { role: "assistant", content: null, toolCalls: [{ id: hostedId, name,
-                    arguments: continuation.pageRead ? { scopes: ["browser_page"] } : { operation: continuation.operation } }] },
+                    arguments: continuation.pageRead ? { scopes: ["browser_page"] }
+                      : deferred ? { action: proposalTool.name, args: { operation: continuation.operation } }
+                      : { operation: continuation.operation } }] },
                   { role: "tool", name, toolCallId: continuation.callId ?? hostedId, content: JSON.stringify(continuation.result) },
                   ...(continuation.hostCue === undefined ? [] : [{ role: "user", content: continuation.hostCue }]),
                 ],
@@ -3046,11 +3051,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
             if (continuation === undefined) return reply;
             const call = typeof reply === "string" ? undefined : reply.toolCalls[0];
             if (call === undefined) throw new Error("The screen command was not proposed");
-            const toolCall: LocalToolCall = {
-              ...call, id: continuation.callId ?? call.id,
-              ...(continuation.operation === undefined ? {} : { arguments: { operation: continuation.operation } }),
-            };
-            return controller.generate({
+            const resume = (toolCall: LocalToolCall) => controller.generate({
               ...turn,
               messages: [
                 ...messages,
@@ -3059,6 +3060,14 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
                 ...(continuation.hostCue === undefined ? [] : [{ role: "user", content: continuation.hostCue }]),
               ],
             }, runtime);
+            const response = await resume({
+              ...call, id: continuation.callId ?? call.id,
+              ...(continuation.operation === undefined ? {} : { arguments: { operation: continuation.operation } }),
+            });
+            if (continuation.callId !== undefined && continuation.callId !== call.id) {
+              expect(await resume(call)).toMatchObject({ text: "[answer] I’ve prepared that action.", toolCalls: [], finishReason: "stop" });
+            }
+            return response;
           });
           try {
             return await (session === undefined ? run() : session.run(async () => run()));
@@ -3594,6 +3603,8 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           expect(JSON.stringify(result)).not.toContain("coffee");
         }
         await expectUnavailable(tapAndType + " and submit", maps);
+        const delegated = { name: "run_action", parameters: { type: "object", required: ["action", "args"],
+          properties: { action: { type: "string" }, args: { type: "object" } } } };
         const home = { view: "home", displayed: [{ role: "button", label: "Camera" }] } as const;
         await ask("Search my contacts for Nguyen", { ...home, hosted: true, cloudProvider: true });
         expect(currentNote).toContain("CONTACTS_SEARCH");
@@ -3612,6 +3623,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           expect(guidance).toHaveProperty("text", expect.stringContaining(step));
           expect(guidance).toMatchObject({ toolCalls: [] });
           expect(await ask(words, { ...home, hosted: true })).toMatchObject({ tools: [], toolChoice: "none" });
+          expect(guidance).toHaveProperty("text", await ask(words, { ...home, hosted: "generate", tools: [delegated] }));
           await ask(words, { ...home, cloudProvider: true });
           expect(currentNote).toContain("Add to Home");
           expect(currentNote).toContain(step);
@@ -3628,6 +3640,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           expect(guidance).toHaveProperty("text", expect.stringContaining(step));
           expect(guidance).toMatchObject({ toolCalls: [] });
           const hosted = await ask(words, { ...surface, hosted: true });
+          expect(guidance).toHaveProperty("text", await ask(words, { ...surface, hosted: "generate", tools: [delegated] }));
           expect(hosted).toMatchObject({ tools: [], toolChoice: "none", messages: [{}] });
           expect(hosted).toHaveProperty("messages.0.content", expect.stringContaining(step));
           expect(JSON.stringify([guidance, hosted])).not.toMatch(/Add to Home|Tap Done/u);
@@ -3726,8 +3739,27 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         const sortingTurn = {
           hosted: true, history, view: "reminders", displayed: [{ role: "button", label: "Sort and filter" }],
         } as const;
-        const delegated = { name: "run_action", parameters: { type: "object", required: ["action", "args"],
-          properties: { action: { type: "string" }, args: { type: "object" } } } };
+        const selfie = { role: "button", label: "Switch to front camera" } as const;
+        const rear = { role: "button", label: "Switch to back camera" } as const;
+        const cameraTurn = { view: "camera", displayed: [selfie], tools: [delegated],
+          history: [{ role: "user", content: "Open Camera" }, { role: "assistant", content: "Opening Camera." }] } as const;
+        const lensPress = { type: "screen_press", label: selfie.label };
+        const lens = await ask("Make it selfie view", { ...cameraTurn, hosted: true });
+        expect(lens).toMatchObject({ toolChoice: "required", tools: [{ name: "run_action" }] });
+        expect(lens).toHaveProperty("tools.0.parameters.properties.args.properties.operation.properties.label.enum", [selfie.label]);
+        expect(lens).toHaveProperty("messages.0.content", expect.stringContaining("Make it selfie view"));
+        expect(await ask("Make it selfie view", { ...cameraTurn, hosted: "generate", continuation: {
+          operation: lensPress, result: { ...pending, data: { proposalId: "lens-review", state: "pending", executed: false,
+            approvalRequired: true, awaitingUserInput: true } },
+        } })).toBe("[answer] Review this action on your phone.");
+        expect(await ask("Switch to the rear camera", { view: "camera", displayed: [rear] }))
+          .toMatchObject(proposal({ type: "screen_press", label: rear.label }));
+        for (const displayed of [[selfie, rear], [rear], [{ ...selfie, disabled: true }], [selfie, selfie]] as const) {
+          await expectUnavailable("Make it selfie view", { view: "camera", displayed });
+        }
+        for (const request of ["Take a selfie", "Make it selfie view then take a photo"]) {
+          expect(await ask(request, { ...cameraTurn, hosted: true })).toMatchObject({ toolChoice: "auto" });
+        }
         const throughPlanner = { ...notesList, hosted: true, tools: [delegated], history, system: cloudSystem } as const;
         const notePress = await ask("Tap the new note button", throughPlanner);
         expect(notePress).toMatchObject({ toolChoice: "required", tools: [{ name: "run_action", parameters: { properties: {
@@ -3758,11 +3790,16 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(pendingPress).toMatchObject({ toolChoice: "none", tools: [], messages: [{ role: "user" }] });
         expect(pendingPress).toHaveProperty("messages.0.content", expect.stringContaining("I’ve prepared that action."));
         expect(JSON.stringify(pendingPress)).not.toMatch(/Quick add reminder|Sort and filter|Unlisted|pending-screen-proposal/);
-        const reviewFill = await ask(ownerCommand, { ...phoneDraft, hosted: true, history, continuation: {
+        expect(await ask("Press Sort and filter", { ...sortingTurn, hosted: "generate", tools: [delegated], continuation: finish }))
+          .toBe("[answer] I’ve prepared that action.");
+        const reviewTurn = { ...phoneDraft, history, continuation: {
           operation: phoneFill, hostCue: cueWithContactKinds(phoneReference), result: {
             ...fillPending, data: { proposalId: "review-fill", state: "pending", executed: false, approvalRequired: true, awaitingUserInput: true },
           },
-        } });
+        } };
+        expect(await ask(ownerCommand, { ...reviewTurn, hosted: "generate", tools: [delegated] }))
+          .toBe("[answer] Review this action on your phone.");
+        const reviewFill = await ask(ownerCommand, { ...reviewTurn, hosted: true });
         expect(reviewFill).toMatchObject({ toolChoice: "none", tools: [], messages: [{ role: "user" }] });
         expect(reviewFill).toHaveProperty("messages.0.content", expect.stringContaining("Review this action on your phone."));
         expect(JSON.stringify(reviewFill)).not.toContain(phone);
@@ -3772,6 +3809,8 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           { ...finish, operation: { ...finish.operation, label: "Quick add reminder" } }, { ...finish, result: fillPending },
         ]) {
           expect(await ask("Press Sort and filter", { ...sortingTurn, continuation })).toMatchObject({ toolChoice: "auto", tools: [proposalTool] });
+          expect(await ask("Press Sort and filter", { ...sortingTurn, tools: [delegated], continuation }))
+            .toMatchObject({ toolChoice: "auto", tools: [delegated] });
         }
         expect(await ask(ownerCommand, { ...phoneDraft, shownPrefix: ownerCommand, hosted: true })).toMatchObject({ toolChoice: "auto" });
         for (const invalid of [{ signed: false }, { asReply: true }, { sensitive: true }, { reading: { ...city.reading, revisionOffset: -1 } }]) {
@@ -4032,6 +4071,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           const answer = await ask(question, updatePage);
           expect(answer).toHaveProperty("toolCalls", []);
           expect(answer).toHaveProperty("text", expect.stringContaining("Android System Update"));
+          expect(answer).toHaveProperty("text", await ask(question, { ...updatePage, hosted: "generate" }));
         }
         for (const question of ["Can Alpha update itself automatically?", "How do I check for updates?", "Are my notes up to date?",
           "Check for updates and install it", "How do I install the update?", "Install the Android update",
@@ -4375,6 +4415,54 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask(words, { ...ready, smsCompose: false, hosted: true })).toMatchObject({ toolChoice: "auto" });
         expect(await ask(words + " then approve", ready)).toMatchObject(inference);
         expect(await ask(words, { ...ready, signed: false })).toMatchObject(inference);
+        configurePlannerProfile(runtime, { coreTools: ["DEVICE_CONTROL", "VIEWS"] });
+        const deferredSms = { ...ready, tools: [delegated] };
+        const deferredEmail = { ...inbox, tools: [delegated] };
+        expect(await ask(newMail, { ...deferredEmail, hosted: true })).toMatchObject({ toolChoice: "auto" });
+        const draftAction = { name: draftTool.name, parameters: [
+          { name: "to", description: "Recipient addresses", schema: draftTool.parameters.properties.to },
+        ] };
+        Object.assign(runtime, { actions: [draftAction, { name: proposalTool.name }] });
+        expect(await ask(words, { ...deferredSms, hosted: true })).toMatchObject({ toolChoice: "auto" });
+        Effect.runSync(registerDeviceProposalFamily(runtime, {
+          ...unoffered("telephony"), types: ["sms_compose"], forms: [{
+            types: ["sms_compose"], schema: sms,
+            offered: (device) => device.capabilities.includes("sms.compose.v1") && device.capabilities.includes("sms.compose.v2"),
+          }],
+        }));
+        const smsReview = { type: "sms_compose", target: { kind: "contact", query: "Ada" }, body: "Meet at noon" };
+        expect(await ask(words, deferredSms)).toMatchObject({ toolCalls: [{
+          name: delegated.name, arguments: { action: proposalTool.name, args: { operation: smsReview } },
+        }] });
+        const plannedReview = await ask(words, { ...deferredSms, hosted: true });
+        expect(plannedReview).toMatchObject({ toolChoice: "required", tools: [{ name: delegated.name, parameters: { properties: {
+          action: { enum: [proposalTool.name] }, args: { required: ["operation"], properties: { operation: {
+            required: ["type", "target", "body"], properties: {
+              type: { enum: ["sms_compose"] }, target: { properties: { query: { enum: ["Ada"] } } }, body: { enum: ["Meet at noon"] },
+            },
+          } } },
+        } } }] });
+        expect(JSON.stringify(plannedReview)).not.toMatch(/sms_send|DECIDE_PENDING_REVIEW|"draft"/u);
+        for (const unsafe of [{ smsCompose: false }, { signed: false }, { rendererMetadata: { pendingReviews: [{}] } },
+          { rendererMetadata: { voiceUi: { ...renderer, agentActionMode: "direct-request-v1" } } },
+          { rendererMetadata: { voiceUi: { ...renderer, agentActionMode: "direct-files-only-v1" } } }]) {
+          expect(await ask(words, { ...deferredSms, hosted: true, ...unsafe })).toMatchObject({ toolChoice: "auto" });
+        }
+        expect(await ask(newMail, deferredEmail)).toMatchObject({ toolCalls: [{
+          name: delegated.name, arguments: { action: draftTool.name, args: { to: [emailReference] } },
+        }] });
+        const plannedDraft = await ask(newMail, { ...deferredEmail, hosted: true });
+        expect(plannedDraft).toMatchObject({ toolChoice: "required", tools: [{ name: delegated.name, parameters: { properties: {
+          action: { enum: [draftTool.name] }, args: { required: ["to"], properties: {
+            to: { minItems: 1, maxItems: 1, items: { enum: [emailReference] } },
+          } },
+        } } }] });
+        expect(JSON.stringify(plannedDraft)).not.toContain(email);
+        expect(await ask(newMail + " and send", { ...deferredEmail, hosted: true })).toMatchObject({ toolChoice: "auto" });
+        expect(await ask(newMail, { ...deferredEmail, shownPrefix: newMail, hosted: true })).toMatchObject({ toolChoice: "auto" });
+        Object.assign(runtime, { actions: [{ ...draftAction, parameters: [] }] });
+        expect(await ask(newMail, { ...deferredEmail, hosted: true })).toMatchObject({ toolChoice: "auto" });
+        Reflect.deleteProperty(runtime, "actions");
         configurePlannerProfile(runtime, { coreTools: ["VIEWS", proposalTool.name] });
         expect(await ask("Take me home", timers)).toMatchObject(inference);
         const fields = "Which panel is open and which fields are on it?";

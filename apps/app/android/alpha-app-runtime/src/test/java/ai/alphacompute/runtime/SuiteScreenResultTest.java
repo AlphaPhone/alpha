@@ -3,6 +3,7 @@ package ai.alphacompute.runtime;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 
 import ai.alphacompute.ipc.AlphaSuitePolicy;
@@ -188,25 +189,52 @@ public final class SuiteScreenResultTest {
         }
     }
 
-    @Test public void waitsForTheOriginalListRecoveryWithoutRepeatingThePress() {
-        record Retry(String view, String layer, String label) {}
-        for (var retry : List.of(
-            new Retry("Slack", "slack-list-unreachable", "Try again"),
-            new Retry("Telegram", "telegram-list-unreachable", "Try again"),
-            new Retry("Notes", "notes-list-unavailable", "Reconnect")
+    @Test public void waitsForTheOriginalScreenWithoutRepeatingThePress() {
+        record Press(String view, String layer, String role, String label, long budget) {}
+        long extended = SuiteScreenObservation.FOCUSED_ACTION_LIMIT_MS;
+        var policy = AlphaSuitePolicy.defaults();
+        for (var press : List.of(
+            new Press("Slack", "slack-list-unreachable", "button", "Try again", extended),
+            new Press("Telegram", "telegram-list-unreachable", "button", "Try again", extended),
+            new Press("Notes", "notes-list-unavailable", "button", "Reconnect", extended),
+            new Press("Calendar", "calendar-day", "button", "Schedule view", extended),
+            new Press("Calendar", "calendar-day", "button", "Day view", extended),
+            new Press("Calendar", "calendar-date", "button", "Today", extended),
+            new Press("Calendar", "calendar-date", "button", "Search events", extended),
+            new Press("Calendar", "calendar-date", "button", "Refresh calendar", extended),
+            new Press("Calendar", "calendar-date", "toggle", "Schedule", extended),
+            new Press("Calendar", "calendar-date", "toggle", "Day", extended),
+            new Press("Calendar", "calendar-day", "button", "Today", DEADLINE),
+            new Press("Calendar", "calendar-search", "field", "Search events", DEADLINE),
+            new Press("Reminders", "reminders-task-draft", "toggle", "Today", extended),
+            new Press("Reminders", "reminders-task-draft", "toggle", "Tomorrow", extended),
+            new Press("Reminders", "reminders-task-draft", "toggle", "Next week", extended),
+            new Press("Reminders", "reminders-task-draft", "toggle", "Morning (9 AM)", extended),
+            new Press("Reminders", "reminders-task-draft", "toggle", "Afternoon (1 PM)", extended),
+            new Press("Reminders", "reminders-task-draft", "toggle", "Evening (6 PM)", extended),
+            new Press("Reminders", "reminders-task-draft", "field", "Title", DEADLINE)
         )) {
-            var app = AlphaSuitePolicy.defaults().ruleForView(retry.view());
-            boolean notes = "Notes".equals(retry.view());
+            var app = policy.ruleForView(press.view());
+            boolean notes = "Notes".equals(press.view());
             var profile = new SuiteScreenObservation.Profile(app, notes ? SuiteScreenObservation.ACTION : SuiteScreenObservation.APP_ACTION);
             var other = new SuiteScreenObservation.Profile(app, notes ? SuiteScreenObservation.APP_ACTION : SuiteScreenObservation.ACTION);
             var offer = SuiteScreenObservation.offer(profile, """
                 {"protocol":"ai.alphacompute.screen.v1","view":"%s","layer":"%s","revision":1,
-                 "controls":[{"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2","role":"button","label":"%s"}]}
-                """.formatted(app.id(), retry.layer(), retry.label()));
-            var button = offer.controls().getFirst();
-            long expiry = AlphaBaseActivity.screenReadbackDuration(profile, offer, button, false, false);
-            assertEquals(SuiteScreenObservation.FOCUSED_ACTION_LIMIT_MS, expiry);
-            assertEquals(DEADLINE, AlphaBaseActivity.screenReadbackDuration(other, offer, button, false, false));
+                 "controls":[{"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2","role":"%s","label":"%s"}]}
+                """.formatted(app.id(), press.layer(), press.role(), press.label()));
+            assertNotNull(press.toString(), offer);
+            var control = offer.controls().getFirst();
+            assertNotNull(control.id());
+            assertNull(SuiteScreenObservation.ownerReviewConsequence(profile, offer.layer(), control.role(), control.label()));
+            assertFalse(SuiteScreenObservation.needsActionFocus(profile, offer.layer(), control.role(), control.label()));
+            long expiry = AlphaBaseActivity.screenReadbackDuration(profile, offer, control, false, false);
+            assertEquals(press.toString(), press.budget(), expiry);
+            assertEquals(DEADLINE, AlphaBaseActivity.screenReadbackDuration(other, offer, control, false, false));
+            if (expiry == DEADLINE) continue;
+            var otherPackage = new AlphaSuitePolicy.AppRule(app.id(), app.view(), app.surface(), "com.example." + app.id(),
+                app.agentRoutePrefixes(), app.cloudRoutePrefixes(), app.secureStoreSlots(), app.imageOnly());
+            var mislabeled = new SuiteScreenObservation.Profile(otherPackage, profile.carrier());
+            assertEquals(DEADLINE, AlphaBaseActivity.screenReadbackDuration(mislabeled, offer, control, false, false));
             for (boolean sameVisit : List.of(true, false)) {
                 var pending = new WebViewBoundary();
                 pending.start(expiry);
@@ -217,6 +245,11 @@ public final class SuiteScreenResultTest {
                 assertEquals(List.of(sameVisit ? "applied" : "uncertain"), pending.replies);
                 assertEquals(1, pending.scripts().stream().filter(DISPATCH::equals).count());
             }
+            var late = new WebViewBoundary();
+            late.start(expiry);
+            late.now = expiry;
+            late.respond(0, "\"applied\"");
+            assertEquals(List.of("uncertain"), late.replies);
         }
     }
 

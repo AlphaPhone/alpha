@@ -760,7 +760,8 @@ export class AlphaLocalLlmController {
         handler: async (agent, context) => {
           if (context.phase !== "pre_model" || context.requestedModelType !== "TEXT_LARGE"
             || context.provider !== localTextProvider) return;
-          await planScreenTurn(agent, asRecord(context.params), context.roomId);
+          const response = await planScreenTurn(agent, asRecord(context.params), context.roomId);
+          if (response) this.exactScreenCalls.set(response.turn, { reply: response.reply });
         },
       });
     }
@@ -911,9 +912,9 @@ export class AlphaLocalLlmController {
       return wantsResult ? { text: "", toolCalls: [], finishReason: "stop" } : "";
     }
     const availableTools = params.toolChoice === "none" ? [] : wireToolsOf(params);
-    let rawResult = this.socketPath !== undefined
-      ? await completeExactScreenTool(params, runtime, this.exactScreenCalls)
-        ?? await localScreenRead(params, runtime, (prompt) =>
+    let rawResult = await completeExactScreenTool(params, runtime, this.exactScreenCalls);
+    rawResult ??= this.socketPath !== undefined
+      ? await localScreenRead(params, runtime, (prompt) =>
           this.generateOverUds(runtime, [{ role: "user", content: prompt }], [], new Set(), {
             signal: params.signal, maxTokens: Math.min(params.maxTokens ?? SCREEN_SELECTION_TOKENS, SCREEN_SELECTION_TOKENS), temperature: 0,
           }, "screen-facts"))
