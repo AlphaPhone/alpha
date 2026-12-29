@@ -1874,6 +1874,8 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(newContact.after(contact(false, false, 1275, "", 1275, undefined, false))).toBe(true);
   expect(newContact.after(contact(false, false, 1275, "", 1250, undefined, false))).toBe(false);
   expect(newContact.after(contact(false, false, 993, "", 993, undefined, false))).toBe(false);
+  expect(newContact.after(contact(false, false, 1265, "", 1255))).toBe(true);
+  expect(newContact.after(contact(false, false, 1259, "", 1249))).toBe(false);
   expect(liveStep("contacts-types", 2).after(contact(true, false))).toBe(true);
   expect(liveStep("contacts-types", 2).after(contact(false, true))).toBe(false);
   const typed = liveStep("contacts-types", -1, contact(true, true));

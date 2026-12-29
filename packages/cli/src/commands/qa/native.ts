@@ -1073,7 +1073,11 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
       && [description, ...captions].every((node) => node.top >= row.top && node.bottom <= row.bottom && node.attrs.includes('clickable="false"'));
   };
   const forms = pkg === nativePackage("Contacts") ? controls.filter(({ attrs }) => attrs.includes('class="android.widget.ScrollView"')) : [];
-  const contactViewport = dock && forms.length === 1 && forms[0] && forms[0].bottom <= dock.window.top ? forms[0] : undefined;
+  const form = forms.length === 1 ? forms[0] : undefined;
+  const fullForm = form && dock && fields.length === contactLabels.length
+    && fields.every((field) => field.bottom <= Math.min(form.bottom, dock.window.top));
+  const contactViewport = form && dock && bar && (fullForm ? form.bottom <= bar.top
+    : form.bottom <= dock.window.top && form.attrs.includes('scrollable="true"')) ? form : undefined;
   const folders = pkg === nativePackage("Files") && has("AlphaRows5594") && bar;
   const reminders = pkg === nativePackage("Reminders") && field !== undefined && (field.description === "Search reminders"
     || controls.some((node) => node.parentIndex === field.index && node.description === "Search reminders"));
@@ -1197,8 +1201,6 @@ function contactFields({ has, contactViewport, fields }: LiveWindow) {
   if (!contactViewport || fields.length > contactLabels.length) return [];
   const intersecting = fields.filter((field) => field.top < contactViewport.bottom);
   const visible = intersecting.filter((field) => field.bottom <= contactViewport.bottom);
-  if (!contactViewport.attrs.includes('scrollable="true"') &&
-    (!contactViewport.attrs.includes('scrollable="false"') || visible.length !== contactLabels.length)) return [];
   if (visible.length < 4 || intersecting.length > visible.length + 1 || !fields.every((field, index) =>
     field.attrs.includes('enabled="true"') && field.top >= (fields[index - 1]?.bottom ?? contactViewport.top))) return [];
   const labels = contactLabels.slice(0, visible.length);
