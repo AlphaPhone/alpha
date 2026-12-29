@@ -70,6 +70,16 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
     const alarmSoundControls = [{ role: "option", label: "Pulse" }, { role: "button", label: "Close Alarm sound" }] as const;
     const alarmSnoozeControls = [{ role: "option", label: "20m" }, { role: "button", label: "Close Snooze duration" }] as const;
     const exactScreenRequests = [
+      ...["Timer: Off", "Timer: 3s", "Timer: 10s"].map((label) => ({
+        text: `Press ${label}`, view: "camera", layer: "camera-photo",
+        controls: [
+          { role: "button", label: "Video", consequence: "outward" },
+          { role: "button", label: "Switch to front camera" }, { role: "button", label: "2x" },
+          { role: "option", label: "Flash off" }, { role: "option", label: "Flash auto", value: "selected" },
+          { role: "option", label: "Flash on" }, { role: "button", label },
+        ],
+        operation: { type: "screen_press", label },
+      } as const)),
       {
         text: "Press Smart bundles", view: "settings", layer: "settings-os-notifications",
         controls: [{ role: "button", label: "Back" }, { role: "toggle", label: "Smart bundles", value: "on" }],
