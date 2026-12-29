@@ -101,20 +101,31 @@ function normalLabel(words: string): string {
 
 /** Pin a literal press to its offered control. Titles and camera destinations must never fall through to a similar name. */
 export function nativePressTarget(offer: NativeScreenOffer, words: string): ScreenControl | "unavailable" | undefined {
-  const label = explicitPress.exec(words.trim())?.[1]
-  if (label === undefined) return undefined
-  const requested = normalLabel(label)
+  const press = explicitPress.exec(words.trim())
+  if (press === null) return undefined
+  const names = (name: string) => offer.controls.some((control) => normalLabel(control.label) === name)
+  const plain = normalLabel(press[1])
+  const literal = plain + press[2]
+  const label = literal !== plain && names(literal) ? literal : plain
+  const named = names(label) ? undefined : /^(?:the )?(.+?) (button|tab)$/u.exec(label)
+  const requested = named?.[1] ?? label
   const lens = offer.view === "camera"
     && (offer.layer === "camera-mode" || offer.layer === "camera-photo" || offer.layer === "camera-video")
     && /^switch to (?:front|back) camera$/u.test(requested)
-  const choice = chooseScreenControl(offer.controls, label, false)
-  if (choice.kind !== "one" || normalLabel(choice.control.label) !== requested) {
-    return lens || requested === normalLabel(offer.text ?? "") ? "unavailable" : undefined
+  const choice = chooseScreenControl(offer.controls, requested, false)
+  const pluralTab = named?.[2] === "tab" && choice.kind === "one" && choice.control.role === "tab"
+    && normalLabel(choice.control.label) === requested + "s"
+  if (choice.kind !== "one" || (!pluralTab && normalLabel(choice.control.label) !== requested)) {
+    return named || lens || names(label) || requested === normalLabel(offer.text ?? "") ? "unavailable" : undefined
   }
   const { control } = choice
+  const role = control.role === "toggle" ? "button" : control.role
+  if (named && role !== named[2]) return "unavailable"
+  if (control.disabled || offer.controls.some((other) => other !== control && other.role !== "field"
+    && normalLabel(other.label) === normalLabel(control.label))) return "unavailable"
   if (control.value === "selected" && (control.role === "tab"
     || (control.role === "option" && offer.actionable?.includes(offer.controls.indexOf(control)) === false))) return "unavailable"
-  if (lens && (control.role !== "button" || control.disabled || offer.actionable?.includes(offer.controls.indexOf(control)) === false)) return "unavailable"
+  if (lens && (control.role !== "button" || offer.actionable?.includes(offer.controls.indexOf(control)) === false)) return "unavailable"
   return control
 }
 

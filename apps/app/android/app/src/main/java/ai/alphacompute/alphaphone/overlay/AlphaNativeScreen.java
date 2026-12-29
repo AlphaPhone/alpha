@@ -410,10 +410,15 @@ final class AlphaNativeScreen {
         new Control("button", "Ask Alpha"), new Control("button", "New tab"));
 
     record BrowserCommand(Control control, String value) {
+        private static final Pattern BUTTON = Pattern.compile("(?i)(?:the )?(.+?) button");
+        private static final Pattern SPACING = Pattern.compile("[\\p{Z}\\p{Cc}]+");
+
         static boolean targetsDraft(String request) {
+            String normalized = SPACING.matcher(request).replaceAll(" ");
             for (var controls : BROWSER.layers().values()) {
                 for (Control control : controls) {
-                    if ("field".equals(control.role()) && AlphaIpcContract.localDraft(request, control.label()) != null) return true;
+                    if ("field".equals(control.role()) && (AlphaIpcContract.localDraft(normalized, control.label()) != null
+                        || AlphaIpcContract.localDraft(normalized, "the " + control.label()) != null)) return true;
                 }
             }
             return false;
@@ -432,11 +437,25 @@ final class AlphaNativeScreen {
             boolean fill = "fill".equals(named.kind());
             if (fill ? named.text() == null || named.text().isBlank() || named.text().length() > MAX_FIELD_LENGTH
                 : !"press".equals(named.kind()) || named.text() != null) return null;
-            for (var entry : BROWSER.layers().entrySet()) {
-                for (var control : entry.getValue()) {
-                    if (fill == "field".equals(control.role()) && control.label().equalsIgnoreCase(named.label())) {
-                        return new BrowserCommand(control, named.text());
-                    }
+            String label = named.label();
+            if (label == null) return null;
+            Control target = find(label, fill);
+            if (target == null && fill && label.regionMatches(true, 0, "the ", 0, 4)) {
+                target = find(label.substring(4), true);
+            }
+            if (target == null && !fill) {
+                String plain = label.replaceFirst("[.!?]+$", "");
+                if (!plain.equals(label)) target = find(plain, false);
+                var button = BUTTON.matcher(plain);
+                if (target == null && button.matches()) target = find(button.group(1), false);
+            }
+            return target == null ? null : new BrowserCommand(target, named.text());
+        }
+
+        private static Control find(String label, boolean fill) {
+            for (var controls : BROWSER.layers().values()) {
+                for (Control control : controls) {
+                    if (fill == "field".equals(control.role()) && control.label().equalsIgnoreCase(label)) return control;
                 }
             }
             return null;
@@ -584,7 +603,7 @@ final class AlphaNativeScreen {
             FILES_RENAME_DRAFT, withButtons(Set.of(new Control("field", "Name")), "Cancel"),
             "files-tools", withButtons(FILES_HANDOFF_REVIEWS.keySet(), "Filter files", "Grid view", "List view", "Date", "Name", "Size",
                 "New folder", "Browse storage", "Select"),
-            "files-selection", withButtons(Set.of(), "Cancel selection", "Select all"),
+            "files-selection", withButtons(Set.of(), "Cancel selection", "Select all", "Details"),
             "files-preview", withButtons(Set.of(), "Close preview", "File actions", "Previous page", "Next page"),
             "files-preview-actions", withButtons(Set.of(), "Details", "Rename", "Delete"),
             "files-info", withButtons(Set.of(), "Close", "Preview", "Rename", "Delete"))),

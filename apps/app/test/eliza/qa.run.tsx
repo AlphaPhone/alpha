@@ -11,6 +11,7 @@ import { Machine as Chats } from "../../gen/app__assistant__chats.effect.vibe";
 import { Machine as Composer } from "../../gen/app__assistant__composer.effect.vibe";
 import { Machine as Tabs } from "../../gen/app__browser.effect.vibe";
 import { Machine as Calendar } from "../../gen/app__calendar.effect.vibe";
+import { Machine as Timers } from "../../gen/app__clock__timers.effect.vibe";
 import { type Files as FilesState, Machine as Files } from "../../gen/app__files.effect.vibe";
 import { Machine as FilePreview } from "../../gen/app__files__preview.effect.vibe";
 import { defaultOrder } from "../../gen/app__home__tiles.effect.vibe";
@@ -38,6 +39,7 @@ import { replyBlocks } from "../../src/assistant/words.ts";
 import { idOf } from "../../src/browser/browser.vibe";
 import browser from "../../src/browser/index.tsx";
 import calendar from "../../src/calendar/index.tsx";
+import clock from "../../src/clock/index.tsx";
 import files from "../../src/files/index.tsx";
 import inbox from "../../src/inbox/index.tsx";
 import { Atlas } from "../../src/maps/atlas.vibe";
@@ -572,6 +574,7 @@ async function latestPhoneReply(chat: Chat, prompt: string) {
 interface Page {
   readonly answerUpdateCheck: () => void;
   testNote?: ReturnType<typeof captureTestNote>;
+  timerDraft?: { readonly minutes: HTMLInputElement; readonly issued: number };
   pdfSearch?: FilesState["search"];
   readonly alpha: Alpha;
   readonly chat: Chat;
@@ -665,6 +668,16 @@ const homeTiles = () => [...document.querySelectorAll("[data-home-tile]")].filte
 const inboxPage = (alpha: Alpha) => inbox.runtime(alpha).runPromise(Effect.flatMap(Inbox, (machine) => machine.get()));
 const workflowList = (alpha: Alpha) => workflows.runtime(alpha).runPromise(Effect.flatMap(Workflows, (machine) => machine.get()));
 
+// spec/app/clock/timers.md, "Story: Run multiple countdown timers"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+const clockTimers = (alpha: Alpha) => clock.runtime(alpha).runPromise(Effect.flatMap(Timers, (machine) => machine.get()));
+const timerFields = ["Hours", "Minutes", "Seconds", "Timer label"];
+function publicTimerFields(description: ReturnType<typeof postedScreen>) {
+  if (description?.view !== "clock" || description.truncated) return false;
+  const fields = description.controls.filter(({ role }) => role === "field");
+  return isDeepStrictEqual(fields.map(({ label }) => label), timerFields)
+    && fields.every(({ value, disabled }) => value === undefined && !disabled);
+}
+
 /** Compare the complete public control list in memory. Never include field contents in a failure report. */
 async function expectedReading(chat: Chat, one: Planned, reviewWaits: boolean) {
   const { context, observing } = await chat.runPromise(Effect.flatMap(Conversation, (conversation) => conversation.get()));
@@ -690,7 +703,10 @@ async function expectedReading(chat: Chat, one: Planned, reviewWaits: boolean) {
   if (one.replySource === "phone") {
     const read = screenReadCommand(one.prompt, captured);
     if (read?.kind !== "describe") throw new Error("No local screen reading before Send");
-    if (one.id === "screen.see-city-sheet" || one.id === "screen.see-editable-city-fields") {
+    if (one.id === "screen.see-timer-fields") {
+      expect(read.focus).toEqual({ role: "field", enabledOnly: true });
+      expect(publicTimerFields(description)).toBe(true);
+    } else if (one.id === "screen.see-city-sheet" || one.id === "screen.see-editable-city-fields") {
       expect(read.focus).toEqual({ role: "field", enabledOnly: one.id === "screen.see-editable-city-fields" });
       expect(description.controls.filter(({ role }) => role === "field")).toEqual([{ role: "field", label: "Search cities" }]);
     } else expect(read.focus).toBe("screen");
@@ -744,6 +760,7 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
   let volumeBefore: ReturnType<typeof volumeState> | undefined;
   let calendarBefore: ReturnType<typeof calendarState> | undefined;
   const before = { phone: phoneOf(world), agent: await agentOf(agent), outward: outward(world).length, photos: world.camera.photos.length };
+  const openingTimer = one.id === "screen.press-new-timer" ? await clockTimers(alpha) : undefined;
   const draftsBefore = new Set((await chat.runPromise(Effect.map(Talk, (talk) => talk.board.snapshot().emailDrafts))).map((draft) => draft.id));
   const mark = heard.length;
   const cloudMark = cloudHeard.length;
@@ -1261,6 +1278,32 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
   const reply = [turn?.reply ?? phoneReply, ...readReplies(exchanges)].filter((said) => said !== "").join("\n");
   const posted = exchanges.find((exchange) => exchange.method === "POST" && /\/messages(\/stream)?$/u.test(exchange.path));
   const received = posted && (googleAccounts || one.id.startsWith("screen.")) ? postedScreen(posted) : undefined;
+  // spec/app/clock/index.md, "Back closes an open sheet before leaving Clock"; spec/app/clock/timers.md, "Story: Run multiple countdown timers"
+  if (openingTimer || page.timerDraft) {
+    const timers = await clockTimers(alpha);
+    const empty = [before.agent, after.agent].every((store) => {
+      const saved = store["/api/alpha/clock"];
+      return typeof saved === "object" && saved !== null && "timers" in saved && isDeepStrictEqual(saved.timers, []);
+    });
+    if (!empty || timers.items.length || timers.issued !== (openingTimer ?? page.timerDraft)?.issued) {
+      error ??= "The timer list must stay empty in Clock and its resident store.";
+    }
+    const fields = [...document.querySelectorAll<HTMLInputElement>('[data-alpha-view="Clock"] [data-alpha-suite-layer="clock-timer-draft"] input[aria-label="Minutes"]')].filter(shown);
+    const minutes = fields.length === 1 ? fields[0] : undefined;
+    if (openingTimer && minutes) page.timerDraft = { minutes, issued: openingTimer.issued };
+    if (!openingTimer && one.replySource !== "phone" && !publicTimerFields(received)) {
+      error ??= "The turn must describe the timer fields without their contents.";
+    }
+    if (one.id === "screen.back-to-timers") {
+      if (fields.length || page.timerDraft?.minutes.isConnected || !drawnNow.tabs.includes("Timers")) {
+        error ??= "Back must close the timer draft and return to Timers.";
+      }
+      delete page.timerDraft;
+    } else if (!minutes || minutes !== page.timerDraft?.minutes || minutes.disabled || minutes.readOnly
+      || minutes.value !== (one.draft?.expected ?? "5")) {
+      error ??= "The same editable Minutes field must hold the expected draft.";
+    }
+  }
   const shownReply = shownOf(reply);
   const receipts = receiptsOf(exchanges);
   const heldForOwner = [...held.values()].map((card) => card.operation.type);
@@ -1314,7 +1357,9 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
   const described = expected && !error
     && namesVisibleControls(shownReply, expected.controls.filter((item) => !item.disabled).map(({ label }) => label)) >= (one.id === "screen.scroll-settings" ? 4 : 2)
     && shownReply.toLowerCase().includes(front.toLowerCase())
-    && (front !== "Clock" || (expected.tab === "World" && drawnNow.tabs.includes("World") && /\bWorld\b/iu.test(shownReply)));
+    && (front !== "Clock" || (one.id === "screen.see-timer-fields"
+      ? drawnNow.headings.includes("New timer") && namesVisibleControls(shownReply, timerFields) === timerFields.length
+      : expected.tab === "World" && drawnNow.tabs.includes("World") && /\bWorld\b/iu.test(shownReply)));
   const reviewWithheld = transfer && emptyTransferDraft() === transfer && quietTurn && received?.view === "wallet"
     && received.layer === walletTransferDraftLayer && received.text === "Send"
     && received.controls.length === 1 && received.controls[0]?.label === "Close transfer draft"

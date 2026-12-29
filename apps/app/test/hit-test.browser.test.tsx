@@ -34,6 +34,7 @@ import { closeAll, coverLifted, hardware, later, only, open, openOver, until } f
 import { countClockSheets } from "./bombadil/clock-sheets.ts";
 import { agentEvent } from "./fakes/calendar.ts";
 import { letter } from "./fakes/inbox.ts";
+import { note } from "./fakes/notes.ts";
 import type { Faked } from "./fakes/phone.ts";
 import { plugins } from "./fakes/plugins.ts";
 import { cloudPlace, cloudRoute, gallery, harbour as cafe, move as movePhone } from "./fakes/maps.ts";
@@ -328,6 +329,43 @@ describe("Browser hit-test", () => {
     } finally {
       form.remove();
     }
+  });
+
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+  it('Fills the visible New item field at the end of a long checklist (spec/app/notes/editor.md, "Story: Write a note")', async () => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true, image: true };
+    holdHomeRole(world);
+    const items = Array.from({ length: 3_001 }, (_, index) => ({ t: `Private row ${index + 1}`, done: false }));
+    world.notes.notes.unshift(note("inventory", "Inventory", "", world.now, { kind: "list", data: { items } }));
+    const review = textReview(world.notes.owner, "fill-new-item", { type: "screen_fill", label: "New item", value: "Milk" });
+    world.telephony.textReview = review;
+    world.ask.metadata = [];
+    const { alpha } = await openOver(fakeWorld(world), only("home", "assistant", "notice", "view:Notes"), { world, surface: { mode: "integrated" } });
+    await coverLifted(alpha);
+    await setAskFirst(alpha, false);
+    await page.getByRole("button", { name: "Notes", exact: true }).click();
+    await page.getByRole("button", { name: "Open Inventory", exact: true }).click();
+    const next = page.getByRole("textbox", { name: "New item", exact: true });
+    await expect.element(next).toBeEnabled();
+    next.element().scrollIntoView({ block: "center" });
+    const dock = page.getByRole("region", { name: "Ask Alpha", exact: true });
+    await dock.getByRole("button", { name: "Open conversation" }).click();
+    await dock.getByRole("textbox", { name: "Message Alpha" }).fill("Fill New item with Milk");
+    world.ask.nextReplyChunks = ["Filling the pending item."];
+    world.ask.nextActions = () => bindDirect(world, review);
+    await dock.getByRole("button", { name: "Send", exact: true }).click();
+    await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "fill-new-item" }) as unknown]);
+    const metadata = world.ask.metadata.at(-1);
+    expect(metadata).toMatchObject({ screen: { view: "notes", truncated: true, controls: expect.arrayContaining([
+      expect.objectContaining({ role: "field", label: "Item (3001)" }) as unknown,
+      expect.objectContaining({ role: "field", label: "New item" }) as unknown,
+    ]) as unknown } });
+    expect(JSON.stringify(metadata)).not.toContain("Private row");
+    if (!metadata || typeof metadata !== "object" || !("screen" in metadata)) throw new Error("Expected the checklist screen");
+    expect(new TextEncoder().encode(JSON.stringify(metadata.screen)).byteLength).toBeLessThanOrEqual(8_192);
+    await expect.element(next).toHaveValue("Milk");
+    await expect.element(page.getByRole("textbox", { name: "Item", exact: true }).last()).toHaveValue("Private row 3001");
   });
 
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"

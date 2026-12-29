@@ -932,7 +932,7 @@ function bootPrototype(config = {}) {
     const command = text.replace(/^(?:please[ ,]+|(?:can|could|would) you (?:please )?)/iu, "");
     const press = /^(?:press|tap|click) (.+)$/i.exec(command);
     const clear = S.view === "Clock" && S.clk.alarmEditor?.id && /^clear alarm label[.?!]?$/i.test(text);
-    const fill = clear ? [text, "Alarm label", ""] : /^fill (.+?) with ([\s\S]+)$/i.exec(command);
+    const fill = clear || /^fill .+? with [\s\S]+$/iu.test(command);
     if (!read && !press && !fill) return;
     const seen = screenControls();
     if (!seen && (P.nativeSuite || S.view === "Drive") && !S.sys.privacy.seeScreen) {
@@ -968,23 +968,49 @@ function bootPrototype(config = {}) {
       if ((scoped || enabledOnly) && !labels.length) return seen.title + "\n\nI don’t see any " + (enabledOnly ? "available " : "") + topic + " here.";
       return seen.title + (labels.length ? "\n\n" + labels.join(", ") : "\n\nNo controls are available.");
     }
-    const literal = (press || fill)[1].trim().toLowerCase();
-    const exact = seen.controls.some(c => c.label.toLowerCase() === literal);
-    const [alias, other] = !exact && fill && !seen.native && S.view === "Notes"
-      ? seen.controls.filter(c => c.field && c.el.dataset.screenLabel && c.el.getAttribute("aria-label")?.toLowerCase() === literal) : [];
-    const name = alias && !other ? alias.label.toLowerCase() : press && !exact ? literal.replace(/[.!?]+$/u, "") : literal;
-    const button = press && !seen.native && S.view !== "Home" && !seen.controls.some(c => c.label.toLowerCase() === name)
-      ? /^(?:the )?(.+?) button$/u.exec(name)?.[1] : undefined;
-    const requested = button && seen.controls.some(c => c.chooser && c.label.toLowerCase() === button) ? button : name;
-    const find = view => view?.controls.find(c => !c.disabled && c.label.toLowerCase() === requested &&
-      (c.field === Boolean(fill) || (c.chooser && view.controls.filter(other => other.name.toLowerCase() === requested).length === 1)) &&
-      !(c.detail === "selected" && (view.native || c.el.matches('[role="tab"]'))));
+    const unavailable = "I couldn’t find that available control on this screen.";
+    const names = name => seen.controls.some(c => c.label.toLowerCase() === name);
+    let requested;
+    let supplied;
+    let button;
+    if (press) {
+      const literal = press[1].trim().toLowerCase();
+      const name = names(literal) ? literal : literal.replace(/[.!?]+$/u, "");
+      if (S.view !== "Home" && !names(name)) button = /^(?:the )?(.+?) button$/u.exec(name)?.[1];
+      requested = button ?? name;
+    } else if (clear) {
+      requested = "alarm label";
+      supplied = "";
+    } else {
+      const fields = (lead, alias = false) => seen.controls.flatMap(c => {
+        if (!c.field) return [];
+        const label = alias ? c.el.dataset.screenLabel && c.el.getAttribute("aria-label") : c.label;
+        if (!label) return [];
+        const prefix = lead + label + " with ";
+        return command.slice(0, prefix.length).toLowerCase() === prefix.toLowerCase()
+          ? [{ label: c.label.toLowerCase(), value: command.slice(prefix.length) }] : [];
+      });
+      let matches = fields("fill ");
+      if (!matches.length && !seen.native && S.view === "Notes") matches = fields("fill ", true);
+      if (!matches.length && S.view !== "Home") matches = fields("fill the ");
+      if (matches.length !== 1 || !matches[0].value.trim()) return unavailable;
+      requested = matches[0].label;
+      supplied = matches[0].value;
+    }
+    const find = view => {
+      const control = view?.controls.find(c => c.label.toLowerCase() === requested);
+      if (!control || control.disabled || control.field !== Boolean(fill) && !control.chooser) return;
+      if ((button || control.chooser) && view.controls.some(c => c !== control && c.name.toLowerCase() === requested)) return;
+      if (button && !control.chooser && !control.el.matches('button:not([role]),[role="button"],[role="switch"],[role="checkbox"],[role="menuitem"],[role="menuitemcheckbox"]')) return;
+      if (control.detail === "selected" && (view.native || control.el.matches('[role="tab"]'))) return;
+      return control;
+    };
     const target = find(seen);
-    if (!target) return "I couldn’t find that available control on this screen.";
+    if (!target) return unavailable;
     const videoPosition = seen.native && S.view === "Photos" && seen.title === "Video viewer" &&
       target.field && target.el.dataset.input === "ph-video-seek" && target.label === "Video position";
-    if (videoPosition && !/^[0-9]+(?:\.[0-9])?$/.test(fill[2])) return "Use seconds to the nearest tenth.";
-    const value = videoPosition ? String(Number(fill[2])) : fill?.[2];
+    if (videoPosition && !/^[0-9]+(?:\.[0-9])?$/.test(supplied)) return "Use seconds to the nearest tenth.";
+    const value = videoPosition ? String(Number(supplied)) : supplied;
     if (seen.response && !seen.response.accepts(target.label, value)) return "That value doesn’t fit this field.";
     const alarm = S.view === "Clock" && target.el.id === "clk-ed-label" && S.clk.alarmEditor;
     const listSearch = target.el.hasAttribute("data-list-search");
@@ -1092,8 +1118,10 @@ function bootPrototype(config = {}) {
     const unreviewedField = videoPosition || (S.view === "Notes" && seen.title === "Note editor") ||
       ["Phone", "Messages", "Telegram", "Slack"].includes(S.view);
     const opensMail = el.dataset.act === "inbox-open-msg";
+    const timer = S.view === "Clock" && seen.page.dataset.protoId === "view-clock-new-timer" && S.clk.newTimerPage;
     const review = seen.native ? el.dataset.nativeReview === "true" || (fill && !unreviewedField && !/^(search|filter)\b/i.test(label))
-      : fill ? !target.chooser && (seen.response || alarm?.id || el.value !== "") && !/search|filter/i.test(label) :
+      : el.dataset.consequence === "outward" ? true
+      : fill ? !target.chooser && !timer && (seen.response || alarm?.id || el.value !== "") && !/search|filter/i.test(label) :
       opensMail || el.dataset.act === "note-ci-toggle" || el.dataset.act !== "inbox-folder" && /\b(?:delete|remove|save|send|share|post|publish|call|pay|buy|transfer|schedule|sign out|discard|record|capture|start recording|take photo|run now|stop run|unsubscribe|block|archive)\b/i.test(label + " " + el.dataset.act);
     if (!review) return apply(target);
     const owner = opensMail && P.reviewOwner(S);
@@ -1119,6 +1147,7 @@ function bootPrototype(config = {}) {
       id: "screen-review",
       title: (clear ? "Clear" : fill ? "Fill" : "Press") + " “" + label + "”?",
       description: opensMail ? "Opening this email may mark it as read in Gmail and load remote images."
+        : timer && el.dataset.act === "clk-timer-new-start" ? [seen.title, el.dataset.duration, timer.label.trim()].filter(Boolean).join(" · ")
         : seen.native && el.dataset.act === "note-pin" ? (label === "Pin note"
           ? "This pins the open note and saves the change. An empty note gets a default title."
           : "This unpins the open note and saves the change.")
@@ -1130,7 +1159,7 @@ function bootPrototype(config = {}) {
       onConfirm: () => {
         const current = screenControls();
         const control = find(current);
-        const sameDraft = seen.response ? seen.response.current() : !alarm || S.clk.alarmEditor === alarm;
+        const sameDraft = seen.response ? seen.response.current() : (!alarm || S.clk.alarmEditor === alarm) && (!timer || S.clk.newTimerPage === timer);
         showToast(sameDraft && currentMail() && control && identity(current, control) === original ? apply(control) : "The screen changed. Ask again.");
       },
     });

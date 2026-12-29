@@ -1085,6 +1085,13 @@ describe("what Ask Alpha sees and presses under its own chat", () => {
     expect(screenRunNow({ type: "screen_press", label: "Switch to front camera" }, false, photoVisit)).toBe("ControlRunsNow");
     expect(screenRunNow({ type: "screen_press", label: "Video" }, false, photoVisit)).toBe("ControlNeedsReview");
     expect(nativePressTarget(photoOffer, "Press Switch to front camera")).toEqual(photoOffer.controls[1]);
+    expect(nativePressTarget(photoOffer, "Tap the Switch to front camera button.")).toEqual(photoOffer.controls[1]);
+    expect(nativePressTarget(photoOffer, "Tap the Switch to back camera button.")).toBe("unavailable");
+    expect(nativePressTarget(photoOffer, "Tap the Flash on button.")).toBe("unavailable");
+    const exact = { role: "button" as const, label: "the Video button." };
+    const literal = { ...photoOffer, controls: [...photoOffer.controls, exact] };
+    expect(nativePressTarget(literal, "Tap the Video button.")).toEqual(exact);
+    expect(nativePressTarget({ ...literal, controls: [...literal.controls, exact] }, "Tap the Video button.")).toBe("unavailable");
     expect(nativePressTarget(photoOffer, "Press Switch to back camera")).toBe("unavailable");
     expect(nativePressTarget(photoOffer, "Press 1x")).toBe("unavailable");
     expect(nativePressTarget(photoOffer, "Press 2x")).toEqual(photoOffer.controls[6]);

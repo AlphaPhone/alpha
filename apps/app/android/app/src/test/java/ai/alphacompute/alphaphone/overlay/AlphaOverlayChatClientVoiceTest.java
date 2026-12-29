@@ -424,8 +424,22 @@ public final class AlphaOverlayChatClientVoiceTest {
         assertTrue(fill.availableOn("browser-find"));
         assertFalse(fill.availableOn("browser-menu"));
         assertEquals("Fill Find in page", fill.summary());
+        var find = AlphaNativeScreen.BrowserCommand.parse(
+            AlphaOverlayChatClient.namedPhoneUse("Tap the Find in page button."));
+        assertNotNull(find);
+        assertTrue(find.availableOn("browser-menu"));
+        assertFalse(find.availableOn("browser-find"));
+        assertEquals("Press Find in page", find.summary());
+        var address = AlphaNativeScreen.BrowserCommand.parse(
+            AlphaOverlayChatClient.namedPhoneUse("Please fill the Address with tea  with roses."));
+        assertNotNull(address);
+        assertEquals("tea  with roses.", address.value());
+        assertTrue(address.availableOn("browser-address"));
+        assertFalse(address.availableOn("browser-home"));
+        assertEquals("Fill Address", address.summary());
         for (String request : List.of("Tell me about Menu", "Find in page", "Press Delete", "Click History and open the first one",
-            "Fill Library with title", "Press Ask Alpha", "Press Reload", "Press Clear history")) {
+            "Fill Library with title", "Press Ask Alpha", "Press Reload", "Press Clear history",
+            "Tap the Address button.", "Fill the Library with title", "Tap the Edit address tab.")) {
             assertNull(request, AlphaNativeScreen.BrowserCommand.parse(AlphaOverlayChatClient.namedPhoneUse(request)));
         }
     }
