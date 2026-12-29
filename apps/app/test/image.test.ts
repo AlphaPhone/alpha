@@ -580,11 +580,13 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
       'class Keyboard { static String key(boolean legacy) { return legacy ? "alpha_keyboard_theme_v1" : "alpha_keyboard_theme_build"; } }',
       'class LegacyNavigation { static String key() { return "alpha_gesture_navigation_v1"; } }',
       'class Navigation { static String key() { return "alpha_gesture_navigation_build"; } }',
+      'class Screenshot { static String action(boolean source) { return source ? "ai.alphacompute.extra.SCREENSHOT_SOURCE_PACKAGE" : "ai.alphacompute.action.ADD_SCREENSHOT_TO_CHAT"; } }',
+      'class Editor { static String extra(boolean time) { return time ? "ai.alphacompute.extra.SCREENSHOT_AT" : "ai.alphacompute.extra.SCREENSHOT_CLAIM"; } }',
     ].join("\n"));
     execFileSync(join(dirname(tools.keytool), "javac"), ["--release", "8", "Input.java"], { cwd: dex });
     execFileSync(join(dirname(tools.aapt2), "d8"), [
       "--min-api", "30", "--file-per-class", "Old.class", "Keyboard.class",
-      "LegacyKeyboard.class", "BuildKeyboard.class", "LegacyNavigation.class", "Navigation.class",
+      "LegacyKeyboard.class", "BuildKeyboard.class", "LegacyNavigation.class", "Navigation.class", "Screenshot.class", "Editor.class",
     ], { cwd: dex });
     const includeDex = (apk: string, source: string, entry = "classes.dex") => {
       mkdirSync(dirname(join(dex, entry)), { recursive: true });
@@ -593,11 +595,13 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     };
     includeDex(keyboardApk, "Keyboard.dex");
     includeDex(keyboardApk, "Keyboard.dex", "assets/classes.dex");
-    const includeNavigationDex = () => {
+    const includeSystemUiDex = () => {
       includeDex(systemUiApk, "LegacyNavigation.dex");
       includeDex(systemUiApk, "Navigation.dex", "classes2.dex");
+      includeDex(systemUiApk, "Screenshot.dex", "classes3.dex");
+      includeDex(systemUiApk, "Editor.dex", "classes4.dex");
     };
-    includeNavigationDex();
+    includeSystemUiDex();
     const pilot = JSON.parse(readFileSync(place("aosp/pilot-system-update-enrollment.json"), "utf8")) as { product: string; device: string; manifestUrl: string; hosts: string[]; otaCertificateSha256: string };
     const updaterManifest = readFileSync(new URL(import.meta.resolve("@elizaos/os/aosp/system-updater/AndroidManifest.xml")), "utf8");
     const pilotUpdater = (enabled: boolean, versionCode = 219148658) => resourceApk("product/priv-app/ElizaSystemUpdater/ElizaSystemUpdater.apk",
@@ -663,7 +667,14 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     includeDex(systemUiApk, "LegacyNavigation.dex", "classes2.dex");
     expect(await checkPilot()).toMatchObject(staleNavigation);
     expect(await run("sign-input-check", "--target-files", pilotTargets)).toMatchObject(staleNavigation);
-    includeNavigationDex();
+    includeSystemUiDex();
+    // spec/app/assistant/context.md, "The Android overlay attaches a picture of an Alpha app only when the owner chooses Screen and the same app stays clear"
+    includeDex(systemUiApk, "Old.dex", "classes4.dex");
+    includeDex(systemUiApk, "Editor.dex", "assets/classes.dex");
+    const noClaim = { ok: false, problems: [expect.stringContaining("SystemUI is missing its screenshot handoff (ai.alphacompute.extra.SCREENSHOT_CLAIM)")] };
+    expect(await checkPilot()).toMatchObject(noClaim);
+    expect(await run("sign-input-check", "--target-files", pilotTargets)).toMatchObject(noClaim);
+    includeDex(systemUiApk, "Editor.dex", "classes4.dex");
     const admittedPilot = await checkPilot();
     expect(admittedPilot, admittedPilot.ok ? undefined : admittedPilot.said).toMatchObject({ ok: true, value: { verified: true } });
     pilotUpdater(true, 37);
@@ -722,23 +733,38 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
       "color/navigation_bar_home_handle_light_color": "#ebffffff",
       "bool/config_alpha_screenshot_action_enabled": "true",
     });
-    includeNavigationDex();
+    includeSystemUiDex();
     await refused("navigation_bar_home_handle_dark_color");
     resourceApk(systemUiApk, '<manifest package="com.android.systemui"><application /></manifest>', {
       "color/navigation_bar_home_handle_dark_color": "#00000000",
       "color/navigation_bar_home_handle_light_color": "#00000000",
       "bool/config_alpha_screenshot_action_enabled": "false",
     });
-    includeNavigationDex();
+    includeSystemUiDex();
     await refused("config_alpha_screenshot_action_enabled is false");
     resourceApk(systemUiApk, '<manifest package="com.android.systemui"><application /></manifest>', {
       "color/navigation_bar_home_handle_dark_color": "#00000000",
       "color/navigation_bar_home_handle_light_color": "#00000000",
       "bool/config_alpha_screenshot_action_enabled": "true",
     });
-    includeNavigationDex();
+    includeSystemUiDex();
     expect(await built()).toMatchObject({ ok: true, value: { built: true, problems: [] } });
+    includeDex(systemUiApk, "Old.dex", "classes3.dex");
+    await refused("SystemUI is missing its screenshot handoff (ai.alphacompute.action.ADD_SCREENSHOT_TO_CHAT)");
     rmSync(product);
+    expect(await built()).toMatchObject({ ok: true, value: { built: true, problems: [] } });
+    const provider = join(held.source, "frameworks/base/packages/SystemUI/src/com/android/systemui/screenshot/ScreenshotActionsProvider.kt");
+    mkdirSync(dirname(provider), { recursive: true });
+    writeFileSync(provider, "resources.getBoolean(R.bool.config_alpha_screenshot_action_enabled)");
+    await refused("SystemUI is missing its screenshot handoff");
+    includeDex(systemUiApk, "Screenshot.dex", "classes3.dex");
+    const duplicateUi = join(out, "product/priv-app/SystemUI/SystemUI.apk");
+    mkdirSync(dirname(duplicateUi), { recursive: true });
+    copyFileSync(join(out, systemUiApk), duplicateUi);
+    await refused("screenshot handoff needs exactly one SystemUI");
+    rmSync(duplicateUi);
+    expect(await built()).toMatchObject({ ok: true, value: { built: true, problems: [] } });
+    rmSync(provider);
     const features = join(held.root, "brand/image-features");
     mkdirSync(features, { recursive: true });
     writeFileSync(join(features, "product.mk"), "");
