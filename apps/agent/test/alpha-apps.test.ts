@@ -3754,7 +3754,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         } })).toBe("[answer] Review this action on your phone.");
         expect(await ask("Switch to the rear camera", { view: "camera", displayed: [rear] }))
           .toMatchObject(proposal({ type: "screen_press", label: rear.label }));
-        for (const displayed of [[selfie, rear], [rear], [{ ...selfie, disabled: true }], [selfie, selfie]]) {
+        for (const displayed of [[selfie, rear], [rear], [{ ...selfie, disabled: true }], [selfie, selfie]] as const) {
           await expectUnavailable("Make it selfie view", { view: "camera", displayed });
         }
         for (const request of ["Take a selfie", "Make it selfie view then take a photo"]) {
