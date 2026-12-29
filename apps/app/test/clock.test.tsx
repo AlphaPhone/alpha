@@ -1568,6 +1568,10 @@ describe("Clock journeys", () => {
     expectHeaderNewTimer();
 
     const read = (words: string) => screenReadCommand(words, screenShown("clock", 1, false, true, false, words));
+    const active = read("Which tab is currently selected?");
+    expect(active && screenReadReply(active, true)).toBe("Clock has the “Timers” tab selected.");
+    expect(active && screenReadReply(active, false)).not.toContain("Timers");
+    expect(read("What tab is active and start a timer?")).toBeUndefined();
     const question = "Which preset durations can I choose here?";
     const pending = read(question);
     for (const request of [pending, read("Name the available preset durations"), read("What timer presets are available?")]) {
@@ -1580,6 +1584,9 @@ describe("Clock journeys", () => {
     await press("New timer");
     await session.waitFor(ClockView.Machine, (s) => s.sheet.tag === "NewTimer");
     expect(pending && screenReadReply(pending, true)).not.toContain("5m");
+    expect(active && screenReadReply(active, true)).not.toContain("Timers");
+    const inSheet = read("What tab is active?");
+    expect(inSheet && screenReadReply(inSheet, true)).not.toContain("Timers");
     const nested = read(question);
     expect(nested && screenReadReply(nested, true)).toContain("don’t see any available preset durations");
     await press("Back to timers");

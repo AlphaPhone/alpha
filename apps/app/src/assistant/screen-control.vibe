@@ -167,7 +167,7 @@ function requestedControl(seen: SeenScreen, words: string, press: string | undef
 }
 
 type ScreenList = { readonly role: "field" | "button" | "preset" | "control"; readonly enabledOnly: boolean }
-type ScreenFocus = "screen" | "sections" | "agenda" | ScreenList
+type ScreenFocus = "screen" | "tab" | "sections" | "agenda" | ScreenList
 
 export type ScreenRead = { readonly kind: "unavailable" } | {
   readonly kind: "describe"
@@ -183,7 +183,8 @@ function hasScreenWords(description: ScreenDescription): boolean {
 }
 
 /** Whole questions that the mounted screen can answer without enrolling for device actions. */
-export function publicScreenFocus(request: string, view: string | undefined): ScreenList | "screen" | undefined {
+export function publicScreenFocus(request: string, view: string | undefined): ScreenList | "screen" | "tab" | undefined {
+  if (/^(?:which|what) tab is (?:currently )?(?:selected|active)(?: (?:here|right now))?[?.!]?$/iu.test(request)) return "tab"
   if ((view === undefined || view === "clock") && timerPresets.test(request)) return { role: "preset", enabledOnly: true }
   const topic = (controlQuestion.exec(request) ?? listControls.exec(request))?.[1]?.toLowerCase()
   const enabledOnly = /\b(?:available|enabled)\b/iu.test(request)
@@ -422,6 +423,16 @@ export function screenReadReply(read: ScreenRead, allowed: boolean): string {
     return card && !another ? card.control.label : "I can’t see an agenda card on Home."
   }
   const heading = read.view === "home" ? "Home" : parseView(read.view)
+  if (read.focus === "tab") {
+    if (!heading || seen.partial || description.tab === undefined) return unavailable
+    const [active, other] = seen.controls.filter(({ control }) => control.role === "tab" && control.value === "selected")
+    if (read.view === "drive" && !active && description.layer === "Drive" && description.tab === description.text) {
+      return `${description.tab} is open in ${heading}.`
+    }
+    return active && !other && active.near && active.sharedLabel === undefined && active.control.label === description.tab
+      && !active.control.disabled && active.control.consequence === undefined && description.controls.includes(active.control)
+      ? `${heading} has the “${description.tab}” tab selected.` : unavailable
+  }
   const listing = typeof read.focus === "object"
   const lines = description.text.split("\n")
   const context = [...new Set([heading, seen.panelTitle ?? (listing ? description.tab ?? seen.heading : undefined)])]
