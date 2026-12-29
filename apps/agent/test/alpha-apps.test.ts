@@ -3807,6 +3807,24 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         for (const question of ["Which tab is selected?", "What tab is currently active?"]) {
           expect(await ask(question, library)).toMatchObject({ text: "[answer] Photos has the “Library” tab selected.", toolCalls: [] });
         }
+        const worldSection = {
+          view: "clock", reading: { layer: "clock-world", text: "World Clock" },
+          displayed: [{ role: "button", label: "Alarms" }, { role: "button", label: "World" }],
+        } as const;
+        expect(await ask("Which tab is selected?", worldSection)).toMatchObject({ text: "[answer] World Clock is open in Clock.", toolCalls: [] });
+        const driveSection = {
+          view: "drive", reading: { layer: "Drive", text: "Files · My Drive", tab: "Files · My Drive" },
+          displayed: [{ role: "button", label: "Home" }],
+        } as const;
+        expect(await ask("Which tab is selected?", driveSection)).toMatchObject({ text: "[answer] Files · My Drive is open in Drive.", toolCalls: [] });
+        expect(await ask("Which tab is selected?", { ...driveSection, reading: { ...driveSection.reading, tab: "Home" } })).toMatchObject(unavailable);
+        for (const invalid of [
+          { reading: { layer: "clock-world", text: "Private title" } },
+          { reading: { layer: "clock-edit-alarm", text: "Edit alarm" } },
+          { reading: { ...worldSection.reading, tab: "Alarms" }, displayed: [{ role: "tab", label: "Alarms", value: "selected" }] },
+          { displayed: [{ role: "tab", label: "Alarms", value: "selected" }] },
+          { sensitive: true },
+        ] as const) expect(await ask("Which tab is selected?", { ...worldSection, ...invalid })).toMatchObject(unavailable);
         for (const invalid of [
           { reading: { ...library.reading, tab: "Albums" } },
           { displayed: [...library.displayed, { role: "tab", label: "Other", value: "selected" }] },
@@ -3814,6 +3832,11 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           { sensitive: true },
         ] as const) expect(await ask("Which tab is selected?", { ...library, ...invalid })).toMatchObject(unavailable);
         expect(inferred).toBe(tabReads);
+        const sharedSection = await ask("Which tab is selected?", { ...worldSection, hosted: true, hostScreen: "view: clock\nvisible text:\nWorld Clock" });
+        expect(sharedSection).toHaveProperty("messages.0.content", expect.stringContaining("World Clock is open in Clock."));
+        const hiddenSection = await ask("Which tab is selected?", { ...worldSection, hosted: true, hostScreen: 'view: clock\n- button "Alarms"' });
+        expect(hiddenSection).toMatchObject({ toolChoice: "none", tools: [] });
+        expect(JSON.stringify(hiddenSection)).not.toContain("World Clock");
         const hiddenTab = await ask("Which tab is active?", { ...library, hosted: true, hostScreen: 'view: photos\n- tab "Albums"' });
         expect(hiddenTab).toMatchObject({ toolChoice: "none", tools: [] });
         expect(JSON.stringify(hiddenTab)).not.toMatch(/Library|Open media/u);

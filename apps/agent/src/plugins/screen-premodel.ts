@@ -1187,6 +1187,14 @@ const driveSections = new Set([
   "Home", "Home \u00b7 Suggested", "Home \u00b7 Activity", "Starred", "Shared", "Files", "Files \u00b7 My Drive", "Files \u00b7 Shared drives",
 ]);
 
+const nativeSectionTabs = new Map([
+  ["browser-bookmarks", "Bookmarks"], ["browser-history", "History"],
+  ["clock-alarms", "Alarms"], ["clock-timer", "Timers"], ["clock-timers", "Timers"],
+  ["clock-stopwatch", "Stopwatch"], ["clock-world", "World"],
+  ["phone-recents", "Recents"], ["phone-contacts", "Contacts"], ["phone-keypad", "Keypad"], ["phone-voicemail", "Voicemail"],
+  ["photos-all", "Library"], ["photos-albums", "Albums"], ["photos-videos", "Videos"],
+]);
+
 function screenTitles(screen: ScreenDescription) {
   const view = screen.view.slice(0, 1).toUpperCase() + screen.view.slice(1);
   if (screen.view === "drive" && screen.layer === "Drive" && screen.tab === screen.text && driveSections.has(screen.tab)) {
@@ -1345,6 +1353,12 @@ function screenFacts(screen: ScreenDescription, read: NonNullable<ReturnType<typ
   });
   if (read === "tab") {
     const [active, other] = screen.controls.filter(({ role, value }) => role === "tab" && value === "selected");
+    const sectionTab = screen.view === "drive" && screen.layer === "Drive" ? panel : nativeSectionTabs.get(screen.layer ?? "");
+    if (sectionTab && screen.tab !== undefined && screen.tab !== sectionTab) return { facts: [], partial: screen.truncated };
+    if (!active && sectionTab && panel === screen.text
+      && (shared === undefined || shared.split("\nvisible text:\n")[1]?.split("\n", 1)[0] === panel)) {
+      return { facts: [`${panel} is open in ${view}.`], partial: screen.truncated };
+    }
     const visible = active && !other && !active.disabled && active.consequence === undefined && active.label === screen.tab
       && controls.some(({ role, label, state }) => role === "tab" && label === active.label && state === "selected");
     return { facts: visible ? [`${view} has the “${active.label}” tab selected.`] : [], partial: screen.truncated };
