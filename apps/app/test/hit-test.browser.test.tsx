@@ -10865,6 +10865,7 @@ describe("Browser hit-test", () => {
   // spec/app/calendar/editor.md, "The owner restores the draft offered, read against the event as it now is, or discards it"
   // spec/app/calendar/index.md, "Story: Look at an event"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
   // spec/app/calendar/index.md, "Opening an invitation over the days keeps the selected day and leaves the answer to the owner"
+  // spec/app/calendar/index.md, "The owner reads again whenever a source can be read"; spec/app/calendar/index.md, "Choosing a layout closes the menu, and the agenda goes back to today"
   it('Works Calendars from the Launcher date chooser (spec/app/calendar/index.md, "Story: Search my events and choose which calendars I see")', async () => {
     await page.viewport(1280, 900);
     const world = { ...scene(), phone: true, image: true, now: new Date(2026, 10, 25, 8).getTime() };
@@ -10890,12 +10891,15 @@ describe("Browser hit-test", () => {
     await chooser.getByRole("button", { name: "Close month", exact: true }).click();
     await expect.element(chooser).not.toBeInTheDocument();
     await page.getByRole("button", { name: "Open conversation", exact: true }).click();
-    const ask = async (id: string, label: string, value?: string) => {
-      const count = review.receipts.length;
+    const request = async (id: string, label: string, value?: string) => {
       world.ask.nextReplyChunks = ["Opening the requested Calendar control."];
       world.ask.nextActions = proposeDirect(world, review, id, value === undefined ? { type: "screen_press", label } : { type: "screen_fill", label, value });
       await page.getByRole("textbox", { name: "Message Alpha", exact: true }).fill(value === undefined ? `Press ${label}` : `Fill ${label} with ${value}`);
       await page.getByRole("button", { name: "Send", exact: true }).click();
+    };
+    const ask = async (id: string, label: string, value?: string) => {
+      const count = review.receipts.length;
+      await request(id, label, value);
       await deviceReceipts(alpha, review).toHaveLength(count + 1);
       expect(review.receipts.at(-1)).toMatchObject({ outcome: "applied", operationId: id });
     };
@@ -10939,6 +10943,53 @@ describe("Browser hit-test", () => {
     await choose("Day");
     await page.viewport(390, 844);
     await expect.element(page.getByRole("button", { name: "Calendars", exact: true })).not.toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "Schedule view", exact: true })).toBeEnabled();
+    await ask("launcher-phone-schedule", "Schedule view");
+    await expect.element(schedule).toBeVisible();
+    await ask("launcher-phone-day", "Day view");
+    await expect.element(page.getByRole("navigation", { name: "Week", exact: true })).toBeVisible();
+    const date = page.getByRole("button", { name: "Choose date: November", exact: true });
+    const conversation = chooser.getByRole("button", { name: "Open conversation", exact: true });
+    await openAfterAskSheet(alpha, date);
+    const search = { type: "screen_press", label: "Search events" } as const;
+    const visit = () => screenVisit(screenShown("calendar", 1, false, true, false), "Press Search events");
+    await expect.poll(() => screenRunNow(search, false, visit())).toBe("ControlRunsNow");
+    const november = visit();
+    const month = chooser.getByRole("combobox", { name: "Calendar month", exact: true });
+    await chooser.getByRole("button", { name: "Next month", exact: true }).click();
+    await expect.element(month).toHaveValue("11");
+    expect(screenRunNow(search, false, november)).toBe("ControlNotRun");
+    await chooser.getByRole("button", { name: "Previous month", exact: true }).click();
+    await expect.element(month).toHaveValue("10");
+    expect(screenRunNow(search, false, november)).toBe("ControlNotRun");
+    expect(screenRunNow(search, false, visit())).toBe("ControlRunsNow");
+
+    await conversation.click();
+    world.calendar.dayReadFails = true;
+    await request("launcher-calendar-failed-refresh", "Refresh calendar");
+    await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "launcher-calendar-failed-refresh", outcome: "unknown" }));
+    const readError = page.getByText("Couldn't load day", { exact: true });
+    await expect.element(readError).toBeVisible();
+    world.calendar.dayReadFails = false;
+    await openAfterAskSheet(alpha, date);
+    await conversation.click();
+    const count = review.receipts.length;
+    world.calendar.holdFeed = true;
+    try {
+      await request("launcher-calendar-refresh", "Refresh calendar");
+      await expect.poll(async () => {
+        await later(alpha, 150);
+        return world.calendar.heldFeed.length;
+      }).toBeGreaterThan(0);
+      await later(alpha, 450);
+      expect(review.receipts).toHaveLength(count);
+    } finally {
+      world.calendar.holdFeed = false;
+      world.calendar.heldFeed.splice(0).forEach((release) => release());
+    }
+    await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "launcher-calendar-refresh", outcome: "applied" }));
+    await expect.element(readError).not.toBeInTheDocument();
+    expect(JSON.stringify(world.ask.metadata?.at(-1))).not.toMatch(/Private Calendar Event|private-launcher-calendar-fixture|Private lunch/u);
     await page.getByRole("region", { name: "Ask Alpha", exact: true }).getByRole("button", { name: "Minimize chat", exact: true }).click();
     await page.getByRole("button", { name: "New event", exact: true }).click();
     const title = page.getByRole("textbox", { name: "Title", exact: true });
