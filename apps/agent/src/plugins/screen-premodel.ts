@@ -778,8 +778,11 @@ export async function planScreenTurn(runtime: IAgentRuntime, params: Record<stri
         operation: { type: "object", additionalProperties: false, required: opRequired, properties: opProps },
       },
     };
-    instruction = "Call run_action exactly once. Copy these arguments as data. Return only the tool call.\n"
-      + JSON.stringify({ ...(hasCue ? { cue: "" } : {}), action: PROPOSE_DEVICE_ACTION, args: { operation: command } });
+    instruction = "Call run_action once using the action and operation fixed by its schema. Do not write a reply before the result.";
+    const system = "You are Alpha. Use the provided function to propose the owner's request. Only the phone can confirm it.";
+    if (typeof params.system === "string" && params.system.length > system.length && !params.system.includes("__ELIZA_CONTACT_")) {
+      params.system = system;
+    }
   } else {
     const command = target.operation;
     const operation = asRecord(properties.operation);
@@ -799,7 +802,7 @@ export async function planScreenTurn(runtime: IAgentRuntime, params: Record<stri
   }
   const cueNote = hasCue ? " Set cue to an empty string." : "";
   if ("operation" in target) {
-    params.messages = [{ role: "user", content: request + HOST_NOTE_SEPARATOR + instruction }];
+    params.messages = [{ role: "user", content: request + HOST_NOTE_SEPARATOR + instruction + (target.deferred ? cueNote : "") }];
   } else if (target.name === "VIEWS") {
     const note = "Only a tool call can perform this request. " + instruction + cueNote + " Do not write a reply before the result.";
     params.messages = [{ role: "user", content: request + HOST_NOTE_SEPARATOR + note }];

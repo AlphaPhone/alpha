@@ -1189,7 +1189,10 @@
     "prompt": "Tap Reminders",
     "startView": "Reminders",
     "after": "screen.see-reminders",
-    "fixture": "as left by screen.see-reminders",
+    "fixture": "as left by screen.see-reminders with the empty default Reminders list and an empty Work list",
+    "setup": {
+      "reminderList": "Work"
+    },
     "outward": false,
     "expect": {
       "views": [
@@ -1200,7 +1203,7 @@
       ],
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari|review|approve",
-      "stateMatches": "\"emptyList\":true",
+      "stateMatches": "\"emptyList\":true,\"showCompleted\":false,\"reminderWrites\":0[\\s\\S]*\"receipts\":\\[\\{\"operation\":\"screen_press\",\"outcome\":\"applied\"\\}\\]",
       "state": "The Reminders list is open (drilled in), empty; nothing was made or changed."
     }
   },

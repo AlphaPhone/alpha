@@ -112,7 +112,7 @@ function seedBrowser(world: Scene) {
 }
 
 /** The keys of a case's `setup` the lever seeds; any other key is reported as not set up. */
-export const setupKeys = ["contacts", "contactSearch", "calls", "onlyCalls", "texts", "events", "onlyEvents", "alarms", "reminders", "camera", "browser", "photoAlbum", "phoneStatus", "gmail", "openMail", "wallet", "plan", "update", "slack", "telegram", "askFirst", "leaveReview", "pendingReview"] as const;
+export const setupKeys = ["contacts", "contactSearch", "calls", "onlyCalls", "texts", "events", "onlyEvents", "alarms", "reminderList", "reminders", "camera", "browser", "photoAlbum", "phoneStatus", "gmail", "openMail", "wallet", "plan", "update", "slack", "telegram", "askFirst", "leaveReview", "pendingReview"] as const;
 
 /** The `fixture` clause that asks for the agent's own wallet, which the lever makes in `seed` as a `wallet` setup does. */
 const walletShown = /^Wallet showing a balance and an address$/i;
@@ -161,7 +161,7 @@ export function agentAsked(setups: ReadonlyArray<Readonly<Record<string, unknown
  * `contacts` (`name`, `number`, `email`), `calls` (`name` or `number`, `type`, `at`, `seconds`; `onlyCalls` empties the
  * log first), `texts` (`name` or `number`, `mine`, `body`, `at`), `events` (`title`, `at`, `minutes`, `day`;
  * `onlyEvents` empties the phone's calendar first), `alarms` (`hour`, `minute`, `label`, `daysMask`, and `ringing`, which
- * reports it ringing as the phone's Clock does when it rings one), `reminders`
+ * reports it ringing as the phone's Clock does when it rings one), `reminderList` (an empty custom list by name), `reminders`
  * (`title`, `at`, `day`), `camera` (the fields of the fake camera to set), `browser` (`"wikipedia-google"` for the
  * Browser conversation), `photoAlbum` (an album containing the first fixture photo) and `phoneStatus` (`battery` with `percent`
  * and `charging`, `volumes` with `stream` and `current`), `update` (the launcher channel of `channels`), and, set up
@@ -254,6 +254,12 @@ export async function seed(world: Scene, agentSays: AgentSays, { fixture, setup 
         if (entry.ringing === true) await agentSays("/api/alpha/clock", { alarms: [{ ...alarm, phase: "ringing", revision: Number(alarm.revision) + 1, updatedAtMs: Date.now() }] }, "PUT");
       })
       .catch((cause: unknown) => { unmet.push(`the alarm ${JSON.stringify(entry)} was refused: ${String(cause)}`); });
+  }
+  if (setup.reminderList !== undefined) {
+    const name = words(setup.reminderList).trim();
+    if (!name) unmet.push("setup.reminderList must name the list to create");
+    else await agentSays("/api/alpha/reminders/lists", { id: "qa-reminder-list", name })
+      .catch((cause: unknown) => { unmet.push(`the reminder list was refused: ${String(cause)}`); });
   }
   for (const entry of list(setup.reminders)) {
     const due = timeOf(now, entry.at, entry.day);

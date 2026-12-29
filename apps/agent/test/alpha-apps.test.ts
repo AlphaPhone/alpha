@@ -3726,6 +3726,19 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         const sortingTurn = {
           hosted: true, history, view: "reminders", displayed: [{ role: "button", label: "Sort and filter" }],
         } as const;
+        const delegated = { name: "run_action", parameters: { type: "object", required: ["action", "args"],
+          properties: { action: { type: "string" }, args: { type: "object" } } } };
+        const throughPlanner = { ...notesList, hosted: true, tools: [delegated], history, system: cloudSystem } as const;
+        const notePress = await ask("Tap the new note button", throughPlanner);
+        expect(notePress).toMatchObject({ toolChoice: "required", tools: [{ name: "run_action", parameters: { properties: {
+          action: { enum: ["PROPOSE_DEVICE_ACTION"] },
+          args: { properties: { operation: { properties: { type: { enum: ["screen_press"] }, label: { enum: ["New note"] } } } } },
+        } } }] });
+        expect(JSON.stringify(notePress)).not.toMatch(/Quick add reminder|Unlisted/u);
+        expect(notePress).not.toHaveProperty("system", cloudSystem);
+        expect(await ask("Tap the new note button", { ...throughPlanner, system: contactSystem }))
+          .toMatchObject({ system: contactSystem, toolChoice: "required" });
+        expect(await ask("Tap the new note button", { ...throughPlanner, signed: false })).toMatchObject({ toolChoice: "auto" });
         const sort = await ask("Press Sort and filter", sortingTurn);
         expect(sort).toHaveProperty("messages.0.content", expect.stringMatching(/^Press Sort and filter\n/u));
         expect(sort).toMatchObject({
@@ -4984,6 +4997,9 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
       expect(await json({ content: `<tool_call><function=${name}><parameter=cue></parameter><parameter=operation>${JSON.stringify(operation)}</parameter></function></tool_call>` })).toMatchObject(expected);
       await expect(stream(claimed)).rejects.toThrow();
       await expect(json(claimed)).rejects.toThrow();
+      const printed = { content: JSON.stringify(call) + " [answer] [tool_call] [tool_call]" };
+      await expect(stream(printed)).rejects.toThrow();
+      await expect(json(printed)).rejects.toThrow();
       await expect(json({ tool_calls: [wire, { function: { name: "VIEWS", arguments: "{}" } }] })).rejects.toThrow();
       await expect(stream({ tool_calls: [{ function: { name, arguments: "{" } }] })).rejects.toThrow();
       for (const change of [{ label: "Search countries" }, { value: "Kyoto" }, { value: " Tokyo " }]) {

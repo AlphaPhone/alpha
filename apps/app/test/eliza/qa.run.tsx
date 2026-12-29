@@ -203,7 +203,8 @@ function screen({ prompt, draft, startView }: Planned, front: string) {
     tabs: names("[role=tab][aria-selected=true], [aria-current=page], [aria-current=true]"),
     headings: names("h1, h2, [role=heading]"),
     on: names("[aria-pressed=true], [aria-checked=true], [role=switch][data-state=checked]"),
-    dialogs: names("[role=dialog]:not([data-inbox-send-review]), [role=alertdialog], [data-inbox-send-review] h2").map((name) => name.slice(0, 80)),
+    dialogs: names("[role=dialog]:not([data-inbox-send-review]), [role=alertdialog], [data-inbox-send-review] h2, [role=menu][data-state=open][aria-label]:not([data-screen-withheld])")
+      .map((name) => name.slice(0, 80)),
     chips: chipsOf(),
   };
 }
