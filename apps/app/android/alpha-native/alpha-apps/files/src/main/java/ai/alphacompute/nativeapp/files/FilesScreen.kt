@@ -380,7 +380,7 @@ fun FilesScreen(
         ) {
             if (marked != null) {
                 FilesSelectionHeader(
-                    palette, marked, uiState.canSelectAll, onCancelSelection,
+                    palette, uiState, onCancelSelection,
                     onSelectAll, onOpenInfo,
                 )
             } else FilesTopHeader(
@@ -560,14 +560,18 @@ fun FilesScreen(
 }
 
 @Composable
-private fun FilesSelectionHeader(
+internal fun FilesSelectionHeader(
     palette: FilesPalette,
-    marked: Set<FileEntry>,
-    canSelectAll: Boolean,
+    state: FilesUiState,
     onCancel: () -> Unit,
     onSelectAll: () -> Unit,
     onInfo: (FileEntry) -> Unit,
 ) {
+    val marked = requireNotNull(state.selection)
+    @Composable
+    fun target(label: String) = Modifier.fileTarget(label, FilesControlGroup.SELECTION) {
+        state.controlGroup === FilesControlGroup.SELECTION
+    }
     var showTotals by remember(marked) { mutableStateOf(false) }
     Row(
         modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 6.dp, bottom = 4.dp),
@@ -575,7 +579,7 @@ private fun FilesSelectionHeader(
     ) {
         IconButton(
             onClick = onCancel,
-            modifier = Modifier.fileTarget(FILES_CANCEL_SELECTION_LABEL, FilesControlGroup.SELECTION),
+            modifier = target(FILES_CANCEL_SELECTION_LABEL),
         ) {
             Icon(Icons.Rounded.Close, contentDescription = FILES_CANCEL_SELECTION_LABEL, tint = palette.foreground)
         }
@@ -588,18 +592,19 @@ private fun FilesSelectionHeader(
             overflow = TextOverflow.Ellipsis,
             color = palette.foreground,
         )
-        if (canSelectAll) {
+        if (state.canSelectAll) {
             TextButton(
                 onClick = onSelectAll,
-                modifier = Modifier.fileTarget(FILES_SELECT_ALL_LABEL, FilesControlGroup.SELECTION),
+                modifier = target(FILES_SELECT_ALL_LABEL),
             ) { Text(FILES_SELECT_ALL_LABEL) }
         }
         if (marked.isNotEmpty()) {
-            IconButton(onClick = {
-                val entry = marked.singleOrNull()
-                if (entry != null) onInfo(entry) else showTotals = !showTotals
-            }) {
-                Icon(Icons.Rounded.Info, contentDescription = "File details", tint = palette.foreground)
+            val entry = marked.singleOrNull()
+            IconButton(
+                onClick = { if (entry != null) onInfo(entry) else showTotals = !showTotals },
+                modifier = if (entry != null) target(FILES_DETAILS_LABEL) else Modifier,
+            ) {
+                Icon(Icons.Rounded.Info, contentDescription = if (entry != null) FILES_DETAILS_LABEL else "File details", tint = palette.foreground)
             }
         }
     }

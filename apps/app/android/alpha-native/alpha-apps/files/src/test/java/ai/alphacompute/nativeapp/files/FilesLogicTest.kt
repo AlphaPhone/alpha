@@ -587,6 +587,7 @@ class FilesLogicTest {
     )
 
     // spec/app/files/index.md, "Story: Change my files"
+    // spec/app/files/index.md, "The owner sees a listed item's details: what it is, how big it is, when it last changed and where it is; they close when the owner closes them or moves, or when the item is no longer listed"
     @Test
     fun selectAllAndCancelStayOnTheOriginalMountedFolderWithoutOfferingItsNamesOrActions() = runTest {
         val folder = FilesUiState(
@@ -600,9 +601,11 @@ class FilesLogicTest {
             val visit = MutableStateFlow<FilesVisit?>(FilesVisit())
             fun frame(state: FilesUiState = store.uiState.value): FilesScreenFrame {
                 val shown = when {
+                    state.nameDraft != null -> setOf(FILES_RENAME_LABEL, FILES_NAME_LABEL, FILES_CANCEL_LABEL)
+                    state.selectedInfoEntry != null -> setOf(FILES_CLOSE_INFO_LABEL, FILES_PREVIEW_LABEL, FILES_RENAME_LABEL, FILES_DELETE_LABEL)
                     state.menu == FilesMenu.LIBRARY -> setOf(FILES_SELECT_LABEL)
                     state.selection == null -> setOf(FILES_OPTIONS_LABEL)
-                    else -> toolbar + setOf(FILES_DELETE_LABEL, FILES_SHARE_LABEL, FILES_RENAME_LABEL, "Open folder in position 1")
+                    else -> toolbar + setOf(FILES_DETAILS_LABEL, FILES_DELETE_LABEL, FILES_SHARE_LABEL, FILES_RENAME_LABEL, "Open folder in position 1")
                 }
                 return FilesScreenFrame(state, shown, visit = requireNotNull(visit.value))
             }
@@ -620,12 +623,12 @@ class FilesLogicTest {
                     store.confirmFilesFrame(from.visit, visit, expected, MutableStateFlow(shown), { shown }, confirm)
                 }
             }
-            suspend fun press(label: String, from: FilesScreenFrame = frame()): Boolean? {
+            suspend fun act(label: String, from: FilesScreenFrame = frame(), input: ScreenInput = ScreenInput.Press): Boolean? {
                 val offer = requireNotNull(actions.offer(caller, from))
                 val target = offer.targets.single { it.label == label }
-                return actions.perform(caller, from, target.id, ScreenInput.Press)
+                return actions.perform(caller, from, target.id, input)
             }
-            assertEquals(true, press(FILES_SELECT_LABEL))
+            assertEquals(true, act(FILES_SELECT_LABEL))
             val choosing = frame()
             assertTrue(choosing.state.controlGroup === FilesControlGroup.SELECTION)
             assertEquals(emptySet<FileEntry>(), choosing.state.selection)
@@ -634,26 +637,62 @@ class FilesLogicTest {
             assertEquals(toolbar, offer.targets.map { it.label }.toSet())
             assertNull(FilesTurnFrame.bind("ticket", owner(), choosing, 100))
             assertNull(FilesActionReview.prepare("ticket", owner(), choosing, null, null, 1, 100))
-            assertEquals(true, press(FILES_CANCEL_SELECTION_LABEL, choosing))
+            assertEquals(true, act(FILES_CANCEL_SELECTION_LABEL, choosing))
             assertNull(store.uiState.value.selection)
             assertTrue(store.toggleSelection(sampleEntries.first()))
             assertEquals(setOf(sampleEntries.first()), store.uiState.value.selection)
             assertFalse(store.toggleSelection(sampleEntries.first().copy()))
             val single = frame()
+            val entry = sampleEntries.first()
+            fun labels(from: FilesScreenFrame = frame()): Set<String> {
+                val offered = requireNotNull(actions.offer(caller, from))
+                assertTrue(FilesContextBuilder.fromState(from.state).metadata.isEmpty())
+                assertFalse(offered.toString().contains(entry.name))
+                return offered.targets.map { it.label }.toSet()
+            }
+            assertEquals(toolbar + FILES_DETAILS_LABEL, labels(single))
+            assertEquals(toolbar, labels(FilesScreenFrame(single.state, toolbar, visit = single.visit)))
+            assertEquals(toolbar, labels(frame(single.state.copy(selection = setOf(entry.copy())))))
+            assertNull(actions.offer(caller, frame(single.state.copy(selectedInfoEntry = sampleEntries[1]))))
+            assertEquals(true, act(FILES_DETAILS_LABEL))
+            assertTrue(store.uiState.value.selectedInfoEntry === entry)
+            assertEquals(setOf(FILES_CLOSE_INFO_LABEL, FILES_RENAME_LABEL), labels())
+            assertEquals(true, act(FILES_CLOSE_INFO_LABEL))
+            assertEquals(single.state, store.uiState.value)
+            for (direct in listOf(false, true)) {
+                if (direct) store.openRenameDialog(entry) else {
+                    assertEquals(true, act(FILES_DETAILS_LABEL))
+                    assertEquals(true, act(FILES_RENAME_LABEL))
+                }
+                assertEquals(setOf(FILES_NAME_LABEL, FILES_CANCEL_LABEL), labels())
+                val draft = frame()
+                assertNull(actions.offer(caller, frame(draft.state.copy(selection = setOf(entry)))))
+                assertNull(actions.offer(caller, frame(draft.state.copy(entries = sampleEntries.toList()))))
+                assertNull(actions.offer(caller, frame(draft.state.copy(sortField = FileSortField.NAME))))
+                assertEquals(true, act(FILES_NAME_LABEL, input = ScreenInput.Fill("Private draft")))
+                assertEquals("Private draft", store.uiState.value.nameDraft?.name)
+                assertEquals(false, act(FILES_CANCEL_LABEL, draft))
+                assertEquals(true, act(FILES_CANCEL_LABEL))
+                assertTrue(store.uiState.value.selection === single.state.selection)
+                assertTrue(store.uiState.value.entries === single.state.entries)
+                assertEquals(single.state, store.uiState.value)
+            }
             assertTrue(store.toggleSelection(sampleEntries[1]))
-            assertEquals(false, press(FILES_SELECT_ALL_LABEL, single))
-            assertEquals(true, press(FILES_SELECT_ALL_LABEL))
+            assertEquals(false, act(FILES_DETAILS_LABEL, single))
+            assertEquals(false, act(FILES_SELECT_ALL_LABEL, single))
+            assertEquals(toolbar, labels())
+            assertEquals(true, act(FILES_SELECT_ALL_LABEL))
             val all = frame()
             assertEquals(sampleEntries.toSet(), all.state.selection)
             assertEquals(FilesContextBuilder.fromState(choosing.state), FilesContextBuilder.fromState(all.state))
             assertEquals(listOf(FILES_CANCEL_SELECTION_LABEL), requireNotNull(actions.offer(caller, all)).targets.map { it.label })
             assertFalse(store.selectAll())
-            assertEquals(true, press(FILES_CANCEL_SELECTION_LABEL, all))
+            assertEquals(true, act(FILES_CANCEL_SELECTION_LABEL, all))
             assertEquals(folder.copy(menu = null, layoutMode = layout), store.uiState.value)
             assertTrue(store.uiState.value.entries === sampleEntries)
             store.setMenu(FilesMenu.LIBRARY)
             replaceBeforeDraw = true
-            assertNull(press(FILES_SELECT_LABEL))
+            assertNull(act(FILES_SELECT_LABEL))
             assertNull(store.uiState.value.selection)
         }
     }

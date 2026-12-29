@@ -141,7 +141,10 @@ function namedScreenRequest(request: string, { controls, view, layer, text, trun
     if (literal) return "Fill " + literal.label + request.slice("fill ".length + literal.label.length);
     if (truncated || !/^fill the /iu.test(request)) return request;
     const [target, other] = fields("fill the ");
-    if (!target || other || screenControlRun(target, false) !== "ControlNeedsReview") return undefined;
+    if (!target || other) return undefined;
+    const run = screenControlRun(target, false);
+    const searchField = /^search(?: |$)/iu.test(target.label) || (view === "browser" && target.label === "Address");
+    if (run !== "ControlNeedsReview" && !(searchField && run === "ControlRunsNow")) return undefined;
     return "Fill " + target.label + request.slice("fill the ".length + target.label.length);
   }
   const press = /^(?:press|tap|click) ((.+) in ([a-z][a-z0-9-]*))$/iu.exec(request);
@@ -193,7 +196,8 @@ function screenCommand(original: string, screen: ScreenDescription): NamedScreen
   const choice = chooseScreenControl(controls, label, press === undefined);
   if (choice.kind !== "one" || screenControlRun(choice.control, false) === "ControlNotRun") return unavailable;
   const target = choice.control.label;
-  if (named && choice.control.role !== named[2].toLowerCase()) return unavailable;
+  const role = choice.control.role === "toggle" ? "button" : choice.control.role;
+  if (named && role !== named[2].toLowerCase()) return unavailable;
   const pluralTab = named && choice.control.role === "tab" && target.toLowerCase() === label.toLowerCase() + "s";
   const uniqueSearch = typed && /^search$/iu.test(label) && /^search(?: |$)/iu.test(target)
     && controls.filter((c) => c.role === "field" && /\bsearch\b/iu.test(c.label)).length === 1;

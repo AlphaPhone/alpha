@@ -4633,7 +4633,9 @@ public final class AlphaFloatingOverlayControllerTest {
             overlay.setCapturedScreenForTest(new AlphaOverlayChatClient.ScreenSnapshot(
                 AlphaIpcContract.NATIVE_BROWSER_PACKAGE, "Browser", null, false, false, "", 1));
             for (String command : List.of("Fill Address with  orchid.invalid", "Please fill Find in page with key\nwords",
-                    "Fill Search Google or type a URL with\tprivate", "Please fill Address with: private draft")) {
+                    "Fill Search Google or type a URL with\tprivate", "Please fill Address with: private draft",
+                    "Please fill the Address with: private draft", "Fill the Find in page with key\nwords",
+                    "Fill the Search Google or type a URL with\tprivate")) {
                 int before = messages.getChildCount();
                 composer.setText(command);
                 assertTrue(send.performClick());

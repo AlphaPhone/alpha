@@ -3570,6 +3570,14 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           } } }],
         });
         expect(await ask(typeCity, { ...city, hosted: true })).toMatchObject(hostedFill("Search cities", "Tokyo"));
+        const fillCity = "Please fill the Search cities with New  York";
+        expect(await ask(fillCity, city)).toMatchObject(proposal({ type: "screen_fill", label: "Search cities", value: "New  York" }));
+        expect(await ask(fillCity, { ...city, hosted: true })).toMatchObject(hostedFill("Search cities", "New  York"));
+        await expectUnavailable(fillCity, { ...city, reading: { ...city.reading, truncated: true } });
+        await expectUnavailable(fillCity, { ...city, displayed: [{ ...city.displayed[0], disabled: true }] });
+        await expectUnavailable("Fill the Search cities with region with London", {
+          ...city, displayed: [...city.displayed, { role: "field", label: "Search cities with region" }],
+        });
         const newNote = { role: "button", label: "New note" } as const;
         const noteTitle = { role: "field", label: "Title" } as const;
         const notesList = { displayed: [newNote] };
@@ -3724,6 +3732,13 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           view: "phone", displayed: [{ role: "tab", label: "Voicemail" }], reading: { layer: "phone-keypad", text: "" },
         })).toMatchObject(proposal({ type: "screen_press", label: "Voicemail" }));
         await expectUnavailable("Tap the Keypad button", keypad);
+        const vibrate = "Tap the Vibrate button.";
+        expect(await ask(vibrate, nativeAlarm)).toMatchObject(proposal({ type: "screen_press", label: "Vibrate" }));
+        await expectUnavailable(vibrate, { ...nativeAlarm, displayed: [{ ...nativeAlarm.displayed[1], disabled: true }] });
+        const literalButton = { role: "button", label: "the Vibrate button." } as const;
+        expect(await ask(vibrate, { ...nativeAlarm, displayed: [...nativeAlarm.displayed, literalButton] }))
+          .toMatchObject(proposal({ type: "screen_press", label: literalButton.label }));
+        await expectUnavailable(vibrate, { ...nativeAlarm, displayed: [...nativeAlarm.displayed, { ...literalButton, disabled: true }] });
         const tabs = { view: "clock", displayed: [{ role: "tab", label: "Timers" }] } as const;
         expect(await ask("Tap the Timer tab", tabs)).toMatchObject(proposal({ type: "screen_press", label: "Timers" }));
         expect(await ask("Tap the new note button", { displayed: [{ role: "button", label: "New note" }] })).toMatchObject(
