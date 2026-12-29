@@ -11395,6 +11395,7 @@ describe("Browser hit-test", () => {
     const beforeTime = activity();
     const friday = draft.getByRole("button", { name: "Fri 27", exact: true });
     const details = draft.getByRole("region", { name: "Event details", exact: true }).element();
+    const originalTop = details.scrollTop;
     await page.viewport(390, 440);
     friday.element().scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
     const clipped = suiteOffer()?.controls.find(({ label }) => label === "Fri 27")?.id ?? "";
@@ -11406,6 +11407,7 @@ describe("Browser hit-test", () => {
     expect(suiteBridge()?.perform(clipped)).toBe("refused");
     expect(suiteOffer()?.controls.map(({ label }) => label)).not.toContain("Fri 27");
     await page.viewport(390, 844);
+    details.scrollTop = originalTop;
     friday.element().scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
     const away = suiteOffer()?.controls.find(({ label }) => label === "Fri 27")?.id ?? "";
     expect(away).not.toBe("");

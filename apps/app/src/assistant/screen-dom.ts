@@ -142,17 +142,27 @@ function contents(element: Element): boolean {
   return element.ownerDocument.defaultView?.getComputedStyle(element).display === "contents";
 }
 
+function entering(element: Element): boolean {
+  return element.getAnimations?.().some((motion) => {
+    if (motion.playState !== "running" || !(motion.effect instanceof KeyframeEffect)) return false;
+    const timing = motion.effect.getTiming();
+    if (timing.delay !== 0 || timing.iterations !== 1 || timing.direction !== "normal" || motion.playbackRate <= 0) return false;
+    const frames = motion.effect.getKeyframes();
+    return frames[0]?.opacity === "0" && frames.at(-1)?.opacity === "1";
+  }) ?? false;
+}
+
 function rendered(element: Element, scope: "visible" | "mounted" = "visible"): boolean {
   const checkOpacity = scope === "visible";
   if (typeof element.checkVisibility === "function") {
     if (element.checkVisibility({ checkVisibilityCSS: true, checkOpacity })) return true;
-    if (!contents(element)) return false;
+    if ((!checkOpacity || !element.checkVisibility({ checkVisibilityCSS: true })) && !contents(element)) return false;
   }
   const view = element.ownerDocument.defaultView;
   for (let at: Element | null = element; at !== null; at = at.parentElement) {
     const style = view?.getComputedStyle(at);
     if (style?.display === "none") return false;
-    if (style?.display !== "contents" && (style?.contentVisibility === "hidden" || (checkOpacity && style?.opacity === "0"))) return false;
+    if (style?.display !== "contents" && (style?.contentVisibility === "hidden" || (checkOpacity && style?.opacity === "0" && !entering(at)))) return false;
     if (at === element && (style?.visibility === "hidden" || style?.visibility === "collapse")) return false;
   }
   return true;
