@@ -92,20 +92,38 @@ it('Ask to go Back from a saved routine to the filtered Launcher list (spec/app/
   expect(screenRunNow(operation, false, previous)).toBe("ControlNotRun");
 
   const dock = page.getByRole("region", { name: "Ask Alpha", exact: true });
-  await dock.getByRole("button", { name: "Open conversation", exact: true }).click();
-  await dock.getByRole("textbox", { name: "Message Alpha", exact: true }).fill("Press Back");
-  world.ask.metadata = [];
-  world.ask.nextReplyChunks = ["Returning to your workflows."];
-  world.ask.nextActions = () => bindDirect(world, review);
-  await dock.getByRole("button", { name: "Send", exact: true }).click();
-  await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId }) as unknown]);
-  expect(world.ask.metadata.at(-1)).toHaveProperty("screen.controls", expect.arrayContaining([
-    expect.objectContaining({ label: "Back", role: "button" }) as unknown,
-  ]) as unknown);
-  await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Sheet");
+  const askBack = async (id: string) => {
+    await expect.poll(() => screenRunNow(operation, false, visit())).toBe("ControlRunsNow");
+    await dock.getByRole("button", { name: "Open conversation", exact: true }).click();
+    await dock.getByRole("textbox", { name: "Message Alpha", exact: true }).fill("Press Back");
+    world.ask.nextReplyChunks = ["Going back."];
+    world.ask.nextActions = id === operationId ? () => bindDirect(world, review) : proposeDirect(world, review, id, operation);
+    await dock.getByRole("button", { name: "Send", exact: true }).click();
+    await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ outcome: "applied", operationId: id }) as unknown);
+    expect(world.ask.metadata.at(-1)).toHaveProperty("screen.controls", expect.arrayContaining([
+      expect.objectContaining({ label: "Back", role: "button" }) as unknown,
+    ]) as unknown);
+    await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Sheet");
+    await dock.getByRole("button", { name: "Minimize chat", exact: true }).click();
+    await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
+  };
+  await askBack(operationId);
   await expect.element(search).toHaveValue("Monthly");
   await expect.element(routine).toBeVisible();
-  await expect.element(rows.getByText("Desk check", { exact: true })).not.toBeInTheDocument();
+  const prompt = rows.getByText("Desk check", { exact: true });
+  await expect.element(prompt).not.toBeInTheDocument();
+  await search.fill("");
+  await prompt.click();
+  await askBack("prompt-back");
+  await expect.element(prompt).toBeVisible();
+  await page.getByRole("button", { name: "Add to Workflows", exact: true }).click();
+  const digests = page.getByRole("button", { name: "Scheduled digest", exact: true });
+  await digests.click();
+  await expect.element(page.getByRole("heading", { name: "Scheduled digests", exact: true })).toBeVisible();
+  await askBack("digest-back");
+  await expect.element(digests).toBeVisible();
+  await askBack("add-back");
+  await expect.element(prompt).toBeVisible();
   expect(world.workflows.changes).toEqual([]);
 }, 30_000);
 

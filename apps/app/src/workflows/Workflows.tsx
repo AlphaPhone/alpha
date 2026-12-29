@@ -17,11 +17,11 @@ import { useMachine as useWorkflow } from "../../gen/app__workflows.react.ts";
 import type { Machine as RunsMachine } from "../../gen/app__workflows__runs.effect.vibe";
 import type { Machine as ApprovalsMachine } from "../../gen/app__workflows__approvals.effect.vibe";
 import { useMachine as useApprovals } from "../../gen/app__workflows__approvals.react.ts";
-import type { Machine as BuilderMachine } from "../../gen/app__workflows__builder.effect.vibe";
+import { Machine as BuilderMachine } from "../../gen/app__workflows__builder.effect.vibe";
 import type { Machine as GenerateMachine } from "../../gen/app__workflows__generate.effect.vibe";
 import { Authoring } from "./Authoring.tsx";
 import { type DraftWords, savedDraftOnly } from "./authoring.vibe";
-import type { Machine as AutomationsMachine } from "../../gen/app__workflows__automations.effect.vibe";
+import { Machine as AutomationsMachine } from "../../gen/app__workflows__automations.effect.vibe";
 import { useMachine as useAutomations } from "../../gen/app__workflows__automations.react.ts";
 import { Automation, AutomationPower, automationSource } from "./Automation.tsx";
 import { RecapMessages } from "./Recap.tsx";
@@ -111,7 +111,7 @@ interface PendingListRead {
 }
 
 /** What the list reads of the automations: whether one is being edited, and whether a prompt's switch may file a change. */
-const selectAutomations = (a: Automations | undefined) => (a === undefined ? undefined : { editing: a.editing, files: canFile(a.change) });
+const selectAutomations = (a: Automations | undefined) => (a === undefined ? undefined : { editing: a.editing, reviewing: a.review.showing, files: canFile(a.change) });
 /** Whether a routine's switch may file a change. */
 const selectWorkflowFiles = (w: WorkflowState | undefined) => w !== undefined && canFile(w.change);
 /** Whether the builder is open. */
@@ -414,6 +414,8 @@ function useDigestNavigation({ runtime, state, readListing, screenRef, addRef }:
   };
   return {
     panelRef: digestRef,
+    backVisit: digestLayer === digestListLayer ? digest : undefined,
+    backCurrent: () => digestLayer === digestListLayer && readDigest() === digest,
     layer: digestLayer,
     ticket: digestReady && !digest.editing ? String(digest.schedules.ticket) : undefined,
     backRef: digestLayer === digestListLayer ? bindDigestBack : undefined,
@@ -479,14 +481,15 @@ function WorkflowsSearchBar({ value, onChange, search }: {
   );
 }
 
-function AutomationDetail({ runtime, row, owner, waiting }: {
+function AutomationDetail({ runtime, row, owner, waiting, detailRef }: {
+  readonly detailRef?: RefCallback<HTMLElement>;
   readonly runtime: WorkflowsProps["runtime"];
   readonly row: WorkflowRow;
   readonly owner: number;
   readonly waiting: boolean;
 }) {
   return (
-    <div className="-mx-4 -mt-1 px-6 pt-2">
+    <div ref={detailRef} className="-mx-4 -mt-1 px-6 pt-2">
       <p className="px-1 text-sm leading-chat text-muted-foreground">{automationSource(row)} · {statusWord(row, waiting)}</p>
       {row.line !== "" && <p className="my-3.75 leading-chat">{detailWhen(row)}</p>}
       {row.summary !== "" && <p className="my-3.75 leading-chat whitespace-pre-wrap break-words">{row.summary}</p>}
@@ -511,6 +514,7 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
   const screenRef = useRef<HTMLDivElement>(null);
   const [detailPane, setDetailPane] = useState<HTMLElement | null>(null);
   const addRef = useRef<HTMLDivElement>(null);
+  const openAddRef = useRef<HTMLButtonElement>(null);
   const proposedReadRef = useRef<PendingListRead | undefined>(undefined);
   const automations = useAutomations(runtime, selectAutomations, shallow).state;
   const workflowFiles = useWorkflow(runtime, selectWorkflowFiles).state;
@@ -607,34 +611,48 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
     screenRef, addRef, clockOpenerRef,
   });
   // spec/app/workflows/list.md, "From the list the owner can open a row, Add to Workflows, or the digests; Back returns to the same filters"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
-  const detailRef = selected?.kind === "Routine" && state?.list.status === "Loaded" && !state.sheet && !editingWorkflow
-    && seen?.row === selected.number && seen.workflow.id === selected.id && seen.workflow.versionId === selected.record.versionId
-    && !definitionSnapshot.toggling.has(selected.number) ? setDetailPane : undefined;
-  const backVisit = useMemo(() => detailRef && detailPane && state ? { state, detailPane, rowsSnapshot, definitionSnapshot } : undefined,
-    [detailRef, detailPane, state, rowsSnapshot, definitionSnapshot]);
-  const detail = standalone && backVisit !== undefined;
-  const captureDetailBack = (button: HTMLButtonElement) => {
+  const idle = state !== undefined && !state.sheet && !editingWorkflow && !editingAutomation && !automations?.reviewing && !clockState?.open;
+  const detailRef = idle && selected && state.list.status === "Loaded" && !isWaiting(selected) && !definitionSnapshot.toggling.has(selected.number)
+    && (selected.kind === "Routine"
+      ? seen?.row === selected.number && seen.workflow.id === selected.id && seen.workflow.versionId === selected.record.versionId
+      : !standalone) ? setDetailPane : undefined;
+  const source = place?.tag === "ListingDetail" ? detailRef && detailPane
+    : place?.tag === "ListingDigests" ? digest.backVisit
+    : place?.tag === "ListingAdd" && (state?.list.status === "Loaded" || owner === 0) ? addLayer : undefined;
+  const backVisit = useMemo(() => idle && source && state ? { state, source, rowsSnapshot, definitionSnapshot } : undefined,
+    [idle, source, state, rowsSnapshot, definitionSnapshot]);
+  const detail = standalone && !!detailRef && backVisit !== undefined;
+  const captureBack = (button: HTMLButtonElement) => {
     const frame = screenRef.current;
     if (!backVisit || !frame) return undefined;
-    const { state, detailPane } = backVisit;
+    const { state } = backVisit;
+    const digests = state.place.tag === "ListingDigests";
+    const pane = state.place.tag === "ListingAdd" ? addRef.current : digests ? digest.panelRef.current : detailPane;
+    if (!pane) return undefined;
     const current = (live: Listing) => live === state && screenRef.current === frame && frame.contains(button)
-      && frame.contains(detailPane) && !detailPane.querySelector("form") && (standalone || screenControlVisit(button) === backVisit)
+      && frame.contains(pane) && !pane.querySelector("form") && (standalone || screenControlVisit(button) === backVisit)
       && runtime.runSync(Rows).snapshot() === rowsSnapshot && runtime.runSync(DefinitionWords).snapshot() === definitionSnapshot
-      && runtime.runSync(Effect.flatMap(RunSheet, (machine) => machine.get())).runId === 0;
+      && (!digests || digest.backCurrent())
+      && runtime.runSync(Effect.gen(function* () {
+        const automation = yield* (yield* AutomationsMachine).get();
+        return !automation.editing && !automation.review.showing && !(yield* (yield* BuilderMachine).get()).open
+          && !(yield* (yield* ClockMachine).get()).open && (yield* (yield* RunSheet).get()).runId === 0;
+      }));
     if (!current(readListing())) return undefined;
     const expected = listReadVisit(closePlace(state));
-    const arrived = (anchor: Element) => anchor === frame && screenRef.current === frame && !detailPane.isConnected
-      && frame.dataset.alphaWorkflowsRead === expected && listReadVisit(readListing()) === expected
-      && runtime.runSync(Rows).snapshot() === rowsSnapshot;
+    const arrived = (anchor: Element) => anchor === frame && screenRef.current === frame && !pane.isConnected
+      && listReadVisit(readListing()) === expected && runtime.runSync(Rows).snapshot() === rowsSnapshot
+      && (digests ? frame.contains(addRef.current) : frame.contains(openAddRef.current)
+        && (state.owner === 0 || frame.dataset.alphaWorkflowsRead === expected));
     return { frame, current, arrived };
   };
   const bindDetailBack = (button: HTMLButtonElement | null) =>
-    button ? suiteScreenDestination(button, () => captureDetailBack(button)?.arrived, seen) : undefined;
-  const screenBack: ComponentProps<typeof AppBack>["screenBack"] = selected?.kind !== "Routine" || editingWorkflow ? undefined : !backVisit ? false : {
+    button ? suiteScreenDestination(button, () => captureBack(button)?.arrived, seen) : undefined;
+  const screenBack: ComponentProps<typeof AppBack>["screenBack"] = listing ? undefined : !backVisit ? false : {
     visit: backVisit,
     press: async (button) => {
       const front = seeScreen(button.ownerDocument)?.root;
-      const captured = captureDetailBack(button);
+      const captured = captureBack(button);
       if (!front || !captured || !front.contains(captured.frame)) return false;
       const moved = await runtime.runPromiseExit(Effect.flatMap(Machine, (machine) => machine.send({ type: "closePlace" }, captured.current)));
       if (Exit.isFailure(moved)) return false;
@@ -656,7 +674,7 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
         screenBack={screenBack} ref={detail ? bindDetailBack : digest.backRef} />}
       className={listing ? launcherHeader.list : selected?.kind === "Routine" ? launcherHeader.routine : launcherHeader.page}
       actions={<>
-      {place?.tag === "ListingRows" && <Button variant="ghost" size="icon" aria-label="Add to Workflows" data-alpha-suite-control={addLayer} disabled={!can(add)} className="in-data-[alpha-launcher]:size-11! in-data-[alpha-launcher]:min-w-11!" onClick={() => dispatch(add)}><Plus aria-hidden /></Button>}
+      {place?.tag === "ListingRows" && <Button ref={openAddRef} variant="ghost" size="icon" aria-label="Add to Workflows" data-alpha-suite-control={addLayer} disabled={!can(add)} className="in-data-[alpha-launcher]:size-11! in-data-[alpha-launcher]:min-w-11!" onClick={() => dispatch(add)}><Plus aria-hidden /></Button>}
       {selected?.kind === "Prompt" && state && <AutomationPower runtime={runtime} row={selected} owner={state.owner} />}
       {selected?.kind === "Routine" && state && !editingWorkflow && <WorkflowPower runtime={runtime} row={selected} owner={state.owner} />}
     </>} {...(selected?.kind === "Routine" ? { titleControl: <span className="grow" /> } : {})}>
@@ -754,7 +772,7 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
                 offered={ready && state.list.status === "Loaded" && !definitionSnapshot.toggling.has(selected.number)
                   && seen?.row === selected.number && seen.version === version && seen.workflow.id === selected.id
                   && !seen.workflow.hostedDigest} />} />
-          : <AutomationDetail runtime={runtime} row={selected} owner={state.owner} waiting={isWaiting(selected)} />)}
+          : <AutomationDetail detailRef={detailRef} runtime={runtime} row={selected} owner={state.owner} waiting={isWaiting(selected)} />)}
     </Screen>
   );
   return (
