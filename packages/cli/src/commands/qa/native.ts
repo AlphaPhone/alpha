@@ -1103,7 +1103,9 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
   const rowHeight = Math.max(0, ...rows.map((row) => row.height));
   const visibleRows = rows.filter((row) => row.clear && row.height === rowHeight).map((row) => row.position);
   const overlapsFolder = rows.some((row) => row.behindBar);
-  return { visibleRows, searchKeyboard, overlapsFolder, aboveDock, rowAboveDock, contactViewport, labels, has, showsReplyEnd, selected, disabled, buttonEnabled, dialReadout, exposes, button, field, fields, review, dates,
+  const markedFolder = pkg === nativePackage("Files") && has("1 selected")
+    ? controls.find(({ text, parent }) => /^Row \d{2}$/u.test(text) && parent?.includes('selected="true"'))?.text : undefined;
+  return { visibleRows, markedFolder, searchKeyboard, overlapsFolder, aboveDock, rowAboveDock, contactViewport, labels, has, showsReplyEnd, selected, disabled, buttonEnabled, dialReadout, exposes, button, field, fields, review, dates,
     selectedDate: selectedDates.length === 1 ? selectedDates[0] : undefined };
 }
 
@@ -1155,6 +1157,14 @@ function offeredFolders(ui: LiveWindow): readonly number[] {
   return ui.visibleRows.slice(0, maxControls - browseControls);
 }
 const firstFolders: Matches = (ui) => folderList(ui) && ui.overlapsFolder && ui.visibleRows[0] === 1;
+const selectedFolder: Matches = ({ has, fields, markedFolder }) => fields.length === 0 && markedFolder === "Row 01"
+  && ["1 selected", "Cancel selection", "Details"].every(has) && !has("Location") && !has("Orchard") && !has("Files options");
+const cancelSelection: LiveStep = {
+  prompt: "Press Cancel selection", reply: /^Done\.$/u,
+  after: (ui) => firstFolders(ui) && ui.has("Row 01") && !ui.has("Orchard") && !ui.has("Cancel selection") && !ui.has("1 selected"),
+};
+const selectedFolderDetails: Matches = ({ has, fields }) => fields.length === 0
+  && ["Row 01", "Location", "Internal storage › AlphaRows5594", "Close", "Rename"].every(has) && !has("Orchard");
 const deepFolders: Matches = (ui) => folderList(ui) && !ui.has("Row 01")
   && [61, 62, 63].every((position) => ui.visibleRows.includes(position)) && offeredFolders(ui).includes(61);
 const samplePdf = "AlphaPages5594.pdf";
@@ -1958,7 +1968,19 @@ export const liveJourneys: readonly LiveJourney[] = [
     id: "live-files-rename", app: "Files",
     criterion: "Ask Alpha reads the listing Rename dialog, fills Name and cancels after review without changing the original folder",
     initial: renameDraft("Row 01"),
-    steps: renameAndCancel("Row 01", (ui) => firstFolders(ui) && ui.has("Row 01") && !ui.has("Orchard")),
+    steps: [...renameAndCancel("Row 01", selectedFolder), cancelSelection],
+  },
+  {
+    id: "live-files-selection", app: "Files", initial: selectedFolder,
+    criterion: "Ask Alpha opens the selected folder's details, names only its actions and returns to the unchanged list",
+    steps: [
+      { prompt: "What controls are visible", reply: /^File selection\s+Visible controls include Cancel selection, Select all, Details\.$/u,
+        after: selectedFolder },
+      { prompt: "Press Details", reply: /^Done\.$/u, after: selectedFolderDetails },
+      { prompt: "What controls are available", reply: /^File details\s+Visible controls include Close, Rename\.$/u, after: selectedFolderDetails },
+      { prompt: "Press Close", reply: /^Done\.$/u, after: selectedFolder },
+      cancelSelection,
+    ],
   },
   {
     id: "live-files-tools", app: "Files", criterion: "Ask Alpha reads Files tools, fills and clears Search files and closes the filter without opening a file",

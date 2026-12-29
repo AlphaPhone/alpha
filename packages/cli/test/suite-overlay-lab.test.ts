@@ -1805,7 +1805,23 @@ test('live replies settle only on repeated idle answers and keep private drafts 
     liveField("", "Orchard") + name, nestedField(name.replace("12,16", "11,16"), "Orchard")]) {
     expect(changeName.after(dialogWith(field))).toBe(false);
   }
+  const selection = (marked: string) => liveUi(pkg, liveNode("1 selected") + liveNode("Details") + liveNode("Cancel selection")
+    + ["Row 01", "Row 02"].map((row) => `<node clickable="true" selected="${marked === row}">${liveNode(row)}</node>`).join(""));
+  const selected = selection("Row 01");
+  const restored = liveStep("files-rename", 2);
+  expect(restored.after(selected)).toBe(true);
+  expect(restored.after(selection("Row 02"))).toBe(false);
+  expect(restored.after(rename("Orchard"))).toBe(false);
+  expect(restored.after(folderList(1, 3, 0, 109))).toBe(false);
+  expect(liveStep("files-rename").after(selected)).toBe(false);
   expect(liveStep("files-rename").after(folderList(1, 3, 0, 109))).toBe(true);
+  const details = (row: string) => liveUi(pkg, [row, "Location", "Internal storage › AlphaRows5594", "Close", "Rename"].map((label) => liveNode(label)).join(""));
+  const readDetails = liveStep("files-selection", 2);
+  expect(readDetails.after(details("Row 01"))).toBe(true);
+  expect(readDetails.after(details("Row 02"))).toBe(false);
+  expect(readDetails.reply.test("File details\nVisible controls include Close, Rename, Row 01.")).toBe(false);
+  expect(liveStep("files-selection", 3).after(selected)).toBe(true);
+  expect(liveStep("files-selection").after(folderList(1, 3, 0, 109))).toBe(true);
   const callIcon = '<node class="android.view.View" bounds="[2,4][12,16]" content-desc="Place call" enabled="true" clickable="false"/>';
   const call = (enabled: string, caption = callIcon) =>
     `<node class="android.view.View" bounds="[1,2][19,20]" clickable="true" ${enabled}>`
