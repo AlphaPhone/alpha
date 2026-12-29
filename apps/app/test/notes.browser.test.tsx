@@ -725,7 +725,10 @@ it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Selec
     expect(host.alphaSuiteScreen?.perform(stale, label === "Search notes" ? "Stale query" : undefined)).toBe("refused");
     await expect.element(search).toHaveValue("attestation");
   }
+  const selectNote = page.getByRole("menuitem", { name: "Select", exact: true });
   await pressNamed("Notes options");
+  await expect.element(selectNote).toBeVisible();
+  await expect.poll(() => read()?.offer?.controls.find(({ label }) => label === "Select")?.id).toBeDefined();
   await pressNamed("Select");
   await expect.element(page.getByRole("button", { name: "Select Enclave launch", exact: true })).toBeVisible();
   expect(JSON.stringify(read())).not.toMatch(/attestation|Enclave launch/iu);
@@ -749,9 +752,10 @@ it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Selec
     { id: expect.any(String) as unknown, role: "button", label: "Clear search (2)" },
   ]);
   await pressNamed("Notes options");
-  await expect.element(page.getByRole("menuitem", { name: "Select", exact: true })).toBeVisible();
-  expect(read()?.offer?.controls.some(({ label }) => label === "Select")).toBe(false);
+  await expect.element(selectNote).toBeVisible();
+  await expect.poll(() => read()?.offer?.controls.map(({ label }) => label)).toEqual(["Recently deleted", "New folder"]);
   await userEvent.keyboard("{Escape}");
+  await expect.element(selectNote).not.toBeInTheDocument();
   await pressNamed("Clear search (2)");
   await expect.element(search).toHaveValue("");
   await expect.element(groceries).toBeVisible();

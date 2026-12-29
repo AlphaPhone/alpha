@@ -437,6 +437,14 @@ function WorkflowsApprovalsBanner({ count, onReview }: { readonly count: number;
   );
 }
 
+function visibleWorkflowRows(rows: readonly WorkflowRow[], kind: Listing["kind"], status: Listing["status"], query: string) {
+  return rows.filter((row) => passes(row.kind, row.on, row.removed, kind, status) && (query === ""
+    || row.title.toLocaleLowerCase().includes(query)
+    || row.line.toLocaleLowerCase().includes(query)
+    || row.summary.toLocaleLowerCase().includes(query)))
+    .toSorted((one, other) => Number(other.on) - Number(one.on) || one.title.localeCompare(other.title));
+}
+
 function WorkflowsSearchBar({ value, onChange, search }: {
   readonly value: string;
   readonly onChange: (next: string) => void;
@@ -531,13 +539,7 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
   const trimmedSearch = searchQuery.trim().toLocaleLowerCase();
   const rows = useMemo(
     () => kind !== undefined && status !== undefined && snapshot !== undefined
-      ? snapshot.rows.filter((row) => {
-          if (!passes(row.kind, row.on, row.removed, kind, status)) return false;
-          if (trimmedSearch === "") return true;
-          return row.title.toLocaleLowerCase().includes(trimmedSearch)
-            || row.line.toLocaleLowerCase().includes(trimmedSearch)
-            || row.summary.toLocaleLowerCase().includes(trimmedSearch);
-        }).toSorted((one, other) => Number(other.on) - Number(one.on) || one.title.localeCompare(other.title))
+      ? visibleWorkflowRows(snapshot.rows, kind, status, trimmedSearch)
       : [],
     [snapshot, kind, status, trimmedSearch],
   );

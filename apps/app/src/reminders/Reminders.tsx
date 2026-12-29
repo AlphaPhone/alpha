@@ -1122,6 +1122,14 @@ function overviewGroup({ snapshot, hiddenIds }: ReturnType<typeof useRemindersSh
   return { key: "overview", start: 0, items };
 }
 
+function savedReminderGroups({ view, sort, filter }: RemindersState, read: ReturnType<typeof useRemindersShelves>["storeView"],
+  time: number, listId: ReminderListRecord["id"]): readonly ReminderItemsGroup[] {
+  if (view.tag === "Overview") return [overviewGroup(read, time)];
+  const source = view.tag === "Smart" ? { kind: "smart" as const, view: view.view } : { kind: "list" as const, listId };
+  const items = selectViewItems(read.snapshot.items, source, { showCompleted: filter.showCompleted, priority: specToPriority(filter.priority) }, sort, read.hiddenIds, time);
+  return detailGroups(items, view, read.snapshot.lists, time);
+}
+
 function RemindersSearchView({ standalone, results, rowVisit, ...shared }: ReminderListItemProps & {
   readonly standalone: boolean;
   readonly results: ReminderItemsGroup;
@@ -1210,9 +1218,9 @@ function buildSavedReminderListVisit(input: {
   readonly overviewDraft: SearchDraft | undefined;
   readonly retainedSearch: { readonly draft: SearchDraft; readonly mark: string } | undefined;
   readonly groups: readonly ReminderItemsGroup[];
-  readonly groupsFor: (model: RemindersState, read: ReturnType<typeof useRemindersShelves>["storeView"], time: number) => readonly ReminderItemsGroup[];
+  readonly activeListId: ReminderListRecord["id"];
 }): SavedReminderListVisit | undefined {
-  const { runtime, state, store, storeView, nowShelf, nowMs, standalone, marker, readiness, shownCustomList, overviewDraft, retainedSearch, groups, groupsFor } = input;
+  const { runtime, state, store, storeView, nowShelf, nowMs, standalone, marker, readiness, shownCustomList, overviewDraft, retainedSearch, groups, activeListId } = input;
   const activeView = state.view;
   if (retainedSearch === undefined && (readiness === undefined || (!shownCustomList && activeView.tag !== "Smart" && !overviewDraft))) return undefined;
   return {
@@ -1232,7 +1240,7 @@ function buildSavedReminderListVisit(input: {
         && itemId > 0 && (live.selectedId === itemId || (!opened && canOpenItem(live, itemId))) && !current.hiddenIds.has(item.id)
         && store.findItem(item.id)?.revision === item.revision)) return false;
       const time = nowShelf.snapshot();
-      const currentGroups = current === storeView && time === nowMs ? groups : retainedSearch === undefined ? groupsFor(live, current, time)
+      const currentGroups = current === storeView && time === nowMs ? groups : retainedSearch === undefined ? savedReminderGroups(live, current, time, activeListId)
         : [searchGroup(sortReminders(searchReminders(current.snapshot.items, retainedSearch.draft.query, current.hiddenIds), live.sort))];
       const section = currentGroups.find(({ key }) => key === group);
       const row = section?.items[index - section.start];
@@ -1382,17 +1390,11 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
     open: true, editing: editingList, owner: source === "cache" ? null : state.owner,
   });
   const sharedItemProps = { listNames, nowMs, canCompleteItem, canModifyItem, canDeleteItem, onToggleComplete: handleToggleComplete, onSnooze: handleSnoozeItem, onToggleFlag: handleToggleFlag, onDelete: handleDeleteItem, onEdit: openEditEditor };
-  const groupsFor = (model: RemindersState, read: typeof storeView, time: number) => {
-    const { view, sort, filter } = model;
-    if (view.tag === "Overview") return [overviewGroup(read, time)];
-    const source = view.tag === "Smart" ? { kind: "smart" as const, view: view.view } : { kind: "list" as const, listId: activeListId };
-    const items = selectViewItems(read.snapshot.items, source, { showCompleted: filter.showCompleted, priority: specToPriority(filter.priority) }, sort, read.hiddenIds, time);
-    return detailGroups(items, view, read.snapshot.lists, time);
-  };
   const results = searchGroup(searchMatches);
-  const groups = retainedSearch !== undefined ? [results] : !drilledIn ? [overview] : !searchingShown ? groupsFor(state, storeView, nowMs) : [];
+  const groups = retainedSearch !== undefined ? [results] : !drilledIn ? [overview]
+    : !searchingShown ? savedReminderGroups(state, storeView, nowMs, activeListId) : [];
   const rowVisit = buildSavedReminderListVisit({
-    runtime, state, store, storeView, nowShelf, nowMs, standalone, marker, readiness, shownCustomList, overviewDraft, retainedSearch, groups, groupsFor,
+    runtime, state, store, storeView, nowShelf, nowMs, standalone, marker, readiness, shownCustomList, overviewDraft, retainedSearch, groups, activeListId,
   });
   const returnDraft = retainedSearch?.draft ?? overviewDraft;
 
