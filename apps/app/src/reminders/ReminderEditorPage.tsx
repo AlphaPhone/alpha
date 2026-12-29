@@ -205,13 +205,16 @@ function ListChoices({ runtime, desk, storeView, standalone, state, fields }: Ed
   );
 }
 
-function timingField({ runtime, fields, snapshot, today, canEdit }: {
-  readonly runtime: EditorSource["runtime"];
-  readonly fields: ReminderEditorFields;
+function timingControls({ runtime, standalone, state, presetVisit, snapshot, now, canEdit, patch }: Pick<EditorSource, "runtime" | "standalone"> & {
+  readonly state: Editor.Editor;
+  readonly presetVisit: { readonly fields: ReminderEditorFields; readonly today: string };
   readonly snapshot: () => ReminderEditorFields;
-  readonly today: string;
+  readonly now: () => number;
   readonly canEdit: boolean;
+  readonly patch: (change: Parameters<typeof updateEditorDraft>[0]) => void;
 }) {
+  const { fields, today } = presetVisit;
+  const editable = { disabled: !canEdit, "data-screen-value-withheld": fields.itemId === null ? undefined : "" };
   const timingChange = (input: HTMLInputElement, value: string) => {
     if (input.type === "date") return parseCivilDate(value) ? { dueDate: value } : undefined;
     const minute = inputTimeToMinute(value);
@@ -238,16 +241,50 @@ function timingField({ runtime, fields, snapshot, today, canEdit }: {
     });
     return () => { unfill(); unbind(); };
   };
-  return {
+  const timing = {
+    ...editable,
     ref: bindSavedTiming,
-    disabled: !canEdit,
     "data-alpha-suite-control": "",
-    "data-screen-value-withheld": fields.itemId === null ? undefined : "",
     onChange: ({ currentTarget }: ChangeEvent<HTMLInputElement>) => {
       const change = timingChange(currentTarget, currentTarget.value);
-      if (change && canEdit) void runtime.runPromise(updateEditorDraft(change));
+      if (change) patch(change);
     },
   };
+  const presetControl = (change: { readonly dueDate: string; readonly alertMinutes: number } | { readonly dueMinute: number }) => {
+    let prepared: ReturnType<typeof prepareEditorEdit> | undefined;
+    const bind: RefCallback<HTMLButtonElement> = (button) => {
+      if (!button) return;
+      if (!standalone) return bindScreenControlVisit(button, presetVisit);
+      return suiteScreenDestination(button, () => {
+        const form = button.closest(`[data-alpha-suite-layer='${reminderDraftLayer}']`);
+        const live = runtime.runSync(Effect.flatMap(Desk, (machine) => machine.get()));
+        if (!form || !canEdit || !live.front || live.owner <= 0 || fields.screenOwner !== live.owner
+          || snapshot() !== fields || quickDatePresets(now()).today !== today
+          || runtime.runSync(Effect.flatMap(Editor.Machine, (machine) => machine.get())) !== state) return undefined;
+        const edit = prepareEditorEdit(fields, change, today);
+        prepared = edit;
+        return (anchor) => {
+          const time = anchor.querySelector<HTMLInputElement>("input[type='time']");
+          return anchor === form && anchor.contains(button) && snapshot() === edit.next
+            && button.getAttribute("aria-pressed") === "true"
+            && anchor.querySelector<HTMLInputElement>("input[type='date']")?.value === edit.next.dueDate
+            && (edit.next.dueMinute === null ? time === null : time?.value === minuteToInputTime(edit.next.dueMinute));
+        };
+      }, presetVisit, "local-draft");
+    };
+    return {
+      ...editable,
+      ref: bind,
+      "data-alpha-suite-control": standalone ? reminderDraftLayer : undefined,
+      onPressedChange: () => {
+        if (!prepared) return patch(change);
+        const edit = prepared;
+        prepared = undefined;
+        void runtime.runPromise(edit.apply);
+      },
+    };
+  };
+  return { timing, presetControl };
 }
 
 /** The whole-screen page that creates or edits a reminder, backed by the persisted Editor draft machine; each choice is a page of its own with Back. */
@@ -382,42 +419,9 @@ export function ReminderEditorPage({
   const timed = fields.dueMinute !== null;
   const title = fields.itemId === null ? "New reminder" : "Edit reminder";
   const savedValueWithheld = fields.itemId === null ? undefined : "";
-  const timing = timingField({ runtime, fields, snapshot: draftShelf.snapshot, today, canEdit });
-  const presetControl = (change: { readonly dueDate: string; readonly alertMinutes: number } | { readonly dueMinute: number }) => {
-    let prepared: ReturnType<typeof prepareEditorEdit> | undefined;
-    const bind: RefCallback<HTMLButtonElement> = (button) => {
-      if (!button) return;
-      if (!standalone) return bindScreenControlVisit(button, presetVisit);
-      return suiteScreenDestination(button, () => {
-        const form = button.closest(`[data-alpha-suite-layer='${reminderDraftLayer}']`);
-        const live = runtime.runSync(Effect.flatMap(Desk, (machine) => machine.get()));
-        if (!form || !canEdit || !live.front || live.owner <= 0 || fields.screenOwner !== live.owner
-          || draftShelf.snapshot() !== fields || quickDatePresets(nowShelf.snapshot()).today !== today
-          || runtime.runSync(Effect.flatMap(Editor.Machine, (machine) => machine.get())) !== state) return undefined;
-        const edit = prepareEditorEdit(fields, change, today);
-        prepared = edit;
-        return (anchor) => {
-          const time = anchor.querySelector<HTMLInputElement>("input[type='time']");
-          return anchor === form && anchor.contains(button) && draftShelf.snapshot() === edit.next
-            && button.getAttribute("aria-pressed") === "true"
-            && anchor.querySelector<HTMLInputElement>("input[type='date']")?.value === edit.next.dueDate
-            && (edit.next.dueMinute === null ? time === null : time?.value === minuteToInputTime(edit.next.dueMinute));
-        };
-      }, presetVisit, "local-draft");
-    };
-    return {
-      ref: bind,
-      disabled: !canEdit,
-      "data-alpha-suite-control": standalone ? reminderDraftLayer : undefined,
-      "data-screen-value-withheld": savedValueWithheld,
-      onPressedChange: () => {
-        if (!prepared) return patch(change);
-        const edit = prepared;
-        prepared = undefined;
-        void runtime.runPromise(edit.apply);
-      },
-    };
-  };
+  const { timing, presetControl } = timingControls({
+    runtime, standalone, state, presetVisit, snapshot: draftShelf.snapshot, now: nowShelf.snapshot, canEdit, patch,
+  });
   const draftRevision = `${state.itemId}:${state.draft.base}:${state.draft.edits}`;
   const setting = (to: ChoicePage, value: string) => (
     <ListRow title={PAGE_TITLES[to]} data-screen-label={PAGE_TITLES[to]} data-alpha-suite-control={EDITOR_LAYERS[to]}
