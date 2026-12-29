@@ -7,8 +7,12 @@ if ! git cat-file -e "$PIXEL_SOURCE^{commit}" 2>/dev/null; then
 fi
 test "$(git rev-parse --verify "$PIXEL_SOURCE^{commit}")" = "$PIXEL_SOURCE"
 if [[ "$PIXEL_SOURCE" == "$GITHUB_SHA" ]]; then exit 0; fi
-board=$(git show "$PIXEL_SOURCE:apps/app/aosp/pixel10a.json" | jq -er .releaseConfig)
-test "$board" = "$(jq -er .releaseConfig apps/app/aosp/pixel10a.json)"
-git diff --exit-code --name-only "$GITHUB_SHA" "$PIXEL_SOURCE" -- \
-  eliza.lock.json apps/app/aosp/pixel10a-release.json apps/app/aosp/pixel10a-ota-channel.json \
-  apps/app/aosp/pixel10a-enrollment.json apps/app/aosp/pixel10a-qualification.json apps/app/aosp/pilot-system-update-enrollment.json apps/app/aosp/signing
+check_field() {
+  local source controller
+  source=$(git show "$PIXEL_SOURCE:$1" | jq -er "$2")
+  controller=$(git show "$GITHUB_SHA:$1" | jq -er "$2")
+  test "$source" = "$controller"
+}
+check_field apps/app/aosp/pixel10a.json .releaseConfig
+check_field package.json .packageManager
+python3 "$(dirname "$0")/../../../scripts/ci/app_update_producer.py" launcher-pixel-check-source "$GITHUB_SHA" "$PIXEL_SOURCE"

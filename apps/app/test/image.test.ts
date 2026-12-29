@@ -76,6 +76,14 @@ const descriptor = (overrides: Record<string, unknown>) => ({
   apkSha256: digest("launcher"), certificateSha256: digest("signer"), ...overrides,
 });
 
+const commit = (root: string) => {
+  const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Alpha", "-c", "user.email=alpha@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "-C", root, ...args], { encoding: "utf8" }).trim();
+  git("init", "--quiet");
+  git("add", ".");
+  git("commit", "--quiet", "-m", "Pin source fixture");
+  return git("rev-parse", "HEAD");
+};
+
 describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alpha into an image\")", () => {
   const stage = (...argv: string[]) => run("stage", "--apk", "launcher.apk", "--aosp-source", "aosp", "--output", "staged", ...argv);
 
@@ -87,13 +95,6 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
       mkdirSync(dirname(path), { recursive: true });
       writeFileSync(path, bytes);
       return { path: name, sizeBytes: Buffer.byteLength(bytes), sha256: digest(bytes) };
-    };
-    const commit = (root: string) => {
-      const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Alpha", "-c", "user.email=alpha@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "-C", root, ...args], { encoding: "utf8" }).trim();
-      git("init", "--quiet");
-      git("add", ".");
-      git("commit", "--quiet", "-m", "Pin source fixture");
-      return git("rev-parse", "HEAD");
     };
     const board = "build/release/flag_values/cp2a/RELEASE_BOARD_API_LEVEL.textproto";
     const vendor = "vendor/google_devices/stallion/vintf/vendor/manifest.xml";
@@ -250,6 +251,7 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
       expect(kbManifest.files.map((row) => row.path)).toEqual([
         "java/res/values/config.xml",
         "java/src/com/android/inputmethod/keyboard/KeyboardTheme.java",
+        "java/src/com/android/inputmethod/keyboard/AlphaKeyboardTheme.java",
         "java/src/com/android/inputmethod/latin/utils/ImportantNoticeUtils.java",
         "java/src/com/android/inputmethod/latin/LatinIME.java",
       ]);
@@ -573,11 +575,17 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     const dex = mkdtempSync(join(directory, "dex-"));
     writeFileSync(join(dex, "Input.java"), [
       'class Old { static String key() { return "old"; } }',
-      'class Keyboard { static String key() { return "alpha_keyboard_theme_v1"; } }',
-      'class Navigation { static String key() { return "alpha_gesture_navigation_v1"; } }',
+      'class LegacyKeyboard { static String key() { return "alpha_keyboard_theme_v1"; } }',
+      'class BuildKeyboard { static String key() { return "alpha_keyboard_theme_build"; } }',
+      'class Keyboard { static String key(boolean legacy) { return legacy ? "alpha_keyboard_theme_v1" : "alpha_keyboard_theme_build"; } }',
+      'class LegacyNavigation { static String key() { return "alpha_gesture_navigation_v1"; } }',
+      'class Navigation { static String key() { return "alpha_gesture_navigation_build"; } }',
     ].join("\n"));
     execFileSync(join(dirname(tools.keytool), "javac"), ["--release", "8", "Input.java"], { cwd: dex });
-    execFileSync(join(dirname(tools.aapt2), "d8"), ["--min-api", "30", "--file-per-class", "Old.class", "Keyboard.class", "Navigation.class"], { cwd: dex });
+    execFileSync(join(dirname(tools.aapt2), "d8"), [
+      "--min-api", "30", "--file-per-class", "Old.class", "Keyboard.class",
+      "LegacyKeyboard.class", "BuildKeyboard.class", "LegacyNavigation.class", "Navigation.class",
+    ], { cwd: dex });
     const includeDex = (apk: string, source: string, entry = "classes.dex") => {
       mkdirSync(dirname(join(dex, entry)), { recursive: true });
       copyFileSync(join(dex, source), join(dex, entry));
@@ -585,8 +593,11 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     };
     includeDex(keyboardApk, "Keyboard.dex");
     includeDex(keyboardApk, "Keyboard.dex", "assets/classes.dex");
-    includeDex(systemUiApk, "Old.dex");
-    includeDex(systemUiApk, "Navigation.dex", "classes2.dex");
+    const includeNavigationDex = () => {
+      includeDex(systemUiApk, "LegacyNavigation.dex");
+      includeDex(systemUiApk, "Navigation.dex", "classes2.dex");
+    };
+    includeNavigationDex();
     const pilot = JSON.parse(readFileSync(place("aosp/pilot-system-update-enrollment.json"), "utf8")) as { product: string; device: string; manifestUrl: string; hosts: string[]; otaCertificateSha256: string };
     const updaterManifest = readFileSync(new URL(import.meta.resolve("@elizaos/os/aosp/system-updater/AndroidManifest.xml")), "utf8");
     const pilotUpdater = (enabled: boolean, versionCode = 219148658) => resourceApk("product/priv-app/ElizaSystemUpdater/ElizaSystemUpdater.apk",
@@ -635,10 +646,24 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
       keyMap: {},
     });
     expect(await run("sign", "--request", request, "--dry-run")).toMatchObject(staleKeyboard);
+    for (const [file, missing] of [["LegacyKeyboard.dex", "alpha_keyboard_theme_build"], ["BuildKeyboard.dex", "alpha_keyboard_theme_v1"]] as const) {
+      includeDex(keyboardApk, file);
+      const incomplete = { ok: false, problems: [expect.stringContaining(`LatinIME is missing its settings migration (${missing})`)] };
+      expect(await checkPilot()).toMatchObject(incomplete);
+      expect(await run("sign-input-check", "--target-files", pilotTargets)).toMatchObject(incomplete);
+    }
     includeDex(keyboardApk, "Keyboard.dex");
+    const staleNavigation = { ok: false, problems: [expect.stringContaining("SystemUI is missing its settings migration (alpha_gesture_navigation_build)")] };
+    includeDex(systemUiApk, "Old.dex");
+    const incompatibleNavigation = { ok: false, problems: [expect.stringContaining("SystemUI is missing its settings migration (alpha_gesture_navigation_v1)")] };
+    expect(await checkPilot()).toMatchObject(incompatibleNavigation);
+    expect(await run("sign-input-check", "--target-files", pilotTargets)).toMatchObject(incompatibleNavigation);
     includeDex(systemUiApk, "Keyboard.dex", "classes2.dex");
-    expect(await checkPilot()).toMatchObject({ ok: false, problems: [expect.stringContaining("SystemUI is missing its settings migration")] });
-    includeDex(systemUiApk, "Navigation.dex", "classes2.dex");
+    expect(await checkPilot()).toMatchObject(staleNavigation);
+    includeDex(systemUiApk, "LegacyNavigation.dex", "classes2.dex");
+    expect(await checkPilot()).toMatchObject(staleNavigation);
+    expect(await run("sign-input-check", "--target-files", pilotTargets)).toMatchObject(staleNavigation);
+    includeNavigationDex();
     const admittedPilot = await checkPilot();
     expect(admittedPilot, admittedPilot.ok ? undefined : admittedPilot.said).toMatchObject({ ok: true, value: { verified: true } });
     pilotUpdater(true, 37);
@@ -697,24 +722,21 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
       "color/navigation_bar_home_handle_light_color": "#ebffffff",
       "bool/config_alpha_screenshot_action_enabled": "true",
     });
-    includeDex(systemUiApk, "Old.dex");
-    includeDex(systemUiApk, "Navigation.dex", "classes2.dex");
+    includeNavigationDex();
     await refused("navigation_bar_home_handle_dark_color");
     resourceApk(systemUiApk, '<manifest package="com.android.systemui"><application /></manifest>', {
       "color/navigation_bar_home_handle_dark_color": "#00000000",
       "color/navigation_bar_home_handle_light_color": "#00000000",
       "bool/config_alpha_screenshot_action_enabled": "false",
     });
-    includeDex(systemUiApk, "Old.dex");
-    includeDex(systemUiApk, "Navigation.dex", "classes2.dex");
+    includeNavigationDex();
     await refused("config_alpha_screenshot_action_enabled is false");
     resourceApk(systemUiApk, '<manifest package="com.android.systemui"><application /></manifest>', {
       "color/navigation_bar_home_handle_dark_color": "#00000000",
       "color/navigation_bar_home_handle_light_color": "#00000000",
       "bool/config_alpha_screenshot_action_enabled": "true",
     });
-    includeDex(systemUiApk, "Old.dex");
-    includeDex(systemUiApk, "Navigation.dex", "classes2.dex");
+    includeNavigationDex();
     expect(await built()).toMatchObject({ ok: true, value: { built: true, problems: [] } });
     rmSync(product);
     const features = join(held.root, "brand/image-features");
@@ -1658,10 +1680,22 @@ else:
     expect(verifySigner).toThrow(/has no successful main push CI/);
   });
 
+  const imageChecks = [
+    "apps/app/scripts/aosp.ts",
+    "packages/cli/src/commands/pixel-release.ts",
+    "packages/cli/src/commands/pixel-image-policy.ts",
+    "apps/app/aosp/pixel10a-qualification.json",
+    "apps/app/aosp/branding/keyboard-overlay",
+    "apps/app/aosp/branding/navigation-overlay",
+    "apps/app/aosp/branding/branding.mk",
+    "apps/app/aosp/branding/require-system-updater.mk",
+  ];
+
   it("selects a successful main build with matching inputs after Pixel image or launcher changes", () => {
     // spec/release/index.md, "The versioned release opens to downloads only for the signed launcher and production Pixel files it identifies"
     const { sha, save, unsignedReceipt, handoff, osSource, osCI, published } = pixelDelivery();
     for (const input of [
+      ...imageChecks,
       "apps/app/aosp/branding/pixel-image-patches.json",
       "apps/app/aosp/branding/usb-debugging/alpha-usb-debugging.patch",
       "apps/app/aosp/branding/usb-debugging/manifest.json",
@@ -1673,6 +1707,37 @@ else:
     }
     save({ ...published, rawInputs: { [sha]: { "package.json": { packageManager: "pnpm@10.23.0" } } }, ciRuns: [osCI] });
     expect(handoff(40, unsignedReceipt)).toEqual({ era: "versioned", launcher: sha, source: osSource });
+  });
+
+  it("refuses explicit Pixel sources missing the controller's image checks or migration patches", () => {
+    // spec/release/index.md, "The versioned release opens to downloads only for the signed launcher and production Pixel files it identifies"
+    const cwd = scratch();
+    const branding = "apps/app/aosp/branding";
+    const patch = "gesture-navigation/alpha-gesture-navigation.patch";
+    mkdirSync(join(cwd, branding), { recursive: true });
+    write(cwd, "apps/app/aosp/pixel10a.json", { releaseConfig: "bd3a" });
+    write(cwd, `${branding}/pixel-image-patches.json`, [patch]);
+    write(cwd, "package.json", { packageManager: "pnpm@10.23.0" });
+    const check = (source: string, controller: string) => spawnSync("bash", [place("../../.github/actions/pixel-vm/source.sh")], {
+      cwd, encoding: "utf8", env: { ...process.env, GITHUB_SHA: controller, PIXEL_SOURCE: source },
+    });
+    let source = commit(cwd);
+    for (const input of [...imageChecks, `${branding}/${patch}`, `${branding}/gesture-navigation/manifest.json`]) {
+      const file = input.endsWith("-overlay") ? `${input}/res/values/config.xml` : input;
+      mkdirSync(dirname(join(cwd, file)), { recursive: true });
+      writeFileSync(join(cwd, file), "reviewed");
+      const controller = commit(cwd);
+      const result = check(source, controller);
+      expect([result.status, result.stdout.trim()]).toEqual([1, file]);
+      source = controller;
+    }
+    write(cwd, "package.json", { packageManager: "pnpm@10.24.0" });
+    const updated = commit(cwd);
+    expect(check(source, updated).status).toBe(1);
+    write(cwd, "package.json", { packageManager: "pnpm@10.24.0", version: "1.2.3" });
+    const controller = commit(cwd);
+    expect(check(updated, controller).status).toBe(0);
+    expect(check(controller, controller).status).toBe(0);
   });
 
   it("checks Pixel pins, CI results and main history before handing off the OS build", () => {

@@ -256,17 +256,17 @@ function modelled(spec: Spec, model: Model): string {
   return parts.filter(([n]) => n).map((p) => p.join(" ")).join(", ") || "definitions only";
 }
 
-/** Warm the normal simulation actions for these module names in a disposable project, using a snapshot from readSpecs. */
-export async function precomputeSimulations(root: string, specs: Spec[], targets: readonly string[]): Promise<Result[]> {
-  return (await precomputedSimulations(root, specs, targets)).results;
+/** Warm the simulation actions for these module names in a disposable project, using a snapshot from readSpecs. */
+export async function precomputeSimulations(root: string, specs: Spec[], targets: readonly string[], mode: TestProfile = "normal"): Promise<Result[]> {
+  return (await precomputedSimulations(root, specs, targets, false, mode)).results;
 }
 
 interface SimulationPreparation { results: Result[]; seedDirectory?: string; partialDirectory?: string }
 interface CapturedSimulation { complete: boolean; receipts: Map<string, Uint8Array> }
 
 /** Prepare the selected simulations and capture certified receipts for a trusted runner. */
-export async function prepareSimulationReceipts(root: string, specs: Spec[], targets: readonly string[], seedParent: string): Promise<SimulationPreparation> {
-  const { results, captured } = await precomputedSimulations(root, specs, targets, true);
+export async function prepareSimulationReceipts(root: string, specs: Spec[], targets: readonly string[], seedParent: string, mode: TestProfile = "normal"): Promise<SimulationPreparation> {
+  const { results, captured } = await precomputedSimulations(root, specs, targets, true, mode);
   if (!captured?.receipts.size) return { results };
   const directory = writeSimulationSeed(seedParent, captured.receipts);
   return captured.complete ? { results, seedDirectory: directory } : { results, partialDirectory: directory };
@@ -332,9 +332,9 @@ function nativeReplayOwners(root: string, specs: readonly Spec[], configs: Reado
   return owners;
 }
 
-async function precomputedSimulations(root: string, specs: Spec[], targets: readonly string[], capture = false): Promise<{ results: Result[]; captured?: CapturedSimulation }> {
+async function precomputedSimulations(root: string, specs: Spec[], targets: readonly string[], capture = false, mode: TestProfile = "normal"): Promise<{ results: Result[]; captured?: CapturedSimulation }> {
   return withSelectedSpecs(root, specs, targets, { results: [] }, async (requested, selected) => {
-    const memory: Memory = { root, fresh: false, used: new Set() };
+    const memory: Memory = { root, fresh: mode === "nightly", used: new Set() };
     const receipts = capture ? { typechecks: new Map<string, Uint8Array>(), simulations: new Map<string, Uint8Array>() } : undefined;
     const generation: Memory = receipts ? { ...memory, captureReceipt: ({ name, bytes }) => {
       if (isActionEntry(name)) receipts.typechecks.set(name, bytes);
@@ -345,7 +345,7 @@ async function precomputedSimulations(root: string, specs: Spec[], targets: read
     const loaded = fs.mkdtempSync(path.join(cacheDirectory(root), "precompute-"));
     const started = new Map<string, Promise<Simulation>>();
     const replayOwners = nativeReplayOwners(root, specs, ownerConfigsFor(root, codeDirs(root)));
-    const { seed } = profile("normal");
+    const { seed } = profile(mode);
     try {
       fs.writeFileSync(path.join(loaded, "package.json"), '{"type":"module"}\n');
       for await (const { spec, model, error } of generating(generation, [...selected.values()], root, new Map())) {
@@ -390,12 +390,12 @@ const checkRuns = globalThis as typeof globalThis & { [CHECK_RUN]?: number };
  * Only one check or accept runs in a project at a time; another is refused.
  */
 /** Prepare the selected proofs and capture certified receipts for a trusted runner. */
-export async function prepareProofReceipts(root: string, specs: Spec[], targets: readonly string[], seedParent: string): Promise<SimulationPreparation> {
+export async function prepareProofReceipts(root: string, specs: Spec[], targets: readonly string[], seedParent: string, mode: TestProfile = "normal"): Promise<SimulationPreparation> {
   return withSelectedSpecs(root, specs, targets, { results: [] }, async (_requested, selected) => {
     const captured = new Map<string, Uint8Array>();
     const memory: Memory = {
       root,
-      fresh: false,
+      fresh: mode === "nightly",
       used: new Set(),
       captureReceipt: ({ name, bytes }) => {
         if (name.startsWith("prove-") || isActionEntry(name)) captured.set(name, bytes);

@@ -885,10 +885,13 @@ attempts. If both attempts uploaded a receipt, the publisher uses the immutable
 artifact ID and digest recorded by the successful signing job. A fresh run is
 needed if those records are missing or the failed continuation deleted its builder.
 For a versioned release, the automatic Pixel build uses the launcher's verified
-commit when its Pixel release inputs (board release configuration, `eliza.lock.json`,
-the Pixel descriptor, channel and enrollment records and `apps/app/aosp/signing`)
-equal the `main` controller's, which [the source check](../.github/actions/pixel-vm/source.sh)
-requires. Otherwise it takes the newest commit with a successful main-push CI run
+commit when its board release configuration, package manager and
+[Pixel release inputs](../scripts/ci/app_update_producer.py) match the `main` controller.
+These inputs include the image verification tools, keyboard and navigation overlays,
+the updater requirement, and every listed image patch and its manifest.
+[Source admission](../.github/actions/pixel-vm/source.sh) checks those files again
+before allocating a builder, including for explicit OS CI selections and retries.
+If the launcher source differs on these inputs, automatic selection takes the newest commit with a successful main-push CI run
 that descends from the launcher, is in the controller's history and has the
 controller's inputs, and stops before allocating a VM if there is none. To choose
 another OS source, add `-f os_ci_run="$OS_CI_RUN" -f os_ci_attempt="$OS_CI_ATTEMPT"`
@@ -1414,6 +1417,49 @@ the field installation test.
 Check coverage against the original factory releases before announcing it.
 In particular, verify v1508 and v1532 separately. Their original updater
 APKs match, but a field result admits only the tested OS fingerprint.
+
+#### Upgrade from a light keyboard and three buttons
+
+On a disposable unmanaged Pixel 10a, use the primary owner. Open Alpha Keyboard
+settings and choose the light theme (ID `3`) in **Appearance & Layouts → Theme**.
+Select **3-button navigation** under **System → Gestures → Navigation mode**.
+Exercise both settings and reboot to confirm they persist on the source build.
+Leave the existing migration settings intact. Capture these readings before and after
+the preserving OS update using the same test device and the same data marker as the
+update drill.
+
+```sh
+adb -s "${ANDROID_SERIAL:?}" shell '
+  am get-current-user
+  getprop ro.build.fingerprint
+  getprop ro.boot.slot_suffix
+  cat /proc/sys/kernel/random/boot_id
+  cmd overlay list --user 0 android | grep systemui.navbar
+  cmd overlay lookup --user 0 android android:integer/config_navBarInteractionMode
+  settings --user 0 get secure navigation_mode
+  settings --user 0 get secure alpha_gesture_navigation_v1
+  settings --user 0 get secure alpha_gesture_navigation_build
+'
+```
+
+Require user `0`, an enabled `.threebutton` overlay and effective mode `0` on the
+source. Include a device with `alpha_gesture_navigation_v1=1` or a previous successful
+build marker. After the update, verify the expected new fingerprint, opposite slot,
+new boot and retained data marker before checking navigation. Without touching
+navigation settings, require `.gestural` enabled, button overlays disabled, both the
+resource and secure navigation mode at `2` and a build marker equal to the target
+fingerprint. Swipe inward from each edge on a Settings subpage to go Back, then
+swipe up from the bottom to return Home.
+
+Before opening keyboard settings on the target, run the [Pixel input check](#pixel-input-check).
+Require the rendered dark theme (`4`), no Contacts notice and a real Send tap
+with the keyboard open. Select light and three buttons again. Reboot the same
+build and verify theme `3` and mode `0` survive. Repeat the preserving update to
+a newer fingerprint and require `4` and `2` again. Keep these observations separate
+from the historical trials that started with the desired settings. The host JVM
+checks in `apps/app/aosp/branding/provision/test_fresh_presets.py` exercise the
+patched policies. Only the signed device trial can establish a real slot
+transition and that Send is reachable on the resulting phone.
 
 #### Pixel input check
 

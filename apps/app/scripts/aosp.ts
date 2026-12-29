@@ -533,12 +533,16 @@ const THREE_BUTTON_NAV_OVERLAY = "com.android.internal.systemui.navbar.threebutt
 const GESTURE_NAV_OVERLAY_PROP = `ro.boot.vendor.overlay.theme?=${GESTURE_NAV_OVERLAY}`;
 const KEYBOARD_OVERLAY_DIR = "aosp/branding/keyboard-overlay";
 const NAVIGATION_OVERLAY_DIR = "aosp/branding/navigation-overlay";
-const LATIN_IME = { name: "LatinIME", packageName: "com.android.inputmethod.latin", apk: "app/LatinIME/LatinIME.apk", key: "alpha_keyboard_theme_v1" } as const;
+const LATIN_IME = {
+  name: "LatinIME", packageName: "com.android.inputmethod.latin", apk: "app/LatinIME/LatinIME.apk",
+  keys: ["alpha_keyboard_theme_build", "alpha_keyboard_theme_v1"],
+} as const;
 const SYSTEM_UI_APK = "priv-app/SystemUI/SystemUI.apk";
 const LAUNCHER3_APK = "priv-app/Launcher3QuickStep/Launcher3QuickStep.apk";
+/** The enrolled signer also checks the original migration keys. */
 const PIXEL_INPUT_MIGRATIONS = [
   LATIN_IME,
-  { name: "SystemUI", packageName: "com.android.systemui", apk: SYSTEM_UI_APK, key: "alpha_gesture_navigation_v1" },
+  { name: "SystemUI", packageName: "com.android.systemui", apk: SYSTEM_UI_APK, keys: ["alpha_gesture_navigation_build", "alpha_gesture_navigation_v1"] },
 ] as const;
 const inputPaths = (apk: string) => ["product", "system", "system_ext"].map(partition => join(partition, apk));
 const LATIN_IME_APKS = inputPaths(LATIN_IME.apk);
@@ -890,16 +894,19 @@ const builtKeyboardAndNavigationProblems = (out: string, aapt2: string, defaultT
 });
 
 /** A migration preference is an ASCII DEX string, with a one-byte length and a zero terminator. */
-function hasMigrationKey(apk: string, key: string) {
+function missingMigrationKey(apk: string, keys: readonly [string, ...string[]]) {
   const dex = execFileSync("unzip", ["-Z1", apk], { encoding: "utf8", maxBuffer: 8 << 20 })
     .split("\n").filter(name => /^classes\d*\.dex$/.test(name));
   const names = new Set(dex);
-  if (!dex.every((_, i) => names.has(i === 0 ? "classes.dex" : `classes${i + 1}.dex`))) return false;
-  const literal = Buffer.concat([Buffer.of(key.length), Buffer.from(key), Buffer.of(0)]);
-  return dex.some(name => {
+  if (!dex.every((_, i) => names.has(i === 0 ? "classes.dex" : `classes${i + 1}.dex`))) return keys[0];
+  const missing = new Map(keys.map(key => [key, Buffer.concat([Buffer.of(key.length), Buffer.from(key), Buffer.of(0)])] as const));
+  for (const name of dex) {
     const bytes = execFileSync("unzip", ["-p", apk, name], { maxBuffer: 128 << 20 });
-    return bytes.toString("latin1", 0, 4) === "dex\n" && bytes[7] === 0 && bytes.includes(literal);
-  });
+    if (bytes.toString("latin1", 0, 4) !== "dex\n" || bytes[7] !== 0) continue;
+    for (const [key, literal] of missing) if (bytes.includes(literal)) missing.delete(key);
+    if (!missing.size) break;
+  }
+  return keys.find(key => missing.has(key));
 }
 
 const pixelInputProblems = (out: string, aapt2: string) => Effect.gen(function* () {
@@ -917,8 +924,11 @@ const pixelInputProblems = (out: string, aapt2: string) => Effect.gen(function* 
       const app = manifest?.children.find(node => node.name === "application");
       if (manifest?.attrs.package !== migration.packageName || manifest.attrs.split || !app || app.attrs.enabled === "false" || app.attrs.hasCode === "false") {
         problems.push(`Pixel ${migration.name} must be the enabled ${migration.packageName} package`);
-      } else if (!hasMigrationKey(apk, migration.key)) {
-        problems.push(`Pixel ${migration.name} is missing its settings migration (${migration.key})`);
+        continue;
+      }
+      const missing = missingMigrationKey(apk, migration.keys);
+      if (missing) {
+        problems.push(`Pixel ${migration.name} is missing its settings migration (${missing})`);
       }
     }
     return problems;

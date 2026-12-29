@@ -1,87 +1,96 @@
 diff --git a/packages/SystemUI/src/com/android/systemui/navigationbar/NavigationModeController.java b/packages/SystemUI/src/com/android/systemui/navigationbar/NavigationModeController.java
 --- a/packages/SystemUI/src/com/android/systemui/navigationbar/NavigationModeController.java
 +++ b/packages/SystemUI/src/com/android/systemui/navigationbar/NavigationModeController.java
-@@ -17,12 +17,18 @@
- package com.android.systemui.navigationbar;
+@@ -133,10 +133,12 @@
  
- import static android.content.Intent.ACTION_OVERLAY_CHANGED;
--
+     public void updateCurrentInteractionMode(boolean notify) {
+         Trace.beginSection("NMC#updateCurrentInteractionMode");
+-        mCurrentUserContext = getCurrentUserContext();
+-        int mode = getCurrentInteractionMode(mCurrentUserContext);
++        Context context = getCurrentUserContext();
++        mCurrentUserContext = context;
++        int mode = getCurrentInteractionMode(context);
++        AlphaGestureNavigation.migrate(context, mUserTracker.getUserId(), mOverlayManager, mode);
+         mUiBgExecutor.execute(() ->
+-            Settings.Secure.putString(mCurrentUserContext.getContentResolver(),
++            Settings.Secure.putString(context.getContentResolver(),
+                     Secure.NAVIGATION_MODE, String.valueOf(mode)));
+         if (DEBUG) {
+             Log.d(TAG, "updateCurrentInteractionMode: mode=" + mode);
+diff --git a/packages/SystemUI/src/com/android/systemui/navigationbar/AlphaGestureNavigation.java b/packages/SystemUI/src/com/android/systemui/navigationbar/AlphaGestureNavigation.java
+new file mode 100644
+--- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/navigationbar/AlphaGestureNavigation.java
+@@ -0,0 +1,72 @@
++// SPDX-License-Identifier: Apache-2.0
++package com.android.systemui.navigationbar;
++
++import static android.view.WindowManagerPolicyConstants.NAV_BAR_MODE_2BUTTON;
++import static android.view.WindowManagerPolicyConstants.NAV_BAR_MODE_2BUTTON_OVERLAY;
 +import static android.view.WindowManagerPolicyConstants.NAV_BAR_MODE_3BUTTON;
 +import static android.view.WindowManagerPolicyConstants.NAV_BAR_MODE_3BUTTON_OVERLAY;
 +import static android.view.WindowManagerPolicyConstants.NAV_BAR_MODE_GESTURAL;
 +import static android.view.WindowManagerPolicyConstants.NAV_BAR_MODE_GESTURAL_OVERLAY;
 +
 +import android.app.admin.DevicePolicyManager;
- import android.content.BroadcastReceiver;
- import android.content.Context;
- import android.content.Intent;
- import android.content.IntentFilter;
- import android.content.om.IOverlayManager;
++import android.content.Context;
++import android.content.om.IOverlayManager;
 +import android.content.om.OverlayInfo;
- import android.content.pm.PackageManager;
- import android.content.res.ApkAssets;
- import android.os.PatternMatcher;
-@@ -58,6 +64,8 @@
- 
-     private static final String TAG = NavigationModeController.class.getSimpleName();
-     private static final boolean DEBUG = true;
++import android.os.Build;
++import android.os.RemoteException;
++import android.os.UserHandle;
++import android.provider.Settings.Secure;
++import android.util.Log;
 +
-+    private static final String ALPHA_GESTURES_MIGRATED = "alpha_gesture_navigation_v1";
- 
-     public interface ModeChangedListener {
-         void onNavigationModeChanged(int mode);
-@@ -135,6 +143,7 @@
-         Trace.beginSection("NMC#updateCurrentInteractionMode");
-         mCurrentUserContext = getCurrentUserContext();
-         int mode = getCurrentInteractionMode(mCurrentUserContext);
-+        migrateAlphaNavigation(mCurrentUserContext, mode);
-         mUiBgExecutor.execute(() ->
-             Settings.Secure.putString(mCurrentUserContext.getContentResolver(),
-                     Secure.NAVIGATION_MODE, String.valueOf(mode)));
-@@ -149,6 +158,46 @@
-             }
-         }
-         Trace.endSection();
-+    }
++/** Selects Android gestures once per OS build for the unmanaged primary owner. */
++final class AlphaGestureNavigation {
++    private static final String TAG = "AlphaGestureNavigation";
++    private static final String BUILD_KEY = "alpha_gesture_navigation_build";
++    /** Written for earlier OS images and the enrolled Pixel signer. */
++    private static final String LEGACY_KEY = "alpha_gesture_navigation_v1";
++    private static final String NAV_BAR_CATEGORY = "com.android.internal.navigation_bar_mode";
 +
-+    private void migrateAlphaNavigation(Context context, int mode) {
-+        if (context.getUserId() != UserHandle.USER_SYSTEM || mOverlayManager == null
-+                || Secure.getInt(context.getContentResolver(), ALPHA_GESTURES_MIGRATED, 0) != 0) {
-+            return;
-+        }
++    private AlphaGestureNavigation() {}
++
++    static void migrate(Context context, int currentUser, IOverlayManager overlays, int mode) {
++        if (currentUser != UserHandle.USER_SYSTEM || context.getUserId() != currentUser
++                || overlays == null) return;
++        if (mode != NAV_BAR_MODE_3BUTTON && mode != NAV_BAR_MODE_2BUTTON
++                && mode != NAV_BAR_MODE_GESTURAL) return;
 +        try {
++            if (Build.FINGERPRINT.equals(Secure.getString(context.getContentResolver(), BUILD_KEY))) {
++                return;
++            }
 +            DevicePolicyManager policy = context.getSystemService(DevicePolicyManager.class);
-+            if (policy == null || policy.isDeviceManaged()) return;
-+            if (mode == NAV_BAR_MODE_3BUTTON) {
-+                OverlayInfo gestures = mOverlayManager.getOverlayInfo(
-+                        NAV_BAR_MODE_GESTURAL_OVERLAY, UserHandle.USER_SYSTEM);
-+                if (gestures == null || gestures.category == null
-+                        || (gestures.state != OverlayInfo.STATE_DISABLED && !gestures.isEnabled())) {
-+                    return;
-+                }
-+                boolean ownerSelectedAnotherMode = false;
-+                for (OverlayInfo overlay : mOverlayManager.getOverlayInfosForTarget(
-+                        "android", UserHandle.USER_SYSTEM)) {
-+                    if (gestures.category.equals(overlay.category) && overlay.isEnabled()
-+                            && !NAV_BAR_MODE_3BUTTON_OVERLAY.equals(overlay.packageName)
-+                            && !NAV_BAR_MODE_GESTURAL_OVERLAY.equals(overlay.packageName)) {
-+                        ownerSelectedAnotherMode = true;
-+                        break;
-+                    }
-+                }
-+                if (!ownerSelectedAnotherMode) {
-+                    if (!mOverlayManager.setEnabledExclusiveInCategory(
-+                            NAV_BAR_MODE_GESTURAL_OVERLAY, UserHandle.USER_SYSTEM)) return;
-+                    OverlayInfo selected = mOverlayManager.getOverlayInfo(
-+                            NAV_BAR_MODE_GESTURAL_OVERLAY, UserHandle.USER_SYSTEM);
-+                    if (selected == null || !selected.isEnabled()
-+                            || getCurrentInteractionMode(context) != NAV_BAR_MODE_GESTURAL) return;
++            if (policy == null || policy.isDeviceManaged()
++                    || policy.isOrganizationOwnedDeviceWithManagedProfile()) return;
++
++            OverlayInfo gestures = null;
++            boolean buttonsEnabled = false;
++            for (OverlayInfo overlay : overlays.getOverlayInfosForTarget("android", currentUser)) {
++                if (!NAV_BAR_CATEGORY.equals(overlay.category)) continue;
++                if (NAV_BAR_MODE_GESTURAL_OVERLAY.equals(overlay.packageName)) {
++                    gestures = overlay;
++                } else if (overlay.isEnabled()) {
++                    if (!overlay.isMutable || (!NAV_BAR_MODE_3BUTTON_OVERLAY.equals(overlay.packageName)
++                            && !NAV_BAR_MODE_2BUTTON_OVERLAY.equals(overlay.packageName))) return;
++                    buttonsEnabled = true;
 +                }
 +            }
-+            Secure.putInt(context.getContentResolver(), ALPHA_GESTURES_MIGRATED, 1);
-+        } catch (RemoteException | SecurityException failure) {
-+            Log.w(TAG, "Could not apply Alpha's gesture navigation default", failure);
++            if (gestures == null) return;
++            if (gestures.isEnabled() && !buttonsEnabled) {
++                if (mode == NAV_BAR_MODE_GESTURAL) {
++                    Secure.putString(context.getContentResolver(), LEGACY_KEY, "1");
++                    Secure.putString(context.getContentResolver(), BUILD_KEY, Build.FINGERPRINT);
++                }
++                return;
++            }
++            if (gestures.isMutable && (gestures.state == OverlayInfo.STATE_DISABLED
++                    || gestures.isEnabled())) {
++                overlays.setEnabledExclusiveInCategory(NAV_BAR_MODE_GESTURAL_OVERLAY, currentUser);
++            }
++        } catch (RemoteException | SecurityException | IllegalArgumentException failure) {
++            Log.w(TAG, "Could not select gesture navigation", failure);
 +        }
-     }
- 
-     public int addListener(ModeChangedListener listener) {
++    }
++}
