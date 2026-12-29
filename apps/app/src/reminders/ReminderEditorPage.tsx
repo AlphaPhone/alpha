@@ -4,7 +4,7 @@ import { Alert, Button, Chip, Input, ListGroup, ListRow, Screen, Switch, Textare
 import { Effect, type ManagedRuntime } from "effect";
 import type * as KeyValueStore from "effect/persistence/KeyValueStore";
 import { Check, ChevronLeft, ChevronRight, Trash2 } from "lucide-react";
-import { type ChangeEvent, type ReactNode, type RefCallback, useMemo, useSyncExternalStore } from "react";
+import { type ChangeEvent, type MouseEvent, type ReactNode, type RefCallback, useMemo, useSyncExternalStore } from "react";
 import { Machine as Desk } from "../../gen/app__reminders.effect.vibe";
 import { hasList, morningMinute, type Reminders } from "../../gen/app__reminders.ts";
 import * as Editor from "../../gen/app__reminders__editor.effect.vibe";
@@ -251,36 +251,48 @@ function timingControls({ runtime, standalone, state, presetVisit, snapshot, now
     },
   };
   const presetControl = (change: { readonly dueDate: string; readonly alertMinutes: number } | { readonly dueMinute: number }) => {
-    let prepared: ReturnType<typeof prepareEditorEdit> | undefined;
+    const capture = (button: HTMLButtonElement) => {
+      const form = button.closest(`[data-alpha-suite-layer='${reminderDraftLayer}']`);
+      const live = runtime.runSync(Effect.flatMap(Desk, (machine) => machine.get()));
+      if (!form || !canEdit || button.disabled || !button.isConnected || !live.front || live.owner <= 0 || fields.screenOwner !== live.owner
+        || snapshot() !== fields || quickDatePresets(now()).today !== today
+        || runtime.runSync(Effect.flatMap(Editor.Machine, (machine) => machine.get())) !== state) return undefined;
+      const edit = prepareEditorEdit(fields, change, today);
+      const arrived = (anchor = form) => {
+        const time = anchor.querySelector<HTMLInputElement>("input[type='time']");
+        return anchor === form && button.isConnected && anchor.contains(button) && snapshot() === edit.next
+          && button.getAttribute("aria-pressed") === "true"
+          && anchor.querySelector<HTMLInputElement>("input[type='date']")?.value === edit.next.dueDate
+          && (edit.next.dueMinute === null ? time === null : time?.value === minuteToInputTime(edit.next.dueMinute));
+      };
+      return { apply: () => runtime.runPromise(edit.apply), arrived };
+    };
+    let prepared: (() => Promise<void>) | undefined;
     const bind: RefCallback<HTMLButtonElement> = (button) => {
       if (!button) return;
       if (!standalone) return bindScreenControlVisit(button, presetVisit);
       return suiteScreenDestination(button, () => {
-        const form = button.closest(`[data-alpha-suite-layer='${reminderDraftLayer}']`);
-        const live = runtime.runSync(Effect.flatMap(Desk, (machine) => machine.get()));
-        if (!form || !canEdit || !live.front || live.owner <= 0 || fields.screenOwner !== live.owner
-          || snapshot() !== fields || quickDatePresets(now()).today !== today
-          || runtime.runSync(Effect.flatMap(Editor.Machine, (machine) => machine.get())) !== state) return undefined;
-        const edit = prepareEditorEdit(fields, change, today);
-        prepared = edit;
-        return (anchor) => {
-          const time = anchor.querySelector<HTMLInputElement>("input[type='time']");
-          return anchor === form && anchor.contains(button) && snapshot() === edit.next
-            && button.getAttribute("aria-pressed") === "true"
-            && anchor.querySelector<HTMLInputElement>("input[type='date']")?.value === edit.next.dueDate
-            && (edit.next.dueMinute === null ? time === null : time?.value === minuteToInputTime(edit.next.dueMinute));
-        };
+        const held = capture(button);
+        prepared = held?.apply;
+        return held?.arrived;
       }, presetVisit, "local-draft");
     };
     return {
       ...editable,
       ref: bind,
       "data-alpha-suite-control": standalone ? reminderDraftLayer : undefined,
-      onPressedChange: () => {
+      "data-screen-press-receipt": standalone ? undefined : "",
+      onClick: ({ currentTarget: button }: MouseEvent<HTMLButtonElement>) => {
+        if (claimScreenPress(button, async () => {
+          const held = capture(button);
+          if (!held || isScreenTargetProtected(button)) return false;
+          await held.apply();
+          return { destination: "same-view", confirmed: held.arrived };
+        })) return;
         if (!prepared) return patch(change);
-        const edit = prepared;
+        const apply = prepared;
         prepared = undefined;
-        void runtime.runPromise(edit.apply);
+        void apply();
       },
     };
   };
