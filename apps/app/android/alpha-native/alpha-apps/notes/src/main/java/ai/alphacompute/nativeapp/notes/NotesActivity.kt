@@ -341,6 +341,12 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
                 },
                 onCloseEditor = ::closeEditorSafely,
                 onEditorMenuChange = store::setEditorMenuOpen,
+                onEditorDrawn = {
+                    if (displayedNotes !== uiState && this@NotesActivity.store.uiState.value === uiState) {
+                        displayedNotes = uiState
+                        currentScreen()
+                    }
+                },
                 onControlPlaced = ::controlPlaced,
                 onListPlaced = { coordinates ->
                     listViewport = coordinates
@@ -419,7 +425,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
             dictation?.let { NoteBodyDialog(it) }
             SideEffect {
                 dictation?.checkVisit()
-                displayedNotes = uiState
+                if (uiState.editor == null) displayedNotes = uiState
                 currentScreen()
             }
         }
