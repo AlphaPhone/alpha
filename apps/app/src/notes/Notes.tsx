@@ -83,9 +83,10 @@ function savedNoteDestination(entry: Notes.Row, collection: Collection) {
   return entry.kind === "Text" ? "notes-editor" : checklistDraftLayer;
 }
 
-type NoteListVisit = { readonly collection: Collection; readonly searchQuery: string; readonly hidden: number | undefined };
+type NoteListFilter = { readonly collection: Collection; readonly searchQuery: string; readonly hidden: number | undefined };
+type NoteListVisit = NoteListFilter & { readonly layout: "list" | "grid"; readonly rows: readonly Notes.Row[] };
 
-function visibleNoteRows(state: Notes.Notes, { collection, searchQuery, hidden }: NoteListVisit) {
+function visibleNoteRows(state: Notes.Notes, { collection, searchQuery, hidden }: NoteListFilter) {
   const searching = searchQuery.trim() !== "";
   return Notes.shown(state).filter((item) => {
     if (item.id === hidden) return false;
@@ -1700,32 +1701,28 @@ function openNewNote(button: HTMLButtonElement, { runtime, state, owner, covered
  * The rows of the list, drawn again only when the list, the notes or the waiting draft change, never as the open
  * note is typed. `hidden` is the note whose unsaved draft waits above the list; `covered` says a draft waits at all.
  */
-const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hidden, available, canNewNote, canStartRecord, refreshingEmpty, selecting, exposeClear, searchQuery, onQueryChange, layout, onToggleLayout }: {
+const ListedNotes = memo(function ListedNotes({ runtime, visit, covered, available, canNewNote, canStartRecord, refreshingEmpty, selecting, exposeClear, onQueryChange, onToggleLayout }: {
   readonly runtime: Runtime;
-  readonly collection: Collection;
+  readonly visit: NoteListVisit;
   readonly covered: boolean;
-  readonly hidden: number | undefined;
   readonly available: boolean;
   readonly canNewNote: boolean;
   readonly canStartRecord: boolean;
   readonly refreshingEmpty: boolean;
   readonly selecting: boolean;
   readonly exposeClear: boolean;
-  readonly searchQuery: string;
   readonly onQueryChange: (value: string) => void;
-  readonly layout: "list" | "grid";
   readonly onToggleLayout: () => void;
 }) {
   const standalone = use(StandaloneView) === "Notes";
   const preparedRef = useRef(new WeakMap<HTMLButtonElement, () => void>());
   const list = useNotes(runtime);
   const state = list.state;
-  const visit = useMemo(() => ({ state, collection, searchQuery, layout, hidden }), [state, collection, searchQuery, layout, hidden]);
+  const { collection, searchQuery, layout, rows: visible } = visit;
   if (state === undefined) return null;
   const listEvent = (event: Notes.Event) => void list.send(event, From.owner);
   const can = (event: Notes.Event) => list.can(event, "Owner");
   const searching = searchQuery.trim() !== "";
-  const visible = visibleNoteRows(state, visit);
   const clear = { type: "clearFilter" } as const;
   const canClear = can(clear);
   const ordinaryList = exposeClear && !covered && !selecting && !Notes.writing(state) && !state.review.showing;
@@ -1990,7 +1987,7 @@ function createNotesListScreenBindings({
   readonly previous: ReturnType<typeof usePrevious>;
   readonly read: () => Notes.Notes;
   readonly captureNotesReturn: CaptureNotesReturn;
-  readonly selectionVisit: string | undefined;
+  readonly selectionVisit: NoteListVisit | undefined;
   readonly selectionLayer: string | undefined;
   readonly closeSelection: () => Promise<Exit.Exit<unknown, unknown>>;
   readonly startSelection: { readonly type: "beginSelection"; readonly covered: boolean };
@@ -2056,8 +2053,9 @@ function createNotesListScreenBindings({
         || before.selected.length !== state.selected.length || before.selected.some((id, index) => id !== state.selected[index])) return undefined;
     const visibleRows = () => Array.from(shelf.querySelectorAll<HTMLButtonElement>("button[data-alpha-notes-row]"));
     const rows = visibleRows();
-    const shown = Notes.shown(before);
-    const ordered = [...shown.filter((row) => row.pinned), ...shown.filter((row) => !row.pinned)];
+    const content = runtime.runSync(NoteContent);
+    if (content.snapshot().collection !== selectionVisit.collection || !content.boundTo(before.owner)) return undefined;
+    const ordered = visibleNoteRows(before, selectionVisit);
     const sameRows = (picked?: ReadonlySet<number>) => {
       const current = visibleRows();
       return current.length === rows.length && rows.every((row, index) => {
@@ -2066,11 +2064,12 @@ function createNotesListScreenBindings({
           && row.getAttribute("aria-pressed") === (picked ? String(picked.has(number)) : null);
       });
     };
-    if (rows.length === 0 || rows.length !== ordered.length || !rows.every((row, index) => noteRowNumbers.get(row) === ordered[index]?.id)
+    if ((opens && rows.length === 0) || rows.length !== ordered.length || !rows.every((row, index) => noteRowNumbers.get(row) === ordered[index]?.id)
       || !sameRows(opens ? undefined : new Set(before.selected))) return undefined;
     return (anchor: Element) => {
       const after = read();
-      return sameShelf(anchor) && !element.isConnected && after.selected.length === 0
+      return sameShelf(anchor) && content.snapshot().collection === selectionVisit.collection && content.boundTo(after.owner)
+        && !element.isConnected && after.selected.length === 0
         && after.selection === (opens ? "Picking" : "NoSelection") && sameRows(opens ? new Set(after.selected) : undefined)
         && (opens ? origin?.returned() === true && shelf.querySelector('button[data-alpha-suite-control="notes-list"]') !== null
           : optionsRef.current !== null && shelf.contains(optionsRef.current));
@@ -2081,7 +2080,7 @@ function createNotesListScreenBindings({
     const releaseVisit = move === "done" && element instanceof HTMLButtonElement
       ? bindScreenControlVisit(element, selectionLayer === undefined ? false : state) : undefined;
     const releaseThin = selectionVisit === undefined ? undefined
-      : suiteScreenDestination(element, () => captureSelection(element, move), move === "select" ? selectionVisit : state);
+      : suiteScreenDestination(element, () => captureSelection(element, move), selectionVisit);
     return () => { releaseVisit?.(); releaseThin?.(); };
   };
   const beginSelection = (event: Event) => {
@@ -2262,6 +2261,12 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
   }, [read]);
   const state = list.state;
   const writing = editor.state;
+  const draftWaiting = writing !== undefined && Editor.waiting(writing);
+  const hiddenNote = draftWaiting && !writing.showing ? writing.note : undefined;
+  const visit = useMemo(() => {
+    const filter = { collection, searchQuery, hidden: hiddenNote };
+    return { ...filter, layout, rows: state ? visibleNoteRows(state, filter) : [] };
+  }, [state, collection, searchQuery, hiddenNote, layout]);
   if (state === undefined || writing === undefined) return <NotesOpening alpha={alpha} />;
   const listEvent = (event: Notes.Event) => void list.send(event, From.owner);
   const can = (event: Notes.Event) => list.can(event, "Owner");
@@ -2280,7 +2285,6 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
       onDiscard={() => void mic.send({ type: "closeBrowserDenial" }, From.owner)} />;
   }
   const available = Notes.readyForNew(state);
-  const draftWaiting = Editor.waiting(writing);
   const canNewNote = editor.can(newTextNote(state, draftWaiting), "Owner");
   const openTrash = { type: "show", covered: draftWaiting } as const;
   const showPrevious = { type: "show", covered: draftWaiting } as const;
@@ -2324,8 +2328,9 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
   };
   const canSelect = can(startSelection);
   const selectionVisit = !over && !form && !draftWaiting && state.read.status === "Loaded" && state.storage && state.owner > 0
-    && !state.review.showing && !Notes.writing(state) ? `${state.owner}/${state.shelf}/${state.filter}/${state.read.ticket}` : undefined;
-  const offerSelect = canSelect && selectionVisit !== undefined;
+    && !state.review.showing && !Notes.writing(state) && knownOwner && state.version === collection.version
+    && state.shelf === collection.shelf ? visit : undefined;
+  const offerSelect = canSelect && selectionVisit !== undefined && selectionVisit.rows.length > 0;
   const selectionLayer = state.selection === "Picking" && selectionVisit !== undefined
     ? selected === 0 ? emptySelectionLayer : "notes-selection"
     : undefined;
@@ -2354,7 +2359,6 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
   const bindRenameName = (input: HTMLInputElement | null) => bindNotesRenameName({ input, formRef, read, renameDraft, editFolderName });
   const bindRenameCancel = (button: HTMLButtonElement | null) => bindNotesRenameCancel({ button, listRef, optionsRef, formRef, read, renameDraft, renameRevision });
   const canRemoveFolder = folder !== undefined && can(folderChange("RemoveFolder", folder.id, ""));
-  const hiddenNote = !writing.showing && draftWaiting ? writing.note : undefined;
   const refreshingEmpty = state.read.status === "Loading" && state.storage && !draftWaiting && !writing.showing
     && state.version > 0 && state.version === collection.version && state.shelf === collection.shelf
     && collection.rows.length === 0 && state.rows.length === 0 && collection.owner !== "" && state.owner === numberOf("owner", collection.owner);
@@ -2440,18 +2444,15 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
       </div>
       <ListedNotes
         runtime={runtime}
-        collection={collection}
+        visit={visit}
         covered={draftWaiting}
-        hidden={hiddenNote}
         available={available}
         canNewNote={canNewNote}
         canStartRecord={canStartRecord}
         refreshingEmpty={refreshingEmpty}
         selecting={selecting}
         exposeClear={over === undefined && form === undefined}
-        searchQuery={searchQuery}
         onQueryChange={setSearchQuery}
-        layout={layout}
         onToggleLayout={toggleLayout}
       />
       <ConfirmDialog screen="asks" open={over === undefined && state.selection === "Reviewing"} title={selected === 1 ? "Delete this note?" : `Delete ${selected} notes?`}
