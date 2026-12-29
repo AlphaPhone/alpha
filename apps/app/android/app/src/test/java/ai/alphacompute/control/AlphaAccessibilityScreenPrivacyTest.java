@@ -19,6 +19,9 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.Implementation;
+import org.robolectric.annotation.Implements;
+import org.robolectric.shadows.ShadowAccessibilityNodeInfo;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 32)
@@ -47,6 +50,16 @@ public final class AlphaAccessibilityScreenPrivacyTest {
         label.setBoundsInScreen(new Rect(48, 3, 180, 43));
         label.setText(name);
         return label;
+    }
+
+    private static AccessibilityNodeInfo siblings(AccessibilityNodeInfo first, AccessibilityNodeInfo second) {
+        var root = AccessibilityNodeInfo.obtain();
+        root.setPackageName(PACKAGE);
+        root.setVisibleToUser(true);
+        root.setBoundsInScreen(new Rect(0, 0, 200, 200));
+        shadowOf(root).addChild(first);
+        shadowOf(root).addChild(second);
+        return root;
     }
 
     private static List<AlphaAccessibilityService.SerializedNode> capture(AccessibilityNodeInfo node, boolean owner,
@@ -111,16 +124,18 @@ public final class AlphaAccessibilityScreenPrivacyTest {
     @Test public void aLinkedNameFindsAnEmptyFieldAndStaysPublicWithoutTheDraft() throws Exception {
         var node = field();
         node.setEditable(true);
-        shadowOf(node).setLabeledBy(label("Delivery instructions"));
+        var caption = label("Delivery instructions");
+        shadowOf(node).setLabeledBy(caption);
+        var root = siblings(node, caption);
         var handles = new HashMap<String, Object>();
-        var empty = capture(node, true, handles);
+        var empty = capture(root, true, handles);
         var match = AlphaAccessibilityService.matchControlByLabel(empty, "Delivery instructions", true);
         assertEquals(AlphaAccessibilityService.NamedControlOutcome.APPLIED, match.outcome);
         assertTrue(handles.containsKey(match.nodeId));
 
         node.setShowingHintText(true);
         node.setText("Type here");
-        var hinted = capture(node, true, handles);
+        var hinted = capture(root, true, handles);
         assertEquals("Delivery instructions", hinted.get(0).contentDescription);
         assertEquals(AlphaAccessibilityService.NamedControlOutcome.NOT_FOUND,
             AlphaAccessibilityService.matchControlByLabel(hinted, "Type here", true).outcome);
@@ -128,14 +143,14 @@ public final class AlphaAccessibilityScreenPrivacyTest {
         node.setShowingHintText(false);
         node.setText("Owner's private instructions");
         node.setContentDescription(node.getText());
-        var populated = capture(node, true, null).get(0);
+        var populated = capture(root, true, null).get(0);
         assertEquals("Delivery instructions", populated.contentDescription);
         assertNull(populated.text);
         assertNull(populated.hintText);
 
         node.setEnabled(false);
         handles.clear();
-        var disabled = capture(node, true, handles);
+        var disabled = capture(root, true, handles);
         assertEquals(AlphaAccessibilityService.NamedControlOutcome.DISABLED,
             AlphaAccessibilityService.matchControlByLabel(disabled, "Delivery instructions", true).outcome);
         assertTrue(handles.isEmpty());
@@ -145,19 +160,35 @@ public final class AlphaAccessibilityScreenPrivacyTest {
         for (boolean owner : List.of(true, false)) {
             var node = field();
             node.setEditable(true);
-            shadowOf(node).setLabeledBy(label("Shipping address"));
+            var caption = label("Shipping address");
+            shadowOf(node).setLabeledBy(caption);
+            var root = siblings(node, caption);
             var handles = new HashMap<String, Object>();
-            var visible = capture(node, owner, handles);
+            var visible = capture(root, owner, handles);
             var captured = handles.get(visible.get(0).nodeId);
             var current = AlphaAccessibilityService.class.getDeclaredMethod("samePreparedField", captured.getClass(), AccessibilityNodeInfo.class);
             current.setAccessible(true);
             assertEquals(true, current.invoke(null, captured, node));
-            shadowOf(node).setLabeledBy(label("Billing address"));
+            caption.setText("Billing address");
+            shadowOf(node).setLabeledBy(caption);
             assertEquals(false, current.invoke(null, captured, node));
             var replacement = field();
             replacement.setEditable(true);
             replacement.setHintText("Shipping address");
             assertEquals(false, current.invoke(null, captured, replacement));
+
+            var address = field();
+            address.setEditable(true);
+            address.setContentDescription("Address");
+            address.setHintText("Shipping");
+            handles.clear();
+            var fields = capture(address, owner, handles);
+            var shipping = AlphaAccessibilityService.matchControlByLabel(fields, "Shipping", true);
+            assertEquals(AlphaAccessibilityService.NamedControlOutcome.APPLIED, shipping.outcome);
+            var prepared = handles.get(shipping.nodeId);
+            assertEquals(true, current.invoke(null, prepared, address));
+            address.setHintText("Billing");
+            assertEquals(false, current.invoke(null, prepared, address));
         }
     }
 
@@ -169,10 +200,7 @@ public final class AlphaAccessibilityScreenPrivacyTest {
         var pin = label("PIN");
         shadowOf(node).setLabeledBy(pin);
         shadowOf(pin).setLabelFor(node);
-        var root = AccessibilityNodeInfo.obtain();
-        root.setPackageName(PACKAGE);
-        shadowOf(root).addChild(pin);
-        shadowOf(root).addChild(node);
+        var root = siblings(pin, node);
         var handles = new HashMap<String, Object>();
         assertTrue(capture(root, true, handles).isEmpty());
         var redacted = capture(root, false, handles);
@@ -190,6 +218,78 @@ public final class AlphaAccessibilityScreenPrivacyTest {
         node.setText("Owner's private draft");
         shadowOf(node).setLabeledBy(label(node.getText().toString()));
         assertWithheld(node);
+    }
+
+    private static void assertPrivateSiblings(AccessibilityNodeInfo field, AccessibilityNodeInfo caption) throws Exception {
+        for (boolean fieldFirst : List.of(true, false)) {
+            var root = fieldFirst ? siblings(field, caption) : siblings(caption, field);
+            var handles = new HashMap<String, Object>();
+            assertTrue(capture(root, true, handles).isEmpty());
+            assertTrue(handles.isEmpty());
+            for (var item : capture(root, false, handles)) {
+                assertTrue(item.sensitive);
+                for (var value : new String[]{item.text, item.contentDescription, item.hintText}) {
+                    assertTrue(value == null || value.equals("[REDACTED]"));
+                }
+            }
+            assertTrue(handles.isEmpty());
+        }
+    }
+
+    private static void checkOneWayLabels() throws Exception {
+        var number = field();
+        number.setEditable(true);
+        number.setContentDescription("Number");
+        var pin = label("PIN");
+        shadowOf(pin).setLabelFor(number);
+        assertPrivateSiblings(number, pin);
+
+        String draft = "Owner's private instructions";
+        for (String text : List.of(draft, "Delivery: " + draft, draft + " (unsaved)")) {
+            var node = field();
+            node.setEditable(true);
+            node.setText(draft);
+            node.setHintText("Delivery instructions");
+            var caption = label(text);
+            shadowOf(node).setLabeledBy(caption);
+            assertPrivateSiblings(node, caption);
+            caption.setText("Delivery instructions");
+            caption.setContentDescription(text);
+            shadowOf(node).setLabeledBy(caption);
+            assertPrivateSiblings(node, caption);
+            caption.setContentDescription(null);
+            caption.setHintText(text);
+            shadowOf(node).setLabeledBy(caption);
+            assertPrivateSiblings(node, caption);
+        }
+    }
+
+    @Test public void aOneWayLabelProtectsBothSiblingsInEitherOrder() throws Exception {
+        checkOneWayLabels();
+    }
+
+    @Implements(AccessibilityNodeInfo.class)
+    public static class ListLabels extends ShadowAccessibilityNodeInfo {
+        @Implementation(minSdk = 36)
+        protected List<AccessibilityNodeInfo> getLabeledByList() {
+            var label = super.getLabeledBy();
+            return label == null ? List.of() : List.of(label);
+        }
+
+        @Override @Implementation
+        protected AccessibilityNodeInfo getLabeledBy() { return null; }
+    }
+
+    @Test @Config(sdk = 36, shadows = ListLabels.class)
+    public void aListOnlyLabelCanIdentifyAFieldAndProtectItsDraft() throws Exception {
+        var node = field();
+        node.setEditable(true);
+        var caption = label("Message");
+        shadowOf(node).setLabeledBy(caption);
+        var fields = capture(siblings(caption, node), true, new HashMap<>());
+        assertEquals(AlphaAccessibilityService.NamedControlOutcome.APPLIED,
+            AlphaAccessibilityService.matchControlByLabel(fields, "Message", true).outcome);
+        checkOneWayLabels();
     }
 
     @Test public void anInvalidLinkDoesNotFallBackToAnUnrelatedHint() throws Exception {
