@@ -154,6 +154,8 @@ public final class SuiteScreenObservation {
     private static final int REMINDER_SYNC_LIMIT = 200;
     private static final String REMINDER_LIST_POSITION = "Open list in position";
     private static final String REMINDERS_TASK_LIST = "reminders-task-list";
+    private static final Set<String> REMINDER_PRESETS = Set.of("Today", "Tomorrow", "Next week",
+        "Morning (9 AM)", "Afternoon (1 PM)", "Evening (6 PM)");
     private static final String SELECT_REMINDER_LIST = "Select list in position";
     private static final Pattern REMINDER_CHOICE = Pattern.compile(SELECT_REMINDER_LIST + " (?:[1-9]|[12][0-9]|3[0-2])");
     private static final Pattern REMINDER_LIST_LABEL = Pattern.compile(REMINDER_LIST_POSITION + " (?:[1-9]|[12][0-9]|3[0-2])");
@@ -591,6 +593,16 @@ public final class SuiteScreenObservation {
             && "calendar".equals(profile.app().id()) && "ai.alphacompute.calendar".equals(profile.app().applicationId());
     }
 
+    // spec/app/calendar/index.md, "Choosing a layout closes the menu, and the agenda goes back to today"
+    // spec/app/calendar/index.md, "The owner reads again whenever a source can be read"
+    public static boolean waitsForCalendarTool(Profile profile, String layer, String role, String label) {
+        if (!signedCalendarApp(profile)) return false;
+        if ("calendar-day".equals(layer)) return "button".equals(role) && ("Day view".equals(label) || "Schedule view".equals(label));
+        if (!"calendar-date".equals(layer)) return false;
+        return "button".equals(role) && ("Today".equals(label) || "Search events".equals(label) || "Refresh calendar".equals(label))
+            || "toggle".equals(role) && ("Day".equals(label) || "Schedule".equals(label));
+    }
+
     private static boolean calendarList(Profile profile, String layer) {
         return signedCalendarApp(profile) && ("calendar-day".equals(layer) || "calendar-search".equals(layer));
     }
@@ -680,6 +692,12 @@ public final class SuiteScreenObservation {
 
     public static boolean returnsFromReminderEditor(Profile profile, String layer, String role, String label) {
         return signedRemindersApp(profile) && "reminders-task-draft".equals(layer) && "button".equals(role) && "Back".equals(label);
+    }
+
+    // spec/app/reminders/editor.md, "Story: Create and edit a reminder safely"
+    public static boolean waitsForReminderPreset(Profile profile, String layer, String role, String label) {
+        return signedRemindersApp(profile) && "reminders-task-draft".equals(layer) && "toggle".equals(role)
+            && label != null && REMINDER_PRESETS.contains(label);
     }
 
     private static boolean remindersSearchField(String role, String label) {
