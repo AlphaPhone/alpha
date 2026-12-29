@@ -1,7 +1,8 @@
 // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
-import { type AgentPlugin, turnNotes } from "@elizaos/agent-host";
-import type { IAgentRuntime, Memory } from "@elizaos/core";
+import { type AgentPlugin, deviceTurnFor, turnNotes } from "@elizaos/agent-host";
+import { findViewActionHandoff, readViewInteractionClientId, type IAgentRuntime, type Memory } from "@elizaos/core";
 import { type NoteFolder, type NoteFormat, noteFolderId, readNoteFolders } from "@elizaos/plugin-notes-client";
+import { takeLocalNavigation } from "./screen-premodel.ts";
 import { type AgentAction, asRecord, readBoolean, readString } from "./types.ts";
 
 const CONFIRMATION_TTL_MS = 5 * 60_000;
@@ -640,10 +641,8 @@ function wrapNotesUpdateAction(plugin: AgentPlugin): void {
 }
 
 /**
- * Wrap `VIEWS` so successful navigation does not short-circuit the turn with hardcoded
- * `Opening <Label>.` boilerplate (`turnComplete: true` / `userFacingText`), letting the
- * model write a natural conversational reply while preserving `values`, `navigationBinding`,
- * and any extra update-status context in `text`.
+ * Keep the prepared-view acknowledgement for one exact local navigation on this renderer.
+ * Other requests still receive a conversational reply with any extra update status.
  */
 export function wrapViewsNaturalReply(runtime: IAgentRuntime): void {
   const action = runtime.actions?.find((candidate) => candidate.name === "VIEWS");
@@ -651,6 +650,8 @@ export function wrapViewsNaturalReply(runtime: IAgentRuntime): void {
   wrappedViewsNaturalReply.add(action);
   const originalHandler = action.handler;
   action.handler = async (agent, message, state, options, callback, responses) => {
+    const turn = deviceTurnFor(agent, message);
+    const requested = turn && takeLocalNavigation(turn);
     const result = await originalHandler(agent, message, state, options, callback, responses);
     if (result === undefined || result === null || result.success === false || result.turnComplete !== true) {
       return result;
@@ -658,6 +659,18 @@ export function wrapViewsNaturalReply(runtime: IAgentRuntime): void {
     const { turnComplete: _turnComplete, userFacingText, ...rest } = result;
     const label = readString(asRecord(result.values), "label");
     const plainOpening = label === undefined ? undefined : `Opening ${label}.`;
+    if (turn && requested && plainOpening && userFacingText === plainOpening
+      && options?.actionPlan === undefined && !responses?.length && !result.modelReplyRequired && !result.continueChain
+      && deviceTurnFor(agent, message) === turn) {
+      const params = asRecord(options?.parameters);
+      const previous = asRecord(options?.actionContext).previousResults;
+      const handoff = findViewActionHandoff([{ actionName: "VIEWS", success: result.success, values: result.values }]);
+      if (params.view === requested && params.note === undefined && (previous === undefined || (Array.isArray(previous) && !previous.length))
+        && handoff?.navigationPrepared && !handoff.completedActionDelivered && handoff.subview === undefined
+        && handoff.navigationBinding?.viewId === requested && handoff.navigationBinding.clientId === readViewInteractionClientId(turn.message)) {
+        return result;
+      }
+    }
     const extraStatus =
       typeof userFacingText === "string"
         && userFacingText.trim() !== ""
