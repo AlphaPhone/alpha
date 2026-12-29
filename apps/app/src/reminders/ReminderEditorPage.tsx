@@ -275,6 +275,9 @@ export function ReminderEditorPage({
   const nowShelf = runtime.runSync(Effect.map(RemindersNowShelf, (service) => service.shelf));
   const fields = useSyncExternalStore(draftShelf.subscribe, draftShelf.snapshot);
   const nowMs = useSyncExternalStore(nowShelf.subscribe, nowShelf.snapshot);
+  const datePresets = quickDatePresets(nowMs);
+  const today = datePresets.today;
+  const presetVisit = useMemo(() => ({ fields, today }), [fields, today]);
   if (!state?.open) return null;
   const { page } = state;
   const canEdit = can({ type: "editTitle", ok: true });
@@ -370,8 +373,6 @@ export function ReminderEditorPage({
     );
   }
 
-  const datePresets = quickDatePresets(nowMs);
-  const today = datePresets.today;
   const dateChoices = [
     { label: "Today", value: datePresets.today },
     { label: "Tomorrow", value: datePresets.tomorrow },
@@ -382,6 +383,40 @@ export function ReminderEditorPage({
   const title = fields.itemId === null ? "New reminder" : "Edit reminder";
   const savedValueWithheld = fields.itemId === null ? undefined : "";
   const timing = timingField({ runtime, fields, snapshot: draftShelf.snapshot, today, canEdit });
+  const presetControl = (change: { readonly dueDate: string; readonly alertMinutes: number } | { readonly dueMinute: number }) => {
+    let prepared: ReturnType<typeof prepareEditorEdit> | undefined;
+    const bind: RefCallback<HTMLButtonElement> = (button) => {
+      if (!button || !standalone) return;
+      return suiteScreenDestination(button, () => {
+        const form = button.closest(`[data-alpha-suite-layer='${reminderDraftLayer}']`);
+        const live = runtime.runSync(Effect.flatMap(Desk, (machine) => machine.get()));
+        if (!form || !canEdit || !live.front || live.owner <= 0 || fields.screenOwner !== live.owner
+          || draftShelf.snapshot() !== fields || quickDatePresets(nowShelf.snapshot()).today !== today
+          || runtime.runSync(Effect.flatMap(Editor.Machine, (machine) => machine.get())) !== state) return undefined;
+        const edit = prepareEditorEdit(fields, change, today);
+        prepared = edit;
+        return (anchor) => {
+          const time = anchor.querySelector<HTMLInputElement>("input[type='time']");
+          return anchor === form && anchor.contains(button) && draftShelf.snapshot() === edit.next
+            && button.getAttribute("aria-pressed") === "true"
+            && anchor.querySelector<HTMLInputElement>("input[type='date']")?.value === edit.next.dueDate
+            && (edit.next.dueMinute === null ? time === null : time?.value === minuteToInputTime(edit.next.dueMinute));
+        };
+      }, presetVisit, "local-draft");
+    };
+    return {
+      ref: bind,
+      disabled: !canEdit,
+      "data-alpha-suite-control": standalone ? reminderDraftLayer : undefined,
+      "data-screen-value-withheld": savedValueWithheld,
+      onPressedChange: () => {
+        if (!prepared) return patch(change);
+        const edit = prepared;
+        prepared = undefined;
+        void runtime.runPromise(edit.apply);
+      },
+    };
+  };
   const draftRevision = `${state.itemId}:${state.draft.base}:${state.draft.edits}`;
   const setting = (to: ChoicePage, value: string) => (
     <ListRow title={PAGE_TITLES[to]} data-screen-label={PAGE_TITLES[to]} data-alpha-suite-control={EDITOR_LAYERS[to]}
@@ -428,10 +463,8 @@ export function ReminderEditorPage({
           {dateChoices.map((preset) => (
             <Chip
               key={preset.label}
-              disabled={!canEdit}
-              data-screen-value-withheld={savedValueWithheld}
+              {...presetControl({ dueDate: preset.value, alertMinutes: fields.alertMinutes ?? 0 })}
               pressed={fields.dueDate === preset.value}
-              onPressedChange={() => patch({ dueDate: preset.value, alertMinutes: fields.alertMinutes ?? 0 })}
             >
               {preset.label}
             </Chip>
@@ -454,10 +487,8 @@ export function ReminderEditorPage({
           {TIME_PRESETS.map((preset) => (
             <Chip
               key={preset.label}
-              disabled={!canEdit}
-              data-screen-value-withheld={savedValueWithheld}
+              {...presetControl({ dueMinute: preset.minute })}
               pressed={fields.dueMinute === preset.minute}
-              onPressedChange={() => patch({ dueMinute: preset.minute })}
             >
               {preset.label}
             </Chip>

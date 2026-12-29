@@ -566,6 +566,55 @@ function bindDrawnDay(element: HTMLButtonElement | null, { current, target, labe
   });
 }
 
+type CalendarTool = Extract<View.Event, { type: "chooseLayout" | "goToday" | "openSearch" | "refresh" }>;
+
+function readTickets(s: View.Calendar) {
+  return JSON.stringify([allows(s.access) ? s.phone.ticket : null, s.connected ? s.google.ticket : null]);
+}
+
+function loadedTickets(s: View.Calendar) {
+  if (!View.canRefresh(s) || (allows(s.access) && !View.eventWindowLoaded(s, true)) || (s.connected && !View.eventWindowLoaded(s, false))) return undefined;
+  return readTickets(s);
+}
+
+function calendarTool(runtime: CalendarProps["runtime"], s: View.Calendar, dateButton: RefObject<HTMLButtonElement | null>, month?: string) {
+  const day = drawnCalendar(s);
+  const { overlay, wide } = s;
+  return (event: CalendarTool) => {
+    const fromRead = event.type === "refresh" ? readTickets(s) : undefined;
+    const ref: RefCallback<HTMLButtonElement> = (button) => {
+      if (!button) return;
+      return suiteScreenDestination(button, () => {
+        const root = dateButton.current?.closest(calendarRoot);
+        const read = () => runtime.runSync(Effect.flatMap(CalendarMachine, (machine) => machine.get()));
+        const before = read();
+        if (!root || !before.front || before.covered || before.wide !== wide || before.overlay !== overlay || drawnCalendar(before) !== day
+          || (fromRead !== undefined && readTickets(before) !== fromRead)
+          || root.getAttribute("data-alpha-suite-ready") !== day || (month === undefined ? !root.contains(button)
+            : button.closest("[data-alpha-calendar-month]")?.getAttribute("data-alpha-suite-ready") !== month)) return undefined;
+        const closed = month === undefined ? before : View.closeOverlay(before);
+        if (event.type === "chooseLayout" && !View.canOpenLayoutMenu(closed)) return undefined;
+        const ready = event.type === "chooseLayout" ? View.openLayoutMenu(closed) : closed;
+        const expected = event.type === "goToday" && ready.anchor === ready.today ? ready
+          : View.enabled(ready, event) ? View.step(ready, event).state : undefined;
+        if (!expected) return undefined;
+        const target = drawnCalendar(expected);
+        const tickets = event.type === "refresh" ? readTickets(expected) : undefined;
+        return (arrived) => {
+          const latest = read();
+          if (arrived !== root || !latest.front || latest.covered || latest.wide !== wide || latest.overlay !== expected.overlay
+            || drawnCalendar(latest) !== target || root.getAttribute("data-alpha-suite-ready") !== target) return false;
+          if (event.type === "openSearch") return root.querySelector<HTMLInputElement>("[role='search'] input")?.value === "";
+          const layout = root.querySelector(`[data-alpha-calendar-layout="${expected.layout}"]`);
+          if (layout?.getAttribute("data-alpha-suite-ready") !== drawnDay(expected)) return false;
+          return tickets === undefined || (loadedTickets(latest) === tickets && layout.getAttribute("data-alpha-calendar-loaded") === tickets);
+        };
+      }, JSON.stringify([day, overlay, wide, month, event, fromRead]), event.type === "refresh" ? "read" : "layout");
+    };
+    return { ref, "data-alpha-suite-control": event.type === "openSearch" ? "calendar-search" : "calendar-day" };
+  };
+}
+
 /** Calendar: the anchored day from the phone's calendar and the agent's, an event, its form, and the agent's card. */
 export function Calendar({ runtime, alpha }: CalendarProps) {
   const view = useView(runtime);
@@ -674,9 +723,10 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
         && timeline.getAttribute("data-alpha-calendar-phone-read") === expected && dayReadVisit(read()) === expected;
     }, retryVisit, "read");
   };
+  const phoneLayout: CalendarTool = { type: "chooseLayout", layout: s.layout === "Agenda" ? "Timeline" : "Agenda" };
   const togglePhoneLayout = async () => {
     await view.send({ type: "openLayoutMenu" });
-    await view.send({ type: "chooseLayout", layout: s.layout === "Agenda" ? "Timeline" : "Agenda" });
+    await view.send(phoneLayout);
   };
   const page = (
     <div ref={surface} data-alpha-calendar-root="" hidden={!s.front} inert={!s.front} data-alpha-suite-ready={s.front ? returnDay : undefined}
@@ -700,6 +750,7 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
           ) : null}
           {!month && !s.wide && view.can({ type: "openLayoutMenu" }) ? (
             <CalendarHeaderAction
+              {...calendarTool(runtime, s, dateButtonRef)(phoneLayout)}
               aria-label={s.layout === "Agenda" ? "Day view" : "Schedule view"}
               title={s.layout === "Agenda" ? "Day" : "Schedule"}
               onClick={() => void togglePhoneLayout()}
@@ -790,7 +841,7 @@ const ShownDays = memo(function ShownDays({ runtime, schedule, invites, count, l
     const agendaFrom = dayStart(s.today);
     const listWindow = listWindowOf(s.anchor);
     return (
-      <CalendarList aria-label="Schedule" data-alpha-calendar-layout={s.layout} data-alpha-suite-ready={drawnDay(s)}
+      <CalendarList aria-label="Schedule" data-alpha-calendar-layout={s.layout} data-alpha-suite-ready={drawnDay(s)} data-alpha-calendar-loaded={loadedTickets(s)}
         data-alpha-calendar-phone-read={eventSource?.visit} data-screen-scrollport=""
         className={dockClearance} range={`Through ${monthDayYear.format(listWindow.end - 1)}`}>
         <Days rows={schedule.filter(({ row }) => row.end > agendaFrom && row.begin < listWindow.end)} today={s.today} from={agendaFrom} open={openRow}
@@ -866,7 +917,7 @@ const ShownDays = memo(function ShownDays({ runtime, schedule, invites, count, l
   const nextWeek = { type: "pickDay", day: civilDay(shiftDays(dayStart(s.anchor), 7).ms) } as const;
   return (
     <>
-      <CalendarWeekStrip days={week} data-alpha-calendar-layout={s.layout} data-alpha-suite-ready={drawnDay(s)}
+      <CalendarWeekStrip days={week} data-alpha-calendar-layout={s.layout} data-alpha-suite-ready={drawnDay(s)} data-alpha-calendar-loaded={loadedTickets(s)}
         onPreviousWeek={View.enabled(s, prevWeek) ? send(prevWeek) : undefined}
         onNextWeek={View.enabled(s, nextWeek) ? send(nextWeek) : undefined} />
       {invites.length > 0 && !month ? (
@@ -987,29 +1038,9 @@ const Month = memo(function Month({ runtime, schedule, restoreFocus, dateButton 
   const view = useView(runtime);
   const [shift, setShift] = useState(0);
   const s = view.state;
-  const fromDay = s && drawnCalendar(s);
-  const fromMonth = s && String(monthStart(s.anchor, shift));
-  const fromOverlay = s?.overlay;
-  const layoutChoices = useMemo(() => views.map((choice) => {
-    const bind = (element: HTMLButtonElement | null) => {
-      if (!element || fromDay === undefined || fromMonth === undefined) return;
-      return suiteScreenDestination(element, () => {
-        const panel = element.closest("[data-alpha-calendar-month]");
-        const root = dateButton.current?.closest("[data-alpha-calendar-root]");
-        const before = runtime.runSync(Effect.flatMap(CalendarMachine, (machine) => machine.get()));
-        if (!panel || !root || !before.front || !before.wide || before.overlay !== fromOverlay || drawnCalendar(before) !== fromDay
-          || root.getAttribute("data-alpha-suite-ready") !== fromDay || panel.getAttribute("data-alpha-suite-ready") !== fromMonth) return undefined;
-        const choosing = before.overlay === "MonthDialog" ? View.openLayoutMenu(View.closeOverlay(before)) : before;
-        if (!View.canChooseLayout(choosing, choice.layout)) return undefined;
-        const expected = View.chooseLayout(choosing, choice.layout).state;
-        return (arrived) => arrived === root && root.getAttribute("data-alpha-suite-ready") === drawnCalendar(expected)
-          && root.querySelector(`[data-alpha-calendar-layout="${expected.layout}"]`)?.getAttribute("data-alpha-suite-ready") === drawnDay(expected);
-      });
-    };
-    return { ...choice, bind };
-  }), [dateButton, fromDay, fromMonth, fromOverlay, runtime]);
   if (!s) return null;
   const first = monthStart(s.anchor, shift);
+  const tool = calendarTool(runtime, s, dateButton, String(first));
   const following = monthStart(s.anchor, shift + 1);
   const firstDate = dateOf(first);
   const year = firstDate.getFullYear();
@@ -1056,14 +1087,14 @@ const Month = memo(function Month({ runtime, schedule, restoreFocus, dateButton 
       toolbar={!s.wide ? (
         <div role="toolbar" aria-label="Calendar tools" className="mb-3 flex items-center justify-between gap-1.5">
           <div className="flex items-center gap-1.5">
-            <button type="button" aria-label="Today" disabled={!canClose && !view.can({ type: "goToday" })} onClick={() => void goToday()} className={phoneToolButton}>
+            <button type="button" aria-label="Today" {...tool({ type: "goToday" })} disabled={!canClose && !view.can({ type: "goToday" })} onClick={() => void goToday()} className={phoneToolButton}>
               <CalendarDays aria-hidden />Today
             </button>
-            <button type="button" aria-label="Search events" disabled={!canClose && !view.can({ type: "openSearch" })} onClick={() => void openSearch()} className={phoneToolButton}>
+            <button type="button" aria-label="Search events" {...tool({ type: "openSearch" })} disabled={!canClose && !view.can({ type: "openSearch" })} onClick={() => void openSearch()} className={phoneToolButton}>
               <Search aria-hidden />Search
             </button>
           </div>
-          <button type="button" aria-label="Refresh calendar" disabled={!view.can({ type: "refresh" })} onClick={() => void doRefresh()} className={cn(focusRing, "inline-flex size-9 items-center justify-center rounded-full bg-secondary text-foreground active:bg-accent disabled:opacity-50 [&_svg]:size-4")}>
+          <button type="button" aria-label="Refresh calendar" {...tool({ type: "refresh" })} disabled={!view.can({ type: "refresh" })} onClick={() => void doRefresh()} className={cn(focusRing, "inline-flex size-9 items-center justify-center rounded-full bg-secondary text-foreground active:bg-accent disabled:opacity-50 [&_svg]:size-4")}>
             <RefreshCw aria-hidden />
           </button>
         </div>
@@ -1078,12 +1109,12 @@ const Month = memo(function Month({ runtime, schedule, restoreFocus, dateButton 
       })}>
       {s.wide ? (
         <div role="group" aria-label="Calendar view" className="mt-3 flex flex-wrap gap-2">
-          {layoutChoices.map(({ layout, label, bind }) => {
+          {views.map(({ layout, label }) => {
             const chosen = selected === layout;
             const enabled = s.overlay === "LayoutMenu" ? view.can({ type: "chooseLayout", layout }) : canClose;
             const offer = s.front && !chosen && enabled;
-            return <CalendarPill key={layout} pressed={chosen} disabled={!chosen && !enabled} ref={offer ? bind : undefined}
-              data-alpha-suite-control={offer ? "calendar-day" : undefined} onClick={chosen ? undefined : () => void choose(layout)()}>{label}</CalendarPill>;
+            return <CalendarPill key={layout} pressed={chosen} disabled={!chosen && !enabled} {...(offer ? tool({ type: "chooseLayout", layout }) : {})}
+              onClick={chosen ? undefined : () => void choose(layout)()}>{label}</CalendarPill>;
           })}
         </div>
       ) : null}

@@ -5257,7 +5257,7 @@ describe("Browser hit-test", () => {
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
   it('Works the suite reminder task draft (spec/app/reminders/editor.md, "Story: Create and edit a reminder safely")', async () => {
     await page.viewport(412, 915);
-    const world = { ...scene(), phone: true };
+    const world = { ...scene(), phone: true, now: new Date(2026, 11, 9, 23, 59, 30).getTime() };
     const privateList = "Confidential packing";
     world.reminders.lists.push({ id: "private", name: privateList, color: "accent", icon: "list", isDefault: false, order: 1, createdAtMs: world.now, updatedAtMs: world.now });
     const completed = {
@@ -5379,6 +5379,10 @@ describe("Browser hit-test", () => {
     const notesField = form.getByRole("textbox", { name: "Notes", exact: true });
     const title = "Pack before the train";
     const notes = "Put passport in the front pocket";
+    const priorDraft = suiteOffer()?.controls.find(({ label }) => label === "Today")?.id ?? "";
+    expect(priorDraft).not.toBe("");
+    await titleField.fill("Owner edit");
+    expect(suiteBridge()?.perform(priorDraft)).toBe("refused");
     await actThin("Title", title);
     await actThin("Notes", notes);
     await expect.element(titleField).toHaveValue(title);
@@ -5389,6 +5393,21 @@ describe("Browser hit-test", () => {
     await actThin("Time");
     await actThin("Due time", "14:30");
     await expect.element(form.getByLabelText("Due time", { exact: true })).toHaveValue("14:30");
+    const beforeMidnight = suiteOffer()?.controls.find(({ label }) => label === "Tomorrow")?.id ?? "";
+    expect(beforeMidnight).not.toBe("");
+    await later(alpha, 61_000);
+    expect(suiteBridge()?.perform(beforeMidnight)).toBe("refused");
+    await expect.element(form.getByLabelText("Due date", { exact: true })).toHaveValue("2026-12-15");
+    const dateChips = [["Today", "2026-12-10"], ["Tomorrow", "2026-12-11"], ["Next week", "2026-12-17"]] as const;
+    const timeChips = [["Morning (9 AM)", "09:00"], ["Afternoon (1 PM)", "13:00"], ["Evening (6 PM)", "18:00"]] as const;
+    for (const [label, date] of dateChips) {
+      await actThin(label);
+      await expect.element(form.getByLabelText("Due date", { exact: true })).toHaveValue(date);
+    }
+    for (const [label, time] of timeChips) {
+      await actThin(label);
+      await expect.element(form.getByLabelText("Due time", { exact: true })).toHaveValue(time);
+    }
 
     await actThin("Repeat");
     const repeat = page.getByRole("main", { name: "Repeat", exact: true });
@@ -5541,6 +5560,16 @@ describe("Browser hit-test", () => {
     await expect.element(page.getByRole("heading", { name: privateList, exact: true })).toBeVisible();
     await second.click();
     await expect.element(savedEditor.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(alphabetical.title);
+    await actThin("Tomorrow");
+    await actThin("Morning (9 AM)");
+    const privateTiming = suiteOffer();
+    const presets = [...dateChips, ...timeChips];
+    expect(privateTiming?.controls.filter(({ label }) => presets.some(([name]) => name === label)))
+      .toEqual(presets.map(([label]) => ({ role: "toggle", label, id: expect.any(String) as unknown })));
+    expect(JSON.stringify(privateTiming)).not.toMatch(/Alphabetical errand|Private envelope directions|2026-12-|09:00/u);
+    await actThin("Morning (9 AM)");
+    await expect.element(savedEditor.getByLabelText("Due date", { exact: true })).toHaveValue("2026-12-11");
+    await expect.element(savedEditor.getByLabelText("Due time", { exact: true })).toHaveValue("09:00");
     await savedEditor.getByRole("button", { name: "Back", exact: true }).click();
     await expect.element(second).toBeVisible();
     expect([writes, [...world.reminders.scheduled]]).toEqual([[], schedules]);
@@ -10924,6 +10953,7 @@ describe("Browser hit-test", () => {
   }, 30_000);
 
   // spec/app/calendar/index.md, "Picking a day in the week strip or the month dialog shows that day's timeline"; spec/app/calendar/index.md, "Today comes back to today"; spec/app/calendar/index.md, "Opening a reminder shows that reminder by itself until I go back"; spec/app/calendar/index.md, "Choosing a layout closes the menu, and the agenda goes back to today"
+  // spec/app/calendar/index.md, "The owner reads again whenever a source can be read"; spec/app/calendar/index.md, "Search and the Calendars sheet open over the days, never over an open event"
   it('Chooses a suite Calendar date (spec/app/calendar/index.md, "Story: See my days")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true, image: true, now: new Date(2026, 10, 25, 8).getTime() };
@@ -11037,6 +11067,49 @@ describe("Browser hit-test", () => {
     await expect.element(today).not.toBeInTheDocument();
     expect(JSON.stringify(suiteOffer())).not.toContain("Private event on today's date");
 
+    await actThin("Thursday, November 26, 2026");
+    await actThin("Schedule view");
+    const scheduleView = page.getByRole("region", { name: "Schedule", exact: true });
+    await expect.element(scheduleView).toBeVisible();
+    await expect.element(scheduleView.getByRole("heading", { name: "Today · Wednesday, November 25", exact: true })).toBeVisible();
+    expect(JSON.stringify(suiteOffer())).not.toContain("Private event on today's date");
+    await actThin("Day view");
+    await expect.element(week.getByRole("button", { name: "W 25", exact: true })).toHaveAttribute("aria-current", "date");
+
+    await actThin("Thursday, November 26, 2026");
+    await actThin("Choose date: November");
+    const oldSearch = suiteOffer()?.controls.find(({ label }) => label === "Search events")?.id ?? "";
+    expect(oldSearch).not.toBe("");
+    await next.click();
+    await expect.element(month).toHaveValue("11");
+    expect(suiteBridge()?.perform(oldSearch)).toBe("refused");
+    await actThin("Today");
+    await expect.element(chooser).not.toBeInTheDocument();
+    await expect.element(week.getByRole("button", { name: "W 25", exact: true })).toHaveAttribute("aria-current", "date");
+    await expect.element(page.getByRole("button", { name: /^Private event on today's date,/ })).toBeVisible();
+
+    await actThin("Choose date: November");
+    const readsBeforeRefresh = [...world.calendar.eventReads];
+    world.calendar.dayReadFails = true;
+    const failedRefresh = suiteOffer()?.controls.find(({ label }) => label === "Refresh calendar")?.id ?? "";
+    expect(suiteBridge()?.perform(failedRefresh)).toBe("pending");
+    const readError = page.getByText("Couldn't load day", { exact: true });
+    await expect.element(readError).toBeVisible();
+    expect(suiteBridge()?.status(failedRefresh)).not.toBe("applied");
+    world.calendar.dayReadFails = false;
+    await actThin("Choose date: November");
+    await actThin("Refresh calendar");
+    expect(world.calendar.eventReads).toEqual([...readsBeforeRefresh, "list", "list"]);
+    await expect.element(readError).not.toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: /^Private event on today's date,/ })).toBeVisible();
+    expect(JSON.stringify(suiteOffer())).not.toContain("Private event on today's date");
+    await actThin("Choose date: November");
+    await actThin("Search events");
+    await fillThin({ label: "Search events", value: "zzzz", layer: "calendar-search", role: "searchbox" });
+    await expect.element(page.getByText("No matching events", { exact: true })).toBeVisible();
+    await actThin("Close search");
+    await expect.element(week.getByRole("button", { name: "W 25", exact: true })).toHaveAttribute("aria-current", "date");
+
     await actThin("Choose date: November");
     await actThin("Next month");
     await actThin("Monday December 28");
@@ -11081,7 +11154,6 @@ describe("Browser hit-test", () => {
     await january.click();
     expect(suiteBridge()?.perform(scheduleControl?.id ?? "")).toBe("refused");
     await actThin("Schedule");
-    const scheduleView = page.getByRole("region", { name: "Schedule", exact: true });
     await expect.element(scheduleView).toBeVisible();
     await expect.element(scheduleView.getByRole("heading", { name: "Today · Wednesday, November 25", exact: true })).toBeVisible();
     await expect.element(scheduleView.getByRole("button", { name: /Private event on today's date$/ })).toBeVisible();
