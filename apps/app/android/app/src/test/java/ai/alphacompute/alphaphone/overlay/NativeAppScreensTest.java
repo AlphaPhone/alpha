@@ -298,6 +298,13 @@ public final class NativeAppScreensTest {
         assertNull(parse("files", "files-library", button("Browse storage")));
         assertNotNull(parse("clock", "clock-stopwatch", button("Pause")));
         assertNull(parse("clock", "clock-alarms", button("Pause")));
+        var tab = AlphaIpcContract.screenRead("What tab is currently active here?");
+        var world = parse("clock", "clock-world", button("World"), button("Alarms"));
+        assertEquals("World Clock is open in Clock.", world.summary(tab, "Clock"));
+        assertFalse(screen(world).has("tab"));
+        assertEquals("Photo library is open in Photos.", parse("photos", "photos-all", button("Albums")).summary(tab, "Photos"));
+        assertEquals("I can’t tell which tab is selected here.",
+            parse("photos", "photos-album", button("Back to albums")).summary(tab, "Photos"));
         var durations = AlphaIpcContract.screenRead("Which preset durations can I choose here?");
         for (String label : List.of("1m", "3m", "5m", "10m", "15m", "30m")) {
             var preset = new Control("option", label);
@@ -521,7 +528,12 @@ public final class NativeAppScreensTest {
         var receive = button("Receive");
         var add = button("Add pass");
         assertNotNull(parse("wallet", layer, passes, receive));
-        var visible = screen(parse("wallet", layer, crypto, add)).getJSONArray("controls");
+        var wallet = parse("wallet", layer, crypto, add);
+        var sections = screen(wallet);
+        assertEquals("Wallet has the “Passes & Cards” tab selected.",
+            wallet.summary(AlphaIpcContract.screenRead("Which tab is selected?"), "Wallet"));
+        assertEquals("Passes & Cards", sections.getString("tab"));
+        var visible = sections.getJSONArray("controls");
         assertEquals(3, visible.length());
         assertEquals("Add pass", visible.getJSONObject(0).getString("label"));
         assertEquals("tab", visible.getJSONObject(2).getString("role"));

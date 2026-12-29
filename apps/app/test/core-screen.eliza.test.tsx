@@ -66,6 +66,11 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
   let activeDraft: (typeof draftThrough)[number] | undefined;
   let draft: string;
   let prompts = false;
+  const clockTabs = {
+    tab: "Timers", actionable: [1],
+    controls: [{ role: "tab", label: "Timers", value: "selected" }, { role: "tab", label: "Alarms" }],
+  };
+  let clockScreen = clockTabs;
   const draftName = "Reviewed Core folder";
   const prepared: string[] = [];
   const createdFolders: string[] = [];
@@ -120,6 +125,8 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
             { role: "option", label: "High priority", value: "selected" },
             { role: "option", label: "All priorities", value: "Kept on this phone" },
           ],
+        } : view === "clock" && !activeDraft ? {
+          view, layer: "clock-timers", revision: actions.length + 1, lease, ...clockScreen,
         } : activeDraft ? {
           view, layer: activeDraft.layer, revision: actions.length + 1, lease, actionable: [0], requiresOwnerReview: [0],
           controls: [
@@ -275,6 +282,38 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
       { role: "option", label: "All priorities" },
     ] } } });
     expect(menu).not.toContain("Kept on this phone");
+    expect(actions).toHaveLength(3);
+    expect(receipts()).toHaveLength(3);
+
+    view = "clock";
+    const tabs = "Which tab is selected?";
+    await mine.script({ kind: "text", parts: ["[answer] Timers."] }, tabs);
+    lease = crypto.randomUUID();
+    sendEvent?.("turn", { id: "clock-tabs", text: tabs, conversation });
+    await onScreen(() => expect(replies.find(({ id, kind }) => id === "clock-tabs" && kind === "finished")).toBeDefined(), 60_000);
+    const clock = exchanges.find(({ path, asked }) => path.endsWith("/messages/stream") && asked.includes(tabs))?.asked;
+    const tabRequest: unknown = JSON.parse(clock ?? "{}");
+    expect(tabRequest).toMatchObject({ metadata: { screen: { view: "clock", layer: "clock-timers", tab: "Timers", controls: [
+      { role: "tab", label: "Timers", value: "selected" },
+      { role: "tab", label: "Alarms" },
+    ] } } });
+    expect(clock).not.toContain(lease);
+    const streams = exchanges.filter(({ path }) => path.endsWith("/messages/stream")).length;
+    lease = crypto.randomUUID();
+    sendEvent?.("turn", { id: "already-active", text: "Press Timers", conversation });
+    await onScreen(() => expect(replies.find(({ id }) => id === "already-active"))
+      .toMatchObject({ kind: "finished", text: "That control isn’t available to Ask Alpha on this screen." }));
+    for (const invalid of [
+      { ...clockTabs, tab: "Kept on this phone" },
+      { ...clockTabs, actionable: [0, 1] },
+      { ...clockTabs, actionable: [], controls: clockTabs.controls.map((control) => ({ ...control, value: "selected" })) },
+    ]) {
+      clockScreen = invalid;
+      lease = crypto.randomUUID();
+      sendEvent?.("turn", { id: lease, text: tabs, conversation });
+      await onScreen(() => expect(replies.find(({ id }) => id === lease)).toMatchObject({ kind: "unavailable" }));
+    }
+    expect(exchanges.filter(({ path }) => path.endsWith("/messages/stream"))).toHaveLength(streams);
     expect(actions).toHaveLength(3);
     expect(receipts()).toHaveLength(3);
 

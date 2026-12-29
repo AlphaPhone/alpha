@@ -715,6 +715,8 @@ class OverlayStateTest {
         assertTrue(followUp.turns.last().answer.startsWith("I haven’t scrolled. "))
         val fields = AssistSheetReducer.executeChatTurn(followUp, liveTransport, "List the visible fields")
         assertTrue(fields.turns.last().let { it.isLocal && !it.isPending && it.receipts.isEmpty() && it.answer.contains("couldn’t see") })
+        val tab = AssistSheetReducer.executeChatTurn(fields, liveTransport, "Which tab is selected?")
+        assertTrue(tab.turns.last().let { it.isLocal && !it.isPending && it.receipts.isEmpty() && it.answer.contains("couldn’t see") })
         assertEquals(1, sentPrompts.size)
 
         val stagedRead = AssistSheetReducer.beginSubmission(prepared, "Look at my screen", AssistSheetReducer.SubmissionOrigin.Launch)

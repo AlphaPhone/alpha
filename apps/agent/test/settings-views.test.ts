@@ -24,7 +24,7 @@ import {
   ALPHA_DIRECT_DEVICE_OPS,
   ALPHA_LAYER0_DOMAIN_TOOLS,
 } from "../src/plugins/app-guide.ts";
-import { createAlphaAppsPlugin } from "../src/plugins/index.ts";
+import { createAlphaAppsPlugin, wrapViewsNaturalReply } from "../src/plugins/index.ts";
 import { HOST_NOTE_SEPARATOR } from "../src/plugins/local-compactor.ts";
 import { exactScreenTool, planScreenTurn } from "../src/plugins/screen-premodel.ts";
 import type { AgentAction } from "../src/plugins/types.ts";
@@ -72,7 +72,10 @@ async function beginSettingsTurn(
   return session;
 }
 
-function createFakeViewsAction(preparedViews: Array<{ readonly viewId: string; readonly label: string }>): AgentAction {
+function createFakeViewsAction(
+  preparedViews: Array<{ readonly viewId: string; readonly label: string }>,
+  response: { readonly clientId?: string; readonly subview?: string; readonly handoffId?: string } = {},
+): AgentAction {
   const action: AgentAction = {
     name: "VIEWS",
     description: "Show one of the owner's views (id, label, or alias).",
@@ -118,10 +121,13 @@ function createFakeViewsAction(preparedViews: Array<{ readonly viewId: string; r
           viewPath: matched.path,
           viewType: "gui",
           label: matched.label,
+          completedActionDelivered: false,
+          completedActionHandoffId: response.handoffId ?? `req-${preparedViews.length}`,
+          ...(response.subview === undefined ? {} : { subview: response.subview }),
           navigationPrepared: true,
           navigationBinding: {
             requestId: `req-${preparedViews.length}`,
-            clientId: "alpha-headless-client",
+            clientId: response.clientId ?? "alpha-headless-client",
             viewId: matched.id,
             viewType: "gui",
             installationId: "inst-1",
@@ -466,7 +472,7 @@ describe("Settings view routing guard (SET02)", () => {
     const agentId = stringToUuid("set02-premodel-agent");
     const ownerId = stringToUuid("set02-premodel-owner");
     const roomId = stringToUuid("set02-premodel-room");
-    const clientId = "local-client";
+    const clientId = "alpha-headless-client";
     const msgId = stringToUuid("set02-premodel-msg");
 
     const message: Memory & { readonly id: UUID } = {
@@ -495,7 +501,9 @@ describe("Settings view routing guard (SET02)", () => {
       },
     };
 
+    const viewsAction = createFakeViewsAction([]);
     const runtime = {
+      actions: [viewsAction],
       agentId,
       character: { name: "Alpha" },
       adapter: {},
@@ -506,6 +514,7 @@ describe("Settings view routing guard (SET02)", () => {
           : null,
     } as unknown as AgentRuntime;
 
+    wrapViewsNaturalReply(runtime);
     configurePlannerProfile(runtime, { coreTools: ["VIEWS"] });
     const port = deviceTurnPort(runtime, () => Effect.succeed(deviceOwner(agentId, ownerId)), {
       viewsAllowed: true,
@@ -540,17 +549,28 @@ describe("Settings view routing guard (SET02)", () => {
             finishReason: "tool_calls",
             toolCalls: [{ name: "VIEWS", arguments: { cue: "", view: "sound" } }],
           });
+          const open = () => viewsAction.handler(runtime, message, undefined, { parameters: { view: "sound" } });
+          expect(await open()).toMatchObject({
+            success: true, turnComplete: true, userFacingText: "Opening Sound Settings.",
+            values: { navigationBinding: { clientId, viewId: "sound" }, completedActionDelivered: false },
+          });
+          expect((await open()).turnComplete).toBeUndefined();
         });
       });
     } finally {
       await session.end();
     }
 
-    const runHostedScreen = async (
+    const runLoopbackScreen = async (
       seed: string,
       prompt: string,
       metadataOverrides: Record<string, unknown>,
       storedScreenOverride?: Record<string, unknown>,
+      dispatch?: {
+        readonly view: string;
+        readonly prepared?: Parameters<typeof createFakeViewsAction>[1];
+        readonly previous?: boolean;
+      },
     ) => {
       const turnId = stringToUuid(`set02-premodel-${seed}`);
       const baseMeta = {
@@ -558,7 +578,7 @@ describe("Settings view routing guard (SET02)", () => {
         voiceUi: {
           viewDelivery: "completed-action",
           uiClientId: clientId,
-          uiViews: ["home", "settings", "display", "sound", "battery", "permissions"],
+          uiViews: ["home", "clock", "settings", "display", "sound", "battery", "permissions", "updates"],
         },
         screen: { view: "home", revision: 3, truncated: false, text: "Home", controls: [] },
         ...metadataOverrides,
@@ -577,37 +597,68 @@ describe("Settings view routing guard (SET02)", () => {
               metadata: { ...baseMeta, screen: storedScreenOverride },
             },
           }) as Memory & { readonly id: UUID };
+      const show = createFakeViewsAction([], dispatch?.prepared);
       const rt = {
         ...runtime,
+        actions: [show],
         getMemoryById: (id: UUID) => Promise.resolve(id === turnId ? storedMsg : null),
       } as unknown as AgentRuntime;
+      wrapViewsNaturalReply(rt);
       configurePlannerProfile(rt, { coreTools: ["VIEWS"] });
       const rtPort = deviceTurnPort(rt, () => Effect.succeed(deviceOwner(agentId, ownerId)), {
         viewsAllowed: true,
         completesReads: false,
       });
       const rtSession = await beginSettingsTurn(rtPort, turnMsg);
-      const hostedParams: Record<string, unknown> = {
+      const params: Record<string, unknown> = {
         toolChoice: "auto",
         tools: [viewsTool],
         messages: [{ role: "user", content: `${prompt}${HOST_NOTE_SEPARATOR}Host note` }],
       };
       try {
-        await rtSession.run(async () => {
-          await runWithTrajectoryContext({ messageId: turnId, roomId }, async () => {
-            await planScreenTurn(rt, hostedParams, roomId);
+        const reply = await rtSession.run(async () => runWithTrajectoryContext({ messageId: turnId, roomId }, async () => {
+          await planScreenTurn(rt, params, roomId);
+          if (!dispatch) return undefined;
+          const first = await show.handler(rt, turnMsg, undefined, {
+            parameters: { view: dispatch.view },
+            actionContext: { previousResults: dispatch.previous ? [{ success: true }] : [] },
           });
-        });
+          const retry = await show.handler(rt, turnMsg, undefined, { parameters: { view: "clock" } });
+          expect(retry.turnComplete).toBeUndefined();
+          return first;
+        }));
+        return { ...params, reply };
       } finally {
         await rtSession.end();
       }
-      return hostedParams;
     };
 
-    expect(await runHostedScreen("happy", "Open Sound settings", {})).toMatchObject({
+    expect(await runLoopbackScreen("happy", "Open Sound settings", {})).toMatchObject({
       toolChoice: "required",
       tools: [{ name: "VIEWS", parameters: { properties: { view: { enum: ["sound"] } } } }],
     });
+    expect(await runLoopbackScreen("clock", "Open Clock", {}, undefined, { view: "clock" })).toMatchObject({
+      toolChoice: "required",
+      reply: {
+        success: true, turnComplete: true, userFacingText: "Opening Clock.",
+        values: { navigationBinding: { clientId, viewId: "clock" }, completedActionDelivered: false },
+      },
+    });
+    for (const [seed, dispatch] of [
+      ["wrong-client", { view: "clock", prepared: { clientId: "other-client" } }],
+      ["wrong-request", { view: "clock", prepared: { handoffId: "another-request" } }],
+      ["wrong-view", { view: "display" }],
+      ["subview", { view: "clock", prepared: { subview: "nested" } }],
+      ["prior-step", { view: "clock", previous: true }],
+      ["failed", { view: "missing" }],
+    ] as const) {
+      const result = await runLoopbackScreen(seed, "Open Clock", {}, undefined, dispatch);
+      expect(result).toMatchObject({ toolChoice: "required", reply: { success: seed !== "failed" } });
+      expect(result.reply).not.toHaveProperty("turnComplete");
+    }
+    const update = await runLoopbackScreen("check", "Check for updates", {}, undefined, { view: "updates" });
+    expect(update).toMatchObject({ toolChoice: "required", reply: { success: true } });
+    expect(update.reply).not.toHaveProperty("turnComplete");
 
     for (const [seed, prompt, overrides, storedScreen] of [
       ["pending-reviews", "Open Sound settings", { pendingReviews: [{}] }, undefined],
@@ -687,7 +738,7 @@ describe("Settings view routing guard (SET02)", () => {
         undefined,
       ],
     ] as const) {
-      expect(await runHostedScreen(seed, prompt, overrides, storedScreen)).toMatchObject({
+      expect(await runLoopbackScreen(seed, prompt, overrides, storedScreen)).toMatchObject({
         toolChoice: "auto",
       });
     }

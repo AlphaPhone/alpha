@@ -181,6 +181,7 @@ public final class AlphaControlPolicy {
         exactTokens.add("passcode");
         exactTokens.add("passphrase");
         exactTokens.add("passkey");
+        exactTokens.add("pin");
         exactTokens.add("pincode");
         exactTokens.add("otp");
         exactTokens.add("totp");
@@ -194,15 +195,6 @@ public final class AlphaControlPolicy {
         SENSITIVE_EXACT_TOKENS = Collections.unmodifiableSet(exactTokens);
 
         SENSITIVE_EDITABLE_PHRASES = List.of(
-            "pin code",
-            "enter pin",
-            "your pin",
-            "card pin",
-            "security pin",
-            "atm pin",
-            "pin input",
-            "pin field",
-            "pin entry",
             "verification code",
             "one time code",
             "one time password",
@@ -391,10 +383,7 @@ public final class AlphaControlPolicy {
         }
         String shortId = extractResourceShortId(resourceId);
         if (editable) {
-            if (isShortIdPinField(shortId)) return true;
-            return matchesSensitiveMetadata(shortId, SENSITIVE_EXACT_TOKENS, SENSITIVE_EDITABLE_PHRASES)
-                || matchesSensitiveMetadata(hintText, SENSITIVE_EXACT_TOKENS, SENSITIVE_EDITABLE_PHRASES)
-                || matchesSensitiveMetadata(contentDescription, SENSITIVE_EXACT_TOKENS, SENSITIVE_EDITABLE_PHRASES);
+            return isSensitiveFieldLabel(shortId) || isSensitiveFieldLabel(hintText) || isSensitiveFieldLabel(contentDescription);
         }
         return matchesSensitiveMetadata(shortId, SENSITIVE_DISPLAY_RESOURCE_TOKENS, SENSITIVE_DISPLAY_RESOURCE_PHRASES);
     }
@@ -405,11 +394,8 @@ public final class AlphaControlPolicy {
         return slash >= 0 && slash + 1 < resourceId.length() ? resourceId.substring(slash + 1) : resourceId;
     }
 
-    private static boolean isShortIdPinField(String shortId) {
-        String normalized = normalizeFieldTokens(shortId);
-        if (normalized.isEmpty()) return false;
-        if ("pin".equals(normalized)) return true;
-        return normalized.startsWith("pin ") || normalized.endsWith(" pin") || normalized.contains(" pin ");
+    static boolean isSensitiveFieldLabel(String label) {
+        return matchesSensitiveMetadata(label, SENSITIVE_EXACT_TOKENS, SENSITIVE_EDITABLE_PHRASES);
     }
 
     private static String normalizeFieldTokens(String raw) {

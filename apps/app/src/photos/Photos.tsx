@@ -575,7 +575,9 @@ function useBuiltInAlbumOpen({ runtime, state, gridRef, catalogShelf }: {
   return { bind, press };
 }
 
-function useAlbumGridOpen({ runtime, state, gridRef, catalogShelf, openFromGrid }: {
+// spec/app/photos/viewer.md, "Story: Look at a photo or video"
+function usePhotoGridOpen({ runtime, state, gridRef, gridLayer, catalogShelf, openFromGrid }: {
+  readonly gridLayer: string;
   readonly runtime: PhotosProps["runtime"];
   readonly state: PhotosState;
   readonly gridRef: RefObject<HTMLDivElement | null>;
@@ -605,7 +607,7 @@ function useAlbumGridOpen({ runtime, state, gridRef, catalogShelf, openFromGrid 
         && live.access === state.access && live.videos === state.videos && catalogShelf.snapshot().rows.get(number) === row;
     };
     const guard = (live: ViewerState) => live.visible && live.open === 0 && live.read.ticket === before.read.ticket && sameGrid()
-      && grid.dataset.alphaSuiteLayer === albumGridLayer && grid.contains(line) && line.children.item(index - start) === button
+      && grid.dataset.alphaSuiteLayer === gridLayer && grid.contains(line) && line.children.item(index - start) === button
       && button.dataset.alphaMediaKey === String(number) && button.dataset.alphaMediaPosition === String(index + 1)
       && !button.disabled && !isScreenTargetProtected(button) && screenFullyVisible(button);
     if (!guard(before)) return undefined;
@@ -1197,14 +1199,14 @@ function PhotosReady({
     ? [state.album, state.library.ticket].join("/") : undefined;
   const offersAlbumBack = albumVisit !== undefined && albumLayer !== undefined && opened === 0 && owner(closeAlbumEvent);
   const openBuiltInAlbum = useBuiltInAlbumOpen({ runtime, state, gridRef, catalogShelf });
-  const openAlbumGrid = useAlbumGridOpen({ runtime, state, gridRef, catalogShelf, openFromGrid });
-  const offersMedia = album !== undefined && state.tab === "Albums" && opened === 0 && ordinaryLibrary && !browser
-    && unlocked(state) && still(state) && state.shelf.write.outcome !== "Sent";
+  const openGrid = usePhotoGridOpen({ runtime, state, gridRef, gridLayer: photosGridLayer, catalogShelf, openFromGrid });
+  const offersMedia = gridShowing && opened === 0 && !browser && unlocked(state) && still(state)
+    && state.selected.length === 0 && state.shelf.write.outcome !== "Sent";
   const offersBuiltInAlbum = albumList && albumVisit !== undefined && opened === 0 && unlocked(state) && !state.memory
     && state.library.status === "Loaded" && still(state) && state.shelf.write.outcome !== "Sent";
   const cancelSelection = () => inTrash ? binTalk({ type: "endSelect" }) : talk({ type: "endSelect" });
   const inner = Boolean(selection) || inTrash || album !== undefined;
-  const header = <AppHeader title={title} withholdTitle={offersMedia} detail={inner} className={cn("shrink-0", inner ? launcherInnerHeader : launcherFirstHeader)}
+  const header = <AppHeader title={title} withholdTitle={offersMedia && album !== undefined} detail={inner} className={cn("shrink-0", inner ? launcherInnerHeader : launcherFirstHeader)}
     leading={inner ? <Button variant="ghost" size="icon" aria-label={selection ? "Cancel selection" : "Back to albums"}
       key={cancelStage ?? "photos-back"}
       ref={cancelStage === undefined ? offersAlbumBack ? (button) => bindAlbumBack(button, albumVisit) : undefined : (button) => bindSelectionStage(button, cancelStage, "grid")}
@@ -1281,7 +1283,7 @@ function PhotosReady({
           albumOpen={offersBuiltInAlbum ? openBuiltInAlbum : undefined} />}
         {!albumList && (rows.length > 0 || canMore) &&
           <MediaGrid rows={rows} runtime={runtime} revision={inTrash ? bin.revision : state.revision} trash={inTrash} density={state.density} resize={resize} selection={selection ? selectedSet : undefined} grouped={!album && !inTrash}
-            day={startOfDay(latest)} now={inTrash ? latest : undefined} open={openAlbumGrid.press} screen={offersMedia ? openAlbumGrid.screen : undefined}
+            day={startOfDay(latest)} now={inTrash ? latest : undefined} open={openGrid.press} screen={offersMedia ? openGrid.screen : undefined}
             start={!selection && canStart ? startWith : undefined} more={canMore ? more : undefined} />}
         {status === "Loading" && <div role="status" aria-label="Loading photos" className="grid place-items-center p-5"><Spinner /></div>}
         {status === "Loaded" && !secure && !albumList && rows.length === 0 && <EmptyState className="gap-2.5 px-6 pt-35"

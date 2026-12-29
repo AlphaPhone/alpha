@@ -2935,7 +2935,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         const ask = async (
           text: string,
           options: {
-            readonly hosted?: boolean;
+            readonly hosted?: boolean | "generate";
             readonly cloudProvider?: boolean;
             readonly hostScreen?: string;
             readonly history?: readonly { role: string; content: string | readonly unknown[] }[];
@@ -3037,7 +3037,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
                 provider: options.cloudProvider ? "eliza-cloud" : "alpha-local-llm",
                 roomId: options.otherRoom ? stringToUuid("different-room") : roomId, params,
               });
-              return params;
+              return options.hosted === "generate" ? loopbackController.generate(params, runtime) : params;
             }
             if (options.image && options.describeFirst) {
               await controller.describeImage({ imageUrl: `data:image/png;base64,${options.image}`, prompt: text }, runtime);
@@ -3493,6 +3493,13 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(readOnly).toMatchObject({ toolChoice: "none", tools: [], maxTokens: 256 });
         expect(JSON.stringify(readOnly)).toMatch(/Add city.*Search cities/u);
         expect(JSON.stringify(readOnly)).not.toMatch(/London|New York|Unlisted|Close add city/u);
+        const panelAnswer = "[answer] Add city is open in Clock. Field “Search cities”.";
+        const localPicker = { ...picker, hosted: "generate" } as const;
+        expect(await ask(cityQuestion, localPicker)).toBe(panelAnswer);
+        for (const change of [{ expired: true }, { staleReadback: true }, { readingSource: "telegram" },
+          { hostScreen: "view: clock\nin front of the view: Add city" }] as const) {
+          expect(await ask(cityQuestion, { ...localPicker, ...change })).toBe("[answer] The current screen description is unavailable.");
+        }
         const slimmed = await ask(cityQuestion, { ...picker, system: "You are Alpha. " + "x".repeat(4000), maxTokens: 4096 });
         expect(slimmed).toMatchObject({ toolChoice: "none", tools: [], maxTokens: 256 });
         expect(String((slimmed as { system?: string }).system ?? "").length).toBeLessThan(200);
@@ -3796,6 +3803,52 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         });
         expect(activeTab).toMatchObject({ toolChoice: "none", tools: [], messages: [{}] });
         expect(activeTab).toHaveProperty("messages.0.content", expect.stringContaining("World” tab selected"));
+        const library = {
+          view: "photos", reading: { layer: "photos-sections", text: "", tab: "Library" },
+          displayed: [
+            { role: "tab", label: "Library", value: "selected" }, { role: "tab", label: "Albums" },
+            { role: "button", label: "Open media in position 3" },
+          ],
+        } as const;
+        const tabReads = inferred;
+        for (const question of ["Which tab is selected?", "What tab is currently active?"]) {
+          expect(await ask(question, library)).toMatchObject({ text: "[answer] Photos has the “Library” tab selected.", toolCalls: [] });
+        }
+        const worldSection = {
+          view: "clock", reading: { layer: "clock-world", text: "World Clock" },
+          displayed: [{ role: "button", label: "Alarms" }, { role: "button", label: "World" }],
+        } as const;
+        expect(await ask("Which tab is selected?", worldSection)).toMatchObject({ text: "[answer] World Clock is open in Clock.", toolCalls: [] });
+        const driveSection = {
+          view: "drive", reading: { layer: "Drive", text: "Files · My Drive", tab: "Files · My Drive" },
+          displayed: [{ role: "button", label: "Home" }],
+        } as const;
+        expect(await ask("Which tab is selected?", driveSection)).toMatchObject({ text: "[answer] Files · My Drive is open in Drive.", toolCalls: [] });
+        expect(await ask("Which tab is selected?", { ...driveSection, reading: { ...driveSection.reading, tab: "Home" } })).toMatchObject(unavailable);
+        for (const invalid of [
+          { reading: { layer: "clock-world", text: "Private title" } },
+          { reading: { layer: "clock-edit-alarm", text: "Edit alarm" } },
+          { reading: { ...worldSection.reading, tab: "Alarms" }, displayed: [{ role: "tab", label: "Alarms", value: "selected" }] },
+          { displayed: [{ role: "tab", label: "Alarms", value: "selected" }] },
+          { sensitive: true },
+        ] as const) expect(await ask("Which tab is selected?", { ...worldSection, ...invalid })).toMatchObject(unavailable);
+        for (const invalid of [
+          { reading: { ...library.reading, tab: "Albums" } },
+          { displayed: [...library.displayed, { role: "tab", label: "Other", value: "selected" }] },
+          { displayed: [{ ...library.displayed[0], disabled: true }] },
+          { sensitive: true },
+        ] as const) expect(await ask("Which tab is selected?", { ...library, ...invalid })).toMatchObject(unavailable);
+        expect(inferred).toBe(tabReads);
+        const sharedSection = await ask("Which tab is selected?", { ...worldSection, hosted: true, hostScreen: "view: clock\nvisible text:\nWorld Clock" });
+        expect(sharedSection).toHaveProperty("messages.0.content", expect.stringContaining("World Clock is open in Clock."));
+        const hiddenSection = await ask("Which tab is selected?", { ...worldSection, hosted: true, hostScreen: 'view: clock\n- button "Alarms"' });
+        expect(hiddenSection).toMatchObject({ toolChoice: "none", tools: [] });
+        expect(JSON.stringify(hiddenSection)).not.toContain("World Clock");
+        const hiddenTab = await ask("Which tab is active?", { ...library, hosted: true, hostScreen: 'view: photos\n- tab "Albums"' });
+        expect(hiddenTab).toMatchObject({ toolChoice: "none", tools: [] });
+        expect(JSON.stringify(hiddenTab)).not.toMatch(/Library|Open media/u);
+        expect(await ask("Press Open media in position 3", library)).toMatchObject(proposal({ type: "screen_press", label: "Open media in position 3" }));
+        await expectUnavailable("Press Open media in position 1", library);
         const whichOptions = "Which options are selected?";
         const sorting = {
           view: "reminders", reading: { layer: "Sort and filter", text: "" },
@@ -4408,10 +4461,13 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           .not.toContain("New tab");
         expect(await ask(oneButton + " and press it", sharedButton)).toMatchObject({ toolChoice: "auto" });
         selection = () => ({ text: "2" });
-        for (const askForNames of ["List the field names", cityQuestion]) {
-          expect(await ask(askForNames, busyPicker)).toMatchObject({ text: "[answer] Field “Search cities”.", toolCalls: [] });
-          expect(JSON.stringify(selections.at(-1)?.messages)).not.toMatch(/result position|Close add city|London/u);
+        expect(await ask("List the field names", busyPicker)).toMatchObject({ text: "[answer] Field “Search cities”.", toolCalls: [] });
+        expect(JSON.stringify(selections.at(-1)?.messages)).not.toMatch(/result position|Close add city|London/u);
+        const priorSelections = selections.length;
+        for (const words of [cityQuestion, "What screen is visible and what are the labels of its fields?"]) {
+          expect(await ask(words, busyPicker)).toMatchObject({ text: panelAnswer, toolCalls: [] });
         }
+        expect(selections).toHaveLength(priorSelections);
         const unshared = await ask(fields, { ...picker, hostScreen: 'view: clock\n- button "Close add city"' });
         expect(JSON.stringify(unshared)).toContain("The screen description is partial.");
         expect(JSON.stringify(unshared)).not.toMatch(/Search cities|Close add city|London/u);

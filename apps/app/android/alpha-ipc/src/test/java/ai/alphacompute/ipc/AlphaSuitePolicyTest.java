@@ -44,6 +44,51 @@ public final class AlphaSuitePolicyTest {
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test public void signedTabsPublishOneExplicitPublicSelectionAlongsideTheOtherTabAction() {
+        var policy = AlphaSuitePolicy.defaults();
+        var files = new SuiteScreenObservation.Profile(policy.ruleForView("Files"), SuiteScreenObservation.APP_ACTION);
+        record Section(String view, String layer, String active, String other, String withheld) {}
+        String id = "c54c40df-7eb4-4cfe-ad11-6095294b63c2";
+        String selected = "\"value\":\"selected\"";
+        String handle = "\"id\":\"" + id + "\"";
+        for (var section : List.of(
+            new Section("Browser", "browser-library", "History", "Bookmarks", "Downloads"),
+            new Section("Clock", "clock-world", "World", "Alarms", "Timers"),
+            new Section("Clock", "clock-alarms", "Alarms", "Timers", "Stopwatch"),
+            new Section("Clock", "clock-timers", "Timers", "Stopwatch", "World"),
+            new Section("Clock", "clock-stopwatch", "Stopwatch", "World", "Alarms"),
+            new Section("Phone", "phone-tabs", "Recents", "Keypad", "Voicemail"),
+            new Section("Phone", "phone-keypad", "Keypad", "Recents", "Contacts"),
+            new Section("Photos", "photos-sections", "Library", "Albums", "Memory"),
+            new Section("Slack", "slack-sections", "DMs", "All", "Private channel"),
+            new Section("Telegram", "telegram-chat-filters", "Personal", "Groups", "Private folder"))) {
+            var app = policy.ruleForView(section.view());
+            var profile = new SuiteScreenObservation.Profile(app, SuiteScreenObservation.APP_ACTION);
+            String wire = """
+                {"protocol":"ai.alphacompute.screen.v1","view":"%s","layer":"%s","revision":5,
+                 "controls":[{"role":"tab","label":"%s",%s},{"role":"tab","label":"%s",%s}]}
+                """.formatted(app.id(), section.layer(), section.active(), selected, section.other(), handle);
+            var offer = SuiteScreenObservation.offer(profile, wire);
+            assertNotNull(section.layer(), offer);
+            assertEquals(List.of(new SuiteScreenObservation.Control(null, "tab", section.active(), null, false, "selected"),
+                new SuiteScreenObservation.Control(id, "tab", section.other(), null, false)), offer.controls());
+            var legacy = SuiteScreenObservation.offer(profile, wire.replace("," + selected, ""));
+            assertNotNull(legacy);
+            assertNull(legacy.controls().getFirst().value());
+            assertNull(SuiteScreenObservation.offer(new SuiteScreenObservation.Profile(app, SuiteScreenObservation.ACTION), wire));
+            assertNull(SuiteScreenObservation.offer(files, wire.replace("\"" + app.id() + "\"", "\"files\"")));
+            assertNull(SuiteScreenObservation.offer(profile, wire.replace(section.layer(), app.id() + "-other")));
+            assertNull(SuiteScreenObservation.offer(profile, wire.replace(section.active(), section.withheld())));
+            assertNull(SuiteScreenObservation.offer(profile, wire.replace("selected", "Private value")));
+            assertNull(SuiteScreenObservation.offer(profile, wire.replace("\"tab\"", "\"button\"")));
+            assertNull(SuiteScreenObservation.offer(profile, wire.replace(handle, selected)));
+            assertNull(SuiteScreenObservation.offer(profile, wire.replace(selected, selected + ",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c1\"")));
+            assertNull(SuiteScreenObservation.offer(profile, wire.replace(selected, selected + ",\"disabled\":true")));
+            assertNull(SuiteScreenObservation.offer(profile, wire.replace(selected, selected + ",\"consequence\":\"outward\"")));
+        }
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test public void acceptsOnlyPublicWalletSectionsAndPassControls() {
         var policy = AlphaSuitePolicy.defaults();
         var wallet = new SuiteScreenObservation.Profile(policy.ruleForView("Wallet"), SuiteScreenObservation.APP_ACTION);
@@ -2888,7 +2933,7 @@ public final class AlphaSuitePolicyTest {
         assertEquals("Photo album", visibleItems.publicTitle());
         assertEquals(List.of("Back to albums", "Photos tools", mediaLabel, lastLabel), visibleItems.controls().stream().map(SuiteScreenObservation.Control::label).toList());
         assertEquals(new SuiteScreenObservation.Control(mediaId, "button", mediaLabel, null, false), visibleItems.controls().get(2));
-        assertTrue(SuiteScreenObservation.opensPhotoAlbumMedia(photos, visibleItems.layer(), "button", mediaLabel));
+        assertTrue(SuiteScreenObservation.opensPhotoGridMedia(photos, visibleItems.layer(), "button", mediaLabel));
         assertNull(SuiteScreenObservation.offer(otherCarrier, albumWithMedia));
         var capture = SuiteScreenObservation.profileFor(AlphaCameraCaptureHandoff.PHOTOS_PACKAGE, AlphaCameraCaptureHandoff.PHOTOS_CAPTURE_ACTIVITY);
         assertNull(SuiteScreenObservation.offer(capture, albumWithMedia));
@@ -2916,6 +2961,35 @@ public final class AlphaSuitePolicyTest {
         assertNotNull(maximum);
         assertEquals(60, maximum.controls().size());
         assertNull(SuiteScreenObservation.offer(photos, offered.replace("[]", "[" + String.join(",", controls) + "]")));
+
+        String library = "{\"role\":\"tab\",\"label\":\"Library\"}";
+        String albums = back.replace("Back to albums", "Albums").replace("button", "tab");
+        String clear = back.replace("Back to albums", "Clear filter").replace(handle, "bdeca617-7afb-4242-905f-ca38754fbceb");
+        String items = String.join(",", controls.subList(2, 58));
+        String libraryPage = offered.replace("photos-album-grid", "photos-sections").replace("[]", "[%s]");
+        String tabs = String.join(",", library, albums);
+        String tabbed = libraryPage.formatted(String.join(",", tools, tabs, clear, items));
+        String noTabs = libraryPage.replace("photos-sections", "photos-library-grid").formatted(String.join(",", tools, clear, items));
+        for (String page : List.of(tabbed, noTabs)) {
+            var grid = SuiteScreenObservation.offer(photos, page);
+            assertNotNull(grid);
+            int headerSize = page.equals(tabbed) ? 4 : 2;
+            assertEquals(maximum.controls().subList(2, 58), grid.controls().subList(headerSize, grid.controls().size()));
+            assertTrue(SuiteScreenObservation.opensPhotoGridMedia(photos, grid.layer(), "button", mediaLabel));
+            assertNull(SuiteScreenObservation.offer(otherCarrier, page));
+            assertNull(SuiteScreenObservation.offer(capture, page));
+            assertNull(SuiteScreenObservation.offer(photos, page.replace(items, media.replace(mediaLabel, "Open media in position 01"))));
+            assertNull(SuiteScreenObservation.offer(photos, page.replace(items, media.replace("\"id\":", "\"uri\":\"content://private\",\"id\":"))));
+            assertNull(SuiteScreenObservation.offer(photos, page.replace(items, media.replace("button", "field"))));
+        }
+        assertNull(SuiteScreenObservation.offer(photos, tabbed.replace(items, items + "," + lastMedia)));
+        assertNull(SuiteScreenObservation.offer(photos, tabbed.replace(clear, clear.replace("Clear filter", "Open Favorites album"))));
+        String albumTabs = String.join(",", albums.replace("Albums", "Library"), library.replace("Library", "Albums"));
+        assertNull(SuiteScreenObservation.offer(photos, tabbed.replace(tabs, albumTabs)));
+        assertNull(SuiteScreenObservation.offer(photos, tabbed.replace(library, library.replace("}", ",\"disabled\":true}"))));
+        assertNull(SuiteScreenObservation.offer(photos, tabbed.replace(albums, library.replace("Library", "Albums"))));
+        assertNull(SuiteScreenObservation.offer(photos, libraryPage.formatted(media)));
+        assertNull(SuiteScreenObservation.offer(photos, noTabs.replace(clear, tabs)));
     }
 
     @Test public void photosNewAlbumOffersOnlyItsCurrentLocalDraft() {

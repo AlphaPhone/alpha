@@ -453,6 +453,28 @@ function retainedNavigation({ anchor, layer }: Displayed, handles: ReadonlyMap<s
   return { handle, unaffected: (record) => record.type === "childList" && anchor.contains(people) && people.contains(record.target) };
 }
 
+const publicTabSelections: ReadonlyMap<string, readonly string[]> = new Map([
+  ["browser-library", ["Bookmarks", "History"]],
+  ["clock-world", ["World"]],
+  ["clock-alarms", ["Alarms"]],
+  ["clock-timers", ["Timers"]],
+  ["clock-stopwatch", ["Stopwatch"]],
+  ["phone-tabs", ["Recents", "Keypad"]],
+  ["phone-keypad", ["Keypad"]],
+  ["photos-sections", ["Library", "Albums"]],
+  ["slack-sections", ["All", "Unread", "Mentions", "Channels", "DMs"]],
+  ["telegram-chat-filters", ["All", "Unread", "Personal", "Groups", "Channels"]],
+]);
+
+function selectedPublicTab({ layer, seen }: Displayed): SeenControl | undefined {
+  const labels = publicTabSelections.get(layer);
+  if (!labels || seen.partial) return undefined;
+  const [tab, second] = seen.controls.filter(({ control }) => control.role === "tab" && control.value === "selected");
+  if (!tab || second || tab.sharedLabel !== undefined || tab.control.disabled || tab.control.consequence !== undefined
+    || tab.element.getAttribute(controlMarker) !== "" || tab.element.hasAttribute("data-screen-value-withheld")) return undefined;
+  return labels.includes(tab.control.label) ? tab : undefined;
+}
+
 function buildSuiteRead(
   host: Window,
   wireView: string,
@@ -463,6 +485,7 @@ function buildSuiteRead(
   const handles = new Map<string, Target>();
   const review = new Map<string, ReviewTarget>();
   const messageComposer = isMessageComposer(wireView, displayed.layer);
+  const selectedTab = selectedPublicTab(displayed);
   const controls = displayed.controls.map((seen): OfferedControl => {
     const { role, disabled } = seen.control;
     if (displayed.layer === "clock-timers" && role === "button"
@@ -473,14 +496,14 @@ function buildSuiteRead(
     const label = draftField ? "Message" : seen.control.label;
     const reviewed = draftField ? "destructive" : ownerReviewConsequence(wireView, displayed.layer, seen.control);
     const consequence = reviewed ?? seen.control.consequence;
-    const action = actionOf(seen, reviewed !== undefined);
+    const selected = seen === selectedTab || (wireView === "wallet" && displayed.layer === walletSectionsLayer && seen.control.value === "selected");
+    const action = selected ? undefined : actionOf(seen, reviewed !== undefined);
     const id = action ? host.crypto.randomUUID() : undefined;
     if (action && id) handles.set(id, { seen, spot: screenSpot(displayed.seen, seen), action, ownerReview: reviewed !== undefined });
     const binding = role === "button" && consequence === preparedConsequence(wireView, displayed.layer, label)
       && screenControlRun(seen.control, true) === "ControlRunsNow"
       ? reviews.get(seen.element) : undefined;
     if (binding) review.set(host.crypto.randomUUID(), { seen, binding });
-    const selected = wireView === "wallet" && displayed.layer === walletSectionsLayer && seen.control.value === "selected";
     const repeat = action?.kind === "confirmation" ? workflowRepeatValue(wireView, displayed.layer, seen.control) : undefined;
     const value = selected ? "selected" : repeat;
     return { role, label, ...(disabled === undefined ? {} : { disabled }), ...(consequence === undefined ? {} : { consequence }),

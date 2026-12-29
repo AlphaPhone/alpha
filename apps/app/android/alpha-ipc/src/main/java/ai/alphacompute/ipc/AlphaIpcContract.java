@@ -168,12 +168,16 @@ public final class AlphaIpcContract {
         "(?i)(?:(?:please )?(?:list|name) (?:the )?(?:visible|available|enabled) (?:controls|buttons|fields)(?: here)?"
             + "|(?:what|which) (?:(?:controls|buttons|fields) (?:are (?:visible|available|enabled|shown)|can you see|"
             + "(?:are (?:(?:visible|available|enabled|shown) )?on|can you see on)" + SCREEN + ")(?: here)?(?: right now)?"
-            + "|(?:panel|screen|view) is (?:open|visible)(?: right now)?(?: and which fields are on it)?))[?.!]?"
+            + "|(?:panel|screen|view) is (?:open|visible)(?: right now)?(?: and which fields are on it"
+            + "|,? and what (?:is the (?:exact )?label of its (?:text )?field|are the (?:exact )?labels of its (?:text )?fields))?))[?.!]?"
     );
 
     private static final Pattern SCREEN_FOLLOW_UP = Pattern.compile(
         "(?i)(?:please )?(scroll (?:down|up)(?: *[-–—,.] *| (?:and|then) ))?"
             + "what else (?:is (?:visible )?on|can you see on) (?:(?:this|the|my) )?screen\\??"
+    );
+    private static final Pattern SELECTED_TAB_QUESTION = Pattern.compile(
+        "(?i)(?:which|what) tab is (?:currently )?(?:selected|active)(?: (?:here|right now))?[?.!]?"
     );
     private static final Pattern TIMER_PRESET_QUESTION = Pattern.compile(
         "(?i)(?:please )?(?:(?:which|what) (?:(?:timer )?preset durations|timer presets) (?:can I choose|are available)"
@@ -225,14 +229,14 @@ public final class AlphaIpcContract {
 
     public enum ScreenRead {
         NONE, CURRENT, WITH_SCROLL_REQUEST, CONTROLS, AVAILABLE_CONTROLS, FIELDS, AVAILABLE_FIELDS, BUTTONS, AVAILABLE_BUTTONS,
-        TIMER_PRESETS;
+        SELECTED_TAB, TIMER_PRESETS;
 
         public boolean forAnyApp() {
             return this != NONE && this != TIMER_PRESETS;
         }
 
         public boolean controlsOnly() {
-            return this == CONTROLS || this == AVAILABLE_CONTROLS || this == TIMER_PRESETS || role() != null;
+            return this == CONTROLS || this == AVAILABLE_CONTROLS || this == SELECTED_TAB || this == TIMER_PRESETS || role() != null;
         }
 
         public boolean enabledOnly() {
@@ -263,11 +267,12 @@ public final class AlphaIpcContract {
         if (asksForScreenControls(command)) {
             String words = command.toLowerCase(Locale.ROOT);
             boolean enabled = words.contains("available") || words.contains("enabled");
-            if (words.contains("fields")) return enabled ? ScreenRead.AVAILABLE_FIELDS : ScreenRead.FIELDS;
+            if (words.contains("field")) return enabled ? ScreenRead.AVAILABLE_FIELDS : ScreenRead.FIELDS;
             if (words.contains("buttons")) return enabled ? ScreenRead.AVAILABLE_BUTTONS : ScreenRead.BUTTONS;
             return enabled ? ScreenRead.AVAILABLE_CONTROLS : ScreenRead.CONTROLS;
         }
         if (command.length() > 160) return ScreenRead.NONE;
+        if (SELECTED_TAB_QUESTION.matcher(command).matches()) return ScreenRead.SELECTED_TAB;
         if (TIMER_PRESET_QUESTION.matcher(command).matches()) return ScreenRead.TIMER_PRESETS;
         var followUp = SCREEN_FOLLOW_UP.matcher(command);
         if (!followUp.matches()) return ScreenRead.NONE;

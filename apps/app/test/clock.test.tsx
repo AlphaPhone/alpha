@@ -1456,6 +1456,7 @@ describe("Clock journeys", () => {
     expect((await session.runtime.runPromise(Alarms.Machine.use((m) => m.get()))).items).toHaveLength(1);
   });
 
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
   it('Resets World Clock city search when Add city closes and guards New timer Start against double-tap duplicates (spec/app/clock/world.md, "Story: Track times around the world"; spec/app/clock/timers.md, "Story: Run multiple countdown timers")', async () => {
     const startMs = new Date(2026, 10, 24, 10, 0, 0, 0).getTime();
     const session = await mountClock(startMs, emptyRemote(startMs));
@@ -1463,8 +1464,18 @@ describe("Clock journeys", () => {
     await press("Add city");
     await fill("Search cities", "zzz-no-city");
     expect(document.querySelector("[role=dialog]")?.textContent).toContain("No matching cities");
+    const panel = (words: string) => screenReadCommand(words, screenShown("clock", 1, false, true, false, words));
+    const pending = panel("Which fields are visible here?");
+    for (const read of [pending, panel("List the visible fields")]) {
+      const answer = read && screenReadReply(read, true);
+      expect(answer).toContain("Add city");
+      expect(answer).toContain("Search cities");
+      expect(answer).not.toMatch(/zzz-no-city|No matching cities|Close add city/u);
+    }
+    expect(panel("Which panel is open and what is the label of its field and press Back?")).toBeUndefined();
     await drawn(() => session.runtime.runPromise(ClockView.Machine.use((m) => m.send({ type: "closeSheet" }))));
     await session.waitFor(ClockView.Machine, (s) => s.sheet.tag === "NoSheet");
+    expect(pending && screenReadReply(pending, true)).not.toContain("Search cities");
 
     await press("Add city");
     const searchField = document.querySelector<HTMLInputElement>('input[aria-label="Search cities"]');
@@ -1568,6 +1579,10 @@ describe("Clock journeys", () => {
     expectHeaderNewTimer();
 
     const read = (words: string) => screenReadCommand(words, screenShown("clock", 1, false, true, false, words));
+    const active = read("Which tab is currently selected?");
+    expect(active && screenReadReply(active, true)).toBe("Clock has the “Timers” tab selected.");
+    expect(active && screenReadReply(active, false)).not.toContain("Timers");
+    expect(read("What tab is active and start a timer?")).toBeUndefined();
     const question = "Which preset durations can I choose here?";
     const pending = read(question);
     for (const request of [pending, read("Name the available preset durations"), read("What timer presets are available?")]) {
@@ -1580,6 +1595,9 @@ describe("Clock journeys", () => {
     await press("New timer");
     await session.waitFor(ClockView.Machine, (s) => s.sheet.tag === "NewTimer");
     expect(pending && screenReadReply(pending, true)).not.toContain("5m");
+    expect(active && screenReadReply(active, true)).not.toContain("Timers");
+    const inSheet = read("What tab is active?");
+    expect(inSheet && screenReadReply(inSheet, true)).not.toContain("Timers");
     const nested = read(question);
     expect(nested && screenReadReply(nested, true)).toContain("don’t see any available preset durations");
     await press("Back to timers");

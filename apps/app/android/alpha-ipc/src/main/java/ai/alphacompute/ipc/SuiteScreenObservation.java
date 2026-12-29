@@ -41,8 +41,8 @@ public final class SuiteScreenObservation {
     private static final String PHOTO_ALBUM_GRID = "photos-album-grid";
     private static final String NOTE_POSITION = "Open note in position";
     private static final Pattern NOTE_POSITION_LABEL = Pattern.compile(NOTE_POSITION + " [1-9][0-9]{0,8}");
-    private static final String PHOTO_ALBUM_MEDIA_POSITION = "Open media in position";
-    private static final Pattern PHOTO_ALBUM_MEDIA_POSITION_LABEL = Pattern.compile(PHOTO_ALBUM_MEDIA_POSITION + " [1-9][0-9]{0,8}");
+    private static final String PHOTO_MEDIA_POSITION = "Open media in position";
+    private static final Pattern PHOTO_MEDIA_POSITION_LABEL = Pattern.compile(PHOTO_MEDIA_POSITION + " [1-9][0-9]{0,8}");
     public static final String WORKFLOWS_AUTOMATION_DRAFT = "workflows-automation-draft";
     private static final Map<String, Integer> AUTOMATION_TEXT_LIMITS = Map.of("Name", 80, "Instructions", 2_000);
     private static final String WORKFLOWS_CLOCK = "workflows-clock-alarms";
@@ -167,6 +167,19 @@ public final class SuiteScreenObservation {
     private static final String SLACK_PERSON = "Find a person";
     private static final Map<String, String> SLACK_NEW_DM_ROLES = Map.of(SLACK_PERSON, "field", "Close new message", "button");
     private static final Set<String> TELEGRAM_LIST_FILTERS = Set.of("All", "Unread", "Personal", "Groups", "Channels");
+    private static final Set<String> BROWSER_LIBRARY_TABS = Set.of("Bookmarks", "History");
+    private static final Set<String> PHOTO_SECTION_TABS = Set.of("Library", "Albums");
+    private static final Map<String, Set<String>> PUBLIC_TAB_SELECTIONS = Map.of(
+        "browser-library", BROWSER_LIBRARY_TABS,
+        "clock-world", Set.of("World"),
+        "clock-alarms", Set.of("Alarms"),
+        "clock-timers", Set.of("Timers"),
+        "clock-stopwatch", Set.of("Stopwatch"),
+        "phone-tabs", Set.of("Recents", "Keypad"),
+        "phone-keypad", Set.of("Keypad"),
+        "photos-sections", PHOTO_SECTION_TABS,
+        "slack-sections", SLACK_LIST_FILTERS,
+        "telegram-chat-filters", TELEGRAM_LIST_FILTERS);
     private static final Map<String, ListRecovery> LIST_RECOVERIES = Map.of(
         "slack-list-unreachable", new ListRecovery("slack", APP_ACTION, "Try again", "Slack unreachable"),
         "telegram-list-unreachable", new ListRecovery("telegram", APP_ACTION, "Try again", "Telegram unreachable"),
@@ -666,10 +679,11 @@ public final class SuiteScreenObservation {
             && "button".equals(role) && label != null && PHOTO_BUILT_IN_ALBUMS.contains(label);
     }
 
-    public static boolean opensPhotoAlbumMedia(Profile profile, String layer, String role, String label) {
+    public static boolean opensPhotoGridMedia(Profile profile, String layer, String role, String label) {
         return profile != null && !profile.cameraCapture() && APP_ACTION.equals(profile.carrier()) && "photos".equals(profile.app().id())
-            && AlphaCameraCaptureHandoff.PHOTOS_PACKAGE.equals(profile.app().applicationId()) && PHOTO_ALBUM_GRID.equals(layer)
-            && "button".equals(role) && label != null && PHOTO_ALBUM_MEDIA_POSITION_LABEL.matcher(label).matches();
+            && AlphaCameraCaptureHandoff.PHOTOS_PACKAGE.equals(profile.app().applicationId())
+            && (PHOTO_ALBUM_GRID.equals(layer) || "photos-sections".equals(layer) || "photos-library-grid".equals(layer))
+            && "button".equals(role) && label != null && PHOTO_MEDIA_POSITION_LABEL.matcher(label).matches();
     }
 
     public static boolean opensVoicemail(Profile profile, String layer, String role, String label) {
@@ -1056,9 +1070,7 @@ public final class SuiteScreenObservation {
             if ((remindersOverview || remindersSortFilter)
                 && (!"reminders".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
             if (voicemailPlayback && (!phoneVoicemailPlayback(profile, layer) || controls.length() != 1)) return null;
-            if (photoAlbum && !photos) return null;
-            if (photoSections && (!photos || controls.length() > 7)) return null;
-            if (photoLibrary && (!photos || controls.length() > 2)) return null;
+            if ((photoAlbum || photoSections || photoLibrary) && !photos) return null;
             if (photoLibrary && controls.length() == 0) return new Offer(revision.longValue(), layer, List.of(), "Photos");
             if ((photoAlbumTools || photoSelectionTools || photoSelection || photoAlbumChooser) && (!photos || controls.length() != 1)) return null;
             if (photoSelectedItems && (!photos || controls.length() > 2)) return null;
@@ -1231,11 +1243,13 @@ public final class SuiteScreenObservation {
             Set<String> labels = new HashSet<>();
             List<Control> allowed = new ArrayList<>();
             boolean hasCameraCapture = false;
+            boolean hasSelectedTab = false;
             var singleRemindersRows = EnumSet.noneOf(RemindersMenuRow.class);
             var clockRows = clockTimers || clockAlarms ? new ClockRows() : null;
             boolean videoSoundSeen = false;
             int scannerControls = 0;
             int browserTabPositions = 0;
+            int photoMediaPositions = 0;
             int lastEmail = 0;
             int lastMapResult = 0;
             int lastEvent = 0;
@@ -1247,6 +1261,13 @@ public final class SuiteScreenObservation {
                     || !(control.opt("label") instanceof String label) || label.isBlank() || label.length() > 120
                     || !labels.add(("field".equals(role) ? "field " : "press ") + label)) return null;
                 String id = control.opt(ID) instanceof String value ? value : null;
+                boolean selectedTab = "tab".equals(role) && control.has(VALUE);
+                if (selectedTab) {
+                    if (hasSelectedTab || control.length() != 3 || !"selected".equals(control.opt(VALUE))
+                        || !APP_ACTION.equals(profile.carrier()) || !layer.startsWith(profile.app().id() + "-")
+                        || !PUBLIC_TAB_SELECTIONS.getOrDefault(layer, Set.of()).contains(label)) return null;
+                    hasSelectedTab = true;
+                }
                 boolean namedButton = id != null && control.length() == 3 && "button".equals(role);
                 if ((slackApp || telegramApp) && "Try again".equalsIgnoreCase(label.strip())
                     || (slackApp || telegramApp || VIEW.equals(profile.app().id())) && "Reconnect".equalsIgnoreCase(label.strip())) return null;
@@ -1290,7 +1311,7 @@ public final class SuiteScreenObservation {
                 boolean browserFindStep = browser && BROWSER_FIND_STEPS.contains(label);
                 if (browserFind && !("field".equals(role) && "Find in page".equals(label))
                     && !("button".equals(role) && "Close find in page".equals(label)) && !browserFindStep) return null;
-                if (browserLibrary && !("tab".equals(role) && ("Bookmarks".equals(label) || "History".equals(label)))
+                if (browserLibrary && !("tab".equals(role) && BROWSER_LIBRARY_TABS.contains(label))
                     && !("button".equals(role) && ("Back to page".equals(label) || "Retry".equals(label)))) return null;
                 if (calendarNewEvent && switch (label) {
                     case "Once", "Daily", "Weekdays", "Weekly", "This phone's calendar" -> !"toggle".equals(role);
@@ -1373,8 +1394,11 @@ public final class SuiteScreenObservation {
                 boolean openPhotoAlbum = opensBuiltInPhotoAlbum(profile, layer, role, label);
                 if (PHOTO_BUILT_IN_ALBUMS.stream().anyMatch(label::equalsIgnoreCase)
                     && (!openPhotoAlbum || control.length() != 3 || id == null || disabled || consequence != null)) return null;
-                boolean photoAlbumPosition = label.stripLeading().regionMatches(true, 0, PHOTO_ALBUM_MEDIA_POSITION, 0, PHOTO_ALBUM_MEDIA_POSITION.length());
-                if (photoAlbumPosition && (!opensPhotoAlbumMedia(profile, layer, role, label) || control.length() != 3 || id == null)) return null;
+                boolean photoPosition = label.stripLeading().regionMatches(true, 0, PHOTO_MEDIA_POSITION, 0, PHOTO_MEDIA_POSITION.length());
+                if (photoPosition) {
+                    if (!namedButton || !opensPhotoGridMedia(profile, layer, role, label)) return null;
+                    photoMediaPositions++;
+                }
                 if ((VIDEO_POSITION.equalsIgnoreCase(label.strip()) || "photos-clip-viewer".equals(layer) && "field".equals(role))
                     && (!videoPositionField(profile, layer, role, label) || control.length() != 3 || id == null)) return null;
                 if (MUTE_VIDEO.equalsIgnoreCase(label) || UNMUTE_VIDEO.equalsIgnoreCase(label)) {
@@ -1468,7 +1492,7 @@ public final class SuiteScreenObservation {
                 if ("inbox".equals(profile.app().id()) && !inboxDraft && inboxDraftField(role, label)) return null;
                 boolean alarmReview = savedAlarm && control.length() == 3 && clockAlarmReviewControl(role, label, id, consequence, disabled);
                 boolean photoTools = id != null && "button".equals(role) && "Photos tools".equals(label);
-                boolean photoTab = "tab".equals(role) && ("Library".equals(label) || "Albums".equals(label)) && consequence == null;
+                boolean photoTab = "tab".equals(role) && PHOTO_SECTION_TABS.contains(label) && consequence == null;
                 boolean clearPhotoFilter = id != null && !disabled && consequence == null && clearsPhotoFilter(profile, layer, role, label);
                 boolean slackSearch = id != null && !disabled && consequence == null && readsSlackSearch(profile, layer, role, label);
                 boolean slackSection = "tab".equals(role) && !disabled && consequence == null && SLACK_LIST_FILTERS.contains(label);
@@ -1493,7 +1517,7 @@ public final class SuiteScreenObservation {
                 boolean repeatsWorkflowDay = workflows && workflowsClock && "toggle".equals(role)
                     && WORKFLOWS_REPEAT_DAYS.contains(label) && id != null && !disabled && consequence == null
                     && (!control.has("value") || repeatValue != null);
-                String wireValue = repeatsWorkflowDay ? repeatValue : null;
+                String wireValue = selectedTab ? "selected" : repeatsWorkflowDay ? repeatValue : null;
                 boolean chatBack = composerBack != null && id != null && "button".equals(role) && composerBack.equals(label);
                 boolean chatTools = (telegram && id != null && "button".equals(role) && telegramChatTools(layer, label))
                     || slackTool || "Attach media".equals(label);
@@ -1607,9 +1631,9 @@ public final class SuiteScreenObservation {
                     || ((fileDestinationTitle != null || files && "Parent folder".equals(label))
                         && (fileDestinationTitle == null || id == null || disabled || consequence != null
                             || !"button".equals(role) || !("Cancel".equals(label) || readsFilesDestinationParent(profile, layer, role, label))))
-                    || (photoAlbum && !photoTools && !photoAlbumPosition && (id == null || !"button".equals(role) || !"Back to albums".equals(label)))
-                    || (photoSections && !(photoTools || photoTab || clearPhotoFilter || openPhotoAlbum))
-                    || (photoLibrary && !(photoTools || clearPhotoFilter))
+                    || (photoAlbum && !photoTools && !photoPosition && (id == null || !"button".equals(role) || !"Back to albums".equals(label)))
+                    || (photoSections && !(photoTools || photoTab || clearPhotoFilter || openPhotoAlbum || photoPosition))
+                    || (photoLibrary && !(photoTools || clearPhotoFilter || photoPosition))
                     || (photosApp && "Clear filter".equals(label) && !clearPhotoFilter)
                     || (photoSelectionTools && (id == null || !"button".equals(role) || !"Select".equals(label)))
                     || ((photoSelection || photoSelectedItems || photoAlbumChooser) && (id == null || !"button".equals(role) || !photoSelectionControl(layer, label)))
@@ -1729,10 +1753,8 @@ public final class SuiteScreenObservation {
             if (lastEvent > 0 && "calendar-search".equals(layer) && !labels.contains("field Search events")) return null;
             if (labels.contains("field " + VIDEO_POSITION) && labels.contains("press Pause video")) return null;
             if (pickingList && !labels.contains("press Back")) return null;
-            if (photoSections) {
-                boolean opensAlbum = allowed.stream().anyMatch(control -> PHOTO_BUILT_IN_ALBUMS.contains(control.label()));
-                if (opensAlbum ? !activePhotoAlbums(allowed) : allowed.size() > 4) return null;
-            }
+            if (photoSections && !validPhotoSections(allowed, photoMediaPositions)) return null;
+            if (photoLibrary && allowed.size() - photoMediaPositions > 2) return null;
             if (fileDestinationTitle != null && !labels.contains("press Cancel")) return null;
             if (fileSelection && (allowed.stream().noneMatch(control -> "Cancel selection".equals(control.label()))
                 || allowed.stream().map(Control::label).distinct().count() != allowed.size())) return null;
@@ -1783,8 +1805,16 @@ public final class SuiteScreenObservation {
         }
     }
 
-    private static boolean activePhotoAlbums(List<Control> controls) {
-        return controls.stream().anyMatch(control -> "Albums".equals(control.label()) && control.id() == null && !control.disabled())
+    private static boolean validPhotoSections(List<Control> controls, int mediaPositions) {
+        boolean opensAlbum = controls.stream().anyMatch(control -> PHOTO_BUILT_IN_ALBUMS.contains(control.label()));
+        if (mediaPositions > 0) {
+            return !opensAlbum && controls.size() - mediaPositions <= 4
+                && controls.stream().anyMatch(control -> "Library".equals(control.label()) && control.id() == null && !control.disabled())
+                && controls.stream().anyMatch(control -> "Albums".equals(control.label()) && control.id() != null);
+        }
+        if (!opensAlbum) return controls.size() <= 4;
+        return controls.size() <= 7
+            && controls.stream().anyMatch(control -> "Albums".equals(control.label()) && control.id() == null && !control.disabled())
             && controls.stream().noneMatch(control -> "Library".equals(control.label()) && control.id() == null);
     }
 
@@ -2142,7 +2172,7 @@ public final class SuiteScreenObservation {
             boolean disabled = Boolean.TRUE.equals(control.opt("disabled"));
             return timers && control.length() == (disabled ? 3 : 2) && rows.addTimerPreset(label, disabled);
         }
-        if (control.has("consequence") || control.has("value")) return false;
+        if (control.has("consequence") || (control.has(VALUE) && !"tab".equals(role))) return false;
         boolean button = "button".equals(role);
         boolean action = button && control.length() == 3 && id != null;
         if (switch (label) {
