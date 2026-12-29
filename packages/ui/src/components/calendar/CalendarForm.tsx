@@ -37,7 +37,7 @@ export function CalendarFormPage({ onBack, backLayer, backLabel = "Back to calen
         )}
       </div>
       <div className={cn("relative flex min-h-0 grow flex-col", dockReserve)}>
-        <div role="region" aria-label="Event details" tabIndex={0} className={cn(focusRing, "min-h-0 grow touch-pan-y overflow-x-hidden overflow-y-auto overscroll-contain pt-1 pb-[max(--spacing(4),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px)))] scroll-pb-[max(--spacing(4),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px)))] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden", aboveDockFootPadding)}>
+        <div role="region" aria-label="Event details" data-screen-scrollport="" tabIndex={0} className={cn(focusRing, "min-h-0 grow touch-pan-y overflow-x-hidden overflow-y-auto overscroll-contain pt-1 pb-[max(--spacing(4),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px)))] scroll-pb-[max(--spacing(4),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px)))] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden", aboveDockFootPadding)}>
           {children}
         </div>
         <div aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 h-3 bg-linear-to-t from-background to-transparent" />
