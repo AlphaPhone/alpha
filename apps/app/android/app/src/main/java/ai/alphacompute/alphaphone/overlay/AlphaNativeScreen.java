@@ -501,7 +501,7 @@ final class AlphaNativeScreen {
                 new Control("button", "Search in chat"), new Control("field", "Search messages in chat")))),
         BROWSER,
         new App(NATIVE_CALENDAR, "Calendar", Map.of(
-            "calendar-day", withButtons(CALENDAR_OVERVIEW, "Retry"),
+            "calendar-day", withButtons(CALENDAR_OVERVIEW, "Retry", "Previous week", "Next week"),
             "calendar-agenda", withButtons(CALENDAR_OVERVIEW, "Day"),
             "calendar-month", CALENDAR_MONTH,
             "calendar-search", Set.of(CALENDAR_MONTH_PICKER, CALENDAR_ADD, CALENDAR_TODAY, CALENDAR_DISMISS,

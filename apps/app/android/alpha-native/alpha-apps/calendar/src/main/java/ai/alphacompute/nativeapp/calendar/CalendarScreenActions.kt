@@ -26,6 +26,13 @@ internal const val CLOSE_REMINDER_LABEL = "Back to calendar"
 internal val calendarHourLabels = List(24) { "New event at ${it.toString().padStart(2, '0')}:00" }
 private const val CALENDAR_SCREEN_CONTROL_LIMIT = 60
 
+internal data class CalendarWeekTarget(val label: String, val date: LocalDate)
+
+internal fun calendarWeekTargets(selected: LocalDate) = listOf(
+    CalendarWeekTarget("Previous week", selected.minusWeeks(1)),
+    CalendarWeekTarget("Next week", selected.plusWeeks(1)),
+).filter { CalendarDateMath.supports(it.date) }
+
 internal data class CalendarEventRow(val position: Int, val event: CalendarEvent, val mount: Any) {
     val label: String get() = "Open event in position $position"
 }
@@ -235,6 +242,22 @@ internal fun CalendarStore.calendarScreenSurface(
                 confirmState { it.draft?.let { current -> current.visit == visit && !current.isEditing } == true }
             })
         }
+        // spec/app/calendar/index.md, "Picking a day in the week strip or the month dialog shows that day's timeline"
+        fun dateButton(label: String, date: LocalDate) = ScreenControl.Button(label) {
+            if (uiState.value !== state) return@Button false
+            if (month) chooseMonthDay(date) else selectDate(date)
+            val selected = uiState.value
+            confirm { rendered ->
+                val current = rendered.state
+                isLanding(current) && current.panel == CalendarPanel.Closed && current.viewMode == CalendarViewMode.DAY &&
+                    current.selectedDate == date && current.visibleMonth == YearMonth.from(date) &&
+                    current.navigationRevision == selected.navigationRevision && current.screenRevision > state.screenRevision &&
+                    date.toString() in rendered.visibleNavigation
+            }
+        }
+        if (day && state.selectedDate.toString() in frame.visibleNavigation) {
+            for (target in calendarWeekTargets(state.selectedDate)) add(dateButton(target.label, target.date))
+        }
         val dates = when {
             month -> (1..state.visibleMonth.lengthOfMonth()).map(state.visibleMonth::atDay)
             day -> CalendarDateMath.buildWeekDays(state.selectedDate)
@@ -243,18 +266,7 @@ internal fun CalendarStore.calendarScreenSurface(
         for (date in dates) {
             if (date.toString() !in frame.visibleNavigation || date == state.selectedDate || !CalendarDateMath.supports(date)) continue
             val label = if (month) "Choose day ${date.dayOfMonth}" else "Choose date $date"
-            add(ScreenControl.Button(label) {
-                if (uiState.value !== state) return@Button false
-                if (month) chooseMonthDay(date) else selectDate(date)
-                val selected = uiState.value
-                confirm { rendered ->
-                    val current = rendered.state
-                    isLanding(current) && current.panel == CalendarPanel.Closed && current.viewMode == CalendarViewMode.DAY &&
-                        current.selectedDate == date && current.visibleMonth == YearMonth.from(date) &&
-                        current.navigationRevision == selected.navigationRevision && current.screenRevision > state.screenRevision &&
-                        date.toString() in rendered.visibleNavigation
-                }
-            })
+            add(dateButton(label, date))
         }
         if (month || state.selectedDate != frame.today) {
             add(ScreenControl.Button(TODAY_LABEL) {

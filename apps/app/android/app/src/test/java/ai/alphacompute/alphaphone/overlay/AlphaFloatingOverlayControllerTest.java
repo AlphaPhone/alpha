@@ -2891,6 +2891,18 @@ public final class AlphaFloatingOverlayControllerTest {
         var second = nativeAction("calendar", "calendar-day", "button", "Choose date 2027-01-01");
         var retry = nativeAction("calendar", "calendar-day", "button", "Retry");
         assertNotNull(AlphaNativeScreen.Offer.parse(calendar, List.of(first, second, retry), 1));
+        var week = AlphaNativeScreen.Offer.parse(calendar, List.of(first, second,
+            nativeAction("calendar", "calendar-day", "button", "Previous week"),
+            nativeAction("calendar", "calendar-day", "button", "Next week")), 1);
+        assertNotNull(week);
+        for (String label : List.of("Previous week", "Next week")) {
+            assertTrue(week.summary().contains(label));
+            assertNull(AlphaNativeScreen.Offer.parse(calendar, List.of(nativeAction("calendar", "calendar-day", "field", label)), 1));
+            assertNull(AlphaNativeScreen.Offer.parse(calendar, List.of(nativeAction("calendar", "calendar-day", "button", label + ", has events")), 1));
+            for (String layer : List.of("calendar-month", "calendar-agenda", "calendar-search", "calendar-new-event", "calendar-edit-event")) {
+                assertNull(AlphaNativeScreen.Offer.parse(calendar, List.of(nativeAction("calendar", layer, "button", label)), 1));
+            }
+        }
         for (String hour : List.of("00:00", "09:00", "23:00")) {
             var time = "New event at " + hour;
             assertNotNull(AlphaNativeScreen.Offer.parse(calendar, List.of(first, nativeAction("calendar", "calendar-day", "button", time)), 1));

@@ -151,18 +151,13 @@ private fun Modifier.calendarDay(
     isSelected: Boolean,
     onSelectDate: (LocalDate) -> Unit,
     hasEvents: Boolean = false,
-    onShiftWeek: ((Int) -> Unit)? = null,
+    weekActions: List<CustomAccessibilityAction> = emptyList(),
 ): Modifier = heightIn(min = 48.dp)
     .clickable(role = Role.Button) { onSelectDate(date) }
     .semantics {
         selected = isSelected
         contentDescription = calendarDateLabel(date, today, hasEvents)
-        if (onShiftWeek != null) {
-            customActions = listOf(
-                CustomAccessibilityAction("Previous week") { onShiftWeek(-1); true },
-                CustomAccessibilityAction("Next week") { onShiftWeek(1); true },
-            )
-        }
+        if (weekActions.isNotEmpty()) customActions = weekActions
     }
 
 private val WeekdayLabelsMondayFirst = listOf("M", "T", "W", "T", "F", "S", "S")
@@ -546,9 +541,6 @@ fun CalendarScreen(
                         today = today,
                         eventDates = eventDatesInMonth,
                         onSelectDate = onSelectDate,
-                        onShiftWeek = { deltaWeeks ->
-                            onSelectDate(uiState.selectedDate.plusWeeks(deltaWeeks.toLong()))
-                        },
                     )
                     HorizontalDivider(color = palette.divider, thickness = 0.5.dp)
                 }
@@ -1087,9 +1079,16 @@ private fun CalendarWeekStrip(
     today: LocalDate,
     eventDates: Set<LocalDate>,
     onSelectDate: (LocalDate) -> Unit,
-    onShiftWeek: (Int) -> Unit,
 ) {
     val weekDays = remember(selectedDate) { CalendarDateMath.buildWeekDays(selectedDate) }
+    val weekActions = remember(selectedDate, onSelectDate) {
+        calendarWeekTargets(selectedDate).map { target ->
+            CustomAccessibilityAction(target.label) {
+                onSelectDate(target.date)
+                true
+            }
+        }
+    }
     val direction = LocalLayoutDirection.current
 
     Row(
@@ -1118,7 +1117,7 @@ private fun CalendarWeekStrip(
                 modifier = Modifier
                     .weight(1f)
                     .screenPlacement(navigation, CalendarPanel.Closed, date.toString())
-                    .calendarDay(date, today, isSelected, onSelectDate, hasEvents, onShiftWeek),
+                    .calendarDay(date, today, isSelected, onSelectDate, hasEvents, weekActions),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(
