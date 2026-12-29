@@ -4,6 +4,8 @@ import ai.alphacompute.nativeapp.common.ui.AlphaBrandBlue
 import ai.alphacompute.nativeapp.common.ui.AlphaEditorialTitle
 import ai.alphacompute.nativeapp.common.ui.AlphaSegmentedFilterRail
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
+import ai.alphacompute.nativeapp.common.ui.ownerTextField
+import ai.alphacompute.nativeapp.common.ui.rememberOwnerIme
 import ai.alphacompute.nativeui.theme.AlphaTheme
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import android.graphics.Bitmap
@@ -25,14 +27,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -117,8 +118,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -2189,6 +2189,7 @@ internal fun InboxComposeView(
                 if (draft.subject.isEmpty()) {
                     Text(
                         text = "Subject",
+                        modifier = Modifier.clearAndSetSemantics {},
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -2219,6 +2220,7 @@ internal fun InboxComposeView(
                 if (draft.bodyText.isEmpty()) {
                     Text(
                         text = "Write your message",
+                        modifier = Modifier.clearAndSetSemantics {},
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -2283,13 +2285,14 @@ internal fun InboxComposeView(
 @Composable
 private fun ComposeViewport(innerPadding: PaddingValues, content: @Composable (Dp) -> Unit) {
     val density = LocalDensity.current
-    val imeVisible = WindowInsets.ime.getBottom(density) > WindowInsets.navigationBars.getBottom(density)
+    val ime = rememberOwnerIme(LocalInboxPlacements.current)
+    val imeVisible = ime.getBottom(density) > WindowInsets.navigationBars.getBottom(density)
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .padding(innerPadding)
             .navigationBarsPadding()
-            .imePadding()
+            .windowInsetsPadding(ime)
             .padding(bottom = if (imeVisible) 16.dp else INBOX_DOCK_CLEARANCE),
     ) {
         val bodyHeight = (maxHeight - INBOX_BODY_PADDING * 2).coerceIn(48.dp, 240.dp)
@@ -2301,7 +2304,7 @@ private fun ComposeViewport(innerPadding: PaddingValues, content: @Composable (D
 
 @Composable
 private fun Modifier.composeField(label: String) =
-    mailTarget(label).fillMaxWidth().semantics { contentDescription = label }
+    mailTarget(label).fillMaxWidth().ownerTextField(label)
 
 @Composable
 private fun ComposeInlineField(
@@ -2320,7 +2323,7 @@ private fun ComposeInlineField(
             text = label,
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.width(34.dp),
+            modifier = Modifier.width(34.dp).clearAndSetSemantics {},
         )
         Box(modifier = Modifier.weight(1f)) {
             if (value.isEmpty()) {

@@ -3,8 +3,10 @@ package ai.alphacompute.nativeapp.inbox
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
 import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
+import android.graphics.Insets
 import android.os.Looper
 import android.view.View
+import android.view.WindowInsets
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.CompositionLocalProvider
@@ -89,6 +91,21 @@ class InboxReadToggleTest {
                     true.takeIf { current.state === expected && matches(current) }
                 }
             }
+            fun keyboard(bottom: Int) {
+                view.getChildAt(0).dispatchApplyWindowInsets(
+                    WindowInsets.Builder()
+                        .setVisible(WindowInsets.Type.ime(), true)
+                        .setInsets(WindowInsets.Type.ime(), Insets.of(0, 0, 0, bottom))
+                        .build(),
+                )
+            }
+            drawn()
+            view.dispatchWindowFocusChanged(true)
+            keyboard(128)
+            assertTrue(INBOX_BODY in drawn().visible)
+            view.dispatchWindowFocusChanged(false)
+            drawn()
+            keyboard(500)
             for (message in listOf("A private line\n".repeat(50), "Shorter reply")) {
                 val before = drawn()
                 val target = requireNotNull(actions.offer(assistant, before)).targets.single { it.label == INBOX_BODY }
@@ -97,6 +114,10 @@ class InboxReadToggleTest {
                 assertEquals(mapOf("mode" to "reply"), InboxContextBuilder.fromState(store.uiState.value).metadata)
                 assertEquals(false, actions.perform(assistant, before, target.id, ScreenInput.Fill("stale")))
             }
+            view.dispatchWindowFocusChanged(true)
+            assertFalse(INBOX_BODY in drawn().visible)
+            keyboard(128)
+            assertTrue(INBOX_BODY in drawn().visible)
         }
     }
 

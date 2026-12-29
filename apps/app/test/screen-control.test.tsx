@@ -302,6 +302,8 @@ describe("screen-dom and screen-control security hardening", () => {
     expect(buttons).toContain("Contrast (on), Striped, Export (unavailable)");
     expect(buttons).not.toMatch(/Choose a swatch|Next \(3\)|Solid|Sync colors|Instructions|Private|Medium/u);
     const availableButtons = list("What buttons are available?");
+    expect(list("Which buttons can I tap?")).toBe(availableButtons);
+    expect(list("What buttons can I press on this screen?")).toBe(availableButtons);
     expect(availableButtons).toContain("Contrast (on), Striped");
     expect(availableButtons).not.toMatch(/Export|Solid|Sync colors|Locked format|Private/u);
     expect(list("List the visible buttons and press Apply")).toBeUndefined();

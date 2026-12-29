@@ -4229,6 +4229,34 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask(tapTargets, presets)).toMatchObject({
           text: "[answer] Button “Start 5m timer”. Button “Add 1 minute”.", toolCalls: [],
         });
+        const notificationChoices = {
+          view: "settings", reading: { layer: "settings-os-notifications", text: "Notifications" },
+          displayed: [
+            { role: "button", label: "Back" },
+            { role: "toggle", label: "Notification summaries", value: "on", disabled: true },
+            { role: "toggle", label: "Smart bundles", value: "off" },
+            { role: "option", label: "Eliza Cloud fallback", disabled: true },
+          ],
+        } as const;
+        expect(await ask(tapTargets, notificationChoices)).toMatchObject({
+          text: "[answer] Button “Back”. Toggle “Smart bundles” (off).", toolCalls: [],
+        });
+        expect(await ask("What controls are visible?", notificationChoices)).toMatchObject({
+          text: expect.stringMatching(/Notification summaries \(on, disabled\).*Eliza Cloud fallback \(not selected, disabled\)/u), toolCalls: [],
+        });
+        for (const [availability, text] of [
+          [{}, "[answer] Button “Back”. Option “Tokyo Night”."],
+          [{ disabled: true }, "[answer] Button “Back”."],
+        ] as const) {
+          expect(await ask(tapTargets, {
+            view: "settings", reading: { layer: "settings-os-themes", text: "Themes & navigation" },
+            displayed: [
+              { role: "button", label: "Back" }, { role: "option", label: "Ink Dark", value: "selected" },
+              { role: "option", label: "Tokyo Night", ...availability },
+              { role: "option", label: "Focused Home & Back", disabled: true },
+            ],
+          })).toMatchObject({ text, toolCalls: [] });
+        }
         const sharedButtons = await ask(tapTargets, { ...snooze, hosted: true, hostScreen: 'view: clock\n- option "15m"' });
         expect(sharedButtons).toMatchObject({ tools: [], toolChoice: "none" });
         expect(JSON.stringify(sharedButtons)).toMatch(/15m.*partial/u);
