@@ -852,7 +852,7 @@ it('Edits the launcher timer through Ask Alpha and starts only the reviewed draf
   expect(await button("New timer").count()).toBe(1);
   await submit("Press New timer");
   expect(await ask("Which fields can I fill?")).toContain("Hours (field), Minutes (field), Seconds (field), Timer label (field)");
-  await submit("Fill Minutes with 7");
+  await submit("Fill the Minutes with 7");
   expect(await field("Minutes").inputValue()).toBe("7");
   await submit("Tap the Increase minutes button.");
   expect(await field("Minutes").inputValue()).toBe("8");

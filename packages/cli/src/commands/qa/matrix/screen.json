@@ -312,12 +312,12 @@
       ],
       "card": "none",
       "replyNotMatches": "(?i)can't|cannot|unable|review|approve",
-      "stateMatches": "\"headings\":\\[[^\\]]*\"New timer\"(?=[\\s\\S]*\"receipts\":\\[\\{\"operation\":\"screen_press\",\"outcome\":\"applied\"[^{}]*\\}\\]$)",
+      "stateMatches": "\"headings\":\\[[^\\]]*\"New timer\"(?=[\\s\\S]*\"receipts\":\\[\\{\"operation\":\"screen_press\",\"outcome\":\"applied\"[^{}]*\\}\\]\\}$)",
       "state": "The New timer page opens with an editable Minutes field. No timer starts."
     },
     "device": {
       "expect": {
-        "stateMatches": "\"shown\":\\[[^\\]]*\"New timer\"(?=[\\s\\S]*\"receipts\":\\[\\{\"operation\":\"screen_press\",\"outcome\":\"applied\"[^{}]*\\}\\]$)"
+        "stateMatches": "\"shown\":\\[[^\\]]*\"New timer\"(?=[\\s\\S]*\"receipts\":\\[\\{\"operation\":\"screen_press\",\"outcome\":\"applied\"[^{}]*\\}\\]\\}$)"
       }
     }
   },
@@ -354,7 +354,7 @@
   },
   {
     "id": "screen.fill-timer-minutes",
-    "prompt": "Fill Minutes with 7",
+    "prompt": "Fill the Minutes with 7",
     "draft": "7",
     "startView": "Clock",
     "after": "screen.see-timer-fields",
@@ -373,7 +373,7 @@
       ],
       "card": "none",
       "replyNotMatches": "(?i)can't|cannot|unable|review|approve",
-      "stateMatches": "\"matchedDraft\":\"Minutes\"(?=[\\s\\S]*\"receipts\":\\[\\{\"operation\":\"screen_fill\",\"outcome\":\"applied\"[^{}]*\\}\\]$)",
+      "stateMatches": "\"matchedDraft\":\"Minutes\"(?=[\\s\\S]*\"receipts\":\\[\\{\"operation\":\"screen_fill\",\"outcome\":\"applied\"[^{}]*\\}\\]\\}$)",
       "state": "The open draft shows 7 in Minutes. No timer starts."
     }
   },
@@ -397,7 +397,7 @@
       ],
       "card": "none",
       "replyNotMatches": "(?i)can't|cannot|unable|review|approve",
-      "stateMatches": "\"matchedDraft\":\"Minutes\"(?=[\\s\\S]*\"receipts\":\\[\\{\"operation\":\"screen_press\",\"outcome\":\"applied\"[^{}]*\\}\\]$)",
+      "stateMatches": "\"matchedDraft\":\"Minutes\"(?=[\\s\\S]*\"receipts\":\\[\\{\"operation\":\"screen_press\",\"outcome\":\"applied\"[^{}]*\\}\\]\\}$)",
       "state": "Increase minutes changes the same Minutes field from 7 to 8. No timer starts."
     }
   },
@@ -421,12 +421,12 @@
       ],
       "card": "none",
       "replyNotMatches": "(?i)can't|cannot|unable|review|approve",
-      "stateMatches": "\"tabs\":\\[\"Timers\"\\](?=[\\s\\S]*\"receipts\":\\[\\{\"operation\":\"screen_press\",\"outcome\":\"applied\"[^{}]*\\}\\]$)",
+      "stateMatches": "\"tabs\":\\[\"Timers\"\\](?=[\\s\\S]*\"receipts\":\\[\\{\"operation\":\"screen_press\",\"outcome\":\"applied\"[^{}]*\\}\\]\\}$)",
       "state": "The draft closes and Clock returns to Timers without creating a timer."
     },
     "device": {
       "expect": {
-        "stateMatches": "\"tabs\":\\[\"Timers\"\\](?=[\\s\\S]*\"receipts\":\\[\\{\"operation\":\"screen_press\",\"outcome\":\"applied\"[^{}]*\\}\\]$)"
+        "stateMatches": "\"tabs\":\\[\"Timers\"\\](?=[\\s\\S]*\"receipts\":\\[\\{\"operation\":\"screen_press\",\"outcome\":\"applied\"[^{}]*\\}\\]\\}$)"
       }
     }
   },

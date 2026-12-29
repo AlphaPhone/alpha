@@ -3368,6 +3368,8 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         });
         expect(await ask("Press Increase minutes", timerDraft)).toMatchObject(proposal({ type: "screen_press", label: "Increase minutes" }));
         expect(await ask("Fill Minutes with 7", timerDraft)).toMatchObject(proposal({ type: "screen_fill", label: "Minutes", value: "7" }));
+        expect(await ask("Fill the Minutes with 7", timerDraft)).toMatchObject(proposal({ type: "screen_fill", label: "Minutes", value: "7" }));
+        await expectUnavailable("Fill the Minutes with 7", { ...timerDraft, view: "notes" });
         // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
         for (const [layer, text] of [["clock-world", "World Clock"], ["clock-alarms", "Alarms"], ["clock-timers", "Timers"]] as const) {
           expect(await ask("Press Clock options", { view: "clock", reading: { layer, text },

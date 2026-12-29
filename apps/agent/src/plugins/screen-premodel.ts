@@ -144,7 +144,8 @@ function namedScreenRequest(request: string, { controls, view, layer, text, trun
     if (!target || other) return undefined;
     const run = screenControlRun(target, false);
     const searchField = /^search(?: |$)/iu.test(target.label) || (view === "browser" && target.label === "Address");
-    if (run !== "ControlNeedsReview" && !(searchField && run === "ControlRunsNow")) return undefined;
+    const timerField = view === "clock" && /^(?:Hours|Minutes|Seconds|Timer label)$/u.test(target.label);
+    if (run !== "ControlNeedsReview" && !(run === "ControlRunsNow" && (searchField || timerField))) return undefined;
     return "Fill " + target.label + request.slice("fill the ".length + target.label.length);
   }
   const press = /^(?:press|tap|click) ((.+) in ([a-z][a-z0-9-]*))$/iu.exec(request);
