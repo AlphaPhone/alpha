@@ -164,6 +164,8 @@ public final class AlphaAccessibilityScreenPrivacyTest {
         for (boolean owner : List.of(true, false)) {
             var node = field();
             node.setEditable(true);
+            node.setHintText("Street and number");
+            node.setContentDescription("Shipping address");
             var caption = label("Shipping address");
             shadowOf(node).setLabeledBy(caption);
             var root = siblings(node, caption);
@@ -172,6 +174,14 @@ public final class AlphaAccessibilityScreenPrivacyTest {
             var captured = handles.get(visible.get(0).nodeId);
             var current = AlphaAccessibilityService.class.getDeclaredMethod("samePreparedField", captured.getClass(), AccessibilityNodeInfo.class);
             current.setAccessible(true);
+            assertNull(visible.get(0).hintText);
+            assertEquals(true, current.invoke(null, captured, node));
+            node.setContentDescription("Billing address");
+            assertEquals(false, current.invoke(null, captured, node));
+            node.setContentDescription("Shipping address");
+            node.setHintText("Billing address");
+            assertEquals(false, current.invoke(null, captured, node));
+            node.setHintText("Street and number");
             assertEquals(true, current.invoke(null, captured, node));
             caption.setText("Billing address");
             shadowOf(node).setLabeledBy(caption);
@@ -312,7 +322,7 @@ public final class AlphaAccessibilityScreenPrivacyTest {
             var save = label("Save");
             save.setClickable(true);
             var root = siblings(number, save);
-            for (int i = 0; i < AlphaControlPolicy.MAX_OBSERVED_NODES * 2; i++) shadowOf(root).addChild(label(""));
+            for (int i = 0; i < AlphaControlPolicy.MAX_OBSERVED_NODES * 8; i++) shadowOf(root).addChild(label(""));
             shadowOf(service).setRootInActiveWindow(root);
             var ordinary = service.peekObservation(false, 12);
             assertEquals(AlphaControlPolicy.ScreenProtection.ScreenClear, ordinary.protection);

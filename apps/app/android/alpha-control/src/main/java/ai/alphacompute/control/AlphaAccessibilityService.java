@@ -3018,7 +3018,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         String packageName,
         Rect ownerBounds
     ) {
-        var window = WindowLabels.read(root, Math.max(limit * 16, 1024), null);
+        var window = WindowLabels.read(root, MAX_WINDOW_NODES, null);
         if (window == null) return null;
         String detectedUrl = null;
         int index = 0;
@@ -3091,7 +3091,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
     }
 
     private record NamedControlIdentity(
-        String packageName, String className, String resourceId, String uniqueId, ScreenNodeWords words, Rect bounds,
+        String packageName, String className, String resourceId, String uniqueId, ScreenNodeWords words, ScreenNodeWords directField, Rect bounds,
         boolean editable, boolean click, boolean longClick, boolean setText
     ) {}
 
@@ -3105,12 +3105,14 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         boolean longClick = !label.isEmpty() && actions.contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_LONG_CLICK);
         boolean setText = editable && node.isEditable() && actions.contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_TEXT);
         if (!click && !longClick && !setText) return null;
+        var directField = editable && !words.related().isEmpty() ? fieldWords(node, List.of()) : null;
+        if (directField != null && directField.sensitive()) return null;
         Rect bounds = new Rect();
         node.getBoundsInScreen(bounds);
         if (bounds.isEmpty()) return null;
         String uniqueId = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ? node.getUniqueId() : null;
         return new NamedControlIdentity(nodeText(node.getPackageName()), nodeText(node.getClassName()),
-            node.getViewIdResourceName(), uniqueId, words, bounds, editable, click, longClick, setText);
+            node.getViewIdResourceName(), uniqueId, words, directField, bounds, editable, click, longClick, setText);
     }
 
     private static boolean isEditableNode(AccessibilityNodeInfo node) {
