@@ -167,6 +167,19 @@ public final class SuiteScreenObservation {
     private static final String SLACK_PERSON = "Find a person";
     private static final Map<String, String> SLACK_NEW_DM_ROLES = Map.of(SLACK_PERSON, "field", "Close new message", "button");
     private static final Set<String> TELEGRAM_LIST_FILTERS = Set.of("All", "Unread", "Personal", "Groups", "Channels");
+    private static final Set<String> BROWSER_LIBRARY_TABS = Set.of("Bookmarks", "History");
+    private static final Set<String> PHOTO_SECTION_TABS = Set.of("Library", "Albums");
+    private static final Map<String, Set<String>> PUBLIC_TAB_SELECTIONS = Map.of(
+        "browser-library", BROWSER_LIBRARY_TABS,
+        "clock-world", Set.of("World"),
+        "clock-alarms", Set.of("Alarms"),
+        "clock-timers", Set.of("Timers"),
+        "clock-stopwatch", Set.of("Stopwatch"),
+        "phone-tabs", Set.of("Recents", "Keypad"),
+        "phone-keypad", Set.of("Keypad"),
+        "photos-sections", PHOTO_SECTION_TABS,
+        "slack-sections", SLACK_LIST_FILTERS,
+        "telegram-chat-filters", TELEGRAM_LIST_FILTERS);
     private static final Map<String, ListRecovery> LIST_RECOVERIES = Map.of(
         "slack-list-unreachable", new ListRecovery("slack", APP_ACTION, "Try again", "Slack unreachable"),
         "telegram-list-unreachable", new ListRecovery("telegram", APP_ACTION, "Try again", "Telegram unreachable"),
@@ -1230,6 +1243,7 @@ public final class SuiteScreenObservation {
             Set<String> labels = new HashSet<>();
             List<Control> allowed = new ArrayList<>();
             boolean hasCameraCapture = false;
+            boolean hasSelectedTab = false;
             var singleRemindersRows = EnumSet.noneOf(RemindersMenuRow.class);
             var clockRows = clockTimers || clockAlarms ? new ClockRows() : null;
             boolean videoSoundSeen = false;
@@ -1247,6 +1261,13 @@ public final class SuiteScreenObservation {
                     || !(control.opt("label") instanceof String label) || label.isBlank() || label.length() > 120
                     || !labels.add(("field".equals(role) ? "field " : "press ") + label)) return null;
                 String id = control.opt(ID) instanceof String value ? value : null;
+                boolean selectedTab = "tab".equals(role) && control.has(VALUE);
+                if (selectedTab) {
+                    if (hasSelectedTab || control.length() != 3 || !"selected".equals(control.opt(VALUE))
+                        || !APP_ACTION.equals(profile.carrier()) || !layer.startsWith(profile.app().id() + "-")
+                        || !PUBLIC_TAB_SELECTIONS.getOrDefault(layer, Set.of()).contains(label)) return null;
+                    hasSelectedTab = true;
+                }
                 boolean namedButton = id != null && control.length() == 3 && "button".equals(role);
                 if ((slackApp || telegramApp) && "Try again".equalsIgnoreCase(label.strip())
                     || (slackApp || telegramApp || VIEW.equals(profile.app().id())) && "Reconnect".equalsIgnoreCase(label.strip())) return null;
@@ -1290,7 +1311,7 @@ public final class SuiteScreenObservation {
                 boolean browserFindStep = browser && BROWSER_FIND_STEPS.contains(label);
                 if (browserFind && !("field".equals(role) && "Find in page".equals(label))
                     && !("button".equals(role) && "Close find in page".equals(label)) && !browserFindStep) return null;
-                if (browserLibrary && !("tab".equals(role) && ("Bookmarks".equals(label) || "History".equals(label)))
+                if (browserLibrary && !("tab".equals(role) && BROWSER_LIBRARY_TABS.contains(label))
                     && !("button".equals(role) && ("Back to page".equals(label) || "Retry".equals(label)))) return null;
                 if (calendarNewEvent && switch (label) {
                     case "Once", "Daily", "Weekdays", "Weekly", "This phone's calendar" -> !"toggle".equals(role);
@@ -1471,7 +1492,7 @@ public final class SuiteScreenObservation {
                 if ("inbox".equals(profile.app().id()) && !inboxDraft && inboxDraftField(role, label)) return null;
                 boolean alarmReview = savedAlarm && control.length() == 3 && clockAlarmReviewControl(role, label, id, consequence, disabled);
                 boolean photoTools = id != null && "button".equals(role) && "Photos tools".equals(label);
-                boolean photoTab = "tab".equals(role) && ("Library".equals(label) || "Albums".equals(label)) && consequence == null;
+                boolean photoTab = "tab".equals(role) && PHOTO_SECTION_TABS.contains(label) && consequence == null;
                 boolean clearPhotoFilter = id != null && !disabled && consequence == null && clearsPhotoFilter(profile, layer, role, label);
                 boolean slackSearch = id != null && !disabled && consequence == null && readsSlackSearch(profile, layer, role, label);
                 boolean slackSection = "tab".equals(role) && !disabled && consequence == null && SLACK_LIST_FILTERS.contains(label);
@@ -1496,7 +1517,7 @@ public final class SuiteScreenObservation {
                 boolean repeatsWorkflowDay = workflows && workflowsClock && "toggle".equals(role)
                     && WORKFLOWS_REPEAT_DAYS.contains(label) && id != null && !disabled && consequence == null
                     && (!control.has("value") || repeatValue != null);
-                String wireValue = repeatsWorkflowDay ? repeatValue : null;
+                String wireValue = selectedTab ? "selected" : repeatsWorkflowDay ? repeatValue : null;
                 boolean chatBack = composerBack != null && id != null && "button".equals(role) && composerBack.equals(label);
                 boolean chatTools = (telegram && id != null && "button".equals(role) && telegramChatTools(layer, label))
                     || slackTool || "Attach media".equals(label);
@@ -2151,7 +2172,7 @@ public final class SuiteScreenObservation {
             boolean disabled = Boolean.TRUE.equals(control.opt("disabled"));
             return timers && control.length() == (disabled ? 3 : 2) && rows.addTimerPreset(label, disabled);
         }
-        if (control.has("consequence") || control.has("value")) return false;
+        if (control.has("consequence") || (control.has(VALUE) && !"tab".equals(role))) return false;
         boolean button = "button".equals(role);
         boolean action = button && control.length() == 3 && id != null;
         if (switch (label) {

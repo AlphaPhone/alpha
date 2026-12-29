@@ -1433,16 +1433,18 @@ final class AlphaNativeScreen {
 
     private static JSONObject described(Offer offer) throws JSONException {
         JSONArray controls = new JSONArray();
+        String tab = null;
         for (Map.Entry<Control, OfferedAction> entry : offer.actions().entrySet()) {
             Control control = entry.getKey();
             OfferedAction action = entry.getValue();
+            if ("tab".equals(control.role()) && "selected".equals(action.value())) tab = control.label();
             JSONObject description = new JSONObject().put("role", control.role()).put("label", control.label())
                 .put("consequence", action.consequence()).put("value", action.value());
             if (action.disabled()) description.put("disabled", true);
             controls.put(description);
         }
         return new JSONObject().put("view", offer.view()).put("layer", offer.layer())
-            .put("revision", offer.revision()).put("controls", controls);
+            .put("revision", offer.revision()).put("tab", tab).put("controls", controls);
     }
 
     private static JSONObject metadata(Offer offer) throws JSONException {

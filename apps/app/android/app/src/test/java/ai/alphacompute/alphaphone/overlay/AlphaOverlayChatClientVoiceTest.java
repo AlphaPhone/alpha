@@ -772,7 +772,8 @@ public final class AlphaOverlayChatClientVoiceTest {
         var extras = new Bundle();
         extras.putString(SuiteScreenObservation.OFFER, """
             {"protocol":"ai.alphacompute.screen.v1","view":"clock","layer":"clock-timers","revision":3,"controls":[
-                {"role":"tab","label":"Timers"},
+                {"role":"tab","label":"Timers","value":"selected"},
+                {"role":"tab","label":"Alarms","id":"b54c40df-7eb4-4cfe-ad11-6095294b63c3"},
                 {"role":"option","label":"3m"},{"role":"option","label":"10m"},
                 {"role":"button","label":"New timer","id":"21d7c33a-9d67-4247-9ec7-b3ec42cad453"}]}
             """);
@@ -780,6 +781,11 @@ public final class AlphaOverlayChatClientVoiceTest {
         var timers = AlphaNativeScreen.Offer.parse(clock, List.of(host), 3);
         assertNotNull(timers);
         var metadata = AlphaNativeScreen.metadata(timers, null, null, 0L);
+        assertEquals("Timers", metadata.getJSONObject("screen").getString("tab"));
+        assertTrue(timers.summary().contains("Timers (selected)"));
+        var press = new JSONObject().put("lease", UUID.randomUUID().toString()).put("role", "button").put("label", "Timers");
+        assertNull(timers.measured(AlphaNativeScreen.Operation.parse(press)));
+        assertNotNull(timers.measured(AlphaNativeScreen.Operation.parse(press.put("label", "Alarms"))));
         var notes = new JSONObject().put("screen", new JSONObject().put("view", "notes"));
         var access = new AlphaOverlayChatClient.CoreScreenAccess(() -> true, () -> true, () -> false,
             turn -> { throw new AssertionError("A preset question cannot start a timer"); }, () -> null,

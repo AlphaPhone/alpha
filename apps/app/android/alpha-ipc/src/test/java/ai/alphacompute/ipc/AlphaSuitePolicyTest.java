@@ -44,6 +44,51 @@ public final class AlphaSuitePolicyTest {
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test public void signedTabsPublishOneExplicitPublicSelectionAlongsideTheOtherTabAction() {
+        var policy = AlphaSuitePolicy.defaults();
+        var files = new SuiteScreenObservation.Profile(policy.ruleForView("Files"), SuiteScreenObservation.APP_ACTION);
+        record Section(String view, String layer, String active, String other, String withheld) {}
+        String id = "c54c40df-7eb4-4cfe-ad11-6095294b63c2";
+        String selected = "\"value\":\"selected\"";
+        String handle = "\"id\":\"" + id + "\"";
+        for (var section : List.of(
+            new Section("Browser", "browser-library", "History", "Bookmarks", "Downloads"),
+            new Section("Clock", "clock-world", "World", "Alarms", "Timers"),
+            new Section("Clock", "clock-alarms", "Alarms", "Timers", "Stopwatch"),
+            new Section("Clock", "clock-timers", "Timers", "Stopwatch", "World"),
+            new Section("Clock", "clock-stopwatch", "Stopwatch", "World", "Alarms"),
+            new Section("Phone", "phone-tabs", "Recents", "Keypad", "Voicemail"),
+            new Section("Phone", "phone-keypad", "Keypad", "Recents", "Contacts"),
+            new Section("Photos", "photos-sections", "Library", "Albums", "Memory"),
+            new Section("Slack", "slack-sections", "DMs", "All", "Private channel"),
+            new Section("Telegram", "telegram-chat-filters", "Personal", "Groups", "Private folder"))) {
+            var app = policy.ruleForView(section.view());
+            var profile = new SuiteScreenObservation.Profile(app, SuiteScreenObservation.APP_ACTION);
+            String wire = """
+                {"protocol":"ai.alphacompute.screen.v1","view":"%s","layer":"%s","revision":5,
+                 "controls":[{"role":"tab","label":"%s",%s},{"role":"tab","label":"%s",%s}]}
+                """.formatted(app.id(), section.layer(), section.active(), selected, section.other(), handle);
+            var offer = SuiteScreenObservation.offer(profile, wire);
+            assertNotNull(section.layer(), offer);
+            assertEquals(List.of(new SuiteScreenObservation.Control(null, "tab", section.active(), null, false, "selected"),
+                new SuiteScreenObservation.Control(id, "tab", section.other(), null, false)), offer.controls());
+            var legacy = SuiteScreenObservation.offer(profile, wire.replace("," + selected, ""));
+            assertNotNull(legacy);
+            assertNull(legacy.controls().getFirst().value());
+            assertNull(SuiteScreenObservation.offer(new SuiteScreenObservation.Profile(app, SuiteScreenObservation.ACTION), wire));
+            assertNull(SuiteScreenObservation.offer(files, wire.replace("\"" + app.id() + "\"", "\"files\"")));
+            assertNull(SuiteScreenObservation.offer(profile, wire.replace(section.layer(), app.id() + "-other")));
+            assertNull(SuiteScreenObservation.offer(profile, wire.replace(section.active(), section.withheld())));
+            assertNull(SuiteScreenObservation.offer(profile, wire.replace("selected", "Private value")));
+            assertNull(SuiteScreenObservation.offer(profile, wire.replace("\"tab\"", "\"button\"")));
+            assertNull(SuiteScreenObservation.offer(profile, wire.replace(handle, selected)));
+            assertNull(SuiteScreenObservation.offer(profile, wire.replace(selected, selected + ",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c1\"")));
+            assertNull(SuiteScreenObservation.offer(profile, wire.replace(selected, selected + ",\"disabled\":true")));
+            assertNull(SuiteScreenObservation.offer(profile, wire.replace(selected, selected + ",\"consequence\":\"outward\"")));
+        }
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test public void acceptsOnlyPublicWalletSectionsAndPassControls() {
         var policy = AlphaSuitePolicy.defaults();
         var wallet = new SuiteScreenObservation.Profile(policy.ruleForView("Wallet"), SuiteScreenObservation.APP_ACTION);

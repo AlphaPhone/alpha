@@ -109,6 +109,7 @@ export function nativePressTarget(offer: NativeScreenOffer, words: string): Scre
     return lens || requested === normalLabel(offer.text ?? "") ? "unavailable" : undefined
   }
   const { control } = choice
+  if (control.role === "tab" && control.value === "selected") return "unavailable"
   if (lens && (control.role !== "button" || control.disabled || offer.actionable?.includes(offer.controls.indexOf(control)) === false)) return "unavailable"
   return control
 }
@@ -569,12 +570,16 @@ export function nativeScreenShown(offer: NativeScreenOffer, view: string, revisi
   const choices = publicNativeChoices.filter((choice) => choice.view === view && choice.layer === offer.layer)
   const controls = offer.controls.map((seen) => {
     const { value, ...control } = seen
+    if (control.role === "tab" && control.label === offer.tab && value === "selected") return seen
     const choice = choices.some(({ role, labels }) => role === control.role && (labels === undefined || labels.has(control.label)))
     const state = control.role === "toggle" ? value === "on" || value === "off" : value === "selected"
     return (choice && state) || workflowRepeatValue(view, offer.layer, seen) !== undefined ? seen : control
   })
   return {
-    description: { view, revision, layer: offer.layer, controls, text: offer.text ?? "", truncated: false },
+    description: {
+      view, revision, layer: offer.layer, ...(offer.tab === undefined ? {} : { tab: offer.tab }),
+      controls, text: offer.text ?? "", truncated: false,
+    },
     place: { kind: "native", offer },
   }
 }

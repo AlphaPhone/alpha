@@ -532,6 +532,7 @@ const NativeScreen = Schema.Struct({
   layer: Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,79}$/u)),
   revision: Schema.Int,
   lease: Schema.String.check(Schema.isPattern(/^[a-f0-9-]{36}$/u)),
+  tab: ScreenDescription.fields.tab,
   controls: ScreenDescription.fields.controls,
   text: Schema.optionalKey(ScreenDescription.fields.text),
   actionable: Schema.optionalKey(Schema.Array(Schema.Int)),
@@ -554,11 +555,14 @@ export effect function getNativeScreen(): (NativeScreenOffer | undefined)!! {
   const offered = NativeScreenReply(response)
   if (Option.isNone(offered)) return undefined
   const screen = offered.value.screen
+  const [selected, another] = screen.controls.filter(({ role, value }) => role === "tab" && value === "selected")
+  if (another !== undefined || selected?.disabled || selected?.consequence !== undefined
+    || (screen.tab !== undefined && screen.tab !== selected?.label) || (selected !== undefined && screen.actionable === undefined)) return undefined
   const nativeScreen = nativeScreenLayers.get(screen.view)?.has(screen.layer) === true
   const appScreen = parseView(screen.view)?.toLowerCase() === screen.view && screen.layer.startsWith(`${screen.view}-`)
   return screen.revision > 0 && (nativeScreen || appScreen) && screen.controls.length > 0
     && [...screen.actionable ?? [], ...screen.reviewable ?? [], ...screen.requiresOwnerReview ?? []]
-      .every((index) => index >= 0 && index < screen.controls.length)
+      .every((index) => index >= 0 && index < screen.controls.length && screen.controls[index] !== selected)
     ? screen : undefined
 }
 

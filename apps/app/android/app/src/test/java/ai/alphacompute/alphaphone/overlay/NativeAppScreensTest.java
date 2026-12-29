@@ -521,7 +521,9 @@ public final class NativeAppScreensTest {
         var receive = button("Receive");
         var add = button("Add pass");
         assertNotNull(parse("wallet", layer, passes, receive));
-        var visible = screen(parse("wallet", layer, crypto, add)).getJSONArray("controls");
+        var sections = screen(parse("wallet", layer, crypto, add));
+        assertEquals("Passes & Cards", sections.getString("tab"));
+        var visible = sections.getJSONArray("controls");
         assertEquals(3, visible.length());
         assertEquals("Add pass", visible.getJSONObject(0).getString("label"));
         assertEquals("tab", visible.getJSONObject(2).getString("role"));
