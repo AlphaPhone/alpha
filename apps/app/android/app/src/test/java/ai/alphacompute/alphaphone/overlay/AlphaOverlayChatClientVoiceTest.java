@@ -733,6 +733,9 @@ public final class AlphaOverlayChatClientVoiceTest {
             "Turn on See screen to describe the active app screen.");
         assertScreenReadReply("Which fields are visible?", visible, false,
             "Turn on See screen to describe the active app screen.");
+        assertScreenReadReply("Which tab is selected?", visible, false,
+            "Turn on See screen to describe the active app screen.");
+        assertScreenReadReply("What tab is active here?", visible, true, "I can’t tell which tab is selected here.");
         assertScreenReadReply("List the visible fields", visible, false,
             "Turn on See screen to describe the active app screen.");
         String followUp = "Scroll down — what else is on this screen?";
@@ -788,12 +791,20 @@ public final class AlphaOverlayChatClientVoiceTest {
         assertNotNull(timers.measured(AlphaNativeScreen.Operation.parse(press.put("label", "Alarms"))));
         var notes = new JSONObject().put("screen", new JSONObject().put("view", "notes"));
         var access = new AlphaOverlayChatClient.CoreScreenAccess(() -> true, () -> true, () -> false,
-            turn -> { throw new AssertionError("A preset question cannot start a timer"); }, () -> null,
+            turn -> { throw new AssertionError("A screen question cannot start a timer"); }, () -> null,
             () -> AlphaScreenContextActivity.Access.HIDDEN, "clock");
-        record PresetRead(String prompt, JSONObject offer, boolean current) {}
-        for (var read : List.of(new PresetRead(presets, metadata, true),
-            new PresetRead("What timer presets are available?", metadata, true),
-            new PresetRead(presets, metadata, false), new PresetRead(presets, notes, true))) {
+        String tab = "Which tab is selected?";
+        assertEquals(AlphaIpcContract.ScreenRead.NONE, AlphaIpcContract.screenRead("What tab is active and press Alarms"));
+        String selected = "Clock has the “Timers” tab selected.";
+        String durations = "Available timer presets include 3m, 10m.";
+        String unavailable = "I couldn’t see the active app screen. Reopen Ask Alpha and try again.";
+        record ClockRead(String prompt, JSONObject offer, boolean current, String answer) {}
+        for (var read : List.of(new ClockRead(presets, metadata, true, durations),
+            new ClockRead("What timer presets are available?", metadata, true, durations),
+            new ClockRead(presets, metadata, false, unavailable), new ClockRead(presets, notes, true, unavailable),
+            new ClockRead(tab, metadata, true, selected), new ClockRead(tab, metadata, false, unavailable),
+            new ClockRead(tab, notes, true, unavailable),
+            new ClockRead("WHAT tab is currently active right now!", metadata, true, selected))) {
             var listener = new RecordingListener();
             try (var client = new AlphaOverlayChatClient(app, listener)) {
                 client.setAiEngineConfiguredSupplierForTest(() -> false);
@@ -802,8 +813,7 @@ public final class AlphaOverlayChatClientVoiceTest {
                         timers.summary(AlphaIpcContract.screenRead(read.prompt()), "Clock"), () -> current.getAsBoolean() && read.current())),
                     access, () -> false, null);
                 assertTrue(listener.assistantSettled.await(5, TimeUnit.SECONDS));
-                assertEquals(List.of(read.current() && read.offer() == metadata ? "Available timer presets include 3m, 10m."
-                    : "I couldn’t see the active app screen. Reopen Ask Alpha and try again."), listener.assistantReplies);
+                assertEquals(List.of(read.answer()), listener.assistantReplies);
                 assertTrue(listener.assistantErrors.isEmpty());
             }
         }

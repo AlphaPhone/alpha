@@ -293,6 +293,7 @@ final class AlphaNativeScreen {
     private static final String ASSISTANT_RUNTIME = "assistant-runtime";
     private static final String ASSISTANT_VOICE_FALLBACK = "assistant-voice-fallback";
     static final String ASSISTANT_UNSEEN = "I couldn’t see the Assistant app’s current controls.";
+    static final String TAB_UNAVAILABLE = "I can’t tell which tab is selected here.";
 
     private enum AssistantDraftField {
         COMPOSER(ASSISTANT_CHAT, "Message Alpha"),
@@ -844,11 +845,20 @@ final class AlphaNativeScreen {
     }
 
     record Offer(String view, String layer, long revision, Map<Control, OfferedAction> actions, String title, String labels) {
+        private static final Map<String, String> SECTION_TITLES = Map.ofEntries(
+            Map.entry("browser-bookmarks", "Bookmarks"), Map.entry("browser-history", "History"),
+            Map.entry("clock-world", "World Clock"), Map.entry("clock-alarms", "Alarms"),
+            Map.entry("clock-timer", "Timers"), Map.entry("clock-timers", "Timers"), Map.entry("clock-stopwatch", "Stopwatch"),
+            Map.entry(NATIVE_PHONE_RECENTS, "Recent calls"), Map.entry(NATIVE_PHONE_CONTACTS, "Phone contacts"),
+            Map.entry(NATIVE_PHONE_KEYPAD, "Keypad"), Map.entry(NATIVE_PHONE_VOICEMAIL, "Voicemail"),
+            Map.entry("photos-all", "Photo library"), Map.entry("photos-videos", "Videos"), Map.entry("photos-albums", "Albums"));
+
         String text() {
             return title == null ? labels : title;
         }
 
         String localAssistantSummary(ScreenRead read) {
+            if (read == ScreenRead.SELECTED_TAB) return TAB_UNAVAILABLE;
             String panel = switch (layer) {
                 case ASSISTANT_CHAT -> "Chat";
                 case ASSISTANT_ATTACH -> "Actions";
@@ -867,6 +877,7 @@ final class AlphaNativeScreen {
         }
 
         String summary(ScreenRead read, String app) {
+            if (read == ScreenRead.SELECTED_TAB) return tabSummary(app);
             if (read == ScreenRead.TIMER_PRESETS && "clock".equals(view)) {
                 var durations = new ArrayList<String>();
                 if ("clock-timer".equals(layer) || "clock-timers".equals(layer)) {
@@ -890,6 +901,20 @@ final class AlphaNativeScreen {
                 return heading + ". " + names;
             }
             return visibleText.isEmpty() ? names : visibleText + "\n\n" + names;
+        }
+
+        private String tabSummary(String app) {
+            if (!layer.startsWith(view + "-")) return TAB_UNAVAILABLE;
+            String selected = null;
+            for (var entry : actions.entrySet()) {
+                var action = entry.getValue();
+                if (!"tab".equals(entry.getKey().role()) || !"selected".equals(action.value())) continue;
+                if (selected != null || action.disabled() || action.action() != null || action.consequence() != null) return TAB_UNAVAILABLE;
+                selected = entry.getKey().label();
+            }
+            if (selected != null) return app + " has the “" + selected + "” tab selected.";
+            if (title != null && title.equals(SECTION_TITLES.get(layer))) return title + " is open in " + app + ".";
+            return TAB_UNAVAILABLE;
         }
 
         private String controlNames(ScreenRead read) {
@@ -1211,10 +1236,6 @@ final class AlphaNativeScreen {
                 case "telegram-menu" -> "Telegram options";
                 case "telegram-new-chat" -> "New Telegram chat";
                 case TELEGRAM_CONVERSATION -> "Telegram conversation";
-                case "clock-world" -> "World Clock";
-                case "clock-alarms" -> "Alarms";
-                case "clock-timer" -> "Timers";
-                case "clock-stopwatch" -> "Stopwatch";
                 case "launcher-home-menu" -> "Home menu";
                 case "launcher-apps" -> "Apps list";
                 case CLOCK_SNOOZE -> "Snooze duration";
@@ -1236,9 +1257,7 @@ final class AlphaNativeScreen {
                 case "browser-address" -> "Edit address";
                 case "browser-menu" -> "Browser menu";
                 case "browser-tabs" -> "Browser tabs";
-                case "browser-bookmarks" -> "Bookmarks";
                 case "browser-library" -> "Browser library";
-                case "browser-history" -> "History";
                 case BROWSER_FIND -> "Find in page";
                 case "maps-main" -> "Maps";
                 case MAPS_PANE -> "Search Maps";
@@ -1262,9 +1281,6 @@ final class AlphaNativeScreen {
                 case "wallet-pass-detail" -> "Pass details";
                 case "wallet-receive" -> "Receive";
                 case "wallet-transfer-draft" -> "Send";
-                case "photos-all" -> "Photo library";
-                case "photos-videos" -> "Videos";
-                case "photos-albums" -> "Albums";
                 case "photos-album" -> "Album";
                 case "photos-tools" -> "Photos tools";
                 case "photos-viewer" -> "Photo viewer";
@@ -1300,16 +1316,12 @@ final class AlphaNativeScreen {
                 case "reminders-editor-priority" -> "Priority";
                 case "reminders-editor-repeat" -> "Repeat";
                 case "reminders-editor-alert" -> "Alert";
-                case NATIVE_PHONE_RECENTS -> "Recent calls";
-                case NATIVE_PHONE_CONTACTS -> "Phone contacts";
-                case NATIVE_PHONE_KEYPAD -> "Keypad";
-                case NATIVE_PHONE_VOICEMAIL -> "Voicemail";
                 case "phone-new-contact" -> "New contact";
                 case "phone-contact-details" -> "Contact details";
                 case HUD_COLLAPSED -> "Phone Use HUD";
                 case HUD_PHONE -> "Phone Use";
                 case HUD_DIGEST -> "Digest";
-                default -> NativeSettingsScreen.OWNER_PAGES.getOrDefault(layer, "");
+                default -> SECTION_TITLES.getOrDefault(layer, NativeSettingsScreen.OWNER_PAGES.getOrDefault(layer, ""));
             };
             return new Offer(app.view(), layer, revision, byControl, title, "");
         }
