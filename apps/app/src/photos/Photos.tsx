@@ -1200,7 +1200,7 @@ function PhotosReady({
   const offersAlbumBack = albumVisit !== undefined && albumLayer !== undefined && opened === 0 && owner(closeAlbumEvent);
   const openBuiltInAlbum = useBuiltInAlbumOpen({ runtime, state, gridRef, catalogShelf });
   const openGrid = usePhotoGridOpen({ runtime, state, gridRef, gridLayer: photosGridLayer, catalogShelf, openFromGrid });
-  const offersMedia = gridShowing && opened === 0 && !browser && !state.memory && unlocked(state) && still(state)
+  const offersMedia = gridShowing && opened === 0 && !browser && unlocked(state) && still(state)
     && state.selected.length === 0 && state.shelf.write.outcome !== "Sent";
   const offersBuiltInAlbum = albumList && albumVisit !== undefined && opened === 0 && unlocked(state) && !state.memory
     && state.library.status === "Loaded" && still(state) && state.shelf.write.outcome !== "Sent";
