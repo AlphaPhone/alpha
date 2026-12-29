@@ -1664,7 +1664,7 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(presetRead.after(clock("New timer", "No timers", ...presets))).toBe(true);
   expect(presetRead.after(clock("New timer", "No timers", ...presets.slice(1)))).toBe(false);
   expect(presetRead.after(clock("New timer", "Pause", "Delete timer", ...presets))).toBe(false);
-  const pair = (first: string, second: string) => clock("New timer", "World", "Maple", "Delete timer", first, "Birch", "Delete timer", second);
+  const pair = (first: string, second: string) => clock("New timer", "World", ...presets, "Maple", "Delete timer", first, "Birch", "Delete timer", second);
   const resumeSecond = liveStep("clock-countdowns", 1);
   expect(resumeSecond.after(pair("Resume", "Pause"))).toBe(true);
   expect(resumeSecond.after(pair("Pause", "Resume"))).toBe(false);

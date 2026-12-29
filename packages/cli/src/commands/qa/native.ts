@@ -1116,8 +1116,10 @@ const savedAlarms: Matches = ({ has, fields, labels }) => !fields.length && has(
 const secondAlarm = (name: string): Matches => ({ has, field }) => has("Edit alarm") && has("Cancel") && has("This alarm will stay off.")
   && has("9") && has("45") && has("AM") && field?.description === "Alarm label" && field.text === name;
 const emptyTimers: Matches = ({ has, fields }) => fields.length === 0 && has("No timers") && has("New timer") && !has("Start timer");
+const timerPresets = ["1m", "3m", "5m", "10m", "15m", "30m"];
+const timerControls = "^Timers\\s+Visible controls include Alarms, (?:Timers, )?Stopwatch, World, New timer, " + timerPresets.join(", ") + ", ";
 const pairedTimers = (second: "Pause" | "Resume"): Matches => ({ labels, has, fields }) =>
-  !fields.length && has("New timer") && has("World") && !has("Start")
+  !fields.length && has("New timer") && has("World") && !has("Start") && timerPresets.every(has)
   && labels.filter((text) => ["Maple", "Birch", "Pause", "Resume", "Delete timer"].includes(text)).join(",")
     === "Maple,Delete timer,Resume,Birch,Delete timer," + second;
 const stopwatch = (action: "Start" | "Pause" | "Resume", lap: boolean): Matches => ({ labels, has, fields }) =>
@@ -2088,8 +2090,8 @@ export const liveJourneys: readonly LiveJourney[] = [
       { prompt: "Press Increase Minutes", reply: /^Done\.$/u, after: timerDraft("06") },
       { prompt: "Press Decrease Minutes", reply: /^Done\.$/u, after: timerDraft("05") },
       { prompt: "Press Back to timers", reply: /^Done\.$/u, after: emptyTimers },
-      { prompt: "List timer preset durations", reply: /^Available timer presets include 1m, 3m, 5m, 10m, 15m, 30m\.$/u,
-        after: (screen) => emptyTimers(screen) && ["1m", "3m", "5m", "10m", "15m", "30m"].every((duration) => screen.has(duration)) },
+      { prompt: "List timer preset durations", reply: new RegExp("^Available timer presets include " + timerPresets.join(", ") + "\\.$", "u"),
+        after: (screen) => emptyTimers(screen) && timerPresets.every(screen.has) },
     ],
   },
   {
@@ -2097,10 +2099,10 @@ export const liveJourneys: readonly LiveJourney[] = [
     criterion: "Ask Alpha resumes the second of two paused test timers by row and pauses that same timer without changing the first",
     steps: [
       { prompt: "What controls are visible", after: pairedTimers("Resume"),
-        reply: /^Timers\s+Visible controls include Alarms, (?:Timers, )?Stopwatch, World, New timer, Resume timer in row 1, Resume timer in row 2\.$/u },
+        reply: new RegExp(timerControls + "Resume timer in row 1, Resume timer in row 2\\.$", "u") },
       { prompt: "Press Resume timer in row 2", reply: /^Done\.$/u, after: pairedTimers("Pause") },
       { prompt: "What controls are available", after: pairedTimers("Pause"),
-        reply: /^Timers\s+Visible controls include Alarms, (?:Timers, )?Stopwatch, World, New timer, Resume, Pause\.$/u },
+        reply: new RegExp(timerControls + "Resume, Pause\\.$", "u") },
       { prompt: "Press Pause", reply: /^Done\.$/u, after: pairedTimers("Resume") },
     ],
   },
