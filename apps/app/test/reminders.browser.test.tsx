@@ -388,6 +388,20 @@ it('Ask Alpha from a reminder and its repeat page (spec/app/reminders/editor.md,
   await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ operationId: "fill-reminder-title", outcome: "applied" }) as unknown]);
   await expect.element(name).toHaveValue(title);
 
+  const dateField = form.getByLabelText("Due date", { exact: true });
+  const tomorrowChip = form.getByRole("button", { name: "Tomorrow", exact: true });
+  tomorrowChip.element().addEventListener("click", (event) => event.stopPropagation(), { once: true });
+  await send("Press Tomorrow", propose("interrupted-tomorrow", tomorrow));
+  await deviceReceipts(alpha, review).toEqual(expect.arrayContaining([expect.objectContaining({
+    operationId: "interrupted-tomorrow", outcome: "failed", code: NOT_DISPATCHED,
+  }) as unknown]) as unknown);
+  await expect.element(dateField).toHaveValue("2026-12-09");
+  await send("Press Tomorrow", propose("choose-tomorrow", tomorrow));
+  await deviceReceipts(alpha, review).toEqual(expect.arrayContaining([expect.objectContaining({ operationId: "choose-tomorrow", outcome: "applied" }) as unknown]) as unknown);
+  await expect.element(dateField).toHaveValue("2026-12-10");
+  await send("Press Today", propose("restore-today", { type: "screen_press", label: "Today" }));
+  await expect.element(dateField).toHaveValue("2026-12-09");
+
   await send("Press Time", propose("open-reminder-time", { type: "screen_press", label: "Time" }));
   expect(world.ask.metadata.at(-1)).toHaveProperty("screen.controls", expect.arrayContaining([
     expect.objectContaining({ label: "Time", role: "toggle", value: "off" }) as unknown,
@@ -395,6 +409,10 @@ it('Ask Alpha from a reminder and its repeat page (spec/app/reminders/editor.md,
   await deviceReceipts(alpha, review).toEqual(expect.arrayContaining([expect.objectContaining({ operationId: "open-reminder-time", outcome: "applied" }) as unknown]) as unknown);
   const dueTime = form.getByLabelText("Due time", { exact: true });
   await expect.element(dueTime).toHaveValue("09:00");
+  await send("Press Afternoon (1 PM)", propose("choose-afternoon", { type: "screen_press", label: "Afternoon (1 PM)" }));
+  await deviceReceipts(alpha, review).toEqual(expect.arrayContaining([expect.objectContaining({ operationId: "choose-afternoon", outcome: "applied" }) as unknown]) as unknown);
+  await expect.element(dueTime).toHaveValue("13:00");
+  await expect.element(dateField).toHaveValue("2026-12-09");
   await send("Fill Due time with 14:30", propose("fill-reminder-time", { type: "screen_fill", label: "Due time", value: "14:30" }));
   await deviceReceipts(alpha, review).toEqual(expect.arrayContaining([expect.objectContaining({ operationId: "fill-reminder-time", outcome: "applied" }) as unknown]) as unknown);
   await expect.element(dueTime).toHaveValue("14:30");
