@@ -18,7 +18,9 @@ const TYPE_OPTIONS: readonly { kind: DriveFileKind; label: string }[] = [
   { kind: "gaudio", label: "Audio" },
 ];
 
-export type DriveSearchFilterSheetKind = "type" | "people" | "modified" | null;
+const FILTER_HEADINGS = { type: "Type", people: "People", modified: "Modified" } as const;
+
+export type DriveSearchFilterSheetKind = keyof typeof FILTER_HEADINGS | null;
 
 type DriveSearchFilterActions = {
   /** Updates the Type filter. */
@@ -85,7 +87,7 @@ function DriveSearchFilterSheet({
   onClose: () => void;
 }) {
   if (!openFilterSheet) return null;
-  const heading = openFilterSheet === "type" ? "Type" : openFilterSheet === "people" ? "People" : "Modified";
+  const heading = FILTER_HEADINGS[openFilterSheet];
   return (
     <DriveBottomSheet label={`Filter by ${openFilterSheet}`} scrollable coversAssistant onClose={onClose}>
         <div className="sticky top-0 z-10 flex min-h-11 shrink-0 items-center justify-center bg-drive-bg px-14">
@@ -225,19 +227,17 @@ export function DriveSearchScreen({
     { value: "lastYear", label: `Last year (${currentYear - 1})` },
   ];
 
-  const typeLabel = filters.type ? (TYPE_OPTIONS.find((option) => option.kind === filters.type)?.label ?? "Type") : "Type";
-  const peopleLabel = filters.people ? (peopleOptions.find((person) => person.id === filters.people)?.name.split(" ")[0] ?? "People") : "People";
-  const modifiedLabel = filters.modified
-    ? filters.modified === "custom"
-      ? `${filters.customStart} – ${filters.customEnd}`
-      : (modifiedOptions.find((option) => option.value === filters.modified)?.label ?? "Modified")
-    : "Modified";
+  const typeLabel = filters.type && TYPE_OPTIONS.find((option) => option.kind === filters.type)?.label;
+  const peopleLabel = filters.people && peopleOptions.find((person) => person.id === filters.people)?.name.split(" ")[0];
+  const modifiedLabel = filters.modified === "custom"
+    ? `${filters.customStart} – ${filters.customEnd}`
+    : modifiedOptions.find((option) => option.value === filters.modified)?.label;
 
-  const chips: readonly { id: Exclude<DriveSearchFilterSheetKind, null>; label: string; active: boolean; clear: () => void }[] = [
-    { id: "type", label: typeLabel, active: Boolean(filters.type), clear: () => onSelectType(null) },
-    { id: "people", label: peopleLabel, active: Boolean(filters.people), clear: () => onSelectPerson(null) },
-    { id: "modified", label: modifiedLabel, active: Boolean(filters.modified), clear: () => onSelectModified(null) },
-  ];
+  const chips = [
+    { id: "type", label: typeLabel, clear: () => onSelectType(null) },
+    { id: "people", label: peopleLabel, clear: () => onSelectPerson(null) },
+    { id: "modified", label: modifiedLabel, clear: () => onSelectModified(null) },
+  ] as const;
 
   return (
     <div data-alpha-covers-assistant="" data-state={openFilterSheet ?? "search"} className="absolute inset-0 z-sheet flex flex-col overflow-hidden bg-drive-bg text-drive-fg">
@@ -281,15 +281,18 @@ export function DriveSearchScreen({
 
       <div role="toolbar" aria-label="Search filters" className="flex shrink-0 items-center gap-2 overflow-x-auto px-4 py-2.5">
         {chips.map((chip) =>
-          chip.active ? (
+          filters[chip.id] ? (
             <span key={chip.id} className="inline-flex h-8 shrink-0 items-center gap-1.25 rounded-md bg-drive-active-pill px-3 text-meta font-semibold whitespace-nowrap text-drive-on-active-pill">
               <button
                 type="button"
+                data-alpha-drive-navigation=""
+                data-screen-label={FILTER_HEADINGS[chip.id]}
+                data-screen-value-withheld=""
                 onClick={() => onOpenFilterSheet(chip.id)}
                 className={cn(focusRing, "inline-flex items-center gap-1.25 rounded-sm")}
               >
                 <Check aria-hidden className="size-3.5" />
-                <span>{chip.label}</span>
+                <span>{chip.label ?? FILTER_HEADINGS[chip.id]}</span>
               </button>
               <button
                 type="button"
@@ -311,7 +314,7 @@ export function DriveSearchScreen({
                 "inline-flex h-8 shrink-0 items-center gap-1.25 rounded-md border border-drive-border bg-transparent px-3 text-meta font-medium whitespace-nowrap text-drive-fg hover:bg-drive-surface",
               )}
             >
-              <span>{chip.label}</span>
+              <span>{FILTER_HEADINGS[chip.id]}</span>
               <ChevronDown aria-hidden className="size-3.5 text-drive-muted" />
             </button>
           ),

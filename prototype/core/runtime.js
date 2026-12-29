@@ -1103,6 +1103,9 @@ function bootPrototype(config = {}) {
       id: "screen-review",
       title: (clear ? "Clear" : fill ? "Fill" : "Press") + " “" + label + "”?",
       description: opensMail ? "Opening this email may mark it as read in Gmail and load remote images."
+        : seen.native && el.dataset.act === "note-pin" ? (label === "Pin note"
+          ? "This pins the open note and saves the change. An empty note gets a default title."
+          : "This unpins the open note and saves the change.")
         : seen.response ? seen.response.review(label, value)
         : alarm?.id ? (clear ? "Leave the label blank." : "Set the label to “" + value + "”.") + " The alarm won’t be saved."
         : workflowReview ?? (fill ? seen.title + " · " + value : seen.native && label === "Back to chats"

@@ -709,14 +709,44 @@ class NotesLogicTest {
         assertEquals(NoteTint.MIST, persistence.loadAll().single { it.id == noteId }.tint)
         assertEquals(otherNotes, persistence.loadAll().filterNot { it.id == noteId })
 
-        placed = setOf(NotesScreenControl.PIN, NotesScreenControl.CHECKLIST)
+        val editorButtons = setOf(NotesScreenControl.MORE_OPTIONS, NotesScreenControl.CHECKLIST)
+        placed = editorButtons + NotesScreenControl.PIN
         val editorActions = requireNotNull(offer())
-        assertTrue(perform(editorActions.id("Pin note"), ScreenInput.Press))
-        assertTrue(persistence.loadAll().single { it.id == noteId }.isPinned)
-        assertFalse(perform(editorActions.id("Add checklist"), ScreenInput.Press))
-        val pinned = requireNotNull(offer())
-        assertTrue(pinned.targets.any { it.label == "Unpin note" })
-        assertTrue(perform(pinned.id("Add checklist"), ScreenInput.Press))
+        assertEquals(setOf("More options", "Add checklist"), editorActions.targets.map { it.label }.toSet())
+        val visit = requireNotNull(store.uiState.value.editor).visit
+        for ((label, pinned) in listOf("Pin note" to true, "Unpin note" to false)) {
+            store.setEditorMenuOpen(true)
+            val optionsCover = NotesScreenCover.Options(visit)
+            frames.coverChanged(optionsCover, true)
+            placedOptions = optionsCover
+            placed = editorButtons + NotesScreenControl.PIN
+            val menu = requireNotNull(offer())
+            assertEquals("notes-editor-options", menu.layer)
+            assertEquals(setOf("Close note options", label), menu.targets.map { it.label }.toSet())
+            placed = editorButtons
+            assertFalse(perform(menu.id(label), ScreenInput.Press))
+            assertEquals(listOf("Close note options"), requireNotNull(offer()).targets.map { it.label })
+            assertEquals(!pinned, persistence.loadAll().single { it.id == noteId }.isPinned)
+
+            placed = editorButtons + NotesScreenControl.PIN
+            val press = requireNotNull(offer()).id(label)
+            menuReceipt = CompletableDeferred()
+            val change = async(start = CoroutineStart.UNDISPATCHED) { perform(press, ScreenInput.Press) }
+            assertNull(offer())
+            assertFalse(change.isCompleted)
+            frames.coverChanged(optionsCover, false)
+            placedOptions = null
+            placed = editorButtons
+            menuReceipt.complete(frame())
+            assertTrue(change.await())
+            assertFalse(perform(press, ScreenInput.Press))
+            assertEquals(visit, store.uiState.value.editor?.visit)
+            assertEquals(noteId, store.uiState.value.editingNoteId)
+            assertEquals(pinned, persistence.loadAll().single { it.id == noteId }.isPinned)
+            assertEquals(otherNotes, persistence.loadAll().filterNot { it.id == noteId })
+            assertFalse(perform(editorActions.id("Add checklist"), ScreenInput.Press))
+        }
+        assertTrue(perform(requireNotNull(offer()).id("Add checklist"), ScreenInput.Press))
         placed = setOf(NotesScreenControl.ADD_ITEM)
         assertTrue(perform(requireNotNull(offer()).id("List item"), ScreenInput.Press))
         val checklist = persistence.loadAll().single { it.id == noteId }.checklist

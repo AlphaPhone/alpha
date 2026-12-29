@@ -187,6 +187,7 @@ internal fun MapsScreenFrame.centeredFrom(before: MapsScreenFrame, button: MapsP
 internal class MapsCredits(val from: MapsScreenFrame, val button: MapsPlacement.Credits)
 
 internal const val MAP_CREDITS = "Map credits"
+internal const val CLOSE_MAP_CREDITS = "Close map credits"
 
 // spec/app/maps/index.md, "Saved places open from the map or the search"
 internal fun MapsUiState.offersSavedPlace(shown: MapsUiState, entry: SavedPlaceEntry): Boolean =
@@ -315,7 +316,7 @@ internal fun MapsStore.mapsScreenSurface(
     suspend fun confirmChange(matches: (MapsScreenFrame) -> Boolean): Boolean? = confirm(uiState.value, matches)
     val panel = frame.credits
     if (panel != null) {
-        return ScreenSurface("maps", "maps-credits", listOf(ScreenControl.Button(MAP_CREDITS) {
+        return ScreenSurface("maps", "maps-credits", listOf(ScreenControl.Button(CLOSE_MAP_CREDITS) {
             if (uiState.value !== state || !screens.closeCredits(panel)) return@Button false
             confirmChange { after ->
                 after.credits == null && after.visit === frame.visit && panel.button in after.targets &&

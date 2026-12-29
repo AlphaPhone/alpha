@@ -1198,15 +1198,22 @@ object RemindersContextBuilder {
         if (state.searchQuery.isNotBlank()) {
             return ForegroundContextSnapshot("reminders", "/reminders", "reminders-search", summary = REMINDERS_SEARCH_LABEL)
         }
+        val smart = when (val open = state.navView) {
+            ReminderNavView.Overview ->
+                return ForegroundContextSnapshot("reminders", "/reminders", "reminders-overview", summary = "Reminders")
+            is ReminderNavView.CustomList ->
+                return ForegroundContextSnapshot("reminders", "/reminders", "reminders-list", summary = "Reminders")
+            is ReminderNavView.Smart -> open.view
+        }
         return ForegroundContextSnapshot(
             view = "reminders",
-            route = "/reminders/${state.activeTab.name.lowercase()}",
+            route = "/reminders/${smart.name.lowercase()}",
             screen = "reminders-list",
             summary = AlphaContextContract.sanitizeSummary(
-                "Reminders (${state.activeTab.label}): ${state.tabCounts.today} today, ${state.tabCounts.overdue} overdue, ${state.tabCounts.upcoming} upcoming",
+                "Reminders (${smart.label}): ${state.tabCounts.today} today, ${state.tabCounts.overdue} overdue, ${state.tabCounts.upcoming} upcoming",
             ),
             metadata = mapOf(
-                "tab" to state.activeTab.name.lowercase(),
+                "tab" to smart.name.lowercase(),
                 "todayCount" to state.tabCounts.today.toString(),
                 "overdueCount" to state.tabCounts.overdue.toString(),
                 "upcomingCount" to state.tabCounts.upcoming.toString(),

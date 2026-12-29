@@ -397,6 +397,12 @@ public final class NativeAppScreensTest {
         for (String layer : List.of("reminders-editor", "reminders-edit-editor")) {
             for (String name : List.of("Title", "Notes")) checkReview(layer, field(name));
         }
+        for (String label : List.of("Pin note", "Unpin note")) {
+            assertTrue(checkReview("notes-editor-options", button(label)).contains("saves the change"));
+            assertNull(parse("notes", "notes-editor", button(label)));
+            assertNull(parse("notes", "notes-editor-options", field(label)));
+        }
+        assertNull(parse("notes", "notes-editor-options", button("Pin note"), button("Unpin note")));
         checkReview("reminders-list", field("New reminder..."));
         var today = new Control("toggle-off", "Today");
         var tomorrow = new Control("toggle-on", "Tomorrow");
@@ -737,8 +743,12 @@ public final class NativeAppScreensTest {
         assertNull(parse("maps", "maps-main", open));
         assertNull(parse("maps", "maps-main", field, open, clear));
         assertNotNull(parse("maps", "maps-main", field, open, info));
-        assertNotNull(parse("maps", "maps-credits", info));
+        var closeCredits = button("Close map credits");
+        assertNotNull(parse("maps", "maps-credits", closeCredits));
+        assertNull(parse("maps", "maps-credits", closeCredits, field));
+        assertNull(parse("maps", "maps-credits", info));
         assertNull(parse("maps", "maps-credits", info, field));
+        assertNull(parse("maps", "maps-main", field, closeCredits));
         assertNull(parse("maps", "maps-search", field, raise, button("Lower the search")));
         for (String label : List.of("Coffee", "Food", "Gas", "Pharmacy", "Groceries", "Gym")) {
             var chip = button(label);

@@ -15,6 +15,8 @@ const SORT_OPTIONS = [
   ["storage", "Storage used"],
 ];
 
+const FILTER_HEADINGS = { type: "Type", people: "People", modified: "Modified" };
+
 const TYPE_FILTERS = [
   ["folder", "Folders", "gfolder"],
   ["gdoc", "Documents", "gdoc"],
@@ -1934,12 +1936,10 @@ function renderSearchView(S) {
     return true;
   }) : [];
 
-  const typeLbl = f.type ? (TYPE_FILTERS.find((x) => x[0] === f.type)?.[1] || "Type") : "Type";
-  const peopleLbl = f.people ? (PEOPLE_FILTERS.find((x) => x[0] === f.people)?.[1].split(" ")[0] || "People") : "People";
-  const modLbl = f.modified
-    ? (f.modified === "custom" ? `${f.customStart} – ${f.customEnd}` : (MODIFIED_FILTERS.find((x) => x[0] === f.modified)?.[1] || "Modified"))
-    : "Modified";
-  const filterName = D.searchFilterSheet === "type" ? "Type" : D.searchFilterSheet === "people" ? "People" : "Modified";
+  const typeLbl = f.type && TYPE_FILTERS.find((x) => x[0] === f.type)?.[1];
+  const peopleLbl = f.people && PEOPLE_FILTERS.find((x) => x[0] === f.people)?.[1].split(" ")[0];
+  const modLbl = f.modified === "custom" ? `${f.customStart} – ${f.customEnd}` : MODIFIED_FILTERS.find((x) => x[0] === f.modified)?.[1];
+  const filterName = FILTER_HEADINGS[D.searchFilterSheet];
 
   return `<div class="drv-fs" data-proto-id="drive-search-view">
     <div class="drv-search-bar-fs">
@@ -1950,16 +1950,16 @@ function renderSearchView(S) {
 
     <div class="drv-filter-chips" role="toolbar" aria-label="Search filters" data-proto-id="drive-search-filters">
       ${[
-        ["type", typeLbl, Boolean(f.type)],
-        ["people", peopleLbl, Boolean(f.people)],
-        ["modified", modLbl, Boolean(f.modified)],
-      ].map(([k, lbl, active]) => active
+        ["type", typeLbl],
+        ["people", peopleLbl],
+        ["modified", modLbl],
+      ].map(([k, lbl]) => f[k]
         ? `<span class="drv-fchip active" data-proto-id="drive-filter-${k}">
-            <button type="button" style="display:inline-flex;align-items:center;gap:0.3125rem;color:inherit" data-act="drive-search-open-filter" data-filter="${k}">${icon("check", "ico-xs")}<span>${esc(lbl)}</span></button>
+            <button type="button" style="display:inline-flex;align-items:center;gap:0.3125rem;color:inherit" data-act="drive-search-open-filter" data-native-control="${FILTER_HEADINGS[k]}" data-filter="${k}">${icon("check", "ico-xs")}<span>${esc(lbl || FILTER_HEADINGS[k])}</span></button>
             <button type="button" style="display:inline-flex;align-items:center;color:inherit" data-act="drive-search-clear-filter" data-filter="${k}" aria-label="Clear ${k} filter" data-proto-id="drive-filter-${k}-clear">${icon("x", "ico-xs")}</button>
           </span>`
-        : `<button type="button" class="drv-fchip" data-act="drive-search-open-filter" data-native-control="${esc(lbl)}" data-filter="${k}" data-proto-id="drive-filter-${k}">
-            <span>${esc(lbl)}</span>${icon("chevronDown", "ico-xs")}
+        : `<button type="button" class="drv-fchip" data-act="drive-search-open-filter" data-native-control="${FILTER_HEADINGS[k]}" data-filter="${k}" data-proto-id="drive-filter-${k}">
+            <span>${FILTER_HEADINGS[k]}</span>${icon("chevronDown", "ico-xs")}
           </button>`).join("")}
     </div>
 
