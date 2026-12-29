@@ -689,7 +689,11 @@ async function expectedReading(chat: Chat, one: Planned, reviewWaits: boolean) {
   }
   if (one.replySource === "phone") {
     const read = screenReadCommand(one.prompt, captured);
-    if (read?.kind !== "describe" || read.focus !== "screen") throw new Error("No local screen reading before Send");
+    if (read?.kind !== "describe") throw new Error("No local screen reading before Send");
+    if (one.id === "screen.see-city-sheet" || one.id === "screen.see-editable-city-fields") {
+      expect(read.focus).toEqual({ role: "field", enabledOnly: one.id === "screen.see-editable-city-fields" });
+      expect(description.controls.filter(({ role }) => role === "field")).toEqual([{ role: "field", label: "Search cities" }]);
+    } else expect(read.focus).toBe("screen");
     return { source: "phone", root: place.root, description, read, reply: screenReadReply(read, true) } as const;
   }
   return { source: "post", root: place.root, description } as const;

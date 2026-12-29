@@ -964,7 +964,7 @@ function bootPrototype(config = {}) {
       const all = !scoped && seen.native ? offered.concat(seen.presets) : offered;
       const visible = enabledOnly ? all.filter(({ disabled }) => !disabled) : all;
       const labels = visible.map(({ label, field, disabled, detail }) =>
-        label + (field ? " (field)" : "") + (detail ? " (" + detail + ")" : "") + (disabled ? " (disabled)" : ""));
+        label + (field ? " (field)" : "") + (detail && topic !== "fields" ? " (" + detail + ")" : "") + (disabled ? " (disabled)" : ""));
       if ((scoped || enabledOnly) && !labels.length) return seen.title + "\n\nI don’t see any " + (enabledOnly ? "available " : "") + topic + " here.";
       return seen.title + (labels.length ? "\n\n" + labels.join(", ") : "\n\nNo controls are available.");
     }
@@ -972,7 +972,10 @@ function bootPrototype(config = {}) {
     const exact = seen.controls.some(c => c.label.toLowerCase() === literal);
     const [alias, other] = !exact && fill && !seen.native && S.view === "Notes"
       ? seen.controls.filter(c => c.field && c.el.dataset.screenLabel && c.el.getAttribute("aria-label")?.toLowerCase() === literal) : [];
-    const requested = alias && !other ? alias.label.toLowerCase() : press && !exact ? literal.replace(/[.!?]+$/u, "") : literal;
+    const name = alias && !other ? alias.label.toLowerCase() : press && !exact ? literal.replace(/[.!?]+$/u, "") : literal;
+    const button = press && !seen.native && S.view !== "Home" && !seen.controls.some(c => c.label.toLowerCase() === name)
+      ? /^(?:the )?(.+?) button$/u.exec(name)?.[1] : undefined;
+    const requested = button && seen.controls.some(c => c.chooser && c.label.toLowerCase() === button) ? button : name;
     const find = view => view?.controls.find(c => !c.disabled && c.label.toLowerCase() === requested &&
       (c.field === Boolean(fill) || (c.chooser && view.controls.filter(other => other.name.toLowerCase() === requested).length === 1)) &&
       !(c.detail === "selected" && (view.native || c.el.matches('[role="tab"]'))));

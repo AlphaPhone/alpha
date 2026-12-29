@@ -92,7 +92,7 @@ const timerPresets = /^(?:please )?(?:(?:which|what) (?:(?:timer )?preset durati
 const listSections = /^(?:please )?(?:(?:name|list|show) (?:the |my )?(?:wallet )?(?:tabs|sections)|(?:what|which) (?:wallet )?(?:tabs|sections) (?:are (?:visible|available)|can (?:I|you) see))(?: here)?[.!?]?$/iu
 const nameViewAndPair = /^(?:please )?(?:name|describe|identify) (?:this|the current|my current) (?:view|screen|app) and (?:list|name|show) (?:two|2) (?:controls|things I can interact with)(?: here)?[.!?]?$/iu
 const readAgenda = /^(?:(?:please )?(?:read|describe) (?:the |my )?(?:home )?agenda card|what does (?:the |my )?(?:home )?agenda card(?: on (?:my |the )?home(?: screen)?)? say)[.!?]?$/iu
-const explicitPress = /^(?:(?:can|could|would) you )?(?:please[ ,]+)?(?:press|tap|click) (.+?)[.!?]*$/iu
+const explicitPress = /^(?:(?:can|could|would) you )?(?:please[ ,]+)?(?:press|tap|click) (.+?)([.!?]*)$/iu
 const explicitFill = /^(?:(?:can|could|would) you )?(?:please[ ,]+)?fill (.+)$/isu
 
 function normalLabel(words: string): string {
@@ -144,6 +144,17 @@ export function nativeScreenRequest(offer: NativeScreenOffer, words: string): Sc
 
 interface OfferedControl extends SeenControl {
   readonly choice?: ReturnType<typeof closedScreenChoice>
+}
+
+function pressLabel(seen: SeenScreen, view: string, words: string): string | undefined {
+  const request = explicitPress.exec(words.trim())
+  const label = request?.[1]
+  if (label === undefined || view === "home" || seen.partial) return label
+  const names = (name: string) => seen.controls.some(({ control }) => normalLabel(control.label) === normalLabel(name))
+  const literal = label + (request?.[2] ?? "")
+  if (literal !== label && names(literal)) return literal
+  const button = /^(?:the )?(.+?) button$/iu.exec(label)?.[1]
+  return button !== undefined && !names(label) ? button : label
 }
 
 function controlsForPress(seen: SeenScreen, press: string | undefined): readonly OfferedControl[] {
@@ -544,7 +555,7 @@ export function screenShown(view: string, revision: number, sensitive: boolean, 
   const looked = seeScreen(page)
   if (looked === undefined || !describesScreen(told, sensitive, shownAs(view, looked.layer), { takes: told, declaresLocation: false, declaresPage: false })) return undefined
   const offered = forAssistant(looked, reviewWaits)
-  const press = ownerWords === undefined ? undefined : explicitPress.exec(ownerWords.trim())?.[1]
+  const press = ownerWords === undefined ? undefined : pressLabel(offered, view, ownerWords)
   const seen = { ...offered, controls: controlsForPress(offered, press) }
   const requested = ownerWords === undefined ? undefined : requestedControl(seen, ownerWords, press)
   const description = describeScreen(seen, view, revision, view === "home" && requested?.control.role === "field" ? undefined : requested)

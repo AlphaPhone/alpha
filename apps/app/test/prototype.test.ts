@@ -856,6 +856,13 @@ it('Opens and fills a launcher alarm chooser through Ask Alpha and controls visi
   await submit("Press Chime");
   await sound.waitFor();
   expect(await sound.innerText()).toContain("Chime");
+  const editable = await ask("Which fields can I fill?");
+  expect(editable).toContain("Alarm sound (field)");
+  expect(editable).not.toContain("Chime");
+  await submit("Tap the Alarm sound button");
+  await phone.getByRole("option", { name: "Chime" }).waitFor();
+  await submit("Press Close Alarm sound");
+  expect(await sound.innerText()).toContain("Chime");
   await submit("Fill Alarm sound with Pulse");
   expect(await sound.innerText()).toContain("Pulse");
   await phone.getByRole("button", { name: "Cancel", exact: true }).click();

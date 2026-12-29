@@ -764,6 +764,17 @@ describe("screen-dom and screen-control security hardening", () => {
           ]}
           onValueChange={() => undefined}
         />));
+        const askSound = "Tap the Alarm sound button.";
+        const openSound = { type: "screen_press", label: "Alarm sound" } as const;
+        const literal = document.createElement("button");
+        choices.after(literal);
+        for (const label of ["The Alarm sound button", "The Alarm sound button.", "Alarm sound"]) {
+          literal.textContent = label;
+          const captured = screenShown("clock", 1, false, true, false, askSound);
+          expect(captured?.description.controls).toContainEqual(expect.objectContaining({ role: "field", label: "Alarm sound" }));
+          if (label !== "Alarm sound") expect(screenRunNow(openSound, false, screenVisit(captured, askSound))).toBe("ControlNotRun");
+        }
+        literal.remove();
         const soundVisit = screenVisit(screenShown("clock", 1, false, true, false), "Fill Alarm sound");
         const sound = { type: "screen_fill", label: "Alarm sound" } as const;
         for (const value of ["Chime", "Calm", "pulse-id"]) {
