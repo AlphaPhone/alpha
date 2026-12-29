@@ -309,7 +309,8 @@ internal fun FilesStore.filesScreenSurface(
             }
             if (selected != null) button(FILES_DETAILS_LABEL) {
                 changeSelectedItem({ openInfo(selected) }) {
-                    it.state.selectedInfoEntry === selected && FILES_CLOSE_INFO_LABEL in it.visible
+                    it.state.selectedInfoEntry === selected && it.state.controlGroup === FilesControlGroup.INFO &&
+                        it.visible.isNotEmpty()
                 }
             }
             "files-selection"

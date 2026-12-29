@@ -617,6 +617,9 @@ class FilesLogicTest {
                     assertTrue(confirm(shown))
                     assertFalse(confirm(FilesScreenFrame(expected, shown.visible, visit = FilesVisit())))
                     assertFalse(confirm(FilesScreenFrame(expected, emptySet(), visit = from.visit)))
+                    if (expected.selectedInfoEntry != null) {
+                        assertTrue(confirm(FilesScreenFrame(expected, setOf(FILES_RENAME_LABEL), visit = from.visit)))
+                    }
                     assertFalse(confirm(frame(expected.copy(entries = sampleEntries.reversed()))))
                     assertFalse(confirm(frame(expected.copy(currentDirectoryPath = folder.rootPath))))
                     if (replaceBeforeDraw) store.replaceEntries(sampleEntries.reversed())

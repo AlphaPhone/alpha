@@ -411,12 +411,14 @@ final class AlphaNativeScreen {
 
     record BrowserCommand(Control control, String value) {
         private static final Pattern BUTTON = Pattern.compile("(?i)(?:the )?(.+?) button");
+        private static final Pattern SPACING = Pattern.compile("[\\p{Z}\\p{Cc}]+");
 
         static boolean targetsDraft(String request) {
+            String normalized = SPACING.matcher(request).replaceAll(" ");
             for (var controls : BROWSER.layers().values()) {
                 for (Control control : controls) {
-                    if ("field".equals(control.role()) && (AlphaIpcContract.localDraft(request, control.label()) != null
-                        || AlphaIpcContract.localDraft(request, "the " + control.label()) != null)) return true;
+                    if ("field".equals(control.role()) && (AlphaIpcContract.localDraft(normalized, control.label()) != null
+                        || AlphaIpcContract.localDraft(normalized, "the " + control.label()) != null)) return true;
                 }
             }
             return false;

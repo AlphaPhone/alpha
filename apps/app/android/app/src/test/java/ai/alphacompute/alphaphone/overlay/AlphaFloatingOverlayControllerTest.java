@@ -4635,7 +4635,8 @@ public final class AlphaFloatingOverlayControllerTest {
             for (String command : List.of("Fill Address with  orchid.invalid", "Please fill Find in page with key\nwords",
                     "Fill Search Google or type a URL with\tprivate", "Please fill Address with: private draft",
                     "Please fill the Address with: private draft", "Fill the Find in page with key\nwords",
-                    "Fill the Search Google or type a URL with\tprivate")) {
+                    "Fill the Search Google or type a URL with\tprivate", "Please fill the Address\nwith private",
+                    "Fill the Address\twith private", "Fill  Find in page with private")) {
                 int before = messages.getChildCount();
                 composer.setText(command);
                 assertTrue(send.performClick());
