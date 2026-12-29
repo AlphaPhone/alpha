@@ -219,6 +219,10 @@ a:focus-visible {
   background: var(--background);
 }
 
+.phone-main[data-native-suite] > .view-layer:has(:is(.dialog-box, .modal-sheet) [data-native-control]) {
+  isolation: isolate;
+}
+
 .view-layer[data-alpha-view="Camera"] {
   background: var(--camera-panel);
 }
