@@ -4540,7 +4540,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           text: "[answer] Field “Search cities”.", toolCalls: [], finishReason: "stop",
         });
         const editablePicker = { ...busyPicker, displayed: [
-          ...busyPicker.displayed, { role: "field" as const, label: "Region", disabled: true },
+          ...busyPicker.displayed, { role: "field", label: "Region", disabled: true } as const,
         ] };
         for (const question of ["Which fields can I fill?", "List the editable fields", "What fields can you edit on this screen?"]) {
           expect(await ask(question, editablePicker)).toMatchObject({
