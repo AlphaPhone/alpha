@@ -194,7 +194,7 @@ private class BrowserPageHost(context: Context) : FrameLayout(context) {
 fun BrowserScreen(
     uiState: BrowserUiState,
     webViewPool: BrowserWebViewPool,
-    tabCards: ScreenPlacements<Unit>,
+    sheetRows: ScreenPlacements<BrowserSheet>,
     onPageDrawn: (BrowserUiState, View) -> Unit,
     onHomeQueryChange: (String, String) -> Unit,
     onHomePlaced: (String, MountedSearchPill, Boolean) -> Unit,
@@ -240,7 +240,7 @@ fun BrowserScreen(
     val palette = rememberBrowserPalette()
     val activeTab = uiState.activeTab
     val density = LocalDensity.current
-    val ime = rememberOwnerIme(tabCards)
+    val ime = rememberOwnerIme(sheetRows)
     val imeVisible = ime.getBottom(density) > WindowInsets.navigationBars.getBottom(density)
     val dockClearance = if (imeVisible) 0.dp else BROWSER_ASK_ALPHA_DOCK_CLEARANCE
 
@@ -386,6 +386,7 @@ fun BrowserScreen(
                 palette = palette,
                 uiState = uiState,
                 activeTab = activeTab,
+                sheetRows = sheetRows,
                 onDismiss = onDismissSheet,
                 onReloadOrStop = {
                     onDismissSheet()
@@ -439,7 +440,7 @@ fun BrowserScreen(
             BrowserTabsOverlay(
                 palette = palette,
                 uiState = uiState,
-                tabCards = tabCards,
+                sheetRows = sheetRows,
                 dockClearance = dockClearance,
                 onBack = onDismissSheet,
                 onSelectTab = onSelectTab,
@@ -867,6 +868,7 @@ private fun BrowserOverflowMenuOverlay(
     palette: BrowserPalette,
     uiState: BrowserUiState,
     activeTab: BrowserTab?,
+    sheetRows: ScreenPlacements<BrowserSheet>,
     onDismiss: () -> Unit,
     onReloadOrStop: () -> Unit,
     onNewTab: () -> Unit,
@@ -990,9 +992,10 @@ private fun BrowserOverflowMenuOverlay(
             shadowElevation = if (palette.isDark) 16.dp else 10.dp,
             border = BorderStroke(0.5.dp, palette.border),
         ) {
+            val scroll = rememberScrollState()
             Column(
                 modifier = Modifier
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(scroll)
                     .padding(6.dp),
             ) {
                 uiState.statusBanner?.let { message ->
@@ -1005,8 +1008,15 @@ private fun BrowserOverflowMenuOverlay(
                 }
                 for (item in items) {
                     val alpha = if (item.enabled) 1f else 0.38f
+                    val row = when (item.label) {
+                        BROWSER_NEW_TAB, BROWSER_LIBRARY, BROWSER_FIND ->
+                            Modifier.screenPlacement(sheetRows, BrowserSheet.MENU, item.label) {
+                                item.enabled && !scroll.isScrollInProgress
+                            }
+                        else -> Modifier
+                    }
                     Row(
-                        modifier = Modifier
+                        modifier = row
                             .fillMaxWidth()
                             .height(50.dp)
                             .clip(RoundedCornerShape(16.dp))
@@ -1372,7 +1382,7 @@ private fun GoogleWordmark(
 private fun BrowserTabsOverlay(
     palette: BrowserPalette,
     uiState: BrowserUiState,
-    tabCards: ScreenPlacements<Unit>,
+    sheetRows: ScreenPlacements<BrowserSheet>,
     dockClearance: androidx.compose.ui.unit.Dp,
     onBack: () -> Unit,
     onSelectTab: (String) -> Unit,
@@ -1496,7 +1506,7 @@ private fun BrowserTabsOverlay(
 
                 Column(
                     modifier = Modifier
-                        .screenPlacement(tabCards, Unit, tab.id) { grid.showsItem(tab.id, index) }
+                        .screenPlacement(sheetRows, BrowserSheet.TABS, tab.id) { grid.showsItem(tab.id, index) }
                         .semantics {
                             contentDescription = openTabLabel(index + 1)
                             selected = isCurrent

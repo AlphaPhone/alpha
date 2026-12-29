@@ -304,7 +304,8 @@ internal fun NotesStore.notesScreenSurface(frame: NotesScreenFrame): ScreenSurfa
         }
         val tints = NoteTint.entries.mapNotNull { tint ->
             val control = NotesScreenControl.Tint(tint)
-            if (control !in visible || tint == note.tint) null
+            if (control !in visible) null
+            else if (tint == note.tint) ScreenControl.SelectedOption(control.label)
             else ScreenControl.Button(control.label) {
                 if (runCatching { setNoteTint(note.id, tint) }.isFailure) return@Button null
                 val updated = uiState.value

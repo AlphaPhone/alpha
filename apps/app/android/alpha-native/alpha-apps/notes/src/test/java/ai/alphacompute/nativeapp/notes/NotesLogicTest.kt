@@ -698,15 +698,20 @@ class NotesLogicTest {
         val otherNotes = persistence.loadAll().filterNot { it.id == noteId }
         placed = setOf(sage, mist)
         val colors = requireNotNull(offer())
-        assertEquals(setOf(sage.label, mist.label), colors.targets.map { it.label }.toSet())
+        assertEquals(mapOf(sage.label to "button", mist.label to "button"), colors.targets.associate { it.label to it.role })
         assertNull(actions.perform(assistant, frame(), colors.id(sage.label), ScreenInput.Press))
         assertEquals(NoteTint.SAGE, persistence.loadAll().single { it.id == noteId }.tint)
         assertFalse(perform(colors.id(mist.label), ScreenInput.Press))
         drawTint = true
         val afterSage = requireNotNull(offer())
-        assertEquals(listOf(mist.label), afterSage.targets.map { it.label })
+        assertEquals(mapOf(sage.label to "selected", mist.label to "button"), afterSage.targets.associate { it.label to it.role })
+        assertFalse(perform(afterSage.id(sage.label), ScreenInput.Press))
         assertTrue(perform(afterSage.id(mist.label), ScreenInput.Press))
         assertEquals(NoteTint.MIST, persistence.loadAll().single { it.id == noteId }.tint)
+        assertEquals(
+            mapOf(sage.label to "button", mist.label to "selected"),
+            requireNotNull(offer()).targets.associate { it.label to it.role },
+        )
         assertEquals(otherNotes, persistence.loadAll().filterNot { it.id == noteId })
 
         val editorButtons = setOf(NotesScreenControl.MORE_OPTIONS, NotesScreenControl.CHECKLIST)
