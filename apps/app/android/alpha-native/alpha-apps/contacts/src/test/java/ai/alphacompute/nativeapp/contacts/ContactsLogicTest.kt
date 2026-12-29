@@ -490,7 +490,7 @@ class ContactsLogicTest {
         )
         fun draw(): ContactsScreenFrame {
             val state = store.uiState.value
-            val targets = when {
+            val targets: Set<ContactsPlacement.Target> = when {
                 state.draft != null -> buildSet {
                     add(ContactsPlacement.Button.CANCEL)
                     if (showName) add(ContactsPlacement.Field(ContactDraftField.NAME))
