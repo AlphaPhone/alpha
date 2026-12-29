@@ -632,7 +632,7 @@ private fun CameraTopChromeBar(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Cameraswitch,
-                        contentDescription = switchLensLabel,
+                        contentDescription = null,
                         tint = CameraForeground,
                         modifier = Modifier.size(23.dp),
                     )
