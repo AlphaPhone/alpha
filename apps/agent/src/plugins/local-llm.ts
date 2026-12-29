@@ -918,7 +918,7 @@ export class AlphaLocalLlmController {
             signal: params.signal, maxTokens: Math.min(params.maxTokens ?? SCREEN_SELECTION_TOKENS, SCREEN_SELECTION_TOKENS), temperature: 0,
           }, "screen-facts"))
         ?? await exactScreenTool(params, availableTools, runtime, this.exactScreenCalls)
-      : undefined;
+      : this.loopbackUrl === undefined ? undefined : await localScreenRead(params, runtime);
 
     if (rawResult === undefined) {
       if (!this.hasLocalTransport()) throw new Error("Local LLM transport is not configured");

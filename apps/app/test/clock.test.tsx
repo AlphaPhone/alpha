@@ -1465,9 +1465,8 @@ describe("Clock journeys", () => {
     await fill("Search cities", "zzz-no-city");
     expect(document.querySelector("[role=dialog]")?.textContent).toContain("No matching cities");
     const panel = (words: string) => screenReadCommand(words, screenShown("clock", 1, false, true, false, words));
-    const question = "Which panel is open, and what is the exact label of its text field?";
-    const pending = panel(question);
-    for (const read of [pending, panel("What screen is visible and what are the labels of its fields?")]) {
+    const pending = panel("Which fields are visible here?");
+    for (const read of [pending, panel("List the visible fields")]) {
       const answer = read && screenReadReply(read, true);
       expect(answer).toContain("Add city");
       expect(answer).toContain("Search cities");

@@ -2935,7 +2935,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         const ask = async (
           text: string,
           options: {
-            readonly hosted?: boolean;
+            readonly hosted?: boolean | "generate";
             readonly cloudProvider?: boolean;
             readonly hostScreen?: string;
             readonly history?: readonly { role: string; content: string | readonly unknown[] }[];
@@ -3037,7 +3037,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
                 provider: options.cloudProvider ? "eliza-cloud" : "alpha-local-llm",
                 roomId: options.otherRoom ? stringToUuid("different-room") : roomId, params,
               });
-              return params;
+              return options.hosted === "generate" ? loopbackController.generate(params, runtime) : params;
             }
             if (options.image && options.describeFirst) {
               await controller.describeImage({ imageUrl: `data:image/png;base64,${options.image}`, prompt: text }, runtime);
@@ -3493,6 +3493,12 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(readOnly).toMatchObject({ toolChoice: "none", tools: [], maxTokens: 256 });
         expect(JSON.stringify(readOnly)).toMatch(/Add city.*Search cities/u);
         expect(JSON.stringify(readOnly)).not.toMatch(/London|New York|Unlisted|Close add city/u);
+        const panelAnswer = "[answer] Add city is open in Clock. Field “Search cities”.";
+        const localPicker = { ...picker, hosted: "generate" } as const;
+        expect(await ask(cityQuestion, localPicker)).toBe(panelAnswer);
+        for (const change of [{ expired: true }, { staleReadback: true }, { hostScreen: "view: clock\nin front of the view: Add city" }]) {
+          expect(await ask(cityQuestion, { ...localPicker, ...change })).toBe("[answer] The current screen description is unavailable.");
+        }
         const slimmed = await ask(cityQuestion, { ...picker, system: "You are Alpha. " + "x".repeat(4000), maxTokens: 4096 });
         expect(slimmed).toMatchObject({ toolChoice: "none", tools: [], maxTokens: 256 });
         expect(String((slimmed as { system?: string }).system ?? "").length).toBeLessThan(200);
@@ -4454,10 +4460,13 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           .not.toContain("New tab");
         expect(await ask(oneButton + " and press it", sharedButton)).toMatchObject({ toolChoice: "auto" });
         selection = () => ({ text: "2" });
-        for (const askForNames of ["List the field names", cityQuestion]) {
-          expect(await ask(askForNames, busyPicker)).toMatchObject({ text: "[answer] Field “Search cities”.", toolCalls: [] });
-          expect(JSON.stringify(selections.at(-1)?.messages)).not.toMatch(/result position|Close add city|London/u);
+        expect(await ask("List the field names", busyPicker)).toMatchObject({ text: "[answer] Field “Search cities”.", toolCalls: [] });
+        expect(JSON.stringify(selections.at(-1)?.messages)).not.toMatch(/result position|Close add city|London/u);
+        const priorSelections = selections.length;
+        for (const words of [cityQuestion, "What screen is visible and what are the labels of its fields?"]) {
+          expect(await ask(words, busyPicker)).toMatchObject({ text: panelAnswer, toolCalls: [] });
         }
+        expect(selections).toHaveLength(priorSelections);
         const unshared = await ask(fields, { ...picker, hostScreen: 'view: clock\n- button "Close add city"' });
         expect(JSON.stringify(unshared)).toContain("The screen description is partial.");
         expect(JSON.stringify(unshared)).not.toMatch(/Search cities|Close add city|London/u);
