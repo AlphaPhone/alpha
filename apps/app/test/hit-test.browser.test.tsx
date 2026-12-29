@@ -56,6 +56,11 @@ function suiteOffer() {
   return suiteBridge()?.read()?.offer;
 }
 
+function expectSelectedTab(offer: ReturnType<typeof suiteOffer>, label: string) {
+  expect(offer?.controls.filter((control) => control.role === "tab" && control.value !== undefined))
+    .toEqual([{ role: "tab", label, value: "selected" }]);
+}
+
 async function actThin(label: string, value?: string, reviewed?: true) {
   const offeredId = () => suiteOffer()?.controls.find((control) => control.label === label && (control.role === "field") === (value !== undefined))?.id;
   const poll = { timeout: 4_000, message: label };
@@ -1360,12 +1365,16 @@ describe("Browser hit-test", () => {
     const clockWrites = await openStandaloneClockWatchingWrites(world, true);
     const alarms = page.getByRole("tab", { name: "Alarms", exact: true });
     await expect.element(alarms).toBeEnabled();
-    expect(suiteOffer()).toMatchObject({ view: "clock", layer: "clock-world", controls: expect.arrayContaining([
+    const worldOffer = suiteOffer();
+    expectSelectedTab(worldOffer, "World");
+    expect(worldOffer).toMatchObject({ view: "clock", layer: "clock-world", controls: expect.arrayContaining([
       expect.objectContaining({ role: "tab", label: "Alarms", id: expect.any(String) as unknown }) as unknown,
     ]) as unknown });
     await actThin("Alarms");
     await expect.element(alarms).toHaveAttribute("aria-selected", "true");
-    expect(suiteOffer()?.layer).toBe("clock-alarms");
+    const alarmsOffer = suiteOffer();
+    expect(alarmsOffer?.layer).toBe("clock-alarms");
+    expectSelectedTab(alarmsOffer, "Alarms");
     await actThin("Clock options");
     await actThin("Select");
     await actThin("Done");
@@ -1889,6 +1898,7 @@ describe("Browser hit-test", () => {
     const opener = page.getByRole("button", { name: "New timer", exact: true });
     await expect.element(opener).toBeEnabled();
     const timerTab = suiteOffer();
+    expectSelectedTab(timerTab, "Timers");
     expect(timerTab?.controls.some(({ label }) => label === "Clock options")).toBe(false);
     expect(timerTab).toMatchObject({ view: "clock", layer: "clock-timers", controls: expect.arrayContaining([
       expect.objectContaining({ role: "button", label: "New timer", id: expect.any(String) as unknown }) as unknown,
@@ -2076,9 +2086,11 @@ describe("Browser hit-test", () => {
     const offered = (label: string) => suiteOffer()?.controls.find((entry) => entry.label === label);
     const laps = stopwatch.getByRole("list", { name: "Recorded laps", exact: true });
     await expect.element(control("Start")).toBeEnabled();
-    expect(suiteOffer()).toMatchObject({ view: "clock", layer: "clock-stopwatch" });
-    expect(offered("Start")).toMatchObject({ role: "button", label: "Start", id: expect.any(String) as unknown });
-    expect(offered("Lap")?.id).toBeUndefined();
+    const stopwatchOffer = suiteOffer();
+    expect(stopwatchOffer).toMatchObject({ view: "clock", layer: "clock-stopwatch" });
+    expectSelectedTab(stopwatchOffer, "Stopwatch");
+    expect(stopwatchOffer?.controls.find(({ label }) => label === "Start")).toMatchObject({ role: "button", label: "Start", id: expect.any(String) as unknown });
+    expect(stopwatchOffer?.controls.find(({ label }) => label === "Lap")?.id).toBeUndefined();
     await actThin("Start");
     await expect.element(control("Pause")).toBeEnabled();
 
@@ -6120,15 +6132,20 @@ describe("Browser hit-test", () => {
     await expect.element(keypad).toHaveAttribute("aria-selected", "true");
     await expect.element(phoneNumber).toHaveValue("");
     await until(phoneView.alpha, phoneView.alpha.runtime, Phone, (state) => state.telecom === "CallUnknown");
-    expect(suiteOffer()?.controls.map(({ label, role }) => [label, role])).toEqual([["Recents", "tab"], ["Keypad", "tab"]]);
+    const phoneTabs = suiteOffer();
+    expect(phoneTabs?.layer).toBe("phone-tabs");
+    expect(phoneTabs?.controls.map(({ label, role }) => [label, role])).toEqual([["Recents", "tab"], ["Keypad", "tab"]]);
+    expectSelectedTab(phoneTabs, "Keypad");
 
     phone.telephony.callStateKnown = true;
     phone.telephony.report();
     await until(phoneView.alpha, phoneView.alpha.runtime, Phone, (state) => state.voicemail && state.telecom === "NoCall");
     await expect.element(zero).toBeEnabled();
-    expect(suiteOffer()?.controls.find(({ label }) => label === "0")?.id).toBeTypeOf("string");
-    expect(suiteOffer()?.layer).toBe("phone-keypad");
-    expect(suiteOffer()?.controls.map(({ label }) => label)).toEqual(["Recents", "Keypad", "Voicemail", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]);
+    const keypadOffer = suiteOffer();
+    expect(keypadOffer?.controls.find(({ label }) => label === "0")?.id).toBeTypeOf("string");
+    expect(keypadOffer?.layer).toBe("phone-keypad");
+    expectSelectedTab(keypadOffer, "Keypad");
+    expect(keypadOffer?.controls.map(({ label }) => label)).toEqual(["Recents", "Keypad", "Voicemail", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]);
     await actThin("0");
     await expect.element(phoneNumber).toHaveValue("0");
     await actThin("5");
@@ -9563,6 +9580,7 @@ describe("Browser hit-test", () => {
     const retainedListInput = listSearch.element();
     const retainedList = retainedListInput.closest("[data-alpha-telegram-list]");
     const mainOffer = suiteOffer();
+    expectSelectedTab(mainOffer, "All");
     const offeredListSearch = mainOffer?.controls.find(({ label }) => label === "Search Telegram");
     const mainTab = page.getByRole("tab", { name: "All", exact: true });
     const otherChat = page.getByRole("button", { name: new RegExp(channelTitle) });
@@ -10229,6 +10247,7 @@ describe("Browser hit-test", () => {
     await expect.element(page.getByRole("tab", { name: "All", exact: true })).toHaveAttribute("aria-selected", "true");
     await expect.poll(() => suiteOffer()?.controls.some(({ label }) => label === "Slack options")).toBe(true);
     const slackSearchOffer = suiteOffer();
+    expectSelectedTab(slackSearchOffer, "All");
     expect(slackSearchOffer?.controls.map(({ label }) => label)).toEqual(["New message", "Slack options", "Search Slack", "All", "Unread", "Mentions", "Channels", "DMs"]);
     const searchId = slackSearchOffer?.controls.find(({ label }) => label === "Search Slack")?.id ?? "";
     const heldSearch = Promise.withResolvers<void>();
@@ -10280,7 +10299,9 @@ describe("Browser hit-test", () => {
     await expect.element(channel).not.toBeInTheDocument();
     await actThin("Channels");
     await expect.element(channel).toBeVisible();
-    const workspaceOptions = suiteOffer()?.controls.find(({ label }) => label === "Slack options")?.id;
+    const channelOffer = suiteOffer();
+    expectSelectedTab(channelOffer, "Channels");
+    const workspaceOptions = channelOffer?.controls.find(({ label }) => label === "Slack options")?.id;
     expect(workspaceOptions).toBeDefined();
     await channel.click();
     const slackField = page.getByRole("textbox", { name: "Message #fixture-confidential-channel", exact: true });
@@ -10385,6 +10406,7 @@ describe("Browser hit-test", () => {
     await actThin("Back to conversations");
     await expect.element(channel).toBeVisible();
     await expect.element(page.getByRole("tab", { name: "Channels", exact: true })).toHaveAttribute("aria-selected", "true");
+    expectSelectedTab(suiteOffer(), "Channels");
     const slackList = channel.element().closest("[data-alpha-slack-list]");
     expect(slackList).not.toBeNull();
     expect(Array.from(slackList?.attributes ?? [], ({ value }) => value).join(" ")).not.toMatch(/T724311|U724392/u);
@@ -11922,7 +11944,7 @@ describe("Browser hit-test", () => {
       const offer = suiteOffer();
       expect(offer).toMatchObject({ view: "browser", layer: "browser-library" });
       expect(offer?.controls.map(({ label }) => label)).toEqual(["Back to page", "Bookmarks", "History"]);
-      expect(offer?.controls.find(({ label }) => label === selected)?.id).toBeUndefined();
+      expectSelectedTab(offer, selected);
       expect(offer?.controls.find(({ label }) => label === (selected === "Bookmarks" ? "History" : "Bookmarks"))?.id).toBeTypeOf("string");
       const captured = JSON.stringify(offer);
       for (const value of [bookmark.title, "archive.example", "saved-fixture", loadedTitle, "example.com", "browser-fixture", privateUrl, privateTitle]) {

@@ -1050,7 +1050,10 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
     [openFirstMedia, "button", true], [openSecondMedia, "button", true], ["Open media in position 3", "button", true],
   ]);
   const library = seeScreen(document);
-  expect(JSON.stringify([bridge?.read(), library?.text, library?.controls.map(({ control }) => control)]))
+  const libraryRead = bridge?.read();
+  expect(libraryRead?.offer?.controls.filter(({ role, value }) => role === "tab" && value !== undefined))
+    .toEqual([{ role: "tab", label: "Library", value: "selected" }]);
+  expect(JSON.stringify([libraryRead, library?.text, library?.controls.map(({ control }) => control)]))
     .not.toMatch(/Camera\.jpg|Clip\.mp4|Original\.jpg|data:image|external_primary|blob:/u);
   const libraryGrid = grid();
   const clipTile = page.getByRole("button", { name: "Clip.mp4", exact: true });
@@ -1106,6 +1109,8 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
   await expect.poll(() => favoritesCards.elements().length).toBe(2);
   const standardAlbums = bridge?.read();
   expect(standardAlbums?.offer).toMatchObject({ view: "photos", layer: "photos-sections" });
+  expect(standardAlbums?.offer?.controls.filter(({ role, value }) => role === "tab" && value !== undefined))
+    .toEqual([{ role: "tab", label: "Albums", value: "selected" }]);
   expect(standardAlbums?.offer?.controls.filter(({ label }) => label.startsWith("Open "))
     .map(({ label, role, id: handle, ...metadata }) => [label, role, typeof handle, metadata]).toSorted()).toEqual([
     ["Open Camera album", "button", "string", {}],
