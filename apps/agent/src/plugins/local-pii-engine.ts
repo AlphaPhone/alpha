@@ -459,7 +459,7 @@ export function createLoopbackPasswordsRedactorBackend(
   const token = bearerToken?.trim();
   if (!url || !token || !isLoopbackBridgeUrl(url)) return undefined;
   const post = async (body: { text: string } | { texts: readonly string[] }): Promise<unknown> => {
-    const res = await fetch(`${url}/redact`, {
+    const request = {
       method: "POST",
       headers: {
         "content-type": "application/json",
@@ -469,6 +469,13 @@ export function createLoopbackPasswordsRedactorBackend(
       body: JSON.stringify(body),
       redirect: "error",
       signal: AbortSignal.timeout(BRIDGE_TIMEOUT_MS),
+    } satisfies RequestInit;
+    const send = () => fetch(`${url}/redact`, request);
+    const res = await send().catch((error: unknown) => {
+      if (request.signal.aborted || !(error instanceof TypeError)) throw error;
+      const code = readString(asRecord(error.cause), "code");
+      if (code !== "UND_ERR_SOCKET" && code !== "ECONNRESET" && code !== "EPIPE") throw error;
+      return send();
     });
     if (!res.ok) throw new Error("Vault redaction unavailable");
     return res.json();
