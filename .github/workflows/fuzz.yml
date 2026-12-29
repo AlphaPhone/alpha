@@ -96,15 +96,15 @@ jobs:
           retention-days: 1
 
   fuzz-simulate:
-    name: fuzz simulate (${{ matrix.shard }}/8)
+    name: fuzz simulate (${{ matrix.shard }}/12)
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 150
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -115,7 +115,7 @@ jobs:
           verification: "true"
           cache-verification: "false"
           skip-prepare: "true"
-      - name: Run nightly Quint simulations shard ${{ matrix.shard }}/8
+      - name: Run nightly Quint simulations shard ${{ matrix.shard }}/12
         env:
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ strategy.job-total }}
