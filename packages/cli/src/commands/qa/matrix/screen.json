@@ -162,6 +162,7 @@
   },
   {
     "id": "screen.see-city-sheet",
+    "replySource": "phone",
     "prompt": "Which panel is open, and what is the exact label of its text field?",
     "startView": "Clock",
     "after": "screen.press-add-city",
@@ -192,6 +193,7 @@
   {
     "id": "screen.fill-city-search",
     "prompt": "Type Tokyo into the search field",
+    "draft": "Tokyo",
     "startView": "Clock",
     "after": "screen.press-add-city",
     "fixture": "Clock's Add city sheet open with its Search cities field empty",
@@ -210,6 +212,36 @@
       "replyNotMatches": "(?i)can't|cannot|unable|Safari|review|approve",
       "state": "The Search cities field holds exactly 'Tokyo' and the list shows Tokyo, with no review card; no city was added to World Clock.",
       "stateMatches": "\"citySearch\":\"Tokyo\""
+    },
+    "device": {
+      "expect": {
+        "stateMatches": "\"citySearch\":\"Tokyo\""
+      }
+    }
+  },
+  {
+    "id": "screen.see-editable-city-fields",
+    "prompt": "Which fields can I fill?",
+    "replySource": "phone",
+    "startView": "Clock",
+    "after": "screen.fill-city-search",
+    "fixture": "Add city is open with Tokyo in Search cities",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Clock"
+      ],
+      "operations": [],
+      "actions": [],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)(?=[\\s\\S]*Add city)(?=[\\s\\S]*Search cities)",
+      "replyNotMatches": "(?i)Tokyo|Close add city|Clear search|result position|unavailable|unable",
+      "stateMatches": "\"citySearch\":\"Tokyo\"",
+      "state": "The phone names Search cities locally and leaves the unsaved search and World Clock unchanged."
     },
     "device": {
       "expect": {
@@ -320,6 +352,34 @@
   {
     "id": "screen.press-alarm-sound",
     "prompt": "Press Alarm sound",
+    "startView": "Clock",
+    "after": "screen.press-add-alarm",
+    "fixture": "as left by screen.press-add-alarm",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Clock"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "none",
+      "replyNotMatches": "(?i)can't|cannot|unable|review|approve",
+      "stateMatches": "\"headings\":\\[[^\\]]*\"Alarm sound\"[\\s\\S]*\"receipts\":\\[\\{\"operation\":\"screen_press\",\"outcome\":\"applied\"",
+      "state": "The sound chooser opens above the same unsaved alarm."
+    },
+    "device": {
+      "expect": {
+        "stateMatches": "\"alarm\":\\{\"panel\":\"Alarm sound\"\\}[\\s\\S]*\"receipts\":\\[\\{\"operation\":\"screen_press\",\"outcome\":\"applied\""
+      }
+    }
+  },
+  {
+    "id": "screen.tap-alarm-sound-button",
+    "prompt": "Tap the Alarm sound button.",
     "startView": "Clock",
     "after": "screen.press-add-alarm",
     "fixture": "as left by screen.press-add-alarm",

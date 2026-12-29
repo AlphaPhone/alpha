@@ -2682,6 +2682,7 @@ public final class AlphaFloatingOverlayControllerTest {
         assertTrue(AlphaNativeScreen.BrowserCommand.readsControls("What controls are visible", false));
         assertTrue(AlphaNativeScreen.BrowserCommand.readsControls("What controls are available?", true));
         assertTrue(AlphaNativeScreen.BrowserCommand.readsControls("Which fields are visible?", true));
+        assertTrue(AlphaNativeScreen.BrowserCommand.readsControls("What fields can I edit on this screen?", true));
         assertTrue(AlphaNativeScreen.BrowserCommand.readsControls("List the visible fields", true));
         assertFalse(AlphaNativeScreen.BrowserCommand.readsControls("List the visible fields and press Send", true));
         assertFalse(AlphaNativeScreen.BrowserCommand.readsControls("List the visible fields in the document", false));
@@ -3006,6 +3007,10 @@ public final class AlphaFloatingOverlayControllerTest {
             picker.summary(AlphaIpcContract.screenRead("Which panel is open and which fields are on it"), "Clock"));
         assertEquals("Add city is open in Clock. Field “Search cities”.",
             picker.summary(AlphaIpcContract.screenRead("What fields are visible here?"), "Clock"));
+        for (String question : List.of("Which fields can I fill?", "List the editable fields", "What fields can you type in?")) {
+            assertEquals("Add city is open in Clock. Field “Search cities”.", picker.summary(AlphaIpcContract.screenRead(question), "Clock"));
+        }
+        assertEquals(ScreenRead.NONE, AlphaIpcContract.screenRead("Which fields can I fill and press Add city?"));
         assertEquals(ScreenRead.NONE, AlphaIpcContract.screenRead("List the enabled fields and press Add city"));
         assertNull(AlphaNativeScreen.Offer.parse(clock, List.of(city), 1));
         assertNull(AlphaNativeScreen.Offer.parse(clock, List.of(nativeAction("clock", "clock-world", "button", label)), 1));

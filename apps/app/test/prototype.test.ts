@@ -856,6 +856,13 @@ it('Opens and fills a launcher alarm chooser through Ask Alpha and controls visi
   await submit("Press Chime");
   await sound.waitFor();
   expect(await sound.innerText()).toContain("Chime");
+  const editable = await ask("Which fields can I fill?");
+  expect(editable).toContain("Alarm sound (field)");
+  expect(editable).not.toContain("Chime");
+  await submit("Tap the Alarm sound button");
+  await phone.getByRole("option", { name: "Chime" }).waitFor();
+  await submit("Press Close Alarm sound");
+  expect(await sound.innerText()).toContain("Chime");
   await submit("Fill Alarm sound with Pulse");
   expect(await sound.innerText()).toContain("Pulse");
   await phone.getByRole("button", { name: "Cancel", exact: true }).click();
@@ -957,7 +964,7 @@ it('Reviews the draft name and cancels without renaming the selected folder (spe
   const approve = phone.getByRole("button", { name: "Approve", exact: true });
   await approve.click();
   expect(await name.inputValue()).toBe("Orchard");
-  for (const question of ["Which fields are visible?", "List the visible fields"]) {
+  for (const question of ["Which fields are visible?", "List the visible fields", "Which fields can I fill?", "List the editable fields"]) {
     expect((await ask(question)).trim()).toMatch(/^Rename\s+Name \(field\)$/);
   }
   for (const question of ["What buttons are available?", "Please list visible buttons."]) {

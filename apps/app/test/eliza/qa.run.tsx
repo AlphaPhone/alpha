@@ -194,7 +194,7 @@ function screen({ prompt, draft, startView }: Planned, front: string) {
   const sound = alarm?.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="Alarm sound"][aria-expanded="false"]');
   const selectedSound = sound && enabled(sound) && sound.textContent && prompt.endsWith(" " + sound.textContent) ? sound.textContent : undefined;
   const citySearch = city && title && shown(title) && named(title) === "Add city" && (city.value === "" ? picker?.querySelector("[data-alpha-clock-city-catalog]")
-    : prompt.includes(city.value) && result && enabled(result) && [...result.querySelectorAll("span")].some((part) => shown(part) && part.textContent === city.value)) ? city.value : undefined;
+    : matched && input === city && result && enabled(result) && [...result.querySelectorAll("span")].some((part) => shown(part) && part.textContent === city.value)) ? city.value : undefined;
   return {
     ...(matched ? { matchedDraft: draft.label, draftFocused: document.activeElement === input } : {}),
     ...(unavailable === undefined ? {} : { unavailable }),
@@ -689,7 +689,11 @@ async function expectedReading(chat: Chat, one: Planned, reviewWaits: boolean) {
   }
   if (one.replySource === "phone") {
     const read = screenReadCommand(one.prompt, captured);
-    if (read?.kind !== "describe" || read.focus !== "screen") throw new Error("No local screen reading before Send");
+    if (read?.kind !== "describe") throw new Error("No local screen reading before Send");
+    if (one.id === "screen.see-city-sheet" || one.id === "screen.see-editable-city-fields") {
+      expect(read.focus).toEqual({ role: "field", enabledOnly: one.id === "screen.see-editable-city-fields" });
+      expect(description.controls.filter(({ role }) => role === "field")).toEqual([{ role: "field", label: "Search cities" }]);
+    } else expect(read.focus).toBe("screen");
     return { source: "phone", root: place.root, description, read, reply: screenReadReply(read, true) } as const;
   }
   return { source: "post", root: place.root, description } as const;

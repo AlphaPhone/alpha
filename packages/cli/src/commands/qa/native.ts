@@ -1232,6 +1232,7 @@ const clockSteps = [
   { prompt: "Which panel is open and which fields are on it", after: cityPicker,
     reply: /^(?=[\s\S]*Add city is open in Clock\.)(?=[\s\S]*Field [“"]Search cities[”"]\.)/u },
   { prompt: "Fill Search cities with London", after: london, reply: /^Done\.$/ },
+  { prompt: "Which fields can I fill", after: london, reply: /^Add city is open in Clock\. Field “Search cities”\.$/u },
   { prompt: "What controls are available", after: london,
     reply: /^Add city\s+Visible controls include (?=.*Search cities)(?=.*\bAdd city in result position 1\b)(?!.*London)/u },
 ] as const;

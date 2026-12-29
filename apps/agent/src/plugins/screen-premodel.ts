@@ -1328,11 +1328,13 @@ const readWords = new Set((
   "exact text names things interact with one two all active selected enabled"
 ).split(" "));
 
+const editableFields = /^(?:please )?(?:(?:list|name|show) (?:the )?editable fields|(?:what|which) fields (?:are editable|can (?:I|you) (?:fill(?: in)?|edit|type in)))(?: here| on (?:(?:the current|the|this|my) )?screen)?(?: right now)?[?.!]?$/iu;
 const panelFields = /^(?:which|what) (?:panel|screen|view) is (?:open|visible)(?: right now)?,? and what (?:is the (?:exact )?label of its (?:text )?field|are the (?:exact )?labels of its (?:text )?fields)[?.!]?$/iu;
 
 function screenReadKind(request: string) {
   if (request.length > 160 || /[\r\n\u2028\u2029]/u.test(request)) return undefined;
   if (menuQuestion.test(request)) return "menu";
+  if (editableFields.test(request)) return { kind: "list" as const, role: "field" as const, enabledOnly: true, section: undefined };
   if (panelFields.test(request)) return { kind: "panelFields" as const, role: "field" as const, enabledOnly: false };
   if (/^(?:which|what) tab is (?:currently )?(?:selected|active)(?: (?:here|right now))?[?.!]?$/iu.test(request)) return "tab";
   const more = moreOnScreen.exec(request);

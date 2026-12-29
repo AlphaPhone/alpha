@@ -1882,6 +1882,10 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(viewer.test("Video viewer\nVisible controls include Close video, Play, Video position, AlphaSeekLab5594.mp4.")).toBe(false);
   const current = (nodes: string) => liveUi("ai.alphacompute.native.clock", liveNode("Add city") + liveNode("London") + nodes);
   const picker = current(liveField("Search cities", "London") + liveNode("Close add city") + liveNode("Clear search"));
+  const fields = liveStep("clock-city", 5);
+  expect(fields.after(picker)).toBe(true);
+  expect(fields.reply.test("Add city is open in Clock. Field “Search cities”.")).toBe(true);
+  expect(fields.reply.test("Add city is open in Clock. Field “Search cities”. London")).toBe(false);
   expect(result.after(picker)).toBe(true);
   expect(result.reply.test("Add city\n\nVisible controls include Search cities, Add city in result position 10.")).toBe(false);
   expect(result.reply.test("Add city\n\nVisible controls include Search cities, Add city in result position 1.")).toBe(true);

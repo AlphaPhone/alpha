@@ -316,6 +316,8 @@ describe("screen-dom and screen-control security hardening", () => {
     expect(enabled).toContain("Next (3) (selected)");
     expect(enabled).not.toMatch(/Choose a swatch|Export|Locked format|Private|Medium/u);
     expect(list("List the enabled controls and press Apply")).toBeUndefined();
+    expect(list("Which fields can I fill?")).toBe(fields);
+    expect(list("Which fields can I fill and press Apply?")).toBeUndefined();
     const panel = "Which panel is open and which fields are on it?";
     expect(list(panel)?.match(/Style choices/gu)).toHaveLength(1);
     dialog.setAttribute("aria-label", "Swatch editor");
@@ -323,6 +325,15 @@ describe("screen-dom and screen-control security hardening", () => {
     expect(current).toContain("Swatch editor");
     expect(current).toContain("Instructions (field)");
     expect(current).not.toMatch(/Private|Background title|Decorative title|Medium/u);
+    dialog.insertAdjacentHTML("afterbegin", '<input readonly aria-label="Comment" value="Private">' +
+      Array.from({ length: 85 }, (_, index) => `<button>Result ${index}</button>`).join(""));
+    const editable = list("What fields can you fill in on this screen?");
+    expect(editable).toContain("Comment (2) (field)");
+    expect(editable).toContain("Instructions (field)");
+    expect(editable).not.toMatch(/Comment \(field|Result|Private|Locked format|Medium|omitted/u);
+    expect(list("List the editable fields")).toBe(editable);
+    expect(list("Which fields are visible?")).toContain("Comment (field, unavailable)");
+    expect(list("Which fields are visible?")).toContain("Locked format (field, unavailable)");
 
     document.body.innerHTML = "";
     const phone = createRoot(mountPage(""));
@@ -753,6 +764,17 @@ describe("screen-dom and screen-control security hardening", () => {
           ]}
           onValueChange={() => undefined}
         />));
+        const askSound = "Tap the Alarm sound button.";
+        const openSound = { type: "screen_press", label: "Alarm sound" } as const;
+        const literal = document.createElement("button");
+        choices.after(literal);
+        for (const label of ["The Alarm sound button", "The Alarm sound button.", "Alarm sound"]) {
+          literal.textContent = label;
+          const captured = screenShown("clock", 1, false, true, false, askSound);
+          expect(captured?.description.controls).toContainEqual(expect.objectContaining({ role: "field", label: "Alarm sound" }));
+          if (label !== "Alarm sound") expect(screenRunNow(openSound, false, screenVisit(captured, askSound))).toBe("ControlNotRun");
+        }
+        literal.remove();
         const soundVisit = screenVisit(screenShown("clock", 1, false, true, false), "Fill Alarm sound");
         const sound = { type: "screen_fill", label: "Alarm sound" } as const;
         for (const value of ["Chime", "Calm", "pulse-id"]) {

@@ -535,6 +535,10 @@ public final class AlphaOverlayBrowserAndBridgeTest {
             new AlphaAccessibilityService.SerializedNode("n5", "EditText", "", "", "", "Secret", bounds, false, true, false, true));
         assertEquals("Reader\n\nField “Find”.",
             AlphaOverlayChatClient.externalControls("Reader", nodes, AlphaIpcContract.screenRead("Which fields are visible?")));
+        var withLockedField = new java.util.ArrayList<>(nodes);
+        withLockedField.add(new AlphaAccessibilityService.SerializedNode("n8", "EditText", "", "", "", "Locked", bounds, false, false, false, false));
+        assertEquals("Reader\n\nField “Find”.",
+            AlphaOverlayChatClient.externalControls("Reader", withLockedField, AlphaIpcContract.screenRead("Which fields can you fill in here?")));
         assertEquals("Reader\n\nButton “Next”.",
             AlphaOverlayChatClient.externalControls("Reader", nodes, AlphaIpcContract.screenRead("List the enabled buttons")));
         assertEquals("Reader\n\nField “Find”. Button “Next”. Button “Previous” (disabled).",

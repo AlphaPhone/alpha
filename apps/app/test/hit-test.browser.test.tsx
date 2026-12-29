@@ -535,9 +535,13 @@ describe("Browser hit-test", () => {
     expect(draftComposer.element()).toBe(sameComposer);
     const draftLabel = alarm.getByRole("textbox", { name: "Alarm label", exact: true });
     const draftMinute = alarm.getByLabelText("Selected minute", { exact: true });
-    const askFrom = async (at: typeof draftDock, id: string, operation: Extract<Parameters<typeof alsoPending>[2], { type: "screen_fill" | "screen_press" }>, outcome: "applied" | "failed" = "applied") => {
+    const askFrom = async (
+      at: typeof draftDock, id: string,
+      operation: Extract<Parameters<typeof alsoPending>[2], { type: "screen_fill" | "screen_press" }>,
+      outcome: "applied" | "failed" = "applied",
+      prompt = operation.type === "screen_fill" ? `Fill ${operation.label} with ${operation.value}` : `Press ${operation.label}`,
+    ) => {
       const count = review.receipts.length;
-      const prompt = operation.type === "screen_fill" ? `Fill ${operation.label} with ${operation.value}` : `Press ${operation.label}`;
       world.ask.nextReplyChunks = ["Changing the alarm draft."];
       world.ask.nextActions = () => {
         alsoPending(review, id, operation, lastOwnerTurn(world).messageId);
@@ -588,6 +592,10 @@ describe("Browser hit-test", () => {
       expect.objectContaining({ role: "option", label: "Chime" }) as unknown,
     ]) as unknown } });
     await expect.element(soundChoices).not.toBeInTheDocument();
+    await expect.element(sound).toHaveTextContent("Chime");
+    await askFrom(draftDock, "tap-alarm-button", pressSound, "applied", "Tap the Alarm sound button.");
+    await expect.element(soundChoices.getByRole("option", { name: "Chime", exact: true })).toHaveAttribute("aria-selected", "true");
+    await askFrom(soundDock, "close-tapped-alarm-sound", { type: "screen_press", label: "Close Alarm sound" });
     await expect.element(sound).toHaveTextContent("Chime");
     const closedSound = await askFrom(draftDock, "fill-alarm-sound", { type: "screen_fill", label: "Alarm sound", value: "Pulse" });
     expect(closedSound).toMatchObject({ screen: { ...alarmScreen, controls: expect.arrayContaining([
